@@ -245,6 +245,7 @@ type ProjectSyncRow struct {
 	BuildCommand        string            `json:"build_command"`
 	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
 	IgnorePatterns      []string          `json:"ignore_patterns"`
+	SharedPaths         []SharedPathRule  `json:"shared_paths,omitempty"`
 	DefaultRemoteDir    string            `json:"default_remote_dir"`
 	DefaultExecStart    string            `json:"default_exec_start"`
 	PostExtractCmd      string            `json:"post_extract_cmd"`
@@ -266,16 +267,16 @@ type ProjectSyncRow struct {
 }
 
 const projectSyncCols = `id, name, slug, service_type, description, build_command,
-	artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
+	artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
 	post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at,
 	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, scripts_json`
 
 func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	var r ProjectSyncRow
-	var mappingsJSON, ignoresJSON, envJSON, dockerJSON, tagsJSON, linksJSON, scriptsJSON string
+	var mappingsJSON, ignoresJSON, sharedPathsJSON, envJSON, dockerJSON, tagsJSON, linksJSON, scriptsJSON string
 	err := sc.Scan(
 		&r.ID, &r.Name, &r.Slug, &r.ServiceType, &r.Description, &r.BuildCommand,
-		&mappingsJSON, &ignoresJSON, &r.DefaultRemoteDir, &r.DefaultExecStart,
+		&mappingsJSON, &ignoresJSON, &sharedPathsJSON, &r.DefaultRemoteDir, &r.DefaultExecStart,
 		&r.PostExtractCmd, &r.KeepReleases, &envJSON, &dockerJSON, &r.CreatedAt,
 		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &r.Pinned, &linksJSON, &scriptsJSON,
 	)
@@ -287,6 +288,7 @@ func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	}
 	_ = json.Unmarshal([]byte(mappingsJSON), &r.ArtifactMappings)
 	_ = json.Unmarshal([]byte(ignoresJSON), &r.IgnorePatterns)
+	_ = json.Unmarshal([]byte(sharedPathsJSON), &r.SharedPaths)
 	s.unmarshalProtectedJSON(envJSON, &r.DefaultEnvVars)
 	_ = json.Unmarshal([]byte(dockerJSON), &r.DefaultDockerConfig)
 	_ = json.Unmarshal([]byte(tagsJSON), &r.Tags)
@@ -298,6 +300,7 @@ func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	if r.IgnorePatterns == nil {
 		r.IgnorePatterns = []string{}
 	}
+	r.SharedPaths = NormalizeSharedPaths(r.SharedPaths)
 	if r.DefaultEnvVars == nil {
 		r.DefaultEnvVars = []EnvVar{}
 	}
@@ -377,6 +380,7 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 	if r.IgnorePatterns == nil {
 		r.IgnorePatterns = []string{}
 	}
+	r.SharedPaths = NormalizeSharedPaths(r.SharedPaths)
 	if r.Tags == nil {
 		r.Tags = []string{}
 	}
@@ -414,6 +418,7 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 
 	mappingsJSON, _ := json.Marshal(r.ArtifactMappings)
 	ignoresJSON, _ := json.Marshal(r.IgnorePatterns)
+	sharedPathsJSON, _ := json.Marshal(r.SharedPaths)
 	envEnc, err := s.marshalEncryptedJSON(envVars)
 	if err != nil {
 		return false, err
@@ -434,15 +439,16 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 	_, err = s.db.Exec(`
 		INSERT INTO projects (
 			id, name, slug, service_type, description, local_dir, build_command,
-			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
+			artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json,
 			created_at, updated_at, kind, repo_remote, github_repo, default_branch,
 			git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json, scripts_json
-		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, slug=excluded.slug, service_type=excluded.service_type,
 			description=excluded.description, build_command=excluded.build_command,
 			artifact_mappings_json=excluded.artifact_mappings_json, ignore_patterns_json=excluded.ignore_patterns_json,
+			shared_paths_json=excluded.shared_paths_json,
 			default_remote_dir=excluded.default_remote_dir, default_exec_start=excluded.default_exec_start,
 			post_extract_cmd=excluded.post_extract_cmd, keep_releases=excluded.keep_releases,
 			default_env_vars_json=excluded.default_env_vars_json, default_docker_config_json=excluded.default_docker_config_json,
@@ -452,7 +458,7 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 			note_id=excluded.note_id, archived=excluded.archived, pinned=excluded.pinned,
 			links_json=excluded.links_json, scripts_json=excluded.scripts_json
 	`, r.ID, strings.TrimSpace(r.Name), slug, r.ServiceType, r.Description, r.BuildCommand,
-		string(mappingsJSON), string(ignoresJSON), strings.TrimSpace(r.DefaultRemoteDir), r.DefaultExecStart,
+		string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON), strings.TrimSpace(r.DefaultRemoteDir), r.DefaultExecStart,
 		r.PostExtractCmd, r.KeepReleases, envEnc, string(dockerJSON),
 		r.CreatedAt.UTC(), now, r.Kind, strings.TrimSpace(r.RepoRemote), strings.Trim(strings.TrimSpace(r.GithubRepo), "/"),
 		strings.TrimSpace(r.DefaultBranch), strings.TrimSpace(r.GitAccountID), string(tagsJSON), strings.TrimSpace(r.NoteID),

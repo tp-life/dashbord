@@ -8,6 +8,7 @@ import { Tag } from '../../../ui/kit'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
+import { normalizeSharedPaths, SharedPathsEditor } from './SharedDirsEditor'
 import { ModalShell } from '../../../ui/modal'
 
 export const PRESETS: Record<string, Partial<Project>> = {
@@ -58,6 +59,7 @@ export const emptyProject = (): Partial<Project> => ({
   build_command: PRESETS.binary.build_command,
   artifact_mappings: [{ source: 'dist/server', target: 'server', executable: true }],
   ignore_patterns: ['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'],
+  shared_paths: [],
   default_remote_dir: '',
   default_exec_start: './server',
   post_extract_cmd: '',
@@ -96,7 +98,8 @@ export function ServiceEditorModal({
   const [saving, setSaving] = useState(false)
   const [pickerTarget, setPickerTarget] = useState<{ kind: 'local_dir' } | { kind: 'mapping'; index: number } | null>(null)
   const [ignorePickerOpen, setIgnorePickerOpen] = useState(false)
-  const projectForm = useFormGuard(true, onClose, pickerTarget === null && !ignorePickerOpen && !saving)
+  const [sharedPickerOpen, setSharedPickerOpen] = useState(false)
+  const projectForm = useFormGuard(true, onClose, pickerTarget === null && !ignorePickerOpen && !sharedPickerOpen && !saving)
 
   const applyPreset = (type: 'binary' | 'frontend' | 'script' | 'docker' | 'legacy') => {
     const p = PRESETS[type]
@@ -160,6 +163,7 @@ export function ServiceEditorModal({
       const payload = {
         ...form,
         ignore_patterns: (form.ignore_patterns || []).map((s) => s.trim()).filter(Boolean),
+        shared_paths: normalizeSharedPaths(form.shared_paths || []),
       }
       let saved: Project
       if (mode === 'create') {
@@ -368,6 +372,15 @@ export function ServiceEditorModal({
                 onChange={(next) => setForm({ ...form, ignore_patterns: next })}
                 localDir={form.local_dir || ''}
                 onPickerOpenChange={setIgnorePickerOpen}
+                onNotify={onNotify}
+              />
+
+              <SharedPathsEditor
+                title="服务默认初始化与受保护配置规则（所有部署实例默认继承）"
+                value={form.shared_paths || []}
+                onChange={(next) => setForm({ ...form, shared_paths: next })}
+                localDir={form.local_dir || ''}
+                onPickerOpenChange={setSharedPickerOpen}
                 onNotify={onNotify}
               />
             </>

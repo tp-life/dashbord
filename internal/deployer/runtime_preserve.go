@@ -11,7 +11,9 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
@@ -57,7 +59,7 @@ func isRegenerableRuntimeSegment(seg string) bool {
 	}
 }
 
-func shouldSkipRuntimePreserve(relPath string, sharedDirs []string, configFiles []store.ConfigFile) bool {
+func shouldSkipRuntimePreserve(relPath string, sharedRules []store.SharedPathRule, configFiles []store.ConfigFile) bool {
 	clean := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")), "/")
 	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return true
@@ -76,30 +78,208 @@ func shouldSkipRuntimePreserve(relPath string, sharedDirs []string, configFiles 
 			return true
 		}
 	}
-	for _, sd := range store.NormalizeSharedDirs(sharedDirs) {
-		if clean == sd || strings.HasPrefix(clean, sd+"/") {
+	for _, sr := range sharedRules {
+		if clean == sr.Path || strings.HasPrefix(clean, sr.Path+"/") {
 			return true
 		}
 	}
 	return false
 }
 
+// SharedTargetState summarizes the live state of EffectiveSharedPaths on the target machine.
+type SharedTargetState struct {
+	Initialized map[string]bool   // true if shared/<path> (or legacy current/<path>) already exists on target
+	IsDir       map[string]bool   // true if target entry is a directory
+	FileSHA256  map[string]string // lowercase sha256 when target entry is a regular file <= 16 MiB
+	FileSize    map[string]int64  // byte size when target entry is a regular file
+	HasBackup   map[string]bool   // true if shared/<path>.bak exists on target
+}
+
+func newSharedTargetState() *SharedTargetState {
+	return &SharedTargetState{
+		Initialized: make(map[string]bool),
+		IsDir:       make(map[string]bool),
+		FileSHA256:  make(map[string]string),
+		FileSize:    make(map[string]int64),
+		HasBackup:   make(map[string]bool),
+	}
+}
+
+const maxConfigHashBytes = 16 << 20 // 16 MiB cap for automatic config SHA-256 comparison
+
+// ProbeTargetSharedState inspects <depDir>/shared/<path> (with fallback to <depDir>/current/<path>)
+// in a single target round-trip so Deploy can skip packing already-initialized paths and the UI can
+// display initialization / config diff status.
+func ProbeTargetSharedState(client sshkit.Target, dep *store.Deployment, rules []store.SharedPathRule) *SharedTargetState {
+	st := newSharedTargetState()
+	if client == nil || dep == nil || len(rules) == 0 {
+		return st
+	}
+	depDir := dep.EffectiveRemoteDir()
+	norm := store.NormalizeSharedPaths(rules)
+	if len(norm) == 0 {
+		return st
+	}
+
+	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
+		for _, r := range norm {
+			sharedP := filepath.FromSlash(path.Join(depDir, "shared", r.Path))
+			bakP := sharedP + ".bak"
+			if _, err := os.Lstat(bakP); err == nil {
+				st.HasBackup[r.Path] = true
+			}
+			info, err := os.Stat(sharedP)
+			if err != nil {
+				// Check legacy unmigrated path inside current/
+				curP := filepath.FromSlash(path.Join(depDir, "current", r.Path))
+				info, err = os.Stat(curP)
+				sharedP = curP
+			}
+			if err != nil {
+				continue
+			}
+			st.Initialized[r.Path] = true
+			if info.IsDir() {
+				st.IsDir[r.Path] = true
+			} else if info.Mode().IsRegular() {
+				st.FileSize[r.Path] = info.Size()
+				if info.Size() <= maxConfigHashBytes {
+					if h, hErr := fileSHA256(sharedP); hErr == nil {
+						st.FileSHA256[r.Path] = strings.ToLower(h)
+					}
+				}
+			}
+		}
+		return st
+	}
+
+	var sb strings.Builder
+	sb.WriteString(`sha_file() {
+  f="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$f" 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$f" 2>/dev/null | awk '{print $1}'
+  fi
+}
+`)
+	for _, r := range norm {
+		sharedP := path.Join(depDir, "shared", r.Path)
+		curP := path.Join(depDir, "current", r.Path)
+		bakP := sharedP + ".bak"
+		qKey := sshkit.ShellQuote(r.Path)
+		qShared := sshkit.ShellQuote(sharedP)
+		qCur := sshkit.ShellQuote(curP)
+		qBak := sshkit.ShellQuote(bakP)
+		sb.WriteString(fmt.Sprintf(`bak=0
+[ -e %s ] && bak=1
+target=""
+if [ -e %s ]; then target=%s; elif [ -e %s ]; then target=%s; fi
+if [ -z "$target" ]; then
+  printf '__DASHBORD_SSTAT__=%%s\tnone\t0\t\t%%s\n' %s "$bak"
+elif [ -d "$target" ]; then
+  printf '__DASHBORD_SSTAT__=%%s\tdir\t0\t\t%%s\n' %s "$bak"
+elif [ -f "$target" ]; then
+  sz=$(wc -c < "$target" 2>/dev/null | tr -d ' ' || echo 0)
+  sh=""
+  if [ "${sz:-0}" -le %d ] 2>/dev/null; then sh=$(sha_file "$target"); fi
+  printf '__DASHBORD_SSTAT__=%%s\tfile\t%%s\t%%s\t%%s\n' %s "${sz:-0}" "$sh" "$bak"
+fi
+`, qBak, qShared, qShared, qCur, qCur, qKey, qKey, maxConfigHashBytes, qKey))
+	}
+
+	out, err := runDirScript(client, depDir, sb.String())
+	if err != nil {
+		return st
+	}
+	for _, line := range strings.Split(out, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "__DASHBORD_SSTAT__=")
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rest, "\t")
+		if len(parts) < 5 {
+			continue
+		}
+		relP, kind, szStr, shaStr, bakStr := parts[0], parts[1], parts[2], parts[3], parts[4]
+		if bakStr == "1" {
+			st.HasBackup[relP] = true
+		}
+		switch kind {
+		case "dir":
+			st.Initialized[relP] = true
+			st.IsDir[relP] = true
+		case "file":
+			st.Initialized[relP] = true
+			sz, _ := strconv.ParseInt(strings.TrimSpace(szStr), 10, 64)
+			st.FileSize[relP] = sz
+			if shaStr != "" {
+				st.FileSHA256[relP] = strings.ToLower(strings.TrimSpace(shaStr))
+			}
+		}
+	}
+	return st
+}
+
+// ComputePrePackExtraIgnores returns relative paths in rules that are ALREADY initialized on target
+// and should be skipped during local archive packing (saving compression CPU & upload bandwidth).
+func ComputePrePackExtraIgnores(rules []store.SharedPathRule, state *SharedTargetState, opts DeployOptions) []string {
+	if state == nil || len(rules) == 0 {
+		return nil
+	}
+	overrideSet := toCleanPathSet(opts.OverrideConfigs)
+	fillSet := toCleanPathSet(opts.FillMissingPaths)
+	reinitSet := toCleanPathSet(opts.ReinitPaths)
+
+	var extra []string
+	for _, r := range store.NormalizeSharedPaths(rules) {
+		if !state.Initialized[r.Path] {
+			continue // First deploy: must pack & upload from local!
+		}
+		if reinitSet[r.Path] {
+			continue
+		}
+		if r.Mode == store.SharedModeProtectedConfig {
+			if overrideSet[r.Path] {
+				continue // User explicitly opted in to overwrite this config file on this deploy
+			}
+			extra = append(extra, r.Path)
+		} else {
+			if fillSet[r.Path] {
+				continue // User requested filling missing seed files from local
+			}
+			extra = append(extra, r.Path)
+		}
+	}
+	return extra
+}
+
+func toCleanPathSet(items []string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, raw := range items {
+		s := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+		for strings.HasPrefix(s, "./") {
+			s = strings.TrimPrefix(s, "./")
+		}
+		s = strings.Trim(s, "/")
+		if s == "" {
+			continue
+		}
+		c := path.Clean(s)
+		if c != "" && c != "." && c != ".." && !strings.HasPrefix(c, "../") {
+			m[c] = true
+		}
+	}
+	return m
+}
+
 // preserveRuntimeFiles inspects <depDir>/current before switching `current` to targetReleaseDir and
 // carries forward files generated or modified at runtime (e.g. uploads/, SQLite databases, runtime state)
 // so re-deployments, rollbacks, and old-release pruning never delete or overwrite runtime user data.
-//
-// Classification rules for each regular file `rel` inside <depDir>/current:
-//  1. When prevManifest (current/.manifest.json) is non-empty:
-//     - `!inPrev`: file was NOT part of the previous build artifact -> created at runtime -> preserve!
-//     - `inPrev` and (`!inNext` or `sha256(next) == sha256(prev)`): if live file hash on target differs
-//     from `sha256(prev)`, the running service modified this file at runtime -> preserve!
-//     (Untouched old build files with `liveHash == prevHash` that were removed in `next` are NOT copied,
-//     so deleted code/static assets are cleanly garbage-collected.)
-//  2. When prevManifest is empty (legacy directory without .manifest.json):
-//     - `!inNext`: preserve any pre-existing file not present in the new build manifest.
 func (e *Engine) preserveRuntimeFiles(
 	ctx context.Context,
 	client sshkit.Target,
+	proj *store.Project,
 	dep *store.Deployment,
 	prevManifest map[string]string,
 	nextManifest map[string]string,
@@ -109,15 +289,17 @@ func (e *Engine) preserveRuntimeFiles(
 	if dep == nil || dep.ProcessMode == "legacy" {
 		return nil
 	}
+	rules := store.EffectiveSharedPaths(proj, dep)
 	depDir := dep.EffectiveRemoteDir()
 	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
-		return preserveRuntimeFilesLocal(dep, prevManifest, nextManifest, targetReleaseDir, emit)
+		return preserveRuntimeFilesLocal(dep, rules, prevManifest, nextManifest, targetReleaseDir, emit)
 	}
-	return preserveRuntimeFilesRemote(ctx, client, dep, prevManifest, nextManifest, targetReleaseDir, emit)
+	return preserveRuntimeFilesRemote(ctx, client, dep, rules, prevManifest, nextManifest, targetReleaseDir, emit)
 }
 
 func preserveRuntimeFilesLocal(
 	dep *store.Deployment,
+	sharedRules []store.SharedPathRule,
 	prevManifest map[string]string,
 	nextManifest map[string]string,
 	targetReleaseDir string,
@@ -143,7 +325,6 @@ func preserveRuntimeFilesLocal(
 		return nil
 	}
 
-	normShared := store.NormalizeSharedDirs(dep.SharedDirs)
 	preserved := make([]string, 0)
 
 	walkErr := filepath.WalkDir(resolvedCur, func(fullPath string, d os.DirEntry, wErr error) error {
@@ -159,18 +340,17 @@ func preserveRuntimeFilesLocal(
 			if isRegenerableRuntimeSegment(d.Name()) {
 				return filepath.SkipDir
 			}
-			for _, sd := range normShared {
-				if relSlash == sd || strings.HasPrefix(relSlash, sd+"/") {
+			for _, sr := range sharedRules {
+				if relSlash == sr.Path || strings.HasPrefix(relSlash, sr.Path+"/") {
 					return filepath.SkipDir
 				}
 			}
 			return nil
 		}
-		// Never follow symlinks inside current/ (shared config/dir symlinks are re-created by syncSharedConfigs)
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if shouldSkipRuntimePreserve(relSlash, normShared, dep.ConfigFiles) {
+		if shouldSkipRuntimePreserve(relSlash, sharedRules, dep.ConfigFiles) {
 			return nil
 		}
 
@@ -242,6 +422,7 @@ func preserveRuntimeFilesRemote(
 	ctx context.Context,
 	client sshkit.Target,
 	dep *store.Deployment,
+	sharedRules []store.SharedPathRule,
 	prevManifest map[string]string,
 	nextManifest map[string]string,
 	targetReleaseDir string,
@@ -268,7 +449,6 @@ find . \( -name .git -o -name node_modules -o -name .venv -o -name venv -o -name
 		return nil
 	}
 
-	normShared := store.NormalizeSharedDirs(dep.SharedDirs)
 	preserveSet := make(map[string]bool)
 	hashCandidates := make([]string, 0)
 
@@ -279,7 +459,7 @@ find . \( -name .git -o -name node_modules -o -name .venv -o -name venv -o -name
 		}
 		rawRel = strings.TrimPrefix(rawRel, "./")
 		cleanRel := strings.TrimPrefix(path.Clean("/"+rawRel), "/")
-		if shouldSkipRuntimePreserve(cleanRel, normShared, dep.ConfigFiles) {
+		if shouldSkipRuntimePreserve(cleanRel, sharedRules, dep.ConfigFiles) {
 			continue
 		}
 		prevFP, inPrev := prevManifest[cleanRel]
@@ -412,7 +592,6 @@ func writeTempNULList(items []string) (string, error) {
 	return name, nil
 }
 
-// parseSHALine parses `<hex_sha256>  <path>` or `<hex_sha256> *<path>` (including GNU coreutils leading `\` escaped lines).
 func parseSHALine(line string) (hash, filePath string) {
 	escaped := false
 	if strings.HasPrefix(line, `\`) {
@@ -441,10 +620,12 @@ func parseSHALine(line string) (hash, filePath string) {
 	return strings.ToLower(hash), filePath
 }
 
-// syncSharedDirs mounts persistent directories configured in dep.SharedDirs under <depDir>/shared/<dir>
-// and symlinks them into the target release directory (or current release on config_sync).
-// Existing real directories in current/<dir> or initial seed files in releases/<ver>/<dir> are merged
-// into shared/<dir> without overwriting or deleting any existing runtime files.
+type SharedSyncOptions struct {
+	OverrideConfigs []string
+	ReinitPaths     []string
+}
+
+// syncSharedDirs preserves compatibility with callers testing dep.SharedDirs directly.
 func (e *Engine) syncSharedDirs(
 	client sshkit.Target,
 	dep *store.Deployment,
@@ -452,30 +633,241 @@ func (e *Engine) syncSharedDirs(
 	hasReleaseDir bool,
 	emit func(stage, format string, args ...any),
 ) error {
+	return e.syncSharedPaths(client, nil, dep, relVersion, hasReleaseDir, SharedSyncOptions{}, emit)
+}
+
+// syncSharedPaths manages both `seed_once` (initial data files/directories) and `protected_config`
+// (config files uploaded on first deploy, preserved thereafter unless explicitly overridden with `.bak` backup)
+// inside <depDir>/shared/<path> and symlinks them into the active release directory.
+func (e *Engine) syncSharedPaths(
+	client sshkit.Target,
+	proj *store.Project,
+	dep *store.Deployment,
+	relVersion string,
+	hasReleaseDir bool,
+	opts SharedSyncOptions,
+	emit func(stage, format string, args ...any),
+) error {
 	if dep == nil || dep.ProcessMode == "legacy" {
 		return nil
 	}
-	sharedDirs := store.NormalizeSharedDirs(dep.SharedDirs)
-	if len(sharedDirs) == 0 {
+	rules := store.EffectiveSharedPaths(proj, dep)
+	if len(rules) == 0 {
 		return nil
 	}
 
+	overrideSet := toCleanPathSet(opts.OverrideConfigs)
+	reinitSet := toCleanPathSet(opts.ReinitPaths)
 	depDir := dep.EffectiveRemoteDir()
-	labels := make([]string, 0, len(sharedDirs))
-	for _, sd := range sharedDirs {
-		labels = append(labels, "shared/"+sd)
-	}
 
 	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
-		if err := syncSharedDirsLocal(depDir, sharedDirs, relVersion, hasReleaseDir); err != nil {
+		logs, err := syncSharedPathsLocal(depDir, rules, relVersion, hasReleaseDir, overrideSet, reinitSet)
+		if err != nil {
 			return err
 		}
 		if emit != nil {
-			emit("config", "已挂载持久化数据目录（重发版不覆盖、不删除）: %s", strings.Join(labels, ", "))
+			for _, msg := range logs {
+				emit("config", "%s", msg)
+			}
 		}
 		return nil
 	}
 
+	return syncSharedPathsRemote(client, depDir, rules, relVersion, hasReleaseDir, overrideSet, reinitSet, emit)
+}
+
+func syncSharedPathsLocal(
+	depDir string,
+	rules []store.SharedPathRule,
+	relVersion string,
+	hasReleaseDir bool,
+	overrideSet map[string]bool,
+	reinitSet map[string]bool,
+) ([]string, error) {
+	var resolvedCur string
+	if c, err := filepath.EvalSymlinks(filepath.FromSlash(path.Join(depDir, "current"))); err == nil {
+		if st, sErr := os.Stat(c); sErr == nil && st.IsDir() {
+			resolvedCur = c
+		}
+	}
+
+	stamp := time.Now().Format("20060102-150405")
+	var logs []string
+	var mountedLabels []string
+
+	for _, rule := range rules {
+		relPath := rule.Path
+		sharedPath := filepath.FromSlash(path.Join(depDir, "shared", relPath))
+		forceOverwrite := reinitSet[relPath] || (rule.Mode == store.SharedModeProtectedConfig && overrideSet[relPath])
+
+		var curTarget string
+		if resolvedCur != "" {
+			curTarget = filepath.Join(resolvedCur, filepath.FromSlash(relPath))
+		}
+
+		var relRoot, relTarget string
+		canLinkRelease := false
+		if relVersion != "" {
+			relRoot = filepath.FromSlash(path.Join(depDir, "releases", relVersion))
+			if hasReleaseDir {
+				canLinkRelease = true
+			} else if st, err := os.Stat(relRoot); err == nil && st.IsDir() {
+				canLinkRelease = true
+			}
+			if canLinkRelease {
+				relTarget = filepath.Join(relRoot, filepath.FromSlash(relPath))
+			}
+		}
+
+		// Determine whether this rule manages a regular file or a directory
+		kind := detectLocalSharedKind(sharedPath, curTarget, relTarget, rule)
+		if kind == "skip" {
+			continue
+		}
+
+		if kind == "file" {
+			if err := os.MkdirAll(filepath.Dir(sharedPath), 0o755); err != nil {
+				return nil, err
+			}
+			sharedExists := false
+			if st, err := os.Lstat(sharedPath); err == nil && st.Mode().IsRegular() {
+				sharedExists = true
+			}
+			// 1. Seamless migration from unmigrated real file in current/<relPath>
+			if !sharedExists && curTarget != "" {
+				if cst, err := os.Lstat(curTarget); err == nil && cst.Mode().IsRegular() {
+					if err := copyFileLocal(curTarget, sharedPath); err != nil {
+						return nil, err
+					}
+					sharedExists = true
+				}
+			}
+			// 2. Seed on first deploy OR overwrite when explicitly requested (with .bak backup)
+			if relTarget != "" {
+				if rst, err := os.Lstat(relTarget); err == nil && rst.Mode().IsRegular() {
+					if !sharedExists {
+						if err := copyFileLocal(relTarget, sharedPath); err != nil {
+							return nil, err
+						}
+						sharedExists = true
+						logs = append(logs, fmt.Sprintf("首次初始化文件已落盘至 shared/%s", relPath))
+					} else if forceOverwrite {
+						_ = copyFileLocal(sharedPath, sharedPath+".bak")
+						_ = copyFileLocal(sharedPath, sharedPath+".bak-"+stamp)
+						if err := copyFileLocal(relTarget, sharedPath); err != nil {
+							return nil, err
+						}
+						logs = append(logs, fmt.Sprintf("已备份 shared/%s.bak 并更新远端文件 shared/%s", relPath, relPath))
+					}
+				}
+			}
+			if sharedExists && canLinkRelease && relTarget != "" {
+				_ = os.RemoveAll(relTarget)
+				if err := os.MkdirAll(filepath.Dir(relTarget), 0o755); err != nil {
+					return nil, err
+				}
+				if err := os.Symlink(sharedPath, relTarget); err != nil {
+					return nil, fmt.Errorf("软链共享文件 %s -> %s 失败: %w", relTarget, sharedPath, err)
+				}
+				mountedLabels = append(mountedLabels, "shared/"+relPath)
+			}
+			continue
+		}
+
+		// Directory handling
+		sharedDirExists := false
+		if st, err := os.Stat(sharedPath); err == nil && st.IsDir() {
+			sharedDirExists = true
+		}
+
+		if sharedDirExists && forceOverwrite && relTarget != "" {
+			if rst, err := os.Lstat(relTarget); err == nil && rst.Mode()&os.ModeSymlink == 0 && rst.IsDir() {
+				bakDir := sharedPath + ".bak"
+				_ = os.RemoveAll(bakDir)
+				_ = os.Rename(sharedPath, bakDir)
+				sharedDirExists = false
+				logs = append(logs, fmt.Sprintf("已备份原目录至 shared/%s.bak 并重新初始化 shared/%s", relPath, relPath))
+			}
+		}
+
+		if err := os.MkdirAll(sharedPath, 0o755); err != nil {
+			return nil, fmt.Errorf("创建共享目录 %s 失败: %w", sharedPath, err)
+		}
+
+		if curTarget != "" {
+			if err := copyDirNoClobberLocal(curTarget, sharedPath); err != nil {
+				return nil, err
+			}
+		}
+
+		if canLinkRelease && relTarget != "" {
+			if lstat, err := os.Lstat(relTarget); err == nil {
+				if lstat.Mode()&os.ModeSymlink == 0 && lstat.IsDir() {
+					if err := copyDirNoClobberLocal(relTarget, sharedPath); err != nil {
+						return nil, err
+					}
+				}
+				if err := os.RemoveAll(relTarget); err != nil {
+					return nil, fmt.Errorf("清理版本内目录 %s 失败: %w", relTarget, err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(relTarget), 0o755); err != nil {
+				return nil, err
+			}
+			if err := os.Symlink(sharedPath, relTarget); err != nil {
+				return nil, fmt.Errorf("软链共享目录 %s -> %s 失败: %w", relTarget, sharedPath, err)
+			}
+		}
+		mountedLabels = append(mountedLabels, "shared/"+relPath)
+	}
+
+	if len(mountedLabels) > 0 {
+		logs = append(logs, "已挂载持久化共享路径（重发版默认保护不覆盖）: "+strings.Join(mountedLabels, ", "))
+	}
+	return logs, nil
+}
+
+func detectLocalSharedKind(sharedPath, curTarget, relTarget string, rule store.SharedPathRule) string {
+	for _, cand := range []string{relTarget, sharedPath, curTarget} {
+		if cand == "" {
+			continue
+		}
+		if st, err := os.Lstat(cand); err == nil && st.Mode()&os.ModeSymlink == 0 {
+			if st.IsDir() {
+				return "dir"
+			}
+			if st.Mode().IsRegular() {
+				return "file"
+			}
+		}
+	}
+	if st, err := os.Stat(sharedPath); err == nil {
+		if st.IsDir() {
+			return "dir"
+		}
+		if st.Mode().IsRegular() {
+			return "file"
+		}
+	}
+	// Neither local archive nor remote shared/ has this entry yet:
+	// create an empty directory only for directory-like seed_once rules (e.g. "uploads", "public/uploads").
+	if rule.Mode == store.SharedModeProtectedConfig || store.GuessSharedPathMode(rule.Path) == store.SharedModeProtectedConfig || path.Ext(rule.Path) != "" {
+		return "skip"
+	}
+	return "dir"
+}
+
+func syncSharedPathsRemote(
+	client sshkit.Target,
+	depDir string,
+	rules []store.SharedPathRule,
+	relVersion string,
+	hasReleaseDir bool,
+	overrideSet map[string]bool,
+	reinitSet map[string]bool,
+	emit func(stage, format string, args ...any),
+) error {
+	stamp := time.Now().Format("20060102-150405")
 	var sb strings.Builder
 	sb.WriteString(`set -e
 copy_dir_noclobber() {
@@ -496,98 +888,121 @@ if [ -d ` + sshkit.ShellQuote(path.Join(depDir, "current")) + ` ]; then
 fi
 `)
 
-	for _, relDir := range sharedDirs {
-		sharedPath := path.Join(depDir, "shared", relDir)
+	mountedLabels := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		relPath := rule.Path
+		sharedPath := path.Join(depDir, "shared", relPath)
+		forceOverwrite := reinitSet[relPath] || (rule.Mode == store.SharedModeProtectedConfig && overrideSet[relPath])
+		defaultEmptyDir := !(rule.Mode == store.SharedModeProtectedConfig || store.GuessSharedPathMode(relPath) == store.SharedModeProtectedConfig || path.Ext(relPath) != "")
+
 		qShared := sshkit.ShellQuote(sharedPath)
-		qRelSub := sshkit.ShellQuote(relDir)
+		qSharedParent := sshkit.ShellQuote(path.Dir(sharedPath))
+		qRelSub := sshkit.ShellQuote(relPath)
+		qBak := sshkit.ShellQuote(sharedPath + ".bak")
+		qBakTs := sshkit.ShellQuote(sharedPath + ".bak-" + stamp)
 
-		sb.WriteString(fmt.Sprintf("mkdir -p %s\n", qShared))
-		sb.WriteString(fmt.Sprintf(`if [ -n "$cur_real" ]; then
-  copy_dir_noclobber "$cur_real/"%s %s
-fi
-`, qRelSub, qShared))
-
+		var relRoot, relTarget string
 		if relVersion != "" {
-			relRoot := path.Join(depDir, "releases", relVersion)
-			relTarget := path.Join(relRoot, relDir)
-			qRelRoot := sshkit.ShellQuote(relRoot)
-			qRelTarget := sshkit.ShellQuote(relTarget)
-			qRelParent := sshkit.ShellQuote(path.Dir(relTarget))
-			if hasReleaseDir {
-				sb.WriteString(fmt.Sprintf(`copy_dir_noclobber %s %s
-if [ -L %s ]; then rm -f %s; elif [ -e %s ]; then rm -rf %s; fi
-mkdir -p %s
-ln -s %s %s
-`, qRelTarget, qShared, qRelTarget, qRelTarget, qRelTarget, qRelTarget, qRelParent, qShared, qRelTarget))
-			} else {
-				// config_sync: migrate and symlink inside the active release directory if it exists
-				sb.WriteString(fmt.Sprintf(`if [ -d %s ]; then
-  copy_dir_noclobber %s %s
-  if [ -L %s ]; then rm -f %s; elif [ -e %s ]; then rm -rf %s; fi
-  mkdir -p %s
-  ln -s %s %s
-fi
-`, qRelRoot, qRelTarget, qShared, qRelTarget, qRelTarget, qRelTarget, qRelTarget, qRelParent, qShared, qRelTarget))
-			}
+			relRoot = path.Join(depDir, "releases", relVersion)
+			relTarget = path.Join(relRoot, relPath)
 		}
+		qRelRoot := sshkit.ShellQuote(relRoot)
+		qRelTarget := sshkit.ShellQuote(relTarget)
+		qRelParent := sshkit.ShellQuote(path.Dir(relTarget))
+
+		forceFlag := "0"
+		if forceOverwrite {
+			forceFlag = "1"
+		}
+		emptyDirFlag := "0"
+		if defaultEmptyDir {
+			emptyDirFlag = "1"
+		}
+		hasRelFlag := "0"
+		if hasReleaseDir {
+			hasRelFlag = "1"
+		}
+
+		sb.WriteString(fmt.Sprintf(`
+# --- Rule: %s ---
+shared_p=%s
+rel_root=%s
+rel_t=%s
+force_ov=%s
+empty_dir=%s
+has_rel=%s
+cur_t=""
+[ -n "$cur_real" ] && cur_t="$cur_real/"%s
+
+kind=""
+if [ -n "$rel_t" ] && [ ! -L "$rel_t" ] && [ -f "$rel_t" ]; then kind="file"
+elif [ -n "$rel_t" ] && [ ! -L "$rel_t" ] && [ -d "$rel_t" ]; then kind="dir"
+elif [ -f "$shared_p" ]; then kind="file"
+elif [ -d "$shared_p" ]; then kind="dir"
+elif [ -n "$cur_t" ] && [ ! -L "$cur_t" ] && [ -f "$cur_t" ]; then kind="file"
+elif [ -n "$cur_t" ] && [ ! -L "$cur_t" ] && [ -d "$cur_t" ]; then kind="dir"
+elif [ "$empty_dir" = "1" ]; then kind="dir"
+fi
+
+can_link=0
+if [ -n "$rel_root" ]; then
+  if [ "$has_rel" = "1" ] || [ -d "$rel_root" ]; then can_link=1; fi
+fi
+
+if [ "$kind" = "file" ]; then
+  mkdir -p %s
+  if [ ! -f "$shared_p" ] && [ -n "$cur_t" ] && [ ! -L "$cur_t" ] && [ -f "$cur_t" ]; then
+    cp -p "$cur_t" "$shared_p"
+  fi
+  if [ -n "$rel_t" ] && [ ! -L "$rel_t" ] && [ -f "$rel_t" ]; then
+    if [ ! -f "$shared_p" ]; then
+      cp -p "$rel_t" "$shared_p"
+      printf '__DASHBORD_SLOG__=首次初始化文件已落盘至 shared/%%s\n' %s
+    elif [ "$force_ov" = "1" ]; then
+      cp -p "$shared_p" %s 2>/dev/null || true
+      cp -p "$shared_p" %s 2>/dev/null || true
+      cp -p "$rel_t" "$shared_p"
+      printf '__DASHBORD_SLOG__=已备份 shared/%%s.bak 并覆盖更新远端文件 shared/%%s\n' %s %s
+    fi
+  fi
+  if [ -f "$shared_p" ] && [ "$can_link" = "1" ]; then
+    if [ -L "$rel_t" ]; then rm -f "$rel_t"; elif [ -e "$rel_t" ]; then rm -rf "$rel_t"; fi
+    mkdir -p %s
+    ln -s "$shared_p" "$rel_t"
+  fi
+elif [ "$kind" = "dir" ]; then
+  if [ -d "$shared_p" ] && [ "$force_ov" = "1" ] && [ -n "$rel_t" ] && [ ! -L "$rel_t" ] && [ -d "$rel_t" ]; then
+    rm -rf %s
+    mv "$shared_p" %s
+    printf '__DASHBORD_SLOG__=已备份原目录至 shared/%%s.bak 并重新初始化 shared/%%s\n' %s %s
+  fi
+  mkdir -p "$shared_p"
+  if [ -n "$cur_t" ]; then copy_dir_noclobber "$cur_t" "$shared_p"; fi
+  if [ "$can_link" = "1" ]; then
+    copy_dir_noclobber "$rel_t" "$shared_p"
+    if [ -L "$rel_t" ]; then rm -f "$rel_t"; elif [ -e "$rel_t" ]; then rm -rf "$rel_t"; fi
+    mkdir -p %s
+    ln -s "$shared_p" "$rel_t"
+  fi
+fi
+`, relPath, qShared, qRelRoot, qRelTarget, forceFlag, emptyDirFlag, hasRelFlag, qRelSub,
+			qSharedParent, qRelSub, qBak, qBakTs, qRelSub, qRelSub, qRelParent,
+			qBak, qBak, qRelSub, qRelSub, qRelParent))
+		mountedLabels = append(mountedLabels, "shared/"+relPath)
 	}
 
-	if out, err := runDirScript(client, depDir, sb.String()); err != nil {
-		return fmt.Errorf("挂载持久化共享目录失败: %w (%s)", err, strings.TrimSpace(out))
+	out, err := runDirScript(client, depDir, sb.String())
+	if err != nil {
+		return fmt.Errorf("同步持久化与配置路径失败: %w (%s)", err, strings.TrimSpace(out))
 	}
 	if emit != nil {
-		emit("config", "已挂载持久化数据目录（重发版不覆盖、不删除）: %s", strings.Join(labels, ", "))
-	}
-	return nil
-}
-
-func syncSharedDirsLocal(depDir string, sharedDirs []string, relVersion string, hasReleaseDir bool) error {
-	var resolvedCur string
-	if c, err := filepath.EvalSymlinks(filepath.FromSlash(path.Join(depDir, "current"))); err == nil {
-		if st, sErr := os.Stat(c); sErr == nil && st.IsDir() {
-			resolvedCur = c
-		}
-	}
-
-	for _, relDir := range sharedDirs {
-		sharedPath := filepath.FromSlash(path.Join(depDir, "shared", relDir))
-		if err := os.MkdirAll(sharedPath, 0o755); err != nil {
-			return fmt.Errorf("创建共享目录 %s 失败: %w", sharedPath, err)
-		}
-
-		// 1. Migrate existing real directory from current/<relDir> without overwriting shared files
-		if resolvedCur != "" {
-			curTarget := filepath.Join(resolvedCur, filepath.FromSlash(relDir))
-			if err := copyDirNoClobberLocal(curTarget, sharedPath); err != nil {
-				return err
+		for _, line := range strings.Split(out, "\n") {
+			if msg, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "__DASHBORD_SLOG__="); ok && strings.TrimSpace(msg) != "" {
+				emit("config", "%s", msg)
 			}
 		}
-
-		// 2. Seed missing files from releases/<relVersion>/<relDir> and replace with symlink
-		if relVersion != "" {
-			relRoot := filepath.FromSlash(path.Join(depDir, "releases", relVersion))
-			if !hasReleaseDir {
-				if st, err := os.Stat(relRoot); err != nil || !st.IsDir() {
-					continue
-				}
-			}
-			relTarget := filepath.Join(relRoot, filepath.FromSlash(relDir))
-			if lstat, err := os.Lstat(relTarget); err == nil {
-				if lstat.Mode()&os.ModeSymlink == 0 && lstat.IsDir() {
-					if err := copyDirNoClobberLocal(relTarget, sharedPath); err != nil {
-						return err
-					}
-				}
-				if err := os.RemoveAll(relTarget); err != nil {
-					return fmt.Errorf("清理版本内目录 %s 失败: %w", relTarget, err)
-				}
-			}
-			if err := os.MkdirAll(filepath.Dir(relTarget), 0o755); err != nil {
-				return err
-			}
-			if err := os.Symlink(sharedPath, relTarget); err != nil {
-				return fmt.Errorf("软链共享目录 %s -> %s 失败: %w", relTarget, sharedPath, err)
-			}
+		if len(mountedLabels) > 0 {
+			emit("config", "已挂载持久化共享路径（重发版默认保护不覆盖）: %s", strings.Join(mountedLabels, ", "))
 		}
 	}
 	return nil
@@ -614,7 +1029,7 @@ func copyDirNoClobberLocal(srcDir, dstDir string) error {
 			return nil
 		}
 		if _, existsErr := os.Lstat(target); existsErr == nil {
-			return nil // Do not overwrite existing persistent file
+			return nil
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err

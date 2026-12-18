@@ -359,6 +359,44 @@ export interface ArtifactMapping {
   executable: boolean
 }
 
+export type SharedPathMode = 'seed_once' | 'protected_config'
+
+export interface SharedPathRule {
+  path: string
+  mode: SharedPathMode
+}
+
+export interface SharedPathStatusItem {
+  path: string
+  mode: SharedPathMode
+  from_project: boolean
+  from_deployment: boolean
+  initialized: boolean
+  is_dir: boolean
+  has_backup: boolean
+  local_exists: boolean
+  local_is_dir: boolean
+  local_size: number
+  local_sha256?: string
+  remote_size: number
+  remote_sha256?: string
+  status: 'uninitialized' | 'synced' | 'modified' | 'remote_only' | 'initialized_dir'
+}
+
+export interface SharedDiffResult {
+  path: string
+  mode: SharedPathMode
+  local_exists: boolean
+  remote_exists: boolean
+  has_backup: boolean
+  is_binary: boolean
+  local_content: string
+  remote_content: string
+  local_sha256: string
+  remote_sha256: string
+  remote_path: string
+}
+
 export interface Project {
   id: string
   name: string
@@ -369,6 +407,7 @@ export interface Project {
   build_command: string
   artifact_mappings: ArtifactMapping[]
   ignore_patterns: string[]
+  shared_paths?: SharedPathRule[]
   default_remote_dir: string
   default_exec_start: string
   post_extract_cmd: string
@@ -467,6 +506,7 @@ export interface Deployment {
   env_vars: EnvVar[]
   config_files: ConfigFile[]
   shared_dirs?: string[]
+  shared_paths?: SharedPathRule[]
   docker_config: DockerConfig
   legacy_check_cmd: string
   legacy_start_cmd: string

@@ -164,13 +164,16 @@ type LogEvent struct {
 }
 
 type DeployOptions struct {
-	ArtifactID   string `json:"artifact_id"`   // Deploy from existing local archived artifact
-	BuildNow     bool   `json:"build_now"`     // Run local build/pack + archive before deploying
-	SkipBuild    bool   `json:"skip_build"`    // Skip running project.BuildCommand and directly sync local files/folders
-	Incremental  bool   `json:"incremental"`   // Opt-in incremental delta upload (false = full fresh re-upload of all files)
-	OverridePath string `json:"override_path"` // Optional ad-hoc local folder or file to deploy directly without manual compression
-	Notes        string `json:"notes"`
-	Action       string `json:"action"` // deploy | config_sync
+	ArtifactID       string   `json:"artifact_id"`        // Deploy from existing local archived artifact
+	BuildNow         bool     `json:"build_now"`          // Run local build/pack + archive before deploying
+	SkipBuild        bool     `json:"skip_build"`         // Skip running project.BuildCommand and directly sync local files/folders
+	Incremental      bool     `json:"incremental"`        // Incremental delta upload
+	OverridePath     string   `json:"override_path"`      // Optional ad-hoc local folder or file to deploy directly without manual compression
+	OverrideConfigs  []string `json:"override_configs"`   // Protected config paths explicitly selected to overwrite remote (auto .bak)
+	FillMissingPaths []string `json:"fill_missing_paths"` // Seed-once paths whose missing files should be replenished from local
+	ReinitPaths      []string `json:"reinit_paths"`       // Seed-once paths explicitly confirmed for .bak backup + re-initialization
+	Notes            string   `json:"notes"`
+	Action           string   `json:"action"` // deploy | config_sync
 }
 
 type BuildOptions struct {
@@ -178,6 +181,7 @@ type BuildOptions struct {
 	Notes        string
 	SkipBuild    bool
 	OverridePath string
+	ExtraIgnores []string // already-initialized seed_once / protected_config paths skipped before packing
 }
 
 // BuildAndArchive executes the project's local build command (unless skipped or empty), collects files according to
@@ -364,12 +368,19 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		return nil, fmt.Errorf("未配置本地项目目录或文件映射清单")
 	}
 
-	if len(project.IgnorePatterns) > 0 {
-		logf("pack", "正在读取本机文件并自动压缩打包（已排除 %d 条忽略规则：%s）...", len(project.IgnorePatterns), strings.Join(project.IgnorePatterns, ", "))
-	} else {
-		logf("pack", "正在读取本机文件并自动压缩打包（远端会自动解压为普通目录/文件）...")
+	allIgnores := make([]string, 0, len(project.IgnorePatterns)+len(opts.ExtraIgnores))
+	allIgnores = append(allIgnores, project.IgnorePatterns...)
+	allIgnores = append(allIgnores, opts.ExtraIgnores...)
+
+	if len(opts.ExtraIgnores) > 0 {
+		logf("pack", "远端已初始化，本次本地打包自动跳过 %d 项受保护配置/初始化路径: %s", len(opts.ExtraIgnores), strings.Join(opts.ExtraIgnores, ", "))
 	}
-	manifest, fileCount, ignoredCount, err := packMappingsToTarGz(packWorkDir, mappings, project.IgnorePatterns, archivePath)
+	if len(project.IgnorePatterns) > 0 {
+		logf("pack", "正在读取本机文件并快速压缩打包（已排除 %d 条忽略规则：%s）...", len(project.IgnorePatterns), strings.Join(project.IgnorePatterns, ", "))
+	} else {
+		logf("pack", "正在读取本机文件并快速压缩打包（远端会自动解压为普通目录/文件）...")
+	}
+	manifest, fileCount, ignoredCount, err := packMappingsToTarGz(packWorkDir, mappings, allIgnores, archivePath)
 	if err != nil {
 		_ = os.Remove(archivePath)
 		return nil, fmt.Errorf("收集本机文件失败: %w", err)
@@ -566,8 +577,31 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		return rel, err
 	}
 
+	var client sshkit.Target
+	defer func() {
+		if client != nil {
+			_ = client.Close()
+		}
+	}()
+
+	connectTarget := func() (sshkit.Target, error) {
+		if store.IsLocalHostID(dep.HostID) {
+			emit("local", "准备部署到本机目标 (%s -> %s, 托管模式: %s)...", host.OSInfo, depDir, dep.ProcessMode)
+		} else if len(host.JumpChain) > 0 {
+			hops := make([]string, 0, len(host.JumpChain))
+			for _, j := range host.JumpChain {
+				hops = append(hops, j.Name)
+			}
+			emit("ssh", "正在经跳板机 [%s] 连接目标机器 %s (%s@%s:%d)...", strings.Join(hops, " -> "), host.Name, host.Username, host.Host, host.Port)
+		} else {
+			emit("ssh", "正在连接目标机器 %s (%s@%s:%d)...", host.Name, host.Username, host.Host, host.Port)
+		}
+		return sshkit.ConnectTarget(ctx, host, 15*time.Second)
+	}
+
 	// Step 1: Resolve artifact (unless config_sync only, legacy, or docker pure-image mode)
 	var artifact *store.Artifact
+	effectiveRules := store.EffectiveSharedPaths(proj, dep)
 	isDockerImageOnly := dep.ProcessMode == "docker" && (dep.DockerConfig.DeployMode == "image" || (dep.DockerConfig.DeployMode == "" && strings.TrimSpace(dep.DockerConfig.Image) != "" && strings.TrimSpace(proj.LocalDir) == ""))
 	if action != "config_sync" && dep.ProcessMode != "legacy" && !isDockerImageOnly {
 		if opts.ArtifactID != "" && !opts.BuildNow {
@@ -578,11 +612,29 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			relVersion = uniqueReleaseName(artifact.Version)
 			emit("artifact", "选用本地产物库版本: %s (%s)", artifact.Version, formatBytes(artifact.SizeBytes))
 		} else {
+			var extraIgnores []string
+			if len(effectiveRules) > 0 {
+				probeClient, pErr := connectTarget()
+				if pErr != nil {
+					return finishFail(pErr)
+				}
+				targetState := ProbeTargetSharedState(probeClient, dep, effectiveRules)
+				extraIgnores = ComputePrePackExtraIgnores(effectiveRules, targetState, opts)
+				hasBuildCmd := !opts.SkipBuild && strings.TrimSpace(opts.OverridePath) == "" && strings.TrimSpace(proj.BuildCommand) != ""
+				if hasBuildCmd && !probeClient.IsLocal() {
+					// Close before a potentially multi-minute local build so strict NATs never drop an idle SSH socket.
+					_ = probeClient.Close()
+				} else {
+					client = probeClient
+				}
+			}
+
 			artifact, err = e.BuildAndArchiveWithOptions(ctx, proj, BuildOptions{
 				TargetArch:   host.TargetPlatform(),
 				Notes:        opts.Notes,
 				SkipBuild:    opts.SkipBuild,
 				OverridePath: opts.OverridePath,
+				ExtraIgnores: extraIgnores,
 			}, func(stage, msg string) {
 				emit(stage, "%s", msg)
 			})
@@ -600,25 +652,15 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		relVersion = dep.CurrentRelease
 	}
 
-	// Step 2: Connect target (local direct execution or remote SSH)
-	if store.IsLocalHostID(dep.HostID) {
-		emit("local", "准备部署到本机目标 (%s -> %s, 托管模式: %s)...", host.OSInfo, depDir, dep.ProcessMode)
-	} else if len(host.JumpChain) > 0 {
-		hops := make([]string, 0, len(host.JumpChain))
-		for _, j := range host.JumpChain {
-			hops = append(hops, j.Name)
+	// Step 2: Connect target if not already connected during pre-build probe
+	if client == nil {
+		client, err = connectTarget()
+		if err != nil {
+			return finishFail(err)
 		}
-		emit("ssh", "正在经跳板机 [%s] 连接目标机器 %s (%s@%s:%d)...", strings.Join(hops, " -> "), host.Name, host.Username, host.Host, host.Port)
-	} else {
-		emit("ssh", "正在连接目标机器 %s (%s@%s:%d)...", host.Name, host.Username, host.Host, host.Port)
 	}
-	client, err := sshkit.ConnectTarget(ctx, host, 15*time.Second)
-	if err != nil {
-		return finishFail(err)
-	}
-	defer client.Close()
 
-	// Step 3: File transfer + release extraction (full fresh upload by default; incremental when opted in)
+	// Step 3: File transfer + release extraction (SSH stream upload + incremental reuse when enabled)
 	if artifact != nil {
 		if err := e.transferAndExtract(ctx, client, dep, proj, artifact, relVersion, opts.Incremental, emit); err != nil {
 			return finishFail(err)
@@ -631,8 +673,11 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		}
 	}
 
-	// Step 4: Sync merged service-default + per-instance shared/.env and shared config files
-	if err := e.syncSharedConfigs(client, proj, dep, relVersion, artifact != nil, emit); err != nil {
+	// Step 4: Sync merged service-default + per-instance shared/.env, seed_once/protected_config paths, and inline config files
+	if err := e.syncSharedConfigs(client, proj, dep, relVersion, artifact != nil, SharedSyncOptions{
+		OverrideConfigs: opts.OverrideConfigs,
+		ReinitPaths:     opts.ReinitPaths,
+	}, emit); err != nil {
 		return finishFail(err)
 	}
 
@@ -790,8 +835,8 @@ func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *s
 	currentLink := path.Join(depDir, "current")
 	curManifest := readTargetManifest(client, depDir, path.Join(currentLink, ".manifest.json"))
 	targetManifest := readTargetManifest(client, depDir, path.Join(targetDir, ".manifest.json"))
-	_ = e.preserveRuntimeFiles(ctx, client, dep, curManifest, targetManifest, targetDir, emit)
-	_ = e.syncSharedDirs(client, dep, prevRelease, true, nil)
+	_ = e.preserveRuntimeFiles(ctx, client, proj, dep, curManifest, targetManifest, targetDir, emit)
+	_ = e.syncSharedPaths(client, proj, dep, prevRelease, true, SharedSyncOptions{}, nil)
 
 	script := fmt.Sprintf("set -e\n[ -d %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
 	if out, err := runDirScript(client, depDir, script); err != nil {
@@ -888,10 +933,10 @@ fi
 
 	curManifest := readTargetManifest(client, depDir, path.Join(currentLink, ".manifest.json"))
 	targetManifest := readTargetManifest(client, depDir, path.Join(targetDir, ".manifest.json"))
-	if err := e.preserveRuntimeFiles(ctx, client, dep, curManifest, targetManifest, targetDir, emit); err != nil {
+	if err := e.preserveRuntimeFiles(ctx, client, proj, dep, curManifest, targetManifest, targetDir, emit); err != nil {
 		return fail(err)
 	}
-	if err := e.syncSharedDirs(client, dep, targetVersion, true, emit); err != nil {
+	if err := e.syncSharedPaths(client, proj, dep, targetVersion, true, SharedSyncOptions{}, emit); err != nil {
 		return fail(err)
 	}
 
@@ -966,12 +1011,12 @@ func (e *Engine) transferAndExtract(
 	reused := make([]string, 0)
 	changed := make(map[string]bool)
 	uploadLocalPath := artifact.FilePath
-	normShared := store.NormalizeSharedDirs(dep.SharedDirs)
+	effectiveRules := store.EffectiveSharedPaths(proj, dep)
 
-	isInsideSharedDir := func(relPath string) bool {
+	isInsideSharedPath := func(relPath string) bool {
 		clean := strings.TrimPrefix(path.Clean("/"+relPath), "/")
-		for _, sd := range normShared {
-			if clean == sd || strings.HasPrefix(clean, sd+"/") {
+		for _, sr := range effectiveRules {
+			if clean == sr.Path || strings.HasPrefix(clean, sr.Path+"/") {
 				return true
 			}
 		}
@@ -985,7 +1030,7 @@ func (e *Engine) transferAndExtract(
 		// Manifest values encode "<sha256>:<unix_mtime>:<octal_mode>", so content, mtime, or permission changes trigger re-upload.
 		changedNames := make([]string, 0)
 		for relPath, fp := range artifact.Manifest {
-			if oldFP, ok := remoteManifest[relPath]; ok && oldFP == fp && !isInsideSharedDir(relPath) {
+			if oldFP, ok := remoteManifest[relPath]; ok && oldFP == fp && !isInsideSharedPath(relPath) {
 				reused = append(reused, relPath)
 			} else {
 				changed[relPath] = true
@@ -1053,7 +1098,7 @@ func (e *Engine) transferAndExtract(
 		if err := extractTarGzLocal(uploadLocalPath, filepath.FromSlash(releaseDir)); err != nil {
 			return fmt.Errorf("本地解压产物失败: %w", err)
 		}
-		return e.preserveRuntimeFiles(ctx, client, dep, remoteManifest, artifact.Manifest, releaseDir, emit)
+		return e.preserveRuntimeFiles(ctx, client, proj, dep, remoteManifest, artifact.Manifest, releaseDir, emit)
 	}
 
 	stageDir := fmt.Sprintf("/tmp/dashbord-stage-%s", uuid.NewString()[:8])
@@ -1071,7 +1116,7 @@ func (e *Engine) transferAndExtract(
 		if pct >= lastPct+20 || pct == 100 {
 			lastPct = pct
 			if !client.IsLocal() {
-				emit("transfer", "SFTP 上传中: %d%% (%s / %s)", pct, formatBytes(sent), formatBytes(total))
+				emit("transfer", "高速传输部署包: %d%% (%s / %s)", pct, formatBytes(sent), formatBytes(total))
 			}
 		}
 	})
@@ -1122,7 +1167,7 @@ rm -rf %s
 	if out, err := client.RunSudo(extractScript); err != nil {
 		return fmt.Errorf("解压部署包失败: %w (%s)", err, strings.TrimSpace(out))
 	}
-	return e.preserveRuntimeFiles(ctx, client, dep, remoteManifest, artifact.Manifest, releaseDir, emit)
+	return e.preserveRuntimeFiles(ctx, client, proj, dep, remoteManifest, artifact.Manifest, releaseDir, emit)
 }
 
 func copyFileLocal(src, dst string) error {
@@ -1147,7 +1192,7 @@ func copyFileLocal(src, dst string) error {
 	return closeErr
 }
 
-func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *store.Project, dep *store.Deployment, relVersion string, hasReleaseDir bool, emit func(stage, format string, args ...any)) error {
+func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *store.Project, dep *store.Deployment, relVersion string, hasReleaseDir bool, syncOpts SharedSyncOptions, emit func(stage, format string, args ...any)) error {
 	depDir := dep.EffectiveRemoteDir()
 	// Merge service-level default env vars with per-instance overrides
 	mergedEnv := store.MergeEnvVars(proj.DefaultEnvVars, dep.EnvVars)
@@ -1177,13 +1222,13 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *store.Project, de
 		_, _ = runDirScript(client, depDir, fmt.Sprintf("ln -sfn %s %s", sshkit.ShellQuote(envPath), sshkit.ShellQuote(envLink)))
 	}
 
-	// Mount persistent shared directories (e.g. uploads, data, storage) into shared/<dir> before per-file symlinks
-	if err := e.syncSharedDirs(client, dep, relVersion, hasReleaseDir, emit); err != nil {
+	// Mount persistent seed_once & protected_config paths into shared/<path> before inline ConfigFiles
+	if err := e.syncSharedPaths(client, proj, dep, relVersion, hasReleaseDir, syncOpts, emit); err != nil {
 		return err
 	}
-	normShared := store.NormalizeSharedDirs(dep.SharedDirs)
+	effectiveShared := store.EffectiveSharedPaths(proj, dep)
 
-	// Write shared config files and symlink them into the release dir so updates never overwrite machine configs
+	// Write inline per-instance shared config files and symlink them into the release dir
 	for _, cf := range dep.ConfigFiles {
 		relPath := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(cf.Path)), "/")
 		if relPath == "" || relPath == "." {
@@ -1194,14 +1239,14 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *store.Project, de
 		if err := client.WriteRemoteFileSudo(sharedFile, cf.Content, "0644"); err != nil {
 			return err
 		}
-		alreadyCoveredBySharedDir := false
-		for _, sd := range normShared {
-			if relPath == sd || strings.HasPrefix(relPath, sd+"/") {
-				alreadyCoveredBySharedDir = true
+		alreadyCoveredBySharedPath := false
+		for _, sr := range effectiveShared {
+			if relPath == sr.Path || strings.HasPrefix(relPath, sr.Path+"/") {
+				alreadyCoveredBySharedPath = true
 				break
 			}
 		}
-		if !alreadyCoveredBySharedDir && hasReleaseDir && relVersion != "" && dep.ProcessMode != "legacy" {
+		if !alreadyCoveredBySharedPath && hasReleaseDir && relVersion != "" && dep.ProcessMode != "legacy" {
 			targetLink := path.Join(depDir, "releases", relVersion, relPath)
 			linkScript := fmt.Sprintf("set -e\nmkdir -p %s\nln -sfn %s %s\n",
 				sshkit.ShellQuote(path.Dir(targetLink)), sshkit.ShellQuote(sharedFile), sshkit.ShellQuote(targetLink))
@@ -1718,12 +1763,21 @@ func packMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 			if relTarget == "" {
 				relTarget = filepath.Base(src)
 			}
+			if shouldIgnore(relTarget, path.Base(relTarget), false, ignores) {
+				ignoredCount++
+				continue
+			}
 			addOrReplace(packedFileEntry{
 				absPath:   src,
 				relDest:   relTarget,
 				info:      info,
 				forceExec: m.Executable,
 			})
+			continue
+		}
+
+		if targetBase != "" && shouldIgnore(targetBase, path.Base(targetBase), true, ignores) {
+			ignoredCount++
 			continue
 		}
 
@@ -1744,7 +1798,12 @@ func packMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 			if rel == "." {
 				return nil
 			}
-			if shouldIgnore(rel, d.Name(), d.IsDir(), ignores) {
+			relSlash := filepath.ToSlash(rel)
+			destPath := relSlash
+			if targetBase != "" {
+				destPath = path.Join(targetBase, relSlash)
+			}
+			if shouldIgnore(rel, d.Name(), d.IsDir(), ignores) || (targetBase != "" && shouldIgnore(destPath, d.Name(), d.IsDir(), ignores)) {
 				ignoredCount++
 				if d.IsDir() {
 					return filepath.SkipDir
@@ -1767,11 +1826,6 @@ func packMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 			} else if !finfo.Mode().IsRegular() {
 				return nil
 			}
-			relSlash := filepath.ToSlash(rel)
-			destPath := relSlash
-			if targetBase != "" {
-				destPath = path.Join(targetBase, relSlash)
-			}
 			addOrReplace(packedFileEntry{
 				absPath:   p,
 				relDest:   destPath,
@@ -1791,7 +1845,7 @@ func packMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 	}
 	defer outFile.Close()
 
-	gz := gzip.NewWriter(outFile)
+	gz, _ := gzip.NewWriterLevel(outFile, gzip.BestSpeed)
 	defer gz.Close()
 	tw := tar.NewWriter(gz)
 	defer tw.Close()
@@ -1839,7 +1893,7 @@ func BuildDeltaTarGz(fullTarGzPath string, changed map[string]bool, manifest map
 		return "", err
 	}
 	tmpPath := tmpFile.Name()
-	gw := gzip.NewWriter(tmpFile)
+	gw, _ := gzip.NewWriterLevel(tmpFile, gzip.BestSpeed)
 	tw := tar.NewWriter(gw)
 
 	for {

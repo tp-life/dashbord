@@ -27,7 +27,7 @@ import {
 import { api, formatTime, getCaddyFileKey, getCaddyLiveUrl } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { defaultDockerConfig, DockerConfigFields } from '../components/DockerConfigFields'
-import { SharedDirsEditor, normalizeSharedDirs } from '../components/SharedDirsEditor'
+import { SharedPathsEditor, normalizeSharedDirs, normalizeSharedPaths } from '../components/SharedDirsEditor'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { useEscape } from '../../../hooks/useEscape'
 import { useFormGuard } from '../../../hooks/useFormGuard'
@@ -156,11 +156,12 @@ export function DeploymentsPage({
   const [syncStaticCF, setSyncStaticCF] = useState(false)
   const [staticCFProxied, setStaticCFProxied] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [sharedPickerOpen, setSharedPickerOpen] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [historyDep, setHistoryDep] = useState<Deployment | null>(null)
   const [releases, setReleases] = useState<Release[]>([])
 
-  const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving)
+  const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving && !sharedPickerOpen)
   useEscape(Boolean(historyDep), () => setHistoryDep(null))
 
   // Jumped here from another page: clear filters so the instance is listed, then scroll to it.
@@ -317,6 +318,7 @@ export function DeploymentsPage({
       env_vars: [],
       config_files: [],
       shared_dirs: [],
+      shared_paths: [],
       docker_config: p?.default_docker_config ? { ...defaultDockerConfig(), ...p.default_docker_config } : defaultDockerConfig(),
       legacy_check_cmd: '',
       legacy_start_cmd: '',
@@ -367,6 +369,7 @@ export function DeploymentsPage({
       env_vars: (src.env_vars || []).map((kv) => ({ ...kv })),
       config_files: (src.config_files || []).map((cf) => ({ ...cf })),
       shared_dirs: normalizeSharedDirs(src.shared_dirs || []),
+      shared_paths: normalizeSharedPaths(src.shared_paths || [], src.shared_dirs),
       caddy_enabled: false,
       caddy_config: defaultStaticCaddyConfig(isLocalHost(src.host_id), src.caddy_config),
     })
@@ -382,6 +385,7 @@ export function DeploymentsPage({
     setForm({
       ...d,
       shared_dirs: normalizeSharedDirs(d.shared_dirs || []),
+      shared_paths: normalizeSharedPaths(d.shared_paths || [], d.shared_dirs),
       docker_config: { ...defaultDockerConfig(), ...(d.docker_config || {}) },
       caddy_config: defaultStaticCaddyConfig(isLocalHost(d.host_id), d.caddy_config),
     })
@@ -1669,11 +1673,22 @@ export function DeploymentsPage({
                 inherited={selectedProjectForForm?.default_env_vars}
               />
 
-              {/* Persistent Runtime Shared Directories */}
+              {/* Persistent Runtime Seed-Once & Protected Config Paths */}
               {form.process_mode !== 'legacy' && (
-                <SharedDirsEditor
-                  value={form.shared_dirs || []}
-                  onChange={(next) => setForm({ ...form, shared_dirs: next })}
+                <SharedPathsEditor
+                  value={form.shared_paths || []}
+                  inherited={selectedProjectForForm?.shared_paths || []}
+                  localDir={selectedProjectForForm?.local_dir || ''}
+                  deploymentId={editing?.id}
+                  onChange={(next) =>
+                    setForm({
+                      ...form,
+                      shared_paths: next,
+                      shared_dirs: next.filter((r) => r.mode === 'seed_once').map((r) => r.path),
+                    })
+                  }
+                  onPickerOpenChange={setSharedPickerOpen}
+                  onNotify={onNotify}
                 />
               )}
 

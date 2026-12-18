@@ -47,15 +47,18 @@ func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) {
 	out := &wsWriter{Conn: conn}
 
 	var req struct {
-		Mode          string `json:"mode"` // deploy | rollback
-		ArtifactID    string `json:"artifact_id"`
-		BuildNow      bool   `json:"build_now"`
-		SkipBuild     bool   `json:"skip_build"`
-		Incremental   bool   `json:"incremental"`
-		OverridePath  string `json:"override_path"`
-		Notes         string `json:"notes"`
-		Action        string `json:"action"` // deploy | config_sync
-		TargetVersion string `json:"target_version"`
+		Mode             string   `json:"mode"` // deploy | rollback
+		ArtifactID       string   `json:"artifact_id"`
+		BuildNow         bool     `json:"build_now"`
+		SkipBuild        bool     `json:"skip_build"`
+		Incremental      bool     `json:"incremental"`
+		OverridePath     string   `json:"override_path"`
+		OverrideConfigs  []string `json:"override_configs"`
+		FillMissingPaths []string `json:"fill_missing_paths"`
+		ReinitPaths      []string `json:"reinit_paths"`
+		Notes            string   `json:"notes"`
+		Action           string   `json:"action"` // deploy | config_sync
+		TargetVersion    string   `json:"target_version"`
 	}
 	if err := conn.ReadJSON(&req); err != nil {
 		_ = out.SendJSON(map[string]any{"type": "error", "message": "无效的部署请求参数: " + err.Error()})
@@ -93,13 +96,16 @@ func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rel, err := s.Deployer.Deploy(ctx, depID, deployer.DeployOptions{
-		ArtifactID:   req.ArtifactID,
-		BuildNow:     req.BuildNow,
-		SkipBuild:    req.SkipBuild,
-		Incremental:  req.Incremental,
-		OverridePath: req.OverridePath,
-		Notes:        req.Notes,
-		Action:       req.Action,
+		ArtifactID:       req.ArtifactID,
+		BuildNow:         req.BuildNow,
+		SkipBuild:        req.SkipBuild,
+		Incremental:      req.Incremental,
+		OverridePath:     req.OverridePath,
+		OverrideConfigs:  req.OverrideConfigs,
+		FillMissingPaths: req.FillMissingPaths,
+		ReinitPaths:      req.ReinitPaths,
+		Notes:            req.Notes,
+		Action:           req.Action,
 	}, onLog)
 	if err != nil {
 		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error(), "release": rel})

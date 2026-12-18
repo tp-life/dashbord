@@ -176,6 +176,16 @@ type ArtifactMapping struct {
 	Executable bool   `json:"executable"` // chmod +x on file
 }
 
+const (
+	SharedModeSeedOnce        = "seed_once"        // Upload on first deploy to shared/<path>, skip packing & preserve remote thereafter
+	SharedModeProtectedConfig = "protected_config" // Upload on first deploy to shared/<path>, keep remote by default, opt-in overwrite on deploy
+)
+
+type SharedPathRule struct {
+	Path string `json:"path"` // Relative path inside release dir, e.g. "uploads", "data/app.db", "config.yaml"
+	Mode string `json:"mode"` // seed_once | protected_config
+}
+
 type Project struct {
 	ID                  string            `json:"id"`
 	Name                string            `json:"name"`
@@ -186,6 +196,7 @@ type Project struct {
 	BuildCommand        string            `json:"build_command"`
 	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
 	IgnorePatterns      []string          `json:"ignore_patterns"`
+	SharedPaths         []SharedPathRule  `json:"shared_paths"`
 	DefaultRemoteDir    string            `json:"default_remote_dir"`
 	DefaultExecStart    string            `json:"default_exec_start"`
 	PostExtractCmd      string            `json:"post_extract_cmd"`
@@ -277,43 +288,136 @@ type CaddyConfig struct {
 }
 
 type Deployment struct {
-	ID                 string       `json:"id"`
-	ProjectID          string       `json:"project_id"`
-	HostID             string       `json:"host_id"`
-	InstanceName       string       `json:"instance_name"`
-	ProjectName        string       `json:"project_name,omitempty"`
-	ProjectSlug        string       `json:"project_slug,omitempty"`
-	ProjectServiceType string       `json:"project_service_type,omitempty"`
-	HostName           string       `json:"host_name,omitempty"`
-	HostAddress        string       `json:"host_address,omitempty"`
-	HostStatus         string       `json:"host_status,omitempty"`
-	HostRebooted       bool         `json:"host_rebooted,omitempty"`
-	RemoteDir          string       `json:"remote_dir"`
-	ProcessMode        string       `json:"process_mode"` // process | systemd | static | docker | legacy
-	ServiceName        string       `json:"service_name"`
-	ExecStart          string       `json:"exec_start"`
-	RunUser            string       `json:"run_user"`
-	AutoStart          bool         `json:"auto_start"`
-	EnvVars            []EnvVar     `json:"env_vars"`
-	ConfigFiles        []ConfigFile `json:"config_files"`
-	SharedDirs         []string     `json:"shared_dirs"`
-	DockerConfig       DockerConfig `json:"docker_config"`
-	LegacyCheckCmd     string       `json:"legacy_check_cmd"`
-	LegacyStartCmd     string       `json:"legacy_start_cmd"`
-	LegacyStopCmd      string       `json:"legacy_stop_cmd"`
-	LegacyLogPath      string       `json:"legacy_log_path"`
-	HealthCheckType    string       `json:"health_check_type"` // none | tcp | http
-	HealthCheckTarget  string       `json:"health_check_target"`
-	HealthCheckTimeout int          `json:"health_check_timeout"`
-	CaddyEnabled       bool         `json:"caddy_enabled"`
-	CaddyConfig        CaddyConfig  `json:"caddy_config"`
-	LocalServiceID     string       `json:"local_service_id,omitempty"`
-	CurrentRelease     string       `json:"current_release"`
-	RuntimeStatus      string       `json:"runtime_status"` // running | stopped | failed | unknown
-	LastStatusMsg      string       `json:"last_status_msg"`
-	LastDeployedAt     *time.Time   `json:"last_deployed_at"`
-	CreatedAt          time.Time    `json:"created_at"`
-	UpdatedAt          time.Time    `json:"updated_at"`
+	ID                 string           `json:"id"`
+	ProjectID          string           `json:"project_id"`
+	HostID             string           `json:"host_id"`
+	InstanceName       string           `json:"instance_name"`
+	ProjectName        string           `json:"project_name,omitempty"`
+	ProjectSlug        string           `json:"project_slug,omitempty"`
+	ProjectServiceType string           `json:"project_service_type,omitempty"`
+	HostName           string           `json:"host_name,omitempty"`
+	HostAddress        string           `json:"host_address,omitempty"`
+	HostStatus         string           `json:"host_status,omitempty"`
+	HostRebooted       bool             `json:"host_rebooted,omitempty"`
+	RemoteDir          string           `json:"remote_dir"`
+	ProcessMode        string           `json:"process_mode"` // process | systemd | static | docker | legacy
+	ServiceName        string           `json:"service_name"`
+	ExecStart          string           `json:"exec_start"`
+	RunUser            string           `json:"run_user"`
+	AutoStart          bool             `json:"auto_start"`
+	EnvVars            []EnvVar         `json:"env_vars"`
+	ConfigFiles        []ConfigFile     `json:"config_files"`
+	SharedDirs         []string         `json:"shared_dirs"`
+	SharedPaths        []SharedPathRule `json:"shared_paths"`
+	DockerConfig       DockerConfig     `json:"docker_config"`
+	LegacyCheckCmd     string           `json:"legacy_check_cmd"`
+	LegacyStartCmd     string           `json:"legacy_start_cmd"`
+	LegacyStopCmd      string           `json:"legacy_stop_cmd"`
+	LegacyLogPath      string           `json:"legacy_log_path"`
+	HealthCheckType    string           `json:"health_check_type"` // none | tcp | http
+	HealthCheckTarget  string           `json:"health_check_target"`
+	HealthCheckTimeout int              `json:"health_check_timeout"`
+	CaddyEnabled       bool             `json:"caddy_enabled"`
+	CaddyConfig        CaddyConfig      `json:"caddy_config"`
+	LocalServiceID     string           `json:"local_service_id,omitempty"`
+	CurrentRelease     string           `json:"current_release"`
+	RuntimeStatus      string           `json:"runtime_status"` // running | stopped | failed | unknown
+	LastStatusMsg      string           `json:"last_status_msg"`
+	LastDeployedAt     *time.Time       `json:"last_deployed_at"`
+	CreatedAt          time.Time        `json:"created_at"`
+	UpdatedAt          time.Time        `json:"updated_at"`
+}
+
+func cleanRelativeSharedPath(raw string) (string, bool) {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	s = strings.Trim(s, "/")
+	if s == "" {
+		return "", false
+	}
+	c := path.Clean(s)
+	if c == "" || c == "." || c == ".." || strings.HasPrefix(c, "../") || strings.HasPrefix(c, "/") {
+		return "", false
+	}
+	if c == ".env" || c == ".manifest.json" {
+		return "", false
+	}
+	for _, seg := range strings.Split(c, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	return c, true
+}
+
+// GuessSharedPathMode infers whether relPath looks like a config file ("protected_config") or a seed
+// directory/data file ("seed_once").
+func GuessSharedPathMode(relPath string) string {
+	base := strings.ToLower(path.Base(strings.TrimSpace(relPath)))
+	ext := strings.ToLower(path.Ext(base))
+	switch ext {
+	case ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".properties":
+		return SharedModeProtectedConfig
+	}
+	if strings.HasPrefix(base, ".env.") || strings.Contains(base, "config") && (ext == ".json" || ext == ".js" || ext == ".cjs") || base == "appsettings.json" || base == "settings.json" {
+		return SharedModeProtectedConfig
+	}
+	return SharedModeSeedOnce
+}
+
+// NormalizeSharedPaths cleans, deduplicates (last mode wins for duplicate path), and removes nested
+// descendants whose ancestor path is already managed so symlinks never nest inside themselves.
+func NormalizeSharedPaths(raw []SharedPathRule) []SharedPathRule {
+	cleaned := make([]SharedPathRule, 0, len(raw))
+	idxByPath := make(map[string]int, len(raw))
+	for _, item := range raw {
+		c, ok := cleanRelativeSharedPath(item.Path)
+		if !ok {
+			continue
+		}
+		mode := strings.ToLower(strings.TrimSpace(item.Mode))
+		if mode != SharedModeProtectedConfig {
+			mode = SharedModeSeedOnce
+		}
+		if idx, exists := idxByPath[c]; exists {
+			cleaned[idx].Mode = mode
+			continue
+		}
+		idxByPath[c] = len(cleaned)
+		cleaned = append(cleaned, SharedPathRule{Path: c, Mode: mode})
+	}
+	out := make([]SharedPathRule, 0, len(cleaned))
+	for _, cand := range cleaned {
+		hasAncestor := false
+		for _, other := range cleaned {
+			if other.Path != cand.Path && strings.HasPrefix(cand.Path, other.Path+"/") {
+				hasAncestor = true
+				break
+			}
+		}
+		if !hasAncestor {
+			out = append(out, cand)
+		}
+	}
+	return out
+}
+
+// EffectiveSharedPaths merges project-level default SharedPaths, legacy Deployment.SharedDirs, and
+// instance-level Deployment.SharedPaths (instance overrides project on matching path).
+func EffectiveSharedPaths(proj *Project, dep *Deployment) []SharedPathRule {
+	combined := make([]SharedPathRule, 0)
+	if proj != nil {
+		combined = append(combined, proj.SharedPaths...)
+	}
+	if dep != nil {
+		for _, d := range dep.SharedDirs {
+			combined = append(combined, SharedPathRule{Path: d, Mode: SharedModeSeedOnce})
+		}
+		combined = append(combined, dep.SharedPaths...)
+	}
+	return NormalizeSharedPaths(combined)
 }
 
 // NormalizeSharedDirs cleans, deduplicates, and filters relative directory paths mounted under
@@ -323,29 +427,8 @@ func NormalizeSharedDirs(raw []string) []string {
 	cleaned := make([]string, 0, len(raw))
 	seen := make(map[string]bool, len(raw))
 	for _, item := range raw {
-		s := strings.TrimSpace(strings.ReplaceAll(item, "\\", "/"))
-		for strings.HasPrefix(s, "./") {
-			s = strings.TrimPrefix(s, "./")
-		}
-		s = strings.Trim(s, "/")
-		if s == "" {
-			continue
-		}
-		c := path.Clean(s)
-		if c == "" || c == "." || c == ".." || strings.HasPrefix(c, "../") || strings.HasPrefix(c, "/") {
-			continue
-		}
-		if c == ".env" || c == ".manifest.json" {
-			continue
-		}
-		skipSeg := false
-		for _, seg := range strings.Split(c, "/") {
-			if seg == "" || seg == "." || seg == ".." {
-				skipSeg = true
-				break
-			}
-		}
-		if skipSeg || seen[c] {
+		c, ok := cleanRelativeSharedPath(item)
+		if !ok || seen[c] {
 			continue
 		}
 		seen[c] = true

@@ -7,8 +7,8 @@ import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
-import { normalizeSharedDirs, SharedDirsEditor } from './SharedDirsEditor'
-import { isLocalHost, LOCAL_HOST_ID, type ArtifactMapping, type CloudflareConfig, type CloudflareUpsertResult, type Deployment, type DockerConfig, type EnvVar, type Host, type Project } from '../../../types'
+import { normalizeSharedPaths, SharedPathsEditor } from './SharedDirsEditor'
+import { isLocalHost, LOCAL_HOST_ID, type ArtifactMapping, type CloudflareConfig, type CloudflareUpsertResult, type Deployment, type DockerConfig, type EnvVar, type Host, type Project, type SharedPathRule } from '../../../types'
 import { ModalShell } from '../../../ui/modal'
 
 interface DetectedProject {
@@ -49,6 +49,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [mappingPickerIdx, setMappingPickerIdx] = useState<number | null>(null)
   const [showMappings, setShowMappings] = useState(false)
   const [ignorePickerOpen, setIgnorePickerOpen] = useState(false)
+  const [sharedPickerOpen, setSharedPickerOpen] = useState(false)
   const [detecting, setDetecting] = useState(false)
   const [lastDetectedPath, setLastDetectedPath] = useState('')
   const [detected, setDetected] = useState<DetectedProject | null>(null)
@@ -60,7 +61,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [skipBuild, setSkipBuild] = useState(false)
   const [mappings, setMappings] = useState<ArtifactMapping[]>([])
   const [ignorePatterns, setIgnorePatterns] = useState<string[]>(['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'])
-  const [sharedDirs, setSharedDirs] = useState<string[]>([])
+  const [sharedPaths, setSharedPaths] = useState<SharedPathRule[]>([])
   const [execStart, setExecStart] = useState('')
   const [postExtractCmd, setPostExtractCmd] = useState('')
   const [remoteDir, setRemoteDir] = useState('')
@@ -87,7 +88,11 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [envVars, setEnvVars] = useState<EnvVar[]>([])
   const [submitting, setSubmitting] = useState(false)
 
-  const form = useFormGuard(open, onClose, open && !pickerOpen && mappingPickerIdx === null && !ignorePickerOpen && !submitting)
+  const form = useFormGuard(
+    open,
+    onClose,
+    open && !pickerOpen && mappingPickerIdx === null && !ignorePickerOpen && !sharedPickerOpen && !submitting,
+  )
 
   useEffect(() => {
     if (!open) return
@@ -103,7 +108,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
     setSkipBuild(false)
     setMappings([])
     setIgnorePatterns(['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'])
-    setSharedDirs([])
+    setSharedPaths([])
     setExecStart('')
     setPostExtractCmd('')
     setRemoteDir('')
@@ -273,6 +278,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
               ? mappings
               : [{ source: '.', target: '.', executable: false }],
           ignore_patterns: ignorePatterns.map((s) => s.trim()).filter(Boolean),
+          shared_paths: normalizeSharedPaths(sharedPaths),
           default_remote_dir: remoteDir.trim() || fallbackDir,
           default_exec_start: serviceType === 'docker' ? '' : execStart.trim(),
           post_extract_cmd: postExtractCmd.trim(),
@@ -298,6 +304,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           ? [{ path: frontendApiPath.trim() || '/api/*', target: frontendApiTarget.trim(), strip_prefix: frontendApiStrip }]
           : []
 
+      const cleanedSharedPaths = normalizeSharedPaths(sharedPaths)
       const templateDep: Partial<Deployment> = {
         remote_dir: remoteDir.trim() || proj.default_remote_dir,
         process_mode: processMode,
@@ -306,7 +313,8 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
         auto_start: true,
         env_vars: [],
         config_files: [],
-        shared_dirs: normalizeSharedDirs(sharedDirs),
+        shared_paths: cleanedSharedPaths,
+        shared_dirs: cleanedSharedPaths.filter((r) => r.mode === 'seed_once').map((r) => r.path),
         docker_config: isDocker ? dockerConfig : defaultDockerConfig(),
         health_check_type: !isFrontend && enableHealth && backendPort ? 'tcp' : 'none',
         health_check_target: !isFrontend && enableHealth && backendPort ? `127.0.0.1:${backendPort}` : '',
@@ -801,10 +809,13 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
             )}
 
             {!isDockerImageMode && (
-              <SharedDirsEditor
-                value={sharedDirs}
-                onChange={setSharedDirs}
+              <SharedPathsEditor
+                value={sharedPaths}
+                onChange={setSharedPaths}
+                localDir={localDir}
                 compact
+                onPickerOpenChange={setSharedPickerOpen}
+                onNotify={onNotify}
               />
             )}
 

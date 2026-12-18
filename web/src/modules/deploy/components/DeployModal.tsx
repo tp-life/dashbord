@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   Archive,
   CheckCircle2,
+  FileCode2,
   FolderLock,
   FolderOpen,
   FolderX,
@@ -21,8 +23,16 @@ import { api, formatBytes, formatTime, wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
-import { normalizeSharedDirs, SharedDirsEditor } from './SharedDirsEditor'
-import type { Artifact, DeployLogEntry, Deployment, DeployTask, Project } from '../../../types'
+import { normalizeSharedPaths, SharedDiffModal, SharedPathsEditor } from './SharedDirsEditor'
+import type {
+  Artifact,
+  DeployLogEntry,
+  Deployment,
+  DeployTask,
+  Project,
+  SharedPathRule,
+  SharedPathStatusItem,
+} from '../../../types'
 import { ModalShell } from '../../../ui/modal'
 
 interface Props {
@@ -53,7 +63,7 @@ export function DeployModal({
   const [loadingRemote, setLoadingRemote] = useState(false)
   const [notes, setNotes] = useState('')
   const [skipBuild, setSkipBuild] = useState(false)
-  const [incremental, setIncremental] = useState(false)
+  const [incremental, setIncremental] = useState(true)
   const [overridePath, setOverridePath] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [ignoreOpen, setIgnoreOpen] = useState(false)
@@ -61,10 +71,15 @@ export function DeployModal({
   const [ignorePatterns, setIgnorePatterns] = useState<string[]>([])
   const [savingIgnores, setSavingIgnores] = useState(false)
   const [ignoreHint, setIgnoreHint] = useState('')
+
   const [sharedOpen, setSharedOpen] = useState(false)
-  const [sharedDirs, setSharedDirs] = useState<string[]>([])
+  const [sharedSubModalOpen, setSharedSubModalOpen] = useState(false)
+  const [sharedPaths, setSharedPaths] = useState<SharedPathRule[]>([])
   const [savingShared, setSavingShared] = useState(false)
   const [sharedHint, setSharedHint] = useState('')
+  const [sharedStatusItems, setSharedStatusItems] = useState<SharedPathStatusItem[]>([])
+  const [overrideConfigs, setOverrideConfigs] = useState<string[]>([])
+  const [bannerDiffPath, setBannerDiffPath] = useState<string | null>(null)
 
   const [activeTaskId, setActiveTaskId] = useState('')
   const [running, setRunning] = useState(false)
@@ -73,23 +88,37 @@ export function DeployModal({
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
 
-  useEscape(Boolean(deployment) && !pickerOpen && !ignorePickerOpen, onClose)
+  useEscape(
+    Boolean(deployment) && !pickerOpen && !ignorePickerOpen && !sharedSubModalOpen && !bannerDiffPath,
+    onClose,
+  )
 
   useEffect(() => {
     setIgnorePatterns(project?.ignore_patterns || [])
   }, [project?.id, project?.ignore_patterns])
 
   useEffect(() => {
-    setSharedDirs(normalizeSharedDirs(deployment?.shared_dirs || []))
-  }, [deployment?.id, deployment?.shared_dirs])
+    setSharedPaths(normalizeSharedPaths(deployment?.shared_paths || [], deployment?.shared_dirs))
+  }, [deployment?.id, deployment?.shared_paths, deployment?.shared_dirs])
 
   const hasBuildCmd = Boolean(project?.build_command?.trim())
+
+  const fetchSharedStatus = useCallback(async (depId: string) => {
+    try {
+      const res = await api<{ items: SharedPathStatusItem[] }>(`/api/deployments/${depId}/shared-status`)
+      setSharedStatusItems(res.items || [])
+    } catch {
+      setSharedStatusItems([])
+    }
+  }, [])
 
   useEffect(() => {
     if (!deployment) return
     setSkipBuild(!hasBuildCmd)
-    setIncremental(false)
+    setIncremental(true)
     setOverridePath('')
+    setOverrideConfigs([])
+    setBannerDiffPath(null)
     setIgnoreOpen(false)
     setIgnoreHint('')
     setSharedOpen(false)
@@ -101,6 +130,10 @@ export function DeployModal({
         if (list.length > 0) setSelectedArtifactId(list[0].id)
       })
       .catch(() => setArtifacts([]))
+
+    if (deployment.process_mode !== 'legacy') {
+      fetchSharedStatus(deployment.id)
+    }
 
     const existing = deployTasks.find(
       (t) => t.status === 'running' && (t.deployment_id === deployment.id || t.deployment_ids?.includes(deployment.id)),
@@ -115,7 +148,7 @@ export function DeployModal({
       setResultState('idle')
       setRunning(false)
       if (autoStart && deployment.process_mode !== 'legacy') {
-        startTask({ mode: 'deploy', build_now: true, skip_build: !hasBuildCmd, incremental: false, action: 'deploy' })
+        startTask({ mode: 'deploy', build_now: true, skip_build: !hasBuildCmd, incremental: true, action: 'deploy' })
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -148,6 +181,8 @@ export function DeployModal({
           }
           setRunning(false)
           setResultState('success')
+          setOverrideConfigs([])
+          if (deployment) fetchSharedStatus(deployment.id)
           onTasksChange()
           onFinished()
         } else if (msg.type === 'error' || msg.type === 'cancelled') {
@@ -167,7 +202,7 @@ export function DeployModal({
       cancelled = true
       ws.close()
     }
-  }, [activeTaskId, onFinished, onTasksChange])
+  }, [activeTaskId, deployment, fetchSharedStatus, onFinished, onTasksChange])
 
   useEffect(() => {
     if (!deployment || tab !== 'rollback') return
@@ -182,7 +217,19 @@ export function DeployModal({
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [logs])
 
+  const effectiveRuleCount = useMemo(() => {
+    return normalizeSharedPaths([...(project?.shared_paths || []), ...sharedPaths]).length
+  }, [project?.shared_paths, sharedPaths])
+
+  const modifiedProtectedConfigs = useMemo(() => {
+    return sharedStatusItems.filter((it) => it.mode === 'protected_config' && it.status === 'modified')
+  }, [sharedStatusItems])
+
   if (!deployment) return null
+
+  const toggleOverrideConfig = (relPath: string) => {
+    setOverrideConfigs((prev) => (prev.includes(relPath) ? prev.filter((p) => p !== relPath) : [...prev, relPath]))
+  }
 
   const startTask = async (payload: Record<string, any>) => {
     setLogs([])
@@ -231,17 +278,23 @@ export function DeployModal({
     }
   }
 
-  const updateDeploymentSharedDirs = async (next: string[]) => {
-    const cleaned = normalizeSharedDirs(next)
-    setSharedDirs(cleaned)
+  const updateDeploymentSharedPaths = async (next: SharedPathRule[]) => {
+    const cleaned = normalizeSharedPaths(next)
+    setSharedPaths(cleaned)
     setSavingShared(true)
     setSharedHint('')
     try {
+      const legacyDirs = cleaned.filter((r) => r.mode === 'seed_once').map((r) => r.path)
       await api<Deployment>(`/api/deployments/${deployment.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ ...deployment, shared_dirs: cleaned }),
+        body: JSON.stringify({
+          ...deployment,
+          shared_paths: cleaned,
+          shared_dirs: legacyDirs,
+        }),
       })
       setSharedHint('已保存，本次及后续发版生效')
+      fetchSharedStatus(deployment.id)
       onProjectUpdated?.()
     } catch (e: any) {
       setSharedHint('保存失败：' + e.message)
@@ -287,7 +340,8 @@ export function DeployModal({
             <button
               onClick={onClose}
               className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink"
-             aria-label="关闭">
+              aria-label="关闭"
+            >
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -324,7 +378,7 @@ export function DeployModal({
         </div>
 
         {/* Action Panel */}
-        <div className="shrink-0 border-b border-hairline-soft bg-canvas px-5 py-4">
+        <div className="shrink-0 max-h-[52vh] overflow-y-auto border-b border-hairline-soft bg-canvas px-5 py-4">
           {tab === 'build' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -336,7 +390,6 @@ export function DeployModal({
                         checked={skipBuild || Boolean(overridePath.trim())}
                         disabled={Boolean(overridePath.trim()) || running}
                         onChange={(e) => setSkipBuild(e.target.checked)}
-                        className=""
                       />
                       跳过本地构建命令（直接上传本地文件）
                     </label>
@@ -347,16 +400,15 @@ export function DeployModal({
                   )}
                   <label
                     className="flex cursor-pointer items-center gap-2 text-body"
-                    title="默认每次全量重新上传全部文件；勾选后仅上传内容、修改时间或权限有变化的文件"
+                    title="默认开启：仅上传变更文件并复用未变更历史文件，已初始化目录在本地打包阶段自动跳过"
                   >
                     <input
                       type="checkbox"
                       checked={incremental}
                       disabled={running}
                       onChange={(e) => setIncremental(e.target.checked)}
-                      className=""
                     />
-                    增量复用未变更文件（默认全量重新上传）
+                    增量极速同步（仅传输变更文件）
                   </label>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -364,11 +416,20 @@ export function DeployModal({
                     type="button"
                     disabled={running}
                     onClick={() => setSharedOpen((v) => !v)}
-                    title="配置挂载到 shared/ 的持久化目录（如 uploads、data）；同时发版默认也会自动保留运行期产生的文件"
-                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[12px] text-body hover:border-hairline-strong hover:text-ink disabled:opacity-40"
+                    title="管理首次初始化文件/目录与受保护配置文件（如 uploads、data、config.yaml）"
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[12px] transition disabled:opacity-40 ${
+                      modifiedProtectedConfigs.length > 0
+                        ? 'border-hairline-strong bg-tone-warn-soft text-tone-warn'
+                        : 'border-hairline bg-surface text-body hover:border-hairline-strong hover:text-ink'
+                    }`}
                   >
                     <FolderLock className="h-3.5 w-3.5 text-tone-ok" />
-                    持久化目录 ({sharedDirs.length})
+                    初始化与配置保护 ({effectiveRuleCount})
+                    {modifiedProtectedConfigs.length > 0 && (
+                      <span className="rounded bg-canvas px-1 text-[10.5px] font-semibold text-tone-warn">
+                        {modifiedProtectedConfigs.length} 项有变更
+                      </span>
+                    )}
                   </button>
                   {project && (
                     <button
@@ -384,17 +445,69 @@ export function DeployModal({
                 </div>
               </div>
 
+              {/* Pre-deploy Protected Config Change Confirmation Banner */}
+              {modifiedProtectedConfigs.length > 0 && (
+                <div className="space-y-2 rounded-lg border border-hairline bg-tone-warn-soft/60 p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-medium text-tone-warn">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>检测到本地受保护配置文件与远端现网配置不一致（默认保留远端配置不覆盖）</span>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {modifiedProtectedConfigs.map((cfg) => {
+                      const checked = overrideConfigs.includes(cfg.path)
+                      return (
+                        <div
+                          key={cfg.path}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-canvas px-2.5 py-1.5"
+                        >
+                          <label className="flex cursor-pointer items-center gap-2 text-ink">
+                            <input
+                              type="checkbox"
+                              disabled={running}
+                              checked={checked}
+                              onChange={() => toggleOverrideConfig(cfg.path)}
+                            />
+                            <FileCode2 className="h-3.5 w-3.5 text-tone-info" />
+                            <span className="font-mono font-medium">{cfg.path}</span>
+                            <span className="text-[11.5px] text-muted">
+                              {checked
+                                ? '→ 本次发版将用本地覆盖远端 shared/' + cfg.path + '（自动备份 .bak）'
+                                : '→ 本次保留远端现网配置不更新'}
+                            </span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setBannerDiffPath(cfg.path)}
+                            className="rounded border border-hairline bg-surface px-2 py-0.5 text-[11px] text-body hover:border-hairline-strong hover:text-tone-info"
+                          >
+                            查看差异 / 在线改远端
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
               {sharedOpen && (
                 <div className="space-y-1.5">
-                  <SharedDirsEditor
-                    value={sharedDirs}
-                    onChange={updateDeploymentSharedDirs}
+                  <SharedPathsEditor
+                    value={sharedPaths}
+                    inherited={project?.shared_paths || []}
+                    localDir={project?.local_dir || ''}
+                    deploymentId={deployment.id}
+                    onChange={updateDeploymentSharedPaths}
                     disabled={running || savingShared}
                     compact
+                    onPickerOpenChange={setSharedSubModalOpen}
+                    onNotify={(msg) => setSharedHint(msg)}
+                    onStatusChange={setSharedStatusItems}
                   />
                   {(savingShared || sharedHint) && (
                     <div className="text-right text-[11px] text-muted">
-                      {savingShared ? '正在保存持久化目录...' : sharedHint}
+                      {savingShared ? '正在保存规则...' : sharedHint}
                     </div>
                   )}
                 </div>
@@ -456,6 +569,7 @@ export function DeployModal({
                       skip_build: !hasBuildCmd || skipBuild || Boolean(overridePath.trim()),
                       incremental,
                       override_path: overridePath.trim(),
+                      override_configs: overrideConfigs,
                       notes,
                       action: 'deploy',
                     })
@@ -465,11 +579,11 @@ export function DeployModal({
                   {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
                   {!hasBuildCmd || skipBuild || overridePath.trim()
                     ? incremental
-                      ? '直接增量同步并部署'
-                      : '直接上传并部署'
+                      ? '增量极速同步并部署'
+                      : '全量上传并部署'
                     : incremental
                     ? '构建并增量部署'
-                    : '构建并重新上传部署'}
+                    : '构建并全量上传部署'}
                 </button>
               </div>
             </div>
@@ -498,7 +612,6 @@ export function DeployModal({
                             type="radio"
                             checked={selectedArtifactId === a.id}
                             onChange={() => setSelectedArtifactId(a.id)}
-                            className=""
                           />
                           <div>
                             <div className="flex items-center gap-2 font-mono font-medium text-ink">
@@ -522,7 +635,16 @@ export function DeployModal({
                   <div className="flex justify-end">
                     <button
                       disabled={running || !selectedArtifactId}
-                      onClick={() => startTask({ mode: 'deploy', build_now: false, artifact_id: selectedArtifactId, action: 'deploy' })}
+                      onClick={() =>
+                        startTask({
+                          mode: 'deploy',
+                          build_now: false,
+                          artifact_id: selectedArtifactId,
+                          incremental,
+                          override_configs: overrideConfigs,
+                          action: 'deploy',
+                        })
+                      }
                       className="ui-btn ui-btn-primary"
                     >
                       {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
@@ -643,6 +765,17 @@ export function DeployModal({
         onClose={() => setPickerOpen(false)}
         onSelect={(chosen) => setOverridePath(chosen)}
       />
+
+      {bannerDiffPath && (
+        <SharedDiffModal
+          open={Boolean(bannerDiffPath)}
+          deploymentId={deployment.id}
+          relPath={bannerDiffPath}
+          onClose={() => setBannerDiffPath(null)}
+          onSaved={() => fetchSharedStatus(deployment.id)}
+          onNotify={(msg) => setSharedHint(msg)}
+        />
+      )}
     </ModalShell>
   )
 }
