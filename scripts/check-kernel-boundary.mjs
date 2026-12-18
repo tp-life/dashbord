@@ -71,13 +71,18 @@ for (const fp of goFiles) {
   }
 }
 
-const kernelGoMod = fs.readFileSync(path.join(repoRoot, 'pkg/workbench/go.mod'), 'utf8')
-if (!kernelGoMod.includes('module github.com/tp-life/dashbord/pkg/workbench')) {
-  fail('pkg/workbench/go.mod does not declare independent module github.com/tp-life/dashbord/pkg/workbench')
-}
-for (const banned of FORBIDDEN_GO_SUBSTRINGS) {
-  if (kernelGoMod.includes(banned.replaceAll('"', ''))) {
-    fail(`pkg/workbench/go.mod contains forbidden dependency: ${banned}`)
+const goModPath = path.join(repoRoot, 'pkg/workbench/go.mod')
+if (!fs.existsSync(goModPath)) {
+  fail('Missing pkg/workbench/go.mod')
+} else {
+  const kernelGoMod = fs.readFileSync(goModPath, 'utf8')
+  if (!kernelGoMod.includes('module github.com/tp-life/dashbord/pkg/workbench')) {
+    fail('pkg/workbench/go.mod does not declare independent module github.com/tp-life/dashbord/pkg/workbench')
+  }
+  for (const banned of FORBIDDEN_GO_SUBSTRINGS) {
+    if (kernelGoMod.includes(banned.replaceAll('"', ''))) {
+      fail(`pkg/workbench/go.mod contains forbidden dependency: ${banned}`)
+    }
   }
 }
 
