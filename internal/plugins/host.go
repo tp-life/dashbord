@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dashbord/internal/ai"
+	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -122,6 +123,9 @@ func (m *Module) mountHost(r chi.Router) {
 	r.Post("/notes/{noteId}/append", need(m.hostNotesAppend, PermNotesWrite))
 
 	r.Post("/ai/complete", need(m.hostAI, PermAIInvoke))
+
+	r.Get("/capabilities", m.hostCapabilitiesList)
+	r.Post("/capabilities/call", m.hostPluginCapabilityCall)
 }
 
 // ---------------------------------------------------------------- forwarding to builtin handlers
@@ -838,4 +842,67 @@ func (m *Module) hostAI(w http.ResponseWriter, r *http.Request) {
 		text = buf.String()
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"text": text, "model": res.Model})
+}
+
+
+// ---------------------------------------------------------------- capability broker bridge
+
+func (m *Module) hostCapabilitiesList(w http.ResponseWriter, _ *http.Request) {
+	if m.Broker == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"capabilities": []any{}})
+		return
+	}
+	all := m.Broker.ListCapabilities()
+	pub := make([]broker.CapabilityStatus, 0, len(all))
+	for _, c := range all {
+		if c.Visibility != "compiled_only" {
+			pub = append(pub, c)
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"capabilities": pub})
+}
+
+func (m *Module) hostPluginCapabilityCall(w http.ResponseWriter, r *http.Request) {
+	m.handleCapabilityCallAs(w, r, module.KindPlugin)
+}
+
+func (m *Module) hostConnectorCapabilityCall(w http.ResponseWriter, r *http.Request) {
+	m.handleCapabilityCallAs(w, r, module.KindConnector)
+}
+
+func (m *Module) handleCapabilityCallAs(w http.ResponseWriter, r *http.Request, callerKind string) {
+	if m.Broker == nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("能力总线未就绪"))
+		return
+	}
+	p := pluginFrom(r)
+	var in struct {
+		Capability string          `json:"capability"`
+		Input      json.RawMessage `json:"input"`
+		TimeoutMs  int             `json:"timeout_ms,omitempty"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	timeout := broker.DefaultTimeout
+	if in.TimeoutMs > 0 {
+		timeout = time.Duration(in.TimeoutMs) * time.Millisecond
+		if timeout > broker.MaxTimeout {
+			timeout = broker.MaxTimeout
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	res, err := m.Broker.Call(ctx, broker.Caller{
+		ID:       p.ID,
+		Kind:     callerKind,
+		Grants:   p.GrantedPerms,
+		Internal: false,
+	}, strings.TrimSpace(in.Capability), in.Input)
+	if err != nil {
+		broker.WriteBrokerError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
 }

@@ -19,6 +19,7 @@ import (
 	"dashbord/internal/activity"
 	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
+	"dashbord/internal/broker"
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
@@ -177,6 +178,11 @@ func main() {
 	// The event bus links modules (integrations, activity feed); create it before anything publishes.
 	bus := events.New()
 	featReg := features.New(st, bus)
+	capBroker := broker.New(
+		featReg.Enabled,
+		func() bool { return !cfg.IsServer() || cfg.AllowExec },
+		caps.Check,
+	)
 	localMod.Events = bus
 	localMod.Start()
 
@@ -203,6 +209,8 @@ func main() {
 
 	warningsMod := warnings.New(st)
 	warningsMod.Events = bus
+	deployMod.RegisterCapabilities(capBroker)
+	warningsMod.RegisterCapabilities(capBroker)
 
 	scheduleMod := schedule.New(st)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
@@ -211,8 +219,10 @@ func main() {
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{scheduleMod}
-	notesMod.Warnings = warningsMod
-	notesMod.OnPurged = func(noteID string) { warningsMod.DetachNote(noteID, true) }
+	warnAdapter := capBroker.WarningSourceFor("notes")
+	notesMod.Warnings = warnAdapter
+	notesMod.OnPurged = func(noteID string) { warnAdapter.DetachNote(noteID, true) }
+	notesMod.RegisterCapabilities(capBroker)
 	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
 	notesMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 
@@ -225,15 +235,16 @@ func main() {
 	rssMod := rss.New(st)
 	rssMod.Events = bus
 	rssMod.AI = aiSvc
-	rssMod.Notes = notesMod
+	rssMod.Notes = capBroker.NoteSinkFor("rss")
 	rssMod.ProxyResolver = integSet.ProxyResolver
 	rssMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
+	rssMod.RegisterCapabilities(capBroker)
 
 	hotMod := hot.New(st)
 	hotMod.Events = bus
 	hotMod.AI = aiSvc
-	hotMod.Notes = notesMod
-	hotMod.Pages = rssMod
+	hotMod.Notes = capBroker.NoteSinkFor("hot")
+	hotMod.Pages = capBroker.PageToolsFor("hot")
 	hotMod.ProxyResolver = integSet.ProxyResolver
 
 	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.
@@ -243,11 +254,12 @@ func main() {
 	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
 	collectMod := collectmod.New(st, cfg.DataDir)
 	collectMod.Events = bus
-	collectMod.Notes = notesMod
-	collectMod.Pages = rssMod
+	collectMod.Notes = capBroker.NoteSinkFor("collect")
+	collectMod.Pages = capBroker.PageToolsFor("collect")
 	collectMod.Blobs = syncMod
 	collectMod.AI = aiSvc
-	rssMod.CollectFiles = collectMod
+	collectMod.RegisterCapabilities(capBroker)
+	rssMod.CollectFiles = capBroker.CollectFilesFor("rss")
 	collectMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	collectMod.DeviceName = func() string {
 		if c, err := st.GetSyncSettings(); err == nil && c.DeviceName != "" {
@@ -256,15 +268,15 @@ func main() {
 		h, _ := os.Hostname()
 		return h
 	}
-	notesMod.Collect = collectMod
+	notesMod.Collect = capBroker.CollectSourceFor("notes")
 	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
 	booksMod := booksmod.New(st, cfg.DataDir)
 	booksMod.Events = bus
 	booksMod.Blobs = syncMod
-	booksMod.Notes = notesMod
-	booksMod.Collect = collectMod
+	booksMod.Notes = capBroker.NoteSinkFor("books")
+	booksMod.Collect = capBroker.CollectFilesFor("books")
 	booksMod.AI = aiSvc
-	booksMod.ClientFor = rssMod.ClientFor
+	booksMod.ClientFor = capBroker.PageToolsFor("books").ClientFor
 	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	booksMod.LocalFS = func() bool { return caps.Available(features.CapFileBrowser) }
 
@@ -286,13 +298,15 @@ func main() {
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
 	frpMod.Bus = bus
 	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
-	frpMod.EnsureCaddy = deployMod.EnsureCaddy
-	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
+	frpMod.EnsureCaddy = capBroker.EnsureCaddyFor("frp")
+	frpMod.UpsertWildcardDNS = capBroker.UpsertWildcardDNSFor("frp")
 
 	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
 	marketMod := market.New(st, integSet.ProxyResolver)
 	marketMod.Events = bus
 	marketMod.AI = aiSvc
+	marketMod.RegisterCapabilities(capBroker)
+	capBroker.DeclareConsumer("notes", "market.note_snapshot.v1")
 	notesMod.Market = noteMarket{marketMod}
 	bus.Tap(func(ev events.Event) {
 		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
@@ -333,6 +347,7 @@ func main() {
 	pluginsMod.ProxyResolver = integSet.ProxyResolver
 	pluginsMod.Notes = notesMod
 	pluginsMod.AI = aiSvc
+	pluginsMod.Broker = capBroker
 	pluginsMod.Start()
 
 	// Dynamic external connectors: programs that serve their own ESM UI.
@@ -392,7 +407,7 @@ func main() {
 
 	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
 	notesAdapter := syncadapters.NewNotesAdapter(st)
-	notesAdapter.OnNotePurged = func(noteID string) { warningsMod.DetachNote(noteID, false) }
+	notesAdapter.OnNotePurged = func(noteID string) { warnAdapter.DetachNote(noteID, false) }
 	syncMod.Register(notesAdapter)
 	syncMod.Register(syncadapters.NewScheduleAdapter(st))
 	syncMod.Register(syncadapters.NewProjectsAdapter(st))
@@ -423,6 +438,7 @@ func main() {
 
 	srv := core.New(st,
 		featReg,
+		capBroker,
 		warningsMod,
 		projectsMod,
 		deployMod,

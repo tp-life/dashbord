@@ -447,7 +447,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 /** The home module's sidebar panel: every module with its live state, plus workbench shortcuts. */
 function HomePanel() {
-  const { setModule } = useShell()
+  const { setModule, openConnectors } = useShell()
   const { summary, tasks, unread, setCenterOpen } = useLive()
   const metas = useSwitcherModules()
   const running = tasks.filter((t) => t.status === 'running').length
@@ -470,6 +470,10 @@ function HomePanel() {
         )
       })}
       <div className="ui-eyebrow px-2.5 pb-1.5 pt-4">工作台</div>
+      <button type="button" onClick={() => openConnectors('bus')} className={row}>
+        <Sparkles className="h-4 w-4 shrink-0 text-primary" strokeWidth={1.8} />
+        <span className="flex-1">能力与插槽总线</span>
+      </button>
       <button type="button" onClick={() => setCenterOpen(true)} className={row}>
         <Bell className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
         <span className="flex-1">通知中心</span>
@@ -488,7 +492,7 @@ function HomePanel() {
 
 /** Workbench home page: every widget, alert bar, panel and module card participates in free layout positioning across the 12-col main grid and right 1/4 vertical sidebar. */
 export function HomeModule({ active }: { active: boolean }) {
-  const { setModule, notify, authStatus } = useShell()
+  const { setModule, notify, authStatus, openConnectors } = useShell()
   const { enabled: featureEnabled } = useFeatures()
   const { summary, tasks, reloadSummary } = useLive()
   const metas = useSwitcherModules()
@@ -1097,6 +1101,15 @@ export function HomeModule({ active }: { active: boolean }) {
                 {authStatus.app_name || authStatus.app_id} · 独立数据库预览
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => openConnectors('bus')}
+              title="查看跨模块 CapabilityBroker、扩展插槽与懒激活实时状态"
+              className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2.5 py-0.5 text-[11.5px] font-medium text-body transition-colors hover:border-primary/40 hover:text-primary"
+            >
+              <Sparkles className="h-3 w-3 text-primary" />
+              能力与插槽总线
+            </button>
           </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[13px] text-muted">
             {summary ? (

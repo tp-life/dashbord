@@ -1,6 +1,7 @@
 import { api, wsUrl } from '../api'
 import { getShellMediaApi, getShellMediaSnapshot, subscribeShellMedia, type MediaTrack } from '../shell/audio'
 import { hostConfirm, hostOpenPluginDrawer, hostToast } from '../shell/hostUI'
+import { shellBroker } from '../shell/broker'
 import { openLink } from '../shell/live'
 import { clearRuntime, getPluginsState, isConnector, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
 import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, PluginMediaTrack, StorageChange } from './types'
@@ -405,6 +406,64 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
       }
     })(),
 
+    capabilities: {
+      provide: (capabilityId, handler) => {
+        const declared = (p.manifest.provides?.capabilities || []).find((c) => c.id === capabilityId)
+        if (!capabilityId.startsWith(`${pid}.`)) {
+          console.warn(`[plugin ${pid}] capabilities.provide: 能力 ID ${capabilityId} 必须以 ${pid}. 开头`)
+        }
+        return track(
+          shellBroker.provide(
+            pid,
+            {
+              id: capabilityId,
+              title: declared?.title || capabilityId,
+              description: declared?.description,
+              effect: declared?.effect === 'write' ? 'write' : 'read',
+            },
+            (input, meta) => handler(input, meta),
+          ),
+        )
+      },
+      isAvailable: (capabilityId) => shellBroker.isAvailable(capabilityId),
+      onAvailabilityChange: (capabilityId, cb) => track(shellBroker.onAvailabilityChange(capabilityId, cb)),
+      call: (capabilityId, input, opts) =>
+        shellBroker.call(capabilityId, input, {
+          callerId: pid,
+          pluginEndpointBase: base,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+        }),
+    },
+
+    slots: {
+      contributeAction: (item) =>
+        track(
+          shellBroker.contributeAction({
+            id: item.id,
+            contributorId: pid,
+            target: item.target,
+            label: item.label,
+            title: item.title,
+            icon: item.icon,
+            when: item.when,
+            run: item.run,
+          }),
+        ),
+      contributeCard: (item) =>
+        track(
+          shellBroker.contributeCard({
+            id: item.id,
+            contributorId: pid,
+            target: item.target,
+            title: item.title,
+            pluginId: pid,
+            when: item.when,
+            mount: item.mount as MountFn,
+          }),
+        ),
+    },
+
     getTheme: currentTheme,
     onThemeChange: (cb) => {
       watchTheme()
@@ -569,34 +628,77 @@ function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
   })
 }
 
-async function activate(p: PluginInfo) {
-  const a: Active = { sig: signature(p), disposers: new Set() }
-  active.set(p.id, a)
-  clearRuntime(p.id, { status: 'loading' })
-  try {
-    const url = assetURL(p, p.manifest.entry) + (p.source === 'dev' || isConnector(p) ? '' : `?v=${p.reload_nonce || 0}`)
-    const mod = (await withTimeout(import(/* @vite-ignore */ url), ACTIVATE_TIMEOUT, '加载超时（10 秒）')) as DashbordPluginModule
-    if (active.get(p.id) !== a) return // superseded while loading
-    if (typeof mod?.activate !== 'function') throw new Error('入口模块没有导出 activate(ctx)')
-    a.mod = mod
-    const ctx = makeContext(p, a)
-    setPluginContext(p.id, ctx)
-    a.cleanup = await withTimeout(Promise.resolve(mod.activate(ctx)), ACTIVATE_TIMEOUT, 'activate() 超时（10 秒）')
-    if (active.get(p.id) !== a) {
-      if (typeof a.cleanup === 'function') a.cleanup()
-      return
-    }
-    updateRuntime(p.id, (r) => ({ ...r, status: 'active', error: undefined }))
-  } catch (e: any) {
-    console.error(`[plugin ${p.id}] activate`, e)
-    if (active.get(p.id) === a) updateRuntime(p.id, (r) => ({ ...r, status: 'error', error: e?.message || String(e) }))
+const activating = new Map<string, Promise<void>>()
+
+function isLazyManifest(p: PluginInfo): boolean {
+  const mf = p.manifest
+  if (!mf || mf.manifest_version < 2) return false
+  const evs = mf.activation_events || []
+  if (evs.length === 0) return false
+  return !evs.includes('onStartupFinished') && !evs.includes('*')
+}
+
+function matchesActivationEvent(p: PluginInfo, event: string): boolean {
+  const evs = p.manifest?.activation_events || []
+  if (evs.includes(event) || evs.includes('*')) return true
+  if (event.startsWith('onCapability:') && (p.manifest?.provides?.capabilities || []).some((c) => `onCapability:${c.id}` === event)) {
+    return true
   }
+  if (event.startsWith('onSlot:') && (p.manifest?.contributes?.slots || []).some((s) => `onSlot:${s.target}` === event)) {
+    return true
+  }
+  return false
+}
+
+async function activate(p: PluginInfo, reason = 'onStartupFinished') {
+  if (active.has(p.id)) return
+  const existing = activating.get(p.id)
+  if (existing) return existing
+
+  const job = (async () => {
+    const a: Active = { sig: signature(p), disposers: new Set() }
+    active.set(p.id, a)
+    clearRuntime(p.id, { status: 'loading', activatedBy: reason })
+    try {
+      const url = assetURL(p, p.manifest.entry) + (p.source === 'dev' || isConnector(p) ? '' : `?v=${p.reload_nonce || 0}`)
+      const mod = (await withTimeout(import(/* @vite-ignore */ url), ACTIVATE_TIMEOUT, '加载超时（10 秒）')) as DashbordPluginModule
+      if (active.get(p.id) !== a) return // superseded while loading
+      if (typeof mod?.activate !== 'function') throw new Error('入口模块没有导出 activate(ctx)')
+      a.mod = mod
+      const ctx = makeContext(p, a)
+      setPluginContext(p.id, ctx)
+      a.cleanup = await withTimeout(Promise.resolve(mod.activate(ctx)), ACTIVATE_TIMEOUT, 'activate() 超时（10 秒）')
+      if (active.get(p.id) !== a) {
+        if (typeof a.cleanup === 'function') a.cleanup()
+        return
+      }
+      updateRuntime(p.id, (r) => ({ ...r, status: 'active', activatedBy: reason, error: undefined }))
+    } catch (e: any) {
+      console.error(`[plugin ${p.id}] activate`, e)
+      if (active.get(p.id) === a) updateRuntime(p.id, (r) => ({ ...r, status: 'error', activatedBy: reason, error: e?.message || String(e) }))
+    }
+  })().finally(() => {
+    activating.delete(p.id)
+  })
+
+  activating.set(p.id, job)
+  return job
+}
+
+/** Wakes a Manifest v2 lazy plugin on demand (`onPage:*`, `onWidget:*`, `onRightDock`, `onSlot:*`, `onCapability:*`). */
+export async function ensurePluginActivated(id: string, reason = 'onDemand'): Promise<void> {
+  if (SAFE_MODE || active.has(id)) return
+  const pending = activating.get(id)
+  if (pending) return pending
+  const p = getPluginsState().plugins.find((x) => x.id === id)
+  if (!p || !shouldRun(p)) return
+  await activate(p, reason)
 }
 
 let syncing = false
 let again = false
 
-/** Brings the running set in line with the plugin list (parallel, isolated). */
+/** Brings the running set in line with the plugin list (parallel, isolated; lazy v2 plugins stay Registered until triggered). */
 async function reconcile() {
   if (syncing) {
     again = true
@@ -606,12 +708,29 @@ async function reconcile() {
   try {
     do {
       again = false
-      const { plugins, loaded } = getPluginsState()
+      const { plugins, loaded, runtime } = getPluginsState()
       if (!loaded || SAFE_MODE) break
       const want = new Map(plugins.filter(shouldRun).map((p) => [p.id, p]))
       const stops = [...active.keys()].filter((id) => !want.has(id) || active.get(id)!.sig !== signature(want.get(id)!))
       await Promise.allSettled(stops.map(deactivate))
-      await Promise.allSettled([...want.values()].filter((p) => !active.has(p.id)).map(activate))
+      // Clear stale 'registered' state for disabled/removed plugins
+      for (const id of Object.keys(runtime)) {
+        if (!want.has(id) && runtime[id]?.status === 'registered') {
+          clearRuntime(id)
+        }
+      }
+      const eager: PluginInfo[] = []
+      for (const p of want.values()) {
+        if (active.has(p.id)) continue
+        if (isLazyManifest(p)) {
+          if (runtime[p.id]?.status !== 'registered') {
+            clearRuntime(p.id, { status: 'registered' })
+          }
+        } else {
+          eager.push(p)
+        }
+      }
+      await Promise.allSettled(eager.map((p) => activate(p, 'onStartupFinished')))
     } while (again)
   } finally {
     syncing = false
@@ -626,6 +745,22 @@ export function startPluginRuntime() {
   started = true
   requestLeadership()
   watchTheme()
+  shellBroker.setLazyWakeHooks({
+    onCapability: async (capId) => {
+      const ev = `onCapability:${capId}`
+      const candidates = getPluginsState().plugins.filter((p) => shouldRun(p) && !active.has(p.id) && matchesActivationEvent(p, ev))
+      if (candidates.length > 0) {
+        await Promise.allSettled(candidates.map((p) => ensurePluginActivated(p.id, ev)))
+      }
+    },
+    onSlot: (slotId) => {
+      const ev = `onSlot:${slotId}`
+      const candidates = getPluginsState().plugins.filter((p) => shouldRun(p) && !active.has(p.id) && matchesActivationEvent(p, ev))
+      for (const p of candidates) {
+        void ensurePluginActivated(p.id, ev)
+      }
+    },
+  })
   let last = getPluginsState().plugins
   subscribePlugins(() => {
     const now = getPluginsState().plugins

@@ -1,5 +1,5 @@
 /*
- * Dashbord plugin SDK types (docs/plans/Dashbord 插件系统架构设计方案.md §6.2).
+ * Dashbord plugin SDK types (插件系统架构设计方案 §6.2 & 通用宿主框架与模块能力总线方案 §4–§5).
  * sdk/dashbord-plugin-sdk.d.ts is generated from the plugin-facing part of this file
  * (scripts/gen-plugin-sdk.sh); keep the two in sync.
  */
@@ -199,6 +199,58 @@ export interface PluginMediaApi {
   onChange(cb: (state: PluginMediaState) => void): CleanupFn
 }
 
+// ---------------- Bidirectional Capability & Slot Broker (ctx.capabilities & ctx.slots) ----------------
+
+export interface PluginCapabilityCallOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
+export interface PluginCapabilitiesApi {
+  /** Exports a capability (`<plugin_id>.<action>.v<N>`) declared under `provides.capabilities` in manifest.json. */
+  provide<Req = unknown, Res = unknown>(
+    capabilityId: string,
+    handler: (input: Req, meta: { callerId: string; signal: AbortSignal }) => Promise<Res> | Res,
+  ): CleanupFn
+  /** Checks whether a target capability is currently registered and its provider module is enabled. */
+  isAvailable(capabilityId: string): boolean
+  /** Subscribes to availability changes of `capabilityId` (e.g. when a user toggles a feature module). */
+  onAvailabilityChange(capabilityId: string, cb: (available: boolean) => void): CleanupFn
+  /** Invokes a cross-module capability (requires `"cap:<capabilityId>"` in manifest permissions for backend capabilities). */
+  call<Req = unknown, Res = unknown>(
+    capabilityId: string,
+    input?: Req,
+    opts?: PluginCapabilityCallOptions,
+  ): Promise<Res>
+}
+
+export interface PluginActionSlotContribution<TPayload = Record<string, unknown>> {
+  /** Target host slot ID, e.g. `"rss.article.actions"`, `"collect.item.actions"`, `"notes.toolbar.actions"`. */
+  target: string
+  id: string
+  label: string
+  title?: string
+  icon?: string
+  when?: (payload: TPayload) => boolean
+  run: (payload: TPayload) => void | Promise<void>
+}
+
+export interface PluginCardSlotContribution<TPayload = Record<string, unknown>> {
+  /** Target Level 2 card slot ID, e.g. `"rss.article.inspector"`. */
+  target: string
+  id: string
+  title: string
+  when?: (payload: TPayload) => boolean
+  mount: (props: MountProps<TPayload>) => CleanupFn | void
+}
+
+export interface PluginSlotsApi {
+  /** Injects a native DESIGN.md-styled button into a target action slot without exposing raw toolbar DOM. */
+  contributeAction<TPayload = Record<string, unknown>>(item: PluginActionSlotContribution<TPayload>): CleanupFn
+  /** Injects a ShadowRoot-isolated card into a target inspector/sidebar card slot. */
+  contributeCard<TPayload = Record<string, unknown>>(item: PluginCardSlotContribution<TPayload>): CleanupFn
+}
+
 /** Health of a dynamic external connector's upstream program. */
 export interface ConnectorStatusInfo {
   state: 'ok' | 'error' | 'unknown' | 'disabled'
@@ -262,9 +314,11 @@ export interface DashbordPluginContext {
   registerCommands(items: PluginCommand[]): void
   setRightDockBadge(badge: DockBadge | null): void
 
-  // Top-level host UI delegation & global 3-track media bus
+  // Top-level host UI delegation, global 3-track media bus & bidirectional capability/slot broker
   ui: PluginHostUIApi
   media: PluginMediaApi
+  capabilities: PluginCapabilitiesApi
+  slots: PluginSlotsApi
 
   // Theme, routing and multi-tab cooperation
   getTheme(): 'light' | 'dark'
@@ -274,7 +328,6 @@ export interface DashbordPluginContext {
   isLeaderTab(): boolean
   /** Runs fn in a single tab only; the signal aborts when the returned cleanup runs or the tab closes. */
   runAsLeader(taskKey: string, fn: (signal: AbortSignal) => void | Promise<void>): CleanupFn
-  /** Host live events the plugin is allowed to see (schedule.changed, notes.changed, …). */
   /** Host events, filtered by granted permission: schedule.changed / schedule.reminder (schedule:read),
    *  todos.changed (todos:read), notes.changed / notes.published (notes:read). */
   onHostEvent(type: string, cb: (payload: unknown) => void): CleanupFn
@@ -296,14 +349,6 @@ export interface DashbordPluginContext {
   /** Buffered cross-origin request through the host (JSON-wrapped result; response ≤ 10 MB). Prefer `net.fetch`. */
   fetch(url: string, init?: FetchInit): Promise<FetchResult>
   net: {
-    /**
-     * Cross-origin `fetch` through the host with the native signature: resolves to a standard
-     * `Response` (any upstream status, streamed body: `.json()`, `.blob()`, `.body.getReader()`, SSE…).
-     * Rejects (like native fetch) when the host refuses the request: address outside the granted
-     * `host_permissions`, local/LAN address without the local network exception, timeout before
-     * response headers (`timeoutMs`, default 30 s, max 60 s), or request body > 32 MB.
-     * Cookie / Origin / Referer headers are never forwarded and `Set-Cookie` is never returned.
-     */
     fetch(input: string | URL | Request, init?: NetFetchInit): Promise<Response>
   }
   notify(input: { severity?: 'info' | 'ok' | 'warn' | 'error'; title: string; detail?: string; tab?: string; ref?: string }): Promise<void>
@@ -345,11 +390,6 @@ export interface DashbordPluginModule {
   deactivate?(): void | Promise<void>
 }
 
-/**
- * The context a dynamic external connector's UI receives (docs/connectors.md): the plugin context
- * with ctx.connector always present. ctx.storage only keeps values in memory and getSettings()
- * returns {} — a connector keeps its data and configuration in its own program.
- */
 export type DashbordConnectorContext = Omit<DashbordPluginContext, 'connector'> & { connector: ConnectorChannel }
 
 export interface DashbordConnectorModule {
@@ -371,6 +411,22 @@ export interface SettingField {
   placeholder?: string
 }
 
+export interface ManifestCapabilitySpec {
+  id: string
+  title: string
+  description?: string
+  effect?: 'read' | 'write' | 'privileged'
+  visibility?: 'public' | 'compiled_only'
+  permission_label?: string
+}
+
+export interface ManifestSlotSpec {
+  id: string
+  title: string
+  kind: 'action' | 'slash-command' | 'data-source' | 'card' | string
+  description?: string
+}
+
 export interface PluginManifest {
   manifest_version: number
   id: string
@@ -384,14 +440,23 @@ export interface PluginManifest {
   style?: string
   icon?: string
   shadow_dom?: boolean
+  activation_events?: string[]
   permissions: string[]
   host_permissions: string[]
+  provides?: {
+    capabilities?: ManifestCapabilitySpec[]
+    slots?: ManifestSlotSpec[]
+  }
+  consumes?: {
+    capabilities?: { id: string; optional?: boolean }[]
+  }
   settings_schema?: SettingField[]
   contributes: {
-    page?: { title: string; icon?: string; sub?: string }
-    widgets?: { id: string; title: string; description?: string; default_span?: number; allow_side?: boolean }[]
+    page?: { title: string; icon?: string; sub?: string; group?: string }
+    widgets?: { id: string; title: string; description?: string; default_span?: number; allow_side?: boolean; priority?: number }[]
     right_dock?: { title: string; icon?: string; default_width?: number; persistent?: boolean }
     note_references?: { kind: string; label: string; mode: 'chip' | 'block' }[]
+    slots?: { target: string; id: string; label: string; icon?: string; kind?: string }[]
   }
 }
 
@@ -427,7 +492,6 @@ export interface PluginInfo {
 
 // ---------------------------------------------------------------- dynamic external connectors (GET /api/connectors/dynamic)
 
-/** A service Dashbord generated for a connector on this device (local only, never synced). */
 export interface ConnectorServiceSpec {
   exec: string
   args: string[]
@@ -488,7 +552,6 @@ export interface DynamicConnectorInfo {
     dev_mode: boolean
     trusted_url: string
     manifest_fetched_at?: string
-    /** Service generated on this device (「为它创建服务」); generated = it is the bound one. */
     service_spec?: ConnectorServiceSpec
     generated: boolean
   }
@@ -498,10 +561,8 @@ export interface DynamicConnectorInfo {
   services?: ConnectorServiceRefInfo[]
   ui_nonce: number
   asset_base: string
-  /** esm (default): the program's ESM runs in the panel. iframe: its own pages in a sandboxed frame. */
   ui_mode?: 'esm' | 'iframe'
   iframe_path?: string
-  /** iframe mode and the program declared iframe_base_path_aware (otherwise: open it directly). */
   iframe_embeddable?: boolean
   pending_perms: string[]
   pending_hosts: string[]

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, History, Loader2, Plug, Plus, Puzzle, RefreshCw, X, XCircle } from 'lucide-react'
+import { CheckCircle2, History, Loader2, Plug, Plus, Puzzle, RefreshCw, X, XCircle, Zap } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { InstallPanel } from './InstallPanel'
 import { useEscape } from '../hooks/useEscape'
@@ -95,6 +95,7 @@ interface Props {
 }
 
 const PluginsPanel = lazy(() => import('../plugins/PluginsPanel').then((m) => ({ default: m.PluginsPanel })))
+const CapabilityBusPanel = lazy(() => import('./CapabilityBusPanel').then((m) => ({ default: m.CapabilityBusPanel })))
 
 /**
  * 扩展中心: external tools (configure, test and enable integrations; the cross-module event log) and
@@ -103,7 +104,12 @@ const PluginsPanel = lazy(() => import('../plugins/PluginsPanel').then((m) => ({
  */
 export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) {
   const pluginFocus = focus === 'plugins' || focus?.startsWith('plugin:')
-  const [section, setSection] = useState<'connectors' | 'plugins'>(pluginFocus ? 'plugins' : 'connectors')
+  const busFocus = focus === 'bus'
+  const [section, setSection] = useState<'connectors' | 'plugins' | 'bus'>(busFocus ? 'bus' : pluginFocus ? 'plugins' : 'connectors')
+  useEffect(() => {
+    if (focus === 'bus') setSection('bus')
+    else if (focus === 'plugins' || focus?.startsWith('plugin:')) setSection('plugins')
+  }, [focus])
   const [list, setList] = useState<ConnectorView[] | null>(null)
   // Selection: a builtin integration ID, "dyn:<id>" for a dynamic connector, or "add".
   const [selected, setSelected] = useState<string>(
@@ -160,6 +166,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                 [
                   ['connectors', '外部连接器', Plug],
                   ['plugins', '前端插件', Puzzle],
+                  ['bus', '能力与插槽总线', Zap],
                 ] as const
               ).map(([id, label, Icon]) => (
                 <button
@@ -176,7 +183,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               ))}
             </div>
             <span className="hidden truncate text-[12px] font-normal text-muted md:inline">
-              {section === 'connectors' ? '独立运行的外部程序，经 API 接入 Dashbord，可注入自己的界面' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
+              {section === 'bus' ? '双向模块能力契约（CapabilityBroker）、类型化扩展槽与按需懒激活实时拓扑' : section === 'connectors' ? '独立运行的外部程序，经 API 接入 Dashbord，可注入自己的界面' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
             </span>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
@@ -184,7 +191,11 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
           </button>
         </div>
 
-        {section === 'plugins' ? (
+        {section === 'bus' ? (
+          <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
+            <CapabilityBusPanel />
+          </Suspense>
+        ) : section === 'plugins' ? (
           <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
             <PluginsPanel focus={focus?.startsWith('plugin:') ? focus.slice(7) : undefined} />
           </Suspense>

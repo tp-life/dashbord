@@ -875,3 +875,60 @@ func TestHostPercentEncodedParams(t *testing.T) {
 		t.Fatalf("delete encoded external item: HTTP %d", code)
 	}
 }
+
+
+func TestManifestV2CapabilitiesAndLazyActivationEvents(t *testing.T) {
+	raw := []byte(`{
+		"manifest_version": 2,
+		"id": "episode-clipper",
+		"name": "单集摘录器",
+		"version": "1.2.0",
+		"entry": "index.js",
+		"activation_events": ["onPage:episode-clipper", "onSlot:rss.article.actions", "onCapability:episode-clipper.summarize.v1"],
+		"permissions": ["storage", "media:ambient", "cap:notes.append.v1"],
+		"host_permissions": [],
+		"provides": {
+			"capabilities": [
+				{"id": "episode-clipper.summarize.v1", "title": "提炼播客摘要", "effect": "read", "visibility": "public"}
+			],
+			"slots": [
+				{"id": "episode-clipper.header.actions", "title": "摘录器顶栏操作"}
+			]
+		},
+		"consumes": {
+			"capabilities": [
+				{"id": "notes.append.v1", "optional": true}
+			]
+		},
+		"contributes": {
+			"page": {"title": "摘录", "icon": "headphones"},
+			"slots": [
+				{"target": "rss.article.actions", "id": "clip-quote", "label": "摘录金句"}
+			]
+		}
+	}`)
+	mf, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest v2 failed: %v", err)
+	}
+	if mf.ManifestVersion != 2 || len(mf.EffectiveActivationEvents()) != 3 {
+		t.Fatalf("unexpected v2 manifest fields: %+v", mf)
+	}
+	// Reject runtime plugin claiming compiled_only capability
+	bad := []byte(`{
+		"manifest_version": 2,
+		"id": "bad-plugin",
+		"name": "Bad",
+		"version": "1.0.0",
+		"entry": "index.js",
+		"permissions": [],
+		"host_permissions": [],
+		"provides": {
+			"capabilities": [{"id": "bad-plugin.exec.v1", "title": "Exec", "visibility": "compiled_only"}]
+		},
+		"contributes": {}
+	}`)
+	if _, err := ParseManifest(bad); err == nil {
+		t.Fatal("expected ParseManifest to reject compiled_only capability on runtime plugin")
+	}
+}

@@ -1,7 +1,8 @@
+import { useEffect } from 'react'
 import { CloudDownload, Loader2, Plug, Puzzle } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { PluginError, PluginMount } from './PluginMount'
-import { restartPlugin } from './runtime'
+import { ensurePluginActivated, restartPlugin } from './runtime'
 import { extKey, isConnector, SAFE_MODE, type PluginRuntime } from './store'
 import { ConnectorCompactPlaceholder, connectorReady } from './ConnectorPlaceholder'
 import type { PluginInfo, PluginManifest } from './types'
@@ -25,6 +26,11 @@ export function PluginWidget({
   inSide: boolean
 }) {
   const { openConnectors } = useShell()
+  useEffect(() => {
+    if (!editing && !SAFE_MODE && p.enabled && p.install_state === 'ready') {
+      void ensurePluginActivated(p.id, `onWidget:${w.id}`)
+    }
+  }, [editing, p.enabled, p.id, p.install_state, w.id])
   const mount = rt?.widgets[w.id]
   const conn = isConnector(p) ? p.connector : undefined
   let body: React.ReactNode

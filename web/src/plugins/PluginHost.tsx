@@ -8,7 +8,7 @@ import { ShellLayout, SidebarNav, type NavItem } from '../shell/Layout'
 import { useLiveEvent } from '../shell/live'
 import { EmptyState } from '../ui/kit'
 import { PluginError, PluginMount } from './PluginMount'
-import { dispatchLive, OPEN_CONNECTORS_EVENT, restartPlugin, startPluginRuntime } from './runtime'
+import { dispatchLive, ensurePluginActivated, OPEN_CONNECTORS_EVENT, restartPlugin, startPluginRuntime } from './runtime'
 import { pluginIcon } from './icons'
 import { extKey, getPluginsState, isConnector, pagePlugins, refreshConnectors, refreshPlugins, SAFE_MODE, usePlugins } from './store'
 import { ConnectorPagePlaceholder, connectorReady } from './ConnectorPlaceholder'
@@ -64,6 +64,7 @@ export function PluginRuntimeBridge() {
     const out: CommandItem[] = [
       { id: 'plugins:manage', category: '插件', title: '管理前端插件（扩展中心）', sub: '安装、启用、权限与设置', icon: Puzzle, module, run: () => openConnectors('plugins') },
       { id: 'connectors:add', category: '扩展', title: '添加外部连接器', sub: '接入自带界面的外部程序', icon: Plug, module, run: () => openConnectors('connector:new') },
+      { id: 'plugins:bus', category: '扩展', title: '模块能力与插槽总线拓扑', sub: '查看跨模块开放能力、插槽注入与 Manifest v2 懒激活状态', icon: Puzzle, module, run: () => openConnectors('bus') },
     ]
     if (state.plugins.some((p) => p.enabled && p.manifest.contributes?.right_dock)) {
       out.push(
@@ -142,6 +143,9 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
   // URL ↔ sub-view (setPageNav). A later "#<id>/<tab>" (back/forward, a notification or ⌘K link)
   // selects that view through the plugin's own onSelect; the plugin's selection is mirrored back
   // into the URL with replaceState so a reload restores it.
+  useEffect(() => {
+    if (active) void ensurePluginActivated(p.id, `onPage:${p.id}`)
+  }, [active, p.id])
   const urlTab = useHashTab(p.id, active)
   const navRef = useRef(nav)
   navRef.current = nav
@@ -361,7 +365,7 @@ function readDockPref(): { mode: DockMode; active: string; widths: Record<string
  */
 export function RightDockHost() {
   const { plugins, runtime } = usePlugins()
-  const docks = plugins.filter((p) => p.enabled && p.manifest.contributes?.right_dock && runtime[p.id]?.dock && (!isConnector(p) || connectorReady(p.connector)))
+  const docks = plugins.filter((p) => p.enabled && p.manifest.contributes?.right_dock && (runtime[p.id]?.dock || runtime[p.id]?.status === 'registered') && (!isConnector(p) || connectorReady(p.connector)))
   const [pref, setPref] = useState(readDockPref)
   useEffect(() => {
     const on = () => setPref(readDockPref())
@@ -399,7 +403,10 @@ export function RightDockHost() {
   const occupied = phone ? 0 : narrow && mode === 'open' ? DOCK_STRIP : visual
 
   useEffect(() => {
-    if (mode === 'open' && current) setOpened((o) => (o[current.id] ? o : { ...o, [current.id]: true }))
+    if (mode === 'open' && current) {
+      void ensurePluginActivated(current.id, 'onRightDock')
+      setOpened((o) => (o[current.id] ? o : { ...o, [current.id]: true }))
+    }
   }, [mode, current])
   useEffect(() => {
     document.documentElement.style.setProperty('--right-dock-w', `${occupied}px`)
@@ -461,6 +468,7 @@ export function RightDockHost() {
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto">
+                {runtime[p.id]?.dock ? (
                 <PluginMount
                   plugin={p}
                   mount={runtime[p.id]!.dock!}
@@ -469,6 +477,11 @@ export function RightDockHost() {
                   fill
                   label={p.name}
                 />
+                ) : (
+                  <div className="flex h-32 items-center justify-center text-muted">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  </div>
+                )}
               </div>
             </div>
           ))}

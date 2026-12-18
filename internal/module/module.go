@@ -51,6 +51,34 @@ type HomeContributor interface {
 	HomeBlocks() []HomeBlockSpec
 }
 
+// CapabilitySpec declares a versioned cross-module capability (<module>.<action>.v<N>) exposed via CapabilityBroker.
+type CapabilitySpec struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Description     string `json:"description,omitempty"`
+	Effect          string `json:"effect,omitempty"`            // "read" | "write" | "privileged"
+	Visibility      string `json:"visibility,omitempty"`        // "public" | "compiled_only"
+	RequiredHostCap string `json:"required_host_cap,omitempty"` // optional features.Cap* gate
+	PermissionLabel string `json:"permission_label,omitempty"`
+}
+
+// SlotSpec declares an extension slot where other modules or plugins may inject actions, slash items, data sources, or sandbox cards.
+type SlotSpec struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Kind        string `json:"kind"` // "action" | "slash-command" | "data-source" | "card"
+	Description string `json:"description,omitempty"`
+}
+
+// SlotContribution describes an item contributed into a target SlotSpec.
+type SlotContribution struct {
+	Target string `json:"target"`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Icon   string `json:"icon,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+}
+
 // PanelSettingsListener is optionally implemented by modules that react to panel settings changes.
 type PanelSettingsListener interface {
 	OnPanelSettings(ps *store.PanelSettings)
@@ -60,6 +88,7 @@ type PanelSettingsListener interface {
 const (
 	KindBuiltin   = "builtin"   // first-party feature area (deploy, local)
 	KindConnector = "connector" // integration with an external tool (proxyd, tailscale, ...)
+	KindPlugin    = "plugin"    // frontend ESM plugin
 	KindSystem    = "system"    // infrastructure with routes but no UI module of its own
 )
 
@@ -72,9 +101,11 @@ type Manifest struct {
 	// Enabled is false for connectors the user has not turned on; the shell hides them.
 	Enabled bool `json:"enabled"`
 	// State is the connector health: ok | error | unknown | disabled (builtin modules: ok).
-	State      string          `json:"state,omitempty"`
-	Message    string          `json:"message,omitempty"`
-	HomeBlocks []HomeBlockSpec `json:"home_blocks,omitempty"`
+	State        string           `json:"state,omitempty"`
+	Message      string           `json:"message,omitempty"`
+	HomeBlocks   []HomeBlockSpec  `json:"home_blocks,omitempty"`
+	Capabilities []CapabilitySpec `json:"capabilities,omitempty"`
+	Slots        []SlotSpec       `json:"slots,omitempty"`
 }
 
 // Describer is optionally implemented by modules to provide a richer manifest.

@@ -33,6 +33,7 @@ import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
 import { PluginPages, PluginRuntimeBridge, RightDockHost } from './plugins/PluginHost'
+import { BuiltinSlotBridge } from './shell/builtinSlots'
 import { pagePlugins, usePlugins } from './plugins/store'
 import type { TermSession } from './components/TerminalDock'
 import { startPolling } from './hooks/usePolling'
@@ -854,6 +855,7 @@ export default function App() {
       <ViewLaterProvider>
         <ManifestSync onChange={refreshModules} />
         <PluginRuntimeBridge />
+        <BuiltinSlotBridge />
         <ErrorToasts />
         <SyncAlerts />
         {mobile ? (

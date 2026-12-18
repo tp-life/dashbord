@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"dashbord/internal/ai"
+	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -62,6 +63,7 @@ type Module struct {
 	ProxyResolver func(ctx context.Context) (string, error)
 	Notes         NotesAPI
 	AI            AIService
+	Broker        *broker.Broker
 
 	// GitHubBase / GitHubTransport / FetchTransport are overridden by tests.
 	GitHubBase      string
@@ -256,7 +258,7 @@ type permView struct {
 func permViews(perms []string) []permView {
 	out := make([]permView, 0, len(perms))
 	for _, p := range perms {
-		out = append(out, permView{ID: p, Label: PermLabels[p]})
+		out = append(out, permView{ID: p, Label: m.permLabel(p)})
 	}
 	return out
 }
@@ -271,7 +273,11 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	for _, p := range list {
 		out = append(out, m.view(p))
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"plugins": out, "perm_labels": PermLabels, "host_version": m.HostVersion})
+	var allPerms [][]string
+	for _, pv := range out {
+		allPerms = append(allPerms, pv.Manifest.Permissions, pv.GrantedPerms)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"plugins": out, "perm_labels": m.mergedPermLabels(allPerms...), "host_version": m.HostVersion})
 }
 
 // VisibleWidgets returns workbench block IDs of enabled, ready plugins (workspace layout).
@@ -1089,6 +1095,50 @@ func (m *Module) handleStatic(w http.ResponseWriter, r *http.Request) {
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(v); err != nil {
 		return fmt.Errorf("请求格式错误: %w", err)
+	}
+	return nil
+}
+
+func (m *Module) resolveCapTitle(capID string) string {
+	if m.Broker == nil {
+		return ""
+	}
+	if sp, _, _, ok := m.Broker.LookupCapability(capID); ok {
+		return sp.Title
+	}
+	return ""
+}
+
+func (m *Module) permLabel(perm string) string {
+	return PermissionLabel(perm, m.resolveCapTitle)
+}
+
+func (m *Module) mergedPermLabels(extraPerms ...[]string) map[string]string {
+	out := make(map[string]string, len(PermLabels)+8)
+	for k, v := range PermLabels {
+		out[k] = v
+	}
+	for _, list := range extraPerms {
+		for _, p := range list {
+			if _, exists := out[p]; !exists {
+				out[p] = m.permLabel(p)
+			}
+		}
+	}
+	return out
+}
+
+func (m *Module) checkCompiledOnlyPerms(mf *Manifest) error {
+	if m.Broker == nil || mf == nil {
+		return nil
+	}
+	for _, p := range mf.Permissions {
+		if strings.HasPrefix(p, "cap:") {
+			capID := strings.TrimPrefix(p, "cap:")
+			if sp, _, _, ok := m.Broker.LookupCapability(capID); ok && sp.Visibility == "compiled_only" {
+				return fmt.Errorf("能力 %q 仅限宿主编译期内置模块调用，运行期扩展不可申请", capID)
+			}
+		}
 	}
 	return nil
 }

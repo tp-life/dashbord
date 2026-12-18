@@ -62,6 +62,9 @@ func (m *Module) MountConnectorHost(r chi.Router, resolve ConnectorHostResolver)
 	r.Post("/notes/{noteId}/append", need(m.hostNotesAppend, PermNotesWrite))
 
 	r.Post("/ai/complete", need(m.hostAI, PermAIInvoke))
+
+	r.Get("/capabilities", m.hostCapabilitiesList)
+	r.Post("/capabilities/call", m.hostConnectorCapabilityCall)
 }
 
 // ConnectorPermLabels lists the host permissions a connector manifest may declare (no storage:
