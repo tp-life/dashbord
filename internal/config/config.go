@@ -7,6 +7,38 @@ import (
 	"strings"
 )
 
+// Build-time overridable defaults (via -ldflags "-X dashbord/internal/config.<Var>=...").
+// Standard `make build` keeps every original Dashbord value intact; `make build-next` stamps
+// isolated defaults (`dashbord-next`, `~/.dashbord-next/dashbord-next.db`, `127.0.0.1:9537`)
+// so a preview binary can run side-by-side with an existing Dashbord instance with zero conflict.
+var (
+	AppID              = "dashbord"
+	AppName            = "Dashbord"
+	DefaultDataDirName = ".dashbord"
+	DefaultDBFileName  = "dashbord.db"
+	DefaultListenAddr  = "127.0.0.1:9527"
+	DefaultConsolePort = "9528"
+)
+
+// EffectiveAppName returns DASHBORD_APP_NAME when set, otherwise the build-time AppName.
+func EffectiveAppName() string {
+	if v := strings.TrimSpace(os.Getenv("DASHBORD_APP_NAME")); v != "" {
+		return v
+	}
+	if strings.TrimSpace(AppName) != "" {
+		return AppName
+	}
+	return "Dashbord"
+}
+
+// EffectiveAppID returns AppID (default "dashbord").
+func EffectiveAppID() string {
+	if strings.TrimSpace(AppID) != "" {
+		return strings.TrimSpace(AppID)
+	}
+	return "dashbord"
+}
+
 // Runtime profiles. The profile only comes from the environment (DASHBORD_PROFILE) and is never
 // persisted or synced: it describes the machine this process runs on, not user data.
 const (
@@ -69,6 +101,24 @@ func envBool(name string) bool {
 	return false
 }
 
+func resolveDBPath(dataDir string) (string, error) {
+	raw := strings.TrimSpace(os.Getenv("DASHBORD_DB_FILE"))
+	if raw == "" {
+		name := strings.TrimSpace(DefaultDBFileName)
+		if name == "" {
+			name = "dashbord.db"
+		}
+		return filepath.Join(dataDir, name), nil
+	}
+	if filepath.IsAbs(raw) || strings.ContainsRune(raw, filepath.Separator) || strings.ContainsRune(raw, '/') {
+		if err := os.MkdirAll(filepath.Dir(raw), 0o700); err != nil {
+			return "", err
+		}
+		return raw, nil
+	}
+	return filepath.Join(dataDir, raw), nil
+}
+
 func Load() (*Config, error) {
 	dataDir := os.Getenv("DASHBORD_DATA_DIR")
 	if dataDir == "" {
@@ -76,7 +126,11 @@ func Load() (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
-		dataDir = filepath.Join(home, ".dashbord")
+		dirName := strings.TrimSpace(DefaultDataDirName)
+		if dirName == "" {
+			dirName = ".dashbord"
+		}
+		dataDir = filepath.Join(home, dirName)
 	}
 
 	artifactsDir := filepath.Join(dataDir, "artifacts")
@@ -84,15 +138,23 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	dbPath, err := resolveDBPath(dataDir)
+	if err != nil {
+		return nil, err
+	}
+
 	addr := os.Getenv("DASHBORD_ADDR")
 	if addr == "" {
-		addr = "127.0.0.1:9527"
+		addr = strings.TrimSpace(DefaultListenAddr)
+		if addr == "" {
+			addr = "127.0.0.1:9527"
+		}
 	}
 
 	return &Config{
 		ListenAddr:   addr,
 		DataDir:      dataDir,
-		DBPath:       filepath.Join(dataDir, "dashbord.db"),
+		DBPath:       dbPath,
 		KeyPath:      filepath.Join(dataDir, "master.key"),
 		ArtifactsDir: artifactsDir,
 		Profile:      ParseProfile(os.Getenv("DASHBORD_PROFILE")),

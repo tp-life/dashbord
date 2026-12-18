@@ -41,6 +41,10 @@ type Server struct {
 	// Capabilities reports which host-bound features work on this machine (see features.Capabilities).
 	Capabilities *features.Capabilities
 
+	// AppID and AppName identify the binary variant (default "dashbord" / "Dashbord"; overridden by make build-next).
+	AppID   string
+	AppName string
+
 	// Version, DataDir and ConsoleAddr describe this process in /api/health (see handleHealth).
 	Version     string
 	DataDir     string
@@ -191,11 +195,28 @@ func (s *Server) Close() {
 // so the desktop shell can decide whether to attach to it (docs/plans/desktop-app.md §4.1):
 // data_dir_id is a hash, so a server-profile panel never reveals its paths here; the plain data
 // directory and the proxyd console address are only included when the panel is loopback-only.
+func (s *Server) appID() string {
+	if s.AppID != "" {
+		return s.AppID
+	}
+	return config.EffectiveAppID()
+}
+
+func (s *Server) appName() string {
+	if s.AppName != "" {
+		return s.AppName
+	}
+	return config.EffectiveAppName()
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	body := map[string]any{
 		"ok":             true,
-		"app":            "dashbord",
+		"app":            s.appID(),
 		"schema_version": store.SchemaVersion,
+	}
+	if name := s.appName(); name != "" && name != "Dashbord" {
+		body["app_name"] = name
 	}
 	if s.Version != "" {
 		body["version"] = s.Version

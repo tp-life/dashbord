@@ -607,6 +607,8 @@ export interface DeployTask {
 }
 
 export interface AuthStatus {
+  app_id?: string
+  app_name?: string
   auth_required: boolean
   authenticated: boolean
   password_enabled: boolean

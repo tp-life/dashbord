@@ -488,7 +488,7 @@ function HomePanel() {
 
 /** Workbench home page: every widget, alert bar, panel and module card participates in free layout positioning across the 12-col main grid and right 1/4 vertical sidebar. */
 export function HomeModule({ active }: { active: boolean }) {
-  const { setModule, notify } = useShell()
+  const { setModule, notify, authStatus } = useShell()
   const { enabled: featureEnabled } = useFeatures()
   const { summary, tasks, reloadSummary } = useLive()
   const metas = useSwitcherModules()
@@ -1090,7 +1090,14 @@ export function HomeModule({ active }: { active: boolean }) {
     <ShellLayout nav={<HomePanel />}>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl">{HOME_MODULE.label}</h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl">{HOME_MODULE.label}</h1>
+            {authStatus?.app_id && authStatus.app_id !== 'dashbord' && (
+              <span className="inline-flex items-center rounded-full border border-primary/30 bg-primary-soft px-2.5 py-0.5 text-[11.5px] font-medium text-primary-ink">
+                {authStatus.app_name || authStatus.app_id} · 独立数据库预览
+              </span>
+            )}
+          </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[13px] text-muted">
             {summary ? (
               <>

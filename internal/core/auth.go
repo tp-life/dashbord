@@ -23,6 +23,26 @@ import (
 
 const sessionCookieName = "dashbord_session"
 
+func (s *Server) sessionCookie() string {
+	id := s.appID()
+	if id == "" || id == "dashbord" {
+		return sessionCookieName
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(id) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	prefix := strings.Trim(b.String(), "_")
+	if prefix == "" {
+		return sessionCookieName
+	}
+	return prefix + "_session"
+}
+
 // isAllowedHost blocks DNS-rebinding attacks: a malicious domain re-resolved to 127.0.0.1 would
 // otherwise pass the same-origin check because its Origin and Host headers match each other.
 // IP literals and localhost cannot be rebound, so they are always allowed; any other hostname
@@ -193,7 +213,7 @@ func (s *Server) isRequestAuthenticated(r *http.Request) bool {
 		}
 	}
 	// 2. Cookie session
-	if c, err := r.Cookie(sessionCookieName); err == nil && s.Store.VerifySessionOrBearer(c.Value, envTok) {
+	if c, err := r.Cookie(s.sessionCookie()); err == nil && s.Store.VerifySessionOrBearer(c.Value, envTok) {
 		return true
 	}
 	// 3. Query param fallback for WebSocket if needed
@@ -247,6 +267,8 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	reqAuth := ps.PasswordEnabled || ps.EnvTokenEnabled || s.RequireAuth
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"app_id":               s.appID(),
+		"app_name":             s.appName(),
 		"auth_required":        reqAuth,
 		"authenticated":        s.isRequestAuthenticated(r),
 		"password_enabled":     ps.PasswordEnabled,
@@ -339,7 +361,7 @@ func (s *Server) handleSavePanelSettings(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     s.sessionCookie(),
 		Value:    value,
 		Path:     "/",
 		HttpOnly: true,
@@ -351,7 +373,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value 
 
 func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     s.sessionCookie(),
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,

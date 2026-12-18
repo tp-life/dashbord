@@ -92,11 +92,11 @@ var (
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
-		fmt.Println("dashbord", version)
+		fmt.Println(config.EffectiveAppID(), version)
 		return
 	}
 
-	flags := flag.NewFlagSet("dashbord", flag.ExitOnError)
+	flags := flag.NewFlagSet(config.EffectiveAppID(), flag.ExitOnError)
 	parentPID := flags.Int("parent-pid", 0, "exit gracefully when this parent process goes away (set by the desktop shell)")
 	masterKeyFD := flags.Int("master-key-fd", -1, "read the 32-byte master key from this inherited pipe instead of master.key (desktop shell, key ring mode)")
 	eventsTokenFD := flags.Int("events-token-fd", -1, "read a loopback-only /api/events/stream token from this inherited pipe (desktop shell notifier)")
@@ -456,6 +456,7 @@ func main() {
 	srv.Profile = cfg.Profile
 	srv.RequireAuth = cfg.RequireAuth()
 	srv.TrustedProxies = core.ParseTrustedProxies(trustedProxies(cfg))
+	srv.AppID, srv.AppName = config.EffectiveAppID(), config.EffectiveAppName()
 	srv.Version, srv.DataDir, srv.ConsoleAddr = version, cfg.DataDir, panelConsoleAddr
 	srv.EventsToken = eventsToken
 	if tok := srv.PrepareSetup(); tok != "" {
@@ -502,7 +503,7 @@ func main() {
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("Dashbord %s 已启动 -> http://%s (数据目录: %s, 运行画像: %s)", version, cfg.ListenAddr, cfg.DataDir, cfg.Profile)
+	log.Printf("%s %s 已启动 -> http://%s (数据目录: %s, 数据库: %s, 运行画像: %s)", config.EffectiveAppName(), version, cfg.ListenAddr, cfg.DataDir, cfg.DBPath, cfg.Profile)
 	if cfg.IsServer() && !cfg.AllowExec {
 		log.Printf("服务器模式：本机服务、脚本运行、文件浏览等高危能力已关闭（DASHBORD_ALLOW_EXEC=1 可开启）")
 	}
@@ -539,7 +540,7 @@ func watchParent(ctx context.Context, pid int, stop context.CancelFunc) {
 	defer t.Stop()
 	for {
 		if os.Getppid() != pid {
-			log.Printf("父进程 %d 已退出，正在关闭 Dashbord", pid)
+			log.Printf("父进程 %d 已退出，正在关闭 %s", pid, config.EffectiveAppName())
 			stop()
 			return
 		}
@@ -568,7 +569,11 @@ func consoleAddr(cfg *config.Config) string {
 	if err != nil {
 		host = "127.0.0.1"
 	}
-	return net.JoinHostPort(host, "9528")
+	port := strings.TrimSpace(config.DefaultConsolePort)
+	if port == "" {
+		port = "9528"
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // trustedProxies returns DASHBORD_TRUSTED_PROXIES, defaulting to loopback in the server profile

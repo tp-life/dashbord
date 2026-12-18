@@ -442,6 +442,12 @@ export default function App() {
     refreshAuth()
   }, [refreshAuth])
 
+  useEffect(() => {
+    if (authStatus?.app_name && authStatus.app_name !== 'Dashbord') {
+      document.title = `${authStatus.app_name} — 模块化宿主架构预览`
+    }
+  }, [authStatus?.app_name])
+
   // Any request that finds the session gone (api() fires AUTH_LOST_EVENT) re-checks auth once, so
   // the lock screen replaces a burst of 401 error toasts.
   useEffect(() => {
@@ -802,7 +808,7 @@ export default function App() {
           <div className="mb-6 flex items-center gap-3.5">
             <Logo size={40} className="shrink-0 shadow-sm" />
             <div>
-              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{authStatus.setup_required ? '初始化 Dashbord' : 'Dashbord 已锁定'}</div>
+              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{authStatus.setup_required ? `初始化 ${authStatus.app_name || 'Dashbord'}` : `${authStatus.app_name || 'Dashbord'} 已锁定`}</div>
               <div className="text-[12px] text-muted">{authStatus.setup_required ? '首次访问，请输入服务器日志中的初始化令牌' : '输入面板访问口令以继续'}</div>
             </div>
           </div>
