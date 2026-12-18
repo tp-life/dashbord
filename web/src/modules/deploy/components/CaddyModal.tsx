@@ -45,7 +45,9 @@ const defaultCaddy = (dep: Deployment): CaddyConfig => ({
   listen_addr: dep.caddy_config?.listen_addr || ':8080',
   enable_gzip: dep.caddy_config?.enable_gzip ?? true,
   serve_static: dep.caddy_config?.serve_static ?? dep.process_mode === 'static',
+  static_root: dep.caddy_config?.static_root || '',
   static_sub: dep.caddy_config?.static_sub || '',
+  static_prefix: dep.caddy_config?.static_prefix || '/',
   spa_fallback: dep.caddy_config?.spa_fallback ?? true,
   browse_files: dep.caddy_config?.browse_files ?? false,
   upstreams: dep.caddy_config?.upstreams || [],
@@ -110,7 +112,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
         ...cfg,
         use_raw: false,
         serve_static: false,
-        upstreams: [{ path: '/', target: '127.0.0.1:8080', strip_prefix: false, websocket: true }],
+        upstreams: [{ path: '/', target: '127.0.0.1:8080', strip_prefix: false, websocket: false }],
       })
     } else if (kind === 'spa') {
       setCfg({
@@ -438,7 +440,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                           ...cfg,
                           upstreams: [
                             ...cfg.upstreams,
-                            { path: cfg.serve_static ? '/api/*' : '/', target: '127.0.0.1:8080', strip_prefix: false, websocket: true },
+                            { path: cfg.serve_static ? '/api/*' : '/', target: '127.0.0.1:8080', strip_prefix: false, websocket: false },
                           ],
                         })
                       }
@@ -507,7 +509,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                               }}
                               className=""
                             />
-                            WebSocket / SSE 实时流优化 (flush_interval -1)
+                            SSE 流式无缓冲 (flush_interval -1，WebSocket 已原生支持)
                           </label>
                         </div>
                       </div>
@@ -524,37 +526,59 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                       onChange={(e) => setCfg({ ...cfg, serve_static: e.target.checked })}
                       className=""
                     />
-                    托管前端静态资源（根目录 {deployment.remote_dir}/current）
+                    托管前端静态资源（默认根目录 {deployment.remote_dir}/current）
                   </label>
                   {cfg.serve_static && (
-                    <div className="grid grid-cols-1 items-end gap-2.5 pl-5 sm:grid-cols-3">
-                      <div>
-                        <label className="ui-label">子目录（可选）</label>
-                        <input
-                          value={cfg.static_sub}
-                          onChange={(e) => setCfg({ ...cfg, static_sub: e.target.value })}
-                          placeholder="留空即 current"
-                          className="ui-input ui-input-sm font-mono"
-                        />
+                    <div className="space-y-2.5 pl-5">
+                      <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-3">
+                        <div>
+                          <label className="ui-label">URL 访问路径前缀</label>
+                          <input
+                            value={cfg.static_prefix ?? '/'}
+                            onChange={(e) => setCfg({ ...cfg, static_prefix: e.target.value })}
+                            placeholder="/ 或 /admin"
+                            className="ui-input ui-input-sm font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="ui-label">产物内子目录（可选）</label>
+                          <input
+                            value={cfg.static_sub}
+                            onChange={(e) => setCfg({ ...cfg, static_sub: e.target.value })}
+                            placeholder="留空即 current，如 dist"
+                            className="ui-input ui-input-sm font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="ui-label">自定义静态根目录（可选）</label>
+                          <input
+                            value={cfg.static_root || ''}
+                            onChange={(e) => setCfg({ ...cfg, static_root: e.target.value })}
+                            placeholder={`${deployment.remote_dir}/current`}
+                            className="ui-input ui-input-sm font-mono"
+                          />
+                        </div>
                       </div>
-                      <label className="ui-btn cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={cfg.spa_fallback}
-                          onChange={(e) => setCfg({ ...cfg, spa_fallback: e.target.checked })}
-                          className=""
-                        />
-                        <span className="whitespace-nowrap">SPA 路由兜底</span>
-                      </label>
-                      <label className="ui-btn cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(cfg.browse_files)}
-                          onChange={(e) => setCfg({ ...cfg, browse_files: e.target.checked })}
-                          className=""
-                        />
-                        <span className="whitespace-nowrap">允许目录列表</span>
-                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="ui-btn cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.spa_fallback}
+                            onChange={(e) => setCfg({ ...cfg, spa_fallback: e.target.checked })}
+                            className=""
+                          />
+                          <span className="whitespace-nowrap">SPA 单页路由兜底 (try_files)</span>
+                        </label>
+                        <label className="ui-btn cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(cfg.browse_files)}
+                            onChange={(e) => setCfg({ ...cfg, browse_files: e.target.checked })}
+                            className=""
+                          />
+                          <span className="whitespace-nowrap">允许目录文件列表 (browse)</span>
+                        </label>
+                      </div>
                     </div>
                   )}
                 </div>

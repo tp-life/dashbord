@@ -586,6 +586,7 @@ export function useDeployController(
         projects={projects}
         deployments={overview?.deployments || []}
         hosts={overview?.hosts || []}
+        cfConfig={cfConfig}
         onRefresh={refreshAll}
         onProjectChanged={onProjectChanged}
         onOpenDeploy={openDeploy}
@@ -652,6 +653,7 @@ export function useDeployController(
           deployments={overview?.deployments || []}
           projects={projects}
           hosts={overview?.hosts || []}
+          cfConfig={cfConfig}
           onRefresh={refreshAll}
           onOpenDeploy={openDeploy}
           onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}

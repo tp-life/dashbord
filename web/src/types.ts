@@ -422,7 +422,9 @@ export interface CaddyConfig {
   listen_addr: string
   enable_gzip?: boolean
   serve_static: boolean
+  static_root?: string
   static_sub: string
+  static_prefix?: string
   spa_fallback: boolean
   browse_files?: boolean
   upstreams: CaddyUpstream[]

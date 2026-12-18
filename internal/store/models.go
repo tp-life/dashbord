@@ -245,7 +245,7 @@ type CaddyUpstream struct {
 	Path        string `json:"path"`         // e.g. "/api/*"
 	Target      string `json:"target"`       // e.g. "127.0.0.1:8080"
 	StripPrefix bool   `json:"strip_prefix"` // use handle_path instead of handle
-	WebSocket   bool   `json:"websocket"`    // flush_interval -1 + forward headers
+	WebSocket   bool   `json:"websocket"`    // flush_interval -1 for unbuffered streaming (WebSocket works natively)
 }
 
 type CaddyHeader struct {
@@ -254,13 +254,15 @@ type CaddyHeader struct {
 }
 
 type CaddyConfig struct {
-	Mode            string          `json:"mode"`         // domain | domain_http | domain_custom_https | port | internal_tls
-	ListenAddr      string          `json:"listen_addr"`  // e.g. "coin.tping.life", "coin.tping.life:8443", ":8090"
-	EnableGzip      *bool           `json:"enable_gzip"`  // defaults to true when nil
-	ServeStatic     bool            `json:"serve_static"` // Serve static files from current/
-	StaticSub       string          `json:"static_sub"`   // Optional subfolder inside current/
-	SPAFallback     bool            `json:"spa_fallback"` // try_files {path} /index.html
-	BrowseFiles     bool            `json:"browse_files"` // file_server browse
+	Mode            string          `json:"mode"`                    // domain | domain_http | domain_custom_https | port | internal_tls
+	ListenAddr      string          `json:"listen_addr"`             // e.g. "coin.tping.life", "coin.tping.life:8443", ":8090"
+	EnableGzip      *bool           `json:"enable_gzip"`             // defaults to true when nil
+	ServeStatic     bool            `json:"serve_static"`            // Serve static files from current/ (or StaticRoot)
+	StaticRoot      string          `json:"static_root,omitempty"`   // Optional custom filesystem directory overriding <remote_dir>/current
+	StaticSub       string          `json:"static_sub"`              // Optional subfolder inside current/
+	StaticPrefix    string          `json:"static_prefix,omitempty"` // Optional URL mount prefix (e.g. "/" or "/admin")
+	SPAFallback     bool            `json:"spa_fallback"`            // try_files {path} /index.html
+	BrowseFiles     bool            `json:"browse_files"`            // file_server browse
 	Upstreams       []CaddyUpstream `json:"upstreams"`
 	MaxBodySize     string          `json:"max_body_size"`     // e.g. "50MB", "100MB"
 	EnableCORS      bool            `json:"enable_cors"`       // add standard CORS response headers

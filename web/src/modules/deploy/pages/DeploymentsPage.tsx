@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Cloud,
   Container,
   CopyPlus,
   Edit2,
@@ -32,7 +33,17 @@ import { useFormGuard } from '../../../hooks/useFormGuard'
 import { CAP, useCapability, useHostLabel } from '../../../shell/features'
 import { openLink } from '../../../shell/live'
 import { StatusBadge } from './OverviewPage'
-import { isLocalHost, LOCAL_HOST_ID, type Deployment, type Host, type Project, type Release } from '../../../types'
+import {
+  isLocalHost,
+  LOCAL_HOST_ID,
+  type CaddyConfig,
+  type CloudflareConfig,
+  type CloudflareUpsertResult,
+  type Deployment,
+  type Host,
+  type Project,
+  type Release,
+} from '../../../types'
 import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, StatusDot, Tag, Toolbar } from '../../../ui/kit'
 import { ModalShell } from '../../../ui/modal'
 
@@ -40,6 +51,7 @@ interface Props {
   deployments: Deployment[]
   projects: Project[]
   hosts: Host[]
+  cfConfig?: CloudflareConfig | null
   onRefresh: () => void
   onOpenDeploy: (d: Deployment, autoStart?: boolean) => void
   onOpenBatchDeploy: (p: Project, instances: Deployment[]) => void
@@ -73,10 +85,35 @@ function defaultRemoteDirForSlug(slug?: string): string {
   return `/opt/dashbord/apps/${slug || 'app'}`
 }
 
+function defaultStaticCaddyConfig(isLocal: boolean, existing?: Partial<CaddyConfig>): CaddyConfig {
+  return {
+    mode: existing?.mode || (isLocal ? 'port' : 'domain'),
+    listen_addr: existing?.listen_addr ?? (existing?.mode ? '' : isLocal ? ':8080' : ''),
+    enable_gzip: existing?.enable_gzip ?? true,
+    serve_static: existing?.serve_static ?? true,
+    static_root: existing?.static_root || '',
+    static_sub: existing?.static_sub || '',
+    static_prefix: existing?.static_prefix || '/',
+    spa_fallback: existing?.spa_fallback ?? true,
+    browse_files: existing?.browse_files ?? false,
+    upstreams: existing?.upstreams ? existing.upstreams.map((u) => ({ ...u })) : [],
+    max_body_size: existing?.max_body_size || '',
+    enable_cors: existing?.enable_cors ?? false,
+    enable_access_log: existing?.enable_access_log ?? false,
+    basic_auth_user: existing?.basic_auth_user || '',
+    basic_auth_pass: existing?.basic_auth_pass || '',
+    custom_headers: existing?.custom_headers ? existing.custom_headers.map((h) => ({ ...h })) : [],
+    extra_directives: existing?.extra_directives || '',
+    use_raw: existing?.use_raw ?? false,
+    raw_snippet: existing?.raw_snippet || '',
+  }
+}
+
 export function DeploymentsPage({
   deployments: allDeployments,
   projects,
   hosts,
+  cfConfig,
   onRefresh,
   onOpenDeploy,
   onOpenBatchDeploy,
@@ -115,6 +152,8 @@ export function DeploymentsPage({
   const [replicasPerHost, setReplicasPerHost] = useState(1)
   const [instancePrefix, setInstancePrefix] = useState('')
   const [form, setForm] = useState<Partial<Deployment>>({})
+  const [syncStaticCF, setSyncStaticCF] = useState(false)
+  const [staticCFProxied, setStaticCFProxied] = useState(false)
   const [saving, setSaving] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [historyDep, setHistoryDep] = useState<Deployment | null>(null)
@@ -262,6 +301,8 @@ export function DeploymentsPage({
     setBatchHostIds(initialHostId ? [initialHostId] : [])
     setReplicasPerHost(1)
     setInstancePrefix('')
+    setSyncStaticCF(false)
+    setStaticCFProxied(Boolean(cfConfig?.default_proxied))
     setForm({
       project_id: p?.id || '',
       host_id: initialHostId,
@@ -283,6 +324,7 @@ export function DeploymentsPage({
       health_check_target: '',
       health_check_timeout: 15,
       caddy_enabled: p?.service_type === 'frontend',
+      caddy_config: defaultStaticCaddyConfig(isLocalHost(initialHostId)),
     })
     setModalOpen(true)
   }
@@ -306,6 +348,8 @@ export function DeploymentsPage({
     const nextInst = src.instance_name ? `${src.instance_name}-copy` : 'node-2'
     setEditing(null)
     setCreateMode('single')
+    setSyncStaticCF(false)
+    setStaticCFProxied(Boolean(cfConfig?.default_proxied))
     setForm({
       ...src,
       id: undefined,
@@ -321,6 +365,7 @@ export function DeploymentsPage({
       env_vars: (src.env_vars || []).map((kv) => ({ ...kv })),
       config_files: (src.config_files || []).map((cf) => ({ ...cf })),
       caddy_enabled: false,
+      caddy_config: defaultStaticCaddyConfig(isLocalHost(src.host_id), src.caddy_config),
     })
     setModalOpen(true)
     onNotify('已克隆实例配置，请确认目标位置、实例标识或监听端口后保存')
@@ -329,9 +374,12 @@ export function DeploymentsPage({
   const openEdit = (d: Deployment) => {
     setEditing(d)
     setCreateMode('single')
+    setSyncStaticCF(false)
+    setStaticCFProxied(Boolean(cfConfig?.default_proxied))
     setForm({
       ...d,
       docker_config: { ...defaultDockerConfig(), ...(d.docker_config || {}) },
+      caddy_config: defaultStaticCaddyConfig(isLocalHost(d.host_id), d.caddy_config),
     })
     setModalOpen(true)
   }
@@ -340,15 +388,17 @@ export function DeploymentsPage({
     const p = projects.find((x) => x.id === nextProjectId)
     setForm((prev) => {
       const targetId = createMode === 'single' ? prev.host_id : batchHostIds.length === 1 ? batchHostIds[0] : ''
+      const nextMode = defaultModeForTarget(p, targetId)
       return {
         ...prev,
         project_id: nextProjectId,
         remote_dir: defaultDirForTarget(p, targetId) || prev.remote_dir,
         service_name: p ? `dashbord-${p.slug}` : prev.service_name,
         exec_start: p?.default_exec_start || prev.exec_start,
-        process_mode: defaultModeForTarget(p, targetId),
+        process_mode: nextMode,
         docker_config: p?.default_docker_config ? { ...defaultDockerConfig(), ...p.default_docker_config } : defaultDockerConfig(),
         caddy_enabled: p?.service_type === 'frontend',
+        caddy_config: defaultStaticCaddyConfig(isLocalHost(targetId), prev.caddy_config),
       }
     })
   }
@@ -372,12 +422,21 @@ export function DeploymentsPage({
       } else if (!nowLocal && prev.process_mode === 'process') {
         nextMode = 'systemd'
       }
+      let nextCaddy = prev.caddy_config || defaultStaticCaddyConfig(nowLocal)
+      if (wasLocal !== nowLocal && !nextCaddy.use_raw) {
+        if (nowLocal && nextCaddy.mode === 'domain' && !nextCaddy.listen_addr.trim()) {
+          nextCaddy = { ...nextCaddy, mode: 'port', listen_addr: ':8080' }
+        } else if (!nowLocal && nextCaddy.mode === 'port' && nextCaddy.listen_addr.trim() === ':8080') {
+          nextCaddy = { ...nextCaddy, mode: 'domain', listen_addr: '' }
+        }
+      }
       return {
         ...prev,
         host_id: nextHostId,
         remote_dir: nextDir,
         process_mode: nextMode,
         run_user: nowLocal ? '' : h?.username || prev.run_user || 'ubuntu',
+        caddy_config: nextCaddy,
       }
     })
   }
@@ -403,11 +462,48 @@ export function DeploymentsPage({
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (form.process_mode === 'static' && form.caddy_enabled && !form.caddy_config?.use_raw) {
+      const cm = form.caddy_config?.mode || 'domain'
+      const addr = (form.caddy_config?.listen_addr || '').trim()
+      if ((cm === 'domain' || cm === 'domain_http' || cm === 'domain_custom_https') && !addr) {
+        onNotify('已启用 Caddy 静态托管且选择域名模式，请填写监听域名（或切换为纯端口模式，或关闭 Caddy 仅同步文件）', true)
+        return
+      }
+    }
     setSaving(true)
     try {
+      if (form.process_mode === 'static' && form.caddy_enabled && !form.caddy_config?.use_raw && syncStaticCF && cfConfig?.configured) {
+        const cm = form.caddy_config?.mode || 'domain'
+        const isDomainMode = cm === 'domain' || cm === 'domain_http' || cm === 'domain_custom_https'
+        const cleanDomain = (form.caddy_config?.listen_addr || '')
+          .trim()
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '')
+          .replace(/:\d+$/, '')
+        const cfHostId = editing
+          ? editing.host_id
+          : createMode === 'single'
+            ? form.host_id
+            : batchHostIds.find((id) => !isLocalHost(id))
+        if (isDomainMode && cleanDomain && cfHostId && !isLocalHost(cfHostId)) {
+          const pName = (form.project_id ? projectById.get(form.project_id)?.name : editing?.project_name) || 'StaticSite'
+          const dnsRes = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
+            method: 'POST',
+            body: JSON.stringify({
+              domain: cleanDomain,
+              host_id: cfHostId,
+              use_jump_ip: true,
+              proxied: staticCFProxied,
+              comment: `Dashbord Static (${pName})`,
+            }),
+          })
+          onNotify(`Cloudflare DNS ${dnsRes.action === 'created' ? '已新建' : '已更新'}: ${dnsRes.record.name} → ${dnsRes.record.content}`)
+        }
+      }
+
       if (editing) {
         await api(`/api/deployments/${editing.id}`, { method: 'PUT', body: JSON.stringify(form) })
-        onNotify('部署实例配置已保存')
+        onNotify('部署实例配置已保存（如修改了 Caddy 配置，点击「发版」或「Caddy 反代」即可生效）')
       } else if (createMode === 'batch') {
         if (batchHostIds.length === 0) {
           onNotify('请至少选择一个部署目标（本机或远程机器）', true)
@@ -1122,6 +1218,10 @@ export function DeploymentsPage({
                         ...form,
                         process_mode: nextMode,
                         caddy_enabled: nextMode === 'static' ? true : form.caddy_enabled,
+                        caddy_config:
+                          nextMode === 'static'
+                            ? defaultStaticCaddyConfig(formTargetIsLocalOnly, form.caddy_config)
+                            : form.caddy_config,
                       })
                     }}
                     className="ui-select"
@@ -1131,7 +1231,7 @@ export function DeploymentsPage({
                     )}
                     <option value="systemd">系统服务托管（Linux: systemd / macOS: launchd）</option>
                     <option value="docker">Docker 容器 / Compose</option>
-                    <option value="static">前端纯静态（配合 Caddy）</option>
+                    <option value="static">静态文件部署（目录同步 / 可选 Caddy 托管）</option>
                     <option value="legacy">纳管存量服务（自定义命令）</option>
                   </select>
                 </div>
@@ -1214,6 +1314,269 @@ export function DeploymentsPage({
                   onChange={(next) => setForm({ ...form, docker_config: next })}
                 />
               )}
+
+              {form.process_mode === 'static' && (() => {
+                const sc = defaultStaticCaddyConfig(formTargetIsLocalOnly, form.caddy_config)
+                const updateSC = (patch: Partial<CaddyConfig>) =>
+                  setForm({ ...form, caddy_config: { ...sc, ...patch, serve_static: true } })
+                const isDomainMode = sc.mode === 'domain' || sc.mode === 'domain_http' || sc.mode === 'domain_custom_https'
+                const baseCurrent = `${(form.remote_dir || (formTargetIsLocalOnly ? '~/.dashbord/apps/my-app' : '/opt/dashbord/apps/my-app')).replace(/\/+$/, '')}/current`
+                const rawRoot = (sc.static_root || '').trim()
+                const baseRoot = rawRoot
+                  ? rawRoot.startsWith('/') || rawRoot.startsWith('~/')
+                    ? rawRoot.replace(/\/+$/, '')
+                    : `${baseCurrent}/${rawRoot.replace(/^\/+|\/+$/g, '')}`
+                  : baseCurrent
+                const subClean = (sc.static_sub || '').trim().replace(/^\/+|\/+$/g, '')
+                const resolvedRoot = subClean ? `${baseRoot}/${subClean}` : baseRoot
+                const rawPfx = (sc.static_prefix || '/').trim().replace(/\/\*$/, '').replace(/\/+$/, '')
+                const resolvedPrefix = !rawPfx || rawPfx === '/' ? '/' : rawPfx.startsWith('/') ? `${rawPfx}/*` : `/${rawPfx}/*`
+                const upstreams = sc.upstreams || []
+                return (
+                  <div className="space-y-3 rounded-lg border border-hairline bg-surface p-3.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 font-medium text-ink">
+                          <Globe className="h-3.5 w-3.5 text-tone-info" />
+                          <span>启用 Caddy 托管该静态站点</span>
+                        </div>
+                        <div className="text-[11.5px] text-muted">
+                          {form.caddy_enabled
+                            ? '发版时自动生成并热重载 Caddy 站点配置（包含域名/端口、静态文件路径、SPA 路由与同域 API 反代）'
+                            : '仅将静态文件发布到目标目录并原子切换 current 软链版本（不修改 Caddy，适合已有 Nginx / Apache / 容器挂载目录）'}
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(form.caddy_enabled)}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            caddy_enabled: e.target.checked,
+                            caddy_config: defaultStaticCaddyConfig(formTargetIsLocalOnly, form.caddy_config),
+                          })
+                        }
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer"
+                      />
+                    </div>
+
+                    {!form.caddy_enabled ? (
+                      <div className="rounded-lg border border-hairline-soft bg-canvas px-3 py-2 font-mono text-[11.5px] text-muted">
+                        纯静态目录模式：每次发版后最新产物固定位于 <span className="text-ink">{baseCurrent}</span>，可直接将自有 Web 服务器根目录指向该路径。
+                      </div>
+                    ) : sc.use_raw ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-canvas px-3 py-2 text-[12px] text-muted">
+                        <span>当前实例正在使用手写 Caddyfile 模式，保存时将完整保留手写配置。</span>
+                        {editing && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalOpen(false)
+                              onOpenCaddy(editing)
+                            }}
+                            className="font-medium text-tone-info hover:underline"
+                          >
+                            打开完整 Caddy 编排器 →
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3 border-t border-hairline-soft pt-3">
+                        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="ui-label">访问协议与端口模式</label>
+                            <select
+                              value={sc.mode}
+                              onChange={(e) => updateSC({ mode: e.target.value as CaddyConfig['mode'] })}
+                              className="ui-select"
+                            >
+                              <option value="domain">公网域名自动 HTTPS (占用 443)</option>
+                              <option value="domain_custom_https">域名自定义 HTTPS 端口 (如 :8443，避开 443)</option>
+                              <option value="domain_http">域名仅 HTTP (仅走 80，避开 443)</option>
+                              <option value="port">纯端口 / 内网访问 (http://:端口)</option>
+                              <option value="internal_tls">内网自签 HTTPS (tls internal)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="ui-label">
+                              {isDomainMode ? '监听域名 *' : '监听地址 / 端口 *'}
+                            </label>
+                            <input
+                              required={Boolean(form.caddy_enabled)}
+                              value={sc.listen_addr}
+                              onChange={(e) => updateSC({ listen_addr: e.target.value })}
+                              placeholder={
+                                sc.mode === 'domain_custom_https'
+                                  ? 'web.example.com:8443'
+                                  : isDomainMode
+                                  ? cfConfig?.default_zone_name
+                                    ? `web.${cfConfig.default_zone_name}`
+                                    : 'web.example.com'
+                                  : ':8080'
+                              }
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                        </div>
+
+                        {isDomainMode && !formTargetIsLocalOnly && cfConfig?.configured && (
+                          <div className="flex flex-wrap items-center gap-4 rounded-lg border border-hairline bg-tone-warn-soft px-3 py-2 text-[12px] text-tone-warn">
+                            <label className="flex cursor-pointer items-center gap-1.5 font-medium">
+                              <input
+                                type="checkbox"
+                                checked={syncStaticCF}
+                                onChange={(e) => setSyncStaticCF(e.target.checked)}
+                              />
+                              <Cloud className="h-3.5 w-3.5 text-tone-warn" />
+                              使用当前托管的 Cloudflare DNS 解析该域名（其他平台管理域名请保持不勾选）
+                            </label>
+                            {syncStaticCF && (
+                              <label className="flex cursor-pointer items-center gap-1.5">
+                                <input
+                                  type="checkbox"
+                                  checked={staticCFProxied}
+                                  onChange={(e) => setStaticCFProxied(e.target.checked)}
+                                />
+                                开启小黄云代理 (Proxied)
+                              </label>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-3">
+                          <div>
+                            <label className="ui-label">URL 访问路径前缀</label>
+                            <input
+                              value={sc.static_prefix ?? '/'}
+                              onChange={(e) => updateSC({ static_prefix: e.target.value })}
+                              placeholder="/ 或 /admin"
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="ui-label">产物内子目录（可选）</label>
+                            <input
+                              value={sc.static_sub || ''}
+                              onChange={(e) => updateSC({ static_sub: e.target.value })}
+                              placeholder="留空即 current，如 dist"
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="ui-label">自定义静态根目录（可选）</label>
+                            <input
+                              value={sc.static_root || ''}
+                              onChange={(e) => updateSC({ static_root: e.target.value })}
+                              placeholder={baseCurrent}
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-canvas px-3 py-2 text-[12px]">
+                          <div className="font-mono text-[11.5px] text-muted">
+                            路径映射预览：<span className="text-ink">{resolvedPrefix}</span> → <span className="text-ink">{resolvedRoot}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-4">
+                            <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                              <input
+                                type="checkbox"
+                                checked={sc.spa_fallback ?? true}
+                                onChange={(e) => updateSC({ spa_fallback: e.target.checked })}
+                              />
+                              SPA 单页路由兜底 (try_files)
+                            </label>
+                            <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(sc.browse_files)}
+                                onChange={(e) => updateSC({ browse_files: e.target.checked })}
+                              />
+                              允许目录列表 (browse)
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 rounded-lg border border-hairline-soft bg-canvas p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-ink">同域后端接口反代（可选，如 /api/* 转发到后端端口）</span>
+                            <div className="flex items-center gap-2">
+                              {editing && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModalOpen(false)
+                                    onOpenCaddy(editing)
+                                  }}
+                                  className="text-[11.5px] text-tone-info hover:underline"
+                                >
+                                  高级 Caddy 编排 →
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSC({
+                                    upstreams: [...upstreams, { path: '/api/*', target: '127.0.0.1:8080', strip_prefix: false, websocket: false }],
+                                  })
+                                }
+                                className="ui-btn h-7 px-2 text-[12px]"
+                              >
+                                <Plus className="h-3 w-3" /> 添加接口反代
+                              </button>
+                            </div>
+                          </div>
+                          {upstreams.map((up, idx) => (
+                            <div key={idx} className="flex flex-wrap items-center gap-2">
+                              <input
+                                value={up.path}
+                                onChange={(e) => {
+                                  const next = [...upstreams]
+                                  next[idx] = { ...up, path: e.target.value }
+                                  updateSC({ upstreams: next })
+                                }}
+                                placeholder="/api/*"
+                                className="ui-input w-32 font-mono"
+                              />
+                              <span className="text-muted">→</span>
+                              <input
+                                value={up.target}
+                                onChange={(e) => {
+                                  const next = [...upstreams]
+                                  next[idx] = { ...up, target: e.target.value }
+                                  updateSC({ upstreams: next })
+                                }}
+                                placeholder="127.0.0.1:8080"
+                                className="ui-input min-w-[160px] flex-1 font-mono"
+                              />
+                              <label className="flex cursor-pointer items-center gap-1 text-[12px] text-muted">
+                                <input
+                                  type="checkbox"
+                                  checked={up.strip_prefix}
+                                  onChange={(e) => {
+                                    const next = [...upstreams]
+                                    next[idx] = { ...up, strip_prefix: e.target.checked }
+                                    updateSC({ upstreams: next })
+                                  }}
+                                />
+                                剥离前缀 (handle_path)
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => updateSC({ upstreams: upstreams.filter((_, i) => i !== idx) })}
+                                className="p-1 text-muted hover:text-tone-error"
+                                aria-label="移除反代规则"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
 
               {form.process_mode === 'legacy' && (
                 <div className="space-y-2.5 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3.5">

@@ -1702,6 +1702,7 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 		}
 	}
 	normalizeDockerConfig(&d.DockerConfig)
+	normalizeCaddyConfig(d.ProcessMode, d.CaddyEnabled, &d.CaddyConfig)
 
 	envEnc, err := s.marshalEncryptedJSON(d.EnvVars)
 	if err != nil {
@@ -1740,6 +1741,27 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 	return s.GetDeployment(d.ID)
 }
 
+func normalizeCaddyConfig(processMode string, caddyEnabled bool, cfg *CaddyConfig) {
+	if cfg == nil || cfg.UseRaw {
+		return
+	}
+	cfg.StaticRoot = strings.TrimSpace(cfg.StaticRoot)
+	cfg.StaticSub = strings.TrimSpace(cfg.StaticSub)
+	cfg.StaticPrefix = strings.TrimSpace(cfg.StaticPrefix)
+	if processMode == "static" && caddyEnabled {
+		if cfg.Mode == "" {
+			cfg.Mode = "port"
+		}
+		if strings.TrimSpace(cfg.ListenAddr) == "" && cfg.Mode == "port" {
+			cfg.ListenAddr = ":8080"
+		}
+		if !cfg.ServeStatic && len(cfg.Upstreams) == 0 && strings.TrimSpace(cfg.ExtraDirectives) == "" {
+			cfg.ServeStatic = true
+			cfg.SPAFallback = true
+		}
+	}
+}
+
 func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	if _, err := s.GetDeployment(id); err != nil {
 		return nil, err
@@ -1754,6 +1776,7 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 		d.ConfigFiles = []ConfigFile{}
 	}
 	normalizeDockerConfig(&d.DockerConfig)
+	normalizeCaddyConfig(d.ProcessMode, d.CaddyEnabled, &d.CaddyConfig)
 	envEnc, err := s.marshalEncryptedJSON(d.EnvVars)
 	if err != nil {
 		return nil, err

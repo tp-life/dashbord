@@ -2,7 +2,9 @@ package caddy
 
 import (
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"dashbord/internal/sshkit"
@@ -19,14 +21,18 @@ func RenderSnippet(d *store.Deployment) string {
 		return strings.TrimSpace(cfg.RawSnippet) + "\n"
 	}
 
-	addr := formatListenAddr(cfg.Mode, cfg.ListenAddr)
+	mode := cfg.Mode
+	if mode == "" && d.ProcessMode == "static" && strings.TrimSpace(cfg.ListenAddr) == "" {
+		mode = "port"
+	}
+	addr := formatListenAddr(mode, cfg.ListenAddr)
 	slug := d.CaddyKey()
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("# Managed by Dashbord for %s\n", slug))
 	b.WriteString(fmt.Sprintf("%s {\n", addr))
 
-	if cfg.Mode == "internal_tls" {
+	if mode == "internal_tls" {
 		b.WriteString("\ttls internal\n")
 	}
 
@@ -94,22 +100,43 @@ func RenderSnippet(d *store.Deployment) string {
 		}
 	}
 
-	if cfg.ServeStatic {
-		rootDir := path.Join(d.EffectiveRemoteDir(), "current")
-		if sub := strings.Trim(strings.TrimSpace(cfg.StaticSub), "/"); sub != "" {
-			rootDir = path.Join(rootDir, sub)
-		}
-		b.WriteString("\thandle {\n")
-		b.WriteString(fmt.Sprintf("\t\troot * %s\n", rootDir))
-		if cfg.SPAFallback {
-			b.WriteString("\t\ttry_files {path} /index.html\n")
-		}
-		if cfg.BrowseFiles {
-			b.WriteString("\t\tfile_server browse\n")
+	serveStatic := cfg.ServeStatic
+	spaFallback := cfg.SPAFallback
+	if d.ProcessMode == "static" && !serveStatic && len(cfg.Upstreams) == 0 && strings.TrimSpace(cfg.ExtraDirectives) == "" {
+		serveStatic = true
+		spaFallback = true
+	}
+
+	if serveStatic {
+		rootDir := resolveStaticRoot(d, cfg)
+		prefix := normalizeStaticPrefix(cfg.StaticPrefix)
+		qRoot := quoteCaddyArg(rootDir)
+		if prefix == "" {
+			b.WriteString("\thandle {\n")
+			b.WriteString(fmt.Sprintf("\t\troot * %s\n", qRoot))
+			if spaFallback {
+				b.WriteString("\t\ttry_files {path} /index.html\n")
+			}
+			if cfg.BrowseFiles {
+				b.WriteString("\t\tfile_server browse\n")
+			} else {
+				b.WriteString("\t\tfile_server\n")
+			}
+			b.WriteString("\t}\n")
 		} else {
-			b.WriteString("\t\tfile_server\n")
+			b.WriteString(fmt.Sprintf("\tredir %s %s/ 308\n", prefix, prefix))
+			b.WriteString(fmt.Sprintf("\thandle_path %s/* {\n", prefix))
+			b.WriteString(fmt.Sprintf("\t\troot * %s\n", qRoot))
+			if spaFallback {
+				b.WriteString("\t\ttry_files {path} /index.html\n")
+			}
+			if cfg.BrowseFiles {
+				b.WriteString("\t\tfile_server browse\n")
+			} else {
+				b.WriteString("\t\tfile_server\n")
+			}
+			b.WriteString("\t}\n")
 		}
-		b.WriteString("\t}\n")
 	}
 
 	if extra := strings.TrimSpace(cfg.ExtraDirectives); extra != "" {
@@ -122,6 +149,49 @@ func RenderSnippet(d *store.Deployment) string {
 	return b.String()
 }
 
+func resolveStaticRoot(d *store.Deployment, cfg store.CaddyConfig) string {
+	baseRoot := path.Join(d.EffectiveRemoteDir(), "current")
+	if custom := strings.TrimSpace(cfg.StaticRoot); custom != "" {
+		if store.IsLocalHostID(d.HostID) && (custom == "~" || strings.HasPrefix(custom, "~/")) {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				custom = filepath.ToSlash(filepath.Join(home, strings.TrimPrefix(custom, "~")))
+			}
+		}
+		if strings.HasPrefix(custom, "/") {
+			baseRoot = path.Clean(custom)
+		} else {
+			baseRoot = path.Join(baseRoot, strings.Trim(custom, "/"))
+		}
+	}
+	if sub := strings.Trim(strings.TrimSpace(cfg.StaticSub), "/"); sub != "" {
+		baseRoot = path.Join(baseRoot, sub)
+	}
+	return baseRoot
+}
+
+func normalizeStaticPrefix(raw string) string {
+	p := strings.TrimSpace(raw)
+	p = strings.TrimSuffix(p, "/*")
+	p = strings.TrimRight(p, "/")
+	if p == "" || p == "/" {
+		return ""
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	if strings.ContainsAny(p, " \t\r\n{}\"") {
+		return ""
+	}
+	return path.Clean(p)
+}
+
+func quoteCaddyArg(s string) string {
+	if strings.ContainsAny(s, " \t\"") {
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	}
+	return s
+}
+
 func formatListenAddr(mode, raw string) string {
 	addr := strings.TrimSpace(raw)
 	if addr == "" {
@@ -130,6 +200,8 @@ func formatListenAddr(mode, raw string) string {
 			return "https://example.com:8443"
 		case "domain_http":
 			return "http://example.com"
+		case "port":
+			return "http://:8080"
 		default:
 			return ":80"
 		}
@@ -165,8 +237,8 @@ func renderReverseProxy(target string, ws bool, indent string) string {
 	if !ws {
 		return fmt.Sprintf("%sreverse_proxy %s\n", indent, target)
 	}
-	return fmt.Sprintf("%sreverse_proxy %s {\n%s\tflush_interval -1\n%s\theader_up Host {upstream_hostport}\n%s\theader_up X-Real-IP {remote_host}\n%s}\n",
-		indent, target, indent, indent, indent, indent)
+	return fmt.Sprintf("%sreverse_proxy %s {\n%s\tflush_interval -1\n%s}\n",
+		indent, target, indent, indent)
 }
 
 // Apply writes /etc/caddy/conf.d/<slug>.caddy, validates via `caddy validate`, and reloads Caddy.

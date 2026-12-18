@@ -199,7 +199,7 @@ export function ServiceEditorModal({
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               {[
                 { id: 'binary', label: '二进制 / 单文件' },
-                { id: 'frontend', label: '前端静态 + Caddy' },
+                { id: 'frontend', label: '前端 / 静态文件' },
                 { id: 'script', label: 'Node / Python / 目录' },
                 { id: 'docker', label: 'Docker / Compose' },
                 { id: 'legacy', label: '纳管存量老服务' },

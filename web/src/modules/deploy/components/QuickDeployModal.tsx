@@ -70,6 +70,14 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [enableCaddy, setEnableCaddy] = useState(false)
   const [caddyMode, setCaddyMode] = useState<'domain' | 'domain_http' | 'domain_custom_https' | 'port' | 'internal_tls'>('domain')
   const [caddyAddr, setCaddyAddr] = useState('')
+  const [staticPrefix, setStaticPrefix] = useState('/')
+  const [staticSub, setStaticSub] = useState('')
+  const [staticRoot, setStaticRoot] = useState('')
+  const [spaFallback, setSpaFallback] = useState(true)
+  const [browseFiles, setBrowseFiles] = useState(false)
+  const [frontendApiPath, setFrontendApiPath] = useState('/api/*')
+  const [frontendApiTarget, setFrontendApiTarget] = useState('')
+  const [frontendApiStrip, setFrontendApiStrip] = useState(false)
   const [syncCFDNS, setSyncCFDNS] = useState(false)
   const [cfProxied, setCFProxied] = useState(false)
   const [backendPort, setBackendPort] = useState('8080')
@@ -98,7 +106,16 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
     setRemoteDir('')
     setDockerConfig(defaultDockerConfig())
     setEnableCaddy(false)
+    setCaddyMode('domain')
     setCaddyAddr('')
+    setStaticPrefix('/')
+    setStaticSub('')
+    setStaticRoot('')
+    setSpaFallback(true)
+    setBrowseFiles(false)
+    setFrontendApiPath('/api/*')
+    setFrontendApiTarget('')
+    setFrontendApiStrip(false)
     setSyncCFDNS(false)
     setCFProxied(Boolean(cfConfig?.default_proxied))
     setBackendPort('8080')
@@ -133,6 +150,10 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       setDockerConfig({ ...defaultDockerConfig(), ...(res.default_docker_config || {}) })
       setBackendPort(res.suggest_port || '8080')
       setEnableCaddy(res.service_type === 'frontend')
+      if (res.service_type === 'frontend' && onlyLocalSelected && !caddyAddr.trim()) {
+        setCaddyMode('port')
+        setCaddyAddr(`:${res.suggest_port || '8080'}`)
+      }
       setEnableHealth(res.service_type !== 'frontend')
     } catch (e: any) {
       onNotify('自动识别路径失败: ' + e.message, true)
@@ -193,6 +214,11 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       onNotify('请至少选择一个部署目标（本机或远程服务器）', true)
       return
     }
+    const isDomainCaddy = caddyMode === 'domain' || caddyMode === 'domain_http' || caddyMode === 'domain_custom_https'
+    if (enableCaddy && isDomainCaddy && !caddyAddr.trim()) {
+      onNotify('已勾选 Caddy 域名模式，请填写监听域名（或切换为内网/纯端口模式）', true)
+      return
+    }
     setSubmitting(true)
     try {
       const cleanedEnv = envVars.filter((kv) => kv.key.trim() !== '')
@@ -204,7 +230,6 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           .replace(/^-|-$/g, '') || 'app'
 
       // 0. Optional Cloudflare DNS auto-upsert BEFORE creating project/deployment (only when explicitly enabled by user)
-      const isDomainCaddy = caddyMode === 'domain' || caddyMode === 'domain_http' || caddyMode === 'domain_custom_https'
       const cleanDomain = caddyAddr
         .trim()
         .replace(/^https?:\/\//, '')
@@ -265,6 +290,11 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
             ? localProcessMode
             : 'systemd'
 
+      const frontendUpstreams =
+        isFrontend && frontendApiTarget.trim()
+          ? [{ path: frontendApiPath.trim() || '/api/*', target: frontendApiTarget.trim(), strip_prefix: frontendApiStrip }]
+          : []
+
       const templateDep: Partial<Deployment> = {
         remote_dir: remoteDir.trim() || proj.default_remote_dir,
         process_mode: processMode,
@@ -282,9 +312,16 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           mode: caddyMode,
           listen_addr: caddyAddr.trim() || (caddyMode === 'port' ? ':8080' : ''),
           serve_static: isFrontend,
-          static_sub: '',
-          spa_fallback: isFrontend,
-          upstreams: !isFrontend && backendPort ? [{ path: '/', target: `127.0.0.1:${backendPort}`, strip_prefix: false }] : [],
+          static_root: isFrontend ? staticRoot.trim() : '',
+          static_sub: isFrontend ? staticSub.trim() : '',
+          static_prefix: isFrontend ? staticPrefix.trim() || '/' : '/',
+          spa_fallback: isFrontend ? spaFallback : true,
+          browse_files: isFrontend ? browseFiles : false,
+          upstreams: isFrontend
+            ? frontendUpstreams
+            : backendPort
+              ? [{ path: '/', target: `127.0.0.1:${backendPort}`, strip_prefix: false }]
+              : [],
           use_raw: false,
           raw_snippet: '',
         },
@@ -537,7 +574,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                   className="ui-select"
                 >
                   <option value="binary">预编译 / Go / Rust 二进制</option>
-                  <option value="frontend">前端静态站点 (dist + Caddy)</option>
+                  <option value="frontend">前端 / 静态文件站点</option>
                   <option value="script">Node.js dist / Python / 通用目录</option>
                   <option value="docker">Docker 容器 / Compose</option>
                 </select>
@@ -766,7 +803,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
               onChange={setEnvVars}
             />
 
-            {/* Optional Caddy Reverse Proxy right inside the wizard */}
+            {/* Optional Caddy Reverse Proxy / Static Hosting right inside the wizard */}
             <div className="rounded-lg border border-hairline bg-tone-info-soft p-3 space-y-2.5">
               <label className="flex cursor-pointer items-center gap-2 font-medium text-tone-info">
                 <input
@@ -776,8 +813,15 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                   className=""
                 />
                 <Globe className="h-3.5 w-3.5" />
-                同时配置 Caddy 反向代理 / 静态托管（前提：目标机已装 Caddy）
+                {serviceType === 'frontend'
+                  ? '同时配置 Caddy 托管静态站点（取消勾选则仅同步静态文件至目录，适合自有 Nginx 等）'
+                  : '同时配置 Caddy 反向代理（前提：目标机已装 Caddy）'}
               </label>
+              {!enableCaddy && serviceType === 'frontend' && (
+                <div className="pl-5 text-[12px] text-muted">
+                  当前仅同步静态产物并原子切换 <code className="font-mono">current</code> 软链目录，不写入或重载 Caddy 配置。
+                </div>
+              )}
               {enableCaddy && (
                 <div className="space-y-2.5 pl-5">
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -799,10 +843,10 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                         caddyMode === 'domain' || caddyMode === 'domain_http'
                           ? cfConfig?.default_zone_name
                             ? `app.${cfConfig.default_zone_name}`
-                            : 'api.example.com'
+                            : 'web.example.com'
                           : caddyMode === 'domain_custom_https'
-                          ? 'api.example.com:8443'
-                          : ':9080'
+                          ? 'web.example.com:8443'
+                          : ':8080'
                       }
                       className="ui-input font-mono"
                     />
@@ -834,6 +878,80 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                         )}
                       </div>
                     )}
+                  {serviceType === 'frontend' && (
+                    <div className="space-y-2.5 rounded-lg border border-hairline bg-canvas p-3 text-body">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <div>
+                          <label className="ui-label">URL 访问路径前缀</label>
+                          <input
+                            value={staticPrefix}
+                            onChange={(e) => setStaticPrefix(e.target.value)}
+                            placeholder="/ 或 /admin"
+                            className="ui-input font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="ui-label">产物内子目录（可选）</label>
+                          <input
+                            value={staticSub}
+                            onChange={(e) => setStaticSub(e.target.value)}
+                            placeholder="留空即 current，如 dist"
+                            className="ui-input font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="ui-label">自定义静态根目录（可选）</label>
+                          <input
+                            value={staticRoot}
+                            onChange={(e) => setStaticRoot(e.target.value)}
+                            placeholder={`${remoteDir.trim() || (onlyLocalSelected ? '~/.dashbord/apps/app' : '/opt/dashbord/apps/app')}/current`}
+                            className="ui-input font-mono"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-[12px]">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                          <input
+                            type="checkbox"
+                            checked={spaFallback}
+                            onChange={(e) => setSpaFallback(e.target.checked)}
+                          />
+                          SPA 单页路由兜底 (try_files /index.html)
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                          <input
+                            type="checkbox"
+                            checked={browseFiles}
+                            onChange={(e) => setBrowseFiles(e.target.checked)}
+                          />
+                          允许目录文件列表 (browse)
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 items-center gap-2 border-t border-hairline-soft pt-2 sm:grid-cols-12">
+                        <span className="text-[12px] text-muted sm:col-span-3">同域 API 反代（可选）：</span>
+                        <input
+                          value={frontendApiPath}
+                          onChange={(e) => setFrontendApiPath(e.target.value)}
+                          placeholder="/api/*"
+                          className="ui-input font-mono sm:col-span-3"
+                        />
+                        <input
+                          value={frontendApiTarget}
+                          onChange={(e) => setFrontendApiTarget(e.target.value)}
+                          placeholder="留空不反代，如 127.0.0.1:8080"
+                          className="ui-input font-mono sm:col-span-4"
+                        />
+                        <label className="flex cursor-pointer items-center gap-1 text-[12px] text-muted sm:col-span-2">
+                          <input
+                            type="checkbox"
+                            checked={frontendApiStrip}
+                            onChange={(e) => setFrontendApiStrip(e.target.checked)}
+                          />
+                          剥离前缀
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
