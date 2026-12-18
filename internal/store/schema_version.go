@@ -24,7 +24,8 @@ import (
 // 20: collect_snapshot_text (+ FTS) and collect_link_checks.
 // 21: github_star_meta, devtools_http_requests.kind/ws_json and devtools_http_history.kind.
 // 22: deployments local host support (drop hosts FK, add local_service_id).
-const SchemaVersion = 22
+// 23: deployments.shared_dirs_json for persistent runtime directories across releases.
+const SchemaVersion = 23
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

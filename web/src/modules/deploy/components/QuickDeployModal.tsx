@@ -7,6 +7,7 @@ import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
+import { normalizeSharedDirs, SharedDirsEditor } from './SharedDirsEditor'
 import { isLocalHost, LOCAL_HOST_ID, type ArtifactMapping, type CloudflareConfig, type CloudflareUpsertResult, type Deployment, type DockerConfig, type EnvVar, type Host, type Project } from '../../../types'
 import { ModalShell } from '../../../ui/modal'
 
@@ -59,6 +60,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [skipBuild, setSkipBuild] = useState(false)
   const [mappings, setMappings] = useState<ArtifactMapping[]>([])
   const [ignorePatterns, setIgnorePatterns] = useState<string[]>(['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'])
+  const [sharedDirs, setSharedDirs] = useState<string[]>([])
   const [execStart, setExecStart] = useState('')
   const [postExtractCmd, setPostExtractCmd] = useState('')
   const [remoteDir, setRemoteDir] = useState('')
@@ -101,6 +103,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
     setSkipBuild(false)
     setMappings([])
     setIgnorePatterns(['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'])
+    setSharedDirs([])
     setExecStart('')
     setPostExtractCmd('')
     setRemoteDir('')
@@ -303,6 +306,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
         auto_start: true,
         env_vars: [],
         config_files: [],
+        shared_dirs: normalizeSharedDirs(sharedDirs),
         docker_config: isDocker ? dockerConfig : defaultDockerConfig(),
         health_check_type: !isFrontend && enableHealth && backendPort ? 'tcp' : 'none',
         health_check_target: !isFrontend && enableHealth && backendPort ? `127.0.0.1:${backendPort}` : '',
@@ -793,6 +797,14 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                 compact
                 onPickerOpenChange={setIgnorePickerOpen}
                 onNotify={onNotify}
+              />
+            )}
+
+            {!isDockerImageMode && (
+              <SharedDirsEditor
+                value={sharedDirs}
+                onChange={setSharedDirs}
+                compact
               />
             )}
 

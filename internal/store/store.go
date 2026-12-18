@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS deployments (
 	auto_start INTEGER NOT NULL DEFAULT 1,
 	env_vars_json TEXT NOT NULL DEFAULT '[]',
 	config_files_json TEXT NOT NULL DEFAULT '[]',
+	shared_dirs_json TEXT NOT NULL DEFAULT '[]',
 	docker_config_json TEXT NOT NULL DEFAULT '{}',
 	legacy_check_cmd TEXT NOT NULL DEFAULT '',
 	legacy_start_cmd TEXT NOT NULL DEFAULT '',
@@ -259,6 +260,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"projects", "default_env_vars_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "instance_name", "TEXT NOT NULL DEFAULT ''"},
+		{"deployments", "shared_dirs_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"deployments", "docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "local_service_id", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "kind", "TEXT NOT NULL DEFAULT 'deploy'"},
@@ -534,6 +536,7 @@ CREATE TABLE deployments_new (
 	auto_start INTEGER NOT NULL DEFAULT 1,
 	env_vars_json TEXT NOT NULL DEFAULT '[]',
 	config_files_json TEXT NOT NULL DEFAULT '[]',
+	shared_dirs_json TEXT NOT NULL DEFAULT '[]',
 	docker_config_json TEXT NOT NULL DEFAULT '{}',
 	legacy_check_cmd TEXT NOT NULL DEFAULT '',
 	legacy_start_cmd TEXT NOT NULL DEFAULT '',
@@ -554,7 +557,7 @@ CREATE TABLE deployments_new (
 );
 INSERT INTO deployments_new (
 	id, project_id, host_id, instance_name, remote_dir, process_mode, service_name, exec_start,
-	run_user, auto_start, env_vars_json, config_files_json, docker_config_json,
+	run_user, auto_start, env_vars_json, config_files_json, shared_dirs_json, docker_config_json,
 	legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 	health_check_type, health_check_target, health_check_timeout,
 	caddy_enabled, caddy_config_json, local_service_id, current_release, runtime_status, last_status_msg,
@@ -562,7 +565,7 @@ INSERT INTO deployments_new (
 )
 SELECT
 	id, project_id, host_id, instance_name, remote_dir, process_mode, service_name, exec_start,
-	run_user, auto_start, env_vars_json, config_files_json, docker_config_json,
+	run_user, auto_start, env_vars_json, config_files_json, shared_dirs_json, docker_config_json,
 	legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 	health_check_type, health_check_target, health_check_timeout,
 	caddy_enabled, caddy_config_json, local_service_id, current_release, runtime_status, last_status_msg,
@@ -1695,6 +1698,7 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 	if d.ConfigFiles == nil {
 		d.ConfigFiles = []ConfigFile{}
 	}
+	d.SharedDirs = NormalizeSharedDirs(d.SharedDirs)
 	if d.ProcessMode == "docker" && d.DockerConfig.DeployMode == "" && d.DockerConfig.Image == "" && proj.DefaultDockerConfig.DeployMode != "" {
 		d.DockerConfig = proj.DefaultDockerConfig
 		if d.DockerConfig.ContainerName == "" {
@@ -1712,6 +1716,7 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 	if err != nil {
 		return nil, err
 	}
+	sharedDirsJSON, _ := json.Marshal(d.SharedDirs)
 	dockerJSON, _ := json.Marshal(d.DockerConfig)
 	if err := HashBasicAuthPass(&d.CaddyConfig); err != nil {
 		return nil, err
@@ -1724,14 +1729,14 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 	_, err = s.db.Exec(`
 		INSERT INTO deployments (
 			id, project_id, host_id, instance_name, remote_dir, process_mode, service_name, exec_start,
-			run_user, auto_start, env_vars_json, config_files_json, docker_config_json,
+			run_user, auto_start, env_vars_json, config_files_json, shared_dirs_json, docker_config_json,
 			legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 			health_check_type, health_check_target, health_check_timeout,
 			caddy_enabled, caddy_config_json, local_service_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, d.ID, d.ProjectID, d.HostID, d.InstanceName, strings.TrimSpace(d.RemoteDir), d.ProcessMode,
 		strings.TrimSpace(d.ServiceName), d.ExecStart, strings.TrimSpace(d.RunUser), boolToInt(d.AutoStart),
-		envEnc, cfgEnc, string(dockerJSON),
+		envEnc, cfgEnc, string(sharedDirsJSON), string(dockerJSON),
 		d.LegacyCheckCmd, d.LegacyStartCmd, d.LegacyStopCmd, d.LegacyLogPath,
 		d.HealthCheckType, d.HealthCheckTarget, d.HealthCheckTimeout,
 		boolToInt(d.CaddyEnabled), caddyEnc, strings.TrimSpace(d.LocalServiceID), now, now)
@@ -1775,6 +1780,7 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	if d.ConfigFiles == nil {
 		d.ConfigFiles = []ConfigFile{}
 	}
+	d.SharedDirs = NormalizeSharedDirs(d.SharedDirs)
 	normalizeDockerConfig(&d.DockerConfig)
 	normalizeCaddyConfig(d.ProcessMode, d.CaddyEnabled, &d.CaddyConfig)
 	envEnc, err := s.marshalEncryptedJSON(d.EnvVars)
@@ -1785,6 +1791,7 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	if err != nil {
 		return nil, err
 	}
+	sharedDirsJSON, _ := json.Marshal(d.SharedDirs)
 	dockerJSON, _ := json.Marshal(d.DockerConfig)
 	if err := HashBasicAuthPass(&d.CaddyConfig); err != nil {
 		return nil, err
@@ -1798,14 +1805,14 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	_, err = s.db.Exec(`
 		UPDATE deployments SET
 			instance_name=?, remote_dir=?, process_mode=?, service_name=?, exec_start=?, run_user=?, auto_start=?,
-			env_vars_json=?, config_files_json=?, docker_config_json=?,
+			env_vars_json=?, config_files_json=?, shared_dirs_json=?, docker_config_json=?,
 			legacy_check_cmd=?, legacy_start_cmd=?, legacy_stop_cmd=?, legacy_log_path=?,
 			health_check_type=?, health_check_target=?, health_check_timeout=?,
 			caddy_enabled=?, caddy_config_json=?, updated_at=?
 		WHERE id=?
 	`, strings.TrimSpace(d.InstanceName), strings.TrimSpace(d.RemoteDir), d.ProcessMode, strings.TrimSpace(d.ServiceName),
 		d.ExecStart, strings.TrimSpace(d.RunUser), boolToInt(d.AutoStart),
-		envEnc, cfgEnc, string(dockerJSON),
+		envEnc, cfgEnc, string(sharedDirsJSON), string(dockerJSON),
 		d.LegacyCheckCmd, d.LegacyStartCmd, d.LegacyStopCmd, d.LegacyLogPath,
 		d.HealthCheckType, d.HealthCheckTarget, d.HealthCheckTimeout,
 		boolToInt(d.CaddyEnabled), caddyEnc, now, id)
@@ -1869,7 +1876,7 @@ const deploymentSelectSQL = `
 		p.name, p.slug, p.service_type,
 		COALESCE(h.name, ''), COALESCE(h.host, ''), COALESCE(h.status, ''), COALESCE(h.rebooted_recently, 0),
 		d.remote_dir, d.process_mode, d.service_name, d.exec_start, d.run_user, d.auto_start,
-		d.env_vars_json, d.config_files_json, d.docker_config_json,
+		d.env_vars_json, d.config_files_json, d.shared_dirs_json, d.docker_config_json,
 		d.legacy_check_cmd, d.legacy_start_cmd, d.legacy_stop_cmd, d.legacy_log_path,
 		d.health_check_type, d.health_check_target, d.health_check_timeout,
 		d.caddy_enabled, d.caddy_config_json, d.local_service_id,
@@ -1921,7 +1928,7 @@ func (s *Store) ListDeployments(projectID, hostID string) ([]Deployment, error) 
 
 func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 	var d Deployment
-	var envJSON, cfgJSON, dockerJSON, caddyJSON string
+	var envJSON, cfgJSON, sharedDirsJSON, dockerJSON, caddyJSON string
 	var autoStart, caddyEnabled, hostRebooted int
 	var lastDeployed sql.NullTime
 
@@ -1930,7 +1937,7 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 		&d.ProjectName, &d.ProjectSlug, &d.ProjectServiceType,
 		&d.HostName, &d.HostAddress, &d.HostStatus, &hostRebooted,
 		&d.RemoteDir, &d.ProcessMode, &d.ServiceName, &d.ExecStart, &d.RunUser, &autoStart,
-		&envJSON, &cfgJSON, &dockerJSON,
+		&envJSON, &cfgJSON, &sharedDirsJSON, &dockerJSON,
 		&d.LegacyCheckCmd, &d.LegacyStartCmd, &d.LegacyStopCmd, &d.LegacyLogPath,
 		&d.HealthCheckType, &d.HealthCheckTarget, &d.HealthCheckTimeout,
 		&caddyEnabled, &caddyJSON, &d.LocalServiceID,
@@ -1958,6 +1965,7 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 	}
 	s.unmarshalProtectedJSON(envJSON, &d.EnvVars)
 	s.unmarshalProtectedJSON(cfgJSON, &d.ConfigFiles)
+	_ = json.Unmarshal([]byte(sharedDirsJSON), &d.SharedDirs)
 	_ = json.Unmarshal([]byte(dockerJSON), &d.DockerConfig)
 	s.unmarshalProtectedJSON(caddyJSON, &d.CaddyConfig)
 	if d.EnvVars == nil {
@@ -1966,6 +1974,7 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 	if d.ConfigFiles == nil {
 		d.ConfigFiles = []ConfigFile{}
 	}
+	d.SharedDirs = NormalizeSharedDirs(d.SharedDirs)
 	normalizeDockerConfig(&d.DockerConfig)
 	if d.CaddyConfig.Upstreams == nil {
 		d.CaddyConfig.Upstreams = []CaddyUpstream{}

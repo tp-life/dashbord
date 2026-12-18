@@ -27,6 +27,7 @@ import {
 import { api, formatTime, getCaddyFileKey, getCaddyLiveUrl } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { defaultDockerConfig, DockerConfigFields } from '../components/DockerConfigFields'
+import { SharedDirsEditor, normalizeSharedDirs } from '../components/SharedDirsEditor'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { useEscape } from '../../../hooks/useEscape'
 import { useFormGuard } from '../../../hooks/useFormGuard'
@@ -315,6 +316,7 @@ export function DeploymentsPage({
       auto_start: true,
       env_vars: [],
       config_files: [],
+      shared_dirs: [],
       docker_config: p?.default_docker_config ? { ...defaultDockerConfig(), ...p.default_docker_config } : defaultDockerConfig(),
       legacy_check_cmd: '',
       legacy_start_cmd: '',
@@ -364,6 +366,7 @@ export function DeploymentsPage({
       },
       env_vars: (src.env_vars || []).map((kv) => ({ ...kv })),
       config_files: (src.config_files || []).map((cf) => ({ ...cf })),
+      shared_dirs: normalizeSharedDirs(src.shared_dirs || []),
       caddy_enabled: false,
       caddy_config: defaultStaticCaddyConfig(isLocalHost(src.host_id), src.caddy_config),
     })
@@ -378,6 +381,7 @@ export function DeploymentsPage({
     setStaticCFProxied(Boolean(cfConfig?.default_proxied))
     setForm({
       ...d,
+      shared_dirs: normalizeSharedDirs(d.shared_dirs || []),
       docker_config: { ...defaultDockerConfig(), ...(d.docker_config || {}) },
       caddy_config: defaultStaticCaddyConfig(isLocalHost(d.host_id), d.caddy_config),
     })
@@ -1664,6 +1668,14 @@ export function DeploymentsPage({
                 onChange={(next) => setForm({ ...form, env_vars: next })}
                 inherited={selectedProjectForForm?.default_env_vars}
               />
+
+              {/* Persistent Runtime Shared Directories */}
+              {form.process_mode !== 'legacy' && (
+                <SharedDirsEditor
+                  value={form.shared_dirs || []}
+                  onChange={(next) => setForm({ ...form, shared_dirs: next })}
+                />
+              )}
 
               {/* Isolated Per-host Config Files */}
               <div className="space-y-2.5 rounded-lg border border-hairline-soft bg-surface p-3.5">

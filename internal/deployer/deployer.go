@@ -737,10 +737,16 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		return finishFail(err)
 	}
 
-	// Step 10: Prune old releases beyond KeepReleases
+	// Step 10: Prune old releases beyond KeepReleases (never removing the active release)
 	if artifact != nil && proj.KeepReleases > 0 {
-		pruneScript := fmt.Sprintf("cd %s/releases 2>/dev/null && ls -1dt */ 2>/dev/null | tail -n +%d | xargs -r rm -rf",
-			sshkit.ShellQuote(depDir), proj.KeepReleases+1)
+		pruneScript := fmt.Sprintf(`cd %s/releases 2>/dev/null || exit 0
+ls -1dt */ 2>/dev/null | tail -n +%d | while IFS= read -r old_dir; do
+  old_name=$(printf '%%s' "$old_dir" | sed 's:/$::')
+  if [ -n "$old_name" ] && [ "$old_name" != %s ]; then
+    rm -rf -- "$old_name"
+  fi
+done
+`, sshkit.ShellQuote(depDir), proj.KeepReleases+1, sshkit.ShellQuote(relVersion))
 		_, _ = runDirScript(client, depDir, pruneScript)
 	}
 
@@ -782,6 +788,11 @@ func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *s
 	depDir := dep.EffectiveRemoteDir()
 	targetDir := path.Join(depDir, "releases", prevRelease)
 	currentLink := path.Join(depDir, "current")
+	curManifest := readTargetManifest(client, depDir, path.Join(currentLink, ".manifest.json"))
+	targetManifest := readTargetManifest(client, depDir, path.Join(targetDir, ".manifest.json"))
+	_ = e.preserveRuntimeFiles(ctx, client, dep, curManifest, targetManifest, targetDir, emit)
+	_ = e.syncSharedDirs(client, dep, prevRelease, true, nil)
+
 	script := fmt.Sprintf("set -e\n[ -d %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
 	if out, err := runDirScript(client, depDir, script); err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(out))
@@ -865,14 +876,26 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 
 	targetDir := path.Join(depDir, "releases", targetVersion)
 	currentLink := path.Join(depDir, "current")
-	script := fmt.Sprintf(`set -e
+	checkScript := fmt.Sprintf(`set -e
 if [ ! -d %s ]; then
   echo "历史版本目录不存在: %s" >&2
   exit 1
 fi
-ln -sfn %s %s
-`, sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
-	if out, err := runDirScript(client, depDir, script); err != nil {
+`, sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir))
+	if out, err := runDirScript(client, depDir, checkScript); err != nil {
+		return fail(fmt.Errorf("%w (%s)", err, strings.TrimSpace(out)))
+	}
+
+	curManifest := readTargetManifest(client, depDir, path.Join(currentLink, ".manifest.json"))
+	targetManifest := readTargetManifest(client, depDir, path.Join(targetDir, ".manifest.json"))
+	if err := e.preserveRuntimeFiles(ctx, client, dep, curManifest, targetManifest, targetDir, emit); err != nil {
+		return fail(err)
+	}
+	if err := e.syncSharedDirs(client, dep, targetVersion, true, emit); err != nil {
+		return fail(err)
+	}
+
+	if out, err := runDirScript(client, depDir, fmt.Sprintf("set -e\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))); err != nil {
 		return fail(fmt.Errorf("%w (%s)", err, strings.TrimSpace(out)))
 	}
 
@@ -936,23 +959,33 @@ func (e *Engine) transferAndExtract(
 	incremental bool,
 	emit func(stage, format string, args ...any),
 ) error {
+	if emit == nil {
+		emit = func(string, string, ...any) {}
+	}
 	depDir := dep.EffectiveRemoteDir()
 	reused := make([]string, 0)
 	changed := make(map[string]bool)
 	uploadLocalPath := artifact.FilePath
+	normShared := store.NormalizeSharedDirs(dep.SharedDirs)
+
+	isInsideSharedDir := func(relPath string) bool {
+		clean := strings.TrimPrefix(path.Clean("/"+relPath), "/")
+		for _, sd := range normShared {
+			if clean == sd || strings.HasPrefix(clean, sd+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Read target current/.manifest.json (used both for incremental delta optimization and zero-config runtime file preservation).
+	remoteManifest := readTargetManifest(client, depDir, path.Join(depDir, "current", ".manifest.json"))
 
 	if incremental {
-		// Read target current/.manifest.json for incremental transfer optimization.
 		// Manifest values encode "<sha256>:<unix_mtime>:<octal_mode>", so content, mtime, or permission changes trigger re-upload.
-		remoteManifest := map[string]string{}
-		manifestPath := path.Join(depDir, "current", ".manifest.json")
-		if raw, err := client.ReadRemoteFile(manifestPath); err == nil && strings.TrimSpace(raw) != "" {
-			_ = json.Unmarshal([]byte(raw), &remoteManifest)
-		}
-
 		changedNames := make([]string, 0)
 		for relPath, fp := range artifact.Manifest {
-			if oldFP, ok := remoteManifest[relPath]; ok && oldFP == fp {
+			if oldFP, ok := remoteManifest[relPath]; ok && oldFP == fp && !isInsideSharedDir(relPath) {
 				reused = append(reused, relPath)
 			} else {
 				changed[relPath] = true
@@ -1020,7 +1053,7 @@ func (e *Engine) transferAndExtract(
 		if err := extractTarGzLocal(uploadLocalPath, filepath.FromSlash(releaseDir)); err != nil {
 			return fmt.Errorf("本地解压产物失败: %w", err)
 		}
-		return nil
+		return e.preserveRuntimeFiles(ctx, client, dep, remoteManifest, artifact.Manifest, releaseDir, emit)
 	}
 
 	stageDir := fmt.Sprintf("/tmp/dashbord-stage-%s", uuid.NewString()[:8])
@@ -1089,7 +1122,7 @@ rm -rf %s
 	if out, err := client.RunSudo(extractScript); err != nil {
 		return fmt.Errorf("解压部署包失败: %w (%s)", err, strings.TrimSpace(out))
 	}
-	return nil
+	return e.preserveRuntimeFiles(ctx, client, dep, remoteManifest, artifact.Manifest, releaseDir, emit)
 }
 
 func copyFileLocal(src, dst string) error {
@@ -1144,6 +1177,12 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *store.Project, de
 		_, _ = runDirScript(client, depDir, fmt.Sprintf("ln -sfn %s %s", sshkit.ShellQuote(envPath), sshkit.ShellQuote(envLink)))
 	}
 
+	// Mount persistent shared directories (e.g. uploads, data, storage) into shared/<dir> before per-file symlinks
+	if err := e.syncSharedDirs(client, dep, relVersion, hasReleaseDir, emit); err != nil {
+		return err
+	}
+	normShared := store.NormalizeSharedDirs(dep.SharedDirs)
+
 	// Write shared config files and symlink them into the release dir so updates never overwrite machine configs
 	for _, cf := range dep.ConfigFiles {
 		relPath := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(cf.Path)), "/")
@@ -1155,7 +1194,14 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *store.Project, de
 		if err := client.WriteRemoteFileSudo(sharedFile, cf.Content, "0644"); err != nil {
 			return err
 		}
-		if hasReleaseDir && relVersion != "" && dep.ProcessMode != "legacy" {
+		alreadyCoveredBySharedDir := false
+		for _, sd := range normShared {
+			if relPath == sd || strings.HasPrefix(relPath, sd+"/") {
+				alreadyCoveredBySharedDir = true
+				break
+			}
+		}
+		if !alreadyCoveredBySharedDir && hasReleaseDir && relVersion != "" && dep.ProcessMode != "legacy" {
 			targetLink := path.Join(depDir, "releases", relVersion, relPath)
 			linkScript := fmt.Sprintf("set -e\nmkdir -p %s\nln -sfn %s %s\n",
 				sshkit.ShellQuote(path.Dir(targetLink)), sshkit.ShellQuote(sharedFile), sshkit.ShellQuote(targetLink))

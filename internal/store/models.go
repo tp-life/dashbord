@@ -2,6 +2,7 @@ package store
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -295,6 +296,7 @@ type Deployment struct {
 	AutoStart          bool         `json:"auto_start"`
 	EnvVars            []EnvVar     `json:"env_vars"`
 	ConfigFiles        []ConfigFile `json:"config_files"`
+	SharedDirs         []string     `json:"shared_dirs"`
 	DockerConfig       DockerConfig `json:"docker_config"`
 	LegacyCheckCmd     string       `json:"legacy_check_cmd"`
 	LegacyStartCmd     string       `json:"legacy_start_cmd"`
@@ -312,6 +314,57 @@ type Deployment struct {
 	LastDeployedAt     *time.Time   `json:"last_deployed_at"`
 	CreatedAt          time.Time    `json:"created_at"`
 	UpdatedAt          time.Time    `json:"updated_at"`
+}
+
+// NormalizeSharedDirs cleans, deduplicates, and filters relative directory paths mounted under
+// <remote_dir>/shared/<dir>. If both an ancestor (e.g. "storage") and a descendant ("storage/uploads")
+// are provided, only the ancestor is kept so symlinks never nest inside themselves.
+func NormalizeSharedDirs(raw []string) []string {
+	cleaned := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		s := strings.TrimSpace(strings.ReplaceAll(item, "\\", "/"))
+		for strings.HasPrefix(s, "./") {
+			s = strings.TrimPrefix(s, "./")
+		}
+		s = strings.Trim(s, "/")
+		if s == "" {
+			continue
+		}
+		c := path.Clean(s)
+		if c == "" || c == "." || c == ".." || strings.HasPrefix(c, "../") || strings.HasPrefix(c, "/") {
+			continue
+		}
+		if c == ".env" || c == ".manifest.json" {
+			continue
+		}
+		skipSeg := false
+		for _, seg := range strings.Split(c, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				skipSeg = true
+				break
+			}
+		}
+		if skipSeg || seen[c] {
+			continue
+		}
+		seen[c] = true
+		cleaned = append(cleaned, c)
+	}
+	out := make([]string, 0, len(cleaned))
+	for _, cand := range cleaned {
+		hasAncestor := false
+		for _, other := range cleaned {
+			if other != cand && strings.HasPrefix(cand, other+"/") {
+				hasAncestor = true
+				break
+			}
+		}
+		if !hasAncestor {
+			out = append(out, cand)
+		}
+	}
+	return out
 }
 
 // EffectiveRemoteDir returns the concrete deployment root path, expanding "~/" for local deployments

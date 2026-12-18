@@ -466,6 +466,7 @@ export interface Deployment {
   auto_start: boolean
   env_vars: EnvVar[]
   config_files: ConfigFile[]
+  shared_dirs?: string[]
   docker_config: DockerConfig
   legacy_check_cmd: string
   legacy_start_cmd: string

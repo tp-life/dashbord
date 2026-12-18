@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Archive,
   CheckCircle2,
+  FolderLock,
   FolderOpen,
   FolderX,
   History,
@@ -20,6 +21,7 @@ import { api, formatBytes, formatTime, wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
+import { normalizeSharedDirs, SharedDirsEditor } from './SharedDirsEditor'
 import type { Artifact, DeployLogEntry, Deployment, DeployTask, Project } from '../../../types'
 import { ModalShell } from '../../../ui/modal'
 
@@ -59,6 +61,10 @@ export function DeployModal({
   const [ignorePatterns, setIgnorePatterns] = useState<string[]>([])
   const [savingIgnores, setSavingIgnores] = useState(false)
   const [ignoreHint, setIgnoreHint] = useState('')
+  const [sharedOpen, setSharedOpen] = useState(false)
+  const [sharedDirs, setSharedDirs] = useState<string[]>([])
+  const [savingShared, setSavingShared] = useState(false)
+  const [sharedHint, setSharedHint] = useState('')
 
   const [activeTaskId, setActiveTaskId] = useState('')
   const [running, setRunning] = useState(false)
@@ -73,6 +79,10 @@ export function DeployModal({
     setIgnorePatterns(project?.ignore_patterns || [])
   }, [project?.id, project?.ignore_patterns])
 
+  useEffect(() => {
+    setSharedDirs(normalizeSharedDirs(deployment?.shared_dirs || []))
+  }, [deployment?.id, deployment?.shared_dirs])
+
   const hasBuildCmd = Boolean(project?.build_command?.trim())
 
   useEffect(() => {
@@ -82,6 +92,8 @@ export function DeployModal({
     setOverridePath('')
     setIgnoreOpen(false)
     setIgnoreHint('')
+    setSharedOpen(false)
+    setSharedHint('')
     setTab(deployment.process_mode === 'legacy' ? 'config' : 'build')
     api<Artifact[]>(`/api/projects/${deployment.project_id}/artifacts`)
       .then((list) => {
@@ -219,6 +231,25 @@ export function DeployModal({
     }
   }
 
+  const updateDeploymentSharedDirs = async (next: string[]) => {
+    const cleaned = normalizeSharedDirs(next)
+    setSharedDirs(cleaned)
+    setSavingShared(true)
+    setSharedHint('')
+    try {
+      await api<Deployment>(`/api/deployments/${deployment.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...deployment, shared_dirs: cleaned }),
+      })
+      setSharedHint('已保存，本次及后续发版生效')
+      onProjectUpdated?.()
+    } catch (e: any) {
+      setSharedHint('保存失败：' + e.message)
+    } finally {
+      setSavingShared(false)
+    }
+  }
+
   return (
     <ModalShell>
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
@@ -328,18 +359,46 @@ export function DeployModal({
                     增量复用未变更文件（默认全量重新上传）
                   </label>
                 </div>
-                {project && (
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     disabled={running}
-                    onClick={() => setIgnoreOpen((v) => !v)}
+                    onClick={() => setSharedOpen((v) => !v)}
+                    title="配置挂载到 shared/ 的持久化目录（如 uploads、data）；同时发版默认也会自动保留运行期产生的文件"
                     className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[12px] text-body hover:border-hairline-strong hover:text-ink disabled:opacity-40"
                   >
-                    <FolderX className="h-3.5 w-3.5 text-tone-warn" />
-                    忽略不上传 ({ignorePatterns.length})
+                    <FolderLock className="h-3.5 w-3.5 text-tone-ok" />
+                    持久化目录 ({sharedDirs.length})
                   </button>
-                )}
+                  {project && (
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => setIgnoreOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[12px] text-body hover:border-hairline-strong hover:text-ink disabled:opacity-40"
+                    >
+                      <FolderX className="h-3.5 w-3.5 text-tone-warn" />
+                      忽略不上传 ({ignorePatterns.length})
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {sharedOpen && (
+                <div className="space-y-1.5">
+                  <SharedDirsEditor
+                    value={sharedDirs}
+                    onChange={updateDeploymentSharedDirs}
+                    disabled={running || savingShared}
+                    compact
+                  />
+                  {(savingShared || sharedHint) && (
+                    <div className="text-right text-[11px] text-muted">
+                      {savingShared ? '正在保存持久化目录...' : sharedHint}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {project && ignoreOpen && (
                 <div className="space-y-1.5">
