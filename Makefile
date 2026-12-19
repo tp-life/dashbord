@@ -170,9 +170,9 @@ plan-check-e2e: build plugin-example
 	node scripts/plan-check.mjs --e2e
 
 # ---------------------------------------------------------------------------
-# Workbench Host Kernel & Standalone Starter App (Phase 0 White-Label Kernel)
+# Workbench Host Kernel & Standalone Starter App (Phase 0–4 White-Label Kernel)
 # ---------------------------------------------------------------------------
-.PHONY: build-workbench-web build-host build-starter test-kernel check-kernel-boundary
+.PHONY: build-workbench-web build-host build-starter test-kernel check-kernel-boundary build-desktop-brand export-starter-template
 
 build-workbench-web:
 	node scripts/build-workbench-web.mjs
@@ -191,3 +191,10 @@ test-kernel:
 
 check-kernel-boundary:
 	node scripts/check-kernel-boundary.mjs
+
+build-desktop-brand:
+	node scripts/build-desktop-brand.mjs $(BRAND_ARGS)
+
+export-starter-template:
+	node scripts/export-starter-template.mjs --out $(DIST)/workbench-starter-template
+

@@ -49,6 +49,7 @@ type View struct {
 	// was fetched on this device.
 	Manifest     *plugins.Manifest      `json:"manifest"`
 	Version      string                 `json:"version,omitempty"`
+	SyncPath     string                 `json:"sync_path,omitempty"`
 	SettingsPath string                 `json:"settings_path,omitempty"`
 	Services     []connector.ServiceRef `json:"services,omitempty"`
 	UINonce      int64                  `json:"ui_nonce"`
@@ -59,6 +60,7 @@ type View struct {
 	UIMode           string    `json:"ui_mode,omitempty"`
 	IframePath       string    `json:"iframe_path,omitempty"`
 	IframeEmbeddable bool      `json:"iframe_embeddable,omitempty"`
+	IframeBridge     bool      `json:"iframe_bridge,omitempty"`
 	PendingPerms     []string  `json:"pending_perms"`
 	PendingHosts     []string  `json:"pending_hosts"`
 	CreatedAt        time.Time `json:"created_at"`
@@ -126,10 +128,12 @@ func (m *Module) view(e entry) View {
 		pm := e.mf.PluginManifest()
 		v.Manifest = &pm
 		v.Version = e.mf.Version
+		v.SyncPath = e.mf.SyncPath
 		v.SettingsPath = e.mf.SettingsPath
 		v.Services = e.mf.Services
 		v.UIMode, v.IframePath = e.mf.UI.Mode, e.mf.UI.IframePath
 		v.IframeEmbeddable = e.mf.UI.Mode == "iframe" && e.mf.UI.IframeBasePathAware
+		v.IframeBridge = e.mf.UI.Mode == "iframe" && e.mf.UI.Bridge
 	}
 	return v
 }

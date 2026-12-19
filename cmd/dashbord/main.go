@@ -164,6 +164,9 @@ func main() {
 		log.Fatalf("open database: %v", err)
 	}
 	defer st.Close()
+	if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
+		log.Printf("[store] 初始化模块 schema 版本基线失败: %v", err)
+	}
 
 	caps := newCapabilities(cfg)
 	depEngine := &deployer.Engine{
@@ -217,9 +220,10 @@ func main() {
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
 	pushMod := push.New(st, bus, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
 	scheduleMod.Events = bus
+	scheduleMod.RegisterCapabilities(capBroker)
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
-	notesMod.Calendar = noteCalendar{scheduleMod}
+	notesMod.Calendar = noteCalendar{cal: capBroker.ScheduleCalendarFor("notes", func() *time.Location { return scheduleMod.Loc })}
 	warnAdapter := capBroker.WarningSourceFor("notes")
 	notesMod.Warnings = warnAdapter
 	notesMod.OnPurged = func(noteID string) { warnAdapter.DetachNote(noteID, true) }
@@ -319,6 +323,7 @@ func main() {
 	projectsMod.Events = bus
 	projectsMod.AI = aiSvc
 	projectsMod.ProxyResolver = integSet.ProxyResolver
+	projectsMod.RegisterCapabilities(capBroker)
 	projectsMod.Detect = func(dir string) (string, string) {
 		d := deploy.DetectLocalProject(dir)
 		return d.ServiceType, d.BuildCommand
@@ -433,7 +438,7 @@ func main() {
 	syncMod.Register(syncadapters.NewPracticeAdapter(st))
 	syncMod.Register(syncadapters.NewCodelabAdapter(st))
 	syncMod.Register(syncadapters.NewDevtoolsAdapter(st))
-	syncMod.Register(syncadapters.NewConnectorsAdapter(st))
+	syncMod.Register(syncadapters.NewConnectorsAdapter(st).WithDataBridge(extConns))
 	syncMod.Register(syncadapters.NewCollectAdapter(st))
 	syncMod.Register(syncadapters.NewAssetsAdapter(st))
 	syncMod.Register(syncadapters.NewBooksAdapter(st))
@@ -632,11 +637,13 @@ func newCapabilities(cfg *config.Config) *features.Capabilities {
 	return caps
 }
 
-// noteCalendar lets notes render calendar blocks and event chips from the schedule.
-type noteCalendar struct{ m *schedule.Module }
+// noteCalendar lets notes render calendar blocks and event chips from schedule via CapabilityBroker.
+type noteCalendar struct {
+	cal *broker.ScheduleCalendarAdapter
+}
 
 func (c noteCalendar) Range(from, to time.Time) ([]notes.CalendarItem, error) {
-	occ, err := c.m.Occurrences(from, to)
+	occ, err := c.cal.Range(from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -648,11 +655,11 @@ func (c noteCalendar) Range(from, to time.Time) ([]notes.CalendarItem, error) {
 }
 
 func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
-	o, ok := c.m.NextOccurrence(id)
+	o, ok := c.cal.Event(id)
 	return notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}, ok
 }
 
-func (c noteCalendar) Location() *time.Location { return c.m.Loc }
+func (c noteCalendar) Location() *time.Location { return c.cal.Location() }
 
 // noteMarket lets published notes render embedded market quote & trend cards.
 type noteMarket struct{ m *market.Module }

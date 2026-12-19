@@ -1,0 +1,51 @@
+package store_test
+
+import (
+	"testing"
+
+	"dashbord/internal/store"
+)
+
+func TestSyncLegacyModuleSchemaBaselinePreservesInitialFingerprint(t *testing.T) {
+	st := openTestStore(t)
+
+	// Before baseline seeding, _module_schema_versions is absent so TestSchemaFingerprint stays untouched.
+	initial, err := st.ListModuleSchemaVersions()
+	if err != nil {
+		t.Fatalf("ListModuleSchemaVersions before init: %v", err)
+	}
+	if len(initial) != 0 {
+		t.Fatalf("expected empty module versions on fresh store.Open(), got %v", initial)
+	}
+
+	if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
+		t.Fatalf("SyncLegacyModuleSchemaBaseline: %v", err)
+	}
+	versions, err := st.ListModuleSchemaVersions()
+	if err != nil {
+		t.Fatalf("ListModuleSchemaVersions: %v", err)
+	}
+	for _, modID := range store.BuiltinLegacyModuleIDs {
+		if versions[modID] != 1 {
+			t.Fatalf("module %q baseline version = %d, want 1", modID, versions[modID])
+		}
+	}
+	if versions["kernel.module_records"] != 1 {
+		t.Fatalf("kernel.module_records version = %d, want 1", versions["kernel.module_records"])
+	}
+
+	// Advancing a module to v2 must never be downgraded by subsequent SyncLegacyModuleSchemaBaseline() runs.
+	if err := st.SetModuleSchemaVersion("notes", 2); err != nil {
+		t.Fatalf("SetModuleSchemaVersion: %v", err)
+	}
+	if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
+		t.Fatalf("second SyncLegacyModuleSchemaBaseline: %v", err)
+	}
+	after, err := st.ListModuleSchemaVersions()
+	if err != nil {
+		t.Fatalf("ListModuleSchemaVersions after re-sync: %v", err)
+	}
+	if after["notes"] != 2 {
+		t.Fatalf("notes version downgraded to %d, want 2", after["notes"])
+	}
+}

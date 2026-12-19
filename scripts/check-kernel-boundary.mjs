@@ -76,8 +76,8 @@ if (!fs.existsSync(goModPath)) {
   fail('Missing pkg/workbench/go.mod')
 } else {
   const kernelGoMod = fs.readFileSync(goModPath, 'utf8')
-  if (!kernelGoMod.includes('module github.com/tp-life/dashbord/pkg/workbench')) {
-    fail('pkg/workbench/go.mod does not declare independent module github.com/tp-life/dashbord/pkg/workbench')
+  if (!/^module\s+\S+\/pkg\/workbench\s*$/m.test(kernelGoMod)) {
+    fail('pkg/workbench/go.mod does not declare an independent .../pkg/workbench Go module')
   }
   for (const banned of FORBIDDEN_GO_SUBSTRINGS) {
     if (kernelGoMod.includes(banned.replaceAll('"', ''))) {
@@ -106,7 +106,6 @@ for (const pkgName of ['sdk', 'ui', 'shell']) {
   }
 }
 
-// Also scan source imports in packages/{sdk,ui,shell}
 for (const fp of [
   ...walkFiles(path.join(repoRoot, 'packages/sdk/src'), ''),
   ...walkFiles(path.join(repoRoot, 'packages/ui/src'), ''),

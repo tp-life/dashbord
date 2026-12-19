@@ -4,14 +4,21 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Live Board</title>
-    <!-- Every URL is relative: the page also works under Dashbord's /connectors-embed/… prefix. -->
+    <!-- Every URL is relative: the page works both standalone and under Dashbord's /connectors-embed/… prefix. -->
     <link rel="stylesheet" href="style.css" />
+    <script src="__dashbord_embed_sdk.js"></script>
   </head>
   <body>
     <main>
       <header>
-        <h1>留言板</h1>
-        <span id="status" class="status">连接中…</span>
+        <div class="title-row">
+          <h1>留言板</h1>
+          <span id="bridge-badge" class="badge" hidden>宿主已桥接</span>
+        </div>
+        <div class="header-actions">
+          <button id="ping-host" type="button" class="ghost-btn" hidden>宿主通知测试</button>
+          <span id="status" class="status">连接中…</span>
+        </div>
       </header>
       <form id="form">
         <input id="text" maxlength="500" placeholder="写点什么，所有打开的页面会实时看到" autocomplete="off" />

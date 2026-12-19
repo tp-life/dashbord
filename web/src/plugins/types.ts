@@ -652,6 +652,7 @@ export interface DynamicConnectorInfo {
   status: ConnectorStatusInfo
   manifest: PluginManifest | null
   version?: string
+  sync_path?: string
   settings_path?: string
   services?: ConnectorServiceRefInfo[]
   ui_nonce: number
@@ -659,6 +660,7 @@ export interface DynamicConnectorInfo {
   ui_mode?: 'esm' | 'iframe'
   iframe_path?: string
   iframe_embeddable?: boolean
+  iframe_bridge?: boolean
   pending_perms: string[]
   pending_hosts: string[]
   created_at: string

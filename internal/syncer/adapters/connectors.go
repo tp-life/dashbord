@@ -11,28 +11,44 @@ import (
 )
 
 /*
- * ConnectorsAdapter syncs the registration catalog of dynamic external connectors:
- * "which external tools I use and how to reach them".
+ * ConnectorsAdapter syncs:
  *
- *   entity "connector" (ID = UUIDv5("connector", id)) — one dynamic_connectors row, merged per
- *     field group:
- *       base    — name, scope, expected manifest id, base URL, manifest path, auth type and plain
- *                 auth settings, install hints snapshot;
- *       secrets — token / password / header value, only with sync_credentials on (otherwise a
- *                 redacted marker that never clears the receiver's sealed values);
- *       grants  — approved permissions and host permissions (sorted).
+ * 1. Entity `"connector"` (`ID = UUIDv5("connector", id)`) — the registration catalog of dynamic
+ *    external connectors ("which external tools I use and how to reach them"), merged per field group:
+ *      - `base`    — name, scope, expected manifest id, base URL, manifest path, auth type and plain
+ *                    auth settings, install hints snapshot;
+ *      - `secrets` — token / password / header value, only with `sync_credentials` on (otherwise a
+ *                    redacted marker that never clears the receiver's sealed values);
+ *      - `grants`  — approved permissions and host permissions (sorted).
  *
- * Excluded (bound to this machine): the whole dynamic_connector_local table — enabled flag, trust
+ * 2. Entity `"connector_data"` (`ID = UUIDv5("connector-data", connector_id, key)`, Architecture Plan §7 Tier 3) —
+ *    opt-in state records proxied through `store.ConnectorSyncBridge` (`/dashbord-sync/v1/{export,apply,restore}`)
+ *    for active connectors that declare `sync_path`. External processes never touch R2 credentials;
+ *    peers where a `per_device` connector is not yet enabled or offline safely skip `ApplyRemote`
+ *    (`Applied: false`) without advancing sync state or creating local trust rows.
+ *
+ * Excluded (bound to this machine): the whole `dynamic_connector_local` table — enabled flag, trust
  * confirmation, local address override, runtime mode and service binding, generated service spec,
- * cached manifest, UI nonce, pending permissions, dev mode — plus health state, the tool's own
- * data and any generated service unit. A synced registration therefore never probes, loads code,
- * installs or starts anything on the receiver: it shows up as "pending local enablement".
+ * cached manifest, UI nonce, pending permissions, dev mode — plus health state and any generated
+ * service unit.
  */
 type ConnectorsAdapter struct {
-	st *store.Store
+	st     *store.Store
+	Bridge store.ConnectorSyncBridge
 }
 
+var (
+	_ syncer.Adapter          = (*ConnectorsAdapter)(nil)
+	_ syncer.ConflictResolver = (*ConnectorsAdapter)(nil)
+)
+
 func NewConnectorsAdapter(st *store.Store) *ConnectorsAdapter { return &ConnectorsAdapter{st: st} }
+
+// WithDataBridge attaches the Tier 3 external connector sync proxy (`*extconn.Module`).
+func (a *ConnectorsAdapter) WithDataBridge(b store.ConnectorSyncBridge) *ConnectorsAdapter {
+	a.Bridge = b
+	return a
+}
 
 func (a *ConnectorsAdapter) Module() string { return store.SyncModConnectors }
 
@@ -64,9 +80,19 @@ type connPayload struct {
 	Grants  connGrants  `json:"grants"`
 }
 
+type connDataPayload struct {
+	ConnectorID string          `json:"connector_id"`
+	Key         string          `json:"key"`
+	Data        json.RawMessage `json:"data"`
+	Secrets     connSecrets     `json:"secrets"`
+}
+
 var connGroups = []string{"base", "secrets", "grants"}
 
-var connIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,47}$`)
+var (
+	connIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,47}$`)
+	connDataKeyRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]{0,191}$`)
+)
 
 func connPayloadOf(c store.DynamicConnector, includeCredentials bool) connPayload {
 	auth := map[string]string{}
@@ -96,6 +122,52 @@ func connPayloadOf(c store.DynamicConnector, includeCredentials bool) connPayloa
 		p.Secrets.Redacted = true
 	}
 	return p
+}
+
+func connDataPayloadOf(it store.ConnectorSyncItem, includeCredentials bool) connDataPayload {
+	p := connDataPayload{
+		ConnectorID: it.ConnectorID,
+		Key:         it.Key,
+		Data:        compactJSON(it.Data),
+	}
+	if len(p.Data) == 0 {
+		p.Data = json.RawMessage(`{}`)
+	}
+	if includeCredentials && !it.SecretsRedacted {
+		if len(it.Secrets) > 0 {
+			p.Secrets.Values = map[string]string{}
+			for k, v := range it.Secrets {
+				if v != "" {
+					p.Secrets.Values[k] = v
+				}
+			}
+		}
+	} else {
+		p.Secrets.Redacted = true
+	}
+	return p
+}
+
+func toConnectorSyncItem(p connDataPayload) store.ConnectorSyncItem {
+	it := store.ConnectorSyncItem{
+		ConnectorID:     p.ConnectorID,
+		Key:             p.Key,
+		Data:            compactJSON(p.Data),
+		SecretsRedacted: p.Secrets.Redacted,
+	}
+	if !p.Secrets.Redacted && len(p.Secrets.Values) > 0 {
+		it.Secrets = make(map[string]string, len(p.Secrets.Values))
+		for k, v := range p.Secrets.Values {
+			it.Secrets[k] = v
+		}
+	}
+	return it
+}
+
+func validConnDataPayload(p connDataPayload, entityID string) bool {
+	return connIDRe.MatchString(p.ConnectorID) &&
+		connDataKeyRe.MatchString(p.Key) &&
+		store.ConnectorDataSyncID(p.ConnectorID, p.Key) == entityID
 }
 
 func connGroupHashes(p connPayload) map[string]string {
@@ -131,7 +203,14 @@ func (a *ConnectorsAdapter) export(c store.DynamicConnector, includeCredentials 
 	return syncer.ChangeRecord{EntityType: "connector", EntityID: id, Hash: h, Payload: raw, FieldHLCs: a.fieldHLCs(id, pl)}
 }
 
-func (a *ConnectorsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+func exportConnData(it store.ConnectorSyncItem, includeCredentials bool) syncer.ChangeRecord {
+	pl := connDataPayloadOf(it, includeCredentials)
+	raw, h := marshalAndHash(pl)
+	id := store.ConnectorDataSyncID(it.ConnectorID, it.Key)
+	return syncer.ChangeRecord{EntityType: "connector_data", EntityID: id, Hash: h, Payload: raw}
+}
+
+func (a *ConnectorsAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	list, err := a.st.ListDynamicConnectors()
 	if err != nil {
 		return nil, err
@@ -140,19 +219,40 @@ func (a *ConnectorsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts)
 	for _, c := range list {
 		out = append(out, a.export(c, opts.IncludeCredentials))
 	}
+	if a.Bridge != nil {
+		dataItems, err := a.Bridge.ExportAllConnectorData(ctx, opts.IncludeCredentials)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range dataItems {
+			out = append(out, exportConnData(it, opts.IncludeCredentials))
+		}
+	}
 	return out, nil
 }
 
-func (a *ConnectorsAdapter) ExportEntity(_ context.Context, entityType, entityID string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
-	if entityType != "connector" {
+func (a *ConnectorsAdapter) ExportEntity(ctx context.Context, entityType, entityID string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
+	switch entityType {
+	case "connector":
+		c := a.connectorFor(entityID)
+		if c == nil {
+			return nil, nil
+		}
+		rec := a.export(*c, opts.IncludeCredentials)
+		return &rec, nil
+	case "connector_data":
+		if a.Bridge == nil {
+			return nil, nil
+		}
+		it, err := a.Bridge.ExportConnectorDataByEntityID(ctx, entityID, opts.IncludeCredentials)
+		if err != nil || it == nil {
+			return nil, err
+		}
+		rec := exportConnData(*it, opts.IncludeCredentials)
+		return &rec, nil
+	default:
 		return nil, nil
 	}
-	c := a.connectorFor(entityID)
-	if c == nil {
-		return nil, nil
-	}
-	rec := a.export(*c, opts.IncludeCredentials)
-	return &rec, nil
 }
 
 func (a *ConnectorsAdapter) connectorFor(entityID string) *store.DynamicConnector {
@@ -203,7 +303,10 @@ func remoteFieldHLCs(rec syncer.ChangeRecord, hashes map[string]string) map[stri
 	return out
 }
 
-func (a *ConnectorsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *ConnectorsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	if rec.EntityType == "connector_data" {
+		return a.applyRemoteConnectorData(ctx, rec, base, opts)
+	}
 	if rec.EntityType != "connector" {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
@@ -293,6 +396,65 @@ func (a *ConnectorsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeReco
 	return syncer.ApplyResult{Applied: false}, nil
 }
 
+func (a *ConnectorsAdapter) applyRemoteConnectorData(ctx context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	if a.Bridge == nil {
+		return syncer.ApplyResult{Applied: false}, nil
+	}
+	var rem connDataPayload
+	if !rec.Deleted {
+		if err := json.Unmarshal(rec.Payload, &rem); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if !validConnDataPayload(rem, rec.EntityID) {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+	}
+
+	var onlineChecked bool
+	var isOnline bool
+	return applyStandardLWW(lwwEntitySpec{
+		Module:     store.SyncModConnectors,
+		EntityType: "connector_data",
+		Rec:        rec,
+		Base:       base,
+		Opts:       opts,
+		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+			if rec.Deleted {
+				it, err := a.Bridge.ExportConnectorDataByEntityID(ctx, rec.EntityID, opts.IncludeCredentials)
+				if err != nil || it == nil {
+					return false, "", nil, "", err
+				}
+				raw, h := marshalAndHash(connDataPayloadOf(*it, opts.IncludeCredentials))
+				return true, h, raw, it.ConnectorID + "/" + it.Key, nil
+			}
+			it, online, err := a.Bridge.ExportConnectorDataItem(ctx, rem.ConnectorID, rem.Key, opts.IncludeCredentials)
+			onlineChecked = true
+			isOnline = online
+			if err != nil || !online || it == nil {
+				return false, "", nil, "", err
+			}
+			raw, h := marshalAndHash(connDataPayloadOf(*it, opts.IncludeCredentials))
+			return true, h, raw, it.ConnectorID + "/" + it.Key, nil
+		},
+		RemoteLabel: func() string {
+			if rem.ConnectorID != "" && rem.Key != "" {
+				return rem.ConnectorID + "/" + rem.Key
+			}
+			return "connector_data/" + rec.EntityID
+		},
+		ApplyRemote: func() (bool, error) {
+			if onlineChecked && !isOnline {
+				return false, nil
+			}
+			return a.Bridge.ApplyConnectorDataItem(ctx, toConnectorSyncItem(rem), false, rec.HLC)
+		},
+		DeleteLocal: func() error {
+			_, err := a.Bridge.DeleteConnectorDataByEntityID(ctx, rec.EntityID, rec.HLC)
+			return err
+		},
+	})
+}
+
 // merge folds a remote registration into the local one group by group (base / secrets / grants):
 // a group changed on one side only keeps that side; a group changed on both sides takes the newer
 // group HLC and records a field conflict. Two devices that registered the same ID offline land
@@ -371,7 +533,32 @@ func (a *ConnectorsAdapter) merge(rec syncer.ChangeRecord, rem connPayload, loca
 	return syncer.ApplyResult{Applied: true, NeedsPush: needsPush, NewHash: hash, NewHLC: dec.BestHLC, NewFieldHLCs: newFields, Conflict: conf, NotifyChange: true}, nil
 }
 
-func (a *ConnectorsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+func (a *ConnectorsAdapter) ApplyConflictPayload(ctx context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	if entityType == "connector_data" {
+		if a.Bridge == nil {
+			return nil
+		}
+		if deleted {
+			_, err := a.Bridge.DeleteConnectorDataByEntityID(ctx, entityID, "")
+			if err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModConnectors, "connector_data", entityID, true)
+			return nil
+		}
+		var p connDataPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if !validConnDataPayload(p, entityID) {
+			return errors.New("连接器同步项冲突数据不完整")
+		}
+		if _, err := a.Bridge.ApplyConnectorDataItem(ctx, toConnectorSyncItem(p), false, ""); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModConnectors, "connector_data", entityID, false)
+		return nil
+	}
 	if entityType != "connector" {
 		return nil
 	}
@@ -396,23 +583,54 @@ func (a *ConnectorsAdapter) ApplyConflictPayload(_ context.Context, entityType, 
 	return nil
 }
 
-func (a *ConnectorsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
+func (a *ConnectorsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	groupedData := map[string][]store.ConnectorSyncItem{}
+
 	for _, rec := range records {
-		if rec.Deleted || rec.EntityType != "connector" {
+		if rec.Deleted {
 			continue
 		}
-		var p connPayload
-		if json.Unmarshal(rec.Payload, &p) != nil || !validConnPayload(p, rec.EntityID) {
-			res.Skipped++
-			continue
+		switch rec.EntityType {
+		case "connector":
+			var p connPayload
+			if json.Unmarshal(rec.Payload, &p) != nil || !validConnPayload(p, rec.EntityID) {
+				res.Skipped++
+				continue
+			}
+			// Local state (enabled, trust, address override …) is left untouched.
+			if err := a.upsert(p); err != nil {
+				res.Warnings = append(res.Warnings, "恢复外部连接器 "+p.ID+" 失败："+err.Error())
+				continue
+			}
+			res.Restored++
+		case "connector_data":
+			var dp connDataPayload
+			if json.Unmarshal(rec.Payload, &dp) != nil || !validConnDataPayload(dp, rec.EntityID) {
+				res.Skipped++
+				continue
+			}
+			groupedData[dp.ConnectorID] = append(groupedData[dp.ConnectorID], toConnectorSyncItem(dp))
 		}
-		// Local state (enabled, trust, address override …) is left untouched.
-		if err := a.upsert(p); err != nil {
-			res.Warnings = append(res.Warnings, "恢复外部连接器 "+p.ID+" 失败："+err.Error())
-			continue
+	}
+
+	if a.Bridge != nil {
+		for connID, items := range groupedData {
+			n, err := a.Bridge.RestoreConnectorDataItems(ctx, connID, items)
+			if err != nil {
+				res.Warnings = append(res.Warnings, "恢复连接器 "+connID+" 自定义数据失败："+err.Error())
+				continue
+			}
+			if n == 0 {
+				res.Skipped += len(items)
+			} else {
+				res.Restored += n
+			}
 		}
-		res.Restored++
+	} else {
+		for _, items := range groupedData {
+			res.Skipped += len(items)
+		}
 	}
 	return res, nil
 }

@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel-guardrail:
+    name: Kernel Boundary & Starter Template
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify kernel import boundaries & <250 KiB bundle budget
+        run: make check-kernel-boundary
+
+      - name: Verify white-label desktop brand derivation
+        run: node scripts/build-desktop-brand.mjs --dry-run
+
+      - name: Export standalone starter template & run template tests
+        run: |
+          make export-starter-template
+          node dist/workbench-starter-template/scripts/check-kernel-boundary.mjs
+          cd dist/workbench-starter-template && go test ./... && CGO_ENABLED=0 go build ./cmd/starter-app
+
+      - name: Run kernel & starter-app Go tests
+        run: make test-kernel
+
+  dashbord-verify:
+    name: Dashbord Web & Go Build/Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build frontend (tsc -b && vite build) & embed assets
+        run: make web
+
+      - name: Run Go unit test suite (including SchemaFingerprint & Sync)
+        run: go test ./...
+
+      - name: Build isolated dashbord-next binary
+        run: go build -trimpath -o bin/dashbord-next ./cmd/dashbord

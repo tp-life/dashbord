@@ -1,26 +1,41 @@
 :root {
   color-scheme: light dark;
-  --fg: #1f2328;
-  --muted: #6e7781;
-  --line: #d8dee4;
-  --bg: #ffffff;
-  --accent: #2563eb;
+  --fg: var(--color-ink, #1f2328);
+  --muted: var(--color-muted, #6e7781);
+  --line: var(--color-hairline, #d8dee4);
+  --bg: var(--color-canvas, #ffffff);
+  --surface: var(--color-surface, #f6f8fa);
+  --accent: var(--color-primary, #2563eb);
+  --radius: var(--radius-md, 8px);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #e6edf3;
-    --muted: #8d96a0;
-    --line: #30363d;
-    --bg: #0d1117;
-    --accent: #4f8cff;
+  :root:not([data-theme='light']) {
+    --fg: var(--color-ink, #e6edf3);
+    --muted: var(--color-muted, #8d96a0);
+    --line: var(--color-hairline, #30363d);
+    --bg: var(--color-canvas, #0d1117);
+    --surface: var(--color-surface, #161b22);
+    --accent: var(--color-primary, #4f8cff);
   }
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --fg: var(--color-ink, #e6edf3);
+  --muted: var(--color-muted, #8d96a0);
+  --line: var(--color-hairline, #30363d);
+  --bg: var(--color-canvas, #0d1117);
+  --surface: var(--color-surface, #161b22);
+  --accent: var(--color-primary, #4f8cff);
+}
+:root[data-theme='light'] {
+  color-scheme: light;
 }
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
-  font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font: 14px/1.5 var(--font-sans, system-ui, -apple-system, 'Segoe UI', sans-serif);
   color: var(--fg);
   background: var(--bg);
 }
@@ -35,9 +50,23 @@ header {
   justify-content: space-between;
   gap: 12px;
 }
+.title-row,
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 h1 {
   margin: 0;
   font-size: 18px;
+}
+.badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
 }
 .status {
   font-size: 12px;
@@ -56,7 +85,7 @@ input {
   min-width: 0;
   padding: 8px 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: inherit;
   font: inherit;
@@ -64,11 +93,18 @@ input {
 button {
   padding: 8px 14px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--accent);
   color: #fff;
   font: inherit;
   cursor: pointer;
+}
+button.ghost-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--line);
 }
 ul {
   list-style: none;

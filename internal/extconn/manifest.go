@@ -33,8 +33,12 @@ type UI struct {
 	// IframeBasePathAware declares that the program's pages work under an arbitrary path prefix
 	// (relative URLs, or the X-Forwarded-Prefix request header). Required for embedding: the
 	// proxy never rewrites HTML.
-	IframeBasePathAware bool   `json:"iframe_base_path_aware,omitempty"`
-	Revision            string `json:"revision,omitempty"`
+	IframeBasePathAware bool `json:"iframe_base_path_aware,omitempty"`
+	// Bridge enables the Phase 4 Hybrid Bridge (`/sdk/dashbord-embed-sdk.js` + `channelNonce`
+	// `postMessage` gateway) so a strictly sandboxed iframe (without `allow-same-origin`) can
+	// request permission-gated host capabilities (`notify`, `media:*`, `capabilities`).
+	Bridge   bool   `json:"bridge,omitempty"`
+	Revision string `json:"revision,omitempty"`
 }
 
 // InstallMethod is one declarative installation hint (shown only; never run by sync or refresh).
@@ -67,6 +71,7 @@ type Manifest struct {
 	MinHostVersion  string                 `json:"min_host_version,omitempty"`
 	HealthPath      string                 `json:"health_path,omitempty"`
 	APIPrefix       string                 `json:"api_prefix,omitempty"`
+	SyncPath        string                 `json:"sync_path,omitempty"`
 	SettingsPath    string                 `json:"settings_path,omitempty"`
 	SettingsSchema  []plugins.SettingField `json:"settings_schema,omitempty"`
 	UI              UI                     `json:"ui"`
@@ -141,7 +146,9 @@ func (m *Manifest) Validate() error {
 		if m.Contributes.Page == nil {
 			m.Contributes.Page = &plugins.PageContribution{Title: m.Name}
 		}
-		m.Permissions, m.HostPermissions = nil, nil
+		if !m.UI.Bridge {
+			m.Permissions, m.HostPermissions = nil, nil
+		}
 	}
 	if m.UI.BasePath == "" {
 		m.UI.BasePath = "/dashbord-ui"
@@ -151,8 +158,16 @@ func (m *Manifest) Validate() error {
 		m.UI.BasePath = "/"
 	}
 	m.APIPrefix = strings.TrimRight(m.APIPrefix, "/")
+	m.SyncPath = strings.TrimRight(strings.TrimSpace(m.SyncPath), "/")
 	m.SettingsPath = strings.TrimSpace(m.SettingsPath)
-	for _, p := range []struct{ name, v string }{{"health_path", m.HealthPath}, {"api_prefix", m.APIPrefix}, {"settings_path", m.SettingsPath}, {"ui.base_path", m.UI.BasePath}, {"ui.iframe_path", iframePathCheck(m.UI.IframePath)}} {
+	for _, p := range []struct{ name, v string }{
+		{"health_path", m.HealthPath},
+		{"api_prefix", m.APIPrefix},
+		{"sync_path", m.SyncPath},
+		{"settings_path", m.SettingsPath},
+		{"ui.base_path", m.UI.BasePath},
+		{"ui.iframe_path", iframePathCheck(m.UI.IframePath)},
+	} {
 		if err := checkPath(p.name, p.v); err != nil {
 			return err
 		}
