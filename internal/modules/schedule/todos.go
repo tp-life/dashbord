@@ -12,6 +12,7 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
+	"dashbord/internal/module"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -463,7 +464,7 @@ func (m *Module) handlePromoteTodo(w http.ResponseWriter, r *http.Request) {
 	if todo.Done {
 		status = store.TaskDone
 	}
-	task, err := m.st.CreateTask(store.Task{
+	taskInput := store.Task{
 		ProjectID:     in.ProjectID,
 		MilestoneID:   in.MilestoneID,
 		Title:         todo.Title,
@@ -473,7 +474,17 @@ func (m *Module) handlePromoteTodo(w http.ResponseWriter, r *http.Request) {
 		DueAt:         todo.DueAt,
 		AllDay:        todo.AllDay,
 		RemindMinutes: todo.RemindMinutes,
-	})
+	}
+	var task *store.Task
+	if m.ProjectTasks != nil {
+		task, err = m.ProjectTasks.CreateProjectTask(taskInput)
+		if errors.Is(err, module.ErrModuleDisabled) {
+			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "projects"})
+			return
+		}
+	} else {
+		task, err = m.st.CreateTask(taskInput)
+	}
 	if err != nil {
 		writeTodoStoreErr(w, err)
 		return
@@ -496,7 +507,9 @@ func (m *Module) handlePromoteTodo(w http.ResponseWriter, r *http.Request) {
 
 	summary := fmt.Sprintf("待办转为项目任务 #%d：%s", task.Number, task.Title)
 	m.todosChanged(summary)
-	m.Events.Publish(events.Event{Type: events.TypeProjectsChanged, Source: m.ID(), Summary: summary})
+	if m.ProjectTasks == nil && m.Events != nil {
+		m.Events.Publish(events.Event{Type: events.TypeProjectsChanged, Source: m.ID(), Summary: summary})
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"task":            task,
 		"deleted_todo_id": deletedID,

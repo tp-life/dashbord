@@ -27,6 +27,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { api } from '../../api'
+import { SlotActionBar } from '../../components/SlotHost'
 import type { Deployment } from '../../types'
 import { useShell } from '../../shell/context'
 import { CAP, useCapability } from '../../shell/features'
@@ -339,6 +340,16 @@ export function ProjectDetail({
         }
         actions={
           <>
+            <SlotActionBar
+              slot="projects.detail.actions"
+              payload={{
+                projectId: project.id,
+                name: project.name,
+                kind: project.kind,
+                githubRepo: project.github_repo,
+                localDir: project.local_dir,
+              }}
+            />
             <button
               type="button"
               className={`ui-btn ${project.pinned ? 'border-tone-warn-line bg-tone-warn-soft/50 text-tone-warn' : ''}`}

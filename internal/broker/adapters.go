@@ -61,14 +61,19 @@ type NoteDailyAppendResult struct {
 }
 
 type NoteSearchRequest struct {
-	Query string `json:"query"`
+	Query    string `json:"query"`
+	ParentID string `json:"parent_id,omitempty"`
+	Tag      string `json:"tag,omitempty"`
 }
 
 type NoteSearchItem struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	ParentID string `json:"parent_id"`
-	Locked   bool   `json:"locked"`
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	ParentID  string    `json:"parent_id"`
+	Locked    bool      `json:"locked"`
+	Pinned    bool      `json:"pinned,omitempty"`
+	Tags      []string  `json:"tags,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type CollectQuickSaveRequest struct {

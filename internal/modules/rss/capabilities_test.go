@@ -58,4 +58,21 @@ func TestRSSArticleMarkdownCapability(t *testing.T) {
 			t.Fatalf("missing %q in exported markdown:\n%s", want, artMD.Markdown)
 		}
 	}
+
+	listCaller := broker.Caller{
+		ID:     "digest-plugin",
+		Kind:   module.KindPlugin,
+		Grants: []string{"cap:rss.list_articles.v1"},
+	}
+	listRaw, err := b.Call(context.Background(), listCaller, "rss.list_articles.v1", json.RawMessage(`{
+		"view": "unread",
+		"include_feeds": true
+	}`))
+	if err != nil {
+		t.Fatalf("rss.list_articles.v1 failed: %v", err)
+	}
+	listMap := listRaw.(map[string]any)
+	if len(listMap["articles"].([]store.RSSArticle)) != 1 || len(listMap["feeds"].([]store.RSSFeed)) != 1 {
+		t.Fatalf("unexpected rss.list_articles.v1 result: %#v", listMap)
+	}
 }

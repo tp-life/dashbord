@@ -115,11 +115,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		"notes",
 		module.CapabilitySpec{
 			ID:              "notes.search.v1",
-			Title:           "按标题检索笔记目录",
-			Description:     "按关键词检索笔记元信息（仅返回 ID、标题与加锁标记，绝不返回加密正文）",
+			Title:           "按标题或标签检索笔记目录",
+			Description:     "按关键词、父页面或标签检索活跃笔记元信息（自动过滤回收站，加锁笔记不暴露标签且绝不返回任何笔记正文）",
 			Effect:          "read",
 			Visibility:      "public",
-			PermissionLabel: "按标题搜索笔记列表（不含正文）",
+			PermissionLabel: "按标题或标签搜索笔记列表（不含正文）",
 		},
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req broker.NoteSearchRequest
@@ -127,21 +127,50 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				_ = json.Unmarshal(raw, &req)
 			}
 			q := strings.ToLower(strings.TrimSpace(req.Query))
+			parentFilter := strings.TrimSpace(req.ParentID)
+			tagFilter := strings.ToLower(strings.TrimSpace(req.Tag))
 			list, err := m.st.ListNotes("")
 			if err != nil {
 				return nil, err
 			}
 			out := make([]broker.NoteSearchItem, 0, 20)
 			for _, n := range list {
+				if n.DeletedAt != nil {
+					continue
+				}
+				if parentFilter != "" && n.ParentID != parentFilter {
+					continue
+				}
 				if q != "" && !strings.Contains(strings.ToLower(n.Title), q) {
 					continue
 				}
-				out = append(out, broker.NoteSearchItem{
-					ID:       n.ID,
-					Title:    n.Title,
-					ParentID: n.ParentID,
-					Locked:   n.Locked,
-				})
+				if tagFilter != "" {
+					if n.Locked {
+						continue
+					}
+					matchedTag := false
+					for _, t := range n.Tags {
+						if strings.ToLower(strings.TrimSpace(t)) == tagFilter {
+							matchedTag = true
+							break
+						}
+					}
+					if !matchedTag {
+						continue
+					}
+				}
+				item := broker.NoteSearchItem{
+					ID:        n.ID,
+					Title:     n.Title,
+					ParentID:  n.ParentID,
+					Locked:    n.Locked,
+					Pinned:    n.Pinned,
+					UpdatedAt: n.UpdatedAt,
+				}
+				if !n.Locked && len(n.Tags) > 0 {
+					item.Tags = n.Tags
+				}
+				out = append(out, item)
 				if len(out) >= 50 {
 					break
 				}

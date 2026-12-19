@@ -153,4 +153,23 @@ func TestCollectCapabilitiesFullFidelity(t *testing.T) {
 	if ssrfRes.SnapshotError == "" {
 		t.Fatalf("expected PublicOnly SSRF guard to populate snapshot_error, got %+v", ssrfRes)
 	}
+
+	// 5. collect.search.v1 supports native tag:/kind: query syntax and optional tag catalog.
+	searchCaller := broker.Caller{
+		ID:     "clipper-plugin",
+		Kind:   module.KindPlugin,
+		Grants: []string{"cap:collect.search.v1"},
+	}
+	searchRaw, err := b.Call(context.Background(), searchCaller, "collect.search.v1", json.RawMessage(`{
+		"query": "tag:架构",
+		"include_tags": true
+	}`))
+	if err != nil {
+		t.Fatalf("collect.search.v1 failed: %v", err)
+	}
+	searchMap := searchRaw.(map[string]any)
+	foundItems := searchMap["items"].([]store.CollectItem)
+	if len(foundItems) != 1 || foundItems[0].ID != res.Item.ID || searchMap["tags"] == nil {
+		t.Fatalf("unexpected collect.search.v1 result: %#v", searchMap)
+	}
 }

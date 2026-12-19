@@ -39,6 +39,11 @@ const (
 	maxWindow      = 400 * 24 * time.Hour
 )
 
+// ProjectTaskSink creates formal project tasks via `projects.create_task.v1` when promoting a todo.
+type ProjectTaskSink interface {
+	CreateProjectTask(in store.Task) (*store.Task, error)
+}
+
 // Module implements module.Module and module.Summarizer.
 type Module struct {
 	st     *store.Store
@@ -46,6 +51,8 @@ type Module struct {
 	Loc    *time.Location
 	// External contributes read-only items (project tasks / milestones, 行情 dates); optional.
 	External ExternalSource
+	// ProjectTasks routes todo-to-project-task promotion via CapabilityBroker; falls back to st in standalone tests.
+	ProjectTasks ProjectTaskSink
 	// AI powers daily planning, "What Now", goal breakdown, and incremental note memory; optional.
 	AI PlannerLLM
 	// Practice reports what is due in 学习 (that module imports this one, hence the interface); optional.
@@ -596,13 +603,17 @@ func (m *Module) pastDay(t time.Time) bool {
 }
 
 func (m *Module) changed(summary string) {
-	m.Events.Publish(events.Event{Type: events.TypeScheduleChanged, Source: m.ID(), Summary: summary})
+	if m.Events != nil {
+		m.Events.Publish(events.Event{Type: events.TypeScheduleChanged, Source: m.ID(), Summary: summary})
+	}
 }
 
 // todosChanged is changed plus todos.changed for listeners that only follow todos.
 func (m *Module) todosChanged(summary string) {
 	m.changed(summary)
-	m.Events.Publish(events.Event{Type: events.TypeTodosChanged, Source: m.ID(), Summary: summary})
+	if m.Events != nil {
+		m.Events.Publish(events.Event{Type: events.TypeTodosChanged, Source: m.ID(), Summary: summary})
+	}
 }
 
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {

@@ -114,12 +114,80 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		},
 	)
 
+	_ = b.Provide(
+		"collect",
+		module.CapabilitySpec{
+			ID:              "collect.search.v1",
+			Title:           "检索与筛选收藏夹条目",
+			Description:     "支持按关键词与语法（tag: / kind: / site: / source:）、置顶、归档、类型及标签分页查询收藏条目",
+			Effect:          "read",
+			Visibility:      "public",
+			PermissionLabel: "检索与筛选收藏夹条目列表",
+		},
+		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+			var req struct {
+				Query       string `json:"query,omitempty"`
+				Kind        string `json:"kind,omitempty"`
+				TagID       string `json:"tag_id,omitempty"`
+				TagName     string `json:"tag_name,omitempty"`
+				Source      string `json:"source,omitempty"`
+				Site        string `json:"site,omitempty"`
+				Archived    string `json:"archived,omitempty"`
+				Pinned      bool   `json:"pinned,omitempty"`
+				Sort        string `json:"sort,omitempty"`
+				Cursor      string `json:"cursor,omitempty"`
+				Limit       int    `json:"limit,omitempty"`
+				IncludeTags bool   `json:"include_tags,omitempty"`
+			}
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &req); err != nil {
+					return nil, err
+				}
+			}
+			f := store.CollectFilter{
+				Kind:     strings.TrimSpace(req.Kind),
+				TagID:    strings.TrimSpace(req.TagID),
+				TagName:  strings.TrimSpace(req.TagName),
+				Source:   strings.TrimSpace(req.Source),
+				Site:     strings.TrimSpace(req.Site),
+				Archived: strings.TrimSpace(req.Archived),
+				Pinned:   req.Pinned,
+				Sort:     strings.TrimSpace(req.Sort),
+				Cursor:   strings.TrimSpace(req.Cursor),
+				Limit:    req.Limit,
+			}
+			if f.Limit <= 0 {
+				f.Limit = 50
+			}
+			if f.Limit > 200 {
+				f.Limit = 200
+			}
+			if strings.TrimSpace(req.Query) != "" {
+				store.ParseCollectQuery(req.Query, &f)
+			}
+			items, nextCursor, err := m.st.ListCollectItems(f)
+			if err != nil {
+				return nil, err
+			}
+			res := map[string]any{
+				"items":       items,
+				"next_cursor": nextCursor,
+			}
+			if req.IncludeTags {
+				if tags, terr := m.st.ListCollectTags(); terr == nil {
+					res["tags"] = tags
+				}
+			}
+			return res, nil
+		},
+	)
+
 	_ = b.ProvideWithLocal(
 		"collect",
 		module.CapabilitySpec{
 			ID:              "collect.local_file.v1",
 			Title:           "定位本机已缓存收藏媒体文件",
-			Description:     "供阅读与书架转写工作台按 SHA-256 寻址本机收藏音视频文件（仅限编译期模块）",
+			Description:     "供阅读、书架与素材中心按 SHA-256 寻址本机收藏音视频或文档文件（仅限编译期模块）",
 			Effect:          "read",
 			Visibility:      "compiled_only",
 			RequiredHostCap: features.CapFileBrowser,

@@ -40,12 +40,19 @@ const (
 	sparkPoints  = 60
 )
 
+// NoteSink creates a new instrument note when Notes is enabled (wired via CapabilityBroker in main).
+type NoteSink interface {
+	CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
+}
+
 // Module implements module.Module and module.Summarizer.
 type Module struct {
 	st     *store.Store
 	Events *events.Bus
 	// AI writes the 「AI 解读」 of an instrument (nil disables it).
 	AI *ai.Service
+	// Notes routes new instrument notes through CapabilityBroker (`notes.create.v1`); falls back to st in standalone tests.
+	Notes NoteSink
 
 	cn    *cnClient
 	net   *cryptoNet

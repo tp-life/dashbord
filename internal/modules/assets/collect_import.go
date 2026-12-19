@@ -91,32 +91,41 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 		fromLocal bool
 	)
 
-	// 1. Prefer local collect blob if present on disk.
+	// 1. Prefer local collect blob if present on disk (routed via CapabilityBroker `collect.local_file.v1`).
 	if len(item.FileSHA256) == 64 {
-		blobPath := filepath.Join(m.DataDir, "collect", "blobs", item.FileSHA256[:2], item.FileSHA256)
-		if f, oErr := os.Open(blobPath); oErr == nil {
-			h := sha256.New()
-			n, cErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(f, maxSingleUploadBytes+1))
-			_ = f.Close()
-			if cErr != nil {
-				_ = tmp.Close()
-				httpx.WriteErr(w, http.StatusInternalServerError, fmt.Errorf("读取收藏文件失败: %w", cErr))
-				return
+		var blobPath string
+		if m.Collect != nil {
+			if p, ok := m.Collect.LocalFile(item.FileSHA256); ok {
+				blobPath = p
 			}
-			if n > maxSingleUploadBytes {
-				_ = tmp.Close()
-				httpx.WriteErr(w, http.StatusBadRequest, errors.New("收藏文件超过 64 MB 转存上限"))
-				return
-			}
-			sizeBytes = n
-			shaHex = hex.EncodeToString(h.Sum(nil))
-			fromLocal = true
-			if item.File != nil {
-				filename = item.File.Name
-				mimeType = item.File.MIME
-			}
-			if filename == "" {
-				filename = item.Title
+		} else {
+			blobPath = filepath.Join(m.DataDir, "collect", "blobs", item.FileSHA256[:2], item.FileSHA256)
+		}
+		if blobPath != "" {
+			if f, oErr := os.Open(blobPath); oErr == nil {
+				h := sha256.New()
+				n, cErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(f, maxSingleUploadBytes+1))
+				_ = f.Close()
+				if cErr != nil {
+					_ = tmp.Close()
+					httpx.WriteErr(w, http.StatusInternalServerError, fmt.Errorf("读取收藏文件失败: %w", cErr))
+					return
+				}
+				if n > maxSingleUploadBytes {
+					_ = tmp.Close()
+					httpx.WriteErr(w, http.StatusBadRequest, errors.New("收藏文件超过 64 MB 转存上限"))
+					return
+				}
+				sizeBytes = n
+				shaHex = hex.EncodeToString(h.Sum(nil))
+				fromLocal = true
+				if item.File != nil {
+					filename = item.File.Name
+					mimeType = item.File.MIME
+				}
+				if filename == "" {
+					filename = item.Title
+				}
 			}
 		}
 	}

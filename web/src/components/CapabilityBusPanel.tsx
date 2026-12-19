@@ -30,6 +30,12 @@ const MODULE_CN: Record<string, string> = {
   frp: '组网穿透',
   projects: '项目',
   schedule: '日程',
+  assets: '素材中心',
+  practice: '学习练习',
+  codelab: '源码阅读',
+  github: 'GitHub',
+  devtools: '接口调试',
+  workspace: '首页与周报',
   shell: '宿主内核',
 }
 

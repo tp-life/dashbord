@@ -14,6 +14,7 @@ import (
 	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
+	"dashbord/internal/module"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -102,13 +103,27 @@ func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 		}
 		period := normalizeNotePeriod(in.Period, ref)
 		content := fmt.Sprintf("<div data-market=\"%s\" data-period=\"%s\"></div>\n\n", ref.Raw, period)
-		n, err := m.st.CreateNote(store.Note{Title: title, Content: content})
-		if err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, err)
-			return
+		var n *store.Note
+		if m.Notes != nil {
+			n, err = m.Notes.CreateFromMarkdown("", title, content)
+			if errors.Is(err, module.ErrModuleDisabled) {
+				httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})
+				return
+			}
+			if err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			id = n.ID
+		} else {
+			n, err = m.st.CreateNote(store.Note{Title: title, Content: content})
+			if err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			id = n.ID
+			m.publishNotes("新建笔记 " + title)
 		}
-		id = n.ID
-		m.publishNotes("新建笔记 " + title)
 	} else if _, err := m.st.GetNote(id); err != nil {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("笔记不存在"))
 		return

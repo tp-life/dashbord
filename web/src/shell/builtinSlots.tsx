@@ -17,7 +17,7 @@ export function BuiltinSlotBridge() {
   const { enabled } = useFeatures()
 
   useEffect(() => {
-    shellBroker.setModuleEnabledCheck((id) => enabled(id))
+    shellBroker.setModuleEnabledCheck((id) => (id === 'books' ? enabled('rss') : enabled(id)))
   }, [enabled])
 
   useEffect(() => {

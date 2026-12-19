@@ -45,6 +45,11 @@ type NoteSink interface {
 	CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
 }
 
+// TodoSink saves a hot topic as a read-later schedule todo via `schedule.create_todo.v1`.
+type TodoSink interface {
+	CreateTodo(title, desc string) (*store.ScheduleTodo, error)
+}
+
 // PageReader extracts readable pages (matches rss.Module), so AI can read what a topic links to.
 type PageReader interface {
 	ExtractPage(ctx context.Context, pageURL string) (string, error)
@@ -57,6 +62,7 @@ type Module struct {
 	Events        *events.Bus
 	AI            *ai.Service
 	Notes         NoteSink
+	Todos         TodoSink
 	Pages         PageReader
 	ProxyResolver func(ctx context.Context) (string, error)
 
@@ -837,9 +843,23 @@ func (m *Module) handleToTodo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("标题不能为空"))
 		return
 	}
+	title := "稍后读：" + strings.TrimSpace(in.Title)
 	note := in.URL
+	if m.Todos != nil {
+		todo, err := m.Todos.CreateTodo(title, note)
+		if errors.Is(err, module.ErrModuleDisabled) {
+			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "schedule"})
+			return
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, todo)
+		return
+	}
 	todo, err := m.st.CreateScheduleTodo(store.ScheduleTodo{
-		Title:       "稍后读：" + strings.TrimSpace(in.Title),
+		Title:       title,
 		Description: note,
 	})
 	if err != nil {

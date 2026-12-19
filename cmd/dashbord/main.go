@@ -51,7 +51,6 @@ import (
 	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
-	"dashbord/internal/monitor"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
@@ -170,25 +169,26 @@ func main() {
 	}
 
 	caps := newCapabilities(cfg)
-	localGuard := func() error { return caps.Check(features.CapLocalServices) }
 	depEngine := &deployer.Engine{
 		Store:        st,
 		ArtifactsDir: cfg.ArtifactsDir,
 		BuildGuard:   func() error { return caps.Check(features.CapLocalBuild) },
-		LocalGuard:   localGuard,
 	}
 	practice.RunGuard = func() error { return caps.Check(features.CapCodeRunner) }
 	localMod, err := localsvc.New(st, filepath.Join(cfg.DataDir, "local"))
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
 	}
-	depEngine.ProcessCtrl = localMod
-	monitor.SetLocalProcessController(localMod)
 	// The event bus links modules (integrations, activity feed); create it before anything publishes.
 	bus := events.New()
 	featReg := features.New(st, bus)
 	capBroker := broker.New(
-		featReg.Enabled,
+		func(id string) bool {
+			if id == "books" {
+				return featReg.Enabled("rss")
+			}
+			return featReg.Enabled(id)
+		},
 		func() bool { return !cfg.IsServer() || cfg.AllowExec },
 		caps.Check,
 	)
@@ -213,7 +213,6 @@ func main() {
 	connectors.Start()
 
 	deployMod := deploy.NewServer(st, depEngine)
-	deployMod.LocalGuard = localGuard
 	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 
@@ -255,8 +254,10 @@ func main() {
 	hotMod.Events = bus
 	hotMod.AI = aiSvc
 	hotMod.Notes = capBroker.NoteSinkFor("hot")
+	hotMod.Todos = capBroker.TodoSinkFor("hot")
 	hotMod.Pages = capBroker.PageToolsFor("hot")
 	hotMod.ProxyResolver = integSet.ProxyResolver
+	hotMod.RegisterCapabilities(capBroker)
 
 	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.
 	syncMod := syncer.New(st, cfg.DataDir)
@@ -290,21 +291,28 @@ func main() {
 	booksMod.ClientFor = capBroker.PageToolsFor("books").ClientFor
 	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	booksMod.LocalFS = func() bool { return caps.Available(features.CapFileBrowser) }
+	booksMod.RegisterCapabilities(capBroker)
 
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.New(st, cfg.DataDir)
 	assetsMod.Events = bus
 	assetsMod.AI = aiSvc
+	assetsMod.Collect = capBroker.CollectFilesFor("assets")
 	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
+	assetsMod.RegisterCapabilities(capBroker)
 
-	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
+	practiceMod := practice.New(st, bus, aiSvc, capBroker.NoteSinkFor("practice"), cfg.DataDir)
+	practiceMod.RegisterCapabilities(capBroker)
 	scheduleMod.Practice = practiceMod
-	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
+	codelabMod := codelab.New(st, bus, aiSvc, capBroker.NoteSinkFor("codelab"), cfg.DataDir)
 	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
+	codelabMod.RegisterCapabilities(capBroker)
 	devtoolsMod := devtools.New(st, bus, aiSvc)
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver
+	devtoolsMod.RegisterCapabilities(capBroker)
 	githubMod := githubmod.New(st, bus, aiSvc)
+	githubMod.RegisterCapabilities(capBroker)
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
 	frpMod.Bus = bus
@@ -316,9 +324,9 @@ func main() {
 	marketMod := market.New(st, integSet.ProxyResolver)
 	marketMod.Events = bus
 	marketMod.AI = aiSvc
+	marketMod.Notes = capBroker.NoteSinkFor("market")
 	marketMod.RegisterCapabilities(capBroker)
-	capBroker.DeclareConsumer("notes", "market.note_snapshot.v1")
-	notesMod.Market = noteMarket{marketMod}
+	notesMod.Market = noteMarket{snap: capBroker.MarketSnapshotFor("notes")}
 	bus.Tap(func(ev events.Event) {
 		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
 			marketMod.OnProxyChange()
@@ -330,12 +338,11 @@ func main() {
 	projectsMod.AI = aiSvc
 	projectsMod.ProxyResolver = integSet.ProxyResolver
 	projectsMod.RegisterCapabilities(capBroker)
-	projectsMod.Detect = func(dir string) (string, string) {
-		d := deploy.DetectLocalProject(dir)
-		return d.ServiceType, d.BuildCommand
-	}
+	scheduleMod.ProjectTasks = capBroker.ProjectTaskSinkFor("schedule")
+	projDetect := capBroker.DetectProjectFor("projects")
+	projectsMod.Detect = projDetect.DetectDir
 	projectsMod.DetectPath = func(p string) (projects.LocalDetectInfo, error) {
-		d, err := deploy.DetectLocalPath(p)
+		d, err := projDetect.DetectPath(p)
 		if err != nil {
 			return projects.LocalDetectInfo{}, err
 		}
@@ -409,7 +416,7 @@ func main() {
 		return featReg.Enabled(id)
 	}
 	work.AI = aiSvc
-	work.WeeklyNotes = notesMod
+	work.WeeklyNotes = capBroker.NoteSinkFor("workspace")
 	work.AssembleHome(workspace.DefaultSystemBlocks(), warningsMod, booksMod)
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
 	work.PluginWidgets = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
@@ -667,11 +674,13 @@ func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
 
 func (c noteCalendar) Location() *time.Location { return c.cal.Location() }
 
-// noteMarket lets published notes render embedded market quote & trend cards.
-type noteMarket struct{ m *market.Module }
+// noteMarket lets published notes render embedded market quote & trend cards via CapabilityBroker.
+type noteMarket struct {
+	snap *broker.MarketSnapshotAdapter
+}
 
 func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.MarketSnapshot, error) {
-	s, err := nm.m.NoteSnapshot(ctx, ref, period)
+	s, err := nm.snap.Snapshot(ctx, ref, period)
 	if err != nil {
 		return notes.MarketSnapshot{}, err
 	}

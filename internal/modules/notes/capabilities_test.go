@@ -135,4 +135,24 @@ func TestNotesCapabilitiesFullFidelity(t *testing.T) {
 			t.Fatalf("missing %q in daily note:\n%s", want, dailyNote.Content)
 		}
 	}
+
+	// 4. notes.search.v1 filters by tag, excludes trashed notes, and never leaks tags of locked notes.
+	taggedNote, _ := st.CreateNote(store.Note{Title: "架构演进路线", Content: "x", Tags: []string{"arch", "bus"}})
+	trashedNote, _ := st.CreateNote(store.Note{Title: "架构废弃草稿", Content: "y", Tags: []string{"arch"}})
+	if code, out := c.do("DELETE", "/api/notes/"+trashedNote.ID, "", ""); code != 200 {
+		t.Fatalf("trash note failed: %d %v", code, out)
+	}
+	searchCaller := broker.Caller{
+		ID:     "reader-companion",
+		Kind:   module.KindPlugin,
+		Grants: []string{"cap:notes.search.v1"},
+	}
+	searchRaw, err := b.Call(context.Background(), searchCaller, "notes.search.v1", json.RawMessage(`{"tag":"arch"}`))
+	if err != nil {
+		t.Fatalf("notes.search.v1 failed: %v", err)
+	}
+	items := searchRaw.(map[string]any)["notes"].([]broker.NoteSearchItem)
+	if len(items) != 1 || items[0].ID != taggedNote.ID || len(items[0].Tags) != 2 {
+		t.Fatalf("expected only active tagged note in search, got %+v", items)
+	}
 }

@@ -312,6 +312,119 @@ export interface BuiltinRSSArticleMarkdownResult {
   markdown: string
 }
 
+export interface BuiltinCollectSearchInput {
+  query?: string
+  kind?: 'link' | 'text' | 'video' | 'audio' | 'file'
+  tag_id?: string
+  tag_name?: string
+  source?: string
+  site?: string
+  archived?: '' | 'only' | 'all'
+  pinned?: boolean
+  sort?: 'created' | 'updated' | 'title'
+  cursor?: string
+  limit?: number
+  include_tags?: boolean
+}
+
+export interface BuiltinNoteSearchInput {
+  query?: string
+  parent_id?: string
+  tag?: string
+}
+
+export interface BuiltinScheduleListTodosInput {
+  view?: 'inbox' | 'today' | 'upcoming' | 'overdue' | 'all'
+  list_id?: string
+  project_id?: string
+  goal_id?: string
+  tag?: string
+  q?: string
+  include_done?: boolean
+  priority?: number
+  include_counts?: boolean
+}
+
+export interface BuiltinScheduleCreateTodoInput {
+  title: string
+  description?: string
+  list_id?: string
+  project_id?: string
+  priority?: number
+  due_at?: string
+  all_day?: boolean
+  tags?: string[]
+  remind_minutes?: number
+  repeat?: string
+}
+
+export interface BuiltinProjectsListTasksInput {
+  project_id?: string
+  status?: 'open' | 'done' | 'all'
+  milestone_id?: string
+  priority?: number
+  overdue?: boolean
+  q?: string
+  include_archived?: boolean
+}
+
+export interface BuiltinProjectsCreateTaskInput {
+  project_id: string
+  milestone_id?: string
+  title: string
+  description?: string
+  status?: 'todo' | 'doing' | 'done'
+  priority?: number
+  due_at?: string
+  all_day?: boolean
+}
+
+export interface BuiltinHotClustersInput {
+  category?: 'tech' | 'general'
+  rising?: boolean
+  matched?: boolean
+  unseen?: boolean
+  limit?: number
+}
+
+export interface BuiltinBooksExportAnnotationsInput {
+  book_id: string
+  colors?: string[]
+}
+
+export interface BuiltinAssetsSearchInput {
+  q?: string
+  kind?: 'image' | 'video' | 'audio' | 'file'
+  source_id?: string
+  prefix?: string
+  tag_ids?: string[]
+  collection_id?: string
+  license?: string
+  favorite?: boolean
+  sort?: string
+  limit?: number
+  offset?: number
+}
+
+export interface BuiltinPracticeCreateCardInput {
+  deck_id?: string
+  kind?: 'qa' | 'cloze' | 'concept'
+  front: string
+  back?: string
+  tags?: string[]
+  source_kind?: string
+  source_id?: string
+  source_url?: string
+}
+
+export interface BuiltinGitHubStarsSearchInput {
+  query?: string
+  language?: string
+  tag?: string
+  watched_only?: boolean
+  limit?: number
+}
+
 export interface PluginCapabilitiesApi {
   /** Exports a capability (`<plugin_id>.<action>.v<N>`) declared under `provides.capabilities` in manifest.json. */
   provide<Req = unknown, Res = unknown>(

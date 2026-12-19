@@ -47,13 +47,19 @@ type AssetView struct {
 	PresetURLs map[string]string `json:"preset_urls,omitempty"`
 }
 
+// CollectFiles resolves cached 收藏 media blobs on this device via `collect.local_file.v1`.
+type CollectFiles interface {
+	LocalFile(sha string) (string, bool)
+}
+
 // Module implements module.Module, module.Lifecycle, and module.Summarizer.
 type Module struct {
 	st           *store.Store
 	Events       *events.Bus
 	AI           *ai.Service
 	DataDir      string
-	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
+	Collect      CollectFiles // wired via CapabilityBroker in main; falls back to DataDir/collect/blobs in standalone tests
+	LocalAllowed func() bool  // false in server-only deployments where host filesystem access is disabled
 
 	ffmpegPath  string
 	ffprobePath string

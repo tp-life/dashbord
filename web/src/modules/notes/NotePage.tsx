@@ -4,6 +4,7 @@ import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
+import { SlotActionBar } from '../../components/SlotHost'
 import { Dialog, Field } from '../../ui/forms'
 import { Notice, RowMenu } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
@@ -746,6 +747,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </button>
           ))}
         </div>
+        {!isTrashed && (
+          <SlotActionBar
+            slot="notes.toolbar.actions"
+            payload={{ noteId: note.id, title, locked: note.locked }}
+          />
+        )}
         {!isTrashed && <button
           type="button"
           className="ui-icon-btn"
