@@ -63,21 +63,24 @@ type DeployTaskEvent struct {
 }
 
 type DeployTaskRequest struct {
-	Kind          string   `json:"kind"` // single | batch
-	DeploymentID  string   `json:"deployment_id"`
-	ProjectID     string   `json:"project_id"`
-	DeploymentIDs []string `json:"deployment_ids"`
-	Mode          string   `json:"mode"`     // deploy | rollback
-	Action        string   `json:"action"`   // deploy | config_sync
-	Strategy      string   `json:"strategy"` // rolling | parallel
-	StopOnError   bool     `json:"stop_on_error"`
-	ArtifactID    string   `json:"artifact_id"`
-	BuildNow      bool     `json:"build_now"`
-	SkipBuild     bool     `json:"skip_build"`
-	Incremental   bool     `json:"incremental"`
-	OverridePath  string   `json:"override_path"`
-	TargetVersion string   `json:"target_version"`
-	Notes         string   `json:"notes"`
+	Kind             string   `json:"kind"` // single | batch
+	DeploymentID     string   `json:"deployment_id"`
+	ProjectID        string   `json:"project_id"`
+	DeploymentIDs    []string `json:"deployment_ids"`
+	Mode             string   `json:"mode"`     // deploy | rollback
+	Action           string   `json:"action"`   // deploy | config_sync
+	Strategy         string   `json:"strategy"` // rolling | parallel
+	StopOnError      bool     `json:"stop_on_error"`
+	ArtifactID       string   `json:"artifact_id"`
+	BuildNow         bool     `json:"build_now"`
+	SkipBuild        bool     `json:"skip_build"`
+	Incremental      bool     `json:"incremental"`
+	OverridePath     string   `json:"override_path"`
+	OverrideConfigs  []string `json:"override_configs"`
+	FillMissingPaths []string `json:"fill_missing_paths"`
+	ReinitPaths      []string `json:"reinit_paths"`
+	TargetVersion    string   `json:"target_version"`
+	Notes            string   `json:"notes"`
 }
 
 type deployTask struct {
@@ -332,13 +335,16 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 			_, runErr = m.deployer.Rollback(ctx, dep.ID, req.TargetVersion, onLog)
 		} else {
 			_, runErr = m.deployer.Deploy(ctx, dep.ID, deployer.DeployOptions{
-				ArtifactID:   req.ArtifactID,
-				BuildNow:     req.BuildNow,
-				SkipBuild:    req.SkipBuild,
-				Incremental:  req.Incremental,
-				OverridePath: req.OverridePath,
-				Notes:        req.Notes,
-				Action:       req.Action,
+				ArtifactID:       req.ArtifactID,
+				BuildNow:         req.BuildNow,
+				SkipBuild:        req.SkipBuild,
+				Incremental:      req.Incremental,
+				OverridePath:     req.OverridePath,
+				OverrideConfigs:  req.OverrideConfigs,
+				FillMissingPaths: req.FillMissingPaths,
+				ReinitPaths:      req.ReinitPaths,
+				Notes:            req.Notes,
+				Action:           req.Action,
 			}, onLog)
 		}
 		if runErr != nil {
@@ -483,11 +489,14 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 			task.setInstanceState(t.dep.ID, "running", "正在发布...")
 			task.emitLog(t.dep.ID, t.label, "deploy", fmt.Sprintf("开始发布实例 %s (%s)", t.label, t.dep.RemoteDir))
 			_, err := m.deployer.Deploy(ctx, t.dep.ID, deployer.DeployOptions{
-				ArtifactID:  artifactByArch[t.arch],
-				BuildNow:    false,
-				Incremental: req.Incremental,
-				Action:      action,
-				Notes:       req.Notes,
+				ArtifactID:       artifactByArch[t.arch],
+				BuildNow:         false,
+				Incremental:      req.Incremental,
+				OverrideConfigs:  req.OverrideConfigs,
+				FillMissingPaths: req.FillMissingPaths,
+				ReinitPaths:      req.ReinitPaths,
+				Action:           action,
+				Notes:            req.Notes,
 			}, func(stage, msg string) {
 				task.emitLog(t.dep.ID, t.label, stage, msg)
 			})

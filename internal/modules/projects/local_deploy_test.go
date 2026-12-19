@@ -216,3 +216,71 @@ func TestLocalNonGitImportStatusAndBindLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestBindLocalSameGitRepoDifferentSubdirs(t *testing.T) {
+	bareURL, repoRoot := createBareGitRepo(t, "monorepo")
+	subA := filepath.Join(repoRoot, "services", "api")
+	subB := filepath.Join(repoRoot, "services", "web")
+	if err := os.MkdirAll(subA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	m, r := newTestProjectsRouter(t, nil)
+
+	// Simulate two deploy projects synced from another machine that share the same Git remote
+	// and therefore have empty local_dir on this device.
+	projA, err := m.st.CreateProject(store.Project{Name: "monorepo-api", Slug: "monorepo-api", Kind: store.ProjectKindDeploy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := m.st.CreateProject(store.Project{Name: "monorepo-web", Slug: "monorepo-web", Kind: store.ProjectKindDeploy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projC, err := m.st.CreateProject(store.Project{Name: "monorepo-dup", Slug: "monorepo-dup", Kind: store.ProjectKindDeploy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{projA.ID, projB.ID, projC.ID} {
+		if _, err := m.st.UpdateProjectMeta(id, store.ProjectMeta{RepoRemote: &bareURL}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Bind first project to services/api -> must keep the exact subdirectory (not repoRoot).
+	recA := doJSONReq(t, r, http.MethodPost, "/projects-hub/"+projA.ID+"/bind-local", map[string]any{
+		"local_dir": subA,
+	})
+	if recA.Code != http.StatusOK {
+		t.Fatalf("bind subA failed: %d %s", recA.Code, recA.Body.String())
+	}
+	var boundA store.Project
+	_ = json.Unmarshal(recA.Body.Bytes(), &boundA)
+	if !sameDir(boundA.LocalDir, subA) {
+		t.Fatalf("projA local_dir = %q, want %q", boundA.LocalDir, subA)
+	}
+
+	// Bind second project to services/web in the same git repo -> must succeed.
+	recB := doJSONReq(t, r, http.MethodPost, "/projects-hub/"+projB.ID+"/bind-local", map[string]any{
+		"local_dir": subB,
+	})
+	if recB.Code != http.StatusOK {
+		t.Fatalf("bind subB failed: %d %s", recB.Code, recB.Body.String())
+	}
+	var boundB store.Project
+	_ = json.Unmarshal(recB.Body.Bytes(), &boundB)
+	if !sameDir(boundB.LocalDir, subB) {
+		t.Fatalf("projB local_dir = %q, want %q", boundB.LocalDir, subB)
+	}
+
+	// Binding another project to the exact same subdirectory subA must still return 409 Conflict.
+	recDup := doJSONReq(t, r, http.MethodPost, "/projects-hub/"+projC.ID+"/bind-local", map[string]any{
+		"local_dir": subA,
+	})
+	if recDup.Code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict for duplicate subdir, got %d: %s", recDup.Code, recDup.Body.String())
+	}
+}

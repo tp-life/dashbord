@@ -421,7 +421,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
               select(ALL)
             }}
             local={
-              current.local_dir
+              current.local_dir || local.services.some((x) => x.project_id === current.id)
                 ? {
                     services: local.services.filter((x) => x.project_id === current.id),
                     loaded: local.loaded,
@@ -430,7 +430,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
                   }
                 : undefined
             }
-            renderDeploy={(f) =>
+            renderDeploy={(f, extras) =>
               deploy.renderProjectDeploy(
                 current,
                 () => {
@@ -439,6 +439,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
                 },
                 f?.ref,
                 f?.seq,
+                extras,
               )
             }
           />

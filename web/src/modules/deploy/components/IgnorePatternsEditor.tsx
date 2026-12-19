@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { FolderX, Plus, X } from 'lucide-react'
 import { FolderPickerModal } from './FolderPickerModal'
 
-const COMMON_PRESETS = ['logs', 'tmp', 'data', '*.log', '.env']
+const COMMON_PRESETS = ['uploads', 'data', 'storage', 'logs', 'tmp', '*.log', '.env']
 
 function normalizePattern(raw: string): string {
   let s = raw.trim().replace(/\\/g, '/')

@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Download, Edit3, FileCode2, FileText, Folder, FolderPlus, Home, Link2, Loader2, RefreshCw, Save, Trash2, Upload, X } from 'lucide-react'
-import { api, formatBytes, formatTime } from '../../../api'
+import { api, AUTH_LOST_EVENT, formatBytes, formatTime } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Host, SFTPEntry, SFTPListResult, SFTPReadResult } from '../../../types'
 import { Pill, SearchField, Tag } from '../../../ui/kit'
 import { ModalShell } from '../../../ui/modal'
+
+interface UploadProgressState {
+  fileCount: number
+  label: string
+  loaded: number
+  total: number
+  percent: number
+  speedBps: number
+}
 
 export function SFTPTab({
   host,
@@ -26,6 +35,8 @@ export function SFTPTab({
   const [dragging, setDragging] = useState(false)
   const dragDepthRef = useRef(0)
   const [uploading, setUploading] = useState(false)
+  const [uploadProg, setUploadProg] = useState<UploadProgressState | null>(null)
+  const uploadXhrRef = useRef<XMLHttpRequest | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Mkdir / Rename inline prompts
@@ -80,6 +91,12 @@ export function SFTPTab({
     loadDir('')
   }, [loadDir])
 
+  useEffect(() => {
+    return () => {
+      uploadXhrRef.current?.abort()
+    }
+  }, [])
+
   const openEditor = async (entry: SFTPEntry) => {
     setEditorLoading(true)
     try {
@@ -129,24 +146,88 @@ export function SFTPTab({
     return () => window.removeEventListener('keydown', onKey)
   }, [editor, saveEditor])
 
+  const cancelUpload = () => {
+    uploadXhrRef.current?.abort()
+  }
+
   const uploadFiles = async (files: FileList | File[]) => {
     const arr = Array.from(files)
     if (arr.length === 0) return
+    const targetDir = curPath || homePath || '/'
+    const totalBytes = arr.reduce((acc, f) => acc + (f.size || 0), 0)
+    const label = arr.length === 1 ? arr[0].name : `${arr[0].name} 等 ${arr.length} 个文件`
+
     setUploading(true)
+    setUploadProg({
+      fileCount: arr.length,
+      label,
+      loaded: 0,
+      total: totalBytes,
+      percent: 0,
+      speedBps: 0,
+    })
+
+    const startedAt = performance.now()
     try {
       const fd = new FormData()
-      fd.append('path', curPath || homePath)
+      fd.append('path', targetDir)
       for (const f of arr) fd.append('file', f)
-      const res = await api<{ uploaded: { name: string }[] }>(`/api/hosts/${host.id}/sftp/upload`, {
-        method: 'POST',
-        body: fd,
+
+      const res = await new Promise<{ uploaded: { name: string }[] }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        uploadXhrRef.current = xhr
+        xhr.open('POST', `/api/hosts/${host.id}/sftp/upload?path=${encodeURIComponent(targetDir)}`)
+
+        xhr.upload.onprogress = (ev) => {
+          const total = ev.lengthComputable && ev.total > 0 ? ev.total : totalBytes
+          const loaded = ev.loaded
+          const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000)
+          const speedBps = loaded / elapsedSec
+          const percent = total > 0 ? Math.min(99, Math.round((loaded * 100) / total)) : 0
+          setUploadProg({
+            fileCount: arr.length,
+            label,
+            loaded,
+            total,
+            percent,
+            speedBps,
+          })
+        }
+
+        xhr.onload = () => {
+          let data: any = null
+          try {
+            data = xhr.responseText ? JSON.parse(xhr.responseText) : null
+          } catch {
+            data = { error: xhr.responseText }
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(data)
+            return
+          }
+          if (xhr.status === 401 && data?.auth_required) {
+            window.dispatchEvent(new Event(AUTH_LOST_EVENT))
+          }
+          reject(new Error(data?.error || `HTTP ${xhr.status}`))
+        }
+
+        xhr.onerror = () => reject(new Error('网络中断，上传失败'))
+        xhr.onabort = () => reject(Object.assign(new Error('上传已取消'), { aborted: true }))
+        xhr.send(fd)
       })
-      onNotify(`已上传 ${res.uploaded.length} 个文件至 ${curPath}`)
+
+      onNotify(`已上传 ${res.uploaded?.length || arr.length} 个文件至 ${targetDir}`)
       loadDir(curPath)
     } catch (e: any) {
-      onNotify(e.message || '上传失败', true)
+      if (e?.aborted) {
+        onNotify('已取消文件上传')
+      } else {
+        onNotify(e.message || '上传失败', true)
+      }
     } finally {
+      uploadXhrRef.current = null
       setUploading(false)
+      setUploadProg(null)
     }
   }
 
@@ -263,7 +344,7 @@ export function SFTPTab({
           className="ui-btn ui-btn-primary h-8"
         >
           {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-          上传文件
+          {uploading && uploadProg ? `上传中 ${uploadProg.percent}%` : '上传文件'}
         </button>
         <input
           ref={fileInputRef}
@@ -279,6 +360,41 @@ export function SFTPTab({
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
+
+      {/* Live Streaming Upload Progress Bar */}
+      {uploading && uploadProg && (
+        <div className="space-y-2 rounded-xl border border-hairline bg-surface px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-tone-info" />
+              <span className="truncate font-medium text-ink">正在并发流式上传：{uploadProg.label}</span>
+            </div>
+            <div className="flex items-center gap-3 font-mono text-[12px] text-muted">
+              <span>
+                {formatBytes(uploadProg.loaded)}
+                {uploadProg.total > 0 ? ` / ${formatBytes(uploadProg.total)}` : ''}
+              </span>
+              {uploadProg.speedBps > 0 && (
+                <span className="text-tone-info">{formatBytes(uploadProg.speedBps)}/s</span>
+              )}
+              <span className="font-semibold text-ink">{uploadProg.percent}%</span>
+              <button
+                type="button"
+                onClick={cancelUpload}
+                className="rounded border border-hairline bg-canvas px-2 py-0.5 font-sans text-[11px] text-tone-error hover:border-hairline-strong"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-strong">
+            <div
+              className="h-full rounded-full bg-primary transition-all duration-150"
+              style={{ width: `${Math.max(2, uploadProg.percent)}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Breadcrumbs + filter */}
       <div className="flex flex-wrap items-center justify-between gap-2">

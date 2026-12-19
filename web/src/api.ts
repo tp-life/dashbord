@@ -131,21 +131,31 @@ export function getCaddyFileKey(dep: { project_slug?: string; service_name?: str
 export function getCaddyLiveUrl(dep: {
   caddy_enabled?: boolean
   host_address?: string
-  caddy_config?: { mode?: string; listen_addr?: string }
+  caddy_config?: { mode?: string; listen_addr?: string; serve_static?: boolean; static_prefix?: string }
 }): string | null {
   if (!dep.caddy_enabled || !dep.caddy_config) return null
   const raw = (dep.caddy_config.listen_addr || '').trim()
   const mode = dep.caddy_config.mode || 'domain'
   if (!raw) return null
-  if (/^https?:\/\//i.test(raw)) return raw
-  if (mode === 'port') {
+  let base: string | null = null
+  if (/^https?:\/\//i.test(raw)) {
+    base = raw.replace(/\/+$/, '')
+  } else if (mode === 'port') {
     if (raw.startsWith(':')) {
-      return dep.host_address ? `http://${dep.host_address}${raw}` : null
+      base = dep.host_address ? `http://${dep.host_address}${raw}` : null
+    } else {
+      base = `http://${raw}`
     }
-    return `http://${raw}`
+  } else if (mode === 'domain_http') {
+    base = `http://${raw}`
+  } else {
+    base = `https://${raw}`
   }
-  if (mode === 'domain_http') {
-    return `http://${raw}`
+  if (!base) return null
+  const rawPrefix = (dep.caddy_config.static_prefix || '').trim().replace(/\/\*$/, '').replace(/\/+$/, '')
+  if (dep.caddy_config.serve_static && rawPrefix && rawPrefix !== '/') {
+    const cleanPrefix = rawPrefix.startsWith('/') ? rawPrefix : `/${rawPrefix}`
+    return `${base}${cleanPrefix}/`
   }
-  return `https://${raw}`
+  return base
 }

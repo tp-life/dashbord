@@ -284,9 +284,19 @@ func (c *Client) Host() *store.Host {
 	return c.host
 }
 
-// NewSFTPClient opens an SFTP subsystem channel over the existing SSH (or jump-host) connection.
+func (c *Client) IsLocal() bool {
+	return false
+}
+
+// NewSFTPClient opens a pipelined SFTP subsystem channel over the existing SSH (or jump-host) connection
+// with concurrent reads & writes enabled so transfers are not bottlenecked by 32 KiB stop-and-wait ACKs.
 func (c *Client) NewSFTPClient() (*sftp.Client, error) {
-	sc, err := sftp.NewClient(c.client)
+	sc, err := sftp.NewClient(
+		c.client,
+		sftp.UseConcurrentWrites(true),
+		sftp.UseConcurrentReads(true),
+		sftp.MaxConcurrentRequestsPerFile(64),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("打开 SFTP 失败: %w", err)
 	}
@@ -504,15 +514,121 @@ func (c *Client) RunStream(ctx context.Context, cmd string, onLine func(line str
 	return err
 }
 
-// UploadFile transfers a local file over SFTP to a user-writable remote staging path with live progress callbacks.
-// It uses the SFTP client's pipelined writes (ReadFrom) for throughput and aborts when ctx is cancelled.
+type onlyReader struct {
+	io.Reader
+}
+
+// StreamReaderToRemoteFile streams raw bytes directly over an SSH exec stdin channel into a temporary
+// file on the remote host and atomically renames it into place, bypassing SFTP's 32 KiB packet framing.
+func (c *Client) StreamReaderToRemoteFile(
+	ctx context.Context,
+	r io.Reader,
+	total int64,
+	remotePath string,
+	mode string,
+	onProgress func(sent, total int64),
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if mode == "" {
+		mode = "0644"
+	}
+	sess, err := c.client.NewSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	sess.Stderr = &stderr
+
+	remoteDir := filepath.ToSlash(filepath.Dir(remotePath))
+	script := fmt.Sprintf(`set -e
+dir=%s
+dst=%s
+mkdir -p "$dir"
+tmp="$dst.dashbord-up-$$"
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+chmod %s "$tmp" 2>/dev/null || true
+mv -f "$tmp" "$dst"
+trap - EXIT
+`, ShellQuote(remoteDir), ShellQuote(remotePath), ShellQuote(mode))
+
+	if err := sess.Start(POSIX(script)); err != nil {
+		return err
+	}
+
+	stop := context.AfterFunc(ctx, func() {
+		_ = stdin.Close()
+		_ = sess.Signal(ssh.SIGTERM)
+		_ = sess.Close()
+	})
+	defer stop()
+
+	pr := &progressReader{r: r, total: total, onProgress: onProgress}
+	buf := make([]byte, 256*1024)
+	_, copyErr := io.CopyBuffer(stdin, pr, buf)
+	closeErr := stdin.Close()
+	waitErr := sess.Wait()
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if copyErr != nil {
+		return fmt.Errorf("SSH 流式传输失败: %w (%s)", copyErr, strings.TrimSpace(stderr.String()))
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if waitErr != nil {
+		return fmt.Errorf("远端写入文件 %s 失败: %w (%s)", remotePath, waitErr, strings.TrimSpace(stderr.String()))
+	}
+	if onProgress != nil && total > 0 {
+		onProgress(total, total)
+	}
+	return nil
+}
+
+// UploadFile transfers a local file to a user-writable remote path with live progress callbacks.
+// It prefers raw SSH stdin streaming (full TCP/SSH window line-rate without 32 KiB SFTP packet round-trips)
+// and automatically falls back to pipelined concurrent SFTP if the remote login shell restricts sh/cat.
 func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string, onProgress func(sent, total int64)) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	sftpClient, err := sftp.NewClient(c.client, sftp.UseConcurrentWrites(true))
+	src, err := os.Open(localPath)
 	if err != nil {
-		return fmt.Errorf("打开 SFTP 失败: %w", err)
+		return err
+	}
+	st, err := src.Stat()
+	if err != nil {
+		_ = src.Close()
+		return err
+	}
+	total := st.Size()
+
+	streamErr := c.StreamReaderToRemoteFile(ctx, src, total, remotePath, "0644", onProgress)
+	_ = src.Close()
+	if streamErr == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	return c.uploadFileSFTP(ctx, localPath, remotePath, total, onProgress)
+}
+
+func (c *Client) uploadFileSFTP(ctx context.Context, localPath, remotePath string, total int64, onProgress func(sent, total int64)) error {
+	sftpClient, err := c.NewSFTPClient()
+	if err != nil {
+		return err
 	}
 	defer sftpClient.Close()
 
@@ -521,12 +637,6 @@ func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string, o
 		return err
 	}
 	defer src.Close()
-
-	st, err := src.Stat()
-	if err != nil {
-		return err
-	}
-	total := st.Size()
 
 	remoteDir := filepath.ToSlash(filepath.Dir(remotePath))
 	if err := sftpClient.MkdirAll(remoteDir); err != nil {
@@ -539,12 +649,11 @@ func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string, o
 	}
 	defer dst.Close()
 
-	// Closing the SFTP client unblocks an in-flight transfer when the caller cancels.
 	stop := context.AfterFunc(ctx, func() { _ = sftpClient.Close() })
 	defer stop()
 
 	pr := &progressReader{r: src, total: total, onProgress: onProgress}
-	if _, err := dst.ReadFrom(pr); err != nil {
+	if _, err := dst.ReadFrom(onlyReader{Reader: pr}); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

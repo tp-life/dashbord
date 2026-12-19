@@ -3,10 +3,13 @@ import { Box, Cloud, Globe, KeyRound, Layers, LayoutDashboard, Loader2, RefreshC
 import { api } from '../../api'
 import type { NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
-import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
-import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
+import { useHostInfo } from '../../shell/features'
+import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_REF_EVENT, OPEN_TASK_EVENT, openLink, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
+import { isLocalHost, type CloudflareConfig, type Deployment, type DeployTask, type Host, type InitTask, type OverviewData, type Project } from '../../types'
+import { copyText } from '../../ui/clipboard'
+import { openApi } from '../projects/api'
 import type { FrpInstallMode } from './components/FrpInstallModal'
-import type { ProjectBasics } from './components/ProjectDeployPanel'
+import type { ProjectBasics, ProjectDeployPanelExtras } from './components/ProjectDeployPanel'
 import { startPolling } from '../../hooks/usePolling'
 import { LazyMount } from '../../ui/LazyMount'
 
@@ -43,7 +46,7 @@ export interface DeployController {
   footerExtra: ReactNode
   openQuickDeploy: () => void
   /** Content of a project's 部署 tab (configuration, instances, artifacts). */
-  renderProjectDeploy: (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number) => ReactNode
+  renderProjectDeploy: (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number, extras?: ProjectDeployPanelExtras) => ReactNode
   /** Instance counts per project: total and running / stopped-or-failed. */
   instanceStats: Map<string, { total: number; running: number; bad: number }>
   /** Reloads deploy data (after a project changed elsewhere). */
@@ -61,6 +64,7 @@ export function useDeployController(
   openProject: (projectId: string, ref: string) => void,
 ): DeployController {
   const shell = useShell()
+  const hostInfo = useHostInfo()
   const { notify, confirm, refreshAuth, openTerminal } = shell
   const navRef = useRef(navigate)
   navRef.current = navigate
@@ -101,6 +105,10 @@ export function useDeployController(
   const [hostFilter, setHostFilter] = useState<{ hostId: string; seq: number } | null>(null)
   const openHost = useCallback(
     (hostId: string) => {
+      if (isLocalHost(hostId)) {
+        openLink({ module: 'local' })
+        return
+      }
       setTab('hosts')
       setHostRequest((r) => ({ kind: 'show', query: '', hostId, seq: (r?.seq || 0) + 1 }))
     },
@@ -316,9 +324,32 @@ export function useDeployController(
     window.addEventListener(DEPLOY_PROJECT_EVENT, on)
     return () => window.removeEventListener(DEPLOY_PROJECT_EVENT, on)
   }, [jumpTo, refreshAll])
-  // SSH into a deployment's host, starting in its remote directory.
+  // SSH into a deployment's host, starting in its remote directory (or open local terminal / local service for __local__).
   const openDeployTerminal = useCallback(
     (d: Deployment) => {
+      if (isLocalHost(d.host_id)) {
+        openApi
+          .openers()
+          .then((res) => {
+            const term = (res.openers || []).find((o) => o.kind === 'terminal')
+            if (term && d.project_id) {
+              return openApi.open(d.project_id, term.id, d.remote_dir).then(() => {
+                notify(`已用 ${term.name} 打开本机部署目录`)
+              })
+            }
+            if (d.local_service_id) {
+              openLink({ module: 'local', tab: 'services', ref: d.local_service_id })
+              return
+            }
+            return copyText(`cd ${d.remote_dir}`).then((ok) => {
+              notify(ok ? `已复制命令：cd ${d.remote_dir}` : `本机部署目录：${d.remote_dir}`)
+            })
+          })
+          .catch(() => {
+            if (d.local_service_id) openLink({ module: 'local', tab: 'services', ref: d.local_service_id })
+          })
+        return
+      }
       const h = overview?.hosts?.find((x) => x.id === d.host_id)
       if (!h) {
         notify('未找到该实例所在的机器', true)
@@ -344,7 +375,7 @@ export function useDeployController(
         module: 'projects',
         category: '快捷操作',
         title: '一键快速部署新服务',
-        sub: '自动识别目录 / Docker 并绑定机器发布',
+        sub: '自动识别目录 / Docker 并绑定本机或远程机器发布',
         icon: Zap,
         run: () => setQuickDeployOpen(true),
       },
@@ -353,7 +384,7 @@ export function useDeployController(
         module: 'projects',
         category: '快捷操作',
         title: '全量巡检全部机器与服务状态',
-        sub: '立即探测 SSH、资源占用与容器/systemd 存活',
+        sub: '立即探测 SSH、资源占用与容器/systemd/本机进程存活',
         icon: RefreshCw,
         run: inspectAll,
       },
@@ -411,12 +442,13 @@ export function useDeployController(
     }
     for (const d of deployments || []) {
       const instLabel = `${d.project_name} @ ${d.host_name}${d.instance_name ? ` (${d.instance_name})` : ''}`
+      const localTarget = isLocalHost(d.host_id)
       all.push(
         {
           id: `dep-ssh-${d.id}`,
           module: 'projects',
-          category: 'Web SSH 终端',
-          title: `SSH 到实例目录 · ${instLabel}`,
+          category: localTarget ? '本机服务' : 'Web SSH 终端',
+          title: localTarget ? `打开本机部署目录 / 服务 · ${instLabel}` : `SSH 到实例目录 · ${instLabel}`,
           sub: d.remote_dir,
           icon: Terminal,
           run: () => openDeployTerminal(d),
@@ -540,7 +572,13 @@ export function useDeployController(
     return m
   }, [overview?.deployments])
 
-  const renderProjectDeploy = (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number) => (
+  const renderProjectDeploy = (
+    p: ProjectBasics,
+    onProjectChanged: () => void,
+    focusRef?: string,
+    focusSeq?: number,
+    extras?: ProjectDeployPanelExtras,
+  ) => (
     <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
       <ProjectDeployPanel
         project={p}
@@ -548,6 +586,7 @@ export function useDeployController(
         projects={projects}
         deployments={overview?.deployments || []}
         hosts={overview?.hosts || []}
+        cfConfig={cfConfig}
         onRefresh={refreshAll}
         onProjectChanged={onProjectChanged}
         onOpenDeploy={openDeploy}
@@ -562,6 +601,10 @@ export function useDeployController(
         onNotify={notify}
         focusDeploymentId={focusRef?.startsWith('deploy:') ? focusRef.slice(7) : undefined}
         focusSeq={focusSeq}
+        isRemoteRef={extras?.isRemoteRef}
+        canCloneRemote={extras?.canCloneRemote}
+        onCloneForDeploy={extras?.onCloneForDeploy}
+        autoSetupSeq={extras?.autoSetupSeq}
       />
     </Suspense>
   )
@@ -610,6 +653,7 @@ export function useDeployController(
           deployments={overview?.deployments || []}
           projects={projects}
           hosts={overview?.hosts || []}
+          cfConfig={cfConfig}
           onRefresh={refreshAll}
           onOpenDeploy={openDeploy}
           onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
@@ -741,7 +785,11 @@ export function useDeployController(
       </LazyMount>
 
       <LazyMount when={Boolean(logTarget)}>
-        <LogDrawer deployment={logTarget} mac={hosts?.find((h) => h.id === logTarget?.host_id)?.os_family === 'darwin'} onClose={() => setLogTarget(null)} />
+        <LogDrawer
+          deployment={logTarget}
+          mac={isLocalHost(logTarget?.host_id) ? hostInfo?.os === 'darwin' : hosts?.find((h) => h.id === logTarget?.host_id)?.os_family === 'darwin'}
+          onClose={() => setLogTarget(null)}
+        />
       </LazyMount>
 
       {caddyTarget && (

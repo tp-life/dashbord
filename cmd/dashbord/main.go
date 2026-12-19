@@ -51,6 +51,7 @@ import (
 	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
+	"dashbord/internal/monitor"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
@@ -169,16 +170,20 @@ func main() {
 	}
 
 	caps := newCapabilities(cfg)
+	localGuard := func() error { return caps.Check(features.CapLocalServices) }
 	depEngine := &deployer.Engine{
 		Store:        st,
 		ArtifactsDir: cfg.ArtifactsDir,
 		BuildGuard:   func() error { return caps.Check(features.CapLocalBuild) },
+		LocalGuard:   localGuard,
 	}
 	practice.RunGuard = func() error { return caps.Check(features.CapCodeRunner) }
 	localMod, err := localsvc.New(st, filepath.Join(cfg.DataDir, "local"))
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
 	}
+	depEngine.ProcessCtrl = localMod
+	monitor.SetLocalProcessController(localMod)
 	// The event bus links modules (integrations, activity feed); create it before anything publishes.
 	bus := events.New()
 	featReg := features.New(st, bus)
@@ -208,6 +213,7 @@ func main() {
 	connectors.Start()
 
 	deployMod := deploy.NewServer(st, depEngine)
+	deployMod.LocalGuard = localGuard
 	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 

@@ -654,3 +654,296 @@ func TestProjectsPinnedLinksAndScriptEnvCredentialsSync(t *testing.T) {
 		t.Fatalf("expected script env synced when sync_credentials=true, got %+v", scriptsB)
 	}
 }
+
+func TestProjectsSyncDeployments(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Projects: true, Hosts: true}
+	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
+	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
+	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
+	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	ctx := context.Background()
+
+	// Disable credentials sync initially on both devices.
+	for _, d := range []*testDevice{devA, devB} {
+		cfg, _ := d.st.GetSyncSettings()
+		cfg.SyncCredentials = false
+		_, _ = d.st.SaveSyncSettings(cfg)
+	}
+
+	host, err := devA.st.CreateHost(store.HostInput{
+		Name:     "Prod-1",
+		Host:     "10.0.0.10",
+		Port:     22,
+		Username: "deploy",
+		AuthType: "password",
+		Password: "ssh-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := devA.st.CreateProject(store.Project{
+		Name:             "WebAPI",
+		Slug:             "webapi",
+		Kind:             store.ProjectKindDeploy,
+		ServiceType:      "binary",
+		DefaultRemoteDir: "/opt/dashbord/apps/webapi",
+		DefaultExecStart: "./webapi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a remote deployment with secrets and Caddy BasicAuth.
+	dep, err := devA.st.CreateDeployment(store.Deployment{
+		ProjectID:          proj.ID,
+		HostID:             host.ID,
+		InstanceName:       "primary",
+		RemoteDir:          "/opt/dashbord/apps/webapi-primary",
+		ProcessMode:        "systemd",
+		ServiceName:        "dashbord-webapi-primary",
+		ExecStart:          "./webapi --port 8080",
+		RunUser:            "deploy",
+		AutoStart:          true,
+		EnvVars:            []store.EnvVar{{Key: "DB_PASS", Value: "secret-db-A"}},
+		ConfigFiles:        []store.ConfigFile{{Path: "config.yaml", Content: "token: secret-A"}},
+		SharedDirs:         []string{"logs"},
+		SharedPaths:        []store.SharedPathRule{{Path: "data", Mode: store.SharedModeSeedOnce}},
+		HealthCheckType:    "tcp",
+		HealthCheckTarget:  "127.0.0.1:8080",
+		HealthCheckTimeout: 20,
+		CaddyEnabled:       true,
+		CaddyConfig: store.CaddyConfig{
+			Mode:          "domain",
+			ListenAddr:    "api.example.com",
+			BasicAuthUser: "admin",
+			BasicAuthPass: "plain-pass-A",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a __local__ deployment -> must NEVER sync!
+	localDep, err := devA.st.CreateDeployment(store.Deployment{
+		ProjectID:   proj.ID,
+		HostID:      store.LocalHostID,
+		ProcessMode: "process",
+		ExecStart:   "./webapi --local",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an actual deploy success (deployedNow=true).
+	if err := devA.st.UpdateDeploymentRuntime(dep.ID, "20261218-100000-abc123", "running", "部署成功", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// First sync A -> B (sync_credentials=false).
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// __local__ deployment must NOT appear on B.
+	if _, err := devB.st.GetDeployment(localDep.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected __local__ deployment excluded on B, got err=%v", err)
+	}
+
+	// Remote deployment must arrive on B without secrets and with runtime_status="unknown".
+	gotB, err := devB.st.GetDeployment(dep.ID)
+	if err != nil {
+		t.Fatalf("expected remote deployment on B, got err=%v", err)
+	}
+	if gotB.InstanceName != "primary" || gotB.RemoteDir != "/opt/dashbord/apps/webapi-primary" ||
+		gotB.CurrentRelease != "20261218-100000-abc123" || gotB.LastDeployedAt == nil {
+		t.Fatalf("unexpected deployment config/release on B: %+v", gotB)
+	}
+	if gotB.RuntimeStatus != "unknown" || gotB.LastStatusMsg != "" || gotB.LocalServiceID != "" {
+		t.Fatalf("runtime fields must not sync to B: status=%q msg=%q svc=%q", gotB.RuntimeStatus, gotB.LastStatusMsg, gotB.LocalServiceID)
+	}
+	if len(gotB.EnvVars) != 0 || len(gotB.ConfigFiles) != 0 || gotB.CaddyConfig.BasicAuthPass != "" {
+		t.Fatalf("secrets must not sync when sync_credentials=false: env=%+v cfg=%+v pass=%q", gotB.EnvVars, gotB.ConfigFiles, gotB.CaddyConfig.BasicAuthPass)
+	}
+
+	// Routine status probe (deployedNow=false) on A must NOT emit a sync change or upload bytes.
+	be.ResetStats()
+	if err := devA.st.UpdateDeploymentRuntime(dep.ID, "", "stopped", "进程已停止", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("routine probe (deployedNow=false) must upload 0 bytes, got %d", be.UploadedBytes)
+	}
+
+	// B sets its own local secrets and runtime state; A updates AutoStart -> B's secrets & runtime stay intact!
+	depBLocal := *gotB
+	depBLocal.EnvVars = []store.EnvVar{{Key: "DB_PASS", Value: "local-B-secret"}}
+	depBLocal.ConfigFiles = []store.ConfigFile{{Path: "config.yaml", Content: "token: local-B"}}
+	depBLocal.CaddyConfig.BasicAuthPass = "local-B-pass"
+	if _, err := devB.st.UpdateDeployment(dep.ID, depBLocal); err != nil {
+		t.Fatal(err)
+	}
+	if err := devB.st.UpdateDeploymentRuntime(dep.ID, gotB.CurrentRelease, "running", "本地探活正常", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := devA.st.SetDeploymentAutoStart(dep.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	gotB, _ = devB.st.GetDeployment(dep.ID)
+	if gotB.AutoStart {
+		t.Fatalf("expected AutoStart=false synced from A")
+	}
+	if len(gotB.EnvVars) != 1 || gotB.EnvVars[0].Value != "local-B-secret" ||
+		len(gotB.ConfigFiles) != 1 || gotB.ConfigFiles[0].Content != "token: local-B" ||
+		gotB.CaddyConfig.BasicAuthPass == "" {
+		t.Fatalf("expected B local secrets preserved when sync_credentials=false, got env=%+v cfg=%+v pass=%q",
+			gotB.EnvVars, gotB.ConfigFiles, gotB.CaddyConfig.BasicAuthPass)
+	}
+	if gotB.RuntimeStatus != "running" || gotB.LastStatusMsg != "本地探活正常" {
+		t.Fatalf("expected B local runtime state preserved, got status=%q msg=%q", gotB.RuntimeStatus, gotB.LastStatusMsg)
+	}
+
+	// Second sync convergence must upload 0 bytes.
+	be.ResetStats()
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after deployment convergence, got %d", be.UploadedBytes)
+	}
+
+	// Enable sync_credentials=true -> A's secrets sync to B.
+	for _, d := range []*testDevice{devA, devB} {
+		cfg, _ := d.st.GetSyncSettings()
+		cfg.SyncCredentials = true
+		_, _ = d.st.SaveSyncSettings(cfg)
+	}
+	if err := devA.st.UpdateDeploymentRuntime(dep.ID, "20261218-110000-def456", "running", "二次发布成功", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	gotB, _ = devB.st.GetDeployment(dep.ID)
+	if gotB.CurrentRelease != "20261218-110000-def456" {
+		t.Fatalf("expected new release synced to B, got %q", gotB.CurrentRelease)
+	}
+	if len(gotB.EnvVars) != 1 || gotB.EnvVars[0].Value != "secret-db-A" ||
+		len(gotB.ConfigFiles) != 1 || gotB.ConfigFiles[0].Content != "token: secret-A" {
+		t.Fatalf("expected secrets synced when sync_credentials=true, got env=%+v cfg=%+v", gotB.EnvVars, gotB.ConfigFiles)
+	}
+
+	// Snapshot restore round-trip onto fresh Device C.
+	devC := newProjectsTestDevice(t, be, "Mac-C", mods)
+	devC.eng.Register(adapters.NewHostsAdapter(devC.st))
+	adapterA := adapters.NewProjectsAdapter(devA.st)
+	records, err := adapterA.ExportAll(ctx, syncer.ExportOpts{IncludeCredentials: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterC := adapters.NewProjectsAdapter(devC.st)
+	if _, err := adapterC.RestoreSnapshot(ctx, records, syncer.ApplyOpts{IncludeCredentials: true}); err != nil {
+		t.Fatalf("RestoreSnapshot failed: %v", err)
+	}
+	gotC, err := devC.st.GetDeployment(dep.ID)
+	if err != nil || gotC.CurrentRelease != "20261218-110000-def456" || len(gotC.EnvVars) != 1 || gotC.EnvVars[0].Value != "secret-db-A" {
+		t.Fatalf("restored deployment mismatch on C: err=%v dep=%+v", err, gotC)
+	}
+	if _, err := devC.st.GetDeployment(localDep.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected __local__ deployment excluded from snapshot, got err=%v", err)
+	}
+
+	// Cascade delete via DeleteDeployment.
+	dep2, err := devA.st.CreateDeployment(store.Deployment{
+		ProjectID:    proj.ID,
+		HostID:       host.ID,
+		InstanceName: "canary",
+		ProcessMode:  "systemd",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	if _, err := devB.st.GetDeployment(dep2.ID); err != nil {
+		t.Fatalf("expected dep2 on B before delete: %v", err)
+	}
+	if err := devA.st.DeleteDeployment(dep2.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	if _, err := devB.st.GetDeployment(dep2.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected dep2 deleted on B after DeleteDeployment, got err=%v", err)
+	}
+
+	// Cascade delete via DeleteHost.
+	depHost, err := devA.st.CreateDeployment(store.Deployment{
+		ProjectID:    proj.ID,
+		HostID:       host.ID,
+		InstanceName: "blue",
+		ProcessMode:  "systemd",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	if err := devA.st.DeleteHost(host.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	if _, err := devB.st.GetDeployment(depHost.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected depHost deleted on B after DeleteHost, got err=%v", err)
+	}
+
+	// Cascade delete via DeleteProject.
+	host2, err := devA.st.CreateHost(store.HostInput{
+		Name: "Prod-2", Host: "10.0.0.11", Port: 22, Username: "deploy", AuthType: "password", Password: "p",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj2, err := devA.st.CreateProject(store.Project{Name: "Worker", Slug: "worker", Kind: store.ProjectKindDeploy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	depProj, err := devA.st.CreateDeployment(store.Deployment{
+		ProjectID: proj2.ID, HostID: host2.ID, ProcessMode: "systemd",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	if err := devA.st.DeleteProject(proj2.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	if _, err := devB.st.GetDeployment(depProj.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected depProj deleted on B after DeleteProject, got err=%v", err)
+	}
+}

@@ -360,6 +360,44 @@ export interface ArtifactMapping {
   executable: boolean
 }
 
+export type SharedPathMode = 'seed_once' | 'protected_config'
+
+export interface SharedPathRule {
+  path: string
+  mode: SharedPathMode
+}
+
+export interface SharedPathStatusItem {
+  path: string
+  mode: SharedPathMode
+  from_project: boolean
+  from_deployment: boolean
+  initialized: boolean
+  is_dir: boolean
+  has_backup: boolean
+  local_exists: boolean
+  local_is_dir: boolean
+  local_size: number
+  local_sha256?: string
+  remote_size: number
+  remote_sha256?: string
+  status: 'uninitialized' | 'synced' | 'modified' | 'remote_only' | 'initialized_dir'
+}
+
+export interface SharedDiffResult {
+  path: string
+  mode: SharedPathMode
+  local_exists: boolean
+  remote_exists: boolean
+  has_backup: boolean
+  is_binary: boolean
+  local_content: string
+  remote_content: string
+  local_sha256: string
+  remote_sha256: string
+  remote_path: string
+}
+
 export interface Project {
   id: string
   name: string
@@ -370,6 +408,7 @@ export interface Project {
   build_command: string
   artifact_mappings: ArtifactMapping[]
   ignore_patterns: string[]
+  shared_paths?: SharedPathRule[]
   default_remote_dir: string
   default_exec_start: string
   post_extract_cmd: string
@@ -423,7 +462,9 @@ export interface CaddyConfig {
   listen_addr: string
   enable_gzip?: boolean
   serve_static: boolean
+  static_root?: string
   static_sub: string
+  static_prefix?: string
   spa_fallback: boolean
   browse_files?: boolean
   upstreams: CaddyUpstream[]
@@ -436,6 +477,12 @@ export interface CaddyConfig {
   extra_directives?: string
   use_raw: boolean
   raw_snippet: string
+}
+
+export const LOCAL_HOST_ID = '__local__'
+
+export function isLocalHost(hostId?: string | null): boolean {
+  return hostId === LOCAL_HOST_ID
 }
 
 export interface Deployment {
@@ -451,13 +498,16 @@ export interface Deployment {
   host_status?: string
   host_rebooted?: boolean
   remote_dir: string
-  process_mode: 'systemd' | 'static' | 'docker' | 'legacy'
+  process_mode: 'process' | 'systemd' | 'static' | 'docker' | 'legacy'
+  local_service_id?: string
   service_name: string
   exec_start: string
   run_user: string
   auto_start: boolean
   env_vars: EnvVar[]
   config_files: ConfigFile[]
+  shared_dirs?: string[]
+  shared_paths?: SharedPathRule[]
   docker_config: DockerConfig
   legacy_check_cmd: string
   legacy_start_cmd: string

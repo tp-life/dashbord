@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Cloud,
   Container,
   CopyPlus,
   Edit2,
   ExternalLink,
   FileCode2,
   Globe,
+  HardDrive,
   History,
   KeyRound,
   Layers,
-  LayoutGrid,
-  List,
   Loader2,
   Play,
   Plus,
@@ -27,11 +27,24 @@ import {
 import { api, formatTime, getCaddyFileKey, getCaddyLiveUrl } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { defaultDockerConfig, DockerConfigFields } from '../components/DockerConfigFields'
+import { SharedPathsEditor, normalizeSharedDirs, normalizeSharedPaths } from '../components/SharedDirsEditor'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { useEscape } from '../../../hooks/useEscape'
 import { useFormGuard } from '../../../hooks/useFormGuard'
+import { CAP, useCapability, useHostLabel } from '../../../shell/features'
+import { openLink } from '../../../shell/live'
 import { StatusBadge } from './OverviewPage'
-import type { Deployment, Host, Project, Release } from '../../../types'
+import {
+  isLocalHost,
+  LOCAL_HOST_ID,
+  type CaddyConfig,
+  type CloudflareConfig,
+  type CloudflareUpsertResult,
+  type Deployment,
+  type Host,
+  type Project,
+  type Release,
+} from '../../../types'
 import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, StatusDot, Tag, Toolbar } from '../../../ui/kit'
 import { ModalShell } from '../../../ui/modal'
 
@@ -39,6 +52,7 @@ interface Props {
   deployments: Deployment[]
   projects: Project[]
   hosts: Host[]
+  cfConfig?: CloudflareConfig | null
   onRefresh: () => void
   onOpenDeploy: (d: Deployment, autoStart?: boolean) => void
   onOpenBatchDeploy: (p: Project, instances: Deployment[]) => void
@@ -50,22 +64,57 @@ interface Props {
   /** Instance to scroll to and highlight (from a jump on another page); seq re-triggers. */
   focusId?: string
   focusSeq?: number
+  /** Automatically open the create-local-deployment modal when incremented (after clone-for-deploy). */
+  autoCreateLocalSeq?: number
   onOpenProject: (projectId: string) => void
   onOpenTerminal: (d: Deployment) => void
   /** Only this project's instances (embedded in the project's 部署 tab). */
   projectId?: string
   /** Show only the instances on this machine (from 机器); seq re-triggers. */
   hostFilter?: { hostId: string; seq: number } | null
-  /** Opens a machine on the 机器 page. */
+  /** Opens a machine on the 机器 page (or 本机服务 for __local__). */
   onOpenHost?: (hostId: string) => void
   /** Opens QuickDeployModal for direct local binary / dist folder deployment. */
   onOpenQuickDeploy?: () => void
+}
+
+function defaultLocalDirForSlug(slug?: string): string {
+  return `~/.dashbord/apps/${slug || 'app'}`
+}
+
+function defaultRemoteDirForSlug(slug?: string): string {
+  return `/opt/dashbord/apps/${slug || 'app'}`
+}
+
+function defaultStaticCaddyConfig(isLocal: boolean, existing?: Partial<CaddyConfig>): CaddyConfig {
+  return {
+    mode: existing?.mode || (isLocal ? 'port' : 'domain'),
+    listen_addr: existing?.listen_addr ?? (existing?.mode ? '' : isLocal ? ':8080' : ''),
+    enable_gzip: existing?.enable_gzip ?? true,
+    serve_static: existing?.serve_static ?? true,
+    static_root: existing?.static_root || '',
+    static_sub: existing?.static_sub || '',
+    static_prefix: existing?.static_prefix || '/',
+    spa_fallback: existing?.spa_fallback ?? true,
+    browse_files: existing?.browse_files ?? false,
+    upstreams: existing?.upstreams ? existing.upstreams.map((u) => ({ ...u })) : [],
+    max_body_size: existing?.max_body_size || '',
+    enable_cors: existing?.enable_cors ?? false,
+    enable_access_log: existing?.enable_access_log ?? false,
+    basic_auth_user: existing?.basic_auth_user || '',
+    basic_auth_pass: existing?.basic_auth_pass || '',
+    custom_headers: existing?.custom_headers ? existing.custom_headers.map((h) => ({ ...h })) : [],
+    extra_directives: existing?.extra_directives || '',
+    use_raw: existing?.use_raw ?? false,
+    raw_snippet: existing?.raw_snippet || '',
+  }
 }
 
 export function DeploymentsPage({
   deployments: allDeployments,
   projects,
   hosts,
+  cfConfig,
   onRefresh,
   onOpenDeploy,
   onOpenBatchDeploy,
@@ -76,6 +125,7 @@ export function DeploymentsPage({
   onNotify,
   focusId,
   focusSeq,
+  autoCreateLocalSeq,
   onOpenProject,
   onOpenTerminal,
   projectId,
@@ -84,6 +134,11 @@ export function DeploymentsPage({
   onOpenQuickDeploy,
 }: Props) {
   const scoped = Boolean(projectId)
+  const localCap = useCapability(CAP.localServices)
+  const { label: localHostLabel } = useHostLabel()
+  const canDeployLocal = localCap.available
+  const canCreateAny = hosts.length > 0 || canDeployLocal
+
   const deployments = useMemo(() => (projectId ? allDeployments.filter((d) => d.project_id === projectId) : allDeployments), [allDeployments, projectId])
   const [highlight, setHighlight] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'grouped' | 'host' | 'flat'>('grouped')
@@ -98,12 +153,15 @@ export function DeploymentsPage({
   const [replicasPerHost, setReplicasPerHost] = useState(1)
   const [instancePrefix, setInstancePrefix] = useState('')
   const [form, setForm] = useState<Partial<Deployment>>({})
+  const [syncStaticCF, setSyncStaticCF] = useState(false)
+  const [staticCFProxied, setStaticCFProxied] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [sharedPickerOpen, setSharedPickerOpen] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [historyDep, setHistoryDep] = useState<Deployment | null>(null)
   const [releases, setReleases] = useState<Release[]>([])
 
-  const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving)
+  const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving && !sharedPickerOpen)
   useEscape(Boolean(historyDep), () => setHistoryDep(null))
 
   // Jumped here from another page: clear filters so the instance is listed, then scroll to it.
@@ -127,19 +185,24 @@ export function DeploymentsPage({
     setSearch('')
     setStatusFilter('all')
   }, [hostFilter])
-  const filterHost = hostId ? hosts.find((h) => h.id === hostId) : undefined
+  const filterHostName = hostId ? (isLocalHost(hostId) ? localHostLabel : hosts.find((h) => h.id === hostId)?.name) : undefined
 
   const hostLink = (d: Deployment, className: string) =>
     onOpenHost ? (
-      <button type="button" onClick={() => onOpenHost(d.host_id)} title="在「机器」中查看" className={`${className} text-left hover:text-primary hover:underline`}>
+      <button
+        type="button"
+        onClick={() => onOpenHost(d.host_id)}
+        title={isLocalHost(d.host_id) ? '在「项目 · 本机」中查看' : '在「机器」中查看'}
+        className={`${className} text-left hover:text-primary hover:underline`}
+      >
         {d.host_name}
       </button>
     ) : (
       <span className={className}>{d.host_name}</span>
     )
 
-  const projectLink = (projectId: string, children: React.ReactNode, className = 'font-medium text-ink') => (
-    <button type="button" onClick={() => onOpenProject(projectId)} title="打开项目的部署页" className={`${className} text-left hover:text-primary hover:underline`}>
+  const projectLink = (pid: string, children: React.ReactNode, className = 'font-medium text-ink') => (
+    <button type="button" onClick={() => onOpenProject(pid)} title="打开项目的部署页" className={`${className} text-left hover:text-primary hover:underline`}>
       {children}
     </button>
   )
@@ -187,43 +250,75 @@ export function DeploymentsPage({
   }, [filteredDeployments, projectById])
 
   const groupedByHost = useMemo(() => {
-    const map = new Map<string, { host?: Host; hostName: string; items: Deployment[] }>()
+    const map = new Map<string, { hostId: string; host?: Host; hostName: string; hostAddr?: string; isLocal: boolean; items: Deployment[] }>()
     for (const d of filteredDeployments) {
       const g = map.get(d.host_id)
       if (g) g.items.push(d)
-      else map.set(d.host_id, { host: hosts.find((h) => h.id === d.host_id), hostName: d.host_name || '未知机器', items: [d] })
+      else {
+        const local = isLocalHost(d.host_id)
+        const h = local ? undefined : hosts.find((x) => x.id === d.host_id)
+        map.set(d.host_id, {
+          hostId: d.host_id,
+          host: h,
+          hostName: d.host_name || (local ? localHostLabel : '未知机器'),
+          hostAddr: local ? '127.0.0.1' : h?.host || d.host_address,
+          isLocal: local,
+          items: [d],
+        })
+      }
     }
-    return Array.from(map.values()).sort((a, b) => a.hostName.localeCompare(b.hostName))
-  }, [filteredDeployments, hosts])
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1
+      return a.hostName.localeCompare(b.hostName)
+    })
+  }, [filteredDeployments, hosts, localHostLabel])
 
-  const defaultModeForProject = (p?: Project): Deployment['process_mode'] => {
-    if (!p) return 'systemd'
+  const defaultModeForTarget = (p?: Project, targetHostId?: string): Deployment['process_mode'] => {
+    const local = isLocalHost(targetHostId)
+    if (!p) return local ? 'process' : 'systemd'
     if (p.service_type === 'frontend') return 'static'
     if (p.service_type === 'docker') return 'docker'
     if (p.service_type === 'legacy') return 'legacy'
-    return 'systemd'
+    return local ? 'process' : 'systemd'
   }
 
-  const openCreate = (preselectProjectId?: string, initialCreateMode: 'single' | 'batch' = 'single') => {
+  const defaultDirForTarget = (p?: Project, targetHostId?: string): string => {
+    const slug = p?.slug || 'app'
+    if (isLocalHost(targetHostId)) {
+      if (!p?.default_remote_dir || p.default_remote_dir === defaultRemoteDirForSlug(slug)) {
+        return defaultLocalDirForSlug(slug)
+      }
+      return p.default_remote_dir
+    }
+    return p?.default_remote_dir || defaultRemoteDirForSlug(slug)
+  }
+
+  const openCreate = (preselectProjectId?: string, initialCreateMode: 'single' | 'batch' = 'single', preferLocal = false) => {
     const p = (preselectProjectId ? projectById.get(preselectProjectId) : undefined) || projects[0]
-    const h = hosts[0]
+    const useLocalFirst = canDeployLocal && (preferLocal || hosts.length === 0)
+    const h = useLocalFirst ? undefined : hosts[0]
+    const initialHostId = useLocalFirst ? LOCAL_HOST_ID : h?.id || (canDeployLocal ? LOCAL_HOST_ID : '')
     setEditing(null)
     setCreateMode(initialCreateMode)
-    setBatchHostIds(h ? [h.id] : [])
+    setBatchHostIds(initialHostId ? [initialHostId] : [])
     setReplicasPerHost(1)
     setInstancePrefix('')
+    setSyncStaticCF(false)
+    setStaticCFProxied(Boolean(cfConfig?.default_proxied))
     setForm({
       project_id: p?.id || '',
-      host_id: h?.id || '',
+      host_id: initialHostId,
       instance_name: '',
-      remote_dir: p?.default_remote_dir || '',
-      process_mode: defaultModeForProject(p),
+      remote_dir: defaultDirForTarget(p, initialHostId),
+      process_mode: defaultModeForTarget(p, initialHostId),
       service_name: p ? `dashbord-${p.slug}` : '',
       exec_start: p?.default_exec_start || '',
-      run_user: h?.username || 'ubuntu',
+      run_user: h?.username || (isLocalHost(initialHostId) ? '' : 'ubuntu'),
       auto_start: true,
       env_vars: [],
       config_files: [],
+      shared_dirs: [],
+      shared_paths: [],
       docker_config: p?.default_docker_config ? { ...defaultDockerConfig(), ...p.default_docker_config } : defaultDockerConfig(),
       legacy_check_cmd: '',
       legacy_start_cmd: '',
@@ -233,22 +328,39 @@ export function DeploymentsPage({
       health_check_target: '',
       health_check_timeout: 15,
       caddy_enabled: p?.service_type === 'frontend',
+      caddy_config: defaultStaticCaddyConfig(isLocalHost(initialHostId)),
     })
     setModalOpen(true)
   }
 
+  const lastAutoCreateRef = useRef(0)
+  useEffect(() => {
+    const seq = autoCreateLocalSeq || 0
+    if (seq <= lastAutoCreateRef.current || !canDeployLocal) return
+    if (projectId && !projectById.has(projectId)) return
+    lastAutoCreateRef.current = seq
+    openCreate(projectId, 'single', true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCreateLocalSeq, canDeployLocal, projectId, projectById])
+
   const openClone = (src: Deployment) => {
     const p = projectById.get(src.project_id)
-    const baseDir = p?.default_remote_dir || `/opt/dashbord/apps/${src.project_slug || 'app'}`
+    const slug = src.project_slug || p?.slug || 'app'
+    const baseDir = isLocalHost(src.host_id)
+      ? defaultDirForTarget(p, src.host_id)
+      : p?.default_remote_dir || defaultRemoteDirForSlug(slug)
     const nextInst = src.instance_name ? `${src.instance_name}-copy` : 'node-2'
     setEditing(null)
     setCreateMode('single')
+    setSyncStaticCF(false)
+    setStaticCFProxied(Boolean(cfConfig?.default_proxied))
     setForm({
       ...src,
       id: undefined,
+      local_service_id: undefined,
       instance_name: nextInst,
       remote_dir: `${baseDir}-${nextInst}`,
-      service_name: `dashbord-${src.project_slug || 'app'}-${nextInst}`,
+      service_name: `dashbord-${slug}-${nextInst}`,
       docker_config: {
         ...defaultDockerConfig(),
         ...(src.docker_config || {}),
@@ -256,55 +368,153 @@ export function DeploymentsPage({
       },
       env_vars: (src.env_vars || []).map((kv) => ({ ...kv })),
       config_files: (src.config_files || []).map((cf) => ({ ...cf })),
+      shared_dirs: normalizeSharedDirs(src.shared_dirs || []),
+      shared_paths: normalizeSharedPaths(src.shared_paths || [], src.shared_dirs),
       caddy_enabled: false,
+      caddy_config: defaultStaticCaddyConfig(isLocalHost(src.host_id), src.caddy_config),
     })
     setModalOpen(true)
-    onNotify('已克隆实例配置，请确认目标机器、实例标识或监听端口后保存')
+    onNotify('已克隆实例配置，请确认目标位置、实例标识或监听端口后保存')
   }
 
   const openEdit = (d: Deployment) => {
     setEditing(d)
     setCreateMode('single')
+    setSyncStaticCF(false)
+    setStaticCFProxied(Boolean(cfConfig?.default_proxied))
     setForm({
       ...d,
+      shared_dirs: normalizeSharedDirs(d.shared_dirs || []),
+      shared_paths: normalizeSharedPaths(d.shared_paths || [], d.shared_dirs),
       docker_config: { ...defaultDockerConfig(), ...(d.docker_config || {}) },
+      caddy_config: defaultStaticCaddyConfig(isLocalHost(d.host_id), d.caddy_config),
     })
     setModalOpen(true)
   }
 
-  const onSelectProject = (projectId: string) => {
-    const p = projects.find((x) => x.id === projectId)
-    setForm((prev) => ({
-      ...prev,
-      project_id: projectId,
-      remote_dir: p?.default_remote_dir || prev.remote_dir,
-      service_name: p ? `dashbord-${p.slug}` : prev.service_name,
-      exec_start: p?.default_exec_start || prev.exec_start,
-      process_mode: defaultModeForProject(p),
-      docker_config: p?.default_docker_config ? { ...defaultDockerConfig(), ...p.default_docker_config } : defaultDockerConfig(),
-      caddy_enabled: p?.service_type === 'frontend',
-    }))
+  const onSelectProject = (nextProjectId: string) => {
+    const p = projects.find((x) => x.id === nextProjectId)
+    setForm((prev) => {
+      const targetId = createMode === 'single' ? prev.host_id : batchHostIds.length === 1 ? batchHostIds[0] : ''
+      const nextMode = defaultModeForTarget(p, targetId)
+      return {
+        ...prev,
+        project_id: nextProjectId,
+        remote_dir: defaultDirForTarget(p, targetId) || prev.remote_dir,
+        service_name: p ? `dashbord-${p.slug}` : prev.service_name,
+        exec_start: p?.default_exec_start || prev.exec_start,
+        process_mode: nextMode,
+        docker_config: p?.default_docker_config ? { ...defaultDockerConfig(), ...p.default_docker_config } : defaultDockerConfig(),
+        caddy_enabled: p?.service_type === 'frontend',
+        caddy_config: defaultStaticCaddyConfig(isLocalHost(targetId), prev.caddy_config),
+      }
+    })
   }
 
-  const onSelectHost = (hostId: string) => {
-    const h = hosts.find((x) => x.id === hostId)
-    setForm((prev) => ({ ...prev, host_id: hostId, run_user: h?.username || prev.run_user }))
+  const onSelectHost = (nextHostId: string) => {
+    const h = hosts.find((x) => x.id === nextHostId)
+    setForm((prev) => {
+      const p = prev.project_id ? projectById.get(prev.project_id) : undefined
+      const slug = p?.slug || 'app'
+      const wasLocal = isLocalHost(prev.host_id)
+      const nowLocal = isLocalHost(nextHostId)
+      let nextDir = prev.remote_dir || ''
+      if (wasLocal !== nowLocal) {
+        if (!nextDir || nextDir === defaultRemoteDirForSlug(slug) || nextDir === defaultLocalDirForSlug(slug) || nextDir === p?.default_remote_dir) {
+          nextDir = defaultDirForTarget(p, nextHostId)
+        }
+      }
+      let nextMode = prev.process_mode
+      if (nowLocal && prev.process_mode === 'systemd' && (!p || p.service_type === 'binary' || p.service_type === 'script')) {
+        nextMode = 'process'
+      } else if (!nowLocal && prev.process_mode === 'process') {
+        nextMode = 'systemd'
+      }
+      let nextCaddy = prev.caddy_config || defaultStaticCaddyConfig(nowLocal)
+      if (wasLocal !== nowLocal && !nextCaddy.use_raw) {
+        if (nowLocal && nextCaddy.mode === 'domain' && !nextCaddy.listen_addr.trim()) {
+          nextCaddy = { ...nextCaddy, mode: 'port', listen_addr: ':8080' }
+        } else if (!nowLocal && nextCaddy.mode === 'port' && nextCaddy.listen_addr.trim() === ':8080') {
+          nextCaddy = { ...nextCaddy, mode: 'domain', listen_addr: '' }
+        }
+      }
+      return {
+        ...prev,
+        host_id: nextHostId,
+        remote_dir: nextDir,
+        process_mode: nextMode,
+        run_user: nowLocal ? '' : h?.username || prev.run_user || 'ubuntu',
+        caddy_config: nextCaddy,
+      }
+    })
   }
 
-  const toggleBatchHost = (hostId: string) => {
-    setBatchHostIds((prev) => (prev.includes(hostId) ? prev.filter((x) => x !== hostId) : [...prev, hostId]))
+  const toggleBatchHost = (targetHostId: string) => {
+    setBatchHostIds((prev) => {
+      const next = prev.includes(targetHostId) ? prev.filter((x) => x !== targetHostId) : [...prev, targetHostId]
+      const onlyLocal = next.length > 0 && next.every(isLocalHost)
+      setForm((cur) => {
+        const p = cur.project_id ? projectById.get(cur.project_id) : undefined
+        const slug = p?.slug || 'app'
+        let nextMode = cur.process_mode
+        if (!onlyLocal && cur.process_mode === 'process') nextMode = 'systemd'
+        else if (onlyLocal && cur.process_mode === 'systemd' && (!p || p.service_type === 'binary' || p.service_type === 'script')) nextMode = 'process'
+        let nextDir = cur.remote_dir || ''
+        if (onlyLocal && (!nextDir || nextDir === defaultRemoteDirForSlug(slug))) nextDir = defaultLocalDirForSlug(slug)
+        else if (!onlyLocal && nextDir === defaultLocalDirForSlug(slug)) nextDir = p?.default_remote_dir || defaultRemoteDirForSlug(slug)
+        return { ...cur, process_mode: nextMode, remote_dir: nextDir }
+      })
+      return next
+    })
   }
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (form.process_mode === 'static' && form.caddy_enabled && !form.caddy_config?.use_raw) {
+      const cm = form.caddy_config?.mode || 'domain'
+      const addr = (form.caddy_config?.listen_addr || '').trim()
+      if ((cm === 'domain' || cm === 'domain_http' || cm === 'domain_custom_https') && !addr) {
+        onNotify('已启用 Caddy 静态托管且选择域名模式，请填写监听域名（或切换为纯端口模式，或关闭 Caddy 仅同步文件）', true)
+        return
+      }
+    }
     setSaving(true)
     try {
+      if (form.process_mode === 'static' && form.caddy_enabled && !form.caddy_config?.use_raw && syncStaticCF && cfConfig?.configured) {
+        const cm = form.caddy_config?.mode || 'domain'
+        const isDomainMode = cm === 'domain' || cm === 'domain_http' || cm === 'domain_custom_https'
+        const cleanDomain = (form.caddy_config?.listen_addr || '')
+          .trim()
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '')
+          .replace(/:\d+$/, '')
+        const cfHostId = editing
+          ? editing.host_id
+          : createMode === 'single'
+            ? form.host_id
+            : batchHostIds.find((id) => !isLocalHost(id))
+        if (isDomainMode && cleanDomain && cfHostId && !isLocalHost(cfHostId)) {
+          const pName = (form.project_id ? projectById.get(form.project_id)?.name : editing?.project_name) || 'StaticSite'
+          const dnsRes = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
+            method: 'POST',
+            body: JSON.stringify({
+              domain: cleanDomain,
+              host_id: cfHostId,
+              use_jump_ip: true,
+              proxied: staticCFProxied,
+              comment: `Dashbord Static (${pName})`,
+            }),
+          })
+          onNotify(`Cloudflare DNS ${dnsRes.action === 'created' ? '已新建' : '已更新'}: ${dnsRes.record.name} → ${dnsRes.record.content}`)
+        }
+      }
+
       if (editing) {
         await api(`/api/deployments/${editing.id}`, { method: 'PUT', body: JSON.stringify(form) })
-        onNotify('部署实例配置已保存')
+        onNotify('部署实例配置已保存（如修改了 Caddy 配置，点击「发版」或「Caddy 反代」即可生效）')
       } else if (createMode === 'batch') {
         if (batchHostIds.length === 0) {
-          onNotify('请至少选择一台目标机器', true)
+          onNotify('请至少选择一个部署目标（本机或远程机器）', true)
           setSaving(false)
           return
         }
@@ -318,10 +528,10 @@ export function DeploymentsPage({
             template: form,
           }),
         })
-        onNotify(`已批量创建 ${created.length} 个部署实例，可使用「批量发版」一键推送！`)
+        onNotify(`已批量创建 ${created.length} 个部署实例，可使用「批量发版」一键发布！`)
       } else {
         await api('/api/deployments', { method: 'POST', body: JSON.stringify(form) })
-        onNotify('已创建部署实例，现在可一键部署')
+        onNotify('已创建部署实例，现在可点击「发版」一键部署')
       }
       setModalOpen(false)
       onRefresh()
@@ -353,35 +563,41 @@ export function DeploymentsPage({
 
   const remove = (d: Deployment) => {
     const instSuffix = d.instance_name ? ` (${d.instance_name})` : ''
+    const localTarget = isLocalHost(d.host_id)
+    const targetWord = localTarget ? '本机' : '远端'
     const options = []
     if (d.process_mode !== 'static') {
       options.push({
         id: 'cleanup_service',
         label:
-          d.process_mode === 'docker'
-            ? `同时停止并移除远端 Docker 容器 / Compose (${d.service_name})`
-            : `同时停止并卸载远端系统服务 systemd / launchd (${d.service_name})`,
+          d.process_mode === 'process'
+            ? `同时停止并从「本机服务」移除托管进程 (${d.service_name || d.project_name})`
+            : d.process_mode === 'docker'
+              ? `同时停止并移除${targetWord} Docker 容器 / Compose (${d.service_name})`
+              : `同时停止并卸载${targetWord}系统服务 systemd / launchd (${d.service_name})`,
         defaultChecked: Boolean(d.current_release || d.runtime_status === 'running'),
       })
     }
     if (d.caddy_enabled) {
       options.push({
         id: 'cleanup_caddy',
-        label: `同时移除远端 Caddy 站点配置 (/etc/caddy/conf.d/${getCaddyFileKey(d)}.caddy)`,
+        label: `同时移除${targetWord} Caddy 站点配置 (/etc/caddy/conf.d/${getCaddyFileKey(d)}.caddy)`,
         defaultChecked: true,
       })
     }
     options.push({
       id: 'cleanup_files',
-      label: `彻底删除远端部署目录 (${d.remote_dir})`,
-      hint: '危险操作：默认不勾选，勾选后将清理该实例远端代码与 shared 配置',
+      label: `彻底删除${targetWord}部署目录 (${d.remote_dir})`,
+      hint: localTarget
+        ? '危险操作：默认不勾选；仅清理该实例独立的发布目录，绝不会触碰项目源码目录 local_dir'
+        : '危险操作：默认不勾选，勾选后将清理该实例远端代码与 shared 配置',
       defaultChecked: false,
       danger: true,
     })
 
     onRequestConfirm({
       title: `解绑并清理部署实例 · ${d.project_name}${instSuffix}`,
-      description: `即将从机器「${d.host_name} (${d.host_address})」移除此实例。你可以按需勾选是否同步清理远端资源：`,
+      description: `即将从「${d.host_name} (${d.host_address})」移除此部署实例。你可以按需勾选是否同步清理${targetWord}资源：`,
       options,
       confirmLabel: '确认移除',
       danger: true,
@@ -393,18 +609,18 @@ export function DeploymentsPage({
         if (checked.cleanup_files) qs.set('cleanup_files', '1')
         try {
           await api(`/api/deployments/${d.id}?${qs.toString()}`, { method: 'DELETE' })
-          onNotify('已移除部署实例' + (qs.toString() ? '并完成远端清理' : ''))
+          onNotify('已移除部署实例' + (qs.toString() ? `并完成${targetWord}清理` : ''))
           onRefresh()
         } catch (err: any) {
           onNotify(err.message, true)
           onRequestConfirm({
-            title: '远端清理未成功，是否仅强制移除本地记录？',
-            description: `原因：${err.message}。若目标机器已下线或不可达，可强制仅删除本地数据库记录。`,
-            confirmLabel: '强制删除本地记录',
+            title: `${targetWord}清理未成功，是否仅强制移除部署记录？`,
+            description: `原因：${err.message}。可选择强制仅删除数据库中的部署实例记录。`,
+            confirmLabel: '强制删除记录',
             danger: true,
             onConfirm: async () => {
               await api(`/api/deployments/${d.id}?force=1`, { method: 'DELETE' })
-              onNotify('已强制移除本地部署记录')
+              onNotify('已强制移除部署记录')
               onRefresh()
             },
           })
@@ -414,6 +630,11 @@ export function DeploymentsPage({
   }
 
   const selectedProjectForForm = form.project_id ? projectById.get(form.project_id) : undefined
+  const formTargetIsLocalOnly = editing
+    ? isLocalHost(editing.host_id)
+    : createMode === 'single'
+      ? isLocalHost(form.host_id)
+      : batchHostIds.length > 0 && batchHostIds.every(isLocalHost)
 
   /** showProject: service name above the machine; byHost: service only (rows grouped by machine). */
   const renderDeploymentRow = (d: Deployment, showProject: boolean, byHost = false) => {
@@ -422,7 +643,13 @@ export function DeploymentsPage({
     const instanceEnvCount = d.env_vars?.length || 0
     const liveUrl = getCaddyLiveUrl(d)
     const busy = busyId === d.id
-    const mode = d.process_mode === 'docker' ? `docker · ${d.docker_config?.deploy_mode || 'dockerfile'}` : d.process_mode
+    const localTarget = isLocalHost(d.host_id)
+    const mode =
+      d.process_mode === 'process'
+        ? '本机进程'
+        : d.process_mode === 'docker'
+          ? `docker · ${d.docker_config?.deploy_mode || 'dockerfile'}`
+          : d.process_mode
     return (
       <tr key={d.id} id={`dep-${d.id}`} className={highlight === d.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
         <td className="w-28">
@@ -434,6 +661,7 @@ export function DeploymentsPage({
             <div className="flex flex-wrap items-center gap-1.5">
               {hostLink(d, showProject ? 'text-body' : 'font-medium text-ink')}
               <span className="font-mono text-[12px] text-muted">{d.host_address}</span>
+              {localTarget && <Tag>免 SSH</Tag>}
             </div>
           )}
           <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -442,11 +670,12 @@ export function DeploymentsPage({
                 <Tag mono>{d.instance_name}</Tag>
               </button>
             )}
-            <Tag mono>
+            <Tag mono={d.process_mode !== 'process'}>
               {d.process_mode === 'docker' && <Container className="h-2.5 w-2.5" />}
+              {d.process_mode === 'process' && <HardDrive className="h-2.5 w-2.5" />}
               {mode}
             </Tag>
-            {d.auto_start && d.process_mode === 'systemd' && <Tag>开机自启</Tag>}
+            {d.auto_start && (d.process_mode === 'systemd' || d.process_mode === 'process') && <Tag>{d.process_mode === 'process' ? '随面板自启' : '开机自启'}</Tag>}
             {d.caddy_enabled &&
               (liveUrl ? (
                 <a href={liveUrl} target="_blank" rel="noreferrer" title={`在新标签页访问 ${liveUrl}`} className="inline-flex items-center gap-1 font-mono text-[11px] text-primary hover:underline">
@@ -473,23 +702,35 @@ export function DeploymentsPage({
         <td>
           <div className="flex items-center justify-end gap-1">
             {d.process_mode !== 'legacy' && (
-              <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建并全量重新上传部署（自动跳过忽略目录）">
+              <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建并发布到此实例（自动跳过忽略目录）">
                 <Zap className="h-3.5 w-3.5" /> 发版
               </button>
             )}
             <button type="button" onClick={() => onOpenDeploy(d, false)} className="ui-btn h-8">
               <Rocket className="h-3.5 w-3.5" /> 产物 / 回滚
             </button>
-            <button type="button" aria-label="SSH" title={`SSH 到 ${d.host_name}，进入 ${d.remote_dir}`} onClick={() => onOpenTerminal(d)} className="ui-icon-btn">
+            <button
+              type="button"
+              aria-label={localTarget ? '本机终端' : 'SSH'}
+              title={localTarget ? `打开本机部署目录 / 服务 (${d.remote_dir})` : `SSH 到 ${d.host_name}，进入 ${d.remote_dir}`}
+              onClick={() => onOpenTerminal(d)}
+              className="ui-icon-btn"
+            >
               <SquareTerminal className="h-4 w-4" />
             </button>
-            <button type="button" aria-label="日志" title="日志" onClick={() => onOpenLogs(d)} className="ui-icon-btn">
+            <button type="button" aria-label="日志" title="实时日志" onClick={() => onOpenLogs(d)} className="ui-icon-btn">
               <ScrollText className="h-4 w-4" />
             </button>
             <RowMenu
               items={[
+                {
+                  label: '在「本机服务」中查看监控',
+                  icon: HardDrive,
+                  hidden: !localTarget || !d.local_service_id,
+                  onClick: () => openLink({ module: 'local', tab: 'services', ref: d.local_service_id }),
+                },
                 { label: `环境变量${defaultEnvCount + instanceEnvCount ? `（${defaultEnvCount + instanceEnvCount}）` : ''}`, icon: KeyRound, onClick: () => onOpenEnv(d, proj) },
-                { label: 'Caddy 反代', icon: Globe, onClick: () => onOpenCaddy(d) },
+                { label: d.caddy_enabled ? 'Caddy 反代（已启用）' : 'Caddy 反代', icon: Globe, onClick: () => onOpenCaddy(d) },
                 { label: '启动', icon: Play, hidden: d.process_mode === 'static', disabled: busy, separator: true, onClick: () => control(d, 'start') },
                 { label: '重启', icon: RotateCw, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'restart') },
                 { label: '停止', icon: Square, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'stop') },
@@ -511,7 +752,7 @@ export function DeploymentsPage({
         <thead>
           <tr>
             <th>状态</th>
-            <th>{byHost ? '服务' : showProject ? '服务 / 机器' : '机器'}</th>
+            <th>{byHost ? '服务' : showProject ? '服务 / 部署目标' : '部署目标'}</th>
             <th>版本</th>
             <th>目录 / 服务名</th>
             <th className="text-right" title="环境变量 / 配置文件">
@@ -534,22 +775,32 @@ export function DeploymentsPage({
             <p className="mt-0.5 text-[12px] text-muted">
               {deployments.length > 0
                 ? `${deployments.length} 个实例，${deployments.filter((d) => d.runtime_status === 'running').length} 个运行中`
-                : '把这个项目绑定到机器即可发版，可一次部署多台机器、多个实例。'}
+                : '支持直接免 SSH 部署到本机，或绑定到一台或多台远程机器发版。'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'batch')} className="ui-btn h-8">
+          <div className="flex flex-wrap items-center gap-2">
+            <button disabled={projects.length === 0 || !canCreateAny} onClick={() => openCreate(projectId, 'batch')} className="ui-btn h-8">
               <Layers className="h-4 w-4" /> 批量部署
             </button>
-            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'single')} className="ui-btn ui-btn-primary h-8">
-              <Plus className="h-4 w-4" /> 部署到机器
+            {canDeployLocal && hosts.length > 0 && (
+              <button disabled={projects.length === 0} onClick={() => openCreate(projectId, 'single', true)} className="ui-btn h-8" title="免 SSH / 免 sudo 直接部署到当前机器">
+                <HardDrive className="h-4 w-4" /> 部署到本机
+              </button>
+            )}
+            <button
+              disabled={projects.length === 0 || !canCreateAny}
+              onClick={() => openCreate(projectId, 'single', hosts.length === 0 && canDeployLocal)}
+              className="ui-btn ui-btn-primary h-8"
+            >
+              {hosts.length === 0 && canDeployLocal ? <HardDrive className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+              {hosts.length === 0 && canDeployLocal ? '部署到本机' : '部署到机器'}
             </button>
           </div>
         </div>
       ) : (
-      <PageHeader
+        <PageHeader
           title="部署实例"
-          description="一个服务可部署到多台机器、多个实例，支持批量滚动发版、实例克隆、两层加密环境变量与 Docker / Compose。"
+          description="支持将服务一键部署到本机（免 SSH / 联动本机服务）或多台远程服务器，支持滚动发版、版本回滚、加密环境变量与 Docker / Compose。"
           meta={
             deployments.length > 0 && (
               <>
@@ -565,15 +816,19 @@ export function DeploymentsPage({
           actions={
             <>
               {onOpenQuickDeploy && (
-                <button disabled={hosts.length === 0} onClick={onOpenQuickDeploy} className="ui-btn ui-btn-lg" title="无需 Git，直接选择本地二进制文件或 dist 目录部署到服务器">
+                <button disabled={!canCreateAny} onClick={onOpenQuickDeploy} className="ui-btn ui-btn-lg" title="无需 Git，直接选择本地二进制文件或 dist 目录部署到本机或服务器">
                   <Zap className="h-4 w-4" /> 本地快速部署
                 </button>
               )}
-              <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'batch')} className="ui-btn ui-btn-lg">
+              <button disabled={projects.length === 0 || !canCreateAny} onClick={() => openCreate(projectId, 'batch')} className="ui-btn ui-btn-lg">
                 <Layers className="h-4 w-4" /> 批量部署
               </button>
-              <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'single')} className="ui-btn ui-btn-primary ui-btn-lg">
-                <Plus className="h-4 w-4" /> 绑定服务到机器
+              <button
+                disabled={projects.length === 0 || !canCreateAny}
+                onClick={() => openCreate(projectId, 'single', hosts.length === 0 && canDeployLocal)}
+                className="ui-btn ui-btn-primary ui-btn-lg"
+              >
+                <Plus className="h-4 w-4" /> {hosts.length === 0 && canDeployLocal ? '部署服务到本机' : '绑定服务到机器'}
               </button>
             </>
           }
@@ -588,7 +843,7 @@ export function DeploymentsPage({
               onChange={(v) => setViewMode(v as any)}
               options={[
                 { value: 'grouped', label: '按服务分组' },
-                { value: 'host', label: '按机器分组' },
+                { value: 'host', label: '按目标分组' },
                 { value: 'flat', label: '平铺列表' },
               ]}
             />
@@ -596,8 +851,8 @@ export function DeploymentsPage({
         >
           <SearchField value={search} onChange={setSearch} placeholder="搜索服务、机器、实例或域名" />
           {hostId && (
-            <button type="button" className="ui-btn h-8" onClick={() => setHostId(null)} title="显示所有机器的实例">
-              机器：{filterHost?.name || '未知'}
+            <button type="button" className="ui-btn h-8" onClick={() => setHostId(null)} title="显示所有目标的实例">
+              目标：{filterHostName || '未知'}
               <X className="h-3.5 w-3.5" />
             </button>
           )}
@@ -619,23 +874,36 @@ export function DeploymentsPage({
           icon={Layers}
           title="还没有部署实例"
           description={
-            hosts.length === 0
-              ? '请先在「机器」中添加至少 1 台机器，再来这里绑定部署实例。'
+            !canCreateAny
+              ? localCap.reason
+                ? `请先在「机器」中添加至少 1 台远程服务器（当前面板处于受限服务器模式，本机直连已禁用：${localCap.reason}）。`
+                : '请先在「机器」中添加至少 1 台机器，再来这里绑定部署实例。'
               : projects.length === 0
-              ? '可以直接选择本地二进制文件或编译后的 dist 目录快速部署（无需 Git），也可以在项目中配置部署。'
-              : '把项目绑定到目标机器即可发版；也可以直接快速部署本地二进制 / dist 目录或批量部署多台机器。'
+                ? '可以直接选择本机二进制文件、源码目录或 dist 产物一键部署到本机或远程服务器（无需配置 SSH）。'
+                : canDeployLocal
+                  ? '可直接免 SSH 部署到本机（自动加入「本机服务」统一托管监控），也可绑定到一台或多台远程服务器。'
+                  : '把项目绑定到目标机器即可发版；也可以直接快速部署本地二进制 / dist 目录或批量部署多台机器。'
           }
           action={
-            hosts.length > 0 && (
+            canCreateAny && (
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {onOpenQuickDeploy && !scoped && (
                   <button type="button" onClick={onOpenQuickDeploy} className="ui-btn ui-btn-primary">
                     <Zap className="h-4 w-4" /> 本地快速部署
                   </button>
                 )}
-                {projects.length > 0 && (
-                  <button type="button" onClick={() => openCreate(projectId, 'single')} className={onOpenQuickDeploy && !scoped ? 'ui-btn' : 'ui-btn ui-btn-primary'}>
-                    <Plus className="h-4 w-4" /> {scoped ? '部署到机器' : '绑定服务到机器'}
+                {projects.length > 0 && canDeployLocal && scoped && (
+                  <button type="button" onClick={() => openCreate(projectId, 'single', true)} className="ui-btn ui-btn-primary">
+                    <HardDrive className="h-4 w-4" /> 部署到本机
+                  </button>
+                )}
+                {projects.length > 0 && (!scoped || hosts.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => openCreate(projectId, 'single', hosts.length === 0 && canDeployLocal)}
+                    className={(onOpenQuickDeploy && !scoped) || (canDeployLocal && scoped) ? 'ui-btn' : 'ui-btn ui-btn-primary'}
+                  >
+                    <Plus className="h-4 w-4" /> {scoped ? '部署到远程机器' : hosts.length === 0 && canDeployLocal ? '部署服务到本机' : '绑定服务到机器'}
                   </button>
                 )}
               </div>
@@ -669,22 +937,28 @@ export function DeploymentsPage({
           {groupedByHost.map((grp) => {
             const running = grp.items.filter((x) => x.runtime_status === 'running').length
             const services = new Set(grp.items.map((x) => x.project_id)).size
-            const tone = grp.host?.status === 'online' ? 'ok' : grp.host?.status === 'offline' ? 'error' : 'neutral'
+            const tone = grp.isLocal || grp.host?.status === 'online' ? 'ok' : grp.host?.status === 'offline' ? 'error' : 'neutral'
             return (
               <Card
-                key={grp.host?.id || grp.hostName}
+                key={grp.hostId}
                 flush
                 title={
                   <span className="flex flex-wrap items-center gap-2">
                     <StatusDot tone={tone} live={tone === 'ok'} />
-                    {grp.host && onOpenHost ? (
-                      <button type="button" className="text-ink hover:text-primary hover:underline" onClick={() => onOpenHost(grp.host!.id)} title="在「机器」中查看">
+                    {onOpenHost ? (
+                      <button
+                        type="button"
+                        className="text-ink hover:text-primary hover:underline"
+                        onClick={() => onOpenHost(grp.hostId)}
+                        title={grp.isLocal ? '在「项目 · 本机」中查看' : '在「机器」中查看'}
+                      >
                         {grp.hostName}
                       </button>
                     ) : (
                       grp.hostName
                     )}
-                    {grp.host && <span className="font-mono text-[12px] font-normal text-muted">{grp.host.host}</span>}
+                    {grp.hostAddr && <span className="font-mono text-[12px] font-normal text-muted">{grp.hostAddr}</span>}
+                    {grp.isLocal && <Tag>本机直连 · 免 SSH</Tag>}
                     <Pill tone={running === grp.items.length ? 'ok' : 'warn'} dot>
                       {running}/{grp.items.length} 运行中
                     </Pill>
@@ -715,7 +989,7 @@ export function DeploymentsPage({
                     </Pill>
                   </span>
                 }
-                description={`${grp.items.length} 个实例 · ${uniqueHosts} 台机器`}
+                description={`${grp.items.length} 个实例 · ${uniqueHosts} 个目标`}
                 actions={
                   <>
                     {grp.project && (
@@ -744,7 +1018,13 @@ export function DeploymentsPage({
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">
-                {editing ? '编辑部署实例配置' : createMode === 'batch' ? '批量创建多机 / 多实例部署' : '绑定服务到目标机器'}
+                {editing
+                  ? '编辑部署实例配置'
+                  : createMode === 'batch'
+                    ? '批量创建多目标 / 多实例部署'
+                    : isLocalHost(form.host_id)
+                      ? '部署服务到本机'
+                      : '绑定服务到目标机器'}
               </span>
               <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink" aria-label="关闭">
                 <X className="h-4 w-4" />
@@ -787,7 +1067,7 @@ export function DeploymentsPage({
                           createMode === 'batch' ? 'bg-primary text-white' : 'text-muted hover:text-ink'
                         }`}
                       >
-                        多机 / 多实例批量创建
+                        多目标 / 多实例批量创建
                       </button>
                     </div>
                   </div>
@@ -811,13 +1091,18 @@ export function DeploymentsPage({
 
                     {createMode === 'single' ? (
                       <div>
-                        <label className="ui-label">选择目标机器 *</label>
+                        <label className="ui-label">选择部署目标 *</label>
                         <select
                           required
                           value={form.host_id || ''}
                           onChange={(e) => onSelectHost(e.target.value)}
                           className="ui-select"
                         >
+                          {canDeployLocal && (
+                            <option value={LOCAL_HOST_ID}>
+                              {localHostLabel} (127.0.0.1 · 免 SSH 本机直连)
+                            </option>
+                          )}
                           {hosts.map((h) => (
                             <option key={h.id} value={h.id}>
                               {h.name} ({h.host}
@@ -829,7 +1114,7 @@ export function DeploymentsPage({
                     ) : (
                       <div className="grid grid-cols-2 gap-2.5">
                         <div>
-                          <label className="ui-label">每台机器实例数</label>
+                          <label className="ui-label">每个目标实例数</label>
                           <input
                             type="number"
                             min={1}
@@ -852,10 +1137,32 @@ export function DeploymentsPage({
                     )}
                   </div>
 
+                  {!canDeployLocal && localCap.reason && (
+                    <div className="text-[11.5px] text-muted">
+                      注：当前面板未启用本机执行（{localCap.reason}），如需部署到当前主机可开启 <code className="font-mono">DASHBORD_ALLOW_EXEC=1</code>。
+                    </div>
+                  )}
+
                   {createMode === 'batch' && (
                     <div>
-                      <label className="ui-label">勾选目标机器（可多选，共将创建 {batchHostIds.length * replicasPerHost} 个实例）</label>
+                      <label className="ui-label">勾选部署目标（可多选，共将创建 {batchHostIds.length * replicasPerHost} 个实例）</label>
                       <div className="flex flex-wrap gap-2">
+                        {canDeployLocal && (
+                          <button
+                            type="button"
+                            onClick={() => toggleBatchHost(LOCAL_HOST_ID)}
+                            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 transition ${
+                              batchHostIds.includes(LOCAL_HOST_ID)
+                                ? 'border-hairline-strong bg-tone-info-soft text-tone-info'
+                                : 'border-hairline bg-canvas text-muted hover:text-ink'
+                            }`}
+                          >
+                            <span className="h-2 w-2 rounded-full bg-tone-ok" />
+                            <HardDrive className="h-3.5 w-3.5" />
+                            <span className="font-medium">{localHostLabel}</span>
+                            <span className="font-mono text-[11px] opacity-70">127.0.0.1 · 免 SSH</span>
+                          </button>
+                        )}
                         {hosts.map((h) => {
                           const active = batchHostIds.includes(h.id)
                           return (
@@ -897,37 +1204,86 @@ export function DeploymentsPage({
                     />
                   </div>
                 )}
-                <div className={createMode === 'single' ? '' : 'sm:col-span-2'}>
-                  <label className="ui-label">远端部署目录 {createMode === 'batch' ? '(自动追加实例后缀)' : '*'}</label>
+                <div className={createMode === 'single' ? (form.process_mode === 'process' ? 'sm:col-span-2' : '') : form.process_mode === 'process' ? 'sm:col-span-3' : 'sm:col-span-2'}>
+                  <label className="ui-label">
+                    {formTargetIsLocalOnly ? '本地部署目录（支持 ~/）' : '目标部署目录'} {createMode === 'batch' ? '(自动追加实例后缀)' : '*'}
+                  </label>
                   <input
                     required={createMode === 'single'}
                     value={form.remote_dir || ''}
                     onChange={(e) => setForm({ ...form, remote_dir: e.target.value })}
+                    placeholder={formTargetIsLocalOnly ? '~/.dashbord/apps/my-app' : '/opt/dashbord/apps/my-app'}
                     className="ui-input font-mono"
                   />
                 </div>
                 <div>
                   <label className="ui-label">进程托管模式</label>
                   <select
-                    value={form.process_mode || 'systemd'}
-                    onChange={(e) => setForm({ ...form, process_mode: e.target.value as any })}
+                    value={form.process_mode || (formTargetIsLocalOnly ? 'process' : 'systemd')}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as Deployment['process_mode']
+                      setForm({
+                        ...form,
+                        process_mode: nextMode,
+                        caddy_enabled: nextMode === 'static' ? true : form.caddy_enabled,
+                        caddy_config:
+                          nextMode === 'static'
+                            ? defaultStaticCaddyConfig(formTargetIsLocalOnly, form.caddy_config)
+                            : form.caddy_config,
+                      })
+                    }}
                     className="ui-select"
                   >
-                    <option value="systemd">系统服务托管（Linux: systemd / macOS: launchd，开机自启）</option>
+                    {formTargetIsLocalOnly && (
+                      <option value="process">本机托管进程（免 sudo 推荐 · 联动「本机服务」）</option>
+                    )}
+                    <option value="systemd">系统服务托管（Linux: systemd / macOS: launchd）</option>
                     <option value="docker">Docker 容器 / Compose</option>
-                    <option value="static">前端纯静态（配合 Caddy）</option>
+                    <option value="static">静态文件部署（目录同步 / 可选 Caddy 托管）</option>
                     <option value="legacy">纳管存量服务（自定义命令）</option>
                   </select>
                 </div>
-                <div>
-                  <label className="ui-label">运行用户</label>
-                  <input
-                    value={form.run_user || ''}
-                    onChange={(e) => setForm({ ...form, run_user: e.target.value })}
-                    className="ui-input font-mono"
-                  />
-                </div>
+                {form.process_mode !== 'process' && (
+                  <div>
+                    <label className="ui-label">运行用户</label>
+                    <input
+                      value={form.run_user || ''}
+                      onChange={(e) => setForm({ ...form, run_user: e.target.value })}
+                      placeholder={formTargetIsLocalOnly ? '留空默认当前用户' : 'ubuntu'}
+                      className="ui-input font-mono"
+                    />
+                  </div>
+                )}
               </div>
+
+              {form.process_mode === 'process' && (
+                <div className="space-y-2.5 rounded-lg border border-hairline-soft bg-surface p-3.5">
+                  <div className="grid grid-cols-12 items-end gap-3">
+                    <div className="col-span-8 sm:col-span-9">
+                      <label className="ui-label">启动命令 (ExecStart) *</label>
+                      <input
+                        required
+                        value={form.exec_start || ''}
+                        onChange={(e) => setForm({ ...form, exec_start: e.target.value })}
+                        placeholder="./server --port 8080"
+                        className="ui-input font-mono"
+                      />
+                    </div>
+                    <label className="ui-btn ui-btn-lg col-span-4 cursor-pointer sm:col-span-3">
+                      <input
+                        type="checkbox"
+                        checked={form.auto_start ?? true}
+                        onChange={(e) => setForm({ ...form, auto_start: e.target.checked })}
+                        className=""
+                      />
+                      <span className="whitespace-nowrap">随面板自启</span>
+                    </label>
+                  </div>
+                  <div className="text-[11.5px] text-muted">
+                    以当前登录用户在本机直接拉起守护进程（无需配置 SSH 与 sudo 密码），自动加入「项目 › 本机」实时采集 CPU、内存、监听端口与轮转日志，异常退出自动退避拉起。
+                  </div>
+                </div>
+              )}
 
               {form.process_mode === 'systemd' && (
                 <div className="grid grid-cols-12 items-end gap-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
@@ -966,6 +1322,269 @@ export function DeploymentsPage({
                   onChange={(next) => setForm({ ...form, docker_config: next })}
                 />
               )}
+
+              {form.process_mode === 'static' && (() => {
+                const sc = defaultStaticCaddyConfig(formTargetIsLocalOnly, form.caddy_config)
+                const updateSC = (patch: Partial<CaddyConfig>) =>
+                  setForm({ ...form, caddy_config: { ...sc, ...patch, serve_static: true } })
+                const isDomainMode = sc.mode === 'domain' || sc.mode === 'domain_http' || sc.mode === 'domain_custom_https'
+                const baseCurrent = `${(form.remote_dir || (formTargetIsLocalOnly ? '~/.dashbord/apps/my-app' : '/opt/dashbord/apps/my-app')).replace(/\/+$/, '')}/current`
+                const rawRoot = (sc.static_root || '').trim()
+                const baseRoot = rawRoot
+                  ? rawRoot.startsWith('/') || rawRoot.startsWith('~/')
+                    ? rawRoot.replace(/\/+$/, '')
+                    : `${baseCurrent}/${rawRoot.replace(/^\/+|\/+$/g, '')}`
+                  : baseCurrent
+                const subClean = (sc.static_sub || '').trim().replace(/^\/+|\/+$/g, '')
+                const resolvedRoot = subClean ? `${baseRoot}/${subClean}` : baseRoot
+                const rawPfx = (sc.static_prefix || '/').trim().replace(/\/\*$/, '').replace(/\/+$/, '')
+                const resolvedPrefix = !rawPfx || rawPfx === '/' ? '/' : rawPfx.startsWith('/') ? `${rawPfx}/*` : `/${rawPfx}/*`
+                const upstreams = sc.upstreams || []
+                return (
+                  <div className="space-y-3 rounded-lg border border-hairline bg-surface p-3.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 font-medium text-ink">
+                          <Globe className="h-3.5 w-3.5 text-tone-info" />
+                          <span>启用 Caddy 托管该静态站点</span>
+                        </div>
+                        <div className="text-[11.5px] text-muted">
+                          {form.caddy_enabled
+                            ? '发版时自动生成并热重载 Caddy 站点配置（包含域名/端口、静态文件路径、SPA 路由与同域 API 反代）'
+                            : '仅将静态文件发布到目标目录并原子切换 current 软链版本（不修改 Caddy，适合已有 Nginx / Apache / 容器挂载目录）'}
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(form.caddy_enabled)}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            caddy_enabled: e.target.checked,
+                            caddy_config: defaultStaticCaddyConfig(formTargetIsLocalOnly, form.caddy_config),
+                          })
+                        }
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer"
+                      />
+                    </div>
+
+                    {!form.caddy_enabled ? (
+                      <div className="rounded-lg border border-hairline-soft bg-canvas px-3 py-2 font-mono text-[11.5px] text-muted">
+                        纯静态目录模式：每次发版后最新产物固定位于 <span className="text-ink">{baseCurrent}</span>，可直接将自有 Web 服务器根目录指向该路径。
+                      </div>
+                    ) : sc.use_raw ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-canvas px-3 py-2 text-[12px] text-muted">
+                        <span>当前实例正在使用手写 Caddyfile 模式，保存时将完整保留手写配置。</span>
+                        {editing && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalOpen(false)
+                              onOpenCaddy(editing)
+                            }}
+                            className="font-medium text-tone-info hover:underline"
+                          >
+                            打开完整 Caddy 编排器 →
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3 border-t border-hairline-soft pt-3">
+                        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="ui-label">访问协议与端口模式</label>
+                            <select
+                              value={sc.mode}
+                              onChange={(e) => updateSC({ mode: e.target.value as CaddyConfig['mode'] })}
+                              className="ui-select"
+                            >
+                              <option value="domain">公网域名自动 HTTPS (占用 443)</option>
+                              <option value="domain_custom_https">域名自定义 HTTPS 端口 (如 :8443，避开 443)</option>
+                              <option value="domain_http">域名仅 HTTP (仅走 80，避开 443)</option>
+                              <option value="port">纯端口 / 内网访问 (http://:端口)</option>
+                              <option value="internal_tls">内网自签 HTTPS (tls internal)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="ui-label">
+                              {isDomainMode ? '监听域名 *' : '监听地址 / 端口 *'}
+                            </label>
+                            <input
+                              required={Boolean(form.caddy_enabled)}
+                              value={sc.listen_addr}
+                              onChange={(e) => updateSC({ listen_addr: e.target.value })}
+                              placeholder={
+                                sc.mode === 'domain_custom_https'
+                                  ? 'web.example.com:8443'
+                                  : isDomainMode
+                                  ? cfConfig?.default_zone_name
+                                    ? `web.${cfConfig.default_zone_name}`
+                                    : 'web.example.com'
+                                  : ':8080'
+                              }
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                        </div>
+
+                        {isDomainMode && !formTargetIsLocalOnly && cfConfig?.configured && (
+                          <div className="flex flex-wrap items-center gap-4 rounded-lg border border-hairline bg-tone-warn-soft px-3 py-2 text-[12px] text-tone-warn">
+                            <label className="flex cursor-pointer items-center gap-1.5 font-medium">
+                              <input
+                                type="checkbox"
+                                checked={syncStaticCF}
+                                onChange={(e) => setSyncStaticCF(e.target.checked)}
+                              />
+                              <Cloud className="h-3.5 w-3.5 text-tone-warn" />
+                              使用当前托管的 Cloudflare DNS 解析该域名（其他平台管理域名请保持不勾选）
+                            </label>
+                            {syncStaticCF && (
+                              <label className="flex cursor-pointer items-center gap-1.5">
+                                <input
+                                  type="checkbox"
+                                  checked={staticCFProxied}
+                                  onChange={(e) => setStaticCFProxied(e.target.checked)}
+                                />
+                                开启小黄云代理 (Proxied)
+                              </label>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-3">
+                          <div>
+                            <label className="ui-label">URL 访问路径前缀</label>
+                            <input
+                              value={sc.static_prefix ?? '/'}
+                              onChange={(e) => updateSC({ static_prefix: e.target.value })}
+                              placeholder="/ 或 /admin"
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="ui-label">产物内子目录（可选）</label>
+                            <input
+                              value={sc.static_sub || ''}
+                              onChange={(e) => updateSC({ static_sub: e.target.value })}
+                              placeholder="留空即 current，如 dist"
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="ui-label">自定义静态根目录（可选）</label>
+                            <input
+                              value={sc.static_root || ''}
+                              onChange={(e) => updateSC({ static_root: e.target.value })}
+                              placeholder={baseCurrent}
+                              className="ui-input font-mono"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-canvas px-3 py-2 text-[12px]">
+                          <div className="font-mono text-[11.5px] text-muted">
+                            路径映射预览：<span className="text-ink">{resolvedPrefix}</span> → <span className="text-ink">{resolvedRoot}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-4">
+                            <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                              <input
+                                type="checkbox"
+                                checked={sc.spa_fallback ?? true}
+                                onChange={(e) => updateSC({ spa_fallback: e.target.checked })}
+                              />
+                              SPA 单页路由兜底 (try_files)
+                            </label>
+                            <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(sc.browse_files)}
+                                onChange={(e) => updateSC({ browse_files: e.target.checked })}
+                              />
+                              允许目录列表 (browse)
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 rounded-lg border border-hairline-soft bg-canvas p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-ink">同域后端接口反代（可选，如 /api/* 转发到后端端口）</span>
+                            <div className="flex items-center gap-2">
+                              {editing && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModalOpen(false)
+                                    onOpenCaddy(editing)
+                                  }}
+                                  className="text-[11.5px] text-tone-info hover:underline"
+                                >
+                                  高级 Caddy 编排 →
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSC({
+                                    upstreams: [...upstreams, { path: '/api/*', target: '127.0.0.1:8080', strip_prefix: false, websocket: false }],
+                                  })
+                                }
+                                className="ui-btn h-7 px-2 text-[12px]"
+                              >
+                                <Plus className="h-3 w-3" /> 添加接口反代
+                              </button>
+                            </div>
+                          </div>
+                          {upstreams.map((up, idx) => (
+                            <div key={idx} className="flex flex-wrap items-center gap-2">
+                              <input
+                                value={up.path}
+                                onChange={(e) => {
+                                  const next = [...upstreams]
+                                  next[idx] = { ...up, path: e.target.value }
+                                  updateSC({ upstreams: next })
+                                }}
+                                placeholder="/api/*"
+                                className="ui-input w-32 font-mono"
+                              />
+                              <span className="text-muted">→</span>
+                              <input
+                                value={up.target}
+                                onChange={(e) => {
+                                  const next = [...upstreams]
+                                  next[idx] = { ...up, target: e.target.value }
+                                  updateSC({ upstreams: next })
+                                }}
+                                placeholder="127.0.0.1:8080"
+                                className="ui-input min-w-[160px] flex-1 font-mono"
+                              />
+                              <label className="flex cursor-pointer items-center gap-1 text-[12px] text-muted">
+                                <input
+                                  type="checkbox"
+                                  checked={up.strip_prefix}
+                                  onChange={(e) => {
+                                    const next = [...upstreams]
+                                    next[idx] = { ...up, strip_prefix: e.target.checked }
+                                    updateSC({ upstreams: next })
+                                  }}
+                                />
+                                剥离前缀 (handle_path)
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => updateSC({ upstreams: upstreams.filter((_, i) => i !== idx) })}
+                                className="p-1 text-muted hover:text-tone-error"
+                                aria-label="移除反代规则"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
 
               {form.process_mode === 'legacy' && (
                 <div className="space-y-2.5 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3.5">
@@ -1053,6 +1672,25 @@ export function DeploymentsPage({
                 onChange={(next) => setForm({ ...form, env_vars: next })}
                 inherited={selectedProjectForForm?.default_env_vars}
               />
+
+              {/* Persistent Runtime Seed-Once & Protected Config Paths */}
+              {form.process_mode !== 'legacy' && (
+                <SharedPathsEditor
+                  value={form.shared_paths || []}
+                  inherited={selectedProjectForForm?.shared_paths || []}
+                  localDir={selectedProjectForForm?.local_dir || ''}
+                  deploymentId={editing?.id}
+                  onChange={(next) =>
+                    setForm({
+                      ...form,
+                      shared_paths: next,
+                      shared_dirs: next.filter((r) => r.mode === 'seed_once').map((r) => r.path),
+                    })
+                  }
+                  onPickerOpenChange={setSharedPickerOpen}
+                  onNotify={onNotify}
+                />
+              )}
 
               {/* Isolated Per-host Config Files */}
               <div className="space-y-2.5 rounded-lg border border-hairline-soft bg-surface p-3.5">

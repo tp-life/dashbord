@@ -1,6 +1,9 @@
 package store
 
 import (
+	"os"
+	"os/user"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -16,6 +19,62 @@ const (
 	OSLinux  = "linux"
 	OSDarwin = "darwin"
 )
+
+func currentOSUsername() string {
+	if u, err := user.Current(); err == nil && strings.TrimSpace(u.Username) != "" {
+		return strings.TrimSpace(u.Username)
+	}
+	if v := strings.TrimSpace(os.Getenv("USER")); v != "" {
+		return v
+	}
+	return "local"
+}
+
+func localRuntimeArch() string {
+	switch runtime.GOARCH {
+	case "arm64":
+		return "arm64"
+	case "amd64":
+		return "amd64"
+	default:
+		if runtime.GOARCH != "" {
+			return runtime.GOARCH
+		}
+		return "amd64"
+	}
+}
+
+// LocalHost synthesizes a transient Host descriptor representing the machine running this Dashbord
+// process. It is never persisted in the `hosts` table and never emitted to multi-device sync.
+func (s *Store) LocalHost() *Host {
+	fam := OSLinux
+	if runtime.GOOS == "darwin" {
+		fam = OSDarwin
+	}
+	arch := localRuntimeArch()
+	osInfo := runtime.GOOS + "/" + arch
+	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+		osInfo = strings.TrimSpace(hn) + " (" + osInfo + ")"
+	}
+	var sudoPass string
+	if s != nil {
+		sudoPass = s.LocalSudoPassword()
+	}
+	return &Host{
+		ID:              LocalHostID,
+		Name:            "本机",
+		GroupName:       "本机",
+		Host:            "127.0.0.1",
+		Port:            0,
+		Username:        currentOSUsername(),
+		OSFamily:        fam,
+		OSInfo:          osInfo,
+		Arch:            arch,
+		Status:          "online",
+		SudoPassword:    sudoPass,
+		HasSudoPassword: sudoPass != "",
+	}
+}
 
 // IsDarwin reports whether the host runs macOS.
 func (h *Host) IsDarwin() bool { return h != nil && h.OSFamily == OSDarwin }

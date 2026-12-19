@@ -68,6 +68,61 @@ func TestRenderSnippetRichOptionsAndCustomHTTPSPort(t *testing.T) {
 			t.Fatalf("expected rendered snippet to contain %q, got:\n%s", want, got)
 		}
 	}
+	// Regression check: never override upstream Host to {upstream_hostport} or inject X-Real-IP.
+	for _, forbidden := range []string{"upstream_hostport", "header_up Host", "X-Real-IP"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("expected rendered snippet NOT to contain %q, got:\n%s", forbidden, got)
+		}
+	}
+}
+
+func TestRenderSnippetStaticDefaultsAndSubpath(t *testing.T) {
+	// 1. Static process_mode with empty CaddyConfig still generates full static hosting block
+	zeroStatic := &store.Deployment{
+		ProjectSlug: "portal",
+		ProcessMode: "static",
+		RemoteDir:   "/opt/dashbord/apps/portal",
+	}
+	gotZero := caddy.RenderSnippet(zeroStatic)
+	for _, want := range []string{
+		"http://:8080 {",
+		"root * /opt/dashbord/apps/portal/current",
+		"try_files {path} /index.html",
+		"file_server",
+	} {
+		if !strings.Contains(gotZero, want) {
+			t.Fatalf("expected zero-config static snippet to contain %q, got:\n%s", want, gotZero)
+		}
+	}
+
+	// 2. Custom StaticRoot + URL StaticPrefix mount
+	subpathStatic := &store.Deployment{
+		ProjectSlug: "admin-web",
+		ProcessMode: "static",
+		RemoteDir:   "/opt/dashbord/apps/admin-web",
+		CaddyConfig: store.CaddyConfig{
+			Mode:         "domain",
+			ListenAddr:   "portal.example.com",
+			ServeStatic:  true,
+			StaticRoot:   "/var/www/admin-web",
+			StaticSub:    "dist",
+			StaticPrefix: "/admin/",
+			SPAFallback:  true,
+		},
+	}
+	gotSub := caddy.RenderSnippet(subpathStatic)
+	for _, want := range []string{
+		"portal.example.com {",
+		"redir /admin /admin/ 308",
+		"handle_path /admin/* {",
+		"root * /var/www/admin-web/dist",
+		"try_files {path} /index.html",
+		"file_server",
+	} {
+		if !strings.Contains(gotSub, want) {
+			t.Fatalf("expected subpath static snippet to contain %q, got:\n%s", want, gotSub)
+		}
+	}
 }
 
 func TestRenderSnippetDomainHTTP(t *testing.T) {

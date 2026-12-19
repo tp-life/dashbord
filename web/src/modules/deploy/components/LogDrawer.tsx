@@ -8,6 +8,7 @@ import { copyText } from '../../../ui/clipboard'
 
 function formatLogSourceHint(d: Deployment, mac: boolean): string {
   if (d.legacy_log_path?.trim()) return `tail -n 200 -F ${d.legacy_log_path.trim()}`
+  if (d.process_mode === 'process') return `本机服务托管轮转日志 · ${d.service_name || d.project_slug || 'process'}`
   if (d.process_mode === 'docker') {
     const cname = d.docker_config?.container_name?.trim() || d.service_name || `dashbord-${d.project_slug}`
     return d.docker_config?.deploy_mode === 'compose'

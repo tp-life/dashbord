@@ -2,8 +2,11 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +16,35 @@ import (
 	"dashbord/internal/store"
 	"dashbord/internal/svcmgr"
 )
+
+// LocalProcessController bridges process_mode="process" on __local__ deployments with the panel's
+// supervised local service module (localsvc) without introducing circular imports.
+type LocalProcessController interface {
+	DeployProcess(ctx context.Context, proj *store.Project, dep *store.Deployment) (serviceID string, err error)
+	ControlProcess(ctx context.Context, dep *store.Deployment, action string) error
+	ProcessStatus(ctx context.Context, dep *store.Deployment) (status, msg string)
+	RemoveProcess(ctx context.Context, dep *store.Deployment) error
+	ProcessLogs(ctx context.Context, dep *store.Deployment, follow bool, n int) (io.ReadCloser, error)
+}
+
+var (
+	localProcMu   sync.RWMutex
+	localProcCtrl LocalProcessController
+)
+
+// SetLocalProcessController registers the process-wide LocalProcessController (wired by main).
+func SetLocalProcessController(ctrl LocalProcessController) {
+	localProcMu.Lock()
+	localProcCtrl = ctrl
+	localProcMu.Unlock()
+}
+
+// GetLocalProcessController returns the registered LocalProcessController, if any.
+func GetLocalProcessController() LocalProcessController {
+	localProcMu.RLock()
+	defer localProcMu.RUnlock()
+	return localProcCtrl
+}
 
 type ProbeResult struct {
 	Host       *store.Host `json:"host"`
@@ -24,6 +56,26 @@ type ProbeResult struct {
 
 // ProbeHost connects via SSH, tests sudo privilege escalation, and collects OS/arch/uptime/metrics/tools.
 func ProbeHost(ctx context.Context, st *store.Store, hostID string) (*ProbeResult, error) {
+	if store.IsLocalHostID(hostID) {
+		lh := st.LocalHost()
+		lc := sshkit.NewLocalClient(lh)
+		sudoOK := os.Geteuid() == 0
+		sudoNotice := ""
+		if !sudoOK {
+			sOut, sErr := lc.RunSudo("id -u")
+			if sErr == nil && lastLine(sOut) == "0" {
+				sudoOK = true
+			} else {
+				sudoNotice = "本机托管进程默认无需 sudo；使用系统服务或系统 Caddy 时可在「本机服务 › 设置」保存 sudo 密码"
+			}
+		}
+		return &ProbeResult{
+			Host:       lh,
+			SSHOK:      true,
+			SudoOK:     sudoOK,
+			SudoNotice: sudoNotice,
+		}, nil
+	}
 	host, err := st.GetHost(hostID)
 	if err != nil {
 		return nil, err
@@ -118,8 +170,19 @@ func probeWithClient(st *store.Store, host *store.Host, client *sshkit.Client) (
 	}, nil
 }
 
+func runDockerOnTarget(client sshkit.Target, cmd string) (string, error) {
+	if client.IsLocal() && !sshkit.LocalDockerNeedsSudo(client) {
+		return client.Run(cmd)
+	}
+	return client.RunSudo(cmd)
+}
+
 // CheckDeploymentStatus inspects the live runtime state of a single deployment on its target host.
 func CheckDeploymentStatus(ctx context.Context, st *store.Store, deploymentID string) (*store.Deployment, error) {
+	return CheckDeploymentStatusWithController(ctx, st, GetLocalProcessController(), deploymentID)
+}
+
+func CheckDeploymentStatusWithController(ctx context.Context, st *store.Store, ctrl LocalProcessController, deploymentID string) (*store.Deployment, error) {
 	dep, err := st.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, err
@@ -128,25 +191,40 @@ func CheckDeploymentStatus(ctx context.Context, st *store.Store, deploymentID st
 	if err != nil {
 		return nil, err
 	}
-	client, err := sshkit.DialContext(ctx, host, 10*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host, 10*time.Second)
 	if err != nil {
 		_ = st.UpdateDeploymentRuntime(dep.ID, "", "unknown", "SSH 无法连接: "+err.Error(), false)
 		return st.GetDeployment(dep.ID)
 	}
 	defer client.Close()
 
-	return CheckDeploymentWithClient(st, client, dep)
+	return CheckDeploymentWithController(ctx, st, client, ctrl, dep)
 }
 
-func CheckDeploymentWithClient(st *store.Store, client *sshkit.Client, dep *store.Deployment) (*store.Deployment, error) {
+func CheckDeploymentWithClient(st *store.Store, client sshkit.Target, dep *store.Deployment) (*store.Deployment, error) {
+	return CheckDeploymentWithController(context.Background(), st, client, GetLocalProcessController(), dep)
+}
+
+func CheckDeploymentWithController(ctx context.Context, st *store.Store, client sshkit.Target, ctrl LocalProcessController, dep *store.Deployment) (*store.Deployment, error) {
+	if ctrl == nil {
+		ctrl = GetLocalProcessController()
+	}
+	depDir := dep.EffectiveRemoteDir()
 	var status, msg string
 	switch dep.ProcessMode {
+	case "process":
+		if ctrl == nil {
+			status = "unknown"
+			msg = "本机服务管理组件未启用"
+		} else {
+			status, msg = ctrl.ProcessStatus(ctx, dep)
+		}
 	case "systemd":
 		status, msg = svcmgr.Status(client, dep)
 	case "docker":
 		cname := dep.EffectiveContainerName()
 		if dep.DockerConfig.DeployMode == "compose" {
-			out, err := client.RunSudo(fmt.Sprintf("docker compose -p %s ps --format '{{.Name}}|{{.State}}|{{.Status}}' 2>/dev/null || true", sshkit.ShellQuote(cname)))
+			out, err := runDockerOnTarget(client, fmt.Sprintf("docker compose -p %s ps --format '{{.Name}}|{{.State}}|{{.Status}}' 2>/dev/null || true", sshkit.ShellQuote(cname)))
 			lines := []string{}
 			runningCount := 0
 			for _, ln := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -170,7 +248,7 @@ func CheckDeploymentWithClient(st *store.Store, client *sshkit.Client, dep *stor
 				msg = "docker compose 尚未部署或已清理"
 			}
 		} else {
-			out, err := client.RunSudo(fmt.Sprintf("docker inspect -f '{{.State.Status}}|{{.State.Running}}|{{.Config.Image}}' %s 2>/dev/null", sshkit.ShellQuote(cname)))
+			out, err := runDockerOnTarget(client, fmt.Sprintf("docker inspect -f '{{.State.Status}}|{{.State.Running}}|{{.Config.Image}}' %s 2>/dev/null", sshkit.ShellQuote(cname)))
 			if err != nil {
 				status = "stopped"
 				msg = fmt.Sprintf("docker 容器 %s 不存在或未部署", cname)
@@ -195,11 +273,11 @@ func CheckDeploymentWithClient(st *store.Store, client *sshkit.Client, dep *stor
 			}
 		}
 	case "static":
-		checkScript := fmt.Sprintf("test -L %s/current && readlink %s/current", sshkit.ShellQuote(dep.RemoteDir), sshkit.ShellQuote(dep.RemoteDir))
+		checkScript := fmt.Sprintf("test -L %s/current && readlink %s/current", sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir))
 		out, err := client.Run(checkScript)
 		if err != nil {
 			status = "stopped"
-			msg = "远端尚未部署静态目录"
+			msg = "尚未部署静态目录"
 		} else {
 			status = "running"
 			msg = "静态版本生效中 (" + strings.TrimSpace(out) + ")"
@@ -239,6 +317,13 @@ func CheckDeploymentWithClient(st *store.Store, client *sshkit.Client, dep *stor
 
 // ControlDeployment performs start / stop / restart / enable / disable on a deployment.
 func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, action string) (*store.Deployment, string, error) {
+	return ControlDeploymentWithController(ctx, st, GetLocalProcessController(), deploymentID, action)
+}
+
+func ControlDeploymentWithController(ctx context.Context, st *store.Store, ctrl LocalProcessController, deploymentID, action string) (*store.Deployment, string, error) {
+	if ctrl == nil {
+		ctrl = GetLocalProcessController()
+	}
 	dep, err := st.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, "", err
@@ -247,14 +332,24 @@ func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, actio
 	if err != nil {
 		return nil, "", err
 	}
-	client, err := sshkit.DialContext(ctx, host, 12*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
 	if err != nil {
 		return nil, "", err
 	}
 	defer client.Close()
 
+	depDir := dep.EffectiveRemoteDir()
 	var out string
 	switch dep.ProcessMode {
+	case "process":
+		if ctrl == nil {
+			return nil, "", errors.New("本机服务管理组件未启用")
+		}
+		if err := ctrl.ControlProcess(ctx, dep, action); err != nil {
+			return nil, "", err
+		}
+		updated, _ := CheckDeploymentWithController(ctx, st, client, ctrl, dep)
+		return updated, "", nil
 	case "systemd":
 		out, err = svcmgr.Control(client, dep, action)
 		if err != nil {
@@ -271,7 +366,7 @@ func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, actio
 			if composeFile == "" {
 				composeFile = "docker-compose.yml"
 			}
-			workDir := strings.TrimRight(dep.RemoteDir, "/") + "/current"
+			workDir := strings.TrimRight(depDir, "/") + "/current"
 			if action == "start" {
 				cmd = fmt.Sprintf("cd %s && docker compose -p %s -f %s up -d", sshkit.ShellQuote(workDir), sshkit.ShellQuote(cname), sshkit.ShellQuote(composeFile))
 			} else {
@@ -280,7 +375,7 @@ func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, actio
 		} else {
 			cmd = fmt.Sprintf("docker %s %s", action, sshkit.ShellQuote(cname))
 		}
-		out, err = client.RunSudo(cmd)
+		out, err = runDockerOnTarget(client, cmd)
 		if err != nil {
 			return nil, out, fmt.Errorf("执行 Docker %s 失败: %w (%s)", action, err, strings.TrimSpace(out))
 		}
@@ -304,10 +399,14 @@ func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, actio
 			return nil, "", fmt.Errorf("未配置存量服务的 %s 命令", action)
 		}
 		full := cmd
-		if dep.RemoteDir != "" {
-			full = fmt.Sprintf("cd %s 2>/dev/null || true\n%s", sshkit.ShellQuote(dep.RemoteDir), cmd)
+		if depDir != "" {
+			full = fmt.Sprintf("cd %s 2>/dev/null || true\n%s", sshkit.ShellQuote(depDir), cmd)
 		}
-		out, err = client.RunSudo(full)
+		if client.IsLocal() && (depDir == "" || sshkit.IsLocalPathUserWritable(depDir)) {
+			out, err = client.Run(full)
+		} else {
+			out, err = client.RunSudo(full)
+		}
 		if err != nil {
 			return nil, out, fmt.Errorf("执行存量 %s 命令失败: %w (%s)", action, err, strings.TrimSpace(out))
 		}
@@ -321,7 +420,7 @@ func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, actio
 	}
 
 	time.Sleep(600 * time.Millisecond)
-	updated, _ := CheckDeploymentWithClient(st, client, dep)
+	updated, _ := CheckDeploymentWithController(ctx, st, client, ctrl, dep)
 	return updated, out, nil
 }
 
@@ -330,7 +429,7 @@ type InspectSummary struct {
 	Deployments []store.Deployment `json:"deployments"`
 }
 
-// InspectAll probes all hosts and checks all deployments concurrently.
+// InspectAll probes all hosts and checks all deployments (including __local__) concurrently.
 func InspectAll(ctx context.Context, st *store.Store) (*InspectSummary, error) {
 	hosts, err := st.ListHosts()
 	if err != nil {
@@ -348,6 +447,24 @@ func InspectAll(ctx context.Context, st *store.Store) (*InspectSummary, error) {
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 6)
+
+	if localDeps := depsByHost[store.LocalHostID]; len(localDeps) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			lc := sshkit.NewLocalClient(st.LocalHost())
+			ctrl := GetLocalProcessController()
+			for i := range localDeps {
+				if ctx.Err() != nil {
+					return
+				}
+				_, _ = CheckDeploymentWithController(ctx, st, lc, ctrl, &localDeps[i])
+			}
+		}()
+	}
+
 	for _, h := range hosts {
 		h := h
 		wg.Add(1)
