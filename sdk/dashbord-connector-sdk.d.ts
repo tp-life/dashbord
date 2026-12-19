@@ -212,6 +212,106 @@ export interface PluginCapabilityCallOptions {
   signal?: AbortSignal
 }
 
+export interface BuiltinCollectQuickSaveInput {
+  kind?: 'link' | 'text' | 'video' | 'audio' | 'file'
+  title?: string
+  url?: string
+  content?: string
+  content_html?: string
+  note?: string
+  source?: string
+  source_label?: string
+  meta?: Record<string, unknown>
+  file_sha256?: string
+  pinned?: boolean
+  tags?: string[]
+  tag_ids?: string[]
+  /** Collect an RSS article (deterministic cross-device sync source + body snapshot) or passage (`excerpt`). */
+  rss_article_id?: string
+  excerpt?: string
+  /** Capture & persist readable HTML snapshot (or supply pre-extracted `snapshot_html` / `extracted_html` / `page_html`). */
+  snapshot?: boolean
+  snapshot_html?: string
+  extracted_html?: string
+  page_html?: string
+  fetch_meta?: boolean
+  allow_dup?: boolean
+  remove_later?: boolean
+}
+
+export interface BuiltinCollectQuickSaveResult {
+  item: Record<string, unknown> & { id: string; title: string; has_snapshot?: boolean }
+  existed: boolean
+  duplicates?: Record<string, unknown>[]
+  snapshot_error?: string
+}
+
+export interface BuiltinCollectLookupInput {
+  sources?: string[]
+  rss_article_ids?: string[]
+  url?: string
+}
+
+export interface BuiltinCollectLookupResult {
+  found: Record<string, string>
+  rss_found?: Record<string, string>
+  url_items?: Record<string, unknown>[]
+}
+
+export interface BuiltinNoteCreateInput {
+  id?: string
+  parent_id?: string
+  title: string
+  markdown?: string
+  html?: string
+  source_url?: string
+  overwrite?: boolean
+  source?: string
+}
+
+export interface BuiltinNoteAppendInput {
+  note_id: string
+  markdown?: string
+  html?: string
+  source_url?: string
+}
+
+export interface BuiltinNoteDailyAppendInput {
+  /** YYYY-MM-DD in local time; defaults to server local today. */
+  date?: string
+  /** HH:MM in local time; defaults to server local now. */
+  time?: string
+  title?: string
+  url?: string
+  site?: string
+  quote?: string
+  quote_html?: string
+  note?: string
+  markdown?: string
+}
+
+export interface BuiltinNoteDailyAppendResult {
+  date: string
+  exists: boolean
+  note_id: string
+  title: string
+  folder_title: string
+}
+
+export interface BuiltinRSSArticleMarkdownInput {
+  article_id: string
+  version?: 'original' | 'translation' | 'rewrite'
+}
+
+export interface BuiltinRSSArticleMarkdownResult {
+  id: string
+  title: string
+  url: string
+  feed_title: string
+  version: string
+  markdown: string
+}
+
 export interface PluginCapabilitiesApi {
   /** Exports a capability (`<plugin_id>.<action>.v<N>`) declared under `provides.capabilities` in manifest.json. */
   provide<Req = unknown, Res = unknown>(

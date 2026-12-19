@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"dashbord/internal/broker"
 	"dashbord/internal/module"
 )
 
-// RegisterCapabilities publishes RSS's readability & HTML-to-Markdown capabilities (`rss.extract_page.v1`,
-// `rss.extract_html.v1`, `rss.html_to_markdown.v1`, `rss.sanitize_html.v1`, `rss.http_client.v1`) and
-// reader extension slots (`rss.article.actions`, `rss.article.inspector`).
+// RegisterCapabilities publishes RSS's readability, HTML-to-Markdown, and article Markdown export
+// capabilities (`rss.extract_page.v1`, `rss.extract_html.v1`, `rss.html_to_markdown.v1`,
+// `rss.sanitize_html.v1`, `rss.article_markdown.v1`, `rss.http_client.v1`) and reader extension
+// slots (`rss.article.actions`, `rss.article.inspector`).
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
@@ -21,7 +23,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		ID:          "rss.article.actions",
 		Title:       "阅读器文章顶栏动作槽",
 		Kind:        "action",
-		Description: "在文章阅读器顶部工具栏注入跨模块动作（如速记摘录抽屉、收藏快照或自定义插件动作）",
+		Description: "在文章阅读器顶部工具栏注入跨模块或自定义插件动作",
 	})
 	b.RegisterSlot("rss", module.SlotSpec{
 		ID:          "rss.article.inspector",
@@ -139,6 +141,40 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				return nil, errors.New("invalid PageExtractRequest")
 			}
 			return m.SanitizeHTML(req.HTML, req.URL), nil
+		},
+	)
+
+	_ = b.ProvideWithLocal(
+		"rss",
+		module.CapabilitySpec{
+			ID:              "rss.article_markdown.v1",
+			Title:           "导出阅读文章完整 Markdown",
+			Description:     "按文章 ID 与指定版本（原文/译文/改写或视频 AI 章节摘要）导出带来源链接头的完整高质量 Markdown",
+			Effect:          "read",
+			Visibility:      "public",
+			PermissionLabel: "按 ID 读取订阅文章并转换为完整 Markdown",
+		},
+		func(ctx context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+			var req broker.RSSArticleMarkdownRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			aid := strings.TrimSpace(req.ArticleID)
+			if aid == "" {
+				return nil, errors.New("缺少 article_id")
+			}
+			return m.markdown(ctx, aid, strings.TrimSpace(req.Version))
+		},
+		func(ctx context.Context, _ broker.Caller, arg any) (any, error) {
+			req, ok := arg.(broker.RSSArticleMarkdownRequest)
+			if !ok {
+				return nil, errors.New("invalid RSSArticleMarkdownRequest")
+			}
+			aid := strings.TrimSpace(req.ArticleID)
+			if aid == "" {
+				return nil, errors.New("缺少 article_id")
+			}
+			return m.markdown(ctx, aid, strings.TrimSpace(req.Version))
 		},
 	)
 

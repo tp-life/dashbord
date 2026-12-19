@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"dashbord/internal/module"
 	"dashbord/internal/sshkit"
@@ -18,13 +19,45 @@ type NoteCreateRequest struct {
 	ParentID  string `json:"parent_id,omitempty"`
 	Title     string `json:"title"`
 	Markdown  string `json:"markdown"`
+	HTML      string `json:"html,omitempty"`
+	SourceURL string `json:"source_url,omitempty"`
 	Overwrite bool   `json:"overwrite,omitempty"`
 	Source    string `json:"source,omitempty"`
 }
 
 type NoteAppendRequest struct {
-	NoteID   string `json:"note_id"`
-	Markdown string `json:"markdown"`
+	NoteID    string `json:"note_id"`
+	Markdown  string `json:"markdown"`
+	HTML      string `json:"html,omitempty"`
+	SourceURL string `json:"source_url,omitempty"`
+}
+
+type NoteAppendResult struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	ParentID  string    `json:"parent_id"`
+	Locked    bool      `json:"locked"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type NoteDailyAppendRequest struct {
+	Date      string `json:"date,omitempty"`
+	Time      string `json:"time,omitempty"`
+	Title     string `json:"title,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Site      string `json:"site,omitempty"`
+	Quote     string `json:"quote,omitempty"`
+	QuoteHTML string `json:"quote_html,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Markdown  string `json:"markdown,omitempty"`
+}
+
+type NoteDailyAppendResult struct {
+	Date        string `json:"date"`
+	Exists      bool   `json:"exists"`
+	NoteID      string `json:"note_id"`
+	Title       string `json:"title"`
+	FolderTitle string `json:"folder_title"`
 }
 
 type NoteSearchRequest struct {
@@ -36,6 +69,39 @@ type NoteSearchItem struct {
 	Title    string `json:"title"`
 	ParentID string `json:"parent_id"`
 	Locked   bool   `json:"locked"`
+}
+
+type CollectQuickSaveRequest struct {
+	store.CollectItemInput
+	RSSArticleID  string `json:"rss_article_id,omitempty"`
+	Excerpt       string `json:"excerpt,omitempty"`
+	Snapshot      bool   `json:"snapshot,omitempty"`
+	SnapshotHTML  string `json:"snapshot_html,omitempty"`
+	ExtractedHTML string `json:"extracted_html,omitempty"`
+	PageHTML      string `json:"page_html,omitempty"`
+	ContentHTML   string `json:"content_html,omitempty"`
+	FetchMeta     bool   `json:"fetch_meta,omitempty"`
+	AllowDup      bool   `json:"allow_dup,omitempty"`
+	RemoveLater   bool   `json:"remove_later,omitempty"`
+}
+
+type CollectQuickSaveResult struct {
+	Item          *store.CollectItem  `json:"item"`
+	Existed       bool                `json:"existed"`
+	Duplicates    []store.CollectItem `json:"duplicates,omitempty"`
+	SnapshotError string              `json:"snapshot_error,omitempty"`
+}
+
+type CollectLookupRequest struct {
+	Sources       []string `json:"sources,omitempty"`
+	RSSArticleIDs []string `json:"rss_article_ids,omitempty"`
+	URL           string   `json:"url,omitempty"`
+}
+
+type CollectLookupResult struct {
+	Found    map[string]string   `json:"found"`
+	RSSFound map[string]string   `json:"rss_found,omitempty"`
+	URLItems []store.CollectItem `json:"url_items,omitempty"`
 }
 
 type CollectCardRequest struct {
@@ -64,6 +130,11 @@ type CollectLocalFileResult struct {
 type PageExtractRequest struct {
 	URL  string `json:"url"`
 	HTML string `json:"html,omitempty"`
+}
+
+type RSSArticleMarkdownRequest struct {
+	ArticleID string `json:"article_id"`
+	Version   string `json:"version,omitempty"`
 }
 
 type WarningSummaryResult struct {

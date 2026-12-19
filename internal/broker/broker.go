@@ -414,9 +414,9 @@ func (b *Broker) ListCapabilities() []CapabilityStatus {
 
 type SlotTopologyItem struct {
 	module.SlotSpec
-	OwnerID       string               `json:"owner_id"`
-	OwnerAvailable bool                `json:"owner_available"`
-	Contributions []RegisteredSlotItem `json:"contributions"`
+	OwnerID        string               `json:"owner_id"`
+	OwnerAvailable bool                 `json:"owner_available"`
+	Contributions  []RegisteredSlotItem `json:"contributions"`
 }
 
 func (b *Broker) ListSlotTopology() []SlotTopologyItem {
@@ -529,7 +529,8 @@ func (b *Broker) handleHTTPBrokerCall(w http.ResponseWriter, r *http.Request) {
 		Input      json.RawMessage `json:"input"`
 		TimeoutMs  int             `json:"timeout_ms,omitempty"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&body); err != nil {
+	const maxBrokerHTTPBody = 14 << 20
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBrokerHTTPBody)).Decode(&body); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("invalid broker request payload"))
 		return
 	}
