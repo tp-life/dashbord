@@ -1,7 +1,33 @@
 import { api, wsUrl } from '../api'
+import { getShellMediaApi, getShellMediaSnapshot, subscribeShellMedia, type MediaTrack } from '../shell/audio'
+import { hostConfirm, hostOpenPluginDrawer, hostToast } from '../shell/hostUI'
+import { shellBroker } from '../shell/broker'
 import { openLink } from '../shell/live'
 import { clearRuntime, getPluginsState, isConnector, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
-import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, StorageChange } from './types'
+import type {
+  CleanupFn,
+  ConnectorChannel,
+  ConnectorRuntimeInfo,
+  ConnectorStatusInfo,
+  DashbordPluginContext,
+  DashbordPluginModule,
+  FetchInit,
+  FetchResult,
+  NetFetchInit,
+  PluginActionSlotContribution,
+  PluginBlobMeta,
+  PluginCapabilityCallOptions,
+  PluginCardSlotContribution,
+  PluginCollection,
+  PluginInfo,
+  PluginMediaTrack,
+  PluginRecord,
+  PluginRecordChangeEvent,
+  PluginRecordPatchOptions,
+  PluginRecordPutOptions,
+  PluginRecordQuery,
+  StorageChange,
+} from './types'
 
 /*
  * Plugin runtime (docs/plans/Dashbord 插件系统架构设计方案.md §6.1–6.4).
@@ -26,6 +52,7 @@ interface Active {
 
 const active = new Map<string, Active>()
 const storageListeners = new Map<string, Set<(ev: StorageChange) => void>>()
+const collectionListeners = new Map<string, Set<{ collection: string; cb: (ev: PluginRecordChangeEvent) => void }>>()
 const hostListeners = new Map<string, Set<{ type: string; cb: (p: unknown) => void }>>()
 const themeListeners = new Set<(t: 'light' | 'dark') => void>()
 
@@ -120,9 +147,6 @@ export function dispatchLive(m: PluginLiveMessage) {
     const pc = m.plugin || {}
     if (pc.origin && pc.origin === TAB_ID) return
     const ev: StorageChange = { keys: pc.keys || [], source: pc.source === 'sync' ? 'sync' : 'local' }
-    // A sync pull can disable or revoke storage for a plugin in the same batch that changed its
-    // data: wait for the refreshed plugin list (and the reconcile it triggers), then only notify
-    // plugins that are still enabled, active and allowed to read storage.
     void pluginsSettled().then(() => {
       const { plugins, runtime } = getPluginsState()
       const targets = pc.id ? [pc.id] : [...storageListeners.keys()]
@@ -134,6 +158,29 @@ export function dispatchLive(m: PluginLiveMessage) {
             cb(ev)
           } catch (e) {
             console.error(`[plugin ${id}] storage.onChange`, e)
+          }
+        })
+      }
+    })
+    return
+  }
+  if (m.type === 'module_data.changed') {
+    const pc = m.plugin || {}
+    if (pc.origin && pc.origin === TAB_ID) return
+    const keys = pc.keys || []
+    const src: 'local' | 'sync' = pc.source === 'sync' ? 'sync' : 'local'
+    void pluginsSettled().then(() => {
+      const { plugins, runtime } = getPluginsState()
+      const targets = pc.id ? [pc.id] : [...collectionListeners.keys()]
+      for (const id of targets) {
+        const p = plugins.find((x) => x.id === id)
+        if (!p?.enabled || runtime[id]?.status !== 'active' || !p.granted_perms.includes('collections')) continue
+        collectionListeners.get(id)?.forEach((sub) => {
+          if (keys.length > 0 && !keys.some((k) => k === sub.collection || k.startsWith(`${sub.collection}/`))) return
+          try {
+            sub.cb({ collection: sub.collection, keys, source: src })
+          } catch (e) {
+            console.error(`[plugin ${id}] db.collection(${sub.collection}).onChange`, e)
           }
         })
       }
@@ -337,6 +384,138 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     registerCommands: (items) => updateRuntime(pid, (r) => ({ ...r, commands: items.slice(0, 50) })),
     setRightDockBadge: (badge) => updateRuntime(pid, (r) => ({ ...r, dockBadge: badge })),
 
+    ui: {
+      confirm: (opts) => hostConfirm(opts),
+      openDrawer: (opts) =>
+        track(
+          hostOpenPluginDrawer(p, {
+            title: opts.title,
+            subtitle: opts.subtitle,
+            width: opts.width,
+            onClose: opts.onClose,
+            mount: opts.mount as MountFn<{ close: () => void }>,
+          }),
+        ),
+      toast: (opts) => {
+        if (typeof opts === 'string') {
+          hostToast(opts)
+          return
+        }
+        hostToast({
+          message: opts.message,
+          tone: opts.tone,
+          link: opts.tab || opts.ref ? { module: pid, tab: opts.tab, ref: opts.ref } : undefined,
+          actionLabel: opts.actionLabel,
+          duration: opts.duration,
+        })
+      },
+    },
+
+    media: (() => {
+      const toMediaTrack = (item: PluginMediaTrack): MediaTrack => ({
+        id: `${pid}:${item.id}`,
+        src: item.src,
+        synthPreset: item.synthPreset,
+        title: item.title,
+        subtitle: item.subtitle || p.name,
+        author: item.author || p.author,
+        image: item.image,
+        articleUrl: item.articleUrl,
+        sourceLink: item.tab || item.ref ? { module: pid, tab: item.tab, ref: item.ref } : p.manifest.contributes?.page ? { module: pid } : undefined,
+        rememberPosition: item.rememberPosition,
+      })
+      let cleanPluginAmbient: CleanupFn | null = null
+      return {
+        playMain: (item, opts) => getShellMediaApi()?.playMain(toMediaTrack(item), opts),
+        toggleMain: () => getShellMediaApi()?.toggle(),
+        pauseMain: () => getShellMediaApi()?.pause(),
+        closeMain: () => getShellMediaApi()?.close(),
+        playAmbient: (item) => {
+          const adapted = toMediaTrack(item)
+          getShellMediaApi()?.playAmbient(adapted)
+          cleanPluginAmbient?.()
+          cleanPluginAmbient = track(() => {
+            if (getShellMediaSnapshot().ambientTrack?.id === adapted.id) {
+              getShellMediaApi()?.stopAmbient()
+            }
+          })
+        },
+        toggleAmbient: () => getShellMediaApi()?.toggleAmbient(),
+        stopAmbient: () => getShellMediaApi()?.stopAmbient(),
+        setAmbientVolume: (v) => getShellMediaApi()?.setAmbientVolume(v),
+        setAutoDuck: (enabled) => getShellMediaApi()?.setAutoDuck(enabled),
+        playSfx: (input) => getShellMediaApi()?.playSfx(input),
+        getState: () => getShellMediaSnapshot(),
+        onChange: (cb) => track(subscribeShellMedia(() => cb(getShellMediaSnapshot()))),
+      }
+    })(),
+
+    capabilities: {
+      provide: <Req = unknown, Res = unknown>(
+        capabilityId: string,
+        handler: (input: Req, meta: { callerId: string; signal: AbortSignal }) => Promise<Res> | Res,
+      ): CleanupFn => {
+        const declared = (p.manifest.provides?.capabilities || []).find((c) => c.id === capabilityId)
+        if (!capabilityId.startsWith(`${pid}.`)) {
+          console.warn(`[plugin ${pid}] capabilities.provide: 能力 ID ${capabilityId} 必须以 ${pid}. 开头`)
+        }
+        return track(
+          shellBroker.provide(
+            pid,
+            {
+              id: capabilityId,
+              title: declared?.title || capabilityId,
+              description: declared?.description,
+              effect: declared?.effect === 'write' ? 'write' : 'read',
+            },
+            (input, meta) => handler(input as Req, meta),
+          ),
+        )
+      },
+      isAvailable: (capabilityId: string) => shellBroker.isAvailable(capabilityId),
+      onAvailabilityChange: (capabilityId: string, cb: (available: boolean) => void) =>
+        track(shellBroker.onAvailabilityChange(capabilityId, cb)),
+      call: <Res = unknown, Req = unknown>(
+        capabilityId: string,
+        input?: Req,
+        opts?: PluginCapabilityCallOptions,
+      ): Promise<Res> =>
+        shellBroker.call<Res, Req>(capabilityId, input, {
+          callerId: pid,
+          pluginEndpointBase: base,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+        }),
+    },
+
+    slots: {
+      contributeAction: <TPayload = Record<string, unknown>>(item: PluginActionSlotContribution<TPayload>): CleanupFn =>
+        track(
+          shellBroker.contributeAction<TPayload>({
+            id: item.id,
+            contributorId: pid,
+            target: item.target,
+            label: item.label,
+            title: item.title,
+            icon: item.icon,
+            when: item.when,
+            run: item.run,
+          }),
+        ),
+      contributeCard: <TPayload = Record<string, unknown>>(item: PluginCardSlotContribution<TPayload>): CleanupFn =>
+        track(
+          shellBroker.contributeCard<TPayload>({
+            id: item.id,
+            contributorId: pid,
+            target: item.target,
+            title: item.title,
+            pluginId: pid,
+            when: item.when,
+            mount: item.mount as unknown as MountFn,
+          }),
+        ),
+    },
+
     getTheme: currentTheme,
     onThemeChange: (cb) => {
       watchTheme()
@@ -363,6 +542,104 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
       },
       keys: async () => (await host<{ items: { key: string }[] }>(base, '/kv')).items.map((i) => i.key),
       onChange: (cb) => track(addTo(storageListeners, pid, cb)),
+    },
+
+    db: {
+      collection: <T = Record<string, unknown>>(name: string): PluginCollection<T> => {
+        const col = encodeURIComponent(name)
+        return {
+          get: async (id: string) => {
+            const r = await host<{ exists: boolean; record: PluginRecord<T> | null }>(base, `/db/${col}/${encodeURIComponent(id)}`)
+            return r.exists ? r.record : null
+          },
+          put: async (id: string, data: T, opts?: PluginRecordPutOptions) =>
+            (
+              await host<{ record: PluginRecord<T> }>(
+                base,
+                `/db/${col}/${encodeURIComponent(id)}`,
+                json('PUT', {
+                  data,
+                  secrets: opts?.secrets,
+                  idx_str_1: opts?.idxStr1,
+                  idx_str_2: opts?.idxStr2,
+                  idx_num_1: opts?.idxNum1,
+                  search_text: opts?.searchText,
+                  local_only: !!opts?.localOnly,
+                }),
+              )
+            ).record,
+          patch: async (id: string, partial: Partial<T>, opts?: PluginRecordPatchOptions) =>
+            (
+              await host<{ record: PluginRecord<T> }>(
+                base,
+                `/db/${col}/${encodeURIComponent(id)}`,
+                json('PATCH', {
+                  patch: partial,
+                  secrets: opts?.secrets,
+                  clear_secrets: opts?.clearSecrets,
+                  idx_str_1: opts?.idxStr1,
+                  idx_str_2: opts?.idxStr2,
+                  idx_num_1: opts?.idxNum1,
+                  search_text: opts?.searchText,
+                }),
+              )
+            ).record,
+          delete: async (id: string) =>
+            (await host<{ deleted: boolean }>(base, `/db/${col}/${encodeURIComponent(id)}`, json('DELETE'))).deleted,
+          query: async (filter?: PluginRecordQuery) => {
+            const qs = new URLSearchParams()
+            if (filter?.idxStr1) qs.set('idx_str_1', filter.idxStr1)
+            if (filter?.idxStr2) qs.set('idx_str_2', filter.idxStr2)
+            if (filter?.num1Min !== undefined) qs.set('num_1_min', String(filter.num1Min))
+            if (filter?.num1Max !== undefined) qs.set('num_1_max', String(filter.num1Max))
+            if (filter?.q) qs.set('q', filter.q)
+            if (filter?.orderBy) qs.set('order_by', filter.orderBy)
+            if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+            if (filter?.offset !== undefined) qs.set('offset', String(filter.offset))
+            const qStr = qs.toString()
+            return host<{ items: PluginRecord<T>[]; total: number }>(base, `/db/${col}${qStr ? `?${qStr}` : ''}`)
+          },
+          onChange: (cb: (ev: PluginRecordChangeEvent) => void) =>
+            track(addTo(collectionListeners, pid, { collection: name, cb })),
+        }
+      },
+    },
+
+    blobs: {
+      put: async (data: Blob | ArrayBuffer | Uint8Array | string, opts?: { mime?: string; sync?: boolean }): Promise<PluginBlobMeta> => {
+        const mime = opts?.mime || (data instanceof Blob && data.type ? data.type : 'application/octet-stream')
+        const syncParam = opts?.sync === false ? '0' : '1'
+        const body: BodyInit = typeof data === 'string' || data instanceof Blob ? data : (data as unknown as BodyInit)
+        const res = await fetch(`${base}/blobs?sync=${syncParam}`, {
+          method: 'POST',
+          headers: { 'X-Dashbord-Tab': TAB_ID, 'Content-Type': mime },
+          body,
+          credentials: 'same-origin',
+        })
+        const parsed = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(parsed?.error || `HTTP ${res.status}`)
+        return parsed.blob as PluginBlobMeta
+      },
+      get: async (sha256: string): Promise<Response> => {
+        const res = await fetch(`${base}/blobs/${encodeURIComponent(sha256)}`, {
+          headers: { 'X-Dashbord-Tab': TAB_ID },
+          credentials: 'same-origin',
+        })
+        if (!res.ok) throw new Error(`Blob HTTP ${res.status}`)
+        return res
+      },
+      url: (sha256: string): string => `${base}/blobs/${encodeURIComponent(sha256)}`,
+      has: async (sha256: string, opts?: { checkRemote?: boolean }): Promise<boolean> => {
+        const res = await fetch(`${base}/blobs/${encodeURIComponent(sha256)}${opts?.checkRemote ? '?remote=1' : ''}`, {
+          method: 'HEAD',
+          headers: { 'X-Dashbord-Tab': TAB_ID },
+          credentials: 'same-origin',
+        })
+        return res.ok
+      },
+      delete: async (sha256: string): Promise<void> => {
+        await host(base, `/blobs/${encodeURIComponent(sha256)}`, json('DELETE'))
+      },
     },
 
     net: {
@@ -428,9 +705,8 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     }
   }
   if (conn) {
-    // External connectors keep their data and configuration in the external program: no host KV,
-    // no declarative settings, no projected calendar items. storage is an in-memory
-    // stand-in so code shared with a plugin build does not crash; it warns once.
+    // External connectors keep their KV in the external program: storage is an in-memory stand-in
+    // so code shared with a plugin build does not crash; declarative settings proxy via settings_path.
     let warned = false
     const warn = () => {
       if (!warned) console.warn(`[connector ${pid}] ctx.storage 仅在内存中保存（外部连接器的数据应保存在外部程序里）`)
@@ -443,7 +719,12 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
       keys: async () => [...memStore.keys()],
       onChange: () => () => {},
     }
-    ctx.getSettings = async <T,>() => ({}) as T
+    ctx.getSettings = async <T,>() => {
+      if (p.connector?.settings_path && (p.manifest?.settings_schema?.length || 0) > 0) {
+        return (await api<{ values: T }>(`/api/connectors/dynamic/${encodeURIComponent(pid)}/settings`)).values
+      }
+      return ({}) as T
+    }
     ctx.schedule = { ...ctx.schedule, upsertExternalItem: unsupported('日程外部项'), deleteExternalItem: unsupported('日程外部项') }
     ctx.connector = makeConnectorChannel(pid, track)
   }
@@ -479,6 +760,7 @@ async function deactivate(id: string) {
   })
   a.disposers.clear()
   storageListeners.delete(id)
+  collectionListeners.delete(id)
   hostListeners.delete(id)
   setPluginContext(id, null)
   document.head.querySelectorAll<HTMLLinkElement>('link[data-plugin-id]').forEach((l) => l.dataset.pluginId === id && l.remove())
@@ -501,34 +783,77 @@ function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
   })
 }
 
-async function activate(p: PluginInfo) {
-  const a: Active = { sig: signature(p), disposers: new Set() }
-  active.set(p.id, a)
-  clearRuntime(p.id, { status: 'loading' })
-  try {
-    const url = assetURL(p, p.manifest.entry) + (p.source === 'dev' || isConnector(p) ? '' : `?v=${p.reload_nonce || 0}`)
-    const mod = (await withTimeout(import(/* @vite-ignore */ url), ACTIVATE_TIMEOUT, '加载超时（10 秒）')) as DashbordPluginModule
-    if (active.get(p.id) !== a) return // superseded while loading
-    if (typeof mod?.activate !== 'function') throw new Error('入口模块没有导出 activate(ctx)')
-    a.mod = mod
-    const ctx = makeContext(p, a)
-    setPluginContext(p.id, ctx)
-    a.cleanup = await withTimeout(Promise.resolve(mod.activate(ctx)), ACTIVATE_TIMEOUT, 'activate() 超时（10 秒）')
-    if (active.get(p.id) !== a) {
-      if (typeof a.cleanup === 'function') a.cleanup()
-      return
-    }
-    updateRuntime(p.id, (r) => ({ ...r, status: 'active', error: undefined }))
-  } catch (e: any) {
-    console.error(`[plugin ${p.id}] activate`, e)
-    if (active.get(p.id) === a) updateRuntime(p.id, (r) => ({ ...r, status: 'error', error: e?.message || String(e) }))
+const activating = new Map<string, Promise<void>>()
+
+function isLazyManifest(p: PluginInfo): boolean {
+  const mf = p.manifest
+  if (!mf || mf.manifest_version < 2) return false
+  const evs = mf.activation_events || []
+  if (evs.length === 0) return false
+  return !evs.includes('onStartupFinished') && !evs.includes('*')
+}
+
+function matchesActivationEvent(p: PluginInfo, event: string): boolean {
+  const evs = p.manifest?.activation_events || []
+  if (evs.includes(event) || evs.includes('*')) return true
+  if (event.startsWith('onCapability:') && (p.manifest?.provides?.capabilities || []).some((c) => `onCapability:${c.id}` === event)) {
+    return true
   }
+  if (event.startsWith('onSlot:') && (p.manifest?.contributes?.slots || []).some((s) => `onSlot:${s.target}` === event)) {
+    return true
+  }
+  return false
+}
+
+async function activate(p: PluginInfo, reason = 'onStartupFinished') {
+  if (active.has(p.id)) return
+  const existing = activating.get(p.id)
+  if (existing) return existing
+
+  const job = (async () => {
+    const a: Active = { sig: signature(p), disposers: new Set() }
+    active.set(p.id, a)
+    clearRuntime(p.id, { status: 'loading', activatedBy: reason })
+    try {
+      const url = assetURL(p, p.manifest.entry) + (p.source === 'dev' || isConnector(p) ? '' : `?v=${p.reload_nonce || 0}`)
+      const mod = (await withTimeout(import(/* @vite-ignore */ url), ACTIVATE_TIMEOUT, '加载超时（10 秒）')) as DashbordPluginModule
+      if (active.get(p.id) !== a) return // superseded while loading
+      if (typeof mod?.activate !== 'function') throw new Error('入口模块没有导出 activate(ctx)')
+      a.mod = mod
+      const ctx = makeContext(p, a)
+      setPluginContext(p.id, ctx)
+      a.cleanup = await withTimeout(Promise.resolve(mod.activate(ctx)), ACTIVATE_TIMEOUT, 'activate() 超时（10 秒）')
+      if (active.get(p.id) !== a) {
+        if (typeof a.cleanup === 'function') a.cleanup()
+        return
+      }
+      updateRuntime(p.id, (r) => ({ ...r, status: 'active', activatedBy: reason, error: undefined }))
+    } catch (e: any) {
+      console.error(`[plugin ${p.id}] activate`, e)
+      if (active.get(p.id) === a) updateRuntime(p.id, (r) => ({ ...r, status: 'error', activatedBy: reason, error: e?.message || String(e) }))
+    }
+  })().finally(() => {
+    activating.delete(p.id)
+  })
+
+  activating.set(p.id, job)
+  return job
+}
+
+/** Wakes a Manifest v2 lazy plugin on demand (`onPage:*`, `onWidget:*`, `onRightDock`, `onSlot:*`, `onCapability:*`). */
+export async function ensurePluginActivated(id: string, reason = 'onDemand'): Promise<void> {
+  if (SAFE_MODE || active.has(id)) return
+  const pending = activating.get(id)
+  if (pending) return pending
+  const p = getPluginsState().plugins.find((x) => x.id === id)
+  if (!p || !shouldRun(p)) return
+  await activate(p, reason)
 }
 
 let syncing = false
 let again = false
 
-/** Brings the running set in line with the plugin list (parallel, isolated). */
+/** Brings the running set in line with the plugin list (parallel, isolated; lazy v2 plugins stay Registered until triggered). */
 async function reconcile() {
   if (syncing) {
     again = true
@@ -538,12 +863,29 @@ async function reconcile() {
   try {
     do {
       again = false
-      const { plugins, loaded } = getPluginsState()
+      const { plugins, loaded, runtime } = getPluginsState()
       if (!loaded || SAFE_MODE) break
       const want = new Map(plugins.filter(shouldRun).map((p) => [p.id, p]))
       const stops = [...active.keys()].filter((id) => !want.has(id) || active.get(id)!.sig !== signature(want.get(id)!))
       await Promise.allSettled(stops.map(deactivate))
-      await Promise.allSettled([...want.values()].filter((p) => !active.has(p.id)).map(activate))
+      // Clear stale 'registered' state for disabled/removed plugins
+      for (const id of Object.keys(runtime)) {
+        if (!want.has(id) && runtime[id]?.status === 'registered') {
+          clearRuntime(id)
+        }
+      }
+      const eager: PluginInfo[] = []
+      for (const p of want.values()) {
+        if (active.has(p.id)) continue
+        if (isLazyManifest(p)) {
+          if (runtime[p.id]?.status !== 'registered') {
+            clearRuntime(p.id, { status: 'registered' })
+          }
+        } else {
+          eager.push(p)
+        }
+      }
+      await Promise.allSettled(eager.map((p) => activate(p, 'onStartupFinished')))
     } while (again)
   } finally {
     syncing = false
@@ -558,6 +900,22 @@ export function startPluginRuntime() {
   started = true
   requestLeadership()
   watchTheme()
+  shellBroker.setLazyWakeHooks({
+    onCapability: async (capId) => {
+      const ev = `onCapability:${capId}`
+      const candidates = getPluginsState().plugins.filter((p) => shouldRun(p) && !active.has(p.id) && matchesActivationEvent(p, ev))
+      if (candidates.length > 0) {
+        await Promise.allSettled(candidates.map((p) => ensurePluginActivated(p.id, ev)))
+      }
+    },
+    onSlot: (slotId) => {
+      const ev = `onSlot:${slotId}`
+      const candidates = getPluginsState().plugins.filter((p) => shouldRun(p) && !active.has(p.id) && matchesActivationEvent(p, ev))
+      for (const p of candidates) {
+        void ensurePluginActivated(p.id, ev)
+      }
+    },
+  })
   let last = getPluginsState().plugins
   subscribePlugins(() => {
     const now = getPluginsState().plugins

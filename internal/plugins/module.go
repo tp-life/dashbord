@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"dashbord/internal/ai"
+	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
+	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -62,6 +64,8 @@ type Module struct {
 	ProxyResolver func(ctx context.Context) (string, error)
 	Notes         NotesAPI
 	AI            AIService
+	Broker        *broker.Broker
+	Blobs         *moduledata.Module
 
 	// GitHubBase / GitHubTransport / FetchTransport are overridden by tests.
 	GitHubBase      string
@@ -253,10 +257,10 @@ type permView struct {
 	Label string `json:"label"`
 }
 
-func permViews(perms []string) []permView {
+func (m *Module) permViews(perms []string) []permView {
 	out := make([]permView, 0, len(perms))
 	for _, p := range perms {
-		out = append(out, permView{ID: p, Label: PermLabels[p]})
+		out = append(out, permView{ID: p, Label: m.permLabel(p)})
 	}
 	return out
 }
@@ -271,7 +275,11 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	for _, p := range list {
 		out = append(out, m.view(p))
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"plugins": out, "perm_labels": PermLabels, "host_version": m.HostVersion})
+	var allPerms [][]string
+	for _, pv := range out {
+		allPerms = append(allPerms, pv.Manifest.Permissions, pv.GrantedPerms)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"plugins": out, "perm_labels": m.mergedPermLabels(allPerms...), "host_version": m.HostVersion})
 }
 
 // VisibleWidgets returns workbench block IDs of enabled, ready plugins (workspace layout).
@@ -356,6 +364,9 @@ func (m *Module) stage(data []byte, source, repo, ref, tag string) (*stagedInsta
 	if err := m.hostTooOld(mf); err != nil {
 		return fail(err)
 	}
+	if err := m.checkCompiledOnlyPerms(mf); err != nil {
+		return fail(err)
+	}
 	if cur, err := m.st.GetPlugin(mf.ID); err == nil && cur.Source == store.PluginSourceDev {
 		return fail(fmt.Errorf("插件 %s 已以本地开发模式链接，请先卸载开发链接再安装", mf.ID))
 	}
@@ -412,7 +423,7 @@ type Preview struct {
 
 func (m *Module) preview(s *stagedInstall) Preview {
 	p := Preview{
-		InstallToken: s.token, Manifest: s.manifest, Permissions: permViews(s.manifest.Permissions), Hosts: s.manifest.HostPermissions,
+		InstallToken: s.token, Manifest: s.manifest, Permissions: m.permViews(s.manifest.Permissions), Hosts: s.manifest.HostPermissions,
 		Source: s.source, Repo: s.repo, Ref: s.ref, ReleaseTag: s.releaseTag,
 	}
 	if w := m.hostVersionWarning(s.manifest); w != "" {
@@ -874,6 +885,9 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	purge := r.URL.Query().Get("purge_data") == "true" || r.URL.Query().Get("purge_data") == "1"
 	m.cancelTasks(p.ID, "插件已卸载")
+	if purge {
+		_ = m.st.PurgeModuleRecords(p.ID)
+	}
 	if err := m.st.DeletePlugin(p.ID, purge); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -955,7 +969,7 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if !present || v == nil { // null leaves the saved value (e.g. an emptied number field)
 			continue
 		}
-		nv, err := coerceSetting(f, v)
+		nv, err := CoerceSetting(f, v)
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, err)
 			return
@@ -979,7 +993,8 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"schema": mf.SettingsSchema, "values": vals, "secrets_set": set})
 }
 
-func coerceSetting(f SettingField, v any) (any, error) {
+// CoerceSetting validates and normalizes one declarative setting value against its SettingField schema.
+func CoerceSetting(f SettingField, v any) (any, error) {
 	switch f.Type {
 	case "number":
 		n, ok := v.(float64)
@@ -1089,6 +1104,50 @@ func (m *Module) handleStatic(w http.ResponseWriter, r *http.Request) {
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(v); err != nil {
 		return fmt.Errorf("请求格式错误: %w", err)
+	}
+	return nil
+}
+
+func (m *Module) resolveCapTitle(capID string) string {
+	if m.Broker == nil {
+		return ""
+	}
+	if sp, _, _, ok := m.Broker.LookupCapability(capID); ok {
+		return sp.Title
+	}
+	return ""
+}
+
+func (m *Module) permLabel(perm string) string {
+	return PermissionLabel(perm, m.resolveCapTitle)
+}
+
+func (m *Module) mergedPermLabels(extraPerms ...[]string) map[string]string {
+	out := make(map[string]string, len(PermLabels)+8)
+	for k, v := range PermLabels {
+		out[k] = v
+	}
+	for _, list := range extraPerms {
+		for _, p := range list {
+			if _, exists := out[p]; !exists {
+				out[p] = m.permLabel(p)
+			}
+		}
+	}
+	return out
+}
+
+func (m *Module) checkCompiledOnlyPerms(mf *Manifest) error {
+	if m.Broker == nil || mf == nil {
+		return nil
+	}
+	for _, p := range mf.Permissions {
+		if strings.HasPrefix(p, "cap:") {
+			capID := strings.TrimPrefix(p, "cap:")
+			if sp, _, _, ok := m.Broker.LookupCapability(capID); ok && sp.Visibility == "compiled_only" {
+				return fmt.Errorf("能力 %q 仅限宿主编译期内置模块调用，运行期扩展不可申请", capID)
+			}
+		}
 	}
 	return nil
 }

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { claimMediaPlayback, onOtherMediaPlay } from '../../../shell/mediaBus'
+import { claimMediaPlayback, onOtherMediaPlay, reportVoiceActive } from '../../../shell/mediaBus'
 import { aiApi } from '../../ai/api'
 import { rssApi } from '../api'
 import { detectLang, type Lang } from './text'
@@ -226,6 +226,7 @@ class Narrator {
   }
   private set(patch: Partial<NarratorState>) {
     this.st = { ...this.st, ...patch }
+    reportVoiceActive('listen', this.st.status === 'playing')
     for (const f of this.subs) f()
     this.updateMediaSession()
   }

@@ -3,7 +3,9 @@ package adapters_test
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -277,5 +279,202 @@ func TestConnectorsLayoutAndBackupRoundTrip(t *testing.T) {
 	}
 	if l, _ := devA.st.GetDynamicConnectorLocal("shelf"); l == nil || l.UINonce != 3 {
 		t.Fatal("snapshot rollback touched local state")
+	}
+}
+
+type fakeConnectorDataBridge struct {
+	mu     sync.Mutex
+	online bool
+	items  map[string]store.ConnectorSyncItem // "<connID>/<key>" -> item
+}
+
+func newFakeConnectorDataBridge(online bool) *fakeConnectorDataBridge {
+	return &fakeConnectorDataBridge{
+		online: online,
+		items:  map[string]store.ConnectorSyncItem{},
+	}
+}
+
+var _ store.ConnectorSyncBridge = (*fakeConnectorDataBridge)(nil)
+
+func (b *fakeConnectorDataBridge) setOnline(v bool) {
+	b.mu.Lock()
+	b.online = v
+	b.mu.Unlock()
+}
+
+func (b *fakeConnectorDataBridge) put(st *store.Store, it store.ConnectorSyncItem) {
+	b.mu.Lock()
+	canon, _, _ := store.NormalizeJSONDocument(it.Data)
+	it.Data = canon
+	b.items[it.ConnectorID+"/"+it.Key] = it
+	b.mu.Unlock()
+	if st != nil {
+		st.RecordSyncChange(store.SyncModConnectors, "connector_data", store.ConnectorDataSyncID(it.ConnectorID, it.Key), false)
+	}
+}
+
+func (b *fakeConnectorDataBridge) get(connID, key string) (store.ConnectorSyncItem, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	it, ok := b.items[connID+"/"+key]
+	return it, ok
+}
+
+func (b *fakeConnectorDataBridge) ExportAllConnectorData(_ context.Context, includeCredentials bool) ([]store.ConnectorSyncItem, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.online {
+		return nil, nil
+	}
+	out := make([]store.ConnectorSyncItem, 0, len(b.items))
+	for _, it := range b.items {
+		cp := it
+		if !includeCredentials {
+			cp.Secrets = nil
+			cp.SecretsRedacted = true
+		}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ConnectorID+"/"+out[i].Key < out[j].ConnectorID+"/"+out[j].Key })
+	return out, nil
+}
+
+func (b *fakeConnectorDataBridge) ExportConnectorDataByEntityID(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, error) {
+	all, err := b.ExportAllConnectorData(ctx, includeCredentials)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if store.ConnectorDataSyncID(all[i].ConnectorID, all[i].Key) == entityID {
+			cp := all[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (b *fakeConnectorDataBridge) ExportConnectorDataItem(_ context.Context, connectorID, key string, includeCredentials bool) (*store.ConnectorSyncItem, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.online {
+		return nil, false, nil
+	}
+	it, ok := b.items[connectorID+"/"+key]
+	if !ok {
+		return nil, true, nil
+	}
+	cp := it
+	if !includeCredentials {
+		cp.Secrets = nil
+		cp.SecretsRedacted = true
+	}
+	return &cp, true, nil
+}
+
+func (b *fakeConnectorDataBridge) ApplyConnectorDataItem(_ context.Context, item store.ConnectorSyncItem, deleted bool, _ string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.online {
+		return false, nil
+	}
+	mapKey := item.ConnectorID + "/" + item.Key
+	if deleted {
+		delete(b.items, mapKey)
+		return true, nil
+	}
+	prev := b.items[mapKey]
+	if item.SecretsRedacted {
+		item.Secrets = prev.Secrets
+		item.SecretsRedacted = false
+	}
+	b.items[mapKey] = item
+	return true, nil
+}
+
+func (b *fakeConnectorDataBridge) DeleteConnectorDataByEntityID(_ context.Context, entityID string, _ string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.online {
+		return false, nil
+	}
+	for k, it := range b.items {
+		if store.ConnectorDataSyncID(it.ConnectorID, it.Key) == entityID {
+			delete(b.items, k)
+			return true, nil
+		}
+	}
+	return true, nil
+}
+
+func (b *fakeConnectorDataBridge) RestoreConnectorDataItems(_ context.Context, connectorID string, items []store.ConnectorSyncItem) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.online {
+		return 0, nil
+	}
+	for _, it := range items {
+		b.items[connectorID+"/"+it.Key] = it
+	}
+	return len(items), nil
+}
+
+func newConnectorsTier3Device(t *testing.T, be syncer.Backend, name string, creds bool, bridge store.ConnectorSyncBridge) *testDevice {
+	t.Helper()
+	d := newTestDevice(t, be, name, store.SyncModules{Connectors: true})
+	d.eng.Register(adapters.NewConnectorsAdapter(d.st).WithDataBridge(bridge))
+	cfg, _ := d.st.GetSyncSettings()
+	cfg.SyncCredentials = creds
+	_, _ = d.st.SaveSyncSettings(cfg)
+	return d
+}
+
+func TestConnectorsTier3DataSyncAndOfflinePeerSkip(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	bridgeA := newFakeConnectorDataBridge(true)
+	bridgeB := newFakeConnectorDataBridge(true)
+	bridgeC := newFakeConnectorDataBridge(false) // per_device connector not yet started on C
+
+	devA := newConnectorsTier3Device(t, be, "Mac-A", false, bridgeA)
+	devB := newConnectorsTier3Device(t, be, "Linux-B", false, bridgeB)
+	devC := newConnectorsTier3Device(t, be, "Desk-C", false, bridgeC)
+
+	conn := dynConn("live-board", "http://127.0.0.1:9091", "notify")
+	conn.Scope = store.ConnectorScopePerDevice
+	_, _ = devA.st.SaveDynamicConnector(conn)
+
+	bridgeA.put(devA.st, store.ConnectorSyncItem{
+		ConnectorID: "live-board",
+		Key:         "msg-hello",
+		Data:        json.RawMessage(`{"text":"跨端留言同步","pinned":true}`),
+		Secrets:     map[string]string{"webhook_secret": "whsec-A"},
+	})
+
+	// 1. Sync A -> B (both online) and C (offline per_device connector).
+	syncAll(t, devA, devB, devC)
+
+	gotB, okB := bridgeB.get("live-board", "msg-hello")
+	if !okB || !strings.Contains(string(gotB.Data), "跨端留言同步") {
+		t.Fatalf("Tier 3 connector_data not delivered to online peer B: ok=%v item=%+v", okB, gotB)
+	}
+	if len(gotB.Secrets) != 0 {
+		t.Fatalf("credentials off: connector_data secrets leaked to B: %v", gotB.Secrets)
+	}
+	if _, okC := bridgeC.get("live-board", "msg-hello"); okC {
+		t.Fatal("offline peer C must safely skip ApplyRemote instead of applying")
+	}
+
+	// 2. Second sync between converged peers A & B uploads 0 bytes (anti-loop).
+	be.ResetStats()
+	syncAll(t, devB, devA, devB)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 uploaded bytes after Tier 3 convergence, got %d", be.UploadedBytes)
+	}
+
+	// 3. Peer C brings its local live-board process online -> receives the pending record on next pull!
+	bridgeC.setOnline(true)
+	syncAll(t, devC)
+	if gotC, okC := bridgeC.get("live-board", "msg-hello"); !okC || !strings.Contains(string(gotC.Data), "跨端留言同步") {
+		t.Fatalf("peer C did not receive connector_data after coming online: ok=%v item=%+v", okC, gotC)
 	}
 }

@@ -33,8 +33,9 @@ type Response struct {
 	Summaries []module.Summary `json:"summaries"`
 	Layout    Layout           `json:"layout"`
 	// Connectors lists every integration, enabled or not, with attach and runtime state.
-	Connectors  []connector.State `json:"connectors"`
-	GeneratedAt time.Time         `json:"generated_at"`
+	Blocks      []module.HomeBlockSpec `json:"blocks,omitempty"`
+	Connectors  []connector.State      `json:"connectors"`
+	GeneratedAt time.Time              `json:"generated_at"`
 }
 
 // Module is the workspace module (kind "system").
@@ -42,9 +43,10 @@ type Module struct {
 	st          *store.Store
 	builtins    []module.Module
 	conns       *connector.Manager
-	homeOrder   []string
-	defaultSide []string
-	leadBlocks  []string
+	homeOrder     []string
+	defaultSide   []string
+	leadBlocks    []string
+	declaredSpecs []module.HomeBlockSpec
 
 	// Optional overrides for GitHub Trending fetching (proxy fallback and test injection).
 	TrendingURL    string
@@ -80,7 +82,14 @@ type Module struct {
 // New creates the module. builtins are the first-party modules shown on the workbench in this
 // order; conns may be nil.
 func New(st *store.Store, conns *connector.Manager, builtins ...module.Module) *Module {
-	return &Module{st: st, conns: conns, builtins: builtins}
+	m := &Module{st: st, conns: conns, builtins: builtins}
+	for _, b := range builtins {
+		if _, ok := b.(module.HomeContributor); ok {
+			m.AssembleHome(nil)
+			break
+		}
+	}
+	return m
 }
 
 // SetHomeOrder defines the default order of blocks on the workbench home page, including
@@ -217,7 +226,7 @@ func (w *Module) compute(ctx context.Context) (*Response, error) {
 			ordered = append(ordered, normalize(byID[id]))
 		}
 	}
-	return &Response{Summaries: ordered, Layout: layout, Connectors: conns, GeneratedAt: time.Now()}, nil
+	return &Response{Summaries: ordered, Blocks: w.visibleBlockSpecs(), Layout: layout, Connectors: conns, GeneratedAt: time.Now()}, nil
 }
 
 func extractConnectorIDs(sums []module.Summary) []string {

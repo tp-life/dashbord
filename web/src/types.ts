@@ -216,6 +216,7 @@ export interface SyncModules {
   tailscale: boolean
   frp?: boolean
   plugins: boolean
+  module_data?: boolean
   preferences: boolean
   warnings?: boolean
   hot?: boolean
@@ -657,6 +658,8 @@ export interface DeployTask {
 }
 
 export interface AuthStatus {
+  app_id?: string
+  app_name?: string
   auth_required: boolean
   authenticated: boolean
   password_enabled: boolean

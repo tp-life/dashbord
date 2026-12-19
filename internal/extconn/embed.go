@@ -241,6 +241,10 @@ func (m *Module) handleEmbed(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.SplitN(r.URL.EscapedPath(), prefix+"/", 2); len(raw) == 2 {
 		rest = raw[1]
 	}
+	if rest == "__dashbord_embed_sdk.js" || rest == "sdk/dashbord-embed-sdk.js" {
+		ServeEmbedSDK(w, r)
+		return
+	}
 	basePath := strings.TrimRight(target.EscapedPath(), "/")
 	proto := "http"
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {

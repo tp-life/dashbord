@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"dashbord/internal/ai"
+	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
+	"dashbord/internal/moduledata"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
 
@@ -98,6 +100,17 @@ func (m *Module) mountHost(r chi.Router) {
 	r.Put("/kv/{key}", need(m.hostKVPut, PermStorage))
 	r.Delete("/kv/{key}", need(m.hostKVDelete, PermStorage))
 
+	r.Get("/db/{collection}", need(m.hostDBQuery, PermCollections))
+	r.Get("/db/{collection}/{recordId}", need(m.hostDBGet, PermCollections))
+	r.Put("/db/{collection}/{recordId}", need(m.hostDBPut, PermCollections))
+	r.Patch("/db/{collection}/{recordId}", need(m.hostDBPatch, PermCollections))
+	r.Delete("/db/{collection}/{recordId}", need(m.hostDBDelete, PermCollections))
+
+	r.Post("/blobs", need(m.hostBlobPut, PermCollections))
+	r.Get("/blobs/{sha}", need(m.hostBlobGet, PermCollections))
+	r.Head("/blobs/{sha}", need(m.hostBlobHead, PermCollections))
+	r.Delete("/blobs/{sha}", need(m.hostBlobDelete, PermCollections))
+
 	r.Post("/fetch", m.hostFetch)
 	r.Post("/fetch/stream", m.hostFetchStream)
 
@@ -122,6 +135,9 @@ func (m *Module) mountHost(r chi.Router) {
 	r.Post("/notes/{noteId}/append", need(m.hostNotesAppend, PermNotesWrite))
 
 	r.Post("/ai/complete", need(m.hostAI, PermAIInvoke))
+
+	r.Get("/capabilities", m.hostCapabilitiesList)
+	r.Post("/capabilities/call", m.hostPluginCapabilityCall)
 }
 
 // ---------------------------------------------------------------- forwarding to builtin handlers
@@ -838,4 +854,291 @@ func (m *Module) hostAI(w http.ResponseWriter, r *http.Request) {
 		text = buf.String()
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"text": text, "model": res.Model})
+}
+
+
+// ---------------------------------------------------------------- capability broker bridge
+
+func (m *Module) hostCapabilitiesList(w http.ResponseWriter, _ *http.Request) {
+	if m.Broker == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"capabilities": []any{}})
+		return
+	}
+	all := m.Broker.ListCapabilities()
+	pub := make([]broker.CapabilityStatus, 0, len(all))
+	for _, c := range all {
+		if c.Visibility != "compiled_only" {
+			pub = append(pub, c)
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"capabilities": pub})
+}
+
+func (m *Module) hostPluginCapabilityCall(w http.ResponseWriter, r *http.Request) {
+	m.handleCapabilityCallAs(w, r, module.KindPlugin)
+}
+
+func (m *Module) hostConnectorCapabilityCall(w http.ResponseWriter, r *http.Request) {
+	m.handleCapabilityCallAs(w, r, module.KindConnector)
+}
+
+func (m *Module) handleCapabilityCallAs(w http.ResponseWriter, r *http.Request, callerKind string) {
+	if m.Broker == nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("能力总线未就绪"))
+		return
+	}
+	p := pluginFrom(r)
+	var in struct {
+		Capability string          `json:"capability"`
+		Input      json.RawMessage `json:"input"`
+		TimeoutMs  int             `json:"timeout_ms,omitempty"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	timeout := broker.DefaultTimeout
+	if in.TimeoutMs > 0 {
+		timeout = time.Duration(in.TimeoutMs) * time.Millisecond
+		if timeout > broker.MaxTimeout {
+			timeout = broker.MaxTimeout
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	res, err := m.Broker.Call(ctx, broker.Caller{
+		ID:       p.ID,
+		Kind:     callerKind,
+		Grants:   p.GrantedPerms,
+		Internal: false,
+	}, strings.TrimSpace(in.Capability), in.Input)
+	if err != nil {
+		broker.WriteBrokerError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+}
+
+// ---------------------------------------------------------------- Tier 2 structured collections & blobs
+
+func (m *Module) notifyModuleDataChanged(r *http.Request, pluginID, collection, recordID string) {
+	if m.Blobs != nil {
+		m.Blobs.NotifyRecordChanged(r, pluginID, collection, recordID)
+		return
+	}
+	if m.Events == nil {
+		return
+	}
+	key := collection
+	if recordID != "" {
+		key = collection + "/" + recordID
+	}
+	m.Events.Publish(events.Event{
+		Type:    events.TypeModuleDataChanged,
+		Source:  m.ID(),
+		Summary: "更新结构化集合 " + pluginID + "/" + collection,
+		Data: events.PluginChange{
+			ID:     pluginID,
+			Keys:   []string{key},
+			Source: "local",
+			Origin: r.Header.Get("X-Dashbord-Tab"),
+		},
+	})
+}
+
+func (m *Module) hostDBQuery(w http.ResponseWriter, r *http.Request) {
+	p := pluginFrom(r)
+	col, err := urlParam(r, "collection")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	rq := moduledata.ParseRecordQueryFromHTTP(r, p.ID, col, p.HasPerm(PermStorageSecret))
+	items, total, err := m.st.QueryModuleRecords(rq)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+}
+
+func (m *Module) hostDBGet(w http.ResponseWriter, r *http.Request) {
+	p := pluginFrom(r)
+	col, err := urlParam(r, "collection")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	recID, err := urlParam(r, "recordId")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	rec, err := m.st.GetModuleRecord(p.ID, col, recID, p.HasPerm(PermStorageSecret))
+	if errors.Is(err, store.ErrNotFound) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"exists": false, "record": nil})
+		return
+	}
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"exists": true, "record": rec})
+}
+
+func (m *Module) hostDBPut(w http.ResponseWriter, r *http.Request) {
+	p := pluginFrom(r)
+	col, err := urlParam(r, "collection")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	recID, err := urlParam(r, "recordId")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var in store.ModuleRecordInput
+	if err := decode(w, r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(in.Secrets) > 0 && !p.HasPerm(PermStorageSecret) {
+		httpx.WriteErr(w, http.StatusForbidden, fmt.Errorf("插件未获得 %s 权限，不能保存加密字段", PermStorageSecret))
+		return
+	}
+	in.ModuleID = p.ID
+	in.Collection = col
+	in.ID = recID
+	rec, err := m.st.PutModuleRecord(in, p.HasPerm(PermStorageSecret))
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, store.ErrModuleRecordQuota) || errors.Is(err, store.ErrModuleRecordTooLarge) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		httpx.WriteErr(w, code, err)
+		return
+	}
+	m.notifyModuleDataChanged(r, p.ID, col, recID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"record": rec})
+}
+
+func (m *Module) hostDBPatch(w http.ResponseWriter, r *http.Request) {
+	p := pluginFrom(r)
+	col, err := urlParam(r, "collection")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	recID, err := urlParam(r, "recordId")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var in store.ModuleRecordPatch
+	if err := decode(w, r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if (len(in.Secrets) > 0 || len(in.ClearSecrets) > 0) && !p.HasPerm(PermStorageSecret) {
+		httpx.WriteErr(w, http.StatusForbidden, fmt.Errorf("插件未获得 %s 权限，不能修改加密字段", PermStorageSecret))
+		return
+	}
+	in.ModuleID = p.ID
+	in.Collection = col
+	in.ID = recID
+	rec, err := m.st.PatchModuleRecord(in, p.HasPerm(PermStorageSecret))
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, store.ErrModuleRecordQuota) || errors.Is(err, store.ErrModuleRecordTooLarge) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		httpx.WriteErr(w, code, err)
+		return
+	}
+	m.notifyModuleDataChanged(r, p.ID, col, recID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"record": rec})
+}
+
+func (m *Module) hostDBDelete(w http.ResponseWriter, r *http.Request) {
+	p := pluginFrom(r)
+	col, err := urlParam(r, "collection")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	recID, err := urlParam(r, "recordId")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	deleted, err := m.st.DeleteModuleRecord(p.ID, col, recID)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if deleted {
+		m.notifyModuleDataChanged(r, p.ID, col, recID)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
+func (m *Module) hostBlobPut(w http.ResponseWriter, r *http.Request) {
+	if m.Blobs == nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("Blob 存储底座未就绪"))
+		return
+	}
+	m.Blobs.HandleBlobUploadHTTP(w, r, pluginFrom(r).ID)
+}
+
+func (m *Module) hostBlobGet(w http.ResponseWriter, r *http.Request) {
+	if m.Blobs == nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("Blob 存储底座未就绪"))
+		return
+	}
+	sha, err := urlParam(r, "sha")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.Blobs.HandleBlobGetHTTP(w, r, sha)
+}
+
+func (m *Module) hostBlobHead(w http.ResponseWriter, r *http.Request) {
+	if m.Blobs == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	sha, err := urlParam(r, "sha")
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	meta, ok := m.Blobs.HasBlob(r.Context(), sha, r.URL.Query().Get("remote") == "1")
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if meta.MIME != "" {
+		w.Header().Set("Content-Type", meta.MIME)
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
+	w.WriteHeader(http.StatusOK)
+}
+
+func (m *Module) hostBlobDelete(w http.ResponseWriter, r *http.Request) {
+	if m.Blobs == nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("Blob 存储底座未就绪"))
+		return
+	}
+	sha, err := urlParam(r, "sha")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := m.Blobs.DeleteBlob(sha); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

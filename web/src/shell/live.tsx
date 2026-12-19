@@ -73,8 +73,19 @@ export interface WorkspaceLayout {
   side?: string[]
 }
 
+export interface HomeBlockSpec {
+  id: string
+  title: string
+  default_span?: number
+  priority?: number
+  default_side?: boolean
+  lead?: boolean
+  feature_id?: string
+}
+
 export interface WorkspaceSummary {
   summaries: ModuleSummary[]
+  blocks?: HomeBlockSpec[]
   layout: WorkspaceLayout
   connectors: ConnectorState[]
   generated_at: string

@@ -13,6 +13,8 @@ import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
+import { HostDrawer } from './components/HostDrawer'
+import { hostConfirm, hostOpenReactDrawer, hostToast, registerShellUIDelegate, type HostDrawerState, type HostUIApi } from './shell/hostUI'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import { PanelOpenWarningsModal } from './modules/warnings/WarningsUI'
 import { CONNECTOR_MODULES } from './modules/registry'
@@ -31,6 +33,7 @@ import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
 import { PluginPages, PluginRuntimeBridge, RightDockHost } from './plugins/PluginHost'
+import { BuiltinSlotBridge } from './shell/builtinSlots'
 import { pagePlugins, usePlugins } from './plugins/store'
 import type { TermSession } from './components/TerminalDock'
 import { startPolling } from './hooks/usePolling'
@@ -440,6 +443,12 @@ export default function App() {
     refreshAuth()
   }, [refreshAuth])
 
+  useEffect(() => {
+    if (authStatus?.app_name && authStatus.app_name !== 'Dashbord') {
+      document.title = `${authStatus.app_name} — 模块化宿主架构预览`
+    }
+  }, [authStatus?.app_name])
+
   // Any request that finds the session gone (api() fires AUTH_LOST_EVENT) re-checks auth once, so
   // the lock screen replaces a burst of 401 error toasts.
   useEffect(() => {
@@ -559,6 +568,19 @@ export default function App() {
     [armToast],
   )
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
+  const [drawerState, setDrawerState] = useState<HostDrawerState | null>(null)
+  useEffect(() => {
+    registerShellUIDelegate({ setConfirm: setConfirmState, setDrawer: setDrawerState, notify })
+    return () => registerShellUIDelegate(null)
+  }, [notify])
+  const hostUI = useMemo<HostUIApi>(
+    () => ({
+      confirm: hostConfirm,
+      openDrawer: hostOpenReactDrawer,
+      toast: hostToast,
+    }),
+    [],
+  )
 
   // ⌘K palette registry
   const [cmdOpen, setCmdOpen] = useState(false)
@@ -725,6 +747,7 @@ export default function App() {
       setModule,
       notify,
       confirm: setConfirmState,
+      ui: hostUI,
       openPalette: () => setCmdOpen(true),
       openPanelSettings,
       authStatus,
@@ -749,7 +772,7 @@ export default function App() {
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
       openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, closeSidebar, compactLayout, mobileLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
+    [module, setModule, notify, hostUI, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, closeSidebar, compactLayout, mobileLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
   )
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -786,7 +809,7 @@ export default function App() {
           <div className="mb-6 flex items-center gap-3.5">
             <Logo size={40} className="shrink-0 shadow-sm" />
             <div>
-              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{authStatus.setup_required ? '初始化 Dashbord' : 'Dashbord 已锁定'}</div>
+              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{authStatus.setup_required ? `初始化 ${authStatus.app_name || 'Dashbord'}` : `${authStatus.app_name || 'Dashbord'} 已锁定`}</div>
               <div className="text-[12px] text-muted">{authStatus.setup_required ? '首次访问，请输入服务器日志中的初始化令牌' : '输入面板访问口令以继续'}</div>
             </div>
           </div>
@@ -832,6 +855,7 @@ export default function App() {
       <ViewLaterProvider>
         <ManifestSync onChange={refreshModules} />
         <PluginRuntimeBridge />
+        <BuiltinSlotBridge />
         <ErrorToasts />
         <SyncAlerts />
         {mobile ? (
@@ -996,6 +1020,7 @@ export default function App() {
 
         <VideoFloatingDock />
 
+        <HostDrawer state={drawerState} onClose={() => setDrawerState(null)} />
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
       </ViewLaterProvider>
       </FeaturesProvider>

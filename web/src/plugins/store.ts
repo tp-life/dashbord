@@ -14,7 +14,8 @@ import type { CleanupFn, DashbordPluginContext, DockBadge, DynamicConnectorInfo,
 export type MountFn<T = any> = (props: MountProps<T>) => CleanupFn | void
 
 export interface PluginRuntime {
-  status: 'idle' | 'loading' | 'active' | 'error'
+  status: 'idle' | 'registered' | 'loading' | 'active' | 'error'
+  activatedBy?: string
   error?: string
   page?: MountFn
   pageNav?: { items: PageNavItem[]; active: string; onSelect: (id: string) => void }

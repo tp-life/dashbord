@@ -3,6 +3,7 @@ import {
   Blocks,
   Clock,
   Cloud,
+  Database,
   Download,
   GitBranch,
   Globe,
@@ -23,7 +24,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
-import { emitSettingsChanged, moduleSettingsTab, useShell, type PanelSettingsTab } from '../shell/context'
+import { emitSettingsChanged, extensionSettingsTab, moduleSettingsTab, useShell, type PanelSettingsTab } from '../shell/context'
 import { usePresence } from '../shell/motion'
 import type { ThemePreference } from '../shell/theme'
 import { Pill, Segmented } from '../ui/kit'
@@ -42,7 +43,11 @@ import { GitAccountsPanel } from './settings/GitAccountsPanel'
 import { SSHKeysPanel } from './settings/SSHKeysPanel'
 import { CloudflareSettingsPanel } from './settings/CloudflareSettingsPanel'
 import { APITokensPanel } from './settings/APITokensPanel'
+import { ModuleDataExplorer } from './settings/ModuleDataExplorer'
+import { ExtensionSettingsPane } from './settings/ExtensionSettingsPane'
 import { MODULE_SETTINGS_BY_ID } from './settings/modulePanes'
+import { pluginIcon } from '../plugins/icons'
+import { isConnector, usePlugins } from '../plugins/store'
 import { useFocusTrap } from '../ui/modal'
 
 interface Props {
@@ -162,6 +167,14 @@ const NAV_GROUPS: { group: string; items: NavDef[] }[] = [
         description: '外部程序写入本面板：推送源（AI 每日要闻等）、浏览器扩展，以及本机签发的全部令牌。',
         syncBadge: { label: '令牌仅本机 · 推送源随「阅读」同步', tone: 'neutral' },
       },
+      {
+        id: 'data-collections',
+        label: '结构化数据底座',
+        icon: Database,
+        title: '结构化模块数据底座（Tier 2）',
+        description: '浏览与自检轻量模块及授权插件的多端字段级 HLC 同步集合、配额使用率与加密 Blob 状态。',
+        syncBadge: { label: '随「结构化模块数据底座」同步 · 支持 localOnly 本机集合', tone: 'info' },
+      },
     ],
   },
 ]
@@ -177,6 +190,33 @@ function useModuleNav(): NavDef[] {
       }),
     [enabled],
   )
+}
+
+/** The 「扩展与连接器设置」 group: enabled plugins & trusted dynamic connectors declaring settings_schema or registerSettings. */
+function useExtensionNav() {
+  const { plugins, runtime } = usePlugins()
+  return useMemo(() => {
+    const items: NavDef[] = []
+    for (const p of plugins) {
+      if (!p.enabled) continue
+      const conn = isConnector(p)
+      if (conn && p.connector?.local_state !== 'enabled') continue
+      const hasSchema = (p.manifest?.settings_schema?.length || 0) > 0
+      const hasCustom = !!runtime[p.id]?.settings
+      if (!hasSchema && !hasCustom) continue
+      items.push({
+        id: extensionSettingsTab(p.id),
+        label: p.name,
+        icon: pluginIcon(p),
+        title: `${p.name}设置`,
+        description: p.description || (conn ? '通过宿主同源代理管理外部连接器配置。' : '管理已安装前端插件的声明式与自定义配置。'),
+        syncBadge: conn
+          ? { label: '代理读写上游程序 · 密钥掩码保护', tone: 'neutral' }
+          : { label: '随「前端插件」同步 · 机密项受凭据开关控制', tone: 'info' },
+      })
+    }
+    return { items, plugins }
+  }, [plugins, runtime])
 }
 
 const MAXIMIZED_KEY = 'dashbord:panel-settings-maximized'
@@ -449,6 +489,7 @@ export function PanelSettingsModal({
       return !v
     })
   const moduleNav = useModuleNav()
+  const extNav = useExtensionNav()
 
   useEffect(() => {
     if (!open) return
@@ -506,10 +547,17 @@ export function PanelSettingsModal({
   }
 
   const moduleTabId = tab.startsWith('module:') ? tab.slice(7) : ''
+  const extTabId = tab.startsWith('ext:') ? tab.slice(4) : ''
   const moduleNavItem = moduleNav.find((it) => it.id === tab)
-  const currentNav = (moduleTabId ? moduleNavItem : NAV_BY_ID[tab]) || NAV_BY_ID.general
+  const extNavItem = extNav.items.find((it) => it.id === tab)
+  const extPlugin = extTabId ? extNav.plugins.find((p) => p.id === extTabId) : undefined
+  const currentNav = (moduleTabId ? moduleNavItem : extTabId ? extNavItem : NAV_BY_ID[tab]) || NAV_BY_ID.general
   const ModulePane = moduleNavItem ? MODULE_SETTINGS_BY_ID[moduleTabId]?.Pane : undefined
-  const navGroups = moduleNav.length ? [...NAV_GROUPS, { group: '模块设置', items: moduleNav }] : NAV_GROUPS
+  const navGroups = [
+    ...NAV_GROUPS,
+    ...(moduleNav.length ? [{ group: '模块设置', items: moduleNav }] : []),
+    ...(extNav.items.length ? [{ group: '扩展与连接器设置', items: extNav.items }] : []),
+  ]
 
   return (
     <div
@@ -704,12 +752,17 @@ export function PanelSettingsModal({
 
             {tab === 'tokens' && <APITokensPanel open={open && tab === 'tokens'} />}
 
+            {tab === 'data-collections' && <ModuleDataExplorer open={open && tab === 'data-collections'} onNotify={onNotify} />}
+
             {ModulePane && (
               <Suspense fallback={<div className="ui-skeleton h-48 rounded-xl" />}>
                 <ModulePane key={tab} />
               </Suspense>
             )}
             {moduleTabId && !ModulePane && <div className="text-[13px] text-muted">该模块未启用，或没有可设置的项目。</div>}
+
+            {extTabId && extPlugin && <ExtensionSettingsPane key={tab} plugin={extPlugin} onNotify={onNotify} />}
+            {extTabId && !extPlugin && <div className="text-[13px] text-muted">该插件或外部连接器未在本机启用，或没有可配置的选项。</div>}
             </div>
           </div>
         </div>

@@ -1,8 +1,11 @@
 import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus, Host } from '../types'
+import type { HostConfirmOptions, HostConfirmResult, HostToastOptions, HostUIApi } from './hostUI'
 import type { UiLink } from './live'
 import type { ResolvedTheme, ThemePreference } from './theme'
+
+export type { HostConfirmOptions, HostConfirmResult, HostToastOptions, HostUIApi }
 
 export interface NotifyOptions {
   isError?: boolean
@@ -19,15 +22,32 @@ export interface NotifyOptions {
 }
 
 /** Tabs inside the global PanelSettingsModal. */
-export type PanelSettingsTab = 'general' | 'features' | 'sync' | 'desktop' | 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'tokens' | ModuleSettingsTab
+export type PanelSettingsTab =
+  | 'general'
+  | 'features'
+  | 'sync'
+  | 'desktop'
+  | 'ai'
+  | 'git'
+  | 'ssh-keys'
+  | 'cloudflare'
+  | 'tokens'
+  | 'data-collections'
+  | ModuleSettingsTab
+  | ExtensionSettingsTab
 
 /** A module's own settings pane inside the settings center (see settings/modulePanes.tsx). */
 export type ModuleSettingsTab = `module:${string}`
 
 export const moduleSettingsTab = (id: string): ModuleSettingsTab => `module:${id}`
 
+/** An enabled plugin or dynamic external connector's converged settings pane inside Settings Center. */
+export type ExtensionSettingsTab = `ext:${string}`
+
+export const extensionSettingsTab = (id: string): ExtensionSettingsTab => `ext:${id}`
+
 /** Settings domains that broadcast in-window updates when saved inside PanelSettingsModal. */
-export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel' | 'tokens' | ModuleSettingsTab
+export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel' | 'tokens' | 'data-collections' | ModuleSettingsTab | ExtensionSettingsTab
 
 const SETTINGS_CHANGED_EVENT = 'dashbord:settings-changed'
 
@@ -88,6 +108,8 @@ export interface ShellApi {
   setModule: (m: ModuleId) => void
   notify: (msg: string, opts?: boolean | NotifyOptions) => void
   confirm: (state: ConfirmState) => void
+  /** Unified top-level UI delegation (`confirm`, `openDrawer`, `toast`). */
+  ui: HostUIApi
   openPalette: () => void
   openPanelSettings: (tab?: PanelSettingsTab) => void
   authStatus: AuthStatus | null

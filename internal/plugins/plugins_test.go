@@ -20,6 +20,7 @@ import (
 
 	"dashbord/internal/crypto"
 	"dashbord/internal/events"
+	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -46,12 +47,15 @@ func newEnv(t *testing.T) *env {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	bus := events.New()
+	md := moduledata.New(st, dir, nil, bus)
 	m := New(st, filepath.Join(dir, "plugins"))
 	m.Events = bus
+	m.Blobs = md
 	m.HostVersion = "1.2.0"
 	r := chi.NewRouter()
 	r.Route("/api", func(r chi.Router) {
 		m.Mount(r)
+		md.Mount(r)
 		// Stand-in for the builtin todo routes the host API forwards to.
 		r.Get("/schedule/todos", func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"forwarded": true, "list": r.URL.Query().Get("list")})
@@ -873,5 +877,158 @@ func TestHostPercentEncodedParams(t *testing.T) {
 	}
 	if code := e.do("DELETE", "/api/plugin-host/v1/encp/schedule/external/"+extEsc, nil, nil); code != 200 {
 		t.Fatalf("delete encoded external item: HTTP %d", code)
+	}
+}
+
+
+func TestManifestV2CapabilitiesAndLazyActivationEvents(t *testing.T) {
+	raw := []byte(`{
+		"manifest_version": 2,
+		"id": "episode-clipper",
+		"name": "单集摘录器",
+		"version": "1.2.0",
+		"entry": "index.js",
+		"activation_events": ["onPage:episode-clipper", "onSlot:rss.article.actions", "onCapability:episode-clipper.summarize.v1"],
+		"permissions": ["storage", "media:ambient", "cap:notes.append.v1"],
+		"host_permissions": [],
+		"provides": {
+			"capabilities": [
+				{"id": "episode-clipper.summarize.v1", "title": "提炼播客摘要", "effect": "read", "visibility": "public"}
+			],
+			"slots": [
+				{"id": "episode-clipper.header.actions", "title": "摘录器顶栏操作"}
+			]
+		},
+		"consumes": {
+			"capabilities": [
+				{"id": "notes.append.v1", "optional": true}
+			]
+		},
+		"contributes": {
+			"page": {"title": "摘录", "icon": "headphones"},
+			"slots": [
+				{"target": "rss.article.actions", "id": "clip-quote", "label": "摘录金句"}
+			]
+		}
+	}`)
+	mf, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest v2 failed: %v", err)
+	}
+	if mf.ManifestVersion != 2 || len(mf.EffectiveActivationEvents()) != 3 {
+		t.Fatalf("unexpected v2 manifest fields: %+v", mf)
+	}
+	// Reject runtime plugin claiming compiled_only capability
+	bad := []byte(`{
+		"manifest_version": 2,
+		"id": "bad-plugin",
+		"name": "Bad",
+		"version": "1.0.0",
+		"entry": "index.js",
+		"permissions": [],
+		"host_permissions": [],
+		"provides": {
+			"capabilities": [{"id": "bad-plugin.exec.v1", "title": "Exec", "visibility": "compiled_only"}]
+		},
+		"contributes": {}
+	}`)
+	if _, err := ParseManifest(bad); err == nil {
+		t.Fatal("expected ParseManifest to reject compiled_only capability on runtime plugin")
+	}
+}
+
+func TestPluginStructuredCollectionsAndBlobs(t *testing.T) {
+	e := newEnv(t)
+
+	// 1. Plugin without "collections" permission is rejected with 403.
+	e.install(makeZip(t, map[string]string{
+		"manifest.json": manifestJSON("no-col", "1.0.0", []string{"storage"}, nil, nil),
+		"index.js":      "export function activate(){}",
+	}))
+	if code := e.do("GET", "/api/plugin-host/v1/no-col/db/books", nil, nil); code != 403 {
+		t.Fatalf("expected 403 without collections perm, got %d", code)
+	}
+
+	// 2. Plugin with "collections" + "storage:secret" gets full CRUD/Patch/Query & encrypted blobs.
+	e.install(makeZip(t, map[string]string{
+		"manifest.json": manifestJSON("book-tracker", "1.0.0", []string{"collections", "storage:secret"}, nil, nil),
+		"index.js":      "export function activate(){}",
+	}))
+	var putResp struct {
+		Record store.ModuleRecord `json:"record"`
+	}
+	if code := e.do("PUT", "/api/plugin-host/v1/book-tracker/db/books/item-1", map[string]any{
+		"data":        map[string]any{"title": "Clean Architecture", "page": 42},
+		"secrets":     map[string]string{"kindle_token": "tok-xyz"},
+		"idx_str_1":   "reading",
+		"idx_num_1":   42,
+		"search_text": "Robert Martin architecture",
+	}, &putResp); code != 200 {
+		t.Fatalf("PUT record failed: HTTP %d", code)
+	}
+	if putResp.Record.Secrets["kindle_token"] != "tok-xyz" {
+		t.Fatalf("expected secret returned to authorized plugin, got %+v", putResp.Record)
+	}
+
+	// Patch a single top-level field ("page": 88) without losing "title" or secrets.
+	var patchResp struct {
+		Record store.ModuleRecord `json:"record"`
+	}
+	if code := e.do("PATCH", "/api/plugin-host/v1/book-tracker/db/books/item-1", map[string]any{
+		"patch":     map[string]any{"page": 88},
+		"idx_num_1": 88,
+	}, &patchResp); code != 200 {
+		t.Fatalf("PATCH record failed: HTTP %d", code)
+	}
+	var doc map[string]any
+	_ = json.Unmarshal(patchResp.Record.Data, &doc)
+	if doc["title"] != "Clean Architecture" || doc["page"] != float64(88) {
+		t.Fatalf("unexpected patched doc: %v", doc)
+	}
+
+	// Query by idx_str_1 and FTS search text.
+	var qResp struct {
+		Items []store.ModuleRecord `json:"items"`
+		Total int                  `json:"total"`
+	}
+	if code := e.do("GET", "/api/plugin-host/v1/book-tracker/db/books?idx_str_1=reading&q=Martin", nil, &qResp); code != 200 || qResp.Total != 1 {
+		t.Fatalf("query records failed: HTTP %d %+v", code, qResp)
+	}
+
+	// Stats endpoint reflects quota & collection count while masking secrets.
+	var statsResp struct {
+		Summaries []store.ModuleDataSummary `json:"summaries"`
+	}
+	if code := e.do("GET", "/api/module-data/v1/stats", nil, &statsResp); code != 200 || len(statsResp.Summaries) != 1 {
+		t.Fatalf("stats endpoint failed: HTTP %d %+v", code, statsResp)
+	}
+
+	// Content-addressed blob upload + fetch + HEAD.
+	var blobResp struct {
+		Blob store.ModuleBlob `json:"blob"`
+	}
+	rawBytes := []byte("hello-tier2-blob")
+	if code := e.do("POST", "/api/plugin-host/v1/book-tracker/blobs", map[string]any{
+		"mime":        "text/plain",
+		"data_base64": base64.StdEncoding.EncodeToString(rawBytes),
+	}, &blobResp); code != 200 || blobResp.Blob.SHA256 == "" {
+		t.Fatalf("upload blob failed: HTTP %d %+v", code, blobResp)
+	}
+	getResp, err := http.Get(e.srv.URL + "/api/plugin-host/v1/book-tracker/blobs/" + blobResp.Blob.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBlob, _ := io.ReadAll(getResp.Body)
+	getResp.Body.Close()
+	if getResp.StatusCode != 200 || string(gotBlob) != string(rawBytes) {
+		t.Fatalf("GET blob mismatch: status=%d body=%q", getResp.StatusCode, gotBlob)
+	}
+
+	// Uninstall with purge_data=true removes all module_records owned by book-tracker.
+	if code := e.do("DELETE", "/api/plugins/book-tracker?purge_data=true", nil, nil); code != 200 {
+		t.Fatalf("uninstall purge failed: HTTP %d", code)
+	}
+	if _, err := e.st.GetModuleRecord("book-tracker", "books", "item-1", false); err == nil {
+		t.Fatal("expected module_records purged on plugin uninstall with purge_data=true")
 	}
 }

@@ -1,6 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Bookmark,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -8,36 +7,23 @@ import {
   ArrowUpRight,
   ArrowUpToLine,
   Bell,
-  BookOpen,
-  CalendarDays,
   ChevronDown,
   ChevronRight,
   CircleCheck,
   Eye,
   EyeOff,
-  Flame,
   GripVertical,
-  Highlighter,
-  Images,
   LayoutGrid,
   ListChecks,
   Loader2,
   Maximize2,
   Minimize2,
-  Network,
-  NotebookPen,
   PanelLeft,
   PanelRight,
+  Rocket,
   RotateCcw,
-  Rss,
   ShieldAlert,
   Sparkles,
-  Bitcoin,
-  Building2,
-  CandlestickChart,
-  Globe2,
-  Rocket,
-  Target,
 } from 'lucide-react'
 import { api } from '../api'
 import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
@@ -47,28 +33,13 @@ import { useFeatures } from '../shell/features'
 import { openLink, openTask, resolveActivityLink, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
-import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
-import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
-import { CriticalWarningsBanner, WarningsWidget } from '../modules/warnings/WarningsUI'
-import { WeeklyReviewWidget } from './WeeklyReviewWidget'
-import { TodayFocusWidget } from './TodayFocusWidget'
+import { WIDGET_MODULES } from './HomeWidgets'
+import { CriticalWarningsBanner } from '../modules/warnings/WarningsUI'
 import { allStepsDone, GETTING_STARTED_BLOCK, GettingStartedWidget, useOnboarding } from './GettingStarted'
+import { buildCanonicalHomeOrder, getRegisteredHomeBlocks, normalizeColumnSpan, type ColumnSpan } from './homeRegistry'
 import { extKey, usePlugins } from '../plugins/store'
 import { PluginWidget } from '../plugins/PluginWidget'
 import { pluginIcon } from '../plugins/icons'
-
-// Widgets of opt-in modules live in those modules' chunks; load them only when the widget is shown.
-const BooksReadingWidget = lazy(() => import('../modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
-const CollectRecentWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
-const HighlightsReviewWidget = lazy(() => import('../modules/rss/HighlightsWidget').then((m) => ({ default: m.HighlightsReviewWidget })))
-const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
-const NetworkWidget = lazy(() => import('./NetworkWidget').then((m) => ({ default: m.NetworkWidget })))
-const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
-const AssetsOverviewWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
-const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
-const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
-const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
-const GitHubInboxWidget = lazy(() => import('../modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -356,7 +327,7 @@ function RecentActivity({ label, active }: { label: (id: string) => string; acti
 
 // ---------- unified home layout & editing ----------
 
-export type ColumnSpan = 3 | 4 | 6 | 8 | 12
+export type { ColumnSpan }
 
 const SPAN_OPTIONS: { value: ColumnSpan; label: string }[] = [
   { value: 3, label: '1/4' },
@@ -376,10 +347,7 @@ const SPAN_CLASS: Record<ColumnSpan, string> = {
 
 const DEFAULT_SIDE = ['tasks', 'activity']
 
-function normalizeSpan(n: number | undefined, fallback: ColumnSpan): ColumnSpan {
-  if (n === 3 || n === 4 || n === 6 || n === 8 || n === 12) return n
-  return fallback
-}
+const normalizeSpan = normalizeColumnSpan
 
 interface HomeBlockDef {
   id: string
@@ -475,17 +443,11 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
   window.requestAnimationFrame(() => ghost.remove())
 }
 
-function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
-  const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'today-focus', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'books-reading', 'highlights-review', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'network', 'tasks', 'activity']
-  return Array.from(new Set(out))
-}
-
 // ---------- module panel (sidebar) ----------
 
 /** The home module's sidebar panel: every module with its live state, plus workbench shortcuts. */
 function HomePanel() {
-  const { setModule } = useShell()
+  const { setModule, openConnectors } = useShell()
   const { summary, tasks, unread, setCenterOpen } = useLive()
   const metas = useSwitcherModules()
   const running = tasks.filter((t) => t.status === 'running').length
@@ -508,6 +470,10 @@ function HomePanel() {
         )
       })}
       <div className="ui-eyebrow px-2.5 pb-1.5 pt-4">工作台</div>
+      <button type="button" onClick={() => openConnectors('bus')} className={row}>
+        <Sparkles className="h-4 w-4 shrink-0 text-primary" strokeWidth={1.8} />
+        <span className="flex-1">能力与插槽总线</span>
+      </button>
       <button type="button" onClick={() => setCenterOpen(true)} className={row}>
         <Bell className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
         <span className="flex-1">通知中心</span>
@@ -526,7 +492,7 @@ function HomePanel() {
 
 /** Workbench home page: every widget, alert bar, panel and module card participates in free layout positioning across the 12-col main grid and right 1/4 vertical sidebar. */
 export function HomeModule({ active }: { active: boolean }) {
-  const { setModule, notify } = useShell()
+  const { setModule, notify, authStatus, openConnectors } = useShell()
   const { enabled: featureEnabled } = useFeatures()
   const { summary, tasks, reloadSummary } = useLive()
   const metas = useSwitcherModules()
@@ -607,221 +573,29 @@ export function HomeModule({ active }: { active: boolean }) {
       defaultSpan: 12,
       render: () => <AlertsBar summaries={summaries} label={label} />,
     })
-    map.set('warnings', {
-      id: 'warnings',
-      title: '自我警示',
-      icon: ShieldAlert,
-      defaultSpan: 6,
-      render: () => <WarningsWidget active={active} />,
-    })
-    map.set('weekly-review', {
-      id: 'weekly-review',
-      title: '每周回顾',
-      icon: Sparkles,
-      defaultSpan: 6,
-      render: () => <WeeklyReviewWidget active={active} />,
-    })
-    if (summaries.some((s) => s.module_id === 'schedule')) {
-      map.set('today-focus', {
-        id: 'today-focus',
-        title: '今日专注',
-        icon: Target,
-        defaultSpan: 6,
-        render: () => <TodayFocusWidget active={active} />,
-      })
-      map.set('schedule', {
-        id: 'schedule',
-        title: '日程',
-        icon: CalendarDays,
-        defaultSpan: 6,
-        render: () => <AgendaWidget active={active} />,
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'notes')) {
-      map.set('notes', {
-        id: 'notes',
-        title: '笔记',
-        icon: NotebookPen,
-        defaultSpan: 6,
-        render: () => <NotesWidget active={active} />,
-      })
-    }
-    map.set('github-trending', {
-      id: 'github-trending',
-      title: 'GitHub Trending',
-      icon: Flame,
-      defaultSpan: 6,
-      render: () => <GitHubTrendingWidget active={active} />,
-    })
-    if (summaries.some((s) => s.module_id === 'rss')) {
-      map.set('rss', {
-        id: 'rss',
-        title: '阅读',
-        icon: Rss,
-        defaultSpan: 6,
-        render: () => <RSSWidget active={active} />,
-      })
-      map.set('books-reading', {
-        id: 'books-reading',
-        title: '在读',
-        icon: BookOpen,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <BooksReadingWidget active={active} />
-          </Suspense>
-        ),
-      })
-      map.set('highlights-review', {
-        id: 'highlights-review',
-        title: '划线回顾',
-        icon: Highlighter,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <HighlightsReviewWidget active={active} />
-          </Suspense>
-        ),
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'collect')) {
-      map.set('collect', {
-        id: 'collect',
-        title: '最近收藏',
-        icon: Bookmark,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <CollectRecentWidget active={active} />
-          </Suspense>
-        ),
-      })
-      map.set('collect-review', {
-        id: 'collect-review',
-        title: '随机回顾',
-        icon: Sparkles,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <CollectReviewWidget active={active} />
-          </Suspense>
-        ),
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'assets')) {
-      map.set('assets-recent', {
-        id: 'assets-recent',
-        title: '最近素材',
-        icon: Images,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <AssetsRecentWidget active={active} />
-          </Suspense>
-        ),
-      })
-      map.set('assets-overview', {
-        id: 'assets-overview',
-        title: '素材存储概览',
-        icon: Images,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <AssetsOverviewWidget active={active} />
-          </Suspense>
-        ),
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'hot')) {
-      map.set('hot-rising', {
-        id: 'hot-rising',
-        title: '热点 · 正在上升',
-        icon: Flame,
-        defaultSpan: 6,
-        render: () => (
-          <Suspense fallback={null}>
-            <HotRisingWidget active={active} />
-          </Suspense>
-        ),
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'practice')) {
-      map.set('practice-today', {
-        id: 'practice-today',
-        title: '今日学习',
-        icon: Sparkles,
-        defaultSpan: 6,
-        render: () => (
-          <Suspense fallback={null}>
-            <PracticeTodayWidget active={active} />
-          </Suspense>
-        ),
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'codelab')) {
-      map.set('codelab-reading', {
-        id: 'codelab-reading',
-        title: '源码阅读',
-        icon: NotebookPen,
-        defaultSpan: 6,
-        render: () => (
-          <Suspense fallback={null}>
-            <CodelabReadingWidget active={active} />
-          </Suspense>
-        ),
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'github')) {
-      map.set('github-inbox', {
-        id: 'github-inbox',
-        title: 'GitHub 动态',
-        icon: Bell,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <GitHubInboxWidget active={active} />
-          </Suspense>
-        ),
-      })
-    }
-    if (summaries.some((s) => s.module_id === 'market')) {
-      map.set('market-cn', {
-        id: 'market-cn',
-        title: 'A 股',
-        icon: CandlestickChart,
-        defaultSpan: 6,
-        render: () => <MarketCNWidget active={active} />,
-      })
-      map.set('market-hk', {
-        id: 'market-hk',
-        title: '港股',
-        icon: Building2,
-        defaultSpan: 6,
-        render: () => <MarketHKWidget active={active} />,
-      })
-      map.set('market-us', {
-        id: 'market-us',
-        title: '美股',
-        icon: Globe2,
-        defaultSpan: 6,
-        render: () => <MarketUSWidget active={active} />,
-      })
-      map.set('market-crypto', {
-        id: 'market-crypto',
-        title: '加密货币',
-        icon: Bitcoin,
-        defaultSpan: 6,
-        render: () => <MarketCryptoWidget active={active} />,
+    const summaryIds = new Set(summaries.map((s) => s.module_id))
+    const serverSpecs = new Map((summary?.blocks || []).map((b) => [b.id, b]))
+    for (const reg of getRegisteredHomeBlocks()) {
+      if (reg.requiresSummary && !summaryIds.has(reg.requiresSummary)) continue
+      if (reg.requiresFeature && !featureEnabled(reg.requiresFeature)) continue
+      const srv = serverSpecs.get(reg.id)
+      map.set(reg.id, {
+        id: reg.id,
+        title: srv?.title || reg.title,
+        icon: reg.icon,
+        defaultSpan: normalizeSpan(srv?.default_span, reg.defaultSpan),
+        render: (editing, index) => reg.render({ active, editing, index }),
       })
     }
     for (const s of summaries) {
       if (WIDGET_MODULES.has(s.module_id)) continue
       const Icon = iconOf(s.module_id)
+      const srv = serverSpecs.get(s.module_id)
       map.set(s.module_id, {
         id: s.module_id,
-        title: s.title,
+        title: srv?.title || s.title,
         icon: Icon,
-        defaultSpan: 4,
+        defaultSpan: normalizeSpan(srv?.default_span, 4),
         render: (editing, i) => (
           <ModuleCard
             s={s}
@@ -830,19 +604,6 @@ export function HomeModule({ active }: { active: boolean }) {
             onOpen={() => (MERGED_META[s.module_id] ? openLink({ module: s.module_id }) : setModule(s.module_id))}
             style={editing ? undefined : { ['--i' as any]: Math.min(i, 8) }}
           />
-        ),
-      })
-    }
-    if (featureEnabled('network')) {
-      map.set('network', {
-        id: 'network',
-        title: '组网',
-        icon: Network,
-        defaultSpan: 4,
-        render: () => (
-          <Suspense fallback={null}>
-            <NetworkWidget active={active} />
-          </Suspense>
         ),
       })
     }
@@ -897,9 +658,9 @@ export function HomeModule({ active }: { active: boolean }) {
       }
     }
     return map
-  }, [summaries, label, active, iconOf, setModule, running, tasks, plugins, showOnboarding, onboarding.steps, dismissOnboarding, featureEnabled])
+  }, [summaries, summary?.blocks, label, active, iconOf, setModule, running, tasks, plugins, showOnboarding, onboarding.steps, dismissOnboarding, featureEnabled])
 
-  const defaultOrder = useMemo(() => buildDefaultOrder(summaries), [summaries])
+  const defaultOrder = useMemo(() => buildCanonicalHomeOrder(GETTING_STARTED_BLOCK, summaries, summary?.blocks), [summaries, summary?.blocks])
 
   // Merge server layout order with any client-known blocks so nothing is accidentally omitted.
   const effectiveOrder = useMemo(() => {
@@ -1044,7 +805,7 @@ export function HomeModule({ active }: { active: boolean }) {
       order: [...defaultOrder],
       hidden: [],
       spans: {},
-      side: DEFAULT_SIDE.filter((id) => blocks.has(id)),
+      side: (summary?.blocks?.some((b) => b.default_side) ? summary.blocks.filter((b) => b.default_side).map((b) => b.id) : DEFAULT_SIDE).filter((id) => blocks.has(id)),
       resetted: true,
     })
   }
@@ -1333,7 +1094,23 @@ export function HomeModule({ active }: { active: boolean }) {
     <ShellLayout nav={<HomePanel />}>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl">{HOME_MODULE.label}</h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl">{HOME_MODULE.label}</h1>
+            {authStatus?.app_id && authStatus.app_id !== 'dashbord' && (
+              <span className="inline-flex items-center rounded-full border border-primary/30 bg-primary-soft px-2.5 py-0.5 text-[11.5px] font-medium text-primary-ink">
+                {authStatus.app_name || authStatus.app_id} · 独立数据库预览
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => openConnectors('bus')}
+              title="查看跨模块 CapabilityBroker、扩展插槽与懒激活实时状态"
+              className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2.5 py-0.5 text-[11.5px] font-medium text-body transition-colors hover:border-primary/40 hover:text-primary"
+            >
+              <Sparkles className="h-3 w-3 text-primary" />
+              能力与插槽总线
+            </button>
+          </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[13px] text-muted">
             {summary ? (
               <>

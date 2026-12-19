@@ -92,10 +92,17 @@ type Module struct {
 	trGuarded http.RoundTripper
 
 	refreshMu sync.Map // id -> *sync.Mutex (serialises manifest refreshes per connector)
+	syncKeys  sync.Map // entityID -> connectorSyncKeyRef (Tier 3 /dashbord-sync/v1 key reverse map)
 
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
+
+var (
+	_ module.Module             = (*Module)(nil)
+	_ module.Describer          = (*Module)(nil)
+	_ store.ConnectorSyncBridge = (*Module)(nil)
+)
 
 // New creates the module.
 func New(st *store.Store, bus *events.Bus) *Module {
@@ -726,12 +733,15 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/connectors/dynamic/{id}/trust", m.handleTrust)
 	r.Post("/connectors/dynamic/{id}/refresh", m.handleRefresh)
 	r.Put("/connectors/dynamic/{id}/permissions", m.handlePermissions)
+	r.Get("/connectors/dynamic/{id}/settings", m.handleGetSettings)
+	r.Put("/connectors/dynamic/{id}/settings", m.handleSaveSettings)
 	r.Post("/connectors/dynamic/{id}/service", m.handleService)
 	r.Get("/connectors/dynamic/{id}/runtime", m.handleRuntime)
 	r.Get("/connectors/dynamic/service-unit", m.handleServiceGenInfo)
 	r.Put("/connectors/dynamic/{id}/service-unit", m.handleServiceGen)
 	r.Delete("/connectors/dynamic/{id}/service-unit", m.handleServiceGenDelete)
 	r.Post("/connectors/dynamic/{id}/embed", m.handleEmbedSession)
+	r.Post("/connectors/dynamic/{id}/sync-notify", m.handleSyncNotify)
 	m.mountInstall(r)
 
 	r.HandleFunc("/x/{id}", m.handleProxy)
@@ -743,12 +753,16 @@ func (m *Module) Mount(r chi.Router) {
 	}
 }
 
-// MountRoot serves the connector UI assets at /connectors-ui/{id}/{rev}/* behind panel auth, and
-// the iframe-mode pages at /connectors-embed/{id}/{token}/*, authenticated by the embed token in
+// MountRoot serves the connector UI assets at /connectors-ui/{id}/{rev}/* behind panel auth,
+// the public zero-dependency iframe bridge script at /sdk/dashbord-embed-sdk.js, and the
+// iframe-mode pages at /connectors-embed/{id}/{token}/*, authenticated by the embed token in
 // the path instead (embed.go: sandboxed pages never carry the panel session).
 func (m *Module) MountRoot(r chi.Router, auth func(http.Handler) http.Handler) {
 	r.With(auth).Get("/connectors-ui/{id}/{rev}/*", m.handleAsset)
 	r.With(auth).Head("/connectors-ui/{id}/{rev}/*", m.handleAsset)
+	r.Get(EmbedSDKPath, ServeEmbedSDK)
+	r.Head(EmbedSDKPath, ServeEmbedSDK)
+	r.Options(EmbedSDKPath, ServeEmbedSDK)
 	r.HandleFunc("/connectors-embed/{id}/{token}", m.handleEmbed)
 	r.HandleFunc("/connectors-embed/{id}/{token}/*", m.handleEmbed)
 }

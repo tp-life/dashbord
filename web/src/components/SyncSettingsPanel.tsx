@@ -93,6 +93,12 @@ const MODULE_META: {
     exclude: '插件安装包文件、开发目录链接的插件、标记为仅本机的数据、本机内网访问开关、插件写入日历的条目',
   },
   {
+    key: 'module_data',
+    title: '结构化模块数据底座',
+    include: '轻量模块与已授权扩展通过 ctx.db.collection() 写入的 Tier 2 结构化 JSON 文档（支持顶层字段级 HLC 离线并发无损合并；开启凭据开关时同步加密字段）及内容寻址加密 Blob（blobs/module_data）',
+    exclude: '标记为 localOnly 的本机专属集合、本机 FTS5 全文检索索引（各端自动重建）及仅缓存于本机的临时 Blob',
+  },
+  {
     key: 'connectors',
     title: '外部连接器',
     include: '外部连接器登记：名称、地址（共享实例）或默认地址（每机一份）、清单路径、认证方式、已批准的权限、安装提示（开凭据含 Token / 密码）；其他设备需在本机确认启用后才会加载界面',

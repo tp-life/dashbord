@@ -1,3 +1,4 @@
+import { SlotActionBar, SlotCardHost } from '../../components/SlotHost'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BookmarkPlus, GraduationCap, Headphones, Highlighter, Languages, Layers, Lightbulb, ListFilter, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, StickyNote, Video } from 'lucide-react'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
@@ -694,6 +695,17 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                       <Layers className="h-4 w-4" />
                     </button>
                   )}
+                  <SlotActionBar
+                    slot="rss.article.actions"
+                    iconOnly
+                    payload={{
+                      articleId: a.id,
+                      title: articleTitle(a),
+                      url: a.url || '',
+                      feedTitle: a.feed_title || '',
+                      body: v?.body || a.body || a.summary || '',
+                    }}
+                  />
                   <button type="button" className={`ui-icon-btn ${companion ? 'text-primary' : ''}`} onClick={() => setCompanion((x) => !x)} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion}>
                     <Sparkles className="h-4 w-4" />
                   </button>
@@ -702,6 +714,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               aside={
                 <>
                   {plugins?.aside}
+                  <SlotCardHost
+                    slot="rss.article.inspector"
+                    payload={{ articleId: activeId }}
+                    className="w-72 shrink-0 overflow-y-auto border-l border-hairline bg-surface/40 p-3 max-xl:hidden"
+                  />
                   {companion && wide && (
                     <div className="h-full">
                       <CompanionPanel articleId={activeId} subject={companionSubject} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />

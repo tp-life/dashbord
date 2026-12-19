@@ -17,10 +17,22 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-// LockFile is the name of the lock file inside the data directory.
+// LockFile is the canonical lock file name inside the data directory.
 const LockFile = "dashbord.lock"
+
+// DefaultLockFile can be overridden at build time via -ldflags for isolated side-by-side binaries
+// (e.g. "dashbord-next.lock" in `make build-next`).
+var DefaultLockFile = LockFile
+
+func activeLockFile() string {
+	if v := strings.TrimSpace(DefaultLockFile); v != "" {
+		return v
+	}
+	return LockFile
+}
 
 // Exit codes the server uses so a supervisor (the desktop shell) can tell startup failures apart.
 const (
@@ -50,7 +62,7 @@ func Acquire(dir string, h Holder) (*Lock, *Holder, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, nil, err
 	}
-	path := filepath.Join(dir, LockFile)
+	path := filepath.Join(dir, activeLockFile())
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, nil, err
@@ -88,7 +100,7 @@ func (l *Lock) Release() {
 
 // ReadHolder reads the holder record from dir's lock file without taking the lock.
 func ReadHolder(dir string) (*Holder, error) {
-	data, err := os.ReadFile(filepath.Join(dir, LockFile))
+	data, err := os.ReadFile(filepath.Join(dir, activeLockFile()))
 	if err != nil {
 		return nil, err
 	}

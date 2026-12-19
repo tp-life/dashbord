@@ -1,10 +1,7 @@
-// Package plugins hosts frontend ESM plugins (docs/plans/Dashbord 插件系统架构设计方案.md): package
-// install (GitHub / zip / dev directory), authenticated static hosting, permission checks and the
-// plugin host API (KV, fetch proxy, notify/tasks/activity, schedule, todos, notes, AI).
-//
-// Trust model: an enabled plugin is trusted code running in the panel's origin. Permissions bound
-// well-behaved plugins, make installs transparent and protect the backend (SSRF, credentials); they
-// are not a sandbox against malicious code.
+// Package plugins hosts frontend ESM plugins (docs/plans/Dashbord 插件系统架构设计方案.md &
+// docs/plans/Dashbord 通用宿主框架与模块能力总线架构设计方案.md §4): package install (GitHub / zip / dev directory),
+// Manifest v1 & v2 parsing, activation_events, capability/slot declarations, permission checks,
+// and the plugin host API.
 package plugins
 
 import (
@@ -16,12 +13,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"dashbord/internal/module"
 )
 
 // Permissions a manifest may declare.
 const (
 	PermStorage       = "storage"
 	PermStorageSecret = "storage:secret"
+	PermCollections   = "collections"
+	PermMediaMain     = "media:main"
+	PermMediaAmbient  = "media:ambient"
 	PermNotify        = "notify"
 	PermTasks         = "tasks"
 	PermActivity      = "activity"
@@ -34,10 +36,14 @@ const (
 	PermAIInvoke      = "ai:invoke"
 )
 
-// PermLabels describes every known permission (shown at install time).
+// PermLabels describes every known built-in permission (shown at install time).
+// Versioned capability permissions ("cap:<module>.<action>.v<N>") are validated dynamically via IsValidPermission.
 var PermLabels = map[string]string{
 	PermStorage:       "读写插件隔离存储",
 	PermStorageSecret: "加密保存敏感数据（受多端同步凭据开关保护）",
+	PermCollections:   "使用结构化多端同步集合（Tier 2）",
+	PermMediaMain:     "使用全局主音轨播放器（播客/流媒体）",
+	PermMediaAmbient:  "使用全局环境白噪音轨（支持自动闪避）",
 	PermNotify:        "发送通知中心消息与弹窗提醒",
 	PermTasks:         "在顶栏任务托盘上报后台任务",
 	PermActivity:      "写入最近活动记录",
@@ -56,15 +62,45 @@ var reservedIDs = map[string]bool{
 	"rss": true, "market": true, "proxyd": true, "tailscale": true, "plugins": true, "extensions": true,
 	"settings": true, "connectors": true, "preview": true, "install": true, "dev": true, "api": true,
 	"plugin-host": true, "sync": true, "workspace": true, "ai": true, "activity": true, "frp": true,
+	"broker": true, "module-data": true,
 }
 
 var (
 	idRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,47}$`)
 	semverRe   = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$`)
 	subIDRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+	slotIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,95}$`)
+	capPermRe  = regexp.MustCompile(`^cap:([a-z0-9][a-z0-9-]*\.[a-z0-9_.]+\.v[1-9][0-9]*)$`)
+	capSpecRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*\.[a-z0-9_.]+\.v[1-9][0-9]*$`)
+	actEventRe = regexp.MustCompile(`^(onStartupFinished|\*|onRightDock|onPage:[a-z0-9][a-z0-9_-]{0,47}|onWidget:[a-z0-9][a-z0-9_-]{0,47}|onCommand:[a-z0-9][a-z0-9_.:-]{0,63}|onCapability:[a-z0-9][a-z0-9-]*\.[a-z0-9_.]+\.v[1-9][0-9]*|onSlot:[a-z0-9][a-z0-9_.-]{2,95})$`)
 	settingKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 	relPathRe  = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
 )
+
+// IsValidPermission reports whether perm is a known built-in permission or a valid "cap:<id>" capability grant.
+func IsValidPermission(perm string) bool {
+	if _, ok := PermLabels[perm]; ok {
+		return true
+	}
+	return capPermRe.MatchString(perm)
+}
+
+// PermissionLabel returns a human-readable label for perm (resolving dynamic capability titles when provided).
+func PermissionLabel(perm string, resolveCapTitle func(capID string) string) string {
+	if lbl, ok := PermLabels[perm]; ok {
+		return lbl
+	}
+	if m := capPermRe.FindStringSubmatch(perm); m != nil {
+		capID := m[1]
+		if resolveCapTitle != nil {
+			if t := strings.TrimSpace(resolveCapTitle(capID)); t != "" {
+				return fmt.Sprintf("调用模块能力：%s（%s）", t, capID)
+			}
+		}
+		return fmt.Sprintf("调用跨模块能力：%s", capID)
+	}
+	return perm
+}
 
 // SettingField is one declarative setting rendered by the extension center.
 type SettingField struct {
@@ -90,6 +126,7 @@ type PageContribution struct {
 	Title string `json:"title"`
 	Icon  string `json:"icon,omitempty"`
 	Sub   string `json:"sub,omitempty"`
+	Group string `json:"group,omitempty"`
 }
 
 // WidgetContribution adds a workbench home block.
@@ -99,6 +136,7 @@ type WidgetContribution struct {
 	Description string `json:"description,omitempty"`
 	DefaultSpan int    `json:"default_span,omitempty"`
 	AllowSide   bool   `json:"allow_side,omitempty"`
+	Priority    int    `json:"priority,omitempty"`
 }
 
 // DockContribution adds a right dock panel.
@@ -116,32 +154,53 @@ type NoteRefContribution struct {
 	Mode  string `json:"mode"` // chip | block
 }
 
-// Contributes lists the UI extension points a plugin uses.
-type Contributes struct {
-	Page           *PageContribution     `json:"page,omitempty"`
-	Widgets        []WidgetContribution  `json:"widgets,omitempty"`
-	RightDock      *DockContribution     `json:"right_dock,omitempty"`
-	NoteReferences []NoteRefContribution `json:"note_references,omitempty"`
+// ConsumedCapability declares an optional or required capability dependency in Manifest v2.
+type ConsumedCapability struct {
+	ID       string `json:"id"`
+	Optional bool   `json:"optional,omitempty"`
 }
 
-// Manifest is a plugin's manifest.json.
+// ProvidesSection lists capabilities and extension slots exported by a Manifest v2 module/plugin.
+type ProvidesSection struct {
+	Capabilities []module.CapabilitySpec `json:"capabilities,omitempty"`
+	Slots        []module.SlotSpec       `json:"slots,omitempty"`
+}
+
+// ConsumesSection lists capabilities consumed by a Manifest v2 module/plugin.
+type ConsumesSection struct {
+	Capabilities []ConsumedCapability `json:"capabilities,omitempty"`
+}
+
+// Contributes lists the UI extension points a plugin uses.
+type Contributes struct {
+	Page           *PageContribution         `json:"page,omitempty"`
+	Widgets        []WidgetContribution      `json:"widgets,omitempty"`
+	RightDock      *DockContribution         `json:"right_dock,omitempty"`
+	NoteReferences []NoteRefContribution     `json:"note_references,omitempty"`
+	Slots          []module.SlotContribution `json:"slots,omitempty"`
+}
+
+// Manifest is a plugin's manifest.json (supports v1 and v2).
 type Manifest struct {
-	ManifestVersion int            `json:"manifest_version"`
-	ID              string         `json:"id"`
-	Name            string         `json:"name"`
-	Version         string         `json:"version"`
-	Description     string         `json:"description,omitempty"`
-	Author          string         `json:"author,omitempty"`
-	Homepage        string         `json:"homepage,omitempty"`
-	MinHostVersion  string         `json:"min_host_version,omitempty"`
-	Entry           string         `json:"entry"`
-	Style           string         `json:"style,omitempty"`
-	Icon            string         `json:"icon,omitempty"`
-	ShadowDOM       *bool          `json:"shadow_dom,omitempty"`
-	Permissions     []string       `json:"permissions"`
-	HostPermissions []string       `json:"host_permissions"`
-	SettingsSchema  []SettingField `json:"settings_schema,omitempty"`
-	Contributes     Contributes    `json:"contributes"`
+	ManifestVersion  int              `json:"manifest_version"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	Version          string           `json:"version"`
+	Description      string           `json:"description,omitempty"`
+	Author           string           `json:"author,omitempty"`
+	Homepage         string           `json:"homepage,omitempty"`
+	MinHostVersion   string           `json:"min_host_version,omitempty"`
+	Entry            string           `json:"entry"`
+	Style            string           `json:"style,omitempty"`
+	Icon             string           `json:"icon,omitempty"`
+	ShadowDOM        *bool            `json:"shadow_dom,omitempty"`
+	ActivationEvents []string         `json:"activation_events,omitempty"`
+	Permissions      []string         `json:"permissions"`
+	HostPermissions  []string         `json:"host_permissions"`
+	Provides         *ProvidesSection `json:"provides,omitempty"`
+	Consumes         *ConsumesSection `json:"consumes,omitempty"`
+	SettingsSchema   []SettingField   `json:"settings_schema,omitempty"`
+	Contributes      Contributes      `json:"contributes"`
 }
 
 // ParseManifest decodes and validates manifest.json.
@@ -156,13 +215,13 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// Validate checks field constraints and normalises lists.
+// Validate checks field constraints and normalises lists across Manifest v1 and v2.
 func (m *Manifest) Validate() error {
 	if m.ManifestVersion == 0 {
 		m.ManifestVersion = 1
 	}
-	if m.ManifestVersion != 1 {
-		return fmt.Errorf("不支持的 manifest_version %d（当前仅支持 1）", m.ManifestVersion)
+	if m.ManifestVersion != 1 && m.ManifestVersion != 2 {
+		return fmt.Errorf("不支持的 manifest_version %d（支持 1 或 2）", m.ManifestVersion)
 	}
 	m.ID = strings.TrimSpace(m.ID)
 	if !idRe.MatchString(m.ID) {
@@ -197,13 +256,63 @@ func (m *Manifest) Validate() error {
 	if !strings.HasSuffix(m.Entry, ".js") && !strings.HasSuffix(m.Entry, ".mjs") {
 		return fmt.Errorf("entry %q 必须是 .js / .mjs 文件", m.Entry)
 	}
+
+	if len(m.ActivationEvents) > 0 {
+		events := uniqSorted(m.ActivationEvents)
+		for _, ev := range events {
+			if !actEventRe.MatchString(ev) {
+				return fmt.Errorf("activation_events %q 格式不合法", ev)
+			}
+		}
+		m.ActivationEvents = events
+	}
+
 	perms := uniqSorted(m.Permissions)
 	for _, p := range perms {
-		if _, ok := PermLabels[p]; !ok {
+		if !IsValidPermission(p) {
 			return fmt.Errorf("未知权限 %q", p)
 		}
 	}
 	m.Permissions = perms
+
+	if m.Provides != nil {
+		for i := range m.Provides.Capabilities {
+			capSpec := &m.Provides.Capabilities[i]
+			if !capSpecRe.MatchString(capSpec.ID) {
+				return fmt.Errorf("provides.capabilities id %q 不合法（需形如 <plugin>.<action>.v1）", capSpec.ID)
+			}
+			if !strings.HasPrefix(capSpec.ID, m.ID+".") {
+				return fmt.Errorf("provides.capabilities id %q 必须以插件自身 ID %q. 开头", capSpec.ID, m.ID)
+			}
+			if capSpec.Visibility == "compiled_only" {
+				return fmt.Errorf("运行期插件不能声明 compiled_only 能力 %q", capSpec.ID)
+			}
+			if capSpec.Visibility == "" {
+				capSpec.Visibility = "public"
+			}
+			if strings.TrimSpace(capSpec.Title) == "" {
+				capSpec.Title = capSpec.ID
+			}
+		}
+		for i := range m.Provides.Slots {
+			s := &m.Provides.Slots[i]
+			if !slotIDRe.MatchString(s.ID) {
+				return fmt.Errorf("provides.slots id %q 不合法", s.ID)
+			}
+			if strings.TrimSpace(s.Title) == "" {
+				s.Title = s.ID
+			}
+		}
+	}
+
+	if m.Consumes != nil {
+		for _, cc := range m.Consumes.Capabilities {
+			if !capSpecRe.MatchString(cc.ID) {
+				return fmt.Errorf("consumes.capabilities id %q 不合法", cc.ID)
+			}
+		}
+	}
+
 	hosts := uniqSorted(m.HostPermissions)
 	for _, h := range hosts {
 		if _, err := compilePattern(h); err != nil {
@@ -274,7 +383,31 @@ func (m *Manifest) Validate() error {
 			r.Label = r.Kind
 		}
 	}
+	seenSlotContrib := map[string]bool{}
+	for i := range c.Slots {
+		sc := &c.Slots[i]
+		if !slotIDRe.MatchString(sc.Target) || !subIDRe.MatchString(sc.ID) {
+			return fmt.Errorf("contributes.slots 项 %q -> %q 不合法", sc.ID, sc.Target)
+		}
+		key := sc.Target + ":" + sc.ID
+		if seenSlotContrib[key] {
+			return fmt.Errorf("contributes.slots 项 %q 重复", key)
+		}
+		seenSlotContrib[key] = true
+		if strings.TrimSpace(sc.Label) == "" {
+			sc.Label = sc.ID
+		}
+	}
 	return nil
+}
+
+// EffectiveActivationEvents returns the plugin's activation triggers, defaulting Manifest v1
+// (or empty lists) to ["onStartupFinished"] for 100% backward compatibility.
+func (m *Manifest) EffectiveActivationEvents() []string {
+	if len(m.ActivationEvents) > 0 {
+		return m.ActivationEvents
+	}
+	return []string{"onStartupFinished"}
 }
 
 // ShadowEnabled reports whether UI mounts use a ShadowRoot (default true).

@@ -1,4 +1,4 @@
-.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
+.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build build-next run-next release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -6,6 +6,25 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 DIST    := dist
 # Release targets (pure-Go SQLite, so CGO is off and cross-compiling just works).
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+
+# Side-by-side preview build ("dashbord-next"): uses a separate binary name, UI title, data dir,
+# SQLite database file, lock file, session cookie, and listen port so it never touches ~/.dashbord/dashbord.db
+# and can run simultaneously alongside an existing `dashbord` process for visual/functional comparison.
+NEXT_BIN_NAME     ?= dashbord-next
+NEXT_APP_ID       ?= dashbord-next
+NEXT_APP_NAME     ?= Dashbord Next
+NEXT_DATA_DIR     ?= .dashbord-next
+NEXT_DB_FILE      ?= dashbord-next.db
+NEXT_ADDR         ?= 127.0.0.1:9537
+NEXT_CONSOLE_PORT ?= 9538
+NEXT_LDFLAGS      := $(LDFLAGS) \
+	-X 'dashbord/internal/config.AppID=$(NEXT_APP_ID)' \
+	-X 'dashbord/internal/config.AppName=$(NEXT_APP_NAME)' \
+	-X 'dashbord/internal/config.DefaultDataDirName=$(NEXT_DATA_DIR)' \
+	-X 'dashbord/internal/config.DefaultDBFileName=$(NEXT_DB_FILE)' \
+	-X 'dashbord/internal/config.DefaultListenAddr=$(NEXT_ADDR)' \
+	-X 'dashbord/internal/config.DefaultConsolePort=$(NEXT_CONSOLE_PORT)' \
+	-X 'dashbord/internal/datadir.DefaultLockFile=$(NEXT_APP_ID).lock'
 
 dev-api:
 	go run ./cmd/dashbord
@@ -53,9 +72,22 @@ web:
 	find internal/webui/dist/assets internal/webui/dist/pdfjs -type f ! -name '*.woff2' ! -name '*.png' -exec gzip -9nf {} +
 	touch internal/webui/dist/.gitkeep
 
-# Local binary for this machine.
+# Local binary for this machine (classic `bin/dashbord`, uses ~/.dashbord/dashbord.db on 127.0.0.1:9527).
 build: web
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/dashbord ./cmd/dashbord
+
+# Isolated next-gen architecture preview binary (`bin/dashbord-next`, uses ~/.dashbord-next/dashbord-next.db on 127.0.0.1:9537).
+build-next: web
+	@mkdir -p bin
+	go build -trimpath -ldflags "$(NEXT_LDFLAGS)" -o bin/$(NEXT_BIN_NAME) ./cmd/dashbord
+	@echo "==> 已构建独立预览版: bin/$(NEXT_BIN_NAME)"
+	@echo "    应用名称: $(NEXT_APP_NAME)"
+	@echo "    默认监听: http://$(NEXT_ADDR)"
+	@echo "    独立数据目录与数据库: ~/$(NEXT_DATA_DIR)/$(NEXT_DB_FILE)"
+
+# Build (if needed) and immediately launch the isolated preview binary.
+run-next: build-next
+	./bin/$(NEXT_BIN_NAME)
 
 # Cross-compile every platform into dist/ (frontend built once).
 release: web
@@ -136,3 +168,33 @@ plan-check:
 
 plan-check-e2e: build plugin-example
 	node scripts/plan-check.mjs --e2e
+
+# ---------------------------------------------------------------------------
+# Workbench Host Kernel & Standalone Starter App (Phase 0–4 White-Label Kernel)
+# ---------------------------------------------------------------------------
+.PHONY: build-workbench-web build-host build-starter test-kernel check-kernel-boundary build-desktop-brand export-starter-template
+
+build-workbench-web:
+	node scripts/build-workbench-web.mjs
+
+build-host:
+	@mkdir -p bin
+	cd pkg/workbench && CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ../../bin/workbench-host ./cmd/workbench-host
+
+build-starter:
+	@mkdir -p bin
+	cd examples/starter-app && CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ../../bin/starter-app .
+
+test-kernel:
+	cd pkg/workbench && go test ./...
+	cd examples/starter-app && go test ./...
+
+check-kernel-boundary:
+	node scripts/check-kernel-boundary.mjs
+
+build-desktop-brand:
+	node scripts/build-desktop-brand.mjs $(BRAND_ARGS)
+
+export-starter-template:
+	node scripts/export-starter-template.mjs --out $(DIST)/workbench-starter-template
+

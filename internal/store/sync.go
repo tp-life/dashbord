@@ -74,6 +74,7 @@ const (
 	SyncModAssets      = "assets"
 	SyncModBooks       = "books"
 	SyncModGitHub      = "github"
+	SyncModModuleData  = "module_data"
 )
 
 // AllSyncModules lists the selectable sync modules in UI display order.
@@ -89,6 +90,7 @@ var AllSyncModules = []string{
 	SyncModFrp,
 	SyncModPreferences,
 	SyncModPlugins,
+	SyncModModuleData,
 	SyncModWarnings,
 	SyncModHot,
 	SyncModPractice,
@@ -114,6 +116,7 @@ type SyncModules struct {
 	Frp         bool `json:"frp"`
 	Preferences bool `json:"preferences"`
 	Plugins     bool `json:"plugins"`
+	ModuleData  bool `json:"module_data"`
 	Warnings    bool `json:"warnings"`
 	Hot         bool `json:"hot"`
 	Practice    bool `json:"practice"`
@@ -151,6 +154,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Preferences
 	case SyncModPlugins:
 		return m.Plugins
+	case SyncModModuleData:
+		return m.ModuleData
 	case SyncModWarnings:
 		return m.Warnings
 	case SyncModHot:
@@ -232,7 +237,7 @@ func DefaultSyncSettings() SyncSettings {
 		Prefix:             "dashbord-sync",
 		PathStyle:          true,
 		IntervalMinutes:    5,
-		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true, Collect: true, Books: true},
+		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true, ModuleData: true, Collect: true, Books: true},
 		SyncCredentials:    false,
 		ProxydApplyMode:    "preview",
 		QuotaMB:            512,

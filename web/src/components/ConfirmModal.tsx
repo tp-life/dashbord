@@ -25,6 +25,8 @@ export interface ConfirmState {
   /** Optional self-warning scene ID (deploy | git_push | host_danger | ...). */
   scene?: string
   onConfirm: (checked: Record<string, boolean>) => Promise<void> | void
+  /** Optional cancel/dismiss callback so Promise-based ctx.ui.confirm always settles cleanly. */
+  onCancel?: () => void
 }
 
 interface Props {
@@ -79,7 +81,13 @@ export function ConfirmModal({ state: live, onClose }: Props) {
     }
   }, [live])
 
-  useEscape(Boolean(live) && !busy, onClose)
+  const dismissCancel = () => {
+    if (busy) return
+    live?.onCancel?.()
+    onClose()
+  }
+
+  useEscape(Boolean(live) && !busy, dismissCancel)
   const layerRef = useRef<HTMLDivElement | null>(null)
   useFocusTrap(layerRef, Boolean(live))
 
@@ -99,7 +107,7 @@ export function ConfirmModal({ state: live, onClose }: Props) {
   }
 
   return (
-    <div ref={layerRef} data-state={phase} className="ui-overlay fixed inset-0 z-[70] flex items-center justify-center p-2.5 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+    <div ref={layerRef} data-state={phase} className="ui-overlay fixed inset-0 z-[70] flex items-center justify-center p-2.5 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && dismissCancel()}>
       <div role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" className="flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
         <div className="flex shrink-0 items-start gap-3 px-4 pb-1 pt-4 sm:px-5 sm:pt-5">
           <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${danger ? 'bg-tone-error-soft text-tone-error' : 'bg-primary-soft text-primary'}`}>
@@ -111,7 +119,7 @@ export function ConfirmModal({ state: live, onClose }: Props) {
             </h2>
             <p className="mt-1 text-[13px] leading-relaxed text-body">{state.description}</p>
           </div>
-          <button type="button" disabled={busy} onClick={onClose} aria-label="关闭" className="ui-icon-btn -mr-1.5 -mt-1 h-7 w-7">
+          <button type="button" disabled={busy} onClick={dismissCancel} aria-label="关闭" className="ui-icon-btn -mr-1.5 -mt-1 h-7 w-7">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -185,7 +193,7 @@ export function ConfirmModal({ state: live, onClose }: Props) {
         </div>
 
         <div className="flex justify-end gap-2 border-t border-hairline bg-surface px-5 py-3">
-          <button ref={cancelRef} type="button" disabled={busy} onClick={onClose} className="ui-btn">
+          <button ref={cancelRef} type="button" disabled={busy} onClick={dismissCancel} className="ui-btn">
             取消
           </button>
           <button ref={confirmRef} type="button" disabled={confirmBlocked} onClick={runConfirm} className={`ui-btn ${danger ? 'ui-btn-danger' : 'ui-btn-primary'}`}>
