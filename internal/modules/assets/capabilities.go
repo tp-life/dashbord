@@ -61,7 +61,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				TagIDs:       req.TagIDs,
 				CollectionID: strings.TrimSpace(req.CollectionID),
 				LicenseType:  strings.TrimSpace(req.LicenseType),
-				FavoriteOnly: req.Favorite,
+				Favorite:     req.Favorite,
 				Trashed:      false,
 				Sort:         strings.TrimSpace(req.Sort),
 				Limit:        limit,
