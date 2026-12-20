@@ -1,0 +1,14 @@
+{
+  "name": "schedule-workbench-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@workbench-modules/schedule": "workspace:*",
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

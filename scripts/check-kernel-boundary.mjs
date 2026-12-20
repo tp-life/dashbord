@@ -1,9 +1,13 @@
 #!/usr/bin/env node
-// Verifies architectural isolation invariants of the extracted Workbench Host Kernel:
+// Verifies architectural isolation invariants of the extracted Workbench Host Kernel AND
+// standalone reusable modules (`modules/*`):
 //  1. pkg/workbench Go sources NEVER import dashbord/internal/* or heavy business libraries.
 //  2. packages/{sdk,ui,shell}/package.json NEVER depend on heavy business frontend packages
 //     (@excalidraw, @tiptap, @xterm, mermaid, pdfjs-dist, etc.).
-//  3. Embedded Blank Host frontend bundle exists and stays strictly < 250 KiB gzipped.
+//  3. Blank Host frontend bundle exists and stays strictly < 250 KiB gzipped.
+//  4. Every standalone module under modules/<id>/ (e.g. modules/schedule) has ZERO imports
+//     of dashbord/internal/*, web/src/*, or cross-module relative paths, guaranteeing 100%
+//     direct reusability when split into an independent repository.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -40,6 +44,7 @@ function walkFiles(dir, ext) {
   const out = []
   if (!fs.existsSync(dir)) return out
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === 'node_modules' || ent.name === 'dist') continue
     const full = path.join(dir, ent.name)
     if (ent.isDirectory()) {
       out.push(...walkFiles(full, ext))
@@ -140,8 +145,48 @@ if (!fs.existsSync(distAssets)) {
   }
 }
 
+const modulesRoot = path.join(repoRoot, 'modules')
+if (fs.existsSync(modulesRoot)) {
+  console.log('==> 4. Checking Standalone Reusable Modules (`modules/*`) isolation boundaries...')
+  for (const ent of fs.readdirSync(modulesRoot, { withFileTypes: true })) {
+    if (!ent.isDirectory()) continue
+    const modDir = path.join(modulesRoot, ent.name)
+    const modGoFiles = walkFiles(modDir, '.go')
+    for (const fp of modGoFiles) {
+      const src = fs.readFileSync(fp, 'utf8')
+      const rel = path.relative(repoRoot, fp)
+      for (const banned of FORBIDDEN_GO_SUBSTRINGS) {
+        if (src.includes(banned)) {
+          fail(`${rel} imports monolith internal package: ${banned}`)
+        }
+      }
+    }
+    const modGoMod = path.join(modDir, 'go.mod')
+    if (!fs.existsSync(modGoMod)) {
+      fail(`Missing ${path.relative(repoRoot, modGoMod)}`)
+    }
+    const webSrcDir = path.join(modDir, 'web/src')
+    if (fs.existsSync(webSrcDir)) {
+      for (const fp of walkFiles(webSrcDir, '')) {
+        if (!/\.(ts|tsx)$/.test(fp)) continue
+        const src = fs.readFileSync(fp, 'utf8')
+        const rel = path.relative(repoRoot, fp)
+        const imps = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1])
+        for (const imp of imps) {
+          if (imp.startsWith('../') || imp.includes('web/src/')) {
+            fail(`${rel} has cross-boundary relative import "${imp}" (standalone module web/src must be self-contained)`)
+          }
+        }
+        if (src.includes('/api/projects-hub')) {
+          fail(`${rel} hardcodes monolith endpoint /api/projects-hub instead of CapabilityBroker`)
+        }
+      }
+    }
+  }
+}
+
 if (violations > 0) {
-  console.error(`\nKernel boundary check FAILED with ${violations} violation(s).`)
+  console.error(`\nKernel & Module boundary check FAILED with ${violations} violation(s).`)
   process.exit(1)
 }
-console.log(`\nKernel boundary check PASSED (${goFiles.length} Go kernel files inspected, zero business leaks).`)
+console.log(`\nKernel & Module boundary check PASSED (${goFiles.length} Go kernel files + standalone modules inspected, zero leaks).`)

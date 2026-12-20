@@ -170,9 +170,9 @@ plan-check-e2e: build plugin-example
 	node scripts/plan-check.mjs --e2e
 
 # ---------------------------------------------------------------------------
-# Workbench Host Kernel & Standalone Starter App (Phase 0–4 White-Label Kernel)
+# Workbench Host Kernel, Standalone Starter App & 1:1 Module Pilot Verification
 # ---------------------------------------------------------------------------
-.PHONY: build-workbench-web build-host build-starter test-kernel check-kernel-boundary build-desktop-brand export-starter-template
+.PHONY: build-workbench-web build-host build-starter build-pilot run-pilot test-kernel check-kernel-boundary build-desktop-brand export-starter-template
 
 build-workbench-web:
 	node scripts/build-workbench-web.mjs
@@ -185,8 +185,19 @@ build-starter:
 	@mkdir -p bin
 	cd examples/starter-app && CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ../../bin/starter-app .
 
+build-pilot: build-workbench-web
+	@mkdir -p bin
+	cd examples/schedule-workbench && CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ../../bin/schedule-workbench .
+	@echo "==> 已构建候选 1（日程模块 1:1 纯新底座验证版）: bin/schedule-workbench"
+	@echo "    默认监听: http://127.0.0.1:9547"
+	@echo "    独立数据目录与数据库: ~/.schedule-workbench/schedule-workbench.db"
+
+run-pilot: build-pilot
+	./bin/schedule-workbench
+
 test-kernel:
 	cd pkg/workbench && go test ./...
+	cd modules/schedule && go test ./...
 	cd examples/starter-app && go test ./...
 
 check-kernel-boundary:
@@ -197,4 +208,5 @@ build-desktop-brand:
 
 export-starter-template:
 	node scripts/export-starter-template.mjs --out $(DIST)/workbench-starter-template
+
 
