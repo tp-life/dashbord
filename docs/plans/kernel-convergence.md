@@ -109,11 +109,16 @@
   - 旗舰 `web/src/components/SyncSettingsPanel.tsx` 与 `web/src/types.ts`：保留现有 22 个模块的 `MODULE_META` 文案，从 `/api/sync/modules` 加载服务端模块列表和顺序（未知模块以服务端 `title` 及通用说明兜底），同步更新空间占用、冲突标签、快照下拉框和备份恢复模块列表。
 - 验证：`make build-workbench-web` 通过（空壳前端 gzip 113.7 KiB < 250 KiB 上限，StarterHub 118.0 KiB，日程验证台 179.8 KiB）；`make check-kernel-boundary` 通过；旗舰 `web` `tsc -b && vite build` 通过。
 
-**S1e 回归**
+**S1e 回归** — ✅ 已完成（2026-12-21）
 
 - `go test ./internal/syncer/... ./internal/store/... ./pkg/workbench/... ./modules/...`（已知基线失败：3 个 deployer 用例、`TestDeclarativeHomeContributorsAutoDiscovery`）。
 - 真实库拷贝启动旗舰：指纹不变、`/api/sync/status` 正常、对现有 R2 执行一次同步，二次同步上传 0 字节。
 - 双设备：旧版本二进制 ↔ 新版本二进制互相同步一轮（对象布局兼容）。
+- 验证结果：
+  - 全部去缓存测试通过：`internal/syncer/...`、`internal/store/...`、`pkg/workbench/...`、`examples/starter-app/...` 及 19 个 `modules/*`（仅剩 3 个已知基线 deployer 用例）；根仓库 `go test ./...` 仅剩已知基线 `TestDeclarativeHomeContributorsAutoDiscovery`。
+  - 边界与导出校验：`make check-kernel-boundary` 通过（空壳前端 gzip 113.7 KiB < 250 KiB）；`make export-starter-template` 导出模板可脱离仓库独立 `go build ./...`。
+  - 旧版本二进制（`0d24985`，S1 改造前）↔ 新版本二进制（当前 `HEAD`）双实例经本地 S3 兼容服务端到端实测：共享口令校验通过、旧→新与新→旧双向笔记同步通过、收敛后二次同步双端均上传 **0 字节**、旧版创建的整机备份可在新版列出并按模块恢复、新版 `/api/sync/modules` 返回完整 22 个模块、`/api/sync/status` 正常。
+  - **待手动确认**：线上真实 R2 桶（携带真实凭据与生产数据拷贝）的一轮同步与二次 0 字节上传未在无网沙箱内执行，需用户手动跑一轮确认。
 
 ### 2.4 风险
 
