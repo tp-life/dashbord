@@ -1,14 +1,13 @@
-import { configureProjectsIntegrations, configureProjectsRuntime } from '@workbench-modules/projects'
+import { configureProjectsIntegrations } from '@workbench-modules/projects/integrations'
+import { configureProjectsRuntime } from '@workbench-modules/projects/runtime'
 import { api, formatBytes } from '../../api'
 import { SlotActionBar } from '../../components/SlotHost'
 import { startPolling } from '../../hooks/usePolling'
 import { streamSSE } from '../../modules/ai/api'
-import { ProjectAssetsCard } from '@workbench-modules/assets/ProjectAssetsCard'
 import { useDeployController } from '@workbench-modules/deploy/DeployModule'
-import { FolderPickerModal } from '@workbench-modules/deploy/components/FolderPickerModal'
-import { ServiceEditorModal, ServiceTypeBadge } from '@workbench-modules/deploy/components/ServiceEditor'
 import { LOCAL_KEYS, useLocalController } from '@workbench-modules/localsvc/LocalModule'
 import { HostLink } from '@workbench-modules/frp/FrpPages'
+import { ServiceTypeBadge } from '@workbench-modules/deploy/components/ServiceTypeBadge'
 import { ModuleFooterSettings, ShellLayout, SidebarNav } from '../Layout'
 import { emitSettingsChanged, moduleSettingsTab, useRegisterCommands, useSettingsChanged, useShell } from '../context'
 import { useCapability, useFeatures } from '../features'
@@ -20,6 +19,11 @@ import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../ui/kit'
 import { useModuleLabel } from '../../workbench/shared'
 import { LocalRunCard } from './LocalRunCard'
+import { lazyComponent } from '../../ui/lazyComponent'
+
+const ProjectAssetsCard = lazyComponent(() => import('@workbench-modules/assets/ProjectAssetsCard').then((m) => m.ProjectAssetsCard))
+const FolderPickerModal = lazyComponent(() => import('@workbench-modules/deploy/components/FolderPickerModal').then((m) => m.FolderPickerModal))
+const ServiceEditorModal = lazyComponent(() => import('@workbench-modules/deploy/components/ServiceEditor').then((m) => m.ServiceEditorModal))
 
 let installed = false
 

@@ -98,6 +98,24 @@ function excalidrawAssets(): Plugin {
   };
 }
 
+// Mermaid registers the ELK layouts (`flowchart-elk`, `layout: elk`) as a lazy chunk holding elkjs (~1.6 MB).
+// The build leaves them out the way mermaid's own tiny build does: such diagrams then fall back to the default
+// dagre layout (mermaid logs a warning). `vite dev` keeps them.
+function mermaidWithoutElk(): Plugin {
+  let stripped = 0;
+  return {
+    name: "dashbord-mermaid-without-elk",
+    transform(code, id) {
+      if (this.environment.mode !== "build" || !id.includes("/mermaid/dist/") || !code.includes("...elkLayoutLoaders()")) return;
+      stripped++;
+      return { code: code.replace("...elkLayoutLoaders()", ""), map: null };
+    },
+    buildEnd() {
+      if (stripped !== 1) this.error("Mermaid's ELK layout registration was not found: update mermaidWithoutElk() in vite.config.ts");
+    },
+  };
+}
+
 // The files Excalidraw's font-subsetting worker imports (their names carry a hash per release).
 const excalidrawWorkerFiles = [
   ...readFileSync(join(EXCALIDRAW_DIST, "subset-worker.chunk.js"), "utf8").matchAll(/["']\.\/([\w.-]+\.js)["']/g),
@@ -121,7 +139,7 @@ function resolveFromWebNodeModules(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [resolveFromWebNodeModules(), react(), tailwindcss(), pdfjsAssets(), excalidrawAssets()],
+  plugins: [resolveFromWebNodeModules(), react(), tailwindcss(), pdfjsAssets(), excalidrawAssets(), mermaidWithoutElk()],
   resolve: {
     dedupe: ["react", "react-dom", "lucide-react"],
     alias: [
@@ -187,6 +205,8 @@ export default defineConfig({
         manualChunks(id) {
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
           if (/node_modules\/lucide-react\//.test(id)) return "icons";
+          // The block editor (笔记 and the note blocks of other modules) loads only with a note or editor.
+          if (/node_modules\/(@tiptap|prosemirror-[\w-]+)\//.test(id)) return "tiptap";
           // Excalidraw subsets fonts in a worker; its code must not share a chunk with the app, which needs a window.
           if (excalidrawWorkerFiles.some((f) => id.endsWith(`/excalidraw/dist/prod/${f}`))) return "excalidraw-subset";
         },

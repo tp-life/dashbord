@@ -1,10 +1,9 @@
-import { configureCollectRuntime } from '@workbench-modules/collect'
+import { configureCollectRuntime } from '@workbench-modules/collect/runtime'
 import { api, formatBytes, formatTime } from '../../api'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { SlotActionBar } from '../../components/SlotHost'
 import { streamSSE } from '../../modules/ai/api'
-import { SaveFromCollectModal } from '@workbench-modules/assets/SaveFromCollectModal'
-import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar } from '@workbench-modules/rss/Companion'
+import { SELECTION_PROMPTS, useSelectionToolbar } from '@workbench-modules/rss/selection'
 import { openArticle, rssApi, videoApi } from '@workbench-modules/rss/api'
 import { ShellLayout, SidebarNav } from '../Layout'
 import { useAudioPlayer } from '../audio'
@@ -17,7 +16,11 @@ import { EXTENSION_SCOPES, extensionScopeLabel, tokenApi } from '../../ui/apiTok
 import { COPY_FAILED, copyText } from '../../ui/clipboard'
 import { Dialog, Drawer, Field, SettingRow, Switch } from '../../ui/forms'
 import { Card, EmptyState, Notice, Page, PageHeader, RowMenu, SearchField, Segmented, Toolbar } from '../../ui/kit'
+import { lazyComponent } from '../../ui/lazyComponent'
 import { Widget } from '../../workbench/HomeWidgets'
+
+const SaveFromCollectModal = lazyComponent(() => import('@workbench-modules/assets/SaveFromCollectModal').then((m) => m.SaveFromCollectModal))
+const CompanionPanel = lazyComponent(() => import('@workbench-modules/rss/Companion').then((m) => m.CompanionPanel))
 
 let installed = false
 

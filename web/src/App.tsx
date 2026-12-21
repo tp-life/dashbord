@@ -42,7 +42,7 @@ import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import './shell/notesHost'
 import './shell/projectsHost'
 import './shell/devtoolsHost'
-import './shell/githubHost'
+import { loadGitHubPageIntegrations } from './shell/githubHost'
 import './shell/hotHost'
 import './shell/marketHost'
 import './shell/collectHost'
@@ -76,7 +76,9 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
   market: lazy(() => import('@workbench-modules/market/MarketModule').then((m) => ({ default: m.MarketModule }))),
   hot: lazy(() => import('@workbench-modules/hot/HotModule').then((m) => ({ default: m.HotModule }))),
   practice: lazy(() => import('@workbench-modules/practice/PracticeModule').then((m) => ({ default: m.PracticeModule }))),
-  github: lazy(() => import('@workbench-modules/github/GitHubModule').then((m) => ({ default: m.GitHubModule }))),
+  github: lazy(() =>
+    Promise.all([import('@workbench-modules/github/GitHubModule'), loadGitHubPageIntegrations()]).then(([m]) => ({ default: m.GitHubModule })),
+  ),
   devtools: lazy(() => import('@workbench-modules/devtools/DevtoolsModule').then((m) => ({ default: m.DevtoolsModule }))),
 }
 const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]

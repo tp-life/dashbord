@@ -1,8 +1,6 @@
-import { configureGitHubIntegrations, configureGitHubRuntime } from '@workbench-modules/github'
-import { renderMarkdown } from '@workbench-modules/notes/markdown'
+import { configureGitHubIntegrations } from '@workbench-modules/github/integrations'
+import { configureGitHubRuntime } from '@workbench-modules/github/runtime'
 import { remoteApi } from '@workbench-modules/projects/api'
-import { CloneProjectDialog } from '@workbench-modules/projects/CloneProjectDialog'
-import { buildReadmeHtml } from '@workbench-modules/projects/ReadmeCard'
 import { api } from '../../api'
 import { PaneSaveBar } from '../../components/settings/PaneSaveBar'
 import { useModuleSettingsTab } from '../../components/settings/useModuleSettingsTab'
@@ -15,6 +13,25 @@ import { useLiveEvent, useModuleSummary } from '../live'
 import { Dialog, Drawer, Field, SettingRow, Switch } from '../../ui/forms'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, SearchField, Segmented, StatusDot, Tag, Toolbar } from '../../ui/kit'
 import { Widget } from '../../workbench/HomeWidgets'
+
+/**
+ * The Markdown and README rendering (marked, DOMPurify, highlight.js) and the clone dialog, which only the
+ * GitHub page uses: handed over while that page's chunk loads (see BUILTIN_PAGES in App.tsx), not with the
+ * entry chunk.
+ */
+export function loadGitHubPageIntegrations(): Promise<void> {
+  return Promise.all([
+    import('@workbench-modules/notes/markdown'),
+    import('@workbench-modules/projects/CloneProjectDialog'),
+    import('@workbench-modules/projects/ReadmeCard'),
+  ]).then(([{ renderMarkdown }, { CloneProjectDialog }, { buildReadmeHtml }]) =>
+    configureGitHubIntegrations({
+      CloneProjectDialog: CloneProjectDialog as any,
+      renderMarkdown,
+      buildReadmeHtml: buildReadmeHtml as any,
+    }),
+  )
+}
 
 let installed = false
 
@@ -61,9 +78,6 @@ export function installFlagshipGitHubHost() {
   configureGitHubIntegrations({
     addCodeLabRepo: (opts) => codelabApi.addRepo(opts),
     importRemoteProject: (req) => remoteApi.import(req),
-    CloneProjectDialog: CloneProjectDialog as any,
-    renderMarkdown,
-    buildReadmeHtml: buildReadmeHtml as any,
   })
 }
 

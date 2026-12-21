@@ -1,4 +1,5 @@
-import { configureHotIntegrations, configureHotRuntime } from '@workbench-modules/hot'
+import { configureHotIntegrations } from '@workbench-modules/hot/integrations'
+import { configureHotRuntime } from '@workbench-modules/hot/runtime'
 import { api } from '../../api'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Markdown } from '../../components/Markdown'

@@ -5,7 +5,6 @@ import { markProjectDeployable } from '../runtime'
 import { EnvVarsEditor } from '../runtime'
 import { useFormGuard } from '../runtime'
 import type { ArtifactMapping, DockerConfig, Project } from '../runtime'
-import { Tag } from '../runtime'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
@@ -483,7 +482,4 @@ export function ServiceEditorModal({
   )
 }
 
-export function ServiceTypeBadge({ type }: { type: string }) {
-  const label: Record<string, string> = { binary: '二进制', frontend: '前端静态', script: 'Python / Node', docker: 'Docker', legacy: '存量纳管' }
-  return <Tag>{label[type] || type}</Tag>
-}
+export { ServiceTypeBadge } from './ServiceTypeBadge'

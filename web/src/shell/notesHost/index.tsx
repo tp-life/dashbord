@@ -1,5 +1,5 @@
-import { lazy } from 'react'
-import { configureNotesIntegrations, configureNotesRuntime } from '@workbench-modules/notes'
+import { configureNotesIntegrations } from '@workbench-modules/notes/integrations'
+import { configureNotesRuntime } from '@workbench-modules/notes/runtime'
 import { api } from '../../api'
 import {
   emitSettingsChanged,
@@ -23,22 +23,11 @@ import { fmtAgo } from '../../workbench/shared'
 import { SlotActionBar } from '../../components/SlotHost'
 import { AIStatusCard } from '../../components/settings/AIStatusCard'
 import { PaneSaveBar } from '../../components/settings/PaneSaveBar'
-import { GenerateCardsModal } from '../../components/GenerateCardsModal'
-import { AssetPickerModal } from '@workbench-modules/assets/AssetPickerModal'
 import { assetsApi } from '@workbench-modules/assets/api'
 import { collectApi, openCollectItem } from '@workbench-modules/collect/api'
-import { WarningEditorModal } from '@workbench-modules/warnings/WarningsUI'
 import { warningsApi } from '@workbench-modules/warnings/api'
 import { decodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
 import { refreshPluginSnapshots } from '../../plugins/snapshots'
-import { ArticlePickerPanel } from './articleRef'
-import { CollectBlock, CollectPickerPanel } from './collectRef'
-import { MarketBlock, MarketPickerPanel } from './marketRef'
-import { PluginBlock, PluginChip, PluginRefPicker, pluginSlashItems } from './pluginRef'
-import { WarningBlock, WarningBlockCard } from './warningRef'
-
-const CollectBlockCard = lazy(() => import('./collectRef').then((m) => ({ default: m.CollectBlockCard })))
-const MarketCard = lazy(() => import('./marketRef').then((m) => ({ default: m.MarketCard })))
 
 let installed = false
 
@@ -80,21 +69,10 @@ export function installFlagshipNotesHost() {
   })
 
   configureNotesIntegrations({
-    extraExtensions: () => [MarketBlock, PluginBlock, PluginChip, WarningBlock, CollectBlock],
-    pluginSlashItems,
-    ArticlePickerPanel,
-    MarketPickerPanel,
-    CollectPickerPanel,
-    PluginRefPicker,
-    AssetPickerModal,
-    WarningEditorModal,
-    WarningBlockCard,
-    CollectBlockCard,
-    MarketCard,
+    loadEditorIntegrations: () => import('./editor').then((m) => m.editorIntegrations),
     SnapshotCard,
     decodeSnapshot,
     refreshPluginSnapshots,
-    GenerateCardsModal,
     listAssetSources: () => assetsApi.listSources(),
     warningsApi,
     collectApi,

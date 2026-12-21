@@ -1,4 +1,4 @@
-import { configureAssetsRuntime } from '@workbench-modules/assets'
+import { configureAssetsRuntime } from '@workbench-modules/assets/runtime'
 import { api, formatBytes } from '../../api'
 import { ConfirmModal } from '../../components/ConfirmModal'
 import { ShellLayout } from '../Layout'

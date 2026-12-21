@@ -24,9 +24,9 @@ import { PublishDialog } from './PublishDialog'
 import { HistoryDrawer } from './HistoryDrawer'
 import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
 import { copyText } from './runtime'
-import { getNotesIntegrations } from './integrations'
+import { getNotesIntegrations, withNotesEditorIntegrations } from './integrations'
 
-const BlockEditor = lazy(() => import('./BlockEditor'))
+const BlockEditor = lazy(withNotesEditorIntegrations(() => import('./BlockEditor')))
 const CalendarCard = lazy(() => import('./rich').then((m) => ({ default: m.CalendarCard })))
 
 type Mode = 'edit' | 'source' | 'preview'

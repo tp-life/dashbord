@@ -1,4 +1,4 @@
-import { configureDevtoolsRuntime } from '@workbench-modules/devtools'
+import { configureDevtoolsRuntime } from '@workbench-modules/devtools/runtime'
 import { api, AUTH_LOST_EVENT, formatBytes, wsUrl } from '../../api'
 import { ShellLayout } from '../Layout'
 import { useRegisterCommands, useShell } from '../context'

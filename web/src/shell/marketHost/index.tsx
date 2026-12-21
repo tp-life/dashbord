@@ -1,4 +1,4 @@
-import { configureMarketRuntime } from '@workbench-modules/market'
+import { configureMarketRuntime } from '@workbench-modules/market/runtime'
 import { api } from '../../api'
 import { useEscape } from '../../hooks/useEscape'
 import { startPolling } from '../../hooks/usePolling'

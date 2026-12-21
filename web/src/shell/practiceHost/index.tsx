@@ -1,7 +1,6 @@
 import { lazy } from 'react'
-import { configurePracticeRuntime } from '@workbench-modules/practice'
+import { configurePracticeRuntime } from '@workbench-modules/practice/runtime'
 import { api } from '../../api'
-import { CodeEditor } from '../../components/CodeEditor'
 import { Markdown } from '../../components/Markdown'
 import { ModuleDisabled } from '../../components/ModuleDisabled'
 import { AIStatusCard } from '../../components/settings/AIStatusCard'
@@ -15,11 +14,16 @@ import { readHash, writeHash } from '../hash'
 import { OPEN_REF_EVENT, useLiveEvent } from '../live'
 import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
 import { Card, EmptyState, MeterBar, Notice, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, StatGrid, StatTile, Tag, Toolbar } from '../../ui/kit'
+import { lazyComponent } from '../../ui/lazyComponent'
 import { Widget } from '../../workbench/HomeWidgets'
+import { loadCodelabHighlighting } from '../codelabHost'
 
 const ReposOverview = lazy(() => import('@workbench-modules/codelab/ReposOverview').then((m) => ({ default: m.ReposOverview })))
 const RecommendedView = lazy(() => import('@workbench-modules/codelab/RecommendedView').then((m) => ({ default: m.RecommendedView })))
-const RepoReader = lazy(() => import('@workbench-modules/codelab/RepoReader').then((m) => ({ default: m.RepoReader })))
+const RepoReader = lazy(() =>
+  Promise.all([import('@workbench-modules/codelab/RepoReader'), loadCodelabHighlighting()]).then(([m]) => ({ default: m.RepoReader })),
+)
+const CodeEditor = lazyComponent(() => import('../../components/CodeEditor').then((m) => m.CodeEditor))
 
 let installed = false
 

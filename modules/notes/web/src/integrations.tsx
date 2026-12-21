@@ -46,6 +46,10 @@ export interface NotesHostIntegrations {
     create?: (payload: any) => Promise<any>
   }
   openCollectItem?: (id: string) => void
+  // Loads the editor-only integrations (TipTap extensions, pickers, block cards) on demand, so the host's
+  // entry chunk does not carry TipTap. Awaited by ensureNotesEditorIntegrations() before the editor or note
+  // page renders.
+  loadEditorIntegrations?: () => Promise<Partial<NotesHostIntegrations>>
 }
 
 let integrations: NotesHostIntegrations = {}
@@ -56,4 +60,28 @@ export function configureNotesIntegrations(next: NotesHostIntegrations) {
 
 export function getNotesIntegrations(): NotesHostIntegrations {
   return integrations
+}
+
+let editorIntegrations: Promise<void> | null = null
+
+/** Resolves once the host's editor-only integrations are loaded and merged (at once when there are none). */
+export function ensureNotesEditorIntegrations(): Promise<void> {
+  if (!editorIntegrations) {
+    const load = integrations.loadEditorIntegrations
+    editorIntegrations = load
+      ? load().then(
+          (more) => configureNotesIntegrations(more),
+          (err) => {
+            editorIntegrations = null
+            throw err
+          },
+        )
+      : Promise.resolve()
+  }
+  return editorIntegrations
+}
+
+/** Imports a module that renders note content, after the editor integrations it relies on. */
+export function withNotesEditorIntegrations<T>(load: () => Promise<T>): () => Promise<T> {
+  return () => Promise.all([load(), ensureNotesEditorIntegrations()]).then(([m]) => m)
 }

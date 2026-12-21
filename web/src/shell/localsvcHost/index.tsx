@@ -5,7 +5,7 @@ import { EnvVarsEditor } from '../../components/EnvVarsEditor'
 import { useEscape } from '../../hooks/useEscape'
 import { useFormGuard } from '../../hooks/useFormGuard'
 import { startPolling } from '../../hooks/usePolling'
-import { QuickExposeModal } from '@workbench-modules/frp/QuickExposeModal'
+import { lazyComponent } from '../../ui/lazyComponent'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell } from '../context'
 import { CAP, useCapability, useFeatures, useHostLabel } from '../features'
 import { OPEN_REF_EVENT } from '../live'
@@ -15,6 +15,8 @@ import { PathPickButton } from '../../ui/PathPickButton'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, StatGrid, StatTile, StatusDot, Toolbar, useSamples } from '../../ui/kit'
 import { useFocusTrap } from '../../ui/modal'
+
+const QuickExposeModal = lazyComponent(() => import('@workbench-modules/frp/QuickExposeModal').then((m) => m.QuickExposeModal))
 
 let installed = false
 

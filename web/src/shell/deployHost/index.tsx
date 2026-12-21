@@ -1,5 +1,5 @@
 import { configureDeployRuntime } from '@workbench-modules/deploy/runtime'
-import { projectsApi } from '@workbench-modules/projects'
+import { projectsApi } from '@workbench-modules/projects/api'
 import { AUTH_LOST_EVENT, api, formatBytes, formatTime, getCaddyFileKey, getCaddyLiveUrl, isPrivateIP, wsUrl } from '../../api'
 import { EnvVarsEditor } from '../../components/EnvVarsEditor'
 import { useEscape } from '../../hooks/useEscape'
