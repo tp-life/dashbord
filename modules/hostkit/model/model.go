@@ -4,12 +4,16 @@
 package model
 
 import (
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+// ErrNotFound is the not-found error of every host-domain store (flagship and deploy share it).
+var ErrNotFound = errors.New("not found")
 
 // LocalHostID is the reserved virtual host identifier representing the machine running this Dashbord
 // instance. It is synthesized in memory and never stored in the synced `hosts` table (AGENTS.md §1).

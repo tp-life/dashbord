@@ -4,15 +4,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 )
-
 // SSHKey is a reusable managed SSH private key stored encrypted in the local vault and
 // optionally synced (E2EE) across devices when sync_credentials is enabled.
 type SSHKey struct {
@@ -286,40 +283,4 @@ func (s *Store) SyncUpsertSSHKey(k SSHKey) error {
 func (s *Store) SyncDeleteSSHKey(id string) error {
 	_, err := s.db.Exec(`DELETE FROM ssh_keys WHERE id=?`, id)
 	return err
-}
-
-// SetHostLocalKeyPath sets or clears a machine-local key_file path override (NEVER synced!).
-func (s *Store) SetHostLocalKeyPath(hostID, localPath string) error {
-	localPath = strings.TrimSpace(localPath)
-	if localPath == "" {
-		_, err := s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, hostID)
-		return err
-	}
-	_, err := s.db.Exec(`
-		INSERT INTO host_local_overrides (host_id, local_key_path, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(host_id) DO UPDATE SET local_key_path=excluded.local_key_path, updated_at=excluded.updated_at
-	`, hostID, localPath, time.Now().UTC())
-	return err
-}
-
-// GetHostLocalKeyPath returns the local override key_file path for hostID, or "".
-func (s *Store) GetHostLocalKeyPath(hostID string) string {
-	var p string
-	_ = s.db.QueryRow(`SELECT local_key_path FROM host_local_overrides WHERE host_id=?`, hostID).Scan(&p)
-	return p
-}
-
-// checkLocalKeyFileExists checks whether a key_file path (supporting ~/) exists on disk on this machine.
-func checkLocalKeyFileExists(p string) bool {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return false
-	}
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, p[2:])
-		}
-	}
-	_, err := os.Stat(p)
-	return err == nil
 }

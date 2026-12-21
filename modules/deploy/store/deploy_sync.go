@@ -1,4 +1,4 @@
-package store
+package deploystore
 
 import (
 	"database/sql"
@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/tp-life/dashbord/modules/hostkit/sealjson"
 )
 
 // DeploymentSyncRow holds portable deployment configuration and last deployed release metadata.
@@ -73,12 +75,12 @@ func (s *Store) scanDeploymentSyncRow(sc scanner) (*DeploymentSyncRow, error) {
 		t := lastDeployed.Time.UTC()
 		r.LastDeployedAt = &t
 	}
-	s.unmarshalProtectedJSON(envJSON, &r.EnvVars)
-	s.unmarshalProtectedJSON(cfgJSON, &r.ConfigFiles)
+	sealjson.Unmarshal(s.cipher, envJSON, &r.EnvVars)
+	sealjson.Unmarshal(s.cipher, cfgJSON, &r.ConfigFiles)
 	_ = json.Unmarshal([]byte(sharedDirsJSON), &r.SharedDirs)
 	_ = json.Unmarshal([]byte(sharedPathsJSON), &r.SharedPaths)
 	_ = json.Unmarshal([]byte(dockerJSON), &r.DockerConfig)
-	s.unmarshalProtectedJSON(caddyJSON, &r.CaddyConfig)
+	sealjson.Unmarshal(s.cipher, caddyJSON, &r.CaddyConfig)
 	if r.EnvVars == nil {
 		r.EnvVars = []EnvVar{}
 	}
@@ -136,12 +138,11 @@ func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) e
 	if IsLocalHostID(r.HostID) {
 		return nil
 	}
-	var projExists int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM projects_items WHERE id=?`, r.ProjectID).Scan(&projExists); err != nil {
+	if _, err := s.getProject(r.ProjectID); err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		return err
-	}
-	if projExists == 0 {
-		return ErrNotFound
 	}
 
 	existing, _ := s.GetDeploymentForSync(r.ID)
@@ -186,18 +187,18 @@ func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) e
 		return err
 	}
 
-	envEnc, err := s.marshalEncryptedJSON(envVars)
+	envEnc, err := sealjson.Marshal(s.cipher, envVars)
 	if err != nil {
 		return err
 	}
-	cfgEnc, err := s.marshalEncryptedJSON(configFiles)
+	cfgEnc, err := sealjson.Marshal(s.cipher, configFiles)
 	if err != nil {
 		return err
 	}
 	sharedDirsJSON, _ := json.Marshal(r.SharedDirs)
 	sharedPathsJSON, _ := json.Marshal(r.SharedPaths)
 	dockerJSON, _ := json.Marshal(r.DockerConfig)
-	caddyEnc, err := s.marshalEncryptedJSON(caddyCfg)
+	caddyEnc, err := sealjson.Marshal(s.cipher, caddyCfg)
 	if err != nil {
 		return err
 	}

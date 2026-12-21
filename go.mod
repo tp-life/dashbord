@@ -76,6 +76,7 @@ require (
 	github.com/tidwall/sjson v1.2.5 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
+	github.com/tp-life/dashbord/modules/deploy v0.0.0
 	github.com/tp-life/dashbord/modules/frp v0.0.0
 	github.com/tp-life/dashbord/modules/hostkit v0.0.0
 	github.com/tp-life/dashbord/modules/localsvc v0.0.0
@@ -117,3 +118,5 @@ replace github.com/tp-life/dashbord/modules/hostkit => ./modules/hostkit
 replace github.com/tp-life/dashbord/modules/localsvc => ./modules/localsvc
 
 replace github.com/tp-life/dashbord/modules/frp => ./modules/frp
+
+replace github.com/tp-life/dashbord/modules/deploy => ./modules/deploy
