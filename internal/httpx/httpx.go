@@ -1,14 +1,10 @@
-// Package httpx holds HTTP / WebSocket helpers shared by the panel shell and every module.
+// Package httpx aliases pkg/workbench/httpx and adds Dashbord's WebSocket helpers and
+// internal/store.ErrNotFound status mapping.
 package httpx
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
-	"net/url"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -16,64 +12,26 @@ import (
 	"dashbord/internal/store"
 
 	"github.com/gorilla/websocket"
+	wbhttpx "github.com/tp-life/dashbord/pkg/workbench/httpx"
 )
 
-func WriteJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
-}
+// Re-export kernel HTTP & SSRF helpers so context keys and guards are shared with modules/*.
+var (
+	WriteJSON         = wbhttpx.WriteJSON
+	CheckSameOrigin   = wbhttpx.CheckSameOrigin
+	IsLoopbackHost    = wbhttpx.IsLoopbackHost
+	MarkViaToken      = wbhttpx.MarkViaToken
+	ViaToken          = wbhttpx.ViaToken
+	ErrPrivateAddress = wbhttpx.ErrPrivateAddress
+	BlockedIP         = wbhttpx.BlockedIP
+	PublicOnlyControl = wbhttpx.PublicOnlyControl
+)
 
 func WriteErr(w http.ResponseWriter, code int, err error) {
 	if errors.Is(err, store.ErrNotFound) {
 		code = http.StatusNotFound
 	}
-	WriteJSON(w, code, map[string]string{"error": err.Error()})
-}
-
-// CheckSameOrigin verifies that browser Origin / Sec-Fetch-Site headers match the target server host,
-// blocking Cross-Site Request Forgery (CSRF) and Cross-Site WebSocket Hijacking (CSWSH) against 127.0.0.1.
-func CheckSameOrigin(r *http.Request) bool {
-	if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
-		return false
-	}
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	// Allow localhost <-> 127.0.0.1 equivalence ONLY when on the exact same port (e.g. Vite dev proxy or localhost URL)
-	oHost, oPort, oErr := splitHostPortDefault(u.Host, u.Scheme)
-	rHost, rPort, rErr := splitHostPortDefault(r.Host, "http")
-	if oErr == nil && rErr == nil && oPort == rPort && IsLoopbackHost(oHost) && IsLoopbackHost(rHost) {
-		return true
-	}
-	return false
-}
-
-func splitHostPortDefault(hostport, scheme string) (string, string, error) {
-	if h, p, err := net.SplitHostPort(hostport); err == nil {
-		return h, p, nil
-	}
-	defPort := "80"
-	if strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "wss") {
-		defPort = "443"
-	}
-	return hostport, defPort, nil
-}
-
-func IsLoopbackHost(h string) bool {
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(strings.Trim(h, "[]"))
-	return ip != nil && ip.IsLoopback()
+	wbhttpx.WriteErr(w, code, err)
 }
 
 // WSUpgrader is the shared WebSocket upgrader; it enforces the same-origin policy.
@@ -108,18 +66,4 @@ func SplitIncompleteUTF8(b []byte) ([]byte, []byte) {
 		}
 	}
 	return b, nil
-}
-
-type viaTokenKey struct{}
-
-// MarkViaToken records on ctx that the request is authorized by a scoped API token (dbt_…) rather
-// than the panel session, so handlers open to tokens can narrow what such requests may do.
-func MarkViaToken(ctx context.Context) context.Context {
-	return context.WithValue(ctx, viaTokenKey{}, true)
-}
-
-// ViaToken reports whether r is authorized by a scoped API token.
-func ViaToken(r *http.Request) bool {
-	v, _ := r.Context().Value(viaTokenKey{}).(bool)
-	return v
 }
