@@ -87,12 +87,17 @@
   - 行为差异：`GET /sync/snapshots` 不带 `module` 时返回 400（原先默认 notes；前端始终带参数）。
 - 验证：内核 syncer 全部用例、旗舰 syncer/adapters/store 全部用例通过，全仓仅已知基线失败。真实库拷贝新旧对照：`/sync/settings`、`/sync/status`、`/sync/conflicts?all=1`、`/sync/proxyd/pending` 响应逐字段一致。**未**对真实 R2 执行同步（需用户手动验证一轮，确认二次同步 0 字节）。
 
-**S1c `workbench.App` 接线**
+**S1c `workbench.App` 接线** — ✅ 已完成（2026-12-21）
 
 - `App` 在 `BuildHandler/Run` 创建 Engine，注册 `syncer.Provider` 模块与内核自带的 `module_records` 适配器，挂载 `/api/sync/*`，`Run` 启动自动同步循环、`Close` 停止。
 - 新增 `GET /api/sync/modules` 返回已注册适配器元数据（供通用设置页渲染）。
 - `WithoutSync()` 选项供不需要同步的应用关闭。
 - 验收：starter-app 两个实例（不同数据目录）+ 本地 MinIO 或 MemoryBackend 测试互相同步 bookmarks。
+- 落地结果：
+  - `pkg/workbench/sync.go` 与 `app.go`：默认组装 `syncer.Engine`（挂在 `core.Server` 模块列表，挂载 `/api/sync/*`，`Run` 启动、`Close` 随 `server.Close()` 停止），自动注入 `BrandConfig.SyncPrefix` 与默认勾选模块；注册内核自带 `RecordsAdapter`（`module_data`）和所有 `syncer.Provider` 模块；新增 `WithoutSync()`、`WithSyncModuleMeta(...)`、`WithSyncSetup(...)`、`App.Sync()`；引擎 `Notice` 桥接到 `pkg/workbench/events`（`sync.status` / `sync.conflict` / `sync.pending` / `sync.module_changed` / `module_data.changed`）。
+  - `pkg/workbench/syncer/records_adapter.go` + `store/records.go`：实现 `module_records` 同步适配器（字段级 HLC 合并、`local_only` 排除、未开启凭据同步时恒定 `redacted_secrets` 避免双端哈希乒乓、冲突应用与快照回滚）。
+  - `examples/starter-app`：`bookmarks` 模块增加稳定 `uid` 迁移与 `syncer.Provider` 适配器，`sync_test.go` 验证双实例经 `MemoryBackend` 同步 bookmarks 与 pomodoro 结构化记录、离线字段合并、删除墓碑传播及二次同步 0 推送。
+- 验证：`pkg/workbench/...`、`examples/starter-app/...`、`internal/syncer/...`、`internal/store/...` 全部通过；`check-kernel-boundary`、`build-host`、`build-starter`、`schedule-workbench` 构建通过。
 
 **S1d 前端**
 
