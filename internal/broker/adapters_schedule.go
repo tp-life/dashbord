@@ -4,26 +4,15 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	modschedule "github.com/tp-life/dashbord/modules/schedule"
 )
 
-type ScheduleRangeRequest struct {
-	From time.Time `json:"from"`
-	To   time.Time `json:"to"`
-}
-
-type ScheduleItemDTO struct {
-	ID     string    `json:"id"`
-	Title  string    `json:"title"`
-	Start  time.Time `json:"start"`
-	End    time.Time `json:"end"`
-	AllDay bool      `json:"all_day"`
-	Source string    `json:"source,omitempty"`
-}
-
-type ScheduleEventLookupResult struct {
-	Item  ScheduleItemDTO `json:"item"`
-	Found bool            `json:"found"`
-}
+type (
+	ScheduleRangeRequest      = modschedule.ScheduleRangeRequest
+	ScheduleItemDTO           = modschedule.ScheduleItemDTO
+	ScheduleEventLookupResult = modschedule.ScheduleEventLookupResult
+)
 
 type ProjectSummaryItem struct {
 	ID         string `json:"id"`

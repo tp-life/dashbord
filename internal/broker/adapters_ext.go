@@ -6,6 +6,7 @@ import (
 
 	"dashbord/internal/module"
 	"dashbord/internal/store"
+	modschedule "github.com/tp-life/dashbord/modules/schedule"
 )
 
 // MarketSnapshotRequest queries a live quote + sparkline snapshot via `market.note_snapshot.v1`.
@@ -61,9 +62,7 @@ func (a *MarketSnapshotAdapter) Snapshot(ctx context.Context, ref, period string
 }
 
 // TodoCreateLocalArg is the typed local payload for `schedule.create_todo.v1`.
-type TodoCreateLocalArg struct {
-	Todo store.ScheduleTodo
-}
+type TodoCreateLocalArg = modschedule.TodoCreateLocalArg
 
 // TodoSinkAdapter routes cross-module todo creation (`hot` -> `schedule`) through `schedule.create_todo.v1`.
 type TodoSinkAdapter struct {
@@ -80,17 +79,40 @@ func (a *TodoSinkAdapter) CreateTodo(title, desc string) (*store.ScheduleTodo, e
 	if a == nil || a.Broker == nil {
 		return nil, module.ErrModuleDisabled
 	}
-	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "schedule.create_todo.v1", TodoCreateLocalArg{
-		Todo: store.ScheduleTodo{
+	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "schedule.create_todo.v1", modschedule.TodoCreateLocalArg{
+		Todo: modschedule.ScheduleTodo{
 			Title:         title,
 			Description:   desc,
 			AllDay:        true,
-			RemindMinutes: store.NoReminder,
-			Repeat:        store.RepeatNone,
+			RemindMinutes: modschedule.NoReminder,
+			Repeat:        modschedule.RepeatNone,
 		},
 	})
 	if err != nil {
 		return nil, err
+	}
+	if t, ok := res.(*modschedule.ScheduleTodo); ok && t != nil {
+		return &store.ScheduleTodo{
+			ID:            t.ID,
+			ListID:        t.ListID,
+			Title:         t.Title,
+			Description:   t.Description,
+			Done:          t.Done,
+			DoneAt:        t.DoneAt,
+			Priority:      t.Priority,
+			Tags:          t.Tags,
+			DueAt:         t.DueAt,
+			AllDay:        t.AllDay,
+			RemindMinutes: t.RemindMinutes,
+			Repeat:        t.Repeat,
+			RepeatUntil:   t.RepeatUntil,
+			NoteID:        t.NoteID,
+			ProjectID:     t.ProjectID,
+			GoalID:        t.GoalID,
+			SortOrder:     t.SortOrder,
+			CreatedAt:     t.CreatedAt,
+			UpdatedAt:     t.UpdatedAt,
+		}, nil
 	}
 	t, _ := res.(*store.ScheduleTodo)
 	return t, nil

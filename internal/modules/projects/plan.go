@@ -14,10 +14,11 @@ import (
 	"time"
 
 	"dashbord/internal/events"
-	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/dashbord/modules/schedule"
+	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
 
 // ---------------------------------------------------------------- HTTP
@@ -383,14 +384,14 @@ func (c *Calendar) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, e
 		if t.AllDay {
 			end = start.In(loc).AddDate(0, 0, 1).UTC()
 		}
-		ev := store.ScheduleEvent{
+		ev := schedule.ScheduleEvent{
 			ID: "task:" + t.ID, Title: fmt.Sprintf("#%d %s", t.Number, t.Title), Description: t.Description,
-			StartAt: start, EndAt: end, AllDay: t.AllDay, RemindMinutes: t.RemindMinutes, Repeat: store.RepeatNone,
+			StartAt: start, EndAt: end, AllDay: t.AllDay, RemindMinutes: t.RemindMinutes, Repeat: schedule.RepeatNone,
 			ProjectID: t.ProjectID, RemindedAt: t.RemindedAt,
 		}
 		add(schedule.ExternalItem{
 			ScheduleEvent: ev, Source: "task", Ref: t.ID, ProjectName: names[t.ProjectID], Done: t.Status == store.TaskDone,
-			Link: &events.Link{Module: "projects", Tab: t.ProjectID, Ref: "task:" + t.ID},
+			Link: &wbevents.Link{Module: "projects", Tab: t.ProjectID, Ref: "task:" + t.ID},
 		})
 	}
 	for _, mi := range ms {
@@ -398,14 +399,14 @@ func (c *Calendar) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, e
 			continue
 		}
 		start := mi.DueAt.UTC()
-		ev := store.ScheduleEvent{
+		ev := schedule.ScheduleEvent{
 			ID: "milestone:" + mi.ID, Title: "里程碑 · " + mi.Title, Description: mi.Description,
 			StartAt: start, EndAt: start.In(loc).AddDate(0, 0, 1).UTC(), AllDay: true, RemindMinutes: mi.RemindMinutes,
-			Repeat: store.RepeatNone, ProjectID: mi.ProjectID, RemindedAt: mi.RemindedAt,
+			Repeat: schedule.RepeatNone, ProjectID: mi.ProjectID, RemindedAt: mi.RemindedAt,
 		}
 		add(schedule.ExternalItem{
 			ScheduleEvent: ev, Source: "milestone", Ref: mi.ID, ProjectName: names[mi.ProjectID], Done: mi.Done,
-			Link: &events.Link{Module: "projects", Tab: mi.ProjectID, Ref: "milestone:" + mi.ID},
+			Link: &wbevents.Link{Module: "projects", Tab: mi.ProjectID, Ref: "milestone:" + mi.ID},
 		})
 	}
 	return out, nil

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } f
 import { Extension, type Editor, type Range } from '@tiptap/core'
 import Suggestion, { type SuggestionMatch, type Trigger } from '@tiptap/suggestion'
 import { PluginKey } from '@tiptap/pm/state'
-import { toDateInput } from '../schedule/dates'
+import { toDateInput } from '@workbench-modules/schedule/dates'
 import { insertCalendar } from './rich'
 import {
   BookmarkPlus,

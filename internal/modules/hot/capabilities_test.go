@@ -53,7 +53,14 @@ func TestHotCapabilitiesAndTodoBrokerGate(t *testing.T) {
 		nil,
 		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
 			req := arg.(broker.TodoCreateLocalArg)
-			return st.CreateScheduleTodo(req.Todo)
+			return st.CreateScheduleTodo(store.ScheduleTodo{
+				ListID:        req.Todo.ListID,
+				Title:         req.Todo.Title,
+				Description:   req.Todo.Description,
+				AllDay:        req.Todo.AllDay,
+				RemindMinutes: req.Todo.RemindMinutes,
+				Repeat:        req.Todo.Repeat,
+			})
 		},
 	)
 

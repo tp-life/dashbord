@@ -103,7 +103,7 @@ type TodoCounts struct {
 
 func (s *Store) migrateScheduleTodos() error {
 	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS todo_lists (
+CREATE TABLE IF NOT EXISTS schedule_todo_lists (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	color TEXT NOT NULL DEFAULT '',
@@ -185,7 +185,7 @@ func (s *Store) ListTodoLists() ([]TodoList, error) {
 	rows, err := s.db.Query(`
 SELECT l.id, l.name, l.color, l.icon, l.sort_order, l.created_at, l.updated_at,
        COALESCE(c.cnt, 0)
-FROM todo_lists l
+FROM schedule_todo_lists l
 LEFT JOIN (
 	SELECT list_id, COUNT(*) AS cnt FROM schedule_todos WHERE done = 0 AND list_id IS NOT NULL GROUP BY list_id
 ) c ON c.list_id = l.id
@@ -206,7 +206,7 @@ ORDER BY l.sort_order, l.created_at`)
 }
 
 func (s *Store) GetTodoList(id string) (*TodoList, error) {
-	l, err := scanTodoList(s.db.QueryRow(`SELECT `+todoListCols+` FROM todo_lists WHERE id=?`, id))
+	l, err := scanTodoList(s.db.QueryRow(`SELECT `+todoListCols+` FROM schedule_todo_lists WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -236,10 +236,10 @@ func (s *Store) CreateTodoList(l TodoList) (*TodoList, error) {
 	l.ID = uuid.NewString()
 	now := time.Now().UTC()
 	if l.SortOrder == 0 {
-		_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM todo_lists`).Scan(&l.SortOrder)
+		_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM schedule_todo_lists`).Scan(&l.SortOrder)
 	}
 	l.CreatedAt, l.UpdatedAt = now, now
-	_, err := s.db.Exec(`INSERT INTO todo_lists (`+todoListCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO schedule_todo_lists (`+todoListCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		l.ID, l.Name, l.Color, l.Icon, l.SortOrder, l.CreatedAt, l.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -262,7 +262,7 @@ func (s *Store) UpdateTodoList(id string, l TodoList) (*TodoList, error) {
 		sortOrder = l.SortOrder
 	}
 	l.ID, l.SortOrder, l.CreatedAt, l.UpdatedAt = id, sortOrder, old.CreatedAt, now
-	_, err = s.db.Exec(`UPDATE todo_lists SET name=?, color=?, icon=?, sort_order=?, updated_at=? WHERE id=?`,
+	_, err = s.db.Exec(`UPDATE schedule_todo_lists SET name=?, color=?, icon=?, sort_order=?, updated_at=? WHERE id=?`,
 		l.Name, l.Color, l.Icon, l.SortOrder, l.UpdatedAt, id)
 	if err != nil {
 		return nil, err
@@ -301,7 +301,7 @@ func (s *Store) DeleteTodoList(id string) error {
 			return err
 		}
 	}
-	res, err := tx.Exec(`DELETE FROM todo_lists WHERE id=?`, id)
+	res, err := tx.Exec(`DELETE FROM schedule_todo_lists WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -327,7 +327,7 @@ func (s *Store) SyncUpsertTodoList(l TodoList) error {
 		l.UpdatedAt = now
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO todo_lists (id, name, color, icon, sort_order, created_at, updated_at)
+		INSERT INTO schedule_todo_lists (id, name, color, icon, sort_order, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, color=excluded.color, icon=excluded.icon,
@@ -341,7 +341,7 @@ func (s *Store) SyncDeleteTodoList(id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM todo_lists WHERE id=?`, id)
+	_, err = s.db.Exec(`DELETE FROM schedule_todo_lists WHERE id=?`, id)
 	return err
 }
 

@@ -1,8 +1,8 @@
 import { Bookmark, CalendarDays, CheckSquare, FileText } from 'lucide-react'
 import { api } from '../api'
 import { searchReading } from '../modules/rss/search'
-import { scheduleApi } from '../modules/schedule/api'
-import { fmtDay, fmtTime } from '../modules/schedule/dates'
+import { scheduleApi } from '@workbench-modules/schedule/api'
+import { fmtDay, fmtTime } from '@workbench-modules/schedule/dates'
 import { openLink } from './live'
 import type { CommandSearch, ModuleId } from './context'
 

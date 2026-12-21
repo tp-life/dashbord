@@ -34,6 +34,8 @@ import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/Notific
 import type { AuthStatus, Host } from './types'
 import { PluginPages, PluginRuntimeBridge, RightDockHost } from './plugins/PluginHost'
 import { BuiltinSlotBridge } from './shell/builtinSlots'
+import { WorkbenchScheduleHost } from './shell/workbenchContext'
+import { ProjectsCapabilityHost } from './modules/projects/ProjectsCapabilityHost'
 import { pagePlugins, usePlugins } from './plugins/store'
 import type { TermSession } from './components/TerminalDock'
 import { startPolling } from './hooks/usePolling'
@@ -51,7 +53,7 @@ type ModulePage = React.ComponentType<{ active: boolean }>
 const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePage>>> = {
   projects: lazy(() => import('./modules/projects/ProjectsModule').then((m) => ({ default: m.ProjectsModule }))),
   network: lazy(() => import('./modules/tailscale/TailscaleModule').then((m) => ({ default: m.TailscaleModule }))),
-  schedule: lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleModule }))),
+  schedule: lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleModule }))),
   notes: lazy(() => import('./modules/notes/NotesModule').then((m) => ({ default: m.NotesModule }))),
   collect: lazy(() => import('./modules/collect/CollectModule').then((m) => ({ default: m.CollectModule }))),
   assets: lazy(() => import('./modules/assets/AssetsModule').then((m) => ({ default: m.AssetsModule }))),
@@ -64,7 +66,7 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
 }
 const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]
 const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ default: m.DesktopBridge })))
-const ScheduleReminders = lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
+const ScheduleReminders = lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
 const CollectHost = lazy(() => import('./modules/collect/Host').then((m) => ({ default: m.CollectHost })))
 const MarketAlerts = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
 const MarketDetailHost = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketDetailHost })))
@@ -853,9 +855,11 @@ export default function App() {
       <LiveProvider onAuthLost={refreshAuth}>
       <FeaturesProvider>
       <ViewLaterProvider>
+      <WorkbenchScheduleHost>
         <ManifestSync onChange={refreshModules} />
         <PluginRuntimeBridge />
         <BuiltinSlotBridge />
+        <ProjectsCapabilityHost />
         <ErrorToasts />
         <SyncAlerts />
         {mobile ? (
@@ -1022,6 +1026,7 @@ export default function App() {
 
         <HostDrawer state={drawerState} onClose={() => setDrawerState(null)} />
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+      </WorkbenchScheduleHost>
       </ViewLaterProvider>
       </FeaturesProvider>
       </LiveProvider>

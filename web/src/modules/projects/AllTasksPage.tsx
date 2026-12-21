@@ -3,8 +3,8 @@ import { CalendarDays, CheckCircle2, Circle, Flag, FolderGit2, Kanban, List, Plu
 import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { Card, EmptyState, Notice, Page, PageHeader, SearchField, Segmented, Toolbar } from '../../ui/kit'
-import { NO_REMINDER } from '../schedule/api'
-import { parseQuick } from '../schedule/quickParse'
+import { NO_REMINDER } from '@workbench-modules/schedule/api'
+import { parseQuick } from '@workbench-modules/schedule/quickParse'
 import {
   isOverdue,
   planApi,

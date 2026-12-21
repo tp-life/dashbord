@@ -158,7 +158,7 @@ export function ReminderSettings() {
           title="后台推送"
           desc={
             !support.ok
-              ? support.reason
+              ? support.reason || ''
               : push?.lastError
                 ? `上次推送失败：${push.lastError}`
                 : push?.enabled

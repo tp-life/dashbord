@@ -55,10 +55,10 @@ import { ProjectAvatar, StatusBlock } from './visual'
 import { FolderPickerModal } from '../deploy/components/FolderPickerModal'
 import { CloneProjectDialog } from './CloneProjectDialog'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
-import { openOccurrence, scheduleApi, todoApi, type Occurrence, type ScheduleTodo, type TodoList } from '../schedule/api'
-import { SourceIcon } from '../schedule/views'
-import { EventDialog } from '../schedule/EventDialog'
-import { PromoteTodoDialog, TodoDialog } from '../schedule/TodoDialog'
+import { openOccurrence, scheduleApi, todoApi, type Occurrence, type ScheduleTodo, type TodoList } from '@workbench-modules/schedule/api'
+import { SourceIcon } from '@workbench-modules/schedule/views'
+import { EventDialog } from '@workbench-modules/schedule/EventDialog'
+import { PromoteTodoDialog, TodoDialog } from '@workbench-modules/schedule/TodoDialog'
 import {
   isDirty,
   isRemoteRef,

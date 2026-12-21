@@ -814,6 +814,85 @@ func (s *scheduleStore) SyncUpsertDailyPlan(p DailyPlan) error {
 	return err
 }
 
+func (s *scheduleStore) ListAllGoalsForSync() ([]Goal, error) {
+	rows, err := s.db().Query(`SELECT ` + goalCols + ` FROM schedule_goals ORDER BY sort_order ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Goal{}
+	for rows.Next() {
+		g, err := scanGoal(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *scheduleStore) SyncUpsertGoal(g Goal) error {
+	if g.Horizon == "" {
+		g.Horizon = GoalHorizonShort
+	}
+	if g.Status == "" {
+		g.Status = GoalStatusActive
+	}
+	if g.ProgressMode != GoalProgressManual {
+		g.ProgressMode = GoalProgressAuto
+	}
+	now := time.Now().UTC()
+	if g.CreatedAt.IsZero() {
+		g.CreatedAt = now
+	}
+	if g.UpdatedAt.IsZero() {
+		g.UpdatedAt = now
+	}
+	_, err := s.db().Exec(`
+		INSERT INTO schedule_goals (`+goalCols+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			parent_id=excluded.parent_id, title=excluded.title, description=excluded.description,
+			horizon=excluded.horizon, status=excluded.status, priority=excluded.priority,
+			target_date=excluded.target_date, progress_mode=excluded.progress_mode,
+			manual_progress=excluded.manual_progress, color=excluded.color,
+			project_id=excluded.project_id, note_id=excluded.note_id,
+			sort_order=excluded.sort_order, completed_at=excluded.completed_at,
+			updated_at=excluded.updated_at
+	`, g.ID, g.ParentID, g.Title, g.Description, g.Horizon, g.Status, g.Priority,
+		timeArg(g.TargetDate), g.ProgressMode, g.ManualProgress, g.Color,
+		g.ProjectID, g.NoteID, g.SortOrder, timeArg(g.CompletedAt), g.CreatedAt.UTC(), g.UpdatedAt.UTC())
+	return err
+}
+
+func (s *scheduleStore) SyncDeleteGoal(id string) error {
+	_, _ = s.db().Exec(`UPDATE schedule_todos SET goal_id='' WHERE goal_id=?`, id)
+	_, err := s.db().Exec(`DELETE FROM schedule_goals WHERE id=?`, id)
+	return err
+}
+
+func (s *scheduleStore) ListAllDailyPlansForSync() ([]DailyPlan, error) {
+	rows, err := s.db().Query(`SELECT ` + dailyPlanCols + ` FROM schedule_daily_plans ORDER BY plan_date ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DailyPlan{}
+	for rows.Next() {
+		p, err := scanDailyPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *scheduleStore) SyncDeleteDailyPlan(id string) error {
+	_, err := s.db().Exec(`DELETE FROM schedule_daily_plans WHERE id=?`, id)
+	return err
+}
+
 // ---------------------------------------------------------------- Note Digests (`schedule_note_digests`)
 
 const noteDigestCols = `note_id, content_hash, summary, themes_json, goal_hints_json, daily_signals_json, source_locked, note_updated_at, digested_at, updated_at`
@@ -933,7 +1012,7 @@ func (s *scheduleStore) UpsertNoteDigest(d NoteDigest) error {
 
 func (s *scheduleStore) GetPlannerSettings() (PlannerSettings, error) {
 	out := DefaultPlannerSettings()
-	ok, err := s.getEncryptedKV(plannerSettingsKey, &out)
+	ok, err := s.getAppSettingJSON(plannerSettingsKey, true, &out)
 	if err != nil || !ok {
 		return DefaultPlannerSettings(), err
 	}
@@ -952,17 +1031,16 @@ func (s *scheduleStore) SavePlannerSettings(in PlannerSettings, clearPassword bo
 		in.NoteUnlockPassword = cur.NoteUnlockPassword
 	}
 	in.HasNoteUnlockPassword = false
-	if err := s.putEncryptedKV(plannerSettingsKey, in); err != nil {
+	if err := s.putAppSettingJSON(plannerSettingsKey, in, true, true); err != nil {
 		return cur, err
 	}
-	s.recordSync(SyncModPreferences, "pref", plannerSettingsKey, false)
 	in.HasNoteUnlockPassword = in.NoteUnlockPassword != ""
 	return in, nil
 }
 
 func (s *scheduleStore) GetAIUserProfile() (AIUserProfile, error) {
 	var p AIUserProfile
-	ok, err := s.getKVJSON(aiUserProfileKey, &p)
+	ok, err := s.getAppSettingJSON(aiUserProfileKey, false, &p)
 	if err != nil || !ok {
 		return AIUserProfile{}, err
 	}
@@ -976,16 +1054,12 @@ func (s *scheduleStore) SaveAIUserProfile(p AIUserProfile) error {
 	} else {
 		p.UpdatedAt = p.UpdatedAt.UTC().Truncate(time.Second)
 	}
-	if err := s.putKVJSON(aiUserProfileKey, p, false); err != nil {
-		return err
-	}
-	s.recordSync(SyncModPreferences, "pref", aiUserProfileKey, false)
-	return nil
+	return s.putAppSettingJSON(aiUserProfileKey, p, false, true)
 }
 
 func (s *scheduleStore) GetPlannerLocal() (PlannerLocal, error) {
 	loc := PlannerLocal{AutoGenOnThisDevice: true}
-	ok, err := s.getKVJSON(plannerLocalKey, &loc)
+	ok, err := s.getAppSettingJSON(plannerLocalKey, false, &loc)
 	if err != nil || !ok {
 		return PlannerLocal{AutoGenOnThisDevice: true}, err
 	}
@@ -993,7 +1067,7 @@ func (s *scheduleStore) GetPlannerLocal() (PlannerLocal, error) {
 }
 
 func (s *scheduleStore) SavePlannerLocal(loc PlannerLocal) error {
-	return s.putKVJSON(plannerLocalKey, loc, true)
+	return s.putAppSettingJSON(plannerLocalKey, loc, false, false)
 }
 
 func noteExcerpt(plaintext string) string {

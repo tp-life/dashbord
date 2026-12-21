@@ -26,7 +26,8 @@ import (
 // 22: deployments local host support (drop hosts FK, add local_service_id).
 // 23: deployments.shared_dirs_json for persistent runtime directories across releases.
 // 24: projects.shared_paths_json and deployments.shared_paths_json for seed-once & protected-config file lifecycle.
-const SchemaVersion = 24
+// 25: migrate legacy schedule/planner tables (todo_lists, goals, daily_plans, ai_note_digests) into schedule_* namespace for standalone modules/schedule.
+const SchemaVersion = 25
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

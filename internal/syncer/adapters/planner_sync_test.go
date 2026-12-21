@@ -15,8 +15,8 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	mods := store.SyncModules{Schedule: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewScheduleAdapter(devA.st))
-	devB.eng.Register(adapters.NewScheduleAdapter(devB.st))
+	devA.eng.Register(newTestScheduleAdapter(t, devA.st))
+	devB.eng.Register(newTestScheduleAdapter(t, devB.st))
 	ctx := context.Background()
 
 	// Device A creates a parent long-term goal, child milestone, linked todo (with weak refs), and daily plan.
@@ -170,7 +170,7 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 		t.Fatal(err)
 	}
 	devC := newTestDevice(t, be, "Mac-C", mods)
-	devC.eng.Register(adapters.NewScheduleAdapter(devC.st))
+	devC.eng.Register(newTestScheduleAdapter(t, devC.st))
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModSchedule}); err != nil {
 		t.Fatal(err)
 	}
@@ -377,8 +377,8 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(adapters.NewNotesAdapter(devA.st))
 	devB.eng.Register(adapters.NewNotesAdapter(devB.st))
-	devA.eng.Register(adapters.NewScheduleAdapter(devA.st))
-	devB.eng.Register(adapters.NewScheduleAdapter(devB.st))
+	devA.eng.Register(newTestScheduleAdapter(t, devA.st))
+	devB.eng.Register(newTestScheduleAdapter(t, devB.st))
 
 	// 1. SourceLocked digest must NOT sync when SyncCredentials=false.
 	n1, err := devA.st.CreateNote(store.Note{Title: "私密日记", Content: "x"})

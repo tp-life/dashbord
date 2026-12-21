@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"dashbord/internal/crypto"
-	"dashbord/internal/events"
-	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/dashbord/modules/schedule"
+	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
 
 func testStore(t *testing.T) *store.Store {
@@ -109,20 +109,23 @@ func TestPlanStoreAndCalendar(t *testing.T) {
 	}
 
 	// Reminders go through the schedule module and are recorded once.
-	bus := events.New()
-	var got []events.Event
-	bus.Tap(func(ev events.Event) {
-		if ev.Type == events.TypeScheduleReminder {
+	bus := wbevents.New()
+	var got []wbevents.Event
+	bus.Tap(func(ev wbevents.Event) {
+		if ev.Type == schedule.EventTypeScheduleReminder {
 			got = append(got, ev)
 		}
 	})
-	sm := schedule.New(st)
-	sm.Events, sm.Loc, sm.External = bus, loc, cal
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm := schedule.New(wb, bus, nil)
+	sm.Loc, sm.External = loc, cal
 	now := at.Add(-9 * time.Minute)
 	sm.SetClock(func() time.Time { return now })
 	sm.CheckReminders()
 	sm.CheckReminders()
-	bus.Wait()
 	if len(got) != 1 || got[0].Summary != "demo · #2 接口" || got[0].Link == nil || got[0].Link.Module != "projects" {
 		t.Fatalf("reminders: %+v", got)
 	}

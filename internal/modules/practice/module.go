@@ -21,11 +21,12 @@ import (
 	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/module"
-	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/tp-life/dashbord/modules/schedule"
+	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
 
 // NoteSink allows saving attempts or mock interview reports as a Note when Notes is enabled.
@@ -201,7 +202,7 @@ func (s practiceCalendarSource) CalendarItems(from, to time.Time) ([]schedule.Ex
 		title = fmt.Sprintf("今日学习 (%d/%d 题 · %d 题 %d 卡待复习)", done, len(plan.Items), dueProbs, dueCards)
 	}
 	return []schedule.ExternalItem{{
-		ScheduleEvent: store.ScheduleEvent{
+		ScheduleEvent: schedule.ScheduleEvent{
 			ID:      "practice:" + dayStart.Format("2006-01-02"),
 			Title:   title,
 			AllDay:  true,
@@ -212,7 +213,7 @@ func (s practiceCalendarSource) CalendarItems(from, to time.Time) ([]schedule.Ex
 		Source: "practice",
 		Ref:    dayStart.Format("2006-01-02"),
 		Done:   len(plan.Items) > 0 && done >= len(plan.Items),
-		Link:   &events.Link{Module: "practice"},
+		Link:   &wbevents.Link{Module: "practice"},
 	}}, nil
 }
 

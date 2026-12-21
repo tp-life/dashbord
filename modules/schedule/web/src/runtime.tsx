@@ -180,7 +180,22 @@ export interface PushStatus {
   lastError?: string
 }
 
+export interface SchedulePushAdapter {
+  pushSupport: () => { ok: boolean; reason?: string }
+  pushStatus: () => Promise<PushStatus>
+  enablePush: () => Promise<void>
+  disablePush: () => Promise<void>
+  testPush: () => Promise<void>
+}
+
+let customPushAdapter: SchedulePushAdapter | null = null
+
+export function setSchedulePushAdapter(adapter: SchedulePushAdapter | null) {
+  customPushAdapter = adapter
+}
+
 export function pushSupport(): { ok: boolean; reason?: string } {
+  if (customPushAdapter) return customPushAdapter.pushSupport()
   if (typeof window === 'undefined') return { ok: false, reason: '非浏览器环境' }
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
     return { ok: false, reason: '当前运行环境使用页面实时提醒与通知中心' }
@@ -189,13 +204,20 @@ export function pushSupport(): { ok: boolean; reason?: string } {
 }
 
 export async function pushStatus(): Promise<PushStatus> {
+  if (customPushAdapter) return customPushAdapter.pushStatus()
   const perm = typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   return { enabled: false, permission: perm }
 }
 
-export async function enablePush(): Promise<void> {}
-export async function disablePush(): Promise<void> {}
-export async function testPush(): Promise<void> {}
+export async function enablePush(): Promise<void> {
+  if (customPushAdapter) return customPushAdapter.enablePush()
+}
+export async function disablePush(): Promise<void> {
+  if (customPushAdapter) return customPushAdapter.disablePush()
+}
+export async function testPush(): Promise<void> {
+  if (customPushAdapter) return customPushAdapter.testPush()
+}
 
 // ---------------- React Context & Hooks ----------------
 
@@ -234,33 +256,46 @@ export function formatToastCall(ctx: WorkbenchModuleContext, msg: string, errOrO
   ctx.ui.toast({ tone: 'ok', message: msg })
 }
 
+export interface ScheduleEnvOverrides {
+  closeSidebar?: () => void
+  openPanelSettings?: (section?: string) => void
+  setCenterOpen?: (open: boolean) => void
+  mobileLayout?: boolean
+  /** When true, skip binding a second ctx.events subscriber because the host dispatches events via dispatchScheduleLiveEvent. */
+  skipEventForwarding?: boolean
+}
+
 export function ScheduleEnvProvider({
   ctx,
+  overrides,
   children,
 }: {
   ctx: WorkbenchModuleContext
+  overrides?: ScheduleEnvOverrides
   children: ReactNode
 }) {
   bindScheduleContext(ctx)
-  const [mobileLayout, setMobileLayout] = useState(() =>
+  const [detectedMobile, setDetectedMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   )
+  const mobileLayout = overrides?.mobileLayout !== undefined ? overrides.mobileLayout : detectedMobile
 
   useEffect(() => {
     bindScheduleContext(ctx)
   }, [ctx])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || overrides?.mobileLayout !== undefined) return
     const mq = window.matchMedia('(max-width: 767px)')
-    const onChange = () => setMobileLayout(mq.matches)
+    const onChange = () => setDetectedMobile(mq.matches)
     onChange()
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
-  }, [])
+  }, [overrides?.mobileLayout])
 
   // Forward ctx.events to global module listeners when provider is mounted without setup()
   useEffect(() => {
+    if (overrides?.skipEventForwarding) return
     return ctx.events.subscribe((ev) => {
       const msg: LiveStreamMessage = {
         ...ev,
@@ -277,7 +312,7 @@ export function ScheduleEnvProvider({
       }
       dispatchScheduleLiveEvent(msg)
     })
-  }, [ctx.events])
+  }, [ctx.events, overrides?.skipEventForwarding])
 
   const notify = useCallback<NotifyFn>(
     (msg, errOrOpts) => {
@@ -304,19 +339,35 @@ export function ScheduleEnvProvider({
     [ctx],
   )
 
-  const closeSidebar = useCallback(() => {}, [])
+  const closeSidebar = useCallback(() => {
+    overrides?.closeSidebar?.()
+  }, [overrides])
 
-  const openPanelSettings = useCallback((section?: string) => {
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('workbench:open-settings', { detail: { section } }))
-    }
-  }, [])
+  const openPanelSettings = useCallback(
+    (section?: string) => {
+      if (overrides?.openPanelSettings) {
+        overrides.openPanelSettings(section)
+        return
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('workbench:open-settings', { detail: { section } }))
+      }
+    },
+    [overrides],
+  )
 
-  const setCenterOpen = useCallback((open: boolean) => {
-    if (open && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('workbench:open-activity'))
-    }
-  }, [])
+  const setCenterOpen = useCallback(
+    (open: boolean) => {
+      if (overrides?.setCenterOpen) {
+        overrides.setCenterOpen(open)
+        return
+      }
+      if (open && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('workbench:open-activity'))
+      }
+    },
+    [overrides],
+  )
 
   const value = useMemo<ScheduleEnvValue>(
     () => ({
@@ -383,8 +434,24 @@ export function useLiveEvent(cb: (ev: LiveStreamMessage) => void) {
   }, [])
 }
 
-export function useRegisterCommands(_moduleId: string, _commands: CommandItem[]) {
-  // Static commands are declared on scheduleModule.commands in index.tsx for the host Command Palette.
+export function useRegisterCommands(_moduleId: string, commands: CommandItem[]) {
+  const env = useContext(ScheduleEnvContext)
+  const cmdsRef = useRef(commands)
+  cmdsRef.current = commands
+  const sig = commands.map((c) => `${c.id}:${c.title}:${c.sub || ''}`).join('|')
+
+  useEffect(() => {
+    const ctx = env?.ctx || activeCtxRef
+    if (!ctx?.commands) return
+    return ctx.commands.register(
+      cmdsRef.current.map((c) => ({
+        id: c.id,
+        title: c.title,
+        sub: c.sub || c.category,
+        run: () => c.run(),
+      })),
+    )
+  }, [env?.ctx, sig])
 }
 
 // ---------------- Layout Wrappers (`ShellLayout` & `ModuleFooterSettings`) ----------------

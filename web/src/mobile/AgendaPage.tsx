@@ -2,17 +2,17 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { Bell, BellOff, CalendarPlus, Check, ChevronDown, Clock, Compass, ListTodo, Loader2, MapPin, Plus, Repeat as RepeatIcon, Sparkles, Zap } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
-import { localDateKey, plannerApi, repeatText, scheduleApi, todoApi, blankInput, isExternal, NEXT_KEPT_MSG, type DailyPlan, type DailyPlanItem, type EventInput, type Occurrence, type RepeatScope, type ScheduleTodo, type TodoList } from '../modules/schedule/api'
-import { moveToDay, patchTodos, tomorrow } from '../modules/schedule/postpone'
-import { RepeatScopeDialog } from '../modules/schedule/RepeatScopeDialog'
-import { shiftDays } from '../modules/schedule/RepeatField'
-import { WhatNowModal } from '../modules/schedule/WhatNowModal'
-import { addDays, fmtDay, fmtTime, sameDay, startOfDay } from '../modules/schedule/dates'
+import { localDateKey, plannerApi, repeatText, scheduleApi, todoApi, blankInput, isExternal, NEXT_KEPT_MSG, type DailyPlan, type DailyPlanItem, type EventInput, type Occurrence, type RepeatScope, type ScheduleTodo, type TodoList } from '@workbench-modules/schedule/api'
+import { moveToDay, patchTodos, tomorrow } from '@workbench-modules/schedule/postpone'
+import { RepeatScopeDialog } from '@workbench-modules/schedule/RepeatScopeDialog'
+import { shiftDays } from '@workbench-modules/schedule/RepeatField'
+import { WhatNowModal } from '@workbench-modules/schedule/WhatNowModal'
+import { addDays, fmtDay, fmtTime, sameDay, startOfDay } from '@workbench-modules/schedule/dates'
 import { startCapture } from './CapturePage'
 import { disablePush, enablePush, pushStatus, pushSupport, testPush, type PushStatus } from './push'
 
-const EventDialog = lazy(() => import('../modules/schedule/EventDialog').then((m) => ({ default: m.EventDialog })))
-const TodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
+const EventDialog = lazy(() => import('@workbench-modules/schedule/EventDialog').then((m) => ({ default: m.EventDialog })))
+const TodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
 
 const DAYS = 7
 

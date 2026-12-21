@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react'
 import { ArrowUpRight, GitCommitHorizontal, Loader2, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
-import { fromInputs, toDateInput, toTimeInput } from '../schedule/dates'
-import { NO_REMINDER } from '../schedule/api'
-import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from '../schedule/EventDialog'
-import { useScheduleSettings } from '../schedule/settings'
+import { fromInputs, toDateInput, toTimeInput } from '@workbench-modules/schedule/dates'
+import { NO_REMINDER } from '@workbench-modules/schedule/api'
+import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from '@workbench-modules/schedule/EventDialog'
+import { useScheduleSettings } from '@workbench-modules/schedule/settings'
 import {
   planApi,
   PRIORITY_LABEL,

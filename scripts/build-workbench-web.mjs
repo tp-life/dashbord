@@ -323,8 +323,9 @@ try {
 
     await esbuild.build({
       absWorkingDir: repoRoot,
-      entryPoints: [t.entry],
+      entryPoints: { app: t.entry },
       bundle: true,
+      splitting: true,
       minify: true,
       format: 'esm',
       target: 'es2022',
@@ -332,7 +333,9 @@ try {
       tsconfig: tmpTsconfig,
       nodePaths: nodePathsList,
       plugins: [virtualStylesShimPlugin],
-      outfile: path.join(assetsDir, 'app.js'),
+      outdir: assetsDir,
+      entryNames: '[name]',
+      chunkNames: 'chunk-[name]-[hash]',
       logLevel: 'warning',
     })
 

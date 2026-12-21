@@ -302,7 +302,7 @@ type PlannerLocal struct {
 
 func (s *Store) migratePlanner() error {
 	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS goals (
+CREATE TABLE IF NOT EXISTS schedule_goals (
 	id              TEXT PRIMARY KEY,
 	parent_id       TEXT NOT NULL DEFAULT '',
 	title           TEXT NOT NULL,
@@ -321,10 +321,10 @@ CREATE TABLE IF NOT EXISTS goals (
 	created_at      DATETIME NOT NULL,
 	updated_at      DATETIME NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_goals_parent ON goals(parent_id);
-CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);
+CREATE INDEX IF NOT EXISTS idx_schedule_goals_parent ON schedule_goals(parent_id);
+CREATE INDEX IF NOT EXISTS idx_schedule_goals_status ON schedule_goals(status);
 
-CREATE TABLE IF NOT EXISTS daily_plans (
+CREATE TABLE IF NOT EXISTS schedule_daily_plans (
 	id                    TEXT PRIMARY KEY,
 	plan_date             TEXT NOT NULL UNIQUE,
 	status                TEXT NOT NULL DEFAULT 'draft',
@@ -338,9 +338,9 @@ CREATE TABLE IF NOT EXISTS daily_plans (
 	created_at            DATETIME NOT NULL,
 	updated_at            DATETIME NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_daily_plans_date ON daily_plans(plan_date DESC);
+CREATE INDEX IF NOT EXISTS idx_schedule_daily_plans_date ON schedule_daily_plans(plan_date DESC);
 
-CREATE TABLE IF NOT EXISTS ai_note_digests (
+CREATE TABLE IF NOT EXISTS schedule_note_digests (
 	note_id            TEXT PRIMARY KEY,
 	content_hash       TEXT NOT NULL,
 	summary            TEXT NOT NULL DEFAULT '',
@@ -352,7 +352,7 @@ CREATE TABLE IF NOT EXISTS ai_note_digests (
 	digested_at        DATETIME NOT NULL,
 	updated_at         DATETIME NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_note_digests_updated ON ai_note_digests(note_updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_schedule_note_digests_updated ON schedule_note_digests(note_updated_at DESC);
 `)
 	return err
 }
@@ -437,7 +437,7 @@ func (s *Store) validateGoal(g *Goal, old *Goal) error {
 		}
 		if old != nil {
 			var childCount int
-			_ = s.db.QueryRow(`SELECT COUNT(*) FROM goals WHERE parent_id=?`, old.ID).Scan(&childCount)
+			_ = s.db.QueryRow(`SELECT COUNT(*) FROM schedule_goals WHERE parent_id=?`, old.ID).Scan(&childCount)
 			if childCount > 0 {
 				return errors.New("该目标下已有阶段子目标，不能降级为子目标")
 			}
@@ -462,7 +462,7 @@ func (s *Store) validateGoal(g *Goal, old *Goal) error {
 // ListGoals returns all goals ordered by parent_id=”, sort_order, priority DESC, created_at ASC,
 // enriched with computed progress, todo counts, and stalled days.
 func (s *Store) ListGoals() ([]Goal, error) {
-	rows, err := s.db.Query(`SELECT ` + goalCols + ` FROM goals ORDER BY sort_order ASC, priority DESC, created_at ASC`)
+	rows, err := s.db.Query(`SELECT ` + goalCols + ` FROM schedule_goals ORDER BY sort_order ASC, priority DESC, created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +484,7 @@ func (s *Store) ListGoals() ([]Goal, error) {
 
 // ListAllGoalsForSync returns raw goal rows without computed fields (parents before children).
 func (s *Store) ListAllGoalsForSync() ([]Goal, error) {
-	rows, err := s.db.Query(`SELECT ` + goalCols + ` FROM goals ORDER BY CASE WHEN parent_id='' THEN 0 ELSE 1 END, sort_order ASC, created_at ASC, id ASC`)
+	rows, err := s.db.Query(`SELECT ` + goalCols + ` FROM schedule_goals ORDER BY CASE WHEN parent_id='' THEN 0 ELSE 1 END, sort_order ASC, created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -615,7 +615,7 @@ func (s *Store) enrichGoalStats(goals []Goal, now time.Time) {
 }
 
 func (s *Store) GetGoal(id string) (*Goal, error) {
-	g, err := scanGoal(s.db.QueryRow(`SELECT `+goalCols+` FROM goals WHERE id=?`, id))
+	g, err := scanGoal(s.db.QueryRow(`SELECT `+goalCols+` FROM schedule_goals WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -634,14 +634,14 @@ func (s *Store) CreateGoal(g Goal) (*Goal, error) {
 	g.ID = uuid.NewString()
 	now := time.Now().UTC()
 	if g.SortOrder == 0 {
-		_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM goals WHERE parent_id=?`, g.ParentID).Scan(&g.SortOrder)
+		_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM schedule_goals WHERE parent_id=?`, g.ParentID).Scan(&g.SortOrder)
 	}
 	if g.Status == GoalStatusDone && g.CompletedAt == nil {
 		g.CompletedAt = &now
 	}
 	g.CreatedAt, g.UpdatedAt = now, now
 	_, err := s.db.Exec(
-		`INSERT INTO goals (`+goalCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO schedule_goals (`+goalCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.ID, g.ParentID, g.Title, g.Description, g.Horizon, g.Status, g.Priority,
 		timeArg(g.TargetDate), g.ProgressMode, g.ManualProgress, g.Color,
 		g.ProjectID, g.NoteID, g.SortOrder, timeArg(g.CompletedAt), g.CreatedAt, g.UpdatedAt,
@@ -673,7 +673,7 @@ func (s *Store) UpdateGoal(id string, g Goal) (*Goal, error) {
 		sortOrder = g.SortOrder
 	}
 	_, err = s.db.Exec(
-		`UPDATE goals SET parent_id=?, title=?, description=?, horizon=?, status=?, priority=?, target_date=?, progress_mode=?, manual_progress=?, color=?, project_id=?, note_id=?, sort_order=?, completed_at=?, updated_at=? WHERE id=?`,
+		`UPDATE schedule_goals SET parent_id=?, title=?, description=?, horizon=?, status=?, priority=?, target_date=?, progress_mode=?, manual_progress=?, color=?, project_id=?, note_id=?, sort_order=?, completed_at=?, updated_at=? WHERE id=?`,
 		g.ParentID, g.Title, g.Description, g.Horizon, g.Status, g.Priority,
 		timeArg(g.TargetDate), g.ProgressMode, g.ManualProgress, g.Color,
 		g.ProjectID, g.NoteID, sortOrder, timeArg(completedAt), now, id,
@@ -698,7 +698,7 @@ func (s *Store) DeleteGoal(id string, cascadeChildren bool) error {
 	defer func() { _ = tx.Rollback() }()
 
 	var childIDs []string
-	if rows, err := tx.Query(`SELECT id FROM goals WHERE parent_id=?`, id); err == nil {
+	if rows, err := tx.Query(`SELECT id FROM schedule_goals WHERE parent_id=?`, id); err == nil {
 		for rows.Next() {
 			var cid string
 			if rows.Scan(&cid) == nil {
@@ -716,7 +716,7 @@ func (s *Store) DeleteGoal(id string, cascadeChildren bool) error {
 		promotedChildIDs = childIDs
 		now := time.Now().UTC()
 		for _, cid := range promotedChildIDs {
-			if _, err := tx.Exec(`UPDATE goals SET parent_id='', updated_at=? WHERE id=?`, now, cid); err != nil {
+			if _, err := tx.Exec(`UPDATE schedule_goals SET parent_id='', updated_at=? WHERE id=?`, now, cid); err != nil {
 				return err
 			}
 		}
@@ -737,7 +737,7 @@ func (s *Store) DeleteGoal(id string, cascadeChildren bool) error {
 		if _, err := tx.Exec(`UPDATE schedule_todos SET goal_id='', updated_at=? WHERE goal_id=?`, now, gid); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM goals WHERE id=?`, gid); err != nil {
+		if _, err := tx.Exec(`DELETE FROM schedule_goals WHERE id=?`, gid); err != nil {
 			return err
 		}
 	}
@@ -776,7 +776,7 @@ func (s *Store) SyncUpsertGoal(g Goal) error {
 		g.UpdatedAt = now
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO goals (`+goalCols+`)
+		INSERT INTO schedule_goals (`+goalCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			parent_id=excluded.parent_id, title=excluded.title, description=excluded.description,
@@ -795,7 +795,7 @@ func (s *Store) SyncUpsertGoal(g Goal) error {
 // SyncDeleteGoal deletes a goal from sync without emitting to outbox.
 func (s *Store) SyncDeleteGoal(id string) error {
 	_, _ = s.db.Exec(`UPDATE schedule_todos SET goal_id='' WHERE goal_id=?`, id)
-	_, err := s.db.Exec(`DELETE FROM goals WHERE id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM schedule_goals WHERE id=?`, id)
 	return err
 }
 
@@ -870,7 +870,7 @@ func normalizeDailyPlan(p *DailyPlan) {
 }
 
 func (s *Store) GetDailyPlanByDate(planDate string) (*DailyPlan, error) {
-	p, err := scanDailyPlan(s.db.QueryRow(`SELECT `+dailyPlanCols+` FROM daily_plans WHERE plan_date=?`, strings.TrimSpace(planDate)))
+	p, err := scanDailyPlan(s.db.QueryRow(`SELECT `+dailyPlanCols+` FROM schedule_daily_plans WHERE plan_date=?`, strings.TrimSpace(planDate)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -881,7 +881,7 @@ func (s *Store) GetDailyPlanByDate(planDate string) (*DailyPlan, error) {
 }
 
 func (s *Store) GetDailyPlan(id string) (*DailyPlan, error) {
-	p, err := scanDailyPlan(s.db.QueryRow(`SELECT `+dailyPlanCols+` FROM daily_plans WHERE id=?`, id))
+	p, err := scanDailyPlan(s.db.QueryRow(`SELECT `+dailyPlanCols+` FROM schedule_daily_plans WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -895,7 +895,7 @@ func (s *Store) ListDailyPlans(limit int) ([]DailyPlan, error) {
 	if limit <= 0 {
 		limit = 14
 	}
-	rows, err := s.db.Query(`SELECT `+dailyPlanCols+` FROM daily_plans ORDER BY plan_date DESC LIMIT ?`, limit)
+	rows, err := s.db.Query(`SELECT `+dailyPlanCols+` FROM schedule_daily_plans ORDER BY plan_date DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -912,7 +912,7 @@ func (s *Store) ListDailyPlans(limit int) ([]DailyPlan, error) {
 }
 
 func (s *Store) ListAllDailyPlansForSync() ([]DailyPlan, error) {
-	rows, err := s.db.Query(`SELECT ` + dailyPlanCols + ` FROM daily_plans ORDER BY plan_date ASC, id ASC`)
+	rows, err := s.db.Query(`SELECT ` + dailyPlanCols + ` FROM schedule_daily_plans ORDER BY plan_date ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -953,7 +953,7 @@ func (s *Store) SaveDailyPlan(p DailyPlan) (*DailyPlan, error) {
 }
 
 func (s *Store) DeleteDailyPlan(id string) error {
-	res, err := s.db.Exec(`DELETE FROM daily_plans WHERE id=?`, id)
+	res, err := s.db.Exec(`DELETE FROM schedule_daily_plans WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -980,7 +980,7 @@ func (s *Store) SyncUpsertDailyPlan(p DailyPlan) error {
 	suggJSON, _ := json.Marshal(p.GoalSuggestions)
 	srcJSON, _ := json.Marshal(p.SourcesUsed)
 	_, err := s.db.Exec(`
-		INSERT INTO daily_plans (`+dailyPlanCols+`)
+		INSERT INTO schedule_daily_plans (`+dailyPlanCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			plan_date=excluded.plan_date, status=excluded.status, summary=excluded.summary,
@@ -995,7 +995,7 @@ func (s *Store) SyncUpsertDailyPlan(p DailyPlan) error {
 }
 
 func (s *Store) SyncDeleteDailyPlan(id string) error {
-	_, err := s.db.Exec(`DELETE FROM daily_plans WHERE id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM schedule_daily_plans WHERE id=?`, id)
 	return err
 }
 
@@ -1038,7 +1038,7 @@ func marshalStringSlice(in []string) string {
 }
 
 func (s *Store) GetNoteDigest(noteID string) (*NoteDigest, error) {
-	d, err := scanNoteDigest(s.db.QueryRow(`SELECT `+noteDigestCols+` FROM ai_note_digests WHERE note_id=?`, noteID))
+	d, err := scanNoteDigest(s.db.QueryRow(`SELECT `+noteDigestCols+` FROM schedule_note_digests WHERE note_id=?`, noteID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1049,7 +1049,7 @@ func (s *Store) GetNoteDigest(noteID string) (*NoteDigest, error) {
 }
 
 func (s *Store) ListNoteDigests(limit int) ([]NoteDigest, error) {
-	q := `SELECT ` + noteDigestCols + ` FROM ai_note_digests ORDER BY note_updated_at DESC, note_id ASC`
+	q := `SELECT ` + noteDigestCols + ` FROM schedule_note_digests ORDER BY note_updated_at DESC, note_id ASC`
 	var args []any
 	if limit > 0 {
 		q += ` LIMIT ?`
@@ -1103,7 +1103,7 @@ func (s *Store) UpsertNoteDigest(d NoteDigest) error {
 }
 
 func (s *Store) DeleteNoteDigest(noteID string) error {
-	res, err := s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, noteID)
+	res, err := s.db.Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, noteID)
 	if err != nil {
 		return err
 	}
@@ -1116,7 +1116,7 @@ func (s *Store) DeleteNoteDigest(noteID string) error {
 func (s *Store) DeleteNoteDigests(noteIDs []string) (int, error) {
 	deleted := 0
 	for _, nid := range noteIDs {
-		res, err := s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, nid)
+		res, err := s.db.Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, nid)
 		if err != nil {
 			return deleted, err
 		}
@@ -1140,7 +1140,7 @@ func (s *Store) SyncUpsertNoteDigest(d NoteDigest) error {
 		d.UpdatedAt = now
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO ai_note_digests (`+noteDigestCols+`)
+		INSERT INTO schedule_note_digests (`+noteDigestCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(note_id) DO UPDATE SET
 			content_hash=excluded.content_hash, summary=excluded.summary,
@@ -1155,7 +1155,7 @@ func (s *Store) SyncUpsertNoteDigest(d NoteDigest) error {
 }
 
 func (s *Store) SyncDeleteNoteDigest(noteID string) error {
-	_, err := s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, noteID)
+	_, err := s.db.Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, noteID)
 	return err
 }
 

@@ -420,7 +420,7 @@ func DefaultScheduleSettings() ScheduleSettings {
 
 func (s *scheduleStore) GetScheduleSettings() (ScheduleSettings, error) {
 	cfg := DefaultScheduleSettings()
-	if ok, err := s.getKVJSON(scheduleSettingsKey, &cfg); err != nil || !ok {
+	if ok, err := s.getAppSettingJSON(scheduleSettingsKey, false, &cfg); err != nil || !ok {
 		return DefaultScheduleSettings(), err
 	}
 	if cfg.AllDayRemindMinute < 0 || cfg.AllDayRemindMinute >= 24*60 {
@@ -433,23 +433,19 @@ func (s *scheduleStore) SaveScheduleSettings(cfg ScheduleSettings) error {
 	if cfg.AllDayRemindMinute < 0 || cfg.AllDayRemindMinute >= 24*60 {
 		return errors.New("提醒时刻无效")
 	}
-	if err := s.putKVJSON(scheduleSettingsKey, cfg, false); err != nil {
-		return err
-	}
-	s.recordSync(SyncModPreferences, "pref", scheduleSettingsKey, false)
-	return nil
+	return s.putAppSettingJSON(scheduleSettingsKey, cfg, false, true)
 }
 
 func (s *scheduleStore) ScheduleLastCheck() time.Time {
 	var at time.Time
-	if ok, err := s.getKVJSON(scheduleLastCheckKey, &at); err != nil || !ok {
+	if ok, err := s.getAppSettingJSON(scheduleLastCheckKey, false, &at); err != nil || !ok {
 		return time.Time{}
 	}
 	return at
 }
 
 func (s *scheduleStore) SaveScheduleLastCheck(at time.Time) error {
-	return s.putKVJSON(scheduleLastCheckKey, at.UTC(), true)
+	return s.putAppSettingJSON(scheduleLastCheckKey, at.UTC(), false, false)
 }
 
 // Snooze is a reminder put off until FireAt (strictly machine-local).
@@ -489,13 +485,19 @@ func (s *scheduleStore) TakeDueSnoozes(now time.Time) ([]Snooze, error) {
 }
 
 func (s *scheduleStore) SaveHolidayYear(year int, raw []byte, at time.Time) error {
-	_, err := s.db().Exec(`INSERT INTO schedule_holidays (year, raw_json, fetched_at) VALUES (?, ?, ?)
+	if err := s.ensureHolidayCacheTable(); err != nil {
+		return err
+	}
+	_, err := s.cacheDB().Exec(`INSERT INTO schedule_holidays (year, raw_json, fetched_at) VALUES (?, ?, ?)
 ON CONFLICT(year) DO UPDATE SET raw_json=excluded.raw_json, fetched_at=excluded.fetched_at`, year, string(raw), at.Unix())
 	return err
 }
 
 func (s *scheduleStore) HolidayYears() ([][]byte, time.Time, error) {
-	rows, err := s.db().Query(`SELECT year, raw_json, fetched_at FROM schedule_holidays ORDER BY year`)
+	if err := s.ensureHolidayCacheTable(); err != nil {
+		return nil, time.Time{}, err
+	}
+	rows, err := s.cacheDB().Query(`SELECT year, raw_json, fetched_at FROM schedule_holidays ORDER BY year`)
 	if err != nil {
 		return nil, time.Time{}, err
 	}

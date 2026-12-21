@@ -29,6 +29,7 @@ import (
 	"github.com/tp-life/dashbord/pkg/workbench/httpx"
 	"github.com/tp-life/dashbord/pkg/workbench/module"
 	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
 )
 
 // Domain event type constants published by the schedule module onto events.Bus.
@@ -59,6 +60,7 @@ var (
 	_ module.HomeContributor = (*Module)(nil)
 	_ module.Summarizer      = (*Module)(nil)
 	_ module.WeeklyReporter  = (*Module)(nil)
+	_ wbsyncer.Provider      = (*Module)(nil)
 )
 
 // PracticeSource is an optional in-process adapter for spaced-repetition due counts (Broker `practice.due_summary.v1` is also supported).
@@ -95,8 +97,9 @@ type Module struct {
 	External       ExternalSource
 	AI             PlannerLLM
 	Practice       PracticeSource
-	NoteDecryptor  func(noteID string, lock *NoteLockPayload, password string) (string, error)
-	FeatureEnabled func(moduleID string) bool
+	NoteDecryptor   func(noteID string, lock *NoteLockPayload, password string) (string, error)
+	ExcludedNotesFn func() (map[string]bool, error)
+	FeatureEnabled  func(moduleID string) bool
 	now            func() time.Time
 
 	mu             sync.Mutex
@@ -134,6 +137,12 @@ func New(wb *wbstore.Store, bus *events.Bus, brk *broker.Broker) *Module {
 func (m *Module) SetClock(now func() time.Time) { m.now = now }
 
 func (m *Module) ID() string { return "schedule" }
+
+// SyncAdapter implements pkg/workbench/syncer.Provider so the host sync engine can synchronize
+// schedule_events, schedule_todo_lists, schedule_todos (with subtasks), schedule_goals, and schedule_daily_plans.
+func (m *Module) SyncAdapter() wbsyncer.Adapter {
+	return NewSyncAdapter(m.st)
+}
 
 // HomeBlocks implements module.HomeContributor so the Workbench Home Engine places both the
 // "今日专注" lead widget and "日程" summary card without host hardcoding.

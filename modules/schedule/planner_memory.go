@@ -119,11 +119,18 @@ func (m *Module) fetchBrokerNotes(ctx context.Context, withContent bool) []broke
 	return nil
 }
 
+func (m *Module) listExcludedNoteIDs() (map[string]bool, error) {
+	if m.ExcludedNotesFn != nil {
+		return m.ExcludedNotesFn()
+	}
+	return map[string]bool{}, nil
+}
+
 func (m *Module) GetMemoryStatus() (MemoryStatus, error) {
 	cfg, _ := m.st.GetPlannerSettings()
 	prof, _ := m.st.GetAIUserProfile()
 	loc, _ := m.st.GetPlannerLocal()
-	excluded, _ := m.st.ListAIExcludedNoteIDs()
+	excluded, _ := m.listExcludedNoteIDs()
 	digests, _ := m.st.ListAllNoteDigestsMap()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -220,7 +227,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 	if err != nil {
 		return res, err
 	}
-	excluded, err := m.st.ListAIExcludedNoteIDs()
+	excluded, err := m.listExcludedNoteIDs()
 	if err != nil {
 		return res, err
 	}
@@ -528,7 +535,7 @@ func (m *Module) mergeDigestsIntoProfile(ctx context.Context, added []NoteDigest
 }
 
 func (m *Module) RebuildUserProfile(ctx context.Context) (AIUserProfile, error) {
-	excluded, _ := m.st.ListAIExcludedNoteIDs()
+	excluded, _ := m.listExcludedNoteIDs()
 	digests, err := m.st.ListNoteDigests(40)
 	if err != nil {
 		return AIUserProfile{}, err

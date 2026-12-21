@@ -388,7 +388,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				merged.Description = *in.Description
 			}
 			if in.Status != nil && strings.TrimSpace(*in.Status) != "" {
-				merged.Status = store.TaskStatus(strings.TrimSpace(*in.Status))
+				merged.Status = strings.TrimSpace(*in.Status)
 			}
 			if in.MilestoneID != nil {
 				merged.MilestoneID = *in.MilestoneID

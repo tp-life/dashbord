@@ -21,11 +21,12 @@ import (
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
 	"dashbord/internal/moduledata"
-	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/tp-life/dashbord/modules/schedule"
+	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
 
 var (
@@ -683,12 +684,12 @@ func (c pluginCalendar) CalendarItems(from, to time.Time) ([]schedule.ExternalIt
 	out := make([]schedule.ExternalItem, 0, len(items))
 	for _, it := range items {
 		out = append(out, schedule.ExternalItem{
-			ScheduleEvent: store.ScheduleEvent{
+			ScheduleEvent: schedule.ScheduleEvent{
 				ID: it.ID, Title: it.Title, StartAt: it.StartAt, EndAt: it.EndAt, AllDay: it.AllDay,
 				RemindMinutes: it.RemindMin, Repeat: "none", RemindedAt: it.RemindedAt, CreatedAt: it.UpdatedAt, UpdatedAt: it.UpdatedAt,
 			},
 			Source: "plugin", Ref: it.ID, Done: it.Done,
-			Link: &events.Link{Module: it.PluginID, Tab: it.LinkTab, Ref: it.LinkRef},
+			Link: &wbevents.Link{Module: it.PluginID, Tab: it.LinkTab, Ref: it.LinkRef},
 		})
 	}
 	return out, nil

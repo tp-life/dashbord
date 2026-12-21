@@ -9,7 +9,7 @@ import { ActivityRow, useModuleLabel } from './shared'
 import { usePresence } from '../shell/motion'
 import { Segmented } from '../ui/kit'
 import { useFocusTrap } from '../ui/modal'
-import { canSnooze, SnoozeButtons } from '../modules/schedule/snooze'
+import { canSnooze, SnoozeButtons } from '@workbench-modules/schedule/snooze'
 
 const PAGE = 30
 const SNOOZE_WINDOW = 24 * 3600_000

@@ -1299,3 +1299,116 @@ func (s *scheduleStore) DeleteScheduleTodos(ids []string) (int, error) {
 	}
 	return len(deleted), nil
 }
+
+// ---------------------------------------------------------------- Sync helpers (no-re-emit)
+
+func (s *scheduleStore) ListAllScheduleTodos() ([]ScheduleTodo, error) {
+	rows, err := s.db().Query(`SELECT ` + todoCols + ` FROM schedule_todos ORDER BY done ASC, sort_order ASC, created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScheduleTodo{}
+	for rows.Next() {
+		t, err := scanTodo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachTodoSubtasks(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *scheduleStore) SyncUpsertTodoList(l TodoList) error {
+	now := time.Now().UTC()
+	if l.CreatedAt.IsZero() {
+		l.CreatedAt = now
+	}
+	if l.UpdatedAt.IsZero() {
+		l.UpdatedAt = now
+	}
+	_, err := s.db().Exec(`
+		INSERT INTO schedule_todo_lists (id, name, color, icon, sort_order, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name, color=excluded.color, icon=excluded.icon,
+			sort_order=excluded.sort_order, updated_at=excluded.updated_at
+	`, l.ID, l.Name, l.Color, l.Icon, l.SortOrder, l.CreatedAt.UTC(), l.UpdatedAt.UTC())
+	return err
+}
+
+func (s *scheduleStore) SyncDeleteTodoList(id string) error {
+	if _, err := s.db().Exec(`UPDATE schedule_todos SET list_id=NULL WHERE list_id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.db().Exec(`DELETE FROM schedule_todo_lists WHERE id=?`, id)
+	return err
+}
+
+func (s *scheduleStore) SyncUpsertScheduleTodo(t ScheduleTodo) error {
+	if t.Repeat == "" {
+		t.Repeat = RepeatNone
+	}
+	now := time.Now().UTC()
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = now
+	}
+	if t.UpdatedAt.IsZero() {
+		t.UpdatedAt = now
+	}
+	tx, err := s.db().Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.Exec(`
+		INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			list_id=excluded.list_id, title=excluded.title, description=excluded.description,
+			done=excluded.done, done_at=excluded.done_at, priority=excluded.priority,
+			tags_json=excluded.tags_json, due_at=excluded.due_at, all_day=excluded.all_day,
+			remind_minutes=excluded.remind_minutes,
+			reminded_at=CASE WHEN due_at IS NOT excluded.due_at OR remind_minutes != excluded.remind_minutes THEN NULL ELSE reminded_at END,
+			repeat=excluded.repeat, repeat_until=excluded.repeat_until,
+			note_id=excluded.note_id, project_id=excluded.project_id, goal_id=excluded.goal_id, sort_order=excluded.sort_order,
+			updated_at=excluded.updated_at, repeat_day=excluded.repeat_day, repeat_from=excluded.repeat_from,
+			repeat_interval=excluded.repeat_interval, repeat_days=excluded.repeat_days
+	`, t.ID, nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(t.DoneAt), t.Priority,
+		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.Repeat, timeArg(t.RepeatUntil),
+		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.RepeatDay, t.RepeatFrom, max(t.RepeatInterval, 1), formatRepeatDays(t.RepeatDays))
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM schedule_todo_subtasks WHERE todo_id=?`, t.ID); err != nil {
+		return err
+	}
+	for _, st := range t.Subtasks {
+		sid := st.ID
+		if sid == "" {
+			sid = uuid.NewString()
+		}
+		cat := st.CreatedAt
+		if cat.IsZero() {
+			cat = now
+		}
+		_, err = tx.Exec(`INSERT INTO schedule_todo_subtasks (id, todo_id, title, done, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			sid, t.ID, st.Title, st.Done, st.SortOrder, cat.UTC())
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *scheduleStore) SyncDeleteScheduleTodo(id string) error {
+	_, err := s.db().Exec(`DELETE FROM schedule_todos WHERE id=?`, id)
+	return err
+}

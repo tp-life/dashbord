@@ -18,7 +18,17 @@ import (
 	"dashbord/internal/syncer/adapters"
 
 	"github.com/go-chi/chi/v5"
+	modschedule "github.com/tp-life/dashbord/modules/schedule"
 )
+
+func newTestScheduleAdapter(t *testing.T, st *store.Store) *modschedule.SyncAdapter {
+	t.Helper()
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatalf("WorkbenchStore: %v", err)
+	}
+	return modschedule.NewSyncAdapterFromStore(wb)
+}
 
 type testDevice struct {
 	st  *store.Store
@@ -53,7 +63,7 @@ func newTestDevice(t *testing.T, be syncer.Backend, name string, mods store.Sync
 	eng.BackendOverride = be
 	eng.KDFMinIters = 1000
 	eng.Register(adapters.NewNotesAdapter(st))
-	eng.Register(adapters.NewScheduleAdapter(st))
+	eng.Register(newTestScheduleAdapter(t, st))
 	eng.Register(adapters.NewRSSAdapter(st))
 	eng.Register(adapters.NewMarketAdapter(st))
 	return &testDevice{st: st, eng: eng, dir: dir}
@@ -255,13 +265,13 @@ func TestScheduleTodosSyncWithSubtasksWeakFKAndZeroPingPong(t *testing.T) {
 	}
 
 	// RestoreSnapshot round-trip on a fresh device.
-	adA := adapters.NewScheduleAdapter(devA.st)
+	adA := newTestScheduleAdapter(t, devA.st)
 	exported, err := adA.ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Mac-C", store.SyncModules{Schedule: true})
-	adC := adapters.NewScheduleAdapter(devC.st)
+	adC := newTestScheduleAdapter(t, devC.st)
 	res, err := adC.RestoreSnapshot(ctx, exported, syncer.ApplyOpts{})
 	if err != nil || res.Restored < 2 {
 		t.Fatalf("restore snapshot failed: err=%v res=%+v", err, res)

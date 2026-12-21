@@ -923,11 +923,11 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		if r.AIExclude {
 			if subIDs, serr := s.noteSubtree(r.ID); serr == nil {
 				for _, sid := range subIDs {
-					_, _ = s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, sid)
+					_, _ = s.db.Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, sid)
 				}
 			}
 		} else {
-			_, _ = s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, r.ID)
+			_, _ = s.db.Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, r.ID)
 		}
 	}
 	return err
@@ -950,7 +950,7 @@ func (s *Store) SyncDeleteNote(id string) error {
 		// Embed index is local; derived links travel with their collect items (the deleting device
 		// already recorded those item changes), so only the regenerable rows go here.
 		_, _ = s.db.Exec(`DELETE FROM collect_note_links WHERE note_id=? AND kind=?`, id, CollectLinkEmbed)
-		_, _ = s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, id)
+		_, _ = s.db.Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, id)
 	}
 	return err
 }

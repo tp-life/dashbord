@@ -554,6 +554,54 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 			},
 		})
 	}
+	for i, step := range pctx.WeeklyNextSteps {
+		if i >= 2 {
+			break
+		}
+		cands = append(cands, scored{
+			score: 22 - i,
+			item: DailyPlanItem{
+				ID:         uuid.NewString(),
+				Title:      step,
+				EstMinutes: 25,
+				Reason:     "来自上周周报的待办延续",
+				SourceKind: "weekly",
+				SourceID:   pctx.WeeklyNoteID,
+			},
+		})
+	}
+	if len(pctx.CodelabItems) > 0 {
+		c := pctx.CodelabItems[0]
+		title := fmt.Sprintf("继续精读代码仓库「%s」", c.RepoName)
+		if c.NextStep != "" {
+			title = fmt.Sprintf("代码精读「%s」：%s", c.RepoName, c.NextStep)
+		}
+		cands = append(cands, scored{
+			score: 18,
+			item: DailyPlanItem{
+				ID:         uuid.NewString(),
+				Title:      title,
+				EstMinutes: 30,
+				Reason:     "推进进行中的代码学习路线",
+				SourceKind: "codelab",
+				SourceID:   c.RepoID,
+			},
+		})
+	}
+	if len(pctx.RSSItems) > 0 {
+		a := pctx.RSSItems[0]
+		cands = append(cands, scored{
+			score: 14,
+			item: DailyPlanItem{
+				ID:         uuid.NewString(),
+				Title:      "阅读星标文章：" + a.Title,
+				EstMinutes: 20,
+				Reason:     "消化近期收藏的阅读内容",
+				SourceKind: "rss",
+				SourceID:   a.ID,
+			},
+		})
+	}
 
 	sort.SliceStable(cands, func(i, j int) bool {
 		return cands[i].score > cands[j].score

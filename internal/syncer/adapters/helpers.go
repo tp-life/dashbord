@@ -2,10 +2,19 @@ package adapters
 
 import (
 	"encoding/json"
+	"time"
 
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 )
+
+func truncTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC().Truncate(time.Second)
+	return &u
+}
 
 type lwwEntitySpec struct {
 	Module             string

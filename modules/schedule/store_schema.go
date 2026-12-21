@@ -167,12 +167,6 @@ CREATE TABLE IF NOT EXISTS schedule_note_digests (
 );
 CREATE INDEX IF NOT EXISTS idx_schedule_note_digests_updated ON schedule_note_digests(note_updated_at DESC);
 
-CREATE TABLE IF NOT EXISTS schedule_holidays (
-	year       INTEGER PRIMARY KEY,
-	raw_json   TEXT NOT NULL DEFAULT '',
-	fetched_at INTEGER NOT NULL DEFAULT 0
-);
-
 CREATE TABLE IF NOT EXISTS schedule_kv (
 	key        TEXT PRIMARY KEY,
 	value_json TEXT NOT NULL DEFAULT '',
@@ -210,7 +204,17 @@ func newScheduleStore(wb *wbstore.Store) *scheduleStore {
 	return &scheduleStore{wb: wb}
 }
 
-func (s *scheduleStore) db() *sql.DB { return s.wb.DB() }
+func (s *scheduleStore) db() *sql.DB      { return s.wb.DB() }
+func (s *scheduleStore) cacheDB() *sql.DB { return s.wb.CacheDB() }
+
+func (s *scheduleStore) ensureHolidayCacheTable() error {
+	_, err := s.cacheDB().Exec(`CREATE TABLE IF NOT EXISTS schedule_holidays (
+	year       INTEGER PRIMARY KEY,
+	raw_json   TEXT NOT NULL DEFAULT '',
+	fetched_at INTEGER NOT NULL DEFAULT 0
+)`)
+	return err
+}
 
 func (s *scheduleStore) recordSync(mod, entityType, entityID string, deleted bool) {
 	if s.wb != nil {
@@ -219,12 +223,13 @@ func (s *scheduleStore) recordSync(mod, entityType, entityID string, deleted boo
 }
 
 func syncUUID5(parts ...string) string {
-	return wbstore.SyncDeterministicUUID5("schedule:" + strings.Join(parts, ":"))
+	return wbstore.SyncDeterministicUUID5(parts...)
 }
 
-// TodoRepeatNextID returns a deterministic UUIDv5 for the next occurrence of a completed repeating todo.
+// TodoRepeatNextID returns a deterministic UUIDv5 for the next occurrence of a completed repeating todo,
+// matching flagship Dashbord's canonical ("todo-repeat", id, unix) formula for 100% wire compatibility.
 func TodoRepeatNextID(completedID string, nextDueUnix int64) string {
-	return syncUUID5("todo-repeat-next", completedID, fmt.Sprintf("%d", nextDueUnix))
+	return syncUUID5("todo-repeat", completedID, fmt.Sprintf("%d", nextDueUnix))
 }
 
 // TodoRepeatSubtaskID returns a deterministic UUIDv5 for a subtask cloned onto the next repeating todo cycle.
@@ -260,6 +265,52 @@ func sameTime(a, b *time.Time) bool {
 		return a == b
 	}
 	return a.UTC().Equal(b.UTC())
+}
+
+func (s *scheduleStore) getAppSettingJSON(key string, sealed bool, dst any) (bool, error) {
+	if s.wb != nil {
+		var raw string
+		var ok bool
+		var err error
+		if sealed {
+			raw, ok, err = s.wb.GetSealedSetting(key)
+		} else {
+			raw, ok, err = s.wb.GetSetting(key)
+		}
+		if err != nil {
+			return false, err
+		}
+		if ok && strings.TrimSpace(raw) != "" {
+			if err := json.Unmarshal([]byte(raw), dst); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+	}
+	if sealed {
+		return s.getEncryptedKV(key, dst)
+	}
+	return s.getKVJSON(key, dst)
+}
+
+func (s *scheduleStore) putAppSettingJSON(key string, val any, sealed bool, syncPref bool) error {
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	if s.wb != nil {
+		if syncPref {
+			return s.wb.PutPrefSetting(key, string(raw), sealed)
+		}
+		if sealed {
+			return s.wb.SyncPutSealedSetting(key, string(raw))
+		}
+		return s.wb.SyncPutSetting(key, string(raw))
+	}
+	if sealed {
+		return s.putEncryptedKV(key, val)
+	}
+	return s.putKVJSON(key, val, !syncPref)
 }
 
 func (s *scheduleStore) getKVJSON(key string, dst any) (bool, error) {

@@ -4,11 +4,11 @@ import { Mark, Node, type Editor } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ExternalLink, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useLiveEvent } from '../../shell/live'
-import { openOccurrence, repeatText, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../schedule/api'
-import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
-import { EventDialog } from '../schedule/EventDialog'
-import { parseQuick } from '../schedule/quickParse'
-import { quickToInput, whenLabel } from '../schedule/QuickAdd'
+import { openOccurrence, repeatText, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '@workbench-modules/schedule/api'
+import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY, isPastDay, PAST_DAY_MSG } from '@workbench-modules/schedule/dates'
+import { EventDialog } from '@workbench-modules/schedule/EventDialog'
+import { parseQuick } from '@workbench-modules/schedule/quickParse'
+import { quickToInput, whenLabel } from '@workbench-modules/schedule/QuickAdd'
 
 /*
  * Rich text and calendar pieces of the block editor. Markdown has no colours, so each is stored as

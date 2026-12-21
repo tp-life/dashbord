@@ -21,13 +21,13 @@ import (
 	"dashbord/internal/modules/market"
 	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
-	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
 	"dashbord/internal/workspace"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/dashbord/modules/schedule"
 )
 
 func openTestStore(t *testing.T) *store.Store {
@@ -220,10 +220,14 @@ func TestUngatedSharedCredentialsSurviveProjectsDisabled(t *testing.T) {
 
 func TestModulesStartStopRestartable(t *testing.T) {
 	st := openTestStore(t)
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatalf("WorkbenchStore: %v", err)
+	}
 	lifecycles := []module.Lifecycle{
 		rss.New(st),
 		market.New(st, nil),
-		schedule.New(st),
+		schedule.New(wb, nil, nil),
 		projects.New(st),
 		deploy.NewServer(st, &deployer.Engine{Store: st}),
 	}
@@ -253,7 +257,7 @@ func TestScheduleGatedSourceAndWorkspaceFiltering(t *testing.T) {
 			ModuleID: "projects",
 			Enabled:  reg.Enabled,
 			Source: fakeCalSrc{items: []schedule.ExternalItem{
-				{ScheduleEvent: store.ScheduleEvent{ID: "t1", Title: "task"}, Source: "task"},
+				{ScheduleEvent: schedule.ScheduleEvent{ID: "t1", Title: "task"}, Source: "task"},
 			}},
 		},
 	}

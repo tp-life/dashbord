@@ -1,48 +1,20 @@
-import React, { useEffect } from 'react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI, WorkbenchPageProps } from '@workbench/sdk'
-import { ScheduleModule, type ScheduleTab } from './ScheduleModule'
+import React from 'react'
+import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
 import { ScheduleSettingsPane } from './SettingsPane'
 import { TodayFocusHomeWidget } from './TodayFocusWidget'
 import {
   bindScheduleContext,
   dispatchScheduleLiveEvent,
   formatToastCall,
-  OPEN_REF_EVENT,
   openLink,
   pageNotificationsEnabled,
   ScheduleEnvProvider,
+  setSchedulePushAdapter,
   type ActivityItem,
+  type ScheduleEnvOverrides,
+  type SchedulePushAdapter,
 } from './runtime'
-import { canSnooze, SNOOZE_CHOICES, snoozeReminder } from './snooze'
-
-const VALID_TABS: readonly ScheduleTab[] = ['today', 'goals', 'todos', 'agenda', 'week', 'month']
-
-function ScheduleWorkbenchPage({ ctx, activeTab, activeRef, onSelectTab, onClearRef }: WorkbenchPageProps) {
-  const resolvedTab: ScheduleTab = VALID_TABS.includes(activeTab as ScheduleTab) ? (activeTab as ScheduleTab) : 'agenda'
-
-  useEffect(() => {
-    if (!activeRef) return
-    const timer = setTimeout(() => {
-      window.dispatchEvent(
-        new CustomEvent(OPEN_REF_EVENT, {
-          detail: { module: 'schedule', tab: resolvedTab, ref: activeRef },
-        }),
-      )
-      onClearRef?.()
-    }, 30)
-    return () => clearTimeout(timer)
-  }, [activeRef, onClearRef, resolvedTab])
-
-  return (
-    <ScheduleEnvProvider ctx={ctx}>
-      <ScheduleModule
-        active
-        controlledTab={resolvedTab}
-        onControlledTabChange={(next) => onSelectTab(next)}
-      />
-    </ScheduleEnvProvider>
-  )
-}
+import { canSnooze, SNOOZE_CHOICES, SnoozeButtons, snoozeReminder } from './snooze'
 
 function ScheduleWorkbenchSettingsPane({ ctx }: { ctx: WorkbenchModuleContext }) {
   return (
@@ -54,8 +26,8 @@ function ScheduleWorkbenchSettingsPane({ ctx }: { ctx: WorkbenchModuleContext })
 
 /**
  * Standalone, directly reusable Workbench UI Module definition for `schedule` ("日程").
- * Zero imports from `web/src/*` or sibling business modules; ready for direct use in both
- * standalone apps (`examples/schedule-workbench`) and future split repositories.
+ * Uses `lazyPage` for automatic code splitting and zero imports from `web/src/*` or sibling
+ * business modules; ready for direct use in both standalone apps and flagship Dashbord.
  */
 export const scheduleModule: WorkbenchModuleUI = {
   id: 'schedule',
@@ -156,13 +128,35 @@ export const scheduleModule: WorkbenchModuleUI = {
       }
     })
   },
-  Page: ScheduleWorkbenchPage,
+  lazyPage: () => import('./ScheduleWorkbenchPage'),
   SettingsPane: ScheduleWorkbenchSettingsPane,
   HomeWidgets: {
     'today-focus': TodayFocusHomeWidget,
   },
 }
 
+// Re-export portable primitives, widgets, and dialogs for flagship host composition
 export * from './api'
 export * from './dates'
-export { ScheduleModule, ScheduleSettingsPane, TodayFocusHomeWidget }
+export { openPlanItem, planItemHasTarget } from './planItemLink'
+export { canSnooze, SNOOZE_CHOICES, SnoozeButtons, snoozeReminder } from './snooze'
+export { parseQuickTodo } from './quickParse'
+export { QuickAdd, quickToTodoInput, todoDueLabel } from './QuickAdd'
+export { moveToDay, patchTodos, tomorrow } from './postpone'
+export { shiftDays } from './RepeatField'
+export { RepeatScopeDialog } from './RepeatScopeDialog'
+export { OccurrenceRow, ProjectChip } from './views'
+export { EventDialog } from './EventDialog'
+export { TodoDialog, PromoteTodoDialog } from './TodoDialog'
+export { WhatNowModal } from './WhatNowModal'
+export { ScheduleModule, ScheduleReminders, type ScheduleTab } from './ScheduleModule'
+export {
+  ScheduleSettingsPane,
+  TodayFocusHomeWidget,
+  ScheduleEnvProvider,
+  bindScheduleContext,
+  dispatchScheduleLiveEvent,
+  setSchedulePushAdapter,
+  type ScheduleEnvOverrides,
+  type SchedulePushAdapter,
+}

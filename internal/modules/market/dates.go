@@ -10,9 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"dashbord/internal/events"
-	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
+
+	"github.com/tp-life/dashbord/modules/schedule"
+	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
 
 // Corporate dates of the starred A 股 stocks (财报披露, 股权登记, 除权除息): shown in the detail
@@ -172,12 +173,12 @@ func (c *marketCalendar) CalendarItems(from, to time.Time) ([]schedule.ExternalI
 				continue
 			}
 			out = append(out, schedule.ExternalItem{
-				ScheduleEvent: store.ScheduleEvent{
+				ScheduleEvent: schedule.ScheduleEvent{
 					ID: "market:" + e.Ref + ":" + e.Kind + ":" + e.Date, Title: e.Title, Description: e.Detail,
-					StartAt: day, EndAt: day.Add(24 * time.Hour), AllDay: true, RemindMinutes: store.NoReminder, Repeat: store.RepeatNone,
+					StartAt: day, EndAt: day.Add(24 * time.Hour), AllDay: true, RemindMinutes: schedule.NoReminder, Repeat: schedule.RepeatNone,
 				},
 				Source: "market", Ref: e.Ref,
-				Link: &events.Link{Module: "market", Ref: e.Ref},
+				Link: &wbevents.Link{Module: "market", Ref: e.Ref},
 			})
 		}
 	}

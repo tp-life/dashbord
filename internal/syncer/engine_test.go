@@ -146,7 +146,7 @@ func TestHLCOrderingAndObserve(t *testing.T) {
 		t.Fatalf("expected t1 < t2: %s vs %s", t1, t2)
 	}
 	// Simulate B clock behind A by 1 hour.
-	cB.nowFunc = func() time.Time { return time.Now().Add(-time.Hour) }
+	cB.SetNowFunc(func() time.Time { return time.Now().Add(-time.Hour) })
 	cB.Observe(t2)
 	t3 := cB.Next()
 	if CompareHLC(t2, t3) >= 0 {

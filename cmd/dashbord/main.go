@@ -50,7 +50,6 @@ import (
 	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
-	"dashbord/internal/modules/schedule"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
@@ -59,6 +58,9 @@ import (
 	syncadapters "dashbord/internal/syncer/adapters"
 	"dashbord/internal/warnings"
 	"dashbord/internal/workspace"
+
+	"github.com/tp-life/dashbord/modules/schedule"
+	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
@@ -221,11 +223,29 @@ func main() {
 	deployMod.RegisterCapabilities(capBroker)
 	warningsMod.RegisterCapabilities(capBroker)
 
-	scheduleMod := schedule.New(st)
+	wbStore, err := st.WorkbenchStore()
+	if err != nil {
+		log.Fatalf("init workbench store wrapper: %v", err)
+	}
+	wbBus := wbevents.New()
+	wbBus.Tap(func(ev wbevents.Event) {
+		var link *events.Link
+		if ev.Link != nil {
+			link = &events.Link{Module: ev.Link.Module, Tab: ev.Link.Tab, Ref: ev.Link.Ref}
+		}
+		bus.Publish(events.Event{
+			Type:     ev.Type,
+			Source:   ev.Source,
+			Summary:  ev.Summary,
+			Detail:   ev.Detail,
+			Severity: ev.Severity,
+			Link:     link,
+			At:       ev.At,
+		})
+	})
+	scheduleMod := schedule.New(wbStore, wbBus, capBroker.Broker)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
 	pushMod := push.New(st, bus, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
-	scheduleMod.Events = bus
-	scheduleMod.RegisterCapabilities(capBroker)
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{cal: capBroker.ScheduleCalendarFor("notes", func() *time.Location { return scheduleMod.Loc })}
@@ -239,8 +259,18 @@ func main() {
 	aiSvc := ai.New(st)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
 	notesMod.AI = aiSvc
-	scheduleMod.AI = aiSvc
-	scheduleMod.NoteDecryptor = notes.DecryptNoteLock
+	scheduleMod.AI = scheduleAIAdapter{svc: aiSvc}
+	scheduleMod.NoteDecryptor = func(noteID string, lock *schedule.NoteLockPayload, password string) (string, error) {
+		if lock == nil {
+			return "", errors.New("missing note lock")
+		}
+		return notes.DecryptNoteLock(noteID, &store.NoteLock{
+			Salt:   lock.Salt,
+			Iter:   lock.Iter,
+			Sealed: lock.Sealed,
+		}, password)
+	}
+	scheduleMod.ExcludedNotesFn = st.ListAIExcludedNoteIDs
 	scheduleMod.FeatureEnabled = featReg.Enabled
 	rssMod := rss.New(st)
 	rssMod.Events = bus
@@ -338,7 +368,6 @@ func main() {
 	projectsMod.AI = aiSvc
 	projectsMod.ProxyResolver = integSet.ProxyResolver
 	projectsMod.RegisterCapabilities(capBroker)
-	scheduleMod.ProjectTasks = capBroker.ProjectTaskSinkFor("schedule")
 	projDetect := capBroker.DetectProjectFor("projects")
 	projectsMod.Detect = projDetect.DetectDir
 	projectsMod.DetectPath = func(p string) (projects.LocalDetectInfo, error) {
@@ -430,7 +459,7 @@ func main() {
 	notesAdapter := syncadapters.NewNotesAdapter(st)
 	notesAdapter.OnNotePurged = func(noteID string) { warnAdapter.DetachNote(noteID, false) }
 	syncMod.Register(notesAdapter)
-	syncMod.Register(syncadapters.NewScheduleAdapter(st))
+	syncMod.Register(scheduleMod.SyncAdapter())
 	syncMod.Register(syncadapters.NewProjectsAdapter(st))
 	syncMod.Register(syncadapters.NewRSSAdapter(st))
 	syncMod.Register(syncadapters.NewMarketAdapter(st))
@@ -648,6 +677,31 @@ func newCapabilities(cfg *config.Config) *features.Capabilities {
 		return features.CapAvailable, ""
 	})
 	return caps
+}
+
+// scheduleAIAdapter adapts flagship internal/ai.Service to standalone schedule.PlannerLLM.
+type scheduleAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a scheduleAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a scheduleAIAdapter) Complete(ctx context.Context, req schedule.LLMRequest) (schedule.LLMResult, error) {
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{
+		System:    req.System,
+		Messages:  msgs,
+		MaxTokens: req.MaxTokens,
+	}, nil)
+	if err != nil {
+		return schedule.LLMResult{}, err
+	}
+	return schedule.LLMResult{Text: res.Text, Model: res.Model}, nil
 }
 
 // noteCalendar lets notes render calendar blocks and event chips from schedule via CapabilityBroker.

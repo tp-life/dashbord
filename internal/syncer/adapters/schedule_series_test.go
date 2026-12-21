@@ -31,7 +31,7 @@ func TestScheduleDefaultsKeepOldPayload(t *testing.T) {
 	if _, err := dev.st.CreateScheduleTodo(store.ScheduleTodo{Title: "t", DueAt: &at, Repeat: store.RepeatMonthly}); err != nil {
 		t.Fatal(err)
 	}
-	recs, err := adapters.NewScheduleAdapter(dev.st).ExportAll(context.Background(), syncer.ExportOpts{})
+	recs, err := newTestScheduleAdapter(t, dev.st).ExportAll(context.Background(), syncer.ExportOpts{})
 	if err != nil || len(recs) != 2 {
 		t.Fatal(err, len(recs))
 	}
@@ -109,7 +109,7 @@ func TestSeriesEditsSyncAndMerge(t *testing.T) {
 	}
 
 	// Snapshot round trip restores rule, skips and links.
-	ad := adapters.NewScheduleAdapter(a.st)
+	ad := newTestScheduleAdapter(t, a.st)
 	recs, _ := ad.ExportAll(ctx, syncer.ExportOpts{})
 	if err := a.st.DeleteScheduleEvent(ns.ID); err != nil {
 		t.Fatal(err)

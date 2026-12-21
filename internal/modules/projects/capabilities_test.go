@@ -32,13 +32,16 @@ func TestProjectsCapabilitiesFullFidelity(t *testing.T) {
 	m.RegisterCapabilities(b)
 
 	proj, err := st.CreateProject(store.Project{
-		Name:       "Dashbord Host",
-		Slug:       "dashbord-host",
-		LocalDir:   "/Users/secret/code/dashbord",
-		GithubRepo: "tp-life/dashbord",
-		Kind:       "code",
+		Name:     "Dashbord Host",
+		Slug:     "dashbord-host",
+		LocalDir: "/Users/secret/code/dashbord",
+		Kind:     "code",
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	ghRepo := "tp-life/dashbord"
+	if _, err := st.UpdateProjectMeta(proj.ID, store.ProjectMeta{GithubRepo: &ghRepo}); err != nil {
 		t.Fatal(err)
 	}
 

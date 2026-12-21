@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Dialog, Field } from '@workbench/ui'
 import { getActiveScheduleContext, openLink, useShell } from './runtime'
 
@@ -74,7 +74,7 @@ export interface Milestone {
 export interface Task {
   id: string
   project_id: string
-  milestone_id?: string
+  milestone_id: string
   number: number
   title: string
   description: string
@@ -83,6 +83,7 @@ export interface Task {
   due_at?: string | null
   all_day: boolean
   remind_minutes: number
+  sort_order: number
   created_at: string
   updated_at: string
 }
@@ -211,7 +212,9 @@ export const planApi = {
   },
 }
 
-// Lightweight self-contained Task edit dialog when editing a cross-module project task from Schedule's Todos view
+// TaskDialog delegates to Level-3 cross-module UI capability `projects.open_task_editor.v1` when the
+// host provides a rich native Projects task editor, falling back to a lightweight self-contained
+// dialog in standalone workbenches where `projects` is not installed.
 export function TaskDialog({
   projectId,
   projectName,
@@ -228,9 +231,40 @@ export function TaskDialog({
   onSaved: () => void
 }) {
   const { notify } = useShell()
+  const ctx = getActiveScheduleContext()
+  const canDelegate = Boolean(ctx?.capabilities.isAvailable('projects.open_task_editor.v1'))
+  const [fallback, setFallback] = useState(!canDelegate)
   const [title, setTitle] = useState(task.title)
   const [status, setStatus] = useState<TaskStatus>(task.status)
   const [saving, setSaving] = useState(false)
+  const onCloseRef = useRef(onClose)
+  const onSavedRef = useRef(onSaved)
+  onCloseRef.current = onClose
+  onSavedRef.current = onSaved
+
+  useEffect(() => {
+    if (!canDelegate || !ctx) return
+    let cancelled = false
+    void ctx.capabilities
+      .call<any, { saved?: boolean } | null>('projects.open_task_editor.v1', {
+        project_id: projectId,
+        project_name: projectName,
+        task,
+      })
+      .then((res) => {
+        if (cancelled) return
+        if (res?.saved) onSavedRef.current()
+        onCloseRef.current()
+      })
+      .catch(() => {
+        if (!cancelled) setFallback(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [canDelegate, ctx, projectId, projectName, task])
+
+  if (!fallback) return null
 
   const save = async () => {
     if (!title.trim()) return notify('请填写任务标题', true)

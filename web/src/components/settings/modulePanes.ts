@@ -64,7 +64,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'schedule',
     description: '提醒送达方式（通知中心、浏览器弹窗、后台推送），以及每日规划的数据源、作息与 AI 记忆。',
     syncBadge: { label: '规划随「全局偏好」同步 · 提醒方式仅本机', tone: 'info' },
-    Pane: lazy(() => import('../../modules/schedule/SettingsPane').then((m) => ({ default: m.ScheduleSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/schedule/SettingsPane').then((m) => ({ default: m.ScheduleSettingsPane }))),
   },
   {
     id: 'notes',
