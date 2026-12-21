@@ -88,6 +88,12 @@ func (e *CapabilityError) Error() string {
 
 func (e *CapabilityError) Unwrap() error { return ErrCapability }
 
+// HTTPResponse is the 403 body WriteUnavailable sends; compiled modules write it without
+// importing this package.
+func (e *CapabilityError) HTTPResponse() (int, any) {
+	return http.StatusForbidden, unavailableBody(e.Cap)
+}
+
 // Capabilities is the host capability registry.
 type Capabilities struct {
 	server    bool
@@ -211,14 +217,18 @@ func (c *Capabilities) List() []Capability {
 
 // WriteUnavailable answers a request blocked by capability cp.
 func WriteUnavailable(w http.ResponseWriter, cp Capability) {
-	httpx.WriteJSON(w, http.StatusForbidden, map[string]any{
+	httpx.WriteJSON(w, http.StatusForbidden, unavailableBody(cp))
+}
+
+func unavailableBody(cp Capability) map[string]any {
+	return map[string]any{
 		"error":      (&CapabilityError{Cap: cp}).Error(),
 		"code":       "capability_unavailable",
 		"capability": cp.ID,
 		"status":     cp.Status,
 		"reason":     cp.Reason,
 		"hint":       cp.Hint,
-	})
+	}
 }
 
 // Require is middleware rejecting requests while capability id is unavailable.

@@ -6,7 +6,6 @@ require (
 	github.com/go-chi/chi/v5 v5.2.1
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/pkg/sftp v1.13.9
 	github.com/tp-life/dashbord/modules/assets v0.0.0
 	github.com/tp-life/dashbord/modules/books v0.0.0
 	github.com/tp-life/dashbord/modules/codelab v0.0.0
@@ -35,6 +34,7 @@ require (
 	github.com/go-shiori/go-readability v0.0.0-20251205110129-5db1dc9836f0 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
 	github.com/mmcdole/gofeed v1.5.0 // indirect
+	github.com/pkg/sftp v1.13.9 // indirect
 	github.com/shirou/gopsutil/v4 v4.25.6 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
 	github.com/yuin/goldmark-highlighting/v2 v2.0.0-20230729083705-37449abec8cc // indirect

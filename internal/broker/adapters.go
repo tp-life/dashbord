@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	moddeploy "github.com/tp-life/dashbord/modules/deploy"
 	"net/http"
 	"time"
 
@@ -104,18 +105,11 @@ type (
 	WarningDetachRequest = modwarnings.WarningDetachRequest
 )
 
-type EnsureCaddyLocalArg struct {
-	Client *sshkit.Client
-	Emit   func(string)
-}
-
-type UpsertWildcardDNSLocalArg struct {
-	Host     *store.Host
-	Client   *sshkit.Client
-	Name     string
-	Override string
-	Emit     func(string)
-}
+// Deploy capability arguments are defined by modules/deploy.
+type (
+	EnsureCaddyLocalArg       = moddeploy.EnsureCaddyLocalArg
+	UpsertWildcardDNSLocalArg = moddeploy.UpsertWildcardDNSLocalArg
+)
 
 func builtinCaller(id string) Caller {
 	return Caller{ID: id, Kind: module.KindBuiltin, Internal: true}

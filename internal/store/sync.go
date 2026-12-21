@@ -881,3 +881,22 @@ func (s *Store) BackfillSyncFieldHLCs(st SyncState) {
 	_, _ = s.db.Exec(`UPDATE sync_state SET field_hlcs=? WHERE module=? AND entity_type=? AND entity_id=? AND base_hash=? AND base_hlc=? AND local_dirty=0`,
 		string(raw), st.Module, st.EntityType, st.EntityID, st.BaseHash, st.BaseHLC)
 }
+
+// ServerSyncSettings derives the new instance's sync settings from this device's: same storage and
+// passphrase, but its own device ID and name, and never the modules that act on the machine itself.
+func ServerSyncSettings(cur SyncSettings, deviceName string) (SyncSettings, error) {
+	if strings.TrimSpace(cur.Bucket) == "" || strings.TrimSpace(cur.AccessKey) == "" || cur.SecretKey == "" {
+		return SyncSettings{}, errors.New("本机尚未配置同步存储")
+	}
+	if cur.Passphrase == "" {
+		return SyncSettings{}, errors.New("本机尚未设置同步口令")
+	}
+	out := cur
+	out.DeviceID = "" // the server keeps the ID it generated itself
+	out.DeviceName = deviceName
+	out.Enabled = true
+	out.Modules.Proxyd = false    // desktop proxy config must not land in the server's proxyd
+	out.Modules.Tailscale = false // node settings are per machine
+	out.HasSecret, out.HasPassphrase = false, false
+	return out, nil
+}

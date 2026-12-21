@@ -47,6 +47,12 @@ type PanelSettingsListener interface {
 	OnPanelSettings(ps *store.PanelSettings)
 }
 
+// AutoInspectListener is optionally implemented by compiled modules (no access to the flagship
+// store types) that follow the panel's auto-inspect interval (minutes, 0 = disabled).
+type AutoInspectListener interface {
+	OnAutoInspectMinutes(minutes int)
+}
+
 // Describe returns m's manifest, falling back to a builtin default and populating HomeBlocks
 // automatically when m implements HomeContributor.
 func Describe(m Module) Manifest {

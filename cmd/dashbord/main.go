@@ -26,7 +26,6 @@ import (
 	"dashbord/internal/core"
 	"dashbord/internal/crypto"
 	"dashbord/internal/datadir"
-	"dashbord/internal/deployer"
 	"dashbord/internal/events"
 	"dashbord/internal/extconn"
 	"dashbord/internal/features"
@@ -34,7 +33,6 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/moduledata"
-	"dashbord/internal/modules/deploy"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/store"
@@ -45,6 +43,8 @@ import (
 	booksmod "github.com/tp-life/dashbord/modules/books"
 	"github.com/tp-life/dashbord/modules/codelab"
 	collectmod "github.com/tp-life/dashbord/modules/collect"
+	"github.com/tp-life/dashbord/modules/deploy"
+	"github.com/tp-life/dashbord/modules/deploy/deployer"
 	frpmod "github.com/tp-life/dashbord/modules/frp"
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
@@ -218,10 +218,27 @@ func main() {
 	connectors.Start()
 
 	deployMod := deploy.NewServer(st, depEngine)
-	deployMod.SetEvents(bus)
+	deployMod.SetEvents(wbBus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
+	deployMod.AutoInspectMinutes = func() int {
+		if ps, err := st.GetPanelSettings(false); err == nil {
+			return ps.AutoInspectMinutes
+		}
+		return 0
+	}
+	deployMod.RemoteSync = func(deviceName string) (*deploy.RemoteSyncConfig, error) {
+		cur, err := st.GetSyncSettings()
+		if err != nil {
+			return nil, err
+		}
+		sc, err := store.ServerSyncSettings(cur, deviceName)
+		if err != nil {
+			return nil, err
+		}
+		return &deploy.RemoteSyncConfig{Bucket: sc.Bucket, Provider: sc.Provider, DeviceName: sc.DeviceName, Settings: sc}, nil
+	}
 
-	deployMod.RegisterCapabilities(capBroker)
+	deployMod.RegisterCapabilities(capBroker.Broker)
 
 	wbStore, err := st.WorkbenchStore()
 	if err != nil {

@@ -179,6 +179,9 @@ func (s *Server) notifyPanelSettings(ps *store.PanelSettings) {
 		if l, ok := m.(module.PanelSettingsListener); ok {
 			l.OnPanelSettings(ps)
 		}
+		if l, ok := m.(module.AutoInspectListener); ok && ps != nil {
+			l.OnAutoInspectMinutes(ps.AutoInspectMinutes)
+		}
 	}
 }
 

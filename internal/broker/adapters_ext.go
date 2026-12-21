@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	moddeploy "github.com/tp-life/dashbord/modules/deploy"
 
 	"dashbord/internal/module"
 	"dashbord/internal/store"
@@ -127,25 +128,11 @@ func (a *ProjectTaskSinkAdapter) CreateProjectTask(in store.Task) (*store.Task, 
 	return t, nil
 }
 
-// DetectProjectLocalArg inspects a local directory or single file via `deploy.detect_project.v1`.
-type DetectProjectLocalArg struct {
-	Path    string
-	DirOnly bool
-}
-
-// DetectProjectResult is the transport-neutral deployment metadata returned by `deploy.detect_project.v1`.
-type DetectProjectResult struct {
-	Name                string                  `json:"name"`
-	Slug                string                  `json:"slug"`
-	ServiceType         string                  `json:"service_type"`
-	Framework           string                  `json:"framework"`
-	BuildCommand        string                  `json:"build_command"`
-	ArtifactMappings    []store.ArtifactMapping `json:"artifact_mappings"`
-	DefaultExecStart    string                  `json:"default_exec_start"`
-	PostExtractCmd      string                  `json:"post_extract_cmd"`
-	DefaultRemoteDir    string                  `json:"default_remote_dir"`
-	DefaultDockerConfig store.DockerConfig      `json:"default_docker_config"`
-}
+// Detect-project capability types are defined by modules/deploy.
+type (
+	DetectProjectLocalArg = moddeploy.DetectProjectLocalArg
+	DetectProjectResult   = moddeploy.DetectProjectResult
+)
 
 // DetectProjectAdapter decouples `projects` from `deploy` via `deploy.detect_project.v1` (`compiled_only`).
 type DetectProjectAdapter struct {

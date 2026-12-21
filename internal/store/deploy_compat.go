@@ -12,6 +12,11 @@ type (
 	DeploymentSyncRow = deploystore.DeploymentSyncRow
 )
 
+// EffectiveSharedPaths merges project defaults, legacy SharedDirs and instance SharedPaths.
+func EffectiveSharedPaths(proj *Project, dep *Deployment) []SharedPathRule {
+	return deploystore.EffectiveSharedPaths(proj, dep)
+}
+
 // HashBasicAuthPass bcrypt-hashes a Caddy basic-auth password in place (no-op when already hashed).
 func HashBasicAuthPass(cfg *CaddyConfig) error { return deploystore.HashBasicAuthPass(cfg) }
 

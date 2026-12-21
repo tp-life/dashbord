@@ -13,11 +13,11 @@ import (
 
 	"dashbord/internal/core"
 	"dashbord/internal/crypto"
-	"dashbord/internal/deployer"
+	"github.com/tp-life/dashbord/modules/deploy/deployer"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
 	"dashbord/internal/module"
-	"dashbord/internal/modules/deploy"
+	"github.com/tp-life/dashbord/modules/deploy"
 	"dashbord/internal/modules/market"
 	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/store"

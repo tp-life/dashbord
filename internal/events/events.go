@@ -9,6 +9,7 @@ package events
 import (
 	"context"
 	"fmt"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"log"
 	"sync"
 	"time"
@@ -174,25 +175,6 @@ type PluginChange struct {
 	Popup bool `json:"popup,omitempty"`
 }
 
-// HeadscaleInstalled is published by the deploy module after a successful Headscale install.
-type HeadscaleInstalled struct {
-	HostID         string `json:"host_id"`
-	HostName       string `json:"host_name"`
-	Domain         string `json:"domain"`
-	ServerURL      string `json:"server_url"`
-	MagicDNSSuffix string `json:"magic_dns_suffix,omitempty"`
-	User           string `json:"user,omitempty"` // initial user created by the install, if any
-}
-
-// NodeDeployed is published after a self-hosted proxy node was installed on a host.
-type NodeDeployed struct {
-	HostID    string `json:"host_id"`
-	HostName  string `json:"host_name"`
-	Name      string `json:"name"`
-	Protocol  string `json:"protocol"`
-	ShareLink string `json:"-"` // contains credentials; never logged or serialized
-}
-
 // ConnectorStatus is published when a connector's health state changes.
 type ConnectorStatus struct {
 	ID      string `json:"id"`
@@ -343,3 +325,9 @@ func (b *Bus) Log() []Delivery {
 
 // Wait blocks until all in-flight deliveries finish (used by tests and shutdown).
 func (b *Bus) Wait() { b.wg.Wait() }
+
+// Deploy event payloads live in modules/hostkit/model (the deploy module publishes them).
+type (
+	HeadscaleInstalled = hostmodel.HeadscaleInstalled
+	NodeDeployed       = hostmodel.NodeDeployed
+)
