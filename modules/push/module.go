@@ -1,8 +1,8 @@
 // Package push delivers schedule reminders as Web Push notifications to subscribed browsers (the
 // phone PWA), so a reminder shows up even when Dashbord is not open. Needs HTTPS in the browser.
 //
-// Multi-device sync policy: see internal/store/push.go (explicitly excluded — per-instance
-// subscriptions and a local signing key).
+// Multi-device sync policy: see store.go (explicitly excluded — per-instance subscriptions and a
+// local signing key).
 package push
 
 import (
@@ -17,14 +17,17 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/events"
-	"dashbord/internal/httpx"
-	"dashbord/internal/module"
-	"dashbord/internal/store"
-	"dashbord/internal/webpush"
+	"github.com/tp-life/dashbord/modules/push/webpush"
+	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/dashbord/pkg/workbench/module"
+	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
 
 	"github.com/go-chi/chi/v5"
 )
+
+// EventTypeScheduleReminder is the schedule module's reminder event (modules/schedule).
+const EventTypeScheduleReminder = "schedule.reminder"
 
 // ReminderTTL: a reminder older than this is no longer useful, so the push service may drop it.
 const ReminderTTL = time.Hour
@@ -32,7 +35,7 @@ const ReminderTTL = time.Hour
 var errPrivateEndpoint = errors.New("推送地址指向内网地址，已拦截")
 
 type Module struct {
-	st      *store.Store
+	st      *Store
 	subject string
 	client  *http.Client
 
@@ -40,14 +43,20 @@ type Module struct {
 	keys *webpush.Keys
 }
 
-// New wires the module; subject identifies this server to push services (an https URL or mailto:).
-func New(st *store.Store, bus *events.Bus, subject string) *Module {
+// New wires the module on the host kernel store; subject identifies this server to push services
+// (an https URL or mailto:).
+func New(wb *wbstore.Store, bus *events.Bus, subject string) *Module {
+	return NewWithStore(NewStore(wb), bus, subject)
+}
+
+// NewWithStore wires the module on a pre-built *Store.
+func NewWithStore(st *Store, bus *events.Bus, subject string) *Module {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: httpx.PublicOnlyControl(errPrivateEndpoint)}).DialContext
 	tr.Proxy = nil // push services are reached directly; a proxy would bypass the address check
 	m := &Module{st: st, subject: subject, client: &http.Client{Timeout: 15 * time.Second, Transport: tr}}
 	if bus != nil {
-		bus.Subscribe(events.TypeScheduleReminder, "webpush", m.onReminder)
+		bus.Subscribe(EventTypeScheduleReminder, "webpush", m.OnReminder)
 	}
 	return m
 }
@@ -63,8 +72,14 @@ func Subject(allowedHosts string) string {
 	return "mailto:dashbord@localhost.localdomain"
 }
 
-func (m *Module) ID() string   { return "push" }
-func (m *Module) Close() error { return nil }
+func (m *Module) ID() string { return "push" }
+
+// Store returns the push module's store.
+func (m *Module) Store() *Store { return m.st }
+
+// Migrations declares the SQLite schema for standalone workbench hosts.
+func (m *Module) Migrations() []module.Migration { return Migrations() }
+func (m *Module) Close() error                   { return nil }
 
 // Manifest marks push as infrastructure: routes, no UI module of its own.
 func (m *Module) Manifest() module.Manifest {
@@ -95,7 +110,7 @@ func (m *Module) vapid() (webpush.Keys, error) {
 		if err != nil {
 			return webpush.Keys{}, err
 		}
-		k = store.PushKeys{Private: gen.Private, Public: gen.Public}
+		k = PushKeys{Private: gen.Private, Public: gen.Public}
 		if err := m.st.SavePushKeys(k); err != nil {
 			return webpush.Keys{}, err
 		}
@@ -137,7 +152,7 @@ func (m *Module) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	if len([]rune(label)) > 60 {
 		label = string([]rune(label)[:60])
 	}
-	if err := m.st.UpsertPushSubscription(store.PushSubscription{Endpoint: in.Endpoint, P256dh: in.Keys.P256dh, Auth: in.Keys.Auth, Label: label}); err != nil {
+	if err := m.st.UpsertPushSubscription(PushSubscription{Endpoint: in.Endpoint, P256dh: in.Keys.P256dh, Auth: in.Keys.Auth, Label: label}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -249,8 +264,9 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// onReminder pushes a schedule reminder; the notification opens the schedule view.
-func (m *Module) onReminder(ctx context.Context, ev events.Event) (string, error) {
+// OnReminder pushes a schedule reminder; the notification opens the schedule view. New subscribes
+// it on the bus it is given; a host with its own bus (and delivery log) may subscribe it directly.
+func (m *Module) OnReminder(ctx context.Context, ev events.Event) (string, error) {
 	subs, err := m.st.ListPushSubscriptions()
 	if err != nil || len(subs) == 0 {
 		return "", err

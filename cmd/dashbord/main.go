@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"dashbord/internal/activity"
 	"dashbord/extension"
+	"dashbord/internal/activity"
 	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
 	"dashbord/internal/broker"
@@ -35,24 +35,23 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/moduledata"
-	assetsmod "github.com/tp-life/dashbord/modules/assets"
-	booksmod "github.com/tp-life/dashbord/modules/books"
-	"github.com/tp-life/dashbord/modules/codelab"
-	collectmod "github.com/tp-life/dashbord/modules/collect"
 	"dashbord/internal/modules/deploy"
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
-	"github.com/tp-life/dashbord/modules/practice"
-	"dashbord/internal/modules/push"
-	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	syncadapters "dashbord/internal/syncer/adapters"
-	"dashbord/internal/warnings"
 	"dashbord/internal/workspace"
+	assetsmod "github.com/tp-life/dashbord/modules/assets"
+	booksmod "github.com/tp-life/dashbord/modules/books"
+	"github.com/tp-life/dashbord/modules/codelab"
+	collectmod "github.com/tp-life/dashbord/modules/collect"
+	"github.com/tp-life/dashbord/modules/practice"
+	"github.com/tp-life/dashbord/modules/push"
+	"github.com/tp-life/dashbord/modules/rss"
 
 	"github.com/tp-life/dashbord/modules/devtools"
 	githubmod "github.com/tp-life/dashbord/modules/github"
@@ -61,6 +60,7 @@ import (
 	"github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/dashbord/modules/schedule"
+	"github.com/tp-life/dashbord/modules/warnings"
 	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
 
@@ -219,10 +219,7 @@ func main() {
 	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 
-	warningsMod := warnings.New(st)
-	warningsMod.Events = bus
 	deployMod.RegisterCapabilities(capBroker)
-	warningsMod.RegisterCapabilities(capBroker)
 
 	wbStore, err := st.WorkbenchStore()
 	if err != nil {
@@ -257,9 +254,16 @@ func main() {
 			At:       ev.At,
 		})
 	})
+	warningsMod := warnings.NewWithStore(st.WarningsStore())
+	warningsMod.Events = wbBus
+	warningsMod.RegisterCapabilities(capBroker.Broker)
 	scheduleMod := schedule.New(wbStore, wbBus, capBroker.Broker)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
-	pushMod := push.New(st, bus, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
+	// Subscribed on the flagship bus (not wbBus) so deliveries stay in the integrations delivery log.
+	pushMod := push.New(wbStore, nil, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
+	bus.Subscribe(events.TypeScheduleReminder, "webpush", func(ctx context.Context, ev events.Event) (string, error) {
+		return pushMod.OnReminder(ctx, toWBEvent(ev))
+	})
 	notesMod := notes.NewWithStore(st.NotesStore(), filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = wbBus
 	notesMod.Calendar = noteCalendar{cal: capBroker.ScheduleCalendarFor("notes", func() *time.Location { return scheduleMod.Loc })}
@@ -667,6 +671,19 @@ func main() {
 	}
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
+	}
+}
+
+// toWBEvent converts a flagship bus event to the workbench kernel event shape (the reverse of the
+// wbBus tap) for compiled modules subscribed through the flagship bus.
+func toWBEvent(ev events.Event) wbevents.Event {
+	var link *wbevents.Link
+	if ev.Link != nil {
+		link = &wbevents.Link{Module: ev.Link.Module, Tab: ev.Link.Tab, Ref: ev.Link.Ref}
+	}
+	return wbevents.Event{
+		Type: ev.Type, Source: ev.Source, Summary: ev.Summary, Detail: ev.Detail,
+		Severity: ev.Severity, Link: link, Payload: ev.Data, At: ev.At,
 	}
 }
 

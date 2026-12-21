@@ -9,6 +9,7 @@ import (
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	modcollect "github.com/tp-life/dashbord/modules/collect"
+	modwarnings "github.com/tp-life/dashbord/modules/warnings"
 )
 
 // Common request/response DTOs shared between capability providers and Broker-backed adapters.
@@ -98,17 +99,10 @@ type RSSArticleMarkdownRequest struct {
 	Version   string `json:"version,omitempty"`
 }
 
-type WarningSummaryResult struct {
-	Text   string `json:"text"`
-	Level  string `json:"level"`
-	Status string `json:"status"`
-	Found  bool   `json:"found"`
-}
-
-type WarningDetachRequest struct {
-	NoteID   string `json:"note_id"`
-	EmitSync bool   `json:"emit_sync"`
-}
+type (
+	WarningSummaryResult = modwarnings.WarningSummaryResult
+	WarningDetachRequest = modwarnings.WarningDetachRequest
+)
 
 type EnsureCaddyLocalArg struct {
 	Client *sshkit.Client

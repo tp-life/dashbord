@@ -14,24 +14,28 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"dashbord/internal/crypto"
-	"dashbord/internal/events"
-	"dashbord/internal/store"
-	"dashbord/internal/webpush"
+	"github.com/tp-life/dashbord/modules/push/webpush"
+	"github.com/tp-life/dashbord/pkg/workbench/crypto"
+	"github.com/tp-life/dashbord/pkg/workbench/events"
+	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
 
 	"github.com/go-chi/chi/v5"
 )
 
-func setup(t *testing.T) (*Module, *store.Store, http.Handler) {
+func setup(t *testing.T) (*Module, *Store, http.Handler) {
 	t.Helper()
 	dir := t.TempDir()
 	c, _ := crypto.LoadOrCreate(filepath.Join(dir, "k"))
-	st, err := store.Open(filepath.Join(dir, "db"), c)
+	wb, err := wbstore.Open(filepath.Join(dir, "db"), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
-	m := New(st, nil, "https://dash.example.com")
+	t.Cleanup(func() { wb.Close() })
+	if err := wb.MigrateModule("push", Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	m := New(wb, nil, "https://dash.example.com")
+	st := m.Store()
 	r := chi.NewRouter()
 	r.Route("/api", m.Mount)
 	return m, st, r
@@ -104,7 +108,7 @@ func TestReminderPushedAndGoneDropped(t *testing.T) {
 		t.Fatalf("subscribe = %d %s", rec.Code, rec.Body)
 	}
 
-	msg, err := m.onReminder(context.Background(), events.Event{Type: events.TypeScheduleReminder, Summary: "日程提醒：周会", Detail: "10 分钟后开始", Link: &events.Link{Ref: "e1"}})
+	msg, err := m.OnReminder(context.Background(), events.Event{Type: EventTypeScheduleReminder, Summary: "日程提醒：周会", Detail: "10 分钟后开始", Link: &events.Link{Ref: "e1"}})
 	if err != nil || hits.Load() != 1 || !strings.Contains(msg, "1 台") {
 		t.Fatalf("reminder: %q %v hits=%d", msg, err, hits.Load())
 	}
@@ -114,7 +118,7 @@ func TestReminderPushedAndGoneDropped(t *testing.T) {
 	}
 
 	gone.Store(true)
-	_, _ = m.onReminder(context.Background(), events.Event{Type: events.TypeScheduleReminder, Summary: "x"})
+	_, _ = m.OnReminder(context.Background(), events.Event{Type: EventTypeScheduleReminder, Summary: "x"})
 	if subs, _ := st.ListPushSubscriptions(); len(subs) != 0 {
 		t.Fatalf("gone subscription kept: %+v", subs)
 	}
@@ -127,7 +131,7 @@ func TestRejectsBadAndPrivateEndpoints(t *testing.T) {
 		t.Fatalf("http endpoint = %d", rec.Code)
 	}
 	// A loopback endpoint can be stored, but the real client never connects to it.
-	_ = st.UpsertPushSubscription(store.PushSubscription{Endpoint: "https://127.0.0.1:9/x", P256dh: p, Auth: a})
+	_ = st.UpsertPushSubscription(PushSubscription{Endpoint: "https://127.0.0.1:9/x", P256dh: p, Auth: a})
 	sent, errs := m.deliver(context.Background(), webpushMsg(), "", 0)
 	if sent != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), "内网") {
 		t.Fatalf("private endpoint: sent=%d errs=%v", sent, errs)

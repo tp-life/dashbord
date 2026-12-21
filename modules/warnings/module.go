@@ -10,23 +10,36 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/events"
-	"dashbord/internal/httpx"
-	"dashbord/internal/module"
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/dashbord/pkg/workbench/module"
+
+	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/dashbord/pkg/workbench/syncer"
 
 	"github.com/go-chi/chi/v5"
 )
 
 // Module implements module.Module (KindSystem: always available, no standalone rail entry).
 type Module struct {
-	st     *store.Store
+	st     *Store
 	Events *events.Bus
 }
 
-func New(st *store.Store) *Module {
-	return &Module{st: st}
-}
+// New creates the warnings module bound to the host kernel's *wbstore.Store.
+func New(wb *wbstore.Store) *Module { return NewWithStore(NewStore(wb)) }
+
+// NewWithStore creates the warnings module with a pre-configured *Store.
+func NewWithStore(st *Store) *Module { return &Module{st: st} }
+
+// Store returns the warnings module's store.
+func (m *Module) Store() *Store { return m.st }
+
+// Migrations declares the SQLite schema for standalone workbench hosts.
+func (m *Module) Migrations() []module.Migration { return Migrations() }
+
+// SyncAdapter returns the warnings module's multi-device sync adapter.
+func (m *Module) SyncAdapter() syncer.Adapter { return NewWarningsAdapter(m.st) }
 
 func (m *Module) ID() string   { return "warnings" }
 func (m *Module) Close() error { return nil }
@@ -48,7 +61,7 @@ func (m *Module) Mount(r chi.Router) {
 func (m *Module) changed(summary string) {
 	if m.Events != nil {
 		m.Events.Publish(events.Event{
-			Type:    events.TypeWarningsChanged,
+			Type:    TypeWarningsChanged,
 			Source:  m.ID(),
 			Summary: summary,
 		})
@@ -91,7 +104,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	item, err := m.st.GetWarning(chi.URLParam(r, "id"))
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("警示不存在"))
 			return
 		}
@@ -116,9 +129,9 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.SourceNoteID != "" && in.SourceKind == "" {
-		in.SourceKind = store.WarningSourceNote
+		in.SourceKind = WarningSourceNote
 	}
-	created, err := m.st.CreateWarning(store.Warning{
+	created, err := m.st.CreateWarning(Warning{
 		Text:         in.Text,
 		Detail:       in.Detail,
 		Level:        in.Level,
@@ -142,7 +155,7 @@ func (m *Module) handlePatch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请求格式不正确"))
 		return
 	}
-	var p store.WarningPatch
+	var p WarningPatch
 	if v, ok := raw["text"]; ok {
 		var s string
 		if json.Unmarshal(v, &s) == nil {
@@ -176,7 +189,7 @@ func (m *Module) handlePatch(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := m.st.UpdateWarning(id, p)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("警示不存在"))
 			return
 		}
@@ -199,13 +212,13 @@ func (m *Module) handleAddEvent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请求格式不正确"))
 		return
 	}
-	if in.Kind == store.WarningEventPause && in.PausedUntil == nil && in.PauseDays > 0 {
+	if in.Kind == WarningEventPause && in.PausedUntil == nil && in.PauseDays > 0 {
 		t := time.Now().UTC().Add(time.Duration(in.PauseDays) * 24 * time.Hour)
 		in.PausedUntil = &t
 	}
 	updated, ev, err := m.st.AddWarningEvent(id, in.Kind, in.Note, in.PausedUntil)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("警示不存在"))
 			return
 		}
@@ -220,7 +233,7 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	cur, err := m.st.GetWarning(id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("警示不存在"))
 			return
 		}
@@ -228,7 +241,7 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Warnings sourced from a note cannot be deleted from Home unless ?from_note=1 is passed.
-	if cur.SourceKind == store.WarningSourceNote && r.URL.Query().Get("from_note") != "1" {
+	if cur.SourceKind == WarningSourceNote && r.URL.Query().Get("from_note") != "1" {
 		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
 			"error":          "note_sourced_warning",
 			"message":        "来自笔记的警示请在对应笔记中删除警示块，或在首页点击「解除」",
@@ -248,7 +261,7 @@ func (m *Module) handleDetach(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	updated, err := m.st.DetachWarning(id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("警示不存在"))
 			return
 		}

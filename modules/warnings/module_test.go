@@ -1,4 +1,4 @@
-package warnings_test
+package warnings
 
 import (
 	"bytes"
@@ -9,11 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/crypto"
-	"dashbord/internal/events"
-	"dashbord/internal/store"
-	"dashbord/internal/warnings"
-	"github.com/tp-life/dashbord/modules/notes"
+	"github.com/tp-life/dashbord/pkg/workbench/crypto"
+	"github.com/tp-life/dashbord/pkg/workbench/events"
+	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -24,13 +22,17 @@ func TestWarningsAPIAndRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(dir, "dashbord.db"), c)
+	wb, err := wbstore.Open(filepath.Join(dir, "warnings.db"), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() { _ = wb.Close() })
+	if err := wb.MigrateModule("warnings", Migrations()); err != nil {
+		t.Fatal(err)
+	}
 
-	mod := warnings.New(st)
+	mod := New(wb)
+	mod.Store().NoteExists = func(string) bool { return false }
 	mod.Events = events.New()
 	r := chi.NewRouter()
 	mod.Mount(r)
@@ -42,9 +44,9 @@ func TestWarningsAPIAndRules(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var created store.Warning
+	var created Warning
 	_ = json.Unmarshal(rec.Body.Bytes(), &created)
-	if created.SourceKind != store.WarningSourceNote {
+	if created.SourceKind != WarningSourceNote {
 		t.Fatalf("expected source_kind=note, got %s", created.SourceKind)
 	}
 
@@ -56,7 +58,7 @@ func TestWarningsAPIAndRules(t *testing.T) {
 		t.Fatalf("list failed: %d %s", listRec.Code, listRec.Body.String())
 	}
 	var listed struct {
-		Warnings []store.Warning `json:"warnings"`
+		Warnings []Warning `json:"warnings"`
 	}
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil || len(listed.Warnings) != 1 || !listed.Warnings[0].SourceNoteDeleted {
 		t.Fatalf("unexpected list result: %+v err=%v", listed, err)
@@ -78,19 +80,15 @@ func TestWarningsAPIAndRules(t *testing.T) {
 		t.Fatalf("expected 400 when resolving without reflection, got %d", resRec.Code)
 	}
 
-	// Published note HTML rendering includes text/level but not buttons.
-	htmlOut, err := notes.RenderBody(`<div data-warning="`+created.ID+`"></div>`, notes.PageOptions{Warnings: mod})
-	if err != nil {
-		t.Fatalf("render body: %v", err)
-	}
-	if !bytes.Contains([]byte(htmlOut), []byte("不要直接改生产库")) || !bytes.Contains([]byte(htmlOut), []byte("严重警示")) {
-		t.Fatalf("expected rendered warning card, got: %s", htmlOut)
+	// Published note rendering reads text/level through the summary lookup.
+	if text, level, _, ok := mod.GetSummaryForRender(created.ID); !ok || text != "不要直接改生产库" || level != WarningLevelCritical {
+		t.Fatalf("summary for render = %q %q %v", text, level, ok)
 	}
 
 	// Streak calculation test.
-	w := store.Warning{ID: "w1", CreatedAt: time.Now().AddDate(0, 0, -10)}
-	store.ReplayWarningState(&w, []store.WarningEvent{
-		{ID: "e1", WarningID: "w1", Kind: store.WarningEventRelapse, At: time.Now().AddDate(0, 0, -3)},
+	w := Warning{ID: "w1", CreatedAt: time.Now().AddDate(0, 0, -10)}
+	ReplayWarningState(&w, []WarningEvent{
+		{ID: "e1", WarningID: "w1", Kind: WarningEventRelapse, At: time.Now().AddDate(0, 0, -3)},
 	}, time.Now())
 	if w.StreakDays != 3 || w.RelapseCount != 1 {
 		t.Fatalf("expected streak=3 relapses=1, got streak=%d relapses=%d", w.StreakDays, w.RelapseCount)

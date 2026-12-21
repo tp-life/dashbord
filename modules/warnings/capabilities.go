@@ -6,9 +6,23 @@ import (
 	"errors"
 	"strings"
 
-	"dashbord/internal/broker"
-	"dashbord/internal/module"
+	"github.com/tp-life/dashbord/pkg/workbench/broker"
+	"github.com/tp-life/dashbord/pkg/workbench/module"
 )
+
+// WarningSummaryResult is the `warnings.get_summary.v1` response.
+type WarningSummaryResult struct {
+	Text   string `json:"text"`
+	Level  string `json:"level"`
+	Status string `json:"status"`
+	Found  bool   `json:"found"`
+}
+
+// WarningDetachRequest is the `warnings.detach_note.v1` request.
+type WarningDetachRequest struct {
+	NoteID   string `json:"note_id"`
+	EmitSync bool   `json:"emit_sync"`
+}
 
 // RegisterCapabilities exposes warnings' summary lookup (`warnings.get_summary.v1`) and note-detachment
 // (`warnings.detach_note.v1`) on Broker so notes never holds a direct *warnings.Module pointer.
@@ -35,12 +49,12 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				return nil, err
 			}
 			text, level, status, ok := m.GetSummaryForRender(strings.TrimSpace(req.ID))
-			return broker.WarningSummaryResult{Text: text, Level: level, Status: status, Found: ok}, nil
+			return WarningSummaryResult{Text: text, Level: level, Status: status, Found: ok}, nil
 		},
 		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
 			id, _ := arg.(string)
 			text, level, status, ok := m.GetSummaryForRender(strings.TrimSpace(id))
-			return broker.WarningSummaryResult{Text: text, Level: level, Status: status, Found: ok}, nil
+			return WarningSummaryResult{Text: text, Level: level, Status: status, Found: ok}, nil
 		},
 	)
 
@@ -54,7 +68,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			Visibility:  "compiled_only",
 		},
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			var req broker.WarningDetachRequest
+			var req WarningDetachRequest
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return nil, err
 			}
@@ -62,7 +76,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			return map[string]any{"ok": true}, nil
 		},
 		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(broker.WarningDetachRequest)
+			req, ok := arg.(WarningDetachRequest)
 			if !ok {
 				return nil, errors.New("invalid WarningDetachRequest")
 			}

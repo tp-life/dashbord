@@ -19,7 +19,7 @@ import {
   Target,
 } from 'lucide-react'
 import type { HomeBlockSpec, ModuleSummary } from '../shell/live'
-import { WarningsWidget } from '../modules/warnings/WarningsUI'
+import { WarningsWidget } from '@workbench-modules/warnings/WarningsUI'
 import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
 import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
 import { TodayFocusWidget } from './TodayFocusWidget'

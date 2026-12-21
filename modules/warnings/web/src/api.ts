@@ -1,4 +1,4 @@
-import { api } from '../../api'
+import { api } from './runtime'
 
 export type WarningLevel = 'notice' | 'warning' | 'critical'
 export type WarningStatus = 'active' | 'paused' | 'resolved'

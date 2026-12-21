@@ -24,8 +24,10 @@ require (
 	github.com/tp-life/dashbord/modules/notes v0.0.0
 	github.com/tp-life/dashbord/modules/practice v0.0.0
 	github.com/tp-life/dashbord/modules/projects v0.0.0
+	github.com/tp-life/dashbord/modules/push v0.0.0
 	github.com/tp-life/dashbord/modules/rss v0.0.0
 	github.com/tp-life/dashbord/modules/schedule v0.0.0
+	github.com/tp-life/dashbord/modules/warnings v0.0.0
 	github.com/tp-life/dashbord/pkg/workbench v0.0.0
 	github.com/yuin/goldmark v1.8.7
 	github.com/yuin/goldmark-highlighting/v2 v2.0.0-20230729083705-37449abec8cc
@@ -97,7 +99,9 @@ replace (
 	github.com/tp-life/dashbord/modules/notes => ./modules/notes
 	github.com/tp-life/dashbord/modules/practice => ./modules/practice
 	github.com/tp-life/dashbord/modules/projects => ./modules/projects
+	github.com/tp-life/dashbord/modules/push => ./modules/push
 	github.com/tp-life/dashbord/modules/rss => ./modules/rss
 	github.com/tp-life/dashbord/modules/schedule => ./modules/schedule
+	github.com/tp-life/dashbord/modules/warnings => ./modules/warnings
 	github.com/tp-life/dashbord/pkg/workbench => ./pkg/workbench
 )

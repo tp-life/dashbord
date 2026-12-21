@@ -34,7 +34,7 @@ import { openLink, openTask, resolveActivityLink, useLive, useLiveEvent, type Ac
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
 import { WIDGET_MODULES } from './HomeWidgets'
-import { CriticalWarningsBanner } from '../modules/warnings/WarningsUI'
+import { CriticalWarningsBanner } from '@workbench-modules/warnings/WarningsUI'
 import { allStepsDone, GETTING_STARTED_BLOCK, GettingStartedWidget, useOnboarding } from './GettingStarted'
 import { buildCanonicalHomeOrder, getRegisteredHomeBlocks, normalizeColumnSpan, type ColumnSpan } from './homeRegistry'
 import { extKey, usePlugins } from '../plugins/store'

@@ -4,8 +4,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { AlertOctagon, AlertTriangle, CheckCircle2, Flame, Info, Pencil, Trash2 } from 'lucide-react'
 import { useLiveEvent } from '../live'
 import { Pill, type Tone } from '../../ui/kit'
-import { LEVEL_META, warningsApi, type Warning, type WarningLevel } from '../../modules/warnings/api'
-import { WarningActionModal, WarningEditorModal } from '../../modules/warnings/WarningsUI'
+import { LEVEL_META, warningsApi, type Warning, type WarningLevel } from '@workbench-modules/warnings/api'
+import { WarningActionModal, WarningEditorModal } from '@workbench-modules/warnings/WarningsUI'
 
 const WARNING_HTML_RE = /^<div\s+data-warning="([A-Za-z0-9_-]{8,64})"\s*><\/div>$/
 

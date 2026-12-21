@@ -1,4 +1,4 @@
-package store
+package warnings
 
 import (
 	"database/sql"
@@ -11,7 +11,39 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
 )
+
+// SyncModWarnings is the canonical sync module ID for self-warnings.
+const SyncModWarnings = "warnings"
+
+// TypeWarningsChanged is a live-only notice that self-warnings or warning events changed.
+const TypeWarningsChanged = "warnings.changed"
+
+// ErrNotFound is returned when a requested warning entity does not exist.
+var ErrNotFound = errors.New("not found")
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+// Store is the warnings module's data access over the host kernel store.
+type Store struct {
+	wb *wbstore.Store
+	db *sql.DB
+	// NoteExists reports whether a source note is still live (not trashed). Set by the host when a
+	// notes module is present; nil means unknown, so note-sourced warnings are never flagged deleted.
+	NoteExists func(noteID string) bool
+}
+
+// NewStore binds the warnings store to the host kernel's *wbstore.Store.
+func NewStore(wb *wbstore.Store) *Store { return &Store{wb: wb, db: wb.DB()} }
+
+// RecordSyncChange appends a local change for the warnings sync module (never call from Sync*).
+func (s *Store) RecordSyncChange(mod, entityType, entityID string, deleted bool) {
+	_ = s.wb.RecordSyncChange(mod, entityType, entityID, deleted)
+}
 
 // Warning levels and statuses.
 const (
@@ -74,47 +106,6 @@ type WarningPatch struct {
 	Scenes    []string `json:"scenes"`
 	HasScenes bool     `json:"-"`
 	SortOrder *int     `json:"sort"`
-}
-
-func (s *Store) migrateWarnings() error {
-	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS warnings (
-	id             TEXT PRIMARY KEY,
-	text           TEXT NOT NULL,
-	detail         TEXT NOT NULL DEFAULT '',
-	level          TEXT NOT NULL DEFAULT 'warning',
-	status         TEXT NOT NULL DEFAULT 'active',
-	paused_until   DATETIME,
-	scenes         TEXT NOT NULL DEFAULT '[]',
-	source_kind    TEXT NOT NULL DEFAULT 'manual',
-	source_note_id TEXT NOT NULL DEFAULT '',
-	created_at     DATETIME NOT NULL,
-	resolved_at    DATETIME,
-	reflection     TEXT NOT NULL DEFAULT '',
-	sort           INTEGER NOT NULL DEFAULT 0,
-	updated_at     DATETIME NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_warnings_status ON warnings(status);
-
-CREATE TABLE IF NOT EXISTS warning_events (
-	id           TEXT PRIMARY KEY,
-	warning_id   TEXT NOT NULL,
-	kind         TEXT NOT NULL,
-	note         TEXT NOT NULL DEFAULT '',
-	paused_until DATETIME,
-	at           DATETIME NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_warning_events_wid ON warning_events(warning_id, at);
-
--- Local regenerable index mapping note_id -> warning_id (explicitly excluded from sync).
-CREATE TABLE IF NOT EXISTS warning_note_refs (
-	note_id    TEXT NOT NULL,
-	warning_id TEXT NOT NULL,
-	PRIMARY KEY (note_id, warning_id)
-);
-CREATE INDEX IF NOT EXISTS idx_warning_note_refs_wid ON warning_note_refs(warning_id);
-`)
-	return err
 }
 
 // ReplayWarningState deterministically computes status, resolved_at, reflection, paused_until,
@@ -256,9 +247,7 @@ func (s *Store) hydrateWarning(w *Warning, now time.Time) {
 	evs, _ := s.ListWarningEvents(w.ID)
 	ReplayWarningState(w, evs, now)
 	if w.SourceNoteID != "" {
-		var exists int
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM notes_pages WHERE id=? AND deleted_at IS NULL`, w.SourceNoteID).Scan(&exists)
-		w.SourceNoteDeleted = exists == 0
+		w.SourceNoteDeleted = s.NoteExists != nil && !s.NoteExists(w.SourceNoteID)
 	}
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertOctagon, AlertTriangle, Info, Loader2, X } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import { useLatest, usePresence } from '../shell/motion'
-import { LEVEL_META, warningsApi, type Warning } from '../modules/warnings/api'
+import { LEVEL_META, warningsApi, type Warning } from '@workbench-modules/warnings/api'
 import { useFocusTrap } from '../ui/modal'
 
 export interface ConfirmOption {

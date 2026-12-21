@@ -49,6 +49,8 @@
       "@workbench-modules/codelab/*": ["../modules/codelab/web/src/*"],
       "@workbench-modules/rss": ["../modules/rss/web/src/index.tsx"],
       "@workbench-modules/rss/*": ["../modules/rss/web/src/*"],
+      "@workbench-modules/warnings": ["../modules/warnings/web/src/index.tsx"],
+      "@workbench-modules/warnings/*": ["../modules/warnings/web/src/*"],
       "@tiptap/react/menus": ["./node_modules/@tiptap/react/dist/menus/index.d.ts"],
       "@excalidraw/excalidraw/types": ["./node_modules/@excalidraw/excalidraw/dist/types/excalidraw/types.d.ts"],
       "@excalidraw/excalidraw/element/types": ["./node_modules/@excalidraw/excalidraw/dist/types/excalidraw/element/types.d.ts"],

@@ -15,12 +15,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react'
-import { useShell } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
-import { useFeatures } from '../../shell/features'
-import { Dialog, Field } from '../../ui/forms'
-import { EmptyState, Notice, Pill, Segmented, Tag, type Tone } from '../../ui/kit'
-import { Widget } from '../../workbench/HomeWidgets'
+import { Dialog, EmptyState, Field, Notice, Pill, Segmented, Tag, Widget, useFeatures, useLiveEvent, useShell, type Tone } from './runtime'
 import { LEVEL_META, WARNING_SCENES, warningsApi, type Warning, type WarningLevel, type WarningStatus } from './api'
 
 const EVENT_LABEL: Record<string, string> = {
