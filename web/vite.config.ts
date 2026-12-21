@@ -153,6 +153,8 @@ export default defineConfig({
       { find: "@workbench-modules/codelab", replacement: resolve(__dirname, "../modules/codelab/web/src/index.tsx") },
       { find: /^@workbench-modules\/rss\/(.+)$/, replacement: resolve(__dirname, "../modules/rss/web/src/$1") },
       { find: "@workbench-modules/rss", replacement: resolve(__dirname, "../modules/rss/web/src/index.tsx") },
+      { find: /^@workbench-modules\/deploy\/(.+)$/, replacement: resolve(__dirname, "../modules/deploy/web/src/$1") },
+      { find: "@workbench-modules/deploy", replacement: resolve(__dirname, "../modules/deploy/web/src/index.tsx") },
       { find: /^@workbench-modules\/frp\/(.+)$/, replacement: resolve(__dirname, "../modules/frp/web/src/$1") },
       { find: "@workbench-modules/frp", replacement: resolve(__dirname, "../modules/frp/web/src/index.tsx") },
       { find: /^@workbench-modules\/localsvc\/(.+)$/, replacement: resolve(__dirname, "../modules/localsvc/web/src/$1") },

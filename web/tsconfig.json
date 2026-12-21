@@ -49,6 +49,8 @@
       "@workbench-modules/codelab/*": ["../modules/codelab/web/src/*"],
       "@workbench-modules/rss": ["../modules/rss/web/src/index.tsx"],
       "@workbench-modules/rss/*": ["../modules/rss/web/src/*"],
+      "@workbench-modules/deploy": ["../modules/deploy/web/src/index.tsx"],
+      "@workbench-modules/deploy/*": ["../modules/deploy/web/src/*"],
       "@workbench-modules/frp": ["../modules/frp/web/src/index.tsx"],
       "@workbench-modules/frp/*": ["../modules/frp/web/src/*"],
       "@workbench-modules/localsvc": ["../modules/localsvc/web/src/index.tsx"],
