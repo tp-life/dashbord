@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
@@ -24,6 +24,7 @@ import { SyncConflictDialog } from './SyncConflictDialog'
 import type {
   SyncBackupInfo,
   SyncConflict,
+  SyncModuleMeta,
   SyncModules,
   SyncSettings,
   SyncSnapshotInfo,
@@ -113,7 +114,9 @@ const MODULE_META: {
   { key: 'github', title: 'GitHub', include: 'Star 仓库的标签、备注与「关注新版本」，以及跟踪的仓库设置', exclude: 'Star 列表与动态缓存（各设备从 GitHub 拉取）、GitHub 令牌（随「全局偏好」同步）' },
 ]
 
-const MODULE_LABELS: Record<string, string> = Object.fromEntries(MODULE_META.map((m) => [m.key, m.title]))
+const MODULE_META_MAP: Record<string, { title: string; include: string; exclude: string }> = Object.fromEntries(
+  MODULE_META.map((m) => [m.key, { title: m.title, include: m.include, exclude: m.exclude }]),
+)
 
 function formatBytes(n: number): string {
   if (!n || n <= 0) return '0 B'
@@ -135,6 +138,7 @@ function formatTime(iso?: string): string {
 export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify, onCloseModal }: Props) {
   const alertsRef = useRef<HTMLDivElement | null>(null)
   const [cfg, setCfg] = useState<SyncSettings | null>(null)
+  const [serverModules, setServerModules] = useState<SyncModuleMeta[]>([])
   const [status, setStatus] = useState<SyncStatus | null>(null)
   const [conflicts, setConflicts] = useState<SyncConflict[]>([])
   const [proxydPending, setProxydPending] = useState<ProxydPendingResp | null>(null)
@@ -164,15 +168,51 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
   const [showAllConflicts, setShowAllConflicts] = useState(false)
   const [activeConflict, setActiveConflict] = useState<SyncConflict | null>(null)
 
+  const effectiveModules = useMemo(() => {
+    if (serverModules.length === 0) {
+      return MODULE_META.map((m) => ({
+        key: String(m.key),
+        title: m.title,
+        include: m.include,
+        exclude: m.exclude,
+        perMachine: false,
+      }))
+    }
+    return serverModules.map((sm) => {
+      const copy = MODULE_META_MAP[sm.id]
+      return {
+        key: sm.id,
+        title: copy?.title || sm.title || sm.id,
+        include: copy?.include || '',
+        exclude: copy?.exclude || '',
+        perMachine: !!sm.per_machine,
+      }
+    })
+  }, [serverModules])
+
+  const moduleLabels = useMemo(() => {
+    const labels: Record<string, string> = Object.fromEntries(MODULE_META.map((m) => [m.key, m.title]))
+    for (const m of effectiveModules) {
+      labels[m.key] = m.title
+    }
+    return labels
+  }, [effectiveModules])
+
   const loadAll = useCallback(async (refreshUsage = false) => {
     setLoading(true)
     try {
-      const [s, st, cf, px] = await Promise.all([
+      const [modsRes, s, st, cf, px] = await Promise.all([
+        api<{ modules: SyncModuleMeta[] }>('/api/sync/modules').catch(() => ({ modules: [] })),
         api<SyncSettings>('/api/sync/settings'),
         api<SyncStatus>(`/api/sync/status${refreshUsage ? '?refresh=1' : ''}`),
         api<{ conflicts: SyncConflict[] }>(`/api/sync/conflicts${showAllConflicts ? '?all=1' : ''}`).catch(() => ({ conflicts: [] })),
         api<ProxydPendingResp>('/api/sync/proxyd/pending').catch(() => ({ pending: false })),
       ])
+      const modList = modsRes.modules || []
+      setServerModules(modList)
+      if (modList.length > 0) {
+        setSnapModule((prev) => (modList.some((m) => m.id === prev) ? prev : modList[0].id))
+      }
       setCfg(s)
       setStatus(st)
       setConflicts(cf.conflicts || [])
@@ -418,7 +458,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
         method: 'POST',
         body: JSON.stringify({ module: confirmSnap.module, key: confirmSnap.key }),
       })
-      onNotify(`已回滚「${MODULE_LABELS[confirmSnap.module] || confirmSnap.module}」（恢复 ${res.restored} 项，已在本地留存预备份）`)
+      onNotify(`已回滚「${moduleLabels[confirmSnap.module] || confirmSnap.module}」（恢复 ${res.restored} 项，已在本地留存预备份）`)
       setConfirmSnap(null)
       await loadAll(false)
     } catch (e: any) {
@@ -431,7 +471,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
   const openBackupRestore = (b: SyncBackupInfo) => {
     setRestoreBackup(b)
     const init: Record<string, boolean> = {}
-    for (const m of b.modules || Object.keys(MODULE_LABELS)) {
+    for (const m of b.modules || effectiveModules.map((x) => x.key)) {
       init[m] = true
     }
     setRestoreMods(init)
@@ -582,7 +622,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
               ) : (
                 Object.entries(usage.by_module).map(([k, v]) => (
                   <div key={k} className="flex justify-between py-0.5 text-[12px]">
-                    <span className="text-muted">{MODULE_LABELS[k] || k}</span>
+                    <span className="text-muted">{moduleLabels[k] || k}</span>
                     <span className="font-mono text-ink">{formatBytes(v)}</span>
                   </div>
                 ))
@@ -650,7 +690,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                     <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Pill tone="neutral">{MODULE_LABELS[c.module] || c.module}</Pill>
+                          <Pill tone="neutral">{moduleLabels[c.module] || c.module}</Pill>
                           {c.kind === 'delete_vs_edit' && <Pill tone="warn">删除 vs 编辑</Pill>}
                           {c.kind === 'note_copy' && <Pill tone="warn">正文副本</Pill>}
                           {c.kind === 'field_conflict' && <Pill tone="info">字段合并</Pill>}
@@ -872,7 +912,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
         </div>
 
         <div className="divide-y divide-hairline-soft">
-          {MODULE_META.map((m) => {
+          {effectiveModules.map((m) => {
             const ms = modStatusMap[m.key]
             const checked = !!cfg.modules[m.key]
             return (
@@ -887,8 +927,14 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                 }
                 description={
                   <div className="space-y-0.5">
-                    <div>同步：{m.include}</div>
-                    <div className="text-[11px] text-muted-soft">排除：{m.exclude}</div>
+                    {m.include ? (
+                      <>
+                        <div>同步：{m.include}</div>
+                        {m.exclude && <div className="text-[11px] text-muted-soft">排除：{m.exclude}</div>}
+                      </>
+                    ) : (
+                      <div>{m.perMachine ? '本机相关配置模块，按需启用' : '按服务端同步适配器增量加密同步'}</div>
+                    )}
                     {m.key === 'proxyd' && checked && (
                       <div className="mt-1.5 flex items-center gap-2">
                         <span className="text-[11px] text-muted">收到远端代理变更时：</span>
@@ -1033,7 +1079,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[12px] text-muted">选择模块：</span>
               <select value={snapModule} onChange={(e) => setSnapModule(e.target.value)} className="ui-select w-full sm:w-48">
-                {MODULE_META.map((m) => (
+                {effectiveModules.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.title}
                   </option>
@@ -1079,7 +1125,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                         {b.include_credentials && <Pill tone="warn">含加密凭据</Pill>}
                       </div>
                       <div className="mt-0.5 text-[11px] text-muted">
-                        包含模块：{(b.modules || []).map((m) => MODULE_LABELS[m] || m).join('、') || '全部'} · {formatBytes(b.size)}
+                        包含模块：{(b.modules || []).map((m) => moduleLabels[m] || m).join('、') || '全部'} · {formatBytes(b.size)}
                       </div>
                     </div>
                     <button type="button" onClick={() => openBackupRestore(b)} className="ui-btn shrink-0">
@@ -1096,7 +1142,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
       {/* Snapshot Rollback Confirm Dialog */}
       <Dialog
         open={!!confirmSnap}
-        title={`回滚「${confirmSnap ? MODULE_LABELS[confirmSnap.module] || confirmSnap.module : ''}」到历史快照`}
+        title={`回滚「${confirmSnap ? moduleLabels[confirmSnap.module] || confirmSnap.module : ''}」到历史快照`}
         description="执行回滚前，Dashbord 会自动在本地目录保存一份当前状态的预备份，防止误操作。"
         onClose={() => setConfirmSnap(null)}
         footer={
@@ -1144,7 +1190,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
               来源设备：<span className="font-medium text-ink">{restoreBackup.device_name || restoreBackup.device_id}</span> · 备份时间：{formatTime(restoreBackup.created_at)}
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {(restoreBackup.modules || Object.keys(MODULE_LABELS)).map((m) => (
+              {(restoreBackup.modules || effectiveModules.map((x) => x.key)).map((m) => (
                 <label
                   key={m}
                   className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-[13px] text-ink"
@@ -1154,7 +1200,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                     checked={!!restoreMods[m]}
                     onChange={(e) => setRestoreMods({ ...restoreMods, [m]: e.target.checked })}
                   />
-                  <span>{MODULE_LABELS[m] || m}</span>
+                  <span>{moduleLabels[m] || m}</span>
                 </label>
               ))}
             </div>
@@ -1244,7 +1290,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
       </Dialog>
       <SyncConflictDialog
         conflict={activeConflict}
-        moduleLabel={activeConflict ? MODULE_LABELS[activeConflict.module] || activeConflict.module : ''}
+        moduleLabel={activeConflict ? moduleLabels[activeConflict.module] || activeConflict.module : ''}
         onClose={() => setActiveConflict(null)}
         onResolved={(msg) => {
           onNotify(msg)

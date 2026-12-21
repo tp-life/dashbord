@@ -99,10 +99,15 @@
   - `examples/starter-app`：`bookmarks` 模块增加稳定 `uid` 迁移与 `syncer.Provider` 适配器，`sync_test.go` 验证双实例经 `MemoryBackend` 同步 bookmarks 与 pomodoro 结构化记录、离线字段合并、删除墓碑传播及二次同步 0 推送。
 - 验证：`pkg/workbench/...`、`examples/starter-app/...`、`internal/syncer/...`、`internal/store/...` 全部通过；`check-kernel-boundary`、`build-host`、`build-starter`、`schedule-workbench` 构建通过。
 
-**S1d 前端**
+**S1d 前端** — ✅ 已完成（2026-12-21）
 
 - `packages/shell` 增加通用「同步与备份」设置页（基于 `/api/sync/modules`，含存储配置、口令、模块勾选、状态、冲突列表、快照/备份）。
 - 旗舰 `SyncSettingsPanel.tsx` 保持现有 `MODULE_META` 文案，模块列表以服务端元数据为准（未知模块以元数据 Title 兜底），避免新增模块时漏登记。
+- 落地结果：
+  - 新增 `packages/shell/src/SyncSettingsPane.tsx` 并从 `@workbench/shell` 导出：完全基于 `/api/sync/modules` 动态驱动模块勾选、空间占用统计、冲突中心（列表 + 详情对比 + 采用本机/采用远端/忽略）、快照回滚与整机备份恢复；接入 SSE（`sync.status`/`sync.conflict`/`sync.pending`）实时刷新；零业务字面量。
+  - `packages/shell/src/ShellApp.tsx`：统一设置弹窗在后端存在 `sync` 系统模块时展示「通用与模块 / 同步与备份」分段页签；系统模块不出现在左侧主导航栏和业务模块开关区；支持命令面板快捷入口和活动中心链接（`#settings/sync?ref=conflicts`）直达同步页。
+  - 旗舰 `web/src/components/SyncSettingsPanel.tsx` 与 `web/src/types.ts`：保留现有 22 个模块的 `MODULE_META` 文案，从 `/api/sync/modules` 加载服务端模块列表和顺序（未知模块以服务端 `title` 及通用说明兜底），同步更新空间占用、冲突标签、快照下拉框和备份恢复模块列表。
+- 验证：`make build-workbench-web` 通过（空壳前端 gzip 113.7 KiB < 250 KiB 上限，StarterHub 118.0 KiB，日程验证台 179.8 KiB）；`make check-kernel-boundary` 通过；旗舰 `web` `tsc -b && vite build` 通过。
 
 **S1e 回归**
 

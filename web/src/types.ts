@@ -205,6 +205,16 @@ export interface SSHKey {
   updated_at: string
 }
 
+export interface SyncModuleMeta {
+  id: string
+  title: string
+  order: number
+  priority?: number
+  default_enabled?: boolean
+  per_machine?: boolean
+  blob_channel?: boolean
+}
+
 export interface SyncModules {
   notes: boolean
   schedule: boolean
@@ -228,6 +238,7 @@ export interface SyncModules {
   collect?: boolean
   assets?: boolean
   books?: boolean
+  [key: string]: boolean | undefined
 }
 
 export interface SyncSettings {
