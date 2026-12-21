@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	"github.com/tp-life/dashbord/pkg/workbench/syncer"
-	"github.com/tp-life/dashbord/pkg/workbench/synctest"
+	"github.com/tp-life/workbench/crypto"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
+	"github.com/tp-life/workbench/synctest"
 )
 
 func openTestScheduleStore(t *testing.T) (*wbstore.Store, *scheduleStore) {

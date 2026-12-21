@@ -6,8 +6,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes books' shelf query and chapter-grouped annotation Markdown export

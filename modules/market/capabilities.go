@@ -6,8 +6,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // MarketSnapshotRequest is the canonical payload for `market.note_snapshot.v1`.

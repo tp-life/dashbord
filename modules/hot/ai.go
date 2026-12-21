@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // All AI output here is generated on request only and cached in cache.db.

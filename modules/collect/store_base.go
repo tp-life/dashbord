@@ -9,7 +9,7 @@ import (
 	"io"
 	"unicode/utf8"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // SyncModCollect is the canonical sync module ID for collect.

@@ -28,7 +28,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // Book formats, statuses and annotation enums.

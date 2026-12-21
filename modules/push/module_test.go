@@ -15,9 +15,9 @@ import (
 	"testing"
 
 	"github.com/tp-life/dashbord/modules/push/webpush"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/events"
+	wbstore "github.com/tp-life/workbench/store"
 
 	"github.com/go-chi/chi/v5"
 )

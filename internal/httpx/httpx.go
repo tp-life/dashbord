@@ -12,7 +12,7 @@ import (
 	"dashbord/internal/store"
 
 	"github.com/gorilla/websocket"
-	wbhttpx "github.com/tp-life/dashbord/pkg/workbench/httpx"
+	wbhttpx "github.com/tp-life/workbench/httpx"
 )
 
 // Re-export kernel HTTP & SSRF helpers so context keys and guards are shared with modules/*.

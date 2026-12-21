@@ -14,8 +14,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/httpx"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // SyncModRSS is the canonical sync module ID for rss.

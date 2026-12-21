@@ -1,6 +1,6 @@
 package deploystore
 
-import "github.com/tp-life/dashbord/pkg/workbench/module"
+import "github.com/tp-life/workbench/module"
 
 // Migrations returns the standalone schema of the deploy records. The flagship keeps the legacy
 // DDL and its incremental migrations in internal/store; the table names predate the module

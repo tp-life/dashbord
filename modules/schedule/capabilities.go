@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // ScheduleItemDTO is the portable cross-module DTO returned by `schedule.occurrences.v1` and `schedule.upcoming.v1`.

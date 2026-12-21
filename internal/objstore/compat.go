@@ -1,6 +1,6 @@
 package objstore
 
-import wbobj "github.com/tp-life/dashbord/pkg/workbench/objstore"
+import wbobj "github.com/tp-life/workbench/objstore"
 
 var ErrNotFound = wbobj.ErrNotFound
 

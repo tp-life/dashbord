@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // WorkbenchLayout aliases pkg/workbench/store.WorkbenchLayout so flagship and kernel workspace

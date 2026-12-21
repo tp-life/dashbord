@@ -17,9 +17,9 @@ import (
 
 	"github.com/tp-life/dashbord/examples/schedule-workbench/webui"
 	"github.com/tp-life/dashbord/modules/schedule"
-	"github.com/tp-life/dashbord/pkg/workbench"
-	"github.com/tp-life/dashbord/pkg/workbench/datadir"
-	"github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench"
+	"github.com/tp-life/workbench/datadir"
+	"github.com/tp-life/workbench/store"
 )
 
 var version = "0.1.0"

@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes codelab's source-reading repository & route progress capability

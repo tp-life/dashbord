@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 
 	"go.yaml.in/yaml/v3"
 )

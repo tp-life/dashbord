@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // Generic sites: TED, Vimeo, 抖音, TikTok, X and the

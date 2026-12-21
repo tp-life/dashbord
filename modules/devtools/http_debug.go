@@ -25,7 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 const MaxResponseBytes = 10 << 20 // 10 MB

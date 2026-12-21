@@ -1,6 +1,6 @@
 package warnings
 
-import "github.com/tp-life/dashbord/pkg/workbench/module"
+import "github.com/tp-life/workbench/module"
 
 // Migrations returns the standalone SQLite schema for self-warnings. The flagship keeps the identical
 // legacy DDL in internal/store (migrateWarnings) so its schema fingerprint is unchanged.

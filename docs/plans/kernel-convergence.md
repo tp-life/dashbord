@@ -31,7 +31,7 @@
 | **S3** | core / workspace 合一 | ✅ `datadir`/`httpx`/`workspace`（布局与目录引擎）/`core`（守卫、可信代理、登录限流、写幂等）全部收敛到 `pkg/workbench` 并补齐单测 |
 | **S4** | 前端 shell 合一 | ✅ `web/src/ui`（kit/forms/FullscreenComposer）与 `web/src/shell`（motion/theme/visibility/platform）基于 `@workbench/ui` + `@workbench/shell` 复用，只保留旗舰特有部分 |
 | **S5** | 发布准备 | ✅ `@workbench/{sdk,ui,shell}` 可构建独立 ESM+`.d.ts` 产物；20 模块拓扑 Go tag 与去 `replace` 脚本就绪；内核核心包单测补齐 |
-| S6 | 拆仓 | `git subtree split -P pkg/workbench`（+ packages）带历史迁出；旗舰改为依赖发布版本（需用户确认目标仓库地址与版本号后执行） |
+| **S6** | 拆仓 | ✅ 已带历史拆出独立内核仓 `https://github.com/tp-life/workbench`（`v0.1.0` + 3 个前端 Release tarball）；旗舰与 19 个 `modules/*` 已切换依赖发布版本 |
 
 拆仓判据：`internal/` 中不再有与 `pkg/workbench` 重复的内核实现（只剩旗舰业务与别名）。
 
@@ -168,9 +168,19 @@
     - 新增 `scripts/release-workbench-modules.sh`：支持 `--dry-run`、`--tag`（按 `pkg/workbench` → `modules/hostkit` → 其余 18 个 `modules/*` 拓扑顺序打 `vX.Y.Z` tag）与 `--strip-replace`（S6 拆仓/发版后一键剥离局部 `replace` 并锁定发布版本）。
 - **验证**：`(cd pkg/workbench && go test -count=1 ./...)` 全绿；`make build-workbench-packages` 产出 3 个包全部 ESM + `.d.ts` + CSS；`scripts/release-workbench-modules.sh --version v0.1.0 --dry-run` 校验 20 个模块发布清单；`make check-kernel-boundary` 通过。
 
-## 7. S6 物理拆仓（待确认）
+## 7. S6 物理拆仓 — ✅ 已完成（2026-12-21）
 
-前置条件（S1–S5）已全部就绪。执行 S6 前需确认：
-1. 目标内核独立仓库地址（如 `github.com/tp-life/workbench`）及 Go module path 是否保持 `github.com/tp-life/dashbord/pkg/workbench` 或切换新路径；
-2. 首个发布版本号（如 `v0.1.0`）与 npm registry scope（`@workbench/*` 是否映射到目标 npm org）；
-3. 是否同步拆分 19 个 `modules/*` 还是先拆内核 `pkg/workbench` + `packages/{sdk,ui,shell}`。
+- **独立内核仓**：`https://github.com/tp-life/workbench`（公开仓，默认分支 `main`，首个版本 tag `v0.1.0`）
+  - 通过 `git subtree split` 完整保留 `pkg/workbench`、`packages/{sdk,ui,shell}` 与 `examples/starter-app` 的全部提交历史。
+  - Go module 路径收敛为独立短路径 `module github.com/tp-life/workbench`（仓根即内核，`go test ./...` 与 `examples/starter-app` 全绿，内置 CI 与边界检查 `scripts/check-kernel-boundary.mjs` 通过，空白宿主 SPA 114.2 KiB gzipped < 250 KiB）。
+  - 3 个前端包打包为独立可消费 tarball 并挂在 GitHub Release `v0.1.0`（`https://github.com/tp-life/workbench/releases/tag/v0.1.0`）：`workbench-sdk-0.1.0.tgz`、`workbench-ui-0.1.0.tgz`、`workbench-shell-0.1.0.tgz`（无需公共 npm scope 即可被 `pnpm` 确定性锁版本消费）。
+- **旗舰仓切换**：
+  - 删除 `dashbord` 内 `pkg/workbench`、`packages/`、`examples/starter-app` 及已迁移的内核构建脚本。
+  - 全仓及 19 个 `modules/*`、`examples/schedule-workbench` 全部改用 `github.com/tp-life/workbench v0.1.0`（移除所有局部 `pkg/workbench` replace 指令）。
+  - `web/package.json` 接入 3 个 GitHub Release tarball，`web/vite.config.ts` 移除 `../packages/*` 源码别名，`web/tsconfig.json` 指向 `node_modules/@workbench/*/dist/index.d.ts`。
+  - 顺手修复基线单测 `TestDeclarativeHomeContributorsAutoDiscovery`（`expandHome` 不再将已声明自定义 `HomeBlocks()` 的模块原 ID 重复追加到末尾）。
+- **最终验证**：
+  - 根仓库 `go test -count=1 ./...` **100% 全绿**（零失败）；`go build ./cmd/dashbord` 与 `examples/schedule-workbench` 构建通过；
+  - 19 个 `modules/*` 针对外部 `github.com/tp-life/workbench v0.1.0` 编译与测试通过；
+  - `make check-kernel-boundary` 通过；
+  - 旗舰 `web` `tsc -b && vite build` 针对外部 `@workbench/{sdk,ui,shell}` tarball 构建通过。

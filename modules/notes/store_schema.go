@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	wbmodule "github.com/tp-life/dashbord/pkg/workbench/module"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbmodule "github.com/tp-life/workbench/module"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // ErrNotFound is returned when a requested note, diagram, revision, or target does not exist.

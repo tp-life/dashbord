@@ -1,6 +1,6 @@
 package syncer
 
-import wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
+import wbsyncer "github.com/tp-life/workbench/syncer"
 
 const (
 	ProtocolVersion    = wbsyncer.ProtocolVersion

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes hot's ranked topic cluster query and native-fidelity Markdown

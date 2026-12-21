@@ -1,12 +1,12 @@
 // Package module re-exports the unified Workbench Host Kernel module contract
-// (github.com/tp-life/dashbord/pkg/workbench/module) for Dashbord's built-in modules,
+// (github.com/tp-life/workbench/module) for Dashbord's built-in modules,
 // while retaining Dashbord-specific PanelSettingsListener.
 package module
 
 import (
 	"dashbord/internal/store"
 
-	wbmodule "github.com/tp-life/dashbord/pkg/workbench/module"
+	wbmodule "github.com/tp-life/workbench/module"
 )
 
 // ErrModuleDisabled is returned by cross-module sinks or Broker Gate 1 when the target

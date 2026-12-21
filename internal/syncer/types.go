@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
-	wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
 // MaxEntityPayloadBytes guards single-entity size (2 MiB uncompressed) to protect R2 free-tier quota.

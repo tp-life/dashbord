@@ -2,7 +2,7 @@ package syncer
 
 import (
 	"dashbord/internal/store"
-	wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
 var ErrNotFound = wbsyncer.ErrNotFound

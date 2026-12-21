@@ -17,7 +17,7 @@ import (
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
-	wbworkspace "github.com/tp-life/dashbord/pkg/workbench/workspace"
+	wbworkspace "github.com/tp-life/workbench/workspace"
 )
 
 const (
@@ -372,7 +372,28 @@ func (w *Module) expandHome(modIDs, connIDs []string, filterWidgets bool) []stri
 			add(id)
 		}
 	}
+	replacedByContributor := map[string]bool{}
+	for _, b := range w.builtins {
+		if hc, ok := b.(module.HomeContributor); ok {
+			blocks := hc.HomeBlocks()
+			if len(blocks) > 0 {
+				hasSelf := false
+				for _, sp := range blocks {
+					if sp.ID == b.ID() {
+						hasSelf = true
+						break
+					}
+				}
+				if !hasSelf {
+					replacedByContributor[b.ID()] = true
+				}
+			}
+		}
+	}
 	for _, id := range modIDs {
+		if replacedByContributor[id] {
+			continue
+		}
 		add(id)
 	}
 	return out

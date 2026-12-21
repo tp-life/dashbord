@@ -61,7 +61,7 @@ import (
 	"github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/dashbord/modules/warnings"
-	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
+	wbevents "github.com/tp-life/workbench/events"
 )
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".

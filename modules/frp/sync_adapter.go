@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/syncer"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // FrpAdapter syncs ONLY the shared frps server directory (frp_servers).

@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // SyncModWarnings is the canonical sync module ID for self-warnings.

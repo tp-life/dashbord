@@ -3,7 +3,7 @@ package workspace
 import (
 	"dashbord/internal/module"
 
-	wbworkspace "github.com/tp-life/dashbord/pkg/workbench/workspace"
+	wbworkspace "github.com/tp-life/workbench/workspace"
 )
 
 // DefaultSystemBlocks declares the host-owned workbench infrastructure blocks (onboarding,

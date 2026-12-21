@@ -18,7 +18,7 @@ import (
 	"github.com/tp-life/dashbord/modules/deploy/monitor"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/workbench/events"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"

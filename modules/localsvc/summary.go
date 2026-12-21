@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/module"
 )
 
 // RefStatus is the state of a service addressed by kind/scope/ref rather than by local service ID.

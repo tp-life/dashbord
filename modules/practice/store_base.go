@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // SyncModPractice is the canonical sync module ID for practice.

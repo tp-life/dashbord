@@ -1,6 +1,6 @@
 package push
 
-import "github.com/tp-life/dashbord/pkg/workbench/module"
+import "github.com/tp-life/workbench/module"
 
 // Migrations returns the standalone SQLite schema for the push module. The flagship keeps the
 // identical legacy DDL in internal/store (migratePush) so its schema fingerprint is unchanged.

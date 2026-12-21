@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
-	"github.com/tp-life/dashbord/pkg/workbench/moduletest"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	"github.com/tp-life/dashbord/pkg/workbench/synctest"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/module"
+	"github.com/tp-life/workbench/moduletest"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/synctest"
 )
 
 func openTestFrpStore(t *testing.T) (*wbstore.Store, *Store) {

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/module"
 
 	"github.com/go-chi/chi/v5"
 )

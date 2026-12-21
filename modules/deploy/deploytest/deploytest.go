@@ -22,8 +22,8 @@ import (
 	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/localsvc"
 	projects "github.com/tp-life/dashbord/modules/projects"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/crypto"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // Embedded store names (the three packages all call their store Store).

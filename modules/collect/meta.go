@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"

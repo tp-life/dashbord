@@ -21,7 +21,6 @@ require (
 	github.com/tp-life/dashbord/modules/rss v0.0.0
 	github.com/tp-life/dashbord/modules/schedule v0.0.0
 	github.com/tp-life/dashbord/modules/warnings v0.0.0
-	github.com/tp-life/dashbord/pkg/workbench v0.0.0
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/crypto v0.55.0
 	golang.org/x/net v0.58.0
@@ -80,6 +79,7 @@ require (
 	github.com/tp-life/dashbord/modules/frp v0.0.0
 	github.com/tp-life/dashbord/modules/hostkit v0.0.0
 	github.com/tp-life/dashbord/modules/localsvc v0.0.0
+	github.com/tp-life/workbench v0.1.0
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.1.0 // indirect
 	go.opentelemetry.io/otel v1.33.0 // indirect
@@ -110,7 +110,6 @@ replace (
 	github.com/tp-life/dashbord/modules/rss => ./modules/rss
 	github.com/tp-life/dashbord/modules/schedule => ./modules/schedule
 	github.com/tp-life/dashbord/modules/warnings => ./modules/warnings
-	github.com/tp-life/dashbord/pkg/workbench => ./pkg/workbench
 )
 
 replace github.com/tp-life/dashbord/modules/hostkit => ./modules/hostkit

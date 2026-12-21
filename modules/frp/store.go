@@ -10,8 +10,8 @@ import (
 
 	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/hostkit/sealjson"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/crypto"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // SyncModFrp is the sync module ID of frp servers (internal/store/sync.go registers the toggle).

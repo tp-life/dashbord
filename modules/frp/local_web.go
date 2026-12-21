@@ -22,7 +22,7 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 
 	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // The web services running on this machine, offered by 「暴露本地 Web」. The list is runtime state:

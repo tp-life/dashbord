@@ -8,8 +8,8 @@ import (
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
+	wbstore "github.com/tp-life/workbench/store"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
 // The sync engine lives in pkg/workbench/syncer. This file adapts it to flagship Dashbord: the

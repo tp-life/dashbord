@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // CollectImportItem is one bookmark of an imported file.

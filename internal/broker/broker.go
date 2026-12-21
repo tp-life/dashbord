@@ -1,12 +1,12 @@
 // Package broker embeds the standalone Workbench Host Kernel CapabilityBroker
-// (github.com/tp-life/dashbord/pkg/workbench/broker) and attaches Dashbord-specific
+// (github.com/tp-life/workbench/broker) and attaches Dashbord-specific
 // typed domain adapters (adapters.go / adapters_extended.go).
 package broker
 
 import (
 	"net/http"
 
-	wbbroker "github.com/tp-life/dashbord/pkg/workbench/broker"
+	wbbroker "github.com/tp-life/workbench/broker"
 )
 
 const (

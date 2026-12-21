@@ -9,8 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	wbmodule "github.com/tp-life/dashbord/pkg/workbench/module"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbmodule "github.com/tp-life/workbench/module"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // ErrNotFound is returned when a requested hot source, keyword, or cached AI entry does not exist.

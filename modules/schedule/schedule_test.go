@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/events"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 func newTestModule(t *testing.T, now time.Time) (*Module, http.Handler, *events.Bus) {

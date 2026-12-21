@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	"github.com/tp-life/dashbord/pkg/workbench/syncer"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/module"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // Default lists shown while a board has no starred symbols.

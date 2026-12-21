@@ -9,7 +9,7 @@ package events
 import (
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/localsvc"
-	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
+	wbevents "github.com/tp-life/workbench/events"
 )
 
 // Core event bus types and constructors (re-exported from pkg/workbench/events).

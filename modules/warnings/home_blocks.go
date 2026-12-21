@@ -1,6 +1,6 @@
 package warnings
 
-import "github.com/tp-life/dashbord/pkg/workbench/module"
+import "github.com/tp-life/workbench/module"
 
 // HomeBlocks implements module.HomeContributor. FeatureID "-" marks an always-on system block.
 func (*Module) HomeBlocks() []module.HomeBlockSpec {

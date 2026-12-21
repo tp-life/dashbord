@@ -7,7 +7,6 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/shirou/gopsutil/v4 v4.25.6
 	github.com/tp-life/dashbord/modules/hostkit v0.0.0
-	github.com/tp-life/dashbord/pkg/workbench v0.0.0
 )
 
 require (
@@ -22,6 +21,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
+	github.com/tp-life/workbench v0.1.0
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	golang.org/x/exp v0.0.0-20250305212735-054e65f0b394 // indirect
 	golang.org/x/sys v0.51.0 // indirect
@@ -31,7 +31,4 @@ require (
 	modernc.org/sqlite v1.37.0 // indirect
 )
 
-replace (
-	github.com/tp-life/dashbord/modules/hostkit => ../hostkit
-	github.com/tp-life/dashbord/pkg/workbench => ../../pkg/workbench
-)
+replace github.com/tp-life/dashbord/modules/hostkit => ../hostkit

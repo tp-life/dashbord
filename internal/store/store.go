@@ -11,7 +11,7 @@ import (
 	"fmt"
 	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 	"os"
 	"strings"
 	"sync"

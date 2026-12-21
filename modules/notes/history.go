@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 
 	"github.com/go-chi/chi/v5"
 )

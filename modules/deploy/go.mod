@@ -11,7 +11,6 @@ require (
 	github.com/tp-life/dashbord/modules/hostkit v0.0.0
 	github.com/tp-life/dashbord/modules/localsvc v0.0.0
 	github.com/tp-life/dashbord/modules/projects v0.0.0
-	github.com/tp-life/dashbord/pkg/workbench v0.0.0
 	golang.org/x/crypto v0.55.0
 )
 
@@ -29,6 +28,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.25.6 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
+	github.com/tp-life/workbench v0.1.0
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/exp v0.0.0-20250305212735-054e65f0b394 // indirect
@@ -44,5 +44,4 @@ replace (
 	github.com/tp-life/dashbord/modules/hostkit => ../hostkit
 	github.com/tp-life/dashbord/modules/localsvc => ../localsvc
 	github.com/tp-life/dashbord/modules/projects => ../projects
-	github.com/tp-life/dashbord/pkg/workbench => ../../pkg/workbench
 )

@@ -9,7 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/tp-life/dashbord/modules/hostkit/model"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -20,8 +20,8 @@ import (
 	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"github.com/tp-life/dashbord/modules/localsvc"
-	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	wbevents "github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/module"
 )
 
 // TypeFrpChanged is a live-only notice that FRP servers, clients, or tunnels changed.

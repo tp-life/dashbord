@@ -6,8 +6,8 @@ import (
 	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // EnsureCaddyLocalArg is the in-process argument of deploy.ensure_caddy.v1.

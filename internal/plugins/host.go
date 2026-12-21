@@ -26,7 +26,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/tp-life/dashbord/modules/schedule"
-	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
+	wbevents "github.com/tp-life/workbench/events"
 )
 
 var (

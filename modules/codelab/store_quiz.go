@@ -1,7 +1,7 @@
 package codelab
 
 import (
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 	"database/sql"
 	"encoding/json"
 	"errors"

@@ -23,7 +23,7 @@ import (
 	"github.com/tp-life/dashbord/modules/deploy/deploytest"
 	"github.com/tp-life/dashbord/modules/deploy/monitor"
 	"github.com/tp-life/dashbord/modules/localsvc"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
+	"github.com/tp-life/workbench/crypto"
 
 	"github.com/go-chi/chi/v5"
 )

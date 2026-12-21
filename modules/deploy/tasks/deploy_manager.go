@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/tp-life/dashbord/modules/deploy/deployer"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/workbench/events"
 
 	"github.com/google/uuid"
 )

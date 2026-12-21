@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // 失效链接检查: started by hand, one run at a time. Results stay on this device.

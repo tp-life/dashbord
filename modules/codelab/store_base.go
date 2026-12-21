@@ -9,7 +9,7 @@ import (
 	"errors"
 	"io"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // SyncModCodelab is the canonical sync module ID for codelab.

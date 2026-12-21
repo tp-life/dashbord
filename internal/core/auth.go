@@ -18,7 +18,7 @@ import (
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 
-	wbcore "github.com/tp-life/dashbord/pkg/workbench/core"
+	wbcore "github.com/tp-life/workbench/core"
 )
 
 const sessionCookieName = "dashbord_session"

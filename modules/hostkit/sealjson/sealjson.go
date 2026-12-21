@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
+	"github.com/tp-life/workbench/crypto"
 )
 
 // Prefix marks an encrypted column value; values without it are legacy plaintext JSON.

@@ -27,7 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // Collect item kinds.

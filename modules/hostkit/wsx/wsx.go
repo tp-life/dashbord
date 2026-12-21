@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // WSUpgrader is the shared WebSocket upgrader; it enforces the same-origin policy.

@@ -3,7 +3,7 @@ package crypto
 import (
 	"errors"
 
-	wbcrypto "github.com/tp-life/dashbord/pkg/workbench/crypto"
+	wbcrypto "github.com/tp-life/workbench/crypto"
 )
 
 // Cipher aliases pkg/workbench/crypto.Cipher so Dashbord's store and standalone Workbench modules

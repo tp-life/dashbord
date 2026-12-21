@@ -5,7 +5,7 @@ package datadir
 import (
 	"strings"
 
-	wbdatadir "github.com/tp-life/dashbord/pkg/workbench/datadir"
+	wbdatadir "github.com/tp-life/workbench/datadir"
 )
 
 // LockFile is the canonical lock file name inside the data directory.

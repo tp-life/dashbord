@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/httpx"
 )
 
 func readPlannerJSON(r *http.Request, dst any) error {

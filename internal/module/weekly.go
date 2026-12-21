@@ -1,6 +1,6 @@
 package module
 
-import wbmodule "github.com/tp-life/dashbord/pkg/workbench/module"
+import wbmodule "github.com/tp-life/workbench/module"
 
 type (
 	WeeklyMetric   = wbmodule.WeeklyMetric

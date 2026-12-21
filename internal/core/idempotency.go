@@ -5,7 +5,7 @@ import (
 
 	"dashbord/internal/store"
 
-	wbcore "github.com/tp-life/dashbord/pkg/workbench/core"
+	wbcore "github.com/tp-life/workbench/core"
 )
 
 type storeIdempotencyAdapter struct{ st *store.Store }

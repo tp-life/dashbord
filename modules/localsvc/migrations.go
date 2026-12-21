@@ -1,6 +1,6 @@
 package localsvc
 
-import "github.com/tp-life/dashbord/pkg/workbench/module"
+import "github.com/tp-life/workbench/module"
 
 // Migrations returns the standalone SQLite schema for local services. The flagship keeps the
 // identical legacy DDL (plus its project_id column migration) in internal/store.

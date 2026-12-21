@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // MigrateScheduleTablesV25 atomically migrates pre-v25 monolithic schedule/planner tables into

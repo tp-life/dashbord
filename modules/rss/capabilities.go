@@ -6,8 +6,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // PageExtractRequest is the capability request payload for rss.extract_page / extract_html / html_to_markdown / sanitize_html.

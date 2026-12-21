@@ -15,7 +15,7 @@ import (
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
 	"github.com/tp-life/dashbord/modules/notes"
-	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
+	wbevents "github.com/tp-life/workbench/events"
 
 	"github.com/go-chi/chi/v5"
 	modschedule "github.com/tp-life/dashbord/modules/schedule"

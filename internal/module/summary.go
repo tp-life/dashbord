@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	wbmodule "github.com/tp-life/dashbord/pkg/workbench/module"
+	wbmodule "github.com/tp-life/workbench/module"
 )
 
 const (

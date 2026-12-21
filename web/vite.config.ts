@@ -130,7 +130,7 @@ function resolveFromWebNodeModules(): Plugin {
     name: "dashbord-resolve-external-module-deps",
     async resolveId(source, importer, options) {
       if (!importer || importer.startsWith(webRoot)) return null;
-      if (source.startsWith(".") || source.startsWith("/") || source.startsWith("\0") || source.startsWith("@workbench")) {
+      if (source.startsWith(".") || source.startsWith("/") || source.startsWith("\0") || source.startsWith("@workbench-modules/")) {
         return null;
       }
       return this.resolve(source, webEntry, { ...options, skipSelf: true });
@@ -143,10 +143,6 @@ export default defineConfig({
   resolve: {
     dedupe: ["react", "react-dom", "lucide-react"],
     alias: [
-      { find: "@workbench/sdk", replacement: resolve(__dirname, "../packages/sdk/src/index.ts") },
-      { find: "@workbench/ui/styles.css", replacement: resolve(__dirname, "../packages/ui/src/styles.css") },
-      { find: "@workbench/ui", replacement: resolve(__dirname, "../packages/ui/src/index.tsx") },
-      { find: "@workbench/shell", replacement: resolve(__dirname, "../packages/shell/src/index.tsx") },
       { find: /^@workbench-modules\/schedule\/(.+)$/, replacement: resolve(__dirname, "../modules/schedule/web/src/$1") },
       { find: "@workbench-modules/schedule", replacement: resolve(__dirname, "../modules/schedule/web/src/index.tsx") },
       { find: /^@workbench-modules\/notes\/(.+)$/, replacement: resolve(__dirname, "../modules/notes/web/src/$1") },

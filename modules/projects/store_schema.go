@@ -12,9 +12,9 @@ import (
 	"time"
 
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	wbmodule "github.com/tp-life/dashbord/pkg/workbench/module"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	"github.com/tp-life/dashbord/pkg/workbench/syncer"
+	wbmodule "github.com/tp-life/workbench/module"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // ErrNotFound is returned when a requested project, milestone, task, or account does not exist.

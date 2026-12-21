@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	"github.com/tp-life/dashbord/pkg/workbench/syncer"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/httpx"
+	"github.com/tp-life/workbench/module"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // Module implements module.Module, module.Migrator, module.Summarizer, and syncer.Provider.

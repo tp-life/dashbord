@@ -9,7 +9,7 @@ import (
 
 	"github.com/tp-life/dashbord/modules/deploy/deploytest"
 	"github.com/tp-life/dashbord/modules/deploy/tasks"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
+	"github.com/tp-life/workbench/crypto"
 )
 
 func openTestStore(t *testing.T) (*deploytest.Records, *model.Host) {

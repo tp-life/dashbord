@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/httpx"
+	"github.com/tp-life/workbench/module"
 )
 
 // handleSynthesizeNote gathers every highlight / excerpt saved for one page (same url_norm) into a

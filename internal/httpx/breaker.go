@@ -3,7 +3,7 @@ package httpx
 import (
 	"time"
 
-	wbhttpx "github.com/tp-life/dashbord/pkg/workbench/httpx"
+	wbhttpx "github.com/tp-life/workbench/httpx"
 )
 
 // ErrCircuitOpen, BreakerStatus, and HostBreaker are aliased from pkg/workbench/httpx so

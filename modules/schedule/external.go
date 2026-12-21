@@ -3,7 +3,7 @@ package schedule
 import (
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/workbench/events"
 )
 
 // ExternalItem is a dated item another module contributes to the calendar.

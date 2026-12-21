@@ -3,7 +3,7 @@ package market
 import (
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // errCircuitOpen is returned immediately when a host is cooling down after consecutive failures.

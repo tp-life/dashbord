@@ -20,7 +20,7 @@
 4. **凭据与本机路径隔离**：密码、私钥、API Token 等敏感字段必须受 `opts.IncludeCredentials`（`sync_credentials` 开关）控制，关闭时不得上传敏感字段且远端合入时保留本机已有凭据；涉及本机路径时须做 `~/` 归一化或单独提供不同步的本机覆盖表，严禁自动读取并上传本机 `~/.ssh/` 等磁盘私钥文件。
 5. **离线并发与确定性收敛**：`ApplyRemote` 在 `base != nil && base.LocalDirty` 时不得仅凭远端 HLC 大于旧 `base.BaseHLC` 就盲目覆盖较新的未推送本地改动；含子集合或多独立状态字段的实体优先按字段/子项合并，重复生成类实体（如周期任务下一期、冲突副本）须考虑确定性 ID 以防双端离线重复生成。
 6. **快照与整机备份往返**：同步完善适配器的 `ExportAll`、`ExportEntity`、`ApplyRemote`、`RestoreSnapshot`，确保模块时间点回滚与整机按模块恢复均可完整还原且不丢子数据。
-7. **实时刷新（SSE）与 UI 文案同步**：在 `internal/syncer/flagship.go` 的 `publishModuleChanged` 发出对应刷新事件（同步引擎本体在 `pkg/workbench/syncer`，只上报通用 `Notice`，不得写入业务模块名），并在前端模块监听刷新；同步更新 `web/src/components/SyncSettingsPanel.tsx`（`MODULE_META` 的包含/排除说明）。
+7. **实时刷新（SSE）与 UI 文案同步**：在 `internal/syncer/flagship.go` 的 `publishModuleChanged` 发出对应刷新事件（同步引擎本体在 `github.com/tp-life/workbench/syncer`，只上报通用 `Notice`，不得写入业务模块名），并在前端模块监听刷新；同步更新 `web/src/components/SyncSettingsPanel.tsx`（`MODULE_META` 的包含/排除说明）。
 8. **同步回归测试**：在 `internal/syncer/adapters/*_test.go` 补充双设备模拟同步测试，至少覆盖：双向增删改同步、跨模块弱引用、离线并发冲突、二次同步 0 字节防回环、以及快照/整机备份恢复往返。
 
 ## 2. 新增首页（工作台）组件必须前后端同时登记（强制）

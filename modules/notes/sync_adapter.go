@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	"github.com/tp-life/dashbord/pkg/workbench/syncer"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // NotesAdapter syncs notes (tree, metadata, markdown body, lock_* ciphertext, trash state)

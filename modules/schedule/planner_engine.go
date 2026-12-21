@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/workbench/events"
 )
 
 // LLMMessage is a portable chat turn passed to PlannerLLM or `ai.chat.v1` on CapabilityBroker.

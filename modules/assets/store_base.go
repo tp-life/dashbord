@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/crypto"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // SyncModAssets is the canonical sync module ID for assets.

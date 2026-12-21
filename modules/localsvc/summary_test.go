@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/events"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 func newSummaryModule(t *testing.T, f *fakeRunner) (*Module, *Store) {

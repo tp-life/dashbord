@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/module"
 )
 
 // Summary implements module.Summarizer from SQLite + cached live snapshots (never blocks on SSH).

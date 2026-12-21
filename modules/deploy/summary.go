@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/module"
 )
 
 const maxListedAlerts = 5

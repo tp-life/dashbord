@@ -8,8 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/httpx"
+	"github.com/tp-life/workbench/module"
 )
 
 // Daily notes and flash notes. The folder page and each day's note

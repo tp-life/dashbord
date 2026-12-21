@@ -1,6 +1,6 @@
 package deploy
 
-import "github.com/tp-life/dashbord/pkg/workbench/module"
+import "github.com/tp-life/workbench/module"
 
 // HomeBlocks implements module.HomeContributor so workspace discovers this module's home widgets
 // declaratively without manual lists in cmd/dashbord/main.go.

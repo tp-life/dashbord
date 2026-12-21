@@ -10,7 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // confStr / confInt / confList read a proxy conf as frps reports it (camelCase since 0.52,

@@ -1,6 +1,6 @@
 package frp
 
-import "github.com/tp-life/dashbord/pkg/workbench/module"
+import "github.com/tp-life/workbench/module"
 
 // Migrations returns the standalone SQLite schema of the frp module. The flagship keeps the
 // legacy DDL (with its incremental column migrations) in internal/store/frp.go.

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/httpx"
 )
 
 const holidayRefreshEvery = 7 * 24 * time.Hour

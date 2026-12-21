@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // Web Push for schedule reminders (phone notifications from the server instance).

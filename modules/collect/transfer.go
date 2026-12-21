@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 
 	xhtml "golang.org/x/net/html"
 )

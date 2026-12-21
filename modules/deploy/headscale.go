@@ -15,7 +15,7 @@ import (
 	"github.com/tp-life/dashbord/modules/hostkit/cloudflare"
 	"github.com/tp-life/dashbord/modules/hostkit/headscale"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/workbench/events"
 
 	"github.com/go-chi/chi/v5"
 )

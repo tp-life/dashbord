@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/module"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/module"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // ErrNotFound aliases wbstore.ErrNotFound for callers and tests.

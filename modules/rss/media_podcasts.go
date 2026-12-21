@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // 转写学习 picker: recent episodes of subscribed podcasts and of the

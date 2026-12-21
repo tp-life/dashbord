@@ -53,6 +53,15 @@ importers:
       '@tiptap/suggestion':
         specifier: 3.35.1
         version: 3.35.1(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.1(@tiptap/pm@3.35.1))(@tiptap/pm@3.35.1)
+      '@workbench/sdk':
+        specifier: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz
+        version: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz
+      '@workbench/shell':
+        specifier: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-shell-0.1.0.tgz
+        version: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-shell-0.1.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz)(@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz)(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@workbench/ui':
+        specifier: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz
+        version: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz)(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@xterm/addon-fit':
         specifier: ^0.10.0
         version: 0.10.0(@xterm/xterm@5.5.0)
@@ -1395,6 +1404,29 @@ packages:
     engines: {node: ^14.18.0 || >=16.0.0}
     peerDependencies:
       vite: ^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
+
+  '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz':
+    resolution: {integrity: sha512-5UbEBjkkvqYVEsTMgR+v0KRwvhyU62BNXrx5S0e1xAUOmtXv7VOPgHh8/ygghsT8BPysXR1TnN29pJsKZE6GmQ==, tarball: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz}
+    version: 0.1.0
+
+  '@workbench/shell@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-shell-0.1.0.tgz':
+    resolution: {integrity: sha512-yxvIb2SZg4MzZVUasbYXZcoxXUmIZhCHX+XUgXOH1ccp/SkKlC4Njy5IeVDhzCuoiOruo49iNxJm03ipIkqGyw==, tarball: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-shell-0.1.0.tgz}
+    version: 0.1.0
+    peerDependencies:
+      '@workbench/sdk': ^0.1.0
+      '@workbench/ui': ^0.1.0
+      lucide-react: ^0.468.0
+      react: ^19.0.0
+      react-dom: ^19.0.0
+
+  '@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz':
+    resolution: {integrity: sha512-Xo6QRMZ0l+CmLojpC5uQ5KhX04GhFCmFd1a73yZVJ/H6jO0zTEkgN6LrxR1Ccjx0dW6gVNWUPH3AF7MMaSlw+w==, tarball: https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz}
+    version: 0.1.0
+    peerDependencies:
+      '@workbench/sdk': ^0.1.0
+      lucide-react: '>=0.400.0'
+      react: ^19.0.0
+      react-dom: ^19.0.0
 
   '@xterm/addon-fit@0.10.0':
     resolution: {integrity: sha512-UFYkDm4HUahf2lnEyHvio51TNGiLK66mqP2JoATy7hRZeXaGMRDr00JiSF7m63vR5WKATF605yEggJKsw0JpMQ==}
@@ -3661,6 +3693,23 @@ snapshots:
       vite: 6.4.6(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.51.0)
     transitivePeerDependencies:
       - supports-color
+
+  '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz': {}
+
+  '@workbench/shell@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-shell-0.1.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz)(@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz)(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@workbench/sdk': https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz
+      '@workbench/ui': https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz)(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      lucide-react: 0.487.0(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+
+  '@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-ui-0.1.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz)(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@workbench/sdk': https://github.com/tp-life/workbench/releases/download/v0.1.0/workbench-sdk-0.1.0.tgz
+      lucide-react: 0.487.0(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   '@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0)':
     dependencies:

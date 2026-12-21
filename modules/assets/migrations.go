@@ -1,7 +1,7 @@
 package assets
 
 import (
-	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/workbench/module"
 )
 
 // Migrations returns the standalone SQLite schema migrations for the assets module.

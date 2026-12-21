@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // 市场概览: market-wide breadth, sectors and movers of the A 股 session, and the crypto market's

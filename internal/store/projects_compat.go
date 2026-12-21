@@ -8,8 +8,8 @@ import (
 	"time"
 
 	modprojects "github.com/tp-life/dashbord/modules/projects"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
-	wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
+	wbstore "github.com/tp-life/workbench/store"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
 // All Projects domain types are aliased directly from standalone modules/projects so flagship

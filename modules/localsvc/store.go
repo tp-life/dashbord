@@ -12,8 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/tp-life/dashbord/modules/hostkit/sealjson"
-	"github.com/tp-life/dashbord/pkg/workbench/crypto"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/crypto"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // ErrNotFound is returned when a requested local service does not exist.

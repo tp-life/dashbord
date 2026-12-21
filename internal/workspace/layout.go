@@ -3,7 +3,7 @@ package workspace
 import (
 	"strings"
 
-	wbworkspace "github.com/tp-life/dashbord/pkg/workbench/workspace"
+	wbworkspace "github.com/tp-life/workbench/workspace"
 )
 
 // Re-export the kernel workspace layout types and pure Merge/Arrange algorithms so flagship

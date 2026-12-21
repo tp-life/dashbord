@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/pkg/workbench/events"
+	"github.com/tp-life/workbench/events"
 
 	"github.com/go-chi/chi/v5"
 )

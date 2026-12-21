@@ -3,11 +3,11 @@ package schedule
 import (
 	"testing"
 
-	"github.com/tp-life/dashbord/pkg/workbench/broker"
-	"github.com/tp-life/dashbord/pkg/workbench/events"
-	"github.com/tp-life/dashbord/pkg/workbench/module"
-	"github.com/tp-life/dashbord/pkg/workbench/moduletest"
-	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/module"
+	"github.com/tp-life/workbench/moduletest"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 func TestScheduleModuleFrameworkConformance(t *testing.T) {
