@@ -6,9 +6,9 @@ import { useFeatures } from '../../shell/features'
 import { Field } from '../../ui/forms'
 import { Card, Notice } from '../../ui/kit'
 import { extensionScopeLabel, tokenApi, type APIToken } from '../../ui/apiTokens'
-import { feedTitle, pushSlug, rssApi, type Feed } from '../../modules/rss/api'
-import { PushFeedAccess } from '../../modules/rss/PushFeed'
-import { ExtensionAccess } from '../../modules/collect/ExtensionAccess'
+import { feedTitle, pushSlug, rssApi, type Feed } from '@workbench-modules/rss/api'
+import { PushFeedAccess } from '@workbench-modules/rss/PushFeed'
+import { ExtensionAccess } from '@workbench-modules/collect/ExtensionAccess'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 

@@ -1,0 +1,35 @@
+{
+  "name": "@workbench-modules/rss",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./RSSModule": "./src/RSSModule.tsx",
+    "./Companion": "./src/Companion.tsx",
+    "./PushFeed": "./src/PushFeed.tsx",
+    "./SettingsPane": "./src/SettingsPane.tsx",
+    "./HighlightsWidget": "./src/HighlightsWidget.tsx",
+    "./articleHtml": "./src/articleHtml.ts",
+    "./textAnchor": "./src/textAnchor.ts",
+    "./search": "./src/search.ts",
+    "./api": "./src/api.ts",
+    "./runtime": "./src/runtime.tsx",
+    "./listen/narrator": "./src/listen/narrator.ts",
+    "./books/api": "./src/books/api.ts",
+    "./books/Widgets": "./src/books/Widgets.tsx",
+    "./books/Settings": "./src/books/Settings.tsx"
+  },
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "dompurify": "^3.2.0",
+    "lucide-react": "^0.475.0",
+    "pdfjs-dist": "^5.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

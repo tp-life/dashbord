@@ -17,10 +17,10 @@ import {
   X,
 } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
-import { articleTitle, openArticle, type Article } from '../modules/rss/api'
+import { articleTitle, openArticle, type Article } from '@workbench-modules/rss/api'
 import { useAudioPlayer, type AudioTrack } from '../shell/audio'
 import { useFeatures } from '../shell/features'
-import { CollectButton } from '../modules/collect/Button'
+import { CollectButton } from '@workbench-modules/collect/Button'
 import { useViewLater } from '../shell/later'
 import { usePresence } from '../shell/motion'
 import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../shell/video'

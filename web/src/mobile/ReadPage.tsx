@@ -4,7 +4,7 @@ import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
 import { Segmented } from '../ui/kit'
 import { startPolling } from '../hooks/usePolling'
-import { articleTitle, rssApi, type Article, type Selection } from '../modules/rss/api'
+import { articleTitle, rssApi, type Article, type Selection } from '@workbench-modules/rss/api'
 import { BOARD_SHORT, fmtPct, fmtPrice, marketApi, toneText, useStarred, type Quote, type Watch } from '@workbench-modules/market/api'
 import { goMobile, type ReadTab } from './route'
 

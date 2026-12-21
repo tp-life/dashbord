@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/modules/practice"
+	"github.com/tp-life/dashbord/modules/practice"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"

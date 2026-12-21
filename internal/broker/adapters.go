@@ -8,6 +8,7 @@ import (
 	"dashbord/internal/module"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	modcollect "github.com/tp-life/dashbord/modules/collect"
 )
 
 // Common request/response DTOs shared between capability providers and Broker-backed adapters.
@@ -76,61 +77,16 @@ type NoteSearchItem struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-type CollectQuickSaveRequest struct {
-	store.CollectItemInput
-	RSSArticleID  string `json:"rss_article_id,omitempty"`
-	Excerpt       string `json:"excerpt,omitempty"`
-	Snapshot      bool   `json:"snapshot,omitempty"`
-	SnapshotHTML  string `json:"snapshot_html,omitempty"`
-	ExtractedHTML string `json:"extracted_html,omitempty"`
-	PageHTML      string `json:"page_html,omitempty"`
-	ContentHTML   string `json:"content_html,omitempty"`
-	FetchMeta     bool   `json:"fetch_meta,omitempty"`
-	AllowDup      bool   `json:"allow_dup,omitempty"`
-	RemoveLater   bool   `json:"remove_later,omitempty"`
-}
-
-type CollectQuickSaveResult struct {
-	Item          *store.CollectItem  `json:"item"`
-	Existed       bool                `json:"existed"`
-	Duplicates    []store.CollectItem `json:"duplicates,omitempty"`
-	SnapshotError string              `json:"snapshot_error,omitempty"`
-}
-
-type CollectLookupRequest struct {
-	Sources       []string `json:"sources,omitempty"`
-	RSSArticleIDs []string `json:"rss_article_ids,omitempty"`
-	URL           string   `json:"url,omitempty"`
-}
-
-type CollectLookupResult struct {
-	Found    map[string]string   `json:"found"`
-	RSSFound map[string]string   `json:"rss_found,omitempty"`
-	URLItems []store.CollectItem `json:"url_items,omitempty"`
-}
-
-type CollectCardRequest struct {
-	ID string `json:"id"`
-}
-
-type CollectCardResult struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Kind    string `json:"kind"`
-	Note    string `json:"note"`
-	Content string `json:"content"`
-	Source  string `json:"source"`
-	Found   bool   `json:"found"`
-}
-
-type CollectLocalFileRequest struct {
-	SHA string `json:"sha"`
-}
-
-type CollectLocalFileResult struct {
-	Path  string `json:"path"`
-	Found bool   `json:"found"`
-}
+type (
+	CollectQuickSaveRequest = modcollect.CollectQuickSaveRequest
+	CollectQuickSaveResult  = modcollect.CollectQuickSaveResult
+	CollectLookupRequest    = modcollect.CollectLookupRequest
+	CollectLookupResult     = modcollect.CollectLookupResult
+	CollectCardRequest      = modcollect.CollectCardRequest
+	CollectCardResult       = modcollect.CollectCardResult
+	CollectLocalFileRequest = modcollect.CollectLocalFileRequest
+	CollectLocalFileResult  = modcollect.CollectLocalFileResult
+)
 
 type PageExtractRequest struct {
 	URL  string `json:"url"`

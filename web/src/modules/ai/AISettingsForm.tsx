@@ -4,7 +4,7 @@ import { Field, Switch } from '../../ui/forms'
 import { emitSettingsChanged, useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { aiApi, MODEL_PRESETS, TTS_PRESETS, type AIProvider, type AISettings } from './api'
-import { previewVoice } from '../rss/listen/narrator'
+import { previewVoice } from '@workbench-modules/rss/listen/narrator'
 
 /** Shared AI model settings used across reader, notes, market, hot, practice, codelab, devtools, weekly review and plugins. */
 export function AISettingsForm() {

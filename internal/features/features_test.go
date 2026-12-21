@@ -19,7 +19,7 @@ import (
 	"dashbord/internal/module"
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/market"
-	"dashbord/internal/modules/rss"
+	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
@@ -225,7 +225,7 @@ func TestModulesStartStopRestartable(t *testing.T) {
 		t.Fatalf("WorkbenchStore: %v", err)
 	}
 	lifecycles := []module.Lifecycle{
-		rss.New(st),
+		rss.NewWithStore(st.RSSStore()),
 		market.New(st, nil),
 		schedule.New(wb, nil, nil),
 		projects.NewWithStore(st.ProjectsStore()),

@@ -1,0 +1,147 @@
+import { useEffect, useState } from 'react'
+import { emitSettingsChanged, moduleSettingsTab, useShell } from './runtime'
+import { AIStatusCard } from './runtime'
+import { PaneSaveBar } from './runtime'
+import { Field, SettingRow, Switch } from './runtime'
+import { Card } from './runtime'
+import { practiceApi, type PracticeList, type PracticeSettings } from './api'
+
+/** 设置中心 › 学习. Preferences sync with the 学习 module; the Go path is per device. */
+export function PracticeSettingsPane() {
+  const { notify } = useShell()
+  const [cfg, setCfg] = useState<PracticeSettings | null>(null)
+  const [goPath, setGoPath] = useState('')
+  const [resolvedGo, setResolvedGo] = useState('')
+  const [goErr, setGoErr] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [lists, setLists] = useState<PracticeList[]>([])
+
+  useEffect(() => {
+    practiceApi
+      .listLists()
+      .then((r) => setLists(r.items || []))
+      .catch(() => {})
+    practiceApi
+      .getSettings()
+      .then((r) => {
+        setCfg(r.settings)
+        setGoPath(r.local?.go_binary_path || '')
+        setResolvedGo(r.resolved_go || '')
+        setGoErr(r.go_status_err || '')
+      })
+      .catch(() => {})
+  }, [])
+
+  const save = async () => {
+    if (!cfg) return
+    setSaving(true)
+    try {
+      await practiceApi.saveSettings({ settings: cfg, local: { go_binary_path: goPath } })
+      notify('已保存学习设置')
+      emitSettingsChanged(moduleSettingsTab('practice'))
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : '保存失败', true)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {!cfg ? (
+        <div className="space-y-4">
+          <div className="ui-skeleton h-56 rounded-xl" />
+          <div className="ui-skeleton h-32 rounded-xl" />
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <AIStatusCard />
+          <Card title="学习偏好" description="以下偏好随学习模块自动多端同步">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="每日推荐题数">
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={cfg.daily_count}
+                  onChange={(e) => setCfg({ ...cfg, daily_count: Number(e.target.value) })}
+                  className="ui-input"
+                />
+              </Field>
+              <Field label="推荐来源" hint="每日一题始终优先用力扣官方题，取不到时用题单里下一道没做过的题。">
+                <select value={cfg.recommend_source || ''} onChange={(e) => setCfg({ ...cfg, recommend_source: e.target.value })} className="ui-select">
+                  <option value="">薄弱题型</option>
+                  {cfg.recommend_source && !lists.some((l) => l.id === cfg.recommend_source) && <option value={cfg.recommend_source}>本机没有的题单（按薄弱题型处理）</option>}
+                  {lists.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      按题单顺序：{l.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="难度偏好" hint={cfg.recommend_source ? '按题单推进时不看难度；题单做完后才生效。' : undefined}>
+                <select value={cfg.difficulty_pref} onChange={(e) => setCfg({ ...cfg, difficulty_pref: e.target.value })} className="ui-select">
+                  <option value="balanced">均衡</option>
+                  <option value="easy">偏简单</option>
+                  <option value="medium">偏中等</option>
+                  <option value="hard">偏困难</option>
+                </select>
+              </Field>
+              <Field label="每日新卡上限">
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={cfg.daily_new_cards}
+                  onChange={(e) => setCfg({ ...cfg, daily_new_cards: Number(e.target.value) })}
+                  className="ui-input"
+                />
+              </Field>
+              <Field label="每日复习卡上限">
+                <input
+                  type="number"
+                  min={5}
+                  max={500}
+                  value={cfg.daily_max_reviews}
+                  onChange={(e) => setCfg({ ...cfg, daily_max_reviews: Number(e.target.value) })}
+                  className="ui-input"
+                />
+              </Field>
+            </div>
+            <div className="mt-4 divide-y divide-hairline-soft border-t border-hairline-soft">
+              <SettingRow title="今日推荐包含到期复习题" description="优先将到期未复习的题目排进每日计划">
+                <Switch
+                  label="今日推荐包含到期复习题"
+                  checked={cfg.include_review}
+                  onChange={(v) => setCfg({ ...cfg, include_review: v })}
+                />
+              </SettingRow>
+              <SettingRow title="在日程中显示「今日学习」全天条目" description="便于在日历与今日议程中一并追踪">
+                <Switch
+                  label="在日程中显示今日学习"
+                  checked={cfg.show_in_calendar}
+                  onChange={(v) => setCfg({ ...cfg, show_in_calendar: v })}
+                />
+              </SettingRow>
+            </div>
+          </Card>
+
+          <Card title="本机 Go 工具链" description="仅在本机生效，不参与多端同步">
+            <Field
+              label="go 可执行文件路径"
+              hint={resolvedGo ? `当前生效：${resolvedGo}` : goErr || '未检测到 Go，留空将自动从 PATH 查找'}
+            >
+              <input
+                value={goPath}
+                onChange={(e) => setGoPath(e.target.value)}
+                placeholder="留空自动从 PATH 查找，或填绝对路径如 /usr/local/go/bin/go"
+                className="ui-input font-mono"
+              />
+            </Field>
+          </Card>
+        </div>
+      )}
+      <PaneSaveBar saving={saving} onSave={save} />
+    </div>
+  )
+}

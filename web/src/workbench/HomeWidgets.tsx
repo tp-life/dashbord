@@ -24,7 +24,7 @@ import { OccurrenceRow, ProjectChip } from '@workbench-modules/schedule/views'
 import { notesApi, noteTitle, type Note } from '@workbench-modules/notes/api'
 import { QuickNote } from '@workbench-modules/notes/QuickNote'
 import { fmtAgo } from './shared'
-import { articleTitle, rssApi, type Article } from '../modules/rss/api'
+import { articleTitle, rssApi, type Article } from '@workbench-modules/rss/api'
 import { startPolling } from '../hooks/usePolling'
 
 // Dialogs only open on click: keep them out of the entry bundle.

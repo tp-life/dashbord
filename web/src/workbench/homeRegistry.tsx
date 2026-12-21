@@ -41,16 +41,16 @@ export function normalizeColumnSpan(n: number | undefined, fallback: ColumnSpan)
 }
 
 // Opt-in module widgets stay code-split in their respective feature chunks.
-const BooksReadingWidget = lazy(() => import('../modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
-const CollectRecentWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
-const HighlightsReviewWidget = lazy(() => import('../modules/rss/HighlightsWidget').then((m) => ({ default: m.HighlightsReviewWidget })))
-const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
+const BooksReadingWidget = lazy(() => import('@workbench-modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
+const CollectRecentWidget = lazy(() => import('@workbench-modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
+const HighlightsReviewWidget = lazy(() => import('@workbench-modules/rss/HighlightsWidget').then((m) => ({ default: m.HighlightsReviewWidget })))
+const CollectReviewWidget = lazy(() => import('@workbench-modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
 const NetworkWidget = lazy(() => import('./NetworkWidget').then((m) => ({ default: m.NetworkWidget })))
-const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
-const AssetsOverviewWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
+const AssetsRecentWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
+const AssetsOverviewWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
 const HotRisingWidget = lazy(() => import('@workbench-modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
-const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
-const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
+const PracticeTodayWidget = lazy(() => import('@workbench-modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
+const CodelabReadingWidget = lazy(() => import('@workbench-modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
 const GitHubInboxWidget = lazy(() => import('@workbench-modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
 
 export interface HomeBlockRenderContext {

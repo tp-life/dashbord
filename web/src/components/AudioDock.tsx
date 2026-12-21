@@ -18,7 +18,7 @@ import {
   Waves,
   X,
 } from 'lucide-react'
-import { articleTitle, type ArticleDetail } from '../modules/rss/api'
+import { articleTitle, type ArticleDetail } from '@workbench-modules/rss/api'
 import {
   canOpenAudioTrackSource,
   formatAudioTime,
@@ -30,7 +30,7 @@ import {
 } from '../shell/audio'
 import { useViewLater } from '../shell/later'
 import { usePresence } from '../shell/motion'
-import { TrackCollectButton } from '../modules/collect/Button'
+import { TrackCollectButton } from '@workbench-modules/collect/Button'
 
 function CoverThumb({ image, playing, size = 'md' }: { image?: string; playing?: boolean; size?: 'sm' | 'md' | 'lg' }) {
   const [broken, setBroken] = useState(false)

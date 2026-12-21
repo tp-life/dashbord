@@ -30,7 +30,7 @@ import type {
   SyncStatus,
 } from '../types'
 
-const BookFilesOverviewPanel = lazy(() => import('../modules/rss/books/Settings').then((m) => ({ default: m.BookFilesOverviewPanel })))
+const BookFilesOverviewPanel = lazy(() => import('@workbench-modules/rss/books/Settings').then((m) => ({ default: m.BookFilesOverviewPanel })))
 
 interface Props {
   open: boolean

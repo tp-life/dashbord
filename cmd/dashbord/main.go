@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"dashbord/internal/activity"
+	"dashbord/extension"
 	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
 	"dashbord/internal/broker"
@@ -34,16 +35,16 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/moduledata"
-	assetsmod "dashbord/internal/modules/assets"
-	booksmod "dashbord/internal/modules/books"
-	"dashbord/internal/modules/codelab"
-	collectmod "dashbord/internal/modules/collect"
+	assetsmod "github.com/tp-life/dashbord/modules/assets"
+	booksmod "github.com/tp-life/dashbord/modules/books"
+	"github.com/tp-life/dashbord/modules/codelab"
+	collectmod "github.com/tp-life/dashbord/modules/collect"
 	"dashbord/internal/modules/deploy"
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
-	"dashbord/internal/modules/practice"
+	"github.com/tp-life/dashbord/modules/practice"
 	"dashbord/internal/modules/push"
-	"dashbord/internal/modules/rss"
+	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
@@ -311,13 +312,15 @@ func main() {
 	}
 	scheduleMod.ExcludedNotesFn = st.ListAIExcludedNoteIDs
 	scheduleMod.FeatureEnabled = featReg.Enabled
-	rssMod := rss.New(st)
-	rssMod.Events = bus
-	rssMod.AI = aiSvc
-	rssMod.Notes = capBroker.NoteSinkFor("rss")
+	rssMod := rss.NewWithStore(st.RSSStore())
+	rssMod.Events = wbBus
+	rssMod.AI = rssAIAdapter{svc: aiSvc}
+	rssMod.Notes = rssNoteSinkAdapter{sink: capBroker.NoteSinkFor("rss")}
+	rssMod.CollectItems = rssCollectItemsAdapter{st: st}
+	rssMod.Tokens = rssTokenVerifierAdapter{st: st}
 	rssMod.ProxyResolver = integSet.ProxyResolver
 	rssMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-	rssMod.RegisterCapabilities(capBroker)
+	rssMod.RegisterCapabilities(capBroker.Broker)
 
 	hotMod := hot.NewWithStore(st.HotStore())
 	hotMod.Events = wbBus
@@ -333,13 +336,15 @@ func main() {
 	syncMod.Events = bus
 
 	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
-	collectMod := collectmod.New(st, cfg.DataDir)
-	collectMod.Events = bus
-	collectMod.Notes = capBroker.NoteSinkFor("collect")
+	collectMod := collectmod.NewWithStore(st.CollectStore(), cfg.DataDir)
+	collectMod.Events = wbBus
+	collectMod.Notes = collectNoteSinkAdapter{sink: capBroker.NoteSinkFor("collect")}
 	collectMod.Pages = capBroker.PageToolsFor("collect")
-	collectMod.Blobs = syncMod
-	collectMod.AI = aiSvc
-	collectMod.RegisterCapabilities(capBroker)
+	collectMod.RSS = collectRSSBridgeAdapter{st: st}
+	collectMod.Blobs = collectBlobChannelAdapter{sync: syncMod}
+	collectMod.AI = collectAIAdapter{svc: aiSvc}
+	collectMod.WriteExtensionZip = extension.WriteZip
+	collectMod.RegisterCapabilities(capBroker.Broker)
 	rssMod.CollectFiles = capBroker.CollectFilesFor("rss")
 	collectMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	collectMod.DeviceName = func() string {
@@ -351,31 +356,47 @@ func main() {
 	}
 	notesMod.Collect = capBroker.CollectSourceFor("notes")
 	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
-	booksMod := booksmod.New(st, cfg.DataDir)
-	booksMod.Events = bus
-	booksMod.Blobs = syncMod
-	booksMod.Notes = capBroker.NoteSinkFor("books")
+	booksMod := booksmod.NewWithStore(st.BooksStore(), cfg.DataDir)
+	booksMod.Events = wbBus
+	booksMod.Blobs = booksBlobChannelAdapter{sync: syncMod, st: st}
+	booksMod.Notes = booksNoteSinkAdapter{sink: capBroker.NoteSinkFor("books")}
 	booksMod.Collect = capBroker.CollectFilesFor("books")
-	booksMod.AI = aiSvc
+	booksMod.CollectItems = booksCollectItemsAdapter{st: st}
+	booksMod.Chats = booksChatStoreAdapter{st: st}
+	booksMod.AI = booksAIAdapter{svc: aiSvc}
+	booksMod.DeviceInfo = func() (string, string) {
+		cfg, _ := st.GetSyncSettings()
+		return cfg.DeviceID, cfg.DeviceName
+	}
 	booksMod.ClientFor = capBroker.PageToolsFor("books").ClientFor
 	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	booksMod.LocalFS = func() bool { return caps.Available(features.CapFileBrowser) }
-	booksMod.RegisterCapabilities(capBroker)
+	booksMod.RegisterCapabilities(capBroker.Broker)
 
 	// 素材中心: multi-OSS & local volume creative asset library.
-	assetsMod := assetsmod.New(st, cfg.DataDir)
-	assetsMod.Events = bus
-	assetsMod.AI = aiSvc
+	assetsMod := assetsmod.NewWithStore(st.AssetsStore(), cfg.DataDir)
+	assetsMod.Events = wbBus
+	assetsMod.AI = assetsAIAdapter{svc: aiSvc}
 	assetsMod.Collect = capBroker.CollectFilesFor("assets")
+	assetsMod.CollectItems = assetsCollectItemsAdapter{st: st}
 	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
-	assetsMod.RegisterCapabilities(capBroker)
+	assetsMod.RegisterCapabilities(capBroker.Broker)
 
-	practiceMod := practice.New(st, bus, aiSvc, capBroker.NoteSinkFor("practice"), cfg.DataDir)
-	practiceMod.RegisterCapabilities(capBroker)
-	scheduleMod.Practice = practiceMod
-	codelabMod := codelab.New(st, bus, aiSvc, capBroker.NoteSinkFor("codelab"), cfg.DataDir)
+	practiceMod := practice.NewWithStore(st.PracticeStore(), wbBus, practiceAIAdapter{svc: aiSvc}, practiceNoteSinkAdapter{sink: capBroker.NoteSinkFor("practice")}, cfg.DataDir)
+	practiceMod.CodelabActivityTimestamps = func() []int64 {
+		steps, _ := st.ListCodelabProgress("")
+		out := make([]int64, len(steps))
+		for i, p := range steps {
+			out[i] = p.DoneAt
+		}
+		return out
+	}
+	practiceMod.RegisterCapabilities(capBroker.Broker)
+	scheduleMod.Practice = practiceScheduleAdapter{m: practiceMod}
+	codelabMod := codelab.NewWithStore(st.CodelabStore(), wbBus, codelabAIAdapter{svc: aiSvc}, codelabNoteSinkAdapter{sink: capBroker.NoteSinkFor("codelab")}, cfg.DataDir)
+	codelabMod.Projects = codelabProjectSourceAdapter{st: st}
 	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
-	codelabMod.RegisterCapabilities(capBroker)
+	codelabMod.RegisterCapabilities(capBroker.Broker)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
 	devtoolsMod.Events = wbBus
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
@@ -486,7 +507,7 @@ func main() {
 	scheduleMod.External = schedule.Sources{
 		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsCalendarAdapter{src: projectsMod.CalendarSource()}},
 		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketCalendarAdapter{src: marketMod.CalendarSource()}},
-		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceMod.CalendarSource()},
+		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceCalendarAdapter{m: practiceMod}},
 		pluginsMod.CalendarSource(),
 	}
 
@@ -1157,4 +1178,588 @@ func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.Ma
 		Base:      s.Base,
 		UpGreen:   s.UpGreen,
 	}, nil
+}
+
+// ---------- Standalone collect module adapters ----------
+
+type collectNoteSinkAdapter struct {
+	sink *broker.NoteSinkAdapter
+}
+
+func (a collectNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*collectmod.CreatedNote, error) {
+	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
+	if err != nil {
+		return nil, err
+	}
+	return &collectmod.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
+}
+
+type collectRSSBridgeAdapter struct {
+	st *store.Store
+}
+
+func (a collectRSSBridgeAdapter) MigrateStarred() (int, error) {
+	return a.st.MigrateRSSStarredToCollect()
+}
+func (a collectRSSBridgeAdapter) ArticleSource(articleID string) (string, error) {
+	return a.st.RSSArticleCollectSource(articleID)
+}
+func (a collectRSSBridgeAdapter) ArticleForSource(source, rawURL, title string) (string, error) {
+	return a.st.RSSArticleForCollectSource(source, rawURL, title)
+}
+func (a collectRSSBridgeAdapter) ArticleCollect(articleID string) (collectmod.CollectItemInput, string, error) {
+	return a.st.RSSArticleCollect(articleID)
+}
+func (a collectRSSBridgeAdapter) ArticleExcerptCollect(articleID, content string) (collectmod.CollectItemInput, error) {
+	return a.st.RSSArticleExcerptCollect(articleID, content)
+}
+func (a collectRSSBridgeAdapter) ClearLater(articleID string) error {
+	no := false
+	return a.st.SetRSSArticleFlags(articleID, nil, nil, &no)
+}
+
+type collectBlobChannelAdapter struct {
+	sync *syncer.Engine
+}
+
+func (a collectBlobChannelAdapter) OpenBlobStore(ctx context.Context) (collectmod.BlobStore, error) {
+	be, key, err := a.sync.BlobChannel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return collectSealedBlobStore{be: be, key: key}, nil
+}
+
+type collectSealedBlobStore struct {
+	be  syncer.Backend
+	key []byte
+}
+
+func (s collectSealedBlobStore) Head(ctx context.Context, key string) error {
+	_, err := s.be.Head(ctx, key)
+	return err
+}
+
+func (s collectSealedBlobStore) Get(ctx context.Context, key string) ([]byte, error) {
+	sealed, err := s.be.Get(ctx, key)
+	if errors.Is(err, syncer.ErrNotFound) {
+		return nil, collectmod.ErrBlobNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return syncer.Open(s.key, key, sealed)
+}
+
+func (s collectSealedBlobStore) Put(ctx context.Context, key string, plaintext []byte) error {
+	sealed, err := syncer.Seal(s.key, key, plaintext)
+	if err != nil {
+		return err
+	}
+	return s.be.Put(ctx, key, sealed, "application/octet-stream")
+}
+
+func (s collectSealedBlobStore) Delete(ctx context.Context, key string) error {
+	return s.be.Delete(ctx, key)
+}
+
+func (s collectSealedBlobStore) List(ctx context.Context, prefix string) ([]collectmod.BlobObject, error) {
+	objs, err := s.be.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]collectmod.BlobObject, len(objs))
+	for i, o := range objs {
+		out[i] = collectmod.BlobObject{Key: o.Key, LastModified: o.LastModified}
+	}
+	return out, nil
+}
+
+type collectAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a collectAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a collectAIAdapter) Stream(ctx context.Context, req collectmod.LLMRequest, onDelta func(string)) (collectmod.LLMResult, error) {
+	if a.svc == nil {
+		return collectmod.LLMResult{}, collectmod.ErrAINotConfigured
+	}
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		imgs := make([]ai.ImagePart, len(m.Images))
+		for j, img := range m.Images {
+			imgs[j] = ai.ImagePart{MediaType: img.MediaType, Base64Data: img.Base64Data}
+		}
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content, Images: imgs}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
+	if err != nil {
+		return collectmod.LLMResult{}, err
+	}
+	return collectmod.LLMResult{Text: res.Text, Model: res.Model}, nil
+}
+
+// ---------- Standalone assets module adapters ----------
+
+type assetsAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a assetsAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a assetsAIAdapter) Stream(ctx context.Context, req assetsmod.LLMRequest, onDelta func(string)) (assetsmod.LLMResult, error) {
+	if a.svc == nil {
+		return assetsmod.LLMResult{}, assetsmod.ErrAINotConfigured
+	}
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		imgs := make([]ai.ImagePart, len(m.Images))
+		for j, img := range m.Images {
+			imgs[j] = ai.ImagePart{MediaType: img.MediaType, Base64Data: img.Base64Data}
+		}
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content, Images: imgs}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
+	if err != nil {
+		return assetsmod.LLMResult{}, err
+	}
+	return assetsmod.LLMResult{Text: res.Text, Model: res.Model}, nil
+}
+
+type assetsCollectItemsAdapter struct {
+	st *store.Store
+}
+
+func (a assetsCollectItemsAdapter) GetCollectItem(id string) (*assetsmod.CollectItemRef, error) {
+	it, err := a.st.GetCollectItem(id)
+	if err != nil {
+		return nil, err
+	}
+	ref := &assetsmod.CollectItemRef{
+		ID:          it.ID,
+		Title:       it.Title,
+		URL:         it.URL,
+		Note:        it.Note,
+		SourceLabel: it.SourceLabel,
+		FileSHA256:  it.FileSHA256,
+	}
+	if it.File != nil {
+		ref.FileName = it.File.Name
+		ref.FileMIME = it.File.MIME
+	}
+	return ref, nil
+}
+
+// ---------- Standalone practice module adapters ----------
+
+type practiceAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a practiceAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a practiceAIAdapter) Stream(ctx context.Context, req practice.LLMRequest, onDelta func(string)) (practice.LLMResult, error) {
+	if a.svc == nil {
+		return practice.LLMResult{}, practice.ErrAINotConfigured
+	}
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
+	if err != nil {
+		return practice.LLMResult{}, err
+	}
+	return practice.LLMResult{Text: res.Text, Model: res.Model}, nil
+}
+
+type practiceNoteSinkAdapter struct {
+	sink *broker.NoteSinkAdapter
+}
+
+func (a practiceNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*practice.CreatedNote, error) {
+	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
+	if err != nil {
+		return nil, err
+	}
+	return &practice.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
+}
+
+type practiceScheduleAdapter struct {
+	m *practice.Module
+}
+
+func (a practiceScheduleAdapter) PlannerSummary(now time.Time) schedule.PracticeSummary {
+	s := a.m.PlannerSummary(now)
+	out := schedule.PracticeSummary{
+		CardsDue: s.CardsDue,
+		Problems: make([]schedule.PracticeProblemRef, len(s.Problems)),
+	}
+	for i, p := range s.Problems {
+		out.Problems[i] = schedule.PracticeProblemRef{Slug: p.Slug, Title: p.Title, Difficulty: p.Difficulty}
+	}
+	return out
+}
+
+type practiceCalendarAdapter struct {
+	m *practice.Module
+}
+
+func (a practiceCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, error) {
+	items, err := a.m.CalendarItems(from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]schedule.ExternalItem, len(items))
+	for i, it := range items {
+		out[i] = schedule.ExternalItem{
+			ScheduleEvent: schedule.ScheduleEvent{
+				ID:      it.ID,
+				Title:   it.Title,
+				AllDay:  it.AllDay,
+				StartAt: it.StartAt,
+				EndAt:   it.EndAt,
+				Repeat:  "none",
+			},
+			Source: it.Source,
+			Ref:    it.Ref,
+			Done:   it.Done,
+			Link:   it.Link,
+		}
+	}
+	return out, nil
+}
+
+func (a practiceCalendarAdapter) SetItemReminded(schedule.ExternalItem, time.Time) error { return nil }
+func (a practiceCalendarAdapter) ProjectName(string) string                              { return "" }
+
+// ---------- Standalone codelab module adapters ----------
+
+type codelabAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a codelabAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a codelabAIAdapter) Stream(ctx context.Context, req codelab.LLMRequest, onDelta func(string)) (codelab.LLMResult, error) {
+	if a.svc == nil {
+		return codelab.LLMResult{}, codelab.ErrAINotConfigured
+	}
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
+	if err != nil {
+		return codelab.LLMResult{}, err
+	}
+	return codelab.LLMResult{Text: res.Text, Model: res.Model}, nil
+}
+
+type codelabNoteSinkAdapter struct {
+	sink *broker.NoteSinkAdapter
+}
+
+func (a codelabNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*codelab.CreatedNote, error) {
+	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
+	if err != nil {
+		return nil, err
+	}
+	return &codelab.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
+}
+
+type codelabProjectSourceAdapter struct {
+	st *store.Store
+}
+
+func (a codelabProjectSourceAdapter) ListProjects() ([]codelab.ProjectRef, error) {
+	ps, err := a.st.ListProjects()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]codelab.ProjectRef, len(ps))
+	for i, p := range ps {
+		out[i] = codelab.ProjectRef{ID: p.ID, Name: p.Name, LocalDir: p.LocalDir}
+	}
+	return out, nil
+}
+
+func (a codelabProjectSourceAdapter) GetProject(id string) (*codelab.ProjectRef, error) {
+	p, err := a.st.GetProject(id)
+	if err != nil {
+		return nil, err
+	}
+	return &codelab.ProjectRef{ID: p.ID, Name: p.Name, LocalDir: p.LocalDir}, nil
+}
+
+// ---------- Standalone books module adapters ----------
+
+type booksAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a booksAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a booksAIAdapter) Stream(ctx context.Context, req booksmod.LLMRequest, onDelta func(string)) (booksmod.LLMResult, error) {
+	if a.svc == nil {
+		return booksmod.LLMResult{}, booksmod.ErrAINotConfigured
+	}
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
+	if err != nil {
+		return booksmod.LLMResult{}, err
+	}
+	return booksmod.LLMResult{Text: res.Text, Model: res.Model}, nil
+}
+
+type booksNoteSinkAdapter struct {
+	sink *broker.NoteSinkAdapter
+}
+
+func (a booksNoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*booksmod.CreatedNote, error) {
+	n, err := a.sink.CreateFromMarkdownWithID(id, parentID, title, md, overwrite, source)
+	if err != nil {
+		return nil, err
+	}
+	return &booksmod.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
+}
+
+type booksCollectItemsAdapter struct {
+	st *store.Store
+}
+
+func (a booksCollectItemsAdapter) GetCollectItem(id string) (*booksmod.CollectItemRef, error) {
+	it, err := a.st.GetCollectItem(id)
+	if err != nil {
+		return nil, err
+	}
+	ref := &booksmod.CollectItemRef{
+		ID:         it.ID,
+		Title:      it.Title,
+		FileSHA256: it.FileSHA256,
+	}
+	if it.File != nil {
+		ref.FileName = it.File.Name
+	}
+	return ref, nil
+}
+
+type booksChatStoreAdapter struct {
+	st *store.Store
+}
+
+func (a booksChatStoreAdapter) GetReadingChat(subject string) ([]booksmod.ChatTurn, error) {
+	turns, err := a.st.GetReadingChat(subject)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]booksmod.ChatTurn, len(turns))
+	for i, t := range turns {
+		out[i] = booksmod.ChatTurn{Role: t.Role, Content: t.Content, Quote: t.Quote}
+	}
+	return out, nil
+}
+
+func (a booksChatStoreAdapter) SaveReadingChat(subject string, turns []booksmod.ChatTurn) error {
+	in := make([]store.ReadingChatTurn, len(turns))
+	for i, t := range turns {
+		in[i] = store.ReadingChatTurn{Role: t.Role, Content: t.Content, Quote: t.Quote}
+	}
+	return a.st.SaveReadingChat(subject, in)
+}
+
+type booksBlobChannelAdapter struct {
+	sync *syncer.Engine
+	st   *store.Store
+}
+
+func (a booksBlobChannelAdapter) OpenBooksBlobStore(ctx context.Context) (booksmod.BlobStore, error) {
+	be, key, err := a.sync.ModuleBlobChannel(ctx, store.SyncModBooks)
+	if err != nil {
+		return nil, err
+	}
+	return booksSealedBlobStore{be: be, key: key, st: a.st}, nil
+}
+
+func (a booksBlobChannelAdapter) BooksChannelHint() string {
+	cfg, err := a.st.GetSyncSettings()
+	switch {
+	case err != nil:
+		return err.Error()
+	case cfg.Bucket == "" || cfg.Endpoint == "":
+		return "多端同步尚未配置"
+	case !cfg.Enabled:
+		return "多端同步未启用"
+	case !cfg.Modules.Enabled(store.SyncModBooks):
+		return "同步设置中未勾选「书架」"
+	}
+	return ""
+}
+
+type booksSealedBlobStore struct {
+	be  syncer.Backend
+	key []byte
+	st  *store.Store
+}
+
+func (s booksSealedBlobStore) Head(ctx context.Context, key string) error {
+	_, err := s.be.Head(ctx, key)
+	return err
+}
+
+func (s booksSealedBlobStore) Get(ctx context.Context, key string) ([]byte, error) {
+	sealed, err := s.be.Get(ctx, key)
+	if errors.Is(err, syncer.ErrNotFound) {
+		return nil, booksmod.ErrBlobNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return syncer.Open(s.key, key, sealed)
+}
+
+func (s booksSealedBlobStore) Put(ctx context.Context, key string, plaintext []byte) error {
+	sealed, err := syncer.Seal(s.key, key, plaintext)
+	if err != nil {
+		return err
+	}
+	return s.be.Put(ctx, key, sealed, "application/octet-stream")
+}
+
+func (s booksSealedBlobStore) Delete(ctx context.Context, key string) error {
+	return s.be.Delete(ctx, key)
+}
+
+func (s booksSealedBlobStore) List(ctx context.Context, prefix string) ([]booksmod.BlobObject, error) {
+	objs, err := s.be.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]booksmod.BlobObject, len(objs))
+	for i, o := range objs {
+		out[i] = booksmod.BlobObject{Key: o.Key, LastModified: o.LastModified}
+	}
+	return out, nil
+}
+
+func (s booksSealedBlobStore) Usage(ctx context.Context) (int64, int64) {
+	cfg, err := s.st.GetSyncSettings()
+	if err != nil {
+		return 0, 0
+	}
+	rep, err := syncer.ComputeUsage(ctx, s.be, cfg.QuotaMB)
+	if err != nil {
+		return 0, 0
+	}
+	return rep.TotalBytes, int64(cfg.QuotaMB) << 20
+}
+
+// ---------- Standalone rss module adapters ----------
+
+type rssAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a rssAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a rssAIAdapter) Stream(ctx context.Context, req rss.LLMRequest, onDelta func(string)) (rss.LLMResult, error) {
+	if a.svc == nil {
+		return rss.LLMResult{}, rss.ErrAINotConfigured
+	}
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
+	if err != nil {
+		return rss.LLMResult{}, err
+	}
+	return rss.LLMResult{Text: res.Text, Model: res.Model}, nil
+}
+
+func (a rssAIAdapter) ASRConfigured() bool {
+	return a.svc != nil && a.svc.ASRConfigured()
+}
+
+func (a rssAIAdapter) TranscribeFile(ctx context.Context, path, lang string) ([]rss.ASRSegment, string, error) {
+	if a.svc == nil {
+		return nil, "", rss.ErrASRNotConfigured
+	}
+	segs, outLang, err := a.svc.TranscribeFile(ctx, path, lang)
+	if err != nil {
+		if errors.Is(err, ai.ErrASRNotConfigured) {
+			return nil, "", rss.ErrASRNotConfigured
+		}
+		return nil, "", err
+	}
+	out := make([]rss.ASRSegment, len(segs))
+	for i, s := range segs {
+		out[i] = rss.ASRSegment{Start: s.Start, End: s.End, Text: s.Text}
+	}
+	return out, outLang, nil
+}
+
+type rssNoteSinkAdapter struct {
+	sink *broker.NoteSinkAdapter
+}
+
+func (a rssNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*rss.CreatedNote, error) {
+	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
+	if err != nil {
+		return nil, err
+	}
+	return &rss.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
+}
+
+type rssCollectItemsAdapter struct {
+	st *store.Store
+}
+
+func (a rssCollectItemsAdapter) GetCollectItem(id string) (*rss.CollectItemRef, error) {
+	it, err := a.st.GetCollectItem(id)
+	if err != nil {
+		return nil, err
+	}
+	ref := &rss.CollectItemRef{
+		ID:          it.ID,
+		Kind:        it.Kind,
+		Title:       it.Title,
+		URL:         it.URL,
+		SourceLabel: it.SourceLabel,
+		FileSHA256:  it.FileSHA256,
+		Meta:        it.Meta,
+	}
+	if it.File != nil {
+		ref.FileName = it.File.Name
+		ref.FileMIME = it.File.MIME
+	}
+	return ref, nil
+}
+
+type rssTokenVerifierAdapter struct {
+	st *store.Store
+}
+
+func (a rssTokenVerifierAdapter) VerifyAPIToken(rawToken, scope string) error {
+	_, err := a.st.VerifyAPIToken(rawToken, scope)
+	if errors.Is(err, store.ErrTokenScope) {
+		return rss.ErrTokenScope
+	}
+	return err
 }

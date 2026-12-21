@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { ChevronUp, Headphones, Loader2, Minus, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react'
 import { usePresence } from '../shell/motion'
-import { openArticle } from '../modules/rss/api'
-import { LISTEN_RATES, narrator, useNarrator } from '../modules/rss/listen/narrator'
+import { openArticle } from '@workbench-modules/rss/api'
+import { LISTEN_RATES, narrator, useNarrator } from '@workbench-modules/rss/listen/narrator'
 
 const COLLAPSED_KEY = 'dashbord_listen_dock_collapsed' // per device, like the podcast player's: not synced
 

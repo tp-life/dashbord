@@ -16,10 +16,10 @@ import {
   X,
 } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
-import { openArticle } from '../modules/rss/api'
+import { openArticle } from '@workbench-modules/rss/api'
 import { useViewLater } from '../shell/later'
 import { useVideoPlayer } from '../shell/video'
-import { TrackCollectButton } from '../modules/collect/Button'
+import { TrackCollectButton } from '@workbench-modules/collect/Button'
 
 interface DragPos {
   x: number

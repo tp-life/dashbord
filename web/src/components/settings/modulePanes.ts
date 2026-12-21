@@ -34,13 +34,13 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'collect',
     description: '快速收藏快捷键、书签小工具、工作台回顾，以及文件与快照图片的保存方式。浏览器扩展在「接入令牌」。',
     syncBadge: { label: '仅本机 · 不同步', tone: 'neutral' },
-    Pane: lazy(() => import('../../modules/collect/SettingsPane').then((m) => ({ default: m.CollectSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/collect/SettingsPane').then((m) => ({ default: m.CollectSettingsPane }))),
   },
   {
     id: 'rss',
     description: '刷新间隔、文章保留、排版，以及视频下载工具。推送源的接口与令牌在「接入令牌」。',
     syncBadge: { label: '随「阅读」同步 · yt-dlp 路径仅本机', tone: 'info' },
-    Pane: lazy(() => import('../../modules/rss/SettingsPane').then((m) => ({ default: m.RSSSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/rss/SettingsPane').then((m) => ({ default: m.RSSSettingsPane }))),
   },
   {
     id: 'hot',
@@ -52,13 +52,13 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'practice',
     description: '每日题目与卡片配额，以及本机 Go 运行环境。',
     syncBadge: { label: '配额随「学习」同步 · Go 路径仅本机', tone: 'info' },
-    Pane: lazy(() => import('../../modules/practice/SettingsPane').then((m) => ({ default: m.PracticeSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/practice/SettingsPane').then((m) => ({ default: m.PracticeSettingsPane }))),
   },
   {
     id: 'codelab',
     description: '调用图默认深度、架构地图提示与本机克隆目录。',
     syncBadge: { label: '随「源码阅读」同步 · 克隆目录仅本机', tone: 'info' },
-    Pane: lazy(() => import('../../modules/codelab/SettingsPane').then((m) => ({ default: m.CodelabSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/codelab/SettingsPane').then((m) => ({ default: m.CodelabSettingsPane }))),
   },
   {
     id: 'schedule',

@@ -3,7 +3,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, Pencil, Play, Search, Trash2 } from 'lucide-react'
 import { useLiveEvent } from '../live'
-import { collectApi, fmtDate, hostOf, itemTitle, KIND_META, openCollectItem, type CollectItem } from '../../modules/collect/api'
+import { collectApi, fmtDate, hostOf, itemTitle, KIND_META, openCollectItem, type CollectItem } from '@workbench-modules/collect/api'
 import { Floating } from '@workbench-modules/notes/rich'
 
 const COLLECT_HTML_RE = /^<div\s+data-collect="([A-Za-z0-9_-]{8,64})"\s*><\/div>$/

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeft, ExternalLink, FileText, Loader2, NotebookPen, Star } from 'lucide-react'
 import { useShell } from '../shell/context'
-import { articleTitle, rssApi, type ArticleDetail } from '../modules/rss/api'
-import { articleFragment } from '../modules/rss/articleHtml'
+import { articleTitle, rssApi, type ArticleDetail } from '@workbench-modules/rss/api'
+import { articleFragment } from '@workbench-modules/rss/articleHtml'
 import { goMobile } from './route'
 
 function ArticleBody({ html }: { html: string }) {

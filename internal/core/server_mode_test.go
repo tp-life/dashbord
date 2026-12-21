@@ -22,8 +22,8 @@ import (
 	"dashbord/internal/modules/deploy"
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
-	"dashbord/internal/modules/practice"
-	"dashbord/internal/modules/rss"
+	"github.com/tp-life/dashbord/modules/practice"
+	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/plugins"
 	"dashbord/internal/store"
 
@@ -265,11 +265,11 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		localMod,
 		projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: dir}),
-		practice.New(st, bus, nil, nil, dir),
+		practice.NewWithStore(st.PracticeStore(), nil, nil, nil, dir),
 		connector.NewManager(st, bus, proxyd.New()),
 		frpmod.New(st, runner, localMod, dir),
 		autostart.New(runner, dir),
-		rss.New(st),
+		rss.NewWithStore(st.RSSStore()),
 		plugins.New(st, filepath.Join(dir, "plugins")),
 	}
 	r := chi.NewRouter()

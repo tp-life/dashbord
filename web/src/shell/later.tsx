@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Bookmark } from 'lucide-react'
-import { rssApi, type Article } from '../modules/rss/api'
+import { rssApi, type Article } from '@workbench-modules/rss/api'
 import { useRegisterCommands, useShell, type CommandItem } from './context'
 import { useFeatures } from './features'
 import { useLiveEvent } from './live'

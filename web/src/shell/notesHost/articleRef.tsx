@@ -3,7 +3,7 @@ import type { Editor } from '@tiptap/react'
 import { FileText, Loader2, Quote, Search, Sparkles } from 'lucide-react'
 import { useShell } from '../context'
 import { Floating } from '@workbench-modules/notes/rich'
-import { articleTitle, quoteMarkdown, rssApi, type Article } from '../../modules/rss/api'
+import { articleTitle, quoteMarkdown, rssApi, type Article } from '@workbench-modules/rss/api'
 import { streamSSE } from '../../modules/ai/api'
 
 export type ArticleRefMode = 'quote' | 'full' | 'summary'

@@ -13,12 +13,18 @@ require (
 	github.com/mmcdole/gofeed v1.5.0
 	github.com/pkg/sftp v1.13.9
 	github.com/shirou/gopsutil/v4 v4.25.6
+	github.com/tp-life/dashbord/modules/assets v0.0.0
+	github.com/tp-life/dashbord/modules/books v0.0.0
+	github.com/tp-life/dashbord/modules/codelab v0.0.0
+	github.com/tp-life/dashbord/modules/collect v0.0.0
 	github.com/tp-life/dashbord/modules/devtools v0.0.0
 	github.com/tp-life/dashbord/modules/github v0.0.0
 	github.com/tp-life/dashbord/modules/hot v0.0.0
 	github.com/tp-life/dashbord/modules/market v0.0.0
 	github.com/tp-life/dashbord/modules/notes v0.0.0
+	github.com/tp-life/dashbord/modules/practice v0.0.0
 	github.com/tp-life/dashbord/modules/projects v0.0.0
+	github.com/tp-life/dashbord/modules/rss v0.0.0
 	github.com/tp-life/dashbord/modules/schedule v0.0.0
 	github.com/tp-life/dashbord/pkg/workbench v0.0.0
 	github.com/yuin/goldmark v1.8.7
@@ -80,12 +86,18 @@ require (
 )
 
 replace (
+	github.com/tp-life/dashbord/modules/assets => ./modules/assets
+	github.com/tp-life/dashbord/modules/books => ./modules/books
+	github.com/tp-life/dashbord/modules/codelab => ./modules/codelab
+	github.com/tp-life/dashbord/modules/collect => ./modules/collect
 	github.com/tp-life/dashbord/modules/devtools => ./modules/devtools
 	github.com/tp-life/dashbord/modules/github => ./modules/github
 	github.com/tp-life/dashbord/modules/hot => ./modules/hot
 	github.com/tp-life/dashbord/modules/market => ./modules/market
 	github.com/tp-life/dashbord/modules/notes => ./modules/notes
+	github.com/tp-life/dashbord/modules/practice => ./modules/practice
 	github.com/tp-life/dashbord/modules/projects => ./modules/projects
+	github.com/tp-life/dashbord/modules/rss => ./modules/rss
 	github.com/tp-life/dashbord/modules/schedule => ./modules/schedule
 	github.com/tp-life/dashbord/pkg/workbench => ./pkg/workbench
 )
