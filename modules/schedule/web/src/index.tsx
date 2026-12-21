@@ -4,6 +4,7 @@ import { ScheduleSettingsPane } from './SettingsPane'
 import { TodayFocusHomeWidget } from './TodayFocusWidget'
 import {
   bindScheduleContext,
+  configureScheduleLayout,
   dispatchScheduleLiveEvent,
   formatToastCall,
   openLink,
@@ -12,6 +13,7 @@ import {
   setSchedulePushAdapter,
   type ActivityItem,
   type ScheduleEnvOverrides,
+  type ScheduleLayoutOverrides,
   type SchedulePushAdapter,
 } from './runtime'
 import { canSnooze, SNOOZE_CHOICES, SnoozeButtons, snoozeReminder } from './snooze'
@@ -155,8 +157,10 @@ export {
   TodayFocusHomeWidget,
   ScheduleEnvProvider,
   bindScheduleContext,
+  configureScheduleLayout,
   dispatchScheduleLiveEvent,
   setSchedulePushAdapter,
   type ScheduleEnvOverrides,
+  type ScheduleLayoutOverrides,
   type SchedulePushAdapter,
 }

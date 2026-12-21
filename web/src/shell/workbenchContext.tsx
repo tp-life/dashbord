@@ -3,6 +3,7 @@ import { CalendarDays } from 'lucide-react'
 import type { CommandSpec, WorkbenchLiveEvent, WorkbenchModuleContext } from '@workbench/sdk'
 import {
   bindScheduleContext,
+  configureScheduleLayout,
   dispatchScheduleLiveEvent,
   ScheduleEnvProvider,
   setSchedulePushAdapter,
@@ -12,9 +13,14 @@ import { disablePush, enablePush, pushStatus, pushSupport, testPush } from '../m
 import { shellBroker } from './broker'
 import { useShell, type PanelSettingsTab } from './context'
 import { hostConfirm, hostOpenReactDrawer } from './hostUI'
+import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
 import { OPEN_REF_EVENT, openLink, useLive, useLiveEvent } from './live'
 
 const SCHEDULE_OPEN_REF_EVENT = 'workbench:schedule:open-ref'
+
+// The flagship shell portals module nav/footer/page into its own slots; without these the schedule
+// page falls back to the generic ModuleSidebarLayout, which renders off-screen here (blank page).
+configureScheduleLayout({ ShellLayout, SidebarNav, ModuleFooterSettings })
 
 /**
  * Bridges Dashbord's native shell (`useShell`, `useLive`, `shellBroker`, Web Push, and hash routing)

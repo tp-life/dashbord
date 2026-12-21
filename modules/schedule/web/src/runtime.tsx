@@ -1,10 +1,32 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronUp } from 'lucide-react'
 import type { RouteTarget, ToastActionButton, WorkbenchLiveEvent, WorkbenchModuleContext } from '@workbench/sdk'
-import { ModuleSidebarLayout, SidebarNav, type SidebarNavItem } from '@workbench/shell'
+import { ModuleSidebarLayout, SidebarNav as WbSidebarNav, type SidebarNavItem } from '@workbench/shell'
 
 export type NavItem<T extends string = string> = SidebarNavItem<T>
-export { SidebarNav }
+
+/**
+ * Host-provided layout chrome. A host with its own shell (flagship Dashbord portals module nav, footer
+ * and page content into fixed shell slots) must register its components here, otherwise the generic
+ * `ModuleSidebarLayout` renders outside that host's visible stage and the page looks empty.
+ */
+export interface ScheduleLayoutOverrides {
+  ShellLayout?: React.ComponentType<any>
+  SidebarNav?: React.ComponentType<any>
+  ModuleFooterSettings?: React.ComponentType<any>
+}
+
+let layoutOverrides: ScheduleLayoutOverrides = {}
+
+export function configureScheduleLayout(o: ScheduleLayoutOverrides) {
+  layoutOverrides = { ...layoutOverrides, ...o }
+}
+
+export function SidebarNav<T extends string = string>(props: { items: NavItem<T>[]; active: T; onSelect: (id: T) => void }) {
+  const Host = layoutOverrides.SidebarNav
+  if (Host) return <Host {...props} />
+  return <WbSidebarNav {...props} />
+}
 
 export type UiLink = RouteTarget
 
@@ -467,6 +489,14 @@ export function ShellLayout({
   footer?: ReactNode
   children: ReactNode
 }) {
+  const Host = layoutOverrides.ShellLayout
+  if (Host) {
+    return (
+      <Host actions={actions} nav={nav} footer={footer}>
+        {children}
+      </Host>
+    )
+  }
   return (
     <ModuleSidebarLayout actions={actions} nav={nav} footer={footer}>
       {children}
@@ -475,6 +505,26 @@ export function ShellLayout({
 }
 
 export function ModuleFooterSettings({
+  label,
+  title,
+  children,
+}: {
+  label: string
+  title: string
+  children: (close: () => void) => ReactNode
+}) {
+  const Host = layoutOverrides.ModuleFooterSettings
+  if (Host) {
+    return (
+      <Host label={label} title={title}>
+        {children}
+      </Host>
+    )
+  }
+  return <DefaultModuleFooterSettings label={label} title={title}>{children}</DefaultModuleFooterSettings>
+}
+
+function DefaultModuleFooterSettings({
   label,
   title,
   children,
