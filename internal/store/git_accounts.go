@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS git_accounts (
 	if err != nil {
 		return err
 	}
-	return s.ensureColumn("projects", "git_account_id", "TEXT NOT NULL DEFAULT ''")
+	return s.ensureColumn("projects_items", "git_account_id", "TEXT NOT NULL DEFAULT ''")
 }
 
 // NormalizeGitAccountInput validates and normalizes provider, base_url and default_protocol.
@@ -231,7 +231,7 @@ func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, er
 // DeleteGitAccount removes a Git account and unlinks any projects referencing it.
 func (s *Store) DeleteGitAccount(id string) error {
 	var affectedProjects []string
-	if rows, err := s.db.Query(`SELECT id FROM projects WHERE git_account_id=?`, id); err == nil {
+	if rows, err := s.db.Query(`SELECT id FROM projects_items WHERE git_account_id=?`, id); err == nil {
 		for rows.Next() {
 			var pid string
 			if rows.Scan(&pid) == nil {
@@ -247,7 +247,7 @@ func (s *Store) DeleteGitAccount(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	_, _ = s.db.Exec(`UPDATE projects SET git_account_id='' WHERE git_account_id=?`, id)
+	_, _ = s.db.Exec(`UPDATE projects_items SET git_account_id='' WHERE git_account_id=?`, id)
 	s.RecordSyncChange(SyncModPreferences, "git_account", id, true)
 	for _, pid := range affectedProjects {
 		s.RecordSyncChange(SyncModProjects, "project", pid, false)
@@ -293,7 +293,7 @@ func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
 
 // SyncDeleteGitAccount removes a Git account from sync without emitting to outbox.
 func (s *Store) SyncDeleteGitAccount(id string) error {
-	_, _ = s.db.Exec(`UPDATE projects SET git_account_id='' WHERE git_account_id=?`, id)
+	_, _ = s.db.Exec(`UPDATE projects_items SET git_account_id='' WHERE git_account_id=?`, id)
 	_, err := s.db.Exec(`DELETE FROM git_accounts WHERE id=?`, id)
 	return err
 }

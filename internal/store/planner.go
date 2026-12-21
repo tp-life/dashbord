@@ -539,7 +539,7 @@ func (s *Store) enrichGoalStats(goals []Goal, now time.Time) {
 	}
 
 	projStats := map[string][2]int{}
-	if rows, err := s.db.Query(`SELECT project_id, status FROM project_tasks`); err == nil {
+	if rows, err := s.db.Query(`SELECT project_id, status FROM projects_tasks`); err == nil {
 		for rows.Next() {
 			var pid, status string
 			if rows.Scan(&pid, &status) == nil {

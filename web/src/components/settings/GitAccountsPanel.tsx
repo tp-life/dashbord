@@ -13,7 +13,7 @@ import {
   type GitHubStatus,
   type GitProvider,
   type ManagedSSHKey,
-} from '../../modules/projects/api'
+} from '@workbench-modules/projects/api'
 
 const PROVIDER_META: Record<GitProvider, { label: string; placeholder: string; tokenHint: string }> = {
   github: {

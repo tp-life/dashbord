@@ -103,8 +103,25 @@ const excalidrawWorkerFiles = [
   ...readFileSync(join(EXCALIDRAW_DIST, "subset-worker.chunk.js"), "utf8").matchAll(/["']\.\/([\w.-]+\.js)["']/g),
 ].map((m) => m[1]);
 
+// Allow standalone modules outside web/ (e.g. ../modules/*/web/src, ../packages/*/src) to resolve
+// shared bare npm dependencies (@tiptap/*, @excalidraw/*, mermaid, marked, etc.) from web/node_modules.
+function resolveFromWebNodeModules(): Plugin {
+  const webRoot = resolve(__dirname);
+  const webEntry = resolve(__dirname, "src/main.tsx");
+  return {
+    name: "dashbord-resolve-external-module-deps",
+    async resolveId(source, importer, options) {
+      if (!importer || importer.startsWith(webRoot)) return null;
+      if (source.startsWith(".") || source.startsWith("/") || source.startsWith("\0") || source.startsWith("@workbench")) {
+        return null;
+      }
+      return this.resolve(source, webEntry, { ...options, skipSelf: true });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfjsAssets(), excalidrawAssets()],
+  plugins: [resolveFromWebNodeModules(), react(), tailwindcss(), pdfjsAssets(), excalidrawAssets()],
   resolve: {
     dedupe: ["react", "react-dom", "lucide-react"],
     alias: [
@@ -114,6 +131,10 @@ export default defineConfig({
       { find: "@workbench/shell", replacement: resolve(__dirname, "../packages/shell/src/index.tsx") },
       { find: /^@workbench-modules\/schedule\/(.+)$/, replacement: resolve(__dirname, "../modules/schedule/web/src/$1") },
       { find: "@workbench-modules/schedule", replacement: resolve(__dirname, "../modules/schedule/web/src/index.tsx") },
+      { find: /^@workbench-modules\/notes\/(.+)$/, replacement: resolve(__dirname, "../modules/notes/web/src/$1") },
+      { find: "@workbench-modules/notes", replacement: resolve(__dirname, "../modules/notes/web/src/index.tsx") },
+      { find: /^@workbench-modules\/projects\/(.+)$/, replacement: resolve(__dirname, "../modules/projects/web/src/$1") },
+      { find: "@workbench-modules/projects", replacement: resolve(__dirname, "../modules/projects/web/src/index.tsx") },
     ],
   },
   server: {

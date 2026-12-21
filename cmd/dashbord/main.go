@@ -45,9 +45,7 @@ import (
 	"dashbord/internal/modules/hot"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/market"
-	"dashbord/internal/modules/notes"
 	"dashbord/internal/modules/practice"
-	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/objstore"
@@ -59,6 +57,8 @@ import (
 	"dashbord/internal/warnings"
 	"dashbord/internal/workspace"
 
+	"github.com/tp-life/dashbord/modules/notes"
+	"github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/dashbord/modules/schedule"
 	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 )
@@ -233,6 +233,18 @@ func main() {
 		if ev.Link != nil {
 			link = &events.Link{Module: ev.Link.Module, Tab: ev.Link.Tab, Ref: ev.Link.Ref}
 		}
+		var data any = ev.Payload
+		if t, ok := ev.Payload.(wbevents.Task); ok {
+			var tl *events.Link
+			if t.Link != nil {
+				tl = &events.Link{Module: t.Link.Module, Tab: t.Link.Tab, Ref: t.Link.Ref}
+			}
+			data = events.Task{
+				ID: t.ID, Kind: t.Kind, Module: t.Module, Title: t.Title,
+				Status: t.Status, Stage: t.Stage, Message: t.Message,
+				Link: tl, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
+			}
+		}
 		bus.Publish(events.Event{
 			Type:     ev.Type,
 			Source:   ev.Source,
@@ -240,25 +252,52 @@ func main() {
 			Detail:   ev.Detail,
 			Severity: ev.Severity,
 			Link:     link,
+			Data:     data,
 			At:       ev.At,
 		})
 	})
 	scheduleMod := schedule.New(wbStore, wbBus, capBroker.Broker)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
 	pushMod := push.New(st, bus, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
-	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
-	notesMod.Events = bus
+	notesMod := notes.NewWithStore(st.NotesStore(), filepath.Join(cfg.DataDir, "notes-assets"))
+	notesMod.Events = wbBus
 	notesMod.Calendar = noteCalendar{cal: capBroker.ScheduleCalendarFor("notes", func() *time.Location { return scheduleMod.Loc })}
 	warnAdapter := capBroker.WarningSourceFor("notes")
 	notesMod.Warnings = warnAdapter
 	notesMod.OnPurged = func(noteID string) { warnAdapter.DetachNote(noteID, true) }
-	notesMod.RegisterCapabilities(capBroker)
+	notesMod.ObjectStoreFactory = func(cfg notes.ObjectStoreConfig) (notes.ObjectStoreClient, error) {
+		return objstore.New(objstore.Config{
+			Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
+			AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey,
+			PathStyle: cfg.PathStyle, PublicACL: cfg.PublicACL, PublicBase: cfg.PublicBase,
+		})
+	}
+	notesMod.AssetSourceBridge = notesAssetSourceBridge{st: st}
+	notesMod.HostLookup = func(hostID string) (string, error) {
+		h, err := st.GetHost(hostID)
+		if err != nil {
+			return "", err
+		}
+		return h.Name, nil
+	}
+	notesMod.HostDial = func(ctx context.Context, hostID string) (notes.RemoteWriter, error) {
+		h, err := st.GetHost(hostID)
+		if err != nil {
+			return nil, err
+		}
+		c, err := sshkit.DialContext(ctx, h, 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return notesSSHWriter{c}, nil
+	}
+	notesMod.RegisterCapabilities(capBroker.Broker)
 	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
 	notesMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 
 	aiSvc := ai.New(st)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
-	notesMod.AI = aiSvc
+	notesMod.AI = notesAIAdapter{svc: aiSvc}
 	scheduleMod.AI = scheduleAIAdapter{svc: aiSvc}
 	scheduleMod.NoteDecryptor = func(noteID string, lock *schedule.NoteLockPayload, password string) (string, error) {
 		if lock == nil {
@@ -363,11 +402,19 @@ func main() {
 		}
 	})
 
-	projectsMod := projects.New(st)
-	projectsMod.Events = bus
-	projectsMod.AI = aiSvc
+	projectsMod := projects.NewWithStore(st.ProjectsStore())
+	projectsMod.Events = wbBus
+	projectsMod.AI = projectsAIAdapter{svc: aiSvc}
+	projectsMod.NoteTree = projectsNoteTreeAdapter{st: notesMod.Store()}
 	projectsMod.ProxyResolver = integSet.ProxyResolver
-	projectsMod.RegisterCapabilities(capBroker)
+	projectsMod.RegisterCapabilities(capBroker.Broker)
+	bus.Tap(func(ev events.Event) {
+		if ev.Type == events.TypePreferencesChanged {
+			if ps, err := st.GetPanelSettings(false); err == nil {
+				projectsMod.SetRepoRefreshMinutes(ps.RepoRefreshMinutes)
+			}
+		}
+	})
 	projDetect := capBroker.DetectProjectFor("projects")
 	projectsMod.Detect = projDetect.DetectDir
 	projectsMod.DetectPath = func(p string) (projects.LocalDetectInfo, error) {
@@ -415,7 +462,7 @@ func main() {
 
 	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.
 	scheduleMod.External = schedule.Sources{
-		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsMod.CalendarSource()},
+		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsCalendarAdapter{src: projectsMod.CalendarSource()}},
 		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketMod.CalendarSource()},
 		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceMod.CalendarSource()},
 		pluginsMod.CalendarSource(),
@@ -456,11 +503,11 @@ func main() {
 	hub.Start()
 
 	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
-	notesAdapter := syncadapters.NewNotesAdapter(st)
+	notesAdapter := notes.NewNotesAdapter(notesMod.Store())
 	notesAdapter.OnNotePurged = func(noteID string) { warnAdapter.DetachNote(noteID, false) }
 	syncMod.Register(notesAdapter)
 	syncMod.Register(scheduleMod.SyncAdapter())
-	syncMod.Register(syncadapters.NewProjectsAdapter(st))
+	syncMod.Register(projectsMod.SyncAdapter())
 	syncMod.Register(syncadapters.NewRSSAdapter(st))
 	syncMod.Register(syncadapters.NewMarketAdapter(st))
 	syncMod.Register(syncadapters.NewHostsAdapter(st))
@@ -677,6 +724,210 @@ func newCapabilities(cfg *config.Config) *features.Capabilities {
 		return features.CapAvailable, ""
 	})
 	return caps
+}
+
+// projectsAIAdapter adapts flagship internal/ai.Service to standalone projects.LLMStreamer.
+type projectsAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a projectsAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a projectsAIAdapter) Stream(ctx context.Context, req projects.LLMRequest, onDelta func(string)) (projects.LLMResult, error) {
+	msgs := make([]ai.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{
+		System:    req.System,
+		Messages:  msgs,
+		MaxTokens: req.MaxTokens,
+	}, onDelta)
+	if err != nil {
+		return projects.LLMResult{}, err
+	}
+	return projects.LLMResult{Text: res.Text, Model: res.Model}, nil
+}
+
+// projectsNoteTreeAdapter links standalone modules/projects to standalone modules/notes without
+// coupling either module package to the other.
+type projectsNoteTreeAdapter struct {
+	st *notes.Store
+}
+
+func (a projectsNoteTreeAdapter) GetNote(id string) (*projects.NoteSummaryItem, error) {
+	n, err := a.st.GetNote(id)
+	if err != nil || n == nil || n.DeletedAt != nil {
+		return nil, err
+	}
+	return &projects.NoteSummaryItem{
+		ID: n.ID, ParentID: n.ParentID, Title: n.Title, Icon: n.Icon,
+		Pinned: n.Pinned, SortOrder: n.SortOrder, Locked: n.Locked,
+		Excerpt: n.Excerpt, UpdatedAt: n.UpdatedAt,
+	}, nil
+}
+
+func (a projectsNoteTreeAdapter) ListNotes() ([]projects.NoteSummaryItem, error) {
+	list, err := a.st.ListNotes("")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]projects.NoteSummaryItem, 0, len(list))
+	for _, n := range list {
+		if n.DeletedAt != nil {
+			continue
+		}
+		out = append(out, projects.NoteSummaryItem{
+			ID: n.ID, ParentID: n.ParentID, Title: n.Title, Icon: n.Icon,
+			Pinned: n.Pinned, SortOrder: n.SortOrder, Locked: n.Locked,
+			Excerpt: n.Excerpt, UpdatedAt: n.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+// projectsCalendarAdapter bridges standalone projects.Calendar onto standalone schedule.ExternalSource.
+type projectsCalendarAdapter struct {
+	src *projects.Calendar
+}
+
+func (a projectsCalendarAdapter) ProjectName(id string) string {
+	return a.src.ProjectName(id)
+}
+
+func (a projectsCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, error) {
+	items, err := a.src.CalendarItems(from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]schedule.ExternalItem, 0, len(items))
+	for _, it := range items {
+		out = append(out, schedule.ExternalItem{
+			ScheduleEvent: schedule.ScheduleEvent{
+				ID: it.ID, Title: it.Title, Description: it.Description,
+				StartAt: it.StartAt, EndAt: it.EndAt, AllDay: it.AllDay,
+				RemindMinutes: it.RemindMinutes, Repeat: schedule.RepeatNone,
+				ProjectID: it.ProjectID, RemindedAt: it.RemindedAt,
+			},
+			Source:      it.Source,
+			Ref:         it.Ref,
+			ProjectName: it.ProjectName,
+			Done:        it.Done,
+			Link:        &wbevents.Link{Module: "projects", Tab: it.Tab, Ref: it.LinkRef},
+		})
+	}
+	return out, nil
+}
+
+func (a projectsCalendarAdapter) SetItemReminded(it schedule.ExternalItem, occ time.Time) error {
+	return a.src.SetItemReminded(it.Source, it.Ref, occ)
+}
+
+// notesAIAdapter adapts flagship internal/ai.Service to standalone notes.DiagramLLM.
+type notesAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a notesAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a notesAIAdapter) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, string, error) {
+	res, err := a.svc.Stream(ctx, ai.Request{
+		System:    systemPrompt,
+		Messages:  []ai.Message{{Role: "user", Content: userPrompt}},
+		MaxTokens: 4096,
+	}, nil)
+	if err != nil {
+		return "", "", err
+	}
+	return res.Text, res.Model, nil
+}
+
+type notesSSHWriter struct{ c *sshkit.Client }
+
+func (w notesSSHWriter) WriteFile(ctx context.Context, p string, data []byte, mode uint32) (string, error) {
+	return w.c.WriteFile(ctx, p, data, os.FileMode(mode))
+}
+func (w notesSSHWriter) Close() error { return w.c.Close() }
+
+type notesAssetSourceBridge struct{ st *store.Store }
+
+func (b notesAssetSourceBridge) GetSource(id string) (*notes.AssetSourceInfo, error) {
+	src, err := b.st.GetAssetSource(id, true)
+	if err != nil {
+		return nil, err
+	}
+	return &notes.AssetSourceInfo{
+		ID:           src.ID,
+		Name:         src.Name,
+		Kind:         src.Kind,
+		ReadOnly:     src.ReadOnly,
+		UploadPrefix: src.UploadPrefix,
+		Config: notes.ObjectStoreConfig{
+			Endpoint:   src.Endpoint,
+			Region:     src.Region,
+			Bucket:     src.Bucket,
+			AccessKey:  src.AccessKey,
+			SecretKey:  src.SecretKey,
+			PathStyle:  src.PathStyle,
+			PublicACL:  src.PublicACL,
+			PublicBase: src.PublicBase,
+		},
+	}, nil
+}
+
+func (b notesAssetSourceBridge) ResolveKey(src *notes.AssetSourceInfo, customPrefix, fileName string, now time.Time) (string, error) {
+	raw, err := b.st.GetAssetSource(src.ID, false)
+	if err != nil {
+		return "", err
+	}
+	tpl := strings.TrimSpace(customPrefix)
+	if tpl == "" {
+		tpl = strings.TrimSpace(raw.UploadPrefix)
+	}
+	if tpl == "" {
+		tpl = "notes/{yyyy}/{mm}/"
+	}
+	expanded := strings.NewReplacer(
+		"{yyyy}", now.Format("2006"),
+		"{mm}", now.Format("01"),
+		"{dd}", now.Format("02"),
+	).Replace(tpl)
+	expanded = strings.Trim(expanded, "/")
+	if expanded != "" {
+		expanded += "/"
+	}
+	key := store.NormalizeAssetObjectKey(expanded + fileName)
+	if !raw.AllowsKey(key) {
+		return "", fmt.Errorf("上传路径 %q 不在素材源「%s」的前缀白名单内，请调整笔记图床路径前缀", key, raw.Name)
+	}
+	return key, nil
+}
+
+func (b notesAssetSourceBridge) RegisterUpload(rec notes.AssetUploadRecord) {
+	metaStatus := store.AssetMetaReady
+	if rec.Kind == store.AssetKindImage && (rec.Width <= 0 || rec.Height <= 0) {
+		metaStatus = store.AssetMetaPending
+	}
+	_, _, _ = b.st.UpsertAsset(store.Asset{
+		SourceID:    rec.SourceID,
+		ObjectKey:   rec.ObjectKey,
+		Kind:        rec.Kind,
+		Title:       rec.Title,
+		Filename:    rec.Filename,
+		MimeType:    rec.MimeType,
+		SizeBytes:   rec.SizeBytes,
+		SHA256:      rec.SHA256,
+		Width:       rec.Width,
+		Height:      rec.Height,
+		AspectRatio: store.ClassifyAspectRatio(rec.Width, rec.Height),
+		LicenseType: store.AssetLicenseOwned,
+		Origin:      "notes",
+		MetaStatus:  metaStatus,
+	}, nil)
 }
 
 // scheduleAIAdapter adapts flagship internal/ai.Service to standalone schedule.PlannerLLM.

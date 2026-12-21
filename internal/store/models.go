@@ -154,78 +154,8 @@ type HostInput struct {
 	ViaProxy          bool   `json:"via_proxy"`
 }
 
-type DockerConfig struct {
-	DeployMode    string   `json:"deploy_mode"`    // image | dockerfile | compose
-	Image         string   `json:"image"`          // Registry image (image mode) or custom tag
-	Dockerfile    string   `json:"dockerfile"`     // Relative path to Dockerfile (default: "Dockerfile")
-	ComposeFile   string   `json:"compose_file"`   // Relative path to compose file (default: "docker-compose.yml")
-	ContainerName string   `json:"container_name"` // Defaults to ServiceName
-	Ports         []string `json:"ports"`          // e.g. ["127.0.0.1:8080:8080"]
-	Volumes       []string `json:"volumes"`        // e.g. ["./data:/app/data"]
-	Network       string   `json:"network"`        // e.g. "", "host", "bridge", or custom network
-	RestartPolicy string   `json:"restart_policy"` // unless-stopped | always | on-failure | no
-	Command       string   `json:"command"`        // Optional container command override
-	ExtraArgs     string   `json:"extra_args"`     // Optional extra docker run flags
-	PullAlways    bool     `json:"pull_always"`    // Pull latest base/image before start
-	BuildArgs     []EnvVar `json:"build_args"`     // Optional --build-arg KEY=VAL
-}
-
-type ArtifactMapping struct {
-	Source     string `json:"source"`     // Relative to project local_dir OR absolute cross-folder path
-	Target     string `json:"target"`     // Relative destination inside remote release dir (e.g. "server", ".", "public")
-	Executable bool   `json:"executable"` // chmod +x on file
-}
-
-const (
-	SharedModeSeedOnce        = "seed_once"        // Upload on first deploy to shared/<path>, skip packing & preserve remote thereafter
-	SharedModeProtectedConfig = "protected_config" // Upload on first deploy to shared/<path>, keep remote by default, opt-in overwrite on deploy
-)
-
-type SharedPathRule struct {
-	Path string `json:"path"` // Relative path inside release dir, e.g. "uploads", "data/app.db", "config.yaml"
-	Mode string `json:"mode"` // seed_once | protected_config
-}
-
-type Project struct {
-	ID                  string            `json:"id"`
-	Name                string            `json:"name"`
-	Slug                string            `json:"slug"`
-	ServiceType         string            `json:"service_type"` // binary | frontend | script | docker | legacy
-	Description         string            `json:"description"`
-	LocalDir            string            `json:"local_dir"`
-	BuildCommand        string            `json:"build_command"`
-	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
-	IgnorePatterns      []string          `json:"ignore_patterns"`
-	SharedPaths         []SharedPathRule  `json:"shared_paths"`
-	DefaultRemoteDir    string            `json:"default_remote_dir"`
-	DefaultExecStart    string            `json:"default_exec_start"`
-	PostExtractCmd      string            `json:"post_extract_cmd"`
-	KeepReleases        int               `json:"keep_releases"`
-	DefaultEnvVars      []EnvVar          `json:"default_env_vars"`
-	DefaultDockerConfig DockerConfig      `json:"default_docker_config"`
-	CreatedAt           time.Time         `json:"created_at"`
-	UpdatedAt           time.Time         `json:"updated_at"`
-
-	// Project-hub metadata (项目 module). The deploy module's full-replace UpdateProject leaves
-	// these alone; they are written through UpdateProjectMeta / SetProjectGit.
-	Kind          string        `json:"kind"` // deploy | code (code: managed as a repository only, no deploy config yet)
-	RepoRemote    string        `json:"repo_remote"`
-	GithubRepo    string        `json:"github_repo"` // owner/name
-	DefaultBranch string        `json:"default_branch"`
-	GitAccountID  string        `json:"git_account_id"`
-	Tags          []string      `json:"tags"`
-	NoteID        string        `json:"note_id"`
-	Archived      bool          `json:"archived"`
-	Pinned        bool          `json:"pinned"`
-	Links         []ProjectLink `json:"links"`
-	Git           *GitSnapshot  `json:"git,omitempty"`
-}
-
-// ProjectLink is a quick-access external link attached to a project (docs, staging, prototype, monitor, etc.).
-type ProjectLink struct {
-	Label string `json:"label"`
-	URL   string `json:"url"`
-}
+// Project, DockerConfig, ArtifactMapping, SharedPathRule, ProjectLink, and EnvVar are aliased
+// from standalone modules/projects in projects_compat.go.
 
 type Artifact struct {
 	ID         string            `json:"id"`
@@ -241,11 +171,6 @@ type Artifact struct {
 	Notes      string            `json:"notes"`
 	Pinned     bool              `json:"pinned"`
 	CreatedAt  time.Time         `json:"created_at"`
-}
-
-type EnvVar struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
 }
 
 type ConfigFile struct {

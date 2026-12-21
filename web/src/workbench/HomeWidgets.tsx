@@ -4,7 +4,7 @@ import { api } from '../api'
 import { useShell } from '../shell/context'
 import { openLink, useLiveEvent } from '../shell/live'
 import { ENTER_Y, useEnterOnChange } from '../shell/motion'
-import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '../modules/projects/api'
+import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '@workbench-modules/projects/api'
 import {
   openOccurrence,
   scheduleApi,
@@ -21,14 +21,14 @@ import {
 import { fmtDay, fmtTime } from '@workbench-modules/schedule/dates'
 import { QuickAdd } from '@workbench-modules/schedule/QuickAdd'
 import { OccurrenceRow, ProjectChip } from '@workbench-modules/schedule/views'
-import { notesApi, noteTitle, type Note } from '../modules/notes/api'
-import { QuickNote } from '../modules/notes/QuickNote'
+import { notesApi, noteTitle, type Note } from '@workbench-modules/notes/api'
+import { QuickNote } from '@workbench-modules/notes/QuickNote'
 import { fmtAgo } from './shared'
 import { articleTitle, rssApi, type Article } from '../modules/rss/api'
 import { startPolling } from '../hooks/usePolling'
 
 // Dialogs only open on click: keep them out of the entry bundle.
-const TaskDialog = lazy(() => import('../modules/projects/PlanDialogs').then((m) => ({ default: m.TaskDialog })))
+const TaskDialog = lazy(() => import('@workbench-modules/projects/PlanDialogs').then((m) => ({ default: m.TaskDialog })))
 const EventDialog = lazy(() => import('@workbench-modules/schedule/EventDialog').then((m) => ({ default: m.EventDialog })))
 const TodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
 const PromoteTodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDialog').then((m) => ({ default: m.PromoteTodoDialog })))

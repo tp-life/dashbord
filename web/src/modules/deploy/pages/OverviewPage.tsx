@@ -4,7 +4,7 @@ import { useShell } from '../../../shell/context'
 import { openDeployHost, useLive } from '../../../shell/live'
 import { AlertsBar } from '../../../workbench/HomeModule'
 import { useModuleLabel } from '../../../workbench/shared'
-import { DevOverviewSection } from '../../projects/DevOverviewSection'
+import { DevOverviewSection } from '@workbench-modules/projects/DevOverviewSection'
 import {
   Activity,
   AlertTriangle,

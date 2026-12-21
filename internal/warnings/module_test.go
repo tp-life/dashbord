@@ -11,9 +11,9 @@ import (
 
 	"dashbord/internal/crypto"
 	"dashbord/internal/events"
-	"dashbord/internal/modules/notes"
 	"dashbord/internal/store"
 	"dashbord/internal/warnings"
+	"github.com/tp-life/dashbord/modules/notes"
 
 	"github.com/go-chi/chi/v5"
 )

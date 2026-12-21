@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { CalendarDays, FilePlus2, FileText, Loader2, Lock, Search } from 'lucide-react'
 import { Dialog } from '../../ui/forms'
 import { useShell } from '../../shell/context'
-import { isLockedError, notesApi, unlockToken, type Note } from '../notes/api'
+import { isLockedError, notesApi, unlockToken, type Note } from '@workbench-modules/notes/api'
 
 const LAST_KEY = 'dashbord_rss_last_note'
 

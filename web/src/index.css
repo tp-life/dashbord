@@ -2,6 +2,8 @@
 @source "../../packages/ui/src";
 @source "../../packages/shell/src";
 @source "../../modules/schedule/web/src";
+@source "../../modules/notes/web/src";
+@source "../../modules/projects/web/src";
 @import "@xterm/xterm/css/xterm.css";
 
 /*

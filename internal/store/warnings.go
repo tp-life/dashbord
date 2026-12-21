@@ -257,7 +257,7 @@ func (s *Store) hydrateWarning(w *Warning, now time.Time) {
 	ReplayWarningState(w, evs, now)
 	if w.SourceNoteID != "" {
 		var exists int
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NULL`, w.SourceNoteID).Scan(&exists)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM notes_pages WHERE id=? AND deleted_at IS NULL`, w.SourceNoteID).Scan(&exists)
 		w.SourceNoteDeleted = exists == 0
 	}
 }

@@ -1,4 +1,4 @@
-import { lowlight } from '../modules/notes/highlight'
+import { lowlight } from '@workbench-modules/notes/highlight'
 
 /** What an identifier is, when the code analysis knows it. */
 export type TokenKind = 'func' | 'type' | 'field' | 'var' | 'const' | 'pkg'

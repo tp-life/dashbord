@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/modules/notes"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
+	"github.com/tp-life/dashbord/modules/notes"
 )
 
 // Two devices append flash notes to the same day offline: the deterministic daily note and folder
@@ -21,8 +21,8 @@ func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
-	nmA := notes.New(devA.st, filepath.Join(t.TempDir(), "notesA"))
-	nmB := notes.New(devB.st, filepath.Join(t.TempDir(), "notesB"))
+	nmA := notes.NewWithStore(devA.st.NotesStore(), filepath.Join(t.TempDir(), "notesA"))
+	nmB := notes.NewWithStore(devB.st.NotesStore(), filepath.Join(t.TempDir(), "notesB"))
 
 	nsB, _ := devB.st.GetNotesSettings()
 	nsB.ImageStore = store.ImageStore{Type: store.ImageStoreS3, Bucket: "b-images", Endpoint: "https://img.b.example", SecretKey: "b-secret"}

@@ -1784,7 +1784,7 @@ func (s *Store) ReferencedCollectBlobs() map[string]bool {
 		out[sha] = true
 	}
 	s.collectItemInlineBlobRefs(out)
-	if rows, err := s.db.Query(`SELECT content FROM notes WHERE content LIKE '%/api/collect/blobs/%'`); err == nil {
+	if rows, err := s.db.Query(`SELECT content FROM notes_pages WHERE content LIKE '%/api/collect/blobs/%'`); err == nil {
 		for rows.Next() {
 			var c string
 			if rows.Scan(&c) == nil {
@@ -1866,7 +1866,7 @@ func (s *Store) DeleteCollectBlobRow(sha string) error {
 // ListCollectNoteLinks returns the notes linked to an item, with titles of the notes that exist.
 func (s *Store) ListCollectNoteLinks(itemID string) ([]CollectNoteLink, error) {
 	rows, err := s.db.Query(`SELECT l.item_id, l.note_id, l.kind, l.created_at, COALESCE(n.title, '')
-		FROM collect_note_links l LEFT JOIN notes n ON n.id=l.note_id AND n.deleted_at IS NULL
+		FROM collect_note_links l LEFT JOIN notes_pages n ON n.id=l.note_id AND n.deleted_at IS NULL
 		WHERE l.item_id=? ORDER BY l.created_at ASC`, itemID)
 	if err != nil {
 		return nil, err
@@ -1919,7 +1919,7 @@ func (s *Store) RebuildCollectNoteEmbeds(noteID, content string) {
 // RebuildAllCollectNoteEmbeds rebuilds the embed index from every unlocked note.
 func (s *Store) RebuildAllCollectNoteEmbeds() {
 	_, _ = s.db.Exec(`DELETE FROM collect_note_links WHERE kind=?`, CollectLinkEmbed)
-	rows, err := s.db.Query(`SELECT id, content FROM notes WHERE deleted_at IS NULL AND lock_iter=0 AND content LIKE '%data-collect=%'`)
+	rows, err := s.db.Query(`SELECT id, content FROM notes_pages WHERE deleted_at IS NULL AND lock_iter=0 AND content LIKE '%data-collect=%'`)
 	if err != nil {
 		return
 	}

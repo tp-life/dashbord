@@ -35,7 +35,9 @@ import type { AuthStatus, Host } from './types'
 import { PluginPages, PluginRuntimeBridge, RightDockHost } from './plugins/PluginHost'
 import { BuiltinSlotBridge } from './shell/builtinSlots'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
-import { ProjectsCapabilityHost } from './modules/projects/ProjectsCapabilityHost'
+import './shell/notesHost'
+import './shell/projectsHost'
+import { ProjectsCapabilityHost } from './shell/projectsHost/ProjectsCapabilityHost'
 import { pagePlugins, usePlugins } from './plugins/store'
 import type { TermSession } from './components/TerminalDock'
 import { startPolling } from './hooks/usePolling'
@@ -51,10 +53,10 @@ const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((
  */
 type ModulePage = React.ComponentType<{ active: boolean }>
 const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePage>>> = {
-  projects: lazy(() => import('./modules/projects/ProjectsModule').then((m) => ({ default: m.ProjectsModule }))),
+  projects: lazy(() => import('@workbench-modules/projects/ProjectsModule').then((m) => ({ default: m.ProjectsModule }))),
   network: lazy(() => import('./modules/tailscale/TailscaleModule').then((m) => ({ default: m.TailscaleModule }))),
   schedule: lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleModule }))),
-  notes: lazy(() => import('./modules/notes/NotesModule').then((m) => ({ default: m.NotesModule }))),
+  notes: lazy(() => import('@workbench-modules/notes/NotesModule').then((m) => ({ default: m.NotesModule }))),
   collect: lazy(() => import('./modules/collect/CollectModule').then((m) => ({ default: m.CollectModule }))),
   assets: lazy(() => import('./modules/assets/AssetsModule').then((m) => ({ default: m.AssetsModule }))),
   rss: lazy(() => import('./modules/rss/RSSModule').then((m) => ({ default: m.RSSModule }))),

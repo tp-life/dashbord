@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Loader2, Lock } from 'lucide-react'
 import { useShell } from '../shell/context'
-import { notesApi, noteTitle, type Note, type NotePatch } from '../modules/notes/api'
-import { Backlinks } from '../modules/notes/noteLink'
+import { notesApi, noteTitle, type Note, type NotePatch } from '@workbench-modules/notes/api'
+import { Backlinks } from '@workbench-modules/notes/noteLink'
 import { enqueue, flush as flushOutbox, onOutboxResult, pendingNoteEdit, setNoteBase, useOutbox } from './outbox'
 import { goMobile } from './route'
 
-const BlockEditor = lazy(() => import('../modules/notes/BlockEditor'))
+const BlockEditor = lazy(() => import('@workbench-modules/notes/BlockEditor'))
 
 /** Edits are stored on the device at once and sent after this much quiet. */
 const SAVE_DELAY = 800

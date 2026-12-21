@@ -106,8 +106,13 @@ func (s *Store) WorkbenchStore() (*wbstore.Store, error) {
 		wbstore.WithCacheDB(s.cacheDB),
 		wbstore.WithSkipKernelUserVersion(),
 		wbstore.WithBeforeMigrate(func(moduleID string, db *sql.DB) error {
-			if moduleID == "schedule" {
+			switch moduleID {
+			case "schedule":
 				return MigrateScheduleTablesV25(db)
+			case "notes":
+				return MigrateNotesTablesV26(db)
+			case "projects":
+				return MigrateProjectsTablesV27(db)
 			}
 			return nil
 		}),

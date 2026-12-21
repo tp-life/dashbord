@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"dashbord/internal/crypto"
-	"dashbord/internal/events"
-	"dashbord/internal/modules/notes"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
+	"github.com/tp-life/dashbord/modules/notes"
+	wbevents "github.com/tp-life/dashbord/pkg/workbench/events"
 
 	"github.com/go-chi/chi/v5"
 	modschedule "github.com/tp-life/dashbord/modules/schedule"
@@ -726,8 +726,8 @@ func TestMarketOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 
 func mountNotesHandler(t *testing.T, st *store.Store) http.Handler {
 	t.Helper()
-	m := notes.New(st, t.TempDir())
-	m.Events = events.New()
+	m := notes.NewWithStore(st.NotesStore(), t.TempDir())
+	m.Events = wbevents.New()
 	r := chi.NewRouter()
 	r.Route("/api", func(r chi.Router) { m.Mount(r) })
 	return r

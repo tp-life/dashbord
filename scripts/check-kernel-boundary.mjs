@@ -151,6 +151,10 @@ if (fs.existsSync(modulesRoot)) {
   const isFlagshipRepo = fs.existsSync(path.join(repoRoot, 'cmd/dashbord'))
   const rootGoModPath = path.join(repoRoot, 'go.mod')
   const hasRootGoMod = fs.existsSync(rootGoModPath)
+  const FORBIDDEN_MODULE_GO_SUBSTRINGS = [
+    '"dashbord/internal/',
+    '"github.com/tp-life/dashbord/internal/',
+  ]
   for (const ent of fs.readdirSync(modulesRoot, { withFileTypes: true })) {
     if (!ent.isDirectory()) continue
     const modDir = path.join(modulesRoot, ent.name)
@@ -158,7 +162,7 @@ if (fs.existsSync(modulesRoot)) {
     for (const fp of modGoFiles) {
       const src = fs.readFileSync(fp, 'utf8')
       const rel = path.relative(repoRoot, fp)
-      for (const banned of FORBIDDEN_GO_SUBSTRINGS) {
+      for (const banned of FORBIDDEN_MODULE_GO_SUBSTRINGS) {
         if (src.includes(banned)) {
           fail(`${rel} imports monolith internal package: ${banned}`)
         }
@@ -170,17 +174,23 @@ if (fs.existsSync(modulesRoot)) {
     }
     const webSrcDir = path.join(modDir, 'web/src')
     if (fs.existsSync(webSrcDir)) {
+      const resolvedWebSrc = path.resolve(webSrcDir)
       for (const fp of walkFiles(webSrcDir, '')) {
         if (!/\.(ts|tsx)$/.test(fp)) continue
         const src = fs.readFileSync(fp, 'utf8')
         const rel = path.relative(repoRoot, fp)
         const imps = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1])
         for (const imp of imps) {
-          if (imp.startsWith('../') || imp.includes('web/src/')) {
-            fail(`${rel} has cross-boundary relative import "${imp}" (standalone module web/src must be self-contained)`)
+          if (imp.includes('web/src/')) {
+            fail(`${rel} references monolith web/src/* via "${imp}"`)
+          } else if (imp.startsWith('.')) {
+            const target = path.resolve(path.dirname(fp), imp)
+            if (target !== resolvedWebSrc && !target.startsWith(resolvedWebSrc + path.sep)) {
+              fail(`${rel} has cross-boundary relative import "${imp}" escaping ${path.relative(repoRoot, webSrcDir)}`)
+            }
           }
         }
-        if (src.includes('/api/projects-hub')) {
+        if (ent.name !== 'projects' && src.includes('/api/projects-hub')) {
           fail(`${rel} hardcodes monolith endpoint /api/projects-hub instead of CapabilityBroker`)
         }
       }

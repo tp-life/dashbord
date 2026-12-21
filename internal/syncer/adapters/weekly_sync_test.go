@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/modules/notes"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
+	"github.com/tp-life/dashbord/modules/notes"
 )
 
 func TestPreferencesSync_WeeklyReviewRoundtrip(t *testing.T) {
@@ -107,8 +107,8 @@ func TestNotesSync_WeeklyReviewDeterministicNoDuplicate(t *testing.T) {
 	devB.eng.Register(adapters.NewNotesAdapter(devB.st))
 	ctx := context.Background()
 
-	nmA := notes.New(devA.st, filepath.Join(t.TempDir(), "notesA"))
-	nmB := notes.New(devB.st, filepath.Join(t.TempDir(), "notesB"))
+	nmA := notes.NewWithStore(devA.st.NotesStore(), filepath.Join(t.TempDir(), "notesA"))
+	nmB := notes.NewWithStore(devB.st.NotesStore(), filepath.Join(t.TempDir(), "notesB"))
 
 	rootID := store.WeeklyReviewRootID()
 	weekID := store.WeeklyReviewNoteID("2026-W49")

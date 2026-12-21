@@ -39,7 +39,7 @@ import { CompanionPanel, SELECTION_PROMPTS } from '../Companion'
 import { AnnotationEditor, Floating, loadPen, NoteEditor, savePen, StylePicker, Swatches, ToolBtn } from '../annotateUI'
 import { QuoteToNoteDialog } from '../NoteTarget'
 import { collectApi, openCollectItem } from '../../collect/api'
-import { openNote } from '../../notes/api'
+import { openNote } from '@workbench-modules/notes/api'
 import {
   ANN_COLORS,
   ANN_STYLES,

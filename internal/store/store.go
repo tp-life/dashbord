@@ -135,30 +135,9 @@ CREATE TABLE IF NOT EXISTS hosts (
 	updated_at DATETIME NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS projects (
-	id TEXT PRIMARY KEY,
-	name TEXT NOT NULL,
-	slug TEXT NOT NULL UNIQUE,
-	service_type TEXT NOT NULL DEFAULT 'binary',
-	description TEXT NOT NULL DEFAULT '',
-	local_dir TEXT NOT NULL DEFAULT '',
-	build_command TEXT NOT NULL DEFAULT '',
-	artifact_mappings_json TEXT NOT NULL DEFAULT '[]',
-	ignore_patterns_json TEXT NOT NULL DEFAULT '[]',
-	shared_paths_json TEXT NOT NULL DEFAULT '[]',
-	default_remote_dir TEXT NOT NULL DEFAULT '',
-	default_exec_start TEXT NOT NULL DEFAULT '',
-	post_extract_cmd TEXT NOT NULL DEFAULT '',
-	keep_releases INTEGER NOT NULL DEFAULT 5,
-	default_env_vars_json TEXT NOT NULL DEFAULT '[]',
-	default_docker_config_json TEXT NOT NULL DEFAULT '{}',
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS artifacts (
 	id TEXT PRIMARY KEY,
-	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	project_id TEXT NOT NULL,
 	version TEXT NOT NULL,
 	arch TEXT NOT NULL DEFAULT 'any',
 	source_type TEXT NOT NULL DEFAULT 'build',
@@ -174,7 +153,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 
 CREATE TABLE IF NOT EXISTS deployments (
 	id TEXT PRIMARY KEY,
-	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	project_id TEXT NOT NULL,
 	host_id TEXT NOT NULL,
 	instance_name TEXT NOT NULL DEFAULT '',
 	remote_dir TEXT NOT NULL,
@@ -259,30 +238,20 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"init_scripts", "pinned_to_host_menu", "INTEGER NOT NULL DEFAULT 0"},
 		{"init_scripts", "exec_mode", "TEXT NOT NULL DEFAULT 'task'"},
 		{"init_scripts", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
-		{"projects", "shared_paths_json", "TEXT NOT NULL DEFAULT '[]'"},
-		{"projects", "default_env_vars_json", "TEXT NOT NULL DEFAULT '[]'"},
-		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "instance_name", "TEXT NOT NULL DEFAULT ''"},
 		{"deployments", "shared_dirs_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"deployments", "shared_paths_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"deployments", "docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "local_service_id", "TEXT NOT NULL DEFAULT ''"},
-		{"projects", "kind", "TEXT NOT NULL DEFAULT 'deploy'"},
-		{"projects", "repo_remote", "TEXT NOT NULL DEFAULT ''"},
-		{"projects", "github_repo", "TEXT NOT NULL DEFAULT ''"},
-		{"projects", "default_branch", "TEXT NOT NULL DEFAULT ''"},
-		{"projects", "tags_json", "TEXT NOT NULL DEFAULT '[]'"},
-		{"projects", "note_id", "TEXT NOT NULL DEFAULT ''"},
-		{"projects", "archived", "INTEGER NOT NULL DEFAULT 0"},
-		{"projects", "git_cache_json", "TEXT NOT NULL DEFAULT '{}'"},
-		{"projects", "scripts_json", "TEXT NOT NULL DEFAULT '[]'"},
-		{"projects", "pinned", "INTEGER NOT NULL DEFAULT 0"},
-		{"projects", "links_json", "TEXT NOT NULL DEFAULT '[]'"},
 	}
 	for _, a := range alterStmts {
 		if err := s.ensureColumn(a.table, a.column, a.def); err != nil {
 			return err
 		}
+	}
+
+	if err := s.migrateProjectsToV27(); err != nil {
+		return err
 	}
 
 	// Migrate legacy UNIQUE(project_id, host_id) and hard hosts(id) FK off deployments so one service
@@ -306,10 +275,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateActivity(); err != nil {
 		return err
 	}
-	if err := s.migrateNotes(); err != nil {
-		return err
-	}
-	if err := s.migrateProjectPlan(); err != nil {
+	if err := s.migrateNotesToV26(); err != nil {
 		return err
 	}
 	if err := s.migrateScheduleTablesToV25(); err != nil {
@@ -424,8 +390,8 @@ func (s *Store) unmarshalProtectedJSONChecked(stored string, dest any) bool {
 }
 
 func (s *Store) migrateEncryptSensitiveColumns() error {
-	// Upgrade projects.default_env_vars_json
-	pRows, err := s.db.Query(`SELECT id, default_env_vars_json FROM projects`)
+	// Upgrade projects_items.default_env_vars_json
+	pRows, err := s.db.Query(`SELECT id, default_env_vars_json FROM projects_items`)
 	if err != nil {
 		return err
 	}
@@ -441,7 +407,7 @@ func (s *Store) migrateEncryptSensitiveColumns() error {
 	}
 	_ = pRows.Close()
 	for _, u := range pUpdates {
-		_, _ = s.db.Exec(`UPDATE projects SET default_env_vars_json=? WHERE id=?`, u.env, u.id)
+		_, _ = s.db.Exec(`UPDATE projects_items SET default_env_vars_json=? WHERE id=?`, u.env, u.id)
 	}
 
 	// Upgrade deployments.env_vars_json, config_files_json, caddy_config_json
@@ -532,7 +498,7 @@ func (s *Store) migrateDropDeploymentUnique() error {
 	_, err = tx.Exec(`
 CREATE TABLE deployments_new (
 	id TEXT PRIMARY KEY,
-	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	project_id TEXT NOT NULL,
 	host_id TEXT NOT NULL,
 	instance_name TEXT NOT NULL DEFAULT '',
 	remote_dir TEXT NOT NULL,
@@ -1299,270 +1265,7 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 	return &h, nil
 }
 
-// ---------- Projects ----------
-
-func (s *Store) CreateProject(p Project) (*Project, error) {
-	now := time.Now().UTC()
-	p.ID = uuid.NewString()
-	p.Slug = normalizeSlug(p.Slug, p.Name)
-	if p.ServiceType == "" {
-		p.ServiceType = "binary"
-	}
-	if p.DefaultRemoteDir == "" {
-		p.DefaultRemoteDir = "/opt/dashbord/apps/" + p.Slug
-	}
-	if p.KeepReleases <= 0 {
-		p.KeepReleases = 5
-	}
-	if p.IgnorePatterns == nil {
-		p.IgnorePatterns = []string{".git", "node_modules", ".venv", "__pycache__", ".DS_Store"}
-	}
-	if p.ArtifactMappings == nil {
-		p.ArtifactMappings = []ArtifactMapping{}
-	}
-	p.SharedPaths = NormalizeSharedPaths(p.SharedPaths)
-	if p.DefaultEnvVars == nil {
-		p.DefaultEnvVars = []EnvVar{}
-	}
-	normalizeDockerConfig(&p.DefaultDockerConfig)
-	if p.Kind != ProjectKindCode {
-		p.Kind = ProjectKindDeploy
-	}
-
-	mappingsJSON, _ := json.Marshal(p.ArtifactMappings)
-	ignoresJSON, _ := json.Marshal(p.IgnorePatterns)
-	sharedPathsJSON, _ := json.Marshal(p.SharedPaths)
-	envEnc, err := s.marshalEncryptedJSON(p.DefaultEnvVars)
-	if err != nil {
-		return nil, err
-	}
-	dockerJSON, _ := json.Marshal(p.DefaultDockerConfig)
-
-	_, err = s.db.Exec(`
-		INSERT INTO projects (
-			id, name, slug, service_type, description, local_dir, build_command,
-			artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
-			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at, kind, git_account_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, p.ID, strings.TrimSpace(p.Name), p.Slug, p.ServiceType, p.Description,
-		strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON),
-		strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
-		envEnc, string(dockerJSON), now, now, p.Kind, strings.TrimSpace(p.GitAccountID))
-	if err != nil {
-		return nil, err
-	}
-	s.RecordSyncChange(SyncModProjects, "project", p.ID, false)
-	return s.GetProject(p.ID)
-}
-
-func (s *Store) UpdateProject(id string, p Project) (*Project, error) {
-	if _, err := s.GetProject(id); err != nil {
-		return nil, err
-	}
-	p.Slug = normalizeSlug(p.Slug, p.Name)
-	if p.KeepReleases <= 0 {
-		p.KeepReleases = 5
-	}
-	if p.ArtifactMappings == nil {
-		p.ArtifactMappings = []ArtifactMapping{}
-	}
-	if p.IgnorePatterns == nil {
-		p.IgnorePatterns = []string{}
-	}
-	p.SharedPaths = NormalizeSharedPaths(p.SharedPaths)
-	if p.DefaultEnvVars == nil {
-		p.DefaultEnvVars = []EnvVar{}
-	}
-	normalizeDockerConfig(&p.DefaultDockerConfig)
-
-	mappingsJSON, _ := json.Marshal(p.ArtifactMappings)
-	ignoresJSON, _ := json.Marshal(p.IgnorePatterns)
-	sharedPathsJSON, _ := json.Marshal(p.SharedPaths)
-	envEnc, err := s.marshalEncryptedJSON(p.DefaultEnvVars)
-	if err != nil {
-		return nil, err
-	}
-	dockerJSON, _ := json.Marshal(p.DefaultDockerConfig)
-	now := time.Now().UTC()
-
-	_, err = s.db.Exec(`
-		UPDATE projects SET
-			name=?, slug=?, service_type=?, description=?, local_dir=?, build_command=?,
-			artifact_mappings_json=?, ignore_patterns_json=?, shared_paths_json=?, default_remote_dir=?, default_exec_start=?,
-			post_extract_cmd=?, keep_releases=?, default_env_vars_json=?, default_docker_config_json=?, updated_at=?
-		WHERE id=?
-	`, strings.TrimSpace(p.Name), p.Slug, p.ServiceType, p.Description,
-		strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON),
-		strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
-		envEnc, string(dockerJSON), now, id)
-	if err != nil {
-		return nil, err
-	}
-	s.RecordSyncChange(SyncModProjects, "project", id, false)
-	return s.GetProject(id)
-}
-
-func (s *Store) DeleteProject(id string) error {
-	var milestoneIDs, taskIDs, depIDs, eventIDs, todoIDs []string
-	if rows, err := s.db.Query(`SELECT id FROM deployments WHERE project_id=? AND host_id<>'__local__'`, id); err == nil {
-		for rows.Next() {
-			var did string
-			if rows.Scan(&did) == nil {
-				depIDs = append(depIDs, did)
-			}
-		}
-		_ = rows.Close()
-	}
-	if rows, err := s.db.Query(`SELECT id FROM project_milestones WHERE project_id=?`, id); err == nil {
-		for rows.Next() {
-			var mid string
-			if rows.Scan(&mid) == nil {
-				milestoneIDs = append(milestoneIDs, mid)
-			}
-		}
-		_ = rows.Close()
-	}
-	if rows, err := s.db.Query(`SELECT id FROM project_tasks WHERE project_id=?`, id); err == nil {
-		for rows.Next() {
-			var tid string
-			if rows.Scan(&tid) == nil {
-				taskIDs = append(taskIDs, tid)
-			}
-		}
-		_ = rows.Close()
-	}
-	if rows, err := s.db.Query(`SELECT id FROM schedule_events WHERE project_id=?`, id); err == nil {
-		for rows.Next() {
-			var eid string
-			if rows.Scan(&eid) == nil {
-				eventIDs = append(eventIDs, eid)
-			}
-		}
-		_ = rows.Close()
-	}
-	if rows, err := s.db.Query(`SELECT id FROM schedule_todos WHERE project_id=?`, id); err == nil {
-		for rows.Next() {
-			var tid string
-			if rows.Scan(&tid) == nil {
-				todoIDs = append(todoIDs, tid)
-			}
-		}
-		_ = rows.Close()
-	}
-
-	res, err := s.db.Exec(`DELETE FROM projects WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	// Local services started from the project keep running and stay managed, just unlinked.
-	_, _ = s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, id)
-	_, _ = s.db.Exec(`UPDATE schedule_events SET project_id=NULL WHERE project_id=?`, id)
-	_, _ = s.db.Exec(`UPDATE schedule_todos SET project_id=NULL WHERE project_id=?`, id)
-
-	s.RecordSyncChange(SyncModProjects, "project", id, true)
-	for _, did := range depIDs {
-		s.RecordSyncChange(SyncModProjects, "deployment", did, true)
-	}
-	for _, mid := range milestoneIDs {
-		s.RecordSyncChange(SyncModProjects, "milestone", mid, true)
-	}
-	for _, tid := range taskIDs {
-		s.RecordSyncChange(SyncModProjects, "task", tid, true)
-	}
-	for _, eid := range eventIDs {
-		s.RecordSyncChange(SyncModSchedule, "event", eid, false)
-	}
-	for _, tid := range todoIDs {
-		s.RecordSyncChange(SyncModSchedule, "todo", tid, false)
-	}
-	return nil
-}
-
-func (s *Store) GetProject(id string) (*Project, error) {
-	row := s.db.QueryRow(`
-		SELECT `+projectCols+`
-		FROM projects WHERE id=?
-	`, id)
-	return s.scanProject(row)
-}
-
-func (s *Store) ListProjects() ([]Project, error) {
-	rows, err := s.db.Query(`
-		SELECT ` + projectCols + `
-		FROM projects ORDER BY created_at DESC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make([]Project, 0)
-	for rows.Next() {
-		p, err := s.scanProject(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *p)
-	}
-	return out, rows.Err()
-}
-
-const projectCols = `id, name, slug, service_type, description, local_dir, build_command,
-			artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
-			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at,
-			kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json`
-
-func (s *Store) scanProject(sc scanner) (*Project, error) {
-	var p Project
-	var mappingsJSON, ignoresJSON, sharedPathsJSON, envJSON, dockerJSON, tagsJSON, linksJSON, gitJSON string
-	err := sc.Scan(
-		&p.ID, &p.Name, &p.Slug, &p.ServiceType, &p.Description, &p.LocalDir, &p.BuildCommand,
-		&mappingsJSON, &ignoresJSON, &sharedPathsJSON, &p.DefaultRemoteDir, &p.DefaultExecStart,
-		&p.PostExtractCmd, &p.KeepReleases, &envJSON, &dockerJSON, &p.CreatedAt, &p.UpdatedAt,
-		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &p.GitAccountID, &tagsJSON, &p.NoteID, &p.Archived, &p.Pinned, &linksJSON, &gitJSON,
-	)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, err
-	}
-	_ = json.Unmarshal([]byte(mappingsJSON), &p.ArtifactMappings)
-	_ = json.Unmarshal([]byte(ignoresJSON), &p.IgnorePatterns)
-	_ = json.Unmarshal([]byte(sharedPathsJSON), &p.SharedPaths)
-	s.unmarshalProtectedJSON(envJSON, &p.DefaultEnvVars)
-	_ = json.Unmarshal([]byte(dockerJSON), &p.DefaultDockerConfig)
-	_ = json.Unmarshal([]byte(tagsJSON), &p.Tags)
-	if p.Tags == nil {
-		p.Tags = []string{}
-	}
-	_ = json.Unmarshal([]byte(linksJSON), &p.Links)
-	if p.Links == nil {
-		p.Links = []ProjectLink{}
-	}
-	if gitJSON != "" && gitJSON != "{}" {
-		var g GitSnapshot
-		if json.Unmarshal([]byte(gitJSON), &g) == nil {
-			p.Git = &g
-		}
-	}
-	if p.ArtifactMappings == nil {
-		p.ArtifactMappings = []ArtifactMapping{}
-	}
-	if p.IgnorePatterns == nil {
-		p.IgnorePatterns = []string{}
-	}
-	p.SharedPaths = NormalizeSharedPaths(p.SharedPaths)
-	if p.DefaultEnvVars == nil {
-		p.DefaultEnvVars = []EnvVar{}
-	}
-	normalizeDockerConfig(&p.DefaultDockerConfig)
-	return &p, nil
-}
+// ---------- Projects (delegated to modules/projects via projects_compat.go) ----------
 
 // ---------- Artifacts ----------
 
@@ -1949,7 +1652,7 @@ const deploymentSelectSQL = `
 		d.current_release, d.runtime_status, d.last_status_msg, d.last_deployed_at,
 		d.created_at, d.updated_at
 	FROM deployments d
-	JOIN projects p ON p.id = d.project_id
+	JOIN projects_items p ON p.id = d.project_id
 	LEFT JOIN hosts h ON h.id = d.host_id
 `
 

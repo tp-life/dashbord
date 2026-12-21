@@ -27,7 +27,9 @@ import (
 // 23: deployments.shared_dirs_json for persistent runtime directories across releases.
 // 24: projects.shared_paths_json and deployments.shared_paths_json for seed-once & protected-config file lifecycle.
 // 25: migrate legacy schedule/planner tables (todo_lists, goals, daily_plans, ai_note_digests) into schedule_* namespace for standalone modules/schedule.
-const SchemaVersion = 25
+// 26: migrate legacy notes tables (notes, note_publish_targets, note_revisions, note_sealed_assets, note_diagrams, note_links) into notes_* namespace for standalone modules/notes and drop cross-module hosts FK on notes_publish_targets.
+// 27: migrate legacy projects tables (projects, project_milestones, project_tasks, project_task_commits) into projects_* namespace for standalone modules/projects and drop cross-module projects FK on deployments & artifacts.
+const SchemaVersion = 27
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

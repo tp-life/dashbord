@@ -26,7 +26,16 @@
       "@workbench/ui": ["../packages/ui/src/index.tsx"],
       "@workbench/shell": ["../packages/shell/src/index.tsx"],
       "@workbench-modules/schedule": ["../modules/schedule/web/src/index.tsx"],
-      "@workbench-modules/schedule/*": ["../modules/schedule/web/src/*"]
+      "@workbench-modules/schedule/*": ["../modules/schedule/web/src/*"],
+      "@workbench-modules/notes": ["../modules/notes/web/src/index.tsx"],
+      "@workbench-modules/notes/*": ["../modules/notes/web/src/*"],
+      "@workbench-modules/projects": ["../modules/projects/web/src/index.tsx"],
+      "@workbench-modules/projects/*": ["../modules/projects/web/src/*"],
+      "@tiptap/react/menus": ["./node_modules/@tiptap/react/dist/menus/index.d.ts"],
+      "@excalidraw/excalidraw/types": ["./node_modules/@excalidraw/excalidraw/dist/types/excalidraw/types.d.ts"],
+      "@excalidraw/excalidraw/element/types": ["./node_modules/@excalidraw/excalidraw/dist/types/excalidraw/element/types.d.ts"],
+      "@excalidraw/excalidraw/data/transform": ["./node_modules/@excalidraw/excalidraw/dist/types/excalidraw/data/transform.d.ts"],
+      "*": ["./node_modules/*"]
     }
   },
   "include": ["src"]

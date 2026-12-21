@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"dashbord/internal/module"
-	"dashbord/internal/modules/notes"
 	"dashbord/internal/store"
 	"dashbord/internal/workspace"
+	"github.com/tp-life/dashbord/modules/notes"
 )
 
 type failingReporter struct {
@@ -34,7 +34,7 @@ func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *workspace.Mod
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	nm := notes.New(st, filepath.Join(dir, "notes"))
+	nm := notes.NewWithStore(st.NotesStore(), filepath.Join(dir, "notes"))
 	wm := workspace.New(st, nil, nm)
 	wm.WeeklyNotes = nm
 	return st, nm, wm

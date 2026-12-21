@@ -3,7 +3,7 @@ import { Loader2, Lock, Pin, Plus } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
 import { SearchField } from '../ui/kit'
-import { notesApi, noteTitle, type Note } from '../modules/notes/api'
+import { notesApi, noteTitle, type Note } from '@workbench-modules/notes/api'
 import { goMobile } from './route'
 
 function relDate(iso: string): string {

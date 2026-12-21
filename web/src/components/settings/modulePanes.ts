@@ -22,7 +22,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'projects',
     description: '仓库状态检查、部署机器后台巡检与本机服务资源采样。',
     syncBadge: { label: '仅本机 · 不同步', tone: 'neutral' },
-    Pane: lazy(() => import('../../modules/projects/SettingsPane').then((m) => ({ default: m.ProjectsSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/projects/SettingsPane').then((m) => ({ default: m.ProjectsSettingsPane }))),
   },
   {
     id: 'github',
@@ -70,7 +70,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'notes',
     description: '排版主题、代码配色，以及图片与附件存储（本机或 S3 兼容对象存储）。',
     syncBadge: { label: '外观随「笔记」同步 · 图床随「全局偏好」同步', tone: 'info' },
-    Pane: lazy(() => import('../../modules/notes/SettingsPane').then((m) => ({ default: m.NotesSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/notes/SettingsPane').then((m) => ({ default: m.NotesSettingsPane }))),
   },
   {
     id: 'market',

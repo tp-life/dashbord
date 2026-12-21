@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import { renderMarkdown } from '../modules/notes/markdown'
-import { ProseHtml } from '../modules/notes/ProseHtml'
+import { renderMarkdown } from '@workbench-modules/notes/markdown'
+import { ProseHtml } from '@workbench-modules/notes/ProseHtml'
 
 /**
  * Read-only Markdown (AI answers, cards, READMEs) in the same look as note previews. Links open in

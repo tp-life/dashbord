@@ -338,11 +338,11 @@ const SPAN_OPTIONS: { value: ColumnSpan; label: string }[] = [
 ]
 
 const SPAN_CLASS: Record<ColumnSpan, string> = {
-  3: 'col-span-1 @[520px]/main:col-span-3 @[740px]/main:col-span-3',
-  4: 'col-span-1 @[520px]/main:col-span-3 @[740px]/main:col-span-4',
-  6: 'col-span-1 @[520px]/main:col-span-3 @[740px]/main:col-span-6',
-  8: 'col-span-1 @[520px]/main:col-span-6 @[740px]/main:col-span-8',
-  12: 'col-span-1 @[520px]/main:col-span-6 @[740px]/main:col-span-12',
+  3: 'col-span-1 @[520px]/main:col-span-3',
+  4: 'col-span-1 @[520px]/main:col-span-4',
+  6: 'col-span-1 @[520px]/main:col-span-6',
+  8: 'col-span-1 @[520px]/main:col-span-8',
+  12: 'col-span-1 @[520px]/main:col-span-12',
 }
 
 const DEFAULT_SIDE = ['tasks', 'activity']
@@ -1354,7 +1354,7 @@ export function HomeModule({ active }: { active: boolean }) {
               ) : (
                 <>
                   <div
-                    className={`${editing ? '' : 'ui-stagger '}grid grid-cols-1 gap-4 @[520px]/main:grid-cols-6 @[740px]/main:grid-cols-12`}
+                    className={`${editing ? '' : 'ui-stagger '}grid grid-cols-1 gap-4 @[520px]/main:grid-cols-12`}
                   >
                     {visibleMainIds.map((id, i) => {
                       if (editing) return renderEditableBlock(id, i, 'main')

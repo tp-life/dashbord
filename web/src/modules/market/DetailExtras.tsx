@@ -3,8 +3,8 @@ import { ArrowUpRight, Bell, BellOff, CalendarDays, FilePlus2, Link2Off, Loader2
 import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { streamSSE } from '../ai/api'
-import { renderMarkdown } from '../notes/markdown'
-import { openNote } from '../notes/api'
+import { renderMarkdown } from '@workbench-modules/notes/markdown'
+import { openNote } from '@workbench-modules/notes/api'
 import { alertText, fmtPct, fmtPrice, isEquityRef, marketApi, useAlerts, type AlertKind, type CorpEvent, type Kind, type LinkedNote, type MarketAlert, type Quote } from './api'
 import { SectionState, useDetail } from './DetailSections'
 

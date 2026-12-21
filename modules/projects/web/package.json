@@ -1,0 +1,31 @@
+{
+  "name": "@workbench-modules/projects",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./ProjectsModule": "./src/ProjectsModule.tsx",
+    "./ProjectDetail": "./src/ProjectDetail.tsx",
+    "./AllTasksPage": "./src/AllTasksPage.tsx",
+    "./PlanTab": "./src/PlanTab.tsx",
+    "./PlanDialogs": "./src/PlanDialogs.tsx",
+    "./DevOverviewSection": "./src/DevOverviewSection.tsx",
+    "./SettingsPane": "./src/SettingsPane.tsx",
+    "./api": "./src/api.ts",
+    "./runtime": "./src/runtime.tsx",
+    "./integrations": "./src/integrations.tsx"
+  },
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "@workbench-modules/notes": "workspace:*",
+    "@workbench-modules/schedule": "workspace:*",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

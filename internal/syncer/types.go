@@ -1,6 +1,11 @@
 package syncer
 
-import wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
+import (
+	"encoding/json"
+	"time"
+
+	wbsyncer "github.com/tp-life/dashbord/pkg/workbench/syncer"
+)
 
 // MaxEntityPayloadBytes guards single-entity size (2 MiB uncompressed) to protect R2 free-tier quota.
 const MaxEntityPayloadBytes = wbsyncer.MaxEntityPayloadBytes
@@ -28,4 +33,17 @@ type (
 	SnapshotInfo       = wbsyncer.SnapshotInfo
 	BackupInfo         = wbsyncer.BackupInfo
 	GCReport           = wbsyncer.GCReport
+	LWWEntitySpec      = wbsyncer.LWWEntitySpec
 )
+
+func ApplyStandardLWW(sp LWWEntitySpec) (ApplyResult, error) {
+	return wbsyncer.ApplyStandardLWW(sp)
+}
+
+func MarshalAndHash(v any) (json.RawMessage, string) {
+	return wbsyncer.MarshalAndHash(v)
+}
+
+func TruncTimePtr(t *time.Time) *time.Time {
+	return wbsyncer.TruncTimePtr(t)
+}

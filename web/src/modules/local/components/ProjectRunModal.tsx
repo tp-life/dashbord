@@ -5,7 +5,7 @@ import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { Dialog, Field } from '../../../ui/forms'
 import { Notice } from '../../../ui/kit'
 import type { EnvVar } from '../../../types'
-import { scriptsApi, type RunTarget, type Script } from '../../projects/api'
+import { scriptsApi, type RunTarget, type Script } from '@workbench-modules/projects/api'
 import { localApi } from '../api'
 import type { LocalServiceSpec, LocalSnapshot } from '../types'
 

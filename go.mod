@@ -13,6 +13,8 @@ require (
 	github.com/mmcdole/gofeed v1.5.0
 	github.com/pkg/sftp v1.13.9
 	github.com/shirou/gopsutil/v4 v4.25.6
+	github.com/tp-life/dashbord/modules/notes v0.0.0
+	github.com/tp-life/dashbord/modules/projects v0.0.0
 	github.com/tp-life/dashbord/modules/schedule v0.0.0
 	github.com/tp-life/dashbord/pkg/workbench v0.0.0
 	github.com/yuin/goldmark v1.8.7
@@ -74,6 +76,8 @@ require (
 )
 
 replace (
+	github.com/tp-life/dashbord/modules/notes => ./modules/notes
+	github.com/tp-life/dashbord/modules/projects => ./modules/projects
 	github.com/tp-life/dashbord/modules/schedule => ./modules/schedule
 	github.com/tp-life/dashbord/pkg/workbench => ./pkg/workbench
 )

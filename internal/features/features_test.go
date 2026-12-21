@@ -19,7 +19,6 @@ import (
 	"dashbord/internal/module"
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/market"
-	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
@@ -27,6 +26,7 @@ import (
 	"dashbord/internal/workspace"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/dashbord/modules/schedule"
 )
 
@@ -183,7 +183,7 @@ func TestRouteGateAndAPIEndpoints(t *testing.T) {
 func TestUngatedSharedCredentialsSurviveProjectsDisabled(t *testing.T) {
 	st := openTestStore(t)
 	reg := features.New(st, events.New())
-	projMod := projects.New(st)
+	projMod := projects.NewWithStore(st.ProjectsStore())
 	srv := core.New(st, reg, projMod)
 	srv.Features = reg
 	h := srv.Router()
@@ -228,7 +228,7 @@ func TestModulesStartStopRestartable(t *testing.T) {
 		rss.New(st),
 		market.New(st, nil),
 		schedule.New(wb, nil, nil),
-		projects.New(st),
+		projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(st, &deployer.Engine{Store: st}),
 	}
 	for _, lc := range lifecycles {

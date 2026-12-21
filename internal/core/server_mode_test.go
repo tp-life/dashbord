@@ -23,12 +23,12 @@ import (
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/practice"
-	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/plugins"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/dashbord/modules/projects"
 )
 
 func openStore(t *testing.T) *store.Store {
@@ -263,7 +263,7 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 	runner := cmdkit.NewExecRunner(func() string { return "" })
 	mods := []module.Module{
 		localMod,
-		projects.New(st),
+		projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: dir}),
 		practice.New(st, bus, nil, nil, dir),
 		connector.NewManager(st, bus, proxyd.New()),
