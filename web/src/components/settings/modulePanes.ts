@@ -28,7 +28,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'github',
     description: '跟踪哪些仓库的新版本与 Issue。',
     syncBadge: { label: '随「GitHub」同步', tone: 'info' },
-    Pane: lazy(() => import('../../modules/github/SettingsPane').then((m) => ({ default: m.GitHubSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/github/SettingsPane').then((m) => ({ default: m.GitHubSettingsPane }))),
   },
   {
     id: 'collect',
@@ -46,7 +46,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'hot',
     description: '默认视图、历史保留天数、盯梢词与屏蔽词、数据源的开关与抓取间隔。',
     syncBadge: { label: '随「热点雷达」同步', tone: 'info' },
-    Pane: lazy(() => import('../../modules/hot/SettingsPane').then((m) => ({ default: m.HotSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/hot/SettingsPane').then((m) => ({ default: m.HotSettingsPane }))),
   },
   {
     id: 'practice',
@@ -76,7 +76,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     id: 'market',
     description: '涨跌颜色、底部滚动行情，以及财报与分红日期是否写入日程。',
     syncBadge: { label: '随「行情」同步', tone: 'info' },
-    Pane: lazy(() => import('../../modules/market/FooterSettings').then((m) => ({ default: m.MarketSettingsPane }))),
+    Pane: lazy(() => import('@workbench-modules/market/FooterSettings').then((m) => ({ default: m.MarketSettingsPane }))),
   },
 ]
 

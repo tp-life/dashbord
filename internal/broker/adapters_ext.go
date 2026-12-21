@@ -6,30 +6,15 @@ import (
 
 	"dashbord/internal/module"
 	"dashbord/internal/store"
+	modmarket "github.com/tp-life/dashbord/modules/market"
 	modschedule "github.com/tp-life/dashbord/modules/schedule"
 )
 
 // MarketSnapshotRequest queries a live quote + sparkline snapshot via `market.note_snapshot.v1`.
-type MarketSnapshotRequest struct {
-	Ref    string `json:"ref"`
-	Period string `json:"period,omitempty"`
-}
+type MarketSnapshotRequest = modmarket.MarketSnapshotRequest
 
 // MarketSnapshotDTO is the transport-neutral market snapshot returned by `market.note_snapshot.v1`.
-type MarketSnapshotDTO struct {
-	Ref       string    `json:"ref"`
-	Name      string    `json:"name"`
-	Code      string    `json:"code"`
-	Exchange  string    `json:"exchange"`
-	Period    string    `json:"period"`
-	Price     string    `json:"price"`
-	Change    string    `json:"change"`
-	ChangePct float64   `json:"change_pct"`
-	Time      string    `json:"time"`
-	Series    []float64 `json:"series,omitempty"`
-	Base      float64   `json:"base"`
-	UpGreen   bool      `json:"up_green"`
-}
+type MarketSnapshotDTO = modmarket.MarketSnapshotDTO
 
 // MarketSnapshotAdapter routes `notes` -> `market` embedded quote renders through CapabilityBroker
 // (`market.note_snapshot.v1`) so disabling `market` degrades cleanly via Gate 1.

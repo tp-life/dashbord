@@ -48,10 +48,10 @@ const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then
 const NetworkWidget = lazy(() => import('./NetworkWidget').then((m) => ({ default: m.NetworkWidget })))
 const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
 const AssetsOverviewWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
-const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
+const HotRisingWidget = lazy(() => import('@workbench-modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
 const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
-const GitHubInboxWidget = lazy(() => import('../modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
+const GitHubInboxWidget = lazy(() => import('@workbench-modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
 
 export interface HomeBlockRenderContext {
   active: boolean

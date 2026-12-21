@@ -1,0 +1,25 @@
+{
+  "name": "@workbench-modules/github",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./GitHubModule": "./src/GitHubModule.tsx",
+    "./InboxWidget": "./src/InboxWidget.tsx",
+    "./SettingsPane": "./src/SettingsPane.tsx",
+    "./api": "./src/api.ts",
+    "./runtime": "./src/runtime.tsx",
+    "./integrations": "./src/integrations.tsx"
+  },
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

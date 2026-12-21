@@ -37,6 +37,10 @@ import { BuiltinSlotBridge } from './shell/builtinSlots'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import './shell/notesHost'
 import './shell/projectsHost'
+import './shell/devtoolsHost'
+import './shell/githubHost'
+import './shell/hotHost'
+import './shell/marketHost'
 import { ProjectsCapabilityHost } from './shell/projectsHost/ProjectsCapabilityHost'
 import { pagePlugins, usePlugins } from './plugins/store'
 import type { TermSession } from './components/TerminalDock'
@@ -60,18 +64,18 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
   collect: lazy(() => import('./modules/collect/CollectModule').then((m) => ({ default: m.CollectModule }))),
   assets: lazy(() => import('./modules/assets/AssetsModule').then((m) => ({ default: m.AssetsModule }))),
   rss: lazy(() => import('./modules/rss/RSSModule').then((m) => ({ default: m.RSSModule }))),
-  market: lazy(() => import('./modules/market/MarketModule').then((m) => ({ default: m.MarketModule }))),
-  hot: lazy(() => import('./modules/hot/HotModule').then((m) => ({ default: m.HotModule }))),
+  market: lazy(() => import('@workbench-modules/market/MarketModule').then((m) => ({ default: m.MarketModule }))),
+  hot: lazy(() => import('@workbench-modules/hot/HotModule').then((m) => ({ default: m.HotModule }))),
   practice: lazy(() => import('./modules/practice/PracticeModule').then((m) => ({ default: m.PracticeModule }))),
-  github: lazy(() => import('./modules/github/GitHubModule').then((m) => ({ default: m.GitHubModule }))),
-  devtools: lazy(() => import('./modules/devtools/DevtoolsModule').then((m) => ({ default: m.DevtoolsModule }))),
+  github: lazy(() => import('@workbench-modules/github/GitHubModule').then((m) => ({ default: m.GitHubModule }))),
+  devtools: lazy(() => import('@workbench-modules/devtools/DevtoolsModule').then((m) => ({ default: m.DevtoolsModule }))),
 }
 const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]
 const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ default: m.DesktopBridge })))
 const ScheduleReminders = lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
 const CollectHost = lazy(() => import('./modules/collect/Host').then((m) => ({ default: m.CollectHost })))
-const MarketAlerts = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
-const MarketDetailHost = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketDetailHost })))
+const MarketAlerts = lazy(() => import('@workbench-modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
+const MarketDetailHost = lazy(() => import('@workbench-modules/market/Host').then((m) => ({ default: m.MarketDetailHost })))
 
 /** Placeholder while the active module's chunk downloads (only shown for the module on screen). */
 function ModuleLoading() {

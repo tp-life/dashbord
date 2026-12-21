@@ -39,12 +39,8 @@ import (
 	"dashbord/internal/modules/codelab"
 	collectmod "dashbord/internal/modules/collect"
 	"dashbord/internal/modules/deploy"
-	"dashbord/internal/modules/devtools"
 	frpmod "dashbord/internal/modules/frp"
-	githubmod "dashbord/internal/modules/github"
-	"dashbord/internal/modules/hot"
 	"dashbord/internal/modules/localsvc"
-	"dashbord/internal/modules/market"
 	"dashbord/internal/modules/practice"
 	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
@@ -57,6 +53,10 @@ import (
 	"dashbord/internal/warnings"
 	"dashbord/internal/workspace"
 
+	"github.com/tp-life/dashbord/modules/devtools"
+	githubmod "github.com/tp-life/dashbord/modules/github"
+	"github.com/tp-life/dashbord/modules/hot"
+	"github.com/tp-life/dashbord/modules/market"
 	"github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/dashbord/modules/schedule"
@@ -319,14 +319,14 @@ func main() {
 	rssMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	rssMod.RegisterCapabilities(capBroker)
 
-	hotMod := hot.New(st)
-	hotMod.Events = bus
-	hotMod.AI = aiSvc
-	hotMod.Notes = capBroker.NoteSinkFor("hot")
-	hotMod.Todos = capBroker.TodoSinkFor("hot")
+	hotMod := hot.NewWithStore(st.HotStore())
+	hotMod.Events = wbBus
+	hotMod.AI = hotAIAdapter{svc: aiSvc}
+	hotMod.Notes = hotNoteSinkAdapter{sink: capBroker.NoteSinkFor("hot")}
+	hotMod.Todos = hotTodoSinkAdapter{sink: capBroker.TodoSinkFor("hot")}
 	hotMod.Pages = capBroker.PageToolsFor("hot")
 	hotMod.ProxyResolver = integSet.ProxyResolver
-	hotMod.RegisterCapabilities(capBroker)
+	hotMod.RegisterCapabilities(capBroker.Broker)
 
 	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.
 	syncMod := syncer.New(st, cfg.DataDir)
@@ -376,12 +376,15 @@ func main() {
 	codelabMod := codelab.New(st, bus, aiSvc, capBroker.NoteSinkFor("codelab"), cfg.DataDir)
 	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
 	codelabMod.RegisterCapabilities(capBroker)
-	devtoolsMod := devtools.New(st, bus, aiSvc)
+	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
+	devtoolsMod.Events = wbBus
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver
-	devtoolsMod.RegisterCapabilities(capBroker)
-	githubMod := githubmod.New(st, bus, aiSvc)
-	githubMod.RegisterCapabilities(capBroker)
+	devtoolsMod.RegisterCapabilities(capBroker.Broker)
+	githubMod := githubmod.NewWithStore(st.GitHubStore())
+	githubMod.Events = wbBus
+	githubMod.AI = githubAIAdapter{svc: aiSvc}
+	githubMod.RegisterCapabilities(capBroker.Broker)
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
 	frpMod.Bus = bus
@@ -390,11 +393,30 @@ func main() {
 	frpMod.UpsertWildcardDNS = capBroker.UpsertWildcardDNSFor("frp")
 
 	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
-	marketMod := market.New(st, integSet.ProxyResolver)
-	marketMod.Events = bus
-	marketMod.AI = aiSvc
-	marketMod.Notes = capBroker.NoteSinkFor("market")
-	marketMod.RegisterCapabilities(capBroker)
+	marketMod := market.NewWithStore(st.MarketStore(), integSet.ProxyResolver)
+	marketMod.Events = wbBus
+	marketMod.AI = marketAIAdapter{svc: aiSvc}
+	marketMod.Notes = marketNoteSinkAdapter{sink: capBroker.NoteSinkFor("market")}
+	marketMod.RSSSearch = func(query string, limit int) ([]market.RSSArticleSummary, error) {
+		arts, err := st.ListRSSArticles(store.RSSFilter{Query: query, Limit: limit})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]market.RSSArticleSummary, 0, len(arts))
+		for _, a := range arts {
+			out = append(out, market.RSSArticleSummary{
+				ID:        a.ID,
+				Title:     a.Title,
+				TitleZh:   a.TitleZh,
+				URL:       a.URL,
+				FeedTitle: a.FeedTitle,
+				Summary:   a.Summary,
+				SortAt:    a.SortAt,
+			})
+		}
+		return out, nil
+	}
+	marketMod.RegisterCapabilities(capBroker.Broker)
 	notesMod.Market = noteMarket{snap: capBroker.MarketSnapshotFor("notes")}
 	bus.Tap(func(ev events.Event) {
 		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
@@ -463,7 +485,7 @@ func main() {
 	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.
 	scheduleMod.External = schedule.Sources{
 		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsCalendarAdapter{src: projectsMod.CalendarSource()}},
-		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketMod.CalendarSource()},
+		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketCalendarAdapter{src: marketMod.CalendarSource()}},
 		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceMod.CalendarSource()},
 		pluginsMod.CalendarSource(),
 	}
@@ -823,6 +845,138 @@ func (a projectsCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.E
 
 func (a projectsCalendarAdapter) SetItemReminded(it schedule.ExternalItem, occ time.Time) error {
 	return a.src.SetItemReminded(it.Source, it.Ref, occ)
+}
+
+// marketAIAdapter adapts flagship internal/ai.Service to standalone market.LLMStreamer.
+type marketAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a marketAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a marketAIAdapter) Stream(ctx context.Context, req market.LLMRequest, onDelta func(string)) (market.LLMResult, error) {
+	if a.svc == nil {
+		return market.LLMResult{}, errors.New("未配置 AI 服务")
+	}
+	msgs := make([]ai.Message, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		msgs = append(msgs, ai.Message{Role: m.Role, Content: m.Content})
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
+	return market.LLMResult{Text: res.Text, Model: res.Model}, err
+}
+
+type marketNoteSinkAdapter struct {
+	sink interface {
+		CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
+	}
+}
+
+func (a marketNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (string, error) {
+	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
+	if err != nil {
+		return "", err
+	}
+	if n == nil {
+		return "", nil
+	}
+	return n.ID, nil
+}
+
+type marketCalendarAdapter struct {
+	src market.CalendarProvider
+}
+
+func (a marketCalendarAdapter) ProjectName(string) string { return "" }
+
+func (a marketCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, error) {
+	items, err := a.src.CalendarItems(from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]schedule.ExternalItem, 0, len(items))
+	for _, it := range items {
+		out = append(out, schedule.ExternalItem{
+			ScheduleEvent: schedule.ScheduleEvent{
+				ID:            it.ID,
+				Title:         it.Title,
+				Description:   it.Description,
+				StartAt:       it.StartAt,
+				EndAt:         it.EndAt,
+				AllDay:        it.AllDay,
+				RemindMinutes: schedule.NoReminder,
+				Repeat:        schedule.RepeatNone,
+			},
+			Source: "market",
+			Ref:    it.Ref,
+			Link:   &wbevents.Link{Module: "market", Ref: it.Ref},
+		})
+	}
+	return out, nil
+}
+
+func (a marketCalendarAdapter) SetItemReminded(schedule.ExternalItem, time.Time) error { return nil }
+
+// hotAIAdapter adapts flagship internal/ai.Service to standalone hot.LLMStreamer.
+type hotAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a hotAIAdapter) Configured() bool {
+	return a.svc != nil && a.svc.Configured()
+}
+
+func (a hotAIAdapter) Stream(ctx context.Context, req hot.LLMRequest, onDelta func(string)) (hot.LLMResult, error) {
+	if a.svc == nil {
+		return hot.LLMResult{}, errors.New("未配置 AI 服务")
+	}
+	msgs := make([]ai.Message, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		msgs = append(msgs, ai.Message{Role: m.Role, Content: m.Content})
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
+	return hot.LLMResult{Text: res.Text, Model: res.Model}, err
+}
+
+type hotNoteSinkAdapter struct {
+	sink interface {
+		CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
+	}
+}
+
+func (a hotNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (any, error) {
+	return a.sink.CreateFromMarkdown(parentID, title, md)
+}
+
+type hotTodoSinkAdapter struct {
+	sink interface {
+		CreateTodo(title, desc string) (*store.ScheduleTodo, error)
+	}
+}
+
+func (a hotTodoSinkAdapter) CreateTodo(title, desc string) (any, error) {
+	return a.sink.CreateTodo(title, desc)
+}
+
+// githubAIAdapter adapts flagship internal/ai.Service to standalone github.TextSummarizer.
+type githubAIAdapter struct {
+	svc *ai.Service
+}
+
+func (a githubAIAdapter) Summarize(ctx context.Context, system, prompt string) (string, error) {
+	if a.svc == nil {
+		return "", errors.New("未配置 AI 服务")
+	}
+	res, err := a.svc.Stream(ctx, ai.Request{
+		System:   system,
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	return res.Text, nil
 }
 
 // notesAIAdapter adapts flagship internal/ai.Service to standalone notes.DiagramLLM.

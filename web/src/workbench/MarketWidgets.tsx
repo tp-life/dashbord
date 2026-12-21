@@ -11,8 +11,8 @@ import {
   useStarred,
   type Board,
   type Quote,
-} from '../modules/market/api'
-import { IndexCell, QuoteRow, SessionBadge } from '../modules/market/parts'
+} from '@workbench-modules/market/api'
+import { IndexCell, QuoteRow, SessionBadge } from '@workbench-modules/market/parts'
 import { Widget } from './HomeWidgets'
 
 export type MarketSort = 'custom' | 'up' | 'down' | 'amount'

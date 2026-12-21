@@ -1,4 +1,4 @@
-import { TickerBar } from '../modules/market/Ticker'
+import { TickerBar } from '@workbench-modules/market/Ticker'
 import { LaterTrayButton } from '../components/LaterDrawer'
 import { Logo } from '../ui/Logo'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'

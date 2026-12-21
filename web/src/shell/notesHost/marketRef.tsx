@@ -19,12 +19,12 @@ import {
   type Kind,
   type Quote,
   type SearchItem,
-} from '../../modules/market/api'
-import { KindTag } from '../../modules/market/parts'
+} from '@workbench-modules/market/api'
+import { KindTag } from '@workbench-modules/market/parts'
 import { startPolling } from '../../hooks/usePolling'
 
-const IntradayChart = lazy(() => import('../../modules/market/Charts').then((m) => ({ default: m.IntradayChart })))
-const KlineChart = lazy(() => import('../../modules/market/Charts').then((m) => ({ default: m.KlineChart })))
+const IntradayChart = lazy(() => import('@workbench-modules/market/Charts').then((m) => ({ default: m.IntradayChart })))
+const KlineChart = lazy(() => import('@workbench-modules/market/Charts').then((m) => ({ default: m.KlineChart })))
 
 export type MarketPeriod = 'intraday' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w' | '1M'
 

@@ -1,0 +1,28 @@
+{
+  "name": "@workbench-modules/market",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./MarketModule": "./src/MarketModule.tsx",
+    "./Host": "./src/Host.tsx",
+    "./Ticker": "./src/Ticker.tsx",
+    "./FooterSettings": "./src/FooterSettings.tsx",
+    "./Charts": "./src/Charts.tsx",
+    "./parts": "./src/parts.tsx",
+    "./api": "./src/api.ts",
+    "./runtime": "./src/runtime.tsx"
+  },
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "lightweight-charts": "^5.0.0",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}
