@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"dashbord/internal/module"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	modcollect "github.com/tp-life/dashbord/modules/collect"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	modwarnings "github.com/tp-life/dashbord/modules/warnings"
 )
 

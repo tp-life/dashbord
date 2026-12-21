@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
-	"dashbord/internal/svcmgr"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 )
 
 // LocalProcessController bridges process_mode="process" on __local__ deployments with the panel's

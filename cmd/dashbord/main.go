@@ -35,10 +35,8 @@ import (
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/moduledata"
 	"dashbord/internal/modules/deploy"
-	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	syncadapters "dashbord/internal/syncer/adapters"
@@ -47,7 +45,9 @@ import (
 	booksmod "github.com/tp-life/dashbord/modules/books"
 	"github.com/tp-life/dashbord/modules/codelab"
 	collectmod "github.com/tp-life/dashbord/modules/collect"
+	frpmod "github.com/tp-life/dashbord/modules/frp"
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"github.com/tp-life/dashbord/modules/localsvc"
 	"github.com/tp-life/dashbord/modules/practice"
 	"github.com/tp-life/dashbord/modules/push"
@@ -384,8 +384,9 @@ func main() {
 	githubMod.AI = githubAIAdapter{svc: aiSvc}
 	githubMod.RegisterCapabilities(capBroker.Broker)
 
-	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
-	frpMod.Bus = bus
+	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, st, cfg.DataDir)
+	frpMod.LocalRecords = st.LocalServicesStore()
+	frpMod.Bus = wbBus
 	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
 	frpMod.EnsureCaddy = capBroker.EnsureCaddyFor("frp")
 	frpMod.UpsertWildcardDNS = capBroker.UpsertWildcardDNSFor("frp")

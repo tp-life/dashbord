@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 )
 
 func shortRandomHex() string {

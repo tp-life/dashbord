@@ -14,8 +14,8 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/monitor"
 	"dashbord/internal/proxynode"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/go-chi/chi/v5"
 )

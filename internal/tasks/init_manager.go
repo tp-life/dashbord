@@ -11,8 +11,8 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/monitor"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/google/uuid"
 )

@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"dashbord/internal/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pkg/sftp"

@@ -100,6 +100,20 @@ func (s *Store) migrateScheduleTablesToV25() error {
 // sync outbox hook into a standard pkg/workbench/store.Store so compiled Workbench modules
 // (such as modules/schedule) run directly against dashbord.db with zero connection locking.
 func (s *Store) WorkbenchStore() (*wbstore.Store, error) {
+	s.wbMu.Lock()
+	defer s.wbMu.Unlock()
+	if s.wbCached != nil {
+		return s.wbCached, nil
+	}
+	wb, err := s.newWorkbenchStore()
+	if err != nil {
+		return nil, err
+	}
+	s.wbCached = wb
+	return wb, nil
+}
+
+func (s *Store) newWorkbenchStore() (*wbstore.Store, error) {
 	return wbstore.Wrap(
 		s.db,
 		s.cipher,

@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"dashbord/internal/frp"
-	"dashbord/internal/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/frp"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 )
 
 // Where an frps / frpc install gets the release archive from.

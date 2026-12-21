@@ -22,8 +22,8 @@ import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import type { Host } from '../../types'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, Segmented, StatusDot, Tag } from '../../ui/kit'
-import { CopyText } from './frp/ConnectGuide'
-import { Modal } from './frp/FrpPages'
+import { CopyText } from '@workbench-modules/frp/ConnectGuide'
+import { Modal } from '@workbench-modules/frp/FrpPages'
 
 export interface ControlProfile {
   id: string

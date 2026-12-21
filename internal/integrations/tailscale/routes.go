@@ -18,7 +18,7 @@ import (
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"dashbord/internal/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"

@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/frp"
 	"dashbord/internal/monitor"
 	"dashbord/internal/proxynode"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
-	"dashbord/internal/svcmgr"
+	"github.com/tp-life/dashbord/modules/hostkit/frp"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 
 	"github.com/go-chi/chi/v5"
 )

@@ -4,10 +4,10 @@ import { api } from '../api'
 import { useShell } from '../shell/context'
 import { openLink, useLive, useLiveEvent } from '../shell/live'
 import { Pill, StatusDot, Tag } from '../ui/kit'
-import { CopyText } from '../modules/tailscale/frp/ConnectGuide'
-import { type FrpProxy, type Overview, isP2P } from '../modules/tailscale/frp/FrpPages'
-import { QuickExposeModal } from '../modules/tailscale/frp/QuickExposeModal'
-import { localTarget, opensInBrowser, publicAddr } from '../modules/tailscale/frp/tunnelUtil'
+import { CopyText } from '@workbench-modules/frp/ConnectGuide'
+import { type FrpProxy, type Overview, isP2P } from '@workbench-modules/frp/FrpPages'
+import { QuickExposeModal } from '@workbench-modules/frp/QuickExposeModal'
+import { localTarget, opensInBrowser, publicAddr } from '@workbench-modules/frp/tunnelUtil'
 
 interface TSStatusBrief {
   backend_state: string

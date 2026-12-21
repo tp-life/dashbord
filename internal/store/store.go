@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
 	"os"
 	"strings"
 	"sync"
@@ -38,6 +39,11 @@ type Store struct {
 	syncHookMu sync.Mutex
 	syncHook   func(module string)
 	syncHLCFn  func() string
+
+	// wbMu guards wbCached, the kernel-store wrapper shared by WorkbenchStore callers (module
+	// stores and compat forwarders), so its kernel migrations run once rather than per call.
+	wbMu     sync.Mutex
+	wbCached *wbstore.Store
 }
 
 func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {

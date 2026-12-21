@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"dashbord/internal/deployer"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 )
 
 const (

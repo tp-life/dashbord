@@ -16,9 +16,9 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/monitor"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
-	"dashbord/internal/svcmgr"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"

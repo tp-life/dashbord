@@ -27,10 +27,10 @@ import (
 
 	"dashbord/internal/caddy"
 	"dashbord/internal/monitor"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
-	"dashbord/internal/svcmgr"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 
 	"github.com/google/uuid"
 )

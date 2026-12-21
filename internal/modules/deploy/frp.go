@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/frp"
 	"dashbord/internal/monitor"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/frp"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/go-chi/chi/v5"
 )

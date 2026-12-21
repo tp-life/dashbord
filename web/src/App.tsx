@@ -18,6 +18,7 @@ import { hostConfirm, hostOpenReactDrawer, hostToast, registerShellUIDelegate, t
 import { ModuleDisabled } from './components/ModuleDisabled'
 import './shell/warningsHost'
 import './shell/localsvcHost'
+import './shell/frpHost'
 import { PanelOpenWarningsModal } from '@workbench-modules/warnings/WarningsUI'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { AudioPlayerProvider } from './shell/audio'

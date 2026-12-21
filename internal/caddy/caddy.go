@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
-	"dashbord/internal/svcmgr"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 
 	"golang.org/x/crypto/bcrypt"
 )

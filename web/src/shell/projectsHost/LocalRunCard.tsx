@@ -9,7 +9,7 @@ import type { RunScript } from '@workbench-modules/localsvc/components/ProjectRu
 import { ServiceRowActions } from '@workbench-modules/localsvc/pages/ServiceRowActions'
 import { formatCPU, formatDuration, StateBadge } from '@workbench-modules/localsvc/shared'
 import type { LocalSnapshot } from '@workbench-modules/localsvc/types'
-import { QuickExposeModal } from '../../modules/tailscale/frp/QuickExposeModal'
+import { QuickExposeModal } from '@workbench-modules/frp/QuickExposeModal'
 
 /** This project's services in 本机服务 and the way to add one (owned by the local controller). */
 export interface ProjectLocal {

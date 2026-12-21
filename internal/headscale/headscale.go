@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dashbord/internal/svcmgr"
+	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 )
 
 // TLS / exposure modes.

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	"dashbord/internal/sshkit"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"dashbord/internal/store"
 )
 

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"dashbord/internal/autostart"
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
 	"dashbord/internal/core"
 	"dashbord/internal/crypto"
@@ -20,12 +19,13 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/module"
 	"dashbord/internal/modules/deploy"
-	frpmod "dashbord/internal/modules/frp"
+	"dashbord/internal/plugins"
+	"dashbord/internal/store"
+	frpmod "github.com/tp-life/dashbord/modules/frp"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"github.com/tp-life/dashbord/modules/localsvc"
 	"github.com/tp-life/dashbord/modules/practice"
 	"github.com/tp-life/dashbord/modules/rss"
-	"dashbord/internal/plugins"
-	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/dashbord/modules/projects"
@@ -267,7 +267,7 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		deploy.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: dir}),
 		practice.NewWithStore(st.PracticeStore(), nil, nil, nil, dir),
 		connector.NewManager(st, bus, proxyd.New()),
-		frpmod.New(st, runner, localMod, dir),
+		frpmod.NewWithStore(st.FrpStore(), runner, localMod, st, dir),
 		autostart.New(runner, dir),
 		rss.NewWithStore(st.RSSStore()),
 		plugins.New(st, filepath.Join(dir, "plugins")),

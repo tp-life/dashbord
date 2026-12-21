@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 )
 
 // fakeRemoteTarget wraps LocalClient with IsLocal()=false so unit tests exercise the exact remote

@@ -1108,16 +1108,26 @@ WHERE t.last_error != '' AND n.deleted_at IS NULL ORDER BY n.updated_at DESC LIM
 	}
 	defer rows.Close()
 	var out []NoteTargetFailure
+	var hostIDs []string
 	for rows.Next() {
 		var f NoteTargetFailure
 		var hostID string
 		if err := rows.Scan(&f.TargetID, &f.NoteID, &f.NoteTitle, &hostID, &f.Error); err != nil {
 			return nil, err
 		}
-		if s.hooks.HostName != nil {
-			f.HostName = s.hooks.HostName(hostID)
-		}
 		out = append(out, f)
+		hostIDs = append(hostIDs, hostID)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Resolve host names only after the rows are closed: the flagship database has a single
+	// connection, so the hook's own query would otherwise wait forever.
+	_ = rows.Close()
+	if s.hooks.HostName != nil {
+		for i := range out {
+			out[i].HostName = s.hooks.HostName(hostIDs[i])
+		}
+	}
+	return out, nil
 }
