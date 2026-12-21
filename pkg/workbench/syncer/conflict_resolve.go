@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/pkg/workbench/store"
 )
 
 // ConflictView is the UI-safe representation of a SyncConflict with all secrets redacted.
@@ -75,7 +75,7 @@ func (e *Engine) buildConflictView(ctx context.Context, c store.SyncConflict, in
 			v.CanResolve = true
 		}
 		if includeCurrent {
-			if cfg, err := e.st.GetSyncSettings(); err == nil {
+			if cfg, err := e.settings.GetSyncSettings(); err == nil {
 				if rec, err := adapter.ExportEntity(ctx, c.EntityType, c.EntityID, ExportOpts{
 					IncludeCredentials: false, // always redact secrets for UI
 					DeviceID:           cfg.DeviceID,
@@ -91,7 +91,7 @@ func (e *Engine) buildConflictView(ctx context.Context, c store.SyncConflict, in
 
 // ListConflictsForUI lists conflict items with redacted previews for the Conflict Center.
 func (e *Engine) ListConflictsForUI(ctx context.Context, onlyOpen bool, module string) ([]ConflictView, error) {
-	list, err := e.st.ListSyncConflictsFiltered(onlyOpen, module)
+	list, err := e.ledger.ListSyncConflictsFiltered(onlyOpen, module)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (e *Engine) ListConflictsForUI(ctx context.Context, onlyOpen bool, module s
 
 // GetConflictDetailForUI returns one conflict with redacted local, remote, and live current previews.
 func (e *Engine) GetConflictDetailForUI(ctx context.Context, id string) (*ConflictView, error) {
-	c, err := e.st.GetSyncConflict(id)
+	c, err := e.ledger.GetSyncConflict(id)
 	if err != nil {
 		return nil, err
 	}
@@ -126,12 +126,12 @@ func (e *Engine) ResolveConflict(ctx context.Context, id, action string, deleteC
 		return nil, fmt.Errorf("不支持的冲突处理方式: %q", action)
 	}
 
-	c, err := e.st.GetSyncConflict(id)
+	c, err := e.ledger.GetSyncConflict(id)
 	if err != nil {
 		return nil, err
 	}
 
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func (e *Engine) ResolveConflict(ctx context.Context, id, action string, deleteC
 		IncludeCredentials: cfg.SyncCredentials,
 		LocalDeviceID:      cfg.DeviceID,
 		LocalDeviceName:    cfg.DeviceName,
-		ProxydApplyMode:    cfg.ProxydApplyMode,
+		ApplyMode:          cfg.ApplyMode(c.Module),
 		Clock:              e.clock,
 	}
 
@@ -162,8 +162,10 @@ func (e *Engine) ResolveConflict(ctx context.Context, id, action string, deleteC
 			return nil, fmt.Errorf("应用本机版本失败: %w", err)
 		}
 		mutated = true
-		if deleteCopy && c.Module == store.SyncModNotes && c.CopyID != "" {
-			_, _, _ = e.st.TrashNote(c.CopyID, cfg.DeviceName)
+		if deleteCopy && c.CopyID != "" {
+			if d, ok := adapter.(ConflictCopyDiscarder); ok {
+				_ = d.DiscardConflictCopy(ctx, c.CopyID, cfg.DeviceName)
+			}
 		}
 
 	case "use_remote":
@@ -179,15 +181,17 @@ func (e *Engine) ResolveConflict(ctx context.Context, id, action string, deleteC
 			return nil, fmt.Errorf("应用远端版本失败: %w", err)
 		}
 		mutated = true
-		if deleteCopy && c.Module == store.SyncModNotes && c.CopyID != "" {
-			_, _, _ = e.st.TrashNote(c.CopyID, cfg.DeviceName)
+		if deleteCopy && c.CopyID != "" {
+			if d, ok := adapter.(ConflictCopyDiscarder); ok {
+				_ = d.DiscardConflictCopy(ctx, c.CopyID, cfg.DeviceName)
+			}
 		}
 
 	case "keep_both", "dismiss":
 		// Keep current materialized state (e.g. main note + conflict copy) and close the ticket.
 	}
 
-	if err := e.st.ResolveSyncConflictWithAction(id, action); err != nil {
+	if err := e.ledger.ResolveSyncConflictWithAction(id, action); err != nil {
 		return nil, err
 	}
 	if mutated {

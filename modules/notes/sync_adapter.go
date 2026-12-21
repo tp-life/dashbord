@@ -28,6 +28,13 @@ func NewNotesAdapter(st *Store) *NotesAdapter {
 
 func (a *NotesAdapter) Module() string { return SyncModNotes }
 
+// DiscardConflictCopy moves a materialized conflict copy to the trash when the user resolves the
+// conflict with delete_copy (syncer.ConflictCopyDiscarder).
+func (a *NotesAdapter) DiscardConflictCopy(_ context.Context, copyID, deviceName string) error {
+	_, _, err := a.st.TrashNote(copyID, deviceName)
+	return err
+}
+
 type notePayload struct {
 	ParentID  string `json:"parent_id"`
 	Title     string `json:"title"`

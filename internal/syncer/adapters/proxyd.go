@@ -365,7 +365,7 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 		}
 	}
 
-	if opts.ProxydApplyMode == "auto" {
+	if opts.ApplyMode == "auto" {
 		mergedYAML, err := spliceProxySubset(localYAML, []syncer.ChangeRecord{rec})
 		if err != nil {
 			return syncer.ApplyResult{}, err
@@ -538,7 +538,7 @@ func (a *ProxydAdapter) RestoreSnapshot(ctx context.Context, records []syncer.Ch
 	if a.client == nil {
 		return syncer.RestoreResult{Warnings: []string{"proxyd 未连接，跳过恢复"}}, nil
 	}
-	if opts.ProxydApplyMode == "auto" {
+	if opts.ApplyMode == "auto" {
 		localYAML, _, err := a.client.ExportConfigYAML(ctx)
 		if err != nil {
 			return syncer.RestoreResult{}, err

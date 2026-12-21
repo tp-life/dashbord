@@ -551,9 +551,6 @@ func main() {
 	syncMod.Register(syncadapters.NewHostsAdapter(st))
 	proxydSync := syncadapters.NewProxydAdapter(st, proxydInteg)
 	syncMod.Register(proxydSync)
-	syncMod.ProxydPendingFn = proxydSync.PendingPreview
-	syncMod.ProxydApplyFn = proxydSync.ApplyPending
-	syncMod.ProxydDismissFn = proxydSync.DismissPending
 	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
 	syncMod.OnTailscaleSynced = tailscaleInteg.ReloadFromStore
 	syncMod.Register(syncadapters.NewFrpAdapter(st))

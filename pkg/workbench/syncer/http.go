@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/httpx"
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/pkg/workbench/httpx"
+	"github.com/tp-life/dashbord/pkg/workbench/store"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -27,9 +27,10 @@ func (e *Engine) Mount(r chi.Router) {
 	r.Get("/sync/conflicts", e.handleListConflicts)
 	r.Get("/sync/conflicts/{id}", e.handleGetConflict)
 	r.Post("/sync/conflicts/{id}/resolve", e.handleResolveConflict)
-	r.Get("/sync/proxyd/pending", e.handleProxydPending)
-	r.Post("/sync/proxyd/apply", e.handleProxydApply)
-	r.Post("/sync/proxyd/dismiss", e.handleProxydDismiss)
+	r.Get("/sync/modules", e.handleModules)
+	r.Get("/sync/pending/{module}", e.handlePending)
+	r.Post("/sync/pending/{module}/apply", e.handlePendingApply)
+	r.Post("/sync/pending/{module}/dismiss", e.handlePendingDismiss)
 	r.Get("/sync/snapshots", e.handleListSnapshots)
 	r.Post("/sync/snapshots/restore", e.handleRestoreSnapshot)
 	r.Get("/sync/backups", e.handleListBackups)
@@ -46,34 +47,60 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 }
 
 func (e *Engine) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, cfg.Redacted())
+	httpx.WriteJSON(w, http.StatusOK, e.encodeSettings(cfg.Redacted()))
+}
+
+func (e *Engine) encodeSettings(cfg store.SyncSettings) any {
+	if c, ok := e.settings.(SettingsCodec); ok {
+		return c.EncodeSyncSettings(cfg)
+	}
+	return cfg
+}
+
+func (e *Engine) decodeSettings(raw []byte) (store.SyncSettings, error) {
+	if c, ok := e.settings.(SettingsCodec); ok {
+		return c.DecodeSyncSettings(raw)
+	}
+	var in store.SyncSettings
+	err := json.Unmarshal(raw, &in)
+	return in, err
 }
 
 func (e *Engine) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
-	var in store.SyncSettings
-	if err := decodeJSON(w, r, &in); err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("请求格式错误: %w", err))
 		return
 	}
-	saved, err := e.st.SaveSyncSettings(in)
+	in, err := e.decodeSettings(raw)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("请求格式错误: %w", err))
+		return
+	}
+	saved, err := e.settings.SaveSyncSettings(in)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, saved.Redacted())
+	httpx.WriteJSON(w, http.StatusOK, e.encodeSettings(saved.Redacted()))
+}
+
+func (e *Engine) handleModules(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"modules": e.Modules()})
 }
 
 func (e *Engine) handleTest(w http.ResponseWriter, r *http.Request) {
-	var in store.SyncSettings
 	var override *store.SyncSettings
 	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err == nil {
-			override = &in
+		if raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20)); err == nil {
+			if in, err := e.decodeSettings(raw); err == nil {
+				override = &in
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -181,14 +208,42 @@ func (e *Engine) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-func (e *Engine) handleProxydPending(w http.ResponseWriter, r *http.Request) {
-	if e.ProxydPendingFn == nil {
+// MountPendingRoutes serves one PendingPreviewer module under base (GET base/pending,
+// POST base/apply, POST base/dismiss), for hosts that keep module-specific legacy paths.
+func (e *Engine) MountPendingRoutes(r chi.Router, base, module string) {
+	r.Get(base+"/pending", func(w http.ResponseWriter, r *http.Request) { e.servePending(w, r, module) })
+	r.Post(base+"/apply", func(w http.ResponseWriter, r *http.Request) { e.servePendingApply(w, r, module) })
+	r.Post(base+"/dismiss", func(w http.ResponseWriter, r *http.Request) { e.servePendingDismiss(w, r, module) })
+}
+
+func (e *Engine) previewer(module string) PendingPreviewer {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, _ := e.adapters[module].(PendingPreviewer)
+	return p
+}
+
+func (e *Engine) handlePending(w http.ResponseWriter, r *http.Request) {
+	e.servePending(w, r, chi.URLParam(r, "module"))
+}
+
+func (e *Engine) handlePendingApply(w http.ResponseWriter, r *http.Request) {
+	e.servePendingApply(w, r, chi.URLParam(r, "module"))
+}
+
+func (e *Engine) handlePendingDismiss(w http.ResponseWriter, r *http.Request) {
+	e.servePendingDismiss(w, r, chi.URLParam(r, "module"))
+}
+
+func (e *Engine) servePending(w http.ResponseWriter, r *http.Request, module string) {
+	p := e.previewer(module)
+	if p == nil {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"pending": false})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	res, err := e.ProxydPendingFn(ctx)
+	res, err := p.PendingPreview(ctx)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
@@ -196,9 +251,10 @@ func (e *Engine) handleProxydPending(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-func (e *Engine) handleProxydApply(w http.ResponseWriter, r *http.Request) {
-	if e.ProxydApplyFn == nil {
-		httpx.WriteErr(w, http.StatusNotFound, errors.New("没有待应用的 proxyd 变更"))
+func (e *Engine) servePendingApply(w http.ResponseWriter, r *http.Request, module string) {
+	p := e.previewer(module)
+	if p == nil {
+		httpx.WriteErr(w, http.StatusNotFound, fmt.Errorf("没有待应用的「%s」变更", e.ModuleMeta(module).Title))
 		return
 	}
 	var in struct {
@@ -212,9 +268,9 @@ func (e *Engine) handleProxydApply(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := e.ProxydApplyFn(ctx, strings.TrimSpace(in.ExpectedDigest))
+	res, err := p.ApplyPending(ctx, strings.TrimSpace(in.ExpectedDigest))
 	if err != nil {
-		if errors.Is(err, ErrProxydPreviewStale) {
+		if errors.Is(err, ErrPendingPreviewStale) {
 			httpx.WriteErr(w, http.StatusConflict, err)
 			return
 		}
@@ -224,9 +280,9 @@ func (e *Engine) handleProxydApply(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-func (e *Engine) handleProxydDismiss(w http.ResponseWriter, r *http.Request) {
-	if e.ProxydDismissFn != nil {
-		if err := e.ProxydDismissFn(r.Context()); err != nil {
+func (e *Engine) servePendingDismiss(w http.ResponseWriter, r *http.Request, module string) {
+	if p := e.previewer(module); p != nil {
+		if err := p.DismissPending(r.Context()); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -237,7 +293,8 @@ func (e *Engine) handleProxydDismiss(w http.ResponseWriter, r *http.Request) {
 func (e *Engine) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	mod := r.URL.Query().Get("module")
 	if mod == "" {
-		mod = store.SyncModNotes
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请指定模块"))
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()

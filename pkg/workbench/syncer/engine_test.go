@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/crypto"
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/pkg/workbench/crypto"
+	"github.com/tp-life/dashbord/pkg/workbench/store"
 )
 
 func openSyncTestStore(t *testing.T) (*store.Store, string) {
@@ -20,7 +20,7 @@ func openSyncTestStore(t *testing.T) (*store.Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(dir, "dashbord.db"), cipher)
+	st, err := store.Open(filepath.Join(dir, "workbench.db"), cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,13 +167,13 @@ func TestDualClientSyncZeroPingPongAndPassphraseGate(t *testing.T) {
 		cfg.AccessKey = "ak"
 		cfg.SecretKey = "sk"
 		cfg.Passphrase = pass
-		cfg.Modules = store.SyncModules{Notes: true}
+		cfg.Modules = map[string]bool{"notes": true}
 		_, _ = st.SaveSyncSettings(cfg)
 
-		eng := New(st, dir)
+		eng := New(st.SyncTables, st, dir)
 		eng.BackendOverride = be
 		eng.KDFMinIters = 1000
-		kv := newKVAdapter(store.SyncModNotes)
+		kv := newKVAdapter("notes")
 		eng.Register(kv)
 		return eng, kv
 	}
@@ -185,7 +185,7 @@ func TestDualClientSyncZeroPingPongAndPassphraseGate(t *testing.T) {
 	// Device A writes data and syncs.
 	kvA.Set("k1", "hello from A")
 	repA, err := engA.RunSync(ctx, nil)
-	if err != nil || repA.Modules[store.SyncModNotes].Pushed != 1 {
+	if err != nil || repA.Modules["notes"].Pushed != 1 {
 		t.Fatalf("A sync 1: err=%v rep=%+v", err, repA)
 	}
 
@@ -198,7 +198,7 @@ func TestDualClientSyncZeroPingPongAndPassphraseGate(t *testing.T) {
 
 	// Device B cold-starts and pulls from A.
 	repB, err := engB.RunSync(ctx, nil)
-	if err != nil || repB.Modules[store.SyncModNotes].Pulled != 1 {
+	if err != nil || repB.Modules["notes"].Pulled != 1 {
 		t.Fatalf("B sync 1: err=%v rep=%+v", err, repB)
 	}
 	if v, ok := kvB.Get("k1"); !ok || v != "hello from A" {
@@ -208,19 +208,14 @@ func TestDualClientSyncZeroPingPongAndPassphraseGate(t *testing.T) {
 	// Zero-ping-pong check: second sync on B and A must upload 0 bytes!
 	be.ResetStats()
 	repB2, err := engB.RunSync(ctx, nil)
-	if err != nil || repB2.Modules[store.SyncModNotes].Pushed != 0 || be.UploadedBytes != 0 {
-		t.Fatalf("expected 0-byte second sync on B, got pushed=%d bytes=%d err=%v", repB2.Modules[store.SyncModNotes].Pushed, be.UploadedBytes, err)
+	if err != nil || repB2.Modules["notes"].Pushed != 0 || be.UploadedBytes != 0 {
+		t.Fatalf("expected 0-byte second sync on B, got pushed=%d bytes=%d err=%v", repB2.Modules["notes"].Pushed, be.UploadedBytes, err)
 	}
 	repA2, err := engA.RunSync(ctx, nil)
-	if err != nil || repA2.Modules[store.SyncModNotes].Pushed != 0 || be.UploadedBytes != 0 {
-		t.Fatalf("expected 0-byte second sync on A, got pushed=%d bytes=%d err=%v", repA2.Modules[store.SyncModNotes].Pushed, be.UploadedBytes, err)
+	if err != nil || repA2.Modules["notes"].Pushed != 0 || be.UploadedBytes != 0 {
+		t.Fatalf("expected 0-byte second sync on A, got pushed=%d bytes=%d err=%v", repA2.Modules["notes"].Pushed, be.UploadedBytes, err)
 	}
 
-	// Independent settings isolation check: notes.image_store remains untouched!
-	ns, err := stA.GetNotesSettings()
-	if err != nil || ns.ImageStore.Type != store.ImageStoreLocal || ns.ImageStore.Bucket != "" {
-		t.Fatalf("sync settings leaked into notes.image_store: %+v", ns.ImageStore)
-	}
 }
 
 func TestQuotaCircuitBreakerAndGFSGC(t *testing.T) {
@@ -236,13 +231,13 @@ func TestQuotaCircuitBreakerAndGFSGC(t *testing.T) {
 	cfg.SnapshotDailyKeep = 2
 	cfg.SnapshotWeeklyKeep = 1
 	cfg.MaxDeviceBackups = 2
-	cfg.Modules = store.SyncModules{Notes: true}
+	cfg.Modules = map[string]bool{"notes": true}
 	cfg, _ = st.SaveSyncSettings(cfg)
 
-	eng := New(st, dir)
+	eng := New(st.SyncTables, st, dir)
 	eng.BackendOverride = be
 	eng.KDFMinIters = 1000
-	kv := newKVAdapter(store.SyncModNotes)
+	kv := newKVAdapter("notes")
 	eng.Register(kv)
 
 	ctx := context.Background()

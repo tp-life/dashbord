@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/pkg/workbench/store"
 )
 
 func setupTestKVEngine(t *testing.T, be Backend, name string) (*Engine, *kvAdapter, *store.Store) {
@@ -18,13 +18,13 @@ func setupTestKVEngine(t *testing.T, be Backend, name string) (*Engine, *kvAdapt
 	cfg.AccessKey = "ak"
 	cfg.SecretKey = "sk"
 	cfg.Passphrase = "secret-pass-123"
-	cfg.Modules = store.SyncModules{Notes: true}
+	cfg.Modules = map[string]bool{"notes": true}
 	_, _ = st.SaveSyncSettings(cfg)
 
-	eng := New(st, dir)
+	eng := New(st.SyncTables, st, dir)
 	eng.BackendOverride = be
 	eng.KDFMinIters = 1000
-	kv := newKVAdapter(store.SyncModNotes)
+	kv := newKVAdapter("notes")
 	eng.Register(kv)
 	return eng, kv, st
 }
@@ -48,7 +48,7 @@ func TestSeqMonotonicAfterGC(t *testing.T) {
 	}
 
 	// 2. Aggressive GC deletes ALL covered logs (including A's 00000001.enc!).
-	cfgA, _ := engA.st.GetSyncSettings()
+	cfgA, _ := engA.settings.GetSyncSettings()
 	key, _, _, err := engA.loadOrVerifyKey(ctx, be, cfgA, false)
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestLogGapRecoveryFromSnapshot(t *testing.T) {
 	if _, err := engA.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	cfgA, _ := engA.st.GetSyncSettings()
+	cfgA, _ := engA.settings.GetSyncSettings()
 	key, _, _, _ := engA.loadOrVerifyKey(ctx, be, cfgA, false)
 	if _, err := engA.writeModuleSnapshot(ctx, be, key, cfgA, kvA); err != nil {
 		t.Fatal(err)

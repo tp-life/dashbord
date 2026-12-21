@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"strconv"
@@ -470,4 +471,75 @@ func ServerSyncSettings(cur SyncSettings, deviceName string) (SyncSettings, erro
 	out.Modules.Tailscale = false // node settings are per machine
 	out.HasSecret, out.HasPassphrase = false, false
 	return out, nil
+}
+
+// Kernel converts these settings to the kernel sync engine's shape: module switches become a
+// map keyed by module ID and the proxyd apply mode becomes ApplyModes["proxyd"].
+func (c SyncSettings) Kernel() wbstore.SyncSettings {
+	mods := map[string]bool{}
+	if raw, err := json.Marshal(c.Modules); err == nil {
+		_ = json.Unmarshal(raw, &mods)
+	}
+	return wbstore.SyncSettings{
+		Enabled:            c.Enabled,
+		DeviceID:           c.DeviceID,
+		DeviceName:         c.DeviceName,
+		Provider:           c.Provider,
+		Endpoint:           c.Endpoint,
+		Region:             c.Region,
+		Bucket:             c.Bucket,
+		Prefix:             c.Prefix,
+		AccessKey:          c.AccessKey,
+		SecretKey:          c.SecretKey,
+		HasSecret:          c.HasSecret,
+		PathStyle:          c.PathStyle,
+		Passphrase:         c.Passphrase,
+		HasPassphrase:      c.HasPassphrase,
+		KeyEpoch:           c.KeyEpoch,
+		IntervalMinutes:    c.IntervalMinutes,
+		Modules:            mods,
+		SyncCredentials:    c.SyncCredentials,
+		ApplyModes:         map[string]string{SyncModProxyd: c.ProxydApplyMode},
+		QuotaMB:            c.QuotaMB,
+		LogRetentionDays:   c.LogRetentionDays,
+		SnapshotDailyKeep:  c.SnapshotDailyKeep,
+		SnapshotWeeklyKeep: c.SnapshotWeeklyKeep,
+		MaxDeviceBackups:   c.MaxDeviceBackups,
+		AutoBackupEnabled:  c.AutoBackupEnabled,
+	}
+}
+
+// SyncSettingsFromKernel is the inverse of SyncSettings.Kernel (unknown module IDs are dropped).
+func SyncSettingsFromKernel(k wbstore.SyncSettings) SyncSettings {
+	var mods SyncModules
+	if raw, err := json.Marshal(k.Modules); err == nil {
+		_ = json.Unmarshal(raw, &mods)
+	}
+	return SyncSettings{
+		Enabled:            k.Enabled,
+		DeviceID:           k.DeviceID,
+		DeviceName:         k.DeviceName,
+		Provider:           k.Provider,
+		Endpoint:           k.Endpoint,
+		Region:             k.Region,
+		Bucket:             k.Bucket,
+		Prefix:             k.Prefix,
+		AccessKey:          k.AccessKey,
+		SecretKey:          k.SecretKey,
+		HasSecret:          k.HasSecret,
+		PathStyle:          k.PathStyle,
+		Passphrase:         k.Passphrase,
+		HasPassphrase:      k.HasPassphrase,
+		KeyEpoch:           k.KeyEpoch,
+		IntervalMinutes:    k.IntervalMinutes,
+		Modules:            mods,
+		SyncCredentials:    k.SyncCredentials,
+		ProxydApplyMode:    k.ApplyMode(SyncModProxyd),
+		QuotaMB:            k.QuotaMB,
+		LogRetentionDays:   k.LogRetentionDays,
+		SnapshotDailyKeep:  k.SnapshotDailyKeep,
+		SnapshotWeeklyKeep: k.SnapshotWeeklyKeep,
+		MaxDeviceBackups:   k.MaxDeviceBackups,
+		AutoBackupEnabled:  k.AutoBackupEnabled,
+	}
 }

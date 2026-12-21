@@ -13,9 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/events"
-	"dashbord/internal/module"
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/pkg/workbench/module"
+	"github.com/tp-life/dashbord/pkg/workbench/store"
 )
 
 const (
@@ -24,29 +23,25 @@ const (
 	compactLogBytesLimit = 1 << 20 // 1 MiB
 )
 
-// ErrProxydPreviewStale indicates the candidate proxyd YAML changed between preview and apply.
-var ErrProxydPreviewStale = errors.New("预览期间本机或待同步配置已变化，已刷新预览，请重新确认应用")
-
 var errSyncRunning = errors.New("同步任务正在进行中")
 
 // Engine coordinates multi-device sync, E2EE encryption, quota/GC, snapshots, and backups.
 type Engine struct {
-	st      *store.Store
-	dataDir string
-	Events  *events.Bus
+	ledger   *store.SyncTables
+	settings SettingsStore
+	dataDir  string
+
+	// Notify receives status, conflict, pending-preview and module-changed notices (optional).
+	Notify func(Notice)
 
 	// Optional test overrides:
 	BackendOverride Backend
 	KDFMinIters     int // 0 -> DefaultPBKDF2Iters (tests may set lower value for speed)
 	NowFunc         func() time.Time
 
-	// Optional proxyd pending callbacks (wired in Phase 4).
-	ProxydPendingFn func(ctx context.Context) (any, error)
-	ProxydApplyFn   func(ctx context.Context, expectedDigest string) (any, error)
-	ProxydDismissFn func(ctx context.Context) error
-
 	mu         sync.Mutex
 	adapters   map[string]Adapter
+	meta       map[string]ModuleMeta
 	clock      *Clock
 	running    bool
 	lastSyncAt *time.Time
@@ -72,31 +67,31 @@ type Engine struct {
 	closed        bool
 	stopCh        chan struct{}
 	doneCh        chan struct{}
-
-	// Optional callback invoked when Tailscale portable control profiles are updated by sync
-	// so the in-memory integration reloads its control-server directory without restarting tailscaled.
-	OnTailscaleSynced func()
 }
 
-// New creates a new sync Engine.
-func New(st *store.Store, dataDir string) *Engine {
-	cfg, _ := st.GetSyncSettings()
+// New creates a sync Engine over the local sync ledger and the device's settings. dataDir holds
+// local pre-restore safety copies (empty disables them). It wires the ledger's HLC generator and
+// outbox hook, so local changes get exact HLCs and trigger debounced syncs.
+func New(ledger *store.SyncTables, settings SettingsStore, dataDir string) *Engine {
+	cfg, _ := settings.GetSyncSettings()
 	clk := NewClock(cfg.DeviceID)
-	if maxHLC := st.MaxKnownSyncHLC(); maxHLC != "" {
+	if maxHLC := ledger.MaxKnownSyncHLC(); maxHLC != "" {
 		clk.Observe(maxHLC)
 	}
 	e := &Engine{
-		st:           st,
+		ledger:       ledger,
+		settings:     settings,
 		dataDir:      dataDir,
 		adapters:     map[string]Adapter{},
+		meta:         map[string]ModuleMeta{},
 		clock:        clk,
 		modStatus:    map[string]*ModuleSyncStatus{},
 		dirtyMods:    map[string]bool{},
 		pendingRerun: map[string]bool{},
 		NowFunc:      time.Now,
 	}
-	st.SetSyncHLCFunc(e.clock.Next)
-	st.SetSyncOutboxHook(e.OnLocalChange)
+	ledger.SetSyncHLCFunc(e.clock.Next)
+	ledger.SetSyncOutboxHook(e.OnLocalChange)
 	return e
 }
 
@@ -156,7 +151,7 @@ func (e *Engine) Start() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				cfg, err := e.st.GetSyncSettings()
+				cfg, err := e.settings.GetSyncSettings()
 				if err != nil || !cfg.Enabled || !isConfigured(cfg) {
 					continue
 				}
@@ -208,8 +203,8 @@ func (e *Engine) Close() error {
 
 // OnLocalChange debounces rapid local edits (5s window) and triggers an incremental sync for dirty modules.
 func (e *Engine) OnLocalChange(mod string) {
-	cfg, err := e.st.GetSyncSettings()
-	if err != nil || !cfg.Enabled || !cfg.Modules.Enabled(mod) || !isConfigured(cfg) {
+	cfg, err := e.settings.GetSyncSettings()
+	if err != nil || !cfg.Enabled || !cfg.ModuleEnabled(mod) || !isConfigured(cfg) {
 		return
 	}
 	e.debounceMu.Lock()
@@ -311,7 +306,7 @@ func (e *Engine) loadOrVerifyKey(ctx context.Context, be Backend, cfg store.Sync
 		e.cacheDerivedKey(cfg.Passphrase, meta, key)
 		if cfg.KeyEpoch != meta.KeyEpoch {
 			cfg.KeyEpoch = meta.KeyEpoch
-			_, _ = e.st.SaveSyncSettings(cfg)
+			_, _ = e.settings.SaveSyncSettings(cfg)
 		}
 		return key, meta, true, nil
 	}
@@ -326,7 +321,7 @@ func (e *Engine) loadOrVerifyKey(ctx context.Context, be Backend, cfg store.Sync
 		// Passphrase was rotated on another device; check if user already entered the new passphrase.
 		if key, verr := e.verifyWithCache(cfg.Passphrase, meta); verr == nil {
 			cfg.KeyEpoch = meta.KeyEpoch
-			_, _ = e.st.SaveSyncSettings(cfg)
+			_, _ = e.settings.SaveSyncSettings(cfg)
 			return key, meta, false, nil
 		}
 		return nil, meta, false, ErrKeyEpochMismatch
@@ -337,7 +332,7 @@ func (e *Engine) loadOrVerifyKey(ctx context.Context, be Backend, cfg store.Sync
 	}
 	if cfg.KeyEpoch != meta.KeyEpoch {
 		cfg.KeyEpoch = meta.KeyEpoch
-		_, _ = e.st.SaveSyncSettings(cfg)
+		_, _ = e.settings.SaveSyncSettings(cfg)
 	}
 	return key, meta, false, nil
 }
@@ -371,7 +366,7 @@ func (e *Engine) cacheDerivedKey(pass string, meta MetaFile, key []byte) {
 
 // TestConnection verifies R2/S3 connectivity, write/read/delete permissions, and meta.json passphrase verification.
 func (e *Engine) TestConnection(ctx context.Context, override *store.SyncSettings) (map[string]any, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +438,7 @@ func (e *Engine) TestConnection(ctx context.Context, override *store.SyncSetting
 // InitOrVerifyPassphrase initializes meta.json on a new bucket, verifies an existing bucket,
 // or rotates the bucket passphrase when rotate == true.
 func (e *Engine) InitOrVerifyPassphrase(ctx context.Context, passphrase string, rotate bool) (map[string]any, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +463,7 @@ func (e *Engine) InitOrVerifyPassphrase(ctx context.Context, passphrase string, 
 		return nil, err
 	}
 	cfg.KeyEpoch = meta.KeyEpoch
-	if _, err := e.st.SaveSyncSettings(cfg); err != nil {
+	if _, err := e.settings.SaveSyncSettings(cfg); err != nil {
 		return nil, err
 	}
 	return map[string]any{
@@ -497,7 +492,7 @@ func (e *Engine) rotatePassphrase(ctx context.Context, be Backend, cfg store.Syn
 	e.cacheDerivedKey(newPass, meta, newKey)
 	cfg.Passphrase = newPass
 	cfg.KeyEpoch = nextEpoch
-	if _, err := e.st.SaveSyncSettings(cfg); err != nil {
+	if _, err := e.settings.SaveSyncSettings(cfg); err != nil {
 		return nil, err
 	}
 
@@ -511,7 +506,7 @@ func (e *Engine) rotatePassphrase(ctx context.Context, be Backend, cfg store.Syn
 	}
 	e.mu.Lock()
 	adapters := make([]Adapter, 0, len(e.adapters))
-	for _, mod := range cfg.Modules.EnabledList() {
+	for _, mod := range e.enabledModules(cfg) {
 		if a, ok := e.adapters[mod]; ok {
 			adapters = append(adapters, a)
 		}
@@ -550,7 +545,7 @@ func (e *Engine) RunSync(ctx context.Context, modules []string) (RunReport, erro
 		e.schedulePendingRerunIfNeeded()
 	}()
 
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		rep.Error = err.Error()
 		return rep, err
@@ -573,9 +568,9 @@ func (e *Engine) RunSync(ctx context.Context, modules []string) (RunReport, erro
 
 	targetMods := modules
 	if len(targetMods) == 0 {
-		targetMods = cfg.Modules.EnabledList()
+		targetMods = e.enabledModules(cfg)
 	}
-	targetMods = prioritizeSyncModules(targetMods)
+	targetMods = e.prioritize(targetMods)
 
 	// Pre-check quota before pushing. If >= 100%, run aggressive GC first; if still >= 100%, block uploads.
 	usage, err := ComputeUsage(ctx, be, cfg.QuotaMB)
@@ -609,7 +604,7 @@ func (e *Engine) RunSync(ctx context.Context, modules []string) (RunReport, erro
 		e.mu.Lock()
 		e.modStatus[mod] = &ModuleSyncStatus{
 			Module:     mod,
-			Enabled:    cfg.Modules.Enabled(mod),
+			Enabled:    cfg.ModuleEnabled(mod),
 			LastSyncAt: &now,
 			LastError:  mr.Error,
 			Pulled:     mr.Pulled,
@@ -638,7 +633,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		IncludeCredentials: cfg.SyncCredentials,
 		LocalDeviceID:      cfg.DeviceID,
 		LocalDeviceName:    cfg.DeviceName,
-		ProxydApplyMode:    cfg.ProxydApplyMode,
+		ApplyMode:          cfg.ApplyMode(mod),
 		Clock:              e.clock,
 	}
 	exportOpts := ExportOpts{
@@ -687,7 +682,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	}
 
 	// Track existing cursors so we know whether this is a cold start.
-	cursors, _ := e.st.ListSyncCursors(mod)
+	cursors, _ := e.ledger.ListSyncCursors(mod)
 	cursorMap := map[string]store.SyncCursor{}
 	for _, c := range cursors {
 		cursorMap[c.RemoteDeviceID] = c
@@ -696,7 +691,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	if selfCur, ok := cursorMap[cfg.DeviceID]; ok && selfCur.LastSeq > myMaxSeq {
 		myMaxSeq = selfCur.LastSeq
 	}
-	existingStates, _ := e.st.ListSyncStates(mod)
+	existingStates, _ := e.ledger.ListSyncStates(mod)
 	hasSyncedBaseline := false
 	for _, st := range existingStates {
 		if st.BaseHash != "" || st.BaseHLC != "" {
@@ -745,7 +740,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 
 	applyOneRec := func(rec ChangeRecord, phase string) bool {
 		e.clock.Observe(rec.HLC)
-		base, _ := e.st.GetSyncState(mod, rec.EntityType, rec.EntityID)
+		base, _ := e.ledger.GetSyncState(mod, rec.EntityType, rec.EntityID)
 		res, aerr := adapter.ApplyRemote(ctx, rec, base, applyOpts)
 		if aerr != nil {
 			log.Printf("[sync:%s] %s apply %s/%s failed: %v", mod, phase, rec.EntityType, rec.EntityID, aerr)
@@ -762,11 +757,11 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		}
 		if res.Conflict != nil {
 			mr.Conflicts++
-			_ = e.st.AddSyncConflict(*res.Conflict)
+			_ = e.ledger.AddSyncConflict(*res.Conflict)
 			e.emitConflict(*res.Conflict)
 		}
-		if res.PendingEvent == events.TypeSyncProxydPending {
-			e.emitProxydPending()
+		if res.PendingEvent != "" {
+			e.notify(Notice{Kind: NoticePending, Module: mod, Severity: "info", Event: res.PendingEvent})
 		}
 		if len(res.ExtraPush) > 0 {
 			extraPushes = append(extraPushes, res.ExtraPush...)
@@ -809,7 +804,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 								cur := cursorMap[rdev]
 								if rseq > cur.LastSeq {
 									cur = store.SyncCursor{Module: mod, RemoteDeviceID: rdev, LastSeq: rseq, LastSnapshot: latestSnap.Key}
-									_ = e.st.UpsertSyncCursor(cur)
+									_ = e.ledger.UpsertSyncCursor(cur)
 									cursorMap[rdev] = cur
 								}
 							}
@@ -905,7 +900,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		if allowedSeq > cur.LastSeq {
 			cur.LastSeq = allowedSeq
 		}
-		_ = e.st.UpsertSyncCursor(cur)
+		_ = e.ledger.UpsertSyncCursor(cur)
 		cursorMap[rdev] = cur
 	}
 
@@ -916,7 +911,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	// =========================================================================
 	// STEP 2: DIFF & PUSH (only push entities whose canonical hash != base_hash)
 	// =========================================================================
-	outboxItems, _ := e.st.ListSyncOutbox(mod)
+	outboxItems, _ := e.ledger.ListSyncOutbox(mod)
 	var maxOutboxID int64
 	outboxSet := map[string]store.SyncOutboxItem{}
 	for _, it := range outboxItems {
@@ -932,7 +927,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		return mr
 	}
 
-	stateList, _ := e.st.ListSyncStates(mod)
+	stateList, _ := e.ledger.ListSyncStates(mod)
 	stateMap := map[string]store.SyncState{}
 	for _, s := range stateList {
 		stateMap[s.EntityType+":"+s.EntityID] = s
@@ -962,7 +957,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 			if base.LocalDirty {
 				base.LocalDirty = false
 				base.LocalHLC = ""
-				_ = e.st.UpsertSyncState(base)
+				_ = e.ledger.UpsertSyncState(base)
 			}
 			continue
 		}
@@ -1100,7 +1095,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 
 		// Refresh local baselines for pushed records (never re-emitting to outbox).
 		for _, rec := range toPush {
-			_ = e.st.UpsertSyncState(store.SyncState{
+			_ = e.ledger.UpsertSyncState(store.SyncState{
 				Module:     mod,
 				EntityType: rec.EntityType,
 				EntityID:   rec.EntityID,
@@ -1112,7 +1107,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 				Deleted:    rec.Deleted,
 			})
 		}
-		_ = e.st.UpsertSyncCursor(store.SyncCursor{
+		_ = e.ledger.UpsertSyncCursor(store.SyncCursor{
 			Module:         mod,
 			RemoteDeviceID: cfg.DeviceID,
 			LastSeq:        nextSeq,
@@ -1120,7 +1115,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	}
 
 	if maxOutboxID > 0 {
-		_ = e.st.ClearSyncOutboxUpTo(mod, maxOutboxID)
+		_ = e.ledger.ClearSyncOutboxUpTo(mod, maxOutboxID)
 	}
 
 	// =========================================================================
@@ -1159,7 +1154,7 @@ func (e *Engine) saveAppliedState(mod string, rec ChangeRecord, prevBase *store.
 		if prevBase != nil && CompareHLC(prevBase.BaseHLC, bestBaseHLC) > 0 {
 			bestBaseHLC = prevBase.BaseHLC
 		}
-		_ = e.st.UpsertSyncState(store.SyncState{
+		_ = e.ledger.UpsertSyncState(store.SyncState{
 			Module:     mod,
 			EntityType: rec.EntityType,
 			EntityID:   rec.EntityID,
@@ -1172,7 +1167,7 @@ func (e *Engine) saveAppliedState(mod string, rec ChangeRecord, prevBase *store.
 		})
 		return
 	}
-	_ = e.st.UpsertSyncState(store.SyncState{
+	_ = e.ledger.UpsertSyncState(store.SyncState{
 		Module:     mod,
 		EntityType: rec.EntityType,
 		EntityID:   rec.EntityID,
@@ -1183,7 +1178,7 @@ func (e *Engine) saveAppliedState(mod string, rec ChangeRecord, prevBase *store.
 		LocalHLC:   "",
 		Deleted:    rec.Deleted,
 	})
-	_ = e.st.ClearSyncOutboxEntity(mod, rec.EntityType, rec.EntityID)
+	_ = e.ledger.ClearSyncOutboxEntity(mod, rec.EntityType, rec.EntityID)
 }
 
 func (e *Engine) writeModuleSnapshot(ctx context.Context, be Backend, key []byte, cfg store.SyncSettings, adapter Adapter) (string, error) {
@@ -1197,7 +1192,7 @@ func (e *Engine) writeModuleSnapshot(ctx context.Context, be Backend, key []byte
 		return "", err
 	}
 	stateMap := map[string]store.SyncState{}
-	if states, err := e.st.ListSyncStates(mod); err == nil {
+	if states, err := e.ledger.ListSyncStates(mod); err == nil {
 		for _, st := range states {
 			stateMap[st.EntityType+":"+st.EntityID] = st
 		}
@@ -1217,7 +1212,7 @@ func (e *Engine) writeModuleSnapshot(ctx context.Context, be Backend, key []byte
 		}
 	}
 	cursors := map[string]int64{}
-	if list, err := e.st.ListSyncCursors(mod); err == nil {
+	if list, err := e.ledger.ListSyncCursors(mod); err == nil {
 		for _, c := range list {
 			cursors[c.RemoteDeviceID] = c.LastSeq
 		}
@@ -1253,7 +1248,7 @@ func (e *Engine) writeModuleSnapshot(ctx context.Context, be Backend, key []byte
 
 // ListSnapshots lists immutable point-in-time snapshots for one module.
 func (e *Engine) ListSnapshots(ctx context.Context, mod string) ([]SnapshotInfo, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -1300,7 +1295,7 @@ func (e *Engine) RestoreModuleSnapshot(ctx context.Context, mod, snapshotKey str
 		e.mu.Unlock()
 	}()
 
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -1335,7 +1330,7 @@ func (e *Engine) RestoreModuleSnapshot(ctx context.Context, mod, snapshotKey str
 		IncludeCredentials: cfg.SyncCredentials,
 		LocalDeviceID:      cfg.DeviceID,
 		LocalDeviceName:    cfg.DeviceName,
-		ProxydApplyMode:    "preview",
+		ApplyMode:          "preview",
 		Clock:              e.clock,
 	})
 	if err != nil {
@@ -1350,7 +1345,7 @@ func (e *Engine) RestoreModuleSnapshot(ctx context.Context, mod, snapshotKey str
 // to push on the next sync, while advancing remote log cursors to current bucket heads so the next
 // sync never treats this device as cold-start and re-pulls the stale/corrupted latest snapshot.
 func (e *Engine) markModuleRestored(ctx context.Context, be Backend, cfg store.SyncSettings, mod, sourceKey string) {
-	_ = e.st.ResetSyncStateForModule(mod)
+	_ = e.ledger.ResetSyncStateForModule(mod)
 	maxSeqByDev := map[string]int64{}
 	if objs, err := be.List(ctx, fmt.Sprintf("sync/%s/logs/", mod)); err == nil {
 		for _, o := range objs {
@@ -1363,7 +1358,7 @@ func (e *Engine) markModuleRestored(ctx context.Context, be Backend, cfg store.S
 		maxSeqByDev[cfg.DeviceID] = 0
 	}
 	for dev, seq := range maxSeqByDev {
-		_ = e.st.UpsertSyncCursor(store.SyncCursor{
+		_ = e.ledger.UpsertSyncCursor(store.SyncCursor{
 			Module:         mod,
 			RemoteDeviceID: dev,
 			LastSeq:        seq,
@@ -1375,7 +1370,7 @@ func (e *Engine) markModuleRestored(ctx context.Context, be Backend, cfg store.S
 // CreateDeviceBackup creates a full encrypted backup of all registered modules under backups/<device_id>/.
 // If force is false and the content hash matches the latest backup, it skips uploading to save R2 space.
 func (e *Engine) CreateDeviceBackup(ctx context.Context, force bool) (map[string]any, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -1471,7 +1466,7 @@ func (e *Engine) CreateDeviceBackup(ctx context.Context, force bool) (map[string
 
 // ListDeviceBackups lists all encrypted full backups across all devices in the bucket.
 func (e *Engine) ListDeviceBackups(ctx context.Context) ([]BackupInfo, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -1534,7 +1529,7 @@ func (e *Engine) RestoreDeviceBackup(ctx context.Context, backupKey string, modu
 		e.mu.Unlock()
 	}()
 
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -1560,7 +1555,7 @@ func (e *Engine) RestoreDeviceBackup(ctx context.Context, backupKey string, modu
 	}
 
 	// Create local safety pre-restore backup before mutating local data.
-	orderedMods := prioritizeSyncModules(modules)
+	orderedMods := e.prioritize(modules)
 	_ = e.saveLocalPreRestoreBackup(ctx, cfg, orderedMods)
 
 	results := map[string]RestoreResult{}
@@ -1580,7 +1575,7 @@ func (e *Engine) RestoreDeviceBackup(ctx context.Context, backupKey string, modu
 			IncludeCredentials: cfg.SyncCredentials || bk.IncludeCredentials,
 			LocalDeviceID:      cfg.DeviceID,
 			LocalDeviceName:    cfg.DeviceName,
-			ProxydApplyMode:    "preview",
+			ApplyMode:          "preview",
 			Clock:              e.clock,
 		})
 		if err != nil {
@@ -1623,7 +1618,7 @@ func (e *Engine) saveLocalPreRestoreBackup(ctx context.Context, cfg store.SyncSe
 
 // ManualGC executes garbage collection immediately and refreshes cached usage.
 func (e *Engine) ManualGC(ctx context.Context) (GCReport, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return GCReport{}, err
 	}
@@ -1644,12 +1639,12 @@ func (e *Engine) ManualGC(ctx context.Context) (GCReport, error) {
 
 // Status returns the current sync status snapshot for GET /api/sync/status.
 func (e *Engine) Status(ctx context.Context, refreshUsage bool) (SyncStatus, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return SyncStatus{}, err
 	}
-	pendingMap, _ := e.st.CountSyncOutbox()
-	conflicts, _ := e.st.ListSyncConflicts(true)
+	pendingMap, _ := e.ledger.CountSyncOutbox()
+	conflicts, _ := e.ledger.ListSyncConflicts(true)
 
 	e.mu.Lock()
 	usage := e.lastUsage
@@ -1679,11 +1674,13 @@ func (e *Engine) Status(ctx context.Context, refreshUsage bool) (SyncStatus, err
 		usage.ByBackup = map[string]int64{}
 	}
 
-	mods := make([]ModuleSyncStatus, 0, len(store.AllSyncModules))
-	for _, id := range store.AllSyncModules {
+	metas := e.Modules()
+	mods := make([]ModuleSyncStatus, 0, len(metas))
+	for _, m := range metas {
+		id := m.ID
 		ms := ModuleSyncStatus{
 			Module:       id,
-			Enabled:      cfg.Modules.Enabled(id),
+			Enabled:      cfg.ModuleEnabled(id),
 			PendingCount: pendingMap[id],
 		}
 		if prev, ok := modCopy[id]; ok {
@@ -1711,149 +1708,34 @@ func (e *Engine) Status(ctx context.Context, refreshUsage bool) (SyncStatus, err
 }
 
 func (e *Engine) emitSyncStatus(rep RunReport) {
-	if e.Events == nil {
-		return
-	}
-	sev := events.SeverityOK
+	sev := "ok"
 	summary := "多端同步完成"
 	detail := ""
 	if rep.Error != "" {
-		sev = events.SeverityError
+		sev = "error"
 		summary = "多端同步失败"
 		detail = rep.Error
 	} else if len(rep.Warnings) > 0 {
-		sev = events.SeverityWarn
+		sev = "warn"
 		summary = "云端同步空间告警"
 		detail = strings.Join(rep.Warnings, "；")
 	}
-	e.Events.Publish(events.Event{
-		Type:     events.TypeSyncStatus,
-		Source:   e.ID(),
-		Severity: sev,
-		Summary:  summary,
-		Detail:   detail,
-		Link:     &events.Link{Module: "settings", Tab: "sync"},
-	})
+	e.notify(Notice{Kind: NoticeStatus, Severity: sev, Summary: summary, Detail: detail})
 }
 
 func (e *Engine) emitConflict(c store.SyncConflict) {
-	if e.Events == nil {
-		return
-	}
-	link := &events.Link{Module: "settings", Tab: "sync", Ref: "conflicts"}
-	e.Events.Publish(events.Event{
-		Type:     events.TypeSyncConflict,
-		Source:   e.ID(),
-		Severity: events.SeverityWarn,
-		Summary:  c.Summary,
-		Link:     link,
-	})
-}
-
-func (e *Engine) emitProxydPending() {
-	if e.Events == nil {
-		return
-	}
-	e.Events.Publish(events.Event{
-		Type:     events.TypeSyncProxydPending,
-		Source:   e.ID(),
-		Severity: events.SeverityInfo,
-		Summary:  "收到远端 proxyd 代理配置更新，请前往设置预览并应用",
-		Link:     &events.Link{Module: "settings", Tab: "sync", Ref: "proxyd-preview"},
-	})
-}
-
-// prioritizeSyncModules puts "preferences" first so cross-module credentials
-// (ssh_keys, git_accounts) are applied/restored before modules that reference them (hosts, projects).
-func prioritizeSyncModules(mods []string) []string {
-	idx := -1
-	for i, m := range mods {
-		if m == store.SyncModPreferences {
-			idx = i
-			break
-		}
-	}
-	if idx <= 0 {
-		return mods
-	}
-	out := make([]string, 0, len(mods))
-	out = append(out, store.SyncModPreferences)
-	out = append(out, mods[:idx]...)
-	out = append(out, mods[idx+1:]...)
-	return out
+	e.notify(Notice{Kind: NoticeConflict, Module: c.Module, Severity: "warn", Summary: c.Summary})
 }
 
 func (e *Engine) emitModuleChanged(mod string) {
-	if mod == store.SyncModTailscale && e.OnTailscaleSynced != nil {
-		e.OnTailscaleSynced()
-	}
-	if e.Events == nil {
-		return
-	}
-	switch mod {
-	case store.SyncModNotes:
-		e.Events.Publish(events.Event{Type: events.TypeNotesChanged, Source: e.ID(), Summary: "同步更新笔记"})
-	case store.SyncModSchedule:
-		e.Events.Publish(events.Event{Type: events.TypeScheduleChanged, Source: e.ID(), Summary: "同步更新日程"})
-		e.Events.Publish(events.Event{Type: events.TypeTodosChanged, Source: e.ID(), Summary: "同步更新待办"})
-	case store.SyncModProjects:
-		e.Events.Publish(events.Event{Type: events.TypeProjectsChanged, Source: e.ID(), Summary: "同步更新项目与计划"})
-	case store.SyncModRSS:
-		e.Events.Publish(events.Event{Type: events.TypeRSSChanged, Source: e.ID(), Summary: "同步更新阅读"})
-	case store.SyncModMarket:
-		e.Events.Publish(events.Event{Type: events.TypeMarketChanged, Source: e.ID(), Summary: "同步更新行情"})
-	case store.SyncModHosts:
-		e.Events.Publish(events.Event{Type: events.TypeHostsChanged, Source: e.ID(), Summary: "同步更新机器与脚本"})
-	case store.SyncModPreferences:
-		e.Events.Publish(events.Event{Type: events.TypePreferencesChanged, Source: e.ID(), Summary: "同步更新全局偏好与集成配置"})
-	case store.SyncModPlugins:
-		// Plugin rows and KV may both have changed; the browser refreshes the extension center and
-		// fires ctx.storage.onChange({source: 'sync'}) for every running plugin.
-		e.Events.Publish(events.Event{Type: events.TypePluginsChanged, Source: e.ID(), Summary: "同步更新前端插件", Data: events.PluginChange{Source: "sync"}})
-		e.Events.Publish(events.Event{Type: events.TypePluginsKVChanged, Source: e.ID(), Summary: "同步更新插件数据", Data: events.PluginChange{Source: "sync"}})
-	case store.SyncModModuleData:
-		e.Events.Publish(events.Event{Type: events.TypeModuleDataChanged, Source: e.ID(), Summary: "同步更新结构化模块数据底座", Data: events.PluginChange{Source: "sync"}})
-	case store.SyncModWarnings:
-		e.Events.Publish(events.Event{Type: events.TypeWarningsChanged, Source: e.ID(), Summary: "同步更新自我警示"})
-	case store.SyncModHot:
-		e.Events.Publish(events.Event{Type: events.TypeHotChanged, Source: e.ID(), Summary: "同步更新热点雷达"})
-	case store.SyncModPractice:
-		e.Events.Publish(events.Event{Type: events.TypePracticeChanged, Source: e.ID(), Summary: "同步更新学习记录与卡片"})
-	case store.SyncModCodelab:
-		e.Events.Publish(events.Event{Type: events.TypeCodelabChanged, Source: e.ID(), Summary: "同步更新源码阅读记录"})
-	case store.SyncModDevtools:
-		e.Events.Publish(events.Event{Type: events.TypeDevtoolsChanged, Source: e.ID(), Summary: "同步更新开发工具配置"})
-	case store.SyncModGitHub:
-		e.Events.Publish(events.Event{Type: events.TypeGitHubChanged, Source: e.ID(), Summary: "同步更新 GitHub 标签与设置"})
-	case store.SyncModCollect:
-		e.Events.Publish(events.Event{Type: events.TypeCollectChanged, Source: e.ID(), Summary: "同步更新收藏"})
-	case store.SyncModAssets:
-		e.Events.Publish(events.Event{Type: events.TypeAssetsChanged, Source: e.ID(), Summary: "同步更新素材中心"})
-	case store.SyncModBooks:
-		e.Events.Publish(events.Event{Type: events.TypeBooksChanged, Source: e.ID(), Summary: "同步更新书架"})
-	case store.SyncModTailscale:
-		e.Events.Publish(events.Event{Type: events.TypeTailscaleChanged, Source: e.ID(), Summary: "同步更新 Tailscale / Headscale 控制面目录"})
-	case store.SyncModFrp:
-		e.Events.Publish(events.Event{Type: events.TypeFrpChanged, Source: e.ID(), Summary: "同步更新 FRP 服务端目录"})
-	case store.SyncModConnectors:
-		// The connector manager reads registrations from the store on every request and health
-		// tick, so only the browser needs telling (extension center, rail, workbench widgets).
-		e.Events.Publish(events.Event{Type: events.TypeConnectorsChanged, Source: e.ID(), Summary: "同步更新外部连接器登记", Data: events.PluginChange{Source: "sync"}})
-	}
+	e.notify(Notice{Kind: NoticeModuleChanged, Module: mod, Severity: "info"})
 }
 
-// BlobChannel opens the encrypted sync bucket for optional per-module file content (collect files at
-// blobs/collect/<sha256>). It requires sync to be configured and enabled with the collect module
-// selected; the returned key is the current sync encryption key (callers Seal with the object key as
-// AAD, exactly like log batches).
-func (e *Engine) BlobChannel(ctx context.Context) (Backend, []byte, error) {
-	return e.ModuleBlobChannel(ctx, store.SyncModCollect)
-}
-
-// ModuleBlobChannel is BlobChannel for any module with a file channel (books at blobs/books/<sha256>):
-// it requires the given sync module to be selected.
+// ModuleBlobChannel opens the encrypted sync bucket for a module's file bodies (blobs/<module>/<sha256>).
+// It requires sync to be configured and enabled with the module selected; the returned key is the
+// current sync encryption key (callers Seal with the object key as AAD, exactly like log batches).
 func (e *Engine) ModuleBlobChannel(ctx context.Context, module string) (Backend, []byte, error) {
-	cfg, err := e.st.GetSyncSettings()
+	cfg, err := e.settings.GetSyncSettings()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1863,12 +1745,8 @@ func (e *Engine) ModuleBlobChannel(ctx context.Context, module string) (Backend,
 	if !cfg.Enabled {
 		return nil, nil, errors.New("多端同步未启用")
 	}
-	if !cfg.Modules.Enabled(module) {
-		name := map[string]string{store.SyncModCollect: "收藏", store.SyncModBooks: "书架", store.SyncModModuleData: "结构化模块数据底座"}[module]
-		if name == "" {
-			name = module
-		}
-		return nil, nil, fmt.Errorf("同步设置中未勾选「%s」", name)
+	if !cfg.ModuleEnabled(module) {
+		return nil, nil, fmt.Errorf("同步设置中未勾选「%s」", e.ModuleMeta(module).Title)
 	}
 	be, err := e.backendFor(cfg)
 	if err != nil {

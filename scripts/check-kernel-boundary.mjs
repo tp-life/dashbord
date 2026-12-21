@@ -76,6 +76,22 @@ for (const fp of goFiles) {
   }
 }
 
+// Flagship business identifiers must not appear in kernel code (comments are ignored): the kernel
+// reaches modules only through generic contracts (sync ModuleMeta, PendingPreviewer, Notice, ...).
+const FORBIDDEN_GO_IDENTIFIERS = /\b(proxyd|Proxyd|tailscale|Tailscale|SyncMod[A-Z]\w*|TrashNote)\b/
+for (const fp of goFiles) {
+  if (fp.endsWith('_test.go')) continue
+  const code = fs
+    .readFileSync(fp, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .map((line) => line.replace(/(^|[^:])\/\/.*$/, '$1'))
+  code.forEach((line, i) => {
+    const m = line.match(FORBIDDEN_GO_IDENTIFIERS)
+    if (m) fail(`${path.relative(repoRoot, fp)}:${i + 1} references flagship business identifier "${m[1]}"`)
+  })
+}
+
 const goModPath = path.join(repoRoot, 'pkg/workbench/go.mod')
 if (!fs.existsSync(goModPath)) {
   fail('Missing pkg/workbench/go.mod')

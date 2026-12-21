@@ -72,12 +72,20 @@
 - 落地结果：内核新增 `SyncTables`（`sync_tables.go`，不含 DDL，旗舰与内核共用）与 `SyncSettings`（`sync_settings.go`，`Modules map[string]bool`、`ApplyModes`、`SetSyncDefaults`）；内核 `Store` 嵌入 `*SyncTables`，`KernelSchemaVersion=2`，`migrateSyncLedger` 按列探测升级。旗舰 `internal/store` 嵌入同一 `*wbstore.SyncTables`，删除 23 个重复方法，只保留 `RecordSyncChange`（无返回值签名）与 `AddSyncConflict`（proxyd_pending kind）两个包装；`SyncSettings` 暂留旗舰结构体，留给 S1b 做互转。
 - 验证：内核 store 9 个用例、旗舰 store/syncer/adapters 216 个用例通过；全仓仅已知基线失败。真实库拷贝验证：wrap 前后 schema 变化与改动前代码逐行一致（wrap 会建 `activity_events`/`module_records`/`module_blobs`，属既有行为，非本批引入）。
 
-**S1b 引擎下沉**（`pkg/workbench/syncer`）
+**S1b 引擎下沉**（`pkg/workbench/syncer`）— ✅ 已完成（2026-12-21）
 
 - 迁入 `engine.go`、`gc.go`、`conflict_resolve.go`、`http.go`、S3 后端（基于 `pkg/workbench/objstore`）及其测试。
 - 新增：`AdapterMeta`/`Describer`、`PendingPreviewer`、`ConflictCopyDiscarder`、`Notifier`、`Options{DataDir, DefaultPrefix, DefaultModules, OnModuleChanged, ...}`；按 2.2 表去耦。
 - `internal/syncer` 收缩为：类型别名 + `flagship.go`（旗舰元数据表：22 个模块的 Title/Priority/DefaultEnabled/PerMachine、事件映射、proxyd 兼容路由）。
 - 迁出后 `check-kernel-boundary` 仍须通过（内核不得出现 `proxyd`、`notes` 等业务字面量——给检查脚本加一条关键字扫描）。
+- 落地结果：
+  - 内核 `pkg/workbench/syncer` 新增 `engine.go`、`gc.go`、`conflict_resolve.go`、`http.go`、`s3backend.go`、`hooks.go`。`New(ledger *store.SyncTables, settings SettingsStore, dataDir)`；`ModuleMeta`/`Describer`/`SetModuleMeta`/`Modules()`（适配器与声明模块的并集）；`PendingPreviewer` + `/sync/pending/{module}` + `MountPendingRoutes`；`ConflictCopyDiscarder`（notes 适配器实现）；`Notify func(Notice)`；`SettingsCodec`；新增 `GET /sync/modules`。`ApplyOpts.ProxydApplyMode` 改为通用 `ApplyMode`（取自 `Settings.ApplyMode(module)`）。
+  - 旗舰 `internal/syncer` 只剩别名与 `flagship.go`：包装类型 `Engine{*wbsyncer.Engine; Events; OnTailscaleSynced}`、22 个模块元数据表 `flagshipModules`、`publishModuleChanged` 事件映射、`/sync/proxyd/*` 兼容路由、`flagshipSettings`（旗舰结构体 JSON ↔ 内核 Settings，`store.SyncSettings.Kernel()` / `SyncSettingsFromKernel`）。`main.go` 去掉 `ProxydPendingFn` 等三行接线（proxyd 适配器本身即 `PendingPreviewer`）。
+  - 引擎测试迁入内核（改用内核 store）；内核新增 hooks/pending 路由测试；旗舰新增包装层测试（旧 JSON 形态、完整模块目录、事件映射、Tailscale 回调）。
+  - `check-kernel-boundary` 新增规则：内核 Go 代码（去注释）不得出现 `proxyd`/`tailscale`/`SyncMod*`/`TrashNote`。
+  - `AGENTS.md` §1.1/§1.2#7 改指向 `internal/syncer/flagship.go`。
+  - 行为差异：`GET /sync/snapshots` 不带 `module` 时返回 400（原先默认 notes；前端始终带参数）。
+- 验证：内核 syncer 全部用例、旗舰 syncer/adapters/store 全部用例通过，全仓仅已知基线失败。真实库拷贝新旧对照：`/sync/settings`、`/sync/status`、`/sync/conflicts?all=1`、`/sync/proxyd/pending` 响应逐字段一致。**未**对真实 R2 执行同步（需用户手动验证一轮，确认二次同步 0 字节）。
 
 **S1c `workbench.App` 接线**
 
