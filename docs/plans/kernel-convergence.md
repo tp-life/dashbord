@@ -1,0 +1,105 @@
+# 内核收敛与拆仓计划（旗舰版吃自己的狗粮）
+
+> 关联：`docs/plans/Dashbord 通用宿主框架与模块能力总线架构设计方案.md` §2.2「同仓先立纯净内核区 → 样板验收 → 物理分仓」。
+> 分支：`feat/host-framework-plan`。每个批次一个提交，批次结束停下来验收。
+
+## 0. 现状评估（2026-12-21）
+
+**已具备**
+
+- `pkg/workbench` 独立 go.mod，依赖仅 chi / uuid / x/crypto / sqlite；`check-kernel-boundary` 通过，空壳前端 gzip 104 KiB（上限 250 KiB）。
+- `make test-kernel` 通过；`examples/starter-app` 可构建；`dist/workbench-starter-template` 脱离仓库可 `go build ./...`。
+- `modules/*` 19 个 Go 模块只依赖 `pkg/workbench/*`；模块前端只依赖 `@workbench/{sdk,ui,shell}`。
+
+**阻碍拆仓**
+
+| # | 问题 | 证据 |
+|---|------|------|
+| B1 | 旗舰版仍跑在 internal 内核副本上 | `cmd/dashbord/main.go` 用 `internal/core.New`；`internal/store` 134 处、`internal/syncer` 44 处、`internal/events` 32 处引用；`internal/events` 独立 Bus 靠 `newWorkbenchBus` 桥接；`internal/workspace` 2240 行 vs 内核 458 行 |
+| B2 | 内核没有同步引擎 | `pkg/workbench/syncer` 仅类型/HLC/LWW/加密/MemoryBackend；Engine、HTTP、GC、冲突中心、S3 后端只在 `internal/syncer`；`App.Register` 收集的 `SyncAdapters` 无人驱动 |
+| B3 | 内核同步表与旗舰不兼容 | 内核 `sync_outbox` 无 `id/hlc`（主键去重 + `queued_at`）；`sync_conflicts` 用 `local_json/remote_json NOT NULL`，缺 `kind/winner/summary/payload_json/...`；没有 `sync_cursors` |
+| B4 | 前端 shell 两套 | `web/src/shell` ≈10.3k 行 vs `packages/shell` ≈3.7k 行；旗舰 web 未直接使用 `@workbench/shell`/`ui` |
+| B5 | 不可发布 | npm 包 `private` 且 `main` 指向源码；19 个 `replace => ../../pkg/workbench`；根 go.mod 仍为 `module dashbord` |
+| B6 | 内核测试薄 | `core`、`syncer`、`events`、`moduledata`、`httpx`、`datadir` 无测试 |
+
+## 1. 总体顺序与退出标准
+
+| 阶段 | 内容 | 退出标准 |
+|------|------|----------|
+| **S1** | 同步引擎下沉（本计划详述） | `internal/syncer` 只剩别名 + 旗舰适配器/注册；starter-app 能双设备同步 |
+| S2 | 事件总线合一 | 删除 `internal/events.Bus` 与 `newWorkbenchBus` 桥接；hostkit 负载类型迁入 `modules/hostkit` |
+| S3 | core / workspace 合一 | `cmd/dashbord` 通过 `workbench.New(...)`（或内核 `core`）启动；首页引擎只剩一份 |
+| S4 | 前端 shell 合一 | `web/src/shell` 基于 `@workbench/shell` + `@workbench/ui`，只保留旗舰特有部分 |
+| S5 | 发布准备 | npm 包有构建产物；Go tag 方案（`pkg/workbench/vX.Y.Z`、`modules/<id>/vX.Y.Z`）；去 `replace`；内核测试补齐 |
+| S6 | 拆仓 | `git subtree split -P pkg/workbench`（+ packages）带历史迁出；旗舰改为依赖发布版本 |
+
+拆仓判据：`internal/` 中不再有与 `pkg/workbench` 重复的内核实现（只剩旗舰业务与别名）。
+
+## 2. S1 同步引擎下沉
+
+### 2.1 目标
+
+1. 同步引擎（Engine、调度/防抖、E2EE 口令、Pull/Merge/Push、日志压缩、快照、整机备份、GC、冲突中心、HTTP API、S3 后端）全部进入 `pkg/workbench/syncer`，**零业务字面量**。
+2. 内核同步表结构与旗舰版一致，现有 `dashbord.db` 零迁移、零指纹变化。
+3. `workbench.App` 自动创建并驱动 Engine：任何基于内核的应用注册了 `syncer.Provider` 模块即获得多端同步。
+4. 旗舰版行为、HTTP 路由与 R2 对象布局 100% 不变（老设备与新设备可互相同步）。
+
+### 2.2 业务耦合点与去耦方式
+
+| 现耦合（`internal/syncer`） | 内核化方式 |
+|-----|-----|
+| `store.SyncModules` 22 个具名布尔字段、`AllSyncModules`、`Enabled()` switch | 内核 `Settings.Modules` 为 `map[string]bool`（JSON 与旧结构体字节兼容）；模块清单来自已注册适配器的元数据 |
+| `prioritizeSyncModules` 写死 preferences 优先 | 适配器元数据 `Priority`（小者先），preferences 设为最先 |
+| `emitModuleChanged` 22 路 switch 发布旗舰事件；`OnTailscaleSynced` | 引擎发布通用 `sync.module_changed`（`Data.Module`）+ 回调 `OnModuleChanged(mod)`；旗舰在回调里保留原映射 |
+| `events.Bus`（旗舰总线）| 引擎依赖最小接口 `Notifier{Publish(...)}`；内核默认接 `pkg/workbench/events` |
+| `ProxydPendingFn/ApplyFn/DismissFn`、`ErrProxydPreviewStale`、`ApplyOpts.ProxydApplyMode`、`ApplyResult.PendingEvent` | 可选适配器接口 `PendingPreviewer`（Preview/Apply/Dismiss），通用路由 `/api/sync/pending/{module}/*`；`Settings.ApplyModes map[string]string`，旧 `proxyd_apply_mode` 字段兼容读写；旗舰保留 `/api/sync/proxyd/*` 别名路由 |
+| 冲突解决后 `st.TrashNote(copyID)` | 可选适配器接口 `ConflictCopyDiscarder.DiscardConflictCopy(ctx, copyID)`，notes 适配器实现 |
+| `ModuleBlobChannel` 中文名 map | 适配器元数据 `Title` |
+| `store.SyncSettings` 默认值（prefix `dashbord-sync`、默认勾选模块）| prefix 默认取 `BrandConfig.SyncPrefix`；默认勾选取元数据 `DefaultEnabled`；旗舰通过选项注入原默认值 |
+| `ServerSyncSettings` 排除 proxyd/tailscale | 元数据 `PerMachine bool`，派生服务端配置时自动排除 |
+| 引擎直接依赖 `*store.Store`（旗舰）| 引擎依赖 `*pkg/workbench/store.Store`；旗舰 `internal/store` 的 sync 方法改为转发 |
+
+### 2.3 批次
+
+**S1a 内核同步存储层**（`pkg/workbench/store`）— ✅ 已完成（2026-12-21，未提交）
+
+- 内核 DDL 改为旗舰版结构：`sync_outbox(id AUTOINCREMENT, hlc, created_at)`、`sync_conflicts` 全列、新增 `sync_cursors`；`KernelSchemaVersion` 1 → 2。
+- v1 → v2 迁移按列探测（不看版本号）：旧形态才重建 `sync_outbox` / `sync_conflicts`，旗舰库（已是新形态）完全不动 → 旗舰 `SchemaFingerprint` 不变。
+- 补齐 API：`RecordSyncChange`（旗舰语义：追加 + 精确 HLC + outbox 钩子）、`ListSyncOutbox/CountSyncOutbox/ClearSyncOutboxUpTo/ClearSyncOutboxEntity`、`ResetSyncStateForModule`、`Get/List/UpsertSyncCursor`、`Add/List/ListFiltered/Get/Resolve(WithAction)SyncConflict`（含 payload 加密）、`MaxKnownSyncHLC`、`SetSyncOutboxHook/SetSyncHLCFunc`、`Get/SaveSyncSettings`。
+- `syncer.Settings` 类型落在 `pkg/workbench/store`（避免 store ↔ syncer 循环），`Modules map[string]bool`。
+- 旗舰 `internal/store/sync.go`：表操作转发到 `WorkbenchStore()`；`SyncSettings` 保留旗舰结构体（测试大量使用具名字段），与内核 `Settings` 互转（JSON 等价）。注意：不得在 `store.Open`/migrate 期间调用 `WorkbenchStore()`（指纹 gotcha）；`SetMaxOpenConns(1)` 下钩子不得在 rows 未关闭时查询。
+- 测试：v1 旧库升级、旗舰形态库不变、outbox/cursor/conflict 往返、settings 加密往返与兼容 JSON。
+- 落地结果：内核新增 `SyncTables`（`sync_tables.go`，不含 DDL，旗舰与内核共用）与 `SyncSettings`（`sync_settings.go`，`Modules map[string]bool`、`ApplyModes`、`SetSyncDefaults`）；内核 `Store` 嵌入 `*SyncTables`，`KernelSchemaVersion=2`，`migrateSyncLedger` 按列探测升级。旗舰 `internal/store` 嵌入同一 `*wbstore.SyncTables`，删除 23 个重复方法，只保留 `RecordSyncChange`（无返回值签名）与 `AddSyncConflict`（proxyd_pending kind）两个包装；`SyncSettings` 暂留旗舰结构体，留给 S1b 做互转。
+- 验证：内核 store 9 个用例、旗舰 store/syncer/adapters 216 个用例通过；全仓仅已知基线失败。真实库拷贝验证：wrap 前后 schema 变化与改动前代码逐行一致（wrap 会建 `activity_events`/`module_records`/`module_blobs`，属既有行为，非本批引入）。
+
+**S1b 引擎下沉**（`pkg/workbench/syncer`）
+
+- 迁入 `engine.go`、`gc.go`、`conflict_resolve.go`、`http.go`、S3 后端（基于 `pkg/workbench/objstore`）及其测试。
+- 新增：`AdapterMeta`/`Describer`、`PendingPreviewer`、`ConflictCopyDiscarder`、`Notifier`、`Options{DataDir, DefaultPrefix, DefaultModules, OnModuleChanged, ...}`；按 2.2 表去耦。
+- `internal/syncer` 收缩为：类型别名 + `flagship.go`（旗舰元数据表：22 个模块的 Title/Priority/DefaultEnabled/PerMachine、事件映射、proxyd 兼容路由）。
+- 迁出后 `check-kernel-boundary` 仍须通过（内核不得出现 `proxyd`、`notes` 等业务字面量——给检查脚本加一条关键字扫描）。
+
+**S1c `workbench.App` 接线**
+
+- `App` 在 `BuildHandler/Run` 创建 Engine，注册 `syncer.Provider` 模块与内核自带的 `module_records` 适配器，挂载 `/api/sync/*`，`Run` 启动自动同步循环、`Close` 停止。
+- 新增 `GET /api/sync/modules` 返回已注册适配器元数据（供通用设置页渲染）。
+- `WithoutSync()` 选项供不需要同步的应用关闭。
+- 验收：starter-app 两个实例（不同数据目录）+ 本地 MinIO 或 MemoryBackend 测试互相同步 bookmarks。
+
+**S1d 前端**
+
+- `packages/shell` 增加通用「同步与备份」设置页（基于 `/api/sync/modules`，含存储配置、口令、模块勾选、状态、冲突列表、快照/备份）。
+- 旗舰 `SyncSettingsPanel.tsx` 保持现有 `MODULE_META` 文案，模块列表以服务端元数据为准（未知模块以元数据 Title 兜底），避免新增模块时漏登记。
+
+**S1e 回归**
+
+- `go test ./internal/syncer/... ./internal/store/... ./pkg/workbench/... ./modules/...`（已知基线失败：3 个 deployer 用例、`TestDeclarativeHomeContributorsAutoDiscovery`）。
+- 真实库拷贝启动旗舰：指纹不变、`/api/sync/status` 正常、对现有 R2 执行一次同步，二次同步上传 0 字节。
+- 双设备：旧版本二进制 ↔ 新版本二进制互相同步一轮（对象布局兼容）。
+
+### 2.4 风险
+
+- **对象布局兼容**：日志/快照/备份的 key 与加密 AAD 必须逐字保持；迁移只搬代码不改协议。
+- **outbox 语义差异**：内核旧语义是主键去重，旗舰是追加 + `ClearSyncOutboxUpTo(maxID)`；统一为旗舰语义，`synctest.OutboxInspector` 只看计数，不受影响。
+- **设置兼容**：`modules` JSON 由结构体改 map 时，缺省键视为 false；旗舰首次默认值仍由旗舰注入，老库已有完整键，不受影响。
+- **拆分期两份 Settings 类型**：S1 内旗舰保留结构体只为测试便利，S3 后可评估删除。

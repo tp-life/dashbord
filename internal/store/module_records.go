@@ -345,10 +345,7 @@ func (s *Store) syncFTSRow(moduleID, collection, id, searchText string, dataJSON
 }
 
 func (s *Store) nextRecordHLC() string {
-	s.syncHookMu.Lock()
-	fn := s.syncHLCFn
-	s.syncHookMu.Unlock()
-	if fn != nil {
+	if fn := s.HLCFunc(); fn != nil {
 		if h := fn(); h != "" {
 			return h
 		}

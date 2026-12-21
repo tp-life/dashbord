@@ -39,9 +39,9 @@ type Store struct {
 	panelMu    sync.Mutex
 	panelCache *panelStoredPayload
 
-	syncHookMu sync.Mutex
-	syncHook   func(module string)
-	syncHLCFn  func() string
+	// SyncTables is the kernel sync ledger (state, outbox, cursors, conflicts) over this connection;
+	// the DDL stays in migrateSync because the schema fingerprint covers its exact text.
+	*wbstore.SyncTables
 
 	// wbMu guards wbCached, the kernel-store wrapper shared by WorkbenchStore callers (module
 	// stores and compat forwarders), so its kernel migrations run once rather than per call.
@@ -64,7 +64,18 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 		return nil, err
 	}
 
-	s := &Store{db: db, cacheDB: cacheDB, dbPath: dbPath, cacheDBPath: cachePath, cipher: cipher}
+	s := &Store{db: db, cacheDB: cacheDB, dbPath: dbPath, cacheDBPath: cachePath, cipher: cipher,
+		SyncTables: wbstore.NewSyncTables(db, cipher)}
+	s.SyncTables.SetDeviceIDFunc(func() string {
+		if s.cipher == nil {
+			return ""
+		}
+		cfg, err := s.GetSyncSettings()
+		if err != nil {
+			return ""
+		}
+		return cfg.DeviceID
+	})
 	if err := checkSchemaVersion(db); err != nil {
 		_ = cacheDB.Close()
 		_ = db.Close()
