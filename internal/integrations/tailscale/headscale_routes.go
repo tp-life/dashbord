@@ -10,7 +10,7 @@ import (
 
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
-	"dashbord/internal/headscale"
+	"github.com/tp-life/dashbord/modules/hostkit/headscale"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
 	"dashbord/internal/store"

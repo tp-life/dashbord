@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 
@@ -15,7 +15,7 @@ import (
 )
 
 // RenderSnippet renders a clean, modular Caddyfile block from a Deployment's CaddyConfig.
-func RenderSnippet(d *store.Deployment) string {
+func RenderSnippet(d *model.Deployment) string {
 	cfg := d.CaddyConfig
 	if cfg.UseRaw && strings.TrimSpace(cfg.RawSnippet) != "" {
 		return strings.TrimSpace(cfg.RawSnippet) + "\n"
@@ -149,10 +149,10 @@ func RenderSnippet(d *store.Deployment) string {
 	return b.String()
 }
 
-func resolveStaticRoot(d *store.Deployment, cfg store.CaddyConfig) string {
+func resolveStaticRoot(d *model.Deployment, cfg model.CaddyConfig) string {
 	baseRoot := path.Join(d.EffectiveRemoteDir(), "current")
 	if custom := strings.TrimSpace(cfg.StaticRoot); custom != "" {
-		if store.IsLocalHostID(d.HostID) && (custom == "~" || strings.HasPrefix(custom, "~/")) {
+		if model.IsLocalHostID(d.HostID) && (custom == "~" || strings.HasPrefix(custom, "~/")) {
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
 				custom = filepath.ToSlash(filepath.Join(home, strings.TrimPrefix(custom, "~")))
 			}
@@ -243,7 +243,7 @@ func renderReverseProxy(target string, ws bool, indent string) string {
 
 // Apply writes /etc/caddy/conf.d/<slug>.caddy, validates via `caddy validate`, and reloads Caddy.
 // If validation OR reload fails, it automatically restores the previous snippet and returns detailed diagnostics.
-func Apply(client sshkit.Target, d *store.Deployment, onLog func(string)) error {
+func Apply(client sshkit.Target, d *model.Deployment, onLog func(string)) error {
 	return ApplySite(client, d.CaddyKey(), RenderSnippet(d), onLog)
 }
 

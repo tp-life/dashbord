@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"dashbord/internal/caddy"
-	"dashbord/internal/dashbordserver"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/caddy"
+	"github.com/tp-life/dashbord/modules/hostkit/dashbordserver"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/go-chi/chi/v5"

@@ -3,8 +3,8 @@ package deploy
 import (
 	"testing"
 
-	"dashbord/internal/dashbordserver"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/dashbordserver"
 )
 
 func TestServerSyncSettings(t *testing.T) {

@@ -4,20 +4,20 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/caddy"
-	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/caddy"
+	"github.com/tp-life/dashbord/modules/hostkit/model"
 )
 
 func TestRenderSnippetSPAAndProxy(t *testing.T) {
-	d := &store.Deployment{
+	d := &model.Deployment{
 		ProjectSlug: "web-admin",
 		RemoteDir:   "/opt/dashbord/apps/web-admin",
-		CaddyConfig: store.CaddyConfig{
+		CaddyConfig: model.CaddyConfig{
 			Mode:        "port",
 			ListenAddr:  ":8090",
 			ServeStatic: true,
 			SPAFallback: true,
-			Upstreams: []store.CaddyUpstream{
+			Upstreams: []model.CaddyUpstream{
 				{Path: "/api/*", Target: "127.0.0.1:8080", StripPrefix: true},
 			},
 		},
@@ -38,9 +38,9 @@ func TestRenderSnippetSPAAndProxy(t *testing.T) {
 }
 
 func TestRenderSnippetRichOptionsAndCustomHTTPSPort(t *testing.T) {
-	d := &store.Deployment{
+	d := &model.Deployment{
 		ProjectSlug: "coinoption",
-		CaddyConfig: store.CaddyConfig{
+		CaddyConfig: model.CaddyConfig{
 			Mode:            "domain_custom_https",
 			ListenAddr:      "coin.tping.life:8443",
 			MaxBodySize:     "50MB",
@@ -48,8 +48,8 @@ func TestRenderSnippetRichOptionsAndCustomHTTPSPort(t *testing.T) {
 			EnableAccessLog: true,
 			BasicAuthUser:   "admin",
 			BasicAuthPass:   "$2a$14$dummyhashvalue1234567890",
-			CustomHeaders:   []store.CaddyHeader{{Key: "X-Frame-Options", Value: "SAMEORIGIN"}},
-			Upstreams:       []store.CaddyUpstream{{Path: "/", Target: "127.0.0.1:8080", WebSocket: true}},
+			CustomHeaders:   []model.CaddyHeader{{Key: "X-Frame-Options", Value: "SAMEORIGIN"}},
+			Upstreams:       []model.CaddyUpstream{{Path: "/", Target: "127.0.0.1:8080", WebSocket: true}},
 			ExtraDirectives: "respond /ping 200",
 		},
 	}
@@ -78,7 +78,7 @@ func TestRenderSnippetRichOptionsAndCustomHTTPSPort(t *testing.T) {
 
 func TestRenderSnippetStaticDefaultsAndSubpath(t *testing.T) {
 	// 1. Static process_mode with empty CaddyConfig still generates full static hosting block
-	zeroStatic := &store.Deployment{
+	zeroStatic := &model.Deployment{
 		ProjectSlug: "portal",
 		ProcessMode: "static",
 		RemoteDir:   "/opt/dashbord/apps/portal",
@@ -96,11 +96,11 @@ func TestRenderSnippetStaticDefaultsAndSubpath(t *testing.T) {
 	}
 
 	// 2. Custom StaticRoot + URL StaticPrefix mount
-	subpathStatic := &store.Deployment{
+	subpathStatic := &model.Deployment{
 		ProjectSlug: "admin-web",
 		ProcessMode: "static",
 		RemoteDir:   "/opt/dashbord/apps/admin-web",
-		CaddyConfig: store.CaddyConfig{
+		CaddyConfig: model.CaddyConfig{
 			Mode:         "domain",
 			ListenAddr:   "portal.example.com",
 			ServeStatic:  true,
@@ -126,12 +126,12 @@ func TestRenderSnippetStaticDefaultsAndSubpath(t *testing.T) {
 }
 
 func TestRenderSnippetDomainHTTP(t *testing.T) {
-	d := &store.Deployment{
+	d := &model.Deployment{
 		ProjectSlug: "coinoption",
-		CaddyConfig: store.CaddyConfig{
+		CaddyConfig: model.CaddyConfig{
 			Mode:       "domain_http",
 			ListenAddr: "coin.tping.life",
-			Upstreams:  []store.CaddyUpstream{{Path: "/", Target: "127.0.0.1:8080"}},
+			Upstreams:  []model.CaddyUpstream{{Path: "/", Target: "127.0.0.1:8080"}},
 		},
 	}
 	got := caddy.RenderSnippet(d)

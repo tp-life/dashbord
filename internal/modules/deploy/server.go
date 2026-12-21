@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/caddy"
 	"dashbord/internal/deployer"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
@@ -20,6 +19,7 @@ import (
 	"dashbord/internal/monitor"
 	"dashbord/internal/store"
 	"dashbord/internal/tasks"
+	"github.com/tp-life/dashbord/modules/hostkit/caddy"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/go-chi/chi/v5"

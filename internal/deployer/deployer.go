@@ -25,9 +25,9 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/caddy"
 	"dashbord/internal/monitor"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/caddy"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"

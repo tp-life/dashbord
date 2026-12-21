@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/cloudflare"
 	"dashbord/internal/events"
-	"dashbord/internal/headscale"
 	"dashbord/internal/monitor"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/cloudflare"
+	"github.com/tp-life/dashbord/modules/hostkit/headscale"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/go-chi/chi/v5"

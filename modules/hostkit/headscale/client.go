@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	"dashbord/internal/connector"
 )
 
 // Channel describes which transport a ControlClient is using.
@@ -25,13 +24,21 @@ const (
 	ChannelCLI  Channel = "cli"
 )
 
+// Executor runs a command on the Headscale host (this machine or a managed host over SSH).
+// The flagship's connector.Executor satisfies it.
+type Executor interface {
+	Run(ctx context.Context, c cmdkit.Cmd) ([]byte, error)
+	// Where describes the target for logs and error messages.
+	Where() string
+}
+
 // ControlClient manages a Headscale control plane via hybrid channels:
 // 1. REST API (/api/v1/* with Bearer APIKey) when ServerURL + APIKey are present (fast, works for external servers).
 // 2. SSH / local CLI (`headscale ... -o json`) automatic fallback when Exec is available.
 type ControlClient struct {
 	ServerURL string
 	APIKey    string
-	Exec      connector.Executor
+	Exec      Executor
 	HTTP      *http.Client
 }
 

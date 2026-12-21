@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"dashbord/internal/monitor"
-	"dashbord/internal/proxynode"
 	"dashbord/internal/store"
 	"github.com/tp-life/dashbord/modules/hostkit/frp"
+	"github.com/tp-life/dashbord/modules/hostkit/proxynode"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
 

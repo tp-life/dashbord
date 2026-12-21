@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"dashbord/internal/cloudflare"
 	"dashbord/internal/store"
+	"github.com/tp-life/dashbord/modules/hostkit/cloudflare"
 
 	"github.com/go-chi/chi/v5"
 )
