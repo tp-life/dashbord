@@ -18,7 +18,7 @@ import (
 	"dashbord/internal/features"
 	"dashbord/internal/module"
 	"github.com/tp-life/dashbord/modules/deploy"
-	"dashbord/internal/modules/market"
+	"github.com/tp-life/dashbord/modules/market"
 	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
@@ -226,7 +226,7 @@ func TestModulesStartStopRestartable(t *testing.T) {
 	}
 	lifecycles := []module.Lifecycle{
 		rss.NewWithStore(st.RSSStore()),
-		market.New(st, nil),
+		market.NewWithStore(st.MarketStore(), nil),
 		schedule.New(wb, nil, nil),
 		projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(st, &deployer.Engine{Store: st}),
