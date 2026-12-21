@@ -356,8 +356,20 @@ func (s *Store) nextRecordHLC() string {
 	return fmt.Sprintf("%013d-%06d-local", time.Now().UTC().UnixMilli(), 0)
 }
 
-func computeUpdatedFieldHLCs(oldFields map[string]json.RawMessage, oldHLCs map[string]string, newFields map[string]json.RawMessage, stamp string) map[string]string {
-	out := make(map[string]string, len(newFields))
+func equalSecretMaps(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		if b[k] != va {
+			return false
+		}
+	}
+	return true
+}
+
+func computeUpdatedFieldHLCs(oldFields map[string]json.RawMessage, oldHLCs map[string]string, newFields map[string]json.RawMessage, oldSecrets, newSecrets map[string]string, stamp string) map[string]string {
+	out := make(map[string]string, len(newFields)+1)
 	for k, nv := range newFields {
 		if ov, existed := oldFields[k]; existed && string(ov) == string(nv) {
 			if prev := oldHLCs[k]; prev != "" {
@@ -366,6 +378,15 @@ func computeUpdatedFieldHLCs(oldFields map[string]json.RawMessage, oldHLCs map[s
 			}
 		}
 		out[k] = stamp
+	}
+	if equalSecretMaps(oldSecrets, newSecrets) {
+		if prev := oldHLCs["__secrets"]; prev != "" {
+			out["__secrets"] = prev
+		} else if len(newSecrets) > 0 {
+			out["__secrets"] = stamp
+		}
+	} else {
+		out["__secrets"] = stamp
 	}
 	return out
 }
@@ -423,11 +444,13 @@ func (s *Store) PutModuleRecord(in ModuleRecordInput, reveal bool) (*ModuleRecor
 
 	var oldFields map[string]json.RawMessage
 	var oldHLCs map[string]string
+	var oldSecrets map[string]string
 	createdAt := time.Now().UTC()
 	if existing != nil {
 		createdAt = existing.CreatedAt
 		_, oldFields, _ = NormalizeJSONDocument(existing.Data)
 		oldHLCs = existing.FieldHLCs
+		oldSecrets = existing.Secrets
 		// Switching a previously synced record to local_only emits a tombstone so remote peers remove the stale copy.
 		if !existing.LocalOnly && in.LocalOnly {
 			s.RecordSyncChange(SyncModModuleData, "record", ModuleRecordSyncID(in.ModuleID, in.Collection, in.ID), true)
@@ -436,7 +459,7 @@ func (s *Store) PutModuleRecord(in ModuleRecordInput, reveal bool) (*ModuleRecor
 
 	now := time.Now().UTC()
 	stamp := s.nextRecordHLC()
-	fieldHLCs := computeUpdatedFieldHLCs(oldFields, oldHLCs, newFields, stamp)
+	fieldHLCs := computeUpdatedFieldHLCs(oldFields, oldHLCs, newFields, oldSecrets, mergedSecrets, stamp)
 	hlcJSON, _ := json.Marshal(fieldHLCs)
 
 	_, err = s.db.Exec(`
@@ -554,15 +577,17 @@ func (s *Store) PatchModuleRecord(p ModuleRecordPatch, reveal bool) (*ModuleReco
 
 	var oldFields map[string]json.RawMessage
 	var oldHLCs map[string]string
+	var oldSecrets map[string]string
 	createdAt := time.Now().UTC()
 	if existing != nil {
 		createdAt = existing.CreatedAt
 		_, oldFields, _ = NormalizeJSONDocument(existing.Data)
 		oldHLCs = existing.FieldHLCs
+		oldSecrets = existing.Secrets
 	}
 	now := time.Now().UTC()
 	stamp := s.nextRecordHLC()
-	fieldHLCs := computeUpdatedFieldHLCs(oldFields, oldHLCs, newFields, stamp)
+	fieldHLCs := computeUpdatedFieldHLCs(oldFields, oldHLCs, newFields, oldSecrets, secrets, stamp)
 	hlcJSON, _ := json.Marshal(fieldHLCs)
 
 	_, err = s.db.Exec(`
@@ -662,51 +687,103 @@ func (s *Store) DeleteModuleRecord(moduleID, collection, id string) (bool, error
 	return true, nil
 }
 
+func buildModuleRecordsFTSQuery(raw string) string {
+	var tokens []string
+	for _, tok := range strings.Fields(raw) {
+		clean := strings.Map(func(r rune) rune {
+			switch r {
+			case '"', '\'', '*', '(', ')', ':', '^', '+', '-':
+				return ' '
+			default:
+				return r
+			}
+		}, tok)
+		for _, sub := range strings.Fields(clean) {
+			tokens = append(tokens, `"`+sub+`"*`)
+		}
+	}
+	return strings.Join(tokens, " AND ")
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
 // QueryModuleRecords executes a filtered B-tree / FTS5 query inside (q.ModuleID, q.Collection).
 // If q.Collection == "", returns records across all collections of q.ModuleID (or all modules if q.ModuleID == "").
 func (s *Store) QueryModuleRecords(q ModuleRecordQuery) ([]ModuleRecord, int, error) {
 	if err := s.EnsureModuleRecordsSchema(); err != nil {
 		return nil, 0, err
 	}
-	var conds []string
-	var args []any
+	baseConds := make([]string, 0, 6)
+	baseArgs := make([]any, 0, 6)
 	if q.ModuleID != "" {
-		conds = append(conds, "r.module_id = ?")
-		args = append(args, q.ModuleID)
+		baseConds = append(baseConds, "r.module_id = ?")
+		baseArgs = append(baseArgs, q.ModuleID)
 	}
 	if q.Collection != "" {
-		conds = append(conds, "r.collection = ?")
-		args = append(args, q.Collection)
+		baseConds = append(baseConds, "r.collection = ?")
+		baseArgs = append(baseArgs, q.Collection)
 	}
 	if q.IdxStr1 != "" {
-		conds = append(conds, "r.idx_str_1 = ?")
-		args = append(args, q.IdxStr1)
+		baseConds = append(baseConds, "r.idx_str_1 = ?")
+		baseArgs = append(baseArgs, q.IdxStr1)
 	}
 	if q.IdxStr2 != "" {
-		conds = append(conds, "r.idx_str_2 = ?")
-		args = append(args, q.IdxStr2)
+		baseConds = append(baseConds, "r.idx_str_2 = ?")
+		baseArgs = append(baseArgs, q.IdxStr2)
 	}
 	if q.Num1Min != nil {
-		conds = append(conds, "r.idx_num_1 >= ?")
-		args = append(args, *q.Num1Min)
+		baseConds = append(baseConds, "r.idx_num_1 >= ?")
+		baseArgs = append(baseArgs, *q.Num1Min)
 	}
 	if q.Num1Max != nil {
-		conds = append(conds, "r.idx_num_1 <= ?")
-		args = append(args, *q.Num1Max)
-	}
-	if search := strings.TrimSpace(q.Search); search != "" {
-		like := "%" + search + "%"
-		conds = append(conds, "(r.id LIKE ? OR r.search_text LIKE ? OR r.data_json LIKE ?)")
-		args = append(args, like, like, like)
+		baseConds = append(baseConds, "r.idx_num_1 <= ?")
+		baseArgs = append(baseArgs, *q.Num1Max)
 	}
 
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
+	search := strings.TrimSpace(q.Search)
+	conds := append([]string{}, baseConds...)
+	args := append([]any{}, baseArgs...)
+	usedFTS := false
+
+	if search != "" {
+		if ftsExpr := buildModuleRecordsFTSQuery(search); ftsExpr != "" {
+			usedFTS = true
+			conds = append(conds, "((r.module_id, r.collection, r.id) IN (SELECT f.module_id, f.collection, f.record_id FROM module_records_fts f WHERE f.search_body MATCH ?) OR r.id LIKE ?)")
+			args = append(args, ftsExpr, "%"+search+"%")
+		} else {
+			like := "%" + search + "%"
+			conds = append(conds, "(r.id LIKE ? OR r.search_text LIKE ? OR r.data_json LIKE ?)")
+			args = append(args, like, like, like)
+		}
 	}
+
+	buildWhere := func(cs []string) string {
+		if len(cs) == 0 {
+			return ""
+		}
+		return " WHERE " + strings.Join(cs, " AND ")
+	}
+	where := buildWhere(conds)
 
 	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM module_records r`+where, args...).Scan(&total); err != nil {
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM module_records r`+where, args...).Scan(&total)
+	if usedFTS && (err != nil || (total == 0 && hasNonASCII(search))) {
+		// Fallback to substring LIKE if FTS5 failed or non-ASCII (CJK) mid-token substring was queried.
+		like := "%" + search + "%"
+		conds = append(append([]string{}, baseConds...), "(r.id LIKE ? OR r.search_text LIKE ? OR r.data_json LIKE ?)")
+		args = append(append([]any{}, baseArgs...), like, like, like)
+		where = buildWhere(conds)
+		if err = s.db.QueryRow(`SELECT COUNT(*) FROM module_records r`+where, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	} else if err != nil {
 		return nil, 0, err
 	}
 
@@ -832,7 +909,7 @@ func (s *Store) SyncUpsertModuleRecord(rec ModuleRecord, includeCredentials bool
 			mergedSecrets[k] = v
 		}
 	}
-	if includeCredentials && rec.Secrets != nil {
+	if includeCredentials {
 		mergedSecrets = rec.Secrets
 	}
 	sealed, err := s.sealSecretMap(mergedSecrets)

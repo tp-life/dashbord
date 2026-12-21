@@ -109,17 +109,17 @@ func (m *Module) isFeatureEnabled(id string) bool {
 	case "projects":
 		return m.hasBrokerCapability("projects.list.v1")
 	case "notes":
-		return m.hasBrokerCapability("notes.list.v1")
+		return m.hasBrokerCapability("notes.search.v1") || m.hasBrokerCapability("notes.list.v1")
 	case "practice":
-		return m.Practice != nil || m.hasBrokerCapability("practice.due_summary.v1")
+		return m.Practice != nil || m.hasBrokerCapability("practice.today.v1") || m.hasBrokerCapability("practice.due_summary.v1")
 	case "codelab":
-		return m.hasBrokerCapability("codelab.routes.v1")
+		return m.hasBrokerCapability("codelab.repos.v1") || m.hasBrokerCapability("codelab.routes.v1")
 	case "collect":
-		return m.hasBrokerCapability("collect.list.v1")
+		return m.hasBrokerCapability("collect.search.v1") || m.hasBrokerCapability("collect.list.v1")
 	case "rss":
-		return m.hasBrokerCapability("rss.list.v1")
+		return m.hasBrokerCapability("rss.list_articles.v1") || m.hasBrokerCapability("rss.list.v1")
 	case "weekly_review":
-		return m.hasBrokerCapability("weekly_review.latest.v1")
+		return m.hasBrokerCapability("workspace.weekly_latest.v1") || m.hasBrokerCapability("weekly_review.latest.v1")
 	default:
 		return true
 	}
@@ -317,7 +317,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		}
 	}
 
-	// 5. Notes memory (compact user profile + recent digests, enriched via `notes.list.v1` if available)
+	// 5. Notes memory (compact user profile + recent digests, enriched via `notes.search.v1` / `notes.list.v1` if available)
 	if eff.Notes {
 		if prof, err := m.st.GetAIUserProfile(); err == nil {
 			pctx.UserProfile = prof
@@ -329,7 +329,11 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				Title string `json:"title"`
 			} `json:"notes"`
 		}
-		if ok, err := m.callBroker(callCtx, "notes.list.v1", map[string]any{"limit": 100}, &notesResp); ok && err == nil {
+		if ok, err := m.callBroker(callCtx, "notes.search.v1", map[string]any{}, &notesResp); ok && err == nil {
+			for _, n := range notesResp.Notes {
+				titleByID[n.ID] = n.Title
+			}
+		} else if ok2, err2 := m.callBroker(callCtx, "notes.list.v1", map[string]any{"limit": 100}, &notesResp); ok2 && err2 == nil {
 			for _, n := range notesResp.Notes {
 				titleByID[n.ID] = n.Title
 			}
@@ -362,7 +366,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		}
 	}
 
-	// 6. Practice via `PracticeSource` or Broker `practice.due_summary.v1`
+	// 6. Practice via `PracticeSource` or Broker `practice.today.v1` (with `practice.due_summary.v1` fallback)
 	if eff.Practice {
 		at := nowLoc
 		if dayStart.After(at) {
@@ -376,12 +380,29 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				pctx.ValidPracticeSlugs[p.Slug] = true
 			}
 		} else {
-			var sum PracticeSummary
-			if ok, err := m.callBroker(callCtx, "practice.due_summary.v1", map[string]any{"at": at.Format(time.RFC3339)}, &sum); ok && err == nil {
-				pctx.PracticeCardsDue = sum.CardsDue
-				for _, p := range sum.Problems {
+			var todayResp struct {
+				DueCards int `json:"due_cards"`
+				Plan     struct {
+					Problems []PracticeProblemRef `json:"problems"`
+				} `json:"plan"`
+			}
+			if ok, err := m.callBroker(callCtx, "practice.today.v1", map[string]any{}, &todayResp); ok && err == nil {
+				pctx.PracticeCardsDue = todayResp.DueCards
+				for _, p := range todayResp.Plan.Problems {
+					if p.Slug == "" {
+						continue
+					}
 					pctx.PracticeProblems = append(pctx.PracticeProblems, practiceSummary(p))
 					pctx.ValidPracticeSlugs[p.Slug] = true
+				}
+			} else {
+				var sum PracticeSummary
+				if ok2, err2 := m.callBroker(callCtx, "practice.due_summary.v1", map[string]any{"at": at.Format(time.RFC3339)}, &sum); ok2 && err2 == nil {
+					pctx.PracticeCardsDue = sum.CardsDue
+					for _, p := range sum.Problems {
+						pctx.PracticeProblems = append(pctx.PracticeProblems, practiceSummary(p))
+						pctx.ValidPracticeSlugs[p.Slug] = true
+					}
 				}
 			}
 		}
@@ -389,13 +410,45 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 
 	// 7. Codelab / Collect / RSS via Broker capabilities when present
 	if eff.Codelab {
-		var clResp struct {
-			Items []codelabSummary `json:"items"`
+		var reposResp struct {
+			Repos []struct {
+				ID          string `json:"id"`
+				DisplayName string `json:"display_name"`
+				RoutesCount int    `json:"routes_count"`
+				StepsTotal  int    `json:"steps_total"`
+				StepsDone   int    `json:"steps_done"`
+			} `json:"repos"`
 		}
-		if ok, err := m.callBroker(callCtx, "codelab.routes.v1", map[string]any{"limit": 5}, &clResp); ok && err == nil {
-			pctx.CodelabItems = clResp.Items
-			for _, it := range clResp.Items {
-				pctx.ValidCodelabRepoIDs[it.RepoID] = true
+		if ok, err := m.callBroker(callCtx, "codelab.repos.v1", map[string]any{}, &reposResp); ok && err == nil {
+			for _, rp := range reposResp.Repos {
+				if rp.ID == "" || (rp.StepsTotal > 0 && rp.StepsDone >= rp.StepsTotal) {
+					continue
+				}
+				name := rp.DisplayName
+				if name == "" {
+					name = rp.ID
+				}
+				item := codelabSummary{
+					RepoID:   rp.ID,
+					RepoName: name,
+					Route:    fmt.Sprintf("进度 %d/%d", rp.StepsDone, rp.StepsTotal),
+					EstMin:   30,
+				}
+				pctx.CodelabItems = append(pctx.CodelabItems, item)
+				pctx.ValidCodelabRepoIDs[rp.ID] = true
+				if len(pctx.CodelabItems) >= 5 {
+					break
+				}
+			}
+		} else {
+			var clResp struct {
+				Items []codelabSummary `json:"items"`
+			}
+			if ok2, err2 := m.callBroker(callCtx, "codelab.routes.v1", map[string]any{"limit": 5}, &clResp); ok2 && err2 == nil {
+				pctx.CodelabItems = clResp.Items
+				for _, it := range clResp.Items {
+					pctx.ValidCodelabRepoIDs[it.RepoID] = true
+				}
 			}
 		}
 	}
@@ -403,7 +456,15 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		var colResp struct {
 			Items []collectSummary `json:"items"`
 		}
-		if ok, err := m.callBroker(callCtx, "collect.list.v1", map[string]any{"limit": 6, "sort": "updated"}, &colResp); ok && err == nil {
+		if ok, err := m.callBroker(callCtx, "collect.search.v1", map[string]any{"limit": 6, "sort": "updated"}, &colResp); ok && err == nil {
+			for _, it := range colResp.Items {
+				if strings.TrimSpace(it.Title) == "" {
+					continue
+				}
+				pctx.CollectItems = append(pctx.CollectItems, it)
+				pctx.ValidCollectIDs[it.ID] = true
+			}
+		} else if ok2, err2 := m.callBroker(callCtx, "collect.list.v1", map[string]any{"limit": 6, "sort": "updated"}, &colResp); ok2 && err2 == nil {
 			for _, it := range colResp.Items {
 				if strings.TrimSpace(it.Title) == "" {
 					continue
@@ -417,7 +478,13 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		var rssResp struct {
 			Articles []rssSummary `json:"articles"`
 		}
-		if ok, err := m.callBroker(callCtx, "rss.list.v1", map[string]any{"later": true, "limit": 6}, &rssResp); ok && err == nil {
+		if ok, err := m.callBroker(callCtx, "rss.list_articles.v1", map[string]any{"view": "later", "limit": 6}, &rssResp); ok && err == nil {
+			for _, a := range rssResp.Articles {
+				a.Later = true
+				pctx.RSSItems = append(pctx.RSSItems, a)
+				pctx.ValidRSSIDs[a.ID] = true
+			}
+		} else if ok2, err2 := m.callBroker(callCtx, "rss.list.v1", map[string]any{"later": true, "limit": 6}, &rssResp); ok2 && err2 == nil {
 			for _, a := range rssResp.Articles {
 				pctx.RSSItems = append(pctx.RSSItems, a)
 				pctx.ValidRSSIDs[a.ID] = true

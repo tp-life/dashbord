@@ -79,6 +79,7 @@ type ApplyOpts struct {
 // ApplyResult summarizes applying one remote ChangeRecord locally.
 type ApplyResult struct {
 	Applied      bool
+	Deferred     bool // target local process (e.g. per_device Tier 3 connector) is temporarily offline; hold remote cursor
 	NeedsPush    bool // merged or local-win result must be pushed in Step 2 (keeps LocalDirty=true across same-round pulls)
 	NewHash      string
 	NewHLC       string
@@ -93,6 +94,13 @@ type ApplyResult struct {
 // can apply a user-chosen snapshot (local or remote, or deletion) and sync the resolution out.
 type ConflictResolver interface {
 	ApplyConflictPayload(ctx context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts ApplyOpts) error
+}
+
+// PartialDeleteGuard is an optional interface implemented by adapters backed by external or
+// per-device processes (e.g. Tier 3 dynamic connectors) where an entity absent from ExportAll
+// may simply belong to an offline or locally disabled process rather than being deleted locally.
+type PartialDeleteGuard interface {
+	ConfirmLocalDelete(ctx context.Context, entityType, entityID string) bool
 }
 
 // RestoreResult summarizes restoring a full module snapshot.

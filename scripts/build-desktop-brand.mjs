@@ -193,24 +193,33 @@ function buildDerivedArtifacts(spec) {
     '',
   ].join('\n')
 
-  const goLdflags = [
-    '-s -w',
-    `-X main.version=v${spec.version}`,
-    `-X 'dashbord/internal/config.AppID=${spec.appId}'`,
-    `-X 'dashbord/internal/config.AppName=${spec.appName}'`,
-    `-X 'dashbord/internal/config.DefaultDataDirName=${spec.dataDirName}'`,
-    `-X 'dashbord/internal/config.DefaultDBFileName=${spec.dbFileName}'`,
-    `-X 'dashbord/internal/config.DefaultListenAddr=${spec.defaultAddr}'`,
-    `-X 'dashbord/internal/config.DefaultConsolePort=${spec.consolePort}'`,
-    `-X 'dashbord/internal/datadir.DefaultLockFile=${spec.lockFileName}'`,
-  ].join(' ')
+  const isFlagshipRepo = fs.existsSync(path.join(repoRoot, 'cmd/dashbord'))
+  const goTargetPkg = isFlagshipRepo
+    ? './cmd/dashbord'
+    : fs.existsSync(path.join(repoRoot, 'cmd/starter-app'))
+      ? './cmd/starter-app'
+      : '.'
 
-  return { tauriConfig, desktopFileName, linuxDesktopEntry, goLdflags }
+  const ldflagParts = ['-s -w', `-X main.version=v${spec.version}`]
+  if (isFlagshipRepo) {
+    ldflagParts.push(
+      `-X 'dashbord/internal/config.AppID=${spec.appId}'`,
+      `-X 'dashbord/internal/config.AppName=${spec.appName}'`,
+      `-X 'dashbord/internal/config.DefaultDataDirName=${spec.dataDirName}'`,
+      `-X 'dashbord/internal/config.DefaultDBFileName=${spec.dbFileName}'`,
+      `-X 'dashbord/internal/config.DefaultListenAddr=${spec.defaultAddr}'`,
+      `-X 'dashbord/internal/config.DefaultConsolePort=${spec.consolePort}'`,
+      `-X 'dashbord/internal/datadir.DefaultLockFile=${spec.lockFileName}'`,
+    )
+  }
+  const goLdflags = ldflagParts.join(' ')
+
+  return { tauriConfig, desktopFileName, linuxDesktopEntry, goLdflags, goTargetPkg }
 }
 
 const args = parseArgs(process.argv.slice(2))
 const spec = loadBrandSpec(args)
-const { tauriConfig, desktopFileName, linuxDesktopEntry, goLdflags } = buildDerivedArtifacts(spec)
+const { tauriConfig, desktopFileName, linuxDesktopEntry, goLdflags, goTargetPkg } = buildDerivedArtifacts(spec)
 
 const outDir = args.outDir
   ? path.resolve(args.outDir)
@@ -224,7 +233,7 @@ if (outDir) {
   fs.writeFileSync(path.join(outDir, desktopFileName), linuxDesktopEntry)
   fs.writeFileSync(
     path.join(outDir, 'brand-build-meta.json'),
-    JSON.stringify({ spec, goLdflags, desktopFileName }, null, 2) + '\n',
+    JSON.stringify({ spec, goTargetPkg, goLdflags, desktopFileName }, null, 2) + '\n',
   )
 }
 
@@ -233,6 +242,7 @@ console.log(`    productName    : ${tauriConfig.productName}`)
 console.log(`    identifier     : ${tauriConfig.identifier}`)
 console.log(`    deep-link      : ${spec.scheme}://`)
 console.log(`    mainBinaryName : ${spec.mainBinaryName}`)
+console.log(`    goTargetPkg    : ${goTargetPkg}`)
 console.log(`    sidecarBin     : ${spec.sidecarRelPath}-<target-triple>`)
 console.log(`    isolatedData   : ~/${spec.dataDirName}/${spec.dbFileName} (addr ${spec.defaultAddr}, env ${spec.envPrefix}_*)`)
 if (outDir) {
@@ -240,6 +250,10 @@ if (outDir) {
 }
 
 if (args.build && !args.dryRun) {
+  const desktopDir = path.join(repoRoot, 'desktop')
+  if (!fs.existsSync(path.join(desktopDir, 'src-tauri'))) {
+    throw new Error(`Tauri desktop shell directory not found at ${desktopDir}/src-tauri (use --out <dir> without --build to generate brand config artifacts)`)
+  }
   const triple = execFileSync('rustc', ['-vV'], { encoding: 'utf8' })
     .split('\n')
     .find((l) => l.startsWith('host: '))
@@ -248,7 +262,6 @@ if (args.build && !args.dryRun) {
   if (!triple) {
     throw new Error('rustc host target triple not found')
   }
-  const desktopDir = path.join(repoRoot, 'desktop')
   const linuxEntryTarget = path.join(desktopDir, 'packaging/linux', desktopFileName)
   fs.mkdirSync(path.dirname(linuxEntryTarget), { recursive: true })
   fs.writeFileSync(linuxEntryTarget, linuxDesktopEntry)
@@ -257,7 +270,7 @@ if (args.build && !args.dryRun) {
   fs.mkdirSync(path.dirname(sidecarPath), { recursive: true })
   execFileSync(
     'go',
-    ['build', '-trimpath', '-ldflags', goLdflags, '-o', sidecarPath, './cmd/dashbord'],
+    ['build', '-trimpath', '-ldflags', goLdflags, '-o', sidecarPath, goTargetPkg],
     { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0' } },
   )
   const confPath = path.join(outDir, 'tauri.brand.conf.json')

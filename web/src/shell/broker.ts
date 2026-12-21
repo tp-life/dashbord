@@ -179,7 +179,17 @@ class ShellBroker {
     spec: { id: string; title?: string; description?: string; effect?: 'read' | 'write' },
     handler: (input: any, meta: { callerId: string; signal: AbortSignal }) => Promise<any> | any,
   ): () => void {
+    if (!spec.id.startsWith(`${providerId}.`)) {
+      throw new Error(`ERR_CAPABILITY_NAMESPACE: 能力 ${spec.id} 必须以提供方前缀 ${providerId}. 开头`)
+    }
+    const backendOwner = this.backendCaps.get(spec.id)
+    if (backendOwner && backendOwner.provider_id && backendOwner.provider_id !== providerId) {
+      throw new Error(`ERR_CAPABILITY_SHADOW: 能力 ${spec.id} 已由后端模块 ${backendOwner.provider_id} 持有`)
+    }
     const prev = this.localCaps.get(spec.id)
+    if (prev && prev.providerId !== providerId) {
+      throw new Error(`ERR_CAPABILITY_SHADOW: 能力 ${spec.id} 已由模块 ${prev.providerId} 持有`)
+    }
     this.localCaps.set(spec.id, {
       providerId,
       title: spec.title || spec.id,
@@ -202,10 +212,10 @@ class ShellBroker {
   }
 
   isAvailable(capabilityId: string): boolean {
+    const rem = this.backendCaps.get(capabilityId)
+    if (rem) return Boolean(rem.available && this.isModuleEnabled(rem.provider_id))
     const loc = this.localCaps.get(capabilityId)
     if (loc && this.isModuleEnabled(loc.providerId)) return true
-    const rem = this.backendCaps.get(capabilityId)
-    if (rem && rem.available && this.isModuleEnabled(rem.provider_id)) return true
     return false
   }
 
@@ -225,6 +235,7 @@ class ShellBroker {
     input?: Req,
     opts?: {
       callerId?: string
+      callerGrants?: string[]
       pluginEndpointBase?: string
       timeoutMs?: number
       signal?: AbortSignal
@@ -242,10 +253,19 @@ class ShellBroker {
       await this.wakeCapabilityHook(capabilityId)
     }
 
+    const backendOwner = this.backendCaps.get(capabilityId)
     const loc = this.localCaps.get(capabilityId)
-    if (loc) {
+    // Never allow a local handler to shadow a backend capability owned by a different module.
+    if (loc && (!backendOwner || backendOwner.provider_id === loc.providerId)) {
       if (!this.isModuleEnabled(loc.providerId) || !this.isModuleEnabled(callerId)) {
         throw new Error(`ERR_CAPABILITY_UNAVAILABLE: ${capabilityId}`)
+      }
+      // Enforce Gate 3 (`cap:<capabilityId>`) when called by an external plugin or connector.
+      if (opts?.pluginEndpointBase && callerId !== loc.providerId) {
+        const grants = opts.callerGrants || []
+        if (!grants.includes(`cap:${capabilityId}`) && !grants.includes('cap:*')) {
+          throw new Error(`ERR_CAPABILITY_DENIED: 插件 ${callerId} 未获得调用能力 ${capabilityId} 的授权`)
+        }
       }
       const ctl = new AbortController()
       const timeout = opts?.timeoutMs || 10_000
@@ -355,14 +375,17 @@ class ShellBroker {
       capMap.set(id, c)
     }
     for (const [id, loc] of this.localCaps) {
-      const avail = this.isModuleEnabled(loc.providerId)
       const existing = capMap.get(id)
+      if (existing && existing.provider_id && existing.provider_id !== loc.providerId) {
+        continue
+      }
+      const avail = this.isModuleEnabled(loc.providerId)
       capMap.set(id, {
         id,
         title: loc.title || existing?.title || id,
         description: loc.description || existing?.description,
         effect: loc.effect,
-        visibility: 'public',
+        visibility: existing?.visibility || 'public',
         provider_id: loc.providerId,
         available: avail,
         call_count: (existing?.call_count || 0) + loc.callCount,

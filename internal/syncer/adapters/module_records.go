@@ -51,7 +51,10 @@ type moduleRecordPayload struct {
 	CreatedAt       time.Time         `json:"created_at"`
 }
 
-const metaGroupKey = "__meta"
+const (
+	metaGroupKey    = "__meta"
+	secretsGroupKey = "__secrets"
+)
 
 func topFieldHashes(pl moduleRecordPayload) (map[string]string, map[string]json.RawMessage) {
 	hashes := map[string]string{}
@@ -71,6 +74,14 @@ func topFieldHashes(pl moduleRecordPayload) (map[string]string, map[string]json.
 	}
 	mh, _ := syncer.CanonicalHash(metaObj)
 	hashes[metaGroupKey] = mh
+	if !pl.RedactedSecrets {
+		secMap := pl.Secrets
+		if secMap == nil {
+			secMap = map[string]string{}
+		}
+		sh, _ := syncer.CanonicalHash(secMap)
+		hashes[secretsGroupKey] = sh
+	}
 	return hashes, fields
 }
 
@@ -479,6 +490,29 @@ func (a *ModuleDataAdapter) mergeRecord(
 		}
 	}
 
+	// Merge sealed secrets group (`__secrets`) when credentials sync is enabled and remote is unredacted.
+	incCreds := opts.IncludeCredentials && !rem.RedactedSecrets
+	if incCreds && locHashes[secretsGroupKey] != remHashes[secretsGroupKey] {
+		baseSec := ""
+		if base != nil {
+			baseSec = base.FieldHLCs["h:"+secretsGroupKey]
+		}
+		locSecChanged := base == nil || baseSec == "" || locHashes[secretsGroupKey] != baseSec
+		remSecChanged := base == nil || baseSec == "" || remHashes[secretsGroupKey] != baseSec
+		remSecHLC := rec.FieldHLCs[secretsGroupKey]
+		if remSecHLC == "" {
+			remSecHLC = rec.HLC
+		}
+		locSecHLC := resolveLocalFieldHLC(secretsGroupKey)
+		if (locSecChanged && !remSecChanged) || (locSecChanged && remSecChanged && syncer.CompareHLC(locSecHLC, remSecHLC) > 0) {
+			merged.Secrets = locPl.Secrets
+			newFields[secretsGroupKey] = locSecHLC
+			keptLocal = true
+		} else {
+			newFields[secretsGroupKey] = remSecHLC
+		}
+	}
+
 	mergedData, err := json.Marshal(mergedMap)
 	if err != nil {
 		return syncer.ApplyResult{}, err
@@ -497,8 +531,13 @@ func (a *ModuleDataAdapter) mergeRecord(
 	if newFields[metaGroupKey] == "" {
 		newFields[metaGroupKey] = dec.BestHLC
 	}
+	if sh, ok := mergedHashes[secretsGroupKey]; ok {
+		newFields["h:"+secretsGroupKey] = sh
+		if newFields[secretsGroupKey] == "" {
+			newFields[secretsGroupKey] = dec.BestHLC
+		}
+	}
 
-	incCreds := opts.IncludeCredentials && !rem.RedactedSecrets
 	if err := a.st.SyncUpsertModuleRecord(toStoreRecord(merged, newFields, time.Now().UTC()), incCreds); err != nil {
 		return syncer.ApplyResult{}, err
 	}
@@ -558,6 +597,7 @@ func (a *ModuleDataAdapter) ApplyConflictPayload(_ context.Context, entityType, 
 
 func (a *ModuleDataAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keepSyncIDs := map[string]bool{}
 	for _, rec := range records {
 		if rec.Deleted || rec.EntityType != "record" {
 			continue
@@ -572,7 +612,17 @@ func (a *ModuleDataAdapter) RestoreSnapshot(_ context.Context, records []syncer.
 			res.Warnings = append(res.Warnings, "恢复结构化记录 "+p.ModuleID+"/"+p.Collection+"/"+p.ID+" 失败："+err.Error())
 			continue
 		}
+		keepSyncIDs[rec.EntityID] = true
 		res.Restored++
+	}
+	// Prune synced (non-local_only) records created after the snapshot so rollback restores exact state.
+	if existing, err := a.st.ListSyncedModuleRecords(); err == nil {
+		for _, r := range existing {
+			sid := store.ModuleRecordSyncID(r.ModuleID, r.Collection, r.ID)
+			if !keepSyncIDs[sid] {
+				_ = a.st.SyncDeleteModuleRecord(r.ModuleID, r.Collection, r.ID)
+			}
+		}
 	}
 	return res, nil
 }

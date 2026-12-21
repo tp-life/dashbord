@@ -139,6 +139,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				"tags":            p.Tags,
 				"links":           p.Links,
 				"note_id":         p.NoteID,
+				"milestones":      ms,
 				"milestone_count": len(ms),
 				"open_tasks":      openCount,
 				"done_tasks":      doneCount,
@@ -250,6 +251,53 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		},
 	)
 
+	_ = b.Provide(
+		"projects",
+		module.CapabilitySpec{
+			ID:              "projects.get_task.v1",
+			Title:           "按 ID 读取单条项目看板任务",
+			Description:     "按任务 ID 返回看板任务详情及其所属项目名称与里程碑标题",
+			Effect:          "read",
+			Visibility:      "public",
+			PermissionLabel: "按 ID 读取项目看板任务详情",
+		},
+		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+			var in struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			id := strings.TrimSpace(in.ID)
+			if id == "" {
+				return nil, errors.New("缺少任务 id")
+			}
+			t, err := m.st.GetTask(id)
+			if err != nil {
+				return nil, err
+			}
+			var projName, msTitle string
+			if p, err := m.st.GetProject(t.ProjectID); err == nil {
+				projName = p.Name
+			}
+			if t.MilestoneID != "" {
+				if ms, err := m.st.ListMilestones(t.ProjectID); err == nil {
+					for _, mi := range ms {
+						if mi.ID == t.MilestoneID {
+							msTitle = mi.Title
+							break
+						}
+					}
+				}
+			}
+			return AggregatedTask{
+				Task:           *t,
+				ProjectName:    projName,
+				MilestoneTitle: msTitle,
+			}, nil
+		},
+	)
+
 	_ = b.ProvideWithLocal(
 		"projects",
 		module.CapabilitySpec{
@@ -291,6 +339,78 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			}
 			m.planChanged(fmt.Sprintf("新建任务 #%d", t.Number))
 			return t, nil
+		},
+	)
+
+	_ = b.Provide(
+		"projects",
+		module.CapabilitySpec{
+			ID:              "projects.update_task.v1",
+			Title:           "更新项目看板任务或流转状态",
+			Description:     "更新已有项目看板任务的标题、描述、状态、优先级、里程碑或截止时间（支持仅传 status 的快捷流转）",
+			Effect:          "write",
+			Visibility:      "public",
+			PermissionLabel: "修改项目看板任务或变更任务状态",
+		},
+		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+			var rawKeys map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &rawKeys); err != nil {
+				return nil, err
+			}
+			var in struct {
+				ID            string     `json:"id"`
+				ProjectID     string     `json:"project_id,omitempty"`
+				MilestoneID   *string    `json:"milestone_id,omitempty"`
+				Title         *string    `json:"title,omitempty"`
+				Description   *string    `json:"description,omitempty"`
+				Status        *string    `json:"status,omitempty"`
+				Priority      *int       `json:"priority,omitempty"`
+				DueAt         *time.Time `json:"due_at,omitempty"`
+				AllDay        *bool      `json:"all_day,omitempty"`
+				RemindMinutes *int       `json:"remind_minutes,omitempty"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			id := strings.TrimSpace(in.ID)
+			if id == "" {
+				return nil, errors.New("缺少任务 id")
+			}
+			existing, err := m.st.GetTask(id)
+			if err != nil {
+				return nil, err
+			}
+			merged := *existing
+			if in.Title != nil && strings.TrimSpace(*in.Title) != "" {
+				merged.Title = strings.TrimSpace(*in.Title)
+			}
+			if in.Description != nil {
+				merged.Description = *in.Description
+			}
+			if in.Status != nil && strings.TrimSpace(*in.Status) != "" {
+				merged.Status = store.TaskStatus(strings.TrimSpace(*in.Status))
+			}
+			if in.MilestoneID != nil {
+				merged.MilestoneID = *in.MilestoneID
+			}
+			if in.Priority != nil {
+				merged.Priority = *in.Priority
+			}
+			if _, hasDue := rawKeys["due_at"]; hasDue {
+				merged.DueAt = in.DueAt
+			}
+			if in.AllDay != nil {
+				merged.AllDay = *in.AllDay
+			}
+			if in.RemindMinutes != nil {
+				merged.RemindMinutes = *in.RemindMinutes
+			}
+			updated, err := m.st.UpdateTask(id, merged)
+			if err != nil {
+				return nil, err
+			}
+			m.planChanged(fmt.Sprintf("更新任务 #%d", updated.Number))
+			return updated, nil
 		},
 	)
 }

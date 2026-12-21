@@ -720,7 +720,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 					minSeq = ent.seq
 				}
 			}
-			if cur.LastSeq > 0 && minSeq > cur.LastSeq+1 {
+			if minSeq > cur.LastSeq+1 {
 				hasLogGap = true
 				break
 			}
@@ -743,13 +743,13 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	var extraPushes []ChangeRecord
 	anyLocalDataChanged := false
 
-	applyOneRec := func(rec ChangeRecord, phase string) {
+	applyOneRec := func(rec ChangeRecord, phase string) bool {
 		e.clock.Observe(rec.HLC)
 		base, _ := e.st.GetSyncState(mod, rec.EntityType, rec.EntityID)
 		res, aerr := adapter.ApplyRemote(ctx, rec, base, applyOpts)
 		if aerr != nil {
 			log.Printf("[sync:%s] %s apply %s/%s failed: %v", mod, phase, rec.EntityType, rec.EntityID, aerr)
-			return
+			return false
 		}
 		if res.Applied {
 			mr.Pulled++
@@ -771,6 +771,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		if len(res.ExtraPush) > 0 {
 			extraPushes = append(extraPushes, res.ExtraPush...)
 		}
+		return res.Deferred
 	}
 
 	// On cold start OR detected log gap, catch up from the latest module snapshot first.
@@ -794,18 +795,23 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 						}
 					}
 					if needSnapApply {
+						snapDeferred := false
 						for _, rec := range snap.Entities {
-							applyOneRec(rec, "snapshot")
-						}
-						for rdev, rseq := range snap.Cursors {
-							if rdev == cfg.DeviceID {
-								continue
+							if applyOneRec(rec, "snapshot") {
+								snapDeferred = true
 							}
-							cur := cursorMap[rdev]
-							if rseq > cur.LastSeq {
-								cur = store.SyncCursor{Module: mod, RemoteDeviceID: rdev, LastSeq: rseq, LastSnapshot: latestSnap.Key}
-								_ = e.st.UpsertSyncCursor(cur)
-								cursorMap[rdev] = cur
+						}
+						if !snapDeferred {
+							for rdev, rseq := range snap.Cursors {
+								if rdev == cfg.DeviceID {
+									continue
+								}
+								cur := cursorMap[rdev]
+								if rseq > cur.LastSeq {
+									cur = store.SyncCursor{Module: mod, RemoteDeviceID: rdev, LastSeq: rseq, LastSnapshot: latestSnap.Key}
+									_ = e.st.UpsertSyncCursor(cur)
+									cursorMap[rdev] = cur
+								}
 							}
 						}
 					}
@@ -876,16 +882,28 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		return pendingRecs[i].idx < pendingRecs[j].idx
 	})
 
+	deferredSeqByDev := map[string]int64{}
 	for _, item := range pendingRecs {
-		applyOneRec(item.rec, "log")
+		if applyOneRec(item.rec, "log") {
+			if prev, has := deferredSeqByDev[item.rdev]; !has || item.seq < prev {
+				deferredSeqByDev[item.rdev] = item.seq
+			}
+		}
 	}
 
 	for rdev, maxSeq := range maxFetchedSeq {
+		allowedSeq := maxSeq
+		if minDef, has := deferredSeqByDev[rdev]; has {
+			allowedSeq = minDef - 1
+		}
+		if allowedSeq <= 0 {
+			continue
+		}
 		cur := cursorMap[rdev]
 		cur.Module = mod
 		cur.RemoteDeviceID = rdev
-		if maxSeq > cur.LastSeq {
-			cur.LastSeq = maxSeq
+		if allowedSeq > cur.LastSeq {
+			cur.LastSeq = allowedSeq
 		}
 		_ = e.st.UpsertSyncCursor(cur)
 		cursorMap[rdev] = cur
@@ -981,6 +999,11 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		toPush = append(toPush, rec)
 	}
 
+	var deleteGuard PartialDeleteGuard
+	if g, ok := adapter.(PartialDeleteGuard); ok {
+		deleteGuard = g
+	}
+
 	// Detect local deletions (present in sync_state as non-deleted, or explicitly marked as a pending local
 	// deletion via RecordSyncChange(deleted=true) => Deleted && LocalDirty, but absent from ExportAll).
 	// An already-pushed/applied tombstone has Deleted && !LocalDirty and must not be re-pushed.
@@ -990,6 +1013,10 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		}
 		// Never broadcast a tombstone for an entity that has never been synced to the cloud.
 		if base.BaseHash == "" && base.BaseHLC == "" {
+			continue
+		}
+		explicitDelete := outboxSet[k].Deleted || (base.Deleted && base.LocalDirty)
+		if !explicitDelete && deleteGuard != nil && !deleteGuard.ConfirmLocalDelete(ctx, base.EntityType, base.EntityID) {
 			continue
 		}
 		hlc := e.clock.Next()

@@ -148,6 +148,9 @@ if (!fs.existsSync(distAssets)) {
 const modulesRoot = path.join(repoRoot, 'modules')
 if (fs.existsSync(modulesRoot)) {
   console.log('==> 4. Checking Standalone Reusable Modules (`modules/*`) isolation boundaries...')
+  const isFlagshipRepo = fs.existsSync(path.join(repoRoot, 'cmd/dashbord'))
+  const rootGoModPath = path.join(repoRoot, 'go.mod')
+  const hasRootGoMod = fs.existsSync(rootGoModPath)
   for (const ent of fs.readdirSync(modulesRoot, { withFileTypes: true })) {
     if (!ent.isDirectory()) continue
     const modDir = path.join(modulesRoot, ent.name)
@@ -162,7 +165,7 @@ if (fs.existsSync(modulesRoot)) {
       }
     }
     const modGoMod = path.join(modDir, 'go.mod')
-    if (!fs.existsSync(modGoMod)) {
+    if (!fs.existsSync(modGoMod) && (isFlagshipRepo || !hasRootGoMod)) {
       fail(`Missing ${path.relative(repoRoot, modGoMod)}`)
     }
     const webSrcDir = path.join(modDir, 'web/src')

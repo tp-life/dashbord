@@ -173,4 +173,33 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 	if got["streak"] != float64(6) || got["note"] != "evening 8km" || got["goal"] != "10km" {
 		t.Fatalf("unexpected merged JSON document: %v", got)
 	}
+
+	// 3. Verify RestoreSnapshot prunes post-snapshot synced records while preserving local_only records,
+	//    and SyncUpsertModuleRecord clears secrets when remote unredacted record has empty secrets.
+	snapRecords, err := a2.ExportAll(ctx, syncer.ExportOpts{DeviceID: "peer-2", IncludeCredentials: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st2.PutModuleRecord(store.ModuleRecordInput{
+		ModuleID:   "habit-app",
+		Collection: "habits",
+		ID:         "post-snap-extra",
+		Data:       json.RawMessage(`{"streak":1}`),
+	}, false)
+	_, _ = st2.PutModuleRecord(store.ModuleRecordInput{
+		ModuleID:   "habit-app",
+		Collection: "habits",
+		ID:         "local-cache",
+		Data:       json.RawMessage(`{"cached":true}`),
+		LocalOnly:  true,
+	}, false)
+	if _, err := a2.RestoreSnapshot(ctx, snapRecords, syncer.ApplyOpts{LocalDeviceID: "peer-2", IncludeCredentials: true}); err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	if _, err := st2.GetModuleRecord("habit-app", "habits", "post-snap-extra", false); err == nil {
+		t.Fatal("RestoreSnapshot should have pruned post-snapshot synced record")
+	}
+	if _, err := st2.GetModuleRecord("habit-app", "habits", "local-cache", false); err != nil {
+		t.Fatalf("RestoreSnapshot must preserve local_only records: %v", err)
+	}
 }

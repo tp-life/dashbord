@@ -25,23 +25,31 @@ export function openNote(noteId: string) {
 export const notesApi = {
   async list(): Promise<Note[]> {
     const ctx = getActiveScheduleContext()
-    if (!ctx || !ctx.capabilities.isAvailable('notes.list.v1')) {
-      return []
-    }
+    if (!ctx) return []
+    const capId = ctx.capabilities.isAvailable('notes.search.v1')
+      ? 'notes.search.v1'
+      : ctx.capabilities.isAvailable('notes.list.v1')
+        ? 'notes.list.v1'
+        : ''
+    if (!capId) return []
     try {
-      const res = await ctx.capabilities.call<{ limit?: number }, { notes?: Note[] } | Note[]>('notes.list.v1', { limit: 200 })
+      const req = capId === 'notes.search.v1' ? {} : { limit: 200 }
+      const res = await ctx.capabilities.call<Record<string, any>, { notes?: Note[] } | Note[]>(capId, req)
       if (Array.isArray(res)) return res
       return res?.notes || []
     } catch {
       return []
     }
   },
-  async create(input: { title: string; icon?: string; content?: string }): Promise<Note> {
+  async create(input: { title: string; icon?: string; content?: string; markdown?: string }): Promise<Note> {
     const ctx = getActiveScheduleContext()
     if (!ctx || !ctx.capabilities.isAvailable('notes.create.v1')) {
       throw new Error('当前工作台未启用「笔记」模块')
     }
-    return ctx.capabilities.call('notes.create.v1', input)
+    return ctx.capabilities.call('notes.create.v1', {
+      title: input.title,
+      markdown: input.markdown ?? input.content ?? '',
+    })
   },
 }
 
@@ -167,6 +175,17 @@ export const planApi = {
       return { milestones: res?.milestones || [] }
     } catch {
       return { milestones: [] }
+    }
+  },
+  async getTask(taskId: string): Promise<Task | null> {
+    const ctx = getActiveScheduleContext()
+    if (!ctx || !taskId || !ctx.capabilities.isAvailable('projects.get_task.v1')) {
+      return null
+    }
+    try {
+      return await ctx.capabilities.call<{ id: string }, Task>('projects.get_task.v1', { id: taskId })
+    } catch {
+      return null
     }
   },
   async createTask(projectId: string, body: any): Promise<Task> {

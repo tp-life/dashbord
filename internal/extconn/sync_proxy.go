@@ -163,30 +163,66 @@ func (m *Module) fetchConnectorExport(ctx context.Context, e entry, includeCrede
 	return out, true, nil
 }
 
-// ExportAllConnectorData implements `store.ConnectorSyncBridge`.
-func (m *Module) ExportAllConnectorData(ctx context.Context, includeCredentials bool) ([]store.ConnectorSyncItem, error) {
+func (m *Module) exportAllWithCompleteness(ctx context.Context, includeCredentials bool) ([]store.ConnectorSyncItem, bool, error) {
 	entries, err := m.loadAll()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	complete := true
 	var out []store.ConnectorSyncItem
 	for _, e := range entries {
-		if !m.active(e) || e.mf == nil || e.mf.SyncPath == "" {
+		if !m.active(e) {
+			// A connector known not to declare sync_path never owns connector_data; otherwise an
+			// unenabled/untrusted connector on this device could own synced connector_data, so
+			// implicit diff-based deletions cannot be confirmed.
+			if e.mf != nil && e.mf.SyncPath == "" {
+				continue
+			}
+			complete = false
+			continue
+		}
+		if e.mf == nil {
+			complete = false
+			continue
+		}
+		if e.mf.SyncPath == "" {
 			continue
 		}
 		if m.precheck(e.effectiveURL()) != nil {
+			complete = false
 			continue
 		}
 		items, ok, err := m.fetchConnectorExport(ctx, e, includeCredentials)
 		if err != nil {
-			return nil, err
+			m.syncExportComplete.Store(false)
+			m.syncExportChecked.Store(true)
+			return nil, false, err
 		}
 		if !ok {
+			complete = false
 			continue
 		}
 		out = append(out, items...)
 	}
-	return out, nil
+	m.syncExportComplete.Store(complete)
+	m.syncExportChecked.Store(true)
+	return out, complete, nil
+}
+
+// ExportAllConnectorData implements `store.ConnectorSyncBridge`.
+func (m *Module) ExportAllConnectorData(ctx context.Context, includeCredentials bool) ([]store.ConnectorSyncItem, error) {
+	out, _, err := m.exportAllWithCompleteness(ctx, includeCredentials)
+	return out, err
+}
+
+// AllSyncConnectorsOnline reports whether every registered sync-capable (or not-yet-probed) connector
+// on this device is currently active and answered `/export` HTTP 200 in the latest export pass.
+func (m *Module) AllSyncConnectorsOnline(ctx context.Context) bool {
+	if m.syncExportChecked.Load() {
+		return m.syncExportComplete.Load()
+	}
+	_, complete, err := m.exportAllWithCompleteness(ctx, false)
+	return err == nil && complete
 }
 
 // ExportConnectorDataItem loads a single `(connectorID, key)` item from an active, sync-capable connector.
@@ -209,23 +245,29 @@ func (m *Module) ExportConnectorDataItem(ctx context.Context, connectorID, key s
 	return nil, true, nil
 }
 
-// ExportConnectorDataByEntityID resolves an outbox `entityID` back to `(connectorID, key)` and exports it.
-func (m *Module) ExportConnectorDataByEntityID(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, error) {
+// CheckConnectorDataEntityOnline resolves an `entityID` and reports both the current item (if present)
+// and whether the owning connector was online to confirm presence/absence.
+func (m *Module) CheckConnectorDataEntityOnline(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, bool, error) {
 	if ref, ok := m.lookupSyncKey(entityID); ok {
-		it, _, err := m.ExportConnectorDataItem(ctx, ref.connectorID, ref.key, includeCredentials)
-		return it, err
+		return m.ExportConnectorDataItem(ctx, ref.connectorID, ref.key, includeCredentials)
 	}
-	all, err := m.ExportAllConnectorData(ctx, includeCredentials)
+	all, complete, err := m.exportAllWithCompleteness(ctx, includeCredentials)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for i := range all {
 		if store.ConnectorDataSyncID(all[i].ConnectorID, all[i].Key) == entityID {
 			cp := all[i]
-			return &cp, nil
+			return &cp, true, nil
 		}
 	}
-	return nil, nil
+	return nil, complete, nil
+}
+
+// ExportConnectorDataByEntityID resolves an outbox `entityID` back to `(connectorID, key)` and exports it.
+func (m *Module) ExportConnectorDataByEntityID(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, error) {
+	it, _, err := m.CheckConnectorDataEntityOnline(ctx, entityID, includeCredentials)
+	return it, err
 }
 
 // ApplyConnectorDataItem posts a remote change or tombstone to `POST <sync_path>/apply`.
@@ -287,8 +329,7 @@ func (m *Module) DeleteConnectorDataByEntityID(ctx context.Context, entityID str
 	if ref, ok := m.lookupSyncKey(entityID); ok {
 		return m.ApplyConnectorDataItem(ctx, store.ConnectorSyncItem{ConnectorID: ref.connectorID, Key: ref.key}, true, hlc)
 	}
-	// Scan active sync-capable connectors to see if any holds this item locally.
-	all, err := m.ExportAllConnectorData(ctx, false)
+	all, complete, err := m.exportAllWithCompleteness(ctx, false)
 	if err != nil {
 		return false, err
 	}
@@ -297,15 +338,7 @@ func (m *Module) DeleteConnectorDataByEntityID(ctx context.Context, entityID str
 			return m.ApplyConnectorDataItem(ctx, store.ConnectorSyncItem{ConnectorID: it.ConnectorID, Key: it.Key}, true, hlc)
 		}
 	}
-	// If no active sync-capable connector is online yet, only report converged when at least one
-	// sync-capable connector was checked or none is pending; conservatively check if any connector is pending.
-	entries, _ := m.loadAll()
-	for _, e := range entries {
-		if !m.active(e) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return complete, nil
 }
 
 // RestoreConnectorDataItems sends a batch restore (`POST <sync_path>/restore`) to an active connector.

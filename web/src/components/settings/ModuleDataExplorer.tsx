@@ -290,11 +290,20 @@ export function ModuleDataExplorer({
         <select
           className="ui-select max-w-[180px]"
           value={selectedCol}
-          onChange={(e) => setSelectedCol(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value
+            if (!selectedMod && val.includes(':')) {
+              const idx = val.indexOf(':')
+              setSelectedMod(val.slice(0, idx))
+              setSelectedCol(val.slice(idx + 1))
+            } else {
+              setSelectedCol(val)
+            }
+          }}
         >
           <option value="">全部集合</option>
           {collectionsForSelectedMod.map((c) => (
-            <option key={`${c.module_id}:${c.collection}`} value={c.collection}>
+            <option key={`${c.module_id}:${c.collection}`} value={selectedMod ? c.collection : `${c.module_id}:${c.collection}`}>
               {selectedMod ? c.collection : `${c.module_id} / ${c.collection}`}
             </option>
           ))}

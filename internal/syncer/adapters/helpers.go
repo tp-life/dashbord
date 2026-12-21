@@ -8,15 +8,17 @@ import (
 )
 
 type lwwEntitySpec struct {
-	Module      string
-	EntityType  string
-	Rec         syncer.ChangeRecord
-	Base        *store.SyncState
-	Opts        syncer.ApplyOpts
-	LoadLocal   func() (exists bool, hash string, raw json.RawMessage, label string, err error)
-	RemoteLabel func() string
-	ApplyRemote func() (applied bool, err error)
-	DeleteLocal func() error
+	Module             string
+	EntityType         string
+	Rec                syncer.ChangeRecord
+	Base               *store.SyncState
+	Opts               syncer.ApplyOpts
+	LoadLocal          func() (exists bool, hash string, raw json.RawMessage, label string, err error)
+	RemoteLabel        func() string
+	ApplyRemote        func() (applied bool, err error)
+	DeleteLocal        func() error
+	DeleteLocalApplied func() (applied bool, err error)
+	DeferWhenUnapplied bool
 }
 
 // applyStandardLWW executes unified three-way HLC LWW + Edit-Wins over Delete + Conflict Center backup.
@@ -57,7 +59,15 @@ func applyStandardLWW(sp lwwEntitySpec) (syncer.ApplyResult, error) {
 		return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
 
 	case syncer.DecisionDeleteLocal:
-		if sp.DeleteLocal != nil {
+		if sp.DeleteLocalApplied != nil {
+			applied, err := sp.DeleteLocalApplied()
+			if err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if !applied {
+				return syncer.ApplyResult{Applied: false, Deferred: sp.DeferWhenUnapplied}, nil
+			}
+		} else if sp.DeleteLocal != nil {
 			if err := sp.DeleteLocal(); err != nil {
 				return syncer.ApplyResult{}, err
 			}
@@ -103,7 +113,7 @@ func applyStandardLWW(sp lwwEntitySpec) (syncer.ApplyResult, error) {
 			return syncer.ApplyResult{}, err
 		}
 		if !applied {
-			return syncer.ApplyResult{Applied: false}, nil
+			return syncer.ApplyResult{Applied: false, Deferred: sp.DeferWhenUnapplied}, nil
 		}
 		var conf *store.SyncConflict
 		if dec.Conflict {

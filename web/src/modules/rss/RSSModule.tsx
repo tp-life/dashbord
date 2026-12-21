@@ -703,7 +703,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                       title: articleTitle(a),
                       url: a.url || '',
                       feedTitle: a.feed_title || '',
-                      body: v?.body || a.body || a.summary || '',
+                      hasBody: Boolean(v?.body || a.body || a.summary),
                     }}
                   />
                   <button type="button" className={`ui-icon-btn ${companion ? 'text-primary' : ''}`} onClick={() => setCompanion((x) => !x)} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion}>

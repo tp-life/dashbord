@@ -38,8 +38,9 @@ type ConnectorsAdapter struct {
 }
 
 var (
-	_ syncer.Adapter          = (*ConnectorsAdapter)(nil)
-	_ syncer.ConflictResolver = (*ConnectorsAdapter)(nil)
+	_ syncer.Adapter            = (*ConnectorsAdapter)(nil)
+	_ syncer.ConflictResolver   = (*ConnectorsAdapter)(nil)
+	_ syncer.PartialDeleteGuard = (*ConnectorsAdapter)(nil)
 )
 
 func NewConnectorsAdapter(st *store.Store) *ConnectorsAdapter { return &ConnectorsAdapter{st: st} }
@@ -51,6 +52,19 @@ func (a *ConnectorsAdapter) WithDataBridge(b store.ConnectorSyncBridge) *Connect
 }
 
 func (a *ConnectorsAdapter) Module() string { return store.SyncModConnectors }
+
+// ConfirmLocalDelete suppresses implicit diff-based tombstones for `connector_data` when any
+// dynamic connector on this device is offline, unenabled, or untrusted (explicit deletions via
+// `POST /sync-notify {deleted: true}` still emit tombstones through the outbox).
+func (a *ConnectorsAdapter) ConfirmLocalDelete(ctx context.Context, entityType, _ string) bool {
+	if entityType != "connector_data" {
+		return true
+	}
+	if a.Bridge == nil {
+		return false
+	}
+	return a.Bridge.AllSyncConnectorsOnline(ctx)
+}
 
 type connBase struct {
 	Name               string            `json:"name"`
@@ -398,7 +412,7 @@ func (a *ConnectorsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRe
 
 func (a *ConnectorsAdapter) applyRemoteConnectorData(ctx context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	if a.Bridge == nil {
-		return syncer.ApplyResult{Applied: false}, nil
+		return syncer.ApplyResult{Applied: false, Deferred: true}, nil
 	}
 	var rem connDataPayload
 	if !rec.Deleted {
@@ -410,31 +424,40 @@ func (a *ConnectorsAdapter) applyRemoteConnectorData(ctx context.Context, rec sy
 		}
 	}
 
-	var onlineChecked bool
-	var isOnline bool
+	var preloadedItem *store.ConnectorSyncItem
+	if rec.Deleted {
+		it, online, err := a.Bridge.CheckConnectorDataEntityOnline(ctx, rec.EntityID, opts.IncludeCredentials)
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if !online {
+			return syncer.ApplyResult{Applied: false, Deferred: true}, nil
+		}
+		preloadedItem = it
+	} else {
+		it, online, err := a.Bridge.ExportConnectorDataItem(ctx, rem.ConnectorID, rem.Key, opts.IncludeCredentials)
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if !online {
+			return syncer.ApplyResult{Applied: false, Deferred: true}, nil
+		}
+		preloadedItem = it
+	}
+
 	return applyStandardLWW(lwwEntitySpec{
-		Module:     store.SyncModConnectors,
-		EntityType: "connector_data",
-		Rec:        rec,
-		Base:       base,
-		Opts:       opts,
+		Module:             store.SyncModConnectors,
+		EntityType:         "connector_data",
+		Rec:                rec,
+		Base:               base,
+		Opts:               opts,
+		DeferWhenUnapplied: true,
 		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-			if rec.Deleted {
-				it, err := a.Bridge.ExportConnectorDataByEntityID(ctx, rec.EntityID, opts.IncludeCredentials)
-				if err != nil || it == nil {
-					return false, "", nil, "", err
-				}
-				raw, h := marshalAndHash(connDataPayloadOf(*it, opts.IncludeCredentials))
-				return true, h, raw, it.ConnectorID + "/" + it.Key, nil
+			if preloadedItem == nil {
+				return false, "", nil, "", nil
 			}
-			it, online, err := a.Bridge.ExportConnectorDataItem(ctx, rem.ConnectorID, rem.Key, opts.IncludeCredentials)
-			onlineChecked = true
-			isOnline = online
-			if err != nil || !online || it == nil {
-				return false, "", nil, "", err
-			}
-			raw, h := marshalAndHash(connDataPayloadOf(*it, opts.IncludeCredentials))
-			return true, h, raw, it.ConnectorID + "/" + it.Key, nil
+			raw, h := marshalAndHash(connDataPayloadOf(*preloadedItem, opts.IncludeCredentials))
+			return true, h, raw, preloadedItem.ConnectorID + "/" + preloadedItem.Key, nil
 		},
 		RemoteLabel: func() string {
 			if rem.ConnectorID != "" && rem.Key != "" {
@@ -443,14 +466,10 @@ func (a *ConnectorsAdapter) applyRemoteConnectorData(ctx context.Context, rec sy
 			return "connector_data/" + rec.EntityID
 		},
 		ApplyRemote: func() (bool, error) {
-			if onlineChecked && !isOnline {
-				return false, nil
-			}
 			return a.Bridge.ApplyConnectorDataItem(ctx, toConnectorSyncItem(rem), false, rec.HLC)
 		},
-		DeleteLocal: func() error {
-			_, err := a.Bridge.DeleteConnectorDataByEntityID(ctx, rec.EntityID, rec.HLC)
-			return err
+		DeleteLocalApplied: func() (bool, error) {
+			return a.Bridge.DeleteConnectorDataByEntityID(ctx, rec.EntityID, rec.HLC)
 		},
 	})
 }

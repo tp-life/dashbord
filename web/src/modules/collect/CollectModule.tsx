@@ -1,4 +1,3 @@
-import { SlotActionBar } from '../../components/SlotHost'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
@@ -855,7 +854,6 @@ export function CollectModule({ active }: { active: boolean }) {
               description="链接、文字摘抄、视频、音频和文件。可以直接粘贴链接或文字，也可以把文件拖进来。"
               actions={
                 <>
-                  <SlotActionBar slot="collect.item.actions" payload={{ filterLabel: viewTitle(view, tagMap) }} />
                   <button type="button" className="ui-btn" onClick={() => fileRef.current?.click()}>
                     <Upload className="h-3.5 w-3.5" /> 上传文件
                   </button>

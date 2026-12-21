@@ -35,6 +35,7 @@ import { openArticle, videoApi } from '../rss/api'
 import { articleFragment } from '../rss/articleHtml'
 import { renderMarkdown } from '../notes/markdown'
 import { Notice, Segmented } from '../../ui/kit'
+import { SlotActionBar } from '../../components/SlotHost'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import {
   blobURL,
@@ -912,6 +913,15 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
           <button type="button" className="ui-btn ui-btn-sm" disabled={!!busy} onClick={() => act('pin', () => collectApi.update(item.id, { pinned: !item.pinned }))}>
             {item.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />} {item.pinned ? '取消置顶' : '置顶'}
           </button>
+          <SlotActionBar
+            slot="collect.item.actions"
+            payload={{
+              itemId: item.id,
+              title: itemTitle(item),
+              url: item.url || '',
+              kind: item.kind,
+            }}
+          />
           <button
             type="button"
             className="ui-btn ui-btn-sm"

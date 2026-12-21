@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -91,8 +92,10 @@ type Module struct {
 	trOpen    http.RoundTripper
 	trGuarded http.RoundTripper
 
-	refreshMu sync.Map // id -> *sync.Mutex (serialises manifest refreshes per connector)
-	syncKeys  sync.Map // entityID -> connectorSyncKeyRef (Tier 3 /dashbord-sync/v1 key reverse map)
+	refreshMu          sync.Map    // id -> *sync.Mutex (serialises manifest refreshes per connector)
+	syncKeys           sync.Map    // entityID -> connectorSyncKeyRef (Tier 3 /dashbord-sync/v1 key reverse map)
+	syncExportChecked  atomic.Bool // whether exportAllWithCompleteness has run at least once
+	syncExportComplete atomic.Bool // whether all potentially sync-capable connectors answered /export 200
 
 	stop chan struct{}
 	wg   sync.WaitGroup

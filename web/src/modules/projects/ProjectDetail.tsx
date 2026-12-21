@@ -347,7 +347,6 @@ export function ProjectDetail({
                 name: project.name,
                 kind: project.kind,
                 githubRepo: project.github_repo,
-                localDir: project.local_dir,
               }}
             />
             <button

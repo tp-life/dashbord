@@ -118,14 +118,11 @@ if (fs.existsSync(path.join(starterSrc, 'go.sum'))) {
   fs.copyFileSync(path.join(starterSrc, 'go.sum'), path.join(outDir, 'go.sum'))
 }
 
-// 6. Copy & adapt build/guardrail scripts
+// 6. Copy build & guardrail scripts (build-workbench-web.mjs natively detects standalone starter layout)
 fs.mkdirSync(path.join(outDir, 'scripts'), { recursive: true })
-const rawBuildWeb = fs.readFileSync(path.join(repoRoot, 'scripts/build-workbench-web.mjs'), 'utf8')
-fs.writeFileSync(
+fs.copyFileSync(
+  path.join(repoRoot, 'scripts/build-workbench-web.mjs'),
   path.join(outDir, 'scripts/build-workbench-web.mjs'),
-  rawBuildWeb
-    .replaceAll('examples/starter-app/web/src/main.tsx', 'web/src/main.tsx')
-    .replaceAll('examples/starter-app/webui/dist', 'webui/dist'),
 )
 fs.copyFileSync(
   path.join(repoRoot, 'scripts/check-kernel-boundary.mjs'),

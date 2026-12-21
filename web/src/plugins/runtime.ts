@@ -455,18 +455,21 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
         capabilityId: string,
         handler: (input: Req, meta: { callerId: string; signal: AbortSignal }) => Promise<Res> | Res,
       ): CleanupFn => {
-        const declared = (p.manifest.provides?.capabilities || []).find((c) => c.id === capabilityId)
         if (!capabilityId.startsWith(`${pid}.`)) {
-          console.warn(`[plugin ${pid}] capabilities.provide: 能力 ID ${capabilityId} 必须以 ${pid}. 开头`)
+          throw new Error(`[plugin ${pid}] capabilities.provide 越界：能力 ID "${capabilityId}" 必须以 "${pid}." 开头`)
+        }
+        const declared = (p.manifest.provides?.capabilities || []).find((c) => c.id === capabilityId)
+        if (!declared) {
+          throw new Error(`[plugin ${pid}] capabilities.provide 未声明：请在清单 provides.capabilities 中声明 "${capabilityId}"`)
         }
         return track(
           shellBroker.provide(
             pid,
             {
               id: capabilityId,
-              title: declared?.title || capabilityId,
-              description: declared?.description,
-              effect: declared?.effect === 'write' ? 'write' : 'read',
+              title: declared.title || capabilityId,
+              description: declared.description,
+              effect: declared.effect === 'write' ? 'write' : 'read',
             },
             (input, meta) => handler(input as Req, meta),
           ),
@@ -482,6 +485,7 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
       ): Promise<Res> =>
         shellBroker.call<Res, Req>(capabilityId, input, {
           callerId: pid,
+          callerGrants: p.granted_perms,
           pluginEndpointBase: base,
           timeoutMs: opts?.timeoutMs,
           signal: opts?.signal,
@@ -489,8 +493,14 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     },
 
     slots: {
-      contributeAction: <TPayload = Record<string, unknown>>(item: PluginActionSlotContribution<TPayload>): CleanupFn =>
-        track(
+      contributeAction: <TPayload = Record<string, unknown>>(item: PluginActionSlotContribution<TPayload>): CleanupFn => {
+        if ((p.manifest.manifest_version ?? 1) >= 2) {
+          const declared = (p.manifest.contributes?.slots || []).some((s) => s.id === item.id && s.target === item.target)
+          if (!declared) {
+            throw new Error(`[plugin ${pid}] 插槽动作 "${item.id}" -> "${item.target}" 未在清单 contributes.slots 中声明`)
+          }
+        }
+        return track(
           shellBroker.contributeAction<TPayload>({
             id: item.id,
             contributorId: pid,
@@ -501,9 +511,16 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
             when: item.when,
             run: item.run,
           }),
-        ),
-      contributeCard: <TPayload = Record<string, unknown>>(item: PluginCardSlotContribution<TPayload>): CleanupFn =>
-        track(
+        )
+      },
+      contributeCard: <TPayload = Record<string, unknown>>(item: PluginCardSlotContribution<TPayload>): CleanupFn => {
+        if ((p.manifest.manifest_version ?? 1) >= 2) {
+          const declared = (p.manifest.contributes?.slots || []).some((s) => s.id === item.id && s.target === item.target)
+          if (!declared) {
+            throw new Error(`[plugin ${pid}] 插槽卡片 "${item.id}" -> "${item.target}" 未在清单 contributes.slots 中声明`)
+          }
+        }
+        return track(
           shellBroker.contributeCard<TPayload>({
             id: item.id,
             contributorId: pid,
@@ -513,7 +530,8 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
             when: item.when,
             mount: item.mount as unknown as MountFn,
           }),
-        ),
+        )
+      },
     },
 
     getTheme: currentTheme,

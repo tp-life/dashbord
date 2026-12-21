@@ -340,6 +340,23 @@ func (b *fakeConnectorDataBridge) ExportAllConnectorData(_ context.Context, incl
 	return out, nil
 }
 
+func (b *fakeConnectorDataBridge) AllSyncConnectorsOnline(_ context.Context) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.online
+}
+
+func (b *fakeConnectorDataBridge) CheckConnectorDataEntityOnline(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, bool, error) {
+	b.mu.Lock()
+	online := b.online
+	b.mu.Unlock()
+	if !online {
+		return nil, false, nil
+	}
+	it, err := b.ExportConnectorDataByEntityID(ctx, entityID, includeCredentials)
+	return it, true, err
+}
+
 func (b *fakeConnectorDataBridge) ExportConnectorDataByEntityID(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, error) {
 	all, err := b.ExportAllConnectorData(ctx, includeCredentials)
 	if err != nil {
@@ -476,5 +493,35 @@ func TestConnectorsTier3DataSyncAndOfflinePeerSkip(t *testing.T) {
 	syncAll(t, devC)
 	if gotC, okC := bridgeC.get("live-board", "msg-hello"); !okC || !strings.Contains(string(gotC.Data), "跨端留言同步") {
 		t.Fatalf("peer C did not receive connector_data after coming online: ok=%v item=%+v", okC, gotC)
+	}
+
+	// 4. Converged peer B stops its local connector process and syncs -> MUST NOT emit false tombstones!
+	bridgeB.setOnline(false)
+	be.ResetStats()
+	syncAll(t, devB, devA)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("offline converged peer B must not push tombstones, uploaded %d bytes", be.UploadedBytes)
+	}
+	if _, okA := bridgeA.get("live-board", "msg-hello"); !okA {
+		t.Fatal("offline peer B wiped peer A's connector_data!")
+	}
+
+	// 5. Explicit delete on online peer A while peer B is offline -> deferred until B comes back online!
+	eidHello := store.ConnectorDataSyncID("live-board", "msg-hello")
+	_, _ = bridgeA.DeleteConnectorDataByEntityID(context.Background(), eidHello, "")
+	devA.st.RecordSyncChange(store.SyncModConnectors, "connector_data", eidHello, true)
+	syncAll(t, devA, devB, devC)
+
+	if _, okC := bridgeC.get("live-board", "msg-hello"); okC {
+		t.Fatal("online peer C should have applied explicit deletion")
+	}
+	// B brings connector back online -> applies deferred tombstone and does not resurrect msg-hello.
+	bridgeB.setOnline(true)
+	syncAll(t, devB, devA)
+	if _, okB2 := bridgeB.get("live-board", "msg-hello"); okB2 {
+		t.Fatal("peer B should have deleted msg-hello after coming back online")
+	}
+	if _, okA2 := bridgeA.get("live-board", "msg-hello"); okA2 {
+		t.Fatal("peer B resurrected deleted msg-hello on peer A")
 	}
 }

@@ -26,7 +26,9 @@ type ConnectorSyncItem struct {
 type ConnectorSyncBridge interface {
 	ExportAllConnectorData(ctx context.Context, includeCredentials bool) ([]ConnectorSyncItem, error)
 	ExportConnectorDataByEntityID(ctx context.Context, entityID string, includeCredentials bool) (*ConnectorSyncItem, error)
+	CheckConnectorDataEntityOnline(ctx context.Context, entityID string, includeCredentials bool) (item *ConnectorSyncItem, online bool, err error)
 	ExportConnectorDataItem(ctx context.Context, connectorID, key string, includeCredentials bool) (*ConnectorSyncItem, bool, error)
+	AllSyncConnectorsOnline(ctx context.Context) bool
 	ApplyConnectorDataItem(ctx context.Context, item ConnectorSyncItem, deleted bool, hlc string) (applied bool, err error)
 	DeleteConnectorDataByEntityID(ctx context.Context, entityID string, hlc string) (applied bool, err error)
 	RestoreConnectorDataItems(ctx context.Context, connectorID string, items []ConnectorSyncItem) (restored int, err error)
