@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/crypto"
 	"dashbord/internal/events"
 	"dashbord/internal/store"

@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/events"
 	frpkit "dashbord/internal/frp"
 	"dashbord/internal/module"
-	"dashbord/internal/modules/localsvc"
+	"github.com/tp-life/dashbord/modules/localsvc"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 )

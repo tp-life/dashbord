@@ -3,7 +3,7 @@ import { CheckCircle2, KeyRound, Loader2, XCircle } from 'lucide-react'
 import { api } from '../../api'
 import { emitSettingsChanged } from '../../shell/context'
 import { CAP, useCapability } from '../../shell/features'
-import type { LocalCapabilities, LocalSettings } from '../../modules/local/types'
+import type { LocalCapabilities, LocalSettings } from '@workbench-modules/localsvc/types'
 
 /** Machine-local sudo elevation settings shared by autostart, local services, proxyd, tailscale and frp. */
 /** Sudo credentials only matter where 本机服务 can run (hidden on a server panel without DASHBORD_ALLOW_EXEC). */

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"dashbord/internal/connector"
-	"dashbord/internal/modules/localsvc"
+	"github.com/tp-life/dashbord/modules/localsvc"
 )
 
 // RuntimeProbe adapts the local services module into the connector manager's runtime probe:

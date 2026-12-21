@@ -1379,7 +1379,7 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 	now := time.Now().UTC()
 	d.ID = uuid.NewString()
 	d.InstanceName = strings.TrimSpace(d.InstanceName)
-	instSlug := sanitizeIdentifier(d.InstanceName)
+	instSlug := SanitizeIdentifier(d.InstanceName)
 	isLocal := IsLocalHostID(d.HostID)
 
 	remoteDefault := "/opt/dashbord/apps/" + proj.Slug

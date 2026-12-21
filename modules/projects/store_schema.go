@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	wbmodule "github.com/tp-life/dashbord/pkg/workbench/module"
 	wbstore "github.com/tp-life/dashbord/pkg/workbench/store"
 	"github.com/tp-life/dashbord/pkg/workbench/syncer"
@@ -27,8 +28,8 @@ const (
 	TypeProjectsChanged = "projects.changed"
 	TypeScheduleChanged = "schedule.changed"
 
-	SharedModeSeedOnce        = "seed_once"
-	SharedModeProtectedConfig = "protected_config"
+	SharedModeSeedOnce        = hostmodel.SharedModeSeedOnce
+	SharedModeProtectedConfig = hostmodel.SharedModeProtectedConfig
 
 	GitProviderGitHub = "github"
 	GitProviderGitLab = "gitlab"
@@ -43,37 +44,14 @@ type scanner interface {
 
 type rowScanner = scanner
 
-type EnvVar struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
-
-type DockerConfig struct {
-	DeployMode    string   `json:"deploy_mode"`
-	Image         string   `json:"image"`
-	Dockerfile    string   `json:"dockerfile"`
-	ComposeFile   string   `json:"compose_file"`
-	ContainerName string   `json:"container_name"`
-	Ports         []string `json:"ports"`
-	Volumes       []string `json:"volumes"`
-	Network       string   `json:"network"`
-	RestartPolicy string   `json:"restart_policy"`
-	Command       string   `json:"command"`
-	ExtraArgs     string   `json:"extra_args"`
-	PullAlways    bool     `json:"pull_always"`
-	BuildArgs     []EnvVar `json:"build_args"`
-}
-
-type ArtifactMapping struct {
-	Source     string `json:"source"`
-	Target     string `json:"target"`
-	Executable bool   `json:"executable"`
-}
-
-type SharedPathRule struct {
-	Path string `json:"path"`
-	Mode string `json:"mode"`
-}
+// Deployment schema types are shared with the host modules (deploy, localsvc) through
+// modules/hostkit/model so a project and its deployments use one definition.
+type (
+	EnvVar          = hostmodel.EnvVar
+	DockerConfig    = hostmodel.DockerConfig
+	ArtifactMapping = hostmodel.ArtifactMapping
+	SharedPathRule  = hostmodel.SharedPathRule
+)
 
 type ProjectLink struct {
 	Label string `json:"label"`

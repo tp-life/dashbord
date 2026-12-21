@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 )
 
 type fakeExec struct {

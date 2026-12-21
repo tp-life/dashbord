@@ -18,10 +18,10 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/go-chi/chi/v5"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/crypto"
 	frpkit "dashbord/internal/frp"
-	"dashbord/internal/modules/localsvc"
+	"github.com/tp-life/dashbord/modules/localsvc"
 	"dashbord/internal/store"
 )
 

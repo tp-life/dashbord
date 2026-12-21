@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 )

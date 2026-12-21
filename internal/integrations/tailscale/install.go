@@ -28,7 +28,7 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
 )
 

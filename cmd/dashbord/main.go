@@ -21,7 +21,6 @@ import (
 	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
 	"dashbord/internal/broker"
-	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
 	"dashbord/internal/core"
@@ -37,7 +36,6 @@ import (
 	"dashbord/internal/moduledata"
 	"dashbord/internal/modules/deploy"
 	frpmod "dashbord/internal/modules/frp"
-	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
@@ -49,6 +47,8 @@ import (
 	booksmod "github.com/tp-life/dashbord/modules/books"
 	"github.com/tp-life/dashbord/modules/codelab"
 	collectmod "github.com/tp-life/dashbord/modules/collect"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"github.com/tp-life/dashbord/modules/localsvc"
 	"github.com/tp-life/dashbord/modules/practice"
 	"github.com/tp-life/dashbord/modules/push"
 	"github.com/tp-life/dashbord/modules/rss"
@@ -178,12 +178,14 @@ func main() {
 		BuildGuard:   func() error { return caps.Check(features.CapLocalBuild) },
 	}
 	practice.RunGuard = func() error { return caps.Check(features.CapCodeRunner) }
-	localMod, err := localsvc.New(st, filepath.Join(cfg.DataDir, "local"))
+	// The event bus links modules (integrations, activity feed); create it before anything publishes.
+	bus := events.New()
+	wbBus := newWorkbenchBus(bus)
+	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(cfg.DataDir, "local"))
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
 	}
-	// The event bus links modules (integrations, activity feed); create it before anything publishes.
-	bus := events.New()
+	localMod.Deployments = st
 	featReg := features.New(st, bus)
 	capBroker := broker.New(
 		func(id string) bool {
@@ -195,7 +197,7 @@ func main() {
 		func() bool { return !cfg.IsServer() || cfg.AllowExec },
 		caps.Check,
 	)
-	localMod.Events = bus
+	localMod.Events = wbBus
 	localMod.Start()
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
@@ -225,35 +227,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("init workbench store wrapper: %v", err)
 	}
-	wbBus := wbevents.New()
-	wbBus.Tap(func(ev wbevents.Event) {
-		var link *events.Link
-		if ev.Link != nil {
-			link = &events.Link{Module: ev.Link.Module, Tab: ev.Link.Tab, Ref: ev.Link.Ref}
-		}
-		var data any = ev.Payload
-		if t, ok := ev.Payload.(wbevents.Task); ok {
-			var tl *events.Link
-			if t.Link != nil {
-				tl = &events.Link{Module: t.Link.Module, Tab: t.Link.Tab, Ref: t.Link.Ref}
-			}
-			data = events.Task{
-				ID: t.ID, Kind: t.Kind, Module: t.Module, Title: t.Title,
-				Status: t.Status, Stage: t.Stage, Message: t.Message,
-				Link: tl, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
-			}
-		}
-		bus.Publish(events.Event{
-			Type:     ev.Type,
-			Source:   ev.Source,
-			Summary:  ev.Summary,
-			Detail:   ev.Detail,
-			Severity: ev.Severity,
-			Link:     link,
-			Data:     data,
-			At:       ev.At,
-		})
-	})
 	warningsMod := warnings.NewWithStore(st.WarningsStore())
 	warningsMod.Events = wbBus
 	warningsMod.RegisterCapabilities(capBroker.Broker)
@@ -672,6 +645,41 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+// newWorkbenchBus creates the kernel event bus compiled modules publish on and taps every event into
+// the flagship bus (activity feed, SSE stream, integration subscribers), converting task payloads.
+func newWorkbenchBus(bus *events.Bus) *wbevents.Bus {
+	wbBus := wbevents.New()
+	wbBus.Tap(func(ev wbevents.Event) {
+		var link *events.Link
+		if ev.Link != nil {
+			link = &events.Link{Module: ev.Link.Module, Tab: ev.Link.Tab, Ref: ev.Link.Ref}
+		}
+		var data any = ev.Payload
+		if t, ok := ev.Payload.(wbevents.Task); ok {
+			var tl *events.Link
+			if t.Link != nil {
+				tl = &events.Link{Module: t.Link.Module, Tab: t.Link.Tab, Ref: t.Link.Ref}
+			}
+			data = events.Task{
+				ID: t.ID, Kind: t.Kind, Module: t.Module, Title: t.Title,
+				Status: t.Status, Stage: t.Stage, Message: t.Message,
+				Link: tl, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
+			}
+		}
+		bus.Publish(events.Event{
+			Type:     ev.Type,
+			Source:   ev.Source,
+			Summary:  ev.Summary,
+			Detail:   ev.Detail,
+			Severity: ev.Severity,
+			Link:     link,
+			Data:     data,
+			At:       ev.At,
+		})
+	})
+	return wbBus
 }
 
 // toWBEvent converts a flagship bus event to the workbench kernel event shape (the reverse of the

@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	frpkit "dashbord/internal/frp"
-	"dashbord/internal/modules/localsvc"
+	"github.com/tp-life/dashbord/modules/localsvc"
 	"dashbord/internal/store"
 )
 

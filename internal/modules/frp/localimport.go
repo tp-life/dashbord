@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	frpkit "dashbord/internal/frp"
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"

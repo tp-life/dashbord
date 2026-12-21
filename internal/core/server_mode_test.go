@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"dashbord/internal/autostart"
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
 	"dashbord/internal/core"
 	"dashbord/internal/crypto"
@@ -21,7 +21,7 @@ import (
 	"dashbord/internal/module"
 	"dashbord/internal/modules/deploy"
 	frpmod "dashbord/internal/modules/frp"
-	"dashbord/internal/modules/localsvc"
+	"github.com/tp-life/dashbord/modules/localsvc"
 	"github.com/tp-life/dashbord/modules/practice"
 	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/plugins"
@@ -256,7 +256,7 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 	st := openStore(t)
 	dir := t.TempDir()
 	bus := events.New()
-	localMod, err := localsvc.New(st, filepath.Join(dir, "local"))
+	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(dir, "local"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,12 +15,13 @@ import (
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	"dashbord/internal/svcmgr"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 )
 
 // LocalProcessController bridges process_mode="process" on __local__ deployments with the panel's
 // supervised local service module (localsvc) without introducing circular imports.
 type LocalProcessController interface {
-	DeployProcess(ctx context.Context, proj *store.Project, dep *store.Deployment) (serviceID string, err error)
+	DeployProcess(ctx context.Context, proj *hostmodel.ProjectRef, dep *store.Deployment) (serviceID string, err error)
 	ControlProcess(ctx context.Context, dep *store.Deployment, action string) error
 	ProcessStatus(ctx context.Context, dep *store.Deployment) (status, msg string)
 	RemoveProcess(ctx context.Context, dep *store.Deployment) error

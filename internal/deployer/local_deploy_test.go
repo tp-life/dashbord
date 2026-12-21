@@ -18,7 +18,7 @@ import (
 	"dashbord/internal/crypto"
 	"dashbord/internal/deployer"
 	"dashbord/internal/modules/deploy"
-	"dashbord/internal/modules/localsvc"
+	"github.com/tp-life/dashbord/modules/localsvc"
 	"dashbord/internal/monitor"
 	"dashbord/internal/store"
 
@@ -161,10 +161,11 @@ func TestLocalDeploySupervisedProcessAndRollback(t *testing.T) {
 	st := openTestStore(t)
 	dataDir := t.TempDir()
 
-	localMod, err := localsvc.New(st, filepath.Join(dataDir, "local"))
+	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(dataDir, "local"))
 	if err != nil {
 		t.Fatalf("localsvc.New: %v", err)
 	}
+	localMod.Deployments = st
 	localMod.Start()
 	t.Cleanup(func() { _ = localMod.Close() })
 

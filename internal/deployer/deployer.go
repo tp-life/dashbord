@@ -30,6 +30,7 @@ import (
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	"dashbord/internal/svcmgr"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 
 	"github.com/google/uuid"
 )
@@ -1314,7 +1315,11 @@ func (e *Engine) activateProcess(ctx context.Context, client sshkit.Target, proj
 			return errors.New("本机服务管理组件未启用，无法启动本机托管进程")
 		}
 		emit("process", "正在通过本机服务托管启动进程: %s...", strings.TrimSpace(dep.ExecStart))
-		svcID, err := ctrl.DeployProcess(ctx, proj, dep)
+		var ref *hostmodel.ProjectRef
+		if proj != nil {
+			ref = &hostmodel.ProjectRef{ID: proj.ID, Name: proj.Name, DefaultEnvVars: proj.DefaultEnvVars}
+		}
+		svcID, err := ctrl.DeployProcess(ctx, ref, dep)
 		if err != nil {
 			return err
 		}

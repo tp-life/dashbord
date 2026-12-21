@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
