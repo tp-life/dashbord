@@ -137,7 +137,7 @@ func (m *Manager) check(in Integration) Status {
 		ev := events.Event{
 			Type: events.TypeConnectorStatus, Source: in.ID(), Detail: st.Message,
 			Link: &events.Link{Module: in.ID()},
-			Data: events.ConnectorStatus{ID: in.ID(), State: st.State, Prev: prev.State, Message: st.Message},
+			Payload: events.ConnectorStatus{ID: in.ID(), State: st.State, Prev: prev.State, Message: st.Message},
 		}
 		switch st.State {
 		case StateOK:

@@ -109,7 +109,7 @@ func (m *Module) NotifyRecordChanged(r *http.Request, moduleID, collection, reco
 		Type:    events.TypeModuleDataChanged,
 		Source:  m.ID(),
 		Summary: "更新结构化集合 " + moduleID + "/" + collection,
-		Data: events.PluginChange{
+		Payload: events.PluginChange{
 			ID:     moduleID,
 			Keys:   []string{key},
 			Source: "local",

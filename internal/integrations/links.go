@@ -27,7 +27,7 @@ func Link(bus *events.Bus, s Set) {
 	}
 
 	bus.Subscribe(events.TypeHeadscaleInstalled, "proxyd · Tailscale 兼容", func(ctx context.Context, ev events.Event) (string, error) {
-		hs := ev.Data.(events.HeadscaleInstalled)
+		hs := ev.Payload.(events.HeadscaleInstalled)
 		if !s.Manager.Enabled(proxyd.ID) {
 			return "proxyd 未启用，跳过", nil
 		}
@@ -42,7 +42,7 @@ func Link(bus *events.Bus, s Set) {
 	})
 
 	bus.Subscribe(events.TypeHeadscaleInstalled, "Tailscale · 常用控制服务器", func(ctx context.Context, ev events.Event) (string, error) {
-		hs := ev.Data.(events.HeadscaleInstalled)
+		hs := ev.Payload.(events.HeadscaleInstalled)
 		changed, err := s.Tailscale.AddLoginServer(hs.ServerURL)
 		if err != nil {
 			return "", err
@@ -55,7 +55,7 @@ func Link(bus *events.Bus, s Set) {
 	})
 
 	bus.Subscribe(events.TypeHeadscaleInstalled, "Tailscale · Headscale 机器与用户", func(ctx context.Context, ev events.Event) (string, error) {
-		hs := ev.Data.(events.HeadscaleInstalled)
+		hs := ev.Payload.(events.HeadscaleInstalled)
 		if hs.HostID != "" {
 			if _, err := s.Tailscale.SetHeadscaleHost(connector.HostTarget(hs.HostID)); err != nil {
 				return "", err
@@ -75,7 +75,7 @@ func Link(bus *events.Bus, s Set) {
 	})
 
 	bus.Subscribe(events.TypeNodeDeployed, "proxyd · 手动节点", func(ctx context.Context, ev events.Event) (string, error) {
-		n := ev.Data.(events.NodeDeployed)
+		n := ev.Payload.(events.NodeDeployed)
 		if !s.Manager.Enabled(proxyd.ID) {
 			return "proxyd 未启用，跳过（可在节点详情中复制分享链接手动导入）", nil
 		}

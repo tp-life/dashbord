@@ -326,12 +326,12 @@ func (m *Module) changed(id, summary string) {
 	nonce := m.nonces[id]
 	m.mu.Unlock()
 	m.Events.Publish(events.Event{Type: events.TypePluginsChanged, Source: m.ID(), Summary: summary,
-		Data: events.PluginChange{ID: id, Source: "local", ReloadNonce: nonce}})
+		Payload: events.PluginChange{ID: id, Source: "local", ReloadNonce: nonce}})
 }
 
 func (m *Module) kvChanged(r *http.Request, id string, keys []string) {
 	m.Events.Publish(events.Event{Type: events.TypePluginsKVChanged, Source: m.ID(), Summary: id,
-		Data: events.PluginChange{ID: id, Keys: keys, Source: "local", Origin: r.Header.Get("X-Dashbord-Tab")}})
+		Payload: events.PluginChange{ID: id, Keys: keys, Source: "local", Origin: r.Header.Get("X-Dashbord-Tab")}})
 }
 
 // ---------------------------------------------------------------- staging & install

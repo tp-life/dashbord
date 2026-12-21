@@ -135,7 +135,7 @@ func (e *Engine) notify(n Notice) {
 // data was merged (AGENTS.md §1.2 #7).
 func publishModuleChanged(bus *events.Bus, src, mod string) {
 	pub := func(typ, summary string, data any) {
-		bus.Publish(events.Event{Type: typ, Source: src, Summary: summary, Data: data})
+		bus.Publish(events.Event{Type: typ, Source: src, Summary: summary, Payload: data})
 	}
 	switch mod {
 	case store.SyncModNotes:

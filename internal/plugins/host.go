@@ -464,7 +464,7 @@ func (m *Module) feed(w http.ResponseWriter, r *http.Request, typ string, popup 
 	m.Events.Publish(events.Event{
 		Type: typ, Source: p.ID, Severity: in.Severity, Summary: p.Name + "：" + in.Title, Detail: in.Detail,
 		Link: &events.Link{Module: p.ID, Tab: in.Tab, Ref: in.Ref},
-		Data: events.PluginChange{ID: p.ID, Popup: popup},
+		Payload: events.PluginChange{ID: p.ID, Popup: popup},
 	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -938,7 +938,7 @@ func (m *Module) notifyModuleDataChanged(r *http.Request, pluginID, collection, 
 		Type:    events.TypeModuleDataChanged,
 		Source:  m.ID(),
 		Summary: "更新结构化集合 " + pluginID + "/" + collection,
-		Data: events.PluginChange{
+		Payload: events.PluginChange{
 			ID:     pluginID,
 			Keys:   []string{key},
 			Source: "local",

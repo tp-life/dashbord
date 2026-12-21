@@ -180,7 +180,6 @@ func main() {
 	practice.RunGuard = func() error { return caps.Check(features.CapCodeRunner) }
 	// The event bus links modules (integrations, activity feed); create it before anything publishes.
 	bus := events.New()
-	wbBus := newWorkbenchBus(bus)
 	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(cfg.DataDir, "local"))
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
@@ -197,7 +196,7 @@ func main() {
 		func() bool { return !cfg.IsServer() || cfg.AllowExec },
 		caps.Check,
 	)
-	localMod.Events = wbBus
+	localMod.Events = bus
 	localMod.Start()
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
@@ -218,7 +217,7 @@ func main() {
 	connectors.Start()
 
 	deployMod := deploy.NewServer(st, depEngine)
-	deployMod.SetEvents(wbBus)
+	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 	deployMod.AutoInspectMinutes = func() int {
 		if ps, err := st.GetPanelSettings(false); err == nil {
@@ -245,17 +244,14 @@ func main() {
 		log.Fatalf("init workbench store wrapper: %v", err)
 	}
 	warningsMod := warnings.NewWithStore(st.WarningsStore())
-	warningsMod.Events = wbBus
+	warningsMod.Events = bus
 	warningsMod.RegisterCapabilities(capBroker.Broker)
-	scheduleMod := schedule.New(wbStore, wbBus, capBroker.Broker)
+	scheduleMod := schedule.New(wbStore, bus, capBroker.Broker)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
-	// Subscribed on the flagship bus (not wbBus) so deliveries stay in the integrations delivery log.
 	pushMod := push.New(wbStore, nil, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
-	bus.Subscribe(events.TypeScheduleReminder, "webpush", func(ctx context.Context, ev events.Event) (string, error) {
-		return pushMod.OnReminder(ctx, toWBEvent(ev))
-	})
+	bus.Subscribe(events.TypeScheduleReminder, "webpush", pushMod.OnReminder)
 	notesMod := notes.NewWithStore(st.NotesStore(), filepath.Join(cfg.DataDir, "notes-assets"))
-	notesMod.Events = wbBus
+	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{cal: capBroker.ScheduleCalendarFor("notes", func() *time.Location { return scheduleMod.Loc })}
 	warnAdapter := capBroker.WarningSourceFor("notes")
 	notesMod.Warnings = warnAdapter
@@ -307,7 +303,7 @@ func main() {
 	scheduleMod.ExcludedNotesFn = st.ListAIExcludedNoteIDs
 	scheduleMod.FeatureEnabled = featReg.Enabled
 	rssMod := rss.NewWithStore(st.RSSStore())
-	rssMod.Events = wbBus
+	rssMod.Events = bus
 	rssMod.AI = rssAIAdapter{svc: aiSvc}
 	rssMod.Notes = rssNoteSinkAdapter{sink: capBroker.NoteSinkFor("rss")}
 	rssMod.CollectItems = rssCollectItemsAdapter{st: st}
@@ -317,7 +313,7 @@ func main() {
 	rssMod.RegisterCapabilities(capBroker.Broker)
 
 	hotMod := hot.NewWithStore(st.HotStore())
-	hotMod.Events = wbBus
+	hotMod.Events = bus
 	hotMod.AI = hotAIAdapter{svc: aiSvc}
 	hotMod.Notes = hotNoteSinkAdapter{sink: capBroker.NoteSinkFor("hot")}
 	hotMod.Todos = hotTodoSinkAdapter{sink: capBroker.TodoSinkFor("hot")}
@@ -331,7 +327,7 @@ func main() {
 
 	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
 	collectMod := collectmod.NewWithStore(st.CollectStore(), cfg.DataDir)
-	collectMod.Events = wbBus
+	collectMod.Events = bus
 	collectMod.Notes = collectNoteSinkAdapter{sink: capBroker.NoteSinkFor("collect")}
 	collectMod.Pages = capBroker.PageToolsFor("collect")
 	collectMod.RSS = collectRSSBridgeAdapter{st: st}
@@ -351,7 +347,7 @@ func main() {
 	notesMod.Collect = capBroker.CollectSourceFor("notes")
 	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
 	booksMod := booksmod.NewWithStore(st.BooksStore(), cfg.DataDir)
-	booksMod.Events = wbBus
+	booksMod.Events = bus
 	booksMod.Blobs = booksBlobChannelAdapter{sync: syncMod, st: st}
 	booksMod.Notes = booksNoteSinkAdapter{sink: capBroker.NoteSinkFor("books")}
 	booksMod.Collect = capBroker.CollectFilesFor("books")
@@ -369,14 +365,14 @@ func main() {
 
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.NewWithStore(st.AssetsStore(), cfg.DataDir)
-	assetsMod.Events = wbBus
+	assetsMod.Events = bus
 	assetsMod.AI = assetsAIAdapter{svc: aiSvc}
 	assetsMod.Collect = capBroker.CollectFilesFor("assets")
 	assetsMod.CollectItems = assetsCollectItemsAdapter{st: st}
 	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
 	assetsMod.RegisterCapabilities(capBroker.Broker)
 
-	practiceMod := practice.NewWithStore(st.PracticeStore(), wbBus, practiceAIAdapter{svc: aiSvc}, practiceNoteSinkAdapter{sink: capBroker.NoteSinkFor("practice")}, cfg.DataDir)
+	practiceMod := practice.NewWithStore(st.PracticeStore(), bus, practiceAIAdapter{svc: aiSvc}, practiceNoteSinkAdapter{sink: capBroker.NoteSinkFor("practice")}, cfg.DataDir)
 	practiceMod.CodelabActivityTimestamps = func() []int64 {
 		steps, _ := st.ListCodelabProgress("")
 		out := make([]int64, len(steps))
@@ -387,30 +383,30 @@ func main() {
 	}
 	practiceMod.RegisterCapabilities(capBroker.Broker)
 	scheduleMod.Practice = practiceScheduleAdapter{m: practiceMod}
-	codelabMod := codelab.NewWithStore(st.CodelabStore(), wbBus, codelabAIAdapter{svc: aiSvc}, codelabNoteSinkAdapter{sink: capBroker.NoteSinkFor("codelab")}, cfg.DataDir)
+	codelabMod := codelab.NewWithStore(st.CodelabStore(), bus, codelabAIAdapter{svc: aiSvc}, codelabNoteSinkAdapter{sink: capBroker.NoteSinkFor("codelab")}, cfg.DataDir)
 	codelabMod.Projects = codelabProjectSourceAdapter{st: st}
 	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
 	codelabMod.RegisterCapabilities(capBroker.Broker)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
-	devtoolsMod.Events = wbBus
+	devtoolsMod.Events = bus
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver
 	devtoolsMod.RegisterCapabilities(capBroker.Broker)
 	githubMod := githubmod.NewWithStore(st.GitHubStore())
-	githubMod.Events = wbBus
+	githubMod.Events = bus
 	githubMod.AI = githubAIAdapter{svc: aiSvc}
 	githubMod.RegisterCapabilities(capBroker.Broker)
 
 	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, st, cfg.DataDir)
 	frpMod.LocalRecords = st.LocalServicesStore()
-	frpMod.Bus = wbBus
+	frpMod.Bus = bus
 	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
 	frpMod.EnsureCaddy = capBroker.EnsureCaddyFor("frp")
 	frpMod.UpsertWildcardDNS = capBroker.UpsertWildcardDNSFor("frp")
 
 	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
 	marketMod := market.NewWithStore(st.MarketStore(), integSet.ProxyResolver)
-	marketMod.Events = wbBus
+	marketMod.Events = bus
 	marketMod.AI = marketAIAdapter{svc: aiSvc}
 	marketMod.Notes = marketNoteSinkAdapter{sink: capBroker.NoteSinkFor("market")}
 	marketMod.RSSSearch = func(query string, limit int) ([]market.RSSArticleSummary, error) {
@@ -435,13 +431,13 @@ func main() {
 	marketMod.RegisterCapabilities(capBroker.Broker)
 	notesMod.Market = noteMarket{snap: capBroker.MarketSnapshotFor("notes")}
 	bus.Tap(func(ev events.Event) {
-		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
+		if cs, ok := ev.Payload.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
 			marketMod.OnProxyChange()
 		}
 	})
 
 	projectsMod := projects.NewWithStore(st.ProjectsStore())
-	projectsMod.Events = wbBus
+	projectsMod.Events = bus
 	projectsMod.AI = projectsAIAdapter{svc: aiSvc}
 	projectsMod.NoteTree = projectsNoteTreeAdapter{st: notesMod.Store()}
 	projectsMod.ProxyResolver = integSet.ProxyResolver
@@ -659,54 +655,6 @@ func main() {
 	}
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
-	}
-}
-
-// newWorkbenchBus creates the kernel event bus compiled modules publish on and taps every event into
-// the flagship bus (activity feed, SSE stream, integration subscribers), converting task payloads.
-func newWorkbenchBus(bus *events.Bus) *wbevents.Bus {
-	wbBus := wbevents.New()
-	wbBus.Tap(func(ev wbevents.Event) {
-		var link *events.Link
-		if ev.Link != nil {
-			link = &events.Link{Module: ev.Link.Module, Tab: ev.Link.Tab, Ref: ev.Link.Ref}
-		}
-		var data any = ev.Payload
-		if t, ok := ev.Payload.(wbevents.Task); ok {
-			var tl *events.Link
-			if t.Link != nil {
-				tl = &events.Link{Module: t.Link.Module, Tab: t.Link.Tab, Ref: t.Link.Ref}
-			}
-			data = events.Task{
-				ID: t.ID, Kind: t.Kind, Module: t.Module, Title: t.Title,
-				Status: t.Status, Stage: t.Stage, Message: t.Message,
-				Link: tl, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
-			}
-		}
-		bus.Publish(events.Event{
-			Type:     ev.Type,
-			Source:   ev.Source,
-			Summary:  ev.Summary,
-			Detail:   ev.Detail,
-			Severity: ev.Severity,
-			Link:     link,
-			Data:     data,
-			At:       ev.At,
-		})
-	})
-	return wbBus
-}
-
-// toWBEvent converts a flagship bus event to the workbench kernel event shape (the reverse of the
-// wbBus tap) for compiled modules subscribed through the flagship bus.
-func toWBEvent(ev events.Event) wbevents.Event {
-	var link *wbevents.Link
-	if ev.Link != nil {
-		link = &wbevents.Link{Module: ev.Link.Module, Tab: ev.Link.Tab, Ref: ev.Link.Ref}
-	}
-	return wbevents.Event{
-		Type: ev.Type, Source: ev.Source, Summary: ev.Summary, Detail: ev.Detail,
-		Severity: ev.Severity, Link: link, Payload: ev.Data, At: ev.At,
 	}
 }
 

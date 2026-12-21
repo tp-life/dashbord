@@ -112,7 +112,7 @@ func TestTaskHeartbeatReaper(t *testing.T) {
 	var mu sync.Mutex
 	var ended []events.Task
 	e.bus.Tap(func(ev events.Event) {
-		if tk, ok := ev.Data.(events.Task); ok && tk.Status == "cancelled" {
+		if tk, ok := ev.Payload.(events.Task); ok && tk.Status == "cancelled" {
 			mu.Lock()
 			ended = append(ended, tk)
 			mu.Unlock()
@@ -189,7 +189,7 @@ func TestKVChangedEvent(t *testing.T) {
 	var got []events.PluginChange
 	e.bus.Tap(func(ev events.Event) {
 		if ev.Type == events.TypePluginsKVChanged {
-			if pc, ok := ev.Data.(events.PluginChange); ok {
+			if pc, ok := ev.Payload.(events.PluginChange); ok {
 				mu.Lock()
 				got = append(got, pc)
 				mu.Unlock()

@@ -26,8 +26,8 @@
 
 | 阶段 | 内容 | 退出标准 |
 |------|------|----------|
-| **S1** | 同步引擎下沉（本计划详述） | `internal/syncer` 只剩别名 + 旗舰适配器/注册；starter-app 能双设备同步 |
-| S2 | 事件总线合一 | 删除 `internal/events.Bus` 与 `newWorkbenchBus` 桥接；hostkit 负载类型迁入 `modules/hostkit` |
+| **S1** | 同步引擎下沉（本计划详述） | ✅ `internal/syncer` 只剩别名 + 旗舰适配器/注册；starter-app 双设备同步通过 |
+| **S2** | 事件总线合一 | ✅ 删除 `internal/events.Bus` 与 `newWorkbenchBus`/`toWBEvent` 桥接；内核总线补齐投递日志与单测 |
 | S3 | core / workspace 合一 | `cmd/dashbord` 通过 `workbench.New(...)`（或内核 `core`）启动；首页引擎只剩一份 |
 | S4 | 前端 shell 合一 | `web/src/shell` 基于 `@workbench/shell` + `@workbench/ui`，只保留旗舰特有部分 |
 | S5 | 发布准备 | npm 包有构建产物；Go tag 方案（`pkg/workbench/vX.Y.Z`、`modules/<id>/vX.Y.Z`）；去 `replace`；内核测试补齐 |
@@ -126,3 +126,12 @@
 - **outbox 语义差异**：内核旧语义是主键去重，旗舰是追加 + `ClearSyncOutboxUpTo(maxID)`；统一为旗舰语义，`synctest.OutboxInspector` 只看计数，不受影响。
 - **设置兼容**：`modules` JSON 由结构体改 map 时，缺省键视为 false；旗舰首次默认值仍由旗舰注入，老库已有完整键，不受影响。
 - **拆分期两份 Settings 类型**：S1 内旗舰保留结构体只为测试便利，S3 后可评估删除。
+
+## 3. S2 事件总线合一 — ✅ 已完成（2026-12-21）
+
+- **目标**：消除双总线与事件转换桥接（`internal/events.Bus`、`newWorkbenchBus`、`toWBEvent`），旗舰内部包与 19 个独立编译模块共用同一个 `*pkg/workbench/events.Bus` 实例。
+- **落地结果**：
+  - `pkg/workbench/events/events.go`：补齐订阅投递日志与可观测性能力（`Delivery`、`OnDelivery`、`Log()`、`Wait()`，200 条有界环形日志，2 分钟 handler 超时与 panic 隔离），新增 `pkg/workbench/events/events_test.go`（覆盖异步投递/失败与 panic 隔离/nil bus/`Tap`+`OnDelivery`/`TaskEvent`/`ServeSSE` 与 `Last-Event-ID` 回放）。
+  - `internal/events/events.go`：删除独立 `Bus` 实现，收缩为 `pkg/workbench/events` 的类型与函数别名（`Bus`/`Event`/`Link`/`Task`/`Handler`/`Delivery`/`New`/`TaskEvent`），保留旗舰领域事件常量与 `ConnectorStatus`/`PluginChange`；`HeadscaleInstalled`/`NodeDeployed` 指向 `modules/hostkit/model`，`ServiceState` 指向 `modules/localsvc`。
+  - `cmd/dashbord/main.go`：删除 `newWorkbenchBus` 与 `toWBEvent`，全量模块与 `pushMod.OnReminder` 直接接入同一 `bus`；迁移全部 `Event.Data` 引用为统一的 `Event.Payload`。
+- **验证**：`pkg/workbench/...`、`internal/events/...`、`internal/activity/...`、`internal/connector/...`、`internal/integrations/...`、`internal/plugins/...`、`internal/extconn/...`、`internal/syncer/...`、`internal/features/...`、`cmd/dashbord/...` 去缓存全部通过；`go build ./cmd/dashbord` 与 `make check-kernel-boundary` 通过。

@@ -11,7 +11,7 @@ func TestBusDeliversIsolatesFailuresAndLogs(t *testing.T) {
 	b := New()
 	got := make(chan string, 3)
 	b.Subscribe(TypeHeadscaleInstalled, "ok", func(ctx context.Context, ev Event) (string, error) {
-		got <- ev.Data.(HeadscaleInstalled).Domain
+		got <- ev.Payload.(HeadscaleInstalled).Domain
 		return "done", nil
 	})
 	b.Subscribe(TypeHeadscaleInstalled, "fails", func(context.Context, Event) (string, error) {
@@ -25,7 +25,7 @@ func TestBusDeliversIsolatesFailuresAndLogs(t *testing.T) {
 		return "", nil
 	})
 
-	b.Publish(Event{Type: TypeHeadscaleInstalled, Source: "deploy", Summary: "hs", Data: HeadscaleInstalled{Domain: "hs.example.com"}})
+	b.Publish(Event{Type: TypeHeadscaleInstalled, Source: "deploy", Summary: "hs", Payload: HeadscaleInstalled{Domain: "hs.example.com"}})
 	b.Wait()
 
 	if d := <-got; d != "hs.example.com" {

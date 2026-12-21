@@ -256,7 +256,7 @@ func (m *Module) setStatus(id, title string, st connector.Status) {
 	}
 	ev := events.Event{
 		Type: events.TypeConnectorStatus, Source: id, Detail: st.Message, Link: &events.Link{Module: id},
-		Data: events.ConnectorStatus{ID: id, State: st.State, Prev: prev.State, Message: st.Message},
+		Payload: events.ConnectorStatus{ID: id, State: st.State, Prev: prev.State, Message: st.Message},
 	}
 	switch st.State {
 	case connector.StateOK:
@@ -274,7 +274,7 @@ func (m *Module) changed(id string, nonce int64, summary string) {
 		return
 	}
 	m.bus.Publish(events.Event{Type: events.TypeConnectorsChanged, Source: m.ID(), Summary: summary,
-		Data: events.PluginChange{ID: id, Source: "local", ReloadNonce: nonce}})
+		Payload: events.PluginChange{ID: id, Source: "local", ReloadNonce: nonce}})
 }
 
 func title(e entry) string {

@@ -178,7 +178,7 @@ func persisted(ev events.Event) bool {
 		// Routine sync ticks are live-only; warnings (quota >= 80%) and errors go to the activity feed.
 		return ev.Severity == events.SeverityWarn || ev.Severity == events.SeverityError
 	case events.TypeConnectorStatus:
-		cs, _ := ev.Data.(events.ConnectorStatus)
+		cs, _ := ev.Payload.(events.ConnectorStatus)
 		// Startup checks (unknown → ok) and "unknown" itself are noise, not activity.
 		if cs.State != "ok" && cs.State != "error" {
 			return false
@@ -199,7 +199,7 @@ func toStoreLink(l *events.Link) *store.ActivityLink {
 
 func (h *Hub) handleEvent(ev events.Event) {
 	msg := Message{Type: ev.Type}
-	switch d := ev.Data.(type) {
+	switch d := ev.Payload.(type) {
 	case events.Task:
 		if !h.trackTask(ev.Type, d) {
 			return // throttled progress
