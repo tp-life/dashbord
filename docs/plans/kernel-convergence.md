@@ -29,7 +29,7 @@
 | **S1** | 同步引擎下沉（本计划详述） | ✅ `internal/syncer` 只剩别名 + 旗舰适配器/注册；starter-app 双设备同步通过 |
 | **S2** | 事件总线合一 | ✅ 删除 `internal/events.Bus` 与 `newWorkbenchBus`/`toWBEvent` 桥接；内核总线补齐投递日志与单测 |
 | **S3** | core / workspace 合一 | ✅ `datadir`/`httpx`/`workspace`（布局与目录引擎）/`core`（守卫、可信代理、登录限流、写幂等）全部收敛到 `pkg/workbench` 并补齐单测 |
-| S4 | 前端 shell 合一 | `web/src/shell` 基于 `@workbench/shell` + `@workbench/ui`，只保留旗舰特有部分 |
+| **S4** | 前端 shell 合一 | ✅ `web/src/ui`（kit/forms/FullscreenComposer）与 `web/src/shell`（motion/theme/visibility/platform）基于 `@workbench/ui` + `@workbench/shell` 复用，只保留旗舰特有部分 |
 | S5 | 发布准备 | npm 包有构建产物；Go tag 方案（`pkg/workbench/vX.Y.Z`、`modules/<id>/vX.Y.Z`）；去 `replace`；内核测试补齐 |
 | S6 | 拆仓 | `git subtree split -P pkg/workbench`（+ packages）带历史迁出；旗舰改为依赖发布版本 |
 
@@ -149,3 +149,10 @@
   - `internal/core/auth.go` 与 `idempotency.go` 改为转发复用 `pkg/workbench/core`，减少约 300 行重复实现。
   - 新增 `pkg/workbench/core/server_test.go`（覆盖 DNS rebinding/CSRF/TrustedProxies/Setup Token/登录限流/幂等键回放/模块开关门控）。
   - 说明：`internal/core/server.go` 保留旗舰特有的 `dbt_` 扩展作用域令牌、桌面壳 `events-token`、`GuardSibling` 及 `features.Registry` 能力门控；`internal/workspace` 保留旗舰特有的 GitHub Trending、每周回顾与连接器汇总。
+
+## 5. S4 前端 UI & Shell 基础设施合一 — ✅ 已完成（2026-12-21）
+
+- **落地结果**：
+  - `@workbench/ui`：下沉 `packages/ui/src/motion.ts`（`usePresence` 含 `prefers-reduced-motion` 感知、`useLatest`、`useSlidingIndicator`、`useEnterOnChange`、`useFlip` 及动效常量）；旗舰 `web/src/ui/kit.tsx`（原 496 行）、`web/src/ui/FullscreenComposer.tsx`（原 107 行）、`web/src/ui/forms.tsx`（`Switch`/`SettingRow`/`Field`）与 `web/src/shell/motion.ts` 全部改为直接转发 `@workbench/ui`，旗舰 `forms.tsx` 仅保留带 `useFormGuard`/`useFocusTrap` 的 `Dialog`/`Drawer`。
+  - `@workbench/shell`：下沉 `packages/shell/src/theme.ts`（支持自定义 `storageKey` 的 `useThemeController`、`applyThemeToDom`、`getSystemTheme`、`resolveTheme`）、`visibility.ts`（浏览器 + 桌面托盘统一可见性）与 `platform.ts`（`isMac`/`modKey`）；内核 `ShellApp.tsx` 同步改用 `applyThemeToDom`；旗舰 `web/src/shell/theme.ts`、`visibility.ts`、`platform.ts` 全部改为转发 `@workbench/shell`。
+- **验证**：`make build-workbench-web` 通过（空壳前端 gzip 114.2 KiB < 250 KiB 上限）；`make check-kernel-boundary` 通过；旗舰 `web` `tsc -b && vite build` 通过（消除重复组件后主包减少 ~10 kB）。

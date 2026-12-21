@@ -1,70 +1,11 @@
 import { useId, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Loader2, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useFormGuard } from '../hooks/useFormGuard'
 import { usePresence } from '../shell/motion'
 import { useFocusTrap } from './modal'
 
-export function Switch({
-  checked,
-  onChange,
-  busy,
-  disabled,
-  label,
-}: {
-  checked: boolean
-  onChange: (v: boolean) => void
-  busy?: boolean
-  disabled?: boolean
-  label: string
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={busy || disabled}
-      onClick={() => onChange(!checked)}
-      className={`group relative inline-flex h-[22px] w-10 shrink-0 items-center rounded-full shadow-[inset_0_1px_2px_rgb(15_23_42/0.14)] transition-[background-color,box-shadow,transform] duration-[var(--duration-base)] active:scale-[0.95] disabled:opacity-50 ${
-        checked ? 'bg-primary' : 'bg-hairline-strong'
-      }`}
-    >
-      {busy ? (
-        <Loader2 className="absolute left-1/2 h-3 w-3 -translate-x-1/2 animate-spin text-white" />
-      ) : (
-        <span
-          className={`inline-block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-[transform,width] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-active:w-[20px] ${
-            checked ? 'translate-x-[20px] group-active:translate-x-[18px]' : 'translate-x-0.5'
-          }`}
-        />
-      )}
-    </button>
-  )
-}
-
-/** One setting: title + explanation on the left, control on the right. */
-export function SettingRow({ title, description, children }: { title: ReactNode; description?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-      <div className="min-w-0">
-        <div className="text-[13px] font-medium text-ink">{title}</div>
-        {description && <div className="mt-0.5 text-[12px] leading-relaxed text-muted">{description}</div>}
-      </div>
-      {children && <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>}
-    </div>
-  )
-}
-
-export function Field({ label, hint, children, className = '' }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <label className={`block ${className}`}>
-      <span className="ui-label">{label}</span>
-      {children}
-      {hint && <span className="mt-1.5 block text-[12px] leading-relaxed text-muted">{hint}</span>}
-    </label>
-  )
-}
+export { Field, SettingRow, Switch } from '@workbench/ui'
 
 /** Form dialog in the page-kit style. Supports optional `open` prop for exit presence animation. */
 export function Dialog({
