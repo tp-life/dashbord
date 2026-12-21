@@ -30,8 +30,8 @@
 | **S2** | 事件总线合一 | ✅ 删除 `internal/events.Bus` 与 `newWorkbenchBus`/`toWBEvent` 桥接；内核总线补齐投递日志与单测 |
 | **S3** | core / workspace 合一 | ✅ `datadir`/`httpx`/`workspace`（布局与目录引擎）/`core`（守卫、可信代理、登录限流、写幂等）全部收敛到 `pkg/workbench` 并补齐单测 |
 | **S4** | 前端 shell 合一 | ✅ `web/src/ui`（kit/forms/FullscreenComposer）与 `web/src/shell`（motion/theme/visibility/platform）基于 `@workbench/ui` + `@workbench/shell` 复用，只保留旗舰特有部分 |
-| S5 | 发布准备 | npm 包有构建产物；Go tag 方案（`pkg/workbench/vX.Y.Z`、`modules/<id>/vX.Y.Z`）；去 `replace`；内核测试补齐 |
-| S6 | 拆仓 | `git subtree split -P pkg/workbench`（+ packages）带历史迁出；旗舰改为依赖发布版本 |
+| **S5** | 发布准备 | ✅ `@workbench/{sdk,ui,shell}` 可构建独立 ESM+`.d.ts` 产物；20 模块拓扑 Go tag 与去 `replace` 脚本就绪；内核核心包单测补齐 |
+| S6 | 拆仓 | `git subtree split -P pkg/workbench`（+ packages）带历史迁出；旗舰改为依赖发布版本（需用户确认目标仓库地址与版本号后执行） |
 
 拆仓判据：`internal/` 中不再有与 `pkg/workbench` 重复的内核实现（只剩旗舰业务与别名）。
 
@@ -156,3 +156,21 @@
   - `@workbench/ui`：下沉 `packages/ui/src/motion.ts`（`usePresence` 含 `prefers-reduced-motion` 感知、`useLatest`、`useSlidingIndicator`、`useEnterOnChange`、`useFlip` 及动效常量）；旗舰 `web/src/ui/kit.tsx`（原 496 行）、`web/src/ui/FullscreenComposer.tsx`（原 107 行）、`web/src/ui/forms.tsx`（`Switch`/`SettingRow`/`Field`）与 `web/src/shell/motion.ts` 全部改为直接转发 `@workbench/ui`，旗舰 `forms.tsx` 仅保留带 `useFormGuard`/`useFocusTrap` 的 `Dialog`/`Drawer`。
   - `@workbench/shell`：下沉 `packages/shell/src/theme.ts`（支持自定义 `storageKey` 的 `useThemeController`、`applyThemeToDom`、`getSystemTheme`、`resolveTheme`）、`visibility.ts`（浏览器 + 桌面托盘统一可见性）与 `platform.ts`（`isMac`/`modKey`）；内核 `ShellApp.tsx` 同步改用 `applyThemeToDom`；旗舰 `web/src/shell/theme.ts`、`visibility.ts`、`platform.ts` 全部改为转发 `@workbench/shell`。
 - **验证**：`make build-workbench-web` 通过（空壳前端 gzip 114.2 KiB < 250 KiB 上限）；`make check-kernel-boundary` 通过；旗舰 `web` `tsc -b && vite build` 通过（消除重复组件后主包减少 ~10 kB）。
+
+## 6. S5 发布准备 — ✅ 已完成（2026-12-21）
+
+- **落地结果**：
+  - **内核测试补齐**：补齐 `pkg/workbench/crypto/crypto_test.go`、`pkg/workbench/moduledata/module_test.go`、`pkg/workbench/module/module_test.go`（加上 S2/S3 补齐的 `events`/`datadir`/`httpx`/`core`/`workspace` 测试，内核 14 个库包均已有可运行单元测试）。
+  - **前端 npm 包构建产物**：
+    - 更新 `packages/{sdk,ui,shell}/package.json`：移除 `private: true`，配置 `publishConfig.access=public`、标准 `exports`（`types` + `import` 指向 `./dist/*`）与 `files: ["dist"]`。
+    - 新增 `scripts/build-workbench-packages.mjs` 与 `Makefile` 目标 `make build-workbench-packages`：按拓扑顺序（`sdk` → `ui` → `shell`）用 `esbuild` 产出 ESM JS + sourcemap，并用 `tsc --emitDeclarationOnly` 产出 `.d.ts`（下游包直接针对上游 `dist/index.d.ts` 做类型校验）；`.gitignore` 忽略 `packages/*/dist/`。
+  - **Go 多模块发布与去 `replace` 自动化**：
+    - 新增 `scripts/release-workbench-modules.sh`：支持 `--dry-run`、`--tag`（按 `pkg/workbench` → `modules/hostkit` → 其余 18 个 `modules/*` 拓扑顺序打 `vX.Y.Z` tag）与 `--strip-replace`（S6 拆仓/发版后一键剥离局部 `replace` 并锁定发布版本）。
+- **验证**：`(cd pkg/workbench && go test -count=1 ./...)` 全绿；`make build-workbench-packages` 产出 3 个包全部 ESM + `.d.ts` + CSS；`scripts/release-workbench-modules.sh --version v0.1.0 --dry-run` 校验 20 个模块发布清单；`make check-kernel-boundary` 通过。
+
+## 7. S6 物理拆仓（待确认）
+
+前置条件（S1–S5）已全部就绪。执行 S6 前需确认：
+1. 目标内核独立仓库地址（如 `github.com/tp-life/workbench`）及 Go module path 是否保持 `github.com/tp-life/dashbord/pkg/workbench` 或切换新路径；
+2. 首个发布版本号（如 `v0.1.0`）与 npm registry scope（`@workbench/*` 是否映射到目标 npm org）；
+3. 是否同步拆分 19 个 `modules/*` 还是先拆内核 `pkg/workbench` + `packages/{sdk,ui,shell}`。

@@ -172,10 +172,13 @@ plan-check-e2e: build plugin-example
 # ---------------------------------------------------------------------------
 # Workbench Host Kernel, Standalone Starter App & 1:1 Module Pilot Verification
 # ---------------------------------------------------------------------------
-.PHONY: build-workbench-web build-host build-starter build-pilot run-pilot test-kernel check-kernel-boundary build-desktop-brand export-starter-template
+.PHONY: build-workbench-web build-workbench-packages build-host build-starter build-pilot run-pilot test-kernel check-kernel-boundary build-desktop-brand export-starter-template
 
 build-workbench-web:
 	node scripts/build-workbench-web.mjs
+
+build-workbench-packages:
+	node scripts/build-workbench-packages.mjs
 
 build-host:
 	@mkdir -p bin
