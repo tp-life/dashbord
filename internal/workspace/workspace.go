@@ -17,6 +17,7 @@ import (
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	wbworkspace "github.com/tp-life/dashbord/pkg/workbench/workspace"
 )
 
 const (
@@ -24,7 +25,7 @@ const (
 	cacheTTL       = 5 * time.Second
 
 	// ConnectorsSlot marks where enabled external-tool cards sit in SetHomeOrder by default.
-	ConnectorsSlot = "@connectors"
+	ConnectorsSlot = wbworkspace.ConnectorsSlot
 )
 
 // Response is GET /api/workspace/summary.
