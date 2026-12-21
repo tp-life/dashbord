@@ -28,7 +28,7 @@
 |------|------|----------|
 | **S1** | 同步引擎下沉（本计划详述） | ✅ `internal/syncer` 只剩别名 + 旗舰适配器/注册；starter-app 双设备同步通过 |
 | **S2** | 事件总线合一 | ✅ 删除 `internal/events.Bus` 与 `newWorkbenchBus`/`toWBEvent` 桥接；内核总线补齐投递日志与单测 |
-| S3 | core / workspace 合一 | `cmd/dashbord` 通过 `workbench.New(...)`（或内核 `core`）启动；首页引擎只剩一份 |
+| **S3** | core / workspace 合一 | ✅ `datadir`/`httpx`/`workspace`（布局与目录引擎）/`core`（守卫、可信代理、登录限流、写幂等）全部收敛到 `pkg/workbench` 并补齐单测 |
 | S4 | 前端 shell 合一 | `web/src/shell` 基于 `@workbench/shell` + `@workbench/ui`，只保留旗舰特有部分 |
 | S5 | 发布准备 | npm 包有构建产物；Go tag 方案（`pkg/workbench/vX.Y.Z`、`modules/<id>/vX.Y.Z`）；去 `replace`；内核测试补齐 |
 | S6 | 拆仓 | `git subtree split -P pkg/workbench`（+ packages）带历史迁出；旗舰改为依赖发布版本 |
@@ -135,3 +135,17 @@
   - `internal/events/events.go`：删除独立 `Bus` 实现，收缩为 `pkg/workbench/events` 的类型与函数别名（`Bus`/`Event`/`Link`/`Task`/`Handler`/`Delivery`/`New`/`TaskEvent`），保留旗舰领域事件常量与 `ConnectorStatus`/`PluginChange`；`HeadscaleInstalled`/`NodeDeployed` 指向 `modules/hostkit/model`，`ServiceState` 指向 `modules/localsvc`。
   - `cmd/dashbord/main.go`：删除 `newWorkbenchBus` 与 `toWBEvent`，全量模块与 `pushMod.OnReminder` 直接接入同一 `bus`；迁移全部 `Event.Data` 引用为统一的 `Event.Payload`。
 - **验证**：`pkg/workbench/...`、`internal/events/...`、`internal/activity/...`、`internal/connector/...`、`internal/integrations/...`、`internal/plugins/...`、`internal/extconn/...`、`internal/syncer/...`、`internal/features/...`、`cmd/dashbord/...` 去缓存全部通过；`go build ./cmd/dashbord` 与 `make check-kernel-boundary` 通过。
+
+## 4. S3 core / workspace / 基础设施合一 — ✅ 已完成（2026-12-21）
+
+- **S3a `datadir` & `httpx` 合一**（提交 `80d6790`）：
+  - `pkg/workbench/datadir` 补齐 `Holder.ConsoleAddr` 与 `datadir_test.go`；`internal/datadir` 删除 `flock_unix.go`/`flock_other.go` 重复实现，收缩为对内核的薄包装。
+  - `internal/httpx` 删除重复 `netguard.go` 与 `WriteJSON`/`CheckSameOrigin`/`IsLoopbackHost`/`MarkViaToken`/`ViaToken`，直接复用 `pkg/workbench/httpx`（同时消除 `ViaToken` context key 分裂）；补齐 `pkg/workbench/httpx/httpx_test.go`。
+- **S3b `workspace` 首页布局与目录引擎合一**（提交 `ef15d2b`）：
+  - `internal/store.WorkbenchLayout` 别名化为 `pkg/workbench/store.WorkbenchLayout`。
+  - 下沉纯函数布局引擎 `layout.go`（`Layout`/`ValidSpan`/`Arrange`/`Merge`/`PluginBlockPrefix`/`ConnectorBlockPrefix`）与声明式目录 `catalog.go`（`CatalogBundle`/`CollectHomeCatalog`/`ConnectorsSlot`）到 `pkg/workbench/workspace` 并补齐 `layout_test.go`；内核 `workspace.Engine.MergeLayout` 改为直接调用 `Merge`（补齐 `connector:` 前缀与禁用块原位插回）；`internal/workspace/layout.go` 与 `catalog.go` 收缩为别名 + 旗舰默认系统块。
+- **S3c `core` 安全守卫/写幂等合一 + 内核测试**：
+  - 下沉 `guard.go`（`IsAllowedHost`/`ParseAllowedHosts`/`ParseTrustedProxies`/`ClientIP`/`IsSecureRequest`/`LoginLimiter`）与 `idempotency.go`（通用 `IdempotencyStore` + `NewIdempotencyMiddleware`）到 `pkg/workbench/core`；内核 `core.Server` 与 `App` 接入 `TrustedProxies` 与可选 `Idempotency` 中间件（修复内核原先盲信 `X-Forwarded-Proto` 的问题）。
+  - `internal/core/auth.go` 与 `idempotency.go` 改为转发复用 `pkg/workbench/core`，减少约 300 行重复实现。
+  - 新增 `pkg/workbench/core/server_test.go`（覆盖 DNS rebinding/CSRF/TrustedProxies/Setup Token/登录限流/幂等键回放/模块开关门控）。
+  - 说明：`internal/core/server.go` 保留旗舰特有的 `dbt_` 扩展作用域令牌、桌面壳 `events-token`、`GuardSibling` 及 `features.Registry` 能力门控；`internal/workspace` 保留旗舰特有的 GitHub Trending、每周回顾与连接器汇总。

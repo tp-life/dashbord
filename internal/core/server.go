@@ -76,7 +76,7 @@ func (s *Server) Router() http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.apiAuthMiddleware)
 		r.Use(s.capabilityMiddleware)
-		r.Use((&idempotency{st: s.Store}).middleware)
+		r.Use(newIdempotencyMiddleware(s.Store))
 
 		r.Get("/health", s.handleHealth)
 		r.Post("/auth/events-token", s.handleMintEventsToken)
