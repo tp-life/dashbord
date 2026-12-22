@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 

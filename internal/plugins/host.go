@@ -19,9 +19,11 @@ import (
 	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
+
+	modnotes "github.com/tp-life/dashbord/modules/notes"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -640,7 +642,7 @@ func (m *Module) hostExternalPut(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("标题或链接不合法"))
 		return
 	}
-	remind := store.NoReminder
+	remind := -1 // no reminder
 	if in.RemindMin != nil && *in.RemindMin >= 0 {
 		remind = min(*in.RemindMin, 31*24*60)
 	}
@@ -713,7 +715,7 @@ type noteMeta struct {
 
 func (m *Module) hostNotesSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	list, err := m.st.ListNotes("")
+	list, err := m.st.NotesStore().ListNotes("")
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -746,7 +748,7 @@ func (m *Module) hostNotesCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.ParentID != "" {
-		if anc, err := m.st.FindLockedAncestor(in.ParentID); err == nil && anc != nil {
+		if anc, err := m.st.NotesStore().FindLockedAncestor(in.ParentID); err == nil && anc != nil {
 			httpx.WriteErr(w, http.StatusLocked, errors.New("上级笔记已加密锁定，插件不能在其下写入"))
 			return
 		}
@@ -780,8 +782,8 @@ func (m *Module) hostNotesAppend(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	n, err := m.st.GetNote(id)
-	if errors.Is(err, store.ErrNotFound) {
+	n, err := m.st.NotesStore().GetNote(id)
+	if errors.Is(err, modnotes.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("笔记不存在"))
 		return
 	}
@@ -798,7 +800,7 @@ func (m *Module) hostNotesAppend(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusLocked, errors.New("笔记已加密锁定，插件不能写入"))
 		return
 	}
-	if anc, err := m.st.FindLockedAncestor(n.ParentID); err == nil && anc != nil {
+	if anc, err := m.st.NotesStore().FindLockedAncestor(n.ParentID); err == nil && anc != nil {
 		httpx.WriteErr(w, http.StatusLocked, errors.New("上级笔记已加密锁定，插件不能写入"))
 		return
 	}

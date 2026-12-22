@@ -8,8 +8,9 @@ import (
 
 	"dashbord/internal/config"
 	"dashbord/internal/core"
-	"dashbord/internal/datadir"
 	"dashbord/internal/store"
+
+	"github.com/tp-life/workbench/datadir"
 )
 
 func getHealth(t *testing.T, srv *core.Server) map[string]any {

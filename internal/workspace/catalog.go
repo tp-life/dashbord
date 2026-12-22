@@ -1,7 +1,7 @@
 package workspace
 
 import (
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 
 	wbworkspace "github.com/tp-life/workbench/workspace"
 )

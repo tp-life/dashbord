@@ -28,7 +28,7 @@ import (
 
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 
 	"github.com/go-chi/chi/v5"
 )

@@ -13,7 +13,7 @@ import (
 	"dashbord/internal/ai"
 	"dashbord/internal/connector"
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"

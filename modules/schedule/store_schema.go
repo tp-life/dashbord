@@ -193,6 +193,14 @@ type rowExecer interface {
 	Exec(query string, args ...any) (sql.Result, error)
 }
 
+// Store aliases scheduleStore so hosts and tests can access schedule persistence directly.
+type Store = scheduleStore
+
+// NewStore creates a schedule Store backed by the given Workbench kernel Store.
+func NewStore(wb *wbstore.Store) *Store {
+	return newScheduleStore(wb)
+}
+
 // scheduleStore wraps the pure Workbench Kernel Store with schedule-scoped queries and sync hooks.
 type scheduleStore struct {
 	wb        *wbstore.Store

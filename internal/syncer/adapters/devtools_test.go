@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	moddevtools "github.com/tp-life/dashbord/modules/devtools"
+	"github.com/tp-life/workbench/syncer"
 )
 
 func newDevtoolsDevice(t *testing.T, id string, be syncer.Backend, includeCreds bool) *testDevice {
@@ -16,7 +16,7 @@ func newDevtoolsDevice(t *testing.T, id string, be syncer.Backend, includeCreds 
 	cfg, _ := dev.st.GetSyncSettings()
 	cfg.SyncCredentials = includeCreds
 	_, _ = dev.st.SaveSyncSettings(cfg)
-	dev.eng.Register(adapters.NewDevtoolsAdapter(dev.st))
+	dev.eng.Register(newDevtoolsAdapter(dev.st))
 	return dev
 }
 
@@ -28,83 +28,83 @@ func TestDevtoolsSync_FullSuite(t *testing.T) {
 	devB := newDevtoolsDevice(t, "linux-b", be, false)
 
 	// 1. Collection, folder, request, env, secret var created on A
-	col, err := devA.st.SaveDevtoolsCollection(store.DevtoolsCollection{
+	col, err := devA.st.DevtoolsStore().SaveDevtoolsCollection(moddevtools.DevtoolsCollection{
 		Name: "User Service",
-		Auth: store.DevtoolsAuth{Type: "bearer", Secret: "col-secret-A"},
+		Auth: moddevtools.DevtoolsAuth{Type: "bearer", Secret: "col-secret-A"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	folder, err := devA.st.SaveDevtoolsFolder(store.DevtoolsFolder{CollectionID: col.ID, Name: "Auth"})
+	folder, err := devA.st.DevtoolsStore().SaveDevtoolsFolder(moddevtools.DevtoolsFolder{CollectionID: col.ID, Name: "Auth"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := devA.st.SaveDevtoolsRequest(store.DevtoolsRequest{
+	req, err := devA.st.DevtoolsStore().SaveDevtoolsRequest(moddevtools.DevtoolsRequest{
 		CollectionID: col.ID,
 		FolderID:     folder.ID,
 		Name:         "Login",
 		Method:       "POST",
 		URL:          "{{base}}/login",
-		Headers:      []store.DevtoolsKV{{Key: "X-App", Value: "v1", Enabled: true}},
-		Body:         store.DevtoolsRequestBody{Mode: "json", Raw: `{"u":"a"}`},
-		Auth:         store.DevtoolsAuth{Type: "bearer", Secret: "req-secret-A"},
+		Headers:      []moddevtools.DevtoolsKV{{Key: "X-App", Value: "v1", Enabled: true}},
+		Body:         moddevtools.DevtoolsRequestBody{Mode: "json", Raw: `{"u":"a"}`},
+		Auth:         moddevtools.DevtoolsAuth{Type: "bearer", Secret: "req-secret-A"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, _ := devA.st.SaveDevtoolsEnv(store.DevtoolsEnv{Name: "Prod"})
-	secVar, _ := devA.st.SaveDevtoolsVar(store.DevtoolsVar{
+	env, _ := devA.st.DevtoolsStore().SaveDevtoolsEnv(moddevtools.DevtoolsEnv{Name: "Prod"})
+	secVar, _ := devA.st.DevtoolsStore().SaveDevtoolsVar(moddevtools.DevtoolsVar{
 		Scope: "env", ScopeID: env.ID, Key: "api_token", Value: "secret-on-A", Secret: true, Enabled: true,
 	})
 	// Local history on A must NEVER leak to B
-	_ = devA.st.AddDevtoolsHistory(store.DevtoolsHistoryEntry{Method: "POST", URL: "http://localhost/login", StatusCode: 200})
+	_ = devA.st.DevtoolsStore().AddDevtoolsHistory(moddevtools.DevtoolsHistoryEntry{Method: "POST", URL: "http://localhost/login", StatusCode: 200})
 
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
 
 	// Verify B received collection/folder/request/var WITHOUT secret values!
-	varB, err := devB.st.GetDevtoolsVar(secVar.ID, true)
+	varB, err := devB.st.DevtoolsStore().GetDevtoolsVar(secVar.ID, true)
 	if err != nil || !varB.Secret || !varB.HasSecret || varB.Value != "" {
 		t.Fatalf("secret var leaked or missing has_secret on B: %+v %v", varB, err)
 	}
-	reqB, err := devB.st.GetDevtoolsRequest(req.ID, true)
+	reqB, err := devB.st.DevtoolsStore().GetDevtoolsRequest(req.ID, true)
 	if err != nil || reqB.Auth.Secret != "" || !reqB.Auth.HasSecret {
 		t.Fatalf("request auth secret leaked on B: %+v %v", reqB, err)
 	}
-	if histB, _ := devB.st.ListDevtoolsHistory(10); len(histB) != 0 {
+	if histB, _ := devB.st.DevtoolsStore().ListDevtoolsHistory(10); len(histB) != 0 {
 		t.Fatalf("local history leaked to B: %d", len(histB))
 	}
 
 	// 2. B sets its own local secret on secVar; A updates secVar's enabled flag -> remote apply MUST preserve B's local secret!
-	_ = devB.st.SetDevtoolsSecret(secVar.ID, "var_value", "local-secret-B")
-	secVarA, _ := devA.st.GetDevtoolsVar(secVar.ID, true)
+	_ = devB.st.DevtoolsStore().SetDevtoolsSecret(secVar.ID, "var_value", "local-secret-B")
+	secVarA, _ := devA.st.DevtoolsStore().GetDevtoolsVar(secVar.ID, true)
 	secVarA.Key = "api_token_v2"
-	_, _ = devA.st.SaveDevtoolsVar(*secVarA)
+	_, _ = devA.st.DevtoolsStore().SaveDevtoolsVar(*secVarA)
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
 
-	varB2, _ := devB.st.GetDevtoolsVar(secVar.ID, true)
+	varB2, _ := devB.st.DevtoolsStore().GetDevtoolsVar(secVar.ID, true)
 	if varB2.Key != "api_token_v2" || varB2.Value != "local-secret-B" {
 		t.Fatalf("remote apply clobbered B's local secret: %+v", varB2)
 	}
 
 	// 3. Offline concurrent edits to different parts of same request: A edits Headers, B edits Body
 	time.Sleep(2 * time.Millisecond)
-	rA, _ := devA.st.GetDevtoolsRequest(req.ID, true)
-	rA.Headers = []store.DevtoolsKV{{Key: "X-App", Value: "v2-from-A", Enabled: true}}
-	_, _ = devA.st.SaveDevtoolsRequest(*rA)
+	rA, _ := devA.st.DevtoolsStore().GetDevtoolsRequest(req.ID, true)
+	rA.Headers = []moddevtools.DevtoolsKV{{Key: "X-App", Value: "v2-from-A", Enabled: true}}
+	_, _ = devA.st.DevtoolsStore().SaveDevtoolsRequest(*rA)
 
 	time.Sleep(2 * time.Millisecond)
-	rB, _ := devB.st.GetDevtoolsRequest(req.ID, true)
-	rB.Body = store.DevtoolsRequestBody{Mode: "json", Raw: `{"u":"b-merged"}`}
-	_, _ = devB.st.SaveDevtoolsRequest(*rB)
+	rB, _ := devB.st.DevtoolsStore().GetDevtoolsRequest(req.ID, true)
+	rB.Body = moddevtools.DevtoolsRequestBody{Mode: "json", Raw: `{"u":"b-merged"}`}
+	_, _ = devB.st.DevtoolsStore().SaveDevtoolsRequest(*rB)
 
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
 	_, _ = devA.eng.RunSync(ctx, nil)
 
-	mergedA, _ := devA.st.GetDevtoolsRequest(req.ID, false)
-	mergedB, _ := devB.st.GetDevtoolsRequest(req.ID, false)
+	mergedA, _ := devA.st.DevtoolsStore().GetDevtoolsRequest(req.ID, false)
+	mergedB, _ := devB.st.DevtoolsStore().GetDevtoolsRequest(req.ID, false)
 	if len(mergedA.Headers) != 1 || mergedA.Headers[0].Value != "v2-from-A" || mergedA.Body.Raw != `{"u":"b-merged"}` {
 		t.Fatalf("devA request merge mismatch: %+v", mergedA)
 	}
@@ -113,10 +113,10 @@ func TestDevtoolsSync_FullSuite(t *testing.T) {
 	}
 
 	// 4. Child request arrives BEFORE its parent folder (ApplyRemote out-of-order test)
-	adapterB := adapters.NewDevtoolsAdapter(devB.st)
-	f2, _ := devA.st.SaveDevtoolsFolder(store.DevtoolsFolder{CollectionID: col.ID, Name: "LateFolder"})
-	r2, _ := devA.st.SaveDevtoolsRequest(store.DevtoolsRequest{CollectionID: col.ID, FolderID: f2.ID, Name: "ChildFirst", Method: "GET", URL: "https://x"})
-	adapterA := adapters.NewDevtoolsAdapter(devA.st)
+	adapterB := newDevtoolsAdapter(devB.st)
+	f2, _ := devA.st.DevtoolsStore().SaveDevtoolsFolder(moddevtools.DevtoolsFolder{CollectionID: col.ID, Name: "LateFolder"})
+	r2, _ := devA.st.DevtoolsStore().SaveDevtoolsRequest(moddevtools.DevtoolsRequest{CollectionID: col.ID, FolderID: f2.ID, Name: "ChildFirst", Method: "GET", URL: "https://x"})
+	adapterA := newDevtoolsAdapter(devA.st)
 	r2Rec, _ := adapterA.ExportEntity(ctx, "request", r2.ID, syncer.ExportOpts{})
 	f2Rec, _ := adapterA.ExportEntity(ctx, "folder", f2.ID, syncer.ExportOpts{})
 	if _, err := adapterB.ApplyRemote(ctx, *r2Rec, nil, syncer.ApplyOpts{}); err != nil {
@@ -125,7 +125,7 @@ func TestDevtoolsSync_FullSuite(t *testing.T) {
 	if _, err := adapterB.ApplyRemote(ctx, *f2Rec, nil, syncer.ApplyOpts{}); err != nil {
 		t.Fatalf("late folder apply failed: %v", err)
 	}
-	gotR2, err := devB.st.GetDevtoolsRequest(r2.ID, false)
+	gotR2, err := devB.st.DevtoolsStore().GetDevtoolsRequest(r2.ID, false)
 	if err != nil || gotR2.FolderID != f2.ID {
 		t.Fatalf("child request lost folder link: %+v %v", gotR2, err)
 	}
@@ -145,26 +145,26 @@ func TestDevtoolsSync_FullSuite(t *testing.T) {
 	// 5. Snapshot restore roundtrip before deletion
 	snap, _ := adapterA.ExportAll(ctx, syncer.ExportOpts{})
 	devC := newDevtoolsDevice(t, "dev-c", syncer.NewMemoryBackend(), false)
-	adC := adapters.NewDevtoolsAdapter(devC.st)
+	adC := newDevtoolsAdapter(devC.st)
 	res, err := adC.RestoreSnapshot(ctx, snap, syncer.ApplyOpts{})
 	if err != nil || res.Skipped != 0 || res.Restored == 0 {
 		t.Fatalf("snapshot restore failed: %+v %v", res, err)
 	}
-	if reqsC, _ := devC.st.ListDevtoolsRequests(col.ID); len(reqsC) != 2 {
+	if reqsC, _ := devC.st.DevtoolsStore().ListDevtoolsRequests(col.ID); len(reqsC) != 2 {
 		t.Fatalf("snapshot restore lost requests: %d", len(reqsC))
 	}
 
 	// 6. Delete collection cascades tombstones cleanly leaving zero residue on B
-	_ = devA.st.DeleteDevtoolsCollection(col.ID)
+	_ = devA.st.DevtoolsStore().DeleteDevtoolsCollection(col.ID)
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
-	if colsB, _ := devB.st.ListDevtoolsCollections(false); len(colsB) != 0 {
+	if colsB, _ := devB.st.DevtoolsStore().ListDevtoolsCollections(false); len(colsB) != 0 {
 		t.Fatalf("collection residue on B: %d", len(colsB))
 	}
-	if foldersB, _ := devB.st.ListDevtoolsFolders(""); len(foldersB) != 0 {
+	if foldersB, _ := devB.st.DevtoolsStore().ListDevtoolsFolders(""); len(foldersB) != 0 {
 		t.Fatalf("folder residue on B: %d", len(foldersB))
 	}
-	if reqsB, _ := devB.st.ListDevtoolsRequests(""); len(reqsB) != 0 {
+	if reqsB, _ := devB.st.DevtoolsStore().ListDevtoolsRequests(""); len(reqsB) != 0 {
 		t.Fatalf("request residue on B: %d", len(reqsB))
 	}
 }

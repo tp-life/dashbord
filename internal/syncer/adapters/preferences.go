@@ -6,7 +6,11 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	modnotes "github.com/tp-life/dashbord/modules/notes"
+	modschedule "github.com/tp-life/dashbord/modules/schedule"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // PreferencesAdapter syncs global portable preferences, cross-module credentials, and third-party integration settings:
@@ -113,7 +117,7 @@ type plannerSettingsPrefPayload struct {
 	MaxDailyFocus        int                  `json:"max_daily_focus"`
 	WorkdayHours         float64              `json:"workday_hours"`
 	WeekendHours         float64              `json:"weekend_hours"`
-	Sources              store.PlannerSources `json:"sources"`
+	Sources              modschedule.PlannerSources `json:"sources"`
 	NoteDigestRecentDays int                  `json:"note_digest_recent_days"`
 	NoteDigestBatchSize  int                  `json:"note_digest_batch_size"`
 	NoteDigestMaxChars   int                  `json:"note_digest_max_chars"`
@@ -176,8 +180,8 @@ func normalizeLayoutPayload(l store.WorkbenchLayout) layoutPrefPayload {
 	}
 }
 
-func isCustomImageStore(img store.ImageStore) bool {
-	if img.Type != "" && img.Type != store.ImageStoreLocal {
+func isCustomImageStore(img modnotes.ImageStore) bool {
+	if img.Type != "" && img.Type != modnotes.ImageStoreLocal {
 		return true
 	}
 	if img.AssetSourceID != "" || img.Provider != "" || img.Endpoint != "" || img.Region != "" || img.Bucket != "" ||
@@ -299,7 +303,7 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 	}
 
 	if a.st.HasAppSetting("notes") {
-		if ns, err := a.st.GetNotesSettings(); err == nil {
+		if ns, err := a.st.NotesStore().GetNotesSettings(); err == nil {
 			prev, _ := a.st.GetSyncState(store.SyncModPreferences, "pref", "notes_image_store")
 			if isCustomImageStore(ns.ImageStore) || (prev != nil && prev.BaseHash != "") {
 				p := imageStorePrefPayload{
@@ -343,13 +347,13 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 	}
 
 	if a.st.HasAppSetting("schedule_settings") {
-		if cfg, err := a.st.GetScheduleSettings(); err == nil {
+		if cfg, err := a.st.ScheduleStore().GetScheduleSettings(); err == nil {
 			add("schedule_settings", cfg)
 		}
 	}
 
 	if a.st.HasAppSetting("planner_settings") {
-		if ps, err := a.st.GetPlannerSettings(); err == nil {
+		if ps, err := a.st.ScheduleStore().GetPlannerSettings(); err == nil {
 			p := plannerSettingsPrefPayload{
 				AutoDailyEnabled:     ps.AutoDailyEnabled,
 				AutoDailyHour:        ps.AutoDailyHour,
@@ -371,7 +375,7 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 	}
 
 	if a.st.HasAppSetting("ai_user_profile") {
-		if prof, err := a.st.GetAIUserProfile(); err == nil {
+		if prof, err := a.st.ScheduleStore().GetAIUserProfile(); err == nil {
 			add("ai_user_profile", aiUserProfilePrefPayload{
 				Content:       prof.Content,
 				NeedsRebuild:  prof.NeedsRebuild,
@@ -407,7 +411,7 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return false, err
 		}
-		err := a.st.SyncSaveCloudflareConfig(store.CloudflareConfig{
+		err := a.st.SyncSaveCloudflareConfig(hostmodel.CloudflareConfig{
 			APIToken:        p.APIToken,
 			DefaultZoneID:   p.DefaultZoneID,
 			DefaultZoneName: p.DefaultZoneName,
@@ -455,7 +459,7 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return false, err
 		}
-		err := a.st.SyncSaveNotesImageStore(store.ImageStore{
+		err := a.st.NotesStore().SyncSaveNotesImageStore(modnotes.ImageStore{
 			Type:          p.Type,
 			AssetSourceID: p.AssetSourceID,
 			Provider:      p.Provider,
@@ -506,11 +510,11 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 		return err == nil, err
 
 	case "schedule_settings":
-		cfg := store.DefaultScheduleSettings()
+		cfg := modschedule.DefaultScheduleSettings()
 		if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
 			return false, err
 		}
-		err := a.st.SyncSaveScheduleSettings(cfg)
+		err := a.st.ScheduleStore().SyncSaveScheduleSettings(cfg)
 		return err == nil, err
 
 	case "planner_settings":
@@ -518,7 +522,7 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return false, err
 		}
-		err := a.st.SyncSavePlannerSettings(store.PlannerSettings{
+		err := a.st.ScheduleStore().SyncSavePlannerSettings(modschedule.PlannerSettings{
 			AutoDailyEnabled:     p.AutoDailyEnabled,
 			AutoDailyHour:        p.AutoDailyHour,
 			AutoDailyMinute:      p.AutoDailyMinute,
@@ -538,7 +542,7 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return false, err
 		}
-		err := a.st.SyncSaveAIUserProfile(store.AIUserProfile{
+		err := a.st.ScheduleStore().SyncSaveAIUserProfile(modschedule.AIUserProfile{
 			Content:       p.Content,
 			NeedsRebuild:  p.NeedsRebuild,
 			DigestedCount: p.DigestedCount,
@@ -571,7 +575,7 @@ func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeR
 				return syncer.ApplyResult{}, err
 			}
 		}
-		return applyStandardLWW(lwwEntitySpec{
+		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
 			Module: store.SyncModPreferences, EntityType: "ssh_key", Rec: rec, Base: base, Opts: opts,
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
 				keys, err := a.st.ListSSHKeys()
@@ -584,7 +588,7 @@ func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeR
 						if opts.IncludeCredentials {
 							lp.PrivateKey, lp.Passphrase, lp.HasSecrets = k.PrivateKey, k.Passphrase, true
 						}
-						raw, h := marshalAndHash(lp)
+						raw, h := syncer.MarshalAndHash(lp)
 						return true, h, raw, k.Name, nil
 					}
 				}
@@ -609,7 +613,7 @@ func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeR
 				return syncer.ApplyResult{}, err
 			}
 		}
-		return applyStandardLWW(lwwEntitySpec{
+		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
 			Module: store.SyncModPreferences, EntityType: "git_account", Rec: rec, Base: base, Opts: opts,
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
 				accs, err := a.st.ListGitAccounts()
@@ -619,7 +623,7 @@ func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeR
 				for _, acc := range accs {
 					if acc.ID == rec.EntityID {
 						lp := toGitAccountPayload(acc, opts.IncludeCredentials)
-						raw, h := marshalAndHash(lp)
+						raw, h := syncer.MarshalAndHash(lp)
 						return true, h, raw, lp.Name, nil
 					}
 				}
@@ -645,7 +649,7 @@ func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeR
 		if lbl == "" {
 			lbl = rec.EntityID
 		}
-		return applyStandardLWW(lwwEntitySpec{
+		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
 			Module: store.SyncModPreferences, EntityType: "pref", Rec: rec, Base: base, Opts: opts,
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
 				cur, err := a.ExportEntity(ctx, "pref", rec.EntityID, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials})

@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 

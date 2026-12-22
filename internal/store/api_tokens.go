@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	modrss "github.com/tp-life/dashbord/modules/rss"
 )
 
 // APITokenPrefix starts every token so it is recognisable in configs and secret scanners.
@@ -79,7 +80,7 @@ func ValidAPITokenScope(scope string) bool {
 		return true
 	}
 	if slug, ok := strings.CutPrefix(scope, "inbound:"); ok {
-		return ValidPushSlug(slug)
+		return modrss.ValidPushSlug(slug)
 	}
 	return false
 }

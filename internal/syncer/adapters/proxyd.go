@@ -12,7 +12,7 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -466,7 +466,7 @@ func (a *ProxydAdapter) previewAndImport(ctx context.Context, mergedYAML, expect
 		return nil, errors.New("proxyd 预检未返回配置摘要 (digest)，请检查 proxyd 版本后重试")
 	}
 	if expectedDigest != "" && liveDigest != expectedDigest {
-		return nil, syncer.ErrProxydPreviewStale
+		return nil, syncer.ErrPendingPreviewStale
 	}
 	return a.client.ImportConfigYAML(ctx, mergedYAML, liveDigest)
 }

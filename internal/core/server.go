@@ -12,15 +12,15 @@ import (
 	"time"
 
 	"dashbord/internal/config"
-	"dashbord/internal/datadir"
 	"dashbord/internal/features"
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
 	"dashbord/internal/store"
 	"dashbord/internal/webui"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/tp-life/workbench/datadir"
+	"github.com/tp-life/workbench/module"
 )
 
 type Server struct {
@@ -175,11 +175,11 @@ func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) notifyPanelSettings(ps *store.PanelSettings) {
+	if ps == nil {
+		return
+	}
 	for _, m := range s.Modules {
-		if l, ok := m.(module.PanelSettingsListener); ok {
-			l.OnPanelSettings(ps)
-		}
-		if l, ok := m.(module.AutoInspectListener); ok && ps != nil {
+		if l, ok := m.(interface{ OnAutoInspectMinutes(int) }); ok {
 			l.OnAutoInspectMinutes(ps.AutoInspectMinutes)
 		}
 	}

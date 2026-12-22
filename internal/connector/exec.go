@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"dashbord/internal/store"
 )
@@ -52,7 +53,7 @@ func getSSHPoolEntry(hostID string) *pooledSSHConn {
 	return e
 }
 
-func sshHostFingerprint(h *store.Host) string {
+func sshHostFingerprint(h *hostmodel.Host) string {
 	return fmt.Sprintf("%s:%d@%s:%s:%s", h.Host, h.Port, h.Username, h.AuthType, h.JumpHostID)
 }
 
@@ -91,7 +92,7 @@ type SSHExecutor struct {
 }
 
 func (e SSHExecutor) Where() string {
-	if h, err := e.Store.GetHost(e.HostID); err == nil {
+	if h, err := e.Store.DeployStore().GetHost(e.HostID); err == nil {
 		return fmt.Sprintf("%s (%s)", h.Name, h.Host)
 	}
 	return e.HostID
@@ -104,7 +105,7 @@ func (e SSHExecutor) Run(ctx context.Context, c cmdkit.Cmd) ([]byte, error) {
 	if c.Stdin != "" {
 		return nil, errors.New("远程执行不支持 stdin")
 	}
-	host, err := e.Store.GetHost(e.HostID)
+	host, err := e.Store.DeployStore().GetHost(e.HostID)
 	if err != nil {
 		return nil, fmt.Errorf("未找到目标机器: %w", err)
 	}
@@ -209,7 +210,7 @@ func ResolveExecutor(target string, st *store.Store, local cmdkit.Runner) (Execu
 		return LocalExecutor{Runner: local}, nil
 	}
 	if id, ok := strings.CutPrefix(target, "host:"); ok && id != "" {
-		if _, err := st.GetHost(id); err != nil {
+		if _, err := st.DeployStore().GetHost(id); err != nil {
 			return nil, fmt.Errorf("执行位置指向的机器不存在: %s", id)
 		}
 		return SSHExecutor{Store: st, HostID: id}, nil

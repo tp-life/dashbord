@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
 	"dashbord/internal/workspace"
 	"github.com/tp-life/dashbord/modules/notes"
@@ -111,7 +111,8 @@ func TestWeeklyReview_DeterministicIDAndPreserveReflection(t *testing.T) {
 	wm.Now = func() time.Time { return now }
 
 	// Seed a note so metrics are non-empty.
-	if _, err := st.CreateNote(store.Note{Title: "本周学习", Content: "内容"}); err != nil {
+	ns := st.NotesStore()
+	if _, err := ns.CreateNote(notes.Note{Title: "本周学习", Content: "内容"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,18 +125,18 @@ func TestWeeklyReview_DeterministicIDAndPreserveReflection(t *testing.T) {
 	if rep1.NoteID != expectedID {
 		t.Fatalf("expected deterministic note id %s, got %s", expectedID, rep1.NoteID)
 	}
-	root, err := st.GetNote(store.WeeklyReviewRootID())
+	root, err := ns.GetNote(store.WeeklyReviewRootID())
 	if err != nil || root == nil || root.Title != "周报" {
 		t.Fatalf("expected deterministic root note 周报, got %+v err=%v", root, err)
 	}
 
 	// User adds personal reflection under "## 我的反思".
-	n, err := st.GetNote(expectedID)
+	n, err := ns.GetNote(expectedID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	updated := strings.Replace(n.Content, "（在这里补充你本周的想法与总结；重新生成周报时会保留本节内容）", "这周系统设计练得不错，下周继续坚持！", 1)
-	if _, err := st.UpdateNote(expectedID, store.NotePatch{Content: &updated}); err != nil {
+	if _, err := ns.UpdateNote(expectedID, notes.NotePatch{Content: &updated}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -156,7 +157,7 @@ func TestWeeklyReview_DeterministicIDAndPreserveReflection(t *testing.T) {
 	if rep3.NoteID != expectedID {
 		t.Fatalf("force regenerate changed note id: %s", rep3.NoteID)
 	}
-	nAfter, err := st.GetNote(expectedID)
+	nAfter, err := ns.GetNote(expectedID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +165,7 @@ func TestWeeklyReview_DeterministicIDAndPreserveReflection(t *testing.T) {
 		t.Fatalf("force regenerate lost user reflection! content=\n%s", nAfter.Content)
 	}
 	// Verify only one weekly note exists under root.
-	allNotes, _ := st.ListNotes("")
+	allNotes, _ := ns.ListNotes("")
 	weekCount := 0
 	for _, item := range allNotes {
 		if item.ParentID == store.WeeklyReviewRootID() {

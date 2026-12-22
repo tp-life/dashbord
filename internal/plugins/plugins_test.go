@@ -18,12 +18,13 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/events"
 	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	modnotes "github.com/tp-life/dashbord/modules/notes"
 )
 
 type env struct {
@@ -683,7 +684,7 @@ func TestNotesLockedReturns423(t *testing.T) {
 	e := newEnv(t)
 	e.m.Notes = fakeNotes{}
 	e.install(makeZip(t, map[string]string{"manifest.json": manifestJSON("nw", "1.0.0", []string{"notes:read", "notes:write"}, nil, nil), "index.js": "x"}))
-	n, err := e.st.CreateNote(store.Note{Title: "日记"})
+	n, err := e.st.NotesStore().CreateNote(modnotes.Note{Title: "日记"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,11 +700,11 @@ func TestNotesLockedReturns423(t *testing.T) {
 
 type fakeNotes struct{}
 
-func (fakeNotes) CreateFromMarkdown(parentID, title, md string) (*store.Note, error) {
-	return &store.Note{ID: "new", Title: title, ParentID: parentID}, nil
+func (fakeNotes) CreateFromMarkdown(parentID, title, md string) (*modnotes.Note, error) {
+	return &modnotes.Note{ID: "new", Title: title, ParentID: parentID}, nil
 }
-func (fakeNotes) Append(_ *http.Request, id, md string) (*store.Note, error) {
-	return &store.Note{ID: id}, nil
+func (fakeNotes) Append(_ *http.Request, id, md string) (*modnotes.Note, error) {
+	return &modnotes.Note{ID: id}, nil
 }
 
 // The bundled demo plugin must stay installable (manifest valid, entry present).

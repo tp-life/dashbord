@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 )
 
 /*

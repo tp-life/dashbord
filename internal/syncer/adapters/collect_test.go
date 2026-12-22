@@ -7,8 +7,9 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	modcollect "github.com/tp-life/dashbord/modules/collect"
+	modrss "github.com/tp-life/dashbord/modules/rss"
+	"github.com/tp-life/workbench/syncer"
 )
 
 func newCollectPair(t *testing.T) (*testDevice, *testDevice, *syncer.MemoryBackend) {
@@ -17,8 +18,8 @@ func newCollectPair(t *testing.T) (*testDevice, *testDevice, *syncer.MemoryBacke
 	mods := store.SyncModules{Collect: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewCollectAdapter(devA.st))
-	devB.eng.Register(adapters.NewCollectAdapter(devB.st))
+	devA.eng.Register(newCollectAdapter(devA.st))
+	devB.eng.Register(newCollectAdapter(devB.st))
 	return devA, devB, be
 }
 
@@ -44,16 +45,16 @@ func assertZeroSecondSync(t *testing.T, devs ...*testDevice) {
 	}
 }
 
-func tagNames(t *testing.T, st *store.Store, it *store.CollectItem) []string {
+func tagNames(t *testing.T, st *store.Store, it *modcollect.CollectItem) []string {
 	t.Helper()
 	var out []string
 	for _, id := range it.TagIDs {
-		tg, err := st.GetCollectTag(id)
+		tg, err := st.CollectStore().GetCollectTag(id)
 		if err != nil {
 			out = append(out, "?"+id)
 			continue
 		}
-		out = append(out, store.NormalizeTagName(tg.Name))
+		out = append(out, modcollect.NormalizeTagName(tg.Name))
 	}
 	return out
 }
@@ -61,7 +62,7 @@ func tagNames(t *testing.T, st *store.Store, it *store.CollectItem) []string {
 func TestCollectBidirectionalCRUDAndZeroByteResync(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
 
-	link, _, err := devA.st.CreateCollectItem(store.CollectItemInput{
+	link, _, err := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{
 		Kind: "link", URL: "https://Example.com/post/?utm_source=x&b=2&a=1#frag", Title: "A post",
 		Note: "值得再看", Tags: []string{"Go", "阅读"}, Meta: map[string]any{"site": "Example", "cover": "https://example.com/c.png"},
 	})
@@ -71,10 +72,10 @@ func TestCollectBidirectionalCRUDAndZeroByteResync(t *testing.T) {
 	if link.URLNorm != "https://example.com/post?a=1&b=2" {
 		t.Fatalf("url_norm = %q", link.URLNorm)
 	}
-	if err := devA.st.SaveCollectSnapshot(link.ID, "<p>正文快照</p>"); err != nil {
+	if err := devA.st.CollectStore().SaveCollectSnapshot(link.ID, "<p>正文快照</p>"); err != nil {
 		t.Fatal(err)
 	}
-	text, _, err := devA.st.CreateCollectItem(store.CollectItemInput{
+	text, _, err := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{
 		Kind: "text", Content: "人生苦短", SourceLabel: "《某书》",
 	})
 	if err != nil {
@@ -82,35 +83,35 @@ func TestCollectBidirectionalCRUDAndZeroByteResync(t *testing.T) {
 	}
 	// File metadata syncs, content does not.
 	sha := strings.Repeat("ab", 32)
-	if err := devA.st.RegisterCollectBlob(store.CollectBlob{SHA256: sha, Name: "paper.pdf", MIME: "application/pdf", Size: 1234}); err != nil {
+	if err := devA.st.CollectStore().RegisterCollectBlob(modcollect.CollectBlob{SHA256: sha, Name: "paper.pdf", MIME: "application/pdf", Size: 1234}); err != nil {
 		t.Fatal(err)
 	}
-	file, _, err := devA.st.CreateCollectItem(store.CollectItemInput{Kind: "file", FileSHA256: sha, Meta: map[string]any{"origin_device": "Mac-A"}})
+	file, _, err := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "file", FileSHA256: sha, Meta: map[string]any{"origin_device": "Mac-A"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	runSyncs(t, devA, devB)
 
-	gotB, err := devB.st.GetCollectItem(link.ID)
+	gotB, err := devB.st.CollectStore().GetCollectItem(link.ID)
 	if err != nil || gotB.Note != "值得再看" || len(gotB.TagIDs) != 2 || !gotB.HasSnapshot || gotB.Meta["site"] != "Example" {
 		t.Fatalf("link on B: %+v err=%v", gotB, err)
 	}
-	if html, _ := devB.st.GetCollectSnapshot(link.ID); html != "<p>正文快照</p>" {
+	if html, _ := devB.st.CollectStore().GetCollectSnapshot(link.ID); html != "<p>正文快照</p>" {
 		t.Fatalf("snapshot on B: %q", html)
 	}
-	if _, err := devB.st.GetCollectItem(text.ID); err != nil {
+	if _, err := devB.st.CollectStore().GetCollectItem(text.ID); err != nil {
 		t.Fatalf("text on B: %v", err)
 	}
-	fB, err := devB.st.GetCollectItem(file.ID)
+	fB, err := devB.st.CollectStore().GetCollectItem(file.ID)
 	if err != nil || fB.File == nil || fB.File.Name != "paper.pdf" || fB.File.Local {
 		t.Fatalf("file metadata on B: %+v err=%v", fB, err)
 	}
-	if tags, _ := devB.st.ListCollectTags(); len(tags) != 2 {
+	if tags, _ := devB.st.CollectStore().ListCollectTags(); len(tags) != 2 {
 		t.Fatalf("tags on B: %+v", tags)
 	}
 	// FTS works on B for synced data (Chinese substring).
-	if res, _, _ := devB.st.ListCollectItems(store.CollectFilter{Q: "值得再"}); len(res) != 1 || res[0].ID != link.ID {
+	if res, _, _ := devB.st.CollectStore().ListCollectItems(modcollect.CollectFilter{Q: "值得再"}); len(res) != 1 || res[0].ID != link.ID {
 		t.Fatalf("fts on B: %+v", res)
 	}
 
@@ -118,28 +119,28 @@ func TestCollectBidirectionalCRUDAndZeroByteResync(t *testing.T) {
 
 	// B edits and deletes; A receives.
 	title := "Renamed"
-	if _, err := devB.st.UpdateCollectItem(link.ID, store.CollectItemPatch{Title: &title, RemoveTags: []string{store.CollectTagID("go")}}); err != nil {
+	if _, err := devB.st.CollectStore().UpdateCollectItem(link.ID, modcollect.CollectItemPatch{Title: &title, RemoveTags: []string{modcollect.CollectTagID("go")}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := devB.st.DeleteCollectItem(text.ID); err != nil {
+	if err := devB.st.CollectStore().DeleteCollectItem(text.ID); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devB, devA)
-	gotA, _ := devA.st.GetCollectItem(link.ID)
+	gotA, _ := devA.st.CollectStore().GetCollectItem(link.ID)
 	if gotA.Title != "Renamed" || len(gotA.TagIDs) != 1 {
 		t.Fatalf("edit on A: %+v", gotA)
 	}
-	if _, err := devA.st.GetCollectItem(text.ID); err == nil {
+	if _, err := devA.st.CollectStore().GetCollectItem(text.ID); err == nil {
 		t.Fatal("deleted text item still on A")
 	}
 	assertZeroSecondSync(t, devA, devB)
 
 	// Tag delete removes links on both sides, keeps items.
-	if err := devA.st.DeleteCollectTag(store.CollectTagID("阅读")); err != nil {
+	if err := devA.st.CollectStore().DeleteCollectTag(modcollect.CollectTagID("阅读")); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB)
-	if it, _ := devB.st.GetCollectItem(link.ID); it == nil || len(it.TagIDs) != 0 {
+	if it, _ := devB.st.CollectStore().GetCollectItem(link.ID); it == nil || len(it.TagIDs) != 0 {
 		t.Fatalf("tag delete on B: %+v", it)
 	}
 	assertZeroSecondSync(t, devA, devB)
@@ -147,7 +148,7 @@ func TestCollectBidirectionalCRUDAndZeroByteResync(t *testing.T) {
 
 func TestCollectFieldLevelAndTagSetMerge(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
-	it, _, err := devA.st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: "https://go.dev", Title: "Go", Tags: []string{"z"}})
+	it, _, err := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: "https://go.dev", Title: "Go", Tags: []string{"z"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,17 +156,17 @@ func TestCollectFieldLevelAndTagSetMerge(t *testing.T) {
 
 	// Offline: A edits note + adds tag x; B edits title + adds y + removes z.
 	note := "A 的备注"
-	if _, err := devA.st.UpdateCollectItem(it.ID, store.CollectItemPatch{Note: &note, AddTags: []string{"x"}}); err != nil {
+	if _, err := devA.st.CollectStore().UpdateCollectItem(it.ID, modcollect.CollectItemPatch{Note: &note, AddTags: []string{"x"}}); err != nil {
 		t.Fatal(err)
 	}
 	title := "B 的标题"
-	if _, err := devB.st.UpdateCollectItem(it.ID, store.CollectItemPatch{Title: &title, AddTags: []string{"y"}, RemoveTags: []string{store.CollectTagID("z")}}); err != nil {
+	if _, err := devB.st.CollectStore().UpdateCollectItem(it.ID, modcollect.CollectItemPatch{Title: &title, AddTags: []string{"y"}, RemoveTags: []string{modcollect.CollectTagID("z")}}); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB, devA, devB)
 
 	for _, d := range []*testDevice{devA, devB} {
-		got, _ := d.st.GetCollectItem(it.ID)
+		got, _ := d.st.CollectStore().GetCollectItem(it.ID)
 		names := strings.Join(tagNames(t, d.st, got), ",")
 		if got.Note != note || got.Title != title || names != strings.Join(sortedNames("x", "y"), ",") {
 			t.Fatalf("merged item: note=%q title=%q tags=%s", got.Note, got.Title, names)
@@ -175,16 +176,16 @@ func TestCollectFieldLevelAndTagSetMerge(t *testing.T) {
 
 	// Both edit the same field: the larger HLC wins.
 	n1, n2 := "A 先写", "B 后写"
-	if _, err := devA.st.UpdateCollectItem(it.ID, store.CollectItemPatch{Note: &n1}); err != nil {
+	if _, err := devA.st.CollectStore().UpdateCollectItem(it.ID, modcollect.CollectItemPatch{Note: &n1}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	if _, err := devB.st.UpdateCollectItem(it.ID, store.CollectItemPatch{Note: &n2}); err != nil {
+	if _, err := devB.st.CollectStore().UpdateCollectItem(it.ID, modcollect.CollectItemPatch{Note: &n2}); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB, devA, devB)
-	ga, _ := devA.st.GetCollectItem(it.ID)
-	gb, _ := devB.st.GetCollectItem(it.ID)
+	ga, _ := devA.st.CollectStore().GetCollectItem(it.ID)
+	gb, _ := devB.st.CollectStore().GetCollectItem(it.ID)
 	if ga.Note != gb.Note {
 		t.Fatalf("diverged: A=%q B=%q", ga.Note, gb.Note)
 	}
@@ -195,7 +196,7 @@ func sortedNames(v ...string) []string {
 	out := append([]string(nil), v...)
 	for i := range out {
 		for j := i + 1; j < len(out); j++ {
-			if store.CollectTagID(out[j]) < store.CollectTagID(out[i]) {
+			if modcollect.CollectTagID(out[j]) < modcollect.CollectTagID(out[i]) {
 				out[i], out[j] = out[j], out[i]
 			}
 		}
@@ -206,12 +207,12 @@ func sortedNames(v ...string) []string {
 func TestCollectDeterministicIDsConvergeOffline(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
 	src := "rss:" + store.RSSArticleSyncID("rss", "https://blog.example/feed", "guid-1")
-	in := store.CollectItemInput{Kind: "link", URL: "https://blog.example/p/1", Title: "Post 1", Source: src, SourceLabel: "Blog"}
-	a, _, err := devA.st.CreateCollectItem(in)
+	in := modcollect.CollectItemInput{Kind: "link", URL: "https://blog.example/p/1", Title: "Post 1", Source: src, SourceLabel: "Blog"}
+	a, _, err := devA.st.CollectStore().CreateCollectItem(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _, err := devB.st.CreateCollectItem(in)
+	b, _, err := devB.st.CollectStore().CreateCollectItem(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,19 +220,19 @@ func TestCollectDeterministicIDsConvergeOffline(t *testing.T) {
 		t.Fatal("source items must share a deterministic ID")
 	}
 	// Second click returns the existing item.
-	if _, existed, _ := devA.st.CreateCollectItem(in); !existed {
+	if _, existed, _ := devA.st.CollectStore().CreateCollectItem(in); !existed {
 		t.Fatal("expected existed=true for repeated source collect")
 	}
-	if _, err := devA.st.CreateCollectTag("机器学习", ""); err != nil {
+	if _, err := devA.st.CollectStore().CreateCollectTag("机器学习", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.CreateCollectTag("机器学习 ", ""); err != nil {
+	if _, err := devB.st.CollectStore().CreateCollectTag("机器学习 ", ""); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB, devA)
 	for _, d := range []*testDevice{devA, devB} {
-		items, _, _ := d.st.ListCollectItems(store.CollectFilter{})
-		tags, _ := d.st.ListCollectTags()
+		items, _, _ := d.st.CollectStore().ListCollectItems(modcollect.CollectFilter{})
+		tags, _ := d.st.CollectStore().ListCollectTags()
 		if len(items) != 1 || len(tags) != 1 {
 			t.Fatalf("expected 1 item + 1 tag, got %d items %d tags", len(items), len(tags))
 		}
@@ -244,21 +245,21 @@ func TestCollectDeterministicIDsConvergeOffline(t *testing.T) {
 
 func TestCollectDeleteVsEditKeepsEditWithConflict(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
-	it, _, _ := devA.st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: "https://a.example", Title: "x"})
+	it, _, _ := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: "https://a.example", Title: "x"})
 	runSyncs(t, devA, devB)
-	if err := devA.st.DeleteCollectItem(it.ID); err != nil {
+	if err := devA.st.CollectStore().DeleteCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.PurgeCollectItem(it.ID); err != nil {
+	if err := devA.st.CollectStore().PurgeCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
 	note := "B 离线修改"
-	if _, err := devB.st.UpdateCollectItem(it.ID, store.CollectItemPatch{Note: &note}); err != nil {
+	if _, err := devB.st.CollectStore().UpdateCollectItem(it.ID, modcollect.CollectItemPatch{Note: &note}); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB, devA)
 	for _, d := range []*testDevice{devA, devB} {
-		got, err := d.st.GetCollectItem(it.ID)
+		got, err := d.st.CollectStore().GetCollectItem(it.ID)
 		if err != nil || got.Note != note {
 			t.Fatalf("edit must win over delete: %+v err=%v", got, err)
 		}
@@ -273,17 +274,17 @@ func TestCollectDeleteVsEditKeepsEditWithConflict(t *testing.T) {
 func TestCollectWeakReferences(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
 	// Source points at an article / note that does not exist on B; derived link to a missing note.
-	it, _, err := devA.st.CreateCollectItem(store.CollectItemInput{Kind: "text", Content: "摘抄", Source: "note:missing-note-id", Title: "从笔记"})
+	it, _, err := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "text", Content: "摘抄", Source: "note:missing-note-id", Title: "从笔记"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.AddCollectDerivedNote(it.ID, "missing-derived-note"); err != nil {
+	if err := devA.st.CollectStore().AddCollectDerivedNote(it.ID, "missing-derived-note"); err != nil {
 		t.Fatal(err)
 	}
 	// A note on B embeds an item that does not exist anywhere.
-	devB.st.RebuildCollectNoteEmbeds("note-b", `<div data-collect="00000000-dead-beef-0000-000000000000"></div>`)
+	devB.st.CollectStore().RebuildCollectNoteEmbeds("note-b", `<div data-collect="00000000-dead-beef-0000-000000000000"></div>`)
 	runSyncs(t, devA, devB)
-	got, err := devB.st.GetCollectItem(it.ID)
+	got, err := devB.st.CollectStore().GetCollectItem(it.ID)
 	if err != nil || got.Source != "note:missing-note-id" || len(got.NoteLinks) != 1 || got.NoteLinks[0].NoteTitle != "" {
 		t.Fatalf("weak refs on B: %+v err=%v", got, err)
 	}
@@ -293,24 +294,24 @@ func TestCollectWeakReferences(t *testing.T) {
 func TestCollectSnapshotRestoreAndDeviceBackup(t *testing.T) {
 	devA, _, be := newCollectPair(t)
 	ctx := context.Background()
-	it, _, _ := devA.st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: "https://restore.example", Title: "恢复测试条目", Tags: []string{"备份"}})
-	_ = devA.st.SaveCollectSnapshot(it.ID, "<p>快照</p>")
-	_ = devA.st.AddCollectDerivedNote(it.ID, "note-1")
+	it, _, _ := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: "https://restore.example", Title: "恢复测试条目", Tags: []string{"备份"}})
+	_ = devA.st.CollectStore().SaveCollectSnapshot(it.ID, "<p>快照</p>")
+	_ = devA.st.CollectStore().AddCollectDerivedNote(it.ID, "note-1")
 	runSyncs(t, devA)
 
 	snaps, err := devA.eng.ListSnapshots(ctx, store.SyncModCollect)
 	if err != nil || len(snaps) == 0 {
 		t.Fatalf("no collect snapshot: %v", err)
 	}
-	_ = devA.st.DeleteCollectItem(it.ID)
+	_ = devA.st.CollectStore().DeleteCollectItem(it.ID)
 	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModCollect, snaps[0].Key); err != nil {
 		t.Fatal(err)
 	}
-	got, err := devA.st.GetCollectItem(it.ID)
+	got, err := devA.st.CollectStore().GetCollectItem(it.ID)
 	if err != nil || !got.HasSnapshot || len(got.TagIDs) != 1 || len(got.NoteLinks) != 1 {
 		t.Fatalf("snapshot rollback: %+v err=%v", got, err)
 	}
-	if res, _, _ := devA.st.ListCollectItems(store.CollectFilter{Q: "恢复测试"}); len(res) != 1 {
+	if res, _, _ := devA.st.CollectStore().ListCollectItems(modcollect.CollectFilter{Q: "恢复测试"}); len(res) != 1 {
 		t.Fatalf("FTS not rebuilt after restore: %d", len(res))
 	}
 
@@ -319,15 +320,15 @@ func TestCollectSnapshotRestoreAndDeviceBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	devC := newTestDevice(t, be, "Fresh-C", store.SyncModules{Collect: true})
-	devC.eng.Register(adapters.NewCollectAdapter(devC.st))
+	devC.eng.Register(newCollectAdapter(devC.st))
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModCollect}); err != nil {
 		t.Fatal(err)
 	}
-	gotC, err := devC.st.GetCollectItem(it.ID)
+	gotC, err := devC.st.CollectStore().GetCollectItem(it.ID)
 	if err != nil || !gotC.HasSnapshot || len(gotC.TagIDs) != 1 {
 		t.Fatalf("device backup restore: %+v err=%v", gotC, err)
 	}
-	if res, _, _ := devC.st.ListCollectItems(store.CollectFilter{TagName: "备份"}); len(res) != 1 {
+	if res, _, _ := devC.st.CollectStore().ListCollectItems(modcollect.CollectFilter{TagName: "备份"}); len(res) != 1 {
 		t.Fatalf("tag filter after restore: %d", len(res))
 	}
 }
@@ -335,21 +336,21 @@ func TestCollectSnapshotRestoreAndDeviceBackup(t *testing.T) {
 func TestCollectRSSMigrationConverges(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
 	star := func(d *testDevice, guids ...string) {
-		f, err := d.st.CreateRSSFeed(store.RSSFeed{Kind: "rss", URL: "https://blog.example/feed", Title: "Blog"})
+		f, err := d.st.RSSStore().CreateRSSFeed(modrss.RSSFeed{Kind: "rss", URL: "https://blog.example/feed", Title: "Blog"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var arts []store.RSSArticle
+		var arts []modrss.RSSArticle
 		for _, g := range guids {
-			arts = append(arts, store.RSSArticle{GUID: g, URL: "https://blog.example/" + g, Title: "Post " + g, SortAt: time.Now()})
+			arts = append(arts, modrss.RSSArticle{GUID: g, URL: "https://blog.example/" + g, Title: "Post " + g, SortAt: time.Now()})
 		}
-		if _, err := d.st.UpsertRSSArticles(f.ID, arts); err != nil {
+		if _, err := d.st.RSSStore().UpsertRSSArticles(f.ID, arts); err != nil {
 			t.Fatal(err)
 		}
-		list, _ := d.st.ListRSSArticles(store.RSSFilter{FeedID: f.ID})
+		list, _ := d.st.RSSStore().ListRSSArticles(modrss.RSSFilter{FeedID: f.ID})
 		yes := true
 		for _, a := range list {
-			if err := d.st.SetRSSArticleFlags(a.ID, nil, &yes, nil); err != nil {
+			if err := d.st.RSSStore().SetRSSArticleFlags(a.ID, nil, &yes, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -366,7 +367,7 @@ func TestCollectRSSMigrationConverges(t *testing.T) {
 	}
 	runSyncs(t, devA, devB, devA)
 	for _, d := range []*testDevice{devA, devB} {
-		items, _, _ := d.st.ListCollectItems(store.CollectFilter{Source: "rss"})
+		items, _, _ := d.st.CollectStore().ListCollectItems(modcollect.CollectFilter{Source: "rss"})
 		if len(items) != 3 {
 			t.Fatalf("expected 3 deduplicated rss collects, got %d", len(items))
 		}
@@ -379,11 +380,11 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	ctx := context.Background()
 
 	// Device A has the RSS feed and article; Device B does not (cross-module weak reference).
-	f, err := devA.st.CreateRSSFeed(store.RSSFeed{Kind: "rss", URL: "https://blog.example/feed", Title: "Blog"})
+	f, err := devA.st.RSSStore().CreateRSSFeed(modrss.RSSFeed{Kind: "rss", URL: "https://blog.example/feed", Title: "Blog"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := devA.st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+	added, err := devA.st.RSSStore().UpsertRSSArticles(f.ID, []modrss.RSSArticle{
 		{GUID: "excerpt-g1", URL: "https://blog.example/p/excerpt", Title: "深度阅读文章", SortAt: time.Now()},
 	})
 	if err != nil || len(added) != 1 {
@@ -396,7 +397,7 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ex1, _, err := devA.st.CreateCollectItem(in1)
+	ex1, _, err := devA.st.CollectStore().CreateCollectItem(in1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +405,7 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ex2, _, err := devA.st.CreateCollectItem(in2)
+	ex2, _, err := devA.st.CollectStore().CreateCollectItem(in2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,23 +413,23 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	art, _, err := devA.st.CreateCollectItem(artIn)
+	art, _, err := devA.st.CollectStore().CreateCollectItem(artIn)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	runSyncs(t, devA, devB, devA)
 	for _, d := range []*testDevice{devA, devB} {
-		items, _, err := d.st.ListCollectItems(store.CollectFilter{Source: "rss"})
+		items, _, err := d.st.CollectStore().ListCollectItems(modcollect.CollectFilter{Source: "rss"})
 		if err != nil || len(items) != 3 {
 			t.Fatalf("expected 3 rss items (1 article + 2 excerpts), got %d err=%v", len(items), err)
 		}
-		got1, err := d.st.GetCollectItem(ex1.ID)
-		if err != nil || got1.Kind != store.CollectKindText || got1.Content != "第一段划词摘抄" || got1.Source != art.Source {
+		got1, err := d.st.CollectStore().GetCollectItem(ex1.ID)
+		if err != nil || got1.Kind != modcollect.CollectKindText || got1.Content != "第一段划词摘抄" || got1.Source != art.Source {
 			t.Fatalf("ex1 on device: %+v err=%v", got1, err)
 		}
-		got2, err := d.st.GetCollectItem(ex2.ID)
-		if err != nil || got2.Kind != store.CollectKindText || got2.Content != "第二段划词摘抄" {
+		got2, err := d.st.CollectStore().GetCollectItem(ex2.ID)
+		if err != nil || got2.Kind != modcollect.CollectKindText || got2.Content != "第二段划词摘抄" {
 			t.Fatalf("ex2 on device: %+v err=%v", got2, err)
 		}
 		if cs, _ := d.st.ListSyncConflictsFiltered(true, store.SyncModCollect); len(cs) != 0 {
@@ -439,15 +440,15 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 
 	// Offline concurrent edits on excerpt 1 (note on B, tags on A) must merge without conflict.
 	note := "B 补充的读后感"
-	if _, err := devB.st.UpdateCollectItem(ex1.ID, store.CollectItemPatch{Note: &note}); err != nil {
+	if _, err := devB.st.CollectStore().UpdateCollectItem(ex1.ID, modcollect.CollectItemPatch{Note: &note}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.UpdateCollectItem(ex1.ID, store.CollectItemPatch{AddTags: []string{"金句"}}); err != nil {
+	if _, err := devA.st.CollectStore().UpdateCollectItem(ex1.ID, modcollect.CollectItemPatch{AddTags: []string{"金句"}}); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB, devA)
 	for _, d := range []*testDevice{devA, devB} {
-		got, err := d.st.GetCollectItem(ex1.ID)
+		got, err := d.st.CollectStore().GetCollectItem(ex1.ID)
 		if err != nil || got.Note != note || len(got.TagIDs) != 1 {
 			t.Fatalf("merged excerpt: %+v err=%v", got, err)
 		}
@@ -459,11 +460,11 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	if err != nil || len(snaps) == 0 {
 		t.Fatalf("no snapshot: %v", err)
 	}
-	_ = devA.st.DeleteCollectItem(ex2.ID)
+	_ = devA.st.CollectStore().DeleteCollectItem(ex2.ID)
 	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModCollect, snaps[0].Key); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := devA.st.GetCollectItem(ex2.ID); err != nil || got.Content != "第二段划词摘抄" {
+	if got, err := devA.st.CollectStore().GetCollectItem(ex2.ID); err != nil || got.Content != "第二段划词摘抄" {
 		t.Fatalf("restored excerpt: %+v err=%v", got, err)
 	}
 }
@@ -472,22 +473,22 @@ func TestCollectTrashSync(t *testing.T) {
 	devA, devB, be := newCollectPair(t)
 	ctx := context.Background()
 	mk := func(u string) string {
-		it, _, err := devA.st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: u, Title: u, Tags: []string{"t"}})
+		it, _, err := devA.st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: u, Title: u, Tags: []string{"t"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return it.ID
 	}
 	moved, edited := mk("https://a.example/1"), mk("https://a.example/2")
-	_ = devA.st.SaveCollectSnapshot(moved, "<p>正文</p>")
+	_ = devA.st.CollectStore().SaveCollectSnapshot(moved, "<p>正文</p>")
 	runSyncs(t, devA, devB)
-	trashed := func(d *testDevice) map[string]store.CollectItem {
+	trashed := func(d *testDevice) map[string]modcollect.CollectItem {
 		t.Helper()
-		res, _, err := d.st.ListCollectTrash("", "", 0)
+		res, _, err := d.st.CollectStore().ListCollectTrash("", "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := map[string]store.CollectItem{}
+		out := map[string]modcollect.CollectItem{}
 		for _, it := range res {
 			out[it.ID] = it
 		}
@@ -495,10 +496,10 @@ func TestCollectTrashSync(t *testing.T) {
 	}
 
 	// Trash on A reaches B; an offline edit on B is kept inside the bin.
-	_ = devA.st.DeleteCollectItem(moved)
-	_ = devA.st.DeleteCollectItem(edited)
+	_ = devA.st.CollectStore().DeleteCollectItem(moved)
+	_ = devA.st.CollectStore().DeleteCollectItem(edited)
 	note := "B 离线修改"
-	if _, err := devB.st.UpdateCollectItem(edited, store.CollectItemPatch{Note: &note}); err != nil {
+	if _, err := devB.st.CollectStore().UpdateCollectItem(edited, modcollect.CollectItemPatch{Note: &note}); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB, devA)
@@ -511,12 +512,12 @@ func TestCollectTrashSync(t *testing.T) {
 	assertZeroSecondSync(t, devA, devB)
 
 	// The bin survives a module rollback (export → change → restore) and a device backup.
-	ad := adapters.NewCollectAdapter(devA.st)
+	ad := newCollectAdapter(devA.st)
 	records, err := ad.ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = devA.st.RestoreCollectItem(moved)
+	_ = devA.st.CollectStore().RestoreCollectItem(moved)
 	if _, err := ad.RestoreSnapshot(ctx, records, syncer.ApplyOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +529,7 @@ func TestCollectTrashSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	devC := newTestDevice(t, be, "Fresh-C", store.SyncModules{Collect: true})
-	devC.eng.Register(adapters.NewCollectAdapter(devC.st))
+	devC.eng.Register(newCollectAdapter(devC.st))
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModCollect}); err != nil {
 		t.Fatal(err)
 	}
@@ -538,15 +539,15 @@ func TestCollectTrashSync(t *testing.T) {
 	runSyncs(t, devA, devB, devA)
 
 	// Restore on B and purge on A propagate.
-	if err := devB.st.RestoreCollectItem(moved); err != nil {
+	if err := devB.st.CollectStore().RestoreCollectItem(moved); err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.PurgeCollectItem(edited); err != nil {
+	if err := devA.st.CollectStore().PurgeCollectItem(edited); err != nil {
 		t.Fatal(err)
 	}
 	runSyncs(t, devA, devB, devA)
 	for _, d := range []*testDevice{devA, devB} {
-		if it, err := d.st.GetCollectItem(moved); err != nil || !it.HasSnapshot || len(it.TagIDs) != 1 {
+		if it, err := d.st.CollectStore().GetCollectItem(moved); err != nil || !it.HasSnapshot || len(it.TagIDs) != 1 {
 			t.Fatalf("restored item: %+v %v", it, err)
 		}
 		if n := len(trashed(d)); n != 0 {
@@ -558,18 +559,18 @@ func TestCollectTrashSync(t *testing.T) {
 
 func TestCollectImportConvergesOffline(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
-	in := []store.CollectImportItem{
+	in := []modcollect.CollectImportItem{
 		{URL: "https://a.example/1", Title: "一", Tags: []string{"开发"}, CreatedAt: time.Unix(1600000000, 0)},
 		{URL: "https://a.example/2", Title: "二"}, // no date: each device falls back to its own clock
 	}
 	for _, d := range []*testDevice{devA, devB} {
-		if res, err := d.st.ImportCollectItems(in, false); err != nil || res.Imported != 2 {
+		if res, err := d.st.CollectStore().ImportCollectItems(in, false); err != nil || res.Imported != 2 {
 			t.Fatalf("import: %+v %v", res, err)
 		}
 	}
 	runSyncs(t, devA, devB, devA, devB)
 	for _, d := range []*testDevice{devA, devB} {
-		res, _, _ := d.st.ListCollectItems(store.CollectFilter{})
+		res, _, _ := d.st.CollectStore().ListCollectItems(modcollect.CollectFilter{})
 		if len(res) != 2 {
 			t.Fatalf("items after sync: %d", len(res))
 		}

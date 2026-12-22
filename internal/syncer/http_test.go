@@ -11,11 +11,12 @@ import (
 	"sync"
 	"testing"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
 func openSyncTestStore(t *testing.T) (*store.Store, string) {
@@ -42,23 +43,23 @@ type memAdapter struct {
 
 func (a *memAdapter) Module() string { return a.mod }
 
-func (a *memAdapter) record(k, v string) ChangeRecord {
+func (a *memAdapter) record(k, v string) wbsyncer.ChangeRecord {
 	raw, _ := json.Marshal(map[string]string{"v": v})
-	h, _ := CanonicalHash(map[string]string{"v": v})
-	return ChangeRecord{EntityType: "kv", EntityID: k, Hash: h, Payload: raw}
+	h, _ := wbsyncer.CanonicalHash(map[string]string{"v": v})
+	return wbsyncer.ChangeRecord{EntityType: "kv", EntityID: k, Hash: h, Payload: raw}
 }
 
-func (a *memAdapter) ExportAll(context.Context, ExportOpts) ([]ChangeRecord, error) {
+func (a *memAdapter) ExportAll(context.Context, wbsyncer.ExportOpts) ([]wbsyncer.ChangeRecord, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var out []ChangeRecord
+	var out []wbsyncer.ChangeRecord
 	for k, v := range a.data {
 		out = append(out, a.record(k, v))
 	}
 	return out, nil
 }
 
-func (a *memAdapter) ExportEntity(_ context.Context, _, id string, _ ExportOpts) (*ChangeRecord, error) {
+func (a *memAdapter) ExportEntity(_ context.Context, _, id string, _ wbsyncer.ExportOpts) (*wbsyncer.ChangeRecord, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	v, ok := a.data[id]
@@ -69,17 +70,17 @@ func (a *memAdapter) ExportEntity(_ context.Context, _, id string, _ ExportOpts)
 	return &rec, nil
 }
 
-func (a *memAdapter) ApplyRemote(_ context.Context, rec ChangeRecord, _ *store.SyncState, _ ApplyOpts) (ApplyResult, error) {
+func (a *memAdapter) ApplyRemote(_ context.Context, rec wbsyncer.ChangeRecord, _ *store.SyncState, _ wbsyncer.ApplyOpts) (wbsyncer.ApplyResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var body struct{ V string }
 	_ = json.Unmarshal(rec.Payload, &body)
 	a.data[rec.EntityID] = body.V
-	return ApplyResult{Applied: true, NotifyChange: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+	return wbsyncer.ApplyResult{Applied: true, NotifyChange: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 }
 
-func (a *memAdapter) RestoreSnapshot(context.Context, []ChangeRecord, ApplyOpts) (RestoreResult, error) {
-	return RestoreResult{}, nil
+func (a *memAdapter) RestoreSnapshot(context.Context, []wbsyncer.ChangeRecord, wbsyncer.ApplyOpts) (wbsyncer.RestoreResult, error) {
+	return wbsyncer.RestoreResult{}, nil
 }
 
 // The settings UI keeps reading and writing the flagship's typed JSON (all module keys,
@@ -87,7 +88,7 @@ func (a *memAdapter) RestoreSnapshot(context.Context, []ChangeRecord, ApplyOpts)
 func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
 	st, dir := openSyncTestStore(t)
 	eng := New(st, dir)
-	eng.BackendOverride = NewMemoryBackend()
+	eng.BackendOverride = wbsyncer.NewMemoryBackend()
 	eng.KDFMinIters = 1000
 	eng.Register(&memAdapter{mod: store.SyncModNotes, data: map[string]string{"n1": "hello"}})
 
@@ -145,7 +146,7 @@ func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
 		t.Fatalf("run: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodGet, "/sync/status", nil)
-	var status SyncStatus
+	var status wbsyncer.SyncStatus
 	_ = json.Unmarshal(rec.Body.Bytes(), &status)
 	if len(status.Modules) != len(store.AllSyncModules) || status.Modules[0].Module != store.SyncModNotes {
 		t.Fatalf("status must list the full flagship catalog in UI order: %+v", status.Modules)
@@ -159,7 +160,7 @@ func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
 // Remote merges publish the same flagship events as before (status, per-module refresh) and fire
 // the Tailscale reload hook.
 func TestFlagshipNotices(t *testing.T) {
-	be := NewMemoryBackend()
+	be := wbsyncer.NewMemoryBackend()
 	newDevice := func(name string) (*Engine, *memAdapter, *memAdapter) {
 		st, dir := openSyncTestStore(t)
 		cfg, _ := st.GetSyncSettings()

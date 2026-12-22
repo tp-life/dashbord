@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // TailscaleAdapter syncs ONLY portable Tailscale/Headscale control server profiles keyed by
@@ -66,7 +66,7 @@ func (a *TailscaleAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) 
 		if pl.ServerURL == "" {
 			continue
 		}
-		raw, hash := marshalAndHash(pl)
+		raw, hash := syncer.MarshalAndHash(pl)
 		out = append(out, syncer.ChangeRecord{
 			EntityType: "control_profile",
 			EntityID:   p.ID,
@@ -88,7 +88,7 @@ func (a *TailscaleAdapter) ExportEntity(_ context.Context, entityType, entityID 
 	for _, p := range profiles {
 		if p.ID == entityID {
 			pl := profileToPayload(p, opts)
-			raw, hash := marshalAndHash(pl)
+			raw, hash := syncer.MarshalAndHash(pl)
 			return &syncer.ChangeRecord{
 				EntityType: "control_profile",
 				EntityID:   p.ID,
@@ -131,7 +131,7 @@ func (a *TailscaleAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRec
 	var localRaw json.RawMessage
 	var localHash string
 	if localExists {
-		localRaw, localHash = marshalAndHash(profileToPayload(*loc, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials}))
+		localRaw, localHash = syncer.MarshalAndHash(profileToPayload(*loc, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials}))
 	}
 
 	if rec.Deleted {
@@ -267,7 +267,7 @@ func (a *TailscaleAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRec
 		if preserveKey && opts.IncludeCredentials && loc != nil && p.APIKey == "" {
 			mergedExport.APIKey = loc.APIKey
 		}
-		_, mergedHash := marshalAndHash(mergedExport)
+		_, mergedHash := syncer.MarshalAndHash(mergedExport)
 		needsPush := mergedHash != rec.Hash
 		newHash := mergedHash
 		if needsPush {

@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	modnotes "github.com/tp-life/dashbord/modules/notes"
+	"github.com/tp-life/workbench/syncer"
 )
 
 func assertZeroSecondNotesSync(t *testing.T, devs ...*testDevice) {
@@ -31,11 +32,11 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 	devB := newTestDevice(t, be, "dev-B", mods)
 
 	// Weak reference: diagram can even reference a note ID created separately or out-of-order.
-	n, err := devA.st.CreateNote(store.Note{Title: "架构文档", Content: "初稿"})
+	n, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "架构文档", Content: "初稿"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := devA.st.CreateNoteDiagram(store.NoteDiagram{
+	d, err := devA.st.NotesStore().CreateNoteDiagram(modnotes.NoteDiagram{
 		NoteID:     n.ID,
 		Title:      "订单系统架构图",
 		Kind:       "x6",
@@ -48,7 +49,7 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Also test weak reference to a non-existent note ID (simulating out-of-order sync).
-	orphanRef, err := devA.st.CreateNoteDiagram(store.NoteDiagram{
+	orphanRef, err := devA.st.NotesStore().CreateNoteDiagram(modnotes.NoteDiagram{
 		NoteID:     "missing-note-id-weak-ref",
 		Title:      "悬空弱引用图",
 		Kind:       "x6",
@@ -61,14 +62,14 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 
 	syncNotes(t, devA, devB)
 
-	gotB, err := devB.st.GetNoteDiagram(d.ID)
+	gotB, err := devB.st.NotesStore().GetNoteDiagram(d.ID)
 	if err != nil {
 		t.Fatalf("devB missing diagram: %v", err)
 	}
 	if gotB.Title != d.Title || gotB.SceneJSON != d.SceneJSON || gotB.PreviewSVG != d.PreviewSVG || gotB.Width != 120 || gotB.Height != 60 {
 		t.Fatalf("diagram mismatch on devB: got=%+v want=%+v", gotB, d)
 	}
-	if _, err := devB.st.GetNoteDiagram(orphanRef.ID); err != nil {
+	if _, err := devB.st.NotesStore().GetNoteDiagram(orphanRef.ID); err != nil {
 		t.Fatalf("devB should accept weak-ref diagram: %v", err)
 	}
 
@@ -76,11 +77,11 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 	assertZeroSecondNotesSync(t, devA, devB)
 
 	// Device B updates diagram -> syncs back to A
-	_, err = devB.st.UpdateNoteDiagram(store.NoteDiagram{
+	_, err = devB.st.NotesStore().UpdateNoteDiagram(modnotes.NoteDiagram{
 		ID:         d.ID,
 		NoteID:     n.ID,
 		Title:      "订单系统架构图 v2",
-		Kind:       store.DiagramKindExcalidraw, // editing a legacy X6 board converts it
+		Kind:       modnotes.DiagramKindExcalidraw, // editing a legacy X6 board converts it
 		SceneJSON:  `{"type":"excalidraw","version":2,"elements":[{"id":"n1"},{"id":"n2"}]}`,
 		PreviewSVG: `<svg viewBox="0 0 200 80"><rect width="200" height="80"/></svg>`,
 		Width:      200,
@@ -91,21 +92,21 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 	}
 	syncNotes(t, devB, devA)
 
-	gotA, err := devA.st.GetNoteDiagram(d.ID)
+	gotA, err := devA.st.NotesStore().GetNoteDiagram(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotA.Title != "订单系统架构图 v2" || gotA.Width != 200 || gotA.Kind != store.DiagramKindExcalidraw || !strings.Contains(gotA.SceneJSON, "elements") {
+	if gotA.Title != "订单系统架构图 v2" || gotA.Width != 200 || gotA.Kind != modnotes.DiagramKindExcalidraw || !strings.Contains(gotA.SceneJSON, "elements") {
 		t.Fatalf("devA did not receive B update: %+v", gotA)
 	}
 	assertZeroSecondNotesSync(t, devA, devB)
 
 	// Device A purges diagram -> devB deletes it too
-	if err := devA.st.PurgeNoteDiagram(orphanRef.ID); err != nil {
+	if err := devA.st.NotesStore().PurgeNoteDiagram(orphanRef.ID); err != nil {
 		t.Fatal(err)
 	}
 	syncNotes(t, devA, devB)
-	if _, err := devB.st.GetNoteDiagram(orphanRef.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := devB.st.NotesStore().GetNoteDiagram(orphanRef.ID); !errors.Is(err, modnotes.ErrNotFound) {
 		t.Fatalf("expected purged diagram to be deleted on devB, err=%v", err)
 	}
 	assertZeroSecondNotesSync(t, devA, devB)
@@ -117,7 +118,7 @@ func TestNoteDiagramsOfflineConcurrentConflictAndLockedSync(t *testing.T) {
 	devA := newTestDevice(t, be, "dev-A", mods)
 	devB := newTestDevice(t, be, "dev-B", mods)
 
-	d, err := devA.st.CreateNoteDiagram(store.NoteDiagram{
+	d, err := devA.st.NotesStore().CreateNoteDiagram(modnotes.NoteDiagram{
 		NoteID:     "note-1",
 		Title:      "初始图",
 		Kind:       "x6",
@@ -131,7 +132,7 @@ func TestNoteDiagramsOfflineConcurrentConflictAndLockedSync(t *testing.T) {
 	assertZeroSecondNotesSync(t, devA, devB)
 
 	// Both devices modify the same diagram offline (B slightly later)
-	if _, err := devA.st.UpdateNoteDiagram(store.NoteDiagram{
+	if _, err := devA.st.NotesStore().UpdateNoteDiagram(modnotes.NoteDiagram{
 		ID:         d.ID,
 		Title:      "A 的离线修改",
 		SceneJSON:  `{"cells":[{"id":"from-A"}]}`,
@@ -140,7 +141,7 @@ func TestNoteDiagramsOfflineConcurrentConflictAndLockedSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	if _, err := devB.st.UpdateNoteDiagram(store.NoteDiagram{
+	if _, err := devB.st.NotesStore().UpdateNoteDiagram(modnotes.NoteDiagram{
 		ID:         d.ID,
 		Title:      "B 的离线修改",
 		SceneJSON:  `{"cells":[{"id":"from-B"}]}`,
@@ -152,15 +153,15 @@ func TestNoteDiagramsOfflineConcurrentConflictAndLockedSync(t *testing.T) {
 	syncNotes(t, devA, devB, devA)
 
 	// Both devices must converge to the exact same state and record a conflict trail
-	finA, _ := devA.st.GetNoteDiagram(d.ID)
-	finB, _ := devB.st.GetNoteDiagram(d.ID)
+	finA, _ := devA.st.NotesStore().GetNoteDiagram(d.ID)
+	finB, _ := devB.st.NotesStore().GetNoteDiagram(d.ID)
 	if finA.Title != finB.Title || finA.SceneJSON != finB.SceneJSON {
 		t.Fatalf("devices did not converge:\nA=%+v\nB=%+v", finA, finB)
 	}
 	assertZeroSecondNotesSync(t, devA, devB)
 
 	// Sealed (encrypted) diagram syncs ciphertext verbatim without plaintext
-	sealed, err := devA.st.CreateNoteDiagram(store.NoteDiagram{
+	sealed, err := devA.st.NotesStore().CreateNoteDiagram(modnotes.NoteDiagram{
 		NoteID:   "locked-note-1",
 		Kind:     "x6",
 		LockIter: 600000,
@@ -171,7 +172,7 @@ func TestNoteDiagramsOfflineConcurrentConflictAndLockedSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	syncNotes(t, devA, devB)
-	sealedB, err := devB.st.GetNoteDiagram(sealed.ID)
+	sealedB, err := devB.st.NotesStore().GetNoteDiagram(sealed.ID)
 	if err != nil {
 		t.Fatalf("devB missing sealed diagram: %v", err)
 	}
@@ -188,7 +189,7 @@ func TestNoteDiagramsSnapshotAndBackupRoundTrip(t *testing.T) {
 	devA := newTestDevice(t, be, "dev-A", mods)
 	devC := newTestDevice(t, be, "dev-C", mods)
 
-	d1, err := devA.st.CreateNoteDiagram(store.NoteDiagram{
+	d1, err := devA.st.NotesStore().CreateNoteDiagram(modnotes.NoteDiagram{
 		NoteID:     "note-snap",
 		Title:      "快照架构图 v1",
 		Kind:       "x6",
@@ -208,7 +209,7 @@ func TestNoteDiagramsSnapshotAndBackupRoundTrip(t *testing.T) {
 	}
 
 	// Mutate d1 and create an extra diagram d2 after snapshot/backup
-	if _, err := devA.st.UpdateNoteDiagram(store.NoteDiagram{
+	if _, err := devA.st.NotesStore().UpdateNoteDiagram(modnotes.NoteDiagram{
 		ID:         d1.ID,
 		Title:      "快照架构图 v2",
 		SceneJSON:  `{"cells":[{"id":"v2"}]}`,
@@ -216,7 +217,7 @@ func TestNoteDiagramsSnapshotAndBackupRoundTrip(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	d2, err := devA.st.CreateNoteDiagram(store.NoteDiagram{
+	d2, err := devA.st.NotesStore().CreateNoteDiagram(modnotes.NoteDiagram{
 		NoteID:     "note-snap",
 		Title:      "后续新增图",
 		Kind:       "x6",
@@ -237,11 +238,11 @@ func TestNoteDiagramsSnapshotAndBackupRoundTrip(t *testing.T) {
 	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModNotes, oldest.Key); err != nil {
 		t.Fatalf("restore module snapshot: %v", err)
 	}
-	got1, err := devA.st.GetNoteDiagram(d1.ID)
+	got1, err := devA.st.NotesStore().GetNoteDiagram(d1.ID)
 	if err != nil || got1.Title != "快照架构图 v1" {
 		t.Fatalf("snapshot restore mismatch: got=%+v err=%v", got1, err)
 	}
-	if _, err := devA.st.GetNoteDiagram(d2.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := devA.st.NotesStore().GetNoteDiagram(d2.ID); !errors.Is(err, modnotes.ErrNotFound) {
 		t.Fatalf("expected post-snapshot diagram d2 removed, err=%v", err)
 	}
 
@@ -253,7 +254,7 @@ func TestNoteDiagramsSnapshotAndBackupRoundTrip(t *testing.T) {
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, backups[0].Key, []string{store.SyncModNotes}); err != nil {
 		t.Fatalf("restore backup on devC: %v", err)
 	}
-	gotC, err := devC.st.GetNoteDiagram(d1.ID)
+	gotC, err := devC.st.NotesStore().GetNoteDiagram(d1.ID)
 	if err != nil || gotC.Title != "快照架构图 v1" || gotC.Width != 100 {
 		t.Fatalf("backup restore on devC mismatch: got=%+v err=%v", gotC, err)
 	}

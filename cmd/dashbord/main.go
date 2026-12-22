@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,8 +25,6 @@ import (
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
 	"dashbord/internal/core"
-	"dashbord/internal/crypto"
-	"dashbord/internal/datadir"
 	"dashbord/internal/events"
 	"dashbord/internal/extconn"
 	"dashbord/internal/features"
@@ -33,7 +32,6 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/moduledata"
-	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
@@ -61,7 +59,11 @@ import (
 	"github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/dashbord/modules/warnings"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/datadir"
 	wbevents "github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/objstore"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
@@ -115,7 +117,7 @@ func main() {
 
 	// One writer per data directory (docs/plans/desktop-app.md §4.0). Taken before the master key
 	// and the database are touched; released by the kernel when the process exits.
-	dirLock, holder, err := datadir.Acquire(cfg.DataDir, datadir.Holder{PID: os.Getpid(), Addr: cfg.ListenAddr, ConsoleAddr: panelConsoleAddr, Version: version})
+	dirLock, holder, err := datadir.Acquire(cfg.DataDir, config.EffectiveLockFile(), datadir.Holder{PID: os.Getpid(), Addr: cfg.ListenAddr, ConsoleAddr: panelConsoleAddr, Version: version})
 	if errors.Is(err, datadir.ErrLocked) {
 		if holder != nil {
 			log.Printf("%s（数据目录 %s，pid %d，地址 http://%s）", err, cfg.DataDir, holder.PID, holder.Addr)
@@ -146,6 +148,9 @@ func main() {
 			log.Fatalf("init master key from fd %d: %v", *masterKeyFD, err)
 		}
 	} else if cipher, err = crypto.LoadOrCreate(cfg.KeyPath); err != nil {
+		if errors.Is(err, crypto.ErrKeyInKeychain) {
+			log.Fatalf("init master key: 主密钥保存在系统钥匙串中：请通过 Dashbord 桌面端启动，或先在桌面端「设置 › 桌面端」导出回 master.key 文件")
+		}
 		log.Fatalf("init master key: %v", err)
 	}
 	var eventsToken string
@@ -172,8 +177,9 @@ func main() {
 	}
 
 	caps := newCapabilities(cfg)
+	deployRecs := st.DeployRecords()
 	depEngine := &deployer.Engine{
-		Store:        st,
+		Store:        deployRecs,
 		ArtifactsDir: cfg.ArtifactsDir,
 		BuildGuard:   func() error { return caps.Check(features.CapLocalBuild) },
 	}
@@ -184,7 +190,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
 	}
-	localMod.Deployments = st
+	localMod.Deployments = deployRecs
 	featReg := features.New(st, bus)
 	capBroker := broker.New(
 		func(id string) bool {
@@ -200,7 +206,7 @@ func main() {
 	localMod.Start()
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
-	localRunner := cmdkit.NewExecRunner(st.LocalSudoPassword)
+	localRunner := cmdkit.NewExecRunner(st.LocalServicesStore().LocalSudoPassword)
 	proxydInteg := proxyd.New()
 	proxydInteg.Local = localRunner
 	proxydInteg.ConsoleAddr = panelConsoleAddr
@@ -216,7 +222,7 @@ func main() {
 	connectors.SetServiceController(integrations.ServiceController(localMod))
 	connectors.Start()
 
-	deployMod := deploy.NewServer(st, depEngine)
+	deployMod := deploy.NewServer(deployRecs, depEngine)
 	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 	deployMod.AutoInspectMinutes = func() int {
@@ -265,14 +271,14 @@ func main() {
 	}
 	notesMod.AssetSourceBridge = notesAssetSourceBridge{st: st}
 	notesMod.HostLookup = func(hostID string) (string, error) {
-		h, err := st.GetHost(hostID)
+		h, err := st.DeployStore().GetHost(hostID)
 		if err != nil {
 			return "", err
 		}
 		return h.Name, nil
 	}
 	notesMod.HostDial = func(ctx context.Context, hostID string) (notes.RemoteWriter, error) {
-		h, err := st.GetHost(hostID)
+		h, err := st.DeployStore().GetHost(hostID)
 		if err != nil {
 			return nil, err
 		}
@@ -294,13 +300,13 @@ func main() {
 		if lock == nil {
 			return "", errors.New("missing note lock")
 		}
-		return notes.DecryptNoteLock(noteID, &store.NoteLock{
+		return notes.DecryptNoteLock(noteID, &notes.NoteLock{
 			Salt:   lock.Salt,
 			Iter:   lock.Iter,
 			Sealed: lock.Sealed,
 		}, password)
 	}
-	scheduleMod.ExcludedNotesFn = st.ListAIExcludedNoteIDs
+	scheduleMod.ExcludedNotesFn = notesMod.Store().ListAIExcludedNoteIDs
 	scheduleMod.FeatureEnabled = featReg.Enabled
 	rssMod := rss.NewWithStore(st.RSSStore())
 	rssMod.Events = bus
@@ -374,7 +380,7 @@ func main() {
 
 	practiceMod := practice.NewWithStore(st.PracticeStore(), bus, practiceAIAdapter{svc: aiSvc}, practiceNoteSinkAdapter{sink: capBroker.NoteSinkFor("practice")}, cfg.DataDir)
 	practiceMod.CodelabActivityTimestamps = func() []int64 {
-		steps, _ := st.ListCodelabProgress("")
+		steps, _ := st.CodelabStore().ListCodelabProgress("")
 		out := make([]int64, len(steps))
 		for i, p := range steps {
 			out[i] = p.DoneAt
@@ -397,7 +403,7 @@ func main() {
 	githubMod.AI = githubAIAdapter{svc: aiSvc}
 	githubMod.RegisterCapabilities(capBroker.Broker)
 
-	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, st, cfg.DataDir)
+	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, deployRecs, cfg.DataDir)
 	frpMod.LocalRecords = st.LocalServicesStore()
 	frpMod.Bus = bus
 	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
@@ -410,7 +416,7 @@ func main() {
 	marketMod.AI = marketAIAdapter{svc: aiSvc}
 	marketMod.Notes = marketNoteSinkAdapter{sink: capBroker.NoteSinkFor("market")}
 	marketMod.RSSSearch = func(query string, limit int) ([]market.RSSArticleSummary, error) {
-		arts, err := st.ListRSSArticles(store.RSSFilter{Query: query, Limit: limit})
+		arts, err := st.RSSStore().ListRSSArticles(rss.RSSFilter{Query: query, Limit: limit})
 		if err != nil {
 			return nil, err
 		}
@@ -542,27 +548,35 @@ func main() {
 	syncMod.Register(notesAdapter)
 	syncMod.Register(scheduleMod.SyncAdapter())
 	syncMod.Register(projectsMod.SyncAdapter())
-	syncMod.Register(syncadapters.NewRSSAdapter(st))
-	syncMod.Register(syncadapters.NewMarketAdapter(st))
+	syncMod.Register(rssMod.SyncAdapter())
+	syncMod.Register(marketMod.SyncAdapter())
 	syncMod.Register(syncadapters.NewHostsAdapter(st))
 	proxydSync := syncadapters.NewProxydAdapter(st, proxydInteg)
 	syncMod.Register(proxydSync)
 	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
 	syncMod.OnTailscaleSynced = tailscaleInteg.ReloadFromStore
-	syncMod.Register(syncadapters.NewFrpAdapter(st))
+	syncMod.Register(frpMod.SyncAdapter())
 	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
 	syncMod.Register(syncadapters.NewPluginsAdapter(st))
 	syncMod.Register(syncadapters.NewModuleDataAdapter(st))
-	syncMod.Register(syncadapters.NewWarningsAdapter(st))
-	syncMod.Register(syncadapters.NewHotAdapter(st))
-	syncMod.Register(syncadapters.NewPracticeAdapter(st))
-	syncMod.Register(syncadapters.NewCodelabAdapter(st))
-	syncMod.Register(syncadapters.NewDevtoolsAdapter(st))
+	syncMod.Register(warningsMod.SyncAdapter())
+	syncMod.Register(hotMod.SyncAdapter())
+	syncMod.Register(practiceMod.SyncAdapter())
+	syncMod.Register(codelabMod.SyncAdapter())
+	devtoolsAdapter := devtools.NewDevtoolsAdapter(devtoolsMod.Store)
+	devtoolsAdapter.LegacyGitHubRestore = func(payload json.RawMessage) error {
+		var cfg githubmod.GitHubWatchSettings
+		if err := json.Unmarshal(payload, &cfg); err != nil {
+			return err
+		}
+		return githubMod.Store.SyncSaveGitHubWatchSettings(cfg)
+	}
+	syncMod.Register(devtoolsAdapter)
 	syncMod.Register(syncadapters.NewConnectorsAdapter(st).WithDataBridge(extConns))
-	syncMod.Register(syncadapters.NewCollectAdapter(st))
-	syncMod.Register(syncadapters.NewAssetsAdapter(st))
-	syncMod.Register(syncadapters.NewBooksAdapter(st))
-	syncMod.Register(syncadapters.NewGitHubAdapter(st))
+	syncMod.Register(collectMod.SyncAdapter())
+	syncMod.Register(assetsMod.SyncAdapter())
+	syncMod.Register(booksMod.SyncAdapter())
+	syncMod.Register(githubMod.SyncAdapter())
 	syncMod.Start()
 
 	srv := core.New(st,
@@ -879,7 +893,7 @@ func (a marketAIAdapter) Stream(ctx context.Context, req market.LLMRequest, onDe
 
 type marketNoteSinkAdapter struct {
 	sink interface {
-		CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
+		CreateFromMarkdown(parentID, title, md string) (*notes.Note, error)
 	}
 }
 
@@ -951,7 +965,7 @@ func (a hotAIAdapter) Stream(ctx context.Context, req hot.LLMRequest, onDelta fu
 
 type hotNoteSinkAdapter struct {
 	sink interface {
-		CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
+		CreateFromMarkdown(parentID, title, md string) (*notes.Note, error)
 	}
 }
 
@@ -961,7 +975,7 @@ func (a hotNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (any,
 
 type hotTodoSinkAdapter struct {
 	sink interface {
-		CreateTodo(title, desc string) (*store.ScheduleTodo, error)
+		CreateTodo(title, desc string) (*schedule.ScheduleTodo, error)
 	}
 }
 
@@ -1019,7 +1033,7 @@ func (w notesSSHWriter) Close() error { return w.c.Close() }
 type notesAssetSourceBridge struct{ st *store.Store }
 
 func (b notesAssetSourceBridge) GetSource(id string) (*notes.AssetSourceInfo, error) {
-	src, err := b.st.GetAssetSource(id, true)
+	src, err := b.st.AssetsStore().GetAssetSource(id, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1043,7 +1057,7 @@ func (b notesAssetSourceBridge) GetSource(id string) (*notes.AssetSourceInfo, er
 }
 
 func (b notesAssetSourceBridge) ResolveKey(src *notes.AssetSourceInfo, customPrefix, fileName string, now time.Time) (string, error) {
-	raw, err := b.st.GetAssetSource(src.ID, false)
+	raw, err := b.st.AssetsStore().GetAssetSource(src.ID, false)
 	if err != nil {
 		return "", err
 	}
@@ -1063,7 +1077,7 @@ func (b notesAssetSourceBridge) ResolveKey(src *notes.AssetSourceInfo, customPre
 	if expanded != "" {
 		expanded += "/"
 	}
-	key := store.NormalizeAssetObjectKey(expanded + fileName)
+	key := assetsmod.NormalizeAssetObjectKey(expanded + fileName)
 	if !raw.AllowsKey(key) {
 		return "", fmt.Errorf("上传路径 %q 不在素材源「%s」的前缀白名单内，请调整笔记图床路径前缀", key, raw.Name)
 	}
@@ -1071,11 +1085,11 @@ func (b notesAssetSourceBridge) ResolveKey(src *notes.AssetSourceInfo, customPre
 }
 
 func (b notesAssetSourceBridge) RegisterUpload(rec notes.AssetUploadRecord) {
-	metaStatus := store.AssetMetaReady
-	if rec.Kind == store.AssetKindImage && (rec.Width <= 0 || rec.Height <= 0) {
-		metaStatus = store.AssetMetaPending
+	metaStatus := assetsmod.AssetMetaReady
+	if rec.Kind == assetsmod.AssetKindImage && (rec.Width <= 0 || rec.Height <= 0) {
+		metaStatus = assetsmod.AssetMetaPending
 	}
-	_, _, _ = b.st.UpsertAsset(store.Asset{
+	_, _, _ = b.st.AssetsStore().UpsertAsset(assetsmod.Asset{
 		SourceID:    rec.SourceID,
 		ObjectKey:   rec.ObjectKey,
 		Kind:        rec.Kind,
@@ -1086,8 +1100,8 @@ func (b notesAssetSourceBridge) RegisterUpload(rec notes.AssetUploadRecord) {
 		SHA256:      rec.SHA256,
 		Width:       rec.Width,
 		Height:      rec.Height,
-		AspectRatio: store.ClassifyAspectRatio(rec.Width, rec.Height),
-		LicenseType: store.AssetLicenseOwned,
+		AspectRatio: assetsmod.ClassifyAspectRatio(rec.Width, rec.Height),
+		LicenseType: assetsmod.AssetLicenseOwned,
 		Origin:      "notes",
 		MetaStatus:  metaStatus,
 	}, nil)
@@ -1203,7 +1217,7 @@ func (a collectRSSBridgeAdapter) ArticleExcerptCollect(articleID, content string
 }
 func (a collectRSSBridgeAdapter) ClearLater(articleID string) error {
 	no := false
-	return a.st.SetRSSArticleFlags(articleID, nil, nil, &no)
+	return a.st.RSSStore().SetRSSArticleFlags(articleID, nil, nil, &no)
 }
 
 type collectBlobChannelAdapter struct {
@@ -1219,7 +1233,7 @@ func (a collectBlobChannelAdapter) OpenBlobStore(ctx context.Context) (collectmo
 }
 
 type collectSealedBlobStore struct {
-	be  syncer.Backend
+	be  wbsyncer.Backend
 	key []byte
 }
 
@@ -1230,17 +1244,17 @@ func (s collectSealedBlobStore) Head(ctx context.Context, key string) error {
 
 func (s collectSealedBlobStore) Get(ctx context.Context, key string) ([]byte, error) {
 	sealed, err := s.be.Get(ctx, key)
-	if errors.Is(err, syncer.ErrNotFound) {
+	if errors.Is(err, wbsyncer.ErrNotFound) {
 		return nil, collectmod.ErrBlobNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	return syncer.Open(s.key, key, sealed)
+	return wbsyncer.Open(s.key, key, sealed)
 }
 
 func (s collectSealedBlobStore) Put(ctx context.Context, key string, plaintext []byte) error {
-	sealed, err := syncer.Seal(s.key, key, plaintext)
+	sealed, err := wbsyncer.Seal(s.key, key, plaintext)
 	if err != nil {
 		return err
 	}
@@ -1324,7 +1338,7 @@ type assetsCollectItemsAdapter struct {
 }
 
 func (a assetsCollectItemsAdapter) GetCollectItem(id string) (*assetsmod.CollectItemRef, error) {
-	it, err := a.st.GetCollectItem(id)
+	it, err := a.st.CollectStore().GetCollectItem(id)
 	if err != nil {
 		return nil, err
 	}
@@ -1470,7 +1484,7 @@ type codelabProjectSourceAdapter struct {
 }
 
 func (a codelabProjectSourceAdapter) ListProjects() ([]codelab.ProjectRef, error) {
-	ps, err := a.st.ListProjects()
+	ps, err := a.st.ProjectsStore().ListProjects()
 	if err != nil {
 		return nil, err
 	}
@@ -1482,7 +1496,7 @@ func (a codelabProjectSourceAdapter) ListProjects() ([]codelab.ProjectRef, error
 }
 
 func (a codelabProjectSourceAdapter) GetProject(id string) (*codelab.ProjectRef, error) {
-	p, err := a.st.GetProject(id)
+	p, err := a.st.ProjectsStore().GetProject(id)
 	if err != nil {
 		return nil, err
 	}
@@ -1531,7 +1545,7 @@ type booksCollectItemsAdapter struct {
 }
 
 func (a booksCollectItemsAdapter) GetCollectItem(id string) (*booksmod.CollectItemRef, error) {
-	it, err := a.st.GetCollectItem(id)
+	it, err := a.st.CollectStore().GetCollectItem(id)
 	if err != nil {
 		return nil, err
 	}
@@ -1599,7 +1613,7 @@ func (a booksBlobChannelAdapter) BooksChannelHint() string {
 }
 
 type booksSealedBlobStore struct {
-	be  syncer.Backend
+	be  wbsyncer.Backend
 	key []byte
 	st  *store.Store
 }
@@ -1611,17 +1625,17 @@ func (s booksSealedBlobStore) Head(ctx context.Context, key string) error {
 
 func (s booksSealedBlobStore) Get(ctx context.Context, key string) ([]byte, error) {
 	sealed, err := s.be.Get(ctx, key)
-	if errors.Is(err, syncer.ErrNotFound) {
+	if errors.Is(err, wbsyncer.ErrNotFound) {
 		return nil, booksmod.ErrBlobNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	return syncer.Open(s.key, key, sealed)
+	return wbsyncer.Open(s.key, key, sealed)
 }
 
 func (s booksSealedBlobStore) Put(ctx context.Context, key string, plaintext []byte) error {
-	sealed, err := syncer.Seal(s.key, key, plaintext)
+	sealed, err := wbsyncer.Seal(s.key, key, plaintext)
 	if err != nil {
 		return err
 	}
@@ -1649,7 +1663,7 @@ func (s booksSealedBlobStore) Usage(ctx context.Context) (int64, int64) {
 	if err != nil {
 		return 0, 0
 	}
-	rep, err := syncer.ComputeUsage(ctx, s.be, cfg.QuotaMB)
+	rep, err := wbsyncer.ComputeUsage(ctx, s.be, cfg.QuotaMB)
 	if err != nil {
 		return 0, 0
 	}
@@ -1720,7 +1734,7 @@ type rssCollectItemsAdapter struct {
 }
 
 func (a rssCollectItemsAdapter) GetCollectItem(id string) (*rss.CollectItemRef, error) {
-	it, err := a.st.GetCollectItem(id)
+	it, err := a.st.CollectStore().GetCollectItem(id)
 	if err != nil {
 		return nil, err
 	}

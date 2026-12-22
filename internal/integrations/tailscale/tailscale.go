@@ -609,7 +609,7 @@ func (t *Integration) collectUncached(ctx context.Context, cfg connector.Config)
 	}
 	sortPeers(out.Peers)
 	if t.st != nil {
-		if hosts, err := t.st.ListHosts(); err == nil {
+		if hosts, err := t.st.DeployStore().ListHosts(); err == nil {
 			linkHosts(hosts, out.Self, out.Peers)
 		}
 	}

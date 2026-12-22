@@ -6,11 +6,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"dashbord/internal/crypto"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
-	"dashbord/internal/syncer/synctest"
+
+	"github.com/tp-life/workbench/crypto"
+	wbsyncer "github.com/tp-life/workbench/syncer"
+	"github.com/tp-life/workbench/synctest"
 )
 
 func openModuleRecordsTestStore(t *testing.T, name string) *store.Store {
@@ -35,11 +36,10 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 	adB := adapters.NewModuleDataAdapter(stB)
 
 	// 1. Run exported multi-device sync compliance suite (natural key UUIDv5, 0-byte anti-loop, update, delete, snapshot restore).
-	synctest.VerifyAdapter(t, synctest.Harness{
-		DeviceAAdapter: adA,
-		DeviceAStore:   stA,
-		DeviceBAdapter: adB,
-		DeviceBStore:   stB,
+	synctest.VerifySyncAdapter(t, synctest.SyncHarness{
+		DeviceA:       adA,
+		DeviceB:       adB,
+		DeviceBOutbox: stB.SyncTables,
 		SeedDeviceA: func(t *testing.T) (string, string) {
 			_, err := stA.PutModuleRecord(store.ModuleRecordInput{
 				ModuleID:   "reading-tracker",
@@ -80,8 +80,8 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 	st2 := openModuleRecordsTestStore(t, "peer2")
 	a1 := adapters.NewModuleDataAdapter(st1)
 	a2 := adapters.NewModuleDataAdapter(st2)
-	clock1 := syncer.NewClock("peer-1")
-	clock2 := syncer.NewClock("peer-2")
+	clock1 := wbsyncer.NewClock("peer-1")
+	clock2 := wbsyncer.NewClock("peer-2")
 
 	entityID := store.ModuleRecordSyncID("habit-app", "habits", "daily-run")
 	_, err := st1.PutModuleRecord(store.ModuleRecordInput{
@@ -93,7 +93,7 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseExp, err := a1.ExportEntity(ctx, "record", entityID, syncer.ExportOpts{DeviceID: "peer-1"})
+	baseExp, err := a1.ExportEntity(ctx, "record", entityID, wbsyncer.ExportOpts{DeviceID: "peer-1"})
 	if err != nil || baseExp == nil {
 		t.Fatalf("base ExportEntity: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 	baseWire.HLC = baseHLC
 	baseWire.DeviceID = "peer-1"
 
-	resInit, err := a2.ApplyRemote(ctx, baseWire, nil, syncer.ApplyOpts{LocalDeviceID: "peer-2", Clock: clock2})
+	resInit, err := a2.ApplyRemote(ctx, baseWire, nil, wbsyncer.ApplyOpts{LocalDeviceID: "peer-2", Clock: clock2})
 	if err != nil || !resInit.Applied {
 		t.Fatalf("peer2 initial apply: %+v %v", resInit, err)
 	}
@@ -141,7 +141,7 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 	}
 
 	// Peer 1 exports its edit and Peer 2 merges it while Peer 2 is LocalDirty!
-	exp1, err := a1.ExportEntity(ctx, "record", entityID, syncer.ExportOpts{DeviceID: "peer-1"})
+	exp1, err := a1.ExportEntity(ctx, "record", entityID, wbsyncer.ExportOpts{DeviceID: "peer-1"})
 	if err != nil || exp1 == nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 	if err != nil || curBase2 == nil {
 		t.Fatalf("GetSyncState peer2: %v", err)
 	}
-	mergeRes, err := a2.ApplyRemote(ctx, wire1, curBase2, syncer.ApplyOpts{LocalDeviceID: "peer-2", Clock: clock2})
+	mergeRes, err := a2.ApplyRemote(ctx, wire1, curBase2, wbsyncer.ApplyOpts{LocalDeviceID: "peer-2", Clock: clock2})
 	if err != nil || !mergeRes.Applied {
 		t.Fatalf("ApplyRemote merge failed: %+v %v", mergeRes, err)
 	}
@@ -176,7 +176,7 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 
 	// 3. Verify RestoreSnapshot prunes post-snapshot synced records while preserving local_only records,
 	//    and SyncUpsertModuleRecord clears secrets when remote unredacted record has empty secrets.
-	snapRecords, err := a2.ExportAll(ctx, syncer.ExportOpts{DeviceID: "peer-2", IncludeCredentials: true})
+	snapRecords, err := a2.ExportAll(ctx, wbsyncer.ExportOpts{DeviceID: "peer-2", IncludeCredentials: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestModuleDataAdapterComplianceAndFieldLevelHLCMerge(t *testing.T) {
 		Data:       json.RawMessage(`{"cached":true}`),
 		LocalOnly:  true,
 	}, false)
-	if _, err := a2.RestoreSnapshot(ctx, snapRecords, syncer.ApplyOpts{LocalDeviceID: "peer-2", IncludeCredentials: true}); err != nil {
+	if _, err := a2.RestoreSnapshot(ctx, snapRecords, wbsyncer.ApplyOpts{LocalDeviceID: "peer-2", IncludeCredentials: true}); err != nil {
 		t.Fatalf("RestoreSnapshot: %v", err)
 	}
 	if _, err := st2.GetModuleRecord("habit-app", "habits", "post-snap-extra", false); err == nil {

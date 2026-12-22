@@ -5,9 +5,9 @@ import (
 	"errors"
 	moddeploy "github.com/tp-life/dashbord/modules/deploy"
 
-	"dashbord/internal/module"
-	"dashbord/internal/store"
+	"github.com/tp-life/workbench/module"
 	modmarket "github.com/tp-life/dashbord/modules/market"
+	modprojects "github.com/tp-life/dashbord/modules/projects"
 	modschedule "github.com/tp-life/dashbord/modules/schedule"
 )
 
@@ -61,7 +61,7 @@ func (b *Broker) TodoSinkFor(callerID string) *TodoSinkAdapter {
 	return &TodoSinkAdapter{Broker: b, CallerID: callerID}
 }
 
-func (a *TodoSinkAdapter) CreateTodo(title, desc string) (*store.ScheduleTodo, error) {
+func (a *TodoSinkAdapter) CreateTodo(title, desc string) (*modschedule.ScheduleTodo, error) {
 	if a == nil || a.Broker == nil {
 		return nil, module.ErrModuleDisabled
 	}
@@ -77,30 +77,7 @@ func (a *TodoSinkAdapter) CreateTodo(title, desc string) (*store.ScheduleTodo, e
 	if err != nil {
 		return nil, err
 	}
-	if t, ok := res.(*modschedule.ScheduleTodo); ok && t != nil {
-		return &store.ScheduleTodo{
-			ID:            t.ID,
-			ListID:        t.ListID,
-			Title:         t.Title,
-			Description:   t.Description,
-			Done:          t.Done,
-			DoneAt:        t.DoneAt,
-			Priority:      t.Priority,
-			Tags:          t.Tags,
-			DueAt:         t.DueAt,
-			AllDay:        t.AllDay,
-			RemindMinutes: t.RemindMinutes,
-			Repeat:        t.Repeat,
-			RepeatUntil:   t.RepeatUntil,
-			NoteID:        t.NoteID,
-			ProjectID:     t.ProjectID,
-			GoalID:        t.GoalID,
-			SortOrder:     t.SortOrder,
-			CreatedAt:     t.CreatedAt,
-			UpdatedAt:     t.UpdatedAt,
-		}, nil
-	}
-	t, _ := res.(*store.ScheduleTodo)
+	t, _ := res.(*modschedule.ScheduleTodo)
 	return t, nil
 }
 
@@ -116,7 +93,7 @@ func (b *Broker) ProjectTaskSinkFor(callerID string) *ProjectTaskSinkAdapter {
 	return &ProjectTaskSinkAdapter{Broker: b, CallerID: callerID}
 }
 
-func (a *ProjectTaskSinkAdapter) CreateProjectTask(in store.Task) (*store.Task, error) {
+func (a *ProjectTaskSinkAdapter) CreateProjectTask(in modprojects.Task) (*modprojects.Task, error) {
 	if a == nil || a.Broker == nil {
 		return nil, module.ErrModuleDisabled
 	}
@@ -124,7 +101,7 @@ func (a *ProjectTaskSinkAdapter) CreateProjectTask(in store.Task) (*store.Task, 
 	if err != nil {
 		return nil, err
 	}
-	t, _ := res.(*store.Task)
+	t, _ := res.(*modprojects.Task)
 	return t, nil
 }
 

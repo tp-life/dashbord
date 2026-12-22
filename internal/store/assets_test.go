@@ -3,16 +3,16 @@ package store_test
 import (
 	"testing"
 
-	"dashbord/internal/store"
+	modassets "github.com/tp-life/dashbord/modules/assets"
 )
 
 func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	st := openTestStore(t)
 
 	// 1. Sources & prefix whitelist
-	src, err := st.CreateAssetSource(store.AssetSource{
+	src, err := st.AssetsStore().CreateAssetSource(modassets.AssetSource{
 		Name:            "R2 素材桶",
-		Kind:            store.AssetSourceS3,
+		Kind:            modassets.AssetSourceS3,
 		Provider:        "r2",
 		Endpoint:        "https://acc.r2.cloudflarestorage.com",
 		Region:          "auto",
@@ -31,12 +31,12 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	if !src.AllowsKey("assets/2026/a.png") || !src.AllowsKey("videos/clip.mp4") || src.AllowsKey("other/secret.png") {
 		t.Fatalf("prefix whitelist check failed for %+v", src.AllowedPrefixes)
 	}
-	dec, err := st.GetAssetSource(src.ID, true)
+	dec, err := st.AssetsStore().GetAssetSource(src.ID, true)
 	if err != nil || dec.SecretKey != "sk-secret-1" {
 		t.Fatalf("decrypt secret failed: %q %v", dec.SecretKey, err)
 	}
 	// Updating with empty secret preserves existing secret.
-	if _, err := st.UpdateAssetSource(src.ID, store.AssetSource{
+	if _, err := st.AssetsStore().UpdateAssetSource(src.ID, modassets.AssetSource{
 		Name:            "R2 素材桶 v2",
 		Provider:        "r2",
 		Endpoint:        dec.Endpoint,
@@ -47,37 +47,37 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	dec, _ = st.GetAssetSource(src.ID, true)
+	dec, _ = st.AssetsStore().GetAssetSource(src.ID, true)
 	if dec.SecretKey != "sk-secret-1" {
 		t.Fatalf("expected preserved secret, got %q", dec.SecretKey)
 	}
 
 	// 2. Tag groups & deterministic tags
-	grp, err := st.CreateAssetTagGroup("情绪", "#f59e0b", 0)
+	grp, err := st.AssetsStore().CreateAssetTagGroup("情绪", "#f59e0b", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t1, err := st.CreateAssetTag("赛博朋克", grp.ID, "#8b5cf6", 0)
+	t1, err := st.AssetsStore().CreateAssetTag("赛博朋克", grp.ID, "#8b5cf6", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t2, err := st.CreateAssetTag("  赛博朋克 ", grp.ID, "", 0)
+	t2, err := st.AssetsStore().CreateAssetTag("  赛博朋克 ", grp.ID, "", 0)
 	if err != nil || t1.ID != t2.ID {
 		t.Fatalf("expected deterministic tag ID, got %s vs %s (%v)", t1.ID, t2.ID, err)
 	}
 
 	// 3. Upsert assets (deterministic UUIDv5)
-	a1, created, err := st.UpsertAsset(store.Asset{
+	a1, created, err := st.AssetsStore().UpsertAsset(modassets.Asset{
 		SourceID:      src.ID,
 		ObjectKey:     "videos/night_drone.mp4",
-		Kind:          store.AssetKindVideo,
+		Kind:          modassets.AssetKindVideo,
 		SizeBytes:     50 << 20,
 		Width:         1920,
 		Height:        1080,
 		DurationMs:    18500,
 		FPS:           60,
 		DominantColor: "#112233",
-		LicenseType:   store.AssetLicenseCC0,
+		LicenseType:   modassets.AssetLicenseCC0,
 		Note:          "雨夜航拍城市转场",
 		Favorite:      true,
 	}, []string{t1.ID})
@@ -88,7 +88,7 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 		t.Fatalf("aspect ratio = %q, want 16:9", a1.AspectRatio)
 	}
 	// Re-scanning same object returns created=false and preserves tags & user title.
-	a1Again, created2, err := st.UpsertAsset(store.Asset{
+	a1Again, created2, err := st.AssetsStore().UpsertAsset(modassets.Asset{
 		SourceID:  src.ID,
 		ObjectKey: "videos/night_drone.mp4",
 		SizeBytes: 50 << 20,
@@ -99,7 +99,7 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	}
 
 	// 4. Timecode markers & FTS search
-	mk, err := st.CreateAssetMarker(store.AssetMarker{
+	mk, err := st.AssetsStore().CreateAssetMarker(modassets.AssetMarker{
 		AssetID: a1.ID,
 		StartMs: 4200,
 		EndMs:   8500,
@@ -109,42 +109,42 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	if err != nil || mk.ID == "" {
 		t.Fatalf("create marker: %v", err)
 	}
-	found, total, err := st.ListAssets(store.AssetQuery{Q: "副歌切换", TagIDs: []string{t1.ID}, AspectRatio: "16:9"})
+	found, total, err := st.AssetsStore().ListAssets(modassets.AssetQuery{Q: "副歌切换", TagIDs: []string{t1.ID}, AspectRatio: "16:9"})
 	if err != nil || total != 1 || len(found) != 1 || found[0].ID != a1.ID {
 		t.Fatalf("search by marker + tag + aspect failed: total=%d len=%d err=%v", total, len(found), err)
 	}
 
 	// 5. Collections
-	coll, err := st.CreateAssetCollection(store.AssetCollection{Name: "12月AI测评素材包"})
+	coll, err := st.AssetsStore().CreateAssetCollection(modassets.AssetCollection{Name: "12月AI测评素材包"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddAssetsToCollection(coll.ID, []string{a1.ID}); err != nil {
+	if err := st.AssetsStore().AddAssetsToCollection(coll.ID, []string{a1.ID}); err != nil {
 		t.Fatal(err)
 	}
-	inColl, totalC, err := st.ListAssets(store.AssetQuery{CollectionID: coll.ID})
+	inColl, totalC, err := st.AssetsStore().ListAssets(modassets.AssetQuery{CollectionID: coll.ID})
 	if err != nil || totalC != 1 || len(inColl) != 1 {
 		t.Fatalf("list by collection: total=%d err=%v", totalC, err)
 	}
 
 	// 6. Trash & restore
-	if err := st.TrashAsset(a1.ID); err != nil {
+	if err := st.AssetsStore().TrashAsset(a1.ID); err != nil {
 		t.Fatal(err)
 	}
-	counts, _ := st.GetAssetCounts()
+	counts, _ := st.AssetsStore().GetAssetCounts()
 	if counts.All != 0 || counts.Trashed != 1 {
 		t.Fatalf("unexpected counts after trash: %+v", counts)
 	}
-	if err := st.RestoreAsset(a1.ID); err != nil {
+	if err := st.AssetsStore().RestoreAsset(a1.ID); err != nil {
 		t.Fatal(err)
 	}
-	counts, _ = st.GetAssetCounts()
-	if counts.All != 1 || counts.ByKind[store.AssetKindVideo] != 1 {
+	counts, _ = st.AssetsStore().GetAssetCounts()
+	if counts.All != 1 || counts.ByKind[modassets.AssetKindVideo] != 1 {
 		t.Fatalf("unexpected counts after restore: %+v", counts)
 	}
 
 	// 7. Media cache (cache.db)
-	if err := st.UpsertAssetMediaCache(store.AssetMediaCache{
+	if err := st.AssetsStore().UpsertAssetMediaCache(modassets.AssetMediaCache{
 		AssetID:      a1.ID,
 		Fingerprint:  "etag-new",
 		ThumbRel:     "thumbs/a1.webp",
@@ -154,31 +154,31 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hydrated, err := st.GetAsset(a1.ID)
+	hydrated, err := st.AssetsStore().GetAsset(a1.ID)
 	if err != nil || !hydrated.HasThumb || !hydrated.HasSprite || !hydrated.HasWaveform {
 		t.Fatalf("expected cache flags hydrated: %+v err=%v", hydrated, err)
 	}
 
 	// 8. Rating filters (exact rating=0..5 and min_rating)
-	a2, _, err := st.UpsertAsset(store.Asset{
+	a2, _, err := st.AssetsStore().UpsertAsset(modassets.Asset{
 		SourceID:  src.ID,
 		ObjectKey: "assets/rated5.png",
-		Kind:      store.AssetKindImage,
+		Kind:      modassets.AssetKindImage,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r3, r5 := 3, 5
-	if _, err := st.UpdateAsset(a1.ID, store.AssetPatch{Rating: &r3}); err != nil {
+	if _, err := st.AssetsStore().UpdateAsset(a1.ID, modassets.AssetPatch{Rating: &r3}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpdateAsset(a2.ID, store.AssetPatch{Rating: &r5}); err != nil {
+	if _, err := st.AssetsStore().UpdateAsset(a2.ID, modassets.AssetPatch{Rating: &r5}); err != nil {
 		t.Fatal(err)
 	}
-	a3, _, err := st.UpsertAsset(store.Asset{
+	a3, _, err := st.AssetsStore().UpsertAsset(modassets.Asset{
 		SourceID:  src.ID,
 		ObjectKey: "assets/unrated.png",
-		Kind:      store.AssetKindImage,
+		Kind:      modassets.AssetKindImage,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -186,15 +186,15 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	_ = a3
 
 	r0 := 0
-	unrated, tot0, err := st.ListAssets(store.AssetQuery{Rating: &r0})
+	unrated, tot0, err := st.AssetsStore().ListAssets(modassets.AssetQuery{Rating: &r0})
 	if err != nil || tot0 != 1 || len(unrated) != 1 || unrated[0].ID != a3.ID {
 		t.Fatalf("exact rating=0 failed: total=%d len=%d err=%v", tot0, len(unrated), err)
 	}
-	only5, tot5, err := st.ListAssets(store.AssetQuery{Rating: &r5})
+	only5, tot5, err := st.AssetsStore().ListAssets(modassets.AssetQuery{Rating: &r5})
 	if err != nil || tot5 != 1 || len(only5) != 1 || only5[0].ID != a2.ID {
 		t.Fatalf("exact rating=5 failed: total=%d len=%d err=%v", tot5, len(only5), err)
 	}
-	atLeast3, totMin3, err := st.ListAssets(store.AssetQuery{MinRating: 3})
+	atLeast3, totMin3, err := st.AssetsStore().ListAssets(modassets.AssetQuery{MinRating: 3})
 	if err != nil || totMin3 != 2 || len(atLeast3) != 2 {
 		t.Fatalf("min_rating=3 failed: total=%d len=%d err=%v", totMin3, len(atLeast3), err)
 	}

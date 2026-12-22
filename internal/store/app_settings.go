@@ -83,3 +83,11 @@ func (s *Store) SaveLocalFeatures(overrides map[string]bool) error {
 	}
 	return s.SaveAppSettingJSON(FeaturesLocalKey, overrides)
 }
+
+func (s *Store) getEncryptedSetting(key string, dest any) (bool, error) {
+	return s.GetAppSettingJSON(key, dest)
+}
+
+func (s *Store) saveEncryptedSetting(key string, v any) error {
+	return s.SaveAppSettingJSON(key, v)
+}

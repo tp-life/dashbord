@@ -5,7 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"dashbord/internal/crypto"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	"github.com/tp-life/workbench/crypto"
 )
 
 func TestResolveHostExtensionVisibility(t *testing.T) {
@@ -108,18 +109,19 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	}
 
 	// Host components persistence
-	h, err := st.CreateHost(HostInput{Name: "srv", Host: "10.0.0.2", Port: 22, Username: "root", AuthType: "password", Password: "p"})
+	ds := st.DeployStore()
+	h, err := ds.CreateHost(hostmodel.HostInput{Name: "srv", Host: "10.0.0.2", Port: 22, Username: "root", AuthType: "password", Password: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantComps := HostComponents{
-		Headscale: ComponentStatus{Installed: true, Running: true, Managed: true, Version: "0.23.0", Summary: "https://hs.local"},
-		Frps:      ComponentStatus{Installed: true, Running: false, Managed: true, Summary: ":7000"},
+	wantComps := hostmodel.HostComponents{
+		Headscale: hostmodel.ComponentStatus{Installed: true, Running: true, Managed: true, Version: "0.23.0", Summary: "https://hs.local"},
+		Frps:      hostmodel.ComponentStatus{Installed: true, Running: false, Managed: true, Summary: ":7000"},
 	}
-	if err := st.SetHostComponents(h.ID, wantComps); err != nil {
+	if err := ds.SetHostComponents(h.ID, wantComps); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := st.GetHost(h.ID)
+	reloaded, err := ds.GetHost(h.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	}
 
 	// InitScript pinning + exec_mode + sort_order
-	sc, err := st.SaveInitScript(InitScript{
+	sc, err := ds.SaveInitScript(hostmodel.InitScript{
 		Name:             "查看磁盘",
 		Description:      "df -h",
 		Script:           "df -h",
@@ -143,7 +145,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 		t.Fatalf("unexpected saved init script quick fields: %+v", sc)
 	}
 	order := 1
-	updatedSc, err := st.UpdateInitScriptQuickMeta(sc.ID, false, "task", &order)
+	updatedSc, err := ds.UpdateInitScriptQuickMeta(sc.ID, false, "task", &order)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,23 +12,9 @@ import (
 	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
-// The sync engine lives in pkg/workbench/syncer. This file adapts it to flagship Dashbord: the
-// typed SyncSettings JSON the settings UI uses, the module catalog, flagship events, and the
-// legacy /api/sync/proxyd/* routes.
-
-// ErrProxydPreviewStale indicates the candidate proxyd YAML changed between preview and apply.
-var ErrProxydPreviewStale = wbsyncer.ErrPendingPreviewStale
-
-type (
-	ConflictView = wbsyncer.ConflictView
-	ModuleMeta   = wbsyncer.ModuleMeta
-	Notice       = wbsyncer.Notice
-)
-
-// ComputeUsage summarizes remote bucket usage against quotaMB.
-func ComputeUsage(ctx context.Context, be Backend, quotaMB int) (UsageReport, error) {
-	return wbsyncer.ComputeUsage(ctx, be, quotaMB)
-}
+// The sync engine lives in github.com/tp-life/workbench/syncer. This file adapts it to flagship
+// Dashbord: the typed SyncSettings JSON the settings UI uses, the module catalog, flagship events,
+// and the legacy /api/sync/proxyd/* routes.
 
 // Engine is the kernel sync engine plus flagship hooks.
 type Engine struct {
@@ -42,7 +28,7 @@ type Engine struct {
 }
 
 // flagshipModules lists the sync modules in UI order with their catalog metadata.
-var flagshipModules = map[string]ModuleMeta{
+var flagshipModules = map[string]wbsyncer.ModuleMeta{
 	store.SyncModNotes:       {Title: "笔记", DefaultEnabled: true},
 	store.SyncModSchedule:    {Title: "日程与待办", DefaultEnabled: true},
 	store.SyncModProjects:    {Title: "项目与计划", DefaultEnabled: true},
@@ -86,11 +72,11 @@ func (e *Engine) Mount(r chi.Router) {
 }
 
 // BlobChannel opens the encrypted sync bucket for collect file bodies (blobs/collect/<sha256>).
-func (e *Engine) BlobChannel(ctx context.Context) (Backend, []byte, error) {
+func (e *Engine) BlobChannel(ctx context.Context) (wbsyncer.Backend, []byte, error) {
 	return e.ModuleBlobChannel(ctx, store.SyncModCollect)
 }
 
-func (e *Engine) notify(n Notice) {
+func (e *Engine) notify(n wbsyncer.Notice) {
 	if n.Kind == wbsyncer.NoticeModuleChanged && n.Module == store.SyncModTailscale && e.OnTailscaleSynced != nil {
 		e.OnTailscaleSynced()
 	}

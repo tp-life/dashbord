@@ -12,16 +12,16 @@ import (
 	"time"
 
 	"dashbord/internal/core"
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/dashbord/modules/deploy/deployer"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/dashbord/modules/deploy"
 	"github.com/tp-life/dashbord/modules/market"
 	"github.com/tp-life/dashbord/modules/rss"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 	"dashbord/internal/syncer/adapters"
 	"dashbord/internal/workspace"
 
@@ -224,12 +224,13 @@ func TestModulesStartStopRestartable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WorkbenchStore: %v", err)
 	}
+	recs := st.DeployRecords()
 	lifecycles := []module.Lifecycle{
 		rss.NewWithStore(st.RSSStore()),
 		market.NewWithStore(st.MarketStore(), nil),
 		schedule.New(wb, nil, nil),
 		projects.NewWithStore(st.ProjectsStore()),
-		deploy.NewServer(st, &deployer.Engine{Store: st}),
+		deploy.NewServer(recs, &deployer.Engine{Store: recs}),
 	}
 	for _, lc := range lifecycles {
 		lc.Start()

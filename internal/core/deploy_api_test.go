@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"dashbord/internal/core"
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/store"
 	"github.com/tp-life/dashbord/modules/deploy"
 	"github.com/tp-life/dashbord/modules/deploy/deployer"
@@ -31,8 +31,9 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	}
 	defer st.Close()
 
-	eng := &deployer.Engine{Store: st, ArtifactsDir: filepath.Join(dir, "artifacts")}
-	router := core.New(st, deploy.NewServer(st, eng)).Router()
+	recs := st.DeployRecords()
+	eng := &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")}
+	router := core.New(st, deploy.NewServer(recs, eng)).Router()
 
 	doReq := func(method, target, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -248,7 +249,8 @@ func TestHostHeaderGuardBlocksDNSRebinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	srv := core.New(st, deploy.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: filepath.Join(dir, "artifacts")}))
+	recs := st.DeployRecords()
+	srv := core.New(st, deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")}))
 	srv.AllowedHosts = []string{"dash.internal"}
 	router := srv.Router()
 
@@ -289,9 +291,10 @@ func TestUploadArtifactFileBeforeFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	router := core.New(st, deploy.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: filepath.Join(dir, "artifacts")})).Router()
+	recs := st.DeployRecords()
+	router := core.New(st, deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")})).Router()
 
-	proj, err := st.CreateProject(projects.Project{Name: "Uploader", ServiceType: "binary"})
+	proj, err := st.ProjectsStore().CreateProject(projects.Project{Name: "Uploader", ServiceType: "binary"})
 	if err != nil {
 		t.Fatal(err)
 	}

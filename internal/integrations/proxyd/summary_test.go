@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"dashbord/internal/connector"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 )
 
 func TestSummary(t *testing.T) {

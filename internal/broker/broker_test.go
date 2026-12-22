@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 )
 
 func TestFourGateSecurityAndCycleGuard(t *testing.T) {

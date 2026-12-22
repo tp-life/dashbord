@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/store"
 )
 
@@ -81,19 +81,20 @@ func TestMigrateScheduleV25PreservesLegacyData(t *testing.T) {
 	}
 	defer st.Close()
 
-	l, err := st.GetTodoList("list-1")
+	sched := st.ScheduleStore()
+	l, err := sched.GetTodoList("list-1")
 	if err != nil || l.Name != "工作清单" {
 		t.Fatalf("migrated todo_list lost: %+v (err=%v)", l, err)
 	}
-	g, err := st.GetGoal("goal-1")
+	g, err := sched.GetGoal("goal-1")
 	if err != nil || g.Title != "架构升级" {
 		t.Fatalf("migrated goal lost: %+v (err=%v)", g, err)
 	}
-	pl, err := st.GetDailyPlan("plan-1")
+	pl, err := sched.GetDailyPlan("plan-1")
 	if err != nil || pl.Summary != "聚焦发布" {
 		t.Fatalf("migrated daily_plan lost: %+v (err=%v)", pl, err)
 	}
-	nd, err := st.GetNoteDigest("note-1")
+	nd, err := sched.GetNoteDigest("note-1")
 	if err != nil || nd.Summary != "摘要内容" {
 		t.Fatalf("migrated note_digest lost: %+v (err=%v)", nd, err)
 	}

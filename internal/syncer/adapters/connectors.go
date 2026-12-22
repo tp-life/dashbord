@@ -7,7 +7,7 @@ import (
 	"regexp"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 )
 
 /*
@@ -212,14 +212,14 @@ func (a *ConnectorsAdapter) fieldHLCs(id string, p connPayload) map[string]strin
 
 func (a *ConnectorsAdapter) export(c store.DynamicConnector, includeCredentials bool) syncer.ChangeRecord {
 	pl := connPayloadOf(c, includeCredentials)
-	raw, h := marshalAndHash(pl)
+	raw, h := syncer.MarshalAndHash(pl)
 	id := store.DynamicConnectorSyncID(c.ID)
 	return syncer.ChangeRecord{EntityType: "connector", EntityID: id, Hash: h, Payload: raw, FieldHLCs: a.fieldHLCs(id, pl)}
 }
 
 func exportConnData(it store.ConnectorSyncItem, includeCredentials bool) syncer.ChangeRecord {
 	pl := connDataPayloadOf(it, includeCredentials)
-	raw, h := marshalAndHash(pl)
+	raw, h := syncer.MarshalAndHash(pl)
 	id := store.ConnectorDataSyncID(it.ConnectorID, it.Key)
 	return syncer.ChangeRecord{EntityType: "connector_data", EntityID: id, Hash: h, Payload: raw}
 }
@@ -345,7 +345,7 @@ func (a *ConnectorsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRe
 	var localRaw json.RawMessage
 	var localHash, label string
 	if local != nil {
-		localRaw, localHash = marshalAndHash(connPayloadOf(*local, opts.IncludeCredentials))
+		localRaw, localHash = syncer.MarshalAndHash(connPayloadOf(*local, opts.IncludeCredentials))
 		label = local.Name
 	}
 	if label == "" {
@@ -445,7 +445,7 @@ func (a *ConnectorsAdapter) applyRemoteConnectorData(ctx context.Context, rec sy
 		preloadedItem = it
 	}
 
-	return applyStandardLWW(lwwEntitySpec{
+	return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
 		Module:             store.SyncModConnectors,
 		EntityType:         "connector_data",
 		Rec:                rec,
@@ -456,7 +456,7 @@ func (a *ConnectorsAdapter) applyRemoteConnectorData(ctx context.Context, rec sy
 			if preloadedItem == nil {
 				return false, "", nil, "", nil
 			}
-			raw, h := marshalAndHash(connDataPayloadOf(*preloadedItem, opts.IncludeCredentials))
+			raw, h := syncer.MarshalAndHash(connDataPayloadOf(*preloadedItem, opts.IncludeCredentials))
 			return true, h, raw, preloadedItem.ConnectorID + "/" + preloadedItem.Key, nil
 		},
 		RemoteLabel: func() string {

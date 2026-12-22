@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 )
 
 // Runtime states of the tool process (independent of whether the integration is enabled).

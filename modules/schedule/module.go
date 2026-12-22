@@ -138,6 +138,9 @@ func (m *Module) SetClock(now func() time.Time) { m.now = now }
 
 func (m *Module) ID() string { return "schedule" }
 
+// Store returns the underlying schedule Store.
+func (m *Module) Store() *Store { return m.st }
+
 // SyncAdapter implements pkg/workbench/syncer.Provider so the host sync engine can synchronize
 // schedule_events, schedule_todo_lists, schedule_todos (with subtasks), schedule_goals, and schedule_daily_plans.
 func (m *Module) SyncAdapter() wbsyncer.Adapter {

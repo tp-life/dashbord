@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 )
 
 func TestConnectorSecretsMergeAndEncryption(t *testing.T) {

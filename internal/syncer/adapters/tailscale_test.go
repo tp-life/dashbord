@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 	"dashbord/internal/syncer/adapters"
 )
 

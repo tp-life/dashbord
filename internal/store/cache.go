@@ -51,6 +51,24 @@ func openCacheDB(cachePath string) (*sql.DB, error) {
 		_, _ = db.Exec(`PRAGMA journal_mode = WAL`)
 	}
 
+	const rssDigestSchema = `
+CREATE TABLE IF NOT EXISTS rss_digests (
+	key        TEXT PRIMARY KEY,
+	content    TEXT NOT NULL,
+	refs       TEXT NOT NULL DEFAULT '[]',
+	total      INTEGER NOT NULL DEFAULT 0,
+	model      TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+`
+	const rssFTSSchema = `
+CREATE TABLE IF NOT EXISTS rss_article_fts_ids (
+	id         INTEGER PRIMARY KEY,
+	article_id TEXT NOT NULL UNIQUE,
+	src_at     TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS rss_article_fts USING fts5(body, tokenize='trigram');
+`
 	schema := rssFTSSchema + rssDigestSchema + `
 CREATE TABLE IF NOT EXISTS rss_article_bodies (
 	article_id TEXT PRIMARY KEY,

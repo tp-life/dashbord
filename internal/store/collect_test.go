@@ -1,11 +1,13 @@
 package store_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
+	modcollect "github.com/tp-life/dashbord/modules/collect"
+	modrss "github.com/tp-life/dashbord/modules/rss"
 )
 
 func TestNormalizeCollectURL(t *testing.T) {
@@ -17,17 +19,17 @@ func TestNormalizeCollectURL(t *testing.T) {
 		"https://m.youtube.com/watch?v=abc&si=zzz":                            "https://youtube.com/watch?v=abc",
 	}
 	for in, want := range cases {
-		if got := store.NormalizeCollectURL(in); got != want {
+		if got := modcollect.NormalizeCollectURL(in); got != want {
 			t.Errorf("NormalizeCollectURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
 
 func TestNormalizeTagNameAndID(t *testing.T) {
-	if got := store.NormalizeTagName("  ＧＯ　Lang "); got != "go lang" {
+	if got := modcollect.NormalizeTagName("  ＧＯ　Lang "); got != "go lang" {
 		t.Fatalf("got %q", got)
 	}
-	if store.CollectTagID("#Go") != store.CollectTagID("go") {
+	if modcollect.CollectTagID("#Go") != modcollect.CollectTagID("go") {
 		t.Fatal("tag IDs must ignore case and #")
 	}
 }
@@ -35,91 +37,91 @@ func TestNormalizeTagNameAndID(t *testing.T) {
 func TestCollectStoreLifecycle(t *testing.T) {
 	st := openTestStore(t)
 	// Validation: text needs provenance; note ≤ 500 chars.
-	if _, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "text", Content: "无出处"}); err == nil {
+	if _, _, err := st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "text", Content: "无出处"}); err == nil {
 		t.Fatal("text without source must fail")
 	}
-	if _, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: "https://x.dev", Note: strings.Repeat("字", 501)}); err == nil {
+	if _, _, err := st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: "https://x.dev", Note: strings.Repeat("字", 501)}); err == nil {
 		t.Fatal("note over 500 runes must fail")
 	}
-	it, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: "https://x.dev/?utm_source=a", Title: "深度学习入门教程", Tags: []string{"AI"}})
+	it, _, err := st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: "https://x.dev/?utm_source=a", Title: "深度学习入门教程", Tags: []string{"AI"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dup, _ := st.FindCollectByURL("https://www.x.dev"); len(dup) != 1 || dup[0].ID != it.ID {
+	if dup, _ := st.CollectStore().FindCollectByURL("https://www.x.dev"); len(dup) != 1 || dup[0].ID != it.ID {
 		t.Fatalf("duplicate lookup: %+v", dup)
 	}
-	if res, _, _ := st.ListCollectItems(store.CollectFilter{Q: "学习入"}); len(res) != 1 {
+	if res, _, _ := st.CollectStore().ListCollectItems(modcollect.CollectFilter{Q: "学习入"}); len(res) != 1 {
 		t.Fatalf("trigram FTS: %d", len(res))
 	}
-	if res, _, _ := st.ListCollectItems(store.CollectFilter{Q: "深度"}); len(res) != 1 {
+	if res, _, _ := st.CollectStore().ListCollectItems(modcollect.CollectFilter{Q: "深度"}); len(res) != 1 {
 		t.Fatalf("short query LIKE fallback: %d", len(res))
 	}
-	var f store.CollectFilter
-	store.ParseCollectQuery("tag:ai kind:link site:x.dev", &f)
-	if res, _, _ := st.ListCollectItems(f); len(res) != 1 {
+	var f modcollect.CollectFilter
+	modcollect.ParseCollectQuery("tag:ai kind:link site:x.dev", &f)
+	if res, _, _ := st.CollectStore().ListCollectItems(f); len(res) != 1 {
 		t.Fatalf("prefix query: %+v %d", f, len(res))
 	}
-	_ = st.SaveCollectSnapshot(it.ID, "<p>body</p>")
-	_ = st.AddCollectDerivedNote(it.ID, "n1")
-	if err := st.PurgeCollectItem(it.ID); err != store.ErrNotFound {
+	_ = st.CollectStore().SaveCollectSnapshot(it.ID, "<p>body</p>")
+	_ = st.CollectStore().AddCollectDerivedNote(it.ID, "n1")
+	if err := st.CollectStore().PurgeCollectItem(it.ID); !errors.Is(err, modcollect.ErrNotFound) {
 		t.Fatalf("active items must go through the bin first: %v", err)
 	}
-	if err := st.DeleteCollectItem(it.ID); err != nil {
+	if err := st.CollectStore().DeleteCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PurgeCollectItem(it.ID); err != nil {
+	if err := st.CollectStore().PurgeCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
-	if html, _ := st.GetCollectSnapshot(it.ID); html != "" {
+	if html, _ := st.CollectStore().GetCollectSnapshot(it.ID); html != "" {
 		t.Fatal("snapshot not removed with item")
 	}
-	if links, _ := st.ListCollectNoteLinks(it.ID); len(links) != 0 {
+	if links, _ := st.CollectStore().ListCollectNoteLinks(it.ID); len(links) != 0 {
 		t.Fatal("note links not removed with item")
 	}
-	if res, _, _ := st.ListCollectItems(store.CollectFilter{Q: "学习入"}); len(res) != 0 {
+	if res, _, _ := st.CollectStore().ListCollectItems(modcollect.CollectFilter{Q: "学习入"}); len(res) != 0 {
 		t.Fatal("fts row not removed")
 	}
 	// Tags survive item deletion; renaming to an existing name conflicts.
-	other, _ := st.CreateCollectTag("ML", "")
+	other, _ := st.CollectStore().CreateCollectTag("ML", "")
 	name := "ai"
-	if _, err := st.UpdateCollectTag(other.ID, store.CollectTagPatch{Name: &name}); err != store.ErrCollectTagTaken {
+	if _, err := st.CollectStore().UpdateCollectTag(other.ID, modcollect.CollectTagPatch{Name: &name}); err != modcollect.ErrCollectTagTaken {
 		t.Fatalf("expected ErrCollectTagTaken, got %v", err)
 	}
-	if _, err := st.MergeCollectTag(other.ID, store.CollectTagID("ai")); err != nil {
+	if _, err := st.CollectStore().MergeCollectTag(other.ID, modcollect.CollectTagID("ai")); err != nil {
 		t.Fatal(err)
 	}
 	// Blob reference counting.
 	sha := strings.Repeat("cd", 32)
-	_ = st.RegisterCollectBlob(store.CollectBlob{SHA256: sha, Name: "a.bin", Size: 3})
-	f2, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "file", FileSHA256: sha})
+	_ = st.CollectStore().RegisterCollectBlob(modcollect.CollectBlob{SHA256: sha, Name: "a.bin", Size: 3})
+	f2, _, err := st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "file", FileSHA256: sha})
 	if err != nil || f2.Title != "a.bin" {
 		t.Fatalf("file item: %+v %v", f2, err)
 	}
-	if !st.CollectBlobReferenced(sha) {
+	if !st.CollectStore().CollectBlobReferenced(sha) {
 		t.Fatal("blob should be referenced")
 	}
-	_ = st.DeleteCollectItem(f2.ID)
-	if !st.CollectBlobReferenced(sha) {
+	_ = st.CollectStore().DeleteCollectItem(f2.ID)
+	if !st.CollectStore().CollectBlobReferenced(sha) {
 		t.Fatal("a trashed item must keep its file")
 	}
-	_ = st.PurgeCollectItem(f2.ID)
-	if st.CollectBlobReferenced(sha) {
+	_ = st.CollectStore().PurgeCollectItem(f2.ID)
+	if st.CollectStore().CollectBlobReferenced(sha) {
 		t.Fatal("blob should be unreferenced")
 	}
 	// Embeds index.
-	st.RebuildCollectNoteEmbeds("note-x", `a <div data-collect="abcdefgh-1234"></div>`)
-	if ids := store.CollectIDsInMarkdown(`<div data-collect="abcdefgh-1234"></div>`); len(ids) != 1 {
+	st.CollectStore().RebuildCollectNoteEmbeds("note-x", `a <div data-collect="abcdefgh-1234"></div>`)
+	if ids := modcollect.CollectIDsInMarkdown(`<div data-collect="abcdefgh-1234"></div>`); len(ids) != 1 {
 		t.Fatal("embed parse")
 	}
 }
 
 func TestRSSArticleForCollectSource(t *testing.T) {
 	st := openTestStore(t)
-	f, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/feed.xml", Title: "Ex"})
+	f, err := st.RSSStore().CreateRSSFeed(modrss.RSSFeed{URL: "https://example.com/feed.xml", Title: "Ex"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+	added, err := st.RSSStore().UpsertRSSArticles(f.ID, []modrss.RSSArticle{
 		{GUID: "a", URL: "https://example.com/a", Title: "文章A"},
 		{GUID: "b", URL: "https://example.com/b", Title: "文章B"},
 	})
@@ -154,11 +156,11 @@ func TestRSSArticleForCollectSource(t *testing.T) {
 
 func TestRSSArticleExcerptCollect(t *testing.T) {
 	st := openTestStore(t)
-	f, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/feed.xml", Title: "示例周刊"})
+	f, err := st.RSSStore().CreateRSSFeed(modrss.RSSFeed{URL: "https://example.com/feed.xml", Title: "示例周刊"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+	added, err := st.RSSStore().UpsertRSSArticles(f.ID, []modrss.RSSArticle{
 		{GUID: "g1", URL: "https://example.com/p1", Title: "Original Title", TitleZh: "中文标题", Author: "Alice"},
 	})
 	if err != nil || len(added) != 1 {
@@ -177,11 +179,11 @@ func TestRSSArticleExcerptCollect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ex1, existed, err := st.CreateCollectItem(in1)
+	ex1, existed, err := st.CollectStore().CreateCollectItem(in1)
 	if err != nil || existed {
 		t.Fatalf("create ex1: %v existed=%v", err, existed)
 	}
-	if ex1.Kind != store.CollectKindText || ex1.Source != src || ex1.Title != "中文标题" || ex1.SourceLabel != "中文标题 · 示例周刊" || ex1.URL != "https://example.com/p1" {
+	if ex1.Kind != modcollect.CollectKindText || ex1.Source != src || ex1.Title != "中文标题" || ex1.SourceLabel != "中文标题 · 示例周刊" || ex1.URL != "https://example.com/p1" {
 		t.Fatalf("ex1 fields: %+v", ex1)
 	}
 
@@ -189,16 +191,16 @@ func TestRSSArticleExcerptCollect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ex2, existed, err := st.CreateCollectItem(in2)
+	ex2, existed, err := st.CollectStore().CreateCollectItem(in2)
 	if err != nil || existed {
 		t.Fatalf("create ex2: %v existed=%v", err, existed)
 	}
-	if ex1.ID == ex2.ID || ex1.ID == store.CollectSourceItemID(src) || ex2.ID == store.CollectSourceItemID(src) {
-		t.Fatalf("excerpts must have distinct random IDs: ex1=%s ex2=%s det=%s", ex1.ID, ex2.ID, store.CollectSourceItemID(src))
+	if ex1.ID == ex2.ID || ex1.ID == modcollect.CollectSourceItemID(src) || ex2.ID == modcollect.CollectSourceItemID(src) {
+		t.Fatalf("excerpts must have distinct random IDs: ex1=%s ex2=%s det=%s", ex1.ID, ex2.ID, modcollect.CollectSourceItemID(src))
 	}
 
 	// Only excerpts exist: whole-article lookup must still report uncollected.
-	if found, err := st.LookupCollectSources([]string{src}); err != nil || len(found) != 0 {
+	if found, err := st.CollectStore().LookupCollectSources([]string{src}); err != nil || len(found) != 0 {
 		t.Fatalf("excerpts must not mark article collected: %+v err=%v", found, err)
 	}
 	// Back-navigation to the local article still resolves from the excerpt.
@@ -211,17 +213,17 @@ func TestRSSArticleExcerptCollect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	artItem, existed, err := st.CreateCollectItem(artIn)
+	artItem, existed, err := st.CollectStore().CreateCollectItem(artIn)
 	if err != nil || existed {
 		t.Fatalf("collect whole article: %v existed=%v", err, existed)
 	}
-	if artItem.ID != store.CollectSourceItemID(src) {
-		t.Fatalf("whole article ID = %s, want %s", artItem.ID, store.CollectSourceItemID(src))
+	if artItem.ID != modcollect.CollectSourceItemID(src) {
+		t.Fatalf("whole article ID = %s, want %s", artItem.ID, modcollect.CollectSourceItemID(src))
 	}
-	if found, err := st.LookupCollectSources([]string{src}); err != nil || found[src] != artItem.ID {
+	if found, err := st.CollectStore().LookupCollectSources([]string{src}); err != nil || found[src] != artItem.ID {
 		t.Fatalf("lookup after article collect: %+v err=%v", found, err)
 	}
-	if items, _, err := st.ListCollectItems(store.CollectFilter{Source: "rss"}); err != nil || len(items) != 3 {
+	if items, _, err := st.CollectStore().ListCollectItems(modcollect.CollectFilter{Source: "rss"}); err != nil || len(items) != 3 {
 		t.Fatalf("rss collect items: len=%d err=%v", len(items), err)
 	}
 }
@@ -230,7 +232,7 @@ func TestCollectSearchQueries(t *testing.T) {
 	st := openTestStore(t)
 	add := func(url, title string, tags ...string) {
 		t.Helper()
-		if _, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: url, Title: title, Tags: tags}); err != nil {
+		if _, _, err := st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: url, Title: title, Tags: tags}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -256,9 +258,9 @@ func TestCollectSearchQueries(t *testing.T) {
 		`tag:ml`:                   1,
 		`tag:"machine learning" x`: 0,
 	} {
-		var f store.CollectFilter
-		store.ParseCollectQuery(q, &f)
-		res, _, err := st.ListCollectItems(f)
+		var f modcollect.CollectFilter
+		modcollect.ParseCollectQuery(q, &f)
+		res, _, err := st.CollectStore().ListCollectItems(f)
 		if err != nil || len(res) != want {
 			t.Errorf("%s: got %d want %d (%v)", q, len(res), want, err)
 		}
@@ -267,66 +269,66 @@ func TestCollectSearchQueries(t *testing.T) {
 
 func TestCollectTrash(t *testing.T) {
 	st := openTestStore(t)
-	in := store.CollectItemInput{Kind: "link", URL: "https://t.dev/a", Title: "回收站条目", Source: "hot:1", Tags: []string{"x"}}
-	it, _, err := st.CreateCollectItem(in)
+	in := modcollect.CollectItemInput{Kind: "link", URL: "https://t.dev/a", Title: "回收站条目", Source: "hot:1", Tags: []string{"x"}}
+	it, _, err := st.CollectStore().CreateCollectItem(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = st.SaveCollectSnapshot(it.ID, "<p>body</p>")
-	if err := st.DeleteCollectItem(it.ID); err != nil {
+	_ = st.CollectStore().SaveCollectSnapshot(it.ID, "<p>body</p>")
+	if err := st.CollectStore().DeleteCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Hidden from every ordinary read, and read-only.
-	if _, err := st.GetCollectItem(it.ID); err != store.ErrNotFound {
+	if _, err := st.CollectStore().GetCollectItem(it.ID); !errors.Is(err, modcollect.ErrNotFound) {
 		t.Fatalf("get: %v", err)
 	}
-	for _, f := range []store.CollectFilter{{}, {Archived: "all"}, {Q: "回收站"}, {TagName: "x"}} {
-		if res, _, _ := st.ListCollectItems(f); len(res) != 0 {
+	for _, f := range []modcollect.CollectFilter{{}, {Archived: "all"}, {Q: "回收站"}, {TagName: "x"}} {
+		if res, _, _ := st.CollectStore().ListCollectItems(f); len(res) != 0 {
 			t.Fatalf("listed with %+v", f)
 		}
 	}
 	title := "y"
-	if _, err := st.UpdateCollectItem(it.ID, store.CollectItemPatch{Title: &title}); err != store.ErrNotFound {
+	if _, err := st.CollectStore().UpdateCollectItem(it.ID, modcollect.CollectItemPatch{Title: &title}); !errors.Is(err, modcollect.ErrNotFound) {
 		t.Fatalf("update: %v", err)
 	}
-	if d, _ := st.FindCollectByURL(in.URL); len(d) != 0 {
+	if d, _ := st.CollectStore().FindCollectByURL(in.URL); len(d) != 0 {
 		t.Fatal("duplicate lookup sees the bin")
 	}
-	if l, _ := st.LookupCollectSources([]string{"hot:1"}); len(l) != 0 {
+	if l, _ := st.CollectStore().LookupCollectSources([]string{"hot:1"}); len(l) != 0 {
 		t.Fatal("source lookup sees the bin")
 	}
-	if ids, _ := st.CollectReviewIDs(time.Now()); len(ids) != 0 {
+	if ids, _ := st.CollectStore().CollectReviewIDs(time.Now()); len(ids) != 0 {
 		t.Fatal("review sees the bin")
 	}
-	if tags, _ := st.ListCollectTags(); len(tags) != 1 || tags[0].Count != 0 {
+	if tags, _ := st.CollectStore().ListCollectTags(); len(tags) != 1 || tags[0].Count != 0 {
 		t.Fatalf("tag count: %+v", tags)
 	}
-	if c, _ := st.CountCollect(); c.All != 0 || c.Trash != 1 {
+	if c, _ := st.CollectStore().CountCollect(); c.All != 0 || c.Trash != 1 {
 		t.Fatalf("counts: %+v", c)
 	}
-	if res, _, _ := st.ListCollectTrash("回收站", "", 0); len(res) != 1 || res[0].DeletedAt == nil || !res[0].HasSnapshot {
+	if res, _, _ := st.CollectStore().ListCollectTrash("回收站", "", 0); len(res) != 1 || res[0].DeletedAt == nil || !res[0].HasSnapshot {
 		t.Fatalf("trash: %+v", res)
 	}
 	// Restore brings everything back.
-	if err := st.RestoreCollectItem(it.ID); err != nil {
+	if err := st.CollectStore().RestoreCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.GetCollectItem(it.ID); err != nil || !got.HasSnapshot || len(got.TagIDs) != 1 {
+	if got, err := st.CollectStore().GetCollectItem(it.ID); err != nil || !got.HasSnapshot || len(got.TagIDs) != 1 {
 		t.Fatalf("restored: %+v %v", got, err)
 	}
 	// Collecting the same source again restores it and adds the new tags.
-	_ = st.DeleteCollectItem(it.ID)
+	_ = st.CollectStore().DeleteCollectItem(it.ID)
 	in.Tags, in.Note = []string{"z"}, "再次收藏"
-	got, existed, err := st.CreateCollectItem(in)
+	got, existed, err := st.CollectStore().CreateCollectItem(in)
 	if err != nil || existed || got.ID != it.ID || len(got.TagIDs) != 2 || got.Note != "再次收藏" {
 		t.Fatalf("recollect: %+v %v %v", got, existed, err)
 	}
 	// Only expired items are purged automatically.
-	_ = st.DeleteCollectItem(it.ID)
-	if n, _ := st.PurgeCollectTrash(time.Now().AddDate(0, 0, -30)); n != 0 {
+	_ = st.CollectStore().DeleteCollectItem(it.ID)
+	if n, _ := st.CollectStore().PurgeCollectTrash(time.Now().AddDate(0, 0, -30)); n != 0 {
 		t.Fatal("purged too early")
 	}
-	if n, _ := st.PurgeCollectTrash(time.Now().Add(time.Minute)); n != 1 {
+	if n, _ := st.CollectStore().PurgeCollectTrash(time.Now().Add(time.Minute)); n != 1 {
 		t.Fatal("expired item kept")
 	}
 }
@@ -334,60 +336,60 @@ func TestCollectTrash(t *testing.T) {
 func TestCollectSnapshotSearchAndFilters(t *testing.T) {
 	st := openTestStore(t)
 	mk := func(u, title string) string {
-		it, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: u, Title: title})
+		it, _, err := st.CollectStore().CreateCollectItem(modcollect.CollectItemInput{Kind: "link", URL: u, Title: title})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return it.ID
 	}
 	a, b := mk("https://s.dev/a", "第一篇"), mk("https://s.dev/b", "第二篇")
-	count := func(f store.CollectFilter) int {
+	count := func(f modcollect.CollectFilter) int {
 		t.Helper()
-		res, _, err := st.ListCollectItems(f)
+		res, _, err := st.CollectStore().ListCollectItems(f)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return len(res)
 	}
-	if err := st.SaveCollectSnapshot(a, "<h1>分布式</h1><p>Con<b>sensus</b> 与共识算法</p><script>secretword</script>"); err != nil {
+	if err := st.CollectStore().SaveCollectSnapshot(a, "<h1>分布式</h1><p>Con<b>sensus</b> 与共识算法</p><script>secretword</script>"); err != nil {
 		t.Fatal(err)
 	}
 	for q, want := range map[string]int{
 		"consensus": 1, "共识": 1, "共识算法": 1, "第一篇 consensus": 1, "第二篇 consensus": 0, "secretword": 0, "分布式Con": 0,
 	} {
-		if n := count(store.CollectFilter{Q: q}); n != want {
+		if n := count(modcollect.CollectFilter{Q: q}); n != want {
 			t.Errorf("%s: %d want %d", q, n, want)
 		}
 	}
 	// Re-saving replaces the old text; removing the snapshot removes it.
-	_ = st.SaveCollectSnapshot(a, "<p>paxos</p>")
-	if count(store.CollectFilter{Q: "consensus"}) != 0 || count(store.CollectFilter{Q: "paxos"}) != 1 {
+	_ = st.CollectStore().SaveCollectSnapshot(a, "<p>paxos</p>")
+	if count(modcollect.CollectFilter{Q: "consensus"}) != 0 || count(modcollect.CollectFilter{Q: "paxos"}) != 1 {
 		t.Fatal("index not updated")
 	}
-	if count(store.CollectFilter{NoSnap: true}) != 1 {
+	if count(modcollect.CollectFilter{NoSnap: true}) != 1 {
 		t.Fatal("no-snapshot filter")
 	}
-	_ = st.SaveCollectSnapshot(a, "")
-	if count(store.CollectFilter{Q: "paxos"}) != 0 || count(store.CollectFilter{Q: "ax"}) != 0 {
+	_ = st.CollectStore().SaveCollectSnapshot(a, "")
+	if count(modcollect.CollectFilter{Q: "paxos"}) != 0 || count(modcollect.CollectFilter{Q: "ax"}) != 0 {
 		t.Fatal("text kept after removing the snapshot")
 	}
 
 	// Link results follow the link they were made for.
-	targets, err := st.CollectLinkTargets()
+	targets, err := st.CollectStore().CollectLinkTargets()
 	if err != nil || len(targets) != 2 {
 		t.Fatalf("targets: %+v %v", targets, err)
 	}
 	for _, x := range targets {
-		_ = st.SaveCollectLinkCheck(x, store.CollectLinkDead, 404)
+		_ = st.CollectStore().SaveCollectLinkCheck(x, modcollect.CollectLinkDead, 404)
 	}
-	if count(store.CollectFilter{Link: "dead"}) != 2 {
+	if count(modcollect.CollectFilter{Link: "dead"}) != 2 {
 		t.Fatal("dead filter")
 	}
 	u := "https://s.dev/moved"
-	if it, err := st.UpdateCollectItem(b, store.CollectItemPatch{URL: &u}); err != nil || it.LinkStatus != "" {
+	if it, err := st.CollectStore().UpdateCollectItem(b, modcollect.CollectItemPatch{URL: &u}); err != nil || it.LinkStatus != "" {
 		t.Fatalf("stale result kept: %+v %v", it, err)
 	}
-	if sum, _ := st.CollectLinkSummary(); sum.Dead != 1 || count(store.CollectFilter{Link: "dead"}) != 1 {
+	if sum, _ := st.CollectStore().CollectLinkSummary(); sum.Dead != 1 || count(modcollect.CollectFilter{Link: "dead"}) != 1 {
 		t.Fatalf("summary: %+v", sum)
 	}
 }

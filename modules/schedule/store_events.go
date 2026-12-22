@@ -436,6 +436,11 @@ func (s *scheduleStore) SaveScheduleSettings(cfg ScheduleSettings) error {
 	return s.putAppSettingJSON(scheduleSettingsKey, cfg, false, true)
 }
 
+// SyncSaveScheduleSettings persists settings from sync or restore without emitting to the outbox.
+func (s *scheduleStore) SyncSaveScheduleSettings(cfg ScheduleSettings) error {
+	return s.putAppSettingJSON(scheduleSettingsKey, cfg, false, false)
+}
+
 func (s *scheduleStore) ScheduleLastCheck() time.Time {
 	var at time.Time
 	if ok, err := s.getAppSettingJSON(scheduleLastCheckKey, false, &at); err != nil || !ok {

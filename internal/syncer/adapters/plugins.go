@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 )
 
 /*
@@ -260,7 +260,7 @@ func (a *PluginsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 		var localHash, localLabel string
 		if local != nil {
 			lp := payloadOf(*local)
-			localRaw, localHash = marshalAndHash(lp)
+			localRaw, localHash = syncer.MarshalAndHash(lp)
 			localLabel = local.Name
 			if localLabel == "" {
 				localLabel = local.ID
@@ -355,7 +355,7 @@ func (a *PluginsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 			}
 		}
-		return applyStandardLWW(lwwEntitySpec{
+		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
 			Module: store.SyncModPlugins, EntityType: "kv", Rec: rec, Base: base, Opts: opts,
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
 				kvs, err := a.st.ListSyncedPluginKV()

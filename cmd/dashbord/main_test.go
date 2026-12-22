@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/crypto"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
 	"dashbord/internal/workspace"
 

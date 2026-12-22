@@ -24,7 +24,7 @@ NEXT_LDFLAGS      := $(LDFLAGS) \
 	-X 'dashbord/internal/config.DefaultDBFileName=$(NEXT_DB_FILE)' \
 	-X 'dashbord/internal/config.DefaultListenAddr=$(NEXT_ADDR)' \
 	-X 'dashbord/internal/config.DefaultConsolePort=$(NEXT_CONSOLE_PORT)' \
-	-X 'dashbord/internal/datadir.DefaultLockFile=$(NEXT_APP_ID).lock'
+	-X 'dashbord/internal/config.DefaultLockFile=$(NEXT_APP_ID).lock'
 
 dev-api:
 	go run ./cmd/dashbord

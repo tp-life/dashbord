@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 )
 
 // Permissions a manifest may declare.

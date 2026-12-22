@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 )
 
 // overviewSummary is the subset of proxyd's /api/overview the workbench card needs.

@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"

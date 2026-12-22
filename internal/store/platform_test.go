@@ -1,20 +1,24 @@
 package store
 
-import "testing"
+import (
+	"testing"
+
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+)
 
 func TestPlatformMatches(t *testing.T) {
 	cases := []struct {
 		platforms, family string
 		want              bool
 	}{
-		{"", OSDarwin, true},
-		{"debian", OSDebian, true},
-		{"debian", OSDarwin, false},
+		{"", hostmodel.OSDarwin, true},
+		{"debian", hostmodel.OSDebian, true},
+		{"debian", hostmodel.OSDarwin, false},
 		{"debian", "", true}, // hosts probed before os_family existed
 		{"darwin", "", false},
-		{"linux", OSRHEL, true},
-		{"linux", OSDarwin, false},
-		{"darwin, debian", OSDarwin, true},
+		{"linux", hostmodel.OSRHEL, true},
+		{"linux", hostmodel.OSDarwin, false},
+		{"darwin, debian", hostmodel.OSDarwin, true},
 	}
 	for _, c := range cases {
 		if got := PlatformMatches(c.platforms, c.family); got != c.want {
@@ -24,10 +28,10 @@ func TestPlatformMatches(t *testing.T) {
 }
 
 func TestPlatformKeys(t *testing.T) {
-	if got := (&Host{Arch: "arm64", OSFamily: OSDebian}).TargetPlatform(); got != "arm64" {
+	if got := (&hostmodel.Host{Arch: "arm64", OSFamily: hostmodel.OSDebian}).TargetPlatform(); got != "arm64" {
 		t.Errorf("linux platform = %q", got)
 	}
-	if got := (&Host{Arch: "arm64", OSFamily: OSDarwin}).TargetPlatform(); got != "darwin/arm64" {
+	if got := (&hostmodel.Host{Arch: "arm64", OSFamily: hostmodel.OSDarwin}).TargetPlatform(); got != "darwin/arm64" {
 		t.Errorf("darwin platform = %q", got)
 	}
 	if os, arch := SplitPlatform("darwin/arm64"); os != "darwin" || arch != "arm64" {

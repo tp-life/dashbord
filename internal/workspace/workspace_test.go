@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"dashbord/internal/connector"
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/events"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"

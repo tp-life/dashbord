@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -597,12 +597,12 @@ func maskSecret(s string) string {
 	return s[:4] + "••••••" + s[len(s)-4:]
 }
 
-func (s *Store) GetCloudflareConfig() (*CloudflareConfig, error) {
+func (s *Store) GetCloudflareConfig() (*hostmodel.CloudflareConfig, error) {
 	var enc string
 	err := s.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key='cloudflare'`).Scan(&enc)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return &CloudflareConfig{}, nil
+			return &hostmodel.CloudflareConfig{}, nil
 		}
 		return nil, err
 	}
@@ -614,7 +614,7 @@ func (s *Store) GetCloudflareConfig() (*CloudflareConfig, error) {
 	if plain != "" {
 		_ = json.Unmarshal([]byte(plain), &payload)
 	}
-	return &CloudflareConfig{
+	return &hostmodel.CloudflareConfig{
 		Configured:      strings.TrimSpace(payload.APIToken) != "",
 		TokenMasked:     maskSecret(payload.APIToken),
 		DefaultZoneID:   payload.DefaultZoneID,
@@ -633,7 +633,7 @@ func (s *Store) HasAppSetting(key string) bool {
 	return n > 0
 }
 
-func (s *Store) SaveCloudflareConfig(in CloudflareConfigInput) (*CloudflareConfig, error) {
+func (s *Store) SaveCloudflareConfig(in hostmodel.CloudflareConfigInput) (*hostmodel.CloudflareConfig, error) {
 	existing, err := s.GetCloudflareConfig()
 	if err != nil {
 		return nil, err
@@ -674,7 +674,7 @@ func (s *Store) SaveCloudflareConfig(in CloudflareConfigInput) (*CloudflareConfi
 
 // SyncSaveCloudflareConfig writes Cloudflare DNS config from sync/restore without emitting to outbox.
 // When includeSecrets is false, any existing local API token is preserved untouched.
-func (s *Store) SyncSaveCloudflareConfig(in CloudflareConfig, includeSecrets bool) error {
+func (s *Store) SyncSaveCloudflareConfig(in hostmodel.CloudflareConfig, includeSecrets bool) error {
 	existing, _ := s.GetCloudflareConfig()
 	token := ""
 	if includeSecrets {

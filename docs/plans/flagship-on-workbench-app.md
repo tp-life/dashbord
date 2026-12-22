@@ -1,0 +1,225 @@
+# Dashbord 旗舰版收敛到 `workbench.App` 主框架架构方案（`workbench v0.2`）
+
+> 前置完成：`docs/plans/kernel-convergence.md`（S1–S6 已完成，独立内核仓 `github.com/tp-life/workbench v0.1.0` 已拆仓，外层 A+B 薄包装与 `internal/store` 兼容层已清理）。
+> 目标：把 `github.com/tp-life/workbench` 从「被旗舰调用的底层工具库」升级为**旗舰版与所有衍生应用的唯一宿主粘合剂**，同时将**插件能力、统一设置能力、全局 AI 能力**确立为主框架一等平台能力。
+
+---
+
+## 1. 问题诊断与核心定位升级
+
+### 1.1 现状问题
+在完成 S1–S6 和 A+B 清理后，`dashbord` 与 `github.com/tp-life/workbench` 之间仍存在两类未收口的问题：
+
+1. **宿主骨架双头并存**：[cmd/dashbord/main.go](file:///home/tp/Work/dashbord/cmd/dashbord/main.go) 仍自建 `internal/core.Server`、`internal/workspace`、`internal/activity`、`internal/moduledata`、`internal/syncer.Engine`，没有跑在 `workbench.App` 之上。
+2. **主框架缺少真正有价值的平台底座能力**：如果一个工作台主框架只提供“空路由 + 认证 + 静态托管”，它对业务模块的价值非常有限。真正让主框架成为**可复用工作台平台**的三大核心能力目前仍散落在旗舰仓里：
+   - **全局 AI 能力**：[internal/ai](file:///home/tp/Work/dashbord/internal/ai/ai.go)（LLM / 视觉 / ASR / TTS）在旗舰仓，导致 12 个独立 `modules/*` 各自声明私有接口，[cmd/dashbord/main.go](file:///home/tp/Work/dashbord/cmd/dashbord/main.go) 被迫手写 ~250 行重复的 `*AIAdapter`。
+   - **统一设置与特性控制能力**：内核仅有极简 `/api/settings` 与 `disabled_modules`，旗舰仓另维护 `internal/features`、`internal/core/api_tokens.go`、`internal/core/capgate.go`、`internal/syncer/adapters/preferences.go` 和 [PanelSettingsModal.tsx](file:///home/tp/Work/dashbord/web/src/components/PanelSettingsModal.tsx)。
+   - **插件与外部连接器能力**：内核虽有雏形 `workbench/extensions`（877 行），但完整包生命周期、权限审批、开发态加载、代理 Fetch、动态连接器代理与多端同步仍在 `internal/plugins`（3,803 行）与 `internal/extconn`（4,694 行）。
+
+### 1.2 主框架 `workbench v0.2` 的能力边界
+主框架严格遵守**「平台机制进内核、业务域留模块、零业务字面量」**原则，提供完整的七大通用平台能力：
+
+```mermaid
+flowchart TB
+    subgraph Flagship["Dashbord 旗舰宿主 (dashbord 仓)"]
+        Main["cmd/dashbord/main.go (纯装配入口)"]
+        LegacyStore["internal/store (冻结 v27 老库 DDL + 旗舰专有表 + 跨模块桥接)"]
+        FlagshipMods["旗舰独有业务模块: proxyd / tailscale / connector / autostart / trending / weekly"]
+        FlagshipShell["web/src (旗舰工作台/移动端/媒体浮窗 + Desktop/Extension)"]
+    end
+
+    subgraph Modules["可插拔业务模块 (modules/* × 19)"]
+        BizMods["notes / schedule / projects / rss / books / collect / assets / market / hot / practice / codelab / devtools / github / deploy / frp / localsvc / warnings / push / hostkit"]
+    end
+
+    subgraph Kernel["通用工作台主框架 (github.com/tp-life/workbench v0.2)"]
+        App["workbench.App (唯一粘合剂: 锁/密钥/迁移/生命周期/优雅停机)"]
+        Core["core (HTTP 壳 / 安全守卫 / 认证扩展 / 幂等 / 能力门控)"]
+        Settings["settings + features + apitokens (统一设置 / 模块开关 / 作用域令牌)"]
+        AI["ai (全局 LLM 流式 + 视觉 + ASR + TTS)"]
+        Ext["extensions (ESM 插件宿主 + 动态外部连接器 + 权限网关)"]
+        Live["events + activity + broker + workspace (事件/活动中心/任务托盘/能力总线/首页引擎)"]
+        Data["store + moduledata + syncer (SQLite/FTS5/加密 Blob/E2EE 多端同步)"]
+        WebPkg["@workbench/{sdk,ui,shell} (设置中心/AI配置/扩展中心/插件运行时/同步面板)"]
+    end
+
+    Main --> App
+    Main --> LegacyStore
+    Main --> FlagshipMods
+    Main --> BizMods
+    BizMods --> Kernel
+    FlagshipMods --> Kernel
+    FlagshipShell --> WebPkg
+```
+
+---
+
+## 2. 三大平台能力下沉设计
+
+### 2.1 全局 AI 能力（`workbench/ai` + `@workbench/shell`）
+
+**现状盘点**：
+- [internal/ai](file:///home/tp/Work/dashbord/internal/ai/ai.go)（1,018 行：`ai.go`、`asr.go`、`tts.go`、`lru.go`）与 [internal/store/ai_settings.go](file:///home/tp/Work/dashbord/internal/store/ai_settings.go)（245 行）**几乎零业务耦合**——仅在报错文案里出现 `"proxyd"` 字样，改为通用 `"代理服务"` 即可 100% 通过 `check-kernel-boundary`。
+
+**下沉设计**：
+1. **Go 包 `github.com/tp-life/workbench/ai`**：
+   - 数据模型与持久化：`AISettings` 迁入 `workbench/ai`（或 `workbench/store`），继续使用 `app_settings["ai"]` 加密行（与旗舰现有数据库字节兼容，零迁移）。
+   - 核心服务 `ai.Service`：
+     - 统一方法：`Configured() bool`、`Stream(ctx, Request, onDelta) (Result, error)`、`Complete(ctx, Request) (Result, error)`（同步便捷封装）、`Transcribe(ctx, audio, filename, lang) (string, error)`、`Synthesize(ctx, text, opts) ([]byte, string, error)`。
+     - 可选代理钩子：`ProxyResolver func(ctx context.Context) (string, error)`（旗舰在 `main.go` 注入 `proxyd` 解析器；其他应用不注入时按普通直连工作）。
+     - 路由挂载：`/api/ai/settings`（GET/PUT，密钥严格不下发，仅返回 `has_key`/`has_asr_key`/`has_tts_key`）、`/api/ai/test`、`/api/ai/speech`。
+   - **内核轻量化关键决策（依赖控制）**：
+     - 当前 `internal/ai/ai.go` 引入了 `github.com/anthropics/anthropic-sdk-go/v2`（带来 `tidwall/*`、`jsonschema`、`otel` 等一串间接依赖）。
+     - OpenAI 兼容端点、ASR、TTS 已全部基于纯 Go 标准库 `net/http` SSE 实现；Anthropic Messages Streaming API 协议本身非常简单（约 90 行标准库 HTTP + SSE 解析）。
+     - **建议**：在迁入 `workbench/ai` 时改用纯标准库调用 Anthropic `/v1/messages`（保持 `effort`/thinking 与多模态 `image` block 100% 等价），使 `workbench` 保持极简第三方依赖树。
+2. **接入 `workbench.App`**：
+   - `workbench.App` 默认初始化 `app.AI() *ai.Service`（可通过 `WithoutAI()` 关闭），自动挂载 `/api/ai/*`、自动对接 `extensions` 插件宿主（`ctx.ai.generate`），并向 `Preferences` 同步适配器注册 `"ai"` 偏好项（见 §4.1）。
+   - 12 个 `modules/*` 可逐步直接使用 `workbench/ai` 标准接口（过渡期兼容现有本地接口），[cmd/dashbord/main.go](file:///home/tp/Work/dashbord/cmd/dashbord/main.go) 中 ~250 行重复的 `*AIAdapter` 得以大幅消除。
+3. **前端 `@workbench/shell`**：
+   - 将 [AISettingsForm.tsx](file:///home/tp/Work/dashbord/web/src/modules/ai/AISettingsForm.tsx) 与 `web/src/modules/ai/api.ts` 下沉为 `@workbench/shell` 的 `AISettingsPane`（代理开关 `via_proxy` 仅在宿主声明支持代理时显示），自动接入统一设置中心。
+
+---
+
+### 2.2 统一设置、特性开关与作用域令牌（`workbench/settings` + `workbench/features` + `workbench/apitokens`）
+
+**现状盘点**：
+- 内核 `core/server.go` 已有 `/api/settings`（模块 `SettingsSchema` + 加密掩码）与极简 `/api/modules/{id}/toggle`（`disabled_modules`）。
+- 旗舰侧还有：
+  - [internal/features](file:///home/tp/Work/dashbord/internal/features/features.go)：设备级模块开关（`features_local`）、父子模块依赖绑定（如 `books` 跟随 `rss`）、`Lifecycle` 自动启停、`Capabilities` 本机能力探测（`desktop` vs `server` 画像、`allow_exec`）。
+  - [internal/core/capgate.go](file:///home/tp/Work/dashbord/internal/core/capgate.go)：按路由表拦截缺失本机能力的请求。
+  - [internal/core/api_tokens.go](file:///home/tp/Work/dashbord/internal/core/api_tokens.go) + [internal/store/api_tokens.go](file:///home/tp/Work/dashbord/internal/store/api_tokens.go)：作用域接入令牌（SHA-256 哈希存储、明文仅显示一次、作用域校验）。
+  - [internal/syncer/adapters/preferences.go](file:///home/tp/Work/dashbord/internal/syncer/adapters/preferences.go)：集中同步 10 个偏好项。
+
+**下沉设计**：
+1. **`workbench/features`（模块开关与运行环境能力）**：
+   - `Registry`：统一管理每设备模块开关（支持默认开关、父子绑定 `Bind(featureID, lifecycle)`、状态变更发布 `features.changed`、路由拦截 `ModuleGate`）；兼容读取旗舰既有 `app_settings["features_local"]`（与内核 `disabled_modules` 平滑兼容）。
+   - `Capabilities` + `CapGate`：内核定义通用运行画像（`desktop`/`server`）与通用能力探测框架（宿主/模块可注册能力项及路由保护规则，内核不硬编码 `frpc`/`proxyd` 等业务词）。
+   - 路由：统一提供 `/api/features`、`/api/modules/{id}/toggle`（别名兼容）与 `/api/capabilities`。
+2. **`workbench/apitokens`（可扩展作用域接入令牌）**：
+   - 下沉 `api_tokens` 表管理、令牌生成（默认前缀可配置，旗舰为 `dbt_`）、哈希校验、创建/列表/吊销路由（`/api/api-tokens`、`/api/token/self`）与鉴权中间件。
+   - **零业务耦合机制**：内核不写死 `collect:write`、`rss:subscribe` 等作用域，改由注册的模块通过 `ScopeProvider` 接口声明可授予作用域（`ScopeSpec{ID, Title, Description, ExtensionDefault}`）及路由匹配规则。
+   - 浏览器扩展 CORS 放行（`chrome-extension://`、`moz-extension://`）作为内核内置可选能力（仅在携带有效作用域令牌时放行，绝不依赖 Cookie）。
+3. **统一设置引擎（`workbench/core` / `workbench/settings`）**：
+   - 整合安全口令、声明式模块 `SettingsSchema`（明文 + 加密掩码 `••••••••`）、面板通用参数，同时提供 `WithLegacyPanelSettingsCompat(...)` 钩子以兼容旗舰 `/api/settings/panel` 与 `OnAutoInspectMinutes` 回调。
+   - **可扩展 `Preferences` 同步框架**：在 `workbench/syncer` 提供 `PreferencesAdapter` 骨架，允许内核自身与宿主按 `PrefEntitySpec{ID, Label, HasSecrets, Export, Apply}` 注册偏好项：
+     - 内核默认注册：`workbench_layout`、`sidebar_order`、`ai`、`module_settings`。
+     - 旗舰追加注册：`cloudflare`、`github`、`notes_image_store`、`weekly_review`、`schedule_settings`、`planner_settings`、`ai_user_profile`、`ssh_keys`、`git_accounts`。
+4. **前端 `@workbench/shell` 可插拔设置中心**：
+   - 将 `ShellApp.tsx` 的设置弹窗升级为可扩展「设置中心」：
+     - 内置标准页签：**通用与安全**、**模块与功能**、**AI 模型**（`AISettingsPane`）、**插件与扩展**、**同步与备份**（已有 `SyncSettingsPane`）、**接入令牌**（下沉 [APITokensPanel.tsx](file:///home/tp/Work/dashbord/web/src/components/settings/APITokensPanel.tsx)）、**模块数据底座**（下沉 [ModuleDataExplorer.tsx](file:///home/tp/Work/dashbord/web/src/components/settings/ModuleDataExplorer.tsx)）。
+     - 宿主通过 `extraSettingsTabs` 注入旗舰专有页签（桌面端、SSH 密钥、Git 账号、Cloudflare DNS、本机 sudo）。
+
+---
+
+### 2.3 插件与外部连接器能力（`workbench/extensions` 完整化 + `@workbench/shell` 插件运行时）
+
+**现状盘点**：
+- `workbench@v0.1.0/extensions/runtime.go`（877 行）已具备 `plugins`、`plugin_kv`、`dynamic_connectors` 基础模型与 `granted_caps` 能力网关。
+- 旗舰 [internal/plugins](file:///home/tp/Work/dashbord/internal/plugins/module.go)（3,803 行）与 [internal/extconn](file:///home/tp/Work/dashbord/internal/extconn/module.go)（4,694 行）是生产级完整实现，且业务耦合点非常集中。
+
+**解耦对照表（消除所有业务硬编码）**：
+
+| 现耦合点（`internal/plugins` / `internal/extconn`） | 内核化去耦方式（零业务字面量） |
+|---|---|
+| `plugins.NotesAPI`（`hostNotesSearch`/`Create`/`Append` 硬编码 `modnotes` 与加密锁检测） | 笔记模块向 `CapabilityBroker` 注册 `notes.search.v1` / `notes.create.v1` / `notes.append.v1`；插件宿主统一走 Broker 门控调用（保留 `/api/plugin-host/v1/{id}/notes/*` 兼容路由转发到 Broker，供老插件无缝运行） |
+| `plugins.AIService`（依赖 `internal/ai`） | 直接对接内核 `workbench/ai.Service` |
+| `plugins.CalendarSource`（`plugin_schedule_items` 推给 `modules/schedule`） | 在 `workbench/extensions` 保留通用 `ExternalItems` 存储与只读查询接口 `ExternalScheduleItems(from, to)`，由 `modules/schedule` 作为消费者注入，内核零引用 `schedule` |
+| `plugins` 读取 `GitHubSettings` 用于 GitHub Release 安装限流 | 通过可选回调 `GitHubToken func() string` 注入 |
+| `extconn` 依赖 `localsvc` / `cmdkit`（`Probe`/`Control`/`ServiceGen`/`LocalServicesAllowed`/`InstallAllowed`） | 在 `workbench/extensions` 定义通用可选接口 `LocalServiceManager` / `BinaryInstaller`；旗舰注入 `localsvc` + `cmdkit` 实现，未注入时自动退化为纯远程 HTTP 连接器 |
+| `internal/syncer/adapters/{plugins,connectors}.go` | 随宿主一起下沉到 `workbench/extensions` 作为内置 `syncer.Provider`（对象格式、实体 ID 与现有 R2 数据 100% 兼容） |
+
+**完整下沉内容**：
+1. **后端 `workbench/extensions`**：
+   - ESM 插件全生命周期：ZIP 校验与安装、GitHub Release 安装/升级检查、开发目录热载（`dev`）、Manifest v1/v2 解析、权限审批（`granted_perms`/`granted_hosts`/`granted_caps`）、KV 存储配额与同步、受控代理 Fetch（域名白名单 + SSRF 防护）、静态资源托管 `/plugins/{id}/*`。
+   - 动态外部连接器：外部进程登记、健康探测、开发态 watch、敏感配置掩码代理、iframe opaque-origin 嵌入令牌（`/connectors-embed/` + `/sdk/dashbord-embed-sdk.js`）、Tier 3 同步代理（`sync_proxy.go`）。
+   - 向 `workbench.App` 注册为默认系统模块（支持 `WithoutExtensions()` 关闭），向 `workspace` 提供动态小组件与页面列表。
+2. **前端 `@workbench/shell`**：
+   - 下沉 [web/src/plugins/](file:///home/tp/Work/dashbord/web/src/plugins/runtime.ts) 的通用运行时（`runtime.ts`、`PluginHost.tsx`、`PluginMount.tsx`、`PluginWidget.tsx`、`ConnectorFrame.tsx`、`SnapshotCard.tsx`）及插件/连接器管理面板。
+   - **包体控制**：管理面板（`PluginsPanel`、`DynamicConnectors`）必须按路由/弹窗 `React.lazy` 懒加载，确保空白宿主首屏 gzip 包体仍严格 **< 250 KiB**（当前 114.2 KiB）。
+
+---
+
+## 3. 宿主底座合一（消灭剩余 4 个双头骨架）
+
+在三大平台能力下沉的同时，补齐 `workbench` 其余 4 处宿主缺口，使旗舰彻底切到 `workbench.App`：
+
+1. **`workbench/activity`（消灭 `internal/activity`）**：
+   - 将 [internal/activity](file:///home/tp/Work/dashbord/internal/activity/hub.go)（547 行，零业务词）迁入 `workbench/activity`，替换 `app.go` 当前简陋的 `bus.Tap` + `Bus.ServeSSE`。
+   - 完整保留 `hello`/`reset`/`summary.invalidate` SSE 帧、`Last-Event-ID` 回放、后台任务托盘 `/api/tasks`、未读计数与清空接口。
+2. **`workbench/moduledata`（消灭 `internal/moduledata` + `adapters/module_records.go`）**：
+   - 在内核 `moduledata.Service` 补齐：`BindSyncEngine`（直连 `ModuleBlobChannel`）、`PutBlobBase64`、命名空间隔离方法（供 `extensions` 调用）、`module_data.changed` SSE 广播，并兼容挂载 `/api/module-data/v1/{stats,records,blobs}`。
+   - 端到端校验 `workbench/syncer.NewRecordsAdapter` 与 [module_records.go](file:///home/tp/Work/dashbord/internal/syncer/adapters/module_records.go) 线协议完全等价后，删除旗舰侧重复实现。
+3. **`workbench/workspace`（消灭 `internal/workspace`）**：
+   - [trending.go](file:///home/tp/Work/dashbord/internal/workspace/trending.go) 与 [weekly.go](file:///home/tp/Work/dashbord/internal/workspace/weekly.go) 拆为旗舰独立注册模块。
+   - 内核 `workspace.Engine` 补齐：`DynamicBlocks func() []string`（由 `extensions` 提供）、`ExtraSummaries`（供 `connectors` 接入）、`SetLeadBlocks` 与侧栏排序 `/api/workspace/sidebar`。
+4. **`workbench/core` 与 `workbench.App` 扩展点（消灭 `internal/core`）**：
+   - `WithExistingStore(st *wbstore.Store)` + `WithSchemaVersion(v int)`：允许旗舰复用 [internal/store/store.go](file:///home/tp/Work/dashbord/internal/store/store.go) 打开的 `SchemaVersion=27` 数据库，保持 `schema_fingerprint.txt` 100% 不变。
+   - `WithHealthExtender`：注入桌面壳需要的 `console_addr` 等字段。
+   - `WithOriginPolicy`：支持连接器 embed 与浏览器扩展 CORS 策略。
+   - `WithAuthProvider`：接入内核 `apitokens`、桌面壳 `events-token`（`/api/auth/events-token` + loopback SSE bearer）及旗舰旧版 `panel_settings` 密码校验。
+   - `WithAPIMiddleware`：接入 `CapGate` 能力门控。
+   - `WithSyncSettingsStore`：过渡期兼容旗舰具名 `SyncSettings` JSON 形态；后续前端 `SyncSettingsPanel` 切为消费内核通用 `map[string]bool` 后可移除。
+
+---
+
+## 4. 多端同步与首页组件专项评估（`AGENTS.md` 强制检查）
+
+### 4.1 多端同步归属与防回环检查（`AGENTS.md §1`）
+
+| 数据实体 | 同步归属（三选一） | 凭据隔离（`IncludeCredentials`） | 迁移与兼容注意事项 |
+|---|---|---|---|
+| `app_settings["ai"]`（LLM/ASR/TTS） | 纳入现有 `preferences` 模块（由内核 `PreferencesAdapter` 托管） | `api_key` / `asr_api_key` / `tts_api_key` 受 `IncludeCredentials` 严格门控，关闭时不上传且合入时保留本机已有 key | 实体 ID 保持 `"pref"/"ai"`，JSON 字段与现有 R2 数据逐字兼容 |
+| `plugins` + `plugin_kv`（非 local） | 纳入现有 `plugins` 模块（适配器随 `workbench/extensions` 下沉） | 插件加密配置受 `IncludeCredentials` 门控 | 保持 UUIDv5 / 插件 ID 一致，剔除本机 `dev` 路径与安装状态；二次同步 0 字节 |
+| `dynamic_connectors` + Tier 3 代理数据 | 纳入现有 `connectors` 模块（适配器随 `workbench/extensions` 下沉） | 加密设置字段受 `IncludeCredentials` 门控 | 保留 `base_url` / 托管状态本机隔离；不上传本机进程 PID/服务路径 |
+| `module_records` + `module_blobs` | 纳入现有 `module_data` 模块（切换至内核 `syncer.NewRecordsAdapter`） | `secrets` 字段关闭时恒定输出 `redacted_secrets` 防止哈希乒乓 | 必须通过旧版 `module_records.go` ↔ 内核 `RecordsAdapter` 双实例互同步与快照往返测试 |
+| `workbench_layout` / `sidebar_order` / `module_settings` | 纳入现有 `preferences` 模块 | `module_settings_secrets` 受 `IncludeCredentials` 门控 | 与既有 `workbench_layout`、`sidebar_order` JSON 键名完全一致 |
+| `api_tokens`（作用域接入令牌） | **明确排除（不同步）** | 本机专属凭据 | 每台设备独立签发/吊销，防止单机泄露扩散，绝不写 outbox |
+| `features_local` / `disabled_modules` | **明确排除（不同步）** | 本机设备偏好 | 不同设备（桌面 vs 服务器）启用模块集合不同，绝不写 outbox |
+| `activity_events` / `plugin_schedule_items` | **明确排除（不同步）** | 运行态流水/可再生状态 | 不写 outbox，保留在本地 SQLite |
+
+### 4.2 首页工作台组件登记检查（`AGENTS.md §2`）
+- 将 `trending`（块 ID `trending`）与 `weekly`（块 ID `weekly`）从 `internal/workspace` 拆为独立模块后：
+  - 各自实现 `module.HomeContributor`，返回与现有 [HomeModule.tsx](file:///home/tp/Work/dashbord/web/src/workbench/HomeModule.tsx) 完全一致的块 ID、`DefaultSide` 与 `FeatureID`；
+  - `workbench/workspace.Engine` 自动收集并纳入 `knownHome()` / `visibleHome()`，不丢失老用户已保存的 `workbench_layout` 顺序；
+  - 验收时必须进入首页编辑模式实测拖动换位、移入/移出侧栏、改宽、隐藏再恢复并**保存后刷新页面**确认。
+
+---
+
+## 5. 分阶段实施路线图（M0 – M6）
+
+> 协作前提：先将 `github.com/tp-life/workbench` clone 至 `/home/tp/Work/workbench`，开发期在 `dashbord/go.mod` 临时配置 `replace github.com/tp-life/workbench => ../workbench`；每批次独立提交并停下来验收。
+
+| 批次 | 改动仓 | 核心内容 | 退出标准（全部满足才进下一批） |
+|---|---|---|---|
+| **M0** | `dashbord` | ① `internal/webui` 改用内核 `wbwebui.Handler`（缩至 ~15 行）；② 将 `trending.go`、`weekly.go` 从 `internal/workspace` 拆为独立 `module.Module` | `go test -count=1 ./...` 全绿；首页 `trending`/`weekly` 编辑保存刷新正常；`SchemaVersion=27` 指纹不变 |
+| **M1** | `workbench` + `dashbord` | ① 下沉 `internal/activity` → `workbench/activity` 并接入 `App`；② 补齐 `workbench/moduledata`（Blob 同步通道 + 兼容路由）并验证 `RecordsAdapter` 线协议等价后删 `internal/moduledata` 与 `module_records.go` | 两仓测试全绿；`module_data` 新旧双实例互同步二次上传 0 字节；SSE 断线重连/`hello`/`tasks` 回归通过；`check-kernel-boundary` 通过 |
+| **M2** | `workbench` + `dashbord` | ① `internal/ai` + `ai_settings` 下沉至 `workbench/ai`（纯标准库实现 Anthropic/OpenAI/ASR/TTS，零重依赖），接入 `App.AI()`；② `@workbench/shell` 新增 `AISettingsPane`；③ `dashbord` 删除 `internal/ai` 与 `ai_settings.go`，收拢 `main.go` 重复 AI 适配器 | `workbench/ai` 单元与流式/TTS/ASR 测试全绿；旗舰 AI 问答/朗读/转写正常；`preferences` 同步 `"ai"` 项含凭据开关测试通过；`starter-app` 可直接调用 `app.AI()` |
+| **M3** | `workbench` + `dashbord` | ① 下沉 `workbench/features`（开关 + 能力探测 + `CapGate`）；② 下沉 `workbench/apitokens`（可扩展作用域 + 扩展 CORS）；③ 内核 `PreferencesAdapter` 扩展框架；④ `@workbench/shell` 升级为可插拔分段设置中心（含 `APITokensPanel`/`ModuleDataExplorer`） | `api_tokens` 作用域/CORS 回归通过；`features` 开关与生命周期启停通过；`preferences` 全量双端同步回归通过；空白壳前端 gzip < 250 KiB |
+| **M4** | `workbench` + `dashbord` | ① 将 `internal/plugins` + `internal/extconn` 完整宿主能力与同步适配器合入 `workbench/extensions`（Notes 走 Broker、AI 走 `app.AI()`、本机进程运维走接口注入）；② 通用前端插件运行时下沉 `@workbench/shell`；③ 删除 `internal/plugins`、`internal/extconn`、`adapters/{plugins,connectors}.go` | 现有插件 E2E（`make e2e-plugins`）、`examples/plugins/pomodoro-player`、`examples/connectors/*`、`plugins`/`connectors` 双端同步与快照恢复全部通过；`check-kernel-boundary` 零业务词 |
+| **M5** | `workbench` + `dashbord` | ① 补齐 `workbench/workspace`（动态块、侧栏排序、`ExtraSummaries`、`SetLeadBlocks`），删除 `internal/workspace`；② 补齐 `workbench/core` 与 `workbench.App` 全部宿主扩展点（`WithExistingStore`、`WithAuthProvider`、`WithHealthExtender`、`WithOriginPolicy`、`WithAPIMiddleware`、`WithFeatureGate`、`WithSyncSettingsStore`） | `workbench` 全套单测 + `examples/schedule-workbench` + `starter-app` 全绿；桌面壳握手与 `events-token` 专项测试通过 |
+| **M6** | `workbench` + `dashbord` | ① [cmd/dashbord/main.go](file:///home/tp/Work/dashbord/cmd/dashbord/main.go) 正式切换为 `workbench.New(...) → app.Register(...) → app.Run(ctx)`，删除 `internal/core`；② `workbench` 构建 3 个前端 tarball 并发布 `v0.2.0`；③ `dashbord` 及 19 个 `modules/*` 移除临时 `replace` 并锁定 `v0.2.0` | 全仓 `go test -count=1 ./...` 100% 全绿；19 个 `modules/*` 测试全绿；`make build`、`make build-next`、桌面端构建、`web` 构建、`make check-kernel-boundary` 全部通过；旧版二进制 ↔ 新版二进制双端同步二次 0 字节；真实 `dashbord.db` 拷贝启动零报错 |
+
+---
+
+## 6. 迁移完成后的 `dashbord/internal/` 最终形态
+
+完成后，`dashbord/internal/` 中**不再存在任何与 `workbench` 重合的宿主骨架包**，只剩以下职责清晰的旗舰专有代码：
+
+- `internal/store`：冻结的 `SchemaVersion = 27` 老库 DDL（`legacy_schema.go`）、模块 Store 工厂与跨模块弱引用桥接（`module_stores.go`）、旗舰专有表（`git_accounts`、`ssh_keys`、`host_actions`、`reading_chats`、`github_settings`、`connectors`）。
+- `internal/integrations/{proxyd,tailscale}` + `internal/connector` + `internal/autostart`：旗舰本机运维与代理/组网集成。
+- `internal/trending` + `internal/weekly`：旗舰专有工作台业务模块。
+- `internal/broker` + `internal/events` + `internal/httpx`：极薄的旗舰强类型跨模块适配器、业务事件常量与 WebSocket 辅助。
+- `internal/syncer`：旗舰 22 模块元数据与事件映射钩子 + 仅剩 3 个旗舰专属同步适配器（`hosts`、`proxyd`、`tailscale`）+ 旗舰 `Preferences` 扩展登记。
+- `internal/webui`（~15 行）+ `internal/config`：旗舰前端嵌入与 `dashbord-next` 双开构建配置。
+
+---
+
+## 7. 主要风险与缓解措施
+
+| 风险 | 影响 | 缓解措施 |
+|---|---|---|
+| 空白宿主前端包体膨胀（上限 250 KiB gzipped） | 插件管理 UI、设置中心、AI 表单全部进 `@workbench/shell` 可能撑大首屏 | 所有设置页签、扩展中心管理面板、插件运行时模块均采用动态 `import()` 懒加载，每次改动后由 `check-kernel-boundary` 自动门禁校验首屏包体 |
+| 内核 Go 依赖膨胀或泄漏业务词 | 引入 `anthropic-sdk-go` 或遗留 `proxyd`/`notes`/`schedule` 字面量破坏内核纯净度 | `workbench/ai` 改用纯标准库调用 Anthropic/OpenAI；继续由 `scripts/check-kernel-boundary.mjs` 强制扫描 |
+| 老库 `dashbord.db`（v27）与新库（`workbench.New`）表结构差异 | 旗舰切 `workbench.App` 后破坏已有用户数据库或指纹测试 | 通过 `WithExistingStore(wbStore)` 让旗舰继续由 `internal/store.Open()` 管理老库升级，`TestSchemaFingerprint` 作为每个批次的必跑红线 |
+| `plugins`/`connectors`/`module_data`/`ai` 同步线协议偏差 | 造成双端循环推送或无法解密老设备 R2 数据 | 迁移只搬代码不改 entityType/entityID/JSON 字段名/加密 AAD；M1/M2/M4 每批均跑旧版二进制 ↔ 新版二进制互同步与二次 0 字节校验 |
+| 桌面壳与浏览器扩展回归 | Tauri 启动握手失败或扩展剪藏报 403/CORS | 在 M3/M5 保留现有 `health_test.go`、`events_token_test.go`、`embed_origin_test.go` 与 `api_tokens` 作用域测试，全部迁入回归门禁 |

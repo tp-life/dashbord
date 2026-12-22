@@ -1,6 +1,10 @@
 package store
 
-import "testing"
+import (
+	"testing"
+
+	modhot "github.com/tp-life/dashbord/modules/hot"
+)
 
 func TestHotKeywordMatch(t *testing.T) {
 	for _, c := range []struct {
@@ -18,7 +22,7 @@ func TestHotKeywordMatch(t *testing.T) {
 		{"某大厂宕机复盘", "宕机", true},
 		{"任意", " ", false},
 	} {
-		if got := HotKeywordMatch(c.title, c.word); got != c.want {
+		if got := modhot.HotKeywordMatch(c.title, c.word); got != c.want {
 			t.Errorf("%q in %q = %v", c.word, c.title, got)
 		}
 	}

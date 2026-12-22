@@ -16,9 +16,19 @@ var (
 	AppName            = "Dashbord"
 	DefaultDataDirName = ".dashbord"
 	DefaultDBFileName  = "dashbord.db"
+	DefaultLockFile    = "dashbord.lock"
 	DefaultListenAddr  = "127.0.0.1:9527"
 	DefaultConsolePort = "9528"
 )
+
+// EffectiveLockFile returns DefaultLockFile (default "dashbord.lock"), overridable via -ldflags
+// for side-by-side preview builds (e.g. `make build-next`).
+func EffectiveLockFile() string {
+	if v := strings.TrimSpace(DefaultLockFile); v != "" {
+		return v
+	}
+	return "dashbord.lock"
+}
 
 // EffectiveAppName returns DASHBORD_APP_NAME when set, otherwise the build-time AppName.
 func EffectiveAppName() string {

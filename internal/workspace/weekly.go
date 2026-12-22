@@ -12,13 +12,20 @@ import (
 
 	"dashbord/internal/ai"
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
 	"dashbord/internal/store"
+
+	modhot "github.com/tp-life/dashbord/modules/hot"
+	modnotes "github.com/tp-life/dashbord/modules/notes"
+	modpractice "github.com/tp-life/dashbord/modules/practice"
+	modrss "github.com/tp-life/dashbord/modules/rss"
+	modschedule "github.com/tp-life/dashbord/modules/schedule"
+	modwarnings "github.com/tp-life/dashbord/modules/warnings"
+	"github.com/tp-life/workbench/module"
 )
 
 // WeeklyNoteSink matches notes.Module.CreateFromMarkdownWithID.
 type WeeklyNoteSink interface {
-	CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*store.Note, error)
+	CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*modnotes.Note, error)
 }
 
 // ISOWeekBounds returns the ISO week label (e.g. "2026-W49") and local-time Monday 00:00 bounds
@@ -137,14 +144,15 @@ func inRange(t, from, to time.Time) bool {
 
 func (w *Module) weeklyPracticeStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "practice", Title: "学习", Lists: map[string][]module.WeeklyListItem{}}
-	atts, err := w.st.ListPracticeAttempts("")
+	ps := w.st.PracticeStore()
+	atts, err := ps.ListPracticeAttempts("")
 	if err != nil {
 		return sec, err
 	}
-	revs, _ := w.st.ListPracticeCardReviews("")
-	ivs, _ := w.st.ListPracticeInterviews()
-	cards, _ := w.st.ListPracticeCards("", "")
-	cardMap := map[string]store.PracticeCard{}
+	revs, _ := ps.ListPracticeCardReviews("")
+	ivs, _ := ps.ListPracticeInterviews()
+	cards, _ := ps.ListPracticeCards("", "")
+	cardMap := map[string]modpractice.PracticeCard{}
 	for _, c := range cards {
 		cardMap[c.ID] = c
 	}
@@ -212,12 +220,13 @@ func (w *Module) weeklyPracticeStats(from, to, pFrom, pTo time.Time) (module.Wee
 
 func (w *Module) weeklyCodelabStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "codelab", Title: "源码", Lists: map[string][]module.WeeklyListItem{}}
-	progs, err := w.st.ListCodelabProgress("")
+	cs := w.st.CodelabStore()
+	progs, err := cs.ListCodelabProgress("")
 	if err != nil {
 		return sec, err
 	}
-	qas, _ := w.st.ListCodelabQA("")
-	reads, _ := w.st.ListCodelabFilesRead("", "")
+	qas, _ := cs.ListCodelabQA("")
+	reads, _ := cs.ListCodelabFilesRead("", "")
 
 	curSteps, prevSteps := 0, 0
 	for _, p := range progs {
@@ -256,7 +265,7 @@ func (w *Module) weeklyCodelabStats(from, to, pFrom, pTo time.Time) (module.Week
 
 func (w *Module) weeklyRSSStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "rss", Title: "阅读", Lists: map[string][]module.WeeklyListItem{}}
-	arts, err := w.st.ListRSSArticles(store.RSSFilter{Limit: 200})
+	arts, err := w.st.RSSStore().ListRSSArticles(modrss.RSSFilter{Limit: 200})
 	if err != nil {
 		return sec, err
 	}
@@ -287,19 +296,20 @@ func (w *Module) weeklyRSSStats(from, to, pFrom, pTo time.Time) (module.WeeklySe
 
 func (w *Module) weeklyHotStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "hot", Title: "热点雷达", Lists: map[string][]module.WeeklyListItem{}}
-	kws, err := w.st.ListHotKeywords()
+	hs := w.st.HotStore()
+	kws, err := hs.ListHotKeywords()
 	if err != nil {
 		return sec, err
 	}
-	watch, block := store.HotWords(kws)
-	hits := func(from, to time.Time) ([]store.HotItem, error) {
+	watch, block := modhot.HotWords(kws)
+	hits := func(from, to time.Time) ([]modhot.HotItem, error) {
 		if len(watch) == 0 {
 			return nil, nil
 		}
-		items, _, err := w.st.ListHotItemsBetween(from.Unix(), to.Unix())
+		items, _, err := hs.ListHotItemsBetween(from.Unix(), to.Unix())
 		out := items[:0]
 		for _, it := range items {
-			if len(store.HotMatches(it.Title, watch)) > 0 && len(store.HotMatches(it.Title, block)) == 0 {
+			if len(modhot.HotMatches(it.Title, watch)) > 0 && len(modhot.HotMatches(it.Title, block)) == 0 {
 				out = append(out, it)
 			}
 		}
@@ -314,7 +324,7 @@ func (w *Module) weeklyHotStats(from, to, pFrom, pTo time.Time) (module.WeeklySe
 	}
 	metric := module.WeeklyMetric{Label: "盯梢词命中", Current: len(cur), Unit: "条"}
 	// Samples are kept for a limited time (7 days by default), often too short for a comparison.
-	if oldest := w.st.OldestHotSample(); oldest > 0 && oldest <= pFrom.Unix()+24*3600 {
+	if oldest := hs.OldestHotSample(); oldest > 0 && oldest <= pFrom.Unix()+24*3600 {
 		prev, err := hits(pFrom, pTo)
 		if err != nil {
 			return sec, err
@@ -329,7 +339,7 @@ func (w *Module) weeklyHotStats(from, to, pFrom, pTo time.Time) (module.WeeklySe
 
 func (w *Module) weeklyScheduleStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "schedule", Title: "日程与待办"}
-	todos, err := w.st.ListScheduleTodos(store.TodoFilter{View: "all", IncludeDone: true})
+	todos, err := w.st.ScheduleStore().ListScheduleTodos(modschedule.TodoFilter{View: "all", IncludeDone: true})
 	if err != nil {
 		return sec, err
 	}
@@ -355,7 +365,7 @@ func (w *Module) weeklyScheduleStats(from, to, pFrom, pTo time.Time) (module.Wee
 
 func (w *Module) weeklyNotesStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "notes", Title: "笔记"}
-	notes, err := w.st.ListNotes("")
+	notes, err := w.st.NotesStore().ListNotes("")
 	if err != nil {
 		return sec, err
 	}
@@ -381,7 +391,8 @@ func (w *Module) weeklyNotesStats(from, to, pFrom, pTo time.Time) (module.Weekly
 
 func (w *Module) weeklyWarningsStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "warnings", Title: "自我警示", Lists: map[string][]module.WeeklyListItem{}}
-	list, err := w.st.ListWarnings("", "")
+	ws := w.st.WarningsStore()
+	list, err := ws.ListWarnings("", "")
 	if err != nil {
 		return sec, err
 	}
@@ -392,20 +403,20 @@ func (w *Module) weeklyWarningsStats(from, to, pFrom, pTo time.Time) (module.Wee
 	}
 	var streaks []streakRow
 	for _, wn := range list {
-		evs, _ := w.st.ListWarningEvents(wn.ID)
-		store.ReplayWarningState(&wn, evs, w.weeklyNow())
-		if wn.Status == store.WarningStatusActive && wn.StreakDays > 0 {
+		evs, _ := ws.ListWarningEvents(wn.ID)
+		modwarnings.ReplayWarningState(&wn, evs, w.weeklyNow())
+		if wn.Status == modwarnings.WarningStatusActive && wn.StreakDays > 0 {
 			streaks = append(streaks, streakRow{text: wn.Text, days: wn.StreakDays})
 		}
 		for _, ev := range evs {
-			if ev.Kind == store.WarningEventRelapse {
+			if ev.Kind == modwarnings.WarningEventRelapse {
 				if inRange(ev.At, from, to) {
 					curRelapse++
 					sec.Lists["本周再犯"] = append(sec.Lists["本周再犯"], module.WeeklyListItem{Title: wn.Text, Detail: ev.Note})
 				} else if inRange(ev.At, pFrom, pTo) {
 					prevRelapse++
 				}
-			} else if ev.Kind == store.WarningEventResolve && inRange(ev.At, from, to) {
+			} else if ev.Kind == modwarnings.WarningEventResolve && inRange(ev.At, from, to) {
 				curResolved++
 				sec.Lists["本周解除"] = append(sec.Lists["本周解除"], module.WeeklyListItem{Title: wn.Text, Detail: ev.Note})
 			}
@@ -526,7 +537,7 @@ func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force 
 	var existingContent string
 	notesEnabled := w.WeeklyNotes != nil && w.blockEnabled("notes")
 	if notesEnabled {
-		if existing, err := w.st.GetNote(noteID); err == nil && existing != nil && existing.DeletedAt == nil {
+		if existing, err := w.st.NotesStore().GetNote(noteID); err == nil && existing != nil && existing.DeletedAt == nil {
 			existingContent = existing.Content
 			if !force {
 				rep := &store.CachedWeeklyReport{

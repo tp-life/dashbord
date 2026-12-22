@@ -9,7 +9,9 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	modnotes "github.com/tp-life/dashbord/modules/notes"
+	"github.com/tp-life/workbench/syncer"
 	"dashbord/internal/syncer/adapters"
 )
 
@@ -38,12 +40,12 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 
 	// Pre-set B's local notes typography (must NOT be touched by notes_image_store sync)
 	// and B's own local Cloudflare token (must be preserved when sync_credentials=false).
-	nsB, _ := devB.st.GetNotesSettings()
+	nsB, _ := devB.st.NotesStore().GetNotesSettings()
 	nsB.Theme = "serif"
-	if err := devB.st.SaveNotesSettings(nsB); err != nil {
+	if err := devB.st.NotesStore().SaveNotesSettings(nsB); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.SaveCloudflareConfig(store.CloudflareConfigInput{
+	if _, err := devB.st.SaveCloudflareConfig(hostmodel.CloudflareConfigInput{
 		APIToken:        "cf_local_B_keep",
 		DefaultZoneID:   "zone-old-b",
 		DefaultZoneName: "old.b.example",
@@ -55,7 +57,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 	time.Sleep(25 * time.Millisecond)
 
 	// A configures all 6 preference entities (including secrets).
-	if _, err := devA.st.SaveCloudflareConfig(store.CloudflareConfigInput{
+	if _, err := devA.st.SaveCloudflareConfig(hostmodel.CloudflareConfigInput{
 		APIToken:        "cf_secret_A",
 		DefaultZoneID:   "zone-123",
 		DefaultZoneName: "example.com",
@@ -79,10 +81,10 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 	}, false); err != nil {
 		t.Fatal(err)
 	}
-	nsA, _ := devA.st.GetNotesSettings()
+	nsA, _ := devA.st.NotesStore().GetNotesSettings()
 	nsA.Theme = "mono"
-	nsA.ImageStore = store.ImageStore{
-		Type:       store.ImageStoreS3,
+	nsA.ImageStore = modnotes.ImageStore{
+		Type:       modnotes.ImageStoreS3,
 		Provider:   "r2",
 		Endpoint:   "https://img.r2.example",
 		Region:     "auto",
@@ -93,7 +95,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 		PublicBase: "https://cdn.example.com",
 		PathStyle:  true,
 	}
-	if err := devA.st.SaveNotesSettings(nsA); err != nil {
+	if err := devA.st.NotesStore().SaveNotesSettings(nsA); err != nil {
 		t.Fatal(err)
 	}
 	if err := devA.st.SaveWorkbenchLayout(store.WorkbenchLayout{
@@ -134,7 +136,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 	if !ghB.PreferToken || ghB.Token != "" {
 		t.Fatalf("github sync with credentials=false mismatch: %+v", ghB)
 	}
-	nsBAfter, _ := devB.st.GetNotesSettings()
+	nsBAfter, _ := devB.st.NotesStore().GetNotesSettings()
 	if nsBAfter.ImageStore.Bucket != "notes-public" || nsBAfter.ImageStore.SecretKey != "" || nsBAfter.Theme != "serif" {
 		t.Fatalf("notes_image_store sync corrupted typography or leaked secret: %+v", nsBAfter)
 	}
@@ -175,7 +177,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 	cfB, _ = devB.st.GetCloudflareConfig()
 	aiB, _ = devB.st.GetAISettings()
 	ghB, _ = devB.st.GetGitHubSettings()
-	nsBAfter, _ = devB.st.GetNotesSettings()
+	nsBAfter, _ = devB.st.NotesStore().GetNotesSettings()
 	if cfB.APIToken != "cf_secret_A" || aiB.APIKey != "sk_secret_A" || ghB.Token != "ghp_secret_A" || nsBAfter.ImageStore.SecretKey != "s3_secret_A" {
 		t.Fatalf("expected all 4 integration secrets synced with creds=true, got cf=%q ai=%q gh=%q img=%q",
 			cfB.APIToken, aiB.APIKey, ghB.Token, nsBAfter.ImageStore.SecretKey)
@@ -223,20 +225,20 @@ func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testi
 	}, false); err != nil {
 		t.Fatal(err)
 	}
-	nsA, _ := devA.st.GetNotesSettings()
+	nsA, _ := devA.st.NotesStore().GetNotesSettings()
 	nsA.Theme = "serif"
-	_ = devA.st.SaveNotesSettings(nsA)
+	_ = devA.st.NotesStore().SaveNotesSettings(nsA)
 
 	// B only configures Cloudflare and notes S3 image_store (NOT AI).
-	if _, err := devB.st.SaveCloudflareConfig(store.CloudflareConfigInput{
+	if _, err := devB.st.SaveCloudflareConfig(hostmodel.CloudflareConfigInput{
 		DefaultZoneID:   "zone-b",
 		DefaultZoneName: "b.example.com",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	nsB, _ := devB.st.GetNotesSettings()
-	nsB.ImageStore = store.ImageStore{Type: store.ImageStoreS3, Bucket: "b-bucket", Endpoint: "https://s3.b.example"}
-	_ = devB.st.SaveNotesSettings(nsB)
+	nsB, _ := devB.st.NotesStore().GetNotesSettings()
+	nsB.ImageStore = modnotes.ImageStore{Type: modnotes.ImageStoreS3, Bucket: "b-bucket", Endpoint: "https://s3.b.example"}
+	_ = devB.st.NotesStore().SaveNotesSettings(nsB)
 
 	// Sync A -> B -> A: neither side's unconfigured defaults may clobber the other's configured settings!
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -251,13 +253,13 @@ func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testi
 
 	cfA, _ := devA.st.GetCloudflareConfig()
 	aiB, _ := devB.st.GetAISettings()
-	nsAAfter, _ := devA.st.GetNotesSettings()
+	nsAAfter, _ := devA.st.NotesStore().GetNotesSettings()
 	if cfA.DefaultZoneName != "b.example.com" || aiB.Model != "claude-sonnet-5-5" || nsAAfter.ImageStore.Bucket != "b-bucket" {
 		t.Fatalf("cold-start cross-merge failed: cfA=%+v aiB=%+v imgA=%+v", cfA, aiB, nsAAfter.ImageStore)
 	}
 
 	// Offline conflict: A edits earlier and pushes; B edits offline later -> B's newer edit must win!
-	if _, err := devA.st.SaveCloudflareConfig(store.CloudflareConfigInput{
+	if _, err := devA.st.SaveCloudflareConfig(hostmodel.CloudflareConfigInput{
 		DefaultZoneID:   "zone-a",
 		DefaultZoneName: "old-a.example.com",
 	}); err != nil {
@@ -268,7 +270,7 @@ func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testi
 	}
 
 	time.Sleep(25 * time.Millisecond)
-	if _, err := devB.st.SaveCloudflareConfig(store.CloudflareConfigInput{
+	if _, err := devB.st.SaveCloudflareConfig(hostmodel.CloudflareConfigInput{
 		DefaultZoneID:   "zone-b2",
 		DefaultZoneName: "new-b.example.com",
 	}); err != nil {
@@ -304,13 +306,13 @@ func TestPreferencesNotesImageStoreAssetSourceSync(t *testing.T) {
 	ctx := context.Background()
 
 	// Device A points notes image_store to an Assets OSS source (weak cross-module ref).
-	nsA, _ := devA.st.GetNotesSettings()
-	nsA.ImageStore = store.ImageStore{
-		Type:          store.ImageStoreAssetSource,
+	nsA, _ := devA.st.NotesStore().GetNotesSettings()
+	nsA.ImageStore = modnotes.ImageStore{
+		Type:          modnotes.ImageStoreAssetSource,
 		AssetSourceID: "weak-asset-source-id-123",
 		Prefix:        "notes/{yyyy}/{mm}/",
 	}
-	if err := devA.st.SaveNotesSettings(nsA); err != nil {
+	if err := devA.st.NotesStore().SaveNotesSettings(nsA); err != nil {
 		t.Fatal(err)
 	}
 
@@ -321,11 +323,11 @@ func TestPreferencesNotesImageStoreAssetSourceSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	nsB, err := devB.st.GetNotesSettings()
+	nsB, err := devB.st.NotesStore().GetNotesSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nsB.ImageStore.Type != store.ImageStoreAssetSource || nsB.ImageStore.AssetSourceID != "weak-asset-source-id-123" {
+	if nsB.ImageStore.Type != modnotes.ImageStoreAssetSource || nsB.ImageStore.AssetSourceID != "weak-asset-source-id-123" {
 		t.Fatalf("device B did not receive asset_source notes image_store: %+v", nsB.ImageStore)
 	}
 
@@ -350,7 +352,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	for _, d := range []*testDevice{devA, devB} {
 		d.eng.Register(adapters.NewPreferencesAdapter(d.st))
 		d.eng.Register(adapters.NewHostsAdapter(d.st))
-		d.eng.Register(adapters.NewProjectsAdapter(d.st))
+		d.eng.Register(newProjectsAdapter(d.st))
 	}
 	ctx := context.Background()
 
@@ -372,7 +374,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostA, err := devA.st.CreateHost(store.HostInput{
+	hostA, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name: "Edge-1", Host: "10.0.1.1", Port: 22, Username: "ubuntu",
 		AuthType: "managed_key", SSHKeyID: sk.ID,
 	})
@@ -429,14 +431,14 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	devC := newTestDevice(t, be, "Mac-C", mods)
 	devC.eng.Register(adapters.NewPreferencesAdapter(devC.st))
 	devC.eng.Register(adapters.NewHostsAdapter(devC.st))
-	devC.eng.Register(adapters.NewProjectsAdapter(devC.st))
+	devC.eng.Register(newProjectsAdapter(devC.st))
 	cfgC, _ := devC.st.GetSyncSettings()
 	cfgC.SyncCredentials = true
 	_, _ = devC.st.SaveSyncSettings(cfgC)
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModHosts, store.SyncModProjects, store.SyncModPreferences}); err != nil {
 		t.Fatal(err)
 	}
-	hostC, err := devC.st.GetHost(hostA.ID)
+	hostC, err := devC.st.DeployStore().GetHost(hostA.ID)
 	if err != nil || hostC.KeyContent != strings.TrimSpace(pemKey) {
 		t.Fatalf("restored managed_key host did not hydrate key from preferences: err=%v hasKey=%v", err, hostC != nil && hostC.HasKeyContent)
 	}
@@ -462,7 +464,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 		t.Fatalf("HostsAdapter RestoreSnapshot must ignore legacy ssh_key, got %+v err=%v", snapH, err)
 	}
 
-	projAd := adapters.NewProjectsAdapter(devC.st)
+	projAd := newProjectsAdapter(devC.st)
 	legacyAccPayload, _ := json.Marshal(map[string]any{"name": "LegacyGit", "provider": "gitlab", "base_url": "https://old.example"})
 	resP, err := projAd.ApplyRemote(ctx, syncer.ChangeRecord{
 		EntityType: "git_account",

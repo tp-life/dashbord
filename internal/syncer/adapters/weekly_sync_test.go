@@ -7,8 +7,7 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	"github.com/tp-life/workbench/syncer"
 	"github.com/tp-life/dashbord/modules/notes"
 )
 
@@ -103,8 +102,8 @@ func TestNotesSync_WeeklyReviewDeterministicNoDuplicate(t *testing.T) {
 	mods := store.SyncModules{Notes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewNotesAdapter(devA.st))
-	devB.eng.Register(adapters.NewNotesAdapter(devB.st))
+	devA.eng.Register(newNotesAdapter(devA.st))
+	devB.eng.Register(newNotesAdapter(devB.st))
 	ctx := context.Background()
 
 	nmA := notes.NewWithStore(devA.st.NotesStore(), filepath.Join(t.TempDir(), "notesA"))
@@ -141,7 +140,7 @@ func TestNotesSync_WeeklyReviewDeterministicNoDuplicate(t *testing.T) {
 
 	// Verify there is only ONE root "周报" note and ONE "周报 · 2026-W49" note on both devices (no duplicates!).
 	for label, st := range map[string]*store.Store{"A": devA.st, "B": devB.st} {
-		list, err := st.ListNotes("")
+		list, err := st.NotesStore().ListNotes("")
 		if err != nil {
 			t.Fatal(err)
 		}

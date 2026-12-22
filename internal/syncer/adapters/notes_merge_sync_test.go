@@ -6,8 +6,9 @@ import (
 	"testing"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+
+	modnotes "github.com/tp-life/dashbord/modules/notes"
+	"github.com/tp-life/workbench/syncer"
 )
 
 func syncNotes(t *testing.T, devs ...*testDevice) {
@@ -20,10 +21,10 @@ func syncNotes(t *testing.T, devs ...*testDevice) {
 }
 
 // sameNote fails unless both devices hold the same version, and nothing is left to send.
-func sameNote(t *testing.T, a, b *testDevice, id string) *store.Note {
+func sameNote(t *testing.T, a, b *testDevice, id string) *modnotes.Note {
 	t.Helper()
-	na, errA := a.st.GetNote(id)
-	nb, errB := b.st.GetNote(id)
+	na, errA := a.st.NotesStore().GetNote(id)
+	nb, errB := b.st.NotesStore().GetNote(id)
 	if errA != nil || errB != nil {
 		t.Fatal(errA, errB)
 	}
@@ -43,9 +44,9 @@ func sameNote(t *testing.T, a, b *testDevice, id string) *store.Note {
 	return na
 }
 
-func patchNote(t *testing.T, d *testDevice, id string, p store.NotePatch) {
+func patchNote(t *testing.T, d *testDevice, id string, p modnotes.NotePatch) {
 	t.Helper()
-	if _, err := d.st.UpdateNote(id, p); err != nil {
+	if _, err := d.st.NotesStore().UpdateNote(id, p); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -54,30 +55,30 @@ func TestNotesFieldMergeSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := store.SyncModules{Notes: true}
 	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
-	n, _ := a.st.CreateNote(store.Note{Title: "甲", Content: "正文", Tags: []string{"共同", "旧"}})
-	other, _ := a.st.CreateNote(store.Note{Title: "乙"})
+	n, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "甲", Content: "正文", Tags: []string{"共同", "旧"}})
+	other, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "乙"})
 	syncNotes(t, a, b, a)
 	count := func(want int) {
 		t.Helper()
 		for _, d := range []*testDevice{a, b} {
-			if l, _ := d.st.ListAllNotesForSync(); len(l) != want {
+			if l, _ := d.st.NotesStore().ListAllNotesForSync(); len(l) != want {
 				t.Fatalf("%d notes, want %d", len(l), want)
 			}
 		}
 	}
 
 	// Reordering and tagging on A while B writes: both kept, no conflict copy.
-	if _, err := a.st.MoveNote(n.ID, "", ""); err != nil {
+	if _, err := a.st.NotesStore().MoveNote(n.ID, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	moved, _ := a.st.GetNote(n.ID)
+	moved, _ := a.st.NotesStore().GetNote(n.ID)
 	tagsA, tagsB := []string{"共同", "来自A"}, []string{"共同", "旧", "来自B"}
 	body := "B 写的正文"
-	patchNote(t, a, n.ID, store.NotePatch{Tags: &tagsA})
-	patchNote(t, b, n.ID, store.NotePatch{Content: &body, Tags: &tagsB})
+	patchNote(t, a, n.ID, modnotes.NotePatch{Tags: &tagsA})
+	patchNote(t, b, n.ID, modnotes.NotePatch{Content: &body, Tags: &tagsB})
 	syncNotes(t, a, b, a, b)
 	got := sameNote(t, a, b, n.ID)
-	if got.Content != body || got.SortOrder != moved.SortOrder || !reflect.DeepEqual(got.Tags, store.NormalizeNoteTags([]string{"共同", "来自A", "来自B"})) {
+	if got.Content != body || got.SortOrder != moved.SortOrder || !reflect.DeepEqual(got.Tags, modnotes.NormalizeNoteTags([]string{"共同", "来自A", "来自B"})) {
 		t.Fatalf("merged = %+v", got)
 	}
 	count(2)
@@ -87,10 +88,10 @@ func TestNotesFieldMergeSync(t *testing.T) {
 
 	// B pushes several times before A syncs: A's pending title survives older titles in B's records.
 	title, icon, body2 := "甲改名", "🌱", "B 再写"
-	patchNote(t, a, n.ID, store.NotePatch{Title: &title})
-	patchNote(t, b, n.ID, store.NotePatch{Icon: &icon})
+	patchNote(t, a, n.ID, modnotes.NotePatch{Title: &title})
+	patchNote(t, b, n.ID, modnotes.NotePatch{Icon: &icon})
 	syncNotes(t, b)
-	patchNote(t, b, n.ID, store.NotePatch{Content: &body2})
+	patchNote(t, b, n.ID, modnotes.NotePatch{Content: &body2})
 	syncNotes(t, b, a, b, a)
 	if got = sameNote(t, a, b, n.ID); got.Title != title || got.Icon != icon || got.Content != body2 {
 		t.Fatalf("merged = %+v", got)
@@ -98,15 +99,15 @@ func TestNotesFieldMergeSync(t *testing.T) {
 
 	// Trash on A, text on B.
 	body3 := "B 第三版"
-	if _, _, err := a.st.TrashNote(n.ID, "A"); err != nil {
+	if _, _, err := a.st.NotesStore().TrashNote(n.ID, "A"); err != nil {
 		t.Fatal(err)
 	}
-	patchNote(t, b, n.ID, store.NotePatch{Content: &body3})
+	patchNote(t, b, n.ID, modnotes.NotePatch{Content: &body3})
 	syncNotes(t, a, b, a, b)
 	if got = sameNote(t, a, b, n.ID); got.DeletedAt == nil || got.Content != body3 || !got.UpdatedAt.After(*got.DeletedAt) {
 		t.Fatalf("merged = %+v", got)
 	}
-	if _, err := a.st.RestoreTrashBatch(got.TrashBatch); err != nil {
+	if _, err := a.st.NotesStore().RestoreTrashBatch(got.TrashBatch); err != nil {
 		t.Fatal(err)
 	}
 	syncNotes(t, a, b, a)
@@ -114,8 +115,8 @@ func TestNotesFieldMergeSync(t *testing.T) {
 	// Both write: the later text wins, the other becomes a tagged copy, A's pin is kept either way.
 	count(2)
 	bodyA, bodyB, pin := "A 同时写", "B 同时写", true
-	patchNote(t, a, n.ID, store.NotePatch{Content: &bodyA, Pinned: &pin})
-	patchNote(t, b, n.ID, store.NotePatch{Content: &bodyB})
+	patchNote(t, a, n.ID, modnotes.NotePatch{Content: &bodyA, Pinned: &pin})
+	patchNote(t, b, n.ID, modnotes.NotePatch{Content: &bodyB})
 	syncNotes(t, a, b, a, b)
 	got = sameNote(t, a, b, n.ID)
 	count(3)
@@ -136,9 +137,9 @@ func TestNotesFieldMergeSync(t *testing.T) {
 // Two devices that pushed at the same moment, neither having seen the other's record.
 func TestNotesFieldMergeBothPushed(t *testing.T) {
 	ctx := context.Background()
-	st := func(name string) (*testDevice, *adapters.NotesAdapter) {
+	st := func(name string) (*testDevice, *modnotes.NotesAdapter) {
 		d := newTestDevice(t, syncer.NewMemoryBackend(), name, store.SyncModules{Notes: true})
-		return d, adapters.NewNotesAdapter(d.st)
+		return d, newNotesAdapter(d.st)
 	}
 	a, na := st("A")
 	b, nb := st("B")
@@ -146,7 +147,7 @@ func TestNotesFieldMergeBothPushed(t *testing.T) {
 	setBase := func(d *testDevice, r syncer.ChangeRecord) {
 		_ = d.st.UpsertSyncState(store.SyncState{Module: "notes", EntityType: "note", EntityID: r.EntityID, BaseHash: r.Hash, BaseHLC: r.HLC, FieldHLCs: r.FieldHLCs})
 	}
-	n, _ := a.st.CreateNote(store.Note{Title: "甲", Content: "正文", Tags: []string{"x"}})
+	n, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "甲", Content: "正文", Tags: []string{"x"}})
 	common, _ := na.ExportEntity(ctx, "note", n.ID, syncer.ExportOpts{})
 	common.HLC = hlc(1000, "a")
 	res, err := nb.ApplyRemote(ctx, *common, nil, syncer.ApplyOpts{})
@@ -155,7 +156,7 @@ func TestNotesFieldMergeBothPushed(t *testing.T) {
 	}
 	setBase(a, *common)
 	setBase(b, *common)
-	push := func(d *testDevice, ad *adapters.NotesAdapter, ms int64, dev string) syncer.ChangeRecord {
+	push := func(d *testDevice, ad *modnotes.NotesAdapter, ms int64, dev string) syncer.ChangeRecord {
 		r, _ := ad.ExportEntity(ctx, "note", n.ID, syncer.ExportOpts{})
 		r.HLC, r.BaseHLC = hlc(ms, dev), common.HLC
 		setBase(d, *r)
@@ -163,10 +164,10 @@ func TestNotesFieldMergeBothPushed(t *testing.T) {
 	}
 	title, body := "A 的标题", "B 的正文"
 	tagsA, tagsB := []string{"x", "a"}, []string{"x", "b"}
-	patchNote(t, a, n.ID, store.NotePatch{Title: &title, Tags: &tagsA})
-	patchNote(t, b, n.ID, store.NotePatch{Content: &body, Tags: &tagsB})
+	patchNote(t, a, n.ID, modnotes.NotePatch{Title: &title, Tags: &tagsA})
+	patchNote(t, b, n.ID, modnotes.NotePatch{Content: &body, Tags: &tagsB})
 	ra, rb := push(a, na, 2000, "a"), push(b, nb, 3000, "b")
-	apply := func(d *testDevice, ad *adapters.NotesAdapter, r syncer.ChangeRecord) {
+	apply := func(d *testDevice, ad *modnotes.NotesAdapter, r syncer.ChangeRecord) {
 		base, _ := d.st.GetSyncState("notes", "note", n.ID)
 		res, err := ad.ApplyRemote(ctx, r, base, syncer.ApplyOpts{})
 		if err != nil || !res.NeedsPush || res.Conflict != nil {
@@ -176,7 +177,7 @@ func TestNotesFieldMergeBothPushed(t *testing.T) {
 	apply(a, na, rb)
 	apply(b, nb, ra)
 	for _, d := range []*testDevice{a, b} {
-		got, _ := d.st.GetNote(n.ID)
+		got, _ := d.st.NotesStore().GetNote(n.ID)
 		if got.Title != title || got.Content != body || !reflect.DeepEqual(got.Tags, []string{"a", "b", "x"}) {
 			t.Fatalf("merged = %+v", got)
 		}
@@ -187,7 +188,7 @@ func TestNotesFieldMergeBothPushed(t *testing.T) {
 func TestNotesFieldBaselineBackfill(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	a := newTestDevice(t, be, "A", store.SyncModules{Notes: true})
-	n, _ := a.st.CreateNote(store.Note{Title: "甲"})
+	n, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "甲"})
 	syncNotes(t, a)
 	base, _ := a.st.GetSyncState("notes", "note", n.ID)
 	base.FieldHLCs = map[string]string{"body_hash": base.FieldHLCs["body_hash"]}
@@ -204,28 +205,28 @@ func TestNotesFieldBaselineBackfill(t *testing.T) {
 func TestNotesTagsAndOrderSnapshotRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	a := newTestDevice(t, syncer.NewMemoryBackend(), "A", store.SyncModules{Notes: true})
-	x, _ := a.st.CreateNote(store.Note{Title: "一", Tags: []string{"b", "a"}})
-	y, _ := a.st.CreateNote(store.Note{Title: "二"})
-	if _, err := a.st.MoveNote(y.ID, "", x.ID); err != nil {
+	x, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "一", Tags: []string{"b", "a"}})
+	y, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "二"})
+	if _, err := a.st.NotesStore().MoveNote(y.ID, "", x.ID); err != nil {
 		t.Fatal(err)
 	}
-	ad := adapters.NewNotesAdapter(a.st)
+	ad := newNotesAdapter(a.st)
 	snap, err := ad.ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	none := []string{}
-	patchNote(t, a, x.ID, store.NotePatch{Tags: &none})
-	if _, err := a.st.MoveNote(x.ID, "", y.ID); err != nil {
+	patchNote(t, a, x.ID, modnotes.NotePatch{Tags: &none})
+	if _, err := a.st.NotesStore().MoveNote(x.ID, "", y.ID); err != nil {
 		t.Fatal(err)
 	}
 	fresh := newTestDevice(t, syncer.NewMemoryBackend(), "C", store.SyncModules{Notes: true})
 	for _, d := range []*testDevice{a, fresh} {
-		if _, err := adapters.NewNotesAdapter(d.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
+		if _, err := newNotesAdapter(d.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
 			t.Fatal(err)
 		}
-		gx, _ := d.st.GetNote(x.ID)
-		gy, _ := d.st.GetNote(y.ID)
+		gx, _ := d.st.NotesStore().GetNote(x.ID)
+		gy, _ := d.st.NotesStore().GetNote(y.ID)
 		if !reflect.DeepEqual(gx.Tags, []string{"a", "b"}) || gy.SortOrder >= gx.SortOrder {
 			t.Fatalf("restored x=%+v y=%+v", gx, gy)
 		}

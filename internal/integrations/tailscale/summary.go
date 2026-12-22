@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 )
 
 var backendLabel = map[string]string{

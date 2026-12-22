@@ -5,7 +5,8 @@ import (
 	"testing"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	modrss "github.com/tp-life/dashbord/modules/rss"
+	"github.com/tp-life/workbench/syncer"
 	"dashbord/internal/syncer/adapters"
 )
 
@@ -81,15 +82,15 @@ func TestRSSSync_StudyMediaConverges(t *testing.T) {
 	mods := store.SyncModules{RSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
-	devA.eng.Register(adapters.NewRSSAdapter(devA.st))
-	devB.eng.Register(adapters.NewRSSAdapter(devB.st))
+	devA.eng.Register(newRSSAdapter(devA.st))
+	devB.eng.Register(newRSSAdapter(devB.st))
 
-	sm := store.StudyMedia{Platform: "audio", MediaID: "0123abcd", URL: "https://pod.example/ep.mp3", Title: "第一期", MediaKind: "audio", Audio: "https://pod.example/ep.mp3"}
-	a, err := devA.st.UpsertStudyMedia(sm)
+	sm := modrss.StudyMedia{Platform: "audio", MediaID: "0123abcd", URL: "https://pod.example/ep.mp3", Title: "第一期", MediaKind: "audio", Audio: "https://pod.example/ep.mp3"}
+	a, err := devA.st.RSSStore().UpsertStudyMedia(sm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := devB.st.UpsertStudyMedia(sm)
+	b, err := devB.st.RSSStore().UpsertStudyMedia(sm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +103,8 @@ func TestRSSSync_StudyMediaConverges(t *testing.T) {
 		}
 	}
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		feed, _ := d.st.EnsureVideoInboxFeed()
-		list, err := d.st.ListRSSArticles(store.RSSFilter{FeedID: feed.ID})
+		feed, _ := d.st.RSSStore().EnsureVideoInboxFeed()
+		list, err := d.st.RSSStore().ListRSSArticles(modrss.RSSFilter{FeedID: feed.ID})
 		if err != nil || len(list) != 1 {
 			t.Fatalf("%s has %d entries (%v)", name, len(list), err)
 		}
@@ -129,14 +130,14 @@ func TestRSSSync_WebMediaConverges(t *testing.T) {
 	mods := store.SyncModules{RSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
-	devA.eng.Register(adapters.NewRSSAdapter(devA.st))
-	devB.eng.Register(adapters.NewRSSAdapter(devB.st))
+	devA.eng.Register(newRSSAdapter(devA.st))
+	devB.eng.Register(newRSSAdapter(devB.st))
 
-	sm := store.StudyMedia{Platform: "web", MediaID: "vimeo:123", URL: "https://vimeo.com/123", Title: "Talk", Author: "Ann", DurationS: 95, MediaKind: "video"}
-	if _, err := devA.st.UpsertStudyMedia(sm); err != nil {
+	sm := modrss.StudyMedia{Platform: "web", MediaID: "vimeo:123", URL: "https://vimeo.com/123", Title: "Talk", Author: "Ann", DurationS: 95, MediaKind: "video"}
+	if _, err := devA.st.RSSStore().UpsertStudyMedia(sm); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.UpsertStudyMedia(sm); err != nil {
+	if _, err := devB.st.RSSStore().UpsertStudyMedia(sm); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []*testDevice{devA, devB, devA} {
@@ -145,12 +146,12 @@ func TestRSSSync_WebMediaConverges(t *testing.T) {
 		}
 	}
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		feed, _ := d.st.EnsureVideoInboxFeed()
-		list, err := d.st.ListRSSArticles(store.RSSFilter{FeedID: feed.ID})
+		feed, _ := d.st.RSSStore().EnsureVideoInboxFeed()
+		list, err := d.st.RSSStore().ListRSSArticles(modrss.RSSFilter{FeedID: feed.ID})
 		if err != nil || len(list) != 1 {
 			t.Fatalf("%s has %d entries (%v)", name, len(list), err)
 		}
-		if got := list[0]; got.VideoID != "web:vimeo:123" || got.MediaKind != "video" || got.DurationS != 95 || got.GUID != store.VideoGUID("web", "vimeo:123") {
+		if got := list[0]; got.VideoID != "web:vimeo:123" || got.MediaKind != "video" || got.DurationS != 95 || got.GUID != modrss.VideoGUID("web", "vimeo:123") {
 			t.Fatalf("entry on %s: %+v", name, got)
 		}
 	}

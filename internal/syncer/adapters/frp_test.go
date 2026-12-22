@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	"github.com/tp-life/workbench/syncer"
 )
 
 func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
@@ -15,11 +15,11 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	mods := store.SyncModules{Frp: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewFrpAdapter(devA.st))
-	devB.eng.Register(adapters.NewFrpAdapter(devB.st))
+	devA.eng.Register(newFrpAdapter(devA.st))
+	devB.eng.Register(newFrpAdapter(devB.st))
 
 	// 1. Default sync_credentials = false: servers sync without Token/DashboardPass.
-	srvManaged := &store.FrpServer{
+	srvManaged := &hostmodel.FrpServer{
 		HostID:        "weak-host-1", // weak cross-module ref (host does not exist on B)
 		Addr:          "frp.example.com",
 		BindPort:      7000,
@@ -35,21 +35,21 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		DashboardPass: "super-secret-pass",
 		Options:       `{"bind_port":7000,"custom":"oidc_secret = 123"}`,
 	}
-	if err := devA.st.UpsertFrpServer(srvManaged); err != nil {
+	if err := devA.st.FrpStore().UpsertFrpServer(srvManaged); err != nil {
 		t.Fatal(err)
 	}
-	srvExt := &store.FrpServer{
-		HostID:   store.NewExternalFrpHostID(),
+	srvExt := &hostmodel.FrpServer{
+		HostID:   hostmodel.NewExternalFrpHostID(),
 		Addr:     "ext.example.com",
 		BindPort: 7001,
 		Token:    "ext-token",
 	}
-	if err := devA.st.UpsertFrpServer(srvExt); err != nil {
+	if err := devA.st.FrpStore().UpsertFrpServer(srvExt); err != nil {
 		t.Fatal(err)
 	}
 
 	// Create local frpc client and tunnels on A — MUST NEVER sync to B.
-	cliA := &store.FrpClient{
+	cliA := &hostmodel.FrpClient{
 		ServerID:  srvManaged.ID,
 		HostID:    "",
 		Name:      "mac-a",
@@ -57,10 +57,10 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		AdminUser: "admin",
 		AdminPass: "cli-pass",
 	}
-	if err := devA.st.UpsertFrpClient(cliA); err != nil {
+	if err := devA.st.FrpStore().UpsertFrpClient(cliA); err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.SaveFrpProxy(&store.FrpProxy{
+	if err := devA.st.FrpStore().SaveFrpProxy(&hostmodel.FrpProxy{
 		ClientID: cliA.ID, Name: "ssh", Type: "tcp", LocalIP: "127.0.0.1", LocalPort: 22, RemotePort: 6022, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -75,19 +75,19 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	}
 
 	// Verify B received both servers (including weak host ref) with secrets stripped, and ZERO clients/proxies.
-	serversB, err := devB.st.ListFrpServers()
+	serversB, err := devB.st.FrpStore().ListFrpServers()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(serversB) != 2 {
 		t.Fatalf("expected 2 frp_servers on B, got %d", len(serversB))
 	}
-	clientsB, _ := devB.st.ListFrpClients()
-	proxiesB, _ := devB.st.ListFrpProxies("")
+	clientsB, _ := devB.st.FrpStore().ListFrpClients()
+	proxiesB, _ := devB.st.FrpStore().ListFrpProxies("")
 	if len(clientsB) != 0 || len(proxiesB) != 0 {
 		t.Fatalf("frpc/proxies must NEVER sync: got %d clients, %d proxies", len(clientsB), len(proxiesB))
 	}
-	gotManagedB, err := devB.st.GetFrpServerByHost("weak-host-1")
+	gotManagedB, err := devB.st.FrpStore().GetFrpServerByHost("weak-host-1")
 	if err != nil {
 		t.Fatalf("managed server with weak host ref missing on B: %v", err)
 	}
@@ -122,14 +122,14 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	gotManagedB, _ = devB.st.GetFrpServerByHost("weak-host-1")
+	gotManagedB, _ = devB.st.FrpStore().GetFrpServerByHost("weak-host-1")
 	if gotManagedB.Token != "super-secret-token" || gotManagedB.DashboardPass != "super-secret-pass" {
 		t.Fatalf("credentials did not sync when sync_credentials=true: token=%q pass=%q", gotManagedB.Token, gotManagedB.DashboardPass)
 	}
 
 	// 4. Offline concurrent conflict: A updates and pushes earlier, B is offline and updates later -> B wins LWW and pushes back to A.
 	srvManaged.AllowPorts = "6000-6500"
-	if err := devA.st.UpsertFrpServer(srvManaged); err != nil {
+	if err := devA.st.FrpStore().UpsertFrpServer(srvManaged); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -137,7 +137,7 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	}
 	time.Sleep(25 * time.Millisecond)
 	gotManagedB.AllowPorts = "7000-7500"
-	if err := devB.st.UpsertFrpServer(gotManagedB); err != nil {
+	if err := devB.st.FrpStore().UpsertFrpServer(gotManagedB); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
@@ -147,19 +147,19 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	finalA, _ := devA.st.GetFrpServerByHost("weak-host-1")
-	finalB, _ := devB.st.GetFrpServerByHost("weak-host-1")
+	finalA, _ := devA.st.FrpStore().GetFrpServerByHost("weak-host-1")
+	finalB, _ := devB.st.FrpStore().GetFrpServerByHost("weak-host-1")
 	if finalA.AllowPorts != "7000-7500" || finalB.AllowPorts != "7000-7500" {
 		t.Fatalf("conflict did not converge to newer HLC: A=%q B=%q", finalA.AllowPorts, finalB.AllowPorts)
 	}
 
 	// 5. Delete external server on A -> propagates to B; then backup & restore on fresh device C.
-	if err := devA.st.DeleteFrpServer(srvExt.ID); err != nil {
+	if err := devA.st.FrpStore().DeleteFrpServer(srvExt.ID); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
-	serversB, _ = devB.st.ListFrpServers()
+	serversB, _ = devB.st.FrpStore().ListFrpServers()
 	if len(serversB) != 1 {
 		t.Fatalf("expected deletion to propagate to B (1 server left), got %d", len(serversB))
 	}
@@ -170,14 +170,14 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatalf("CreateDeviceBackup: %v", err)
 	}
 	devC := newTestDevice(t, be, "Restore-C", mods)
-	devC.eng.Register(adapters.NewFrpAdapter(devC.st))
+	devC.eng.Register(newFrpAdapter(devC.st))
 	cfgC, _ := devC.st.GetSyncSettings()
 	cfgC.SyncCredentials = true
 	_, _ = devC.st.SaveSyncSettings(cfgC)
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, backupInfo["key"].(string), []string{store.SyncModFrp}); err != nil {
 		t.Fatalf("RestoreDeviceBackup: %v", err)
 	}
-	restoredC, err := devC.st.GetFrpServerByHost("weak-host-1")
+	restoredC, err := devC.st.FrpStore().GetFrpServerByHost("weak-host-1")
 	if err != nil {
 		t.Fatalf("restored frp_server missing on C: %v", err)
 	}

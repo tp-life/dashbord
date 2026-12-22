@@ -12,12 +12,12 @@ import (
 	"dashbord/internal/autostart"
 	"dashbord/internal/connector"
 	"dashbord/internal/core"
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/dashbord/modules/deploy/deployer"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
 	"dashbord/internal/integrations/proxyd"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/dashbord/modules/deploy"
 	"dashbord/internal/plugins"
 	"dashbord/internal/store"
@@ -261,13 +261,14 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := cmdkit.NewExecRunner(func() string { return "" })
+	recs := st.DeployRecords()
 	mods := []module.Module{
 		localMod,
 		projects.NewWithStore(st.ProjectsStore()),
-		deploy.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: dir}),
+		deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: dir}),
 		practice.NewWithStore(st.PracticeStore(), nil, nil, nil, dir),
 		connector.NewManager(st, bus, proxyd.New()),
-		frpmod.NewWithStore(st.FrpStore(), runner, localMod, st, dir),
+		frpmod.NewWithStore(st.FrpStore(), runner, localMod, recs, dir),
 		autostart.New(runner, dir),
 		rss.NewWithStore(st.RSSStore()),
 		plugins.New(st, filepath.Join(dir, "plugins")),

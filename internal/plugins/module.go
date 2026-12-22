@@ -20,9 +20,11 @@ import (
 	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
+
+	modnotes "github.com/tp-life/dashbord/modules/notes"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -44,8 +46,8 @@ const (
 
 // NotesAPI is the part of the notes module plugins write through.
 type NotesAPI interface {
-	CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
-	Append(r *http.Request, id, md string) (*store.Note, error)
+	CreateFromMarkdown(parentID, title, md string) (*modnotes.Note, error)
+	Append(r *http.Request, id, md string) (*modnotes.Note, error)
 }
 
 // AIService generates text with the panel's configured model.

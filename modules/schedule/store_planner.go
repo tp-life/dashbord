@@ -989,6 +989,25 @@ func (s *scheduleStore) UpsertNoteDigest(d NoteDigest) error {
 		d.NoteUpdatedAt = now
 	}
 	d.UpdatedAt = now
+	if err := s.SyncUpsertNoteDigest(d); err != nil {
+		return err
+	}
+	s.recordSync(SyncModNotes, "note_digest", d.NoteID, false)
+	return nil
+}
+
+// SyncUpsertNoteDigest persists a note digest during sync/restore without emitting to outbox.
+func (s *scheduleStore) SyncUpsertNoteDigest(d NoteDigest) error {
+	now := time.Now().UTC()
+	if d.NoteUpdatedAt.IsZero() {
+		d.NoteUpdatedAt = now
+	}
+	if d.DigestedAt.IsZero() {
+		d.DigestedAt = now
+	}
+	if d.UpdatedAt.IsZero() {
+		d.UpdatedAt = now
+	}
 	_, err := s.db().Exec(`
 		INSERT INTO schedule_note_digests (`+noteDigestCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1001,11 +1020,29 @@ func (s *scheduleStore) UpsertNoteDigest(d NoteDigest) error {
 	`, d.NoteID, d.ContentHash, d.Summary,
 		marshalStringSlice(d.Themes), marshalStringSlice(d.GoalHints), marshalStringSlice(d.DailySignals),
 		d.SourceLocked, d.NoteUpdatedAt.UTC(), d.DigestedAt.UTC(), d.UpdatedAt.UTC())
-	if err != nil {
-		return err
+	return err
+}
+
+// SyncDeleteNoteDigest removes a note digest during sync/restore without emitting to outbox.
+func (s *scheduleStore) SyncDeleteNoteDigest(noteID string) error {
+	_, err := s.db().Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, noteID)
+	return err
+}
+
+// DeleteNoteDigests deletes digests for purged notes and records sync tombstones.
+func (s *scheduleStore) DeleteNoteDigests(noteIDs []string) (int, error) {
+	deleted := 0
+	for _, nid := range noteIDs {
+		res, err := s.db().Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, nid)
+		if err != nil {
+			return deleted, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			deleted++
+			s.recordSync(SyncModNotes, "note_digest", nid, true)
+		}
 	}
-	s.recordSync(SyncModNotes, "note_digest", d.NoteID, false)
-	return nil
+	return deleted, nil
 }
 
 // ---------------------------------------------------------------- Planner Settings / Profile / Local
@@ -1038,6 +1075,18 @@ func (s *scheduleStore) SavePlannerSettings(in PlannerSettings, clearPassword bo
 	return in, nil
 }
 
+// SyncSavePlannerSettings persists planner settings from sync/restore without emitting to outbox.
+// When includeSecrets is false, any existing local NoteUnlockPassword is preserved untouched.
+func (s *scheduleStore) SyncSavePlannerSettings(in PlannerSettings, includeSecrets bool) error {
+	cur, _ := s.GetPlannerSettings()
+	in = normalizePlannerSettings(in)
+	if !includeSecrets {
+		in.NoteUnlockPassword = cur.NoteUnlockPassword
+	}
+	in.HasNoteUnlockPassword = false
+	return s.putAppSettingJSON(plannerSettingsKey, in, true, false)
+}
+
 func (s *scheduleStore) GetAIUserProfile() (AIUserProfile, error) {
 	var p AIUserProfile
 	ok, err := s.getAppSettingJSON(aiUserProfileKey, false, &p)
@@ -1055,6 +1104,29 @@ func (s *scheduleStore) SaveAIUserProfile(p AIUserProfile) error {
 		p.UpdatedAt = p.UpdatedAt.UTC().Truncate(time.Second)
 	}
 	return s.putAppSettingJSON(aiUserProfileKey, p, false, true)
+}
+
+// MarkAIUserProfileNeedsRebuild flags the AI user profile for regeneration after notes/digests change.
+func (s *scheduleStore) MarkAIUserProfileNeedsRebuild() error {
+	p, err := s.GetAIUserProfile()
+	if err != nil {
+		return err
+	}
+	if p.Content == "" && !p.NeedsRebuild {
+		return nil
+	}
+	p.NeedsRebuild = true
+	p.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+	return s.SaveAIUserProfile(p)
+}
+
+// SyncSaveAIUserProfile persists AI user profile from sync/restore without emitting to outbox.
+func (s *scheduleStore) SyncSaveAIUserProfile(p AIUserProfile) error {
+	p.Content = strings.TrimSpace(p.Content)
+	if !p.UpdatedAt.IsZero() {
+		p.UpdatedAt = p.UpdatedAt.UTC().Truncate(time.Second)
+	}
+	return s.putAppSettingJSON(aiUserProfileKey, p, false, false)
 }
 
 func (s *scheduleStore) GetPlannerLocal() (PlannerLocal, error) {

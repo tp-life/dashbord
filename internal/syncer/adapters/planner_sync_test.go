@@ -1,13 +1,15 @@
 package adapters_test
 
 import (
+	"errors"
 	"context"
 	"testing"
 	"time"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	modnotes "github.com/tp-life/dashbord/modules/notes"
+	modschedule "github.com/tp-life/dashbord/modules/schedule"
+	"github.com/tp-life/workbench/syncer"
 )
 
 func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
@@ -20,24 +22,24 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	ctx := context.Background()
 
 	// Device A creates a parent long-term goal, child milestone, linked todo (with weak refs), and daily plan.
-	parent, err := devA.st.CreateGoal(store.Goal{
+	parent, err := devA.st.ScheduleStore().CreateGoal(modschedule.Goal{
 		Title:    "2026 掌握 Rust 与系统编程",
-		Horizon:  store.GoalHorizonLong,
+		Horizon:  modschedule.GoalHorizonLong,
 		Priority: 3,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := devA.st.CreateGoal(store.Goal{
+	child, err := devA.st.ScheduleStore().CreateGoal(modschedule.Goal{
 		ParentID: parent.ID,
 		Title:    "本月完成异步运行时实战",
-		Horizon:  store.GoalHorizonMonthly,
+		Horizon:  modschedule.GoalHorizonMonthly,
 		Priority: 2,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	todoA, err := devA.st.CreateScheduleTodo(store.ScheduleTodo{
+	todoA, err := devA.st.ScheduleStore().CreateScheduleTodo(modschedule.ScheduleTodo{
 		Title:    "阅读 tokio 源码第一章",
 		GoalID:   child.ID,
 		Priority: 2,
@@ -49,19 +51,19 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	danglingGoal := *child
 	danglingGoal.ProjectID = "remote-project-not-on-b"
 	danglingGoal.NoteID = "remote-note-not-on-b"
-	if err := devA.st.SyncUpsertGoal(danglingGoal); err != nil {
+	if err := devA.st.ScheduleStore().SyncUpsertGoal(danglingGoal); err != nil {
 		t.Fatal(err)
 	}
 	devA.st.RecordSyncChange(store.SyncModSchedule, "goal", child.ID, false)
 
 	planDate := "2026-12-14"
-	if _, err := devA.st.SaveDailyPlan(store.DailyPlan{
+	if _, err := devA.st.ScheduleStore().SaveDailyPlan(modschedule.DailyPlan{
 		PlanDate:    planDate,
 		Status:      "active",
 		Summary:     "今天聚焦异步运行时",
 		SourcesUsed: []string{"goals", "todos", "notes"},
 		Model:       "test-model",
-		Items: []store.DailyPlanItem{
+		Items: []modschedule.DailyPlanItem{
 			{
 				ID:         "item-a",
 				Title:      "阅读 tokio 源码第一章",
@@ -80,13 +82,13 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	}
 
 	// Offline on Device B: independently generates a plan for the SAME date with another adopted item.
-	if _, err := devB.st.SaveDailyPlan(store.DailyPlan{
+	if _, err := devB.st.ScheduleStore().SaveDailyPlan(modschedule.DailyPlan{
 		PlanDate:    planDate,
 		Status:      "active",
 		Summary:     "设备 B 离线生成的计划",
 		SourcesUsed: []string{"goals"},
 		Model:       "rule-fallback",
-		Items: []store.DailyPlanItem{
+		Items: []modschedule.DailyPlanItem{
 			{
 				ID:         "item-b",
 				Title:      "晚上跑步 30 分钟",
@@ -114,21 +116,21 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	}
 
 	// Verify goals & weak refs on B.
-	goalsB, err := devB.st.ListGoals()
+	goalsB, err := devB.st.ScheduleStore().ListGoals()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(goalsB) != 2 {
 		t.Fatalf("expected 2 goals on B, got %d", len(goalsB))
 	}
-	childB, err := devB.st.GetGoal(child.ID)
+	childB, err := devB.st.ScheduleStore().GetGoal(child.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if childB.ProjectID != "remote-project-not-on-b" || childB.NoteID != "remote-note-not-on-b" {
 		t.Fatalf("weak refs did not survive sync: %+v", childB)
 	}
-	todoB, err := devB.st.GetScheduleTodo(todoA.ID)
+	todoB, err := devB.st.ScheduleStore().GetScheduleTodo(todoA.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,15 +139,15 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	}
 
 	// Verify deterministic daily_plan merged both offline adopted items without duplicates.
-	planA, err := devA.st.GetDailyPlanByDate(planDate)
+	planA, err := devA.st.ScheduleStore().GetDailyPlanByDate(planDate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	planB, err := devB.st.GetDailyPlanByDate(planDate)
+	planB, err := devB.st.ScheduleStore().GetDailyPlanByDate(planDate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if planA.ID != store.DailyPlanID(planDate) || planB.ID != store.DailyPlanID(planDate) {
+	if planA.ID != modschedule.DailyPlanID(planDate) || planB.ID != modschedule.DailyPlanID(planDate) {
 		t.Fatalf("non-deterministic plan IDs: A=%s B=%s", planA.ID, planB.ID)
 	}
 	if len(planA.Items) != 2 || len(planB.Items) != 2 {
@@ -174,8 +176,8 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModSchedule}); err != nil {
 		t.Fatal(err)
 	}
-	goalsC, _ := devC.st.ListGoals()
-	planC, err := devC.st.GetDailyPlanByDate(planDate)
+	goalsC, _ := devC.st.ScheduleStore().ListGoals()
+	planC, err := devC.st.ScheduleStore().GetDailyPlanByDate(planDate)
 	if len(goalsC) != 2 || err != nil || len(planC.Items) != 2 {
 		t.Fatalf("backup restore incomplete: goals=%d planErr=%v", len(goalsC), err)
 	}
@@ -186,20 +188,20 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 	mods := store.SyncModules{Notes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewNotesAdapter(devA.st))
-	devB.eng.Register(adapters.NewNotesAdapter(devB.st))
+	devA.eng.Register(newNotesAdapter(devA.st))
+	devB.eng.Register(newNotesAdapter(devB.st))
 	ctx := context.Background()
 
-	n1, err := devA.st.CreateNote(store.Note{Title: "日常思考", Content: "本周想多写 Rust 和锻炼"})
+	n1, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "日常思考", Content: "本周想多写 Rust 和锻炼"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n2, err := devA.st.CreateNote(store.Note{Title: "私密财务", Content: "不想被 AI 读取", AIExclude: true})
+	n2, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "私密财务", Content: "不想被 AI 读取", AIExclude: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := devA.st.UpsertNoteDigest(store.NoteDigest{
+	if err := devA.st.ScheduleStore().UpsertNoteDigest(modschedule.NoteDigest{
 		NoteID:        n1.ID,
 		ContentHash:   "sha256-abc",
 		Summary:       "关注 Rust 学习与锻炼习惯",
@@ -220,17 +222,17 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 	}
 
 	// B receives both the ai_exclude flag and the digest (so B won't re-read n1).
-	n2B, err := devB.st.GetNote(n2.ID)
+	n2B, err := devB.st.NotesStore().GetNote(n2.ID)
 	if err != nil || !n2B.AIExclude {
 		t.Fatalf("expected n2 AIExclude=true on B, got %+v err=%v", n2B, err)
 	}
-	d1B, err := devB.st.GetNoteDigest(n1.ID)
+	d1B, err := devB.st.ScheduleStore().GetNoteDigest(n1.ID)
 	if err != nil || d1B.ContentHash != "sha256-abc" || d1B.Summary != "关注 Rust 学习与锻炼习惯" {
 		t.Fatalf("digest did not sync to B: %+v err=%v", d1B, err)
 	}
 
 	// Mark n1 excluded on B -> purges digest on B and propagates tombstone to A.
-	if _, purged, err := devB.st.SetNoteAIExclude(n1.ID, true); err != nil || purged != 1 {
+	if _, purged, err := devB.st.NotesStore().SetNoteAIExclude(n1.ID, true); err != nil || purged != 1 {
 		t.Fatalf("SetNoteAIExclude failed: purged=%d err=%v", purged, err)
 	}
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
@@ -239,7 +241,7 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.GetNoteDigest(n1.ID); err != store.ErrNotFound {
+	if _, err := devA.st.ScheduleStore().GetNoteDigest(n1.ID); err != modschedule.ErrNotFound {
 		t.Fatalf("expected digest tombstoned on A, got err=%v", err)
 	}
 
@@ -275,12 +277,12 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 	setCreds(devB.st, false)
 
 	// Device B already has its own local unlock password & local scheduler flag (seeded without outbox dirty).
-	cfgB0 := store.DefaultPlannerSettings()
+	cfgB0 := modschedule.DefaultPlannerSettings()
 	cfgB0.NoteUnlockPassword = "local-b-secret"
-	if err := devB.st.SyncSavePlannerSettings(cfgB0, true); err != nil {
+	if err := devB.st.ScheduleStore().SyncSavePlannerSettings(cfgB0, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := devB.st.SavePlannerLocal(store.PlannerLocal{
+	if err := devB.st.ScheduleStore().SavePlannerLocal(modschedule.PlannerLocal{
 		AutoGenOnThisDevice: false,
 		LastAutoPlanDate:    "2026-12-13",
 	}); err != nil {
@@ -288,22 +290,22 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 	}
 
 	// Device A configures custom sources, hours, secret password, user profile, and local state.
-	cfgA := store.DefaultPlannerSettings()
+	cfgA := modschedule.DefaultPlannerSettings()
 	cfgA.MaxDailyFocus = 3
 	cfgA.WorkdayHours = 3.5
 	cfgA.Sources.RSS = false
 	cfgA.Sources.Collect = false
 	cfgA.NoteUnlockPassword = "secret-from-a"
-	if _, err := devA.st.SavePlannerSettings(cfgA, false); err != nil {
+	if _, err := devA.st.ScheduleStore().SavePlannerSettings(cfgA, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.SaveAIUserProfile(store.AIUserProfile{
+	if err := devA.st.ScheduleStore().SaveAIUserProfile(modschedule.AIUserProfile{
 		Content:       "## 近期重心\n专注 Go 与 Rust 项目开发。",
 		DigestedCount: 12,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.SavePlannerLocal(store.PlannerLocal{
+	if err := devA.st.ScheduleStore().SavePlannerLocal(modschedule.PlannerLocal{
 		AutoGenOnThisDevice: true,
 		LastAutoPlanDate:    "2026-12-14",
 	}); err != nil {
@@ -318,7 +320,7 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gotB, err := devB.st.GetPlannerSettings()
+	gotB, err := devB.st.ScheduleStore().GetPlannerSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,11 +331,11 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 	if gotB.NoteUnlockPassword != "local-b-secret" {
 		t.Fatalf("expected B local unlock password preserved, got %q", gotB.NoteUnlockPassword)
 	}
-	profB, err := devB.st.GetAIUserProfile()
+	profB, err := devB.st.ScheduleStore().GetAIUserProfile()
 	if err != nil || profB.DigestedCount != 12 || profB.Content == "" {
 		t.Fatalf("ai_user_profile did not sync to B: %+v err=%v", profB, err)
 	}
-	locB, err := devB.st.GetPlannerLocal()
+	locB, err := devB.st.ScheduleStore().GetPlannerLocal()
 	if err != nil || locB.AutoGenOnThisDevice || locB.LastAutoPlanDate != "2026-12-13" {
 		t.Fatalf("planner_local leaked across devices! got %+v", locB)
 	}
@@ -354,7 +356,7 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 	setCreds(devA.st, true)
 	setCreds(devB.st, true)
 	cfgA.NoteUnlockPassword = "shared-vault-pw"
-	if _, err := devA.st.SavePlannerSettings(cfgA, false); err != nil {
+	if _, err := devA.st.ScheduleStore().SavePlannerSettings(cfgA, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -363,7 +365,7 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	gotB2, _ := devB.st.GetPlannerSettings()
+	gotB2, _ := devB.st.ScheduleStore().GetPlannerSettings()
 	if gotB2.NoteUnlockPassword != "shared-vault-pw" {
 		t.Fatalf("expected password synced when SyncCredentials=true, got %q", gotB2.NoteUnlockPassword)
 	}
@@ -375,18 +377,18 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	mods := store.SyncModules{Notes: true, Schedule: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewNotesAdapter(devA.st))
-	devB.eng.Register(adapters.NewNotesAdapter(devB.st))
+	devA.eng.Register(newNotesAdapter(devA.st))
+	devB.eng.Register(newNotesAdapter(devB.st))
 	devA.eng.Register(newTestScheduleAdapter(t, devA.st))
 	devB.eng.Register(newTestScheduleAdapter(t, devB.st))
 
 	// 1. SourceLocked digest must NOT sync when SyncCredentials=false.
-	n1, err := devA.st.CreateNote(store.Note{Title: "私密日记", Content: "x"})
+	n1, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "私密日记", Content: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := devA.st.UpsertNoteDigest(store.NoteDigest{
+	if err := devA.st.ScheduleStore().UpsertNoteDigest(modschedule.NoteDigest{
 		NoteID:        n1.ID,
 		ContentHash:   "h-locked",
 		Summary:       "加密笔记的摘要",
@@ -402,7 +404,7 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.GetNoteDigest(n1.ID); err != store.ErrNotFound {
+	if _, err := devB.st.ScheduleStore().GetNoteDigest(n1.ID); err != modschedule.ErrNotFound {
 		t.Fatalf("expected SourceLocked digest NOT synced when SyncCredentials=false, got err=%v", err)
 	}
 
@@ -411,14 +413,14 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	if err != nil || len(snaps) == 0 {
 		t.Fatalf("expected notes snapshot, got %v %v", snaps, err)
 	}
-	extra, err := devA.st.CreateNote(store.Note{Title: "误导入的垃圾笔记", Content: "junk"})
+	extra, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "误导入的垃圾笔记", Content: "junk"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModNotes, snaps[0].Key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.GetNote(extra.ID); err != store.ErrNotFound {
+	if _, err := devA.st.NotesStore().GetNote(extra.ID); !errors.Is(err, modnotes.ErrNotFound) {
 		t.Fatalf("expected post-snapshot note %s removed by rollback, got err=%v", extra.ID, err)
 	}
 	// Wrong module key must be rejected.
@@ -427,37 +429,37 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	}
 
 	// 3. Multi-hop cycle guard in SyncUpsertNote prevents infinite loop in NoteSubtreeIDs.
-	na, _ := devA.st.CreateNote(store.Note{Title: "A"})
-	nb, _ := devA.st.CreateNote(store.Note{Title: "B", ParentID: na.ID})
-	if err := devA.st.SyncUpsertNote(store.NoteSyncRow{ID: na.ID, ParentID: nb.ID, Title: "A"}); err != nil {
+	na, _ := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "A"})
+	nb, _ := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "B", ParentID: na.ID})
+	if err := devA.st.NotesStore().SyncUpsertNote(modnotes.NoteSyncRow{ID: na.ID, ParentID: nb.ID, Title: "A"}); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := devA.st.NoteSubtreeIDs(na.ID)
+	sub, err := devA.st.NotesStore().NoteSubtreeIDs(na.ID)
 	if err != nil || len(sub) != 2 {
 		t.Fatalf("expected cycle blocked and 2-node subtree, got %v err=%v", sub, err)
 	}
 
 	// 4. DailyPlan concurrent merge clears Dismissed when Adopted & preserves accepted GoalSuggestions.
 	planDate := "2026-12-15"
-	if _, err := devA.st.SaveDailyPlan(store.DailyPlan{
+	if _, err := devA.st.ScheduleStore().SaveDailyPlan(modschedule.DailyPlan{
 		PlanDate: planDate,
 		Status:   "active",
-		Items: []store.DailyPlanItem{
+		Items: []modschedule.DailyPlanItem{
 			{ID: "i1", Title: "任务1", Adopted: true, Dismissed: false, TodoID: "td-1", SortOrder: 1},
 		},
-		GoalSuggestions: []store.GoalSuggestion{
+		GoalSuggestions: []modschedule.GoalSuggestion{
 			{ID: "gs1", Kind: "new_goal", Title: "健身", Status: "accepted"},
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.SaveDailyPlan(store.DailyPlan{
+	if _, err := devB.st.ScheduleStore().SaveDailyPlan(modschedule.DailyPlan{
 		PlanDate: planDate,
 		Status:   "draft",
-		Items: []store.DailyPlanItem{
+		Items: []modschedule.DailyPlanItem{
 			{ID: "i1", Title: "任务1", Adopted: false, Dismissed: true, SortOrder: 1},
 		},
-		GoalSuggestions: []store.GoalSuggestion{
+		GoalSuggestions: []modschedule.GoalSuggestion{
 			{ID: "gs1", Kind: "new_goal", Title: "健身", Status: "pending"},
 		},
 	}); err != nil {
@@ -466,7 +468,7 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
 	_, _ = devA.eng.RunSync(ctx, nil)
-	pB, err := devB.st.GetDailyPlanByDate(planDate)
+	pB, err := devB.st.ScheduleStore().GetDailyPlanByDate(planDate)
 	if err != nil {
 		t.Fatal(err)
 	}

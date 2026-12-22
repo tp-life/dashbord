@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"time"
 
-	"dashbord/internal/module"
-	"dashbord/internal/store"
+	"github.com/tp-life/workbench/module"
 	modcollect "github.com/tp-life/dashbord/modules/collect"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	modnotes "github.com/tp-life/dashbord/modules/notes"
 	modwarnings "github.com/tp-life/dashbord/modules/warnings"
 )
 
@@ -126,11 +127,11 @@ func (b *Broker) NoteSinkFor(callerID string) *NoteSinkAdapter {
 	return &NoteSinkAdapter{Broker: b, CallerID: callerID}
 }
 
-func (a *NoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*store.Note, error) {
+func (a *NoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*modnotes.Note, error) {
 	return a.CreateFromMarkdownWithID("", parentID, title, md, false, "")
 }
 
-func (a *NoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*store.Note, error) {
+func (a *NoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*modnotes.Note, error) {
 	if a == nil || a.Broker == nil {
 		return nil, module.ErrModuleDisabled
 	}
@@ -145,7 +146,7 @@ func (a *NoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md strin
 	if err != nil {
 		return nil, err
 	}
-	n, _ := res.(*store.Note)
+	n, _ := res.(*modnotes.Note)
 	return n, nil
 }
 
@@ -325,9 +326,9 @@ func (b *Broker) EnsureCaddyFor(callerID string) func(ctx context.Context, clien
 }
 
 // UpsertWildcardDNSFor returns a Broker-routed function calling `deploy.upsert_wildcard_dns.v1`.
-func (b *Broker) UpsertWildcardDNSFor(callerID string) func(ctx context.Context, h *store.Host, client *sshkit.Client, name, override string, emit func(string)) error {
+func (b *Broker) UpsertWildcardDNSFor(callerID string) func(ctx context.Context, h *hostmodel.Host, client *sshkit.Client, name, override string, emit func(string)) error {
 	b.DeclareConsumer(callerID, "deploy.upsert_wildcard_dns.v1")
-	return func(ctx context.Context, h *store.Host, client *sshkit.Client, name, override string, emit func(string)) error {
+	return func(ctx context.Context, h *hostmodel.Host, client *sshkit.Client, name, override string, emit func(string)) error {
 		_, err := b.CallLocal(ctx, builtinCaller(callerID), "deploy.upsert_wildcard_dns.v1", UpsertWildcardDNSLocalArg{
 			Host:     h,
 			Client:   client,

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	modrss "github.com/tp-life/dashbord/modules/rss"
 )
 
 // AI companion conversations about an article ("rss:<article id>") or a shelf book ("book:<id>").
@@ -57,7 +59,7 @@ func (s *Store) SaveReadingChat(subject string, turns []ReadingChatTurn) error {
 	}
 	for _, t := range turns {
 		if t.Role != "user" && t.Role != "assistant" {
-			return RSSInputError{"对话格式错误"}
+			return modrss.RSSInputError{Msg: "对话格式错误"}
 		}
 	}
 	raw, err := json.Marshal(turns)
@@ -65,7 +67,7 @@ func (s *Store) SaveReadingChat(subject string, turns []ReadingChatTurn) error {
 		return err
 	}
 	if len(raw) > maxChatBytes {
-		return RSSInputError{"对话过长，无法保存"}
+		return modrss.RSSInputError{Msg: "对话过长，无法保存"}
 	}
 	_, err = s.db.Exec(`INSERT INTO reading_chats (subject, turns, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(subject) DO UPDATE SET turns=excluded.turns, updated_at=excluded.updated_at`, subject, string(raw), time.Now().UTC())

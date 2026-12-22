@@ -3,11 +3,11 @@ package tailscale
 import (
 	"testing"
 
-	"dashbord/internal/store"
+	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 )
 
 func TestLinkHosts(t *testing.T) {
-	hosts := []store.Host{
+	hosts := []hostmodel.Host{
 		{ID: "h1", Name: "by-ip", Host: "100.64.0.1"},
 		{ID: "h2", Name: "by-dns", Host: "Web2.tail.ts.net."},
 		{ID: "h3", Name: "by-short", Host: "db"},
