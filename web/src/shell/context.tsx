@@ -1,5 +1,11 @@
-import { createContext, useContext, useEffect, useRef } from 'react'
-import { emitSettingsChanged as kernelEmitSettingsChanged, useSettingsChanged as kernelUseSettingsChanged, type NotifyOptions } from '@workbench/shell'
+import { createContext, useContext } from 'react'
+import {
+  emitSettingsChanged as kernelEmitSettingsChanged,
+  useRegisterShellCommands,
+  useRegisterShellSearch,
+  useSettingsChanged as kernelUseSettingsChanged,
+  type NotifyOptions,
+} from '@workbench/shell'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus, Host } from '../types'
 import type { HostConfirmOptions, HostConfirmResult, HostToastOptions, HostUIApi } from './hostUI'
@@ -128,22 +134,8 @@ export function useShell(): ShellApi {
   return ctx
 }
 
-/** Registers a module's palette commands, re-registering whenever `items` changes. */
-export function useRegisterCommands(module: ModuleId, items: CommandItem[]) {
-  const { registerCommands } = useShell()
-  useEffect(() => {
-    registerCommands(module, items)
-  }, [module, items, registerCommands])
-  useEffect(() => () => registerCommands(module, []), [module, registerCommands])
-}
+/** Registers a module's palette commands, re-registering whenever `items` changes (kernel command registry). */
+export const useRegisterCommands: (module: ModuleId, items: CommandItem[]) => void = useRegisterShellCommands
 
-/** Registers an async search source; the latest `fn` is always used without re-registering. */
-export function useRegisterSearch(module: ModuleId, fn: CommandSearch) {
-  const { registerSearch } = useShell()
-  const ref = useRef(fn)
-  ref.current = fn
-  useEffect(() => {
-    registerSearch(module, (q, signal) => ref.current(q, signal))
-    return () => registerSearch(module, null)
-  }, [module, registerSearch])
-}
+/** Registers an async search source; the latest `fn` is always used without re-registering (kernel command registry). */
+export const useRegisterSearch: (module: ModuleId, fn: CommandSearch) => void = useRegisterShellSearch

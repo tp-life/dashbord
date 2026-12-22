@@ -13,7 +13,7 @@ import { AudioFloatingDock } from './components/AudioDock'
 import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
-import { HostUIProvider, hostUI, useHostNotify } from '@workbench/shell'
+import { HostUIProvider, hostUI, setCommandSearch, setCommands, useCommandRegistry, useHostNotify } from '@workbench/shell'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import './shell/warningsHost'
 import './shell/localsvcHost'
@@ -525,19 +525,10 @@ function PanelApp() {
   // ⌘K palette registry
   const [cmdOpen, setCmdOpen] = useState(false)
   const cmdPresence = usePresence(cmdOpen, 140)
-  const [commandMap, setCommandMap] = useState<Partial<Record<ModuleId, CommandItem[]>>>({})
-  const [searchMap, setSearchMap] = useState<Partial<Record<ModuleId, CommandSearch>>>({})
-  const registerCommands = useCallback((m: ModuleId, items: CommandItem[]) => {
-    setCommandMap((prev) => ({ ...prev, [m]: items }))
-  }, [])
-  const registerSearch = useCallback((m: ModuleId, fn: CommandSearch | null) => {
-    setSearchMap((prev) => {
-      const next = { ...prev }
-      if (fn) next[m] = fn
-      else delete next[m]
-      return next
-    })
-  }, [])
+  // Palette sources: the kernel's command registry (useRegisterCommands / useRegisterSearch anywhere).
+  const { commands: commandMap, searches: searchMap } = useCommandRegistry()
+  const registerCommands = setCommands as (m: ModuleId, items: CommandItem[]) => void
+  const registerSearch = setCommandSearch as (m: ModuleId, fn: CommandSearch | null) => void
   const openPanelSettings = useCallback((tab?: PanelSettingsTab) => {
     setPanelSettingsTab(tab || 'general')
     setPanelSettingsOpen(true)
@@ -788,8 +779,8 @@ function PanelApp() {
 
   return (
     <ShellContext.Provider value={shell}>
-      <AudioPlayerProvider>
-      <VideoPlayerProvider>
+      <AudioPlayerProvider activeModule={module} articleModule="rss">
+      <VideoPlayerProvider commandModule="rss">
       <LiveProvider onAuthLost={refreshAuth}>
       <FeaturesProvider>
       <ViewLaterProvider>
