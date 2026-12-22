@@ -1,3 +1,2 @@
-export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
-/** Name of the main modifier key on this platform. */
-export const MOD_LABEL = IS_MAC ? '⌘' : 'Ctrl'
+// Moved to @workbench/ui (kernel v0.4); kept as a forwarder until C8.
+export { IS_MAC, MOD_LABEL } from '@workbench/ui'

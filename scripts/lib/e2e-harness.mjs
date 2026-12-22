@@ -131,6 +131,8 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }, sid)
         await sleep(ms)
       },
+      /** PNG screenshot of the viewport, base64. */
+      shot: async () => (await send('Page.captureScreenshot', { format: 'png' }, sid)).result.data,
       close: () => send('Target.closeTarget', { targetId: result.targetId }),
     }
     return t

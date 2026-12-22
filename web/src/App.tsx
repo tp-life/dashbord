@@ -38,6 +38,7 @@ import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
 import { PluginPages, PluginRuntimeBridge, RightDockHost } from '@workbench/shell'
+import { UIConfirmProvider, type DiscardConfirm } from '@workbench/ui'
 import { BuiltinSlotBridge } from './shell/builtinSlots'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import './shell/notesHost'
@@ -580,6 +581,11 @@ export default function App() {
     [armToast],
   )
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
+  // @workbench/ui's form guard (Dialog / Drawer "discard edits?") asks through the shell's confirm dialog.
+  const discardConfirm = useCallback<DiscardConfirm>(
+    (o) => new Promise((resolve) => setConfirmState({ ...o, onConfirm: () => resolve(true), onCancel: () => resolve(false) })),
+    [],
+  )
   const [drawerState, setDrawerState] = useState<HostDrawerState | null>(null)
   useEffect(() => {
     registerShellUIDelegate({ setConfirm: setConfirmState, setDrawer: setDrawerState, notify })
@@ -860,6 +866,7 @@ export default function App() {
 
   return (
     <ShellContext.Provider value={shell}>
+      <UIConfirmProvider confirm={discardConfirm}>
       <AudioPlayerProvider>
       <VideoPlayerProvider>
       <LiveProvider onAuthLost={refreshAuth}>
@@ -1035,6 +1042,7 @@ export default function App() {
       </LiveProvider>
       </VideoPlayerProvider>
       </AudioPlayerProvider>
+      </UIConfirmProvider>
     </ShellContext.Provider>
   )
 }

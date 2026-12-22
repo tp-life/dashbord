@@ -317,3 +317,19 @@ Q2、Q4–Q6 按推荐默认值执行。
 - 一次性排空：`shell/legacyOutboxDrainHost.tsx`（主包内，只做轻量检查：`dashbord_mobile_*` 键或 IndexedDB `dashbord-mobile` 存在）发现残留才懒加载 `shell/legacyOutboxDrain.ts`。按原 `Idempotency-Key` 依次重放（含早期构建留在 localStorage 的 `dashbord_mobile_note_pending:*`），`note_conflict` 另存「（手机冲突副本）」，服务器或网络不可用时停下、留到下次启动；完成后删库删键，Toast 报告条数。C8 删除这两个文件。
 - 验收：e2e-shell 74/74（新增 C1 16 项：7 条旧地址冷启动与 hashchange、不多留历史记录、`#m/notes/<id>` 打开笔记、预置 4 条发件箱条目后排空：新建一次、回执丢失的幂等键不重复、冲突另存副本且服务器版本不变、待办创建、库与键清理、第二次启动无动作）；e2e-plugins 45/45；`npx tsc -b`、`GOWORK=off go test ./...`、`modules/push` 测试通过。
 - 体积（gzip）：主包 244006 → 243702，`index.css` 34494 → 34301；`dist/assets` 合计 16120887 → 16070317 字节。
+
+### C2 UI 与令牌（2026-12-22）
+
+- **令牌**：内核 `packages/ui/src/tokens.css`（新导出 `@workbench/ui/tokens.css`）= 旗舰 `index.css` 的通用部分：`@theme`、明暗变量、`@layer base/components`、`ui-vivid`、右侧插件坞过渡、响应式补丁、macOS 标题栏、页面隐藏暂停动画，再加内核壳层用的 `--rail-w`/`--nav-panel-w`/`--topbar-h`/`--color-elevated`/`--color-subtle`。内核 `styles.css` 变为 `@import "tailwindcss"; @import "./tokens.css";`，`build-workbench-web.mjs` 编译时内联 tokens。
+  - 内核旧 `styles.css` 里未被任何源码使用的 `.ui-dialog`/`.ui-drawer`/`.ui-drawer-backdrop`/`.ui-dot`/`.ui-pill[data-tone]` 删除（其中 `.ui-drawer` 会覆盖旗舰 LaterDrawer 的宽度，属于冲突，按 Q6 以旗舰为准）。
+  - 旗舰 `index.css` 只剩 Tailwind、`@source`、xterm、`@import "@workbench/ui/tokens.css"`，以及模块样式（笔记、阅读、README、行情；随模块拆出另议）。`#m` 移动壳残留样式（`.mobile-editor`/`.is-mobile-shell`/`.mobile-article`）删除。`DESIGN.md` 改指 `tokens.css`。
+- **组件**：`@workbench/ui` 新增 `guard.tsx`（旗舰的 Esc 栈 `useEscape`、`useFormGuard`、`UIConfirmProvider`）、`modal.tsx`（`useFocusTrap`、`ModalShell`）、`utils.tsx`（`copyText`、`computeLineDiff`/`computeFieldDiff`、`lazyComponent`、`LazyMount`、`useMediaQuery` + `COMPACT_QUERY`/`MOBILE_QUERY`、`IS_MAC`/`MOD_LABEL`）。`Dialog`/`Drawer` 取超集：旗舰的表单守卫与焦点陷阱、`Drawer` 的 `description` 在标题上方（旗舰语义），保留内核的 `subtitle`（`Drawer` 中显示在标题下方）与 `maxWidth`。
+  - 旗舰 `ui/{forms,modal,clipboard,diff,lazyComponent,LazyMount,platform}`、`hooks/{useEscape,useFormGuard,useMediaQuery}` 改为转发（C8 删除）。`App.tsx` 用 `UIConfirmProvider` 把表单守卫接到旗舰确认框。`Logo`、`PathPickButton`（桌面桥）、`fitTerminal`（xterm）、`apiTokens`（C6）留旗舰。
+  - **有意的行为变化**：日程模块原来走内核 `Dialog`（无表单守卫），现在与其他模块一致，Esc/点背景时有未保存内容会先确认。
+- **验收**：
+  - 生成 CSS 按规则逐条对比（C1 与 C2 两个二进制）：只少了移动壳规则和一个无人引用的浅色 `--shadow-2xl` 主题变量，多了 5 个内核布局变量，767px 媒体查询中笔记规则拆成独立块。
+  - 截图对比 11 个视图（首页、笔记、日程周视图、阅读、项目、设置、⌘K、深色首页、375px 首页/笔记、900px 日程）：差异只在底部行情跑马灯与实时行情数据（每页 < 0.04%，窄屏 0.5% 为跑马灯位置）。
+  - e2e-shell 78/78（新增 4 项：表单守卫确认、Esc 只关最上层、确认后关闭）；e2e-plugins 45/45；`npx tsc -b` 通过。
+  - 内核：`make check-boundary` 通过；starter-app 无头 Chrome 冒烟（1440/375，无控制台错误，令牌生效）。
+- 体积（gzip）：主包 243702 → 243010，`index.css` 34301 → 34218。
+- **注意**：旗舰前端从 C2 起依赖未发布的内核包。本地构建先把 `web/node_modules/@workbench/{sdk,ui,shell}` 换成内核 `packages/*/{dist,package.json}` 的拷贝（不能跑 `make web`，它会按锁文件装回 v0.3.1）。alpha 发布后锁文件改指新版本。

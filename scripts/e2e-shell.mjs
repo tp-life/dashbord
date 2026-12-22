@@ -236,6 +236,22 @@ async function main() {
     await t.eval(`[...document.querySelectorAll('[role=menu][aria-label=外观主题] [role=menuitemradio]')].find(b=>b.getAttribute('aria-checked')==='false')?.click()`)
     await sleep(500)
     check('layout', 'theme menu switches the theme preference', !!(await t.eval(`localStorage.getItem('dashbord_theme')`)))
+    // ---------------------------------------------------------------- dialogs: form guard + Esc stack (@workbench/ui)
+    await t.navigate(`${A.base}/#schedule/week`, 4000)
+    await t.eval(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='完整表单')?.click()`)
+    const dlg = `document.querySelector('.ui-overlay [role=dialog]')`
+    check('ui', 'schedule 完整表单 opens a dialog', (await t.until(`!!${dlg}`)) === true)
+    await t.eval(`(()=>{const i=${dlg}.querySelector('input:not([type=checkbox]),textarea'); i.focus(); return !!i})()`)
+    await t.type('e2e 未保存')
+    await t.key('Escape', 700)
+    const asked = await t.eval(`document.body.innerText.includes('放弃未保存的内容？')`)
+    check('ui', 'Esc on a dirty form asks before discarding (shell confirm)', asked === true)
+    await t.key('Escape', 700)
+    check('ui', 'Esc closes only the topmost layer (confirm), the form stays', (await t.eval(`!document.body.innerText.includes('放弃未保存的内容？') && !!${dlg}`)) === true)
+    await t.key('Escape', 700)
+    await t.eval(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='放弃并关闭')?.click()`)
+    check('ui', 'confirming discards and closes the dialog', (await t.until(`!${dlg}`, 3000)) === true)
+
     await collectKeys(t)
     await t.close()
 
