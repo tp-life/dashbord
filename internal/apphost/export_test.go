@@ -1,4 +1,4 @@
-package core
+package apphost
 
 // Test hooks for core_test.
 

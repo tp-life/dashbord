@@ -1,11 +1,11 @@
-package core_test
+package apphost_test
 
 import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -23,7 +23,7 @@ func (embedMod) MountRoot(r chi.Router, auth func(http.Handler) http.Handler) {
 // authenticates with its own path token); everything else keeps the cross-site guard.
 func TestOriginGuardEmbedExemption(t *testing.T) {
 	t.Setenv("DASHBORD_TOKEN", "")
-	h := core.New(openStore(t), embedMod{}).Router()
+	h := apphost.New(openStore(t), embedMod{}).Router()
 	try := func(method, path, origin, site string) int {
 		req := httptest.NewRequest(method, "http://127.0.0.1:9527"+path, nil)
 		req.Host = "127.0.0.1:9527"

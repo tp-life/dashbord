@@ -1,4 +1,4 @@
-package core_test
+package apphost_test
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 
 	"dashbord/internal/autostart"
 	"dashbord/internal/connector"
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/dashbord/modules/deploy/deployer"
 	"dashbord/internal/events"
@@ -60,13 +60,13 @@ func (probeMod) Close() error { return nil }
 
 var _ module.Module = probeMod{}
 
-func serverMode(t *testing.T, allowExec bool) (*core.Server, http.Handler) {
+func serverMode(t *testing.T, allowExec bool) (*apphost.Server, http.Handler) {
 	t.Helper()
 	t.Setenv("DASHBORD_TOKEN", "")
-	srv := core.New(openStore(t), probeMod{})
+	srv := apphost.New(openStore(t), probeMod{})
 	srv.Profile = "server"
 	srv.RequireAuth = true
-	srv.TrustedProxies = core.ParseTrustedProxies("127.0.0.1,::1")
+	srv.TrustedProxies = apphost.ParseTrustedProxies("127.0.0.1,::1")
 	caps := features.NewCapabilities(true, allowExec)
 	caps.Register(features.CapLocalServices, "本机服务", true, nil)
 	caps.Register(features.CapCodeRunner, "代码运行", true, nil)
@@ -238,7 +238,7 @@ func TestExecCapabilitiesRestrictedInServerMode(t *testing.T) {
 
 func TestDesktopProfileUnchanged(t *testing.T) {
 	t.Setenv("DASHBORD_TOKEN", "")
-	srv := core.New(openStore(t), probeMod{})
+	srv := apphost.New(openStore(t), probeMod{})
 	srv.Capabilities = features.NewCapabilities(false, false)
 	srv.Capabilities.Register(features.CapLocalServices, "本机服务", true, nil)
 	h := srv.Router()
@@ -284,14 +284,14 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		routes = append(routes, method+" "+strings.TrimPrefix(strings.ReplaceAll(route, "/*/", "/"), "/api"))
 		return nil
 	})
-	for _, rule := range core.CapRulePatterns() {
+	for _, rule := range apphost.CapRulePatterns() {
 		found := false
 		for _, rt := range routes {
 			method, path, _ := strings.Cut(rt, " ")
 			if rule.Method != "" && rule.Method != method {
 				continue
 			}
-			if core.CapabilityFor(method, sample(path)) == rule.Cap {
+			if apphost.CapabilityFor(method, sample(path)) == rule.Cap {
 				found = true
 				break
 			}

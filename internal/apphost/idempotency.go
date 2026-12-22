@@ -1,8 +1,6 @@
-package core
+package apphost
 
 import (
-	"net/http"
-
 	"dashbord/internal/store"
 
 	wbcore "github.com/tp-life/workbench/core"
@@ -40,9 +38,3 @@ func (a storeIdempotencyAdapter) PurgeIdempotency() (int64, error) {
 	return a.st.PurgeIdempotency()
 }
 
-func newIdempotencyMiddleware(st *store.Store) func(http.Handler) http.Handler {
-	if st == nil {
-		return wbcore.NewIdempotencyMiddleware(nil)
-	}
-	return wbcore.NewIdempotencyMiddleware(storeIdempotencyAdapter{st: st})
-}

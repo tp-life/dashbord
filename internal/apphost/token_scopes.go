@@ -1,4 +1,4 @@
-package core
+package apphost
 
 import (
 	"net/http"
@@ -57,16 +57,8 @@ var scopedRoutes = []apitokens.ScopeRoute{
 	{Method: http.MethodPost, Path: `^/api/books/import$`, Scope: store.ScopeBooksWrite},
 }
 
-// tokens returns the kernel token service with the flagship's scoped routes registered once.
-func (s *Server) tokens() *apitokens.Service {
-	s.tokensOnce.Do(func() {
-		t := s.Store.Tokens()
-		t.AddRoutes(scopedRoutes...)
-		// extension_version lets the extension tell its user a newer build is bundled with this panel.
-		t.SelfInfo = func(*apitokens.Token) map[string]any {
-			return map[string]any{"extension_version": extension.Version()}
-		}
-		s.tokenSvc = t
-	})
-	return s.tokenSvc
+// tokenSelfInfo adds extension_version to /api/token/self, so the extension can tell its user a
+// newer build is bundled with this panel.
+func tokenSelfInfo(*apitokens.Token) map[string]any {
+	return map[string]any{"extension_version": extension.Version()}
 }

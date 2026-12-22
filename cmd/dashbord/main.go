@@ -22,7 +22,7 @@ import (
 	"dashbord/internal/broker"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
 	"dashbord/internal/integrations"
@@ -556,7 +556,7 @@ func main() {
 	hub.Persist = events.Persisted
 	hub.Decorate = events.DecorateActivity
 	hub.OnChange = work.Invalidate
-	hub.Start()
+	hub.Start() // module lifecycles stay with main (apphost runs the App WithHostLifecycle)
 
 	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
 	notesAdapter := notes.NewNotesAdapter(notesMod.Store())
@@ -595,7 +595,7 @@ func main() {
 	syncMod.Register(githubMod.SyncAdapter())
 	syncMod.Start()
 
-	srv := core.New(st,
+	srv := apphost.New(st,
 		featReg,
 		capBroker,
 		modData,
@@ -631,24 +631,28 @@ func main() {
 	)
 	srv.Features = featReg
 	srv.Capabilities = caps
+	srv.Bus = bus
 	srv.Profile = cfg.Profile
 	srv.RequireAuth = cfg.RequireAuth()
-	srv.TrustedProxies = core.ParseTrustedProxies(trustedProxies(cfg))
+	srv.AllowExec = cfg.AllowExec
+	srv.TrustedProxies = apphost.ParseTrustedProxies(trustedProxies(cfg))
 	srv.AppID, srv.AppName = config.EffectiveAppID(), config.EffectiveAppName()
 	srv.Version, srv.DataDir, srv.ConsoleAddr = version, cfg.DataDir, panelConsoleAddr
+	srv.ListenAddr = cfg.ListenAddr
 	srv.EventsToken = eventsToken
-	if tok := srv.PrepareSetup(); tok != "" {
-		log.Printf("面板尚未设置访问口令。请用以下初始化令牌登录，然后在「设置 › 通用」中设置访问口令：%s", tok)
+	srv.StartupLog = func(tok string) {
+		if tok != "" {
+			log.Printf("面板尚未设置访问口令。请用以下初始化令牌登录，然后在「设置 › 通用」中设置访问口令：%s", tok)
+		}
+		log.Printf("%s %s 已启动 -> http://%s (数据目录: %s, 数据库: %s, 运行画像: %s)", config.EffectiveAppName(), version, cfg.ListenAddr, cfg.DataDir, cfg.DBPath, cfg.Profile)
+		if cfg.IsServer() && !cfg.AllowExec {
+			log.Printf("服务器模式：本机服务、脚本运行、文件浏览等高危能力已关闭（DASHBORD_ALLOW_EXEC=1 可开启）")
+		}
 	}
 	defer srv.Close()
-
-	httpServer := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           srv.Router(),
-		ReadHeaderTimeout: 15 * time.Second,
+	if _, err := srv.App(); err != nil {
+		log.Fatalf("init panel host: %v", err)
 	}
-	// End event streams first so a graceful shutdown does not wait for long-lived SSE requests.
-	httpServer.RegisterOnShutdown(func() { _ = hub.Close() })
 
 	// Single-sign-on proxy for the full proxyd console on a sibling port (see proxyd.ConsoleProxy).
 	if addr := proxydInteg.ConsoleAddr; addr != "" {
@@ -674,18 +678,8 @@ func main() {
 			_ = console.Close()
 		}()
 	}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
-
-	log.Printf("%s %s 已启动 -> http://%s (数据目录: %s, 数据库: %s, 运行画像: %s)", config.EffectiveAppName(), version, cfg.ListenAddr, cfg.DataDir, cfg.DBPath, cfg.Profile)
-	if cfg.IsServer() && !cfg.AllowExec {
-		log.Printf("服务器模式：本机服务、脚本运行、文件浏览等高危能力已关闭（DASHBORD_ALLOW_EXEC=1 可开启）")
-	}
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	// The App serves the panel until ctx is cancelled (graceful shutdown ends event streams first).
+	if err := srv.Run(ctx); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }

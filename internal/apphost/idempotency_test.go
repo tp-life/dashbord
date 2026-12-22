@@ -1,4 +1,4 @@
-package core_test
+package apphost_test
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -48,7 +48,7 @@ func keyed(h http.Handler, method, path, key string) *httptest.ResponseRecorder 
 func idemServer(t *testing.T) (*counterMod, http.Handler) {
 	t.Setenv("DASHBORD_TOKEN", "")
 	mod := &counterMod{}
-	return mod, core.New(openStore(t), mod).Router()
+	return mod, apphost.New(openStore(t), mod).Router()
 }
 
 func TestIdempotencyReplaysFirstSuccess(t *testing.T) {

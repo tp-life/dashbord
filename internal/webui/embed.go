@@ -15,11 +15,20 @@ var distFS embed.FS
 
 // Handler serves the embedded SPA frontend with fallback to index.html.
 func Handler() http.Handler {
-	sub, err := fs.Sub(distFS, "dist")
-	if err != nil {
+	sub := FS()
+	if sub == nil {
 		return http.NotFoundHandler()
 	}
 	return handler(sub)
+}
+
+// FS returns the embedded web UI bundle (the dist directory), for workbench.BrandConfig.WebFS.
+func FS() fs.FS {
+	sub, err := fs.Sub(distFS, "dist")
+	if err != nil {
+		return nil
+	}
+	return sub
 }
 
 func handler(sub fs.FS) http.Handler { return wbwebui.Handler(sub) }

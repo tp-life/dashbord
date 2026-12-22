@@ -1,4 +1,4 @@
-package core_test
+package apphost_test
 
 import (
 	"encoding/json"
@@ -7,13 +7,13 @@ import (
 	"testing"
 
 	"dashbord/internal/config"
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 	"dashbord/internal/store"
 
 	"github.com/tp-life/workbench/datadir"
 )
 
-func getHealth(t *testing.T, srv *core.Server) map[string]any {
+func getHealth(t *testing.T, srv *apphost.Server) map[string]any {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9527/api/health", nil)
 	req.Host = "127.0.0.1:9527"
@@ -32,7 +32,7 @@ func getHealth(t *testing.T, srv *core.Server) map[string]any {
 // The desktop shell attaches to a running backend by matching /api/health's identity fields.
 func TestHealthIdentityLoopback(t *testing.T) {
 	t.Setenv("DASHBORD_TOKEN", "")
-	srv := core.New(openStore(t))
+	srv := apphost.New(openStore(t))
 	srv.Version, srv.DataDir, srv.ConsoleAddr = "v9.9.9", "/home/u/.dashbord", "127.0.0.1:9528"
 	srv.Profile = config.ProfileDesktop
 	b := getHealth(t, srv)
@@ -50,7 +50,7 @@ func TestHealthIdentityLoopback(t *testing.T) {
 // Server profile: /api/health stays unauthenticated, so it must not reveal paths.
 func TestHealthHidesPathsInServerMode(t *testing.T) {
 	t.Setenv("DASHBORD_TOKEN", "")
-	srv := core.New(openStore(t))
+	srv := apphost.New(openStore(t))
 	srv.DataDir, srv.ConsoleAddr = "/srv/dashbord", "127.0.0.1:9528"
 	srv.Profile, srv.RequireAuth = config.ProfileServer, true
 	b := getHealth(t, srv)

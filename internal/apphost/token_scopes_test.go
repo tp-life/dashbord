@@ -1,4 +1,4 @@
-package core_test
+package apphost_test
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"dashbord/extension"
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -39,7 +39,7 @@ func TestScopedTokens(t *testing.T) {
 	if _, err := st.SavePanelSettings(store.PanelSettingsInput{NewPassword: "correct horse battery"}, false); err != nil {
 		t.Fatal(err)
 	}
-	h := core.New(st, collectProbe{}).Router()
+	h := apphost.New(st, collectProbe{}).Router()
 	_, ext, _ := st.CreateAPIToken("ext", []string{store.ScopeCollectWrite})
 	_, push, _ := st.CreateAPIToken("push", []string{"inbound:x"})
 	_, notes, _ := st.CreateAPIToken("notes", []string{store.ScopeCollectWrite, store.ScopeNotesAppend})

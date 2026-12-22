@@ -1,4 +1,4 @@
-package core_test
+package apphost_test
 
 import (
 	"net/http"
@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 
 	"github.com/tp-life/dashbord/modules/localsvc"
 )
@@ -22,7 +22,7 @@ func TestLocalRoutesRequirePanelAuth(t *testing.T) {
 	}
 	mod.Start()
 	t.Cleanup(func() { _ = mod.Close() })
-	router := core.New(st, mod).Router()
+	router := apphost.New(st, mod).Router()
 	do := func(method, target, body string) int {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		req.Host = "127.0.0.1:9527"

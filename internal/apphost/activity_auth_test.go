@@ -1,4 +1,4 @@
-package core_test
+package apphost_test
 
 import (
 	"net/http"
@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 
@@ -29,7 +29,7 @@ func TestActivityStreamRequiresAuth(t *testing.T) {
 	hub := wbactivity.New(st, events.New())
 	hub.Start()
 	defer hub.Close()
-	srv := httptest.NewServer(core.New(st, hub).Router())
+	srv := httptest.NewServer(apphost.New(st, hub).Router())
 	defer srv.Close()
 
 	if _, err := st.SavePanelSettings(store.PanelSettingsInput{NewPassword: "correct horse"}, false); err != nil {

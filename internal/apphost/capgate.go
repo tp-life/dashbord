@@ -1,4 +1,4 @@
-package core
+package apphost
 
 import (
 	"net/http"
@@ -57,12 +57,9 @@ func capRule(method, pattern, capID string) wbfeatures.CapRule {
 	return wbfeatures.CapRule{Method: method, Pattern: pattern, Cap: capID}
 }
 
+// capGate resolves rules for capabilityFor (tests); the App enforces capRules via WithCapRules.
 var capGate = wbfeatures.NewCapGate(nil, capRules...)
 
 // capabilityFor returns the capability an /api request needs, or "" for none.
 func capabilityFor(method, apiPath string) string { return capGate.For(method, apiPath) }
 
-// capabilityMiddleware enforces capRules on /api routes.
-func (s *Server) capabilityMiddleware(next http.Handler) http.Handler {
-	return wbfeatures.NewCapGate(s.Capabilities, capRules...).Middleware(next)
-}

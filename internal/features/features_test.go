@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/dashbord/modules/deploy/deployer"
 	"dashbord/internal/events"
@@ -126,7 +126,7 @@ func TestRegistryDefaultsPersistenceAndLocked(t *testing.T) {
 func TestRouteGateAndAPIEndpoints(t *testing.T) {
 	st := openTestStore(t)
 	reg := features.New(st, events.New())
-	srv := core.New(st, reg, dummyMod{id: "rss"}, dummyMod{id: "deploy"})
+	srv := apphost.New(st, reg, dummyMod{id: "rss"}, dummyMod{id: "deploy"})
 	srv.Features = reg
 	h := srv.Router()
 
@@ -184,7 +184,7 @@ func TestUngatedSharedCredentialsSurviveProjectsDisabled(t *testing.T) {
 	st := openTestStore(t)
 	reg := features.New(st, events.New())
 	projMod := projects.NewWithStore(st.ProjectsStore())
-	srv := core.New(st, reg, projMod)
+	srv := apphost.New(st, reg, projMod)
 	srv.Features = reg
 	h := srv.Router()
 

@@ -1,4 +1,4 @@
-package core_test
+package apphost_test
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"dashbord/internal/config"
-	"dashbord/internal/core"
+	"dashbord/internal/apphost"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -30,7 +30,7 @@ func TestEventsTokenScope(t *testing.T) {
 	if _, err := st.SavePanelSettings(store.PanelSettingsInput{NewPassword: "correct horse battery"}, false); err != nil {
 		t.Fatal(err)
 	}
-	srv := core.New(st, streamMod{})
+	srv := apphost.New(st, streamMod{})
 	srv.EventsToken = "tok-123"
 	h := srv.Router()
 	do := func(path, auth, remote string) int {
@@ -60,8 +60,11 @@ func TestEventsTokenScope(t *testing.T) {
 		}
 	}
 
+	// Configuration is read once, when the App is built: a server-profile panel is a new server.
+	srv = apphost.New(st, streamMod{})
+	srv.EventsToken = "tok-123"
 	srv.Profile = config.ProfileServer
-	h = srv.Router() // configuration is read when the router is built
+	h = srv.Router()
 	if got := do("/api/events/stream", "Bearer tok-123", "127.0.0.1:5000"); got != http.StatusUnauthorized {
 		t.Errorf("server profile: status %d, want 401", got)
 	}
@@ -71,7 +74,7 @@ func TestEventsTokenScope(t *testing.T) {
 func TestMintEventsToken(t *testing.T) {
 	t.Setenv("DASHBORD_TOKEN", "")
 	st := openStore(t)
-	srv := core.New(st, streamMod{})
+	srv := apphost.New(st, streamMod{})
 	h := srv.Router()
 	req := func(method, path, auth, remote string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://127.0.0.1:9527"+path, nil)
