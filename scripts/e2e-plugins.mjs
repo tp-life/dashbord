@@ -5,7 +5,7 @@
 // over CDP. Every check is labelled with the plan section it covers. Exits non-zero on failure.
 //
 //   make e2e-plugins                       (builds bin/dashbord and the demo zip first)
-//   node scripts/e2e-plugins.mjs [--bin bin/dashbord] [--zip dist/pomodoro-player.zip] [--chrome google-chrome-stable]
+//   node scripts/e2e-plugins.mjs [--bin bin/dashbord] [--bin-b <device B binary>] [--zip dist/pomodoro-player.zip] [--chrome google-chrome-stable]
 //
 // Needs Node >= 22 (global fetch / WebSocket) and a Chrome/Chromium binary. No npm dependencies.
 
@@ -22,6 +22,8 @@ const arg = (name, def) => {
   return i > 0 ? process.argv[i + 1] : def
 }
 const BIN = resolve(arg('bin', 'bin/dashbord'))
+// --bin-b runs device B on another build (old ↔ new binary sync compatibility).
+const BIN_B = resolve(arg('bin-b', arg('bin', 'bin/dashbord')))
 const ZIP = resolve(arg('zip', 'dist/pomodoro-player.zip'))
 const CHROME = arg('chrome', process.env.CHROME || 'google-chrome-stable')
 const PLUGIN = 'pomodoro-player'
@@ -97,7 +99,7 @@ function startS3(port) {
 async function startDashbord(name) {
   const port = await freePort()
   const dir = join(work, name)
-  const p = spawn(BIN, [], {
+  const p = spawn(name === 'B' ? BIN_B : BIN, [], {
     env: { ...process.env, DASHBORD_DATA_DIR: dir, DASHBORD_ADDR: `127.0.0.1:${port}`, DASHBORD_PROXYD_CONSOLE_ADDR: 'off' },
     stdio: 'ignore',
   })

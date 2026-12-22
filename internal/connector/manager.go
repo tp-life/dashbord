@@ -13,8 +13,9 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
+
+	"github.com/tp-life/workbench/module"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -136,7 +137,7 @@ func (m *Manager) check(in Integration) Status {
 		title := in.Spec().Title
 		ev := events.Event{
 			Type: events.TypeConnectorStatus, Source: in.ID(), Detail: st.Message,
-			Link: &events.Link{Module: in.ID()},
+			Link:    &events.Link{Module: in.ID()},
 			Payload: events.ConnectorStatus{ID: in.ID(), State: st.State, Prev: prev.State, Message: st.Message},
 		}
 		switch st.State {

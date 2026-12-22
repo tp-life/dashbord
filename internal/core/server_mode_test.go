@@ -19,7 +19,7 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/dashbord/modules/deploy"
-	"dashbord/internal/plugins"
+	"github.com/tp-life/workbench/extensions/plugins"
 	"dashbord/internal/store"
 	frpmod "github.com/tp-life/dashbord/modules/frp"
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
@@ -271,7 +271,7 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		frpmod.NewWithStore(st.FrpStore(), runner, localMod, recs, dir),
 		autostart.New(runner, dir),
 		rss.NewWithStore(st.RSSStore()),
-		plugins.New(st, filepath.Join(dir, "plugins")),
+		plugins.New(st.Plugins(), filepath.Join(dir, "plugins")),
 	}
 	r := chi.NewRouter()
 	r.Route("/api", func(r chi.Router) {

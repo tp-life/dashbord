@@ -24,13 +24,12 @@ import (
 	"dashbord/internal/connector"
 	"dashbord/internal/core"
 	"dashbord/internal/events"
-	"dashbord/internal/extconn"
 	"dashbord/internal/features"
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/moduledata"
-	"dashbord/internal/plugins"
+	"dashbord/internal/pluginhost"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	syncadapters "dashbord/internal/syncer/adapters"
@@ -65,6 +64,8 @@ import (
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/datadir"
 	wbevents "github.com/tp-life/workbench/events"
+	wbconnectors "github.com/tp-life/workbench/extensions/connectors"
+	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/objstore"
 	wbsyncer "github.com/tp-life/workbench/syncer"
@@ -484,23 +485,25 @@ func main() {
 	}
 	// Frontend JS plugins: package hosting, permissions and the plugin host API.
 	modData := moduledata.New(st, cfg.DataDir, syncMod, bus)
-	pluginsMod := plugins.New(st, filepath.Join(cfg.DataDir, "plugins"))
+	pluginsMod := plugins.New(st.Plugins(), filepath.Join(cfg.DataDir, "plugins"))
 	pluginsMod.HostVersion = version
 	pluginsMod.Events = bus
 	pluginsMod.ProxyResolver = integSet.ProxyResolver
-	pluginsMod.Notes = notesMod
 	pluginsMod.AI = aiSvc
-	pluginsMod.Broker = capBroker
-	pluginsMod.Blobs = modData
+	pluginsMod.Broker = capBroker.Broker
+	pluginHost := pluginhost.Register(pluginsMod, st)
+	pluginHost.Notes = notesMod
+	pluginHost.Blobs = modData
 	pluginsMod.Start()
 
 	// Dynamic external connectors: programs that serve their own ESM UI.
-	extConns := extconn.New(st, bus)
+	wbconnectors.Brand = "dashbord"
+	extConns := wbconnectors.New(connectorStore(st), bus)
 	extConns.Host = pluginsMod
 	extConns.PrivateNetAllowed = func() bool { return caps.Available(features.CapPrivateNet) }
 	extConns.Probe = integrations.RuntimeProbe(localMod)
 	extConns.Control = integrations.ServiceController(localMod)
-	extConns.Gen = &extconn.ServiceGen{Runner: localRunner, Euid: -1, Uid: -1}
+	extConns.Gen = &wbconnectors.ServiceGen{Runner: cmdRunner{localRunner}, Euid: -1, Uid: -1}
 	extConns.LocalServicesAllowed = func() bool { return caps.Available(features.CapLocalServices) }
 	extConns.Releases = pluginsMod
 	extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
@@ -512,7 +515,7 @@ func main() {
 		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsCalendarAdapter{src: projectsMod.CalendarSource()}},
 		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketCalendarAdapter{src: marketMod.CalendarSource()}},
 		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceCalendarAdapter{m: practiceMod}},
-		pluginsMod.CalendarSource(),
+		pluginhost.CalendarSource(pluginsMod),
 	}
 
 	// Bind per-device feature lifecycles and start only currently enabled modules.

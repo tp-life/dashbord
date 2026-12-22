@@ -11,10 +11,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
+
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"github.com/tp-life/workbench/crypto"
 
 	"github.com/go-chi/chi/v5"
 )

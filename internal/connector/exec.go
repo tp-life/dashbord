@@ -8,10 +8,11 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/store"
+
 	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	"dashbord/internal/store"
 )
 
 // pooledSSHConn holds a short-lived SSH client per managed host so CLI integrations (e.g.

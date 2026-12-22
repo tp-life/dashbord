@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	wbconnector "github.com/tp-life/workbench/connector"
+
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
+
+	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 )
 
 // TypeConnectorService is published after a declared service was started/stopped from the panel.
@@ -17,7 +20,7 @@ const TypeConnectorService = "connector.service"
 
 // ServiceController starts, stops or restarts a local service (provided by the local services
 // module, wired in main). The manager only ever passes services an integration declares.
-type ServiceController func(ctx context.Context, ref ServiceRef, action string) (ServiceRuntime, error)
+type ServiceController = wbconnector.ServiceController
 
 // SetServiceController installs the controller; without one, the service endpoint is unavailable.
 func (m *Manager) SetServiceController(c ServiceController) {

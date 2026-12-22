@@ -61,7 +61,7 @@ const (
 const (
 	TypeHeadscaleInstalled = hostmodel.TypeHeadscaleInstalled
 	TypeNodeDeployed       = hostmodel.TypeNodeDeployed
-	TypeConnectorStatus    = "connector.status"
+	TypeConnectorStatus    = wbevents.TypeConnectorStatus
 	// TypeConnectorDetail is published when an integration's state changes in a way its health
 	// state does not show (e.g. Tailscale NeedsLogin -> Running). Live-only. Source is the ID.
 	TypeConnectorDetail = "connector.detail"
@@ -97,30 +97,17 @@ const (
 	TypeTailscaleAlert     = "tailscale.alert"
 
 	// Frontend plugins & dynamic external connectors.
-	TypePluginNotify      = "plugin.notify"
-	TypePluginActivity    = "plugin.activity"
-	TypeConnectorsChanged = "connectors.changed"
+	TypePluginNotify      = wbevents.TypePluginNotify
+	TypePluginActivity    = wbevents.TypePluginActivity
+	TypeConnectorsChanged = wbevents.TypeConnectorsChanged
 
 	// Flagship sync preview event.
 	TypeSyncProxydPending = "sync.proxyd_pending"
 )
 
 // PluginChange is the payload of plugins.changed / plugins.kv_changed / module_data.changed /
-// connectors.changed. An empty ID means "every item may have changed" (e.g. after a sync pull).
-type PluginChange struct {
-	ID          string   `json:"id,omitempty"`
-	Keys        []string `json:"keys,omitempty"`
-	Source      string   `json:"source,omitempty"` // local | sync
-	Origin      string   `json:"origin,omitempty"` // browser tab that made the change
-	ReloadNonce int64    `json:"reload_nonce,omitempty"`
-	// Popup asks the browser to raise a toast (plugin.notify).
-	Popup bool `json:"popup,omitempty"`
-}
+// connectors.changed (kernel type).
+type PluginChange = wbevents.PluginChange
 
-// ConnectorStatus is published when a connector's health state changes.
-type ConnectorStatus struct {
-	ID      string `json:"id"`
-	State   string `json:"state"`
-	Prev    string `json:"prev,omitempty"`
-	Message string `json:"message,omitempty"`
-}
+// ConnectorStatus is published when a connector's health state changes (kernel type).
+type ConnectorStatus = wbevents.ConnectorStatus

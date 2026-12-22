@@ -43,14 +43,23 @@ for (const r of cov.requirements)
     const name = ref.slice(i + 1)
     goByPkg.set(pkg, new Set([...(goByPkg.get(pkg) || []), name]))
   }
+// Packages are flagship paths ("internal/x"), nested flagship modules ("modules/notes") or kernel
+// packages ("workbench/extensions/plugins", run from the resolved github.com/tp-life/workbench).
+const importPath = (pkg) =>
+  pkg.startsWith('workbench/') ? `github.com/tp-life/${pkg}` : pkg.startsWith('modules/') ? `github.com/tp-life/dashbord/${pkg}` : `./${pkg}`
+const pkgDir = (pkg) => {
+  if (!importPath(pkg).startsWith('github.com/')) return join(root, pkg)
+  const r = spawnSync('go', ['list', '-f', '{{.Dir}}', importPath(pkg)], { cwd: root, encoding: 'utf8' })
+  return r.status === 0 ? r.stdout.trim() : ''
+}
 const goResult = new Map()
 for (const [pkg, names] of goByPkg) {
-  const dir = join(root, pkg)
-  const src = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('_test.go')).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n') : ''
+  const dir = pkgDir(pkg)
+  const src = dir && existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('_test.go')).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n') : ''
   const present = [...names].filter((n) => new RegExp(`^func ${n}\\(t \\*testing\\.T\\)`, 'm').test(src))
   for (const n of names) if (!present.includes(n)) problems.push(`Go test ${pkg}/${n} does not exist`)
   if (!present.length) continue
-  const run = spawnSync('go', ['test', `./${pkg}`, '-count=1', '-json', '-run', `^(${present.join('|')})$`], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
+  const run = spawnSync('go', ['test', importPath(pkg), '-count=1', '-json', '-run', `^(${present.join('|')})$`], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
   for (const line of run.stdout.split('\n')) {
     if (!line.startsWith('{')) continue
     const ev = JSON.parse(line)

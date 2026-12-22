@@ -13,9 +13,9 @@ package connector
 
 import (
 	"context"
-	"time"
 
 	"github.com/go-chi/chi/v5"
+	wbconnector "github.com/tp-life/workbench/connector"
 )
 
 // Transport kinds.
@@ -25,12 +25,12 @@ const (
 	KindFile = "file"
 )
 
-// Health states.
+// Health states (github.com/tp-life/workbench/connector).
 const (
-	StateOK       = "ok"
-	StateError    = "error"
-	StateUnknown  = "unknown"
-	StateDisabled = "disabled"
+	StateOK       = wbconnector.StateOK
+	StateError    = wbconnector.StateError
+	StateUnknown  = wbconnector.StateUnknown
+	StateDisabled = wbconnector.StateDisabled
 )
 
 // Field types understood by the generic settings form.
@@ -63,14 +63,8 @@ type Field struct {
 // Secret reports whether the field holds a credential.
 func (f Field) Secret() bool { return f.Type == FieldPassword }
 
-// ServiceRef points at the local service that runs the tool so its page can start/stop it and show
-// logs through the local services module.
-type ServiceRef struct {
-	Kind  string `json:"kind"`  // systemd | launchd | brew | docker
-	Scope string `json:"scope"` // system | user
-	Ref   string `json:"ref"`   // unit / label / formula / container
-	Name  string `json:"name"`  // display name
-}
+// ServiceRef points at the local service that runs the tool (kernel type).
+type ServiceRef = wbconnector.ServiceRef
 
 // Spec is the static description of an integration.
 type Spec struct {
@@ -107,24 +101,8 @@ func (c Config) Get(spec Spec, key string) string {
 	return ""
 }
 
-// Status is the result of a health check.
-type Status struct {
-	State        string    `json:"state"`
-	Message      string    `json:"message,omitempty"`
-	Version      string    `json:"version,omitempty"`
-	Capabilities []string  `json:"capabilities,omitempty"`
-	CheckedAt    time.Time `json:"checked_at"`
-}
-
-// Has reports whether the connected tool advertised capability c.
-func (s Status) Has(c string) bool {
-	for _, x := range s.Capabilities {
-		if x == c {
-			return true
-		}
-	}
-	return false
-}
+// Status is the result of a health check (kernel type).
+type Status = wbconnector.Status
 
 // Integration is implemented by every external-tool module.
 type Integration interface {
