@@ -5,36 +5,18 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	wbactivity "github.com/tp-life/workbench/activity"
 )
 
-// Activity is one entry of the workbench activity feed / notification center. Title and Detail
-// are user-facing text written by the publisher and never contain credentials.
-type Activity struct {
-	Seq      int64         `json:"seq"`
-	At       time.Time     `json:"at"`
-	Type     string        `json:"type"`
-	Module   string        `json:"module"`
-	Severity string        `json:"severity"`
-	Title    string        `json:"title"`
-	Detail   string        `json:"detail,omitempty"`
-	Link     *ActivityLink `json:"link,omitempty"`
-	Read     bool          `json:"read"`
-}
-
-// ActivityLink points at a place in the web UI.
-type ActivityLink struct {
-	Module string `json:"module"`
-	Tab    string `json:"tab,omitempty"`
-	Ref    string `json:"ref,omitempty"`
-}
-
-// ActivityFilter narrows ListActivity. Before > 0 returns entries older than that seq.
-type ActivityFilter struct {
-	Before   int64
-	Limit    int
-	Module   string
-	Severity string
-}
+// Activity, ActivityLink and ActivityFilter are the kernel activity hub's types
+// (github.com/tp-life/workbench/activity), so *Store satisfies activity.Store directly while the
+// frozen legacy `activity` table (SchemaVersion 27) keeps serving the flagship feed.
+type (
+	Activity       = wbactivity.Activity
+	ActivityLink   = wbactivity.Link
+	ActivityFilter = wbactivity.Filter
+)
 
 const (
 	maxActivityTitle  = 300

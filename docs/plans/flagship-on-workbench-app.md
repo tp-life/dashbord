@@ -15,7 +15,9 @@
 6. **批次依赖前移**：每个批次自带其所需的 `App` 扩展点（M3 带 `WithAPIMiddleware`/`WithFeatureGate`，M4 带 `DynamicBlocks`）；M6 之前旗舰未运行在 `App` 上，直接构造内核服务（如 `ai.New(...)`），M5 只剩 workspace 与剩余扩展点。
 7. **边界门禁在内核仓**：业务词扫描与 250 KiB 包体门禁在 `workbench/scripts/check-kernel-boundary.mjs`；新增内核包须加入扫描，禁用词表补充 `notes`/`schedule`/`rss` 等业务标识符；旗舰仓同名脚本只校验 `modules/*` 隔离。
 8. **其余**：`trending`/`weekly` 落在旗舰 `internal/`；M0 替换 `internal/webui` 前须核对内核 `webui.Handler` 的预压缩 gzip 与缓存头行为；`make e2e-plugins` 需本机 headless Chrome。
-9. **发布动作需确认**：推送 `workbench`、打 `v0.2.0` tag、发布 GitHub Release tarball 属对外动作，执行前单独征得同意；在此之前所有提交只在本地。
+9. **M1 实测发现：`module_data` 新旧线协议不等价（待决策）**：旗舰 `module_records.go` 载荷为 `data`（原始 JSON）+ `h:`/`__meta`/`__secrets` 字段 HLC + 毫秒时间戳、仅在存在密钥时标 `redacted_secrets`；内核 `RecordsAdapter` 为 `body`（map）+ `del:` 字段 HLC + 秒级时间戳、凭据关闭时恒标 `redacted_secrets`；两侧表结构亦不同（`id`/`size`/`mime` vs `record_id`/`size_bytes`/`mime_type`）。直接切换会破坏与老设备的互同步，故 M1 暂保留旗舰 `internal/moduledata` 与 `module_records.go`，统一需另定「以旗舰格式为准迁移内核库」或「长期双实现」。
+10. **M1 activity 落地方式**：内核 `workbench/activity` 承载完整 Hub（回放/reset/hello/任务托盘/未读），存储走 `activity.Store` 接口——内核默认 `SQLStore` 沿用 `activity_events` 表（内核 schema 不变），旗舰以 `internal/store` 的冻结 `activity` 表直接实现；持久化策略与 SSE 附加字段通过 `Hub.Persist` / `Hub.Decorate` 注入（旗舰策略在 `internal/events/activity.go`）。
+11. **发布动作需确认**：推送 `workbench`、打 `v0.2.0` tag、发布 GitHub Release tarball 属对外动作，执行前单独征得同意；在此之前所有提交只在本地。
 
 ---
 

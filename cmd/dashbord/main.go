@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"dashbord/extension"
-	"dashbord/internal/activity"
 	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
 	"dashbord/internal/broker"
@@ -63,6 +62,7 @@ import (
 	"github.com/tp-life/dashbord/modules/warnings"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/datadir"
+	wbactivity "github.com/tp-life/workbench/activity"
 	wbevents "github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/objstore"
@@ -547,7 +547,9 @@ func main() {
 	work.PluginWidgets = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
 	work.PluginPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
 	weeklyMod.StartWeeklyScheduler()
-	hub := activity.New(st, bus)
+	hub := wbactivity.New(st, bus)
+	hub.Persist = events.Persisted
+	hub.Decorate = events.DecorateActivity
 	hub.OnChange = work.Invalidate
 	hub.Start()
 
