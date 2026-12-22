@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { FileCog, HardDrive, LayoutDashboard, ListChecks, Play, Plus, RotateCw, ScrollText, Search, Settings, Square } from 'lucide-react'
 import { api } from './runtime'
 import type { NavItem } from './runtime'
-import { OPEN_REF_EVENT } from './runtime'
+import { openRefEvent } from './runtime'
 import { Segmented } from './runtime'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from './runtime'
 import { ACTION_LABEL, localApi } from './api'
@@ -295,8 +295,9 @@ export function useLocalController({ visible, navigate, projectName, openProject
       const d = (e as CustomEvent<{ module: string; ref?: string }>).detail
       if (d.module === 'local' && d.ref) setDrawer({ id: d.ref, tab: 'overview' })
     }
-    window.addEventListener(OPEN_REF_EVENT, on)
-    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+    const refEv = openRefEvent()
+    window.addEventListener(refEv, on)
+    return () => window.removeEventListener(refEv, on)
   }, [])
 
   const abnormal = (services || []).filter((s) => isAbnormal(s.status.state)).length

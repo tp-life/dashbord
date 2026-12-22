@@ -1,15 +1,6 @@
 // Types shared with the host shell (copied from the flagship web/src/types.ts and shell).
 
-export interface CommandItem {
-  id: string
-  category?: string
-  title: string
-  sub?: string
-  keywords?: string[]
-  icon?: any
-  module?: string
-  run: () => void
-}
+export type { ShellCommand as CommandItem } from '@workbench/shell'
 
 export interface EnvVar {
   key: string

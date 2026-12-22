@@ -3,7 +3,9 @@ import { SlotActionBar, SlotCardHost } from '../components/SlotHost'
 import { Markdown } from '../components/Markdown'
 import { ModuleDisabled } from '../components/ModuleDisabled'
 import { lazyComponent } from '../ui/lazyComponent'
-import { PathPickButton } from '../ui/PathPickButton'
+import { chooseDirectory, PathPickButton } from '../ui/PathPickButton'
+import { AlertsBar } from '../workbench/HomeModule'
+import { useModuleLabel } from '../workbench/shared'
 import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
 
 /*
@@ -15,4 +17,4 @@ import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
 // The editor and highlight.js load on demand, not with the entry chunk.
 const CodeEditor = lazyComponent(() => import('../components/CodeEditor').then((m) => m.CodeEditor))
 
-configureShellComponents({ ShellLayout, SidebarNav, ModuleFooterSettings, SlotActionBar, SlotCardHost, PathPickButton, ModuleDisabled, Markdown, CodeEditor })
+configureShellComponents({ ShellLayout, SidebarNav, ModuleFooterSettings, SlotActionBar, SlotCardHost, PathPickButton, chooseDirectory, ModuleDisabled, Markdown, CodeEditor, AlertsBar, useModuleLabel })

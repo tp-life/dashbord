@@ -90,16 +90,7 @@ export interface CloudflareZone {
   status: string
 }
 
-export interface CommandItem {
-  id: string
-  category?: string
-  title: string
-  sub?: string
-  keywords?: string[]
-  icon?: any
-  module?: string
-  run: () => void
-}
+export type { ShellCommand as CommandItem } from '@workbench/shell'
 
 export interface ComponentItem extends ComponentStatus {
   name: HostExtensionKey

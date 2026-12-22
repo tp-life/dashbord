@@ -1,10 +1,7 @@
 import React from 'react'
 import { FolderGit2 } from 'lucide-react'
 import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindProjectsContext } from './runtime'
 
-export { configureProjectsRuntime, bindProjectsContext, dispatchProjectsLiveEvent } from './runtime'
-export type { ProjectsHostRuntime } from './runtime'
 export { configureProjectsIntegrations, getProjectsIntegrations } from './integrations'
 export type { ProjectsHostIntegrations, LocalSettings } from './integrations'
 export { ProjectsModule } from './ProjectsModule'
@@ -29,7 +26,6 @@ export const projectsWorkbenchModule: WorkbenchModuleUI = {
   ],
   HomeWidgets: {
     projects: ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindProjectsContext(ctx)
       return (
         <div
           className="ui-card"

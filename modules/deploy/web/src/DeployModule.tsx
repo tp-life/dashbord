@@ -4,7 +4,7 @@ import { api } from './runtime'
 import type { NavItem } from './runtime'
 import { useRegisterCommands, useSettingsChanged, useShell, type CommandItem } from './runtime'
 import { useHostInfo } from './runtime'
-import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_REF_EVENT, OPEN_TASK_EVENT, openLink, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from './runtime'
+import { deployHostEvent, deployProjectEvent, openRefEvent, openTaskEvent, openLink, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from './runtime'
 import { isLocalHost, type CloudflareConfig, type Deployment, type DeployTask, type Host, type InitTask, type OverviewData, type Project } from './runtime'
 import { copyText } from './runtime'
 import { openApi } from '@workbench-modules/projects/api'
@@ -131,8 +131,8 @@ export function useDeployController(
       }
       setHostRequest((r) => ({ ...req, seq: (r?.seq || 0) + 1 }))
     }
-    window.addEventListener(DEPLOY_HOST_EVENT, on)
-    return () => window.removeEventListener(DEPLOY_HOST_EVENT, on)
+    window.addEventListener(deployHostEvent(), on)
+    return () => window.removeEventListener(deployHostEvent(), on)
   }, [setTab])
   const [deployTarget, setDeployTarget] = useState<{
     dep: Deployment
@@ -254,8 +254,8 @@ export function useDeployController(
   }
   useEffect(() => {
     const onOpen = (e: Event) => openTaskRef.current((e as CustomEvent<LiveTask>).detail)
-    window.addEventListener(OPEN_TASK_EVENT, onOpen)
-    return () => window.removeEventListener(OPEN_TASK_EVENT, onOpen)
+    window.addEventListener(openTaskEvent(), onOpen)
+    return () => window.removeEventListener(openTaskEvent(), onOpen)
   }, [])
   useSettingsChanged('cloudflare', refreshCloudflare)
   useSettingsChanged('ssh-keys', refreshAll)
@@ -321,8 +321,8 @@ export function useDeployController(
       refreshAll()
       showProject(req.projectId, req.tab === 'deployments' ? req.deploymentId : undefined)
     }
-    window.addEventListener(DEPLOY_PROJECT_EVENT, on)
-    return () => window.removeEventListener(DEPLOY_PROJECT_EVENT, on)
+    window.addEventListener(deployProjectEvent(), on)
+    return () => window.removeEventListener(deployProjectEvent(), on)
   }, [jumpTo, refreshAll])
   // SSH into a deployment's host, starting in its remote directory (or open local terminal / local service for __local__).
   const openDeployTerminal = useCallback(
@@ -556,8 +556,8 @@ export function useDeployController(
       else if (d.tab === 'hosts') openHost(d.ref)
       else if (d.tab === 'projects') showProject(d.ref)
     }
-    window.addEventListener(OPEN_REF_EVENT, on)
-    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+    window.addEventListener(openRefEvent(), on)
+    return () => window.removeEventListener(openRefEvent(), on)
   }, [jumpTo, showProject, openHost])
 
   const instanceStats = useMemo(() => {

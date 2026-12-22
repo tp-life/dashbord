@@ -3,7 +3,7 @@ import { Archive, ArchiveRestore, ArrowLeft, CheckSquare, Cloud, Download, Folde
 import { deployTabKey, localTabKey, readHash, writeHash } from './runtime'
 import { ShellLayout, SidebarNav, type NavItem } from './runtime'
 import { useRegisterCommands, useShell, type CommandItem } from './runtime'
-import { OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type LiveTask } from './runtime'
+import { openRefEvent, openTaskEvent, useLiveEvent, type LiveTask } from './runtime'
 import type { PlanFocus } from './PlanTab'
 import { Dialog } from './runtime'
 import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from './runtime'
@@ -210,8 +210,9 @@ export function ProjectsModule({ active }: { active: boolean }) {
         seq: ++focusSeq.current,
       })
     }
-    window.addEventListener(OPEN_REF_EVENT, on)
-    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+    const refEv = openRefEvent()
+    window.addEventListener(refEv, on)
+    return () => window.removeEventListener(refEv, on)
   }, [])
 
   // Reopen a minimized background clone task when clicked from the global Task Tray.
@@ -224,8 +225,9 @@ export function ProjectsModule({ active }: { active: boolean }) {
         .then((res) => setViewedCloneTask(res.task))
         .catch((err) => notify(err.message, true))
     }
-    window.addEventListener(OPEN_TASK_EVENT, on)
-    return () => window.removeEventListener(OPEN_TASK_EVENT, on)
+    const taskEv = openTaskEvent()
+    window.addEventListener(taskEv, on)
+    return () => window.removeEventListener(taskEv, on)
   }, [notify])
 
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)

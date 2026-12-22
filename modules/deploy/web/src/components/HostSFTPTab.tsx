@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Download, Edit3, FileCode2, FileText, Folder, FolderPlus, Home, Link2, Loader2, RefreshCw, Save, Trash2, Upload, X } from 'lucide-react'
-import { api, AUTH_LOST_EVENT, formatBytes, formatTime } from '../runtime'
+import { api, authLostEvent, formatBytes, formatTime } from '../runtime'
 import type { ConfirmState } from '../runtime'
 import { useEscape } from '../runtime'
 import type { Host, SFTPEntry, SFTPListResult, SFTPReadResult } from '../runtime'
@@ -206,7 +206,7 @@ export function SFTPTab({
             return
           }
           if (xhr.status === 401 && data?.auth_required) {
-            window.dispatchEvent(new Event(AUTH_LOST_EVENT))
+            window.dispatchEvent(new Event(authLostEvent()))
           }
           reject(new Error(data?.error || `HTTP ${xhr.status}`))
         }
