@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"dashbord/extension"
-	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
 	"dashbord/internal/broker"
 	"dashbord/internal/config"
@@ -51,6 +50,8 @@ import (
 	"github.com/tp-life/dashbord/modules/practice"
 	"github.com/tp-life/dashbord/modules/push"
 	"github.com/tp-life/dashbord/modules/rss"
+	ai "github.com/tp-life/workbench/ai"
+	aianthropic "github.com/tp-life/workbench/ai/anthropic"
 
 	"github.com/tp-life/dashbord/modules/devtools"
 	githubmod "github.com/tp-life/dashbord/modules/github"
@@ -60,9 +61,9 @@ import (
 	"github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/dashbord/modules/warnings"
+	wbactivity "github.com/tp-life/workbench/activity"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/datadir"
-	wbactivity "github.com/tp-life/workbench/activity"
 	wbevents "github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/objstore"
@@ -298,9 +299,10 @@ func main() {
 	notesMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 
 	aiSvc := ai.New(st)
+	aianthropic.Register(aiSvc) // Claude via the official SDK (separate kernel sub-module)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
-	notesMod.AI = notesAIAdapter{svc: aiSvc}
-	scheduleMod.AI = scheduleAIAdapter{svc: aiSvc}
+	notesMod.AI = aiNotes(aiSvc)
+	scheduleMod.AI = aiSchedule(aiSvc)
 	scheduleMod.NoteDecryptor = func(noteID string, lock *schedule.NoteLockPayload, password string) (string, error) {
 		if lock == nil {
 			return "", errors.New("missing note lock")
@@ -315,7 +317,7 @@ func main() {
 	scheduleMod.FeatureEnabled = featReg.Enabled
 	rssMod := rss.NewWithStore(st.RSSStore())
 	rssMod.Events = bus
-	rssMod.AI = rssAIAdapter{svc: aiSvc}
+	rssMod.AI = aiRSS(aiSvc)
 	rssMod.Notes = rssNoteSinkAdapter{sink: capBroker.NoteSinkFor("rss")}
 	rssMod.CollectItems = rssCollectItemsAdapter{st: st}
 	rssMod.Tokens = rssTokenVerifierAdapter{st: st}
@@ -325,7 +327,7 @@ func main() {
 
 	hotMod := hot.NewWithStore(st.HotStore())
 	hotMod.Events = bus
-	hotMod.AI = hotAIAdapter{svc: aiSvc}
+	hotMod.AI = aiHot(aiSvc)
 	hotMod.Notes = hotNoteSinkAdapter{sink: capBroker.NoteSinkFor("hot")}
 	hotMod.Todos = hotTodoSinkAdapter{sink: capBroker.TodoSinkFor("hot")}
 	hotMod.Pages = capBroker.PageToolsFor("hot")
@@ -343,7 +345,7 @@ func main() {
 	collectMod.Pages = capBroker.PageToolsFor("collect")
 	collectMod.RSS = collectRSSBridgeAdapter{st: st}
 	collectMod.Blobs = collectBlobChannelAdapter{sync: syncMod}
-	collectMod.AI = collectAIAdapter{svc: aiSvc}
+	collectMod.AI = aiCollect(aiSvc)
 	collectMod.WriteExtensionZip = extension.WriteZip
 	collectMod.RegisterCapabilities(capBroker.Broker)
 	rssMod.CollectFiles = capBroker.CollectFilesFor("rss")
@@ -364,7 +366,7 @@ func main() {
 	booksMod.Collect = capBroker.CollectFilesFor("books")
 	booksMod.CollectItems = booksCollectItemsAdapter{st: st}
 	booksMod.Chats = booksChatStoreAdapter{st: st}
-	booksMod.AI = booksAIAdapter{svc: aiSvc}
+	booksMod.AI = aiBooks(aiSvc)
 	booksMod.DeviceInfo = func() (string, string) {
 		cfg, _ := st.GetSyncSettings()
 		return cfg.DeviceID, cfg.DeviceName
@@ -377,13 +379,13 @@ func main() {
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.NewWithStore(st.AssetsStore(), cfg.DataDir)
 	assetsMod.Events = bus
-	assetsMod.AI = assetsAIAdapter{svc: aiSvc}
+	assetsMod.AI = aiAssets(aiSvc)
 	assetsMod.Collect = capBroker.CollectFilesFor("assets")
 	assetsMod.CollectItems = assetsCollectItemsAdapter{st: st}
 	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
 	assetsMod.RegisterCapabilities(capBroker.Broker)
 
-	practiceMod := practice.NewWithStore(st.PracticeStore(), bus, practiceAIAdapter{svc: aiSvc}, practiceNoteSinkAdapter{sink: capBroker.NoteSinkFor("practice")}, cfg.DataDir)
+	practiceMod := practice.NewWithStore(st.PracticeStore(), bus, aiPractice(aiSvc), practiceNoteSinkAdapter{sink: capBroker.NoteSinkFor("practice")}, cfg.DataDir)
 	practiceMod.CodelabActivityTimestamps = func() []int64 {
 		steps, _ := st.CodelabStore().ListCodelabProgress("")
 		out := make([]int64, len(steps))
@@ -394,7 +396,7 @@ func main() {
 	}
 	practiceMod.RegisterCapabilities(capBroker.Broker)
 	scheduleMod.Practice = practiceScheduleAdapter{m: practiceMod}
-	codelabMod := codelab.NewWithStore(st.CodelabStore(), bus, codelabAIAdapter{svc: aiSvc}, codelabNoteSinkAdapter{sink: capBroker.NoteSinkFor("codelab")}, cfg.DataDir)
+	codelabMod := codelab.NewWithStore(st.CodelabStore(), bus, aiCodelab(aiSvc), codelabNoteSinkAdapter{sink: capBroker.NoteSinkFor("codelab")}, cfg.DataDir)
 	codelabMod.Projects = codelabProjectSourceAdapter{st: st}
 	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
 	codelabMod.RegisterCapabilities(capBroker.Broker)
@@ -405,7 +407,7 @@ func main() {
 	devtoolsMod.RegisterCapabilities(capBroker.Broker)
 	githubMod := githubmod.NewWithStore(st.GitHubStore())
 	githubMod.Events = bus
-	githubMod.AI = githubAIAdapter{svc: aiSvc}
+	githubMod.AI = aiGitHub(aiSvc)
 	githubMod.RegisterCapabilities(capBroker.Broker)
 
 	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, deployRecs, cfg.DataDir)
@@ -418,7 +420,7 @@ func main() {
 	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
 	marketMod := market.NewWithStore(st.MarketStore(), integSet.ProxyResolver)
 	marketMod.Events = bus
-	marketMod.AI = marketAIAdapter{svc: aiSvc}
+	marketMod.AI = aiMarket(aiSvc)
 	marketMod.Notes = marketNoteSinkAdapter{sink: capBroker.NoteSinkFor("market")}
 	marketMod.RSSSearch = func(query string, limit int) ([]market.RSSArticleSummary, error) {
 		arts, err := st.RSSStore().ListRSSArticles(rss.RSSFilter{Query: query, Limit: limit})
@@ -449,7 +451,7 @@ func main() {
 
 	projectsMod := projects.NewWithStore(st.ProjectsStore())
 	projectsMod.Events = bus
-	projectsMod.AI = projectsAIAdapter{svc: aiSvc}
+	projectsMod.AI = aiProjects(aiSvc)
 	projectsMod.NoteTree = projectsNoteTreeAdapter{st: notesMod.Store()}
 	projectsMod.ProxyResolver = integSet.ProxyResolver
 	projectsMod.RegisterCapabilities(capBroker.Broker)
@@ -784,31 +786,6 @@ func newCapabilities(cfg *config.Config) *features.Capabilities {
 	return caps
 }
 
-// projectsAIAdapter adapts flagship internal/ai.Service to standalone projects.LLMStreamer.
-type projectsAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a projectsAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a projectsAIAdapter) Stream(ctx context.Context, req projects.LLMRequest, onDelta func(string)) (projects.LLMResult, error) {
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{
-		System:    req.System,
-		Messages:  msgs,
-		MaxTokens: req.MaxTokens,
-	}, onDelta)
-	if err != nil {
-		return projects.LLMResult{}, err
-	}
-	return projects.LLMResult{Text: res.Text, Model: res.Model}, nil
-}
-
 // projectsNoteTreeAdapter links standalone modules/projects to standalone modules/notes without
 // coupling either module package to the other.
 type projectsNoteTreeAdapter struct {
@@ -883,27 +860,6 @@ func (a projectsCalendarAdapter) SetItemReminded(it schedule.ExternalItem, occ t
 	return a.src.SetItemReminded(it.Source, it.Ref, occ)
 }
 
-// marketAIAdapter adapts flagship internal/ai.Service to standalone market.LLMStreamer.
-type marketAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a marketAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a marketAIAdapter) Stream(ctx context.Context, req market.LLMRequest, onDelta func(string)) (market.LLMResult, error) {
-	if a.svc == nil {
-		return market.LLMResult{}, errors.New("未配置 AI 服务")
-	}
-	msgs := make([]ai.Message, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		msgs = append(msgs, ai.Message{Role: m.Role, Content: m.Content})
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
-	return market.LLMResult{Text: res.Text, Model: res.Model}, err
-}
-
 type marketNoteSinkAdapter struct {
 	sink interface {
 		CreateFromMarkdown(parentID, title, md string) (*notes.Note, error)
@@ -955,27 +911,6 @@ func (a marketCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.Ext
 
 func (a marketCalendarAdapter) SetItemReminded(schedule.ExternalItem, time.Time) error { return nil }
 
-// hotAIAdapter adapts flagship internal/ai.Service to standalone hot.LLMStreamer.
-type hotAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a hotAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a hotAIAdapter) Stream(ctx context.Context, req hot.LLMRequest, onDelta func(string)) (hot.LLMResult, error) {
-	if a.svc == nil {
-		return hot.LLMResult{}, errors.New("未配置 AI 服务")
-	}
-	msgs := make([]ai.Message, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		msgs = append(msgs, ai.Message{Role: m.Role, Content: m.Content})
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
-	return hot.LLMResult{Text: res.Text, Model: res.Model}, err
-}
-
 type hotNoteSinkAdapter struct {
 	sink interface {
 		CreateFromMarkdown(parentID, title, md string) (*notes.Note, error)
@@ -994,46 +929,6 @@ type hotTodoSinkAdapter struct {
 
 func (a hotTodoSinkAdapter) CreateTodo(title, desc string) (any, error) {
 	return a.sink.CreateTodo(title, desc)
-}
-
-// githubAIAdapter adapts flagship internal/ai.Service to standalone github.TextSummarizer.
-type githubAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a githubAIAdapter) Summarize(ctx context.Context, system, prompt string) (string, error) {
-	if a.svc == nil {
-		return "", errors.New("未配置 AI 服务")
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{
-		System:   system,
-		Messages: []ai.Message{{Role: "user", Content: prompt}},
-	}, nil)
-	if err != nil {
-		return "", err
-	}
-	return res.Text, nil
-}
-
-// notesAIAdapter adapts flagship internal/ai.Service to standalone notes.DiagramLLM.
-type notesAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a notesAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a notesAIAdapter) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, string, error) {
-	res, err := a.svc.Stream(ctx, ai.Request{
-		System:    systemPrompt,
-		Messages:  []ai.Message{{Role: "user", Content: userPrompt}},
-		MaxTokens: 4096,
-	}, nil)
-	if err != nil {
-		return "", "", err
-	}
-	return res.Text, res.Model, nil
 }
 
 type notesSSHWriter struct{ c *sshkit.Client }
@@ -1118,31 +1013,6 @@ func (b notesAssetSourceBridge) RegisterUpload(rec notes.AssetUploadRecord) {
 		Origin:      "notes",
 		MetaStatus:  metaStatus,
 	}, nil)
-}
-
-// scheduleAIAdapter adapts flagship internal/ai.Service to standalone schedule.PlannerLLM.
-type scheduleAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a scheduleAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a scheduleAIAdapter) Complete(ctx context.Context, req schedule.LLMRequest) (schedule.LLMResult, error) {
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{
-		System:    req.System,
-		Messages:  msgs,
-		MaxTokens: req.MaxTokens,
-	}, nil)
-	if err != nil {
-		return schedule.LLMResult{}, err
-	}
-	return schedule.LLMResult{Text: res.Text, Model: res.Model}, nil
 }
 
 // noteCalendar lets notes render calendar blocks and event chips from schedule via CapabilityBroker.
@@ -1290,61 +1160,7 @@ func (s collectSealedBlobStore) List(ctx context.Context, prefix string) ([]coll
 	return out, nil
 }
 
-type collectAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a collectAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a collectAIAdapter) Stream(ctx context.Context, req collectmod.LLMRequest, onDelta func(string)) (collectmod.LLMResult, error) {
-	if a.svc == nil {
-		return collectmod.LLMResult{}, collectmod.ErrAINotConfigured
-	}
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		imgs := make([]ai.ImagePart, len(m.Images))
-		for j, img := range m.Images {
-			imgs[j] = ai.ImagePart{MediaType: img.MediaType, Base64Data: img.Base64Data}
-		}
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content, Images: imgs}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
-	if err != nil {
-		return collectmod.LLMResult{}, err
-	}
-	return collectmod.LLMResult{Text: res.Text, Model: res.Model}, nil
-}
-
 // ---------- Standalone assets module adapters ----------
-
-type assetsAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a assetsAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a assetsAIAdapter) Stream(ctx context.Context, req assetsmod.LLMRequest, onDelta func(string)) (assetsmod.LLMResult, error) {
-	if a.svc == nil {
-		return assetsmod.LLMResult{}, assetsmod.ErrAINotConfigured
-	}
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		imgs := make([]ai.ImagePart, len(m.Images))
-		for j, img := range m.Images {
-			imgs[j] = ai.ImagePart{MediaType: img.MediaType, Base64Data: img.Base64Data}
-		}
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content, Images: imgs}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
-	if err != nil {
-		return assetsmod.LLMResult{}, err
-	}
-	return assetsmod.LLMResult{Text: res.Text, Model: res.Model}, nil
-}
 
 type assetsCollectItemsAdapter struct {
 	st *store.Store
@@ -1371,29 +1187,6 @@ func (a assetsCollectItemsAdapter) GetCollectItem(id string) (*assetsmod.Collect
 }
 
 // ---------- Standalone practice module adapters ----------
-
-type practiceAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a practiceAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a practiceAIAdapter) Stream(ctx context.Context, req practice.LLMRequest, onDelta func(string)) (practice.LLMResult, error) {
-	if a.svc == nil {
-		return practice.LLMResult{}, practice.ErrAINotConfigured
-	}
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
-	if err != nil {
-		return practice.LLMResult{}, err
-	}
-	return practice.LLMResult{Text: res.Text, Model: res.Model}, nil
-}
 
 type practiceNoteSinkAdapter struct {
 	sink *broker.NoteSinkAdapter
@@ -1457,29 +1250,6 @@ func (a practiceCalendarAdapter) ProjectName(string) string                     
 
 // ---------- Standalone codelab module adapters ----------
 
-type codelabAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a codelabAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a codelabAIAdapter) Stream(ctx context.Context, req codelab.LLMRequest, onDelta func(string)) (codelab.LLMResult, error) {
-	if a.svc == nil {
-		return codelab.LLMResult{}, codelab.ErrAINotConfigured
-	}
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
-	if err != nil {
-		return codelab.LLMResult{}, err
-	}
-	return codelab.LLMResult{Text: res.Text, Model: res.Model}, nil
-}
-
 type codelabNoteSinkAdapter struct {
 	sink *broker.NoteSinkAdapter
 }
@@ -1517,29 +1287,6 @@ func (a codelabProjectSourceAdapter) GetProject(id string) (*codelab.ProjectRef,
 }
 
 // ---------- Standalone books module adapters ----------
-
-type booksAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a booksAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a booksAIAdapter) Stream(ctx context.Context, req booksmod.LLMRequest, onDelta func(string)) (booksmod.LLMResult, error) {
-	if a.svc == nil {
-		return booksmod.LLMResult{}, booksmod.ErrAINotConfigured
-	}
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs}, onDelta)
-	if err != nil {
-		return booksmod.LLMResult{}, err
-	}
-	return booksmod.LLMResult{Text: res.Text, Model: res.Model}, nil
-}
 
 type booksNoteSinkAdapter struct {
 	sink *broker.NoteSinkAdapter
@@ -1684,51 +1431,6 @@ func (s booksSealedBlobStore) Usage(ctx context.Context) (int64, int64) {
 }
 
 // ---------- Standalone rss module adapters ----------
-
-type rssAIAdapter struct {
-	svc *ai.Service
-}
-
-func (a rssAIAdapter) Configured() bool {
-	return a.svc != nil && a.svc.Configured()
-}
-
-func (a rssAIAdapter) Stream(ctx context.Context, req rss.LLMRequest, onDelta func(string)) (rss.LLMResult, error) {
-	if a.svc == nil {
-		return rss.LLMResult{}, rss.ErrAINotConfigured
-	}
-	msgs := make([]ai.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		msgs[i] = ai.Message{Role: m.Role, Content: m.Content}
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: req.System, Messages: msgs, MaxTokens: req.MaxTokens}, onDelta)
-	if err != nil {
-		return rss.LLMResult{}, err
-	}
-	return rss.LLMResult{Text: res.Text, Model: res.Model}, nil
-}
-
-func (a rssAIAdapter) ASRConfigured() bool {
-	return a.svc != nil && a.svc.ASRConfigured()
-}
-
-func (a rssAIAdapter) TranscribeFile(ctx context.Context, path, lang string) ([]rss.ASRSegment, string, error) {
-	if a.svc == nil {
-		return nil, "", rss.ErrASRNotConfigured
-	}
-	segs, outLang, err := a.svc.TranscribeFile(ctx, path, lang)
-	if err != nil {
-		if errors.Is(err, ai.ErrASRNotConfigured) {
-			return nil, "", rss.ErrASRNotConfigured
-		}
-		return nil, "", err
-	}
-	out := make([]rss.ASRSegment, len(segs))
-	for i, s := range segs {
-		out[i] = rss.ASRSegment{Start: s.Start, End: s.End, Text: s.Text}
-	}
-	return out, outLang, nil
-}
 
 type rssNoteSinkAdapter struct {
 	sink *broker.NoteSinkAdapter

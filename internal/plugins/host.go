@@ -15,13 +15,13 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/ai"
 	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"github.com/tp-life/workbench/module"
 	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
+	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/module"
 
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 
@@ -465,7 +465,7 @@ func (m *Module) feed(w http.ResponseWriter, r *http.Request, typ string, popup 
 	}
 	m.Events.Publish(events.Event{
 		Type: typ, Source: p.ID, Severity: in.Severity, Summary: p.Name + "：" + in.Title, Detail: in.Detail,
-		Link: &events.Link{Module: p.ID, Tab: in.Tab, Ref: in.Ref},
+		Link:    &events.Link{Module: p.ID, Tab: in.Tab, Ref: in.Ref},
 		Payload: events.PluginChange{ID: p.ID, Popup: popup},
 	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -858,7 +858,6 @@ func (m *Module) hostAI(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"text": text, "model": res.Model})
 }
-
 
 // ---------------------------------------------------------------- capability broker bridge
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/ai"
+	ai "github.com/tp-life/workbench/ai"
 	"dashbord/internal/events"
 
 	"github.com/go-chi/chi/v5"

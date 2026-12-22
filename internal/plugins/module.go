@@ -16,13 +16,13 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/ai"
 	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"github.com/tp-life/workbench/module"
 	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
+	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/module"
 
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 

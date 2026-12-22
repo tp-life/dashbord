@@ -7,7 +7,7 @@
 
 ## 0. 审阅修订（2026-12-22，执行时以本节为准）
 
-1. **Anthropic 纯标准库实现（选 a）**：除 Messages SSE 外，必须等价保留 `output_config.effort`、官方端点的服务端回退 beta（`anthropic-beta` 头 + `fallbacks`）、`anthropic-version` 头、429/529/5xx 指数退避重试（同 SDK 默认 2 次）、`refusal` 停止原因与按状态码的中文错误映射，以及流内 `error` 事件；以 `httptest` 假服务器做单测。
+1. **Anthropic 走官方 SDK 子模块（由 a 改为 b）**：按 Claude API 约定（有官方 SDK 时不得改写为裸 HTTP），内核 `workbench/ai` 仅含标准库实现（OpenAI 兼容流式、ASR、TTS、设置模型与校验 `PrepareSave`/`PrepareSync`、SSE 辅助、`/api/ai/*` 路由），并提供 `Provider` 扩展点（`Service.Providers`）；Anthropic 实现原样搬入独立 Go 模块 `github.com/tp-life/workbench/ai/anthropic`（`anthropic.Register(svc)`；保留 effort、官方端点 server-side fallback beta、refusal 处理与中文错误映射），内核核心 `go.mod` 不引入 SDK，`check-kernel-boundary` 已禁止核心包导入 `anthropic-sdk-go`。代理报错改为通用“本机代理”措辞。M6 发版时需同时打 `ai/anthropic/v0.2.0` 子模块 tag，并在旗舰 `go.mod` 加 `require github.com/tp-life/workbench/ai/anthropic`；开发态仓外 go.work 需 `use ../workbench/ai/anthropic`。
 2. **`module_settings` 为新增同步项**（旗舰 `preferences` 目前未同步 `module_settings_json`）：决定纳入 `preferences`，`module_settings_secrets` 受 `IncludeCredentials` 门控、关闭时保留本机已有密钥。
 3. **开发态多仓联调不改仓库文件**：Go 侧用仓外 `go.work`（`GOWORK=<scratch>/go.work`，`use` 旗舰、19 个 `modules/*` 与 `../workbench`），不在各 `go.mod` 加 `replace`；前端联调时临时将 `@workbench/*` 指向 `../workbench/packages/*` 本地构建产物，提交前恢复为 release tarball。
 4. **零业务字面量补正**：`/api/plugin-host/v1/{id}/notes/*` 兼容路由由旗舰挂载并转发 Broker，内核不出现 `notes`；`ExternalScheduleItems` 改为通用 `ExternalItems(kind, from, to)`（表名 `plugin_schedule_items` 保持不变以守住 v27 指纹）；`/sdk/dashbord-embed-sdk.js` 改由 Brand 派生路径，旗舰保留旧路径别名。
@@ -18,6 +18,7 @@
 9. **M1 实测发现：`module_data` 新旧线协议不等价（待决策）**：旗舰 `module_records.go` 载荷为 `data`（原始 JSON）+ `h:`/`__meta`/`__secrets` 字段 HLC + 毫秒时间戳、仅在存在密钥时标 `redacted_secrets`；内核 `RecordsAdapter` 为 `body`（map）+ `del:` 字段 HLC + 秒级时间戳、凭据关闭时恒标 `redacted_secrets`；两侧表结构亦不同（`id`/`size`/`mime` vs `record_id`/`size_bytes`/`mime_type`）。直接切换会破坏与老设备的互同步，故 M1 暂保留旗舰 `internal/moduledata` 与 `module_records.go`，统一需另定「以旗舰格式为准迁移内核库」或「长期双实现」。
 10. **M1 activity 落地方式**：内核 `workbench/activity` 承载完整 Hub（回放/reset/hello/任务托盘/未读），存储走 `activity.Store` 接口——内核默认 `SQLStore` 沿用 `activity_events` 表（内核 schema 不变），旗舰以 `internal/store` 的冻结 `activity` 表直接实现；持久化策略与 SSE 附加字段通过 `Hub.Persist` / `Hub.Decorate` 注入（旗舰策略在 `internal/events/activity.go`）。
 11. **发布动作需确认**：推送 `workbench`、打 `v0.2.0` tag、发布 GitHub Release tarball 属对外动作，执行前单独征得同意；在此之前所有提交只在本地。
+12. **M2 落地方式**：旗舰 `store.AISettings` 为内核 `ai.Settings` 类型别名，仍存旗舰加密 `app_settings["ai"]`（JSON 字节兼容，无迁移），同步实体保持 `preferences`/`pref`/`ai`；内核独立发行版用 `ai.NewKernelSettings`（sealed setting + 同实体 outbox）。`App` 默认装配 `App.AI()`，`WithoutAI()` 关闭。`main.go` 12 个 AI 适配器收拢为 `cmd/dashbord/ai_adapters.go` 的泛型 `llmBridge`。`@workbench/shell` 新增 `AISettingsPane`（代理开关、试听、共用说明均由宿主 props 注入，内核无业务词）并接入内核设置中心「AI 模型」页签；**旗舰前端仍消费 v0.1.0 tarball，`AISettingsForm` → `AISettingsPane` 薄封装的切换随 M6 升级 `@workbench/*@0.2.0` 一并完成**。内核独立发行版的 `preferences` 同步适配器尚未登记 `"ai"` 偏好项，归入 M3（`PreferencesAdapter` 框架）。
 
 ---
 

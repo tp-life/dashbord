@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/ai"
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
+	ai "github.com/tp-life/workbench/ai"
 
 	"github.com/go-chi/chi/v5"
 	modhot "github.com/tp-life/dashbord/modules/hot"
