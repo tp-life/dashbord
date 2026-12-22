@@ -1,0 +1,328 @@
+#!/usr/bin/env node
+// End-to-end regression baseline for the frontend shell (docs/plans/shell-convergence.md §6 C0).
+// Starts a fresh Dashbord instance and drives headless Chrome over CDP through the shell surface
+// the convergence must keep: routing and aliases, sidebar groups / order, ⌘K, home layout save +
+// reload, settings tabs, the < 1024px and 375px layouts, toast links, media resume, and the
+// localStorage key list. Exits non-zero on failure.
+//
+//   node scripts/e2e-shell.mjs [--bin bin/dashbord] [--chrome google-chrome-stable] [--update-keys]
+//
+// --update-keys rewrites scripts/e2e-shell-keys.json (the expected localStorage key list) from this
+// run; without it the run is compared against that file.
+
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { sleep, startChrome, startDashbord } from './lib/e2e-harness.mjs'
+
+const arg = (name, def) => {
+  const i = process.argv.indexOf(`--${name}`)
+  return i > 0 ? process.argv[i + 1] : def
+}
+const BIN = resolve(arg('bin', 'bin/dashbord'))
+const CHROME = arg('chrome', process.env.CHROME || 'google-chrome-stable')
+const UPDATE_KEYS = process.argv.includes('--update-keys')
+const KEYS_FILE = join(dirname(fileURLToPath(import.meta.url)), 'e2e-shell-keys.json')
+const work = mkdtempSync(join(tmpdir(), 'dashbord-e2e-shell-'))
+const children = []
+let failures = 0
+const results = []
+
+function check(section, name, ok, got) {
+  results.push({ section, name, ok })
+  if (!ok) failures++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  [${section}] ${name}${ok ? '' : `  => ${JSON.stringify(got)}`}`)
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+// Page helpers evaluated inside the browser.
+const ACTIVE = `(document.querySelector('nav[aria-label=模块] [aria-current=page]')?.getAttribute('aria-label')?.split(' · ')[0] ?? null)`
+const CRUMB = `document.querySelector('nav[aria-label=位置]')?.textContent ?? ''`
+// Rendered, non-empty and at least partly inside the viewport (off-canvas drawers do not count).
+const visible = (sel) => `(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e || !e.checkVisibility()) return false; const r=e.getBoundingClientRect(); return r.width>0 && r.right>1 && r.left<innerWidth-1})()`
+const PALETTE = '[aria-label=快捷搜索与跳转]'
+const OPTIONS = `[...document.querySelectorAll('${PALETTE} [role=option]')].map(o=>o.textContent)`
+const clickOption = (text) => `(()=>{const o=[...document.querySelectorAll('${PALETTE} [role=option]')].find(o=>o.textContent.includes(${JSON.stringify(text)})); if(!o) return false; o.click(); return true})()`
+const clickButton = (label) => `(()=>{const b=document.querySelector('button[aria-label="${label}"]'); if(!b) return false; b.click(); return true})()`
+const clickText = (text) => `(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}); if(!b) return false; b.click(); return true})()`
+const RAIL_ORDER = `[...document.querySelectorAll('nav[aria-label=模块] button[data-tip]')].map(b=>b.getAttribute('aria-label').split(' · ')[0]).filter(l=>!['更多应用与侧栏管理','面板设置','锁定面板','展开导航面板','收起导航面板'].includes(l) && !l.startsWith('更多应用'))`
+
+/** A 10 s silent 8 kHz / 8-bit mono WAV as a data: URL (the media dock needs a seekable source). */
+function silentWav(seconds = 10) {
+  const rate = 8000
+  const n = rate * seconds
+  const b = Buffer.alloc(44 + n, 0x80)
+  b.write('RIFF', 0)
+  b.writeUInt32LE(36 + n, 4)
+  b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16)
+  b.writeUInt16LE(1, 20)
+  b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(rate, 24)
+  b.writeUInt32LE(rate, 28)
+  b.writeUInt16LE(1, 32)
+  b.writeUInt16LE(8, 34)
+  b.write('data', 36)
+  b.writeUInt32LE(n, 40)
+  return 'data:audio/wav;base64,' + b.toString('base64')
+}
+
+// A dev-linked plugin whose command raises a toast linking back into its own page (shell toast links).
+function writeToastFixture() {
+  const fx = join(work, 'fixture-toast')
+  mkdirSync(fx, { recursive: true })
+  writeFileSync(
+    join(fx, 'manifest.json'),
+    JSON.stringify({ manifest_version: 1, id: 'e2e-shell', name: 'E2E 壳层', version: '0.1.0', entry: 'index.js', permissions: ['notify'], host_permissions: [], contributes: { page: { title: 'E2E 壳层', icon: 'box', sub: '壳层回归' } } }),
+  )
+  writeFileSync(
+    join(fx, 'index.js'),
+    `export function activate(ctx) {
+  ctx.registerPage(({ container, data }) => { container.textContent = 'e2e-shell page ' + (data?.tab || ''); return () => {} })
+  ctx.registerCommands([{ id: 'toast', title: 'E2E：弹出带链接的提示', run: () => ctx.ui.toast({ message: 'E2E 链接提示', tab: 'linked', actionLabel: '前往' }) }])
+}
+`,
+  )
+  return fx
+}
+
+async function main() {
+  const A = await startDashbord(BIN, join(work, 'A'), children)
+  const chrome = await startChrome(CHROME, work, children, ['--autoplay-policy=no-user-gesture-required'])
+  const keys = new Set()
+  const collectKeys = async (t) => {
+    for (const k of (await t.eval('Object.keys(localStorage)')) || []) keys.add(k.replace(/:[0-9a-f-]{8,}$/i, ':<id>'))
+  }
+  try {
+    // Every module on, so routing and grouping see the whole default set (codelab/devtools/assets are off by default).
+    for (const f of (await A.api('GET', '/api/features')).json) if (!f.enabled && !f.locked) await A.api('PUT', `/api/features/${f.id}`, { enabled: true })
+    // ---------------------------------------------------------------- routing
+    const t = await chrome.tab(`${A.base}/#notes`)
+    check('route', 'cold #notes opens 笔记', (await t.until(`${ACTIVE}==='笔记'`)) === true, await t.eval(ACTIVE))
+    const routes = [
+      ['#schedule', '日程', '#schedule'],
+      ['#rss', '阅读', '#rss'],
+      ['#projects', '项目', '#projects'],
+      // Merged / legacy module IDs resolve to the module that hosts them.
+      ['#deploy', '项目', null],
+      ['#local/services', '项目', null],
+      ['#tailscale', '组网', null],
+      ['#codelab', '学习', null],
+      ['#devtools/github', 'GitHub', null],
+      ['#home', '工作台', '#home'],
+    ]
+    for (const [hash, label] of routes) {
+      await t.eval(`location.hash=${JSON.stringify(hash)}`)
+      const ok = await t.until(`${ACTIVE}===${JSON.stringify(label)}`, 4000)
+      check('route', `${hash} → ${label}`, ok === true, { active: await t.eval(ACTIVE), hash: await t.eval('location.hash') })
+    }
+    await t.eval(`location.hash='#no-such-module-x'`)
+    check('route', 'unknown module falls back to 工作台', (await t.until(`${ACTIVE}==='工作台'`, 5000)) === true, await t.eval(ACTIVE))
+    // Deep link with a tab: the module reads it and the address keeps it.
+    await t.navigate(`${A.base}/#schedule/week`)
+    check('route', 'cold #schedule/week keeps its tab', (await t.until(`${ACTIVE}==='日程' && location.hash.startsWith('#schedule/week')`)) === true, await t.eval('location.hash'))
+    const note = (await A.api('POST', '/api/notes', { title: 'e2e 壳层搜索目标' })).json
+    await t.navigate(`${A.base}/#notes/${note.id}`, 4500)
+    check('route', 'cold #notes/<id> opens the note', (await t.until(`document.body.innerText.includes('e2e 壳层搜索目标') && location.hash==='#notes/${note.id}'`)) === true, await t.eval('location.hash'))
+    await collectKeys(t)
+
+    // ---------------------------------------------------------------- sidebar
+    await t.navigate(`${A.base}/#home`)
+    const rail0 = await t.eval(RAIL_ORDER)
+    check('sidebar', 'rail lists 工作台 first, then pinned modules', Array.isArray(rail0) && rail0[0] === '工作台' && rail0.length >= 6, rail0)
+    await t.eval(clickButton('更多应用与侧栏管理'))
+    await sleep(600)
+    await t.eval(`[...document.querySelectorAll('[role=tablist][aria-label=视图筛选] [role=tab]')][1]?.click()`)
+    await sleep(400)
+    const groups = await t.eval(`[...document.querySelectorAll('[role=dialog][aria-label=更多应用与侧栏管理] .ui-eyebrow')].map(e=>e.textContent.trim())`)
+    check('sidebar', '更多 popover groups modules (工作/效率/信息/学习)', Array.isArray(groups) && ['工作', '效率', '信息', '学习'].every((g) => groups.includes(g)), groups)
+    await t.key('Escape', 400)
+    // Move the second pinned module down through its context menu; the order is saved server-side.
+    const second = rail0[2]
+    await t.eval(`(()=>{const b=[...document.querySelectorAll('nav[aria-label=模块] button[data-tip]')].find(b=>b.getAttribute('aria-label').split(' · ')[0]===${JSON.stringify(second)}); const r=b.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:r.x+5,clientY:r.y+5}))})()`)
+    await sleep(400)
+    check('sidebar', 'rail context menu offers 下移', (await t.eval(clickText('下移'))) === true)
+    await sleep(1200)
+    const rail1 = await t.eval(RAIL_ORDER)
+    check('sidebar', 'moving down swaps it with the next module', rail1[2] === rail0[3] && rail1[3] === second, { rail0, rail1 })
+    const saved = (await A.api('GET', '/api/workspace/sidebar')).json
+    check('sidebar', 'order saved to /api/workspace/sidebar', Array.isArray(saved?.order) && saved.order.length > 0, saved)
+    await t.reload()
+    check('sidebar', 'order survives a reload', same(await t.eval(RAIL_ORDER), rail1), await t.eval(RAIL_ORDER))
+    await A.api('PUT', '/api/workspace/sidebar', { order: [], hidden: [] })
+
+    // ---------------------------------------------------------------- ⌘K
+    await t.navigate(`${A.base}/#home`)
+    const palette = async (query) => {
+      await t.combo('k', 2)
+      await t.eval(`(()=>{const i=document.querySelector('${PALETTE} input'); i?.focus(); return !!i})()`)
+      await t.type(query)
+      await sleep(900)
+      return t.eval(OPTIONS)
+    }
+    const o1 = await palette('笔记')
+    check('⌘K', 'Ctrl+K opens the palette and lists the 笔记 module', Array.isArray(o1) && o1.some((o) => o.includes('笔记')), o1)
+    await t.key('Escape', 400)
+    const o2 = await palette('壳层搜索目标')
+    check('⌘K', 'search providers find a note by title', Array.isArray(o2) && o2.some((o) => o.includes('e2e 壳层搜索目标')), o2)
+    await t.eval(clickOption('e2e 壳层搜索目标'))
+    check('⌘K', 'picking the hit opens the note', (await t.until(`location.hash==='#notes/${note.id}'`)) === true, await t.eval('location.hash'))
+    const o3 = await palette('同步')
+    check('⌘K', 'menu keywords reach shell commands (同步设置)', Array.isArray(o3) && o3.some((o) => o.includes('同步')), o3)
+    await t.key('Escape', 400)
+
+    // ---------------------------------------------------------------- home layout
+    await t.navigate(`${A.base}/#home`, 4500)
+    check('home', '编辑布局 enters edit mode', (await t.eval(clickText('编辑布局'))) === true)
+    await sleep(800)
+    const layout0 = (await A.api('GET', '/api/workspace/layout')).json
+    const mainIds = layout0.order.filter((id) => !layout0.side.includes(id))
+    const blockTitle = async (id) => t.eval(`(()=>{const e=document.querySelector('[data-flip-id="${id}"]'); return e?.getAttribute('aria-label')?.split('，')[0] ?? null})()`)
+    // Pick two blocks shown in the main zone on a fresh install.
+    const shown = []
+    for (const id of mainIds) {
+      const title = await blockTitle(id)
+      if (title) shown.push([id, title])
+      if (shown.length === 3) break
+    }
+    const [[moveId, moveTitle], [hideId, hideTitle]] = [shown[1], shown[2]]
+    check('home', 'move a block to the side rail', (await t.eval(clickButton(`将 ${moveTitle} 移至右侧栏`))) === true, moveTitle)
+    await sleep(500)
+    check('home', 'hide another block', (await t.eval(clickButton(`隐藏 ${hideTitle}`))) === true, hideTitle)
+    await sleep(500)
+    check('home', '保存布局', (await t.eval(clickText('保存布局'))) === true)
+    await sleep(1500)
+    const layout1 = (await A.api('GET', '/api/workspace/layout')).json
+    check('home', 'saved layout has the block on the side and the other hidden', layout1.side.includes(moveId) && layout1.hidden.includes(hideId), layout1)
+    await t.reload(4500)
+    await t.eval(clickText('编辑布局'))
+    await sleep(800)
+    const zone = await t.eval(`document.querySelector('[data-flip-id="${moveId}"]')?.getAttribute('aria-label') ?? ''`)
+    check('home', 'after reload the moved block is still in 右侧栏', zone.includes('右侧栏'), zone)
+    await t.eval(clickText('取消'))
+    await A.api('PUT', '/api/workspace/layout', { order: [] })
+
+    // ---------------------------------------------------------------- settings
+    const tabs = [
+      ['general', '常规与本机设置'],
+      ['features', '功能模块开关'],
+      ['sync', '同步与备份'],
+      ['ai', 'AI 模型配置'],
+      ['git', 'GitHub 与 Git 平台账号'],
+      ['ssh-keys', '托管 SSH 密钥库'],
+      ['cloudflare', 'Cloudflare DNS 配置'],
+    ]
+    for (const [tab, title] of tabs) {
+      await t.eval(`window.dispatchEvent(new CustomEvent('dashbord:open-panel',{detail:{kind:'settings',tab:${JSON.stringify(tab)}}}))`)
+      const ok = await t.until(`(()=>{const d=document.querySelector('[role=dialog][aria-label=面板设置]'); return !!d && d.textContent.includes(${JSON.stringify(title)})})()`, 4000)
+      check('settings', `open settings tab ${tab}`, ok === true, tab)
+      await t.eval(`document.querySelector('[role=dialog][aria-label=面板设置] button[aria-label=关闭]')?.click()`)
+      await sleep(500)
+    }
+    await t.eval(clickButton('面板设置'))
+    check('settings', 'rail 面板设置 button opens the settings center', (await t.until(visible('[role=dialog][aria-label=面板设置]'))) === true)
+    const navLabels = await t.eval(`[...document.querySelectorAll('[role=dialog][aria-label=面板设置] aside button')].map(b=>b.textContent.trim()).filter(Boolean)`)
+    check('settings', 'settings center lists the shell and 模块设置 tabs', Array.isArray(navLabels) && ['常规与本机', '同步与备份', 'AI 模型', '接入令牌', '笔记'].every((l) => navLabels.some((n) => n.includes(l))), navLabels)
+    await t.key('Escape', 500)
+    // Shell-local UI state: the collapsed navigation panel and the theme preference persist per device.
+    await t.eval(clickButton('收起导航面板'))
+    await sleep(500)
+    check('layout', '收起导航面板 persists across a reload', (await t.reload(), await t.until(`!!document.querySelector('button[aria-label=展开导航面板]')`)) === true)
+    await t.eval(clickButton('展开导航面板'))
+    await sleep(400)
+    await t.eval(`document.querySelector('button[aria-label^="外观："]')?.click()`)
+    await sleep(500)
+    await t.eval(`[...document.querySelectorAll('[role=menu][aria-label=外观主题] [role=menuitemradio]')].find(b=>b.getAttribute('aria-checked')==='false')?.click()`)
+    await sleep(500)
+    check('layout', 'theme menu switches the theme preference', !!(await t.eval(`localStorage.getItem('dashbord_theme')`)))
+    await collectKeys(t)
+    await t.close()
+
+    // ---------------------------------------------------------------- narrow + phone layouts
+    const n = await chrome.tab(`${A.base}/#notes`, { width: 900, height: 800 })
+    check('layout', '900px: rail visible, no bottom nav', same(await n.eval(`[${visible('nav[aria-label=模块]')}, ${visible('nav[aria-label=移动端主导航]')}]`), [true, false]), await n.eval(`[${visible('nav[aria-label=模块]')}, ${visible('nav[aria-label=移动端主导航]')}]`))
+    await n.close()
+    const p = await chrome.tab(`${A.base}/#home`, { width: 375, height: 812, wait: 4000 })
+    check('layout', '375px: bottom nav shown, rail hidden', same(await p.eval(`[${visible('nav[aria-label=移动端主导航]')}, ${visible('nav[aria-label=模块]')}]`), [true, false]), await p.eval(`[${visible('nav[aria-label=移动端主导航]')}, ${visible('nav[aria-label=模块]')}]`))
+    const mainW = await p.eval(`Math.round(document.querySelector('main').getBoundingClientRect().width)`)
+    check('layout', '375px: content uses the full width', mainW === 375, mainW)
+    const noOverflow = await p.eval(`document.documentElement.scrollWidth <= innerWidth`)
+    check('layout', '375px: no horizontal overflow on 工作台', noOverflow === true)
+    const quick = await p.eval(`[...document.querySelectorAll('nav[aria-label=移动端主导航] button')].map(b=>b.textContent.trim())`)
+    check('layout', '375px: bottom nav = 4 quick modules + 更多', Array.isArray(quick) && quick.length === 5 && quick[4] === '更多', quick)
+    await p.eval(`[...document.querySelectorAll('nav[aria-label=移动端主导航] button')].find(b=>b.textContent.trim()==='笔记')?.click()`)
+    check('layout', '375px: bottom nav switches modules', (await p.until(`location.hash.startsWith('#notes')`)) === true, await p.eval('location.hash'))
+    await p.eval(clickButton('更多模块与侧栏'))
+    check('layout', '375px: 更多 opens the drawer with the module rail', (await p.until(visible('nav[aria-label=模块]'))) === true)
+    await p.eval(`[...document.querySelectorAll('nav[aria-label=模块] button[data-tip]')].find(b=>b.getAttribute('aria-label').startsWith('日程'))?.click()`)
+    check('layout', '375px: picking a module in the drawer navigates', (await p.until(`location.hash.startsWith('#schedule')`)) === true, await p.eval('location.hash'))
+    for (const [hash, text] of [['#notes', '笔记'], ['#schedule', '日程'], ['#rss', '阅读']]) {
+      await p.eval(`location.hash=${JSON.stringify(hash)}`)
+      await sleep(1500)
+      const ok = await p.eval(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('main')?.innerText.length > 0`)
+      check('layout', `375px: ${text} renders without horizontal overflow`, ok === true)
+    }
+    await collectKeys(p)
+    await p.close()
+
+    // ---------------------------------------------------------------- toast link (plugin ctx.ui.toast → shell toast)
+    const linked = await A.api('POST', '/api/plugins/dev/link', { path: writeToastFixture() })
+    check('toast', 'fixture plugin linked', linked.status === 200, linked.status)
+    const tt = await chrome.tab(`${A.base}/#home`, { wait: 4500 })
+    await tt.combo('k', 2)
+    await tt.eval(`document.querySelector('${PALETTE} input')?.focus()`)
+    await tt.type('E2E：弹出')
+    await sleep(900)
+    await tt.eval(clickOption('E2E：弹出带链接的提示'))
+    const toast = await tt.until(`(()=>{const e=[...document.querySelectorAll('[role=status],[role=alert],button,div')].reverse().find(e=>e.textContent.includes('E2E 链接提示') && e.textContent.includes('前往') && e.children.length<8); return e ? e.tagName : null})()`, 4000)
+    check('toast', 'toast shows the message and its action label', !!toast && !toast.__error, toast)
+    await tt.eval(`(()=>{const e=[...document.querySelectorAll('button,[role=button]')].find(e=>e.textContent.includes('E2E 链接提示')) || [...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='前往'); e?.click()})()`)
+    check('toast', 'clicking the toast follows its link', (await tt.until(`location.hash==='#e2e-shell/linked'`)) === true, await tt.eval('location.hash'))
+    await tt.close()
+
+    // ---------------------------------------------------------------- media dock resume
+    const track = { articleId: 'e2e-track', audioUrl: silentWav(), title: 'E2E 音轨', feedTitle: 'e2e', generic: true }
+    const seed = `localStorage.setItem('dashbord_audio_last', ${JSON.stringify(JSON.stringify(track))}); localStorage.setItem('dashbord_audio_positions', JSON.stringify({'e2e-track':{time:4,duration:10,updatedAt:Date.now()}}))`
+    const m = await chrome.tab(`${A.base}/#home`, { wait: 4500, before: `if(!sessionStorage.getItem('seeded')){${seed}; sessionStorage.setItem('seeded','1')}` })
+    check('media', 'last track restored in the dock (paused)', (await m.until(`document.body.innerText.includes('E2E 音轨') && !!document.querySelector('button[aria-label=播放]')`)) === true)
+    await m.eval(clickButton('播放'))
+    const at = await m.until(`(()=>{const a=[...document.querySelectorAll('audio')].find(a=>a.src.startsWith('data:audio/wav')); return a && !a.paused && a.currentTime>=4 ? a.currentTime : 0})()`, 5000)
+    check('media', 'playback resumes from the saved position (≥ 4 s)', typeof at === 'number' && at >= 4, at)
+    await m.eval(clickButton('暂停'))
+    await collectKeys(m)
+    await m.close()
+
+    // ---------------------------------------------------------------- localStorage keys
+    const got = [...keys].filter((k) => k !== 'seeded').sort()
+    if (UPDATE_KEYS || !existsSync(KEYS_FILE)) {
+      writeFileSync(KEYS_FILE, JSON.stringify(got, null, 2) + '\n')
+      console.log(`wrote ${got.length} keys to ${KEYS_FILE}`)
+    } else {
+      const want = JSON.parse(readFileSync(KEYS_FILE, 'utf8'))
+      const missing = want.filter((k) => !got.includes(k))
+      const extra = got.filter((k) => !want.includes(k))
+      check('keys', `localStorage keys match the snapshot (${want.length})`, missing.length === 0 && extra.length === 0, { missing, extra })
+    }
+
+    check('all', 'no console errors or uncaught exceptions', chrome.errors.length === 0, chrome.errors)
+  } finally {
+    chrome.close()
+  }
+}
+
+main()
+  .catch((e) => {
+    failures++
+    console.error('FAIL  run aborted:', e)
+  })
+  .finally(() => {
+    for (const c of children) c.kill()
+    setTimeout(() => {
+      rmSync(work, { recursive: true, force: true })
+      const bySection = {}
+      for (const r of results) bySection[r.section] = (bySection[r.section] || 0) + 1
+      console.log(`\n${results.length - failures}/${results.length} checks passed`, bySection)
+      process.exit(failures ? 1 : 0)
+    }, 500)
+  })

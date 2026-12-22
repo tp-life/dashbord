@@ -289,3 +289,23 @@ Q2、Q4–Q6 按推荐默认值执行。
 | 交互回归（拖拽、portal、懒挂载时序、跨模块事件排队 `notifyModuleMounted`） | e2e-shell 覆盖；跨模块事件队列原样搬迁，不改语义 |
 | 包体积增长（Tailwind 类、媒体代码进入内核后被所有发行版加载） | 媒体坞、设置中心、⌘K 全部懒加载；记录 gzip 预算 |
 | 内核仓库与旗舰版本交错（旗舰提交依赖未发布的内核） | 与 M/U 阶段相同：本地覆盖 node_modules 测试，alpha 与正式版统一发布；发布、打 tag 都需用户同意 |
+
+## 11. 实施记录
+
+### C0 基线（2026-12-22）
+
+- **e2e-shell**：`scripts/e2e-shell.mjs`（`make e2e-shell`），CDP 公共部分抽到 `scripts/lib/e2e-harness.mjs`（e2e-plugins 暂不改用）。
+  - 覆盖：冷启动深链与别名路由（`#deploy`、`#local/services`、`#tailscale`、`#codelab`、`#devtools/github`、未知模块回落）、带 tab 的深链、更多浮层分组、Rail 右键「下移」保存并刷新、⌘K（模块、笔记搜索源、菜单关键词）、首页编辑（移入侧栏、隐藏、保存、刷新后仍在侧栏）、设置页签直达（7 个）与设置中心目录、收起导航面板与主题持久化、900px 与 375px 布局（底部导航、抽屉、笔记/日程/阅读无横向溢出）、插件 `ctx.ui.toast` 带链接的 Toast、音频坞续播（≥ 4 s）、localStorage 键清单（`scripts/e2e-shell-keys.json`，`--update-keys` 重写）。
+  - 运行前打开全部功能开关（codelab/devtools/assets 默认关闭）。
+  - 基线：e2e-shell 58/58，e2e-plugins 45/45。
+  - 旗舰主包体积（gzip）：`index` 244006、`react-vendor` 69211、`icons` 23455、`index.css` 34494 字节；`dist/assets` 合计 16120887 字节（未压缩）。
+- **与计划的出入**：旗舰没有 `#settings/<tab>` 这种 hash 路由。设置页签直达走 `dashbord:open-panel` 事件（`openLink({module:'settings'})`），且只认 8 个页签。`#settings/<tab>` 路由由 C6 补上，届时 e2e 改为按地址直达全部页签。
+- **内核壳层跑旗舰后端的接口缺口**（C5/C6 要处理）：
+  - `GET /api/brand` 404：旗舰不挂内核 core 的品牌路由，`/api/auth/status` 里带 `app_id`/`app_name`。
+  - `GET /api/settings` 404：旗舰开着 `WithoutKernelSettings`。
+  - `GET /api/sync/modules` 404：旗舰用自己的 syncer 模块（`WithoutSync`），模块元数据在 `flagshipModules`。
+  - `GET /api/collections/v1/stats` 404：旗舰只挂 `/api/module-data/v1/*`。
+  - `GET /api/api-tokens/scopes` 405：旗舰的令牌路由形状不同。
+  - 其余（`/api/activity`、`/api/ai/settings`、`/api/broker/v1/topology`、`/api/host`、`/api/modules`、`/api/sync/{settings,status,conflicts}`、`/api/workspace/*`）可用。
+  - 结论：C5 起内核壳层的品牌信息改由发行版提供（或旗舰补 `/api/brand`）；内核设置页签（同步、令牌、模块数据）在 C6 去重时按旗舰接口取超集。
+- **SDK v2 类型**（内核 `packages/sdk`，只加不删）：`ShellServices`、`FeatureClient`、`SearchHit`/`SearchProvider`/`SearchRegistryClient`、`SettingsBusClient`、`RouteClient`、`ShellUIExtras`（`openSettings`/`openPalette`），以及 `HomeBlockSpec`/`HomeBlockProps`/`HomeBlockSpan`。`WorkbenchModuleUI` 加 `mergedInto`、`isNew`、`color`、`homeBlocks`、`searchProviders`；`sub` 沿用已有的 `subtitle`，`group` 已有。`WorkbenchModuleContext` 新增的 `features`/`search`/`settings`/`route` 与 `ui` 的扩展项在 alpha 期间为可选，v0.4.0 改为必选。
