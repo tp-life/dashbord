@@ -333,3 +333,23 @@ Q2、Q4–Q6 按推荐默认值执行。
   - 内核：`make check-boundary` 通过；starter-app 无头 Chrome 冒烟（1440/375，无控制台错误，令牌生效）。
 - 体积（gzip）：主包 243702 → 243010，`index.css` 34301 → 34218。
 - **注意**：旗舰前端从 C2 起依赖未发布的内核包。本地构建先把 `web/node_modules/@workbench/{sdk,ui,shell}` 换成内核 `packages/*/{dist,package.json}` 的拷贝（不能跑 `make web`，它会按锁文件装回 v0.3.1）。alpha 发布后锁文件改指新版本。
+
+### C3 壳层服务（2026-12-22）
+
+分四步提交（内核 453fa18 / 23551c6 / e02205d / 68248ad，旗舰 6f2ce9a / 861607e / e0bde60 / 6dc141d）。内核新目录 `packages/shell/src/services/`，旗舰 `shell/hostConfig.ts` 在 `main.tsx` 第一行导入（ES 模块按导入顺序求值，其余模块读到的已是 `dashbord` 前缀与旗舰配置）。
+
+- **C3a 宿主、路由、实时层、功能开关、设置总线、轮询**：
+  - `host.ts`：`configureShellHost({keyPrefix, api})`，`hostKey()` 与插件运行时共用同一个前缀（`configurePluginHost` 的 `keyPrefix` 同步过来），插件运行时默认 HTTP 客户端也改走这里。
+  - `routing.ts`：`readHash`/`writeHash`/`canonicalModule`/`initialTab`/`isKnownModule`/插件页 ID，发行版用 `configureRouting({modules, resolveAlias, mergedInto, legacyRedirects})` 接入；`installLegacyRedirects()` 取代旗舰的 `legacyRoutes` 安装逻辑。旗舰的合并模块表与旧地址表（`#deploy`、`#local`、`#codelab`、`#tailscale`、`#devtools/github`、`#m/…`）作为 `flagshipRouting` 传入。位置事件名为 `hostKey(':location')`。
+  - `live.tsx`：SSE、工作台摘要、任务、`openLink`、跨模块事件队列（`dispatchToModule` 改为导出）。事件名 `openPanelEvent()`/`openRefEvent()`/`openTaskEvent()` 由前缀生成，旗舰常量 `OPEN_PANEL_EVENT` 等保持原值。行情原来在 `openLink` 里写死“立即派发”，改为壳层级的行情详情宿主挂载时调用 `notifyModuleMounted('market')`，效果相同。`openDeployHost`/`openDeployProject` 留在旗舰 `shell/live.tsx`（C4 移到 integrations）。
+  - `features.tsx`：模块默认开关由 `configureFeatures({defaultEnabled})` 注入（旗舰传 `BUILTIN_BY_ID`）。`settingsBus.ts`、`polling.ts` 原样搬入。
+- **C3b 能力总线**：`WorkbenchBrokerRuntime` 吸收旗舰实现：快照缓存（可直接用于 `useSyncExternalStore`）、`loaded`、本地插槽贡献并入拓扑、拓扑请求去重、HTTP 走宿主客户端、`shell`/`broker` 视为始终启用。新增原始插槽接口（`contributeAction`/`getActions`/`contributeCard`/`getCards`，形状由插槽宿主决定）与 `useBrokerSnapshot`/`useSlotActionEntries`/`useSlotCardEntries`。`clientFor().call` 改走同一条受控调用路径（多了循环检测、懒唤醒与 10 秒超时）。旗舰 `shellBroker` 现在就是一个 `WorkbenchBrokerRuntime` 实例，保留自己的贡献类型与 hooks。
+- **C3c hostUI**：旗舰的提示（时长随文字长度、链接、按钮、悬停暂停、退场动画）、确认框（影响项、附加勾选、场景警示需确认严重项）、根级抽屉（含插件挂载）搬进内核 `HostUIProvider`，SDK 的 `HostUIApi` 形状不变（`ShellHostUIApi` 是其超集：接受字符串提示与 `scene`）。场景警示由 `configureHostUI({sceneWarnings})` 注入（旗舰接风险提示模块）。旗舰 `App` 拆成 `HostUIProvider` 包着的 `PanelApp`，删掉自己的提示/确认/抽屉状态与渲染；`components/ConfirmModal.tsx` 改为转发（素材模块还直接用它），`components/HostDrawer.tsx` 删除。内核插件桥改用同一套委托（`hostConfirm`/`hostToast`/`hostOpenPluginDrawer`），内核 `ShellApp` 的提示与确认框因此换成旗舰样式。
+- **C3d 命令/搜索与媒体**：`commands.ts`（按组注册的静态命令与异步搜索，空列表保留组的位置，⌘K 顺序与原来一致）；`media/audio.tsx`、`media/video.tsx`、`media/mediaBus.ts` 原样搬入，本地键名（`_audio_positions`/`_audio_last`/`_audio_prefs`）、窗口事件与 BroadcastChannel 名改为 `hostKey()` 生成，旗舰写死的 `rss` 改为 Provider 参数（`activeModule`/`articleModule`/`commandModule`）与 `configureMedia({articleHref})`。`later.tsx`（稍后看）依赖阅读模块 API，留在旗舰，C4 随模块契约处理。
+- **未做 / 偏离计划**：内核 `ShellApp` 只换了能力总线、hostUI 与插件桥；它自己的路由、实时层、功能开关和 `MediaProvider` 没有改用 services，原因是改动面接近重写 `ShellApp`，而 C5 会用基于 services 的 `WorkbenchShell` 替换它。C5 时内核 `media.tsx`、`ShellApp` 内的路由与 SSE 一并删除。
+- **验收**：
+  - e2e-shell 78/78，本地键快照与 C2 相同；e2e-plugins 45/45；`npx tsc -b` 通过。
+  - e2e-plugins 有两个与 C3 无关的抖动：`§6.5 拖动加宽` 在 C2 二进制上同样出现（拖动距离采样不足 80px）；C3b 期间出现过两次 `e2e-net` 插件 10 秒加载超时，之后同一二进制连续 11 次未复现（加诊断后看到该文件加载耗时 2 ms，偶有 1.7 s），C2 二进制 7 次未出现。暂记为环境抖动，C4 继续观察。
+  - 生成 CSS 与 C2 逐条对比：只少了旧内核 hostUI 用过、旗舰源码没有用到的 5 条规则（`-mt-0.5`、`last:mb-0`、`mt-3.5`、`top-16`、一个 `max-w-[min(420px,…)]`）。
+  - 内核：`make check-boundary` 通过（Blank Host SPA 175.9 → 180.3 KiB gzip）；starter-app 无头冒烟（1440/375）无控制台错误。
+- 体积（gzip）：主包 243010 → 243862（+852 B，预算 5 KiB），`index.css` 34218 → 34170。
