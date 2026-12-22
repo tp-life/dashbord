@@ -25,6 +25,7 @@ import (
 	"github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/apitokens"
 	"github.com/tp-life/workbench/module"
+	"github.com/tp-life/workbench/moduledata"
 )
 
 type Server struct {
@@ -66,6 +67,9 @@ type Server struct {
 
 	// Bus is the process event bus (a fresh one when nil).
 	Bus *events.Bus
+	// ModuleData is the kernel records + blobs service (its Blobs channel is the flagship sync
+	// engine); the kernel mounts /module-data/v1, /collections/v1 and /blobs/v1 from it.
+	ModuleData *moduledata.Service
 	// StartupLog prints Run's startup lines; it receives the one-time setup token ("" when none).
 	StartupLog func(setupToken string)
 
@@ -211,9 +215,8 @@ func (s *Server) build() (*workbench.App, error) {
 		workbench.WithAuthProvider(pa),
 		workbench.WithOriginPolicy(pa.OriginGuard),
 		workbench.WithHealthExtender(health.Extend),
-		// Kept by the flagship as its own modules: module_data (records + blobs, internal/moduledata),
-		// the sync engine (internal/syncer), plugins and external connectors (main mounts them).
-		workbench.WithoutKernelRecords(),
+		// Kept by the flagship as its own modules: the sync engine (internal/syncer), plugins and
+		// external connectors (main mounts them). Structured records are the kernel's (ModuleData).
 		workbench.WithoutKernelSettings(),
 		workbench.WithoutSync(),
 		workbench.WithoutExtensions(),
@@ -235,6 +238,9 @@ func (s *Server) build() (*workbench.App, error) {
 	}
 	if s.Bus != nil {
 		opts = append(opts, workbench.WithBus(s.Bus))
+	}
+	if s.ModuleData != nil {
+		opts = append(opts, workbench.WithModuleData(s.ModuleData))
 	}
 	if s.StartupLog != nil {
 		opts = append(opts, workbench.WithStartupLogger(s.StartupLog))

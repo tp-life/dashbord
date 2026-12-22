@@ -1,27 +1,26 @@
 // Package pluginhost wires the flagship's modules into the kernel plugin host
 // (github.com/tp-life/workbench/extensions/plugins): host API routes into schedule, todos and notes,
-// Tier 2 structured collections and blobs on the flagship module_data store, the permissions
+// the kernel's Tier 2 structured collections and blobs (extensions.DataRoutes), the permissions
 // guarding them, reserved module IDs, and the plugin calendar source for the schedule.
 package pluginhost
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
 
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/dashbord/modules/schedule"
+	"github.com/tp-life/workbench/extensions"
 	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/module"
+	wbmoduledata "github.com/tp-life/workbench/moduledata"
 )
 
 // Flagship host permissions (registered with the kernel plugin host by Register).
@@ -56,10 +55,11 @@ type NotesAPI interface {
 
 // Host carries the flagship services the host routes use.
 type Host struct {
-	m      *plugins.Module
-	st     *store.Store
-	Notes  NotesAPI
-	Blobs  *moduledata.Module
+	m     *plugins.Module
+	st    *store.Store
+	Notes NotesAPI
+	// Blobs is the kernel records service behind the plugin /db and /blobs routes.
+	Blobs  *wbmoduledata.Service
 	Events *events.Bus
 }
 
@@ -79,8 +79,11 @@ func Register(m *plugins.Module, st *store.Store) *Host {
 		}
 		return ""
 	}
-	m.OnPurgeData = st.PurgeModuleRecords
+	if wst, err := st.WorkbenchStore(); err == nil {
+		m.OnPurgeData = wst.PurgeModuleRecords
+	}
 	m.AddHostRoutes(h.routes()...)
+	m.AddHostRoutes(extensions.DataRoutes(func() *wbmoduledata.Service { return h.Blobs })...)
 	return h
 }
 
@@ -104,17 +107,6 @@ func (h *Host) routes() []plugins.HostRoute {
 		rt(http.MethodGet, "/notes", h.hostNotesSearch, PermNotesRead),
 		rt(http.MethodPost, "/notes", h.hostNotesCreate, PermNotesWrite),
 		rt(http.MethodPost, "/notes/{noteId}/append", h.hostNotesAppend, PermNotesWrite),
-
-		rt(http.MethodGet, "/db/{collection}", h.hostDBQuery, plugins.PermCollections),
-		rt(http.MethodGet, "/db/{collection}/{recordId}", h.hostDBGet, plugins.PermCollections),
-		rt(http.MethodPut, "/db/{collection}/{recordId}", h.hostDBPut, plugins.PermCollections),
-		rt(http.MethodPatch, "/db/{collection}/{recordId}", h.hostDBPatch, plugins.PermCollections),
-		rt(http.MethodDelete, "/db/{collection}/{recordId}", h.hostDBDelete, plugins.PermCollections),
-
-		rt(http.MethodPost, "/blobs", h.hostBlobPut, plugins.PermCollections),
-		rt(http.MethodGet, "/blobs/{sha}", h.hostBlobGet, plugins.PermCollections),
-		rt(http.MethodHead, "/blobs/{sha}", h.hostBlobHead, plugins.PermCollections),
-		rt(http.MethodDelete, "/blobs/{sha}", h.hostBlobDelete, plugins.PermCollections),
 	}
 }
 
@@ -273,228 +265,4 @@ func (h *Host) hostNotesAppend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, noteMeta{ID: out.ID, Title: out.Title, ParentID: out.ParentID, Locked: out.Locked, Updated: out.UpdatedAt})
-}
-
-// ---------------------------------------------------------------- Tier 2 structured collections & blobs
-
-func (h *Host) notifyModuleDataChanged(r *http.Request, pluginID, collection, recordID string) {
-	if h.Blobs != nil {
-		h.Blobs.NotifyRecordChanged(r, pluginID, collection, recordID)
-		return
-	}
-	if h.Events == nil {
-		return
-	}
-	key := collection
-	if recordID != "" {
-		key = collection + "/" + recordID
-	}
-	h.Events.Publish(events.Event{
-		Type:    events.TypeModuleDataChanged,
-		Source:  "plugins",
-		Summary: "更新结构化集合 " + pluginID + "/" + collection,
-		Payload: events.PluginChange{
-			ID:     pluginID,
-			Keys:   []string{key},
-			Source: "local",
-			Origin: r.Header.Get("X-Dashbord-Tab"),
-		},
-	})
-}
-
-func (h *Host) hostDBQuery(w http.ResponseWriter, r *http.Request) {
-	p := plugins.PluginFrom(r)
-	col, err := plugins.URLParam(r, "collection")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	rq := moduledata.ParseRecordQueryFromHTTP(r, p.ID, col, p.HasPerm(plugins.PermStorageSecret))
-	items, total, err := h.st.QueryModuleRecords(rq)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
-}
-
-func (h *Host) hostDBGet(w http.ResponseWriter, r *http.Request) {
-	p := plugins.PluginFrom(r)
-	col, err := plugins.URLParam(r, "collection")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	recID, err := plugins.URLParam(r, "recordId")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	rec, err := h.st.GetModuleRecord(p.ID, col, recID, p.HasPerm(plugins.PermStorageSecret))
-	if errors.Is(err, store.ErrNotFound) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"exists": false, "record": nil})
-		return
-	}
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"exists": true, "record": rec})
-}
-
-func (h *Host) hostDBPut(w http.ResponseWriter, r *http.Request) {
-	p := plugins.PluginFrom(r)
-	col, err := plugins.URLParam(r, "collection")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	recID, err := plugins.URLParam(r, "recordId")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	var in store.ModuleRecordInput
-	if err := plugins.Decode(w, r, &in); err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if len(in.Secrets) > 0 && !p.HasPerm(plugins.PermStorageSecret) {
-		httpx.WriteErr(w, http.StatusForbidden, fmt.Errorf("插件未获得 %s 权限，不能保存加密字段", plugins.PermStorageSecret))
-		return
-	}
-	in.ModuleID = p.ID
-	in.Collection = col
-	in.ID = recID
-	rec, err := h.st.PutModuleRecord(in, p.HasPerm(plugins.PermStorageSecret))
-	if err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, store.ErrModuleRecordQuota) || errors.Is(err, store.ErrModuleRecordTooLarge) {
-			code = http.StatusRequestEntityTooLarge
-		}
-		httpx.WriteErr(w, code, err)
-		return
-	}
-	h.notifyModuleDataChanged(r, p.ID, col, recID)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"record": rec})
-}
-
-func (h *Host) hostDBPatch(w http.ResponseWriter, r *http.Request) {
-	p := plugins.PluginFrom(r)
-	col, err := plugins.URLParam(r, "collection")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	recID, err := plugins.URLParam(r, "recordId")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	var in store.ModuleRecordPatch
-	if err := plugins.Decode(w, r, &in); err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if (len(in.Secrets) > 0 || len(in.ClearSecrets) > 0) && !p.HasPerm(plugins.PermStorageSecret) {
-		httpx.WriteErr(w, http.StatusForbidden, fmt.Errorf("插件未获得 %s 权限，不能修改加密字段", plugins.PermStorageSecret))
-		return
-	}
-	in.ModuleID = p.ID
-	in.Collection = col
-	in.ID = recID
-	rec, err := h.st.PatchModuleRecord(in, p.HasPerm(plugins.PermStorageSecret))
-	if err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, store.ErrModuleRecordQuota) || errors.Is(err, store.ErrModuleRecordTooLarge) {
-			code = http.StatusRequestEntityTooLarge
-		}
-		httpx.WriteErr(w, code, err)
-		return
-	}
-	h.notifyModuleDataChanged(r, p.ID, col, recID)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"record": rec})
-}
-
-func (h *Host) hostDBDelete(w http.ResponseWriter, r *http.Request) {
-	p := plugins.PluginFrom(r)
-	col, err := plugins.URLParam(r, "collection")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	recID, err := plugins.URLParam(r, "recordId")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	deleted, err := h.st.DeleteModuleRecord(p.ID, col, recID)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if deleted {
-		h.notifyModuleDataChanged(r, p.ID, col, recID)
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
-}
-
-func (h *Host) hostBlobPut(w http.ResponseWriter, r *http.Request) {
-	if h.Blobs == nil {
-		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("Blob 存储底座未就绪"))
-		return
-	}
-	h.Blobs.HandleBlobUploadHTTP(w, r, plugins.PluginFrom(r).ID)
-}
-
-func (h *Host) hostBlobGet(w http.ResponseWriter, r *http.Request) {
-	if h.Blobs == nil {
-		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("Blob 存储底座未就绪"))
-		return
-	}
-	sha, err := plugins.URLParam(r, "sha")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	h.Blobs.HandleBlobGetHTTP(w, r, sha)
-}
-
-func (h *Host) hostBlobHead(w http.ResponseWriter, r *http.Request) {
-	if h.Blobs == nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
-	sha, err := plugins.URLParam(r, "sha")
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	meta, ok := h.Blobs.HasBlob(r.Context(), sha, r.URL.Query().Get("remote") == "1")
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	if meta.MIME != "" {
-		w.Header().Set("Content-Type", meta.MIME)
-	}
-	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
-	w.WriteHeader(http.StatusOK)
-}
-
-func (h *Host) hostBlobDelete(w http.ResponseWriter, r *http.Request) {
-	if h.Blobs == nil {
-		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("Blob 存储底座未就绪"))
-		return
-	}
-	sha, err := plugins.URLParam(r, "sha")
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.Blobs.DeleteBlob(sha); err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

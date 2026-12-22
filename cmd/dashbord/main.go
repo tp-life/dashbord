@@ -28,7 +28,6 @@ import (
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
-	"dashbord/internal/moduledata"
 	"dashbord/internal/pluginhost"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
@@ -66,6 +65,7 @@ import (
 	wbconnectors "github.com/tp-life/workbench/extensions/connectors"
 	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/module"
+	wbmoduledata "github.com/tp-life/workbench/moduledata"
 	"github.com/tp-life/workbench/objstore"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 	wbworkspace "github.com/tp-life/workbench/workspace"
@@ -484,7 +484,11 @@ func main() {
 		}, nil
 	}
 	// Frontend JS plugins: package hosting, permissions and the plugin host API.
-	modData := moduledata.New(st, cfg.DataDir, syncMod, bus)
+	// Structured records + blobs (ctx.collection / ctx.blobs / plugin ctx.db) are the kernel's;
+	// blobs travel on the flagship sync engine's module_data channel.
+	modData := wbmoduledata.New(wbStore, cfg.DataDir)
+	modData.Blobs = syncMod
+	modData.Events = bus
 	pluginsMod := plugins.New(st.Plugins(), filepath.Join(cfg.DataDir, "plugins"))
 	pluginsMod.HostVersion = version
 	pluginsMod.Events = bus
@@ -574,7 +578,7 @@ func main() {
 	syncMod.Register(frpMod.SyncAdapter())
 	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
 	syncMod.Register(syncadapters.NewPluginsAdapter(st))
-	syncMod.Register(syncadapters.NewModuleDataAdapter(st))
+	syncMod.Register(wbsyncer.NewRecordsAdapter(wbStore))
 	syncMod.Register(warningsMod.SyncAdapter())
 	syncMod.Register(hotMod.SyncAdapter())
 	syncMod.Register(practiceMod.SyncAdapter())
@@ -598,7 +602,6 @@ func main() {
 	srv := apphost.New(st,
 		featReg,
 		capBroker,
-		modData,
 		warningsMod,
 		projectsMod,
 		deployMod,
@@ -632,6 +635,7 @@ func main() {
 	srv.Features = featReg
 	srv.Capabilities = caps
 	srv.Bus = bus
+	srv.ModuleData = modData
 	srv.Profile = cfg.Profile
 	srv.RequireAuth = cfg.RequireAuth()
 	srv.AllowExec = cfg.AllowExec

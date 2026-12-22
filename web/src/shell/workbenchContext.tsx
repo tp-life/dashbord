@@ -236,36 +236,47 @@ export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
           })
           const out = await resp.json().catch(() => ({}))
           if (!resp.ok) throw new Error(out.error || `HTTP ${resp.status}`)
-          return out
+          const blob = out.blob || {}
+          return {
+            sha256: blob.sha256,
+            module_id: blob.module_id,
+            size: blob.size,
+            mime: blob.mime,
+            synced: Boolean(blob.synced),
+            url: `/api/blobs/v1/schedule/${encodeURIComponent(blob.sha256)}`,
+          }
         },
         url: (sha256) => `/api/blobs/v1/schedule/${encodeURIComponent(sha256)}`,
       },
       navigate: (target) => openLink(target),
       collection: (name) => {
         const base = `/api/collections/v1/schedule/${encodeURIComponent(name)}`
+        const recordURL = (id: string) => `${base}/${encodeURIComponent(id)}`
         return {
           async list(filter) {
             const qs = new URLSearchParams()
             if (filter?.idxStr1) qs.set('idx_str_1', filter.idxStr1)
             if (filter?.idxStr2) qs.set('idx_str_2', filter.idxStr2)
+            if (filter?.num1Min !== undefined) qs.set('num_1_min', String(filter.num1Min))
+            if (filter?.num1Max !== undefined) qs.set('num_1_max', String(filter.num1Max))
             if (filter?.q) qs.set('q', filter.q)
             if (filter?.orderBy) qs.set('order_by', filter.orderBy)
+            if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+            if (filter?.offset !== undefined) qs.set('offset', String(filter.offset))
             const q = qs.toString()
-            const res = await api<{ records: any[] }>(`${base}${q ? `?${q}` : ''}`)
-            return res.records || []
+            const res = await api<{ items: any[]; total: number }>(`${base}${q ? `?${q}` : ''}`)
+            return { items: res.items || [], total: res.total || 0 }
           },
           async get(recordId) {
-            try {
-              return await api<any>(`${base}/${encodeURIComponent(recordId)}`)
-            } catch {
-              return null
-            }
+            const res = await api<{ exists: boolean; record: any }>(recordURL(recordId))
+            return res.exists ? res.record : null
           },
-          async put(recordId, body, opts) {
-            await api(`${base}/${encodeURIComponent(recordId)}`, {
+          async put(recordId, data, opts) {
+            const res = await api<{ record: any }>(recordURL(recordId), {
               method: 'PUT',
               body: JSON.stringify({
-                body,
+                data,
+                secrets: opts?.secrets,
                 idx_str_1: opts?.idxStr1 || '',
                 idx_str_2: opts?.idxStr2 || '',
                 idx_num_1: opts?.idxNum1 || 0,
@@ -273,9 +284,26 @@ export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
                 local_only: Boolean(opts?.localOnly),
               }),
             })
+            return res.record
+          },
+          async patch(recordId, partial, opts) {
+            const res = await api<{ record: any }>(recordURL(recordId), {
+              method: 'PATCH',
+              body: JSON.stringify({
+                patch: partial,
+                secrets: opts?.secrets,
+                clear_secrets: opts?.clearSecrets,
+                idx_str_1: opts?.idxStr1,
+                idx_str_2: opts?.idxStr2,
+                idx_num_1: opts?.idxNum1,
+                search_text: opts?.searchText,
+              }),
+            })
+            return res.record
           },
           async remove(recordId) {
-            await api(`${base}/${encodeURIComponent(recordId)}`, { method: 'DELETE' })
+            const res = await api<{ deleted: boolean }>(recordURL(recordId), { method: 'DELETE' })
+            return Boolean(res.deleted)
           },
         }
       },

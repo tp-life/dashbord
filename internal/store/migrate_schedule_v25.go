@@ -130,6 +130,8 @@ func (s *Store) newWorkbenchStore() (*wbstore.Store, error) {
 			}
 			return nil
 		}),
+		// Kernel writes (structured records) take their HLCs from the flagship sync clock.
+		wbstore.WithSyncTables(s.SyncTables),
 		wbstore.WithSyncHook(func(mod, entityType, entityID string, deleted bool) error {
 			s.RecordSyncChange(mod, entityType, entityID, deleted)
 			return nil

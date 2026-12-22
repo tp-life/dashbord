@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -51,7 +52,7 @@ func (s *Store) SyncLegacyModuleSchemaBaseline() error {
 	if uv < SchemaVersion {
 		return nil
 	}
-	if err := s.EnsureModuleRecordsSchema(); err != nil {
+	if err := s.ensureModuleSchemaVersions(); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
@@ -87,7 +88,7 @@ func (s *Store) SetModuleSchemaVersion(moduleID string, version int) error {
 	if !modOwnerRe.MatchString(moduleID) || version < 1 {
 		return errors.New("invalid module schema version arguments")
 	}
-	if err := s.EnsureModuleRecordsSchema(); err != nil {
+	if err := s.ensureModuleSchemaVersions(); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`
@@ -129,4 +130,18 @@ func (s *Store) ListModuleSchemaVersions() (map[string]int, error) {
 		out[id] = ver
 	}
 	return out, rows.Err()
+}
+
+// modOwnerRe validates a module ID (the kernel applies the same rule to structured records).
+var modOwnerRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
+
+// ensureModuleSchemaVersions creates the per-module migration ledger. The kernel store creates it
+// too when it wraps this database; module_records and its siblings belong to the kernel.
+func (s *Store) ensureModuleSchemaVersions() error {
+	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS _module_schema_versions (
+	module_id  TEXT PRIMARY KEY,
+	version    INTEGER NOT NULL,
+	updated_at DATETIME NOT NULL
+)`)
+	return err
 }

@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"dashbord/internal/events"
-	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/extensions/plugins"
+	"github.com/tp-life/workbench/moduledata"
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 // These are the plugin host tests that exercise the flagship wiring (schedule, todos, notes,
@@ -51,7 +52,12 @@ func newEnv(t *testing.T) *env {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	bus := events.New()
-	md := moduledata.New(st, dir, nil, bus)
+	wst, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := moduledata.New(wst, dir)
+	md.Events = bus
 	m := plugins.New(st.Plugins(), filepath.Join(dir, "plugins"))
 	m.Events = bus
 	m.HostVersion = "1.2.0"
@@ -401,7 +407,7 @@ func TestPluginStructuredCollectionsAndBlobs(t *testing.T) {
 		"index.js":      "export function activate(){}",
 	}))
 	var putResp struct {
-		Record store.ModuleRecord `json:"record"`
+		Record wbstore.ModuleRecord `json:"record"`
 	}
 	if code := e.do("PUT", "/api/plugin-host/v1/book-tracker/db/books/item-1", map[string]any{
 		"data":        map[string]any{"title": "Clean Architecture", "page": 42},
@@ -418,7 +424,7 @@ func TestPluginStructuredCollectionsAndBlobs(t *testing.T) {
 
 	// Patch a single top-level field ("page": 88) without losing "title" or secrets.
 	var patchResp struct {
-		Record store.ModuleRecord `json:"record"`
+		Record wbstore.ModuleRecord `json:"record"`
 	}
 	if code := e.do("PATCH", "/api/plugin-host/v1/book-tracker/db/books/item-1", map[string]any{
 		"patch":     map[string]any{"page": 88},
@@ -434,8 +440,8 @@ func TestPluginStructuredCollectionsAndBlobs(t *testing.T) {
 
 	// Query by idx_str_1 and FTS search text.
 	var qResp struct {
-		Items []store.ModuleRecord `json:"items"`
-		Total int                  `json:"total"`
+		Items []wbstore.ModuleRecord `json:"items"`
+		Total int                    `json:"total"`
 	}
 	if code := e.do("GET", "/api/plugin-host/v1/book-tracker/db/books?idx_str_1=reading&q=Martin", nil, &qResp); code != 200 || qResp.Total != 1 {
 		t.Fatalf("query records failed: HTTP %d %+v", code, qResp)
@@ -443,7 +449,7 @@ func TestPluginStructuredCollectionsAndBlobs(t *testing.T) {
 
 	// Stats endpoint reflects quota & collection count while masking secrets.
 	var statsResp struct {
-		Summaries []store.ModuleDataSummary `json:"summaries"`
+		Summaries []wbstore.ModuleDataSummary `json:"summaries"`
 	}
 	if code := e.do("GET", "/api/module-data/v1/stats", nil, &statsResp); code != 200 || len(statsResp.Summaries) != 1 {
 		t.Fatalf("stats endpoint failed: HTTP %d %+v", code, statsResp)
@@ -451,7 +457,7 @@ func TestPluginStructuredCollectionsAndBlobs(t *testing.T) {
 
 	// Content-addressed blob upload + fetch + HEAD.
 	var blobResp struct {
-		Blob store.ModuleBlob `json:"blob"`
+		Blob wbstore.ModuleBlob `json:"blob"`
 	}
 	rawBytes := []byte("hello-tier2-blob")
 	if code := e.do("POST", "/api/plugin-host/v1/book-tracker/blobs", map[string]any{
@@ -474,7 +480,7 @@ func TestPluginStructuredCollectionsAndBlobs(t *testing.T) {
 	if code := e.do("DELETE", "/api/plugins/book-tracker?purge_data=true", nil, nil); code != 200 {
 		t.Fatalf("uninstall purge failed: HTTP %d", code)
 	}
-	if _, err := e.st.GetModuleRecord("book-tracker", "books", "item-1", false); err == nil {
+	if _, err := e.wst().GetModuleRecord("book-tracker", "books", "item-1", false); err == nil {
 		t.Fatal("expected module_records purged on plugin uninstall with purge_data=true")
 	}
 }
@@ -485,4 +491,12 @@ func (fakeNotes) CreateFromMarkdown(parentID, title, md string) (*modnotes.Note,
 
 func (fakeNotes) Append(_ *http.Request, id, md string) (*modnotes.Note, error) {
 	return &modnotes.Note{ID: id}, nil
+}
+
+func (e *env) wst() *wbstore.Store {
+	w, err := e.st.WorkbenchStore()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return w
 }

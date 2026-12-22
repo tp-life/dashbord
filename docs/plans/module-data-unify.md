@@ -70,20 +70,27 @@
 | 批次 | 仓库 | 内容 | 验收 |
 | --- | --- | --- | --- |
 | **U0** 测试先行 ✅ | workbench | 把旗舰 `adapters/module_records_test.go` 的双设备用例搬进内核 `synctest`（先对着旗舰适配器跑，作为行为基线）；补「A 有密钥 / B 无、凭据关闭」二次同步 0 字节用例，确认 redacted 乒乓是否存在 | 基线用例全绿；乒乓用例结论写回本文 §0 |
-| **U1** store | workbench | 旗舰 `module_records.go` 下沉为内核 `store/records.go`；规范 DDL；旧布局一次性迁移；删列名间接层；改写内核调用方 | `go test ./...` 绿；旧布局库（v0.2.0 生成的样本）打开后迁移、读写、FTS 搜索正确，二次打开无操作 |
-| **U2** 适配器 | workbench | 旗舰 `ModuleDataAdapter` 下沉为 `syncer.RecordsAdapter`（含 U0 确认的 redacted 修正） | AGENTS.md §1.2 第 8 项全覆盖：双向增删改、离线并发同字段/异字段、`__meta`/`__secrets` 合并、凭据开/关、`local_only` 不出设备、二次同步 0 字节、快照/整机恢复往返 |
-| **U3** 服务与路由 | workbench | 旗舰 `internal/moduledata` 下沉为内核 `moduledata`（Blob 经 `ModuleBlobChannel`、SSE）；`/collections/v1`、`/blobs/v1` 改用统一实现；`extensions` 的插件 `/db`、`/blobs` 换成旗舰 `pluginhost` 版本 | 路由测试；`examples/starter-app` 冒烟；插件 `ctx.db` 在内核发行版可用 |
-| **U4** 前端包 | workbench | SDK/shell 0.3.0（§2.5） | `pnpm -r build`、类型检查通过 |
-| **U5** 旗舰切换 | dashbord | 删 `internal/moduledata`、`internal/store/module_records.go`、`internal/syncer/adapters/module_records.go`、`pluginhost` db/blobs 路由；去 `WithoutKernelRecords`；`main.go` 注册内核 `RecordsAdapter`；`flagship.go` 的 `publishModuleChanged` 保持 `module_data` 刷新；`SyncSettingsPanel` `MODULE_META` 文案核对；改 §0.9 | `go test ./...`、`make build`、`make check-kernel-boundary`、`make e2e-plugins` 不低于 42/44；旧版旗舰二进制 ↔ 新版二进制 `module_data` 互同步、二次 0 字节；`ctx.collection()`/`ctx.blobs` 在旗舰可用 |
+| **U1** store ✅ | workbench | 旗舰 `module_records.go` 下沉为内核 `store/records.go`；规范 DDL；旧布局一次性迁移；删列名间接层；改写内核调用方 | `go test ./...` 绿；旧布局库（v0.2.0 生成的样本）打开后迁移、读写、FTS 搜索正确，二次打开无操作 |
+| **U2** 适配器 ✅ | workbench | 旗舰 `ModuleDataAdapter` 下沉为 `syncer.RecordsAdapter`（含 U0 确认的 redacted 修正） | AGENTS.md §1.2 第 8 项全覆盖：双向增删改、离线并发同字段/异字段、`__meta`/`__secrets` 合并、凭据开/关、`local_only` 不出设备、二次同步 0 字节、快照/整机恢复往返 |
+| **U3** 服务与路由 ✅ | workbench | 旗舰 `internal/moduledata` 下沉为内核 `moduledata`（Blob 经 `ModuleBlobChannel`、SSE）；`/collections/v1`、`/blobs/v1` 改用统一实现；`extensions` 的插件 `/db`、`/blobs` 换成旗舰 `pluginhost` 版本 | 路由测试；`examples/starter-app` 冒烟；插件 `ctx.db` 在内核发行版可用 |
+| **U4** 前端包 ✅ | workbench | SDK/shell 0.3.0（§2.5） | `pnpm -r build`、类型检查通过 |
+| **U5** 旗舰切换 ✅ | dashbord | 删 `internal/moduledata`、`internal/store/module_records.go`、`internal/syncer/adapters/module_records.go`、`pluginhost` db/blobs 路由；去 `WithoutKernelRecords`；`main.go` 注册内核 `RecordsAdapter`；`flagship.go` 的 `publishModuleChanged` 保持 `module_data` 刷新；`SyncSettingsPanel` `MODULE_META` 文案核对；改 §0.9 | `go test ./...`、`make build`、`make check-kernel-boundary`、`make e2e-plugins` 不低于 42/44；旧版旗舰二进制 ↔ 新版二进制 `module_data` 互同步、二次 0 字节；`ctx.collection()`/`ctx.blobs` 在旗舰可用 |
 | **U6** 发布与锁定 | 两仓 | 打 `v0.3.0`、发 Release（三个前端包）、旗舰及 19 个模块与示例锁定 `v0.3.0`，复跑 M6 全套验收（GOWORK=off） | 同 M6 验收 |
 
 U0–U5 期间用仓外 `GOWORK`（`$SP/gowork/go.work`）联调，不改仓内文件；U6 发布前须另行确认。
+
+### 3.1 实施记录（2026-12-22）
+
+- **内核 `feat/v0.3-module-data`**：cb0376e（U1–U3：`store/records.go` + `records_schema.go` 旧布局一次性迁移、`syncer.RecordsAdapter` 含 redacted 修正、`moduledata.Service` 统一处理器 + `extensions.DataRoutes`）、7ed4eb0（U4：SDK/shell/ui 0.3.0，`CollectionRecord` 与 `PluginRecord` 同形，`list` 返回 `{items,total}`，新增 `patch`）、d68163a（`workbench.WithModuleData`：宿主传入接好自家同步引擎的服务，内核挂载路由）、cb8b748（`/module-data/v1` 单条 GET 保持旗舰原契约 `{record}`/404，`/collections/v1` 与插件 `/db` 为 `{exists, record}`）。内核 `go test ./...` 159 项通过。
+- **旗舰 U5**：删 `internal/moduledata`、`internal/store/module_records.go`、`internal/syncer/adapters/module_records{,_test}.go` 与 `pluginhost` 自有 db/blobs 处理器（改挂 `extensions.DataRoutes`，`OnPurgeData` 走内核 store）；`apphost` 去 `WithoutKernelRecords`、改 `WithModuleData`；`main.go` 注册 `wbsyncer.NewRecordsAdapter(wbStore)`，`moduledata.Service.Blobs = syncMod`；`newWorkbenchStore` 加 `WithSyncTables(s.SyncTables)`（内核写入的 HLC 用旗舰同步时钟）；`_module_schema_versions` 的 `kernel.module_records` 行改由内核写（版本 2）；`workbenchContext.tsx` 的 `ctx.collection`/`ctx.blobs` 改统一形状；`SyncSettingsPanel` 文案补 `ctx.collection()`。`module-data` 不再出现在 `/api/modules`（系统模块、无 UI，壳层本就不显示）。
+- **验证**（仓外 GOWORK + `web/node_modules/@workbench/*` 临时换成本地 0.3.0 构建）：旗舰 `go test ./...` 全绿（含 `TestSchemaFingerprint`）；`tsc -b && vite build` 通过；`check-kernel-boundary` 通过；`e2e-plugins` 42/44（两项既有前端失败不变）。
+- **老 ↔ 新二进制互同步**（`$SP/interop/run.mjs`；老二进制 = 50ec9d6、v0.2.0 内核，库先由新二进制建出旗舰布局，否则老二进制因 U0 问题根本写不进）：读写、带密钥记录（凭据关闭时被遮蔽）、Blob 远端回退互通；全部升级为新二进制后二次同步 0 推 / 0 拉，记录与本机密钥保留。**但混跑期间不可靠**：老设备对无密钥记录不标 `redacted_secrets`、新设备恒标，双方都把对方载荷当成本地脏，每轮各推 2 条，并且吞掉了真实的并发字段修改与删除（删除被复活）。对照：老 ↔ 老在凭据关闭时对「有密钥」的记录本来就有同样的丢改/复活，连本机密钥都会被清掉（这正是 U0 确认的乒乓的后果）；新 ↔ 新同样用例全部通过。
 
 ## 4. 兼容性
 
 | 组合 | 结果 |
 | --- | --- |
-| 新旗舰 ↔ 老旗舰（v0.2.0 及更早） | 线协议、EntityID、Blob 键都没变，可以互同步。唯一差异：如果 U0 确认 redacted 修正，凭据关闭时老设备对无密钥记录不标 `redacted_secrets`，新设备标——混跑期间这类记录可能反复推送，**所有设备升级后收敛**。当前 `module_data` 无数据，影响为零 |
+| 新旗舰 ↔ 老旗舰（v0.2.0 及更早） | 线协议、EntityID、Blob 键都没变，能读到彼此的数据。但凭据关闭时老设备对无密钥记录不标 `redacted_secrets`、新设备恒标：**混跑期间每条记录都会反复推送，并发修改与删除可能丢失**（实测，见 §3.1）。所有设备升级后收敛。应一起升级所有设备，或先在未升级设备上关掉 `module_data` 同步。当前 `module_data` 无数据，实际影响为零 |
 | 新内核发行版 ↔ v0.2.0 内核发行版（`dashbord-next`） | 不兼容（旧载荷是 `body`）。不做解码兼容：升级后该设备按新格式全量重导出覆盖远端 |
 | 本地库 | 旗舰库零迁移；内核旧布局库一次性改列名（§2.1） |
 

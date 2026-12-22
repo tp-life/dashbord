@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"dashbord/internal/store"
+
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 func TestSyncLegacyModuleSchemaBaselinePreservesInitialFingerprint(t *testing.T) {
@@ -30,8 +32,15 @@ func TestSyncLegacyModuleSchemaBaselinePreservesInitialFingerprint(t *testing.T)
 			t.Fatalf("module %q baseline version = %d, want 1", modID, versions[modID])
 		}
 	}
-	if versions["kernel.module_records"] != 1 {
-		t.Fatalf("kernel.module_records version = %d, want 1", versions["kernel.module_records"])
+	// module_records belongs to the kernel store: its ledger row appears once the kernel wraps the db.
+	if _, ok := versions[wbstore.RecordsSchemaModule]; ok {
+		t.Fatalf("flagship baseline must not seed %s: %v", wbstore.RecordsSchemaModule, versions)
+	}
+	if _, err := st.WorkbenchStore(); err != nil {
+		t.Fatalf("WorkbenchStore: %v", err)
+	}
+	if versions, _ = st.ListModuleSchemaVersions(); versions[wbstore.RecordsSchemaModule] != wbstore.RecordsSchemaVersion {
+		t.Fatalf("%s version = %d, want %d", wbstore.RecordsSchemaModule, versions[wbstore.RecordsSchemaModule], wbstore.RecordsSchemaVersion)
 	}
 
 	// Advancing a module to v2 must never be downgraded by subsequent SyncLegacyModuleSchemaBaseline() runs.

@@ -13,6 +13,8 @@ import (
 	"dashbord/internal/store"
 	"github.com/tp-life/workbench/syncer"
 	"dashbord/internal/syncer/adapters"
+
+	wbstore "github.com/tp-life/workbench/store"
 )
 
 func newConnectorsTestDevice(t *testing.T, be syncer.Backend, name string, creds bool) *testDevice {
@@ -305,7 +307,7 @@ func (b *fakeConnectorDataBridge) setOnline(v bool) {
 
 func (b *fakeConnectorDataBridge) put(st *store.Store, it store.ConnectorSyncItem) {
 	b.mu.Lock()
-	canon, _, _ := store.NormalizeJSONDocument(it.Data)
+	canon, _, _ := wbstore.NormalizeJSONDocument(it.Data)
 	it.Data = canon
 	b.items[it.ConnectorID+"/"+it.Key] = it
 	b.mu.Unlock()
