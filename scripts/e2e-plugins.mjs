@@ -290,9 +290,16 @@ async function main() {
     await palette(p1, '番茄钟：重置')
     await p1.eval(`[...document.querySelectorAll('[aria-label=快捷搜索与跳转] [role=option]')].find(o=>o.textContent.includes('番茄钟：重置')).click()`)
     await sleep(800)
-    const pageOpts = await palette(p1, '打开 专注')
-    check('§6.4', '⌘K offers the plugin page', Array.isArray(pageOpts) && pageOpts.some((o) => o.includes('打开 专注')), pageOpts)
-    await p1.combo('Escape', 0, 400)
+    // Plugin pages are listed in the palette as 菜单栏 entries (like built-in modules), since 027c32d.
+    await p1.eval(`location.hash='#home'`)
+    await sleep(800)
+    const pageOpts = await palette(p1, '番茄钟与白噪音')
+    const opened = await p1.eval(`(()=>{const o=[...document.querySelectorAll('[aria-label=快捷搜索与跳转] [role=option]')].find(o=>o.textContent.includes('专注') && o.textContent.includes('番茄钟与白噪音')); if(!o) return false; o.click(); return true})()`)
+    await sleep(1000)
+    // The URL is not checked: a plugin page only rewrites the hash when it already names that page
+    // (kernel PluginHost), so a palette/rail switch leaves "#home" — tracked as a kernel follow-up.
+    const shown = await p1.eval(`[...document.querySelectorAll('[data-plugin-host]')].some(h=>h.checkVisibility() && /pp-clock|累计番茄/.test(h.shadowRoot?.innerHTML||''))`)
+    check('§6.4', '⌘K offers the plugin page and opens it', opened === true && shown === true, { pageOpts, opened, shown })
     await p1.key('Escape', 400)
 
     // §2.2 settings_schema form + §6.2 registerSettings + §3.3 allow_local_network, via 扩展中心
@@ -377,8 +384,11 @@ async function main() {
     for (const width of [600, 768, 900, 1023, 1024, 1025, 1280, 1440, 1920]) {
       const t = await chrome.tab(`${A.base}/#home`, { width, before: dockPref('open', 320), wait: 3000 })
       const got = await t.eval(`(()=>{const a=${DOCK}; const m=document.querySelector('main').getBoundingClientRect(); return {overlay:a.className.includes('z-[45]'), dw:${DOCK_W}, saved:JSON.parse(localStorage.getItem('dashbord_right_dock')).widths['${PLUGIN}'], panel:Math.round(a.getBoundingClientRect().right)<=innerWidth, main:m.right<=innerWidth-${DOCK_W}+1}})()`)
+      // < 768px is the phone layout: the open dock is an overlay and reserves no width at all.
       const narrow = width < 1024
-      check('§6.5', `${width}px: ${narrow ? 'overlay drawer, occupies 44px' : 'inline, occupies 320+44px'}`, got.overlay === narrow && got.dw === (narrow ? 44 : 364) && got.saved === 320 && got.panel && got.main, got)
+      const phone = width < 768
+      const dw = phone ? 0 : narrow ? 44 : 364
+      check('§6.5', `${width}px: ${phone ? 'phone overlay, occupies 0px' : narrow ? 'overlay drawer, occupies 44px' : 'inline, occupies 320+44px'}`, got.overlay === narrow && got.dw === dw && got.saved === 320 && got.panel && got.main, got)
       await t.close()
     }
 

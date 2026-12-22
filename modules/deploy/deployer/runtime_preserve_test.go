@@ -7,6 +7,7 @@ import (
 	projects "github.com/tp-life/dashbord/modules/projects"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
@@ -19,6 +20,22 @@ type fakeRemoteTarget struct {
 }
 
 func (f *fakeRemoteTarget) IsLocal() bool { return false }
+
+// RunSudo / RunSudoStream run the remote scripts as the current user: every path these tests touch
+// lives under t.TempDir(), so escalation is unnecessary and real sudo would require a password.
+func (f *fakeRemoteTarget) RunSudo(script string) (string, error) { return f.Run(script) }
+
+func (f *fakeRemoteTarget) RunSudoStream(ctx context.Context, script string, onLine func(line string)) (string, error) {
+	var out strings.Builder
+	err := f.RunStream(ctx, script, func(line string) {
+		out.WriteString(line)
+		out.WriteByte('\n')
+		if onLine != nil {
+			onLine(line)
+		}
+	})
+	return out.String(), err
+}
 
 func TestPreserveRuntimeFilesZeroConfigLocalAndRemote(t *testing.T) {
 	for _, tc := range []struct {
