@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle, ArrowLeftRight, Laptop, Loader2, RefreshCw, ShieldCheck, SquareTerminal, Users } from 'lucide-react'
-import { EmptyState, Notice, Page, PageHeader, Pill, Segmented, StatGrid, StatTile } from '../../../ui/kit'
+import { EmptyState, Notice, Page, PageHeader, Pill, Segmented, StatGrid, StatTile } from '../runtime'
 import { useAct, useProxydGet, type ActFn } from '../shared'
 import { AccessPanel } from './AccessPanel'
 import { AuditPanel } from './AuditPanel'

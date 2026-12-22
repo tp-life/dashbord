@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Inbox, Loader2, type LucideIcon } from 'lucide-react'
-import { api } from '../../api'
-import { useShell } from '../../shell/context'
-import { Dialog, Switch } from '../../ui/forms'
-import { Card as KitCard, Notice, PageHeader, Segmented as KitSegmented, StatTile } from '../../ui/kit'
-import { startPolling } from '../../hooks/usePolling'
+import { api } from './runtime'
+import { useShell } from './runtime'
+import { Dialog, Switch } from './runtime'
+import { Card as KitCard, Notice, PageHeader, Segmented as KitSegmented, StatTile } from './runtime'
+import { startPolling } from './runtime'
 
 export const BASE = '/api/x/proxyd'
 

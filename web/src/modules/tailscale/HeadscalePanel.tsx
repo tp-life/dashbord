@@ -17,11 +17,11 @@ import {
   Users,
   Wand2,
 } from 'lucide-react'
-import { api, formatTime } from '../../api'
-import { useShell } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
+import { api, formatTime } from './runtime'
+import { useShell } from './runtime'
+import { useLiveEvent } from './runtime'
 import type { Host } from '../../types'
-import { Card, EmptyState, Notice, Page, PageHeader, Pill, Segmented, StatusDot, Tag } from '../../ui/kit'
+import { Card, EmptyState, Notice, Page, PageHeader, Pill, Segmented, StatusDot, Tag } from './runtime'
 import { CopyText } from '@workbench-modules/frp/ConnectGuide'
 import { Modal } from '@workbench-modules/frp/FrpPages'
 

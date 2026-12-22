@@ -1,9 +1,9 @@
 import { useCallback, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { useShell } from '../../../shell/context'
-import { copyText, COPY_FAILED } from '../../../ui/clipboard'
+import { useShell } from '../runtime'
+import { copyText, COPY_FAILED } from '../runtime'
 
-export { Dialog, Field, SettingRow, Switch } from '../../../ui/forms'
+export { Dialog, Field, SettingRow, Switch } from '@workbench/ui'
 
 /** Copies text and reports through the global toast. */
 export function useCopy() {

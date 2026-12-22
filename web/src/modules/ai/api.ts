@@ -1,4 +1,4 @@
-import { api } from '../../api'
+import { api } from './runtime'
 
 export type AIProvider = 'anthropic' | 'openai'
 

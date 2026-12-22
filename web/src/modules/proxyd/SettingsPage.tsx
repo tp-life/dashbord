@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Boxes, Download, FileUp, History, Network, Power, RotateCcw, Settings2, Upload } from 'lucide-react'
-import { formatTime } from '../../api'
-import { useShell } from '../../shell/context'
+import { formatTime } from './runtime'
+import { useShell } from './runtime'
 import { BASE, Btn, Card, Check, Empty, ErrorBox, Modal, ModalActions, PageTitle, Row, Toggle, downloadRaw, useProxydGet, versionCheckMessage, type ActFn, type Overview } from './shared'
 
 interface ModuleState {

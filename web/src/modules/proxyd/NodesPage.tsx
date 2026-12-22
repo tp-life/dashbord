@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Copy, ExternalLink, Gauge, Link2, Network, Plus, Shield, Trash2, Unplug } from 'lucide-react'
-import { useShell } from '../../shell/context'
-import { SearchField, Segmented as KitSegmented, Toolbar } from '../../ui/kit'
+import { useShell } from './runtime'
+import { SearchField, Segmented as KitSegmented, Toolbar } from './runtime'
 import { Btn, Card, Check, Delay, srcLabel, Empty, Field, Modal, ModalActions, OutlineBtn, PageTitle, Segmented, useProxydGet, type ActFn, type ManualNode, type NodeEntry, type Overview } from './shared'
-import { copyText, COPY_FAILED } from '../../ui/clipboard'
+import { copyText, COPY_FAILED } from './runtime'
 
 type Sort = 'default' | 'delay' | 'name'
 
