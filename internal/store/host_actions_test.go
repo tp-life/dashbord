@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -82,7 +83,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	}
 
 	// Save manual override + custom order + explicit empty PinnedBuiltin
-	saved, err := st.SaveHostActionsPrefs(HostActionsPrefs{
+	saved, err := st.DeployStore().SaveHostActionsPrefs(HostActionsPrefs{
 		Extensions: map[string]string{
 			"tailscale": "show",
 			"proxynode": "hide",
@@ -151,5 +152,58 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	}
 	if updatedSc.PinnedToHostMenu || updatedSc.ExecMode != "task" || updatedSc.SortOrder != 1 {
 		t.Fatalf("unexpected patched init script: %+v", updatedSc)
+	}
+}
+
+// Host quick-action prefs moved to the deploy module: values written by the old flagship store
+// ("enc:v1:" + ciphertext) still read, and the new kernel-sealed format stays readable by the old
+// flagship read path (protected JSON, falling back to decrypting the bare ciphertext).
+func TestHostActionsPrefsStorageCompat(t *testing.T) {
+	st := openStoreForConnectorTest(t)
+	want := HostActionsPrefs{Extensions: map[string]string{"proxynode": "show"}, PinnedBuiltin: []string{}}
+
+	// Old flagship write -> new read.
+	enc, err := st.marshalEncryptedJSON(NormalizeHostActionsPrefs(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO app_settings (key, value_enc, updated_at) VALUES ('host_actions_prefs', ?, CURRENT_TIMESTAMP)`, enc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.DeployStore().GetHostActionsPrefs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Extensions["proxynode"] != "show" || len(got.PinnedBuiltin) != 0 {
+		t.Fatalf("legacy value not read: %+v", got)
+	}
+
+	// New write -> old flagship read path.
+	want.Extensions["proxynode"] = "hide"
+	if _, err := st.DeployStore().SaveHostActionsPrefs(want); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := st.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key='host_actions_prefs'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	var old HostActionsPrefs
+	if !st.unmarshalProtectedJSONChecked(stored, &old) {
+		plain, err := st.cipher.Decrypt(stored)
+		if err != nil {
+			t.Fatalf("old read path cannot decrypt the new value: %v", err)
+		}
+		if err := json.Unmarshal([]byte(plain), &old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if old.Extensions["proxynode"] != "hide" {
+		t.Fatalf("old read path got %+v", old)
+	}
+	// The save was recorded for sync under the hosts module with the shared entity ID.
+	var n int
+	_ = st.db.QueryRow(`SELECT COUNT(*) FROM sync_outbox WHERE module='hosts' AND entity_type='host_actions_prefs' AND entity_id='default'`).Scan(&n)
+	if n == 0 {
+		t.Fatal("SaveHostActionsPrefs did not record a hosts sync change")
 	}
 }

@@ -3,16 +3,17 @@ package adapters_test
 import (
 	"context"
 	"errors"
+	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"testing"
 	"time"
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
+	"dashbord/internal/syncer/adapters"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	modprojects "github.com/tp-life/dashbord/modules/projects"
 	modschedule "github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/workbench/syncer"
-	"dashbord/internal/syncer/adapters"
 )
 
 func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {
@@ -663,8 +664,8 @@ func TestProjectsSyncDeployments(t *testing.T) {
 	mods := map[string]bool{store.SyncModProjects: true, store.SyncModHosts: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
-	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
+	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
 	ctx := context.Background()
 
 	// Disable credentials sync initially on both devices.
@@ -859,7 +860,7 @@ func TestProjectsSyncDeployments(t *testing.T) {
 
 	// Snapshot restore round-trip onto fresh Device C.
 	devC := newProjectsTestDevice(t, be, "Mac-C", mods)
-	devC.eng.Register(adapters.NewHostsAdapter(devC.st))
+	devC.eng.Register(deploystore.NewHostsAdapter(devC.st.DeployStore()))
 	adapterA := newProjectsAdapter(devA.st)
 	records, err := adapterA.ExportAll(ctx, syncer.ExportOpts{IncludeCredentials: true})
 	if err != nil {

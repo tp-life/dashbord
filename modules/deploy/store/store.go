@@ -1,10 +1,10 @@
 // Package deploystore holds the deploy module's records: managed hosts (and their machine-local key
 // path overrides), artifacts, deployments, releases and init scripts.
 //
-// Multi-device sync (AGENTS.md 1.1): hosts and init scripts sync in the "hosts" module and remote
-// deployments as "deployment" entities of the "projects" module (the flagship adapters drive them
-// through this store); host_local_overrides, artifacts, releases and probe/runtime columns are
-// machine-local and excluded.
+// Multi-device sync (AGENTS.md 1.1): hosts, init scripts and host quick-action preferences sync in
+// the "hosts" module through HostsAdapter (sync_adapter.go); remote deployments sync as "deployment"
+// entities of the "projects" module (driven through this store by the projects adapter);
+// host_local_overrides, artifacts, releases and probe/runtime columns are machine-local and excluded.
 package deploystore
 
 import (

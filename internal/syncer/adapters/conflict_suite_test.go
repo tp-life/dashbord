@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,12 +12,12 @@ import (
 	"time"
 
 	"dashbord/internal/store"
+	"dashbord/internal/syncer/adapters"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	modhot "github.com/tp-life/dashbord/modules/hot"
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 	modschedule "github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/workbench/syncer"
-	"dashbord/internal/syncer/adapters"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -29,7 +30,7 @@ func newFullTestDevice(t *testing.T, be syncer.Backend, name string, mods map[st
 	_, _ = dev.st.SaveSyncSettings(cfg)
 
 	dev.eng.Register(newProjectsAdapter(dev.st))
-	dev.eng.Register(adapters.NewHostsAdapter(dev.st))
+	dev.eng.Register(deploystore.NewHostsAdapter(dev.st.DeployStore()))
 	dev.eng.Register(adapters.NewTailscaleAdapter(dev.st))
 	dev.eng.Register(adapters.NewPreferencesAdapter(dev.st))
 	dev.eng.Register(adapters.NewPluginsAdapter(dev.st))

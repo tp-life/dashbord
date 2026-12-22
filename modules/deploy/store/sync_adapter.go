@@ -1,4 +1,4 @@
-package adapters
+package deploystore
 
 import (
 	"context"
@@ -8,10 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/store"
-
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )
 
@@ -24,14 +22,15 @@ import (
 //   - Machine-local key_file overrides (host_local_overrides) are NEVER synced.
 //   - Sensitive credentials (password, key_content, sudo_password) are ONLY included when sync_credentials is enabled.
 type HostsAdapter struct {
-	st *store.Store
+	st *Store
 }
 
-func NewHostsAdapter(st *store.Store) *HostsAdapter {
+// NewHostsAdapter returns the "hosts" sync module adapter over the deploy records.
+func NewHostsAdapter(st *Store) *HostsAdapter {
 	return &HostsAdapter{st: st}
 }
 
-func (a *HostsAdapter) Module() string { return store.SyncModHosts }
+func (a *HostsAdapter) Module() string { return SyncModHosts }
 
 type hostPayload struct {
 	Name              string    `json:"name"`
@@ -93,7 +92,7 @@ func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 	var out []syncer.ChangeRecord
 
 	// 1. Hosts sorted topologically (bastions before hosts using them).
-	hosts, err := a.st.DeployStore().ListHosts()
+	hosts, err := a.st.ListHosts()
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +133,7 @@ func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 	}
 
 	// 3. Init scripts & host quick commands (custom scripts + builtin pin/exec_mode/sort_order).
-	scripts, err := a.st.DeployStore().ListInitScripts()
+	scripts, err := a.st.ListInitScripts()
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +143,7 @@ func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			Description:      sc.Description,
 			Category:         sc.Category,
 			Script:           sc.Script,
-			Platforms:        store.NormalizePlatforms(sc.Platforms),
+			Platforms:        hostmodel.NormalizePlatforms(sc.Platforms),
 			PinnedToHostMenu: sc.PinnedToHostMenu,
 			ExecMode:         sc.ExecMode,
 			SortOrder:        sc.SortOrder,
@@ -161,7 +160,7 @@ func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 
 	// 4. Host quick-action preferences (extension visibility/order & pinned built-in items).
 	if prefs, err := a.st.GetHostActionsPrefs(); err == nil {
-		norm := store.NormalizeHostActionsPrefs(prefs)
+		norm := hostmodel.NormalizeHostActionsPrefs(prefs)
 		raw, _ := json.Marshal(norm)
 		h, _ := syncer.CanonicalHash(norm)
 		out = append(out, syncer.ChangeRecord{
@@ -215,7 +214,7 @@ func (a *HostsAdapter) ExportEntity(ctx context.Context, entityType, entityID st
 	return nil, nil
 }
 
-func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
 	case "host":
 		var p hostPayload
@@ -225,9 +224,9 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			}
 		}
 		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
-			Module: store.SyncModHosts, EntityType: "host", Rec: rec, Base: base, Opts: opts,
+			Module: SyncModHosts, EntityType: "host", Rec: rec, Base: base, Opts: opts,
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-				hosts, err := a.st.DeployStore().ListHosts()
+				hosts, err := a.st.ListHosts()
 				if err != nil {
 					return false, "", nil, "", err
 				}
@@ -266,7 +265,7 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			},
 			ApplyRemote: func() (bool, error) {
 				includeSecrets := opts.IncludeCredentials && p.HasSecrets
-				err := a.st.DeployStore().SyncUpsertHost(deploystore.HostSyncRow{
+				err := a.st.SyncUpsertHost(HostSyncRow{
 					ID: rec.EntityID, Name: p.Name, GroupName: p.GroupName, Host: p.Host, Port: p.Port,
 					Username: p.Username, AuthType: p.AuthType, KeyPath: p.KeyPath, SSHKeyID: p.SSHKeyID,
 					UseSSHPassForSudo: p.UseSSHPassForSudo, JumpHostID: p.JumpHostID, ViaProxy: p.ViaProxy,
@@ -275,7 +274,7 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 				}, includeSecrets)
 				return err == nil, err
 			},
-			DeleteLocal: func() error { return a.st.DeployStore().SyncDeleteHost(rec.EntityID) },
+			DeleteLocal: func() error { return a.st.SyncDeleteHost(rec.EntityID) },
 		})
 
 	case "init_script":
@@ -286,9 +285,9 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			}
 		}
 		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
-			Module: store.SyncModHosts, EntityType: "init_script", Rec: rec, Base: base, Opts: opts,
+			Module: SyncModHosts, EntityType: "init_script", Rec: rec, Base: base, Opts: opts,
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-				scripts, err := a.st.DeployStore().ListInitScripts()
+				scripts, err := a.st.ListInitScripts()
 				if err != nil {
 					return false, "", nil, "", err
 				}
@@ -296,7 +295,7 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 					if sc.ID == rec.EntityID {
 						lp := initScriptPayload{
 							Name: sc.Name, Description: sc.Description, Category: sc.Category, Script: sc.Script,
-							Platforms: store.NormalizePlatforms(sc.Platforms), PinnedToHostMenu: sc.PinnedToHostMenu,
+							Platforms: hostmodel.NormalizePlatforms(sc.Platforms), PinnedToHostMenu: sc.PinnedToHostMenu,
 							ExecMode: sc.ExecMode, SortOrder: sc.SortOrder,
 						}
 						raw, h := syncer.MarshalAndHash(lp)
@@ -307,32 +306,32 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			},
 			RemoteLabel: func() string { return p.Name },
 			ApplyRemote: func() (bool, error) {
-				err := a.st.DeployStore().SyncUpsertInitScript(hostmodel.InitScript{
+				err := a.st.SyncUpsertInitScript(hostmodel.InitScript{
 					ID: rec.EntityID, Name: p.Name, Description: p.Description, Category: p.Category,
 					Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
 					ExecMode: p.ExecMode, SortOrder: p.SortOrder,
 				})
 				return err == nil, err
 			},
-			DeleteLocal: func() error { return a.st.DeployStore().SyncDeleteInitScript(rec.EntityID) },
+			DeleteLocal: func() error { return a.st.SyncDeleteInitScript(rec.EntityID) },
 		})
 
 	case "host_actions_prefs":
 		if rec.Deleted {
 			return syncer.ApplyResult{Applied: false}, nil
 		}
-		var p store.HostActionsPrefs
+		var p hostmodel.HostActionsPrefs
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return syncer.ApplyResult{}, err
 		}
 		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
-			Module: store.SyncModHosts, EntityType: "host_actions_prefs", Rec: rec, Base: base, Opts: opts,
+			Module: SyncModHosts, EntityType: "host_actions_prefs", Rec: rec, Base: base, Opts: opts,
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
 				prefs, err := a.st.GetHostActionsPrefs()
 				if err != nil {
 					return false, "", nil, "机器快捷操作偏好", nil
 				}
-				norm := store.NormalizeHostActionsPrefs(prefs)
+				norm := hostmodel.NormalizeHostActionsPrefs(prefs)
 				raw, h := syncer.MarshalAndHash(norm)
 				return true, h, raw, "机器快捷操作偏好", nil
 			},
@@ -350,15 +349,15 @@ func (a *HostsAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 	switch entityType {
 	case "host":
 		if deleted {
-			_ = a.st.DeployStore().SyncDeleteHost(entityID)
-			a.st.RecordSyncChange(store.SyncModHosts, "host", entityID, true)
+			_ = a.st.SyncDeleteHost(entityID)
+			a.st.recordSyncChange(SyncModHosts, "host", entityID, true)
 			return nil
 		}
 		var p hostPayload
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
-		if err := a.st.DeployStore().SyncUpsertHost(deploystore.HostSyncRow{
+		if err := a.st.SyncUpsertHost(HostSyncRow{
 			ID: entityID, Name: p.Name, GroupName: p.GroupName, Host: p.Host, Port: p.Port,
 			Username: p.Username, AuthType: p.AuthType, KeyPath: p.KeyPath, SSHKeyID: p.SSHKeyID,
 			UseSSHPassForSudo: p.UseSSHPassForSudo, JumpHostID: p.JumpHostID, ViaProxy: p.ViaProxy,
@@ -367,36 +366,36 @@ func (a *HostsAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 		}, opts.IncludeCredentials && p.HasSecrets); err != nil {
 			return err
 		}
-		a.st.RecordSyncChange(store.SyncModHosts, "host", entityID, false)
+		a.st.recordSyncChange(SyncModHosts, "host", entityID, false)
 		return nil
 	case "init_script":
 		if deleted {
-			_ = a.st.DeployStore().SyncDeleteInitScript(entityID)
-			a.st.RecordSyncChange(store.SyncModHosts, "init_script", entityID, true)
+			_ = a.st.SyncDeleteInitScript(entityID)
+			a.st.recordSyncChange(SyncModHosts, "init_script", entityID, true)
 			return nil
 		}
 		var p initScriptPayload
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
-		if err := a.st.DeployStore().SyncUpsertInitScript(hostmodel.InitScript{
+		if err := a.st.SyncUpsertInitScript(hostmodel.InitScript{
 			ID: entityID, Name: p.Name, Description: p.Description, Category: p.Category,
 			Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
 			ExecMode: p.ExecMode, SortOrder: p.SortOrder,
 		}); err != nil {
 			return err
 		}
-		a.st.RecordSyncChange(store.SyncModHosts, "init_script", entityID, false)
+		a.st.recordSyncChange(SyncModHosts, "init_script", entityID, false)
 		return nil
 	case "host_actions_prefs":
-		var p store.HostActionsPrefs
+		var p hostmodel.HostActionsPrefs
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
 		if err := a.st.SyncSaveHostActionsPrefs(p); err != nil {
 			return err
 		}
-		a.st.RecordSyncChange(store.SyncModHosts, "host_actions_prefs", "default", false)
+		a.st.recordSyncChange(SyncModHosts, "host_actions_prefs", "default", false)
 		return nil
 	}
 	return nil
@@ -414,7 +413,7 @@ func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			res.Skipped++
 			continue
 		}
-		err := a.st.DeployStore().SyncUpsertHost(deploystore.HostSyncRow{
+		err := a.st.SyncUpsertHost(HostSyncRow{
 			ID: rec.EntityID, Name: p.Name, GroupName: p.GroupName, Host: p.Host, Port: p.Port,
 			Username: p.Username, AuthType: p.AuthType, KeyPath: p.KeyPath, SSHKeyID: p.SSHKeyID,
 			UseSSHPassForSudo: p.UseSSHPassForSudo, JumpHostID: p.JumpHostID, ViaProxy: p.ViaProxy,
@@ -439,7 +438,7 @@ func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 				res.Skipped++
 				continue
 			}
-			if err := a.st.DeployStore().SyncUpsertInitScript(hostmodel.InitScript{
+			if err := a.st.SyncUpsertInitScript(hostmodel.InitScript{
 				ID: rec.EntityID, Name: p.Name, Description: p.Description, Category: p.Category,
 				Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
 				ExecMode: p.ExecMode, SortOrder: p.SortOrder,
@@ -449,7 +448,7 @@ func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 				res.Skipped++
 			}
 		case "host_actions_prefs":
-			var p store.HostActionsPrefs
+			var p hostmodel.HostActionsPrefs
 			if json.Unmarshal(rec.Payload, &p) != nil {
 				res.Skipped++
 				continue

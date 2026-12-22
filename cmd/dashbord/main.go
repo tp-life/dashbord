@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"io"
 	"log"
 	"net"
@@ -18,11 +19,11 @@ import (
 	"time"
 
 	"dashbord/extension"
+	"dashbord/internal/apphost"
 	"dashbord/internal/autostart"
 	"dashbord/internal/broker"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
-	"dashbord/internal/apphost"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
 	"dashbord/internal/integrations"
@@ -570,7 +571,7 @@ func main() {
 	syncMod.Register(projectsMod.SyncAdapter())
 	syncMod.Register(rssMod.SyncAdapter())
 	syncMod.Register(marketMod.SyncAdapter())
-	syncMod.Register(syncadapters.NewHostsAdapter(st))
+	syncMod.Register(deploystore.NewHostsAdapter(st.DeployStore()))
 	proxydSync := syncadapters.NewProxydAdapter(st, proxydInteg)
 	syncMod.Register(proxydSync)
 	syncMod.Register(syncadapters.NewTailscaleAdapter(st))

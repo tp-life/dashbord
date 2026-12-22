@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,12 +17,12 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
+	"dashbord/internal/syncer/adapters"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	modmarket "github.com/tp-life/dashbord/modules/market"
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 	modschedule "github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/workbench/syncer"
-	"dashbord/internal/syncer/adapters"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -83,9 +84,9 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	mods := map[string]bool{store.SyncModHosts: true, store.SyncModPreferences: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
 	devA.eng.Register(adapters.NewPreferencesAdapter(devA.st))
-	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
 	devB.eng.Register(adapters.NewPreferencesAdapter(devB.st))
 
 	// Enable sync_credentials on both A and B.
@@ -345,7 +346,7 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	allMods := map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true, store.SyncModMarket: true, store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", allMods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
 	cfgA, _ := devA.st.GetSyncSettings()
 	cfgA.SyncCredentials = true
 	_, _ = devA.st.SaveSyncSettings(cfgA)
@@ -374,7 +375,7 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 
 	// Brand new empty Device C selectively restores ONLY ["notes", "market", "hosts"] (NOT schedule).
 	devC := newTestDevice(t, be, "New-Mac-C", allMods)
-	devC.eng.Register(adapters.NewHostsAdapter(devC.st))
+	devC.eng.Register(deploystore.NewHostsAdapter(devC.st.DeployStore()))
 	cfgC, _ := devC.st.GetSyncSettings()
 	cfgC.SyncCredentials = true
 	_, _ = devC.st.SaveSyncSettings(cfgC)
@@ -426,8 +427,8 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	mods := map[string]bool{store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
-	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
+	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
 
 	busB := events.New()
 	var gotHostsChanged int
@@ -460,7 +461,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	prefs.Extensions["proxynode"] = "hide"
 	prefs.ExtensionOrder = []string{"frps", "frpc", "tailscale", "headscale", "proxynode"}
 	prefs.PinnedBuiltin = []string{"workbench.ops", "ssh.copy"}
-	if _, err := devA.st.SaveHostActionsPrefs(prefs); err != nil {
+	if _, err := devA.st.DeployStore().SaveHostActionsPrefs(prefs); err != nil {
 		t.Fatal(err)
 	}
 
@@ -486,7 +487,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	if err != nil || !gotBuiltin.PinnedToHostMenu || gotBuiltin.ExecMode != "terminal" || gotBuiltin.SortOrder != 1 {
 		t.Fatalf("builtin init_script quick meta did not sync: err=%v got=%+v", err, gotBuiltin)
 	}
-	gotPrefs, err := devB.st.GetHostActionsPrefs()
+	gotPrefs, err := devB.st.DeployStore().GetHostActionsPrefs()
 	if err != nil || gotPrefs.Extensions["frps"] != "show" || gotPrefs.Extensions["proxynode"] != "hide" || len(gotPrefs.PinnedBuiltin) != 2 || gotPrefs.ExtensionOrder[0] != "frps" {
 		t.Fatalf("host_actions_prefs did not sync cleanly: err=%v got=%+v", err, gotPrefs)
 	}
@@ -504,13 +505,13 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	}
 
 	// Snapshot restore round-trip on brand-new Device C.
-	adA := adapters.NewHostsAdapter(devA.st)
+	adA := deploystore.NewHostsAdapter(devA.st.DeployStore())
 	exported, err := adA.ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Mac-C", mods)
-	adC := adapters.NewHostsAdapter(devC.st)
+	adC := deploystore.NewHostsAdapter(devC.st.DeployStore())
 	if _, err := adC.RestoreSnapshot(ctx, exported, syncer.ApplyOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +519,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	if err != nil || !restoredCustom.PinnedToHostMenu {
 		t.Fatalf("restored custom script missing: err=%v got=%+v", err, restoredCustom)
 	}
-	restoredPrefs, err := devC.st.GetHostActionsPrefs()
+	restoredPrefs, err := devC.st.DeployStore().GetHostActionsPrefs()
 	if err != nil || restoredPrefs.Extensions["frps"] != "show" || restoredPrefs.ExtensionOrder[0] != "frps" {
 		t.Fatalf("restored host_actions_prefs mismatch: err=%v got=%+v", err, restoredPrefs)
 	}
@@ -546,8 +547,8 @@ func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	mods := map[string]bool{store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
-	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
+	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
 	ctx := context.Background()
 
 	h, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{

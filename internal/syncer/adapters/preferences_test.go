@@ -3,16 +3,17 @@ package adapters_test
 import (
 	"context"
 	"encoding/json"
+	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"strings"
 	"testing"
 	"time"
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
+	"dashbord/internal/syncer/adapters"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/workbench/syncer"
-	"dashbord/internal/syncer/adapters"
 )
 
 func newPrefsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {
@@ -351,7 +352,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	for _, d := range []*testDevice{devA, devB} {
 		d.eng.Register(adapters.NewPreferencesAdapter(d.st))
-		d.eng.Register(adapters.NewHostsAdapter(d.st))
+		d.eng.Register(deploystore.NewHostsAdapter(d.st.DeployStore()))
 		d.eng.Register(newProjectsAdapter(d.st))
 	}
 	ctx := context.Background()
@@ -430,7 +431,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	}
 	devC := newTestDevice(t, be, "Mac-C", mods)
 	devC.eng.Register(adapters.NewPreferencesAdapter(devC.st))
-	devC.eng.Register(adapters.NewHostsAdapter(devC.st))
+	devC.eng.Register(deploystore.NewHostsAdapter(devC.st.DeployStore()))
 	devC.eng.Register(newProjectsAdapter(devC.st))
 	cfgC, _ := devC.st.GetSyncSettings()
 	cfgC.SyncCredentials = true
@@ -445,7 +446,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 
 	// 4. Legacy compatibility: HostsAdapter silently ignores remote/snapshot ssh_key records,
 	// and ProjectsAdapter silently ignores remote/snapshot git_account records.
-	hostsAd := adapters.NewHostsAdapter(devC.st)
+	hostsAd := deploystore.NewHostsAdapter(devC.st.DeployStore())
 	legacyKeyPayload, _ := json.Marshal(map[string]any{"name": "Legacy", "fingerprint": "SHA256:old"})
 	resH, err := hostsAd.ApplyRemote(ctx, syncer.ChangeRecord{
 		EntityType: "ssh_key",
