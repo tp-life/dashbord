@@ -38,7 +38,7 @@ type testDevice struct {
 	dir string
 }
 
-func newTestDevice(t *testing.T, be wbsyncer.Backend, name string, mods store.SyncModules) *testDevice {
+func newTestDevice(t *testing.T, be wbsyncer.Backend, name string, mods map[string]bool) *testDevice {
 	t.Helper()
 	dir := t.TempDir()
 	c, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -73,7 +73,7 @@ func newTestDevice(t *testing.T, be wbsyncer.Backend, name string, mods store.Sy
 
 func TestNotesConcurrentBodyConflictConvergesWithoutExplosion(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -168,9 +168,9 @@ func TestNotesConcurrentBodyConflictConvergesWithoutExplosion(t *testing.T) {
 
 func TestScheduleWeakFKWhenNotesNotSynced(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	devA := newTestDevice(t, be, "Mac-A", store.SyncModules{Notes: true, Schedule: true})
+	devA := newTestDevice(t, be, "Mac-A", map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true})
 	// Device B ONLY enables schedule, NOT notes!
-	devB := newTestDevice(t, be, "Mac-B", store.SyncModules{Schedule: true})
+	devB := newTestDevice(t, be, "Mac-B", map[string]bool{store.SyncModSchedule: true})
 	ctx := context.Background()
 
 	n, err := devA.st.NotesStore().CreateNote(notes.Note{Title: "会议纪要"})
@@ -204,9 +204,9 @@ func TestScheduleWeakFKWhenNotesNotSynced(t *testing.T) {
 
 func TestScheduleTodosSyncWithSubtasksWeakFKAndZeroPingPong(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	devA := newTestDevice(t, be, "Mac-A", store.SyncModules{Notes: true, Schedule: true})
+	devA := newTestDevice(t, be, "Mac-A", map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true})
 	// Device B ONLY enables schedule, NOT notes!
-	devB := newTestDevice(t, be, "Mac-B", store.SyncModules{Schedule: true})
+	devB := newTestDevice(t, be, "Mac-B", map[string]bool{store.SyncModSchedule: true})
 	ctx := context.Background()
 
 	n, err := devA.st.NotesStore().CreateNote(notes.Note{Title: "待办关联笔记"})
@@ -272,7 +272,7 @@ func TestScheduleTodosSyncWithSubtasksWeakFKAndZeroPingPong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	devC := newTestDevice(t, wbsyncer.NewMemoryBackend(), "Mac-C", store.SyncModules{Schedule: true})
+	devC := newTestDevice(t, wbsyncer.NewMemoryBackend(), "Mac-C", map[string]bool{store.SyncModSchedule: true})
 	adC := newTestScheduleAdapter(t, devC.st)
 	res, err := adC.RestoreSnapshot(ctx, exported, wbsyncer.ApplyOpts{})
 	if err != nil || res.Restored < 2 {
@@ -286,7 +286,7 @@ func TestScheduleTodosSyncWithSubtasksWeakFKAndZeroPingPong(t *testing.T) {
 
 func TestRSSIndependentReadStarMergeAndNoUnstarredHTMLSync(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -346,7 +346,7 @@ func TestRSSIndependentReadStarMergeAndNoUnstarredHTMLSync(t *testing.T) {
 
 func TestMarketSyncAndZeroPingPong(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Market: true}
+	mods := map[string]bool{store.SyncModMarket: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -393,7 +393,7 @@ func TestMarketSyncAndZeroPingPong(t *testing.T) {
 
 func TestScheduleTodosConcurrentSubtaskMergeAndZeroPingPong(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true}
+	mods := map[string]bool{store.SyncModSchedule: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -487,7 +487,7 @@ func TestScheduleTodosConcurrentSubtaskMergeAndZeroPingPong(t *testing.T) {
 
 func TestScheduleRepeatingTodoOfflineDoubleCompleteConvergesToOne(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true}
+	mods := map[string]bool{store.SyncModSchedule: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -550,8 +550,8 @@ func TestScheduleRepeatingTodoOfflineDoubleCompleteConvergesToOne(t *testing.T) 
 
 func TestScheduleEventDanglingWeakFKUpdateAndOfflineNewerLocalEdit(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	devA := newTestDevice(t, be, "Mac-A", store.SyncModules{Notes: true, Schedule: true})
-	devB := newTestDevice(t, be, "Mac-B", store.SyncModules{Schedule: true})
+	devA := newTestDevice(t, be, "Mac-A", map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true})
+	devB := newTestDevice(t, be, "Mac-B", map[string]bool{store.SyncModSchedule: true})
 	ctx := context.Background()
 
 	n, err := devA.st.NotesStore().CreateNote(notes.Note{Title: "关联纪要"})
@@ -612,7 +612,7 @@ func TestScheduleEventDanglingWeakFKUpdateAndOfflineNewerLocalEdit(t *testing.T)
 
 func TestRSSAlreadySyncedArticleSecondEditDirtyAndNoGhostTombstone(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -686,7 +686,7 @@ func TestRSSAlreadySyncedArticleSecondEditDirtyAndNoGhostTombstone(t *testing.T)
 
 func TestMarketOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Market: true}
+	mods := map[string]bool{store.SyncModMarket: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -749,7 +749,7 @@ func doNotesJSON(h http.Handler, method, path, tok, body string) (int, map[strin
 
 func TestNotesLockedConflictCopyPreservesAADAndSnapshotHLCAvoidsFalseConflict(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	hA := mountNotesHandler(t, devA.st)
@@ -884,7 +884,7 @@ func TestNotesLockedConflictCopyPreservesAADAndSnapshotHLCAvoidsFalseConflict(t 
 
 func TestRestoreModuleSnapshotNotUndoneByNextSync(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -943,7 +943,7 @@ func TestRestoreModuleSnapshotNotUndoneByNextSync(t *testing.T) {
 
 func TestNotesAudioAndFileAttachmentsSyncAndRestore(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()

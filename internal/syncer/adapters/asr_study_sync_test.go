@@ -15,7 +15,7 @@ import (
 func TestPreferencesSync_ASRKeyGated(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "A", mods)
 	devB := newPrefsTestDevice(t, be, "B", mods)
 
@@ -79,7 +79,7 @@ func TestPreferencesSync_ASRKeyGated(t *testing.T) {
 func TestRSSSync_StudyMediaConverges(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))
@@ -127,7 +127,7 @@ func TestRSSSync_StudyMediaConverges(t *testing.T) {
 func TestRSSSync_WebMediaConverges(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))
@@ -172,7 +172,7 @@ func TestRSSSync_WebMediaConverges(t *testing.T) {
 func TestPreferencesSync_TTSKeyGated(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "A", mods)
 	devB := newPrefsTestDevice(t, be, "B", mods)
 

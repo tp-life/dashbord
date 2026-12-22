@@ -14,7 +14,7 @@ import (
 func TestRSSSync_SubtitlePrefsNotCaches(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))

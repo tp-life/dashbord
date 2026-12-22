@@ -14,7 +14,7 @@ import (
 
 func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true}
+	mods := map[string]bool{store.SyncModSchedule: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newTestScheduleAdapter(t, devA.st))
@@ -185,7 +185,7 @@ func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {
 
 func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newNotesAdapter(devA.st))
@@ -260,7 +260,7 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 
 func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
 	devB := newPrefsTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
@@ -374,7 +374,7 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true, Schedule: true}
+	mods := map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newNotesAdapter(devA.st))

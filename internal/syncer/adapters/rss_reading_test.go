@@ -14,7 +14,7 @@ import (
 func TestRSSSync_AnnotationsAndRules(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Server-B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))
@@ -158,7 +158,7 @@ func TestRSSSync_AnnotationsAndRules(t *testing.T) {
 func TestRSSSync_RuleActionsConverge(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))

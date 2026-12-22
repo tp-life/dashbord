@@ -1367,7 +1367,7 @@ func (a booksBlobChannelAdapter) BooksChannelHint() string {
 		return "多端同步尚未配置"
 	case !cfg.Enabled:
 		return "多端同步未启用"
-	case !cfg.Modules.Enabled(store.SyncModBooks):
+	case !cfg.ModuleEnabled(store.SyncModBooks):
 		return "同步设置中未勾选「书架」"
 	}
 	return ""

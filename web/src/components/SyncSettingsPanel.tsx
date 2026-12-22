@@ -25,7 +25,6 @@ import type {
   SyncBackupInfo,
   SyncConflict,
   SyncModuleMeta,
-  SyncModules,
   SyncSettings,
   SyncSnapshotInfo,
   SyncStatus,
@@ -70,7 +69,7 @@ const PROVIDERS = [
 ]
 
 const MODULE_META: {
-  key: keyof SyncModules
+  key: string
   title: string
   include: string
   exclude: string
@@ -939,8 +938,8 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                       <div className="mt-1.5 flex items-center gap-2">
                         <span className="text-[11px] text-muted">收到远端代理变更时：</span>
                         <Segmented<'preview' | 'auto'>
-                          value={cfg.proxyd_apply_mode}
-                          onChange={(v) => setCfg({ ...cfg, proxyd_apply_mode: v })}
+                          value={cfg.apply_modes?.proxyd === 'auto' ? 'auto' : 'preview'}
+                          onChange={(v) => setCfg({ ...cfg, apply_modes: { ...cfg.apply_modes, proxyd: v } })}
                           options={[
                             { value: 'preview', label: '预览确认（推荐）' },
                             { value: 'auto', label: '自动应用' },

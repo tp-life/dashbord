@@ -11,7 +11,7 @@ import (
 
 func newCodelabDevice(t *testing.T, id string, be syncer.Backend) *testDevice {
 	t.Helper()
-	dev := newTestDevice(t, be, id, store.SyncModules{Codelab: true})
+	dev := newTestDevice(t, be, id, map[string]bool{store.SyncModCodelab: true})
 	dev.eng.Register(newCodelabAdapter(dev.st))
 	return dev
 }

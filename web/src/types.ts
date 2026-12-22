@@ -215,31 +215,8 @@ export interface SyncModuleMeta {
   blob_channel?: boolean
 }
 
-export interface SyncModules {
-  notes: boolean
-  schedule: boolean
-  projects: boolean
-  rss: boolean
-  market: boolean
-  hosts: boolean
-  proxyd: boolean
-  tailscale: boolean
-  frp?: boolean
-  plugins: boolean
-  module_data?: boolean
-  preferences: boolean
-  warnings?: boolean
-  hot?: boolean
-  practice?: boolean
-  codelab?: boolean
-  devtools?: boolean
-  github?: boolean
-  connectors?: boolean
-  collect?: boolean
-  assets?: boolean
-  books?: boolean
-  [key: string]: boolean | undefined
-}
+/** Sync module switches keyed by sync module ID (kernel `SyncSettings.modules`); absent = off. */
+export type SyncModules = Record<string, boolean | undefined>
 
 export interface SyncSettings {
   enabled: boolean
@@ -260,7 +237,8 @@ export interface SyncSettings {
   interval_minutes: number
   modules: SyncModules
   sync_credentials: boolean
-  proxyd_apply_mode: 'preview' | 'auto'
+  /** Per-module apply mode for previewing adapters (proxyd); absent = 'preview'. */
+  apply_modes?: Record<string, 'preview' | 'auto'>
   quota_mb: number
   log_retention_days: number
   snapshot_daily_keep: number

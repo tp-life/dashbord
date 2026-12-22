@@ -12,7 +12,7 @@ import (
 
 func newDevtoolsDevice(t *testing.T, id string, be syncer.Backend, includeCreds bool) *testDevice {
 	t.Helper()
-	dev := newTestDevice(t, be, id, store.SyncModules{Devtools: true})
+	dev := newTestDevice(t, be, id, map[string]bool{store.SyncModDevtools: true})
 	cfg, _ := dev.st.GetSyncSettings()
 	cfg.SyncCredentials = includeCreds
 	_, _ = dev.st.SaveSyncSettings(cfg)

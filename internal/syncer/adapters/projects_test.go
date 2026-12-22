@@ -15,7 +15,7 @@ import (
 	"dashbord/internal/syncer/adapters"
 )
 
-func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods store.SyncModules) *testDevice {
+func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {
 	t.Helper()
 	d := newTestDevice(t, be, name, mods)
 	d.eng.Register(newProjectsAdapter(d.st))
@@ -25,7 +25,7 @@ func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods st
 
 func TestProjectsFullSyncLocalDirIsolationCredentialsAndBackup(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Projects: true, Preferences: true}
+	mods := map[string]bool{store.SyncModProjects: true, store.SyncModPreferences: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
@@ -242,7 +242,7 @@ func TestProjectsFullSyncLocalDirIsolationCredentialsAndBackup(t *testing.T) {
 
 func TestProjectsTodoPromoteCrossModuleSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true, Projects: true}
+	mods := map[string]bool{store.SyncModSchedule: true, store.SyncModProjects: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -306,7 +306,7 @@ func TestProjectsTodoPromoteCrossModuleSync(t *testing.T) {
 
 func TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Projects: true}
+	mods := map[string]bool{store.SyncModProjects: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -385,7 +385,7 @@ func TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation(t *testing.T) {
 
 func TestProjectsOfflineNewerEditAndDeletePropagation(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Projects: true}
+	mods := map[string]bool{store.SyncModProjects: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -453,7 +453,7 @@ func TestProjectsOfflineNewerEditAndDeletePropagation(t *testing.T) {
 
 func TestProjectsLocalNonGitDeploySyncAndSnapshotRoundTrip(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Projects: true}
+	mods := map[string]bool{store.SyncModProjects: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
@@ -562,7 +562,7 @@ func TestProjectsLocalNonGitDeploySyncAndSnapshotRoundTrip(t *testing.T) {
 
 func TestProjectsPinnedLinksAndScriptEnvCredentialsSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Projects: true}
+	mods := map[string]bool{store.SyncModProjects: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -660,7 +660,7 @@ func TestProjectsPinnedLinksAndScriptEnvCredentialsSync(t *testing.T) {
 
 func TestProjectsSyncDeployments(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Projects: true, Hosts: true}
+	mods := map[string]bool{store.SyncModProjects: true, store.SyncModHosts: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
 	devA.eng.Register(adapters.NewHostsAdapter(devA.st))

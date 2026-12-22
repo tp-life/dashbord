@@ -2,7 +2,6 @@ package syncer
 
 import (
 	"context"
-	"encoding/json"
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
@@ -175,28 +174,12 @@ func publishModuleChanged(bus *events.Bus, src, mod string) {
 	}
 }
 
-// flagshipSettings stores sync settings in the flagship's typed shape (its UI and defaults) and
-// hands the engine the kernel shape.
-type flagshipSettings struct{ st *store.Store }
+// flagshipSettings is the store (which already speaks the kernel settings shape) plus a decoder
+// that still accepts the pre-kernel "proxyd_apply_mode" field from older clients.
+type flagshipSettings struct{ *store.Store }
 
-func (f flagshipSettings) GetSyncSettings() (wbstore.SyncSettings, error) {
-	c, err := f.st.GetSyncSettings()
-	return c.Kernel(), err
-}
-
-func (f flagshipSettings) SaveSyncSettings(in wbstore.SyncSettings) (wbstore.SyncSettings, error) {
-	c, err := f.st.SaveSyncSettings(store.SyncSettingsFromKernel(in))
-	return c.Kernel(), err
-}
-
-func (f flagshipSettings) EncodeSyncSettings(k wbstore.SyncSettings) any {
-	return store.SyncSettingsFromKernel(k)
-}
+func (f flagshipSettings) EncodeSyncSettings(k wbstore.SyncSettings) any { return k }
 
 func (f flagshipSettings) DecodeSyncSettings(raw []byte) (wbstore.SyncSettings, error) {
-	var c store.SyncSettings
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return wbstore.SyncSettings{}, err
-	}
-	return c.Kernel(), nil
+	return store.DecodeSyncSettings(raw, wbstore.SyncSettings{})
 }

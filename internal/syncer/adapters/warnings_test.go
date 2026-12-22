@@ -12,7 +12,7 @@ import (
 func TestWarningsMultiDeviceSync(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Warnings: true}
+	mods := map[string]bool{store.SyncModWarnings: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newWarningsAdapter(devA.st))

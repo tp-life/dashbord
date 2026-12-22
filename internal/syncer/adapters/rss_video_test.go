@@ -12,7 +12,7 @@ import (
 func TestRSSSync_VideoNotesAndDedupe(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))
@@ -107,7 +107,7 @@ func TestRSSSync_VideoNotesAndDedupe(t *testing.T) {
 func TestRSSSync_ViewLaterQueueAndConflictAndSnapshot(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))

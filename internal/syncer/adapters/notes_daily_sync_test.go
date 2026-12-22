@@ -17,7 +17,7 @@ import (
 // the daily settings sync without touching the local image store, and a second sync uploads 0 bytes.
 func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()

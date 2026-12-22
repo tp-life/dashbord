@@ -27,7 +27,7 @@ func assertZeroSecondNotesSync(t *testing.T, devs ...*testDevice) {
 
 func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "dev-A", mods)
 	devB := newTestDevice(t, be, "dev-B", mods)
 
@@ -114,7 +114,7 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 
 func TestNoteDiagramsOfflineConcurrentConflictAndLockedSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "dev-A", mods)
 	devB := newTestDevice(t, be, "dev-B", mods)
 
@@ -185,7 +185,7 @@ func TestNoteDiagramsOfflineConcurrentConflictAndLockedSync(t *testing.T) {
 func TestNoteDiagramsSnapshotAndBackupRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "dev-A", mods)
 	devC := newTestDevice(t, be, "dev-C", mods)
 

@@ -15,7 +15,7 @@ import (
 func newCollectPair(t *testing.T) (*testDevice, *testDevice, *syncer.MemoryBackend) {
 	t.Helper()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Collect: true}
+	mods := map[string]bool{store.SyncModCollect: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newCollectAdapter(devA.st))
@@ -319,7 +319,7 @@ func TestCollectSnapshotRestoreAndDeviceBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	devC := newTestDevice(t, be, "Fresh-C", store.SyncModules{Collect: true})
+	devC := newTestDevice(t, be, "Fresh-C", map[string]bool{store.SyncModCollect: true})
 	devC.eng.Register(newCollectAdapter(devC.st))
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModCollect}); err != nil {
 		t.Fatal(err)
@@ -528,7 +528,7 @@ func TestCollectTrashSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	devC := newTestDevice(t, be, "Fresh-C", store.SyncModules{Collect: true})
+	devC := newTestDevice(t, be, "Fresh-C", map[string]bool{store.SyncModCollect: true})
 	devC.eng.Register(newCollectAdapter(devC.st))
 	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModCollect}); err != nil {
 		t.Fatal(err)

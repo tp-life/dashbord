@@ -53,7 +53,7 @@ func patchNote(t *testing.T, d *testDevice, id string, p modnotes.NotePatch) {
 
 func TestNotesFieldMergeSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
 	n, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "甲", Content: "正文", Tags: []string{"共同", "旧"}})
 	other, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "乙"})
@@ -138,7 +138,7 @@ func TestNotesFieldMergeSync(t *testing.T) {
 func TestNotesFieldMergeBothPushed(t *testing.T) {
 	ctx := context.Background()
 	st := func(name string) (*testDevice, *modnotes.NotesAdapter) {
-		d := newTestDevice(t, syncer.NewMemoryBackend(), name, store.SyncModules{Notes: true})
+		d := newTestDevice(t, syncer.NewMemoryBackend(), name, map[string]bool{store.SyncModNotes: true})
 		return d, newNotesAdapter(d.st)
 	}
 	a, na := st("A")
@@ -187,7 +187,7 @@ func TestNotesFieldMergeBothPushed(t *testing.T) {
 // Baselines written by an older version are completed on the next sync, without uploading anything.
 func TestNotesFieldBaselineBackfill(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	a := newTestDevice(t, be, "A", store.SyncModules{Notes: true})
+	a := newTestDevice(t, be, "A", map[string]bool{store.SyncModNotes: true})
 	n, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "甲"})
 	syncNotes(t, a)
 	base, _ := a.st.GetSyncState("notes", "note", n.ID)
@@ -204,7 +204,7 @@ func TestNotesFieldBaselineBackfill(t *testing.T) {
 
 func TestNotesTagsAndOrderSnapshotRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	a := newTestDevice(t, syncer.NewMemoryBackend(), "A", store.SyncModules{Notes: true})
+	a := newTestDevice(t, syncer.NewMemoryBackend(), "A", map[string]bool{store.SyncModNotes: true})
 	x, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "一", Tags: []string{"b", "a"}})
 	y, _ := a.st.NotesStore().CreateNote(modnotes.Note{Title: "二"})
 	if _, err := a.st.NotesStore().MoveNote(y.ID, "", x.ID); err != nil {
@@ -220,7 +220,7 @@ func TestNotesTagsAndOrderSnapshotRoundTrip(t *testing.T) {
 	if _, err := a.st.NotesStore().MoveNote(x.ID, "", y.ID); err != nil {
 		t.Fatal(err)
 	}
-	fresh := newTestDevice(t, syncer.NewMemoryBackend(), "C", store.SyncModules{Notes: true})
+	fresh := newTestDevice(t, syncer.NewMemoryBackend(), "C", map[string]bool{store.SyncModNotes: true})
 	for _, d := range []*testDevice{a, fresh} {
 		if _, err := newNotesAdapter(d.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
 			t.Fatal(err)

@@ -12,7 +12,7 @@ import (
 
 func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Frp: true}
+	mods := map[string]bool{store.SyncModFrp: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newFrpAdapter(devA.st))

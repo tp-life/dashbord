@@ -21,7 +21,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func newFullTestDevice(t *testing.T, be syncer.Backend, name string, mods store.SyncModules, includeCreds bool) *testDevice {
+func newFullTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool, includeCreds bool) *testDevice {
 	t.Helper()
 	dev := newTestDevice(t, be, name, mods)
 	cfg, _ := dev.st.GetSyncSettings()
@@ -43,7 +43,7 @@ func newFullTestDevice(t *testing.T, be syncer.Backend, name string, mods store.
 
 func TestUpdateNoteNoOpDoesNotBumpTimestampOrOutbox(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	dev := newTestDevice(t, be, "Mac-A", store.SyncModules{Notes: true})
+	dev := newTestDevice(t, be, "Mac-A", map[string]bool{store.SyncModNotes: true})
 	ctx := context.Background()
 
 	n, err := dev.st.NotesStore().CreateNote(modnotes.Note{Title: "稳定笔记", Content: "原始正文"})
@@ -78,7 +78,7 @@ func TestUpdateNoteNoOpDoesNotBumpTimestampOrOutbox(t *testing.T) {
 
 func TestNotesFakeDirtyFastForwardZeroConflict(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -120,7 +120,7 @@ func TestNotesFakeDirtyFastForwardZeroConflict(t *testing.T) {
 
 func TestNotesTrueConflictNewerLocalWinsAndBothPushedDeterministic(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -169,7 +169,7 @@ func TestNotesTrueConflictNewerLocalWinsAndBothPushedDeterministic(t *testing.T)
 
 func TestEditWinsOverConcurrentDeleteAcrossModules(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true, Projects: true, Practice: true}
+	mods := map[string]bool{store.SyncModSchedule: true, store.SyncModProjects: true, store.SyncModPractice: true}
 	devA := newFullTestDevice(t, be, "Mac-A", mods, false)
 	devB := newFullTestDevice(t, be, "Mac-B", mods, false)
 	ctx := context.Background()
@@ -249,7 +249,7 @@ func TestEditWinsOverConcurrentDeleteAcrossModules(t *testing.T) {
 
 func TestBothPushedConcurrentFieldMergeHotSource(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hot: true, Tailscale: true}
+	mods := map[string]bool{store.SyncModHot: true, store.SyncModTailscale: true}
 	devA := newFullTestDevice(t, be, "Mac-A", mods, false)
 	devB := newFullTestDevice(t, be, "Mac-B", mods, false)
 	ctx := context.Background()
@@ -282,7 +282,7 @@ func TestBothPushedConcurrentFieldMergeHotSource(t *testing.T) {
 
 func TestConflictResolutionAPIKeepLocalUseRemoteAndSecretRedaction(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true}
+	mods := map[string]bool{store.SyncModHosts: true}
 	devA := newFullTestDevice(t, be, "Mac-A", mods, true)
 	devB := newFullTestDevice(t, be, "Mac-B", mods, true)
 	ctx := context.Background()

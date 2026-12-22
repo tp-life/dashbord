@@ -12,7 +12,7 @@ import (
 func newAssetsPair(t *testing.T, syncCreds bool) (*testDevice, *testDevice, *syncer.MemoryBackend) {
 	t.Helper()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Assets: true}
+	mods := map[string]bool{store.SyncModAssets: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	for _, d := range []*testDevice{devA, devB} {

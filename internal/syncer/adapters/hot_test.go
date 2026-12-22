@@ -13,7 +13,7 @@ import (
 func TestHotRadarMultiDeviceSync(t *testing.T) {
 	ctx := context.Background()
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Hot: true}
+	mods := map[string]bool{store.SyncModHot: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newHotAdapter(devA.st))
@@ -93,7 +93,7 @@ func TestHotRadarMultiDeviceSync(t *testing.T) {
 func TestHotSourceConcurrentFields(t *testing.T) {
 	ctx := context.Background()
 	be := wbsyncer.NewMemoryBackend()
-	mods := store.SyncModules{Hot: true}
+	mods := map[string]bool{store.SyncModHot: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newHotAdapter(devA.st))

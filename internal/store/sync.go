@@ -94,215 +94,56 @@ var AllSyncModules = []string{
 	SyncModGitHub,
 }
 
-// SyncModules stores per-module manual enable switches.
-type SyncModules struct {
-	Notes       bool `json:"notes"`
-	Schedule    bool `json:"schedule"`
-	Projects    bool `json:"projects"`
-	RSS         bool `json:"rss"`
-	Market      bool `json:"market"`
-	Hosts       bool `json:"hosts"`
-	Proxyd      bool `json:"proxyd"`
-	Tailscale   bool `json:"tailscale"`
-	Frp         bool `json:"frp"`
-	Preferences bool `json:"preferences"`
-	Plugins     bool `json:"plugins"`
-	ModuleData  bool `json:"module_data"`
-	Warnings    bool `json:"warnings"`
-	Hot         bool `json:"hot"`
-	Practice    bool `json:"practice"`
-	Codelab     bool `json:"codelab"`
-	Devtools    bool `json:"devtools"`
-	Connectors  bool `json:"connectors"`
-	Collect     bool `json:"collect"`
-	Assets      bool `json:"assets"`
-	Books       bool `json:"books"`
-	GitHub      bool `json:"github"`
-}
+// SyncSettings is the kernel sync configuration: Modules is keyed by sync module ID and the proxyd
+// apply mode lives in ApplyModes[SyncModProxyd]. It is device-local (sealed in app_settings under
+// "sync", never synced).
+type SyncSettings = wbstore.SyncSettings
 
-// Enabled reports whether module id is selected by the user.
-func (m SyncModules) Enabled(id string) bool {
-	switch id {
-	case SyncModNotes:
-		return m.Notes
-	case SyncModSchedule:
-		return m.Schedule
-	case SyncModProjects:
-		return m.Projects
-	case SyncModRSS:
-		return m.RSS
-	case SyncModMarket:
-		return m.Market
-	case SyncModHosts:
-		return m.Hosts
-	case SyncModProxyd:
-		return m.Proxyd
-	case SyncModTailscale:
-		return m.Tailscale
-	case SyncModFrp:
-		return m.Frp
-	case SyncModPreferences:
-		return m.Preferences
-	case SyncModPlugins:
-		return m.Plugins
-	case SyncModModuleData:
-		return m.ModuleData
-	case SyncModWarnings:
-		return m.Warnings
-	case SyncModHot:
-		return m.Hot
-	case SyncModPractice:
-		return m.Practice
-	case SyncModCodelab:
-		return m.Codelab
-	case SyncModDevtools:
-		return m.Devtools
-	case SyncModConnectors:
-		return m.Connectors
-	case SyncModCollect:
-		return m.Collect
-	case SyncModAssets:
-		return m.Assets
-	case SyncModBooks:
-		return m.Books
-	case SyncModGitHub:
-		return m.GitHub
-	default:
-		return false
-	}
-}
-
-// EnabledList returns the ordered list of enabled module IDs.
-func (m SyncModules) EnabledList() []string {
-	var out []string
-	for _, id := range AllSyncModules {
-		if m.Enabled(id) {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-// SyncSettings holds independent R2/S3 sync & backup configuration (completely separate from notes.image_store).
-type SyncSettings struct {
-	Enabled         bool        `json:"enabled"`
-	DeviceID        string      `json:"device_id"`
-	DeviceName      string      `json:"device_name"`
-	Provider        string      `json:"provider"` // r2 | s3 | cos | oss | minio | custom
-	Endpoint        string      `json:"endpoint"`
-	Region          string      `json:"region"`
-	Bucket          string      `json:"bucket"`
-	Prefix          string      `json:"prefix"`
-	AccessKey       string      `json:"access_key"`
-	SecretKey       string      `json:"secret_key,omitempty"`
-	HasSecret       bool        `json:"has_secret"`
-	PathStyle       bool        `json:"path_style"`
-	Passphrase      string      `json:"passphrase,omitempty"`
-	HasPassphrase   bool        `json:"has_passphrase"`
-	KeyEpoch        int         `json:"key_epoch"`
-	IntervalMinutes int         `json:"interval_minutes"`
-	Modules         SyncModules `json:"modules"`
-	SyncCredentials bool        `json:"sync_credentials"`
-	ProxydApplyMode string      `json:"proxyd_apply_mode"` // preview | auto
-
-	// R2 space control & GC limits (defaults stay well inside R2 10 GB free tier).
-	QuotaMB            int  `json:"quota_mb"`
-	LogRetentionDays   int  `json:"log_retention_days"`
-	SnapshotDailyKeep  int  `json:"snapshot_daily_keep"`
-	SnapshotWeeklyKeep int  `json:"snapshot_weekly_keep"`
-	MaxDeviceBackups   int  `json:"max_device_backups"`
-	AutoBackupEnabled  bool `json:"auto_backup_enabled"`
-}
-
-// DefaultSyncSettings returns safe defaults with Cloudflare R2 preset and 512 MB quota cap.
+// DefaultSyncSettings returns the flagship defaults: Cloudflare R2 preset, "dashbord-sync" prefix,
+// 512 MB quota cap and the default-selected modules.
 func DefaultSyncSettings() SyncSettings {
 	host, _ := os.Hostname()
 	if strings.TrimSpace(host) == "" {
 		host = "Dashbord"
 	}
-	return SyncSettings{
-		Enabled:            false,
-		DeviceName:         host,
-		Provider:           "r2",
-		Region:             "auto",
-		Prefix:             "dashbord-sync",
-		PathStyle:          true,
-		IntervalMinutes:    5,
-		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true, ModuleData: true, Collect: true, Books: true},
-		SyncCredentials:    false,
-		ProxydApplyMode:    "preview",
-		QuotaMB:            512,
-		LogRetentionDays:   14,
-		SnapshotDailyKeep:  7,
-		SnapshotWeeklyKeep: 4,
-		MaxDeviceBackups:   5,
-		AutoBackupEnabled:  true,
+	d := wbstore.DefaultSyncSettings()
+	d.DeviceName = host
+	d.Prefix = "dashbord-sync"
+	d.Modules = map[string]bool{
+		SyncModNotes: true, SyncModSchedule: true, SyncModProjects: true, SyncModRSS: true, SyncModMarket: true,
+		SyncModPreferences: true, SyncModPlugins: true, SyncModModuleData: true, SyncModCollect: true, SyncModBooks: true,
 	}
+	return d
 }
 
-func (c SyncSettings) normalized() SyncSettings {
-	d := DefaultSyncSettings()
-	c.Provider = strings.TrimSpace(strings.ToLower(c.Provider))
-	switch c.Provider {
-	case "r2", "s3", "cos", "oss", "minio", "custom":
-	default:
-		c.Provider = d.Provider
+// legacySyncSettings carries the fields that only the pre-kernel flagship JSON had.
+type legacySyncSettings struct {
+	ProxydApplyMode string `json:"proxyd_apply_mode"`
+}
+
+// DecodeSyncSettings parses saved or posted settings JSON. The pre-kernel flagship shape stored the
+// proxyd apply mode as "proxyd_apply_mode"; it is folded into ApplyModes unless that already names
+// proxyd. The module set in raw replaces the defaults instead of merging with them.
+func DecodeSyncSettings(raw []byte, base SyncSettings) (SyncSettings, error) {
+	out := base.Clone()
+	out.Modules = nil
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return base, err
 	}
-	c.Endpoint = strings.TrimRight(strings.TrimSpace(c.Endpoint), "/")
-	c.Region = strings.TrimSpace(c.Region)
-	if c.Region == "" {
-		if c.Provider == "r2" {
-			c.Region = "auto"
-		} else {
-			c.Region = "us-east-1"
+	var legacy legacySyncSettings
+	_ = json.Unmarshal(raw, &legacy)
+	if legacy.ProxydApplyMode != "" {
+		if _, ok := out.ApplyModes[SyncModProxyd]; !ok {
+			if out.ApplyModes == nil {
+				out.ApplyModes = map[string]string{}
+			}
+			out.ApplyModes[SyncModProxyd] = legacy.ProxydApplyMode
 		}
 	}
-	c.Bucket = strings.TrimSpace(c.Bucket)
-	c.Prefix = strings.Trim(strings.TrimSpace(c.Prefix), "/")
-	if c.Prefix == "" {
-		c.Prefix = d.Prefix
+	if out.Modules == nil {
+		out.Modules = base.Clone().Modules
 	}
-	c.AccessKey = strings.TrimSpace(c.AccessKey)
-	c.DeviceName = strings.TrimSpace(c.DeviceName)
-	if c.DeviceName == "" {
-		c.DeviceName = d.DeviceName
-	}
-	if c.IntervalMinutes < 1 || c.IntervalMinutes > 1440 {
-		c.IntervalMinutes = d.IntervalMinutes
-	}
-	if c.ProxydApplyMode != "auto" {
-		c.ProxydApplyMode = "preview"
-	}
-	if c.QuotaMB < 128 {
-		c.QuotaMB = 128
-	}
-	if c.QuotaMB > 8192 {
-		c.QuotaMB = 8192
-	}
-	if c.LogRetentionDays < 1 || c.LogRetentionDays > 365 {
-		c.LogRetentionDays = d.LogRetentionDays
-	}
-	if c.SnapshotDailyKeep < 1 || c.SnapshotDailyKeep > 90 {
-		c.SnapshotDailyKeep = d.SnapshotDailyKeep
-	}
-	if c.SnapshotWeeklyKeep < 0 || c.SnapshotWeeklyKeep > 52 {
-		c.SnapshotWeeklyKeep = d.SnapshotWeeklyKeep
-	}
-	if c.MaxDeviceBackups < 1 || c.MaxDeviceBackups > 30 {
-		c.MaxDeviceBackups = d.MaxDeviceBackups
-	}
-	c.HasSecret = c.SecretKey != ""
-	c.HasPassphrase = c.Passphrase != ""
-	return c
-}
-
-// Redacted returns a copy safe to send to the web UI (no secret key or passphrase plaintext).
-func (c SyncSettings) Redacted() SyncSettings {
-	c.HasSecret = c.SecretKey != ""
-	c.HasPassphrase = c.Passphrase != ""
-	c.SecretKey = ""
-	c.Passphrase = ""
-	return c
+	return out, nil
 }
 
 // SyncState, SyncCursor, SyncOutboxItem, and SyncConflict are aliased from pkg/workbench/store
@@ -400,18 +241,25 @@ CREATE INDEX IF NOT EXISTS idx_sync_conflicts_open ON sync_conflicts(resolved, c
 
 // GetSyncSettings returns the independent sync configuration, initializing a stable device_id once.
 func (s *Store) GetSyncSettings() (SyncSettings, error) {
-	out := DefaultSyncSettings()
-	found, err := s.getEncryptedSetting(syncSettingsKey, &out)
+	def := DefaultSyncSettings()
+	var raw json.RawMessage
+	found, err := s.getEncryptedSetting(syncSettingsKey, &raw)
 	if err != nil {
-		return DefaultSyncSettings(), err
+		return def, err
 	}
-	if !found || strings.TrimSpace(out.DeviceID) == "" {
+	out := def
+	if found && len(raw) > 0 {
+		if out, err = DecodeSyncSettings(raw, def); err != nil {
+			return def, err
+		}
+	}
+	if strings.TrimSpace(out.DeviceID) == "" {
 		out.DeviceID = uuid.NewString()
-		out = out.normalized()
+		out = out.Normalized(def)
 		_ = s.saveEncryptedSetting(syncSettingsKey, out)
 		return out, nil
 	}
-	return out.normalized(), nil
+	return out.Normalized(def), nil
 }
 
 // SaveSyncSettings persists sync settings while preserving SecretKey and Passphrase if omitted.
@@ -432,7 +280,7 @@ func (s *Store) SaveSyncSettings(in SyncSettings) (SyncSettings, error) {
 	if in.KeyEpoch == 0 {
 		in.KeyEpoch = cur.KeyEpoch
 	}
-	in = in.normalized()
+	in = in.Normalized(DefaultSyncSettings())
 	if err := s.saveEncryptedSetting(syncSettingsKey, in); err != nil {
 		return SyncSettings{}, err
 	}
@@ -463,83 +311,12 @@ func ServerSyncSettings(cur SyncSettings, deviceName string) (SyncSettings, erro
 	if cur.Passphrase == "" {
 		return SyncSettings{}, errors.New("本机尚未设置同步口令")
 	}
-	out := cur
+	out := cur.Clone()
 	out.DeviceID = "" // the server keeps the ID it generated itself
 	out.DeviceName = deviceName
 	out.Enabled = true
-	out.Modules.Proxyd = false    // desktop proxy config must not land in the server's proxyd
-	out.Modules.Tailscale = false // node settings are per machine
+	out.Modules[SyncModProxyd] = false    // desktop proxy config must not land in the server's proxyd
+	out.Modules[SyncModTailscale] = false // node settings are per machine
 	out.HasSecret, out.HasPassphrase = false, false
 	return out, nil
-}
-
-// Kernel converts these settings to the kernel sync engine's shape: module switches become a
-// map keyed by module ID and the proxyd apply mode becomes ApplyModes["proxyd"].
-func (c SyncSettings) Kernel() wbstore.SyncSettings {
-	mods := map[string]bool{}
-	if raw, err := json.Marshal(c.Modules); err == nil {
-		_ = json.Unmarshal(raw, &mods)
-	}
-	return wbstore.SyncSettings{
-		Enabled:            c.Enabled,
-		DeviceID:           c.DeviceID,
-		DeviceName:         c.DeviceName,
-		Provider:           c.Provider,
-		Endpoint:           c.Endpoint,
-		Region:             c.Region,
-		Bucket:             c.Bucket,
-		Prefix:             c.Prefix,
-		AccessKey:          c.AccessKey,
-		SecretKey:          c.SecretKey,
-		HasSecret:          c.HasSecret,
-		PathStyle:          c.PathStyle,
-		Passphrase:         c.Passphrase,
-		HasPassphrase:      c.HasPassphrase,
-		KeyEpoch:           c.KeyEpoch,
-		IntervalMinutes:    c.IntervalMinutes,
-		Modules:            mods,
-		SyncCredentials:    c.SyncCredentials,
-		ApplyModes:         map[string]string{SyncModProxyd: c.ProxydApplyMode},
-		QuotaMB:            c.QuotaMB,
-		LogRetentionDays:   c.LogRetentionDays,
-		SnapshotDailyKeep:  c.SnapshotDailyKeep,
-		SnapshotWeeklyKeep: c.SnapshotWeeklyKeep,
-		MaxDeviceBackups:   c.MaxDeviceBackups,
-		AutoBackupEnabled:  c.AutoBackupEnabled,
-	}
-}
-
-// SyncSettingsFromKernel is the inverse of SyncSettings.Kernel (unknown module IDs are dropped).
-func SyncSettingsFromKernel(k wbstore.SyncSettings) SyncSettings {
-	var mods SyncModules
-	if raw, err := json.Marshal(k.Modules); err == nil {
-		_ = json.Unmarshal(raw, &mods)
-	}
-	return SyncSettings{
-		Enabled:            k.Enabled,
-		DeviceID:           k.DeviceID,
-		DeviceName:         k.DeviceName,
-		Provider:           k.Provider,
-		Endpoint:           k.Endpoint,
-		Region:             k.Region,
-		Bucket:             k.Bucket,
-		Prefix:             k.Prefix,
-		AccessKey:          k.AccessKey,
-		SecretKey:          k.SecretKey,
-		HasSecret:          k.HasSecret,
-		PathStyle:          k.PathStyle,
-		Passphrase:         k.Passphrase,
-		HasPassphrase:      k.HasPassphrase,
-		KeyEpoch:           k.KeyEpoch,
-		IntervalMinutes:    k.IntervalMinutes,
-		Modules:            mods,
-		SyncCredentials:    k.SyncCredentials,
-		ProxydApplyMode:    k.ApplyMode(SyncModProxyd),
-		QuotaMB:            k.QuotaMB,
-		LogRetentionDays:   k.LogRetentionDays,
-		SnapshotDailyKeep:  k.SnapshotDailyKeep,
-		SnapshotWeeklyKeep: k.SnapshotWeeklyKeep,
-		MaxDeviceBackups:   k.MaxDeviceBackups,
-		AutoBackupEnabled:  k.AutoBackupEnabled,
-	}
 }

@@ -24,7 +24,7 @@ func runSync(t *testing.T, devs ...*testDevice) {
 // New recurrence fields must not change the payload (and hash) of events and todos not using them,
 // or every device would re-upload everything after the upgrade.
 func TestScheduleDefaultsKeepOldPayload(t *testing.T) {
-	dev := newTestDevice(t, syncer.NewMemoryBackend(), "A", store.SyncModules{Schedule: true})
+	dev := newTestDevice(t, syncer.NewMemoryBackend(), "A", map[string]bool{store.SyncModSchedule: true})
 	at := time.Date(2030, 6, 3, 9, 0, 0, 0, time.UTC)
 	if _, err := dev.st.ScheduleStore().CreateScheduleEvent(modschedule.ScheduleEvent{Title: "e", StartAt: at, EndAt: at, Repeat: modschedule.RepeatWeekly}); err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestScheduleDefaultsKeepOldPayload(t *testing.T) {
 func TestSeriesEditsSyncAndMerge(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true}
+	mods := map[string]bool{store.SyncModSchedule: true}
 	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
 	at := time.Date(2030, 6, 3, 9, 0, 0, 0, time.UTC)
 	e, err := a.st.ScheduleStore().CreateScheduleEvent(modschedule.ScheduleEvent{Title: "站会", StartAt: at, EndAt: at.Add(time.Hour), Repeat: modschedule.RepeatWeekly, RepeatInterval: 2, RepeatDays: []int{1, 3}, RemindMinutes: -1})
@@ -135,7 +135,7 @@ func TestSeriesEditsSyncAndMerge(t *testing.T) {
 
 func TestScheduleSettingsSyncAsPreference(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true, Preferences: true}
+	mods := map[string]bool{store.SyncModSchedule: true, store.SyncModPreferences: true}
 	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
 	a.eng.Register(adapters.NewPreferencesAdapter(a.st))
 	b.eng.Register(adapters.NewPreferencesAdapter(b.st))
@@ -165,7 +165,7 @@ func TestScheduleSettingsSyncAsPreference(t *testing.T) {
 // Completing a "31st" todo on one device and undoing it on the other, plus a batch edit.
 func TestTodoCyclesSyncAcrossDevices(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Schedule: true}
+	mods := map[string]bool{store.SyncModSchedule: true}
 	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
 	now := time.Date(2031, 1, 31, 12, 0, 0, 0, time.UTC)
 	due := time.Date(2031, 1, 31, 0, 0, 0, 0, time.UTC)

@@ -17,7 +17,7 @@ func TestGitHubSync(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
 	mk := func(id string, be syncer.Backend) *testDevice {
-		d := newTestDevice(t, be, id, store.SyncModules{GitHub: true, Devtools: true})
+		d := newTestDevice(t, be, id, map[string]bool{store.SyncModGitHub: true, store.SyncModDevtools: true})
 		d.eng.Register(newGitHubAdapter(d.st))
 		d.eng.Register(newDevtoolsAdapter(d.st))
 		return d

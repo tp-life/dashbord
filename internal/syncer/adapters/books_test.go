@@ -25,7 +25,7 @@ func booksSyncAll(t *testing.T, devs ...*testDevice) {
 func TestBooksMultiDeviceSync(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Books: true}
+	mods := map[string]bool{store.SyncModBooks: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newBooksAdapter(devA.st))
@@ -189,7 +189,7 @@ func TestBooksMultiDeviceSync(t *testing.T) {
 // Annotations may arrive before their book (weak reference) and attach once it does.
 func TestBooksAnnotationBeforeBook(t *testing.T) {
 	ctx := context.Background()
-	devA := newTestDevice(t, syncer.NewMemoryBackend(), "A", store.SyncModules{Books: true})
+	devA := newTestDevice(t, syncer.NewMemoryBackend(), "A", map[string]bool{store.SyncModBooks: true})
 	sha := strings.Repeat("cd", 32)
 	b, _, err := devA.st.BooksStore().ImportBook(modbooks.Book{FileSHA256: sha, Format: "pdf", FileName: "paper.pdf"})
 	if err != nil {
@@ -208,7 +208,7 @@ func TestBooksAnnotationBeforeBook(t *testing.T) {
 			anns = append(anns, r)
 		}
 	}
-	devB := newTestDevice(t, syncer.NewMemoryBackend(), "B", store.SyncModules{Books: true})
+	devB := newTestDevice(t, syncer.NewMemoryBackend(), "B", map[string]bool{store.SyncModBooks: true})
 	ad := newBooksAdapter(devB.st)
 	for _, r := range append(anns, books...) {
 		if _, err := ad.ApplyRemote(ctx, r, nil, syncer.ApplyOpts{LocalDeviceID: "B"}); err != nil {

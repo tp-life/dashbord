@@ -13,7 +13,7 @@ import (
 
 func TestPreferencesSync_WeeklyReviewRoundtrip(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
 	devB := newPrefsTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
@@ -99,7 +99,7 @@ func TestPreferencesSync_WeeklyReviewRoundtrip(t *testing.T) {
 
 func TestNotesSync_WeeklyReviewDeterministicNoDuplicate(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(newNotesAdapter(devA.st))

@@ -15,7 +15,7 @@ import (
 	"dashbord/internal/syncer/adapters"
 )
 
-func newPrefsTestDevice(t *testing.T, be syncer.Backend, name string, mods store.SyncModules) *testDevice {
+func newPrefsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {
 	t.Helper()
 	d := newTestDevice(t, be, name, mods)
 	d.eng.Register(adapters.NewPreferencesAdapter(d.st))
@@ -24,7 +24,7 @@ func newPrefsTestDevice(t *testing.T, be syncer.Backend, name string, mods store
 
 func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
 	devB := newPrefsTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
@@ -212,7 +212,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 
 func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
 	devB := newPrefsTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -300,7 +300,7 @@ func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testi
 
 func TestPreferencesNotesImageStoreAssetSourceSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
 	devB := newPrefsTestDevice(t, be, "Mac-B", mods)
 	ctx := context.Background()
@@ -346,7 +346,7 @@ func TestPreferencesNotesImageStoreAssetSourceSync(t *testing.T) {
 
 func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true, Hosts: true, Projects: true}
+	mods := map[string]bool{store.SyncModPreferences: true, store.SyncModHosts: true, store.SyncModProjects: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	for _, d := range []*testDevice{devA, devB} {

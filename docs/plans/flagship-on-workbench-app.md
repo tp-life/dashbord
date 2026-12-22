@@ -211,6 +211,7 @@ flowchart TB
    - `WithAuthProvider`：接入内核 `apitokens`、桌面壳 `events-token`（`/api/auth/events-token` + loopback SSE bearer）及旗舰旧版 `panel_settings` 密码校验。
    - `WithAPIMiddleware`：接入 `CapGate` 能力门控。
    - `WithSyncSettingsStore`：过渡期兼容旗舰具名 `SyncSettings` JSON 形态；后续前端 `SyncSettingsPanel` 切为消费内核通用 `map[string]bool` 后可移除。
+     - ✅ 已收尾（2026-12-22）：旗舰 `store.SyncSettings` 改为内核 `wbstore.SyncSettings` 的类型别名（`Modules map[string]bool`、`ApplyModes`），删除 `SyncModules` 结构体与 `Kernel()`/`SyncSettingsFromKernel` 互转；`store.DecodeSyncSettings` 读取旧版 `proxyd_apply_mode` 并在下次保存时迁为 `apply_modes.proxyd`；前端 `SyncSettingsPanel` 改读写 `apply_modes`。设置仅本机保存、不参与同步，线上数据无影响；降级到旧二进制时 proxyd 应用方式回落为「预览确认」。
 
 ---
 

@@ -15,7 +15,7 @@ import (
 
 func newPluginsTestDevice(t *testing.T, be syncer.Backend, name string, creds bool) *testDevice {
 	t.Helper()
-	d := newTestDevice(t, be, name, store.SyncModules{Plugins: true, Preferences: true})
+	d := newTestDevice(t, be, name, map[string]bool{store.SyncModPlugins: true, store.SyncModPreferences: true})
 	d.eng.Register(adapters.NewPluginsAdapter(d.st))
 	d.eng.Register(adapters.NewPreferencesAdapter(d.st))
 	cfg, _ := d.st.GetSyncSettings()
@@ -247,7 +247,7 @@ func TestPluginsCrossModuleLayoutAndBackupRoundTrip(t *testing.T) {
 	syncAll(t, devA)
 
 	// B syncs only preferences (plugins sync off): the layout keeps the plugin block IDs.
-	devB := newTestDevice(t, be, "Mac-B", store.SyncModules{Preferences: true})
+	devB := newTestDevice(t, be, "Mac-B", map[string]bool{store.SyncModPreferences: true})
 	devB.eng.Register(adapters.NewPreferencesAdapter(devB.st))
 	devB.eng.Register(adapters.NewPluginsAdapter(devB.st))
 	syncAll(t, devB)

@@ -80,7 +80,7 @@ func (m *mockProxyd) ImportConfigYAML(_ context.Context, yamlText, digest string
 
 func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true, Preferences: true}
+	mods := map[string]bool{store.SyncModHosts: true, store.SyncModPreferences: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
@@ -172,7 +172,7 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 
 func TestProxydSubsetSyncPreviewApplyAndZeroPingPong(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Proxyd: true}
+	mods := map[string]bool{store.SyncModProxyd: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 
@@ -284,7 +284,7 @@ rules:
 
 	// Auto mode: A updates rules and B pulls in auto mode -> must preflight preview + import cleanly.
 	cfgB, _ := devB.st.GetSyncSettings()
-	cfgB.ProxydApplyMode = "auto"
+	cfgB.ApplyModes = map[string]string{store.SyncModProxyd: "auto"}
 	_, _ = devB.st.SaveSyncSettings(cfgB)
 	pxA.yamlText = strings.Replace(pxA.yamlText, "DOMAIN-SUFFIX,example.com,PROXY", "DOMAIN-SUFFIX,auto.example.com,PROXY", 1)
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -300,7 +300,7 @@ rules:
 
 func TestTailscalePortableSyncPreservesLocalCLI(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Tailscale: true}
+	mods := map[string]bool{store.SyncModTailscale: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(adapters.NewTailscaleAdapter(devA.st))
@@ -343,7 +343,7 @@ func TestTailscalePortableSyncPreservesLocalCLI(t *testing.T) {
 
 func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	allMods := store.SyncModules{Notes: true, Schedule: true, Market: true, Hosts: true}
+	allMods := map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true, store.SyncModMarket: true, store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", allMods)
 	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
 	cfgA, _ := devA.st.GetSyncSettings()
@@ -423,7 +423,7 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 
 func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true}
+	mods := map[string]bool{store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
@@ -543,7 +543,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 
 func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true}
+	mods := map[string]bool{store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	devA.eng.Register(adapters.NewHostsAdapter(devA.st))

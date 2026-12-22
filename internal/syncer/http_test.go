@@ -83,8 +83,8 @@ func (a *memAdapter) RestoreSnapshot(context.Context, []wbsyncer.ChangeRecord, w
 	return wbsyncer.RestoreResult{}, nil
 }
 
-// The settings UI keeps reading and writing the flagship's typed JSON (all module keys,
-// proxyd_apply_mode), and secrets never leave the server.
+// Settings travel in the kernel shape (module map, apply_modes); a legacy client's
+// "proxyd_apply_mode" is still accepted, and secrets never leave the server.
 func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
 	st, dir := openSyncTestStore(t)
 	eng := New(st, dir)
@@ -127,15 +127,15 @@ func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
 		}
 		var got store.SyncSettings
 		_ = json.Unmarshal(rec.Body.Bytes(), &got)
-		if !got.HasSecret || !got.HasPassphrase || got.ProxydApplyMode != "auto" || !got.Modules.Notes || !got.Modules.Proxyd || got.Modules.RSS {
+		if !got.HasSecret || !got.HasPassphrase || got.ApplyMode(store.SyncModProxyd) != "auto" || !got.Modules[store.SyncModNotes] || !got.Modules[store.SyncModProxyd] || got.Modules[store.SyncModRSS] {
 			t.Fatalf("unexpected settings JSON: %s", body)
 		}
-		if !strings.Contains(body, `"github":false`) || strings.Contains(body, "apply_modes") {
-			t.Fatalf("settings JSON lost its typed shape: %s", body)
+		if !strings.Contains(body, `"apply_modes":{"proxyd":"auto"}`) || strings.Contains(body, "proxyd_apply_mode") {
+			t.Fatalf("settings JSON is not in the kernel shape: %s", body)
 		}
 	}
 	saved, _ := st.GetSyncSettings()
-	if saved.SecretKey != "super-secret-r2-key" || saved.ProxydApplyMode != "auto" {
+	if saved.SecretKey != "super-secret-r2-key" || saved.ApplyMode(store.SyncModProxyd) != "auto" {
 		t.Fatalf("stored settings: %+v", saved)
 	}
 
@@ -167,7 +167,7 @@ func TestFlagshipNotices(t *testing.T) {
 		cfg.DeviceName = name
 		cfg.Endpoint, cfg.Bucket, cfg.AccessKey, cfg.SecretKey = "https://mock.r2.example", "priv", "ak", "sk"
 		cfg.Passphrase = "secret-pass-123"
-		cfg.Modules = store.SyncModules{Notes: true, Tailscale: true}
+		cfg.Modules = map[string]bool{store.SyncModNotes: true, store.SyncModTailscale: true}
 		if _, err := st.SaveSyncSettings(cfg); err != nil {
 			t.Fatal(err)
 		}

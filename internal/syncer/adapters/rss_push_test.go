@@ -33,7 +33,7 @@ func zeroSync(t *testing.T, d *testDevice, name string) {
 func TestRSSSync_PushFeeds(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Server-B", mods)
 	devA.eng.Register(newRSSAdapter(devA.st))

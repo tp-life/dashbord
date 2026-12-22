@@ -12,7 +12,7 @@ import (
 
 func newPracticeDevice(t *testing.T, id string, be syncer.Backend) *testDevice {
 	t.Helper()
-	dev := newTestDevice(t, be, id, store.SyncModules{Practice: true})
+	dev := newTestDevice(t, be, id, map[string]bool{store.SyncModPractice: true})
 	dev.eng.Register(newPracticeAdapter(dev.st))
 	return dev
 }

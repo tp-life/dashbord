@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -973,10 +974,13 @@ CREATE TABLE IF NOT EXISTS github_star_meta (
 			}
 		}
 	}
-	cfg := DefaultSyncSettings()
-	if found, err := s.getEncryptedSetting(syncSettingsKey, &cfg); err == nil && found && cfg.Modules.Devtools && !cfg.Modules.GitHub {
-		cfg.Modules.GitHub = true
-		return s.saveEncryptedSetting(syncSettingsKey, cfg)
+	var raw json.RawMessage
+	if found, err := s.getEncryptedSetting(syncSettingsKey, &raw); err == nil && found && len(raw) > 0 {
+		cfg, err := DecodeSyncSettings(raw, DefaultSyncSettings())
+		if err == nil && cfg.Modules[SyncModDevtools] && !cfg.Modules[SyncModGitHub] {
+			cfg.Modules[SyncModGitHub] = true
+			return s.saveEncryptedSetting(syncSettingsKey, cfg)
+		}
 	}
 	return nil
 }
