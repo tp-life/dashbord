@@ -296,10 +296,12 @@ async function main() {
     const pageOpts = await palette(p1, '番茄钟与白噪音')
     const opened = await p1.eval(`(()=>{const o=[...document.querySelectorAll('[aria-label=快捷搜索与跳转] [role=option]')].find(o=>o.textContent.includes('专注') && o.textContent.includes('番茄钟与白噪音')); if(!o) return false; o.click(); return true})()`)
     await sleep(1000)
-    // The URL is not checked: a plugin page only rewrites the hash when it already names that page
-    // (kernel PluginHost), so a palette/rail switch leaves "#home" — tracked as a kernel follow-up.
     const shown = await p1.eval(`[...document.querySelectorAll('[data-plugin-host]')].some(h=>h.checkVisibility() && /pp-clock|累计番茄/.test(h.shadowRoot?.innerHTML||''))`)
     check('§6.4', '⌘K offers the plugin page and opens it', opened === true && shown === true, { pageOpts, opened, shown })
+    // The shell switches modules without touching the URL: the page claims it (kernel v0.3.1), with
+    // its live sub-view, so a reload comes back here instead of "#home".
+    const claimed = await p1.eval('location.hash')
+    check('§6.4', 'opening a plugin page from ⌘K writes its URL (keeps the live tab)', claimed === `#${PLUGIN}/focus`, claimed)
     await p1.key('Escape', 400)
 
     // §2.2 settings_schema form + §6.2 registerSettings + §3.3 allow_local_network, via 扩展中心
