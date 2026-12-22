@@ -143,6 +143,10 @@ export default defineConfig({
   resolve: {
     dedupe: ["react", "react-dom", "lucide-react"],
     alias: [
+      // @workbench/shell imports the kernel's Tailwind entry (@workbench/ui/styles.css). src/index.css is a superset of it
+      // (same tokens plus flagship styles) and scans every module: a second Tailwind build appended after it re-emits
+      // plain utilities such as `.hidden` after our responsive / container-query variants and silently overrides them.
+      { find: /^@workbench\/ui\/styles\.css$/, replacement: resolve(__dirname, "src/kernel-styles-stub.css") },
       { find: /^@workbench-modules\/schedule\/(.+)$/, replacement: resolve(__dirname, "../modules/schedule/web/src/$1") },
       { find: "@workbench-modules/schedule", replacement: resolve(__dirname, "../modules/schedule/web/src/index.tsx") },
       { find: /^@workbench-modules\/notes\/(.+)$/, replacement: resolve(__dirname, "../modules/notes/web/src/$1") },
