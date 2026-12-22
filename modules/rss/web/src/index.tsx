@@ -1,12 +1,10 @@
 import React from 'react'
 import { BookOpen } from 'lucide-react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindRSSContext } from './runtime'
+import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { HighlightsReviewWidget } from './HighlightsWidget'
 import { BooksReadingWidget } from './books/Widgets'
 
-export { configureRSSRuntime, bindRSSContext, dispatchRSSLiveEvent } from './runtime'
-export type { RSSHostRuntime } from './runtime'
+export { configureRSSIntegrations, type RSSIntegrations } from './runtime'
 export { RSSModule } from './RSSModule'
 export { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar } from './Companion'
 export { PushFeedAccess } from './PushFeed'
@@ -32,14 +30,8 @@ export const rssWorkbenchModule: WorkbenchModuleUI = {
     },
   ],
   HomeWidgets: {
-    'highlights-review': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindRSSContext(ctx)
-      return <HighlightsReviewWidget active={true} />
-    },
-    'books-reading': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindRSSContext(ctx)
-      return <BooksReadingWidget active={true} />
-    },
+    'highlights-review': () => <HighlightsReviewWidget active={true} />,
+    'books-reading': () => <BooksReadingWidget active={true} />,
   },
 }
 

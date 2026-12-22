@@ -1,5 +1,6 @@
 import { configureShellComponents } from '@workbench/shell'
 import { SlotActionBar, SlotCardHost } from '../components/SlotHost'
+import { PathPickButton } from '../ui/PathPickButton'
 import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
 
 /*
@@ -8,4 +9,4 @@ import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
  * chrome (portals into the rail / module panel / topbar). Imported by main.tsx right after
  * hostConfig; they become kernel components in C5.
  */
-configureShellComponents({ ShellLayout, SidebarNav, ModuleFooterSettings, SlotActionBar, SlotCardHost })
+configureShellComponents({ ShellLayout, SidebarNav, ModuleFooterSettings, SlotActionBar, SlotCardHost, PathPickButton })

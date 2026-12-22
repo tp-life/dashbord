@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react'
 import { ShellLayout, SidebarNav, type NavItem } from './runtime'
-import { LOCATION_EVENT, writeHash } from './runtime'
+import { locationEvent, writeHash } from './runtime'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Dialog, Field } from './runtime'
@@ -711,10 +711,10 @@ export function CollectModule({ active }: { active: boolean }) {
     }
     onHash()
     window.addEventListener('hashchange', onHash)
-    window.addEventListener(LOCATION_EVENT, onHash)
+    window.addEventListener(locationEvent(), onHash)
     return () => {
       window.removeEventListener('hashchange', onHash)
-      window.removeEventListener(LOCATION_EVENT, onHash)
+      window.removeEventListener(locationEvent(), onHash)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

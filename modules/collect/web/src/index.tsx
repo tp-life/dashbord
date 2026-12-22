@@ -1,11 +1,9 @@
 import React from 'react'
 import { Bookmark } from 'lucide-react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindCollectContext } from './runtime'
+import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { CollectRecentWidget, CollectReviewWidget } from './Widgets'
 
-export { configureCollectRuntime, bindCollectContext, dispatchCollectLiveEvent } from './runtime'
-export type { CollectHostRuntime } from './runtime'
+export { configureCollectIntegrations, type CollectIntegrations } from './runtime'
 export { CollectModule } from './CollectModule'
 export { CollectHost } from './Host'
 export { CollectButton, TrackCollectButton } from './Button'
@@ -30,14 +28,8 @@ export const collectWorkbenchModule: WorkbenchModuleUI = {
     },
   ],
   HomeWidgets: {
-    'collect-recent': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindCollectContext(ctx)
-      return <CollectRecentWidget active={true} />
-    },
-    'collect-review': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindCollectContext(ctx)
-      return <CollectReviewWidget active={true} />
-    },
+    'collect-recent': () => <CollectRecentWidget active={true} />,
+    'collect-review': () => <CollectReviewWidget active={true} />,
   },
 }
 

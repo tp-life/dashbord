@@ -40,7 +40,7 @@ import { formatBytes } from './runtime'
 import { ShellLayout } from './runtime'
 import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
-import { LOCATION_EVENT } from './runtime'
+import { locationEvent } from './runtime'
 import { useAudioPlayer } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
 import { Dialog, Field } from './runtime'
@@ -514,10 +514,11 @@ export function AssetsModule({ active }: { active: boolean }) {
       }
     }
     applyHash()
-    window.addEventListener(LOCATION_EVENT, applyHash)
+    const locEv = locationEvent()
+    window.addEventListener(locEv, applyHash)
     window.addEventListener('hashchange', applyHash)
     return () => {
-      window.removeEventListener(LOCATION_EVENT, applyHash)
+      window.removeEventListener(locEv, applyHash)
       window.removeEventListener('hashchange', applyHash)
     }
   }, [])

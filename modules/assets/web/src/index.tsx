@@ -1,11 +1,8 @@
 import React from 'react'
 import { Image } from 'lucide-react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindAssetsContext } from './runtime'
+import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { AssetsOverviewWidget, AssetsRecentWidget } from './Widgets'
 
-export { configureAssetsRuntime, bindAssetsContext, dispatchAssetsLiveEvent } from './runtime'
-export type { AssetsHostRuntime } from './runtime'
 export { AssetsModule } from './AssetsModule'
 export { AssetPickerModal } from './AssetPickerModal'
 export { ProjectAssetsCard } from './ProjectAssetsCard'
@@ -28,14 +25,8 @@ export const assetsWorkbenchModule: WorkbenchModuleUI = {
     },
   ],
   HomeWidgets: {
-    'assets-recent': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindAssetsContext(ctx)
-      return <AssetsRecentWidget active={true} />
-    },
-    'assets-overview': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindAssetsContext(ctx)
-      return <AssetsOverviewWidget active={true} />
-    },
+    'assets-recent': () => <AssetsRecentWidget active={true} />,
+    'assets-overview': () => <AssetsOverviewWidget active={true} />,
   },
 }
 

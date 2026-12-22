@@ -1,11 +1,8 @@
 import React from 'react'
 import { Flame } from 'lucide-react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindHotContext } from './runtime'
+import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { HotRisingWidget } from './HotModule'
 
-export { configureHotRuntime, bindHotContext, dispatchHotLiveEvent } from './runtime'
-export type { HotHostRuntime } from './runtime'
 export { configureHotIntegrations, getHotIntegrations } from './integrations'
 export type { HotHostIntegrations } from './integrations'
 export { HotModule, HotRisingWidget } from './HotModule'
@@ -28,10 +25,7 @@ export const hotWorkbenchModule: WorkbenchModuleUI = {
     },
   ],
   HomeWidgets: {
-    'hot-rising': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindHotContext(ctx)
-      return <HotRisingWidget active={true} />
-    },
+    'hot-rising': () => <HotRisingWidget active={true} />,
   },
 }
 
