@@ -1,6 +1,7 @@
 @import "tailwindcss";
-@source "../../packages/ui/src";
-@source "../../packages/shell/src";
+/* The kernel UI kit and shell (incl. the plugin runtime) ship as packages: generate their classes too. */
+@source "../node_modules/@workbench/ui/dist/**/*.js";
+@source "../node_modules/@workbench/shell/dist/**/*.js";
 @source "../../modules/schedule/web/src";
 @source "../../modules/notes/web/src";
 @source "../../modules/projects/web/src";

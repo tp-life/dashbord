@@ -4,8 +4,8 @@ import { api } from '../api'
 import { startPolling } from '../hooks/usePolling'
 import { useShell } from '../shell/context'
 import { Switch } from '../ui/forms'
-import { refreshConnectors } from '../plugins/store'
-import type { DynamicConnectorInfo } from '../plugins/types'
+import { refreshConnectors } from '@workbench/shell'
+import type { DynamicConnectorInfo } from '@workbench/shell'
 
 /*
  * One-click install of an external connector's program: only the declarative

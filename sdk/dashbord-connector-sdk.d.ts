@@ -1,6 +1,6 @@
 /*
  * Dashbord connector SDK — type declarations for the UI of dynamic external connectors.
- * Generated from web/src/plugins/types.ts by scripts/gen-plugin-sdk.sh; do not edit by hand.
+ * Generated from @workbench/shell src/plugins/types.ts by scripts/gen-plugin-sdk.sh; do not edit by hand.
  *
  * Usage (TypeScript or JSDoc):
  *   import type { DashbordConnectorContext } from './dashbord-connector-sdk'

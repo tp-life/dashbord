@@ -13,8 +13,8 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react'
-import { ensurePluginActivated } from '../plugins/runtime'
-import { usePlugins } from '../plugins/store'
+import { ensurePluginActivated } from '@workbench/shell'
+import { usePlugins } from '@workbench/shell'
 import { shellBroker, useBrokerTopology } from '../shell/broker'
 import { useShell } from '../shell/context'
 

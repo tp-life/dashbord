@@ -148,7 +148,7 @@ install-launchd: build
 uninstall-launchd:
 	./scripts/uninstall_launchd.sh
 
-# Frontend plugin SDK type declarations (sdk/dashbord-plugin-sdk.d.ts) from web/src/plugins/types.ts.
+# Frontend plugin SDK type declarations (sdk/dashbord-plugin-sdk.d.ts) from the kernel @workbench/shell src/plugins/types.ts (WORKBENCH_DIR, default ../workbench).
 plugin-sdk:
 	scripts/gen-plugin-sdk.sh
 

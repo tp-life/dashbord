@@ -5,9 +5,9 @@ import { useShell } from '../shell/context'
 import { Pill, Tag, type Tone } from '../ui/kit'
 import { Switch } from '../ui/forms'
 import { copyText } from '../ui/clipboard'
-import { putConnector, refreshConnectors, usePlugins } from '../plugins/store'
+import { putConnector, refreshConnectors, usePlugins } from '@workbench/shell'
 import { InstallConfirm, InstallJobLog, useConnectorInstall } from './ConnectorInstaller'
-import type { ConnectorInstallHints, ConnectorInstallMethod, ConnectorServiceRefInfo, ConnectorServiceSpec, DynamicConnectorInfo } from '../plugins/types'
+import type { ConnectorInstallHints, ConnectorInstallMethod, ConnectorServiceRefInfo, ConnectorServiceSpec, DynamicConnectorInfo } from '@workbench/shell'
 
 /*
  * 扩展中心 · 外部连接器（动态）.

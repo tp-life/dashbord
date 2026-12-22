@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Bookmark, FileText, Loader2, NotebookPen, Puzzle, Sparkles } from 'lucide-react'
-import { PluginMount } from '../plugins/PluginMount'
-import { usePlugins } from '../plugins/store'
+import { PluginMount } from '@workbench/shell'
+import { usePlugins } from '@workbench/shell'
 import { useShell } from '../shell/context'
 import { useSlotActions, useSlotCards } from '../shell/broker'
 

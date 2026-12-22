@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
-import type { MountFn } from '../plugins/store'
-import type { PluginInfo } from '../plugins/types'
+import type { MountFn } from '@workbench/shell'
+import type { PluginInfo } from '@workbench/shell'
 import type { NotifyOptions } from './context'
 import type { UiLink } from './live'
 

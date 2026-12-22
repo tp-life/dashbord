@@ -29,9 +29,12 @@ for (const s of sections) if (!covered(s)) problems.push(`plan §${s} has no req
 for (const s of bySection.keys()) if (!sections.includes(s)) problems.push(`coverage map names §${s}, which is not a plan section`)
 
 // 2. Every requirement has at least one executable check; files exist.
+// "workbench/..." files live in the kernel checkout (WORKBENCH_DIR, default a sibling ../workbench clone).
+const filePath = (f) =>
+  f.startsWith('workbench/') ? join(process.env.WORKBENCH_DIR || join(root, '..', 'workbench'), f.slice('workbench/'.length)) : join(root, f)
 for (const r of cov.requirements) {
   if (!(r.go?.length || r.e2e?.length)) problems.push(`§${r.section} "${r.req}" has no Go test or e2e check`)
-  for (const f of r.files || []) if (!existsSync(join(root, f))) problems.push(`§${r.section} missing file ${f}`)
+  for (const f of r.files || []) if (!existsSync(filePath(f))) problems.push(`§${r.section} missing file ${f}`)
 }
 
 // 3. Go tests: exist in their package, then run once per package.

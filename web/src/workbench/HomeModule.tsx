@@ -37,9 +37,9 @@ import { WIDGET_MODULES } from './HomeWidgets'
 import { CriticalWarningsBanner } from '@workbench-modules/warnings/WarningsUI'
 import { allStepsDone, GETTING_STARTED_BLOCK, GettingStartedWidget, useOnboarding } from './GettingStarted'
 import { buildCanonicalHomeOrder, getRegisteredHomeBlocks, normalizeColumnSpan, type ColumnSpan } from './homeRegistry'
-import { extKey, usePlugins } from '../plugins/store'
-import { PluginWidget } from '../plugins/PluginWidget'
-import { pluginIcon } from '../plugins/icons'
+import { extKey, usePlugins } from '@workbench/shell'
+import { PluginWidget } from '@workbench/shell'
+import { pluginIcon } from '@workbench/shell'
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',

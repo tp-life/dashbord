@@ -13,7 +13,7 @@
     { "section": "2.2", "req": "SemVer versions and host_permissions patterns (http/https only)", "go": ["workbench/extensions/plugins/TestHostPatternsAndSemver"] },
     { "section": "2.2", "req": "min_host_version blocks release builds, only warns on dev builds", "go": ["workbench/extensions/plugins/TestMinHostVersion"] },
     { "section": "2.2", "req": "settings_schema rendered by the host and persisted; secret fields sealed", "go": ["workbench/extensions/plugins/TestDevLinkAndSettings"], "e2e": ["settings_schema renders a number field with its default", "saving the form persists the value"] },
-    { "section": "2.2", "req": "shadow_dom (default true; false = light DOM + <link data-plugin-id>)", "e2e": ["page mounted in an open ShadowRoot with host tokens"], "files": ["web/src/plugins/PluginMount.tsx"] },
+    { "section": "2.2", "req": "shadow_dom (default true; false = light DOM + <link data-plugin-id>)", "e2e": ["page mounted in an open ShadowRoot with host tokens"], "files": ["workbench/packages/shell/src/plugins/PluginMount.tsx"] },
 
     { "section": "3.1", "req": "GitHub install: release .zip asset first, Token + proxy, records repo/ref/release_tag", "go": ["workbench/extensions/plugins/TestGitHubInstallPrefersReleaseAsset"] },
     { "section": "3.1", "req": "GitHub install falls back to the tag / default-branch zipball and finds manifest.json", "go": ["workbench/extensions/plugins/TestGitHubZipballFallback"] },
@@ -43,8 +43,8 @@
     { "section": "5.2", "req": "ai/complete through the configured AI service, ai:invoke required, keys never exposed", "go": ["workbench/extensions/plugins/TestHostAIComplete"] },
     { "section": "5.2", "req": "Workspace Merge keeps plugin:<id>:<widget> blocks and plugin:<id> rail entries", "go": ["workbench/workspace/TestMergeKeepsUnknownPluginBlocks", "internal/syncer/adapters/TestPluginsCrossModuleLayoutAndBackupRoundTrip"] },
 
-    { "section": "6.1", "req": "Parallel activation with error isolation, cleanup on disable (incl. light-DOM <link>)", "e2e": ["disable on B unmounts the open page on A", "no console errors or uncaught exceptions"], "files": ["web/src/plugins/runtime.ts"] },
-    { "section": "6.2", "req": "DashbordPluginContext API, published as sdk/dashbord-plugin-sdk.d.ts", "files": ["web/src/plugins/types.ts", "sdk/dashbord-plugin-sdk.d.ts"], "e2e": ["⌘K command runs inside the plugin (timer starts)"] },
+    { "section": "6.1", "req": "Parallel activation with error isolation, cleanup on disable (incl. light-DOM <link>)", "e2e": ["disable on B unmounts the open page on A", "no console errors or uncaught exceptions"], "files": ["workbench/packages/shell/src/plugins/runtime.ts"] },
+    { "section": "6.2", "req": "DashbordPluginContext API, published as sdk/dashbord-plugin-sdk.d.ts", "files": ["workbench/packages/shell/src/plugins/types.ts", "sdk/dashbord-plugin-sdk.d.ts"], "e2e": ["⌘K command runs inside the plugin (timer starts)"] },
     { "section": "6.2", "req": "registerSettings custom section in the extension center", "e2e": ["registerSettings section renders in the extension center", "custom settings button acts through ctx.storage"] },
     { "section": "6.2", "req": "registerRightDock data {width, collapsed} kept live without remounting", "e2e": ["collapse: collapsed=true live, same mount, --right-dock-w 44", "reopen: collapsed=false, same mount"] },
     { "section": "6.2", "req": "storage.onChange from other writers and from sync (source=sync)", "e2e": ["storage.onChange refreshes an open page (0 → 1)", "device B open page updates live from sync (storage.onChange source=sync)"] },

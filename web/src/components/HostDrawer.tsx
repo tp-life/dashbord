@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
-import { PluginMount } from '../plugins/PluginMount'
+import { PluginMount } from '@workbench/shell'
 import type { HostDrawerState } from '../shell/hostUI'
 import { useLatest, usePresence } from '../shell/motion'
 import { useFocusTrap } from '../ui/modal'

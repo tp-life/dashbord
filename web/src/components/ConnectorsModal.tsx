@@ -14,7 +14,9 @@ import {
   useConnectorStates,
 } from './ConnectorRuntime'
 import { ModalShell } from '../ui/modal'
-import { refreshConnectors, usePlugins } from '../plugins/store'
+// The kernel's lazy PluginsPanel is its own chunk. (A dynamic import() of '@workbench/shell' itself would
+// keep the whole package namespace in the main bundle.)
+import { PluginsPanelLazy as PluginsPanel, refreshConnectors, usePlugins } from '@workbench/shell'
 import { AddConnectorWizard, DynamicConnectorDetail, DynamicConnectorListItem } from './DynamicConnectors'
 
 export interface ConnectorField {
@@ -94,7 +96,6 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void
 }
 
-const PluginsPanel = lazy(() => import('../plugins/PluginsPanel').then((m) => ({ default: m.PluginsPanel })))
 const CapabilityBusPanel = lazy(() => import('./CapabilityBusPanel').then((m) => ({ default: m.CapabilityBusPanel })))
 
 /**

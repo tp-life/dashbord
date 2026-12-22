@@ -46,8 +46,8 @@ import { APITokensPanel } from './settings/APITokensPanel'
 import { ModuleDataExplorer } from './settings/ModuleDataExplorer'
 import { ExtensionSettingsPane } from './settings/ExtensionSettingsPane'
 import { MODULE_SETTINGS_BY_ID } from './settings/modulePanes'
-import { pluginIcon } from '../plugins/icons'
-import { isConnector, usePlugins } from '../plugins/store'
+import { pluginIcon } from '@workbench/shell'
+import { isConnector, usePlugins } from '@workbench/shell'
 import { useFocusTrap } from '../ui/modal'
 
 interface Props {

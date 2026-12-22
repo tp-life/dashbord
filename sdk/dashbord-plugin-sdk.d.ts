@@ -1,6 +1,6 @@
 /*
  * Dashbord plugin SDK — type declarations for frontend plugins.
- * Generated from web/src/plugins/types.ts by scripts/gen-plugin-sdk.sh; do not edit by hand.
+ * Generated from @workbench/shell src/plugins/types.ts by scripts/gen-plugin-sdk.sh; do not edit by hand.
  *
  * Usage (TypeScript or JSDoc):
  *   import type { DashbordPluginContext } from './dashbord-plugin-sdk'

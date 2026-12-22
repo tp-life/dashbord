@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { useLiveEvent } from './live'
 import { isPluginModule } from './hash'
-import { getPluginsState } from '../plugins/store'
+import { getPluginsState } from '@workbench/shell'
 
 /*
  * Plugin pages are saved as "plugin:<id>" (the backend workspace keeps such IDs even when the plugin is

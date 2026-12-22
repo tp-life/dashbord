@@ -5,11 +5,11 @@ import { Loader2, Puzzle, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { openLink } from '../live'
 import { Floating } from '@workbench-modules/notes/rich'
 import type { SlashItem } from '@workbench-modules/notes/slash'
-import { PluginMount } from '../../plugins/PluginMount'
-import { getPluginsState, usePlugins } from '../../plugins/store'
-import { addSnapshotRefresher } from '../../plugins/snapshots'
-import { decodeSnapshot, encodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
-import type { NoteRefHandler, NoteRefItem, NoteSnapshotPayload, PluginInfo } from '../../plugins/types'
+import { PluginMount } from '@workbench/shell'
+import { getPluginsState, usePlugins } from '@workbench/shell'
+import { addSnapshotRefresher } from '@workbench/shell'
+import { decodeSnapshot, encodeSnapshot, SnapshotCard } from '@workbench/shell'
+import type { NoteRefHandler, NoteRefItem, NoteSnapshotPayload, PluginInfo } from '@workbench/shell'
 
 /*
  * Plugin references in notes (docs/plans/Dashbord 插件系统架构设计方案.md §6.6):

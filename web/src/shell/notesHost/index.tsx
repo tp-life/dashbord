@@ -26,8 +26,8 @@ import { PaneSaveBar } from '../../components/settings/PaneSaveBar'
 import { assetsApi } from '@workbench-modules/assets/api'
 import { collectApi, openCollectItem } from '@workbench-modules/collect/api'
 import { warningsApi } from '@workbench-modules/warnings/api'
-import { decodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
-import { refreshPluginSnapshots } from '../../plugins/snapshots'
+import { decodeSnapshot, SnapshotCard } from '@workbench/shell'
+import { refreshPluginSnapshots } from '@workbench/shell'
 
 let installed = false
 
