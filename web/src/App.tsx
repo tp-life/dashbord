@@ -13,7 +13,7 @@ import { AudioFloatingDock } from './components/AudioDock'
 import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
-import { HostUIProvider, hostUI, setCommandSearch, setCommands, useCommandRegistry, useHostNotify } from '@workbench/shell'
+import { HostUIProvider, ShellChromeProvider, hostUI, setCommandSearch, setCommands, useCommandRegistry, useHostNotify } from '@workbench/shell'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import './shell/warningsHost'
 import './shell/localsvcHost'
@@ -779,6 +779,7 @@ function PanelApp() {
 
   return (
     <ShellContext.Provider value={shell}>
+      <ShellChromeProvider value={shell}>
       <AudioPlayerProvider activeModule={module} articleModule="rss">
       <VideoPlayerProvider commandModule="rss">
       <LiveProvider onAuthLost={refreshAuth}>
@@ -862,6 +863,7 @@ function PanelApp() {
       </LiveProvider>
       </VideoPlayerProvider>
       </AudioPlayerProvider>
+      </ShellChromeProvider>
     </ShellContext.Provider>
   )
 }

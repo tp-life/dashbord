@@ -3,8 +3,6 @@ import { CalendarDays } from 'lucide-react'
 import type { CommandSpec, WorkbenchLiveEvent, WorkbenchModuleContext } from '@workbench/sdk'
 import {
   bindScheduleContext,
-  configureScheduleLayout,
-  dispatchScheduleLiveEvent,
   ScheduleEnvProvider,
   setSchedulePushAdapter,
 } from '@workbench-modules/schedule/runtime'
@@ -13,14 +11,7 @@ import { disablePush, enablePush, pushStatus, pushSupport, testPush } from './pu
 import { shellBroker, type FrontendActionContribution } from './broker'
 import { useShell, type PanelSettingsTab } from './context'
 import { hostConfirm, hostOpenReactDrawer } from './hostUI'
-import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
-import { OPEN_REF_EVENT, openLink, useLive, useLiveEvent } from './live'
-
-const SCHEDULE_OPEN_REF_EVENT = 'workbench:schedule:open-ref'
-
-// The flagship shell portals module nav/footer/page into its own slots; without these the schedule
-// page falls back to the generic ModuleSidebarLayout, which renders off-screen here (blank page).
-configureScheduleLayout({ ShellLayout, SidebarNav, ModuleFooterSettings })
+import { openLink, useLiveEvent } from './live'
 
 /**
  * Bridges Dashbord's native shell (`useShell`, `useLive`, `shellBroker`, Web Push, and hash routing)
@@ -29,7 +20,6 @@ configureScheduleLayout({ ShellLayout, SidebarNav, ModuleFooterSettings })
  */
 export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
   const shell = useShell()
-  const live = useLive()
   const liveSubsRef = useRef<Set<(ev: WorkbenchLiveEvent) => void>>(new Set())
   const dynamicCmdsRef = useRef<Map<symbol, CommandSpec[]>>(new Map())
 
@@ -45,19 +35,7 @@ export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
     return () => setSchedulePushAdapter(null)
   }, [])
 
-  // Forward Dashbord's `dashbord:open-ref` events targeting `schedule` to the standalone module event bus.
-  useEffect(() => {
-    const onRef = (e: Event) => {
-      const detail = (e as CustomEvent<{ module?: string; tab?: string; ref?: string }>).detail
-      if (detail?.module === 'schedule') {
-        window.dispatchEvent(new CustomEvent(SCHEDULE_OPEN_REF_EVENT, { detail }))
-      }
-    }
-    window.addEventListener(OPEN_REF_EVENT, onRef)
-    return () => window.removeEventListener(OPEN_REF_EVENT, onRef)
-  }, [])
-
-  // Forward Dashbord's SSE stream to both `ctx.events` subscribers and schedule's global live listeners.
+  // Forward Dashbord's SSE stream to `ctx.events` subscribers (the module's own hooks read the shell's live layer).
   useLiveEvent((msg) => {
     const ev: WorkbenchLiveEvent = {
       type: msg.type,
@@ -76,26 +54,15 @@ export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
         // isolate subscriber errors
       }
     })
-    dispatchScheduleLiveEvent({
-      ...ev,
-      activity: msg.activity
-        ? {
-            seq: msg.activity.seq,
-            type: msg.activity.type,
-            title: msg.activity.title,
-            detail: msg.activity.detail,
-            link: msg.activity.link,
-          }
-        : undefined,
-    })
   })
 
   const ctx = useMemo<WorkbenchModuleContext>(() => {
     const flushCommands = () => {
       const all: CommandSpec[] = []
       dynamicCmdsRef.current.forEach((items) => all.push(...items))
+      // ctx.commands of the schedule ctx (the module's own palette commands use the 'schedule' group).
       shell.registerCommands(
-        'schedule',
+        'schedule:ctx',
         all.map((c) => ({
           id: c.id,
           category: '日程',
@@ -314,19 +281,8 @@ export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
 
   bindScheduleContext(ctx)
 
-  const overrides = useMemo(
-    () => ({
-      closeSidebar: shell.closeSidebar,
-      openPanelSettings: (section?: string) => shell.openPanelSettings(section as PanelSettingsTab | undefined),
-      setCenterOpen: live.setCenterOpen,
-      mobileLayout: shell.mobileLayout,
-      skipEventForwarding: true,
-    }),
-    [live.setCenterOpen, shell.closeSidebar, shell.mobileLayout, shell.openPanelSettings],
-  )
-
   return (
-    <ScheduleEnvProvider ctx={ctx} overrides={overrides}>
+    <ScheduleEnvProvider ctx={ctx}>
       {children}
     </ScheduleEnvProvider>
   )

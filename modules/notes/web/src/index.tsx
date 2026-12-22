@@ -1,10 +1,7 @@
 import React from 'react'
 import { FileText } from 'lucide-react'
 import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindNotesContext } from './runtime'
 
-export { configureNotesRuntime, bindNotesContext, dispatchNotesLiveEvent } from './runtime'
-export type { NotesHostRuntime } from './runtime'
 export { configureNotesIntegrations, getNotesIntegrations } from './integrations'
 export type { NotesHostIntegrations, ArticleRefMode, PluginRefPick, HostAssetSource } from './integrations'
 export { NotesModule } from './NotesModule'
@@ -29,7 +26,6 @@ export const notesWorkbenchModule: WorkbenchModuleUI = {
   ],
   HomeWidgets: {
     notes: ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindNotesContext(ctx)
       return (
         <div
           className="ui-card"

@@ -1,3 +1,4 @@
+import { Widget } from '@workbench/ui'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, CalendarDays, CheckCircle2, CheckSquare, Circle, FileText, Flag, Flame, GitFork, ListChecks, NotebookPen, Pin, RefreshCw, Rss, Square, Star } from 'lucide-react'
 import { api } from '../api'
@@ -36,56 +37,8 @@ const PromoteTodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDia
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
 export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp'])
 
-export function Widget({
-  title,
-  icon: Icon,
-  iconTone = 'text-muted bg-surface border-hairline-soft',
-  href,
-  external,
-  linkLabel = '全部',
-  meta,
-  actions,
-  children,
-}: {
-  title: string
-  icon: any
-  iconTone?: string
-  href?: string
-  external?: boolean
-  linkLabel?: string
-  meta?: ReactNode
-  actions?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <section className="ui-card @container flex h-full min-w-0 flex-col overflow-hidden">
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-surface/50 px-4 py-1.5">
-        <h3 className="flex min-w-0 items-center gap-2 text-[13px]">
-          <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${iconTone}`}>
-            <Icon className="h-3.5 w-3.5" strokeWidth={1.9} />
-          </span>
-          <span className="truncate">{title}</span>
-          {meta}
-        </h3>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {actions}
-          {href && (
-            <a
-              href={href}
-              target={external ? '_blank' : undefined}
-              rel={external ? 'noopener noreferrer' : undefined}
-              className="group inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[12px] text-muted hover:bg-surface-strong/75 hover:text-ink"
-            >
-              {linkLabel}{' '}
-              <ArrowUpRight className="h-3 w-3 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-hover:-translate-y-px group-hover:translate-x-px" />
-            </a>
-          )}
-        </div>
-      </div>
-      {children}
-    </section>
-  )
-}
+/** The home widget card moved to @workbench/ui (kernel v0.4 C4). */
+export { Widget }
 
 const WIDGET_PRIO_CHECK: Record<number, string> = {
   0: 'text-muted-soft hover:text-[var(--cal-todo-solid)]',

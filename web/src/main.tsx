@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 // First: configures the kernel shell services (key prefix, API client, routing) before any other module runs.
 import './shell/hostConfig'
+import './shell/shellComponents'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'

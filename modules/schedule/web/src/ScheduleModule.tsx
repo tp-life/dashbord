@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { pageNotificationsEnabled, api, initialTab, readHash, writeHash, ShellLayout, SidebarNav, type NavItem, useRegisterCommands, useShell, type CommandItem, OPEN_REF_EVENT, openLink, useLiveEvent } from './runtime'
+import { pageNotificationsEnabled, api, initialTab, readHash, writeHash, ShellLayout, SidebarNav, type NavItem, useRegisterCommands, useShell, type CommandItem, OPEN_REF_EVENT, openLink, openRefEvent, useLiveEvent } from './runtime'
 import {
   CalendarClock,
   CalendarDays,
@@ -278,8 +278,14 @@ export function ScheduleModule({
             .catch(() => {})
         })
     }
+    // The page's own ref event and the shell's (openLink of a schedule entity) — both filtered to schedule.
+    const shellRef = openRefEvent()
     window.addEventListener(OPEN_REF_EVENT, onRef)
-    return () => window.removeEventListener(OPEN_REF_EVENT, onRef)
+    window.addEventListener(shellRef, onRef)
+    return () => {
+      window.removeEventListener(OPEN_REF_EVENT, onRef)
+      window.removeEventListener(shellRef, onRef)
+    }
   }, [])
 
   const openNew = useCallback((initial?: EventInput) => setDialog({ initial: initial || blankInput(nextHalfHour()) }), [])
