@@ -353,3 +353,31 @@ Q2、Q4–Q6 按推荐默认值执行。
   - 生成 CSS 与 C2 逐条对比：只少了旧内核 hostUI 用过、旗舰源码没有用到的 5 条规则（`-mt-0.5`、`last:mb-0`、`mt-3.5`、`top-16`、一个 `max-w-[min(420px,…)]`）。
   - 内核：`make check-boundary` 通过（Blank Host SPA 175.9 → 180.3 KiB gzip）；starter-app 无头冒烟（1440/375）无控制台错误。
 - 体积（gzip）：主包 243010 → 243862（+852 B，预算 5 KiB），`index.css` 34218 → 34170。
+
+### C4 模块契约 v2（2026-12-23）
+
+内核 8fca79a / f8ac2e2 / 27e226e / 7d0db86，旗舰 6e2db85（组①）/ 2f9898f（组②）/ 8bf8a5e（组③）/ a3e2e36（组④）/ 4d41640（代理、组网、AI）/ 71768a7。
+
+- **做法**：各模块 `runtime.tsx` 不再是「宿主注入 + 回落实现」，而是按模块原来用的名字转出内核服务（`useShellChrome as useShell`、`useRegisterShellCommands as useRegisterCommands`、`ShellSidebarNav as SidebarNav`、`type ShellCommand as CommandItem` 等），`api()` 包一层 `shellApi`。模块页面与首页组件不再绑定 `ctx`（`bindXContext` 删除），事件名在使用时读取（`openRefEvent()`、`openTaskEvent()`、`locationEvent()`、`authLostEvent()`、`hostKey(':…')`），前缀已由 `configureShellHost` 设定，所以值不变。`configureXxxRuntime` 全部删除；跨模块部件改为 `configureXxxIntegrations`（缺省为空或 null，部件不渲染）。
+- **新内核服务**：
+  - `ShellChromeApi`（`ShellChromeProvider`/`useShellChrome`）：旗舰 `ShellApi` 的超集形状，内核缺省按 hash、媒体查询与宿主提示合成；含 `openTerminal`（无终端坞的宿主给出提示）。`useShellLayout`、`useModuleSettingsTab`、`openPaletteEvent` 同在此处。
+  - 组件接缝 `configureShellComponents`：`ShellLayout`、`SidebarNav`、`ModuleFooterSettings`、`SlotActionBar`、`SlotCardHost`、`PathPickButton`、`chooseDirectory`、`ModuleDisabled`、`Markdown`、`CodeEditor`、`AlertsBar`、`useModuleLabel`。旗舰在 `shell/shellComponents.ts` 注入自己的实现（`main.tsx` 紧接 `hostConfig` 导入），内核缺省是朴素实现。
+  - `configureShellHost({isDesktop})`、`isDesktop()`、`pageNotificationsEnabled()`、`authLostEvent()`（缺省 HTTP 客户端在 401 时派发）、`listSceneWarnings`、`AIStatusCard`、`CapabilityUnavailable`/`CapabilityNotice`、`wsUrl`；`@workbench/ui` 增加 `PaneSaveBar`、`Widget`、`EnvVarsEditor`、`fmtAgo`/`formatBytes`/`formatTime`；SDK 导出 `ApiError`。AI 与令牌接口改走 `shellApi`。
+  - 内核 `ShellApp`：`ctx.events` 消息按旗舰的 `activity` 字段展开；监听 `openPanelEvent`（settings/connectors）与 `openPaletteEvent`；`createWorkbenchApp` 调用 `configureRouting(modules)`。
+- **各模块去向**：
+  - 日程保留 broker 用的 `ctx` 绑定（`bindScheduleContext`）、`setSchedulePushAdapter` 与带 `activity` 的 `useLiveEvent`；同时监听旧的 `workbench:schedule:open-ref` 与壳层 `openRefEvent()`。
+  - 部署自带 `deployHostEvent()`/`deployProjectEvent()` 与 `openDeployHost`/`openDeployProject`（`openLink` + `dispatchToModule`，从旗舰 `shell/live.tsx` 移来）；Caddy/内网地址工具从旗舰 `api.ts` 移到 `modules/deploy/web/src/caddy.ts`。
+  - 新集成缝：`configureCollectIntegrations`、`configureRSSIntegrations`、`configurePracticeIntegrations`、`configureCodelabIntegrations`、`configureDeployIntegrations`（标记可部署项目）、`configureFrpIntegrations`（打开部署 · 机器）、`configureLocalIntegrations`（frp 快速暴露）；项目、热点、笔记沿用已有 integrations。
+  - 旗舰 `assetsHost`、`marketHost`、`devtoolsHost`、`warningsHost` 删除，其余 `*Host` 只剩集成接线；`components/EnvVarsEditor.tsx`、`components/CapabilityUnavailable.tsx`、`useModuleSettingsTab.ts` 改为转发（C8 删除）。
+  - 旗舰内的代理、组网、AI 页面各有一个 `runtime.ts`，同样转出内核服务。
+- **顺带修复**：项目模块自 3e62c57（模块迁出）起监听的是无人派发的 `workbench:projects:open-ref`/`open-task`，提醒、今日规划里的项目任务链接打不开任务。改为壳事件后，`dashbord:open-ref`（`ref: 'task:<id>'`）可打开任务弹窗（C2 二进制不会）。
+- **偏离计划**：
+  - §4.3 写的是 `ctx.ui.openSettings`、`ctx.search.register`、`ctx.route` 等新的 `ctx` 字段；实际改为模块直接用 `@workbench/shell` 的 hook（`useShellChrome`、`useRegisterShellSearch`、`readHash`…）。原因：它们在 React 树里任何位置都能用，不需要把 `ctx` 一路传下去；SDK 形状因此不变，插件契约不受影响。`ctx` 仍是插件与 broker 的入口。
+  - 「旗舰 `web/src/integrations.ts` 统一装配」没有做，集成缝仍在各 `shell/*Host` 里调用；C8 删转发时一并收拢。
+  - 模块元数据（`sub`/`group`/`homeBlocks`…）进 `WorkbenchModuleUI` 留到 C5（与 `WorkbenchShell` 一起做）。
+- **验收**：
+  - 每组：`npx tsc -b` 通过；e2e-shell 78/78；e2e-plugins 45/45（§6.5 拖动加宽仍偶发，重跑即过，与 C2 相同）；模块冒烟与 C2 二进制逐页对比页面文字、弹窗、⌘K 与控制台错误，除热点的实时内容、设置里的二进制路径外一致。
+  - `schedule-workbench` 验证台在内核壳层下可用（列表、⌘K、提醒，无控制台错误），产物已重建；starter-app 无头冒烟无错误；`make check-boundary` 通过（Blank Host 182.4 KiB gzip）。
+  - 生成 CSS 与 C2 相比只少了 7 条：C3 记录的 5 条，加上 GitHub 旧 `StatusDot` 回落里的 `bg-red-500`、`bg-zinc-400`（C2 起旗舰已注入同一 kit 组件，显示不变）。
+  - 模块 `runtime.tsx` 合计 6613 → 1410 行（目标 < 1500）。
+- 体积（gzip）：主包 243862 → 220389（原 `*Host` 对各模块的静态引用减少）；`index.css` 34170 → 34141。
