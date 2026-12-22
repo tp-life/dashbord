@@ -72,19 +72,9 @@ func (s *Server) originGuardMiddleware(next http.Handler) http.Handler {
 		}
 		// The browser extension calls from its own origin with a scoped dbt_ token and no reliance on
 		// cookies (apiAuthMiddleware authenticates such requests by the token alone).
-		if origin := r.Header.Get("Origin"); isExtensionOrigin(origin) && strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
-			if r.Method == http.MethodOptions {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			if apiTokenFromRequest(r) == "" {
-				httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"error": "浏览器扩展需要使用接入令牌"})
-				return
-			}
+		if handled, ext := s.tokens().ExtensionCORS(w, r); handled {
+			return
+		} else if ext {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -220,8 +210,8 @@ func (s *Server) apiAuthMiddleware(next http.Handler) http.Handler {
 		}
 		// A scoped API token (browser extension) is checked on its own: it opens only the routes of
 		// its scopes (token_scopes.go) and never falls back to the cookie / panel password.
-		if tok := apiTokenFromRequest(r); tok != "" {
-			if r = s.authorizeAPIToken(w, r, tok); r != nil {
+		if tok := s.tokens().FromRequest(r); tok != "" {
+			if r = s.tokens().Authorize(w, r, tok); r != nil {
 				next.ServeHTTP(w, r)
 			}
 			return

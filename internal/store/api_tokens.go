@@ -8,34 +8,25 @@ package store
 // issues its own, so a token leaked from one machine never opens another and revocation is local.
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"database/sql"
-	"encoding/base32"
-	"encoding/hex"
 	"errors"
-	"fmt"
-	"sort"
 	"strings"
-	"time"
+	"sync"
 
-	"github.com/google/uuid"
 	modrss "github.com/tp-life/dashbord/modules/rss"
+	"github.com/tp-life/workbench/apitokens"
 )
 
 // APITokenPrefix starts every token so it is recognisable in configs and secret scanners.
 const APITokenPrefix = "dbt_"
 
-// APIToken is a stored token (never the plaintext).
-type APIToken struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Hint       string     `json:"hint"` // first characters, to tell tokens apart
-	Scopes     []string   `json:"scopes"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-}
+// APIToken is a stored token (never the plaintext); the kernel's apitokens.Token.
+type APIToken = apitokens.Token
 
+// ErrTokenScope is returned for a valid token that lacks the required scope.
+var ErrTokenScope = apitokens.ErrScope
+
+// The api_tokens CREATE text stays here: the flagship schema fingerprint covers it. The kernel
+// apitokens.Service reads and writes the same columns.
 func (s *Store) migrateAPITokens() error {
 	_, err := s.db.Exec(`
 CREATE TABLE IF NOT EXISTS api_tokens (
@@ -73,155 +64,63 @@ const (
 // ExtensionScopes are the scopes the browser extension may hold.
 var ExtensionScopes = []string{ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite, ScopeBooksWrite}
 
+// flagshipScopes are the grantable scopes ("inbound:*" also accepts "inbound:<push feed slug>").
+func flagshipScopes() []apitokens.ScopeSpec {
+	ext := func(id, title string) apitokens.ScopeSpec {
+		return apitokens.ScopeSpec{ID: id, Title: title, ExtensionDefault: true}
+	}
+	return []apitokens.ScopeSpec{
+		{ID: "inbound:*", Title: "推送源（全部）", Valid: modrss.ValidPushSlug},
+		ext(ScopeCollectWrite, "收藏"),
+		ext(ScopeRSSSubscribe, "订阅与视频学习"),
+		ext(ScopeAICompanion, "AI 伴读"),
+		ext(ScopeNotesAppend, "追加到今日笔记"),
+		ext(ScopePracticeWrite, "学习卡片"),
+		ext(ScopeAssetsWrite, "导入素材"),
+		ext(ScopeBooksWrite, "发送到书架"),
+	}
+}
+
+var tokensMu sync.Mutex
+
+// Tokens returns the kernel token service over this database (prefix dbt_, flagship scopes).
+func (s *Store) Tokens() *apitokens.Service {
+	tokensMu.Lock()
+	defer tokensMu.Unlock()
+	if s.tokens == nil {
+		t := apitokens.New(s.db)
+		t.Prefix = APITokenPrefix
+		t.AddScopes(flagshipScopes()...)
+		s.tokens = t
+	}
+	return s.tokens
+}
+
 // ValidAPITokenScope reports whether scope is one the server understands.
-func ValidAPITokenScope(scope string) bool {
-	switch scope {
-	case "inbound:*", ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite, ScopeBooksWrite:
-		return true
-	}
-	if slug, ok := strings.CutPrefix(scope, "inbound:"); ok {
-		return modrss.ValidPushSlug(slug)
-	}
-	return false
-}
+func (s *Store) ValidAPITokenScope(scope string) bool { return s.Tokens().ValidScope(scope) }
 
-func hashAPIToken(plain string) string {
-	sum := sha256.Sum256([]byte(plain))
-	return hex.EncodeToString(sum[:])
-}
-
-func normalizeScopes(scopes []string) ([]string, error) {
-	seen := map[string]bool{}
-	var out []string
-	for _, sc := range scopes {
-		sc = strings.TrimSpace(sc)
-		if sc == "" || seen[sc] {
-			continue
-		}
-		if !ValidAPITokenScope(sc) {
-			return nil, fmt.Errorf("未知的权限范围 %q", sc)
-		}
-		seen[sc] = true
-		out = append(out, sc)
+func mapTokenErr(err error) error {
+	if errors.Is(err, apitokens.ErrNotFound) {
+		return ErrNotFound
 	}
-	if len(out) == 0 {
-		return nil, errors.New("至少需要一个权限范围")
-	}
-	sort.Strings(out)
-	return out, nil
+	return err
 }
 
 // CreateAPIToken issues a token and returns it with its plaintext (shown to the user once).
 func (s *Store) CreateAPIToken(name string, scopes []string) (*APIToken, string, error) {
-	scopes, err := normalizeScopes(scopes)
-	if err != nil {
-		return nil, "", err
-	}
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return nil, "", err
-	}
-	plain := APITokenPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(buf))
-	t := APIToken{
-		ID:        uuid.NewString(),
-		Name:      clipRunes(name, 80),
-		Hint:      plain[:len(APITokenPrefix)+4],
-		Scopes:    scopes,
-		CreatedAt: time.Now().UTC().Truncate(time.Second),
-	}
-	if t.Name == "" {
-		t.Name = "未命名令牌"
-	}
-	if _, err := s.db.Exec(`INSERT INTO api_tokens (id, name, hint, token_hash, scopes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Name, t.Hint, hashAPIToken(plain), strings.Join(scopes, " "), t.CreatedAt); err != nil {
-		return nil, "", err
-	}
-	return &t, plain, nil
-}
-
-func scanAPIToken(r rowScanner) (APIToken, error) {
-	var t APIToken
-	var scopes string
-	var used sql.NullTime
-	if err := r.Scan(&t.ID, &t.Name, &t.Hint, &scopes, &t.CreatedAt, &used); err != nil {
-		return t, err
-	}
-	t.Scopes = strings.Fields(scopes)
-	if used.Valid {
-		v := used.Time.UTC()
-		t.LastUsedAt = &v
-	}
-	return t, nil
+	return s.Tokens().Create(name, scopes)
 }
 
 // ListAPITokens returns every token, newest first.
-func (s *Store) ListAPITokens() ([]APIToken, error) {
-	rows, err := s.db.Query(`SELECT id, name, hint, scopes, created_at, last_used_at FROM api_tokens ORDER BY created_at DESC, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []APIToken{}
-	for rows.Next() {
-		t, err := scanAPIToken(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
-}
+func (s *Store) ListAPITokens() ([]APIToken, error) { return s.Tokens().List() }
 
 // DeleteAPIToken revokes a token.
-func (s *Store) DeleteAPIToken(id string) error {
-	res, err := s.db.Exec(`DELETE FROM api_tokens WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// ErrTokenScope is returned for a valid token that lacks the required scope.
-var ErrTokenScope = errors.New("令牌没有这个操作的权限")
+func (s *Store) DeleteAPIToken(id string) error { return mapTokenErr(s.Tokens().Delete(id)) }
 
 // VerifyAPIToken checks plain against the stored hashes and that it grants scope ("inbound:<slug>"
 // is also granted by "inbound:*"); an empty scope only checks the token. It returns ErrNotFound for
 // unknown tokens.
 func (s *Store) VerifyAPIToken(plain, scope string) (*APIToken, error) {
-	plain = strings.TrimSpace(plain)
-	if !strings.HasPrefix(plain, APITokenPrefix) {
-		return nil, ErrNotFound
-	}
-	// Looking up by the SHA-256 of a 192-bit random token leaks nothing useful through timing.
-	t, err := scanAPIToken(s.db.QueryRow(`SELECT id, name, hint, scopes, created_at, last_used_at FROM api_tokens WHERE token_hash=?`, hashAPIToken(plain)))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if scope != "" && !tokenGrants(t.Scopes, scope) {
-		return nil, ErrTokenScope
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	if t.LastUsedAt == nil || now.Sub(*t.LastUsedAt) > time.Minute {
-		_, _ = s.db.Exec(`UPDATE api_tokens SET last_used_at=? WHERE id=?`, now, t.ID)
-		t.LastUsedAt = &now
-	}
-	return &t, nil
-}
-
-func tokenGrants(have []string, want string) bool {
-	for _, sc := range have {
-		if sc == want {
-			return true
-		}
-		if strings.HasSuffix(sc, ":*") && strings.HasPrefix(want, strings.TrimSuffix(sc, "*")) {
-			return true
-		}
-	}
-	return false
+	t, err := s.Tokens().Verify(strings.TrimSpace(plain), scope)
+	return t, mapTokenErr(err)
 }

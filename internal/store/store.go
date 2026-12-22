@@ -11,6 +11,7 @@ import (
 	"fmt"
 	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	"github.com/tp-life/workbench/apitokens"
 	wbstore "github.com/tp-life/workbench/store"
 	"os"
 	"strings"
@@ -29,6 +30,7 @@ var ErrNotFound = hostmodel.ErrNotFound
 
 type Store struct {
 	db          *sql.DB
+	tokens      *apitokens.Service
 	cacheDB     *sql.DB
 	dbPath      string
 	cacheDBPath string

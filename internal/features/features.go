@@ -1,4 +1,5 @@
-// Package features manages per-device enable/disable switches for builtin Dashbord modules.
+// Package features is the flagship's module switch catalog and host capability IDs over the kernel
+// registry (github.com/tp-life/workbench/features).
 //
 // Multi-device sync policy (AGENTS.md 1.1-3 — explicitly excluded):
 // Feature switch overrides are persisted under app_settings["features_local"] and are strictly
@@ -9,42 +10,32 @@
 package features
 
 import (
-	"encoding/json"
-	"errors"
-	"log"
-	"net/http"
-	"sync"
-
 	"dashbord/internal/events"
-	"dashbord/internal/httpx"
-	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
 
-	"github.com/go-chi/chi/v5"
+	wbfeatures "github.com/tp-life/workbench/features"
+)
+
+type (
+	Feature  = wbfeatures.Feature
+	State    = wbfeatures.State
+	Registry = wbfeatures.Registry
 )
 
 var (
-	ErrNotFound = errors.New("feature not found")
-	ErrLocked   = errors.New("feature cannot be disabled")
+	ErrNotFound = wbfeatures.ErrNotFound
+	ErrLocked   = wbfeatures.ErrLocked
 )
 
-// Feature describes one controllable builtin module.
-type Feature struct {
-	ID             string   `json:"id"`
-	Title          string   `json:"title"`
-	Group          string   `json:"group"`
-	Desc           string   `json:"desc"`
-	Locked         bool     `json:"locked"`
-	DefaultEnabled bool     `json:"default_enabled"`
-	Affects        []string `json:"affects,omitempty"`
-	IsNew          bool     `json:"is_new,omitempty"`
-	HasWidgets     bool     `json:"has_widgets,omitempty"`
-}
-
-// State is the runtime view of a Feature returned by GET /api/features.
-type State struct {
-	Feature
-	Enabled bool `json:"enabled"`
+// New creates a Registry backed by st (may be nil in unit tests) using DefaultCatalog when feats is empty.
+func New(st *store.Store, bus *events.Bus, feats ...Feature) *Registry {
+	if len(feats) == 0 {
+		feats = DefaultCatalog()
+	}
+	if st == nil {
+		return wbfeatures.New(nil, bus, feats...)
+	}
+	return wbfeatures.New(st, bus, feats...)
 }
 
 // DefaultCatalog returns the canonical builtin module feature catalog in display order.
@@ -228,264 +219,4 @@ func DefaultCatalog() []Feature {
 			},
 		},
 	}
-}
-
-// Registry holds the feature catalog, per-device overrides, and bound module lifecycles.
-type Registry struct {
-	st  *store.Store
-	bus *events.Bus
-
-	// OnChange is optionally called after any switch changes (e.g. workspace.Invalidate).
-	OnChange func(id string, enabled bool)
-
-	mu         sync.RWMutex
-	order      []string
-	catalog    map[string]Feature
-	overrides  map[string]bool
-	lifecycles map[string][]module.Lifecycle
-}
-
-// New creates a Registry backed by st (may be nil in unit tests) using DefaultCatalog when feats is empty.
-func New(st *store.Store, bus *events.Bus, feats ...Feature) *Registry {
-	if len(feats) == 0 {
-		feats = DefaultCatalog()
-	}
-	r := &Registry{
-		st:         st,
-		bus:        bus,
-		order:      make([]string, 0, len(feats)),
-		catalog:    make(map[string]Feature, len(feats)),
-		overrides:  map[string]bool{},
-		lifecycles: map[string][]module.Lifecycle{},
-	}
-	for _, f := range feats {
-		r.order = append(r.order, f.ID)
-		r.catalog[f.ID] = f
-	}
-	if st != nil {
-		if saved, err := st.GetLocalFeatures(); err != nil {
-			log.Printf("[features] 读取本机模块开关失败: %v", err)
-		} else {
-			for k, v := range saved {
-				if f, ok := r.catalog[k]; ok && !f.Locked {
-					r.overrides[k] = v
-				}
-			}
-		}
-	}
-	return r
-}
-
-// ID implements module.Module.
-func (r *Registry) ID() string { return "features" }
-
-// Close implements module.Module.
-func (r *Registry) Close() error { return nil }
-
-// Manifest implements module.Describer.
-func (r *Registry) Manifest() module.Manifest {
-	return module.Manifest{ID: r.ID(), Title: "功能模块开关", Kind: module.KindSystem, Enabled: true, State: "ok"}
-}
-
-// Has reports whether id is registered in the feature catalog.
-func (r *Registry) Has(id string) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.catalog[id]
-	return ok
-}
-
-// Locked reports whether id cannot be toggled off.
-func (r *Registry) Locked(id string) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	f, ok := r.catalog[id]
-	return ok && f.Locked
-}
-
-// Enabled reports whether feature id is enabled on this device.
-// Unregistered IDs (system modules, connectors, plugins) default to true.
-func (r *Registry) Enabled(id string) bool {
-	if r == nil {
-		return true
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	f, ok := r.catalog[id]
-	if !ok {
-		return true
-	}
-	if f.Locked {
-		return true
-	}
-	if v, ok := r.overrides[id]; ok {
-		return v
-	}
-	return f.DefaultEnabled
-}
-
-// List returns the full catalog with resolved enabled state.
-func (r *Registry) List() []State {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]State, 0, len(r.order))
-	for _, id := range r.order {
-		f := r.catalog[id]
-		en := f.DefaultEnabled
-		if f.Locked {
-			en = true
-		} else if v, ok := r.overrides[id]; ok {
-			en = v
-		}
-		out = append(out, State{Feature: f, Enabled: en})
-	}
-	return out
-}
-
-// Bind associates a module Lifecycle with feature id. Multiple lifecycles may be bound to one id.
-func (r *Registry) Bind(id string, lc module.Lifecycle) {
-	if r == nil || lc == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.lifecycles[id] = append(r.lifecycles[id], lc)
-}
-
-// StartEnabled starts every lifecycle bound to a currently enabled feature.
-func (r *Registry) StartEnabled() {
-	r.mu.RLock()
-	var toStart []module.Lifecycle
-	for _, id := range r.order {
-		f := r.catalog[id]
-		en := f.DefaultEnabled
-		if f.Locked {
-			en = true
-		} else if v, ok := r.overrides[id]; ok {
-			en = v
-		}
-		if en {
-			toStart = append(toStart, r.lifecycles[id]...)
-		}
-	}
-	r.mu.RUnlock()
-	for _, lc := range toStart {
-		lc.Start()
-	}
-}
-
-// Set toggles feature id, persists to features_local, starts/stops bound lifecycles, and emits features.changed.
-func (r *Registry) Set(id string, on bool) error {
-	r.mu.Lock()
-	f, ok := r.catalog[id]
-	if !ok {
-		r.mu.Unlock()
-		return ErrNotFound
-	}
-	if f.Locked {
-		r.mu.Unlock()
-		return ErrLocked
-	}
-	prev := f.DefaultEnabled
-	if v, exists := r.overrides[id]; exists {
-		prev = v
-	}
-	r.overrides[id] = on
-	snapshot := make(map[string]bool, len(r.overrides))
-	for k, v := range r.overrides {
-		snapshot[k] = v
-	}
-	lcs := append([]module.Lifecycle(nil), r.lifecycles[id]...)
-	cb := r.OnChange
-	r.mu.Unlock()
-
-	if r.st != nil {
-		if err := r.st.SaveLocalFeatures(snapshot); err != nil {
-			// Roll back in-memory override on persistence failure.
-			r.mu.Lock()
-			r.overrides[id] = prev
-			r.mu.Unlock()
-			return err
-		}
-	}
-
-	if prev != on {
-		for _, lc := range lcs {
-			if on {
-				lc.Start()
-			} else {
-				lc.Stop()
-			}
-		}
-	}
-	if cb != nil {
-		cb(id, on)
-	}
-	if r.bus != nil {
-		action := "停用"
-		if on {
-			action = "启用"
-		}
-		r.bus.Publish(events.Event{
-			Type:    events.TypeFeaturesChanged,
-			Source:  r.ID(),
-			Summary: action + "功能模块：" + f.Title,
-		})
-	}
-	return nil
-}
-
-// Gate returns a chi middleware that blocks requests with 409 when feature id is disabled.
-func (r *Registry) Gate(id string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if !r.Enabled(id) {
-				httpx.WriteJSON(w, http.StatusConflict, map[string]any{
-					"error":  "module_disabled",
-					"module": id,
-				})
-				return
-			}
-			next.ServeHTTP(w, req)
-		})
-	}
-}
-
-// Mount registers GET /api/features and PUT /api/features/{id}.
-func (r *Registry) Mount(rt chi.Router) {
-	rt.Get("/features", r.handleList)
-	rt.Put("/features/{id}", r.handleSet)
-}
-
-func (r *Registry) handleList(w http.ResponseWriter, _ *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, r.List())
-}
-
-func (r *Registry) handleSet(w http.ResponseWriter, req *http.Request) {
-	id := chi.URLParam(req, "id")
-	var body struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 4<<10)).Decode(&body); err != nil {
-		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式不正确"})
-		return
-	}
-	if err := r.Set(id, body.Enabled); err != nil {
-		switch {
-		case errors.Is(err, ErrLocked):
-			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "该模块不可停用"})
-		case errors.Is(err, ErrNotFound):
-			httpx.WriteJSON(w, http.StatusNotFound, map[string]any{"error": "未知功能模块"})
-		default:
-			httpx.WriteJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		}
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "enabled": body.Enabled, "features": r.List()})
 }
