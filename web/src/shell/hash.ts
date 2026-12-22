@@ -1,4 +1,6 @@
+import { canonicalModule as kernelCanonicalModule, type RoutingConfig } from '@workbench/shell'
 import type { ModuleId } from './context'
+import { rewriteLegacyHash } from './legacyRoutes'
 import { CONNECTOR_IDS } from '../modules/registry'
 import { ALL_BUILTIN_IDS } from './builtinModules'
 
@@ -18,9 +20,7 @@ export const MERGED_MODULES: Record<string, ModuleId> = {
 }
 
 /** Normalizes a module id that was merged into another one. */
-export function canonicalModule(id: ModuleId): ModuleId {
-  return MERGED_MODULES[id] || id
-}
+export const canonicalModule: (id: ModuleId) => ModuleId = kernelCanonicalModule
 
 /** The projects-module tab of a deploy page ("projects" was the service library). */
 export function deployTabKey(tab: string): string {
@@ -37,65 +37,32 @@ export function codelabTabKey(tab: string): string {
   return tab === 'settings' ? 'codelab-settings' : tab || 'repos'
 }
 
-/*
- * Frontend plugin pages are modules too ("#pomodoro-player/focus"). Their IDs are only known once
- * GET /api/plugins answers, so until then any plugin-shaped ID is accepted: the first load of a
- * plugin page link must not bounce to the workbench before the list arrives (App falls back to home
- * only after the list is loaded and the plugin is not there).
- */
-let pluginIds: Set<string> | null = null
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/
-
-export function setKnownPluginPages(ids: string[]) {
-  pluginIds = new Set(ids)
+/** The flagship's routing on top of the kernel's: merged modules and legacy pages (see shell/hostConfig.ts). */
+export const flagshipRouting: RoutingConfig = {
+  modules: () => [...BUILTIN_MODULES, ...CONNECTOR_IDS],
+  mergedInto: MERGED_MODULES,
+  legacyRedirects: rewriteLegacyHash,
+  resolveAlias: (first, second) => {
+    if (first === 'deploy') return { module: 'projects', tab: deployTabKey(second) }
+    if (first === 'local') return { module: 'projects', tab: localTabKey(second) }
+    // GitHub 动态 was a page of 开发 before it became its own module.
+    if (first === 'devtools' && second === 'github') return { module: 'github', tab: 'inbox' }
+    if (first === 'codelab') return { module: 'practice', tab: codelabTabKey(second) }
+    if (first === 'tailscale' || first === 'frp') return { module: 'network', tab: second }
+    // The legacy "#hosts" & co. (only names that are not modules themselves, e.g. not "#projects").
+    if (LEGACY_DEPLOY_TABS.includes(first) && !BUILTIN_MODULES.includes(first) && !CONNECTOR_IDS.includes(first)) return { module: 'projects', tab: deployTabKey(first) }
+    return null
+  },
 }
 
-export function isPluginModule(id: string): boolean {
-  if (BUILTIN_MODULES.includes(id) || CONNECTOR_IDS.includes(id) || id in MERGED_MODULES || LEGACY_DEPLOY_TABS.includes(id)) return false
-  return pluginIds ? pluginIds.has(id) : PLUGIN_ID_RE.test(id)
-}
-
-export function isKnownModule(id: string): boolean {
-  return BUILTIN_MODULES.includes(id) || CONNECTOR_IDS.includes(id) || isPluginModule(id)
-}
-
-/** Parses "#local/services" -> {module:'local', tab:'services'}; legacy "#hosts" maps to the deploy module. */
-export function readHash(): { module: ModuleId | null; tab: string } {
-  const raw = window.location.hash.replace(/^#\/?/, '')
-  const [first, second = ''] = raw.split('/')
-  if (first === 'deploy') return { module: 'projects', tab: deployTabKey(second) }
-  if (first === 'local') return { module: 'projects', tab: localTabKey(second) }
-  // GitHub 动态 was a page of 开发 before it became its own module.
-  if (first === 'devtools' && second === 'github') return { module: 'github', tab: 'inbox' }
-  if (first === 'codelab') return { module: 'practice', tab: codelabTabKey(second) }
-  if (first === 'tailscale' || first === 'frp') return { module: 'network', tab: second }
-  if (BUILTIN_MODULES.includes(first) || CONNECTOR_IDS.includes(first)) return { module: first, tab: second }
-  if (LEGACY_DEPLOY_TABS.includes(first)) return { module: 'projects', tab: deployTabKey(first) }
-  if (isPluginModule(first)) return { module: first, tab: safeDecode(second) }
-  return { module: null, tab: '' }
-}
-
-/** Fired on window when writeHash changes the address (replaceState fires no hashchange). */
+/** Fired on window when writeHash changes the address (the kernel's locationEvent() under the "dashbord" prefix). */
 export const LOCATION_EVENT = 'dashbord:location'
 
-export function writeHash(module: ModuleId, tab: string) {
-  const next = `#${module}/${tab}`
-  if (window.location.hash === next) return
-  window.history.replaceState(null, '', next)
-  window.dispatchEvent(new Event(LOCATION_EVENT))
-}
-
-/** Tab state for a module, persisted in the URL hash. */
-export function initialTab<T extends string>(module: ModuleId, valid: readonly T[], fallback: T): T {
-  const h = readHash()
-  if (h.module === module && valid.includes(h.tab as T)) return h.tab as T
-  return fallback
-}
-
-function safeDecode(s: string): string {
-  try {
-    return decodeURIComponent(s)
-  } catch {
-    return s
-  }
-}
+export {
+  initialTab,
+  isKnownModule,
+  isPluginModule,
+  readHash,
+  setKnownPluginPages,
+  writeHash,
+} from '@workbench/shell'

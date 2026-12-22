@@ -1,6 +1,7 @@
 /*
- * Old addresses the shell no longer serves, rewritten in place (history.replaceState, no history
- * entry) on startup and on every hashchange.
+ * Old addresses the shell no longer serves. The kernel routing rewrites them in place
+ * (history.replaceState, no history entry) on startup and on every hashchange: this is the
+ * flagship's `legacyRedirects` (shell/hash.ts flagshipRouting).
  *
  * The standalone phone shell ("#m/...") was removed in favour of the main shell's phone layout
  * (docs/plans/shell-convergence.md §6 C1). Its routes map to the main-shell page showing the same
@@ -21,22 +22,4 @@ export function rewriteLegacyHash(hash: string): string | null {
   }
   // "#m" was the phone shell's quick-capture page.
   return '#home'
-}
-
-function apply() {
-  const next = rewriteLegacyHash(window.location.hash)
-  if (next) window.history.replaceState(null, '', next)
-}
-
-let installed = false
-
-/**
- * Rewrites the current address and keeps rewriting on hashchange. Call before the app renders: the
- * listener must run ahead of the shell's own hashchange handlers, which then read the new address.
- */
-export function installLegacyRedirects() {
-  if (installed) return
-  installed = true
-  apply()
-  window.addEventListener('hashchange', apply)
 }

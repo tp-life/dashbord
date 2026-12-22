@@ -87,7 +87,16 @@ const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ 
 const ScheduleReminders = lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
 const CollectHost = lazy(() => import('@workbench-modules/collect/Host').then((m) => ({ default: m.CollectHost })))
 const MarketAlerts = lazy(() => import('@workbench-modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
-const MarketDetailHost = lazy(() => import('@workbench-modules/market/Host').then((m) => ({ default: m.MarketDetailHost })))
+// The market detail drawer is mounted at shell level: once it is, market refs (openLink) dispatch to it
+// without waiting for the 行情 page itself.
+const MarketDetailHost = lazy(() =>
+  import('@workbench-modules/market/Host').then((m) => ({
+    default: function MarketDetailMounted() {
+      useEffect(() => notifyModuleMounted('market'), [])
+      return <m.MarketDetailHost />
+    },
+  })),
+)
 
 /** Placeholder while the active module's chunk downloads (only shown for the module on screen). */
 function ModuleLoading() {

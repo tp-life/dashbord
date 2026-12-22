@@ -1,10 +1,12 @@
 /// <reference types="vite/client" />
+// First: configures the kernel shell services (key prefix, API client, routing) before any other module runs.
+import './shell/hostConfig'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
 import { initPwa } from './shell/pwa'
-import { installLegacyRedirects } from './shell/legacyRoutes'
+import { installLegacyRedirects } from '@workbench/shell'
 
 // Before the first render: the shell reads its initial module from the (rewritten) address.
 installLegacyRedirects()
