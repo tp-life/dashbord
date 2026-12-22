@@ -12,15 +12,15 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/config"
 	"dashbord/internal/features"
 	"dashbord/internal/httpx"
+	"dashbord/internal/panel"
 	"dashbord/internal/store"
 	"dashbord/internal/webui"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/tp-life/workbench/datadir"
+	wbcore "github.com/tp-life/workbench/core"
 	"github.com/tp-life/workbench/module"
 )
 
@@ -57,11 +57,8 @@ type Server struct {
 	// token and nothing else (the desktop shell's notifier, see isEventsTokenRequest).
 	EventsToken string
 
-	eventsMu           sync.Mutex
-	mintedEventsTokens []string // see handleMintEventsToken
-
-	setupToken   string // one-time first-login token, memory only (see PrepareSetup)
-	loginLimiter loginLimiter
+	panelOnce sync.Once
+	panelAuth *panel.Auth
 }
 
 func New(st *store.Store, modules ...module.Module) *Server {
@@ -73,28 +70,26 @@ func New(st *store.Store, modules ...module.Module) *Server {
 }
 
 func (s *Server) Router() http.Handler {
+	s.syncPanel()
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
-	r.Use(s.originGuardMiddleware)
+	r.Use(s.panel().OriginGuard)
 
+	s.panel().MountPublic(r)
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.apiAuthMiddleware)
 		r.Use(s.capabilityMiddleware)
 		r.Use(newIdempotencyMiddleware(s.Store))
 
 		r.Get("/health", s.handleHealth)
-		r.Post("/auth/events-token", s.handleMintEventsToken)
 		r.Get("/host", s.handleHostInfo)
 		if s.Capabilities != nil {
 			r.Get("/capabilities", s.Capabilities.HandleList)
 		}
 		r.Get("/modules", s.handleListModules)
 
-		// Auth & Panel Settings
-		r.Get("/auth/status", s.handleAuthStatus)
-		r.Post("/auth/login", s.handleAuthLogin)
-		r.Post("/auth/logout", s.handleAuthLogout)
-		r.Put("/settings/panel", s.handleSavePanelSettings)
+		// Panel settings and the desktop events token (public auth routes are mounted on the root).
+		s.panel().Mount(r)
 
 		// Scoped API tokens for external programs (machine-local, never synced)
 		s.tokens().Mount(r) // /api-tokens*, /token/self
@@ -161,7 +156,7 @@ func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
 	if profile == "" {
 		profile = "desktop"
 	}
-	ip := net.ParseIP(s.clientIP(r))
+	ip := net.ParseIP(wbcore.ClientIP(r, s.TrustedProxies))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"profile":          profile,
 		"hostname":         hostname,
@@ -169,7 +164,7 @@ func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
 		"tz":               time.Local.String(),
 		"tz_abbr":          zone,
 		"tz_offset_minute": offset / 60,
-		"secure":           s.isSecureRequest(r),
+		"secure":           s.panel().IsSecureRequest(r),
 		// local_client: the browser runs on this same machine (loopback), so "本机" and 127.0.0.1 links make sense.
 		"local_client": ip != nil && ip.IsLoopback(),
 	})
@@ -195,46 +190,10 @@ func (s *Server) Close() {
 	}
 }
 
-// handleHealth answers the unauthenticated liveness probe. Besides "ok" it identifies the process
-// so the desktop shell can decide whether to attach to it (docs/plans/desktop-app.md §4.1):
-// data_dir_id is a hash, so a server-profile panel never reveals its paths here; the plain data
-// directory and the proxyd console address are only included when the panel is loopback-only.
-func (s *Server) appID() string {
-	if s.AppID != "" {
-		return s.AppID
-	}
-	return config.EffectiveAppID()
-}
-
-func (s *Server) appName() string {
-	if s.AppName != "" {
-		return s.AppName
-	}
-	return config.EffectiveAppName()
-}
-
+// handleHealth answers the unauthenticated liveness probe (see panel.Health).
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	body := map[string]any{
-		"ok":             true,
-		"app":            s.appID(),
-		"schema_version": store.SchemaVersion,
-	}
-	if name := s.appName(); name != "" && name != "Dashbord" {
-		body["app_name"] = name
-	}
-	if s.Version != "" {
-		body["version"] = s.Version
-	}
-	if s.DataDir != "" {
-		body["data_dir_id"] = datadir.ID(s.DataDir)
-	}
-	if !s.RequireAuth && s.Profile != config.ProfileServer {
-		if s.DataDir != "" {
-			body["data_dir"] = s.DataDir
-		}
-		if s.ConsoleAddr != "" {
-			body["console_addr"] = s.ConsoleAddr
-		}
-	}
-	httpx.WriteJSON(w, http.StatusOK, body)
+	httpx.WriteJSON(w, http.StatusOK, panel.Health{
+		Auth: s.panel(), SchemaVersion: store.SchemaVersion,
+		Version: s.Version, DataDir: s.DataDir, ConsoleAddr: s.ConsoleAddr,
+	}.Body())
 }

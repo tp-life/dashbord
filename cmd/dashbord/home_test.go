@@ -1,8 +1,9 @@
-package workspace
+package main
 
 import (
 	"context"
 	"encoding/json"
+	wbworkspace "github.com/tp-life/workbench/workspace"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,10 +13,10 @@ import (
 	"time"
 
 	"dashbord/internal/connector"
-	"github.com/tp-life/workbench/crypto"
 	"dashbord/internal/events"
-	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/module"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -127,14 +128,14 @@ func TestSummaryAggregatesAndDegrades(t *testing.T) {
 		return module.Summary{}, nil
 	}}
 	panics := &fakeMod{id: "boom", sum: func(context.Context) (module.Summary, error) { panic("kaboom") }}
-	w := New(st, conns, fast, slow, panics, plainMod{id: "plain"})
+	w := newHome(st, conns, fast, slow, panics, plainMod{id: "plain"})
 
 	start := time.Now()
 	resp, err := w.Summary(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > summaryTimeout+time.Second {
+	if d := time.Since(start); d > 4*time.Second { // the kernel bounds each module summary at 3s
 		t.Fatalf("aggregate took %v, slow module was not bounded", d)
 	}
 
@@ -173,10 +174,11 @@ func TestSummaryAggregatesAndDegrades(t *testing.T) {
 	}
 
 	// Every integration (also disabled) is listed with its runtime state.
-	if len(resp.Connectors) != 3 {
+	states, _ := resp.Connectors.([]connector.State)
+	if len(states) != 3 {
 		t.Fatalf("connectors = %+v", resp.Connectors)
 	}
-	for _, c := range resp.Connectors {
+	for _, c := range states {
 		if c.Runtime.State != connector.RuntimeRunning || len(c.Runtime.Services) != 1 {
 			t.Fatalf("connector %s runtime = %+v", c.ID, c.Runtime)
 		}
@@ -189,7 +191,7 @@ func TestSummaryAggregatesAndDegrades(t *testing.T) {
 func TestSummaryCache(t *testing.T) {
 	st := openStore(t)
 	m := &fakeMod{id: "deploy", sum: okSummary("x")}
-	w := New(st, nil, m)
+	w := newHome(st, nil, m)
 	for i := 0; i < 3; i++ {
 		if _, err := w.Summary(context.Background(), false); err != nil {
 			t.Fatal(err)
@@ -210,15 +212,15 @@ func TestLayoutAPI(t *testing.T) {
 	st := openStore(t)
 	px := &fakeInteg{id: "proxyd", health: connector.Status{State: connector.StateOK}}
 	conns := newManager(t, st, nil, px)
-	w := New(st, conns, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")})
+	w := newHome(st, conns, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")})
 	r := chi.NewRouter()
 	w.Mount(r)
 
-	do := func(method, body string) (int, Layout) {
+	do := func(method, body string) (int, wbworkspace.Layout) {
 		req := httptest.NewRequest(method, "/workspace/layout", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
-		var l Layout
+		var l wbworkspace.Layout
 		_ = json.Unmarshal(rec.Body.Bytes(), &l)
 		return rec.Code, l
 	}
@@ -251,19 +253,19 @@ func TestLayoutAPI(t *testing.T) {
 // bottom; once the user saves a layout containing it (moved or hidden), that choice is kept.
 func TestLeadBlockPlacement(t *testing.T) {
 	st := openStore(t)
-	w := New(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")})
+	w := newHome(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")})
 	w.SetHomeOrder("getting-started", "alerts", "deploy", "local", "tasks")
 	w.SetLeadBlocks("getting-started")
 	r := chi.NewRouter()
 	w.Mount(r)
-	do := func(method, body string) Layout {
+	do := func(method, body string) wbworkspace.Layout {
 		req := httptest.NewRequest(method, "/workspace/layout", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 		if rec.Code != 200 {
 			t.Fatalf("%s: %d %s", method, rec.Code, rec.Body.String())
 		}
-		var l Layout
+		var l wbworkspace.Layout
 		_ = json.Unmarshal(rec.Body.Bytes(), &l)
 		return l
 	}
@@ -290,9 +292,9 @@ func TestLeadBlockPlacement(t *testing.T) {
 
 func TestSidebarOrderAPI(t *testing.T) {
 	st := openStore(t)
-	w := New(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")}, &fakeMod{id: "rss", sum: okSummary("")})
+	w := newHome(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")}, &fakeMod{id: "rss", sum: okSummary("")})
 	pluginsVisible := []string{"plugin:alpha"}
-	w.PluginPages = func() []string { return pluginsVisible }
+	w.DynamicPages = func() []string { return pluginsVisible }
 	r := chi.NewRouter()
 	w.Mount(r)
 
@@ -353,9 +355,9 @@ type contributorMod struct {
 	blocks []module.HomeBlockSpec
 }
 
-func (c contributorMod) ID() string                        { return c.id }
-func (c contributorMod) Mount(chi.Router)                  {}
-func (c contributorMod) Close() error                      { return nil }
+func (c contributorMod) ID() string                         { return c.id }
+func (c contributorMod) Mount(chi.Router)                   {}
+func (c contributorMod) Close() error                       { return nil }
 func (c contributorMod) HomeBlocks() []module.HomeBlockSpec { return c.blocks }
 
 func TestDeclarativeHomeContributorsAutoDiscovery(t *testing.T) {
@@ -383,8 +385,8 @@ func TestDeclarativeHomeContributorsAutoDiscovery(t *testing.T) {
 			{ID: "github-trending", Title: "GitHub Trending", FeatureID: "-", Priority: 80, DefaultSpan: 6},
 		},
 	}
-	w := New(st, nil, mkt, sch)
-	w.AssembleHome(DefaultSystemBlocks(), widgets)
+	w := newHome(st, nil, mkt, sch)
+	w.AssembleHome(homeSystemBlocks(), widgets)
 	w.FeatureEnabled = func(id string) bool {
 		switch id {
 		case "market":

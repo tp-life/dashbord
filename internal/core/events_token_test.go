@@ -61,6 +61,7 @@ func TestEventsTokenScope(t *testing.T) {
 	}
 
 	srv.Profile = config.ProfileServer
+	h = srv.Router() // configuration is read when the router is built
 	if got := do("/api/events/stream", "Bearer tok-123", "127.0.0.1:5000"); got != http.StatusUnauthorized {
 		t.Errorf("server profile: status %d, want 401", got)
 	}

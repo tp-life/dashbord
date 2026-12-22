@@ -41,7 +41,7 @@
     { "section": "5.2", "req": "Schedule / todos forwarded to builtin handlers; external calendar items with reminders", "go": ["internal/pluginhost/TestForwardTasksAndCalendar"] },
     { "section": "5.2", "req": "Notes: metadata search, create, append; locked encrypted note → 423", "go": ["internal/pluginhost/TestNotesLockedReturns423"] },
     { "section": "5.2", "req": "ai/complete through the configured AI service, ai:invoke required, keys never exposed", "go": ["workbench/extensions/plugins/TestHostAIComplete"] },
-    { "section": "5.2", "req": "Workspace Merge keeps plugin:<id>:<widget> blocks and plugin:<id> rail entries", "go": ["internal/workspace/TestMergeKeepsUnknownPluginBlocks", "internal/syncer/adapters/TestPluginsCrossModuleLayoutAndBackupRoundTrip"] },
+    { "section": "5.2", "req": "Workspace Merge keeps plugin:<id>:<widget> blocks and plugin:<id> rail entries", "go": ["workbench/workspace/TestMergeKeepsUnknownPluginBlocks", "internal/syncer/adapters/TestPluginsCrossModuleLayoutAndBackupRoundTrip"] },
 
     { "section": "6.1", "req": "Parallel activation with error isolation, cleanup on disable (incl. light-DOM <link>)", "e2e": ["disable on B unmounts the open page on A", "no console errors or uncaught exceptions"], "files": ["web/src/plugins/runtime.ts"] },
     { "section": "6.2", "req": "DashbordPluginContext API, published as sdk/dashbord-plugin-sdk.d.ts", "files": ["web/src/plugins/types.ts", "sdk/dashbord-plugin-sdk.d.ts"], "e2e": ["⌘K command runs inside the plugin (timer starts)"] },
@@ -64,7 +64,7 @@
     { "section": "7", "req": "Excluded: dev plugins, local_only KV, allow_local_network, plugin_schedule_items, files, task/activity streams", "go": ["internal/syncer/adapters/TestPluginsBidirectionalExclusionsAndZeroByte", "workbench/extensions/plugins/TestFetchSSRFAndWhitelist"], "e2e": ["local_only KV stays on device A"] },
     { "section": "7.1", "req": "#1 Outbox hooks use the same UUIDv5 natural keys as ExportAll", "go": ["internal/syncer/adapters/TestPluginsBidirectionalExclusionsAndZeroByte", "internal/store/TestPluginKVBecomingLocalOnlyLeavesTombstone"] },
     { "section": "7.1", "req": "#2 No re-emit: second sync uploads nothing; pending_download keeps enabled", "go": ["internal/syncer/adapters/TestPluginsBidirectionalExclusionsAndZeroByte"], "e2e": ["second sync moves nothing (0 pushed / 0 pulled)"] },
-    { "section": "7.1", "req": "#3 Layout / sidebar keep plugin:* IDs across modules", "go": ["internal/syncer/adapters/TestPluginsCrossModuleLayoutAndBackupRoundTrip", "internal/workspace/TestMergeKeepsUnknownPluginBlocks"] },
+    { "section": "7.1", "req": "#3 Layout / sidebar keep plugin:* IDs across modules", "go": ["internal/syncer/adapters/TestPluginsCrossModuleLayoutAndBackupRoundTrip", "workbench/workspace/TestMergeKeepsUnknownPluginBlocks"] },
     { "section": "7.1", "req": "#4 Secrets only with sync_credentials; local secrets kept when off", "go": ["internal/syncer/adapters/TestPluginsCredentialsSwitch"] },
     { "section": "7.1", "req": "#5 Offline concurrent edits merge per field / per key", "go": ["internal/syncer/adapters/TestPluginsOfflineConcurrentFieldMerge"] },
     { "section": "7.1", "req": "#6 Snapshot and whole-device backup round trip", "go": ["internal/syncer/adapters/TestPluginsCrossModuleLayoutAndBackupRoundTrip"] },

@@ -23,7 +23,7 @@ import (
 	"dashbord/internal/store"
 	"github.com/tp-life/workbench/syncer"
 	"dashbord/internal/syncer/adapters"
-	"dashbord/internal/workspace"
+	wbworkspace "github.com/tp-life/workbench/workspace"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/dashbord/modules/projects"
@@ -274,7 +274,7 @@ func TestScheduleGatedSourceAndWorkspaceFiltering(t *testing.T) {
 	}
 
 	// Workspace skips disabled modules in Summary while preserving layout position.
-	w := workspace.New(st, nil, dummyMod{id: "projects"}, dummyMod{id: "rss"})
+	w := wbworkspace.NewHome(st, nil, dummyMod{id: "projects"}, dummyMod{id: "rss"})
 	w.FeatureEnabled = reg.Enabled
 	w.SetHomeOrder("projects", "rss")
 	resp, err := w.Summary(context.Background(), true)

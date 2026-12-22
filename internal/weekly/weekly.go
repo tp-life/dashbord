@@ -42,7 +42,7 @@ type Module struct {
 	WeeklyNotes WeeklyNoteSink
 	Now         func() time.Time
 	// FeatureEnabled reports whether a module ID is enabled on this device (nil = all enabled).
-	// The flagship passes workspace.Module.BlockEnabled so block→feature mapping stays in one place.
+	// The flagship passes the kernel workspace.Home.BlockEnabled so block→feature mapping stays in one place.
 	FeatureEnabled func(id string) bool
 
 	weeklyMu   sync.Mutex

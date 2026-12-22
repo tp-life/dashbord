@@ -35,7 +35,6 @@ import (
 	syncadapters "dashbord/internal/syncer/adapters"
 	"dashbord/internal/trending"
 	"dashbord/internal/weekly"
-	"dashbord/internal/workspace"
 	assetsmod "github.com/tp-life/dashbord/modules/assets"
 	booksmod "github.com/tp-life/dashbord/modules/books"
 	"github.com/tp-life/dashbord/modules/codelab"
@@ -69,6 +68,7 @@ import (
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/objstore"
 	wbsyncer "github.com/tp-life/workbench/syncer"
+	wbworkspace "github.com/tp-life/workbench/workspace"
 )
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
@@ -77,8 +77,8 @@ var version = "dev"
 // defaultHomeCatalog aggregates DefaultSystemBlocks() and every builtin module's declarative
 // HomeBlocks() so neither main.go nor HomeModule.tsx needs a duplicated manual list.
 var (
-	defaultHomeCatalog = workspace.CollectHomeCatalog(
-		workspace.DefaultSystemBlocks(),
+	defaultHomeCatalog = wbworkspace.CollectHomeCatalog(
+		homeSystemBlocks(),
 		(*warnings.Module)(nil),
 		(*projects.Module)(nil),
 		(*deploy.Server)(nil),
@@ -533,7 +533,7 @@ func main() {
 	featReg.StartEnabled()
 
 	homeBuiltins := []module.Module{projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod}
-	work := workspace.New(st, connectors, homeBuiltins...)
+	work := newHome(st, connectors, homeBuiltins...)
 	trendingMod := trending.New()
 	trendingMod.ProxyResolver = integSet.ProxyResolver
 	weeklyMod := weekly.New(st, homeBuiltins...)
@@ -547,10 +547,10 @@ func main() {
 	weeklyMod.AI = aiSvc
 	weeklyMod.WeeklyNotes = capBroker.NoteSinkFor("workspace")
 	weeklyMod.FeatureEnabled = work.BlockEnabled
-	work.AssembleHome(workspace.DefaultSystemBlocks(), warningsMod, booksMod, weeklyMod, trendingMod)
+	work.AssembleHome(homeSystemBlocks(), warningsMod, booksMod, weeklyMod, trendingMod)
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
-	work.PluginWidgets = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
-	work.PluginPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
+	work.DynamicBlocks = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
+	work.DynamicPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
 	weeklyMod.StartWeeklyScheduler()
 	hub := wbactivity.New(st, bus)
 	hub.Persist = events.Persisted
