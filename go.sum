@@ -175,8 +175,10 @@ github.com/tklauser/go-sysconf v0.4.0 h1:7H0uAN+7RkwWRaxhYXDLqa5V3LPrJeV8wmD9dRU
 github.com/tklauser/go-sysconf v0.4.0/go.mod h1:8mTNWyog7H+MpKijp4VmKJAd2bbYQ2zuUwkYRbUArPI=
 github.com/tklauser/numcpus v0.12.0 h1:NR85qdvHA9pFse3x3weVZ0r0ST8R6l5RHbZrlRaqob4=
 github.com/tklauser/numcpus v0.12.0/go.mod h1:ABHeXzJnr/qqwguhClkZKT1/8VABcYrsyUiUGobwWJg=
-github.com/tp-life/workbench v0.1.0 h1:lrJNBlWcwds3jLJyJqEG2bZFJMqX6y3nsXbHb845Fok=
-github.com/tp-life/workbench v0.1.0/go.mod h1:tlWFU4FaibvlRQrRu6aZV6TqFH/U4zXXjIP9E//CPwQ=
+github.com/tp-life/workbench v0.2.0 h1:+f4MvOj4g6tJ4h0XH+R/z35Ld7M8p6xrvB/91LEHDS4=
+github.com/tp-life/workbench v0.2.0/go.mod h1:TU45xCt4Vuu3TAmhQNYxOPYoZCauM5tcwVxhp90rMmA=
+github.com/tp-life/workbench/ai/anthropic v0.2.0 h1:IQxSRT2ZfxonZahrw82fLsTjTNuSgcX3lPgSXTdjS5Q=
+github.com/tp-life/workbench/ai/anthropic v0.2.0/go.mod h1:5hqdZfMULzb5M2Ue58xyOIyxGoaiyq6epf2VmOlpbDY=
 github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=
 github.com/yosida95/uritemplate/v3 v3.0.2/go.mod h1:ILOh0sOhIJR3+L/8afwt/kE++YT040gmv5BQTMR2HP4=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
