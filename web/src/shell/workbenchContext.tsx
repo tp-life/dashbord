@@ -10,7 +10,7 @@ import {
 } from '@workbench-modules/schedule/runtime'
 import { api } from '../api'
 import { disablePush, enablePush, pushStatus, pushSupport, testPush } from './push'
-import { shellBroker } from './broker'
+import { shellBroker, type FrontendActionContribution } from './broker'
 import { useShell, type PanelSettingsTab } from './context'
 import { hostConfirm, hostOpenReactDrawer } from './hostUI'
 import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
@@ -184,7 +184,7 @@ export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
       },
       slots: {
         contributeAction: (contrib) =>
-          shellBroker.contributeAction({
+          shellBroker.contributeAction<FrontendActionContribution>({
             id: contrib.id,
             contributorId: contrib.contributorId,
             target: contrib.target,
@@ -194,7 +194,7 @@ export function WorkbenchScheduleHost({ children }: { children: ReactNode }) {
             run: (payload) => contrib.run(payload, ctx),
           }),
         getActions: (targetSlot, payload) =>
-          shellBroker.getActions(targetSlot, payload).map((a) => ({
+          shellBroker.getActions<FrontendActionContribution>(targetSlot, payload).map((a) => ({
             id: a.id,
             contributorId: a.contributorId,
             target: a.target,
