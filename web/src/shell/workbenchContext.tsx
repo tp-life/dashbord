@@ -9,7 +9,7 @@ import {
   setSchedulePushAdapter,
 } from '@workbench-modules/schedule/runtime'
 import { api } from '../api'
-import { disablePush, enablePush, pushStatus, pushSupport, testPush } from '../mobile/push'
+import { disablePush, enablePush, pushStatus, pushSupport, testPush } from './push'
 import { shellBroker } from './broker'
 import { useShell, type PanelSettingsTab } from './context'
 import { hostConfirm, hostOpenReactDrawer } from './hostUI'

@@ -309,3 +309,11 @@ Q2、Q4–Q6 按推荐默认值执行。
   - 其余（`/api/activity`、`/api/ai/settings`、`/api/broker/v1/topology`、`/api/host`、`/api/modules`、`/api/sync/{settings,status,conflicts}`、`/api/workspace/*`）可用。
   - 结论：C5 起内核壳层的品牌信息改由发行版提供（或旗舰补 `/api/brand`）；内核设置页签（同步、令牌、模块数据）在 C6 去重时按旗舰接口取超集。
 - **SDK v2 类型**（内核 `packages/sdk`，只加不删）：`ShellServices`、`FeatureClient`、`SearchHit`/`SearchProvider`/`SearchRegistryClient`、`SettingsBusClient`、`RouteClient`、`ShellUIExtras`（`openSettings`/`openPalette`），以及 `HomeBlockSpec`/`HomeBlockProps`/`HomeBlockSpan`。`WorkbenchModuleUI` 加 `mergedInto`、`isNew`、`color`、`homeBlocks`、`searchProviders`；`sub` 沿用已有的 `subtitle`，`group` 已有。`WorkbenchModuleContext` 新增的 `features`/`search`/`settings`/`route` 与 `ui` 的扩展项在 alpha 期间为可选，v0.4.0 改为必选。
+
+### C1 删除 `#m/` 移动壳（2026-12-22）
+
+- 删除 `web/src/mobile/`（Push 客户端迁到 `shell/push.ts`）、`App.tsx` 的 `#m` 分流、notes 的 `isMobileHash`/`mobileHref`（`noteHref` 恒为 `#notes/<id>`）与 `notesHost` 对应注入项；`modules/push/webpush` 注释与测试样例改为 `/#schedule`。
+- 旧地址：`shell/legacyRoutes.ts` 在 `main.tsx` 渲染前安装，启动与 `hashchange` 时 `replaceState` 改写（表与 §6 C1 一致，`#m/read/a/<id>` → `#rss/all/<id>`，已核对 rss 的路由）。C3 起改为装配文件的 `legacyRedirects`。
+- 一次性排空：`shell/legacyOutboxDrainHost.tsx`（主包内，只做轻量检查：`dashbord_mobile_*` 键或 IndexedDB `dashbord-mobile` 存在）发现残留才懒加载 `shell/legacyOutboxDrain.ts`。按原 `Idempotency-Key` 依次重放（含早期构建留在 localStorage 的 `dashbord_mobile_note_pending:*`），`note_conflict` 另存「（手机冲突副本）」，服务器或网络不可用时停下、留到下次启动；完成后删库删键，Toast 报告条数。C8 删除这两个文件。
+- 验收：e2e-shell 74/74（新增 C1 16 项：7 条旧地址冷启动与 hashchange、不多留历史记录、`#m/notes/<id>` 打开笔记、预置 4 条发件箱条目后排空：新建一次、回执丢失的幂等键不重复、冲突另存副本且服务器版本不变、待办创建、库与键清理、第二次启动无动作）；e2e-plugins 45/45；`npx tsc -b`、`GOWORK=off go test ./...`、`modules/push` 测试通过。
+- 体积（gzip）：主包 244006 → 243702，`index.css` 34494 → 34301；`dist/assets` 合计 16120887 → 16070317 字节。

@@ -13,7 +13,6 @@ import { useFeatures } from '../features'
 import { readHash, writeHash } from '../hash'
 import { ShellLayout } from '../Layout'
 import { useLiveEvent } from '../live'
-import { isMobileHash, mobileHref } from '../../mobile/route'
 import { copyText } from '../../ui/clipboard'
 import { computeLineDiff } from '../../ui/diff'
 import { Dialog, Drawer, Field } from '../../ui/forms'
@@ -47,8 +46,6 @@ export function installFlagshipNotesHost() {
     moduleSettingsTab,
     readHash,
     writeHash: (m, t = '') => writeHash(m, t),
-    isMobileHash,
-    mobileHref,
     copyText,
     computeLineDiff,
     fmtAgo,

@@ -3,7 +3,6 @@ import type { Editor, Range } from '@tiptap/core'
 import type { SuggestionMatch, Trigger } from '@tiptap/suggestion'
 import { FilePlus2, FileText, Lock } from 'lucide-react'
 import { useLiveEvent } from './runtime'
-import { isMobileHash, mobileHref } from './runtime'
 import { notesApi, noteTitle, type Note, type NoteBacklink } from './api'
 import type { SlashItem } from './slash'
 
@@ -12,8 +11,8 @@ import type { SlashItem } from './slash'
  * Markdown a new sub-page inserts. The backend indexes these links (store/notes_links.go).
  */
 
-/** Address of a note in the shell that is open now (desktop or mobile). */
-export const noteHref = (id: string) => (isMobileHash() ? mobileHref({ page: 'note', id }) : `#notes/${id}`)
+/** Address of a note in the shell. */
+export const noteHref = (id: string) => `#notes/${id}`
 
 /** Follows a "#notes/<id>" link inside the current shell. */
 export function followNoteLink(href: string): boolean {

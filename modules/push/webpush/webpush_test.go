@@ -159,14 +159,14 @@ func TestSendDeliversAndReportsGone(t *testing.T) {
 	sub.Endpoint = srv.URL + "/push/1"
 	s := &Sender{Keys: keys, Subject: "https://dash.example.com", Client: srv.Client()}
 
-	if err := s.Send(context.Background(), sub, Message{Title: "测试", URL: "/#m/agenda"}, time.Hour); err != nil {
+	if err := s.Send(context.Background(), sub, Message{Title: "测试", URL: "/#schedule"}, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if hdr.Get("Content-Encoding") != "aes128gcm" || hdr.Get("TTL") != "3600" || !strings.HasPrefix(hdr.Get("Authorization"), "vapid t=") {
 		t.Fatalf("headers %v", hdr)
 	}
 	var m Message
-	if err := json.Unmarshal(b.decrypt(t, got), &m); err != nil || m.Title != "测试" || m.URL != "/#m/agenda" {
+	if err := json.Unmarshal(b.decrypt(t, got), &m); err != nil || m.Title != "测试" || m.URL != "/#schedule" {
 		t.Fatalf("message %+v %v", m, err)
 	}
 	gone = true

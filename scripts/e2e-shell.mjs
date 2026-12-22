@@ -293,6 +293,73 @@ async function main() {
     await collectKeys(m)
     await m.close()
 
+    // ---------------------------------------------------------------- C1: legacy "#m/..." addresses
+    const legacy = [
+      ['#m', '#home'],
+      ['#m/notes', '#notes'],
+      [`#m/notes/${note.id}`, `#notes/${note.id}`],
+      ['#m/agenda', '#schedule'],
+      ['#m/read', '#rss'],
+      ['#m/read/market', '#market'],
+      ['#m/read/a/abc123', '#rss/all/abc123'],
+    ]
+    const lr = await chrome.tab(`${A.base}/#home`, { wait: 3000 })
+    for (const [from, to] of legacy) {
+      // Cold load and in-app hashchange both land on the main-shell page, without a history entry.
+      await lr.navigate(`${A.base}/${from}`, 2500)
+      const cold = await lr.until(`location.hash.startsWith(${JSON.stringify(to)})`, 4000)
+      // The redirect adds no history entry of its own: same growth as opening the target directly.
+      const grow = async (h) => {
+        await lr.eval(`location.hash='#projects'`)
+        await sleep(600)
+        const n0 = await lr.eval('history.length')
+        await lr.eval(`location.hash=${JSON.stringify(h)}`)
+        const ok = await lr.until(`location.hash.startsWith(${JSON.stringify(to)})`, 4000)
+        await sleep(600)
+        return [ok, (await lr.eval('history.length')) - n0]
+      }
+      const [warm, viaOld] = await grow(from)
+      const [, direct] = await grow(to)
+      check('C1', `${from} → ${to} (cold + hashchange)`, cold === true && warm === true && viaOld === direct, { hash: await lr.eval('location.hash'), viaOld, direct })
+    }
+    await lr.navigate(`${A.base}/#m/notes/${note.id}`, 4000)
+    check('C1', '#m/notes/<id> opens the note in the main shell', (await lr.until(`document.body.innerText.includes('e2e 壳层搜索目标')`)) === true)
+    await lr.close()
+
+    // ---------------------------------------------------------------- C1: the phone outbox is drained once
+    const stale = (await A.api('POST', '/api/notes', { title: 'e2e 冲突源', content: '服务器版本' })).json
+    const staleBase = stale.updated_at
+    await sleep(1100)
+    await A.api('PUT', `/api/notes/${stale.id}`, { content: '其他设备改过' })
+    // An entry whose reply got lost: the server already applied this Idempotency-Key.
+    const lostKey = 'e2e-lost-reply-0001'
+    await A.api('POST', '/api/notes', { title: 'e2e 回执丢失' }, { 'Idempotency-Key': lostKey })
+    const entries = [
+      { id: 'e2e-ob-1', kind: 'note.create', method: 'POST', path: '/api/notes', body: { title: 'e2e 离线笔记', content: '手机上写的' }, label: '笔记：e2e 离线笔记', created_at: 1, attempts: 0 },
+      { id: lostKey, kind: 'note.create', method: 'POST', path: '/api/notes', body: { title: 'e2e 回执丢失' }, label: '笔记：e2e 回执丢失', created_at: 2, attempts: 1 },
+      { id: 'e2e-ob-3', kind: 'note.update', method: 'PUT', path: `/api/notes/${stale.id}`, body: { content: '手机版本' }, label: '修改笔记：e2e 冲突源', noteId: stale.id, created_at: 3, attempts: 0 },
+      { id: 'e2e-ob-4', kind: 'todo.create', method: 'POST', path: '/api/schedule/todos', body: { title: 'e2e 离线待办' }, label: '待办：e2e 离线待办', created_at: 4, attempts: 0 },
+    ]
+    // Seed from a same-origin page that is not the app, so the drain cannot start before the seed.
+    const seedTab = await chrome.tab(`${A.base}/api/host`, { wait: 800 })
+    const seeded = await seedTab.eval(`new Promise((res)=>{const r=indexedDB.open('dashbord-mobile',1); r.onupgradeneeded=()=>r.result.createObjectStore('outbox',{keyPath:'id'}); r.onsuccess=()=>{const db=r.result; const t=db.transaction('outbox','readwrite'); for(const e of ${JSON.stringify(entries)}) t.objectStore('outbox').put(e); t.oncomplete=()=>{db.close(); localStorage.setItem('dashbord_mobile_pref','desktop'); localStorage.setItem('dashbord_mobile_draft','x'); localStorage.setItem('dashbord_mobile_note_base:${stale.id}',${JSON.stringify(staleBase)}); res(true)}}; r.onerror=()=>res(false)})`)
+    check('C1', 'seeded the phone outbox (4 entries)', seeded === true, seeded)
+    await seedTab.close()
+    const dr = await chrome.tab(`${A.base}/#home`, { wait: 5000 })
+    const drainToast = await dr.until(`document.body.innerText.includes('已补发手机端离线记录')`, 8000)
+    check('C1', 'drain reports the result in a toast', drainToast === true, await dr.eval(`document.body.innerText.slice(-400)`))
+    const titles = (await A.api('GET', '/api/notes')).json.notes.map((x) => x.title)
+    check('C1', 'queued note created once', titles.filter((x) => x === 'e2e 离线笔记').length === 1, titles)
+    check('C1', 'replayed Idempotency-Key does not duplicate', titles.filter((x) => x === 'e2e 回执丢失').length === 1, titles)
+    check('C1', 'conflicting edit kept as a copy, server version intact', titles.some((x) => x.includes('（手机冲突副本）')) && (await A.api('GET', `/api/notes/${stale.id}`)).json.content.includes('其他设备改过'), titles)
+    const todos = JSON.stringify((await A.api('GET', '/api/schedule/todos')).json)
+    check('C1', 'queued todo created', todos.includes('e2e 离线待办'), todos.slice(0, 300))
+    const left = await dr.eval(`(async()=>({dbs:(await indexedDB.databases()).map(d=>d.name), keys:Object.keys(localStorage).filter(k=>k.startsWith('dashbord_mobile'))}))()`)
+    check('C1', 'IndexedDB dashbord-mobile and dashbord_mobile_* keys removed', !left.dbs.includes('dashbord-mobile') && left.keys.length === 0, left)
+    await dr.reload(4000)
+    check('C1', 'second start does nothing (no toast)', (await dr.eval(`document.body.innerText.includes('已补发手机端离线记录')`)) === false)
+    await dr.close()
+
     // ---------------------------------------------------------------- localStorage keys
     const got = [...keys].filter((k) => k !== 'seeded').sort()
     if (UPDATE_KEYS || !existsSync(KEYS_FILE)) {

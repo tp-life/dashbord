@@ -81,8 +81,6 @@ export interface NotesHostRuntime {
   moduleSettingsTab?: (moduleId: string) => string
   readHash?: () => { module: string | null; tab: string; ref?: string }
   writeHash?: (module: string, tab: string, replace?: boolean, ref?: string) => void
-  isMobileHash?: () => boolean
-  mobileHref?: (route: any) => string
   copyText?: (text: string) => Promise<boolean>
   computeLineDiff?: (a: string, b: string) => Array<{ kind: 'same' | 'add' | 'del'; text: string }>
   fmtAgo?: (iso?: any) => string
@@ -309,18 +307,6 @@ export function writeHash(mod: string, tab = '', replace = false, ref?: string) 
   if (ref) h += `?ref=${encodeURIComponent(ref)}`
   if (replace) window.history.replaceState(null, '', h)
   else window.location.hash = h
-}
-
-export function isMobileHash(): boolean {
-  if (hostRuntime.isMobileHash) return hostRuntime.isMobileHash()
-  return typeof window !== 'undefined' && window.location.hash.startsWith('#m/')
-}
-
-export function mobileHref(route: any): string {
-  if (hostRuntime.mobileHref) return hostRuntime.mobileHref(route)
-  if (typeof route === 'string') return `#m/${route.replace(/^\/+/, '')}`
-  if (route?.page) return `#m/${route.page}${route.id ? '/' + encodeURIComponent(route.id) : ''}`
-  return '#m'
 }
 
 export async function copyText(text: string): Promise<boolean> {

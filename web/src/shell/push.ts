@@ -3,7 +3,7 @@
  * Needs HTTPS and the service worker; on iOS only an app added to the home screen may subscribe.
  */
 import { api } from '../api'
-import { isDesktop } from '../shell/desktop'
+import { isDesktop } from './desktop'
 
 export type PushSupport = { ok: true } | { ok: false; reason: string }
 

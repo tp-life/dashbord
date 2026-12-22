@@ -31,9 +31,9 @@ import { MENU_KEYWORDS } from './shell/menuKeywords'
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID, modulePageEnabled } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
-import { isMobileHash } from './mobile/route'
 import { LiveProvider, notifyModuleMounted, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
+import { LegacyOutboxDrain } from './shell/legacyOutboxDrainHost'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
@@ -57,7 +57,6 @@ import type { TermSession } from './components/TerminalDock'
 import { startPolling } from './hooks/usePolling'
 
 const TerminalDock = lazy(() => import('./components/TerminalDock'))
-const MobileApp = lazy(() => import('./mobile/MobileApp'))
 const PanelSettingsModal = lazy(() => import('./components/PanelSettingsModal').then((m) => ({ default: m.PanelSettingsModal })))
 const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal })))
 
@@ -346,13 +345,6 @@ function ManifestSync({ onChange }: { onChange: () => void }) {
 
 /** Panel shell: authentication, module switching, toasts, confirmations, ⌘K palette. */
 export default function App() {
-  // The full panel is natively responsive on mobile; explicit "#m…" routes still mount the legacy shell if visited.
-  const [mobile, setMobile] = useState(() => isMobileHash())
-  useEffect(() => {
-    const onHash = () => setMobile(isMobileHash())
-    window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
-  }, [])
   const [module, setModuleState] = useState<ModuleId>(initialModule)
   const setModule = useCallback((target: ModuleId) => {
     const m = canonicalModule(target)
@@ -880,12 +872,7 @@ export default function App() {
         <ProjectsCapabilityHost />
         <ErrorToasts />
         <SyncAlerts />
-        {mobile ? (
-          <Suspense fallback={<ModuleLoading />}>
-            <MobileApp />
-          </Suspense>
-        ) : (
-        <>
+        <LegacyOutboxDrain />
         <EnabledShellBody
           module={module}
           setModule={setModule}
@@ -899,8 +886,6 @@ export default function App() {
           themeCommands={themeCommands}
         />
         <RightDockHost />
-        </>
-        )}
 
         {toasts.length > 0 && (
           <div

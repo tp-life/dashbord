@@ -197,7 +197,7 @@ var ErrGone = errors.New("推送订阅已失效")
 type Message struct {
 	Title string `json:"title"`
 	Body  string `json:"body,omitempty"`
-	// URL opened when the notification is tapped (same origin path, e.g. "/#m/agenda").
+	// URL opened when the notification is tapped (same origin path, e.g. "/#schedule").
 	URL string `json:"url,omitempty"`
 	// Tag replaces an earlier notification with the same tag instead of stacking.
 	Tag string `json:"tag,omitempty"`

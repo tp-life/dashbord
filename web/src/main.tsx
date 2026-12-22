@@ -4,7 +4,10 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
 import { initPwa } from './shell/pwa'
+import { installLegacyRedirects } from './shell/legacyRoutes'
 
+// Before the first render: the shell reads its initial module from the (rewritten) address.
+installLegacyRedirects()
 initPwa()
 
 createRoot(document.getElementById('root')!).render(
