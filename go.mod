@@ -80,7 +80,7 @@ require (
 	github.com/tp-life/dashbord/modules/frp v0.0.0
 	github.com/tp-life/dashbord/modules/hostkit v0.0.0
 	github.com/tp-life/dashbord/modules/localsvc v0.0.0
-	github.com/tp-life/workbench v0.2.0
+	github.com/tp-life/workbench v0.3.0
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.1.0 // indirect
 	go.opentelemetry.io/otel v1.33.0 // indirect

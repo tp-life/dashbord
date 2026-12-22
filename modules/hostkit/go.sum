@@ -31,8 +31,8 @@ github.com/stretchr/objx v0.4.0/go.mod h1:YvHI0jy2hoMjB+UWwv71VJQ9isScKT/TqJzVSS
 github.com/stretchr/testify v1.7.1/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/stretchr/testify v1.8.0 h1:pSgiaMZlXftHpm5L7V1+rVB+AZJydKsMxsQBIJw4PKk=
 github.com/stretchr/testify v1.8.0/go.mod h1:yNjHg4UonilssWZ8iaSj1OCr/vHnekPRkoO+kdMU+MU=
-github.com/tp-life/workbench v0.2.0 h1:+f4MvOj4g6tJ4h0XH+R/z35Ld7M8p6xrvB/91LEHDS4=
-github.com/tp-life/workbench v0.2.0/go.mod h1:TU45xCt4Vuu3TAmhQNYxOPYoZCauM5tcwVxhp90rMmA=
+github.com/tp-life/workbench v0.3.0 h1:/0JWJIM9uKbi87mt9aMNCHGhPPsGPArcYNv3AtoamWM=
+github.com/tp-life/workbench v0.3.0/go.mod h1:TU45xCt4Vuu3TAmhQNYxOPYoZCauM5tcwVxhp90rMmA=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
 go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=

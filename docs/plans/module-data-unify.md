@@ -75,7 +75,7 @@
 | **U3** 服务与路由 ✅ | workbench | 旗舰 `internal/moduledata` 下沉为内核 `moduledata`（Blob 经 `ModuleBlobChannel`、SSE）；`/collections/v1`、`/blobs/v1` 改用统一实现；`extensions` 的插件 `/db`、`/blobs` 换成旗舰 `pluginhost` 版本 | 路由测试；`examples/starter-app` 冒烟；插件 `ctx.db` 在内核发行版可用 |
 | **U4** 前端包 ✅ | workbench | SDK/shell 0.3.0（§2.5） | `pnpm -r build`、类型检查通过 |
 | **U5** 旗舰切换 ✅ | dashbord | 删 `internal/moduledata`、`internal/store/module_records.go`、`internal/syncer/adapters/module_records.go`、`pluginhost` db/blobs 路由；去 `WithoutKernelRecords`；`main.go` 注册内核 `RecordsAdapter`；`flagship.go` 的 `publishModuleChanged` 保持 `module_data` 刷新；`SyncSettingsPanel` `MODULE_META` 文案核对；改 §0.9 | `go test ./...`、`make build`、`make check-kernel-boundary`、`make e2e-plugins` 不低于 42/44；旧版旗舰二进制 ↔ 新版二进制 `module_data` 互同步、二次 0 字节；`ctx.collection()`/`ctx.blobs` 在旗舰可用 |
-| **U6** 发布与锁定 | 两仓 | 打 `v0.3.0`、发 Release（三个前端包）、旗舰及 19 个模块与示例锁定 `v0.3.0`，复跑 M6 全套验收（GOWORK=off） | 同 M6 验收 |
+| **U6** 发布与锁定 ✅ | 两仓 | 打 `v0.3.0`、发 Release（三个前端包）、旗舰及 19 个模块与示例锁定 `v0.3.0`，复跑 M6 全套验收（GOWORK=off） | 同 M6 验收 |
 
 U0–U5 期间用仓外 `GOWORK`（`$SP/gowork/go.work`）联调，不改仓内文件；U6 发布前须另行确认。
 
@@ -85,6 +85,9 @@ U0–U5 期间用仓外 `GOWORK`（`$SP/gowork/go.work`）联调，不改仓内�
 - **旗舰 U5**：删 `internal/moduledata`、`internal/store/module_records.go`、`internal/syncer/adapters/module_records{,_test}.go` 与 `pluginhost` 自有 db/blobs 处理器（改挂 `extensions.DataRoutes`，`OnPurgeData` 走内核 store）；`apphost` 去 `WithoutKernelRecords`、改 `WithModuleData`；`main.go` 注册 `wbsyncer.NewRecordsAdapter(wbStore)`，`moduledata.Service.Blobs = syncMod`；`newWorkbenchStore` 加 `WithSyncTables(s.SyncTables)`（内核写入的 HLC 用旗舰同步时钟）；`_module_schema_versions` 的 `kernel.module_records` 行改由内核写（版本 2）；`workbenchContext.tsx` 的 `ctx.collection`/`ctx.blobs` 改统一形状；`SyncSettingsPanel` 文案补 `ctx.collection()`。`module-data` 不再出现在 `/api/modules`（系统模块、无 UI，壳层本就不显示）。
 - **验证**（仓外 GOWORK + `web/node_modules/@workbench/*` 临时换成本地 0.3.0 构建）：旗舰 `go test ./...` 全绿（含 `TestSchemaFingerprint`）；`tsc -b && vite build` 通过；`check-kernel-boundary` 通过；`e2e-plugins` 42/44（两项既有前端失败不变）。
 - **老 ↔ 新二进制互同步**（`$SP/interop/run.mjs`；老二进制 = 50ec9d6、v0.2.0 内核，库先由新二进制建出旗舰布局，否则老二进制因 U0 问题根本写不进）：读写、带密钥记录（凭据关闭时被遮蔽）、Blob 远端回退互通；全部升级为新二进制后二次同步 0 推 / 0 拉，记录与本机密钥保留。**但混跑期间不可靠**：老设备对无密钥记录不标 `redacted_secrets`、新设备恒标，双方都把对方载荷当成本地脏，每轮各推 2 条，并且吞掉了真实的并发字段修改与删除（删除被复活）。对照：老 ↔ 老在凭据关闭时对「有密钥」的记录本来就有同样的丢改/复活，连本机密钥都会被清掉（这正是 U0 确认的乒乓的后果）；新 ↔ 新同样用例全部通过。
+
+- **U6 发布与锁定**：内核 PR #2 以 merge commit 合入 `main`（8d98985），在该提交上打 `v0.3.0` 并发布 Release（`workbench-{sdk,ui,shell}-0.3.0.tgz`，从该提交 `build-workbench-packages.mjs` + `npm pack` 生成）；`ai/anthropic` 仍为 `v0.2.0`（`ai` 包未变，可与 v0.3.0 共用）。旗舰、19 个 `modules/*` 与 `examples/schedule-workbench` 锁定 `v0.3.0`（`go.mod` 只改这一行），`web/package.json` 指向 v0.3.0 tarball。
+- **U6 验收**（`GOWORK=off`）：旗舰 `go vet`、`go test ./...` 全绿；19 个模块全绿（`deploy` 3 个需免密 sudo 的用例本机失败，v0.2.0 上相同）；`make build`、`make build-next`、`check-kernel-boundary` 通过；`e2e-plugins` 42/44（首轮 41/44 多一项拖宽侧栏偶发，复跑两次均 42/44）；桌面端 `make desktop-backend` + `pnpm tauri build --no-bundle` 通过、`cargo test` 10 项通过；老 ↔ 新二进制互同步结果同 U5；真实 `dashbord.db` 拷贝在断网命名空间（独立 HOME / XDG_RUNTIME_DIR）中启动零报错，24 个接口状态码与老二进制一致（仅 `/api/collections/v1/stats` 由 404 变 200），`module_records` 按统一布局建表、`kernel.module_records` = 2。
 
 ## 4. 兼容性
 

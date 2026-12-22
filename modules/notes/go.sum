@@ -39,8 +39,8 @@ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
 github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
-github.com/tp-life/workbench v0.2.0 h1:+f4MvOj4g6tJ4h0XH+R/z35Ld7M8p6xrvB/91LEHDS4=
-github.com/tp-life/workbench v0.2.0/go.mod h1:TU45xCt4Vuu3TAmhQNYxOPYoZCauM5tcwVxhp90rMmA=
+github.com/tp-life/workbench v0.3.0 h1:/0JWJIM9uKbi87mt9aMNCHGhPPsGPArcYNv3AtoamWM=
+github.com/tp-life/workbench v0.3.0/go.mod h1:TU45xCt4Vuu3TAmhQNYxOPYoZCauM5tcwVxhp90rMmA=
 github.com/yuin/goldmark v1.4.15/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 github.com/yuin/goldmark v1.8.7 h1:XT/tNqCIbabh0ln675w4x3dv04kQBKi8NwYqi9IJaxI=
 github.com/yuin/goldmark v1.8.7/go.mod h1:ip/1k0VRfGynBgxOz0yCqHrbZXhcjxyuS66Brc7iBKg=
