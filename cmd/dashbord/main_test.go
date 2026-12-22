@@ -242,6 +242,12 @@ func TestDeclarativeCatalogMatchesCanonicalDashbordOrder(t *testing.T) {
 	if strings.Join(defaultHomeOrder, ",") != strings.Join(want, ",") {
 		t.Fatalf("declarative defaultHomeOrder = %v, want %v", defaultHomeOrder, want)
 	}
+	// Flagship widget modules (internal/weekly, internal/trending) are never feature-gated.
+	for _, id := range []string{"weekly-review", "github-trending"} {
+		if f, ok := defaultBlockFeature[id]; ok {
+			t.Fatalf("%s must not be gated by a feature, got %q", id, f)
+		}
+	}
 	if defaultBlockFeature["deploy"] != "projects" || defaultBlockFeature["books-reading"] != "rss" || defaultBlockFeature["market-hk"] != "market" {
 		t.Fatalf("unexpected declarative defaultBlockFeature: %+v", defaultBlockFeature)
 	}

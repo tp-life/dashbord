@@ -5,6 +5,20 @@
 
 ---
 
+## 0. 审阅修订（2026-12-22，执行时以本节为准）
+
+1. **Anthropic 纯标准库实现（选 a）**：除 Messages SSE 外，必须等价保留 `output_config.effort`、官方端点的服务端回退 beta（`anthropic-beta` 头 + `fallbacks`）、`anthropic-version` 头、429/529/5xx 指数退避重试（同 SDK 默认 2 次）、`refusal` 停止原因与按状态码的中文错误映射，以及流内 `error` 事件；以 `httptest` 假服务器做单测。
+2. **`module_settings` 为新增同步项**（旗舰 `preferences` 目前未同步 `module_settings_json`）：决定纳入 `preferences`，`module_settings_secrets` 受 `IncludeCredentials` 门控、关闭时保留本机已有密钥。
+3. **开发态多仓联调不改仓库文件**：Go 侧用仓外 `go.work`（`GOWORK=<scratch>/go.work`，`use` 旗舰、19 个 `modules/*` 与 `../workbench`），不在各 `go.mod` 加 `replace`；前端联调时临时将 `@workbench/*` 指向 `../workbench/packages/*` 本地构建产物，提交前恢复为 release tarball。
+4. **零业务字面量补正**：`/api/plugin-host/v1/{id}/notes/*` 兼容路由由旗舰挂载并转发 Broker，内核不出现 `notes`；`ExternalScheduleItems` 改为通用 `ExternalItems(kind, from, to)`（表名 `plugin_schedule_items` 保持不变以守住 v27 指纹）；`/sdk/dashbord-embed-sdk.js` 改由 Brand 派生路径，旗舰保留旧路径别名。
+5. **`PrefEntitySpec` 增加 `EntityType` 与 `Order`**：现 `preferences` 导出三类实体（`ssh_key` → `git_account` → `pref`，存在引用顺序），迁移后 payload 与 `CanonicalHash` 必须逐字节一致。
+6. **批次依赖前移**：每个批次自带其所需的 `App` 扩展点（M3 带 `WithAPIMiddleware`/`WithFeatureGate`，M4 带 `DynamicBlocks`）；M6 之前旗舰未运行在 `App` 上，直接构造内核服务（如 `ai.New(...)`），M5 只剩 workspace 与剩余扩展点。
+7. **边界门禁在内核仓**：业务词扫描与 250 KiB 包体门禁在 `workbench/scripts/check-kernel-boundary.mjs`；新增内核包须加入扫描，禁用词表补充 `notes`/`schedule`/`rss` 等业务标识符；旗舰仓同名脚本只校验 `modules/*` 隔离。
+8. **其余**：`trending`/`weekly` 落在旗舰 `internal/`；M0 替换 `internal/webui` 前须核对内核 `webui.Handler` 的预压缩 gzip 与缓存头行为；`make e2e-plugins` 需本机 headless Chrome。
+9. **发布动作需确认**：推送 `workbench`、打 `v0.2.0` tag、发布 GitHub Release tarball 属对外动作，执行前单独征得同意；在此之前所有提交只在本地。
+
+---
+
 ## 1. 问题诊断与核心定位升级
 
 ### 1.1 现状问题
@@ -178,7 +192,7 @@ flowchart TB
 | `activity_events` / `plugin_schedule_items` | **明确排除（不同步）** | 运行态流水/可再生状态 | 不写 outbox，保留在本地 SQLite |
 
 ### 4.2 首页工作台组件登记检查（`AGENTS.md §2`）
-- 将 `trending`（块 ID `trending`）与 `weekly`（块 ID `weekly`）从 `internal/workspace` 拆为独立模块后：
+- 将 `trending`（块 ID `github-trending`）与 `weekly`（块 ID `weekly-review`）从 `internal/workspace` 拆为独立模块后（两块声明 `FeatureID: "-"`，不受功能开关门控，优先级 80/50 与原 `DefaultSystemBlocks` 一致）：
   - 各自实现 `module.HomeContributor`，返回与现有 [HomeModule.tsx](file:///home/tp/Work/dashbord/web/src/workbench/HomeModule.tsx) 完全一致的块 ID、`DefaultSide` 与 `FeatureID`；
   - `workbench/workspace.Engine` 自动收集并纳入 `knownHome()` / `visibleHome()`，不丢失老用户已保存的 `workbench_layout` 顺序；
   - 验收时必须进入首页编辑模式实测拖动换位、移入/移出侧栏、改宽、隐藏再恢复并**保存后刷新页面**确认。
@@ -191,7 +205,7 @@ flowchart TB
 
 | 批次 | 改动仓 | 核心内容 | 退出标准（全部满足才进下一批） |
 |---|---|---|---|
-| **M0** | `dashbord` | ① `internal/webui` 改用内核 `wbwebui.Handler`（缩至 ~15 行）；② 将 `trending.go`、`weekly.go` 从 `internal/workspace` 拆为独立 `module.Module` | `go test -count=1 ./...` 全绿；首页 `trending`/`weekly` 编辑保存刷新正常；`SchemaVersion=27` 指纹不变 |
+| **M0** | `dashbord` | ① `internal/webui` 改用内核 `wbwebui.Handler`（缩至 ~15 行）；② 将 `trending.go`、`weekly.go` 从 `internal/workspace` 拆为独立 `module.Module` | `go test -count=1 ./...` 全绿；首页 `github-trending`/`weekly-review` 编辑保存刷新正常；`SchemaVersion=27` 指纹不变 |
 | **M1** | `workbench` + `dashbord` | ① 下沉 `internal/activity` → `workbench/activity` 并接入 `App`；② 补齐 `workbench/moduledata`（Blob 同步通道 + 兼容路由）并验证 `RecordsAdapter` 线协议等价后删 `internal/moduledata` 与 `module_records.go` | 两仓测试全绿；`module_data` 新旧双实例互同步二次上传 0 字节；SSE 断线重连/`hello`/`tasks` 回归通过；`check-kernel-boundary` 通过 |
 | **M2** | `workbench` + `dashbord` | ① `internal/ai` + `ai_settings` 下沉至 `workbench/ai`（纯标准库实现 Anthropic/OpenAI/ASR/TTS，零重依赖），接入 `App.AI()`；② `@workbench/shell` 新增 `AISettingsPane`；③ `dashbord` 删除 `internal/ai` 与 `ai_settings.go`，收拢 `main.go` 重复 AI 适配器 | `workbench/ai` 单元与流式/TTS/ASR 测试全绿；旗舰 AI 问答/朗读/转写正常；`preferences` 同步 `"ai"` 项含凭据开关测试通过；`starter-app` 可直接调用 `app.AI()` |
 | **M3** | `workbench` + `dashbord` | ① 下沉 `workbench/features`（开关 + 能力探测 + `CapGate`）；② 下沉 `workbench/apitokens`（可扩展作用域 + 扩展 CORS）；③ 内核 `PreferencesAdapter` 扩展框架；④ `@workbench/shell` 升级为可插拔分段设置中心（含 `APITokensPanel`/`ModuleDataExplorer`） | `api_tokens` 作用域/CORS 回归通过；`features` 开关与生命周期启停通过；`preferences` 全量双端同步回归通过；空白壳前端 gzip < 250 KiB |

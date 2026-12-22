@@ -1,4 +1,4 @@
-package workspace_test
+package weekly_test
 
 import (
 	"context"
@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
-	"dashbord/internal/workspace"
+	"dashbord/internal/weekly"
 	"github.com/tp-life/dashbord/modules/notes"
+	"github.com/tp-life/workbench/module"
 )
 
 type failingReporter struct {
@@ -26,7 +26,7 @@ func (f failingReporter) WeeklyStats(_ context.Context, _, _ time.Time) (module.
 	return module.WeeklySection{Module: "broken", Title: "故障模块"}, f.err
 }
 
-func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *workspace.Module) {
+func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *weekly.Module) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"), nil)
@@ -35,7 +35,7 @@ func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *workspace.Mod
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	nm := notes.NewWithStore(st.NotesStore(), filepath.Join(dir, "notes"))
-	wm := workspace.New(st, nil, nm)
+	wm := weekly.New(st, nm)
 	wm.WeeklyNotes = nm
 	return st, nm, wm
 }
@@ -44,7 +44,7 @@ func TestISOWeekBounds(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	// Sunday 2026-12-06 21:30 belongs to ISO week 2026-W49 (Mon 2026-11-30 .. Mon 2026-12-07).
 	sun := time.Date(2026, 12, 6, 21, 30, 0, 0, loc)
-	week, from, to, prevFrom, prevTo := workspace.ISOWeekBounds(sun)
+	week, from, to, prevFrom, prevTo := weekly.ISOWeekBounds(sun)
 	if week != "2026-W49" {
 		t.Fatalf("expected 2026-W49, got %s", week)
 	}
@@ -60,7 +60,7 @@ func TestISOWeekBounds(t *testing.T) {
 
 	// Monday 00:00 belongs to the new week.
 	mon := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
-	w2, f2, _, _, _ := workspace.ISOWeekBounds(mon)
+	w2, f2, _, _, _ := weekly.ISOWeekBounds(mon)
 	if w2 != "2026-W50" || f2.Format("2006-01-02") != "2026-12-07" {
 		t.Fatalf("expected 2026-W50 starting 2026-12-07, got %s %v", w2, f2)
 	}
@@ -68,7 +68,7 @@ func TestISOWeekBounds(t *testing.T) {
 
 func TestWeeklyReview_DisabledSkippedAndErrorIsolated(t *testing.T) {
 	st, nm, _ := newWeeklyTestEnv(t)
-	wm := workspace.New(st, nil, nm, failingReporter{Module: nm, err: errors.New("db timeout")})
+	wm := weekly.New(st, nm, failingReporter{Module: nm, err: errors.New("db timeout")})
 	wm.WeeklyNotes = nm
 	wm.FeatureEnabled = func(id string) bool {
 		// Disable hot and practice so they must be skipped.
@@ -77,7 +77,7 @@ func TestWeeklyReview_DisabledSkippedAndErrorIsolated(t *testing.T) {
 
 	now := time.Date(2026, 12, 6, 21, 5, 0, 0, time.Local)
 	wm.Now = func() time.Time { return now }
-	_, from, to, _, _ := workspace.ISOWeekBounds(now)
+	_, from, to, _, _ := weekly.ISOWeekBounds(now)
 
 	sections := wm.CollectWeeklySections(context.Background(), from, to)
 	var sawNotes, sawError, sawHot, sawPractice bool
@@ -199,31 +199,31 @@ func TestShouldAutoGenerate_Catchup(t *testing.T) {
 
 	localOff := store.WeeklyReviewLocal{AutoGenOnThisDevice: false}
 	sun2105 := time.Date(2026, 12, 6, 21, 5, 0, 0, loc)
-	if _, _, ok := workspace.ShouldAutoGenerate(sun2105, cfg, localOff); ok {
+	if _, _, ok := weekly.ShouldAutoGenerate(sun2105, cfg, localOff); ok {
 		t.Fatalf("should not auto-generate when AutoGenOnThisDevice=false")
 	}
 
 	localOn := store.WeeklyReviewLocal{AutoGenOnThisDevice: true}
 	// Sunday 20:59 -> too early.
 	sun2059 := time.Date(2026, 12, 6, 20, 59, 0, 0, loc)
-	if _, _, ok := workspace.ShouldAutoGenerate(sun2059, cfg, localOn); ok {
+	if _, _, ok := weekly.ShouldAutoGenerate(sun2059, cfg, localOn); ok {
 		t.Fatalf("should not trigger before scheduled time 21:00")
 	}
 
 	// Sunday 21:05 -> triggers for 2026-W49.
-	if wk, _, ok := workspace.ShouldAutoGenerate(sun2105, cfg, localOn); !ok || wk != "2026-W49" {
+	if wk, _, ok := weekly.ShouldAutoGenerate(sun2105, cfg, localOn); !ok || wk != "2026-W49" {
 		t.Fatalf("expected trigger for 2026-W49 at Sunday 21:05, got ok=%v wk=%s", ok, wk)
 	}
 
 	// Already generated for 2026-W49 -> does not trigger again.
 	localDone := store.WeeklyReviewLocal{AutoGenOnThisDevice: true, LastAutoWeek: "2026-W49"}
-	if _, _, ok := workspace.ShouldAutoGenerate(sun2105, cfg, localDone); ok {
+	if _, _, ok := weekly.ShouldAutoGenerate(sun2105, cfg, localDone); ok {
 		t.Fatalf("should not re-trigger for already generated week")
 	}
 
 	// Monday 09:00 startup catchup when Sunday 21:00 was missed -> catches up previous week 2026-W49!
 	mon0900 := time.Date(2026, 12, 7, 9, 0, 0, 0, loc)
-	if wk, _, ok := workspace.ShouldAutoGenerate(mon0900, cfg, localOn); !ok || wk != "2026-W49" {
+	if wk, _, ok := weekly.ShouldAutoGenerate(mon0900, cfg, localOn); !ok || wk != "2026-W49" {
 		t.Fatalf("expected startup catchup for previous week 2026-W49 on Monday, got ok=%v wk=%s", ok, wk)
 	}
 }

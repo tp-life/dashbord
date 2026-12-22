@@ -7,14 +7,12 @@ import (
 )
 
 // DefaultSystemBlocks declares the host-owned workbench infrastructure blocks (onboarding,
-// alerts, weekly review, GitHub trending, external connectors slot, tasks, and activity feed).
-// Feature modules contribute their own blocks via module.HomeContributor.
+// alerts, external connectors slot, tasks, and activity feed). Feature modules — and the flagship
+// trending/weekly widgets — contribute their own blocks via module.HomeContributor.
 func DefaultSystemBlocks() []module.HomeBlockSpec {
 	return []module.HomeBlockSpec{
 		{ID: "getting-started", Title: "开始使用", Priority: 10, DefaultSpan: 12, Lead: true},
 		{ID: "alerts", Title: "告警状态", Priority: 20, DefaultSpan: 12},
-		{ID: "weekly-review", Title: "每周回顾", Priority: 50, DefaultSpan: 6},
-		{ID: "github-trending", Title: "GitHub Trending", Priority: 80, DefaultSpan: 6},
 		{ID: ConnectorsSlot, Title: "外部集成", Priority: 240, DefaultSpan: 4},
 		{ID: "tasks", Title: "后台任务", Priority: 250, DefaultSpan: 6, DefaultSide: true},
 		{ID: "activity", Title: "最近活动", Priority: 260, DefaultSpan: 6, DefaultSide: true},

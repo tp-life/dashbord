@@ -1,4 +1,7 @@
-package workspace
+// Package trending is the flagship GitHub Trending home widget (block "github-trending"): a cached,
+// coalesced scraper of github.com/trending served at GET /api/workspace/github-trending.
+// Sync: excluded — the feed is a regenerable in-memory cache with no user data.
+package trending
 
 import (
 	"bytes"
@@ -14,8 +17,59 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/httpx"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/module"
 	"golang.org/x/net/html"
 )
+
+// BlockID is the home block this module contributes (must match web/src/workbench/HomeModule.tsx).
+const BlockID = "github-trending"
+
+// Module serves the GitHub Trending feed (kind "system", no own feature switch).
+type Module struct {
+	// Optional overrides for GitHub Trending fetching (proxy fallback and test injection).
+	TrendingURL    string
+	TrendingClient *http.Client
+	ProxyResolver  func(ctx context.Context) (string, error)
+	trending       trendingFetcher
+}
+
+// New creates the module.
+func New() *Module { return &Module{} }
+
+func (w *Module) ID() string   { return "trending" }
+func (w *Module) Close() error { return nil }
+
+func (w *Module) Manifest() module.Manifest {
+	return module.Manifest{ID: w.ID(), Title: "GitHub Trending", Kind: module.KindSystem, Enabled: true, State: "ok"}
+}
+
+// HomeBlocks keeps the block's historical priority/span so saved and default layouts are unchanged.
+// FeatureID "-" opts out of feature gating (the block is always available).
+func (w *Module) HomeBlocks() []module.HomeBlockSpec {
+	return []module.HomeBlockSpec{{ID: BlockID, Title: "GitHub Trending", Priority: 80, DefaultSpan: 6, FeatureID: "-"}}
+}
+
+func (w *Module) Mount(r chi.Router) {
+	r.Get("/workspace/github-trending", w.handleGitHubTrending)
+}
+
+func (w *Module) handleGitHubTrending(rw http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	resp, err := w.Trending(r.Context(), q.Get("since"), q.Get("language"), q.Get("fresh") == "1")
+	if err != nil {
+		var bad errInvalidTrendingQuery
+		if errors.As(err, &bad) {
+			httpx.WriteJSON(rw, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		httpx.WriteJSON(rw, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	httpx.WriteJSON(rw, http.StatusOK, resp)
+}
 
 const (
 	defaultTrendingURL = "https://github.com/trending"

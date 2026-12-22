@@ -1,4 +1,9 @@
-package workspace
+// Package weekly is the flagship 每周回顾 home widget (block "weekly-review"): it aggregates every
+// enabled module's weekly metrics, renders a Markdown review into notes (via WeeklyNoteSink) with an
+// optional AI summary, and auto-generates on a schedule on opted-in devices.
+// Sync: settings ride the existing `preferences` module ("weekly_review"); WeeklyReviewLocal is
+// device-local scheduler state and is excluded; generated reviews are notes and sync with `notes`.
+package weekly
 
 import (
 	"context"
@@ -8,12 +13,14 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"dashbord/internal/ai"
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 
+	"github.com/go-chi/chi/v5"
 	modhot "github.com/tp-life/dashbord/modules/hot"
 	modnotes "github.com/tp-life/dashbord/modules/notes"
 	modpractice "github.com/tp-life/dashbord/modules/practice"
@@ -22,6 +29,54 @@ import (
 	modwarnings "github.com/tp-life/dashbord/modules/warnings"
 	"github.com/tp-life/workbench/module"
 )
+
+// BlockID is the home block this module contributes (must match web/src/workbench/HomeModule.tsx).
+const BlockID = "weekly-review"
+
+// Module serves /api/workspace/weekly/* (kind "system", no own feature switch).
+type Module struct {
+	st        *store.Store
+	reporters []module.Module
+
+	AI          *ai.Service
+	WeeklyNotes WeeklyNoteSink
+	Now         func() time.Time
+	// FeatureEnabled reports whether a module ID is enabled on this device (nil = all enabled).
+	// The flagship passes workspace.Module.BlockEnabled so block→feature mapping stays in one place.
+	FeatureEnabled func(id string) bool
+
+	weeklyMu   sync.Mutex
+	weeklyStop chan struct{}
+	weeklyDone chan struct{}
+}
+
+// New creates the module. reporters are the modules asked for module.WeeklyReporter stats, in order.
+func New(st *store.Store, reporters ...module.Module) *Module {
+	return &Module{st: st, reporters: reporters}
+}
+
+func (w *Module) ID() string { return "weekly" }
+
+func (w *Module) Close() error {
+	w.stopWeeklyScheduler()
+	return nil
+}
+
+func (w *Module) Manifest() module.Manifest {
+	return module.Manifest{ID: w.ID(), Title: "每周回顾", Kind: module.KindSystem, Enabled: true, State: "ok"}
+}
+
+// HomeBlocks keeps the block's historical priority/span so saved and default layouts are unchanged.
+// FeatureID "-" opts out of feature gating (the block is always available).
+func (w *Module) HomeBlocks() []module.HomeBlockSpec {
+	return []module.HomeBlockSpec{{ID: BlockID, Title: "每周回顾", Priority: 50, DefaultSpan: 6, FeatureID: "-"}}
+}
+
+func (w *Module) Mount(r chi.Router) { w.mountWeekly(r) }
+
+func (w *Module) blockEnabled(id string) bool {
+	return w.FeatureEnabled == nil || w.FeatureEnabled(id)
+}
 
 // WeeklyNoteSink matches notes.Module.CreateFromMarkdownWithID.
 type WeeklyNoteSink interface {
@@ -89,7 +144,7 @@ func (w *Module) CollectWeeklySections(ctx context.Context, from, to time.Time) 
 	// 1. Collect from any builtins implementing module.WeeklyReporter directly.
 	seen := map[string]bool{}
 	var sections []module.WeeklySection
-	for _, b := range w.builtins {
+	for _, b := range w.reporters {
 		rep, ok := b.(module.WeeklyReporter)
 		if !ok {
 			continue

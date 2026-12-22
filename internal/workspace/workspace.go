@@ -1,16 +1,15 @@
 // Package workspace serves the workbench home page: an aggregated summary of every module
-// (builtin modules and enabled external tools), GitHub Trending feeds, and the user's home layout.
+// (builtin modules and enabled external tools) and the user's home layout. The GitHub Trending and
+// weekly review widgets are separate flagship modules (internal/trending, internal/weekly).
 package workspace
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"sync"
 	"time"
 
-	"dashbord/internal/ai"
 	"dashbord/internal/connector"
 	"dashbord/internal/httpx"
 	"github.com/tp-life/workbench/module"
@@ -48,20 +47,6 @@ type Module struct {
 	defaultSide   []string
 	leadBlocks    []string
 	declaredSpecs []module.HomeBlockSpec
-
-	// Optional overrides for GitHub Trending fetching (proxy fallback and test injection).
-	TrendingURL    string
-	TrendingClient *http.Client
-	ProxyResolver  func(ctx context.Context) (string, error)
-	trending       trendingFetcher
-
-	// Weekly review collaborators & scheduler state.
-	AI          *ai.Service
-	WeeklyNotes WeeklyNoteSink
-	Now         func() time.Time
-	weeklyMu    sync.Mutex
-	weeklyStop  chan struct{}
-	weeklyDone  chan struct{}
 
 	// PluginWidgets returns the home block IDs ("plugin:<id>:<widget>") of enabled, installed
 	// frontend plugins; PluginPages the rail IDs ("plugin:<id>") of plugins with a page.
@@ -114,10 +99,7 @@ func (w *Module) SetDefaultSide(ids ...string) {
 }
 
 func (w *Module) ID() string { return "workspace" }
-func (w *Module) Close() error {
-	w.stopWeeklyScheduler()
-	return nil
-}
+func (w *Module) Close() error { return nil }
 
 func (w *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: w.ID(), Title: "工作台", Kind: module.KindSystem, Enabled: true, State: "ok"}
@@ -129,8 +111,6 @@ func (w *Module) Mount(r chi.Router) {
 	r.Put("/workspace/layout", w.handleSaveLayout)
 	r.Get("/workspace/sidebar", w.handleGetSidebar)
 	r.Put("/workspace/sidebar", w.handleSaveSidebar)
-	r.Get("/workspace/github-trending", w.handleGitHubTrending)
-	w.mountWeekly(r)
 }
 
 // Invalidate drops the cached summary (after layout changes and on activity events).
@@ -154,6 +134,10 @@ func (w *Module) Summary(ctx context.Context, fresh bool) (*Response, error) {
 	w.cache, w.cachedAt = resp, time.Now()
 	return resp, nil
 }
+
+// BlockEnabled reports whether a module or home-widget ID is enabled on this device, resolving
+// BlockFeature (e.g. "market-cn" → "market") before asking FeatureEnabled.
+func (w *Module) BlockEnabled(id string) bool { return w.blockEnabled(id) }
 
 func (w *Module) blockEnabled(id string) bool {
 	if w.FeatureEnabled == nil {
@@ -602,19 +586,4 @@ func (w *Module) handleSaveSidebar(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(rw, http.StatusOK, buildSidebarState(merged, visible))
-}
-
-func (w *Module) handleGitHubTrending(rw http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	resp, err := w.Trending(r.Context(), q.Get("since"), q.Get("language"), q.Get("fresh") == "1")
-	if err != nil {
-		var bad errInvalidTrendingQuery
-		if errors.As(err, &bad) {
-			httpx.WriteJSON(rw, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		httpx.WriteJSON(rw, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
-	}
-	httpx.WriteJSON(rw, http.StatusOK, resp)
 }

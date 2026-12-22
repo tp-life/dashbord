@@ -375,11 +375,22 @@ func TestDeclarativeHomeContributorsAutoDiscovery(t *testing.T) {
 			{ID: "schedule", Title: "日程", FeatureID: "schedule", Priority: 60, DefaultSpan: 6},
 		},
 	}
+	// Flagship widget modules (internal/weekly, internal/trending) opt out of feature gating with "-".
+	widgets := contributorMod{
+		id: "widgets",
+		blocks: []module.HomeBlockSpec{
+			{ID: "weekly-review", Title: "每周回顾", FeatureID: "-", Priority: 50, DefaultSpan: 6},
+			{ID: "github-trending", Title: "GitHub Trending", FeatureID: "-", Priority: 80, DefaultSpan: 6},
+		},
+	}
 	w := New(st, nil, mkt, sch)
-	w.AssembleHome(DefaultSystemBlocks())
+	w.AssembleHome(DefaultSystemBlocks(), widgets)
 	w.FeatureEnabled = func(id string) bool {
-		if id == "market" {
+		switch id {
+		case "market":
 			return mktEnabled
+		case "widgets":
+			t.Fatalf("FeatureID \"-\" blocks must not be gated by their module ID")
 		}
 		return true
 	}

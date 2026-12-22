@@ -36,6 +36,8 @@ import (
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	syncadapters "dashbord/internal/syncer/adapters"
+	"dashbord/internal/trending"
+	"dashbord/internal/weekly"
 	"dashbord/internal/workspace"
 	assetsmod "github.com/tp-life/dashbord/modules/assets"
 	booksmod "github.com/tp-life/dashbord/modules/books"
@@ -62,6 +64,7 @@ import (
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/datadir"
 	wbevents "github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/objstore"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 )
@@ -91,6 +94,8 @@ var (
 		(*githubmod.Module)(nil),
 		(*collectmod.Module)(nil),
 		(*assetsmod.Module)(nil),
+		(*weekly.Module)(nil),
+		(*trending.Module)(nil),
 	)
 	defaultHomeOrder    = defaultHomeCatalog.Order
 	defaultHomeSide     = defaultHomeCatalog.DefaultSide
@@ -522,8 +527,11 @@ func main() {
 	featReg.Bind("assets", assetsMod)
 	featReg.StartEnabled()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod)
-	work.ProxyResolver = integSet.ProxyResolver
+	homeBuiltins := []module.Module{projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod}
+	work := workspace.New(st, connectors, homeBuiltins...)
+	trendingMod := trending.New()
+	trendingMod.ProxyResolver = integSet.ProxyResolver
+	weeklyMod := weekly.New(st, homeBuiltins...)
 	work.FeatureEnabled = func(id string) bool {
 		if id == "local" {
 			// 本机服务 block: hidden with its module, and on hosts where the capability is unavailable.
@@ -531,13 +539,14 @@ func main() {
 		}
 		return featReg.Enabled(id)
 	}
-	work.AI = aiSvc
-	work.WeeklyNotes = capBroker.NoteSinkFor("workspace")
-	work.AssembleHome(workspace.DefaultSystemBlocks(), warningsMod, booksMod)
+	weeklyMod.AI = aiSvc
+	weeklyMod.WeeklyNotes = capBroker.NoteSinkFor("workspace")
+	weeklyMod.FeatureEnabled = work.BlockEnabled
+	work.AssembleHome(workspace.DefaultSystemBlocks(), warningsMod, booksMod, weeklyMod, trendingMod)
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
 	work.PluginWidgets = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
 	work.PluginPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
-	work.StartWeeklyScheduler()
+	weeklyMod.StartWeeklyScheduler()
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
@@ -604,6 +613,8 @@ func main() {
 		aiSvc,
 		connectors,
 		work,
+		weeklyMod,
+		trendingMod,
 		hub,
 		syncMod,
 		pluginsMod,
