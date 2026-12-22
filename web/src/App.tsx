@@ -13,9 +13,7 @@ import { AudioFloatingDock } from './components/AudioDock'
 import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
-import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
-import { HostDrawer } from './components/HostDrawer'
-import { hostConfirm, hostOpenReactDrawer, hostToast, registerShellUIDelegate, type HostDrawerState, type HostUIApi } from './shell/hostUI'
+import { HostUIProvider, hostUI, useHostNotify } from '@workbench/shell'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import './shell/warningsHost'
 import './shell/localsvcHost'
@@ -38,7 +36,6 @@ import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
 import { PluginPages, PluginRuntimeBridge, RightDockHost } from '@workbench/shell'
-import { UIConfirmProvider, type DiscardConfirm } from '@workbench/ui'
 import { BuiltinSlotBridge } from './shell/builtinSlots'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import './shell/notesHost'
@@ -129,27 +126,6 @@ function ModuleMountedSignal({ id }: { id: ModuleId }) {
   return null
 }
 const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
-
-interface ToastItem {
-  id: number
-  msg: string
-  isError?: boolean
-  leaving?: boolean
-  duration: number
-  link?: UiLink
-  actionLabel?: string
-  onClick?: () => void
-  buttons?: NotifyOptions['buttons']
-}
-
-const TOAST_MS = 4500
-const TOAST_EXIT_MS = 160
-
-/** How long a toast stays: errors longer, and long messages get time to be read (capped at 20s). */
-function toastDuration(msg: string, isError: boolean): number {
-  const base = isError ? 8000 : TOAST_MS
-  return Math.min(20000, Math.max(base, msg.length * 60))
-}
 
 function initialModule(): ModuleId {
   const h = readHash()
@@ -353,8 +329,17 @@ function ManifestSync({ onChange }: { onChange: () => void }) {
   return null
 }
 
-/** Panel shell: authentication, module switching, toasts, confirmations, ⌘K palette. */
+/** Panel shell inside the kernel's host UI (toasts, confirm dialog, drawer). */
 export default function App() {
+  return (
+    <HostUIProvider>
+      <PanelApp />
+    </HostUIProvider>
+  )
+}
+
+/** Panel shell: authentication, module switching, ⌘K palette. */
+function PanelApp() {
   const [module, setModuleState] = useState<ModuleId>(initialModule)
   const setModule = useCallback((target: ModuleId) => {
     const m = canonicalModule(target)
@@ -534,80 +519,8 @@ export default function App() {
     return () => window.removeEventListener(OPEN_PANEL_EVENT, onOpenPanel)
   }, [])
 
-  // Toasts & confirm
-  const [toasts, setToasts] = useState<ToastItem[]>([])
-  const toastSeqRef = useRef(1)
-  // Auto-dismiss timers; hovering the toast stack pauses them so a long error can be read to the end.
-  const toastTimers = useRef(new Map<number, { timer?: ReturnType<typeof setTimeout>; due: number; left: number }>())
-  const toastsPaused = useRef(false)
-  const dismissToast = useCallback((id: number) => {
-    const t = toastTimers.current.get(id)
-    if (t?.timer) clearTimeout(t.timer)
-    toastTimers.current.delete(id)
-    setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)))
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), TOAST_EXIT_MS)
-  }, [])
-  const armToast = useCallback(
-    (id: number, ms: number) => {
-      const entry = { due: Date.now() + ms, left: ms, timer: undefined as ReturnType<typeof setTimeout> | undefined }
-      if (!toastsPaused.current) entry.timer = setTimeout(() => dismissToast(id), ms)
-      toastTimers.current.set(id, entry)
-    },
-    [dismissToast],
-  )
-  const pauseToasts = useCallback(() => {
-    toastsPaused.current = true
-    for (const t of toastTimers.current.values()) {
-      if (t.timer) clearTimeout(t.timer)
-      t.timer = undefined
-      t.left = Math.max(0, t.due - Date.now())
-    }
-  }, [])
-  const resumeToasts = useCallback(() => {
-    toastsPaused.current = false
-    for (const [id, t] of toastTimers.current) {
-      const ms = Math.max(t.left, 1500) // leave a moment after the pointer moves away
-      t.due = Date.now() + ms
-      t.timer = setTimeout(() => dismissToast(id), ms)
-    }
-  }, [dismissToast])
-  useEffect(() => {
-    // The stack unmounts when its last toast is closed under the pointer, without a mouseleave.
-    if (toasts.length === 0) toastsPaused.current = false
-  }, [toasts.length])
-  const notify = useCallback(
-    (msg: string, opts: boolean | NotifyOptions = false) => {
-      const o: NotifyOptions = typeof opts === 'boolean' ? { isError: opts } : opts || {}
-      const isError = Boolean(o.isError)
-      const id = toastSeqRef.current++
-      const duration = o.duration ?? toastDuration(msg, isError)
-      setToasts((prev) => [
-        ...prev.filter((t) => !t.leaving).slice(-3),
-        { id, msg, isError, duration, link: o.link, actionLabel: o.actionLabel, onClick: o.onClick, buttons: o.buttons },
-      ])
-      armToast(id, duration)
-    },
-    [armToast],
-  )
-  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
-  // @workbench/ui's form guard (Dialog / Drawer "discard edits?") asks through the shell's confirm dialog.
-  const discardConfirm = useCallback<DiscardConfirm>(
-    (o) => new Promise((resolve) => setConfirmState({ ...o, onConfirm: () => resolve(true), onCancel: () => resolve(false) })),
-    [],
-  )
-  const [drawerState, setDrawerState] = useState<HostDrawerState | null>(null)
-  useEffect(() => {
-    registerShellUIDelegate({ setConfirm: setConfirmState, setDrawer: setDrawerState, notify })
-    return () => registerShellUIDelegate(null)
-  }, [notify])
-  const hostUI = useMemo<HostUIApi>(
-    () => ({
-      confirm: hostConfirm,
-      openDrawer: hostOpenReactDrawer,
-      toast: hostToast,
-    }),
-    [],
-  )
+  // Toasts, confirm dialog and drawer: the kernel's HostUIProvider (wraps the panel, see App below).
+  const { notify, confirm: setConfirmState } = useHostNotify()
 
   // ⌘K palette registry
   const [cmdOpen, setCmdOpen] = useState(false)
@@ -875,7 +788,6 @@ export default function App() {
 
   return (
     <ShellContext.Provider value={shell}>
-      <UIConfirmProvider confirm={discardConfirm}>
       <AudioPlayerProvider>
       <VideoPlayerProvider>
       <LiveProvider onAuthLost={refreshAuth}>
@@ -902,96 +814,6 @@ export default function App() {
           themeCommands={themeCommands}
         />
         <RightDockHost />
-
-        {toasts.length > 0 && (
-          <div
-            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--mobile-nav-h,0px)+var(--ticker-h,0px)+var(--corner-dock-h,0px)+var(--video-dock-h,0px)+1rem)] right-[calc(var(--right-dock-w,0px)+0.75rem)] z-[80] flex w-[388px] max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2.5 sm:bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+var(--video-dock-h,0px)+1.25rem)] sm:right-[calc(var(--right-dock-w,0px)+1.25rem)] sm:max-w-[calc(100vw-2.5rem)]"
-            role="status"
-            aria-live="polite"
-            onMouseEnter={pauseToasts}
-            onMouseLeave={resumeToasts}
-          >
-            {toasts.map((t) => {
-              const clickable = Boolean(t.link || t.onClick)
-              const activate = () => {
-                if (!clickable) return
-                dismissToast(t.id)
-                if (t.onClick) t.onClick()
-                else if (t.link) openLink(t.link)
-              }
-              return (
-                <div
-                  key={t.id}
-                  data-state={t.leaving ? 'closed' : 'open'}
-                  style={{ ['--toast-ms' as any]: `${t.duration}ms` }}
-                  role={clickable ? 'button' : undefined}
-                  tabIndex={clickable ? 0 : undefined}
-                  onClick={clickable ? activate : undefined}
-                  onKeyDown={
-                    clickable
-                      ? (e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            activate()
-                          }
-                        }
-                      : undefined
-                  }
-                  className={`ui-toast ui-glass-menu pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-xl border border-hairline py-3 pl-3.5 pr-2.5 text-[13px] text-ink shadow-xl ${
-                    clickable ? 'group cursor-pointer transition-colors hover:border-hairline-strong hover:bg-canvas' : ''
-                  }`}
-                >
-                  <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${t.isError ? 'bg-tone-error-soft text-tone-error' : 'bg-tone-ok-soft text-tone-ok'}`}>
-                    {t.isError ? <AlertCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span className="block break-words leading-[1.45]">{t.msg}</span>
-                    {clickable && (
-                      <span className="mt-1 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-primary group-hover:underline">
-                        {t.actionLabel || '前往查看'}
-                        <ArrowUpRight className="h-3 w-3" />
-                      </span>
-                    )}
-                    {t.buttons && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {t.buttons.map((b) => (
-                          <button
-                            key={b.label}
-                            type="button"
-                            className="ui-btn ui-btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              dismissToast(t.id)
-                              b.onClick()
-                            }}
-                            onKeyDown={(e) => e.stopPropagation()}
-                          >
-                            {b.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      dismissToast(t.id)
-                    }}
-                    aria-label="关闭提示"
-                    className="ui-icon-btn -my-1 h-6 w-6 shrink-0"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                  <span
-                    aria-hidden
-                    className={`ui-toast-bar pointer-events-none absolute inset-x-0 bottom-0 h-[2px] opacity-65 ${t.isError ? 'bg-tone-error-bright' : 'bg-tone-ok-bright'}`}
-                  />
-                </div>
-              )
-            })}
-          </div>
-        )}
 
         {/* Mounted from the first open on (lazy chunk), then kept so its close animation still plays. */}
         {(panelSettingsOpen || panelSettingsLoaded) && (
@@ -1043,15 +865,12 @@ export default function App() {
 
         <VideoFloatingDock />
 
-        <HostDrawer state={drawerState} onClose={() => setDrawerState(null)} />
-        <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
       </WorkbenchScheduleHost>
       </ViewLaterProvider>
       </FeaturesProvider>
       </LiveProvider>
       </VideoPlayerProvider>
       </AudioPlayerProvider>
-      </UIConfirmProvider>
     </ShellContext.Provider>
   )
 }

@@ -1,26 +1,14 @@
 import { createContext, useContext, useEffect, useRef } from 'react'
-import { emitSettingsChanged as kernelEmitSettingsChanged, useSettingsChanged as kernelUseSettingsChanged } from '@workbench/shell'
+import { emitSettingsChanged as kernelEmitSettingsChanged, useSettingsChanged as kernelUseSettingsChanged, type NotifyOptions } from '@workbench/shell'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus, Host } from '../types'
 import type { HostConfirmOptions, HostConfirmResult, HostToastOptions, HostUIApi } from './hostUI'
-import type { UiLink } from './live'
 import type { ResolvedTheme, ThemePreference } from './theme'
 
 export type { HostConfirmOptions, HostConfirmResult, HostToastOptions, HostUIApi }
 
-export interface NotifyOptions {
-  isError?: boolean
-  /** Destination opened when the user clicks the toast. */
-  link?: UiLink
-  /** Short cue shown on clickable toasts (default: "查看"). */
-  actionLabel?: string
-  /** Custom click handler (takes precedence over `link` if provided). */
-  onClick?: () => void
-  /** Extra buttons below the message; using one closes the toast. */
-  buttons?: { label: string; onClick: () => void }[]
-  /** How long the toast stays, in ms (default: by text length). */
-  duration?: number
-}
+/** Toast options of notify() (kernel HostUIProvider). */
+export type { NotifyOptions }
 
 /** Tabs inside the global PanelSettingsModal. */
 export type PanelSettingsTab =
