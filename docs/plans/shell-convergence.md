@@ -1,0 +1,291 @@
+# 旗舰前端壳层与内核 ShellApp 收敛（内核 v0.4）
+
+> 状态：**已确认**（2026-12-22，决策见 §9）。
+> 前置：`flagship-on-workbench-app.md`（M0–M6）与 `module-data-unify.md`（U0–U6）已完成。旗舰后端运行在 `workbench.App` 上，前端用内核包 v0.3.1。
+> 分支：旗舰在 `feat/host-framework-plan` 之后另开 `feat/shell-convergence`；内核从 `main` 拉 `feat/v0.4-shell`。合入 main 的约束不变：等全部完善、用户确认后再合。
+
+## 0. 结论先行
+
+- **问题**：后端已经只有一套（`workbench.App`），前端仍有两套壳层，模块前端因此每个都写了两条路径。
+  - 旗舰壳层：`web/src/{App.tsx, shell/, workbench/, components/, mobile/}`，约 2.6 万行。
+  - 内核壳层：`@workbench/shell` 的 `ShellApp.tsx`（2296 行，`ShellInner` 一个组件包办）。
+  - 16 个模块各有一个 `runtime.tsx`（共 6627 行）：「宿主注入」与「回落到 `WorkbenchModuleContext`」各写一遍。旗舰再用 `web/src/shell/*Host/`（2854 行）把自己的 `useShell`、`Dialog`、`ShellLayout` 等逐个注入进去。
+  - 两套壳层下的服务都各写了一份，且已分叉：broker、hostUI、SlotHost、CapabilityBusPanel、SyncSettings、APITokens（逐对 diff，改动行占 60%–90%）。
+- **方向（方案 A）**：把旗舰壳层提升为内核壳层，不反过来扩写内核 `ShellInner`。
+  - 旗舰壳层是实际在用、经过打磨的那套：窄屏和手机布局、二级侧栏、侧栏分组和排序、首页拖拽、媒体坞、通知中心、设置中心框架都在这里。
+  - 内核 `ShellApp` 只有两个使用方，都是我们自己的示例（`starter-app`、`schedule-workbench`），v0.4 直接删除。
+- **删除 `#m/` 独立移动壳**（用户决策）。主壳层的响应式布局（< 768px 收起 Rail、底部导航、全宽内容）在手机上已经够用，不需要第二套移动端页面。
+  - 删除 `web/src/mobile/`（2418 行），以及 notes 模块里的 `isMobileHash`/`mobileHref` 分支。
+  - 旧链接 `#m/...` 一律重定向到主壳层的对应页面（§6 C1）。
+  - Web Push 客户端不属于移动壳（schedule 设置页在用），保留并迁出。
+- **收敛后的形态**：
+  - `@workbench/ui` 提供组件和设计令牌。
+  - `@workbench/shell` 提供壳层服务、`WorkbenchShell` 布局（含响应式手机布局）、设置中心框架和媒体服务。
+  - 旗舰前端只剩一份装配文件，加上旗舰专有部分：SSH 终端坞、机器抽屉、桌面桥、PWA 注册、Git/SSH/Cloudflare 设置页、旗舰本地模块、跨模块集成接线。
+  - 模块只认 `ctx`（SDK 契约 v2），`runtime.tsx` 的双路径和 `*Host` 注入整体删除。
+- **不变的东西**：
+  - 所有 `/api/*` 后端接口、主壳层 hash 路由形状（`#<module>/<tab>?ref=`、`#settings/<tab>`）、首页块 ID。
+  - localStorage 键、Web Lock 名和窗口事件名：旗舰继续用 `keyPrefix: 'dashbord'`。
+  - 同步数据面完全不受影响（§7）。
+- **版本**：
+  - C4 结束后发布 v0.4.0-alpha：模块契约 v2，内核壳层仍是旧的，作为可停的点。
+  - C8 发布 v0.4.0：破坏性版本。`createWorkbenchApp` 的选项、`WorkbenchModuleUI`/`WorkbenchModuleContext` 都会扩充，`ShellApp` 会被删除。
+  - Go 侧预计没有改动，仍为 v0.3.x。
+
+## 1. 现状盘点（2026-12-22，行数为 `.ts/.tsx` 合计）
+
+| 位置 | 行数 | 内容 |
+| --- | ---: | --- |
+| 旗舰 `web/src/App.tsx` + `main.tsx` | 1077 | 鉴权/锁屏、Toast、确认框、模块切换与懒挂载、各类坞、`#m` 分流、设置/连接器弹窗、⌘K、通知中心 |
+| 旗舰 `web/src/shell/`（不含 `*Host`） | 7273 | `Layout`（Rail、二级侧栏 portal、紧凑/手机布局）、`context`（`ShellApi`）、`live`（SSE、`openLink`、跨模块事件）、`hash`、`features`、`broker`、`hostUI`、`audio`/`video`/`later`/`mediaBus`、`CommandPalette`、`sidebarOrder`、`RailMorePopover`、`pwa`、`desktop`、`DesktopBridge`、`workbenchContext`（schedule 的 ctx 桥） |
+| 旗舰 `web/src/shell/*Host/` | 2854 | 向 15 个模块的 `runtime.tsx` 注入宿主服务和 UI 组件；`notesHost` 另含 5 类跨模块引用卡（market/collect/warnings/article/plugin） |
+| 旗舰 `web/src/workbench/` | 4443 | 首页（`HomeModule`、`homeRegistry`、各首页小组件、通知中心、TaskTray） |
+| 旗舰 `web/src/components/` | 11307 | 设置中心（`PanelSettingsModal` + 12 个页签面板）、`SyncSettingsPanel`、各类坞、`HostDrawer`、连接器弹窗、`SlotHost`、`CapabilityBusPanel` 等 |
+| 旗舰 `web/src/mobile/` | 2418 | `#m/...` 独立移动壳：速记、笔记列表/编辑、议程、阅读/文章、离线发件箱、Web Push 客户端。**C1 删除**（Push 客户端迁出） |
+| 旗舰 `web/src/modules/` | 8407 | 尚未拆出的旗舰本地模块：proxyd、tailscale（组网）、ai |
+| 模块 `modules/*/web/src/runtime.tsx` | 6627 | 16 个宿主缝，各自定义 `XxxHostRuntime` 并带回落实现 |
+| 内核 `@workbench/shell` | 13260 | 其中 `ShellApp` 2296、插件运行时 `plugins/` 6851，另有 broker、hostUI、media、SyncSettingsPane、AISettingsPane、APITokensPane、ModuleDataPane、SlotHost、CapabilityBusPanel |
+| 内核 `@workbench/ui` | 1113 | 组件和 `styles.css`；旗舰 `web/src/ui` 另有 644 行组件，`index.css` 有 1694 行令牌和样式 |
+
+已经收敛的先例：
+- `theme`、`visibility`、`platform`：旗舰文件只剩转发（S 阶段）。
+- 插件运行时：`configurePluginHost` 服务缝（M4b/M6）。
+- 本方案把这两种做法推广到整个壳层。
+
+内核 `ShellApp` 相对旗舰壳层缺少的能力（这也是不选方案 B 的原因）：
+- 布局：紧凑/手机布局、二级侧栏 portal（`ShellLayout`/`SidebarNav`/`ModuleFooterSettings`）、侧栏分组、排序、固定、「更多」浮层（`/api/workspace/sidebar`）、合并模块（如 deploy → projects）。
+- 命令与搜索：⌘K 搜索源（`registerSearch`）、菜单关键词。
+- 首页：主栏与侧栏间拖拽、宽度、隐藏、插件卡、告警条。内核首页只能上下移动。
+- 通知：Toast 的链接和按钮、通知中心、同步告警、冲突对话框。
+- 媒体：音频（进度记忆、倍速、闪避）、视频坞、听书坞、稍后看。内核 `media.tsx` 只做了合成音和简单播放。
+- 其他：特性/能力闸门（服务器模式 exec caps）、PWA、桌面桥。
+
+## 2. 目标与非目标
+
+**目标**
+1. 前端只有一套壳层实现，位于 `@workbench/shell`；旗舰是它的一个发行版（装配 + 专有扩展）。
+2. 模块前端只依赖 `@workbench/{sdk,ui,shell}` 和 `ctx`，删除 `runtime.tsx` 双路径与 `web/src/shell/*Host` 注入。跨模块集成仍保留显式的集成缝，由发行版装配。
+3. 第三方发行版（starter-app、schedule-workbench）用同一份 `createWorkbenchApp` 得到与旗舰一致的布局、交互（含手机布局）和设计令牌。
+4. 用户可见行为不变。可以出现像素级差异，但功能、路由、快捷键、本地状态都要保持。唯一有意的变化是删除 `#m/` 移动壳（见 §6 C1 的功能取舍）。
+
+**非目标**
+- 不改后端接口、同步数据面、首页块 ID，也不重写各模块页面。
+- 不做 i18n：壳层文案仍为中文，只把品牌相关字符串改为可配置。
+- 旗舰本地模块 proxyd、tailscale、ai 拆为 `modules/*` 不在本方案内，另开计划；本方案只要求它们改用 `ctx`。
+- 不为主壳层新做离线写入队列（原移动壳发件箱的能力）；需要时另开计划，做成内核通用能力。
+
+## 3. 方案比较
+
+| 方案 | 做法 | 优点 | 缺点 |
+| --- | --- | --- | --- |
+| **A（选定）** 旗舰壳层提升进内核 | 把旗舰 `shell/`、首页、设置中心框架和媒体服务泛化后搬入 `@workbench/shell`，删除 `ShellInner` | 保住打磨过的交互；两套服务直接合为一套；模块双路径可以整体删除 | 搬迁量大（约 1.5 万行要泛化）；旗舰专有逻辑必须先剥离 |
+| B 扩写内核 `ShellApp` | 把旗舰能力逐项补进 `ShellInner`，最后旗舰切过去 | 内核 API 演进平滑 | 等于第三次重写；`ShellInner` 已是 1700 行的单组件，补完后难以维护；交互回归风险最高 |
+| C 只统一模块契约 | 两套壳层都保留，旗舰也给模块提供 `ctx`，删除 `runtime.tsx` 双路径 | 量最小 | 壳层服务仍是两份，继续分叉；第三方发行版拿不到旗舰的交互 |
+
+A 与 B 的终点相同（内核只剩一套壳层），区别在于以谁的代码为底：A 搬旗舰现有代码，B 在内核 `ShellInner` 上把旗舰功能重写一遍。
+
+方案 C 的「模块只认 `ctx`」本来就是方案 A 的 C4 批次，所以 A 可以分批落地：先收敛服务和契约（C2–C4），这时旗舰已经从中受益；再整体替换壳层（C5–C7）。即使中途停在 C4，也得到了方案 C 的全部收益。
+
+## 4. 目标形态
+
+### 4.1 包分层
+
+```
+@workbench/sdk     契约：WorkbenchModuleUI v2、WorkbenchModuleContext v2、ShellServices 类型、RouteTarget、HomeBlockSpec …
+@workbench/ui      组件（合并旗舰 web/src/ui：kit/forms/FullscreenComposer/RowMenu/Tag/Notice …）+ 设计令牌 tokens.css（旗舰 index.css 的 @theme 与基础层）
+@workbench/shell   服务：routing（hash + 别名表）、live（SSE/openLink/跨模块事件）、features/caps、broker（唯一实现）、hostUI（toast/confirm/drawer）、
+                         commands + search、settings 总线、media（音频/视频/稍后看/媒体互斥）
+                   布局：WorkbenchShell（Rail、二级侧栏 portal、紧凑/手机布局与底部导航、侧栏分组/排序/更多）、CommandPalette、NotificationCenter
+                   首页：HomeModule + homeRegistry（registerHomeBlock）
+                   设置中心：SettingsCenter 框架 + 内核页签（通用与模块/特性/AI/接入令牌/模块数据/同步与备份/扩展）
+                   插件运行时（已在内核）
+旗舰 web/src       main.tsx 装配：模块清单、侧栏分组、品牌覆盖、旗舰专有扩展
+                   专有：TerminalDock + HostDrawer（SSH）、DesktopBridge（Tauri）、PWA 注册、Web Push 客户端（shell/push.ts，对接 modules/push）、
+                         设置页签（桌面、Git 账号、SSH 密钥、Cloudflare、本机 sudo）、跨模块集成接线（integrations.ts）
+```
+
+### 4.2 `createWorkbenchApp` v2（发行版入口）
+
+```ts
+createWorkbenchApp({
+  modules: WorkbenchModuleUI[],            // 顺序即默认侧栏顺序
+  sidebarGroups?: string[],                // 例：['工作','效率','信息','学习','扩展']
+  brandOverride?, keyPrefix?: string,      // 旗舰 'dashbord'，保持全部本地键
+  routeAliases?: Record<string, string | { module: string; tab?: string }>, // 旗舰 MERGED_MODULES（deploy/local → projects …）
+  legacyRedirects?: (hash: string) => string | null, // 启动和 hashchange 时改写旧地址（旗舰：#m/... → 主壳层路由）
+  settingsTabs?: SettingsTab[],            // 发行版专有设置页（已有 extraSettingsTabs，改名并支持分组/排序）
+  homeBlocks?: HomeBlockRegistration[],    // 不属于任何模块的首页块（旗舰：getting-started、weekly-review、github-trending …）
+  overlays?: ComponentType[],              // 常驻浮层/坞：旗舰 TerminalDock、HostDrawer、DesktopBridge
+  providers?: ComponentType<{children}>[], // 外层 Provider（旗舰 ProjectsCapabilityHost 等）
+  shellServices?: Partial<ShellServicesOverrides>, // 罕用：替换 api 客户端、鉴权丢失处理等
+}).mount('#root')
+```
+
+### 4.3 模块契约 v2（`@workbench/sdk`）
+
+`WorkbenchModuleUI` 新增字段，取代旗舰 `BUILTIN_MODULES` 与 `CONNECTOR_MODULES` 里的元数据：
+`sub`、`group`、`mergedInto`、`isNew`、`color`（连接器的颜色块）、`homeBlocks`（替代 `HomeWidgets`，带 `defaultSpan`/`side`/`feature`）、`searchProviders`。
+- `defaultEnabled`、`locked` 由后端清单决定，不放进前端声明。
+- 不设 `mobilePages`：移动端只有主壳层的响应式布局，模块页面自己适配窄屏。
+
+`WorkbenchModuleContext` 新增服务，取代 `runtime.tsx` 里的注入项：
+
+| 现 `runtime.tsx` 注入项 | v2 去处 |
+| --- | --- |
+| `api`、`ApiError` | `ctx.apiFetch`（已有）+ `@workbench/sdk` 导出 `ApiError` |
+| `useShell().notify/confirm/openPanelSettings/openPalette` | `ctx.ui.toast/confirm/openDrawer`（已有）+ `ctx.ui.openSettings(tab)`、`ctx.ui.openPalette()` |
+| `useShell().mobileLayout/compactLayout/sidebarCollapsed` | `useShellLayout()` hook（`@workbench/shell`） |
+| `useFeatures`、`useCapability`、`useHostInfo` | `ctx.features`、`useCapability()`（`@workbench/shell`） |
+| `useLiveEvent` | `ctx.events.subscribe`（已有）+ `useLiveEvent()` hook |
+| `useRegisterCommands`、`useRegisterSearch` | `ctx.commands`（已有）+ `ctx.search.register()` |
+| `useSettingsChanged`、`emitSettingsChanged`、`moduleSettingsTab` | `ctx.settings.onChanged/emitChanged`、`ctx.ui.openSettings('mod:<id>')` |
+| `readHash`、`writeHash`、`openLink` | `ctx.navigate`（已有）+ `ctx.route.current()` / `useRoute()` |
+| `isMobileHash`、`mobileHref`（notes） | 删除（C1） |
+| `ShellLayout`、`SidebarNav`、`ModuleFooterSettings` | `@workbench/shell` 直接导出（布局 portal 由 `WorkbenchShell` 提供） |
+| `Dialog`/`Drawer`/`Field`/`EmptyState`/`Pill`/`Tag`/`Notice`/`RowMenu`/`Segmented`/`FullscreenComposer`/`PaneSaveBar` | `@workbench/ui` 直接导出 |
+| `SlotActionBar`、`AIStatusCard` | `@workbench/shell` 直接导出 |
+| schedule 的 `setSchedulePushAdapter` | 保留为集成缝，由旗舰装配文件传入 `shell/push.ts` |
+| 跨模块：`collectApi`、`warningsApi`、`assetsApi`、引用卡、`openDeployHost` … | **保留** `configureXxxIntegrations` 集成缝，由发行版装配文件统一调用（旗舰 `web/src/integrations.ts`）；能用 broker 能力表达的（如「打开机器」）逐步改为 `ctx.capabilities.call` |
+
+**原则**：模块通过 `ctx` 和内核包拿通用壳层服务，通过集成缝拿其他模块的能力。集成缝是发行版选择「哪些模块一起装」的结果，不属于壳层。
+
+### 4.4 一处实现的取舍（两边都有时）
+
+| 服务 | 保留 | 说明 |
+| --- | --- | --- |
+| broker | 内核 `WorkbenchBrokerRuntime` | 已原生提供 `clientFor`/`slotsFor`，插件运行时用的就是它；旗舰 `shellBroker` 的 `useSlotActions`/`useSlotCards`/`touchSlot`/模块开关检查补进内核后删除 |
+| hostUI（toast/confirm/drawer） | 旗舰行为 + 内核 SDK 形状 | 旗舰的 Toast（时长按长度、链接、按钮、退场动画）、确认框和抽屉栈搬进内核 `HostUIProvider` |
+| 媒体 | 旗舰 `audio`/`video`/`later`/`mediaBus` | 实现 SDK `MediaServiceApi`，内核 `media.tsx` 的合成音并入；听书坞依赖 AI TTS，随 `ai` 能力启用 |
+| 同步设置 | 以内核 `SyncSettingsPane` 为底，补旗舰差异 | 旗舰的 proxyd 待应用、模块元数据文案、冲突跳转；`MODULE_META` 改由发行版传入 |
+| 接入令牌 / 模块数据 / 能力总线面板 / SlotHost | 逐项 diff 后取功能超集，放进内核 | 旗舰文件删除 |
+| 首页 | 旗舰 `HomeModule` + `homeRegistry` | 内核首页删除；`/api/workspace/*` 后端已是同一实现（M5） |
+| 设置中心框架 | 旗舰 `PanelSettingsModal` | 内核设置弹窗删除；内核页签以注册方式提供 |
+| 视觉令牌 | 旗舰 `DESIGN.md` / `index.css` | 内核现有 `ui-*` 样式与之冲突处一律按旗舰改 |
+
+## 5. 文件去向（旗舰 `web/src`）
+
+| 现位置 | 去向 |
+| --- | --- |
+| `mobile/`（除 `push.ts`） | **删除**（C1） |
+| `mobile/push.ts` | 旗舰 `shell/push.ts`（对接 `modules/push` 的 `/api/push/*`，经集成缝交给 schedule 设置页） |
+| `shell/{context,live,hash,features,broker,hostUI,menuKeywords,globalSearch,sidebarOrder,motion}` | 内核 `@workbench/shell/src/services/*`；旗舰专有的事件（`openDeployHost`/`openDeployProject`/`openTask`）移到 `integrations.ts` |
+| `shell/{Layout,RailMorePopover,CommandPalette}` | 内核 `@workbench/shell/src/layout/*`；`HOME_MODULE`、`MERGED_META` 改由模块声明与 `routeAliases` 推导 |
+| `shell/{audio,video,later,mediaBus}`、`components/{AudioDock,VideoDock,ListenDock,LaterDrawer}` | 内核 `@workbench/shell/src/media/*` |
+| `shell/builtinModules.ts` | 拆散：元数据写进各模块的 `WorkbenchModuleUI`；分组列表进装配文件 |
+| `shell/{pwa,desktop,DesktopBridge}` | 留旗舰 |
+| `shell/*Host/` | 删除；`notesHost` 的引用卡和 `projectsHost` 的能力宿主移到旗舰 `integrations/`（跨模块装配） |
+| `shell/{pluginHost,workbenchContext,builtinSlots}` | 删除：内核壳层自己配置插件运行时、给每个模块建 ctx、桥接内置 slot |
+| `workbench/{HomeModule,homeRegistry,shared,NotificationCenter,TaskTray}` | 内核 `@workbench/shell/src/home/*`、`notifications/*` |
+| `workbench/` 其余首页小组件（GettingStarted、WeeklyReview、Market/Network/TodayFocus …） | 归各自模块的 `homeBlocks`；不属于模块的留旗舰，经 `homeBlocks` 选项注册 |
+| `components/PanelSettingsModal` + `settings/{modulePanes,useModuleSettingsTab,PaneSaveBar,AIStatusCard,ExtensionSettingsPane,ModuleDataExplorer,APITokensPanel}`、`SyncSettingsPanel`、`SyncConflictDialog` | 内核设置中心 |
+| `components/settings/{DesktopSettingsPanel,GitAccountsPanel,SSHKeysPanel,CloudflareSettingsPanel,LocalSudoSection}` | 留旗舰，经 `settingsTabs` 注册 |
+| `components/{TerminalDock,HostDrawer}` | 留旗舰，经 `overlays` 注册；`openTerminal` 作为旗舰能力（broker `shell.terminal.open`）暴露给模块 |
+| `components/{ConnectorsModal,DynamicConnectors,ConnectorInstaller,ConnectorRuntime,InstallPanel,CapabilityUnavailable,ModuleDisabled,ConfirmModal,SlotHost,CapabilityBusPanel,Markdown,MarkdownView,CodeEditor,EnvVarsEditor,GenerateCardsModal}` | 逐个判定：通用的进内核（多数），依赖旗舰业务的留旗舰 |
+| `ui/` | 内核 `@workbench/ui` |
+| `index.css` | 令牌和基础层进 `@workbench/ui/tokens.css`；旗舰只保留 `@import` 和自己的 `@source` |
+| `App.tsx` | 缩为 `main.tsx` 装配（目标不超过 200 行） |
+
+## 6. 批次（每批：内核与旗舰各一次本地提交，测完再进下一批）
+
+内核包未发布期间，沿用 v0.3.1 的做法：把 `web/node_modules/@workbench/*` 替换为本地构建产物的拷贝，手动构建，不跑 `make web`。C4 后发布 v0.4.0-alpha，C8 发布 v0.4.0；每次发布、打 tag 都要先征得用户同意。
+
+| 批次 | 内容 | 验收 |
+| --- | --- | --- |
+| **C0 基线** | ① 用内核 `webui` 壳层跑旗舰后端（临时构建：`apphost` 的 `WebFS` 换成内核 `webui.FS()`），列出接口缺口：内核壳层依赖的 `/api/brand`、`/api/broker/v1/topology`、`/api/settings` 形状等；旗舰开着 `WithoutKernelSettings`/`WithoutSync`/`WithoutExtensions`。② 定稿 SDK v2 类型：只加不删，`ShellServices`/`WorkbenchModuleUI v2`。③ 新增壳层 e2e 脚本 `scripts/e2e-shell.mjs`，覆盖：路由、侧栏分组/排序、⌘K 搜索、首页拖拽保存刷新、设置页签直达、窄屏（< 1024px）与手机（375px）布局、Toast 链接、媒体坞续播、localStorage 键清单快照 | 旗舰现状下 e2e-shell 全绿，作为后续每批的回归基线；e2e-plugins 45/45 |
+| **C1 删除 `#m/` 移动壳**（仅旗舰，不依赖内核） | 见下方 C1 细则 | 见下方 C1 细则 |
+| **C2 UI 与令牌** | 旗舰 `web/src/ui` 与 `index.css` 令牌并入 `@workbench/ui`，与内核现有 `ui-*` 类对齐，冲突以旗舰 `DESIGN.md` 为准；旗舰文件改为转发 | 旗舰视觉不变（关键页截图对比）；starter-app 换上新令牌后可用 |
+| **C3 壳层服务** | routing（含 `legacyRedirects`）、live、features、broker（合并到内核实现）、hostUI、commands/search、settings 总线、media 进 `@workbench/shell/services`；旗舰 `shell/*` 改为转发；内核 `ShellApp` 也改用这些服务，保证两边共用，便于 C5 切换 | e2e-shell、e2e-plugins 全绿；旗舰主包 gzip 增加不超过 5 KiB |
+| **C4 模块契约 v2** | 按模块分 4 组迁移：① schedule/notes ② collect/assets/rss/hot ③ market/practice/codelab/github/devtools ④ projects/deploy/localsvc/frp/warnings。每个模块的 `runtime.tsx` 改为只读 `ctx` + 内核包，删除回落实现与 `configureXxxRuntime`；跨模块部分迁到 `configureXxxIntegrations`；旗舰 `*Host` 随之收缩到只剩集成接线；proxyd/tailscale/ai 改用 `ctx`。完成后发布 **v0.4.0-alpha** | 每组：模块功能冒烟 + e2e 全绿；`schedule-workbench` 在内核壳层下仍可用；`runtime.tsx` 合计少于 1500 行 |
+| **C5 WorkbenchShell** | 旗舰 `Layout`/`RailMorePopover`/`CommandPalette`/`HomeModule`/`homeRegistry`/`NotificationCenter` 泛化进内核，作为新的 `createWorkbenchApp`；元数据从 `BUILTIN_MODULES` 迁入各模块声明；`routeAliases` 取代 `MERGED_MODULES`；删除内核 `ShellInner`；starter-app、schedule-workbench 迁移 | 旗舰 `App.tsx` 改为装配后 e2e-shell 全绿（含 375px 手机布局）；首页按 AGENTS.md §2.3 手工验收；starter-app 无头 Chrome 冒烟 |
+| **C6 设置中心** | `PanelSettingsModal` 框架与通用页签进内核；同步/令牌/模块数据/能力总线/扩展页去重；旗舰专有页签经 `settingsTabs` 注册 | `#settings/<tab>` 全部页签直达；同步设置与旧版字段等价（保存后读回 JSON 对比） |
+| **C7 浮层** | TerminalDock/HostDrawer/DesktopBridge 经 `overlays` 接入；PWA 注册与 Web Push 客户端留旗舰 | 终端坞跨模块切换保持会话；桌面版（Tauri）手工冒烟 |
+| **C8 发布与清理** | 内核 v0.4.0（tag + Release 3 个 tarball，需用户同意）；旗舰固定 v0.4.0；删除全部转发文件与过渡层；更新内核 README / 示例文档、本计划实施记录 | 旗舰 `make web`、`GOWORK=off go test ./...`、e2e 全绿；内核边界检查通过 |
+
+**停顿点**：C4 结束后发布 v0.4.0-alpha（模块契约 v2，内核壳层仍是旧的），可以在这里停；C5 起再替换壳层。
+
+### C1 细则：删除 `#m/` 移动壳
+
+C1 放在最前，因为它不依赖内核，又能减少后面要迁移的面（App 分流、notes 的移动分支）。
+
+**删除**：
+- `web/src/mobile/` 下除 `push.ts` 外的全部文件：MobileApp、各页面、route、outbox、OutboxSheet。
+- `App.tsx` 中 `isMobileHash` / `MobileApp` 分流。
+- notes 模块 `runtime.tsx` 的 `isMobileHash`/`mobileHref` 与 `noteLink.tsx` 的移动分支（`noteHref` 恒为 `#notes/<id>`）。
+- `notesHost` 对应注入项。
+
+**迁出**：`mobile/push.ts` → `shell/push.ts`，`workbenchContext.tsx` 的引用随之改路径。
+
+**旧地址重定向**：启动和 `hashchange` 时用 `history.replaceState` 改写，不留历史记录。
+
+| 旧地址 | 新地址 |
+| --- | --- |
+| `#m`（速记） | `#home` |
+| `#m/notes` | `#notes` |
+| `#m/notes/<id>` | `#notes/<id>` |
+| `#m/agenda` | `#schedule` |
+| `#m/read` | `#rss` |
+| `#m/read/market` | `#market` |
+| `#m/read/a/<id>` | `#rss/all/<id>` |
+
+- 实施时逐条核对主壳层的实际路由形状，以能打开同一条内容为准。
+- C3 起这张表改为装配文件里的 `legacyRedirects`。
+- 后端推送的 URL 已经是 `/#schedule`（`modules/push/module.go`），不受影响。
+- `modules/push/webpush` 的注释和测试样例里的 `/#m/agenda` 改为 `/#schedule`。
+
+**本机残留清理**：
+- 首次启动时删除 IndexedDB `dashbord-mobile` 和 localStorage `dashbord_mobile_*` 键（`dashbord_mobile_pref`、`dashbord_mobile_note_base:*`、`dashbord_mobile_note_pending:*`）。
+- 删除前若发件箱里还有未发送的条目：先按原 `Idempotency-Key` 逐条重放（服务器端幂等，重复发送不会重复写入），收到 409 冲突的另存副本，最后用 Toast 告知结果。
+- 这段一次性排空代码（`shell/legacyOutboxDrain.ts`，从原 `outbox.ts` 摘出发送部分）保留到 C8，然后删除。
+
+**功能取舍（有意放弃）**：
+- 手机离线时记笔记、加待办的排队写入。主壳层离线时写入会直接失败并提示。
+- 移动壳专用的「速记」首页和底部四栏。由主壳层的手机布局、首页和 ⌘K 速记承担。
+
+**验收**：
+- 375px 视口下主壳层的首页、笔记、日程、阅读可正常使用。
+- 上表每条旧地址都落到对应页面。
+- 预置发件箱条目后启动，能排空并清理干净。
+- e2e-shell、e2e-plugins 全绿，`npx tsc -b` 通过。
+- 主包与 chunk 体积下降（记录数值）。
+
+## 7. 多端同步与首页组件评估（AGENTS.md）
+
+- **§1 同步归属**：本方案是纯前端重构，不新增或修改 SQLite 表、`app_settings` 键或同步模块，归属不变。
+  - 涉及持久化的前端状态：侧栏顺序和固定（`/api/workspace/sidebar`，随 `preferences` 同步）、首页布局（`/api/workspace/layout`，随 `preferences` 同步）、本机 UI 状态（`localStorage` 的 `dashbord_*` 键：侧栏折叠、坞宽度、播放进度等）。按 §1.1-3 本机 UI 状态继续不同步。
+  - 被删除的移动壳发件箱原本就按 §1.1-3 排除在同步之外（本机未发送草稿）；C1 的一次性排空保证删除时不丢这部分数据。
+  - **约束**：现在这些键多是写死的字面量，分隔符有 `dashbord_xxx` 和 `dashbord:xxx` 两种（如 `dashbord_audio_positions`、`dashbord:collect-settings`），窗口事件名同样如此（`dashbord:auth-lost`）。搬进内核时改为 `hostKey('_audio_positions')` 这种「前缀 + 原后缀」写法，旗舰用 `keyPrefix: 'dashbord'`，生成的键必须与现在逐字一致。C0 的 e2e 记录键清单快照，之后每批对比。
+- **§2 首页组件**：块 ID 一律不变。
+  - 前端注册表从 `web/src/workbench/HomeModule.tsx` 的 `blocks` 移到内核 `homeRegistry` + 模块 `homeBlocks` + 发行版 `homeBlocks` 选项。
+  - 后端 `defaultHomeOrder`/`defaultHomeSide`/`defaultBlockFeature` 不动，默认顺序必须与前端推导结果一致：C5 加一个单测，比对前端默认顺序与 `GET /api/workspace/summary` 的 `blocks`。
+  - AGENTS.md §2.1 的路径届时需要更新：新增首页组件改为在模块 `homeBlocks` 或装配文件里登记。C5 一并修改 AGENTS.md。
+
+## 8. 验证
+
+- **每批**：`npx tsc -b`、旗舰 web 构建、`GOWORK=off go test ./...`（Go 侧应无变化，C1 只改 webpush 注释和测试样例）、`make e2e-plugins`（45/45；§6.5 拖宽检查已知不稳定，失败时重跑）、`scripts/e2e-shell.mjs`（C0 新增）。
+- **体积**：记录旗舰主包和首屏 chunk 的 gzip；内核壳层要保持按模块代码拆分（沿用旗舰 `useLazyVisitMount` 语义：首次访问才挂载，之后常驻）。
+- **行为等价**：C5/C6 用同一份数据目录，分别以旧、新二进制启动，跑同一套 CDP 操作脚本，对比截图和最终的 `/api/workspace/*`、`/api/settings/*` JSON（沿用 M5 的 ws-equiv 做法）。
+- **手机**：主壳层是唯一的移动端体验，e2e-shell 的 375px 用例从 C0 起每批都跑。
+- **第三方发行版**：starter-app、schedule-workbench 各做一次无头 Chrome 冒烟。
+
+## 9. 决策记录（2026-12-22）
+
+1. **Q1 方向**：方案 A，旗舰壳层提升进内核。
+2. **Q2 旧内核 ShellApp**：v0.4 直接删除，不保留 legacy 入口。
+3. **Q3 移动端**：**删除 `#m/` 独立移动壳**（用户决策）。理由：主壳层适配手机后已经满足使用需求。Web Push 客户端保留并迁出，旧地址重定向，未发送的离线条目一次性排空（§6 C1）。
+4. **Q4 PWA 与桌面桥**：留旗舰。
+5. **Q5 发布节奏**：C4 后发布 v0.4.0-alpha，C8 发布 v0.4.0。
+6. **Q6 视觉基线**：冲突处以旗舰 `DESIGN.md` 为准。
+
+Q2、Q4–Q6 按推荐默认值执行。
+
+## 10. 风险
+
+| 风险 | 缓解 |
+| --- | --- |
+| 工作量大（约 1.5 万行要泛化，16 个模块要迁移） | 分 9 批，每批可回退；C4 后有停顿点；搬迁以「先转发后删除」进行，旗舰始终可运行 |
+| 旗舰专有逻辑混在通用壳层里（`HOME_MODULE`、`MERGED_MODULES`、`openDeployHost`、组网合并入口等） | C0 先逐文件标注「通用/专有」；专有逻辑以 `routeAliases`、集成缝、`overlays` 外移；内核边界检查新增规则：`@workbench/shell` 不得出现旗舰模块 ID |
+| 本地状态丢失（键名变化导致侧栏折叠、坞宽、播放进度复位） | 全部走 `hostKey()`；C0 键清单快照 + 每批对比 |
+| 删除移动壳后手机端回退（旧书签、主屏快捷方式、未发送条目） | 旧地址重定向表；一次性排空发件箱；`manifest.webmanifest` 的快捷方式本就指向主壳层路由，无需改动；375px e2e 每批都跑 |
+| 交互回归（拖拽、portal、懒挂载时序、跨模块事件排队 `notifyModuleMounted`） | e2e-shell 覆盖；跨模块事件队列原样搬迁，不改语义 |
+| 包体积增长（Tailwind 类、媒体代码进入内核后被所有发行版加载） | 媒体坞、设置中心、⌘K 全部懒加载；记录 gzip 预算 |
+| 内核仓库与旗舰版本交错（旗舰提交依赖未发布的内核） | 与 M/U 阶段相同：本地覆盖 node_modules 测试，alpha 与正式版统一发布；发布、打 tag 都需用户同意 |
