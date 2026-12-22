@@ -3,6 +3,7 @@ import { warningsApi } from '@workbench-modules/warnings/api'
 import { api } from '../api'
 import { BUILTIN_BY_ID } from './builtinModules'
 import { flagshipRouting } from './hash'
+import { isDesktop } from './desktop'
 
 /*
  * Configures the kernel shell services for the flagship (docs/plans/shell-convergence.md C3).
@@ -10,7 +11,7 @@ import { flagshipRouting } from './hash'
  * already sees the "dashbord" key prefix, the flagship API client and the routing aliases.
  */
 
-configureShellHost({ keyPrefix: 'dashbord', api })
+configureShellHost({ keyPrefix: 'dashbord', api, isDesktop })
 configureRouting(flagshipRouting)
 configureFeatures({
   defaultEnabled: (id) => {

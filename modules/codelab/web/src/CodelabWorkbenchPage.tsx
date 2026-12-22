@@ -1,11 +1,8 @@
 import React, { useState } from 'react'
-import type { WorkbenchModuleContext } from '@workbench/sdk'
-import { bindCodelabContext } from './runtime'
 import { ReposOverview } from './ReposOverview'
 import { RepoReader } from './RepoReader'
 
-export default function CodelabWorkbenchPage({ ctx }: { ctx: WorkbenchModuleContext }) {
-  bindCodelabContext(ctx)
+export default function CodelabWorkbenchPage() {
   const [repo, setRepo] = useState<{ id: string; at?: { file: string; line?: number } } | null>(null)
   const [rev, setRev] = useState(0)
   const [addOpen, setAddOpen] = useState(false)

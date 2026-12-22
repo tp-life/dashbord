@@ -21,6 +21,8 @@ import {
 
 export {
   ModuleFooterSettings,
+  isDesktop,
+  pageNotificationsEnabled,
   openRefEvent,
   ShellLayout,
   ShellSidebarNav as SidebarNav,
@@ -98,14 +100,6 @@ export function api<T = any>(path: string, init?: ShellApiInit): Promise<T> {
 
 export function openLink(link: UiLink) {
   shellOpenLink(link)
-}
-
-export function isDesktop(): boolean {
-  return typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)
-}
-
-export function pageNotificationsEnabled(): boolean {
-  return !isDesktop()
 }
 
 // Saving schedule settings refreshes the module's views like a preferences change does.

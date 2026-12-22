@@ -4,7 +4,7 @@ import { ShellLayout, SidebarNav, type NavItem } from './runtime'
 import { readHash, writeHash } from './runtime'
 import { useRegisterCommands, type CommandItem } from './runtime'
 import { useFeatures } from './runtime'
-import { OPEN_REF_EVENT, useLiveEvent } from './runtime'
+import { openRefEvent, useLiveEvent } from './runtime'
 import { ModuleDisabled } from './runtime'
 import { useModuleSettingsTab, ReposOverview, RecommendedView, RepoReader } from './runtime'
 import { ProblemSolver } from './ProblemSolver'
@@ -113,8 +113,9 @@ export function PracticeModule({ active }: { active: boolean }) {
       const next = parseView(d.ref)
       if (next?.problem || next?.repo) setView(next)
     }
-    window.addEventListener(OPEN_REF_EVENT, on)
-    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+    const refEv = openRefEvent()
+    window.addEventListener(refEv, on)
+    return () => window.removeEventListener(refEv, on)
   }, [])
 
   const nav = useMemo(() => NAV.filter((n) => !n.feature || (n.feature === 'practice' ? practiceOn : codelabOn)), [practiceOn, codelabOn])

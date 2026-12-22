@@ -1,11 +1,9 @@
 import React from 'react'
 import { GraduationCap } from 'lucide-react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindPracticeContext } from './runtime'
+import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { PracticeTodayWidget } from './PracticeTodayWidget'
 
-export { configurePracticeRuntime, bindPracticeContext, dispatchPracticeLiveEvent } from './runtime'
-export type { PracticeHostRuntime } from './runtime'
+export { configurePracticeIntegrations, type PracticeIntegrations } from './runtime'
 export { PracticeModule } from './PracticeModule'
 export { PracticeTodayWidget } from './PracticeTodayWidget'
 export { PracticeSettingsPane } from './SettingsPane'
@@ -26,10 +24,7 @@ export const practiceWorkbenchModule: WorkbenchModuleUI = {
     },
   ],
   HomeWidgets: {
-    'practice-today': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindPracticeContext(ctx)
-      return <PracticeTodayWidget active={true} />
-    },
+    'practice-today': () => <PracticeTodayWidget active={true} />,
   },
 }
 

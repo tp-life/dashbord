@@ -1,11 +1,9 @@
 import React from 'react'
 import { Code2 } from 'lucide-react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindCodelabContext } from './runtime'
+import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { CodelabReadingWidget } from './CodelabReadingWidget'
 
-export { configureCodelabRuntime, bindCodelabContext, dispatchCodelabLiveEvent } from './runtime'
-export type { CodelabHostRuntime } from './runtime'
+export { configureCodelabIntegrations, type CodelabIntegrations } from './runtime'
 export { ReposOverview } from './ReposOverview'
 export { RecommendedView } from './RecommendedView'
 export { RepoReader } from './RepoReader'
@@ -28,10 +26,7 @@ export const codelabWorkbenchModule: WorkbenchModuleUI = {
     },
   ],
   HomeWidgets: {
-    'codelab-reading': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindCodelabContext(ctx)
-      return <CodelabReadingWidget active={true} />
-    },
+    'codelab-reading': () => <CodelabReadingWidget active={true} />,
   },
 }
 

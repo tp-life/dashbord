@@ -1,5 +1,8 @@
 import { configureShellComponents } from '@workbench/shell'
 import { SlotActionBar, SlotCardHost } from '../components/SlotHost'
+import { Markdown } from '../components/Markdown'
+import { ModuleDisabled } from '../components/ModuleDisabled'
+import { lazyComponent } from '../ui/lazyComponent'
 import { PathPickButton } from '../ui/PathPickButton'
 import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
 
@@ -9,4 +12,7 @@ import { ModuleFooterSettings, ShellLayout, SidebarNav } from './Layout'
  * chrome (portals into the rail / module panel / topbar). Imported by main.tsx right after
  * hostConfig; they become kernel components in C5.
  */
-configureShellComponents({ ShellLayout, SidebarNav, ModuleFooterSettings, SlotActionBar, SlotCardHost, PathPickButton })
+// The editor and highlight.js load on demand, not with the entry chunk.
+const CodeEditor = lazyComponent(() => import('../components/CodeEditor').then((m) => m.CodeEditor))
+
+configureShellComponents({ ShellLayout, SidebarNav, ModuleFooterSettings, SlotActionBar, SlotCardHost, PathPickButton, ModuleDisabled, Markdown, CodeEditor })

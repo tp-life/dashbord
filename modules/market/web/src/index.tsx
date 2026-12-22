@@ -1,8 +1,8 @@
 import { TrendingUp } from 'lucide-react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 
-export { configureMarketRuntime, bindMarketContext, dispatchMarketLiveEvent, sortQuotes } from './runtime'
-export type { MarketHostRuntime, MarketSort } from './runtime'
+export { sortQuotes } from './runtime'
+export type { MarketSort } from './runtime'
 export { MarketModule } from './MarketModule'
 export { MarketAlerts, MarketDetailHost } from './Host'
 export { TickerBar } from './Ticker'

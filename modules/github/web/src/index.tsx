@@ -1,11 +1,8 @@
 import React from 'react'
 import { Star } from 'lucide-react'
-import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
-import { bindGitHubContext } from './runtime'
+import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { GitHubInboxWidget } from './InboxWidget'
 
-export { configureGitHubRuntime, bindGitHubContext, dispatchGitHubLiveEvent } from './runtime'
-export type { GitHubHostRuntime } from './runtime'
 export { configureGitHubIntegrations, getGitHubIntegrations } from './integrations'
 export type { GitHubHostIntegrations } from './integrations'
 export { GitHubModule } from './GitHubModule'
@@ -29,10 +26,7 @@ export const githubWorkbenchModule: WorkbenchModuleUI = {
     },
   ],
   HomeWidgets: {
-    'github-inbox': ({ ctx }: { ctx: WorkbenchModuleContext; span: number }) => {
-      bindGitHubContext(ctx)
-      return <GitHubInboxWidget active={true} />
-    },
+    'github-inbox': () => <GitHubInboxWidget active={true} />,
   },
 }
 

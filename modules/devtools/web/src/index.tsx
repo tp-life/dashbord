@@ -1,8 +1,6 @@
 import { Terminal } from 'lucide-react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 
-export { configureDevtoolsRuntime, bindDevtoolsContext, dispatchDevtoolsLiveEvent } from './runtime'
-export type { DevtoolsHostRuntime } from './runtime'
 export { DevtoolsModule } from './DevtoolsModule'
 export { devtoolsApi, errText } from './api'
 export type {

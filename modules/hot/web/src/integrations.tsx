@@ -1,7 +1,9 @@
 import React from 'react'
 
+// Markdown is the shell's (host renderer behind the kernel component seam).
+export { Markdown } from '@workbench/shell'
+
 export interface HotHostIntegrations {
-  Markdown?: React.ComponentType<{ text: string; className?: string }>
   CollectButton?: React.ComponentType<any>
   GenerateCardsModal?: React.ComponentType<any>
 }
@@ -14,14 +16,6 @@ export function configureHotIntegrations(next: HotHostIntegrations) {
 
 export function getHotIntegrations(): HotHostIntegrations {
   return integrations
-}
-
-export function Markdown({ text, className = '' }: { text: string; className?: string }) {
-  if (integrations.Markdown) {
-    const Comp = integrations.Markdown
-    return <Comp text={text} className={className} />
-  }
-  return <pre className={`whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed text-body ${className}`}>{text}</pre>
 }
 
 export function CollectButton(props: any) {
