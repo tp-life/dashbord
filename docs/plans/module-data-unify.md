@@ -12,7 +12,8 @@
   3. 旗舰线协议不变 ⇒ 老版本旗舰二进制与新版互同步仍可用（见 §4）。
 - **顺带修掉的问题**：
   - 旗舰 `web/src/shell/workbenchContext.tsx` 的 `ctx.collection()` / `ctx.blobs` 调 `/api/collections/v1/*`、`/api/blobs/v1/*`，但旗舰开着 `WithoutKernelRecords`，这两组路由不存在（404；目前没有调用方所以没暴露）。
-  - 旗舰导出只在「有密钥且凭据关闭」时标 `redacted_secrets`，疑似导致「A 有密钥 / B 无密钥、凭据关闭」时两端哈希不同而反复推送（内核实现的注释正是为此恒标）。U0 先写测试确认，成立则采用「凭据关闭恒标 `redacted_secrets`」。
+  - **（U0 已确认）redacted 乒乓**：旗舰导出只在「有密钥且凭据关闭」时标 `redacted_secrets`。双设备、凭据关闭、A 有密钥 / B 无时，收敛后第二轮仍上传 2182 字节。改为「凭据关闭恒标 `redacted_secrets`」后收敛到 0 字节，原合规测试不受影响。统一实现采用该修正。
+  - **（U0 新发现）现有旗舰 `module_data` 实际不可写**：旗舰启动时 `main.go` 调 `WorkbenchStore()`，内核 `migrateKernel` 会在还没有 `module_records` 的库上先按内核布局（`record_id`/`body_json`/`field_hlcs`）建表。旗舰 `EnsureModuleRecordsSchema` 的 `CREATE TABLE IF NOT EXISTS` 随之变成空操作，`PutModuleRecord` 报 `no such column: id`。插件 `ctx.db` 与设置中心「模块数据」的写入在新库上都会失败。旧库若已有旗舰布局的表则不受影响，内核按列名探测兼容。本机库尚无该表，所以没有数据受损。统一后该问题自然消失；U1 迁移须覆盖「内核布局空表」这一情况。
 
 ## 1. 同步归属（AGENTS.md §1.1）
 
@@ -68,7 +69,7 @@
 
 | 批次 | 仓库 | 内容 | 验收 |
 | --- | --- | --- | --- |
-| **U0** 测试先行 | workbench | 把旗舰 `adapters/module_records_test.go` 的双设备用例搬进内核 `synctest`（先对着旗舰适配器跑，作为行为基线）；补「A 有密钥 / B 无、凭据关闭」二次同步 0 字节用例，确认 redacted 乒乓是否存在 | 基线用例全绿；乒乓用例结论写回本文 §0 |
+| **U0** 测试先行 ✅ | workbench | 把旗舰 `adapters/module_records_test.go` 的双设备用例搬进内核 `synctest`（先对着旗舰适配器跑，作为行为基线）；补「A 有密钥 / B 无、凭据关闭」二次同步 0 字节用例，确认 redacted 乒乓是否存在 | 基线用例全绿；乒乓用例结论写回本文 §0 |
 | **U1** store | workbench | 旗舰 `module_records.go` 下沉为内核 `store/records.go`；规范 DDL；旧布局一次性迁移；删列名间接层；改写内核调用方 | `go test ./...` 绿；旧布局库（v0.2.0 生成的样本）打开后迁移、读写、FTS 搜索正确，二次打开无操作 |
 | **U2** 适配器 | workbench | 旗舰 `ModuleDataAdapter` 下沉为 `syncer.RecordsAdapter`（含 U0 确认的 redacted 修正） | AGENTS.md §1.2 第 8 项全覆盖：双向增删改、离线并发同字段/异字段、`__meta`/`__secrets` 合并、凭据开/关、`local_only` 不出设备、二次同步 0 字节、快照/整机恢复往返 |
 | **U3** 服务与路由 | workbench | 旗舰 `internal/moduledata` 下沉为内核 `moduledata`（Blob 经 `ModuleBlobChannel`、SSE）；`/collections/v1`、`/blobs/v1` 改用统一实现；`extensions` 的插件 `/db`、`/blobs` 换成旗舰 `pluginhost` 版本 | 路由测试；`examples/starter-app` 冒烟；插件 `ctx.db` 在内核发行版可用 |
