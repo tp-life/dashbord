@@ -24,6 +24,8 @@
       "lucide-react": ["./node_modules/lucide-react/dist/lucide-react.d.ts"],
       "@workbench/sdk": ["./node_modules/@workbench/sdk/dist/index.d.ts"],
       "@workbench/ui": ["./node_modules/@workbench/ui/dist/index.d.ts"],
+      "@workbench/ui/markdown": ["./node_modules/@workbench/ui/dist/markdown/index.d.ts"],
+      "@workbench/ui/datetime": ["./node_modules/@workbench/ui/dist/datetime/index.d.ts"],
       "@workbench/shell": ["./node_modules/@workbench/shell/dist/index.d.ts"],
       "@workbench-modules/schedule": ["../modules/schedule/web/src/index.tsx"],
       "@workbench-modules/schedule/*": ["../modules/schedule/web/src/*"],

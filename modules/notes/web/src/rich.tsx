@@ -5,10 +5,12 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ExternalLink, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useLiveEvent } from './runtime'
 import { openOccurrence, repeatText, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '@workbench-modules/schedule/api'
-import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY, isPastDay, PAST_DAY_MSG } from '@workbench-modules/schedule/dates'
+import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY, isPastDay, parseQuick } from '@workbench/ui/datetime'
 import { EventDialog } from '@workbench-modules/schedule/EventDialog'
-import { parseQuick } from '@workbench-modules/schedule/quickParse'
 import { quickToInput, whenLabel } from '@workbench-modules/schedule/QuickAdd'
+
+/** Shown when a quick-add phrase names a day before today (the schedule module rejects those). */
+export const PAST_DAY_MSG = '不能添加过去日期的日程，开始日期最早为今天'
 
 /*
  * Rich text and calendar pieces of the block editor. Markdown has no colours, so each is stored as

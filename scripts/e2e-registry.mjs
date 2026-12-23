@@ -112,6 +112,84 @@ async function main() {
     const off = (await t.eval(SLASH_OPTIONS)) || []
     check('with 阅读 off the slash menu has no 引用文章', !off.join('|').includes('引用文章'), off)
 
+    // ---------------------------------------------------------------- notes.content.block: round trips, lossless when off
+    // Blocks other modules contribute (收藏 / 行情 / 警示), a plugin block of a plugin that is not installed and a block
+    // type nobody contributes must come back byte for byte after an edit, also while their modules (收藏, 行情) are off.
+    const cres = await A.api('POST', '/api/collect/items', { kind: 'text', content: '契约摘抄一则', source: 'manual', source_label: 'e2e', allow_dup: true })
+    const ci = cres.json?.item
+    const wr = (await A.api('POST', '/api/warnings', { text: '不要跨模块直接导入', level: 'warning' })).json
+    check('collect item and warning for the block note', !!ci?.id && !!wr?.id, { collect: cres.text, wr })
+    const blocksMd = (tail) =>
+      [
+        '开头段落',
+        `<div data-collect="${ci?.id}"></div>`,
+        '<div data-market="cn:sh600519" data-period="1d"></div>',
+        `<div data-warning="${wr?.id}"></div>`,
+        '<div data-plugin-block="e2e-plugin:card" data-ref="r1"></div>',
+        '<div data-future-block="x1" data-extra="a&amp;b"></div>',
+        `结尾段落${tail}`,
+      ].join('\n\n')
+    const bnote = (await A.api('POST', '/api/notes', { title: 'e2e 区块', content: blocksMd('') })).json
+    /** Opens the block note, types `text` at the end and returns the saved content once it changed. */
+    const editBlocks = async (text) => {
+      const prev = (await A.api('GET', `/api/notes/${bnote.id}`)).json?.content || ''
+      const b = await chrome.tab(`${A.base}/#notes/${bnote.id}`, { wait: 4500 })
+      await b.until(`!!document.querySelector('.note-prose')`, 8000)
+      await sleep(800)
+      await b.eval(FOCUS_EDITOR)
+      await b.type(text)
+      let got = prev
+      for (let i = 0; i < 40 && got === prev; i++) {
+        await sleep(250)
+        got = (await A.api('GET', `/api/notes/${bnote.id}`)).json?.content || ''
+      }
+      return { tab: b, got }
+    }
+    const scratch = (await A.api('POST', '/api/notes', { title: 'e2e 斜杠草稿' })).json
+    /** The slash menu's options for each query, typed in a scratch note. */
+    const slashFor = async (...qs) => {
+      const b = await chrome.tab(`${A.base}/#notes/${scratch.id}`, { wait: 4500 })
+      await b.until(`!!document.querySelector('.note-prose')`, 8000)
+      const out = []
+      for (const q of qs) {
+        await b.eval(FOCUS_EDITOR)
+        await b.type('/' + q)
+        await sleep(600)
+        out.push(...((await b.eval(SLASH_OPTIONS)) || []))
+        await b.key('Escape')
+        await b.key('Enter')
+      }
+      await b.close()
+      return out.join('|')
+    }
+    {
+      const { tab: b, got } = await editBlocks('甲')
+      check('editing keeps every embedded block byte for byte', got.replace(/\n+$/, '') === blocksMd('甲'), got)
+      const shown = await b.eval(`document.querySelector('.note-prose')?.innerText || ''`)
+      check('the editor renders the collect and warning blocks', String(shown).includes('契约摘抄一则') && String(shown).includes('不要跨模块直接导入'), shown)
+      await b.close()
+      const slash = await slashFor('行情', '收藏')
+      check('the slash menu offers 行情走势 and 收藏 (contributed)', slash.includes('行情走势') && slash.includes('嵌入为卡片'), slash)
+    }
+    for (const f of ['collect', 'market']) await A.api('PUT', `/api/features/${f}`, { enabled: false })
+    {
+      const { tab: b, got } = await editBlocks('乙')
+      check('with 收藏 / 行情 off an edit keeps their blocks byte for byte', got.replace(/\n+$/, '') === blocksMd('甲乙'), got)
+      const shown = await b.eval(`document.querySelector('.note-prose')?.innerText || ''`)
+      check('switched-off blocks do not render their cards', !String(shown).includes('契约摘抄一则'), shown)
+      await b.close()
+      const slash = await slashFor('行情', '收藏')
+      check('with 收藏 / 行情 off their slash items are gone', !slash.includes('行情走势') && !slash.includes('嵌入为卡片'), slash)
+    }
+    for (const f of ['collect', 'market']) await A.api('PUT', `/api/features/${f}`, { enabled: true })
+    {
+      const p = await chrome.tab(`${A.base}/#notes/${bnote.id}`, { wait: 4500 })
+      await p.until(`!!document.querySelector('.note-prose')`, 8000)
+      const back = await p.until(`(document.querySelector('.note-prose')?.innerText||'').includes('契约摘抄一则')`, 6000)
+      check('switched back on, the blocks render again', back === true)
+      await p.close()
+    }
+
     check('no console errors or uncaught exceptions', chrome.errors.length === 0, chrome.errors)
   } finally {
     chrome.close()

@@ -3,7 +3,7 @@ import { shellApi, type ShellApiInit } from '@workbench/shell'
 /*
  * The hot module's view of the shell (module contract v2, docs/plans/shell-convergence.md C4):
  * shell services come from @workbench/shell / @workbench/ui under the names the module's code uses.
- * Cross-module pieces (Markdown, collect, practice cards) live in ./integrations.
+ * Cross-module actions (收藏, 生成卡片) are contributed to hot.item.actions by those modules (./setup).
  */
 
 export {

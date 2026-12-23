@@ -24,9 +24,13 @@ import { PublishDialog } from './PublishDialog'
 import { HistoryDrawer } from './HistoryDrawer'
 import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
 import { copyText } from './runtime'
-import { getNotesIntegrations, withNotesEditorIntegrations } from './integrations'
+import { decodeSnapshot, refreshPluginSnapshots, SnapshotCard, useSlotActions, useSlotBlocks } from '@workbench/shell'
+import type { BlockSlotContribution } from '@workbench/sdk'
+import { ownerOf, parseAttrString } from './blockHtml'
+import { BlockPlaceholder, ContributedBlock, placeholderText } from './blockView'
+import type { NotesPagePayload } from './contract'
 
-const BlockEditor = lazy(withNotesEditorIntegrations(() => import('./BlockEditor')))
+const BlockEditor = lazy(() => import('./BlockEditor'))
 const CalendarCard = lazy(() => import('./rich').then((m) => ({ default: m.CalendarCard })))
 
 type Mode = 'edit' | 'source' | 'preview'
@@ -82,26 +86,27 @@ function readMode(): Mode {
   return 'edit'
 }
 
-const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning|audio|file|collect|calendar|diagram)="[^"]+"[^>]*)>\s*<\/div>/g
+/** An embedded block in rendered note HTML: an empty div with a data attribute (notes' own or contributed). */
+const BLOCK_DIV_RE = /<div\b([^>]*\bdata-[\w-]+="[^"]*"[^>]*)>\s*<\/div>/g
 
 function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTheme?: string }) {
+  const contributed = useSlotBlocks('notes.content.block')
   const parts = useMemo(() => {
     const html = renderMarkdown(md)
     const out: (
       | { kind: 'html'; html: string }
-      | { kind: 'market'; ref: string; period?: string }
       | { kind: 'plugin'; target: string; ref: string; snapshot: string }
-      | { kind: 'warning'; id: string }
+      | { kind: 'slot'; c: BlockSlotContribution; raw: [string, string][] }
+      | { kind: 'unowned'; raw: [string, string][] }
       | { kind: 'audio'; attrs: AudioBlockAttrs }
       | { kind: 'file'; attrs: FileBlockAttrs }
-      | { kind: 'collect'; id: string }
       | { kind: 'calendar'; view: 'week' | 'month' | 'upcoming' }
       | { kind: 'diagram'; attrs: { diagramId: string; title: string; height: number } }
     )[] = []
     let last = 0
-    MARKET_DIV_RE.lastIndex = 0
+    BLOCK_DIV_RE.lastIndex = 0
     let m: RegExpExecArray | null
-    while ((m = MARKET_DIV_RE.exec(html))) {
+    while ((m = BLOCK_DIV_RE.exec(html))) {
       if (m.index > last) out.push({ kind: 'html', html: html.slice(last, m.index) })
       const attrs = m[1]
       const diagram = /\bdata-diagram=/.test(attrs) ? parseDiagramAttrs(attrs) : null
@@ -122,21 +127,9 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
         last = m.index + m[0].length
         continue
       }
-      const collect = /\bdata-collect="([A-Za-z0-9_-]{8,64})"/.exec(attrs)
-      if (collect) {
-        out.push({ kind: 'collect', id: collect[1] })
-        last = m.index + m[0].length
-        continue
-      }
       const cal = /\bdata-calendar="(week|month|upcoming)"/.exec(attrs)
       if (cal) {
         out.push({ kind: 'calendar', view: cal[1] as 'week' | 'month' | 'upcoming' })
-        last = m.index + m[0].length
-        continue
-      }
-      const warn = /\bdata-warning="([A-Za-z0-9_-]{8,64})"/.exec(attrs)
-      if (warn) {
-        out.push({ kind: 'warning', id: warn[1] })
         last = m.index + m[0].length
         continue
       }
@@ -146,14 +139,15 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
         last = m.index + m[0].length
         continue
       }
-      const refM = /\bdata-market="([A-Za-z0-9:._-]{3,64})"/.exec(attrs)
-      const perM = /\bdata-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)"/.exec(attrs)
-      if (refM) out.push({ kind: 'market', ref: refM[1], period: perM?.[1] })
+      // Blocks other modules contribute (notes.content.block); without an enabled contributor they show a placeholder.
+      const raw = parseAttrString(attrs)
+      const own = ownerOf(raw, contributed)
+      out.push(own ? { kind: 'slot', c: own.c, raw } : { kind: 'unowned', raw })
       last = m.index + m[0].length
     }
     if (last < html.length) out.push({ kind: 'html', html: html.slice(last) })
     return out
-  }, [md])
+  }, [md, contributed])
   if (!md.trim()) return <div className="text-[14px] text-muted-soft">（空白页面）</div>
   const onLinkClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const a = (e.target as HTMLElement).closest('a')
@@ -178,55 +172,20 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
           <AudioBlockCard key={i} {...p.attrs} />
         ) : p.kind === 'file' ? (
           <FileBlockCard key={i} {...p.attrs} />
-        ) : p.kind === 'collect' ? (
-          (() => {
-            const CollectBlockCard = getNotesIntegrations().CollectBlockCard
-            return CollectBlockCard ? (
-              <Suspense key={i} fallback={<div className="ui-skeleton h-16" />}>
-                <CollectBlockCard collectId={p.id} />
-              </Suspense>
-            ) : (
-              <div key={i} className="ui-card px-3 py-2 text-[12px] text-muted">收藏引用：{p.id}</div>
-            )
-          })()
         ) : p.kind === 'calendar' ? (
           <div key={i} className="note-cal-block">
             <Suspense fallback={<div className="ui-skeleton h-20" />}>
               <CalendarCard view={p.view} noteId={noteId} />
             </Suspense>
           </div>
-        ) : p.kind === 'warning' ? (
-          (() => {
-            const WarningBlockCard = getNotesIntegrations().WarningBlockCard
-            return WarningBlockCard ? (
-              <WarningBlockCard key={i} warningId={p.id} />
-            ) : (
-              <div key={i} className="ui-card px-3 py-2 text-[12px] text-muted">警示引用：{p.id}</div>
-            )
-          })()
         ) : p.kind === 'plugin' ? (
-          (() => {
-            const intg = getNotesIntegrations()
-            const SnapshotCard = intg.SnapshotCard
-            return SnapshotCard ? (
-              <SnapshotCard key={i} target={p.target} refId={p.ref} snapshot={intg.decodeSnapshot?.(p.snapshot)} />
-            ) : (
-              <div key={i} className="ui-card px-3 py-2 text-[12px] text-muted">插件快照：{p.target}</div>
-            )
-          })()
+          <SnapshotCard key={i} target={p.target} refId={p.ref} snapshot={decodeSnapshot(p.snapshot)} />
+        ) : p.kind === 'slot' ? (
+          <Suspense key={i} fallback={<div className="ui-skeleton my-2 h-16 rounded-xl" />}>
+            <ContributedBlock c={p.c} raw={p.raw} editable={false} meta={{ noteId }} />
+          </Suspense>
         ) : (
-          <div key={i} className="note-market-block">
-            {(() => {
-              const MarketCard = getNotesIntegrations().MarketCard
-              return MarketCard ? (
-                <Suspense fallback={<div className="ui-skeleton h-[280px]" />}>
-                  <MarketCard refCode={p.ref} period={p.period} />
-                </Suspense>
-              ) : (
-                <div className="ui-card px-3 py-2 text-[12px] text-muted">行情卡片：{p.ref}</div>
-              )
-            })()}
-          </div>
+          <BlockPlaceholder key={i} text={placeholderText(p.raw)} />
         ),
       )}
     </div>
@@ -273,11 +232,8 @@ export interface NotePageProps {
 /** One notebook page: title, icon, block editor / Markdown source / preview, autosave, publish. */
 export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, onMove }: NotePageProps) {
   const { notify, confirm } = useShell()
-  const { enabled: featureEnabled } = useFeatures()
   const { settings, open: openSettings } = useNoteSettings()
   const [graphOpen, setGraphOpen] = useState(false)
-  const [cardsOpen, setCardsOpen] = useState(false)
-  const [cardsText, setCardsText] = useState('')
   useCodeTheme(settings.code_theme)
   const tagCounts = useTagCounts(all)
   const [note, setNote] = useState<Note | null>(null)
@@ -329,6 +285,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   modeRef.current = mode
   const contentRef = useRef(content)
   contentRef.current = content
+  // The more menu also offers what other modules contribute (notes.page.menu, e.g. 生成知识卡片).
+  const pagePayload: NotesPagePayload = {
+    noteId: note?.id || '',
+    title: title || (note ? noteTitle(note) : ''),
+    locked: !!note?.locked,
+    getMarkdown: () => contentRef.current,
+    getSelectionText: () => window.getSelection()?.toString().trim() || '',
+  }
+  const pageMenuActions = useSlotActions<NotesPagePayload>('notes.page.menu', pagePayload)
   const savedFields = useRef<{ id: string; title: string; content: string; icon: string; pinned: boolean }>({
     id: '',
     title: '',
@@ -879,19 +844,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               icon: Info,
               onClick: () => setInfoOpen(true),
             },
-            ...(featureEnabled('practice')
-              ? [
-                  {
-                    label: '生成知识卡片',
-                    icon: Layers,
-                    onClick: () => {
-                      const sel = window.getSelection()?.toString().trim()
-                      setCardsText(sel && sel.length > 10 ? sel : content)
-                      setCardsOpen(true)
-                    },
-                  },
-                ]
-              : []),
+            // Actions other modules contribute to the more menu (notes.page.menu, e.g. 生成知识卡片).
+            ...pageMenuActions.map((a) => ({
+              label: a.label,
+              icon: Layers,
+              onClick: () => void Promise.resolve(a.run(pagePayload, undefined as any)).catch(() => {}),
+            })),
             {
               label: '主题与图床设置',
               icon: Palette,
@@ -1068,14 +1026,6 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               locked={note.locked}
               noteTitle={title}
               appendRef={editorAppend}
-              onGenerateCards={
-                featureEnabled('practice')
-                  ? (text) => {
-                      setCardsText(text)
-                      setCardsOpen(true)
-                    }
-                  : undefined
-              }
               markdown={content}
               autoFocus={!content && !!title}
               onChange={(md) => {
@@ -1266,7 +1216,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           onClose={() => setPublishing(false)}
           beforePublish={async () => {
             // Plugin blocks re-render their snapshots so the published card is current.
-            await getNotesIntegrations().refreshPluginSnapshots?.()
+            await refreshPluginSnapshots()
             await new Promise((r) => setTimeout(r, 0))
             await flush()
             if (saving.current) await saving.current
@@ -1357,20 +1307,6 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           />
         </Field>
       </Dialog>
-      {cardsOpen && (() => {
-        const GenerateCardsModal = getNotesIntegrations().GenerateCardsModal
-        if (!GenerateCardsModal) return null
-        return (
-          <GenerateCardsModal
-            open
-            onClose={() => setCardsOpen(false)}
-            title={title || noteTitle(note)}
-            text={cardsText || content}
-            sourceKind="note"
-            sourceId={note.id}
-          />
-        )
-      })()}
     </div>
   )
 }

@@ -4,7 +4,7 @@ import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, SearchField, Segmented, Toolbar } from './runtime'
 import { NO_REMINDER } from '@workbench-modules/schedule/api'
-import { parseQuick } from '@workbench-modules/schedule/quickParse'
+import { parseQuick } from '@workbench/ui/datetime'
 import {
   isOverdue,
   planApi,

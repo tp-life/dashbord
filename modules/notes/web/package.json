@@ -20,8 +20,9 @@
     "./noteLink": "./src/noteLink.tsx",
     "./rich": "./src/rich.tsx",
     "./runtime": "./src/runtime.tsx",
-    "./integrations": "./src/integrations.tsx",
-    "./theme": "./src/theme.ts"
+    "./theme": "./src/theme.ts",
+    "./setup": "./src/setup.tsx",
+    "./contract": "./src/contract.ts"
   },
   "peerDependencies": {
     "@workbench/sdk": "workspace:*",

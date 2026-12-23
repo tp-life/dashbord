@@ -1,12 +1,19 @@
-import { mergeAttributes, Node, type Editor } from '@tiptap/core'
-import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, Pencil, Play, Search, Trash2 } from 'lucide-react'
+import type { BlockRenderProps } from '@workbench/sdk'
 import { useLiveEvent } from '@workbench/shell'
-import { collectApi, fmtDate, hostOf, itemTitle, KIND_META, openCollectItem, type CollectItem } from '@workbench-modules/collect/api'
-import { Floating } from '@workbench-modules/notes/rich'
+import { collectApi, fmtDate, hostOf, itemTitle, KIND_META, openCollectItem, type CollectItem } from './api'
 
-const COLLECT_HTML_RE = /^<div\s+data-collect="([A-Za-z0-9_-]{8,64})"\s*><\/div>$/
+/*
+ * 收藏 inside 笔记 (notes.content.block / notes.editor.slash, see ./setup.tsx): the embedded card of a
+ * collect item (`<div data-collect="<id>"></div>`) and the picker that inserts one. Loaded with the
+ * first note that shows or inserts a collect block.
+ */
+
+/** The notes.content.block renderer: attrs are the parsed `data-collect` id. */
+export function CollectNoteBlock({ attrs, onRemove }: BlockRenderProps<{ id: string }>) {
+  return <CollectBlockCard collectId={attrs.id} onRemove={onRemove} />
+}
 
 /** Embedded collect card: live view of the item (title / excerpt / note / source). */
 export function CollectBlockCard({ collectId, onRemove }: { collectId: string; onRemove?: () => void }) {
@@ -78,58 +85,8 @@ export function CollectBlockCard({ collectId, onRemove }: { collectId: string; o
   )
 }
 
-function CollectNodeView({ node, deleteNode, editor }: NodeViewProps) {
-  const id = String(node.attrs.collectId || '')
-  return (
-    <NodeViewWrapper contentEditable={false} data-collect-block={id}>
-      <CollectBlockCard collectId={id} onRemove={editor.isEditable ? deleteNode : undefined} />
-    </NodeViewWrapper>
-  )
-}
-
-/** Block embedding a collect item: stored as `<div data-collect="<id>"></div>` in Markdown. */
-export const CollectBlock = Node.create({
-  name: 'collectBlock',
-  group: 'block',
-  atom: true,
-  draggable: true,
-
-  addAttributes() {
-    return {
-      collectId: {
-        default: '',
-        parseHTML: (el) => el.getAttribute('data-collect') || '',
-        renderHTML: (attrs) => ({ 'data-collect': attrs.collectId || '' }),
-      },
-    }
-  },
-
-  parseHTML() {
-    return [{ tag: 'div[data-collect]' }]
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes)]
-  },
-
-  markdownTokenName: 'html',
-  parseMarkdown(token: any, helpers: any) {
-    const raw = (token?.text || token?.raw || '').trim()
-    const m = COLLECT_HTML_RE.exec(raw)
-    if (!m) return []
-    return helpers.createNode('collectBlock', { collectId: m[1] })
-  },
-  renderMarkdown(node: any) {
-    return `<div data-collect="${node?.attrs?.collectId || ''}"></div>\n\n`
-  },
-
-  addNodeView() {
-    return ReactNodeViewRenderer(CollectNodeView)
-  },
-})
-
 /** "/收藏" picker: search collect items and insert a collect block. */
-export function CollectPickerPanel({ rect, editor, onClose }: { rect: DOMRect; editor: Editor; onClose: () => void }) {
+export function CollectPickerPanel({ onPick, onClose }: { onPick: (id: string) => void; onClose: () => void }) {
   const [q, setQ] = useState('')
   const [items, setItems] = useState<CollectItem[] | null>(null)
   const [active, setActive] = useState(0)
@@ -147,11 +104,11 @@ export function CollectPickerPanel({ rect, editor, onClose }: { rect: DOMRect; e
     return () => clearTimeout(t)
   }, [q])
   const pick = (it: CollectItem) => {
-    editor.chain().focus().insertContent({ type: 'collectBlock', attrs: { collectId: it.id } }).run()
+    onPick(it.id)
     onClose()
   }
   return (
-    <Floating rect={rect} onClose={onClose} width={380}>
+    <>
       <div className="relative">
         <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
         <input
@@ -200,6 +157,6 @@ export function CollectPickerPanel({ rect, editor, onClose }: { rect: DOMRect; e
           })
         )}
       </div>
-    </Floating>
+    </>
   )
 }

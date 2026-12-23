@@ -24,13 +24,39 @@ export interface NotesBackendCapabilities {
 export type NotesCapabilityId = keyof NotesFrontendCapabilities | keyof NotesBackendCapabilities
 
 /** Slots notes owns. */
-export type NotesSlotId = 'notes.toolbar.actions' | 'notes.editor.slash' | 'notes.content.block' | 'notes.editor.selection'
+export type NotesSlotId = 'notes.toolbar.actions' | 'notes.page.menu' | 'notes.editor.slash' | 'notes.content.block' | 'notes.editor.selection'
 
 /** `meta` notes passes to its slots' contributions (slash `when`, block renderers, actions). */
 export interface NotesEditorMeta {
   noteId: string
   noteTitle: string
   locked: boolean
+}
+
+/**
+ * `insertCtx.meta` of a notes.editor.slash command when it runs: the editor meta plus the selected
+ * text and, on demand, the whole note as Markdown.
+ */
+export interface NotesSlashRunMeta extends NotesEditorMeta {
+  selectionText: string
+  getMarkdown: () => string
+}
+
+/** Payload of notes.editor.selection actions (the selection bubble and the right-click menu). */
+export interface NotesSelectionPayload extends NotesEditorMeta {
+  /** The selected text (plain, lines joined with \n). */
+  text: string
+}
+
+/** Payload of notes.page.menu actions (the open note's more menu). */
+export interface NotesPagePayload {
+  noteId: string
+  title: string
+  locked: boolean
+  /** The note's current Markdown. */
+  getMarkdown: () => string
+  /** The text selected in the page right now ('' when none). */
+  getSelectionText: () => string
 }
 
 export interface NoteRef {

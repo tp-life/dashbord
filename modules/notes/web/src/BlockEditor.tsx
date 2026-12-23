@@ -60,18 +60,20 @@ import {
   Floating,
   quickDates,
   TextColor,
+  PAST_DAY_MSG,
 } from './rich'
 import { ColorButton, EditorToolbar, QuickColorStrip, ShortcutsPanel } from './Toolbar'
 import { findNoteLinkMatch, followNoteLink, loadNoteIndex, noteLinkItems, refreshNoteIndex } from './noteLink'
-import { hostOpenModal, useFeatures, useSlotSlashItems } from './runtime'
-import type { NotesEditorMeta } from './contract'
-import type { CommandInsertContext, SlashSlotContribution } from '@workbench/sdk'
-import { getNotesIntegrations, type PluginRefPick } from './integrations'
+import { hostOpenModal, selectionActionsFor, useSlotActions, useSlotBlocks, useSlotSlashItems } from './runtime'
+import type { NotesEditorMeta, NotesSelectionPayload, NotesSlashRunMeta } from './contract'
+import type { ActionSlotContribution, BlockSlotContribution, CommandInsertContext, SlashSlotContribution } from '@workbench/sdk'
+import { PluginBlock, PluginChip, PluginRefPicker, pluginSlashItems, type PluginRefPick } from './pluginRef'
+import { blockKeys, insertSlotBlock, slotBlockExtensions } from './slotBlocks'
+import type { RawAttrs } from './blockHtml'
 import { BlockHandle } from './BlockHandle'
 import { isSingleUrl, MOD_LABEL, NoteShortcuts } from './shortcuts'
 import { repeatText, scheduleApi } from '@workbench-modules/schedule/api'
-import { fmtDay, isPastDay, PAST_DAY_MSG } from '@workbench-modules/schedule/dates'
-import { parseQuick } from '@workbench-modules/schedule/quickParse'
+import { fmtDay, isPastDay, parseQuick } from '@workbench/ui/datetime'
 import { quickToInput, whenLabel } from '@workbench-modules/schedule/QuickAdd'
 import { useNoteSettings } from './theme'
 import { DiagramBlock, DiagramHostContext, ExcalidrawEditorModal, insertDiagramBlock, primeDiagramPreviewCache } from './diagram/DiagramBlock'
@@ -118,8 +120,6 @@ export interface BlockEditorProps {
   noteId?: string
   /** True when the note is password-encrypted (blocks inserting plaintext warnings). */
   locked?: boolean
-  /** Optional handler to generate candidate knowledge cards from selected text. */
-  onGenerateCards?: (selectedText: string) => void
   /** Note title, used as the source label of excerpts saved to 收藏. */
   noteTitle?: string
   /** Receives a function adding Markdown at the end of the document without moving the caret. */
@@ -147,15 +147,15 @@ function FormatBar({
   linking,
   setLinking,
   onTurnToEvent,
-  onCollect,
+  selectionMeta,
   onAiDiagram,
 }: {
   editor: Editor
   linking: string | null
   setLinking: (v: string | null) => void
   onTurnToEvent: () => void
-  /** Saves the selection as a text excerpt in 收藏 (absent when the feature is off or the note is locked). */
-  onCollect?: () => void
+  /** The editor meta the selection actions (notes.editor.selection) get with the selected text. */
+  selectionMeta: NotesEditorMeta
   onAiDiagram?: () => void
 }) {
   const st = useEditorState({
@@ -171,8 +171,11 @@ function FormatBar({
       h2: e.isActive('heading', { level: 2 }),
       h3: e.isActive('heading', { level: 3 }),
       href: (e.getAttributes('link').href as string) || '',
+      text: e.state.selection.empty ? '' : e.state.doc.textBetween(e.state.selection.from, e.state.selection.to, '\n').trim(),
     }),
   })
+  const selectionPayload: NotesSelectionPayload = { ...selectionMeta, text: st?.text || '' }
+  const selectionActions = useSlotActions<NotesSelectionPayload>('notes.editor.selection', selectionPayload)
   const applyLink = () => {
     const url = (linking || '').trim()
     if (!url) editor.chain().focus().extendMarkRange('link').unsetLink().run()
@@ -284,11 +287,14 @@ function FormatBar({
           <MenuBtn label={`转为日程 (${MOD_LABEL}+Shift+E)`} onClick={onTurnToEvent}>
             <CalendarPlus className="h-3.5 w-3.5 text-primary" />
           </MenuBtn>
-          {onCollect && (
-            <MenuBtn label="收藏为摘抄" onClick={onCollect}>
-              <BookmarkPlus className="h-3.5 w-3.5 text-tone-warn" />
-            </MenuBtn>
-          )}
+          {selectionActions.map((a) => {
+            const Icon = selectionActionIcon(a.icon)
+            return (
+              <MenuBtn key={`${a.contributorId}:${a.id}`} label={a.label} onClick={() => void Promise.resolve(a.run(selectionPayload, undefined as any)).catch(() => {})}>
+                <Icon className="h-3.5 w-3.5 text-tone-warn" />
+              </MenuBtn>
+            )
+          })}
           {onAiDiagram && (
             <MenuBtn label="AI 生成图表" onClick={onAiDiagram}>
               <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -490,7 +496,53 @@ function atMenuItems(
 }
 
 /** A contributed slash command as a notes slash item: `run` gets the editor's insert context. */
-function slotSlashItem(c: SlashSlotContribution, meta: NotesEditorMeta, setPicker: (p: Picker | null) => void): SlashItem {
+/** Icon of a contributed selection / toolbar action (ActionSlotContribution.icon is a name). */
+function selectionActionIcon(name?: string): LucideIcon {
+  switch ((name || '').toLowerCase()) {
+    case 'bookmark':
+    case 'collect':
+      return BookmarkPlus
+    case 'sparkles':
+    case 'ai':
+    case 'layers':
+      return Sparkles
+    default:
+      return Puzzle
+  }
+}
+
+/** The insert context a contributed command runs with (slash menu or toolbar button). */
+function slotInsertContext(
+  editor: Editor,
+  c: SlashSlotContribution,
+  meta: NotesEditorMeta,
+  rect: DOMRect | null,
+  blocks: BlockSlotContribution[],
+  setPicker: (p: Picker | null) => void,
+): CommandInsertContext {
+  const { from, to, empty } = editor.state.selection
+  const runMeta: NotesSlashRunMeta = {
+    ...meta,
+    selectionText: empty ? '' : editor.state.doc.textBetween(from, to, ' ').trim(),
+    getMarkdown: () => tidyMarkdown(editor.getMarkdown()),
+  }
+  return {
+    insertMarkdown: (md) => {
+      editor.chain().focus().insertContent(md + '\n\n', { contentType: 'markdown' }).run()
+    },
+    insertBlock: (blockType, attrs) => {
+      if (!insertSlotBlock(editor, blocks, blockType, attrs)) editor.chain().focus().insertContent({ type: blockType, attrs }).run()
+    },
+    openPopover: (render) => setPicker({ kind: 'slot', rect, render }),
+    openModal: (render, opts) => {
+      hostOpenModal({ title: opts?.title || c.title, width: opts?.width, render })
+    },
+    rect,
+    meta: runMeta as unknown as Record<string, any>,
+  }
+}
+
+function slotSlashItem(c: SlashSlotContribution, meta: NotesEditorMeta, blocks: BlockSlotContribution[], setPicker: (p: Picker | null) => void): SlashItem {
   return {
     id: `slot:${c.contributorId}:${c.id}`,
     title: c.title,
@@ -500,22 +552,10 @@ function slotSlashItem(c: SlashSlotContribution, meta: NotesEditorMeta, setPicke
     group: c.group || '媒体与引用',
     badge: c.badge,
     run: (editor, range) => {
+      // The selection the command may use (e.g. a warning's text) is read before the range is deleted.
+      const insertCtx = slotInsertContext(editor, c, meta, null, blocks, setPicker)
       editor.chain().focus().deleteRange(range).run()
-      const rect = caretRect(editor)
-      const insertCtx: CommandInsertContext = {
-        insertMarkdown: (md) => {
-          editor.chain().focus().insertContent(md + '\n\n', { contentType: 'markdown' }).run()
-        },
-        insertBlock: (blockType, attrs) => {
-          editor.chain().focus().insertContent({ type: blockType, attrs }).run()
-        },
-        openPopover: (render) => setPicker({ kind: 'slot', rect, render }),
-        openModal: (render, opts) => {
-          hostOpenModal({ title: opts?.title || c.title, width: opts?.width, render })
-        },
-        rect,
-        meta: { ...meta },
-      }
+      insertCtx.rect = caretRect(editor)
       void Promise.resolve(c.run(insertCtx, undefined as any)).catch(() => {})
     },
   }
@@ -532,23 +572,22 @@ function SlotPopover({ rect, onClose, children }: { rect: DOMRect | null; onClos
 }
 
 type Picker =
-  | { kind: 'date' | 'market' | 'voice'; rect: DOMRect }
+  | { kind: 'date' | 'voice'; rect: DOMRect }
   | { kind: 'event'; rect: DOMRect; initialText?: string; replaceRange?: Range; heading?: string }
   | { kind: 'slot'; rect: DOMRect | null; render: (props: { rect: DOMRect | null; close: () => void }) => ReactNode }
   | { kind: 'plugin'; rect: DOMRect; pick: PluginRefPick }
-  | { kind: 'collect'; rect: DOMRect }
 
-function extractWarningIds(ed: Editor): Set<string> {
-  const ids = new Set<string>()
-  ed.state.doc.descendants((node) => {
-    if (node.type.name === 'warningBlock' && node.attrs.warningId) {
-      ids.add(String(node.attrs.warningId))
-    }
-  })
-  return ids
+/** Contributed blocks with a removal prompt, keyed by their serialized attributes (see BlockSlotContribution.removal). */
+function removableBlocks(ed: Editor, blocks: BlockSlotContribution[]): Map<string, { c: BlockSlotContribution; raw: RawAttrs }> {
+  const out = new Map<string, { c: BlockSlotContribution; raw: RawAttrs }>()
+  for (const c of blocks) {
+    if (!c.removal) continue
+    for (const [key, raw] of blockKeys(ed, c)) out.set(key, { c, raw })
+  }
+  return out
 }
 
-export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, onGenerateCards, noteTitle = '', appendRef }: BlockEditorProps) {
+export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, noteTitle = '', appendRef }: BlockEditorProps) {
   const { notify } = useShell()
   const { settings: noteSettings } = useNoteSettings()
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -562,21 +601,10 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     insertAfterMermaid?: (dto: NoteDiagramDTO) => void
   } | null>(null)
   const [aiDiagramModal, setAiDiagramModal] = useState<{ contextText?: string } | null>(null)
-  const [warningModal, setWarningModal] = useState<{ defaultText: string } | null>(null)
-  const [removedWarningId, setRemovedWarningId] = useState<string | null>(null)
-  const prevWarningIdsRef = useRef<Set<string> | null>(null)
-  const lockedRef = useRef(locked)
-  lockedRef.current = locked
-  const collectOn = useFeatures().enabled('collect')
-  const assetsOn = useFeatures().enabled('assets')
-  const [assetPickerOpen, setAssetPickerOpen] = useState(false)
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
-  const collectOnRef = useRef(collectOn)
-  collectOnRef.current = collectOn
-  const assetsOnRef = useRef(assetsOn)
-  assetsOnRef.current = assetsOn
-  const genCardsRef = useRef(onGenerateCards)
-  genCardsRef.current = onGenerateCards
+  // A contributed block the user just deleted whose module offers a follow-up (e.g. also delete the warning).
+  const [removedBlock, setRemovedBlock] = useState<{ key: string; c: BlockSlotContribution; raw: RawAttrs } | null>(null)
+  const prevRemovableRef = useRef<Map<string, { c: BlockSlotContribution; raw: RawAttrs }> | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; payload: NotesSelectionPayload; actions: ActionSlotContribution<NotesSelectionPayload>[] } | null>(null)
   const [shortcutsRect, setShortcutsRect] = useState<DOMRect | null>(null)
   const [linking, setLinking] = useState<string | null>(null)
   const [dateMenu, setDateMenu] = useState<SlashState | null>(null)
@@ -593,7 +621,14 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const slotMetaRef = useRef(slotMeta)
   slotMetaRef.current = slotMeta
   const slotSlashRef = useRef<SlashSlotContribution[]>([])
-  slotSlashRef.current = useSlotSlashItems('notes.editor.slash', slotMeta)
+  const slotSlash = useSlotSlashItems('notes.editor.slash', slotMeta)
+  slotSlashRef.current = slotSlash
+  // Block types other modules contribute (notes.content.block). The editor is rebuilt when they change
+  // (a module switched on or off); blocks without an enabled contributor stay as they are.
+  const slotBlocks = useSlotBlocks('notes.content.block')
+  const slotBlocksRef = useRef<BlockSlotContribution[]>(slotBlocks)
+  slotBlocksRef.current = slotBlocks
+  const blocksKey = slotBlocks.map((c) => `${c.contributorId}:${c.dataAttr}`).join('|')
 
   // Warm upcoming events cache so the "@" menu can filter events synchronously.
   useEffect(() => {
@@ -739,7 +774,9 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         DateChip.configure({ noteId: () => noteIdRef.current }),
         EventChip,
         CalendarBlock.configure({ noteId: () => noteIdRef.current }),
-        ...(getNotesIntegrations().extraExtensions?.() || []),
+        PluginBlock,
+        PluginChip,
+        ...slotBlockExtensions(slotBlocksRef.current, () => slotMetaRef.current),
         NoteShortcuts.configure({
           openEvent: () => openEventFromSelection.current(),
           openDate: () => openDateAtCaret.current(),
@@ -804,36 +841,6 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'event', rect: caretRect(e) })
                 },
-                insertMarket: (e: Editor, r: Range) => {
-                  e.chain().focus().deleteRange(r).run()
-                  setPicker({ kind: 'market', rect: caretRect(e) })
-                },
-                insertCollect: collectOnRef.current
-                  ? (e: Editor, r: Range) => {
-                      e.chain().focus().deleteRange(r).run()
-                      setPicker({ kind: 'collect', rect: caretRect(e) })
-                    }
-                  : undefined,
-                insertAsset: assetsOnRef.current
-                  ? (e: Editor, r: Range) => {
-                      e.chain().focus().deleteRange(r).run()
-                      setAssetPickerOpen(true)
-                    }
-                  : undefined,
-                insertWarning: lockedRef.current
-                  ? undefined
-                  : (e: Editor, r: Range) => {
-                      const sel = e.state.doc.textBetween(e.state.selection.from, e.state.selection.to, ' ').trim()
-                      e.chain().focus().deleteRange(r).run()
-                      setWarningModal({ defaultText: sel })
-                    },
-                generateCards: genCardsRef.current
-                  ? (e: Editor, r: Range) => {
-                      e.chain().focus().deleteRange(r).run()
-                      const sel = e.state.doc.textBetween(e.state.selection.from, e.state.selection.to, ' ').trim()
-                      genCardsRef.current?.(sel || tidyMarkdown(e.getMarkdown()))
-                    }
-                  : undefined,
                 insertDiagram: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
                   setNewDiagramModal({ title: '未命名图表', seed: null })
@@ -889,11 +896,11 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                     }
                   : undefined,
               }).concat(
-                getNotesIntegrations().pluginSlashItems?.((e: Editor, r: Range, pick: PluginRefPick) => {
+                pluginSlashItems((e: Editor, r: Range, pick: PluginRefPick) => {
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'plugin', rect: caretRect(e), pick })
-                }) || [],
-                slotSlashRef.current.map((c) => slotSlashItem(c, slotMetaRef.current, setPicker)),
+                }),
+                slotSlashRef.current.map((c) => slotSlashItem(c, slotMetaRef.current, slotBlocksRef.current, setPicker)),
               ),
               q,
             ),
@@ -950,32 +957,28 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         },
       },
       onCreate: ({ editor: e }) => {
-        prevWarningIdsRef.current = extractWarningIds(e)
+        prevRemovableRef.current = removableBlocks(e, slotBlocksRef.current)
         // Lock the initial serialized Markdown baseline so opening a note never triggers
         // spurious autosaves or bumps updated_at when Tiptap normalizes formatting.
         lastEmittedRef.current = tidyMarkdown(e.getMarkdown())
       },
       onUpdate: ({ editor: e }) => {
         if (!mountedRef.current || e.isDestroyed) return
-        const curIds = extractWarningIds(e)
-        const prevIds = prevWarningIdsRef.current
-        if (prevIds) {
-          for (const id of prevIds) {
-            if (!curIds.has(id)) {
-              setRemovedWarningId(id)
-            }
-          }
-          // If the removed warning ID reappeared (e.g. cut + paste move), dismiss the prompt!
-          setRemovedWarningId((pending) => (pending && curIds.has(pending) ? null : pending))
+        const cur = removableBlocks(e, slotBlocksRef.current)
+        const prev = prevRemovableRef.current
+        if (prev) {
+          for (const [key, b] of prev) if (!cur.has(key)) setRemovedBlock({ key, ...b })
+          // A removed block that reappeared (cut + paste to move it) needs no follow-up.
+          setRemovedBlock((pending) => (pending && cur.has(pending.key) ? null : pending))
         }
-        prevWarningIdsRef.current = curIds
+        prevRemovableRef.current = cur
         const next = tidyMarkdown(e.getMarkdown())
         if (next === lastEmittedRef.current) return
         lastEmittedRef.current = next
         changeRef.current(next)
       },
     },
-    [docKey],
+    [docKey, blocksKey],
   )
   editorRef.current = editor
   useEffect(() => {
@@ -1026,22 +1029,19 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   )
 
   if (!editor) return null
-  /** Saves the current selection to 收藏 as a text excerpt sourced from this note. */
-  const collectSelection =
-    collectOn && !locked && getNotesIntegrations().collectApi?.create
-      ? () => {
-          const { from, to } = editor.state.selection
-          const text = editor.state.doc.textBetween(from, to, '\n').trim()
-          if (!text) return
-          const intg = getNotesIntegrations()
-          intg.collectApi
-            ?.create?.({ kind: 'text', content: text, source: noteId ? `note:${noteId}` : 'manual', source_label: noteTitle || '笔记', allow_dup: true })
-            .then(
-              (r: any) => notify('已收藏为摘抄', { onClick: () => intg.openCollectItem?.(r.item.id), actionLabel: '加标签/备注' }),
-              (e: any) => notify(`收藏失败：${e.message}`, true),
-            )
-        }
-      : undefined
+  // Commands other modules also offer as toolbar buttons (SlashSlotContribution.toolbarLabel).
+  const toolbarCommands = slotSlash
+    .filter((c) => c.toolbarLabel)
+    .map((c) => ({
+      id: `${c.contributorId}:${c.id}`,
+      title: c.hint || c.title,
+      label: c.toolbarLabel!,
+      icon: typeof c.icon === 'function' ? (c.icon as LucideIcon) : Puzzle,
+      run: (rect: DOMRect) => {
+        const insertCtx = slotInsertContext(editor, c, slotMeta, rect, slotBlocks, setPicker)
+        void Promise.resolve(c.run(insertCtx, undefined as any)).catch(() => {})
+      },
+    }))
   const aiDiagramFromSelection = () => {
     const { from, to } = editor.state.selection
     const text = editor.state.doc.textBetween(from, to, '\n').trim()
@@ -1053,20 +1053,28 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       ref={containerRef}
       className="note-editor"
       onContextMenu={(e) => {
-        // Right-click on a text selection: small menu with 收藏为摘抄 (Shift+right-click keeps the browser menu).
-        if (!collectSelection || e.shiftKey || editor.state.selection.empty) return
+        // Right-click on a text selection: a small menu when other modules offer selection actions
+        // (notes.editor.selection, e.g. 收藏为摘抄); Shift+right-click keeps the browser menu.
+        if (e.shiftKey || editor.state.selection.empty) return
         if (!(e.target as HTMLElement).closest('.ProseMirror')) return
+        const payload: NotesSelectionPayload = { ...slotMeta, text: editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, '\n').trim() }
+        const actions = selectionActionsFor(payload)
+        if (!actions.length) return
         e.preventDefault()
-        setCtxMenu({ x: e.clientX, y: e.clientY })
+        setCtxMenu({ x: e.clientX, y: e.clientY, payload, actions })
       }}
     >
-      {ctxMenu && collectSelection && (
+      {ctxMenu && (
         <SelectionContextMenu
           x={ctxMenu.x}
           y={ctxMenu.y}
           onClose={() => setCtxMenu(null)}
           items={[
-            { label: '收藏为摘抄', icon: BookmarkPlus, run: collectSelection },
+            ...ctxMenu.actions.map((a) => ({
+              label: a.label,
+              icon: selectionActionIcon(a.icon),
+              run: () => void Promise.resolve(a.run(ctxMenu.payload, undefined as any)).catch(() => {}),
+            })),
             {
               label: '复制',
               icon: Copy,
@@ -1087,7 +1095,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           insertFile: () => pickFiles({ multiple: true }).then((files) => files.length && insertFiles.current(editor.view, files)),
           insertDate: (rect) => setPicker({ kind: 'date', rect }),
           insertEvent: () => openEventFromSelection.current(),
-          insertMarket: (rect) => setPicker({ kind: 'market', rect }),
+          contributed: toolbarCommands,
           setLink: () => {
             openLinkAction.current(false)
           },
@@ -1102,7 +1110,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         linking={linking}
         setLinking={setLinking}
         onTurnToEvent={() => openEventFromSelection.current()}
-        onCollect={collectSelection}
+        selectionMeta={slotMeta}
         onAiDiagram={aiDiagramFromSelection}
       />
       {slash && <SlashMenu state={slash} keyHandler={keyHandler} />}
@@ -1138,104 +1146,41 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           }}
         />
       )}
-      {picker?.kind === 'market' && editor && (() => {
-        const MarketPickerPanel = getNotesIntegrations().MarketPickerPanel
-        return MarketPickerPanel ? <MarketPickerPanel rect={picker.rect} editor={editor} noteId={noteId} onClose={() => setPicker(null)} /> : null
-      })()}
       {picker?.kind === 'voice' && editor && <VoiceRecorderPanel rect={picker.rect} editor={editor} onClose={() => setPicker(null)} />}
-      {picker?.kind === 'plugin' && editor && (() => {
-        const PluginRefPicker = getNotesIntegrations().PluginRefPicker
-        return PluginRefPicker ? <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} /> : null
-      })()}
-      {picker?.kind === 'collect' && editor && (() => {
-        const CollectPickerPanel = getNotesIntegrations().CollectPickerPanel
-        return CollectPickerPanel ? <CollectPickerPanel rect={picker.rect} editor={editor} onClose={() => setPicker(null)} /> : null
-      })()}
-      {editor && (() => {
-        const AssetPickerModal = getNotesIntegrations().AssetPickerModal
-        if (!AssetPickerModal) return null
-        return (
-          <AssetPickerModal
-            open={assetPickerOpen}
-            onClose={() => setAssetPickerOpen(false)}
-            onPick={({ item, url }: any) => {
-              setAssetPickerOpen(false)
-              if (item.kind === 'image') {
-                editor.chain().focus().setImage({ src: url, alt: item.title }).run()
-              } else {
-                const badge = item.kind === 'video' ? '🎬 ' : item.kind === 'audio' ? '🎵 ' : '📎 '
-                editor
-                  .chain()
-                  .focus()
-                  .insertContent({
-                    type: 'text',
-                    text: badge + item.title,
-                    marks: [{ type: 'link', attrs: { href: url } }],
-                  })
-                  .run()
-              }
-            }}
-          />
-        )
-      })()}
+      {picker?.kind === 'plugin' && editor && <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} />}
       {picker?.kind === 'slot' && (
         <SlotPopover rect={picker.rect} onClose={() => setPicker(null)}>
           {picker.render({ rect: picker.rect, close: () => setPicker(null) })}
         </SlotPopover>
       )}
-      {warningModal && editor && (() => {
-        const WarningEditorModal = getNotesIntegrations().WarningEditorModal
-        if (!WarningEditorModal) return null
-        return (
-          <WarningEditorModal
-            sourceNoteId={noteId}
-            defaultText={warningModal.defaultText}
-            onClose={() => setWarningModal(null)}
-            onSaved={(w: any) => {
-              editor.chain().focus().insertContent({ type: 'warningBlock', attrs: { warningId: w.id } }).run()
-            }}
-          />
-        )
-      })()}
-      {removedWarningId && (
+      {removedBlock?.c.removal && (
         <div className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-hairline bg-canvas px-4 py-2.5 text-[12.5px] text-ink shadow-xl">
-          <span>已移除警示块。</span>
-          <button
-            type="button"
-            onClick={async () => {
-              const id = removedWarningId
-              setRemovedWarningId(null)
-              try {
-                await getNotesIntegrations().warningsApi?.remove?.(id, true)
-                notify('已同时删除该警示')
-              } catch (e: any) {
-                notify(`删除警示失败：${e.message}`, true)
-              }
-            }}
-            className="ui-btn ui-btn-sm text-tone-error"
-          >
-            同时删除警示
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              const id = removedWarningId
-              setRemovedWarningId(null)
-              try {
-                await getNotesIntegrations().warningsApi?.detach?.(id)
-                notify('已保留为首页独立警示')
-              } catch (e: any) {
-                notify(`操作失败：${e.message}`, true)
-              }
-            }}
-            className="ui-btn ui-btn-sm"
-          >
-            保留为独立警示
-          </button>
+          <span>{removedBlock.c.removal.message}</span>
+          {removedBlock.c.removal.actions.map((act) => (
+            <button
+              key={act.label}
+              type="button"
+              onClick={async () => {
+                const { c, raw } = removedBlock
+                setRemovedBlock(null)
+                try {
+                  const attrs = c.parseAttrs(Object.fromEntries(raw))
+                  if (!attrs) return
+                  const msg = await act.run(attrs)
+                  if (msg) notify(msg)
+                } catch (e: any) {
+                  notify(`操作失败：${e.message}`, true)
+                }
+              }}
+              className={`ui-btn ui-btn-sm${act.danger ? ' text-tone-error' : ''}`}
+            >
+              {act.label}
+            </button>
+          ))}
           <button
             type="button"
             onClick={() => {
-              setRemovedWarningId(null)
+              setRemovedBlock(null)
               editor.chain().focus().undo().run()
             }}
             className="ui-btn ui-btn-primary ui-btn-sm"

@@ -14,9 +14,8 @@ import { hasTag, TagFilter, useTagCounts } from './tags'
 import { GraphDialog } from './GraphView'
 import { ImportDialog } from './ImportDialog'
 import { TrashDialog } from './TrashView'
-import { withNotesEditorIntegrations } from './integrations'
 
-const NotePage = lazy(withNotesEditorIntegrations(() => import('./NotePage')))
+const NotePage = lazy(() => import('./NotePage'))
 
 function currentId(): string {
   const h = readHash()

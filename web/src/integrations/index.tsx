@@ -9,25 +9,24 @@ import { collectApi, collectLookup, hostOf, itemTitle, openCollectItem, resolveR
 import { configureDeployIntegrations, openDeployHost } from '@workbench-modules/deploy/runtime'
 import { configureFrpIntegrations } from '@workbench-modules/frp/runtime'
 import { configureGitHubIntegrations } from '@workbench-modules/github/integrations'
-import { configureHotIntegrations } from '@workbench-modules/hot/integrations'
 import { configureLocalIntegrations } from '@workbench-modules/localsvc/runtime'
 import { configurePracticeIntegrations } from '@workbench-modules/practice/runtime'
 import { projectsApi, remoteApi } from '@workbench-modules/projects/api'
 import { configureRSSIntegrations } from '@workbench-modules/rss/runtime'
 import { SELECTION_PROMPTS, useSelectionToolbar } from '@workbench-modules/rss/selection'
 import { openArticle, rssApi, videoApi } from '@workbench-modules/rss/api'
-import { GenerateCardsModal } from '../components/GenerateCardsModal'
+import { GenerateCardsModal } from '@workbench-modules/practice/GenerateCardsModal'
 import { useViewLater } from '../shell/later'
 import { EXTENSION_SCOPES, extensionScopeLabel } from '../ui/apiTokens'
-import './notes'
 import './projects'
 
 /*
  * The flagship's cross-module wiring (docs/plans/shell-convergence.md §4.3): each module reaches
  * the modules it works with only through its configureXxxIntegrations seam, and this distribution
  * decides which modules are installed together. Shell services are not wired here: modules take
- * them from @workbench/shell directly. The bigger seams (notes reference cards, the projects
- * controllers and capability host) live in ./notes and ./projects.
+ * them from @workbench/shell directly. Notes' embedded blocks come from the modules themselves
+ * (notes.content.block / notes.editor.slash slots); the projects controllers and capability host
+ * live in ./projects.
  *
  * Heavy pieces load with the page that uses them (load*Integrations below, lazyComponent), not
  * with the entry chunk.
@@ -42,7 +41,9 @@ function loadCodelabHighlighting(): Promise<void> {
   )
 }
 
-configureCodelabIntegrations({ GenerateCardsModal })
+const MermaidFigure = lazyComponent(() => import('@workbench-modules/notes/diagram/MermaidFigure').then((m) => m.MermaidFigure))
+
+configureCodelabIntegrations({ GenerateCardsModal, MermaidFigure })
 
 // ---------------------------------------------------------------- 学习 (practice): the 源码 views
 
@@ -105,10 +106,6 @@ configureRSSIntegrations({
   },
 })
 
-// ---------------------------------------------------------------- 热点 (hot)
-
-configureHotIntegrations({ CollectButton, GenerateCardsModal })
-
 // ---------------------------------------------------------------- 部署 (deploy) ↔ 项目, frp ↔ 部署 · 机器, 本机服务 ↔ frp
 
 configureDeployIntegrations({
@@ -130,7 +127,7 @@ configureLocalIntegrations({ QuickExposeModal })
  */
 export function loadGitHubPageIntegrations(): Promise<void> {
   return Promise.all([
-    import('@workbench-modules/notes/markdown'),
+    import('@workbench/ui/markdown'),
     import('@workbench-modules/projects/CloneProjectDialog'),
     import('@workbench-modules/projects/ReadmeCard'),
   ]).then(([{ renderMarkdown }, { CloneProjectDialog }, { buildReadmeHtml }]) =>

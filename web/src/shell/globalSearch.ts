@@ -2,7 +2,7 @@ import { Bookmark, CalendarDays, CheckSquare, FileText } from 'lucide-react'
 import { api } from '../api'
 import { searchReading } from '@workbench-modules/rss/search'
 import { scheduleApi } from '@workbench-modules/schedule/api'
-import { fmtDay, fmtTime } from '@workbench-modules/schedule/dates'
+import { fmtDay, fmtTime } from '@workbench/ui/datetime'
 import { openLink } from '@workbench/shell'
 import type { ShellCommandSearch } from '@workbench/shell'
 

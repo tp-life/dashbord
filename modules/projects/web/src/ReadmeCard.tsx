@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { BookOpen, ChevronDown, ChevronUp, Code2, ExternalLink, Eye, RefreshCw } from 'lucide-react'
 import { useShell } from './runtime'
 import { Card, Tag } from './runtime'
-import { renderMarkdown } from '@workbench-modules/notes/markdown'
-import { useCodeTheme } from '@workbench-modules/notes/theme'
+import { renderMarkdown, useCodeTheme } from '@workbench/ui/markdown'
 import { projectsApi, remoteWebUrl, type HubProject, type ProjectReadme } from './api'
 
 const ABS_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i

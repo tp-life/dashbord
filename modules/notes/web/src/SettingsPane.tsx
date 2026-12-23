@@ -4,7 +4,8 @@ import { Field } from './runtime'
 import { emitSettingsChanged, moduleSettingsTab, useShell } from './runtime'
 import { PaneSaveBar } from './runtime'
 import { useFeatures } from './runtime'
-import { getNotesIntegrations, type HostAssetSource as AssetSource } from './integrations'
+import type { AssetsFrontendCapabilities, AssetSourceInfo as AssetSource } from '@workbench-modules/assets/contract'
+import { getNotesContext } from './runtime'
 import { settingsApi, revisionsApi, type ImageStore, type NotesSettings } from './api'
 import { AssetCleanupBox } from './AssetCleanupBox'
 import { CODE_THEMES, NOTE_THEMES, useCodeTheme } from './theme'
@@ -203,13 +204,16 @@ function NotesSettingsForm({ initial }: { initial: NotesSettings }) {
 
   useEffect(() => {
     if (!assetsEnabled && s.image_store.type !== 'asset_source') return
-    const loader = getNotesIntegrations().listAssetSources
-    if (!loader) {
+    // 素材's asset sources through its frontend capability (absent when 素材 is off or not installed).
+    type ListSources = AssetsFrontendCapabilities['assets.list_sources.v1']
+    const ctx = getNotesContext()
+    if (!ctx || !ctx.capabilities.isAvailable('assets.list_sources.v1')) {
       setAssetSources([])
       return
     }
-    loader()
-      .then((list) => setAssetSources(list.filter((src) => src.kind === 's3' && !src.read_only)))
+    ctx.capabilities
+      .call<ListSources['req'], ListSources['res']>('assets.list_sources.v1', {})
+      .then((list) => setAssetSources((list || []).filter((src) => src.kind === 's3' && !src.read_only)))
       .catch(() => setAssetSources([]))
   }, [assetsEnabled, s.image_store.type])
 

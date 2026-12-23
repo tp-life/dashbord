@@ -1,8 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Node, type Editor, type Range } from '@tiptap/core'
-import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
+import type { BlockRenderProps } from '@workbench/sdk'
 import { ExternalLink, Loader2, RefreshCw, Search, Trash2, TrendingUp } from 'lucide-react'
-import { Floating } from '@workbench-modules/notes/rich'
 import {
   displayCode,
   EXCHANGE_LABEL,
@@ -19,14 +17,13 @@ import {
   type Kind,
   type Quote,
   type SearchItem,
-} from '@workbench-modules/market/api'
-import { KindTag } from '@workbench-modules/market/parts'
+} from './api'
+import { KindTag } from './parts'
+import { normalizePeriod, type MarketPeriod } from './noteRef'
 import { startPolling } from '@workbench/shell'
 
-const IntradayChart = lazy(() => import('@workbench-modules/market/Charts').then((m) => ({ default: m.IntradayChart })))
-const KlineChart = lazy(() => import('@workbench-modules/market/Charts').then((m) => ({ default: m.KlineChart })))
-
-export type MarketPeriod = 'intraday' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w' | '1M'
+const IntradayChart = lazy(() => import('./Charts').then((m) => ({ default: m.IntradayChart })))
+const KlineChart = lazy(() => import('./Charts').then((m) => ({ default: m.KlineChart })))
 
 const EQUITY_PERIODS: { value: MarketPeriod; label: string }[] = [
   { value: 'intraday', label: '分时' },
@@ -50,17 +47,6 @@ const PICKER_PERIODS: { value: MarketPeriod; label: string }[] = [
   { value: '1w', label: '周K' },
   { value: '1M', label: '月K' },
 ]
-
-const VALID_PERIODS = new Set<string>(['intraday', '1m', '5m', '15m', '1h', '4h', '1d', '1w', '1M'])
-const VALID_REF_RE = /^[A-Za-z0-9:._-]{3,64}$/
-
-function normalizePeriod(ref: string, period?: string | null): MarketPeriod {
-  if (period && VALID_PERIODS.has(period)) {
-    if (isEquityRef(ref) && !['intraday', '1d', '1w', '1M'].includes(period)) return 'intraday'
-    return period as MarketPeriod
-  }
-  return 'intraday'
-}
 
 function refKind(ref: string): Kind {
   if (ref.startsWith('cn:')) return /^cn:(sh000|sz399|bj899)/.test(ref) ? 'index' : 'stock'
@@ -369,97 +355,34 @@ function ChartSpinner() {
   )
 }
 
-// ---------------------------------------------------------------- TipTap node
+// ---------------------------------------------------------------- notes.content.block renderer
 
-function MarketBlockView({ node, updateAttributes, deleteNode, selected, editor }: NodeViewProps) {
-  const refCode = (node.attrs.ref as string) || ''
-  const period = (node.attrs.period as string) || 'intraday'
-  if (!refCode) return null
+/** The notes.content.block renderer: `<div data-market="<ref>" data-period="<period>"></div>`. */
+export function MarketNoteBlock({ attrs, editable, onUpdateAttrs, onRemove }: BlockRenderProps<{ ref: string; period: string }>) {
+  if (!attrs.ref) return null
   return (
-    <NodeViewWrapper className={`note-market-block ${selected ? 'is-selected' : ''}`} data-drag-handle="">
+    <div className="note-market-block">
       <MarketCard
-        refCode={refCode}
-        period={period}
-        editable={editor.isEditable}
+        refCode={attrs.ref}
+        period={attrs.period}
+        editable={editable}
         onPeriodChange={(p) => {
-          if (editor.isEditable) updateAttributes({ period: p })
+          if (editable) onUpdateAttrs?.({ period: p })
         }}
-        onDelete={deleteNode}
+        onDelete={onRemove}
       />
-    </NodeViewWrapper>
+    </div>
   )
-}
-
-export const MarketBlock = Node.create({
-  name: 'marketBlock',
-  group: 'block',
-  atom: true,
-  selectable: true,
-  draggable: true,
-  addAttributes() {
-    return {
-      ref: {
-        default: '',
-        parseHTML: (el: HTMLElement) => el.getAttribute('data-market') || '',
-        renderHTML: (a: { ref: string }) => ({ 'data-market': a.ref }),
-      },
-      period: {
-        default: 'intraday',
-        parseHTML: (el: HTMLElement) => el.getAttribute('data-period') || 'intraday',
-        renderHTML: (a: { period: string }) => ({ 'data-period': a.period || 'intraday' }),
-      },
-    }
-  },
-  parseHTML() {
-    return [{ tag: 'div[data-market]', getAttrs: (el: HTMLElement) => (VALID_REF_RE.test(el.getAttribute('data-market') || '') ? null : false) }]
-  },
-  renderHTML({ HTMLAttributes }: any) {
-    return ['div', HTMLAttributes]
-  },
-  addNodeView() {
-    return ReactNodeViewRenderer(MarketBlockView)
-  },
-  markdownTokenizer: {
-    name: 'marketBlock',
-    level: 'block',
-    start: (src: string) => src.indexOf('<div data-market='),
-    tokenize(src: string) {
-      const m = /^ {0,3}<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?><\/div>[ \t]*(?:\n+|$)/.exec(src)
-      return m ? { type: 'marketBlock', raw: m[0], ref: m[1], period: m[2] || 'intraday' } : undefined
-    },
-  },
-  parseMarkdown: (token: any, helpers: any) => helpers.createNode('marketBlock', { ref: token.ref, period: token.period || 'intraday' }),
-  renderMarkdown: (node: any) => {
-    const ref = node.attrs?.ref || ''
-    const period = normalizePeriod(ref, node.attrs?.period)
-    return `<div data-market="${ref}" data-period="${period}"></div>`
-  },
-} as any)
-
-/** Inserts an embedded market quote + trend chart block at the selection (or over range). */
-export function insertMarket(editor: Editor, ref: string, period: MarketPeriod = 'intraday', noteId?: string, range?: Range) {
-  const normPeriod = normalizePeriod(ref, period)
-  const c = editor.chain().focus()
-  ;(range ? c.deleteRange(range) : c)
-    .insertContent([{ type: 'marketBlock', attrs: { ref, period: normPeriod } }, { type: 'paragraph' }])
-    .run()
-  if (noteId) {
-    marketApi.newNote({ ref, note_id: noteId }).catch(() => {})
-  }
 }
 
 // ---------------------------------------------------------------- picker panel
 
 /** Picks any market instrument (watchlist or search across A股/港股/美股/加密) and inserts its chart & live price. */
 export function MarketPickerPanel({
-  rect,
-  editor,
-  noteId,
+  onPick,
   onClose,
 }: {
-  rect: DOMRect
-  editor: Editor
-  noteId?: string
+  onPick: (ref: string, period: MarketPeriod) => void
   onClose: () => void
 }) {
   const [q, setQ] = useState('')
@@ -532,12 +455,12 @@ export function MarketPickerPanel({
   const items = q.trim() ? hits : defaults
 
   const pick = (item: SearchItem) => {
-    insertMarket(editor, item.ref, period, noteId)
+    onPick(item.ref, normalizePeriod(item.ref, period))
     onClose()
   }
 
   return (
-    <Floating rect={rect} onClose={onClose} width={380}>
+    <>
       <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
         <span className="flex items-center gap-1 text-[11.5px] font-medium text-muted">
           <TrendingUp className="h-3.5 w-3.5 text-primary" />
@@ -614,6 +537,6 @@ export function MarketPickerPanel({
           })
         )}
       </div>
-    </Floating>
+    </>
   )
 }

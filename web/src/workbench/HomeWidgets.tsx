@@ -17,7 +17,7 @@ import {
   type TodoInput,
   type TodoList,
 } from '@workbench-modules/schedule/api'
-import { fmtDay, fmtTime } from '@workbench-modules/schedule/dates'
+import { fmtDay, fmtTime } from '@workbench/ui/datetime'
 import { QuickAdd } from '@workbench-modules/schedule/QuickAdd'
 import { OccurrenceRow, ProjectChip } from '@workbench-modules/schedule/views'
 import { notesApi, noteTitle, type Note } from '@workbench-modules/notes/api'

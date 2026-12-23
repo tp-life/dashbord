@@ -1,14 +1,21 @@
-import { mergeAttributes, Node } from '@tiptap/core'
-import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import { useCallback, useEffect, useState } from 'react'
 import { AlertOctagon, AlertTriangle, CheckCircle2, Flame, Info, Pencil, Trash2 } from 'lucide-react'
+import type { BlockRenderProps } from '@workbench/sdk'
 import { Pill } from '@workbench/ui'
 import { useLiveEvent } from '@workbench/shell'
 import type { UIKitTone as Tone } from '@workbench/ui'
-import { LEVEL_META, warningsApi, type Warning, type WarningLevel } from '@workbench-modules/warnings/api'
-import { WarningActionModal, WarningEditorModal } from '@workbench-modules/warnings/WarningsUI'
+import { LEVEL_META, warningsApi, type Warning, type WarningLevel } from './api'
+import { WarningActionModal, WarningEditorModal } from './WarningsUI'
 
-const WARNING_HTML_RE = /^<div\s+data-warning="([A-Za-z0-9_-]{8,64})"\s*><\/div>$/
+/*
+ * 警示 inside 笔记 (notes.content.block, see ./setup.tsx): the live card of a warning embedded as
+ * `<div data-warning="<id>"></div>`. Loaded with the first note that shows one.
+ */
+
+/** The notes.content.block renderer: attrs are the parsed `data-warning` id. */
+export function WarningNoteBlock({ attrs, onRemove }: BlockRenderProps<{ id: string }>) {
+  return <WarningBlockCard warningId={attrs.id} onRemove={onRemove} />
+}
 
 const LEVEL_TONE: Record<WarningLevel, Tone> = {
   critical: 'error',
@@ -126,53 +133,3 @@ export function WarningBlockCard({ warningId, onRemove }: { warningId: string; o
     </>
   )
 }
-
-function WarningNodeView({ node, deleteNode }: NodeViewProps) {
-  const id = String(node.attrs.warningId || '')
-  return (
-    <NodeViewWrapper contentEditable={false} data-warning-block={id}>
-      <WarningBlockCard warningId={id} onRemove={deleteNode} />
-    </NodeViewWrapper>
-  )
-}
-
-export const WarningBlock = Node.create({
-  name: 'warningBlock',
-  group: 'block',
-  atom: true,
-  draggable: true,
-
-  addAttributes() {
-    return {
-      warningId: {
-        default: '',
-        parseHTML: (el) => el.getAttribute('data-warning') || '',
-        renderHTML: (attrs) => ({ 'data-warning': attrs.warningId || '' }),
-      },
-    }
-  },
-
-  parseHTML() {
-    return [{ tag: 'div[data-warning]' }]
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes)]
-  },
-
-  markdownTokenName: 'html',
-  parseMarkdown(token: any, helpers: any) {
-    const raw = (token?.text || token?.raw || '').trim()
-    const m = WARNING_HTML_RE.exec(raw)
-    if (!m) return []
-    return helpers.createNode('warningBlock', { warningId: m[1] })
-  },
-  renderMarkdown(node: any) {
-    const id = node?.attrs?.warningId || ''
-    return `<div data-warning="${id}"></div>\n\n`
-  },
-
-  addNodeView() {
-    return ReactNodeViewRenderer(WarningNodeView)
-  },
-})

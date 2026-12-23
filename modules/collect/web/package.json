@@ -16,7 +16,8 @@
     "./ExtensionAccess": "./src/ExtensionAccess.tsx",
     "./SnapshotReader": "./src/SnapshotReader.tsx",
     "./api": "./src/api.ts",
-    "./runtime": "./src/runtime.tsx"
+    "./runtime": "./src/runtime.tsx",
+    "./setup": "./src/setup.tsx"
   },
   "peerDependencies": {
     "@workbench/sdk": "workspace:*",

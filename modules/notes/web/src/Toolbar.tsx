@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ComponentType } from 'react'
 import { useEditorState, type Editor } from '@tiptap/react'
 import {
   ArrowLeft,
@@ -25,7 +25,6 @@ import {
   RemoveFormatting,
   Strikethrough,
   Table2,
-  TrendingUp,
   Underline,
   Undo2,
 } from 'lucide-react'
@@ -643,7 +642,8 @@ export interface ToolbarActions {
   insertFile: () => void
   insertDate: (rect: DOMRect) => void
   insertEvent: (rect: DOMRect) => void
-  insertMarket: (rect: DOMRect) => void
+  /** Commands other modules contribute with a toolbar label (notes.editor.slash, e.g. 行情). */
+  contributed: { id: string; title: string; label: string; icon: ComponentType<{ className?: string }>; run: (rect: DOMRect) => void }[]
   setLink: () => void
   toggleShortcuts: (rect: DOMRect) => void
   shortcutsOpen?: boolean
@@ -771,10 +771,12 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
       <ToolBtn label={`插入 / 选中转日程 (${MOD_LABEL}+Shift+E)`} onClick={() => actions.insertEvent(caretRect(editor))}>
         <CalendarClock className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn label="引用资产走势图与价格" onClick={(e) => actions.insertMarket(e.currentTarget.getBoundingClientRect())}>
-        <TrendingUp className="h-3.5 w-3.5" />
-        <span className="text-[12px]">行情</span>
-      </ToolBtn>
+      {actions.contributed.map((c) => (
+        <ToolBtn key={c.id} label={c.title} onClick={(e) => c.run(e.currentTarget.getBoundingClientRect())}>
+          <c.icon className="h-3.5 w-3.5" />
+          <span className="text-[12px]">{c.label}</span>
+        </ToolBtn>
+      ))}
       <ToolBtn label="插入日历视图" on={!!calMenu} onClick={(e) => setCalMenu(calMenu ? null : e.currentTarget.getBoundingClientRect())}>
         <span className="text-[12px]">日历</span>
         <ChevronDown className="h-3 w-3 text-muted" />

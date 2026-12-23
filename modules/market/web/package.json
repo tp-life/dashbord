@@ -14,7 +14,8 @@
     "./Charts": "./src/Charts.tsx",
     "./parts": "./src/parts.tsx",
     "./api": "./src/api.ts",
-    "./runtime": "./src/runtime.tsx"
+    "./runtime": "./src/runtime.tsx",
+    "./setup": "./src/setup.tsx"
   },
   "peerDependencies": {
     "@workbench/sdk": "workspace:*",

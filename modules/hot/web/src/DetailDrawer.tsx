@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, CheckSquare, Copy, Loader2, MessageSquare, NotebookPen, RefreshCw, Sparkles } from 'lucide-react'
-import { GenerateCardsModal } from './integrations'
-import { Markdown } from './integrations'
+import { Markdown, SlotActionBar } from '@workbench/shell'
+import type { HotItemPayload } from './contract'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
 import { Drawer } from './runtime'
 import { Card, Pill, Tag } from './runtime'
-import { CollectButton } from './integrations'
 import { agoUnix, discussionOf, fmtHeat, hotApi, sourceLabel, webUrl, type HotCluster } from './api'
 import { SparkSVG } from './SparkSVG'
 
@@ -57,7 +56,6 @@ export function ClusterDetailDrawer({ id, initial, onClose, onSeen }: Props) {
   const why = useAnswer((m) => notify(`AI 解读失败：${m}`, true))
   const comments = useAnswer((m) => notify(`评论总结失败：${m}`, true))
   const [busyAction, setBusyAction] = useState('')
-  const [cardsOpen, setCardsOpen] = useState(false)
   const seenCb = useRef(onSeen)
   seenCb.current = onSeen
 
@@ -93,6 +91,14 @@ export function ClusterDetailDrawer({ id, initial, onClose, onSeen }: Props) {
 
   const url = webUrl(cluster.url)
   const platforms = cluster.platforms.map(sourceLabel)
+  const itemPayload: HotItemPayload = {
+    clusterId: cluster.id,
+    title: cluster.title,
+    url: url || '',
+    desc: cluster.desc || '',
+    sourceLabel: `热点 · ${platforms.join('、')}`,
+    text: [cluster.title, cluster.desc || '', why.text, comments.text].filter(Boolean).join('\n\n'),
+  }
 
   const act = async (name: string, label: string, fn: () => Promise<void>) => {
     setBusyAction(name)
@@ -146,21 +152,8 @@ export function ClusterDetailDrawer({ id, initial, onClose, onSeen }: Props) {
                   加入待办
                 </button>
               )}
-              {url && (
-                <CollectButton
-                  source={`hot:${cluster.id}`}
-                  request={{ url, title: cluster.title, text: cluster.desc, source_label: `热点 · ${platforms.join('、')}` }}
-                  className="ui-btn ui-btn-sm"
-                  iconClass="h-3.5 w-3.5"
-                  label="收藏"
-                />
-              )}
-              {enabled('practice') && (
-                <button type="button" onClick={() => setCardsOpen(true)} className="ui-btn ui-btn-sm">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  生成卡片
-                </button>
-              )}
+              {/* 收藏 / 生成卡片 and the like come from other modules (hot.item.actions). */}
+              <SlotActionBar slot="hot.item.actions" payload={itemPayload} />
             </div>
             {url && (
               <div className="flex items-center gap-1.5">
@@ -266,15 +259,6 @@ export function ClusterDetailDrawer({ id, initial, onClose, onSeen }: Props) {
         </div>
       </Drawer>
 
-      <GenerateCardsModal
-        open={cardsOpen}
-        onClose={() => setCardsOpen(false)}
-        title={cluster.title}
-        text={[cluster.title, cluster.desc || '', why.text, comments.text].filter(Boolean).join('\n\n')}
-        sourceKind="hot"
-        sourceId={cluster.id}
-        sourceUrl={cluster.url}
-      />
     </>
   )
 }

@@ -4,7 +4,7 @@ import { Field } from './runtime'
 import { Card } from './runtime'
 import { AIStatusCard } from './runtime'
 import { PaneSaveBar } from './runtime'
-import { NOTE_THEMES } from '@workbench-modules/notes/theme'
+import { PROSE_THEMES } from '@workbench/ui/markdown'
 import { rssApi, type RSSSettings } from './api'
 import { YtDlpSettingsSection } from './VideoReader'
 import { BooksSettingsCard } from './books/Settings'
@@ -64,7 +64,7 @@ export function RSSSettingsPane() {
           </div>
           <Field label="排版主题" hint="与笔记相同的几套排版。">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {NOTE_THEMES.map((t) => (
+              {PROSE_THEMES.map((t) => (
                 <button
                   key={t.id}
                   type="button"

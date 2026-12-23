@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, CheckCircle2, Loader2, Trash2 } from 'lucide-react'
-import { practiceApi, type ParsedCard, type PracticeDeck } from '@workbench-modules/practice/api'
+import { practiceApi, type ParsedCard, type PracticeDeck } from './api'
 import { useShellChrome } from '@workbench/shell'
 import { Dialog, Notice, Tag } from '@workbench/ui'
 

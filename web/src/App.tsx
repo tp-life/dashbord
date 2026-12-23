@@ -16,6 +16,12 @@ import { LaterDrawer } from './components/LaterDrawer'
 import { PanelOpenWarningsModal } from '@workbench-modules/warnings/WarningsUI'
 import { setupNotes } from '@workbench-modules/notes/setup'
 import { setupRSS } from '@workbench-modules/rss/setup'
+import { setupCollect } from '@workbench-modules/collect/setup'
+import { setupMarket } from '@workbench-modules/market/setup'
+import { setupWarnings } from '@workbench-modules/warnings/setup'
+import { setupAssets } from '@workbench-modules/assets/setup'
+import { setupPractice } from '@workbench-modules/practice/setup'
+import { setupHot } from '@workbench-modules/hot/setup'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -61,8 +67,20 @@ const PAGES: [string, () => Promise<Page>][] = [
 const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   notes: setupNotes,
   rss: setupRSS,
+  collect: setupCollect,
+  market: setupMarket,
+  warnings: setupWarnings,
+  assets: setupAssets,
+  practice: setupPractice,
+  hot: setupHot,
 }
-const MODULES: WorkbenchModuleUI[] = PAGES.map(([id, load]) => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id] }))
+const MODULES: WorkbenchModuleUI[] = [
+  ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id] })),
+  // Modules without a page of their own that still contribute to other modules' slots.
+  ...Object.keys(SETUPS)
+    .filter((id) => !PAGES.some(([p]) => p === id))
+    .map((id): WorkbenchModuleUI => ({ id, title: id, setup: SETUPS[id] })),
+]
 
 const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ default: m.DesktopBridge })))
 const ScheduleReminders = lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))

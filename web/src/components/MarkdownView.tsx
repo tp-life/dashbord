@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { renderMarkdown } from '@workbench-modules/notes/markdown'
+import { renderMarkdown } from '@workbench/ui/markdown'
 import { ProseHtml } from '@workbench-modules/notes/ProseHtml'
 
 /**

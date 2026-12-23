@@ -3,7 +3,7 @@ import { ArrowUp, Copy, Loader2, MessageSquareQuote, NotebookPen, Sparkles, Squa
 import { api } from './runtime'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
-import { renderMarkdown } from '@workbench-modules/notes/markdown'
+import { renderMarkdown } from '@workbench/ui/markdown'
 import { streamSSE, type AIMessage } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
 import { QuoteToNoteDialog } from './NoteTarget'

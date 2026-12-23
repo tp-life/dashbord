@@ -401,3 +401,5 @@
     table-layout: auto;
   }
 }
+/* Blocks other modules contribute to notes (notes.content.block): selection ring like the built-in blocks. */
+.note-slot-block.ProseMirror-selectednode { outline: 2px solid var(--color-primary); outline-offset: 1px; border-radius: 0.75rem; }

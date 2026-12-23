@@ -2,10 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } f
 import { Extension, type Editor, type Range } from '@tiptap/core'
 import Suggestion, { type SuggestionMatch, type Trigger } from '@tiptap/suggestion'
 import { PluginKey } from '@tiptap/pm/state'
-import { toDateInput } from '@workbench-modules/schedule/dates'
+import { toDateInput } from '@workbench/ui/datetime'
 import { insertCalendar } from './rich'
 import {
-  BookmarkPlus,
   CalendarClock,
   CalendarDays,
   CalendarRange,
@@ -19,7 +18,6 @@ import {
   Heading2,
   Heading3,
   ImageIcon,
-  Images,
   Link2,
   List,
   ListChecks,
@@ -30,10 +28,8 @@ import {
   Paperclip,
   Pilcrow,
   Quote,
-  ShieldAlert,
   Sparkles,
   Table2,
-  TrendingUp,
   Workflow,
   type LucideIcon,
 } from 'lucide-react'
@@ -126,16 +122,6 @@ export function slashItems(extra: {
   insertFile?: (editor: Editor, range: Range) => void
   insertDate?: (editor: Editor, range: Range) => void
   insertEvent?: (editor: Editor, range: Range) => void
-  /** Market integration: embed an asset's live price and trend chart. */
-  insertMarket?: (editor: Editor, range: Range) => void
-  /** Collect integration: pick a collect item and embed it as a block. */
-  insertCollect?: (editor: Editor, range: Range) => void
-  /** Assets integration: pick an image/video/audio/file from 素材中心. */
-  insertAsset?: (editor: Editor, range: Range) => void
-  /** Self-warning integration: create a linked warning and insert a warning block (hidden on locked notes). */
-  insertWarning?: (editor: Editor, range: Range) => void
-  /** Practice integration: generate candidate knowledge cards from selected/current text. */
-  generateCards?: (editor: Editor, range: Range) => void
   /** Excalidraw board (flowchart, architecture, UML, ER). */
   insertDiagram?: (editor: Editor, range: Range) => void
   /** Mermaid fenced code block with live Feishu preview. */
@@ -482,36 +468,6 @@ export function slashItems(extra: {
       group: '媒体与引用',
       run: extra.insertFile,
     })
-  if (extra.insertMarket)
-    items.push({
-      id: 'market',
-      title: '行情走势',
-      hint: '引用某个资产的实时价格与走势图',
-      icon: TrendingUp,
-      keywords: 'market stock crypto quote chart kline hq zs gp jg zc 行情 走势 股票 加密 资产 价格 K线 引用',
-      group: '媒体与引用',
-      run: extra.insertMarket,
-    })
-  if (extra.insertAsset)
-    items.push({
-      id: 'asset',
-      title: '素材中心',
-      hint: '从素材中心挑选图片、视频或音频插入（支持 CDN 预设）',
-      icon: Images,
-      keywords: 'asset assets media sucai tuchuang oss 素材 素材中心 图床 图片 视频 音频',
-      group: '媒体与引用',
-      run: extra.insertAsset,
-    })
-  if (extra.insertCollect)
-    items.push({
-      id: 'collect',
-      title: '收藏',
-      hint: '从收藏里选一条，嵌入为卡片（随收藏更新）',
-      icon: BookmarkPlus,
-      keywords: 'collect bookmark favorite sc shoucang 收藏 书签 摘抄 引用',
-      group: '媒体与引用',
-      run: extra.insertCollect,
-    })
   if (extra.linkNote)
     items.push({
       id: 'notelink',
@@ -532,28 +488,6 @@ export function slashItems(extra: {
       group: '媒体与引用',
       run: extra.newSubPage,
     })
-  if (extra.insertWarning) {
-    items.push({
-      id: 'warning',
-      title: '警示',
-      hint: '创建一条自我警示并嵌入警示块（同步显示到首页）',
-      icon: ShieldAlert,
-      keywords: 'warning alert jingshi 警示 提醒 自我警示',
-      group: '引用与协作',
-      run: extra.insertWarning,
-    })
-  }
-  if (extra.generateCards) {
-    items.push({
-      id: 'cards',
-      title: '生成知识卡片',
-      hint: '用 AI 从当前内容提炼候选复习卡片',
-      icon: Sparkles,
-      keywords: 'card flashcard anki kapian 卡片 知识卡片 复习',
-      group: '引用与协作',
-      run: extra.generateCards,
-    })
-  }
   return items
 }
 

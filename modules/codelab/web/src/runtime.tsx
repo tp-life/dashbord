@@ -4,8 +4,8 @@ import { shellApi, type ShellApiInit } from '@workbench/shell'
 /*
  * The 源码 (codelab) module's view of the shell (module contract v2, docs/plans/shell-convergence.md
  * C4): shell services come from @workbench/shell / @workbench/ui under the names the module's code
- * uses. Code highlighting and practice cards are integrations the distribution supplies with
- * configureCodelabIntegrations.
+ * uses. Code highlighting, Mermaid figures and practice cards are integrations the distribution
+ * supplies with configureCodelabIntegrations.
  */
 
 export {
@@ -53,6 +53,8 @@ export interface CodelabIntegrations {
   languageOfPath?: (path: string) => string
   /** 生成卡片 (practice). */
   GenerateCardsModal?: ComponentType<any>
+  /** Renders a Mermaid diagram (the distribution's diagram renderer; the source is shown when absent). */
+  MermaidFigure?: ComponentType<{ code: string; title?: string }>
 }
 
 const integ: CodelabIntegrations = {}
@@ -75,6 +77,12 @@ export function languageOfPath(path: string): string {
   if (ext === 'py') return 'python'
   if (ext === 'rs') return 'rust'
   return 'text'
+}
+
+export function MermaidFigure(props: { code: string; title?: string }) {
+  const C = integ.MermaidFigure
+  if (C) return <C {...props} />
+  return <pre className="ui-card overflow-x-auto p-3 font-mono text-[12px] text-muted">{props.code}</pre>
 }
 
 export function GenerateCardsModal(props: any) {

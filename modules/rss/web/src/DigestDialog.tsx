@@ -5,7 +5,7 @@ import { useFeatures } from './runtime'
 import { Dialog } from './runtime'
 import { formatTime } from './runtime'
 import { streamSSE } from './runtime'
-import { renderMarkdown } from '@workbench-modules/notes/markdown'
+import { renderMarkdown } from '@workbench/ui/markdown'
 import { QuoteToNoteDialog } from './NoteTarget'
 import { digestQuery, readingApi, type Digest, type DigestRef } from './reading'
 

@@ -13,7 +13,9 @@
     "./SaveFromCollectModal": "./src/SaveFromCollectModal.tsx",
     "./Widgets": "./src/Widgets.tsx",
     "./api": "./src/api.ts",
-    "./runtime": "./src/runtime.tsx"
+    "./runtime": "./src/runtime.tsx",
+    "./setup": "./src/setup.tsx",
+    "./contract": "./src/contract.ts"
   },
   "peerDependencies": {
     "@workbench/sdk": "workspace:*",

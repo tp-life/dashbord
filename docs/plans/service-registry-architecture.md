@@ -773,3 +773,21 @@ flowchart LR
 - **行为变化**：本机服务不可用时（未注册或被移除），frp 查询本机 frpc 状态返回 `unknown`、启停返回能力不可用，登记 / 移除静默跳过（原先由 `main.go` 直接注入，始终可用）。
 
 - **验证**：经仓外 go.work `go build`/`go vet ./...` 通过；`go test ./...` 与 `go test -race ./...` 无数据竞争，除 devtools、localsvc 与迁到 `internal/contracts` 的本机部署测试（均为 go.work / GOTMPDIR 环境问题，去掉 `GOWORK` 运行后含 -race 通过）外全部通过。`TestFrontend`、`TestSyncCatalogMatchesPreRegistrySnapshot` 通过；门禁通过且锁定生效（向 `go_imports` 段写回一条即失败）。新增 `internal/contracts/frp_localsvc_test.go`（拓扑无悬空、四个 `local.*` 能力对 frp 可用、登记幂等与移除、不支持的启停动作被拒）、localsvc 登记 / 移除单测与 8 份契约金样。web 叠加本地内核包后 `pnpm build` 通过（前端未改动）。真实二进制冒烟 31/31（在 2C 的 24 项上增加 4 个 `local.*` 能力、frp 概览与本机 Web、本机服务列表）；`e2e-registry` 19/19，`e2e-shell` 104/104。
+
+### Phase 3A 无状态工具下沉 `@workbench/ui`（2026-12-23，内核 `feat/v0.5-registry` a43dff5）
+
+- **内核**：`@workbench/ui` 新增两个子入口。`@workbench/ui/markdown`：`renderMarkdown`（marked + DOMPurify，原 notes `markdown.ts`）、lowlight 高亮（原 notes `highlight.ts`）、`PROSE_THEMES`/`CODE_THEMES`/`useCodeTheme`（代码主题 CSS 仍按需拆块）；`@workbench/ui/datetime`：日期格式化 / 过去日判定、工作日与节假日、`parseQuick` 快速输入解析（原 schedule `dates.ts`/`workdays.ts`/`quickParse.ts`，`Repeat` 改为本地类型）。marked/dompurify/lowlight/hast-util-to-html/highlight.js 为可选 peer，不进主入口，Blank Host 体积不变。
+- **旗舰**：notes `markdown.ts`/`highlight.ts`、schedule `dates.ts`/`workdays.ts`/`quickParse.ts` 改为再导出（保留原导入路径）；notes 主题只保留 `NoteSettingsContext`；projects/rss/market/collect 与 `web/src` 的 MarkdownView、highlightLines、全局搜索、首页组件直接从子入口导入，不再跨模块取 notes/schedule 的工具。`PAST_DAY_MSG`（日程文案）留在 schedule 与 notes `rich.tsx`。
+- **Mermaid（偏差）**：`mermaid` 在内核门禁的禁用依赖清单中，未下沉。codelab 的 Mermaid 预览改为 `configureCodelabIntegrations({ MermaidFigure })` 接缝（缺省显示 `<pre>`），由分发层懒加载 notes 的 `MermaidFigure`，codelab 不再导入 notes。
+- **验证**：`tsc -b`、`pnpm build` 通过，主入口 gzip 221.23 → 221.13 kB（不回退）；门禁通过，基线 40 → 21；内核门禁通过（Blank Host 248.7 KiB）；`e2e-registry` 19/19。`e2e-shell` 103/104：`[settings] focus segment is dropped…` 偶发得到 `#notes/`，HEAD 构建 104/104，单独复现脚本在两个构建上均未复现，判为时序相关，3B 后复查（见下）。
+
+### Phase 3B 笔记内嵌区块声明化（2026-12-23，内核 `feat/v0.5-registry`）
+
+- **内核**：`SlashSlotContribution.toolbarLabel`（同时出现在编辑器工具栏）；`BlockSlotContribution.removal`（删除块后的后续操作提示，如「同时删除警示 / 保留为独立警示」）；`ModalOptions.chromeless`（贡献方自带对话框外壳时不再套一层）；shell 新增 `useSlotActions(slotId, payload)`。
+- **notes 通用区块**：`blockHtml.ts`（块行解析 / 序列化，内置块 diagram/audio/file/calendar/plugin-block 除外）、`slotBlocks.tsx`（每个贡献的块类型一个 TipTap atom 节点，外加兜底节点 `preservedBlock`；两者都保存原始属性和原始 Markdown 行，未编辑的块逐字节写回）、`blockView.tsx`（不依赖 TipTap 的渲染，供编辑器节点视图与只读预览共用；错误边界 + 降级占位）。贡献变化（模块开关）时编辑器按 `blocksKey` 重建。`notes.page.menu` 新槽位（更多菜单）；`notes.editor.selection` 动作接到浮动格式栏与右键菜单；`notes.editor.slash` 的 `insertBlock` 经块工厂插入；插件块（`pluginRef.tsx`）迁入 notes，快照卡片 / 刷新直接取 `@workbench/shell`；`assets.list_sources.v1` 前端能力替代 `listAssetSources` 注入。
+- **贡献方**：collect（`data-collect` 块、/收藏、选区「收藏为摘抄」、热点「收藏」）、market（`data-market` 块、/行情走势 + 工具栏「行情」）、warnings（`data-warning` 块 + 删除提示、/警示）、assets（/素材中心、`assets.list_sources.v1`）、practice（/生成知识卡片、更多菜单与热点「生成卡片」；`GenerateCardsModal` 从 `web/src/components` 移入 practice）。各模块 `setup.tsx` 只类型导入 `@workbench-modules/notes/contract`、`hot/contract`，API 客户端在首次动作时动态加载（不进主入口）。没有页面的模块（warnings）在 `App.tsx` 以无页面模块登记，`setup` 照常随开关运行。
+- **hot**：声明 `hot.item.actions`（`modules/hot/web/src/contract.ts` / `setup.tsx`），详情抽屉改用 `SlotActionBar`；`hot:<id>` 来源在收藏端收敛为一条，再次收藏提示「已在收藏中」（原按钮的「已收藏」常亮状态不再显示）。
+- **删除**：`web/src/integrations/notes/`（index/editor/collectRef/marketRef/warningRef，pluginRef 迁入 notes）、`modules/notes/web/src/integrations.tsx`、`modules/hot/web/src/integrations.tsx` 及其 `configure*` 接线。
+- **无损验证**：`e2e-registry` 新增「notes.content.block」段：收藏 / 行情 / 警示块、未安装插件的插件块、无人贡献的 `data-future-block` 在编辑后逐字节一致；关闭收藏、行情后编辑仍逐字节一致且卡片不渲染、斜杠项消失；重新开启后恢复渲染。HEAD 构建上该段 `data-future-block` 行在首次编辑即丢失（旧实现只认识固定几种块），新实现修正。
+- **验证**：`tsc -b`、`pnpm build` 通过，主入口 gzip 221.70 kB（3A 后 +0.6 kB，为 6 个模块的槽位登记）；门禁通过（基线 21，余 3C/3D 的 schedule/projects/notes 导入）；内核门禁通过；`TestFrontend`、`TestSyncCatalogMatchesPreRegistrySnapshot` 通过；`e2e-registry` 27/27，`e2e-plugins` 45/45，`e2e-shell` 104/104。
+- **3A 遗留的 e2e-shell 失败**：冷启动 `#settings/general/panel-password` 时壳层把上次的模块（笔记）挂在设置中心下面，笔记的 `[active]` 副作用 `writeHash('notes', …)` 把地址改成 `#notes/`；两者谁后写取决于分块加载时序，故 HEAD 构建碰巧通过。内核 `writeHash` 改为设置中心占用地址时不写（关闭时壳层会恢复模块地址），内核 047f7ef。

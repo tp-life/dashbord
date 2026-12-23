@@ -1,12 +1,14 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
 import type { NotesFrontendCapabilities, NotesSlotId, PickAndAppendRes } from './contract'
+import { bindNotesContext } from './runtime'
 
 // Loaded when another module first asks for the picker, not with the entry chunk.
 const NotePickAppend = lazyComponent(() => import('./NotePickAppend').then((m) => m.NotePickAppend))
 
 const SLOTS: { id: NotesSlotId; kind: 'action' | 'slash-command' | 'block' | 'selection-action'; title: string; description: string }[] = [
   { id: 'notes.toolbar.actions', kind: 'action', title: '笔记编辑器工具栏操作', description: '在当前打开笔记的顶部操作栏注入跨模块或自定义插件动作' },
+  { id: 'notes.page.menu', kind: 'action', title: '笔记更多菜单', description: '当前打开笔记「更多」菜单里由其他模块提供的操作（生成知识卡片等）' },
   { id: 'notes.editor.slash', kind: 'slash-command', title: '笔记斜杠命令菜单', description: '在编辑器输入 / 时由其他模块提供的插入项（引用文章、AI 摘要等）' },
   { id: 'notes.content.block', kind: 'block', title: '笔记内嵌区块', description: '其他模块在笔记正文中渲染的引用块，模块关闭时原样保留' },
   { id: 'notes.editor.selection', kind: 'selection-action', title: '笔记选区动作', description: '选中正文后浮出的跨模块动作' },
@@ -19,6 +21,7 @@ type Caps = NotesFrontendCapabilities
  * frontend capabilities they call instead of importing notes (docs/plans/service-registry-architecture.md §2.2).
  */
 export function setupNotes(ctx: WorkbenchModuleContext): CleanupFn {
+  bindNotesContext(ctx)
   const cleanups: CleanupFn[] = SLOTS.map((s) => ctx.slots.declareSlot(s))
 
   cleanups.push(
@@ -53,5 +56,8 @@ export function setupNotes(ctx: WorkbenchModuleContext): CleanupFn {
       return { ok: true }
     }),
   )
-  return () => cleanups.forEach((fn) => fn())
+  return () => {
+    cleanups.forEach((fn) => fn())
+    bindNotesContext(null)
+  }
 }
