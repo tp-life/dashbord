@@ -455,7 +455,7 @@ v0.4.0-alpha 按用户决定跳过（不打标签、不发布），C4 后直接�
 
 ### C8 发布与清理（2026-12-23）
 
-内核 f7c2784（`feat/v0.4-shell`，未推送），旗舰即记录本节的提交。**v0.4.0 的标签与 Release 尚未发布**（需用户同意），旗舰 `web/package.json` 仍指向 v0.3.1 的 tarball，本地验证用覆盖安装的内核构建产物。
+内核 f7c2784，经 PR #4 合入 `main`（8116335），标签 `v0.4.0`，Release 附 `workbench-{sdk,ui,shell}-0.4.0.tgz`（用户同意后发布）。旗舰 6c970b6（清理与记录）与固定 v0.4.0 的提交。
 
 - **旗舰清理**：
   - 转发层全部删除：`ui/{forms,modal,clipboard,lazyComponent,LazyMount,platform,FullscreenComposer,kit}`、`hooks/`、`shell/{Layout,audio,video,mediaBus,motion,platform,visibility,hostUI,theme,live,hash,context,legacyRoutes}`、`workbench/shared.tsx`、`components/{ConfirmModal,CapabilityUnavailable,EnvVarsEditor,ConnectorRuntime,SlotHost}`、`components/settings/{AIStatusCard,PaneSaveBar,useModuleSettingsTab}`。引用处改为直接从 `@workbench/{ui,shell}` 导入（脚本按 TypeScript AST 改写，101 + 24 处），`useShell`/`CommandItem` 等旧名改为内核名 `useShellChrome`/`ShellCommand`。
@@ -473,8 +473,9 @@ v0.4.0-alpha 按用户决定跳过（不打标签、不发布），C4 后直接�
   - 包版本 0.4.0（peer 依赖 `^0.4.0`）；README 增加「Frontend shell (v0.4)」与「Upgrading from v0.3」；`plugins/host.ts` 注释去掉 `ShellApp`。
 - **偏离计划**：
   - 模块的 `runtime.tsx` 保留：它们是模块自己的门面（把内核服务按模块代码用的名字转出，并定义集成缝），不是旗舰的转发层；合计 1430 行。
-  - 发布、打标签、旗舰固定 v0.4.0 等待用户同意；内核分支需先合入 `main`（v0.3.x 的做法是 PR 合并后在 `main` 打标签）。
+  - Go 依赖仍为 `github.com/tp-life/workbench v0.3.0`：v0.4.0 没有 Go 接口变化（只重建了内嵌 SPA），按 §0 的预期不升级。
 - **验收**（本地内核产物）：
   - 旗舰：`npx tsc -b` 通过；e2e-shell 104/104（107 − C1 排空 8 项 + 插槽 5 项）。插槽 5 项（插件向 `notes.toolbar.actions` 注入动作并带载荷执行、向 `rss.article.inspector` 注入卡片并带载荷挂载，阅读文章由本地 RSS 源提供）；C7 二进制跑同一脚本结果相同（新用例打开阅读页带出既有键 `dashbord_books_style`，已加入键快照）。e2e-plugins 45/45。
   - 内核：`go test ./...`、starter-app `go test` 通过；`make check-boundary` 通过（Blank Host 247.7 → 248.1 KiB，预算 250 KiB，余量不足 2 KiB）；starter-app 无头冒烟 17 项（书签页插槽动作经 `ctx` 执行、切到专注电台并播放环境音、9 个设置页签、⌘K、375px 无横向溢出、无控制台错误）；`schedule-workbench` 验证台 11 项（页面、⌘K、7 个设置页签、首页、无错误），产物已重建。
+- **发布与固定**：内核 CI 通过后合并 PR #4，在 `main` 打 `v0.4.0`，从标签重建三个包并 `npm pack` 上传。旗舰 `web/package.json` 改为 v0.4.0 的 tarball，`pnpm install` 后下载的 `dist` 与本地构建逐字节相同；`make web` 产物与覆盖构建相同（主包同一哈希）。固定后：e2e-shell 104/104、e2e-plugins 45/45、`GOWORK=off go test ./...` 通过。`pnpm peers check` 的 `lucide-react ^0.468.0` 警告 v0.3.1 时已存在。
 - 体积（gzip）：旗舰主包 219428 → 218003。
