@@ -4,7 +4,6 @@ import { Markdown } from '../components/Markdown'
 import { ModuleDisabled } from '../components/ModuleDisabled'
 import { lazyComponent } from '../ui/lazyComponent'
 import { chooseDirectory, PathPickButton } from '../ui/PathPickButton'
-import { AlertsBar } from '../workbench/HomeModule'
 
 /*
  * The flagship's shell components behind the kernel seam (contract v2, docs/plans/shell-convergence.md
@@ -14,4 +13,4 @@ import { AlertsBar } from '../workbench/HomeModule'
 // The editor and highlight.js load on demand, not with the entry chunk.
 const CodeEditor = lazyComponent(() => import('../components/CodeEditor').then((m) => m.CodeEditor))
 
-configureShellComponents({ SlotActionBar, SlotCardHost, PathPickButton, chooseDirectory, ModuleDisabled, Markdown, CodeEditor, AlertsBar })
+configureShellComponents({ SlotActionBar, SlotCardHost, PathPickButton, chooseDirectory, ModuleDisabled, Markdown, CodeEditor })

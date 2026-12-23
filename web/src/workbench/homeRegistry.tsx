@@ -1,4 +1,5 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense } from 'react'
+import { registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
 import {
   Bell,
   Bitcoin,
@@ -18,27 +19,16 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react'
-import type { HomeBlockSpec, ModuleSummary } from '../shell/live'
 import { WarningsWidget } from '@workbench-modules/warnings/WarningsUI'
-import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
+import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget } from './HomeWidgets'
 import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
 import { TodayFocusWidget } from './TodayFocusWidget'
 import { WeeklyReviewWidget } from './WeeklyReviewWidget'
 
 /*
- * Declarative Home Block Registry (Phase 1 — pairs with Go `module.HomeContributor`):
- * Modules register their home widgets once here (or via `registerHomeBlock`) instead of
- * hardcoding `if (summaries.some(...))` branches and manual ordering arrays inside HomeModule.tsx.
- * Server-declared `summary.blocks` (from `GET /api/workspace/summary`) automatically supply
- * canonical ordering and server-side title / default_span overrides when present.
+ * The flagship's home blocks, registered with the kernel home registry (pairs with Go
+ * `module.HomeContributor`; priorities mirror it). Imported for its side effect by homeConfig.
  */
-
-export type ColumnSpan = 3 | 4 | 6 | 8 | 12
-
-export function normalizeColumnSpan(n: number | undefined, fallback: ColumnSpan): ColumnSpan {
-  if (n === 3 || n === 4 || n === 6 || n === 8 || n === 12) return n
-  return fallback
-}
 
 // Opt-in module widgets stay code-split in their respective feature chunks.
 const BooksReadingWidget = lazy(() => import('@workbench-modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
@@ -52,36 +42,6 @@ const HotRisingWidget = lazy(() => import('@workbench-modules/hot/HotModule').th
 const PracticeTodayWidget = lazy(() => import('@workbench-modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('@workbench-modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
 const GitHubInboxWidget = lazy(() => import('@workbench-modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
-
-export interface HomeBlockRenderContext {
-  active: boolean
-  editing: boolean
-  index: number
-}
-
-export interface HomeBlockRegistration {
-  id: string
-  title: string
-  icon?: any
-  defaultSpan: ColumnSpan
-  priority: number
-  /** Builtin module ID that must appear in `summary.summaries` for this widget to mount. */
-  requiresSummary?: string
-  /** Feature toggle ID required when the widget is not tied to a `summary.summaries` entry. */
-  requiresFeature?: string
-  defaultSide?: boolean
-  render: (ctx: HomeBlockRenderContext) => ReactNode
-}
-
-const registry = new Map<string, HomeBlockRegistration>()
-
-export function registerHomeBlock(entry: HomeBlockRegistration) {
-  registry.set(entry.id, entry)
-}
-
-export function getRegisteredHomeBlocks(): HomeBlockRegistration[] {
-  return [...registry.values()].sort((a, b) => a.priority - b.priority)
-}
 
 function lazyRender(Comp: React.ComponentType<{ active: boolean }>) {
   return ({ active }: HomeBlockRenderContext) => (
@@ -292,34 +252,4 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
 
 for (const item of BUILTIN_REGISTRATIONS) {
   registerHomeBlock(item)
-}
-
-/**
- * Resolves the canonical default block order from server-aggregated `summary.blocks` (when present)
- * merged with registered client blocks and dynamic module summary cards.
- */
-export function buildCanonicalHomeOrder(
-  leadBlockId: string,
-  summaries: ModuleSummary[],
-  serverBlocks?: HomeBlockSpec[],
-): string[] {
-  const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  if (serverBlocks && serverBlocks.length > 0) {
-    const out: string[] = []
-    let insertedCards = false
-    for (const b of serverBlocks) {
-      if ((b.id === 'tasks' || b.id === 'activity') && !insertedCards) {
-        out.push(...cards)
-        insertedCards = true
-      }
-      out.push(b.id)
-    }
-    if (!insertedCards) out.push(...cards)
-    return Array.from(new Set(out))
-  }
-
-  const reg = getRegisteredHomeBlocks()
-  const beforeCards = reg.filter((r) => r.priority < 200).map((r) => r.id)
-  const afterCards = reg.filter((r) => r.priority >= 200).map((r) => r.id)
-  return Array.from(new Set([leadBlockId, 'alerts', ...beforeCards, ...cards, ...afterCards, 'tasks', 'activity']))
 }

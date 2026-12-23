@@ -5,6 +5,8 @@ import { LaterTrayButton } from '../components/LaterDrawer'
 import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
 import { Logo } from '../ui/Logo'
 import { BUILTIN_BY_ID, BUILTIN_MODULES, HOME_MODULE_DEF, SIDEBAR_GROUPS } from './builtinModules'
+// Home page blocks, lead block, banner and notification-center actions.
+import '../workbench/homeConfig'
 
 /*
  * The flagship's module table and frame pieces for the kernel shell (docs/plans/shell-convergence.md
