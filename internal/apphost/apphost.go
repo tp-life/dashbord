@@ -72,6 +72,9 @@ type Server struct {
 	ModuleData *moduledata.Service
 	// StartupLog prints Run's startup lines; it receives the one-time setup token ("" when none).
 	StartupLog func(setupToken string)
+	// ProxyResolver is proxyd's mixed proxy address for modules' outbound requests
+	// (host.Context.ProxyResolver); nil means direct connections.
+	ProxyResolver func(ctx context.Context) (string, error)
 
 	tokensOnce sync.Once
 	tokenSvc   *apitokens.Service
@@ -244,6 +247,9 @@ func (s *Server) build() (*workbench.App, error) {
 	}
 	if s.StartupLog != nil {
 		opts = append(opts, workbench.WithStartupLogger(s.StartupLog))
+	}
+	if s.ProxyResolver != nil {
+		opts = append(opts, workbench.WithProxyResolver(s.ProxyResolver))
 	}
 	if s.Features != nil {
 		opts = append(opts, workbench.WithFeatureRegistry(s.Features))

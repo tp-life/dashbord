@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-
 	"golang.org/x/net/html/charset"
 )
 

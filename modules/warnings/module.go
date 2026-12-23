@@ -18,6 +18,8 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	"github.com/go-chi/chi/v5"
+
+	notescontract "dashbord/modules/notes/contract"
 )
 
 // Module implements module.Module (KindSystem: always available, no standalone rail entry).
@@ -45,7 +47,10 @@ func (m *Module) ID() string   { return "warnings" }
 func (m *Module) Close() error { return nil }
 
 func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "自我警示", Description: "首页常驻警示、再犯追踪与场景提醒", Kind: module.KindSystem, Enabled: true, State: "ok"}
+	return module.Manifest{
+		ID: m.ID(), Title: "自我警示", Description: "首页常驻警示、再犯追踪与场景提醒", Kind: module.KindSystem, Enabled: true, State: "ok",
+		Subscribes: []string{notescontract.EventPurged},
+	}
 }
 
 func (m *Module) Mount(r chi.Router) {

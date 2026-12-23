@@ -17,11 +17,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
+
+	notescontract "dashbord/modules/notes/contract"
 )
 
 const (
@@ -40,8 +43,9 @@ type Module struct {
 	Events *events.Bus
 	// AI generates translations, summaries and companion answers (nil disables them).
 	AI LLMStreamer
-	// Notes receives articles saved as notes (nil disables it).
-	Notes NoteSink
+	// Broker is the capability bus: articles are saved as notes through notes.create.v1 (the
+	// "save as note" action is unavailable while notes is off).
+	Broker *broker.Broker
 	// CollectFiles reads 收藏 audio / video files for speech-to-text (nil when 收藏 is off).
 	CollectFiles CollectFiles
 	// CollectItems reads collect item metadata for studyCollectItem (optional host bridge).
@@ -92,7 +96,10 @@ func (m *Module) SyncAdapter() syncer.Adapter { return NewRSSAdapter(m.st) }
 func (m *Module) ID() string { return "rss" }
 
 func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "阅读", Description: "RSS 订阅与乔木精选", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+	return module.Manifest{
+		ID: m.ID(), Title: "阅读", Description: "RSS 订阅与乔木精选", Kind: module.KindBuiltin, Enabled: true, State: "ok",
+		Consumes: []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}},
+	}
 }
 
 // settings returns the reader settings (cached briefly; refreshed on save).

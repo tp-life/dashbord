@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-
 	readability "github.com/go-shiori/go-readability"
 )
 

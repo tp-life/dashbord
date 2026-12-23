@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 )

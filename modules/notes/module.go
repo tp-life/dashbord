@@ -24,6 +24,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"dashbord/modules/notes/contract"
+	rsscontract "dashbord/modules/rss/contract"
 )
 
 const publishTimeout = 45 * time.Second
@@ -57,8 +60,9 @@ type Module struct {
 	IsEnabled func() bool
 	// PublicOnly, when returning true, blocks loopback/private/metadata probe requests (server mode).
 	PublicOnly func() bool
-	// OnPurged is optionally invoked when a note is permanently purged (e.g. warnings.DetachNote).
-	OnPurged func(noteID string)
+	// OnPurged is optionally invoked when a note is permanently purged (besides the
+	// contract.EventPurged bus event); fromSync is set for purges applied from a remote tombstone.
+	OnPurged func(noteID string, fromSync bool)
 	unlock   *unlockSessions
 
 	stopMu sync.Mutex
@@ -88,7 +92,7 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 // SyncAdapter implements syncer.Provider so Workbench kernels and Dashbord can register notes sync directly.
 func (m *Module) SyncAdapter() syncer.Adapter {
 	ad := NewNotesAdapter(m.st)
-	ad.OnNotePurged = m.OnPurged
+	ad.OnNotePurged = func(noteID string) { m.notifyPurged(noteID, true) }
 	return ad
 }
 
@@ -123,6 +127,12 @@ func (m *Module) Manifest() module.Manifest {
 			Group: "knowledge",
 		},
 		HomeBlocks: m.HomeBlocks(),
+		Consumes: []module.ConsumedCapability{
+			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
+		},
+		Emits: []module.EventSpec{
+			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "回收站清理或远端墓碑永久删除笔记后发出（payload: note_id, from_sync）"},
+		},
 	}
 }
 

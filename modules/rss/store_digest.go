@@ -10,8 +10,6 @@ import (
 
 // Unread briefings live in cache.db: they can be generated again and are NOT synced or backed up.
 
-
-
 // RSSDigestRef is an article a briefing cites as [N].
 type RSSDigestRef struct {
 	N     int    `json:"n"`

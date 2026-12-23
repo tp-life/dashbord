@@ -3,6 +3,7 @@ package notes
 import (
 	"strings"
 	"time"
+
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )

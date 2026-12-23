@@ -158,8 +158,6 @@ const (
 	maxRSSFolderName = 60
 )
 
-
-
 // ---------------------------------------------------------------- settings
 
 func (s *Store) getEncryptedSetting(key string, dest any) (bool, error) {

@@ -8,26 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/httpx"
 
 	"github.com/go-chi/chi/v5"
+
+	notescontract "dashbord/modules/notes/contract"
+	"dashbord/modules/rss/contract"
 )
-
-// NoteSink creates notes (implemented by the notes module; nil disables "save as note").
-type NoteSink interface {
-	CreateFromMarkdown(parentID, title, md string) (*CreatedNote, error)
-}
-
-// ArticleMarkdown is an article version converted for notes.
-type ArticleMarkdown struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	URL       string `json:"url"`
-	FeedTitle string `json:"feed_title"`
-	Version   string `json:"version"`
-	// Markdown is the body with a source line on top.
-	Markdown string `json:"markdown"`
-}
 
 // markdown renders an article version (original when missing) as Markdown.
 func (m *Module) markdown(ctx context.Context, id, version string) (*ArticleMarkdown, error) {
@@ -75,7 +63,7 @@ func (m *Module) handleMarkdown(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
-	if m.Notes == nil {
+	if !notescontract.CreateV1.Available(m.Broker) {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("笔记模块不可用"))
 		return
 	}
@@ -96,12 +84,20 @@ func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
 		writeMarkdownErr(w, err)
 		return
 	}
-	n, err := m.Notes.CreateFromMarkdown(in.ParentID, md.Title, md.Markdown)
+	n, err := notescontract.CreateV1.Invoke(ctx, m.Broker, contract.ModuleID, notescontract.CreateReq{
+		ParentID: in.ParentID,
+		Title:    md.Title,
+		Markdown: md.Markdown,
+	})
 	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
+		status := http.StatusBadRequest
+		if broker.IsUnavailable(err) {
+			status = http.StatusServiceUnavailable
+		}
+		httpx.WriteErr(w, status, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, n)
+	httpx.WriteJSON(w, http.StatusOK, CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content})
 }
 
 func writeMarkdownErr(w http.ResponseWriter, err error) {

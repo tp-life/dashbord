@@ -423,9 +423,9 @@ func validPassword(p string) error {
 }
 
 type unlockedNote struct {
-	Token   string      `json:"token"`
-	Note    *Note `json:"note"`
-	NoteIDs []string    `json:"note_ids,omitempty"`
+	Token   string   `json:"token"`
+	Note    *Note    `json:"note"`
+	NoteIDs []string `json:"note_ids,omitempty"`
 }
 
 // POST /notes/{id}/lock {password} — set a password on an unlocked note and all unlocked descendants.

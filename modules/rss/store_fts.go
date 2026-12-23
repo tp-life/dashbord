@@ -11,8 +11,6 @@ import (
 // backups). The index is filled lazily by IndexRSSBodies, which compares each body's updated_at with
 // the one it was indexed at, so none of the places that write bodies need to know about it.
 
-
-
 const (
 	rssFTSMaxRunes = 200_000
 	// rssFTSMaxHits bounds how many body matches one search considers.

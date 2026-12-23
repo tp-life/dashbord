@@ -3,7 +3,6 @@ package broker
 import (
 	"context"
 	"net/http"
-	"time"
 
 	"github.com/tp-life/workbench/module"
 
@@ -11,7 +10,8 @@ import (
 	moddeploy "dashbord/modules/deploy"
 	hostmodel "dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	modnotes "dashbord/modules/notes"
+	notescontract "dashbord/modules/notes/contract"
+	rsscontract "dashbord/modules/rss/contract"
 	modwarnings "dashbord/modules/warnings"
 )
 
@@ -19,67 +19,16 @@ import (
 // Using Broker adapters eliminates direct Go struct pointer wiring (notes ↔ collect ↔ rss ↔ books ↔ hot ↔ frp ↔ deploy)
 // in cmd/dashbord/main.go while preserving 100% compatibility with existing module unit tests.
 
-type NoteCreateRequest struct {
-	ID        string `json:"id,omitempty"`
-	ParentID  string `json:"parent_id,omitempty"`
-	Title     string `json:"title"`
-	Markdown  string `json:"markdown"`
-	HTML      string `json:"html,omitempty"`
-	SourceURL string `json:"source_url,omitempty"`
-	Overwrite bool   `json:"overwrite,omitempty"`
-	Source    string `json:"source,omitempty"`
-}
-
-type NoteAppendRequest struct {
-	NoteID    string `json:"note_id"`
-	Markdown  string `json:"markdown"`
-	HTML      string `json:"html,omitempty"`
-	SourceURL string `json:"source_url,omitempty"`
-}
-
-type NoteAppendResult struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	ParentID  string    `json:"parent_id"`
-	Locked    bool      `json:"locked"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-type NoteDailyAppendRequest struct {
-	Date      string `json:"date,omitempty"`
-	Time      string `json:"time,omitempty"`
-	Title     string `json:"title,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Site      string `json:"site,omitempty"`
-	Quote     string `json:"quote,omitempty"`
-	QuoteHTML string `json:"quote_html,omitempty"`
-	Note      string `json:"note,omitempty"`
-	Markdown  string `json:"markdown,omitempty"`
-}
-
-type NoteDailyAppendResult struct {
-	Date        string `json:"date"`
-	Exists      bool   `json:"exists"`
-	NoteID      string `json:"note_id"`
-	Title       string `json:"title"`
-	FolderTitle string `json:"folder_title"`
-}
-
-type NoteSearchRequest struct {
-	Query    string `json:"query"`
-	ParentID string `json:"parent_id,omitempty"`
-	Tag      string `json:"tag,omitempty"`
-}
-
-type NoteSearchItem struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	ParentID  string    `json:"parent_id"`
-	Locked    bool      `json:"locked"`
-	Pinned    bool      `json:"pinned,omitempty"`
-	Tags      []string  `json:"tags,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+// Notes and rss payloads are defined by their contract packages.
+type (
+	NoteCreateRequest      = notescontract.CreateReq
+	NoteAppendRequest      = notescontract.AppendReq
+	NoteAppendResult       = notescontract.AppendRes
+	NoteDailyAppendRequest = notescontract.DailyAppendReq
+	NoteDailyAppendResult  = notescontract.DailyAppendRes
+	NoteSearchRequest      = notescontract.SearchReq
+	NoteSearchItem         = notescontract.SearchItem
+)
 
 type (
 	CollectQuickSaveRequest = modcollect.CollectQuickSaveRequest
@@ -92,15 +41,10 @@ type (
 	CollectLocalFileResult  = modcollect.CollectLocalFileResult
 )
 
-type PageExtractRequest struct {
-	URL  string `json:"url"`
-	HTML string `json:"html,omitempty"`
-}
-
-type RSSArticleMarkdownRequest struct {
-	ArticleID string `json:"article_id"`
-	Version   string `json:"version,omitempty"`
-}
+type (
+	PageExtractRequest        = rsscontract.PageReq
+	RSSArticleMarkdownRequest = rsscontract.ArticleMarkdownReq
+)
 
 type (
 	WarningSummaryResult = modwarnings.WarningSummaryResult
@@ -124,19 +68,19 @@ type NoteSinkAdapter struct {
 }
 
 func (b *Broker) NoteSinkFor(callerID string) *NoteSinkAdapter {
-	b.DeclareConsumer(callerID, "notes.create.v1")
+	notescontract.CreateV1.Consume(b.Broker, callerID)
 	return &NoteSinkAdapter{Broker: b, CallerID: callerID}
 }
 
-func (a *NoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*modnotes.Note, error) {
+func (a *NoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*notescontract.Note, error) {
 	return a.CreateFromMarkdownWithID("", parentID, title, md, false, "")
 }
 
-func (a *NoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*modnotes.Note, error) {
+func (a *NoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*notescontract.Note, error) {
 	if a == nil || a.Broker == nil {
 		return nil, module.ErrModuleDisabled
 	}
-	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "notes.create.v1", NoteCreateRequest{
+	n, err := notescontract.CreateV1.Invoke(context.Background(), a.Broker.Broker, a.CallerID, NoteCreateRequest{
 		ID:        id,
 		ParentID:  parentID,
 		Title:     title,
@@ -147,8 +91,7 @@ func (a *NoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md strin
 	if err != nil {
 		return nil, err
 	}
-	n, _ := res.(*modnotes.Note)
-	return n, nil
+	return &n, nil
 }
 
 // CollectSourceAdapter satisfies notes.CollectSource via `collect.get_card.v1`.
@@ -210,8 +153,8 @@ type PageToolsAdapter struct {
 }
 
 func (b *Broker) PageToolsFor(callerID string) *PageToolsAdapter {
-	b.DeclareConsumer(callerID, "rss.extract_page.v1")
-	b.DeclareConsumer(callerID, "rss.html_to_markdown.v1")
+	rsscontract.ExtractPageV1.Consume(b.Broker, callerID)
+	rsscontract.HTMLToMarkdownV1.Consume(b.Broker, callerID)
 	return &PageToolsAdapter{Broker: b, CallerID: callerID}
 }
 
@@ -219,55 +162,51 @@ func (a *PageToolsAdapter) ExtractPage(ctx context.Context, pageURL string) (str
 	if a == nil || a.Broker == nil {
 		return "", module.ErrModuleDisabled
 	}
-	res, err := a.Broker.CallLocal(ctx, builtinCaller(a.CallerID), "rss.extract_page.v1", PageExtractRequest{URL: pageURL})
+	res, err := rsscontract.ExtractPageV1.Invoke(ctx, a.Broker.Broker, a.CallerID, PageExtractRequest{URL: pageURL})
 	if err != nil {
 		return "", err
 	}
-	s, _ := res.(string)
-	return s, nil
+	return res.HTML, nil
 }
 
 func (a *PageToolsAdapter) ExtractHTML(pageHTML, pageURL string) (string, error) {
 	if a == nil || a.Broker == nil {
 		return "", module.ErrModuleDisabled
 	}
-	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "rss.extract_html.v1", PageExtractRequest{URL: pageURL, HTML: pageHTML})
+	res, err := rsscontract.ExtractHTMLV1.Invoke(context.Background(), a.Broker.Broker, a.CallerID, PageExtractRequest{URL: pageURL, HTML: pageHTML})
 	if err != nil {
 		return "", err
 	}
-	s, _ := res.(string)
-	return s, nil
+	return res.HTML, nil
 }
 
 func (a *PageToolsAdapter) HTMLToMarkdown(fragment, pageURL string) string {
 	if a == nil || a.Broker == nil {
 		return ""
 	}
-	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "rss.html_to_markdown.v1", PageExtractRequest{URL: pageURL, HTML: fragment})
+	res, err := rsscontract.HTMLToMarkdownV1.Invoke(context.Background(), a.Broker.Broker, a.CallerID, PageExtractRequest{URL: pageURL, HTML: fragment})
 	if err != nil {
 		return ""
 	}
-	s, _ := res.(string)
-	return s
+	return res.Markdown
 }
 
 func (a *PageToolsAdapter) SanitizeHTML(fragment, pageURL string) string {
 	if a == nil || a.Broker == nil {
 		return ""
 	}
-	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "rss.sanitize_html.v1", PageExtractRequest{URL: pageURL, HTML: fragment})
+	res, err := rsscontract.SanitizeHTMLV1.Invoke(context.Background(), a.Broker.Broker, a.CallerID, PageExtractRequest{URL: pageURL, HTML: fragment})
 	if err != nil {
 		return ""
 	}
-	s, _ := res.(string)
-	return s
+	return res.HTML
 }
 
 func (a *PageToolsAdapter) ClientFor(ctx context.Context, rawURL string) *http.Client {
 	if a == nil || a.Broker == nil {
 		return http.DefaultClient
 	}
-	res, err := a.Broker.CallLocal(ctx, builtinCaller(a.CallerID), "rss.http_client.v1", rawURL)
+	res, err := a.Broker.CallLocal(ctx, builtinCaller(a.CallerID), rsscontract.HTTPClientV1, rawURL)
 	if err != nil {
 		return http.DefaultClient
 	}

@@ -79,7 +79,6 @@ type PushItemSync struct {
 	Content     string     `json:"content"`
 }
 
-
 // CreatePushFeed adds a push feed identified by slug.
 func (s *Store) CreatePushFeed(slug, title, folder string) (*RSSFeed, error) {
 	slug = strings.TrimSpace(slug)

@@ -51,7 +51,6 @@ type RSSInputError struct{ Msg string }
 func (e RSSInputError) Error() string        { return e.Msg }
 func (e RSSInputError) Is(target error) bool { return target == ErrRSSInvalid }
 
-
 // rssAnnotatedKeep protects articles with highlights or a saved AI conversation from PruneRSS.
 func (s *Store) rssAnnotatedKeep() string {
 	return ` AND NOT EXISTS (SELECT 1 FROM rss_annotations n JOIN rss_feeds nf ON nf.kind=n.feed_kind AND nf.url=n.feed_url

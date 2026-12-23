@@ -64,6 +64,7 @@ import (
 	"dashbord/modules/localsvc"
 	"dashbord/modules/market"
 	"dashbord/modules/notes"
+	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/practice"
 	"dashbord/modules/projects"
 	"dashbord/modules/push"
@@ -257,26 +258,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("init workbench store wrapper: %v", err)
 	}
+	// notes, rss and warnings take the bus, broker, AI, tokens and proxy routing from the host when
+	// the App registers them (host.Registrar); main only wires the bridges they still need.
 	warningsMod := warnings.NewWithStore(st.WarningsStore())
-	warningsMod.Events = bus
-	warningsMod.RegisterCapabilities(capBroker.Broker)
 	scheduleMod := schedule.New(wbStore, bus, capBroker.Broker)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
 	pushMod := push.New(wbStore, nil, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
 	bus.Subscribe(events.TypeScheduleReminder, "webpush", pushMod.OnReminder)
 	notesMod := notes.NewWithStore(st.NotesStore(), filepath.Join(cfg.DataDir, "notes-assets"))
-	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{cal: capBroker.ScheduleCalendarFor("notes", func() *time.Location { return scheduleMod.Loc })}
 	warnAdapter := capBroker.WarningSourceFor("notes")
 	notesMod.Warnings = warnAdapter
-	notesMod.OnPurged = func(noteID string) { warnAdapter.DetachNote(noteID, true) }
-	notesMod.ObjectStoreFactory = func(cfg notes.ObjectStoreConfig) (notes.ObjectStoreClient, error) {
-		return objstore.New(objstore.Config{
-			Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
-			AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey,
-			PathStyle: cfg.PathStyle, PublicACL: cfg.PublicACL, PublicBase: cfg.PublicBase,
-		})
-	}
 	notesMod.AssetSourceBridge = notesAssetSourceBridge{st: st}
 	notesMod.HostLookup = func(hostID string) (string, error) {
 		h, err := st.DeployStore().GetHost(hostID)
@@ -296,14 +288,10 @@ func main() {
 		}
 		return notesSSHWriter{c}, nil
 	}
-	notesMod.RegisterCapabilities(capBroker.Broker)
-	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
-	notesMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 
 	aiSvc := ai.New(st)
 	aianthropic.Register(aiSvc) // Claude via the official SDK (separate kernel sub-module)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
-	notesMod.AI = aiNotes(aiSvc)
 	scheduleMod.AI = aiSchedule(aiSvc)
 	scheduleMod.NoteDecryptor = func(noteID string, lock *schedule.NoteLockPayload, password string) (string, error) {
 		if lock == nil {
@@ -318,14 +306,7 @@ func main() {
 	scheduleMod.ExcludedNotesFn = notesMod.Store().ListAIExcludedNoteIDs
 	scheduleMod.FeatureEnabled = featReg.Enabled
 	rssMod := rss.NewWithStore(st.RSSStore())
-	rssMod.Events = bus
-	rssMod.AI = aiRSS(aiSvc)
-	rssMod.Notes = rssNoteSinkAdapter{sink: capBroker.NoteSinkFor("rss")}
 	rssMod.CollectItems = rssCollectItemsAdapter{st: st}
-	rssMod.Tokens = rssTokenVerifierAdapter{st: st}
-	rssMod.ProxyResolver = integSet.ProxyResolver
-	rssMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-	rssMod.RegisterCapabilities(capBroker.Broker)
 
 	hotMod := hot.NewWithStore(st.HotStore())
 	hotMod.Events = bus
@@ -535,7 +516,6 @@ func main() {
 	featReg.Bind("github", githubMod)
 	featReg.Bind("collect", collectMod)
 	featReg.Bind("assets", assetsMod)
-	featReg.StartEnabled()
 
 	homeBuiltins := []module.Module{projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod}
 	work := newHome(st, connectors, homeBuiltins...)
@@ -556,7 +536,6 @@ func main() {
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
 	work.DynamicBlocks = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
 	work.DynamicPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
-	weeklyMod.StartWeeklyScheduler()
 	hub := wbactivity.New(st, bus)
 	hub.Persist = events.Persisted
 	hub.Decorate = events.DecorateActivity
@@ -564,9 +543,7 @@ func main() {
 	hub.Start() // module lifecycles stay with main (apphost runs the App WithHostLifecycle)
 
 	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
-	notesAdapter := notes.NewNotesAdapter(notesMod.Store())
-	notesAdapter.OnNotePurged = func(noteID string) { warnAdapter.DetachNote(noteID, false) }
-	syncMod.Register(notesAdapter)
+	syncMod.Register(notesMod.SyncAdapter()) // remote purges announce notes.purged (预警 detach)
 	syncMod.Register(scheduleMod.SyncAdapter())
 	syncMod.Register(projectsMod.SyncAdapter())
 	syncMod.Register(rssMod.SyncAdapter())
@@ -598,7 +575,6 @@ func main() {
 	syncMod.Register(assetsMod.SyncAdapter())
 	syncMod.Register(booksMod.SyncAdapter())
 	syncMod.Register(githubMod.SyncAdapter())
-	syncMod.Start()
 
 	srv := apphost.New(st,
 		featReg,
@@ -644,6 +620,7 @@ func main() {
 	srv.AppID, srv.AppName = config.EffectiveAppID(), config.EffectiveAppName()
 	srv.Version, srv.DataDir, srv.ConsoleAddr = version, cfg.DataDir, panelConsoleAddr
 	srv.ListenAddr = cfg.ListenAddr
+	srv.ProxyResolver = integSet.ProxyResolver
 	srv.EventsToken = eventsToken
 	srv.StartupLog = func(tok string) {
 		if tok != "" {
@@ -658,6 +635,11 @@ func main() {
 	if _, err := srv.App(); err != nil {
 		log.Fatalf("init panel host: %v", err)
 	}
+	// Building the App registered every module (host.Registrar modules got their platform services
+	// and published their capabilities); only now start background work that may call across modules.
+	featReg.StartEnabled()
+	weeklyMod.StartWeeklyScheduler()
+	syncMod.Start()
 
 	// Single-sign-on proxy for the full proxyd console on a sibling port (see proxyd.ConsoleProxy).
 	if addr := proxydInteg.ConsoleAddr; addr != "" {
@@ -864,7 +846,7 @@ func (a projectsCalendarAdapter) SetItemReminded(it schedule.ExternalItem, occ t
 
 type marketNoteSinkAdapter struct {
 	sink interface {
-		CreateFromMarkdown(parentID, title, md string) (*notes.Note, error)
+		CreateFromMarkdown(parentID, title, md string) (*notescontract.Note, error)
 	}
 }
 
@@ -915,7 +897,7 @@ func (a marketCalendarAdapter) SetItemReminded(schedule.ExternalItem, time.Time)
 
 type hotNoteSinkAdapter struct {
 	sink interface {
-		CreateFromMarkdown(parentID, title, md string) (*notes.Note, error)
+		CreateFromMarkdown(parentID, title, md string) (*notescontract.Note, error)
 	}
 }
 
@@ -1434,18 +1416,6 @@ func (s booksSealedBlobStore) Usage(ctx context.Context) (int64, int64) {
 
 // ---------- Standalone rss module adapters ----------
 
-type rssNoteSinkAdapter struct {
-	sink *broker.NoteSinkAdapter
-}
-
-func (a rssNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*rss.CreatedNote, error) {
-	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
-	if err != nil {
-		return nil, err
-	}
-	return &rss.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
-}
-
 type rssCollectItemsAdapter struct {
 	st *store.Store
 }
@@ -1469,16 +1439,4 @@ func (a rssCollectItemsAdapter) GetCollectItem(id string) (*rss.CollectItemRef, 
 		ref.FileMIME = it.File.MIME
 	}
 	return ref, nil
-}
-
-type rssTokenVerifierAdapter struct {
-	st *store.Store
-}
-
-func (a rssTokenVerifierAdapter) VerifyAPIToken(rawToken, scope string) error {
-	_, err := a.st.VerifyAPIToken(rawToken, scope)
-	if errors.Is(err, store.ErrTokenScope) {
-		return rss.ErrTokenScope
-	}
-	return err
 }

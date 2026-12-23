@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
+
+	"dashbord/modules/notes/contract"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -67,7 +70,7 @@ func (m *Module) runMaintenance() {
 		log.Printf("[notes] 清理过期回收站失败: %v", err)
 	} else if n > 0 {
 		for _, nid := range purgedIDs {
-			m.notifyPurged(nid)
+			m.notifyPurged(nid, false)
 		}
 		m.changed("")
 	}
@@ -77,10 +80,20 @@ func (m *Module) runMaintenance() {
 	m.expireQuarantine(now)
 }
 
-func (m *Module) notifyPurged(noteID string) {
-	if m.OnPurged != nil && noteID != "" {
-		m.OnPurged(noteID)
+// notifyPurged announces a permanently deleted note (contract.EventPurged) so modules referencing
+// it (预警 source notes …) can detach; fromSync marks purges applied from a remote tombstone.
+func (m *Module) notifyPurged(noteID string, fromSync bool) {
+	if noteID == "" {
+		return
 	}
+	if m.OnPurged != nil {
+		m.OnPurged(noteID, fromSync)
+	}
+	m.Events.Publish(events.Event{
+		Type:    contract.EventPurged,
+		Source:  contract.ModuleID,
+		Payload: contract.PurgedEvent{NoteID: noteID, FromSync: fromSync},
+	})
 }
 
 func (m *Module) localDeviceName() string {
@@ -200,7 +213,7 @@ func (m *Module) handlePurgeTrashBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, nid := range ids {
-		m.notifyPurged(nid)
+		m.notifyPurged(nid, false)
 	}
 	m.changed("")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": n})
@@ -213,7 +226,7 @@ func (m *Module) handleEmptyTrash(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	for _, nid := range ids {
-		m.notifyPurged(nid)
+		m.notifyPurged(nid, false)
 	}
 	m.changed("")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": n})

@@ -23,7 +23,7 @@ import (
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 	modhot "dashbord/modules/hot"
-	modnotes "dashbord/modules/notes"
+	notescontract "dashbord/modules/notes/contract"
 	modpractice "dashbord/modules/practice"
 	modrss "dashbord/modules/rss"
 	modschedule "dashbord/modules/schedule"
@@ -80,7 +80,7 @@ func (w *Module) blockEnabled(id string) bool {
 
 // WeeklyNoteSink matches notes.Module.CreateFromMarkdownWithID.
 type WeeklyNoteSink interface {
-	CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*modnotes.Note, error)
+	CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*notescontract.Note, error)
 }
 
 // ISOWeekBounds returns the ISO week label (e.g. "2026-W49") and local-time Monday 00:00 bounds

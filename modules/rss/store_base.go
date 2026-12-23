@@ -95,7 +95,7 @@ type LLMStreamer interface {
 	TranscribeFile(ctx context.Context, path, lang string) ([]ASRSegment, string, error)
 }
 
-// CreatedNote is the minimal note representation returned by NoteSink.
+// CreatedNote is the note a "save as note" request answers with.
 type CreatedNote struct {
 	ID      string `json:"id"`
 	Title   string `json:"title"`

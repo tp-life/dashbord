@@ -14,7 +14,6 @@ import (
 	"dashbord/modules/market"
 	"dashbord/modules/practice"
 	"dashbord/modules/projects"
-	"dashbord/modules/rss"
 	"dashbord/modules/schedule"
 )
 
@@ -151,58 +150,6 @@ func aiAssets(svc *ai.Service) llmBridge[assetsmod.LLMRequest, assetsmod.LLMResu
 		},
 		toRes: func(r ai.Result) assetsmod.LLMResult { return assetsmod.LLMResult{Text: r.Text, Model: r.Model} },
 	}
-}
-
-// rssAI adds speech-to-text (video subtitles) to the chat bridge.
-type rssAI struct {
-	llmBridge[rss.LLMRequest, rss.LLMResult]
-}
-
-func aiRSS(svc *ai.Service) rssAI {
-	return rssAI{llmBridge[rss.LLMRequest, rss.LLMResult]{svc: svc, notConfigured: rss.ErrAINotConfigured,
-		toReq: func(r rss.LLMRequest) ai.Request {
-			return ai.Request{System: r.System, MaxTokens: r.MaxTokens, Messages: textMessages(r.Messages, func(m rss.LLMMessage) (string, string) { return m.Role, m.Content })}
-		},
-		toRes: func(r ai.Result) rss.LLMResult { return rss.LLMResult{Text: r.Text, Model: r.Model} },
-	}}
-}
-
-func (a rssAI) ASRConfigured() bool { return a.svc != nil && a.svc.ASRConfigured() }
-
-func (a rssAI) TranscribeFile(ctx context.Context, path, lang string) ([]rss.ASRSegment, string, error) {
-	if a.svc == nil {
-		return nil, "", rss.ErrASRNotConfigured
-	}
-	segs, outLang, err := a.svc.TranscribeFile(ctx, path, lang)
-	if err != nil {
-		if errors.Is(err, ai.ErrASRNotConfigured) {
-			return nil, "", rss.ErrASRNotConfigured
-		}
-		return nil, "", err
-	}
-	out := make([]rss.ASRSegment, len(segs))
-	for i, s := range segs {
-		out[i] = rss.ASRSegment{Start: s.Start, End: s.End, Text: s.Text}
-	}
-	return out, outLang, nil
-}
-
-// notesAI is notes' (system, user) → (text, model) completion shape.
-type notesAI struct{ svc *ai.Service }
-
-func aiNotes(svc *ai.Service) notesAI { return notesAI{svc: svc} }
-
-func (a notesAI) Configured() bool { return a.svc != nil && a.svc.Configured() }
-
-func (a notesAI) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, string, error) {
-	if a.svc == nil {
-		return "", "", errors.New("未配置 AI 服务")
-	}
-	res, err := a.svc.Stream(ctx, ai.Request{System: systemPrompt, Messages: []ai.Message{{Role: "user", Content: userPrompt}}, MaxTokens: 4096}, nil)
-	if err != nil {
-		return "", "", err
-	}
-	return res.Text, res.Model, nil
 }
 
 // githubAI is the github module's one-shot TextSummarizer.

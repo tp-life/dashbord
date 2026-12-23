@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
 	"golang.org/x/net/html"
