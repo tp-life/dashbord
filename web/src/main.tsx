@@ -4,10 +4,8 @@ import './shell/hostConfig'
 // Rail, ⌘K and home module table, logo, top bar trays and the ticker (after hostConfig: key prefix).
 import './shell/shellModules'
 import './shell/shellComponents'
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App'
+import { flagshipApp } from './App'
 import { initPwa } from './shell/pwa'
 import { installLegacyRedirects } from '@workbench/shell'
 
@@ -15,11 +13,7 @@ import { installLegacyRedirects } from '@workbench/shell'
 installLegacyRedirects()
 initPwa()
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+flagshipApp.mount('#root')
 
 // Installable app + offline shell (public/sw.js). Service workers need a secure context (HTTPS or
 // localhost) and are skipped in the Vite dev server so hot reload keeps working.

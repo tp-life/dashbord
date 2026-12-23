@@ -1,9 +1,9 @@
-import { createContext, useContext } from 'react'
 import {
   emitSettingsChanged as kernelEmitSettingsChanged,
   useRegisterShellCommands,
   useRegisterShellSearch,
   useSettingsChanged as kernelUseSettingsChanged,
+  useShellChrome,
   type NotifyOptions,
 } from '@workbench/shell'
 import type { ConfirmState } from '../components/ConfirmModal'
@@ -126,12 +126,9 @@ export interface ShellApi {
   openTerminal: (host: Host, opts?: { cwd?: string; label?: string; command?: string }) => void
 }
 
-export const ShellContext = createContext<ShellApi | null>(null)
-
+/** The panel's shell API: the kernel shell's chrome (WorkbenchShell provides every field above). */
 export function useShell(): ShellApi {
-  const ctx = useContext(ShellContext)
-  if (!ctx) throw new Error('useShell must be used inside <ShellContext.Provider>')
-  return ctx
+  return useShellChrome() as unknown as ShellApi
 }
 
 /** Registers a module's palette commands, re-registering whenever `items` changes (kernel command registry). */
