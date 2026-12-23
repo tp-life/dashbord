@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { LiveEventClient } from '@workbench/sdk'
-import { AISettingsPane } from '@workbench/shell'
+import { AISettingsPane } from '@workbench/shell/settings'
 import { emitSettingsChanged, useShell } from './runtime'
 import { useLive } from './runtime'
 import { previewVoice } from '@workbench-modules/rss/listen/narrator'

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
-import { createWorkbenchHost, type ConnectorsCenterProps, type SettingsCenterProps } from '@workbench/shell'
+import { createWorkbenchHost, type ConnectorsCenterProps } from '@workbench/shell'
 import { isDesktop } from './shell/desktop'
 import { AudioFloatingDock } from './components/AudioDock'
 import { ListenDock } from './components/ListenDock'
@@ -20,7 +20,7 @@ import { shellBroker } from './shell/broker'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import { TerminalHost } from './shell/terminalHost'
 import { useSettingsCommands } from './shell/settingsCommands'
-import type { PanelSettingsTab } from './shell/context'
+import { flagshipSettings } from './shell/settingsConfig'
 import './shell/notesHost'
 import './shell/projectsHost'
 import { loadGitHubPageIntegrations } from './shell/githubHost'
@@ -33,7 +33,7 @@ import { ProjectsCapabilityHost } from './shell/projectsHost/ProjectsCapabilityH
 
 /*
  * The panel is the kernel's WorkbenchShell (docs/plans/shell-convergence.md C5): this file only
- * declares the flagship's pages, overlays, docks, settings and extensions centers and palette extras.
+ * declares the flagship's pages, overlays, docks, settings tabs, extensions center and palette extras.
  * Rail, ⌘K and home tables: shell/shellModules.tsx; services: shell/hostConfig.ts.
  */
 
@@ -74,7 +74,6 @@ const MarketDetailHost = lazy(() =>
     },
   })),
 )
-const PanelSettingsModal = lazy(() => import('./components/PanelSettingsModal').then((m) => ({ default: m.PanelSettingsModal as unknown as ComponentType<SettingsCenterProps & { env: any }> })))
 const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal as ComponentType<ConnectorsCenterProps> })))
 
 /** Background hosts of enabled modules (reminders, alerts, the desktop bridge). */
@@ -94,8 +93,6 @@ function MarketDetail() {
   const { enabled } = useFeatures()
   return <Suspense fallback={null}>{enabled('market') && <MarketDetailHost />}</Suspense>
 }
-
-const SETTINGS_LINK_TABS: PanelSettingsTab[] = ['general', 'features', 'sync', 'desktop', 'ai', 'git', 'ssh-keys', 'cloudflare']
 
 // Connector modules with their own page (tailscale lives inside 组网).
 const CONNECTOR_PAGES = Object.fromEntries(
@@ -117,13 +114,12 @@ export const flagshipApp = createWorkbenchHost({
   overlays: [ProjectsCapabilityHost, LegacyOutboxDrain, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
   cornerDock: [TerminalHost, AudioFloatingDock, ListenDock],
   floating: [VideoFloatingDock],
-  SettingsCenter: PanelSettingsModal,
+  settings: flagshipSettings,
   ConnectorsCenter: ConnectorsModal,
   connectorPages: CONNECTOR_PAGES,
   useCommands: useSettingsCommands,
   searches: FALLBACK_SEARCHES,
   moduleLabels: { deploy: '部署', local: '本机' },
-  normalizeSettingsTab: (tab) => (SETTINGS_LINK_TABS.includes(tab as PanelSettingsTab) ? (tab as string) : 'general'),
   onAuthStatus: (st) => {
     if (st?.app_name && st.app_name !== 'Dashbord') document.title = `${st.app_name} — 模块化宿主架构预览`
   },

@@ -74,7 +74,7 @@ function writeToastFixture() {
   mkdirSync(fx, { recursive: true })
   writeFileSync(
     join(fx, 'manifest.json'),
-    JSON.stringify({ manifest_version: 1, id: 'e2e-shell', name: 'E2E 壳层', version: '0.1.0', entry: 'index.js', permissions: ['notify'], host_permissions: [], contributes: { page: { title: 'E2E 壳层', icon: 'box', sub: '壳层回归' } } }),
+    JSON.stringify({ manifest_version: 1, id: 'e2e-shell', name: 'E2E 壳层', version: '0.1.0', entry: 'index.js', permissions: ['notify'], host_permissions: [], settings_schema: [{ key: 'greeting', type: 'text', label: 'E2E 问候语', default: '你好' }], contributes: { page: { title: 'E2E 壳层', icon: 'box', sub: '壳层回归' } } }),
   )
   writeFileSync(
     join(fx, 'index.js'),
@@ -230,6 +230,11 @@ async function main() {
     await A.api('PUT', '/api/workspace/layout', { order: [] })
 
     // ---------------------------------------------------------------- settings
+    // C6: every tab opens from its address "#settings/<tab>" over the current module; the address
+    // follows the open tab and closing restores the module's address.
+    const SETTINGS = '[role=dialog][aria-label=面板设置]'
+    const paneTitle = `document.querySelector('${SETTINGS} h2')?.textContent`
+    const closeSettings = `document.querySelector('${SETTINGS} button[aria-label=关闭]')?.click()`
     const tabs = [
       ['general', '常规与本机设置'],
       ['features', '功能模块开关'],
@@ -238,13 +243,39 @@ async function main() {
       ['git', 'GitHub 与 Git 平台账号'],
       ['ssh-keys', '托管 SSH 密钥库'],
       ['cloudflare', 'Cloudflare DNS 配置'],
+      ['tokens', '接入令牌'],
+      ['data-collections', '结构化模块数据底座（Tier 2）'],
+      ['module:notes', '笔记设置'],
+      ['module:schedule', '日程设置'],
+      ['module:rss', '阅读设置'],
     ]
+    await t.eval(`location.hash='#notes'`)
+    await sleep(800)
     for (const [tab, title] of tabs) {
-      await t.eval(`window.dispatchEvent(new CustomEvent('dashbord:open-panel',{detail:{kind:'settings',tab:${JSON.stringify(tab)}}}))`)
-      const ok = await t.until(`(()=>{const d=document.querySelector('[role=dialog][aria-label=面板设置]'); return !!d && d.textContent.includes(${JSON.stringify(title)})})()`, 4000)
-      check('settings', `open settings tab ${tab}`, ok === true, tab)
-      await t.eval(`document.querySelector('[role=dialog][aria-label=面板设置] button[aria-label=关闭]')?.click()`)
+      await t.eval(`location.hash=${JSON.stringify('#settings/' + tab)}`)
+      const ok = await t.until(`${paneTitle}===${JSON.stringify(title)} && location.hash===${JSON.stringify('#settings/' + tab)} && ${ACTIVE}==='笔记'`, 5000)
+      check('settings', `#settings/${tab} opens 「${title}」 over the current module`, ok === true, { title: await t.eval(paneTitle), hash: await t.eval('location.hash') })
+      await t.eval(closeSettings)
       await sleep(500)
+    }
+    check('settings', 'closing restores the module address', (await t.eval(`location.hash==='#notes' && !document.querySelector('${SETTINGS}')`)) === true, await t.eval('location.hash'))
+    await t.eval(`window.dispatchEvent(new CustomEvent('dashbord:open-panel',{detail:{kind:'settings',tab:'cloudflare'}}))`)
+    check('settings', 'an open-panel link opens the tab and writes its address', (await t.until(`${paneTitle}==='Cloudflare DNS 配置' && location.hash==='#settings/cloudflare'`)) === true, await t.eval('location.hash'))
+    await t.eval(`[...document.querySelectorAll('${SETTINGS} aside button')].find(b=>b.textContent.trim()==='SSH 密钥库')?.click()`)
+    check('settings', 'switching tabs keeps the address in step', (await t.until(`location.hash==='#settings/ssh-keys'`)) === true, await t.eval('location.hash'))
+    await t.key('Escape', 600)
+    check('settings', 'Esc closes and restores the address', (await t.eval(`location.hash==='#notes' && !document.querySelector('${SETTINGS}')`)) === true, await t.eval('location.hash'))
+    await t.eval(`location.hash='#settings/no-such-tab'`)
+    check('settings', 'an unknown tab falls back to 常规与本机', (await t.until(`${paneTitle}==='常规与本机设置' && location.hash==='#settings/general'`)) === true, await t.eval('location.hash'))
+    await t.eval(closeSettings)
+    await sleep(500)
+    {
+      const c = await chrome.tab(`${A.base}/#settings/general/panel-password`, { wait: 4500 })
+      check('settings', 'cold #settings/general/panel-password focuses the password field', (await c.until(`${paneTitle}==='常规与本机设置' && document.activeElement?.type==='password'`)) === true)
+      check('settings', 'focus segment is dropped from the address once handled', (await c.until(`location.hash==='#settings/general'`)) === true, await c.eval('location.hash'))
+      await c.eval(closeSettings)
+      check('settings', 'closing a cold-opened center returns to the saved module', (await c.until(`!document.querySelector('${SETTINGS}') && !location.hash.startsWith('#settings')`)) === true, await c.eval('location.hash'))
+      await c.close()
     }
     await t.eval(clickButton('面板设置'))
     check('settings', 'rail 面板设置 button opens the settings center', (await t.until(visible('[role=dialog][aria-label=面板设置]'))) === true)
@@ -321,6 +352,10 @@ async function main() {
     check('toast', 'toast shows the message and its action label', !!toast && !toast.__error, toast)
     await tt.eval(`(()=>{const e=[...document.querySelectorAll('button,[role=button]')].find(e=>e.textContent.includes('E2E 链接提示')) || [...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='前往'); e?.click()})()`)
     check('toast', 'clicking the toast follows its link', (await tt.until(`location.hash==='#e2e-shell/linked'`)) === true, await tt.eval('location.hash'))
+    // The plugin declares a setting, so it has a page under 扩展与连接器设置 ("#settings/ext:<id>").
+    await tt.eval(`location.hash='#settings/ext:e2e-shell'`)
+    check('settings', '#settings/ext:<plugin> opens the plugin settings', (await tt.until(`document.querySelector('[role=dialog][aria-label=面板设置] h2')?.textContent==='E2E 壳层设置' && document.body.innerText.includes('E2E 问候语')`, 6000)) === true)
+    await tt.key('Escape', 600)
     await tt.close()
 
     // ---------------------------------------------------------------- media dock resume
