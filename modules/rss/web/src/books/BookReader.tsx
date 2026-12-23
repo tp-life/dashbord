@@ -39,7 +39,7 @@ import { CompanionPanel, SELECTION_PROMPTS } from '../Companion'
 import { AnnotationEditor, Floating, loadPen, NoteEditor, savePen, StylePicker, Swatches, ToolBtn } from '../annotateUI'
 import { QuoteToNoteDialog } from '../NoteTarget'
 import { collectApi, openCollectItem } from '../runtime'
-import { openNote } from '@workbench-modules/notes/api'
+import { openNoteViaNotes } from '../NoteTarget'
 import {
   ANN_COLORS,
   ANN_STYLES,
@@ -495,7 +495,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     setExporting(true)
     try {
       const r = await booksApi.exportNote(bookId)
-      notify(`已导出到笔记「${r.title}」`, { onClick: () => openNote(r.note_id), actionLabel: '打开' })
+      notify(`已导出到笔记「${r.title}」`, { onClick: () => void openNoteViaNotes(r.note_id), actionLabel: '打开' })
     } catch (e: any) {
       notify('导出失败：' + e.message, true)
     } finally {

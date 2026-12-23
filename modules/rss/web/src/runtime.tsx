@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import type { WorkbenchModuleContext } from '@workbench/sdk'
 import { Tag as BaseTag } from '@workbench/ui'
 import { shellApi, type ShellApiInit } from '@workbench/shell'
 
@@ -202,4 +203,18 @@ export function CollectedMark(props: any) {
 export function TagChip(props: any) {
   const C = integ.TagChip
   return C ? <C {...props} /> : <BaseTag>{props.tag?.name || props.name || ''}</BaseTag>
+}
+
+// ---------------------------------------------------------------- module context
+
+let rssCtx: WorkbenchModuleContext | null = null
+
+/** Remembers the reader's module context (set by setup) for code outside React's tree. */
+export function bindRSSContext(ctx: WorkbenchModuleContext | null) {
+  rssCtx = ctx
+}
+
+/** The reader's module context, null before setup ran (or after the module was switched off). */
+export function getRSSContext(): WorkbenchModuleContext | null {
+  return rssCtx
 }

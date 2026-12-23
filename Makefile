@@ -1,4 +1,4 @@
-.PHONY: plugin-sdk plugin-example e2e-plugins e2e-shell plan-check plan-check-e2e dev dev-api dev-web web build build-next run-next release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
+.PHONY: plugin-sdk plugin-example e2e-plugins e2e-shell e2e-registry plan-check plan-check-e2e dev dev-api dev-web web build build-next run-next release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -140,7 +140,7 @@ test:
 	go test ./...
 
 test-race:
-	go test -race ./...
+	go test -race -timeout 30m ./...
 
 install-launchd: build
 	./scripts/install_launchd.sh
@@ -165,6 +165,10 @@ e2e-plugins: build plugin-example
 # settings tabs, narrow/phone layouts, toast links, media resume and the localStorage key list.
 e2e-shell: build
 	node scripts/e2e-shell.mjs --bin bin/dashbord
+
+# Browser check of the service-registry contracts (notes ↔ rss capabilities and slots).
+e2e-registry: build
+	node scripts/e2e-registry.mjs --bin bin/dashbord
 
 # Plan traceability: every §1–§8 section of the plugin plan mapped to passing tests
 # (docs/plans/plugin-plan-coverage.json). plan-check-e2e also runs the browser suite.

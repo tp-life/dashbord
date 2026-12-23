@@ -11,6 +11,7 @@ export {
   ShellLayout,
   ShellSlotActionBar as SlotActionBar,
   emitSettingsChanged,
+  hostOpenModal,
   moduleSettingsTab,
   readHash,
   useFeatures,
@@ -19,6 +20,7 @@ export {
   useRegisterShellSearch as useRegisterSearch,
   useSettingsChanged,
   useShellChrome as useShell,
+  useSlotSlashItems,
   writeHash,
   type ShellCommand as CommandItem,
 } from '@workbench/shell'

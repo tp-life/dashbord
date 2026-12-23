@@ -48,10 +48,8 @@
     "modules/projects/web/src/ProjectSummaryDialog.tsx -> @workbench-modules/notes/api",
     "modules/projects/web/src/ReadmeCard.tsx -> @workbench-modules/notes/markdown",
     "modules/projects/web/src/ReadmeCard.tsx -> @workbench-modules/notes/theme",
-    "modules/rss/web/src/books/BookReader.tsx -> @workbench-modules/notes/api",
     "modules/rss/web/src/Companion.tsx -> @workbench-modules/notes/markdown",
     "modules/rss/web/src/DigestDialog.tsx -> @workbench-modules/notes/markdown",
-    "modules/rss/web/src/NoteTarget.tsx -> @workbench-modules/notes/api",
     "modules/rss/web/src/Reader.tsx -> @workbench-modules/notes/markdown",
     "modules/rss/web/src/SettingsPane.tsx -> @workbench-modules/notes/theme"
   ]

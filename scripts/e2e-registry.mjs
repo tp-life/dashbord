@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+// Browser end-to-end check of the service-registry rework (docs/plans/service-registry-architecture.md
+// Phase 1, notes ↔ rss): modules reach each other only through capabilities and slots.
+//
+//  - rss verifies push-feed tokens with the kernel token service (host.Context.Tokens);
+//  - rss saves an article as a note through notes.create.v1 (backend);
+//  - 笔记's slash menu shows 阅读's article references (notes.editor.slash), they insert into the note,
+//    and they disappear when 阅读 is switched off;
+//  - 阅读's "引用到笔记" opens 笔记's own picker (frontend capability notes.pick_and_append.v1).
+//
+//   node scripts/e2e-registry.mjs [--bin bin/dashbord] [--chrome google-chrome-stable]
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { sleep, startChrome, startDashbord } from './lib/e2e-harness.mjs'
+
+const arg = (name, def) => {
+  const i = process.argv.indexOf(`--${name}`)
+  return i > 0 ? process.argv[i + 1] : def
+}
+const BIN = resolve(arg('bin', 'bin/dashbord'))
+const CHROME = arg('chrome', process.env.CHROME || 'google-chrome-stable')
+const work = mkdtempSync(join(tmpdir(), 'dashbord-e2e-registry-'))
+const children = []
+let failures = 0
+let total = 0
+
+function check(name, ok, got) {
+  total++
+  if (ok) console.log(`ok    ${name}`)
+  else {
+    failures++
+    console.log(`FAIL  ${name}`, got === undefined ? '' : JSON.stringify(got))
+  }
+}
+
+const SLASH_OPTIONS = `[...document.querySelectorAll('[role=listbox] [role=option]')].map(o=>o.textContent)`
+const clickOption = (text) => `(()=>{const o=[...document.querySelectorAll('[role=option]')].find(o=>o.textContent.includes(${JSON.stringify(text)})); if(!o) return false; o.click(); return true})()`
+const clickText = (text) => `(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.includes(${JSON.stringify(text)})); if(!b) return false; b.click(); return true})()`
+/** Puts the caret at the end of the note editor. */
+const FOCUS_EDITOR = `(()=>{const e=document.querySelector('.note-prose'); if(!e) return false; e.focus(); const r=document.createRange(); r.selectNodeContents(e); r.collapse(false); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true})()`
+
+async function main() {
+  const A = await startDashbord(BIN, join(work, 'A'), children)
+  const chrome = await startChrome(CHROME, work, children)
+  try {
+    for (const f of (await A.api('GET', '/api/features')).json) if (!f.enabled && !f.locked) await A.api('PUT', `/api/features/${f.id}`, { enabled: true })
+
+    // ---------------------------------------------------------------- backend: tokens + notes.create.v1
+    const feed = await A.api('POST', '/api/rss/feeds', { kind: 'push', url: 'e2e-registry', title: 'E2E 推送' })
+    check('rss creates a push feed', feed.status === 200, feed.text)
+    const tok = await A.api('POST', '/api/api-tokens', { name: 'e2e', scopes: ['inbound:e2e-registry'] })
+    check('token with the push scope', tok.status === 200 && tok.json?.secret, tok.text)
+    const push = (bearer, body) => A.api('POST', '/api/inbound/v1/feeds/e2e-registry/items', body, { Authorization: `Bearer ${bearer}` })
+    const item = { external_id: 'e1', title: '契约之路', url: 'https://example.com/e1', content: '模块只经**契约**通信，彼此不直接引用。\n\n第二段落。' }
+    check('bogus token is rejected (401)', (await push('dbt_bogus', item)).status === 401)
+    const pushed = await push(tok.json.secret, item)
+    check('scoped token pushes an article (kernel token service)', pushed.status === 200, pushed.text)
+    const articleId = pushed.json?.results?.[0]?.id
+    const toNote = await A.api('POST', `/api/rss/articles/${articleId}/to-note`, {})
+    check('rss → notes.create.v1 saves the article as a note', toNote.status === 200 && toNote.json?.id, toNote.text)
+    const saved = (await A.api('GET', `/api/notes/${toNote.json?.id}`)).json
+    check('the note carries the article body and source', saved?.title === '契约之路' && saved?.content?.includes('**契约**') && saved?.content?.includes('example.com/e1'), saved)
+
+    // ---------------------------------------------------------------- notes.editor.slash ← rss
+    const note = (await A.api('POST', '/api/notes', { title: 'e2e 斜杠' })).json
+    const t = await chrome.tab(`${A.base}/#notes/${note.id}`, { wait: 4500 })
+    check('note editor renders', (await t.until(`!!document.querySelector('.note-prose')`, 8000)) === true)
+    await t.eval(FOCUS_EDITOR)
+    await t.type('/')
+    await t.type('引用文')
+    const opts = await t.until(`(${SLASH_OPTIONS}).join('|') || ''`, 4000)
+    check('slash menu lists 阅读\'s 引用文章 (notes.editor.slash)', String(opts).includes('引用文章'), opts)
+    await t.key('Enter', 900)
+    check('the article picker opens at the caret', (await t.until(`!!document.querySelector('input[placeholder="搜索阅读里的文章…"]')`, 4000)) === true)
+    check('the picker lists the pushed article', (await t.until(clickOption('契约之路'), 5000)) === true)
+    let content = ''
+    for (let i = 0; i < 40 && !content.includes('example.com/e1'); i++) {
+      await sleep(250)
+      content = (await A.api('GET', `/api/notes/${note.id}`)).json?.content || ''
+    }
+    check('the quote card is inserted and saved into the note', content.includes('example.com/e1') && content.includes('契约之路'), content)
+
+    // ---------------------------------------------------------------- notes.pick_and_append.v1 ← rss
+    const r = await chrome.tab(`${A.base}/#rss/all/${articleId}`, { wait: 4500 })
+    const selected = await r.until(
+      `(()=>{const body=document.querySelector('.rss-prose'); if(!body) return false; const w=document.createTreeWalker(body, NodeFilter.SHOW_TEXT); let n; while((n=w.nextNode())) { if(n.textContent.includes('彼此不直接引用')) { const rg=document.createRange(); const i=n.textContent.indexOf('彼此'); rg.setStart(n,i); rg.setEnd(n,i+7); const s=getSelection(); s.removeAllRanges(); s.addRange(rg); n.parentElement.dispatchEvent(new PointerEvent('pointerup',{bubbles:true})); return true } } return false})()`,
+      8000,
+    )
+    check('article body renders in the reader', selected === true)
+    check('selection toolbar offers 引用到笔记', (await r.until(clickText('引用到笔记'), 4000)) === true)
+    check('笔记\'s own picker opens (frontend capability)', (await r.until(`!!document.querySelector('input[placeholder="搜索笔记…"]')`, 4000)) === true)
+    const before = ((await A.api('GET', '/api/notes')).json?.notes || []).filter((n) => n.title === '契约之路').length
+    check('the picker offers a new note titled after the article', (await r.until(clickText('新建笔记「契约之路」'), 4000)) === true)
+    let after = before
+    for (let i = 0; i < 20 && after === before; i++) {
+      await sleep(250)
+      after = ((await A.api('GET', '/api/notes')).json?.notes || []).filter((n) => n.title === '契约之路').length
+    }
+    check('the quote lands in a new note', after === before + 1, { before, after })
+    check('the picker closes after picking', (await r.until(`!document.querySelector('input[placeholder="搜索笔记…"]')`, 3000)) === true)
+
+    // ---------------------------------------------------------------- rss off → its slash items go
+    await A.api('PUT', '/api/features/rss', { enabled: false })
+    await t.reload(4500)
+    await t.until(`!!document.querySelector('.note-prose')`, 8000)
+    await t.eval(FOCUS_EDITOR)
+    await t.type('/')
+    await t.type('引用文')
+    await sleep(600)
+    const off = (await t.eval(SLASH_OPTIONS)) || []
+    check('with 阅读 off the slash menu has no 引用文章', !off.join('|').includes('引用文章'), off)
+
+    check('no console errors or uncaught exceptions', chrome.errors.length === 0, chrome.errors)
+  } finally {
+    chrome.close()
+  }
+}
+
+main()
+  .catch((e) => {
+    failures++
+    console.error('FAIL  run aborted:', e)
+  })
+  .finally(() => {
+    for (const c of children) c.kill()
+    setTimeout(() => {
+      rmSync(work, { recursive: true, force: true })
+      console.log(`\n${total - failures}/${total} checks passed`)
+      process.exit(failures ? 1 : 0)
+    }, 500)
+  })

@@ -14,6 +14,8 @@ import { isDesktop } from './shell/desktop'
 import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { PanelOpenWarningsModal } from '@workbench-modules/warnings/WarningsUI'
+import { setupNotes } from '@workbench-modules/notes/setup'
+import { setupRSS } from '@workbench-modules/rss/setup'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -51,7 +53,16 @@ const PAGES: [string, () => Promise<Page>][] = [
   ['github', () => Promise.all([import('@workbench-modules/github/GitHubModule'), loadGitHubPageIntegrations()]).then(([m]) => m.GitHubModule)],
   ['devtools', () => import('@workbench-modules/devtools/DevtoolsModule').then((m) => m.DevtoolsModule)],
 ]
-const MODULES: WorkbenchModuleUI[] = PAGES.map(([id, load]) => ({ id, title: id, fullBleed: true, lazyPage: page(load) }))
+/*
+ * Module registrations (service-registry Phase 1+): what a module declares and contributes when it is
+ * switched on (slots, slash commands, frontend capabilities). Imported from each module's small setup
+ * file so the pages stay in their own chunks.
+ */
+const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
+  notes: setupNotes,
+  rss: setupRSS,
+}
+const MODULES: WorkbenchModuleUI[] = PAGES.map(([id, load]) => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id] }))
 
 const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ default: m.DesktopBridge })))
 const ScheduleReminders = lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))

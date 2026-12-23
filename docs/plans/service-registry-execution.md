@@ -6,7 +6,7 @@
 ## 进度
 - [x] Phase 0 内核原语（内核 e9877e4 后端、bd2627c 前端；记录 594f604）
 - [x] Phase 0.5 单一根 go.mod + 包导入隔离门禁（基线 49 项待 Phase 1–3 清零）
-- [ ] Phase 1 notes ↔ rss 端到端标杆
+- [x] Phase 1 notes ↔ rss 端到端标杆（内核 799cf60 修 broker 早期可用性；基线余 47 项）
 - [ ] Phase 2A–2D 后端去适配器
 - [ ] Phase 3A–3D 前端声明式区块与槽位
 - [ ] Phase 4 托管型外部连接器

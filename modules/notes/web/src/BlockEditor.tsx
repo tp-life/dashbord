@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type MutableRefObject } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import StarterKit from '@tiptap/starter-kit'
@@ -33,12 +33,14 @@ import {
   Italic,
   Link2,
   Loader2,
+  Puzzle,
   RemoveFormatting,
   Sparkles,
   Strikethrough,
   Trash2,
   Underline,
   X,
+  type LucideIcon,
 } from 'lucide-react'
 import { filterSlash, findAtMatch, findSlashMatch, SlashCommand, SlashMenu, slashItems, type SlashItem, type SlashState } from './slash'
 import {
@@ -55,13 +57,16 @@ import {
   insertEventChip,
   invalidateUpcomingEvents,
   loadUpcomingEvents,
+  Floating,
   quickDates,
   TextColor,
 } from './rich'
 import { ColorButton, EditorToolbar, QuickColorStrip, ShortcutsPanel } from './Toolbar'
 import { findNoteLinkMatch, followNoteLink, loadNoteIndex, noteLinkItems, refreshNoteIndex } from './noteLink'
-import { useFeatures } from './runtime'
-import { getNotesIntegrations, type ArticleRefMode, type PluginRefPick } from './integrations'
+import { hostOpenModal, useFeatures, useSlotSlashItems } from './runtime'
+import type { NotesEditorMeta } from './contract'
+import type { CommandInsertContext, SlashSlotContribution } from '@workbench/sdk'
+import { getNotesIntegrations, type PluginRefPick } from './integrations'
 import { BlockHandle } from './BlockHandle'
 import { isSingleUrl, MOD_LABEL, NoteShortcuts } from './shortcuts'
 import { repeatText, scheduleApi } from '@workbench-modules/schedule/api'
@@ -484,10 +489,52 @@ function atMenuItems(
   return items
 }
 
+/** A contributed slash command as a notes slash item: `run` gets the editor's insert context. */
+function slotSlashItem(c: SlashSlotContribution, meta: NotesEditorMeta, setPicker: (p: Picker | null) => void): SlashItem {
+  return {
+    id: `slot:${c.contributorId}:${c.id}`,
+    title: c.title,
+    hint: c.hint || '',
+    icon: typeof c.icon === 'function' ? (c.icon as LucideIcon) : Puzzle,
+    keywords: c.keywords || c.title,
+    group: c.group || '媒体与引用',
+    badge: c.badge,
+    run: (editor, range) => {
+      editor.chain().focus().deleteRange(range).run()
+      const rect = caretRect(editor)
+      const insertCtx: CommandInsertContext = {
+        insertMarkdown: (md) => {
+          editor.chain().focus().insertContent(md + '\n\n', { contentType: 'markdown' }).run()
+        },
+        insertBlock: (blockType, attrs) => {
+          editor.chain().focus().insertContent({ type: blockType, attrs }).run()
+        },
+        openPopover: (render) => setPicker({ kind: 'slot', rect, render }),
+        openModal: (render, opts) => {
+          hostOpenModal({ title: opts?.title || c.title, width: opts?.width, render })
+        },
+        rect,
+        meta: { ...meta },
+      }
+      void Promise.resolve(c.run(insertCtx, undefined as any)).catch(() => {})
+    },
+  }
+}
+
+/** Anchors a contributed popover at the caret (a centered panel when there is none). */
+function SlotPopover({ rect, onClose, children }: { rect: DOMRect | null; onClose: () => void; children: ReactNode }) {
+  const at = rect || new DOMRect(window.innerWidth / 2 - 190, window.innerHeight / 3, 0, 0)
+  return (
+    <Floating rect={at} onClose={onClose} width={380}>
+      {children}
+    </Floating>
+  )
+}
+
 type Picker =
   | { kind: 'date' | 'market' | 'voice'; rect: DOMRect }
   | { kind: 'event'; rect: DOMRect; initialText?: string; replaceRange?: Range; heading?: string }
-  | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
+  | { kind: 'slot'; rect: DOMRect | null; render: (props: { rect: DOMRect | null; close: () => void }) => ReactNode }
   | { kind: 'plugin'; rect: DOMRect; pick: PluginRefPick }
   | { kind: 'collect'; rect: DOMRect }
 
@@ -541,6 +588,12 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const notifyRef = useRef(notify)
   notifyRef.current = notify
   const [uploading, setUploading] = useState(0)
+  // Slash commands other modules contribute (notes.editor.slash, e.g. 阅读's article references).
+  const slotMeta: NotesEditorMeta = { noteId, noteTitle, locked }
+  const slotMetaRef = useRef(slotMeta)
+  slotMetaRef.current = slotMeta
+  const slotSlashRef = useRef<SlashSlotContribution[]>([])
+  slotSlashRef.current = useSlotSlashItems('notes.editor.slash', slotMeta)
 
   // Warm upcoming events cache so the "@" menu can filter events synchronously.
   useEffect(() => {
@@ -755,10 +808,6 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'market', rect: caretRect(e) })
                 },
-                insertArticle: (e: Editor, r: Range, mode: ArticleRefMode) => {
-                  e.chain().focus().deleteRange(r).run()
-                  setPicker({ kind: 'article', rect: caretRect(e), mode })
-                },
                 insertCollect: collectOnRef.current
                   ? (e: Editor, r: Range) => {
                       e.chain().focus().deleteRange(r).run()
@@ -844,6 +893,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'plugin', rect: caretRect(e), pick })
                 }) || [],
+                slotSlashRef.current.map((c) => slotSlashItem(c, slotMetaRef.current, setPicker)),
               ),
               q,
             ),
@@ -1128,10 +1178,11 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           />
         )
       })()}
-      {picker?.kind === 'article' && editor && (() => {
-        const ArticlePickerPanel = getNotesIntegrations().ArticlePickerPanel
-        return ArticlePickerPanel ? <ArticlePickerPanel rect={picker.rect} editor={editor} mode={picker.mode} onClose={() => setPicker(null)} /> : null
-      })()}
+      {picker?.kind === 'slot' && (
+        <SlotPopover rect={picker.rect} onClose={() => setPicker(null)}>
+          {picker.render({ rect: picker.rect, close: () => setPicker(null) })}
+        </SlotPopover>
+      )}
       {warningModal && editor && (() => {
         const WarningEditorModal = getNotesIntegrations().WarningEditorModal
         if (!WarningEditorModal) return null

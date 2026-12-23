@@ -1,7 +1,5 @@
 import type React from 'react'
 
-export type ArticleRefMode = 'quote' | 'summary'
-
 export type PluginRefPick = any
 
 export interface HostAssetSource {
@@ -21,7 +19,7 @@ export interface NotesHostIntegrations {
   // Optional dynamic slash command items from host plugins.
   pluginSlashItems?: (onPick: (editor: any, range: any, pick: PluginRefPick) => void) => any[]
   // Picker modals/panels rendered inside BlockEditor when the corresponding host module is installed.
-  ArticlePickerPanel?: React.ComponentType<any>
+  // (Article references come from 阅读 through the notes.editor.slash slot.)
   MarketPickerPanel?: React.ComponentType<any>
   CollectPickerPanel?: React.ComponentType<any>
   PluginRefPicker?: React.ComponentType<any>

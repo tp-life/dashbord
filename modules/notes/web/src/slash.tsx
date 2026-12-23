@@ -26,7 +26,6 @@ import {
   ListOrdered,
   Mic,
   Minus,
-  Newspaper,
   NotebookPen,
   Paperclip,
   Pilcrow,
@@ -129,8 +128,6 @@ export function slashItems(extra: {
   insertEvent?: (editor: Editor, range: Range) => void
   /** Market integration: embed an asset's live price and trend chart. */
   insertMarket?: (editor: Editor, range: Range) => void
-  /** Reader integration: quote an article / insert an AI summary of one. */
-  insertArticle?: (editor: Editor, range: Range, mode: 'quote' | 'summary') => void
   /** Collect integration: pick a collect item and embed it as a block. */
   insertCollect?: (editor: Editor, range: Range) => void
   /** Assets integration: pick an image/video/audio/file from 素材中心. */
@@ -495,29 +492,6 @@ export function slashItems(extra: {
       group: '媒体与引用',
       run: extra.insertMarket,
     })
-  if (extra.insertArticle) {
-    const insertArticle = extra.insertArticle
-    items.push(
-      {
-        id: 'article',
-        title: '引用文章',
-        hint: '从阅读里选一篇文章，插入引用卡片或全文',
-        icon: Newspaper,
-        keywords: 'article rss quote yy wz 引用 文章 阅读 订阅',
-        group: '媒体与引用',
-        run: (e, r) => insertArticle(e, r, 'quote'),
-      },
-      {
-        id: 'ai-summary',
-        title: 'AI 摘要',
-        hint: '为阅读里的一篇文章生成摘要并插入',
-        icon: Sparkles,
-        keywords: 'ai summary zy 摘要 总结 文章',
-        group: '媒体与引用',
-        run: (e, r) => insertArticle(e, r, 'summary'),
-      },
-    )
-  }
   if (extra.insertAsset)
     items.push({
       id: 'asset',

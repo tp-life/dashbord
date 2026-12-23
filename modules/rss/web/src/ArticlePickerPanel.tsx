@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Editor } from '@tiptap/react'
 import { FileText, Loader2, Quote, Search, Sparkles } from 'lucide-react'
-import { useShellChrome } from '@workbench/shell'
-import { Floating } from '@workbench-modules/notes/rich'
-import { articleTitle, quoteMarkdown, rssApi, type Article } from '@workbench-modules/rss/api'
-import { streamSSE } from '../../modules/ai/api'
+import { streamSSE, useShell } from './runtime'
+import { articleTitle, quoteMarkdown, rssApi, type Article } from './api'
 
 export type ArticleRefMode = 'quote' | 'full' | 'summary'
 
@@ -20,9 +17,13 @@ function cardMarkdown(a: Article): string {
   return quoteMarkdown(summary ? summary.slice(0, 280) + (summary.length > 280 ? '…' : '') : articleTitle(a), { title: articleTitle(a), url: a.url, feed_title: a.feed_title })
 }
 
-/** Picks a reader article and inserts it (a quote card, the full text, or an AI summary). */
-export function ArticlePickerPanel({ rect, editor, mode: initial, onClose }: { rect: DOMRect; editor: Editor; mode: ArticleRefMode; onClose: () => void }) {
-  const { openPanelSettings } = useShellChrome()
+/**
+ * Picks a reader article and inserts it (a quote card, the full text, or an AI summary) into the
+ * container that opened it: 阅读 contributes it to 笔记's notes.editor.slash slot (see ./setup), and the
+ * editor hosts it in a popover at the caret.
+ */
+export function ArticlePickerPanel({ mode: initial, insertMarkdown, onClose }: { mode: ArticleRefMode; insertMarkdown: (md: string) => void; onClose: () => void }) {
+  const { openPanelSettings } = useShell()
   const [q, setQ] = useState('')
   const [mode, setMode] = useState<ArticleRefMode>(initial)
   const [items, setItems] = useState<Article[] | null>(null)
@@ -46,10 +47,6 @@ export function ArticlePickerPanel({ rect, editor, mode: initial, onClose }: { r
     )
     return () => clearTimeout(t)
   }, [q])
-
-  const insertMarkdown = (md: string) => {
-    editor.chain().focus().insertContent(md + '\n\n', { contentType: 'markdown' }).run()
-  }
 
   const pick = async (a: Article) => {
     if (busy) return
@@ -78,7 +75,7 @@ export function ArticlePickerPanel({ rect, editor, mode: initial, onClose }: { r
   }
 
   return (
-    <Floating rect={rect} onClose={busy ? () => {} : onClose} width={380}>
+    <>
       <div className="mb-1.5 flex items-center gap-1 px-1">
         {(['quote', 'full', 'summary'] as const).map((m) => (
           <button
@@ -155,6 +152,6 @@ export function ArticlePickerPanel({ rect, editor, mode: initial, onClose }: { r
           )}
         </div>
       )}
-    </Floating>
+    </>
   )
 }
