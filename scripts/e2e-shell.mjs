@@ -200,6 +200,32 @@ async function main() {
     await sleep(800)
     const zone = await t.eval(`document.querySelector('[data-flip-id="${moveId}"]')?.getAttribute('aria-label') ?? ''`)
     check('home', 'after reload the moved block is still in 右侧栏', zone.includes('右侧栏'), zone)
+    // AGENTS.md §2.3: width, reorder and restoring a hidden block also survive save + reload.
+    const [widthId, widthTitle] = shown[0]
+    const spanPick = await t.eval(`(()=>{const g=document.querySelector('[aria-label="${widthTitle} 宽度"]'); const b=g&&[...g.querySelectorAll('button')].find(b=>!b.className.includes('bg-primary')); if(!b) return null; b.click(); return b.title})()`)
+    await sleep(400)
+    const mainBefore = (await A.api('GET', '/api/workspace/layout')).json.order.filter((id) => !layout1.side.includes(id) && !layout1.hidden.includes(id))
+    const reordered = (await t.eval(clickButton(`向后移动 ${widthTitle}`))) === true
+    await sleep(400)
+    const restored = await t.eval(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(hideTitle)} && b.closest('div.rounded-xl')?.textContent.includes('已隐藏组件')); if(!b) return false; b.click(); return true})()`)
+    await sleep(400)
+    check('home', 'width, reorder and restore controls respond', Boolean(spanPick) && reordered && restored === true, { spanPick, reordered, restored })
+    await t.eval(clickText('保存布局'))
+    await sleep(1500)
+    await t.reload(4500)
+    const layout2 = (await A.api('GET', '/api/workspace/layout')).json
+    const main2 = layout2.order.filter((id) => !layout2.side.includes(id) && !layout2.hidden.includes(id))
+    const next = mainBefore[mainBefore.indexOf(widthId) + 1]
+    check(
+      'home',
+      'after reload: width changed, block moved back one place, hidden block restored',
+      (layout2.spans || {})[widthId] !== (layout1.spans || {})[widthId] && main2.indexOf(widthId) > main2.indexOf(next) && !layout2.hidden.includes(hideId),
+      { spans: [(layout1.spans || {})[widthId], (layout2.spans || {})[widthId]], order: [mainBefore.slice(0, 5), main2.slice(0, 5)], hidden: layout2.hidden },
+    )
+    await t.eval(clickText('编辑布局'))
+    await sleep(800)
+    const activeSpan = await t.eval(`(()=>{const g=document.querySelector('[aria-label="${widthTitle} 宽度"]'); return g ? [...g.querySelectorAll('button')].find(b=>b.className.includes('bg-primary'))?.title ?? null : null})()`)
+    check('home', 'after reload the width picker shows the saved width', activeSpan === spanPick, { activeSpan, spanPick })
     await t.eval(clickText('取消'))
     await A.api('PUT', '/api/workspace/layout', { order: [] })
 

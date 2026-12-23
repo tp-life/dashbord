@@ -1,5 +1,4 @@
-import React from 'react'
-import { Image } from 'lucide-react'
+import { assetsMeta } from './meta'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { AssetsOverviewWidget, AssetsRecentWidget } from './Widgets'
 
@@ -11,19 +10,8 @@ export { AssetsOverviewWidget, AssetsRecentWidget } from './Widgets'
 export * from './api'
 
 export const assetsWorkbenchModule: WorkbenchModuleUI = {
-  id: 'assets',
-  title: '素材中心',
-  icon: 'Image',
-  iconComponent: Image,
+  ...assetsMeta,
   lazyPage: () => import('./AssetsWorkbenchPage'),
-  commands: [
-    {
-      id: 'assets.open',
-      title: '打开素材中心',
-      sub: '管理多 OSS 与本机多媒体素材、标签检索与项目素材包',
-      run: (ctx) => ctx.navigate({ module: 'assets' }),
-    },
-  ],
   HomeWidgets: {
     'assets-recent': () => <AssetsRecentWidget active={true} />,
     'assets-overview': () => <AssetsOverviewWidget active={true} />,

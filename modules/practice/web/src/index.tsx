@@ -1,5 +1,4 @@
-import React from 'react'
-import { GraduationCap } from 'lucide-react'
+import { practiceMeta } from './meta'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { PracticeTodayWidget } from './PracticeTodayWidget'
 
@@ -10,19 +9,8 @@ export { PracticeSettingsPane } from './SettingsPane'
 export * from './api'
 
 export const practiceWorkbenchModule: WorkbenchModuleUI = {
-  id: 'practice',
-  title: '学习',
-  icon: 'GraduationCap',
-  iconComponent: GraduationCap,
+  ...practiceMeta,
   lazyPage: () => import('./PracticeWorkbenchPage'),
-  commands: [
-    {
-      id: 'practice.open',
-      title: '打开学习与刷题',
-      sub: 'LeetCode 刷题、SM-2 复习卡片与 AI 模拟面试',
-      run: (ctx) => ctx.navigate({ module: 'practice' }),
-    },
-  ],
   HomeWidgets: {
     'practice-today': () => <PracticeTodayWidget active={true} />,
   },

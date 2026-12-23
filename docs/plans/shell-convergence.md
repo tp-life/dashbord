@@ -381,3 +381,28 @@ Q2、Q4–Q6 按推荐默认值执行。
   - 生成 CSS 与 C2 相比只少了 7 条：C3 记录的 5 条，加上 GitHub 旧 `StatusDot` 回落里的 `bg-red-500`、`bg-zinc-400`（C2 起旗舰已注入同一 kit 组件，显示不变）。
   - 模块 `runtime.tsx` 合计 6613 → 1410 行（目标 < 1500）。
 - 体积（gzip）：主包 243862 → 220389（原 `*Host` 对各模块的静态引用减少）；`index.css` 34170 → 34141。
+
+### C5 WorkbenchShell（2026-12-23）
+
+v0.4.0-alpha 按用户决定跳过（不打标签、不发布），C4 后直接进入 C5。内核 07b71fa（C5a）/ baaa550（C5b）/ 70a0fe9（C5c）/ b6010fd（C5d），旗舰 6f55449 / 08eb012 / ace4aaa / C5d 即记录本节的提交。
+
+- **C5a 外框**：`Layout`（Rail、模块面板、顶栏、手机底栏）、侧栏排序、「更多」浮层、⌘K 面板、任务托盘、连接器运行态迁入内核 `layout/`。模块表由 `configureShellModules` 提供（旗舰 `shell/shellModules.tsx`），Logo/顶栏托盘/底栏由 `configureShellFrame` 提供。
+- **C5b 首页**：`HomeModule`、首页块注册表（`registerHomeBlock`/`buildCanonicalHomeOrder`）、通知中心迁入内核 `home/`；旗舰差异（开始使用置顶块、严重告警横幅、图标色、贪睡按钮）经 `configureShellHome` 注入（`workbench/homeConfig.tsx`），`homeRegistry.tsx` 只剩登记。
+- **C5c 壳层**：内核 `shell/WorkbenchShell.tsx` 取代 `ShellApp`/`ShellInner`/`WorkbenchRoot` 与内核 `media.tsx`：鉴权与锁屏、模块页首访挂载并保活、⌘K、首页、设置/扩展中心接缝、插件、连接器页、发行版 `providers`/`overlays`/`cornerDock`/`floating`、终端请求事件 `openTerminalEvent()`。`createModuleContext` 给声明式模块提供 `ctx`；内核设置中心从旧 `ShellApp` 抽出为懒加载的 `KernelSettingsCenter`。旗舰 `App.tsx` 861 → 135 行，只做装配；`shell/pluginHost.tsx`、`builtinSlots.tsx` 删除，`useShell` 改读 `useShellChrome`。
+- **C5d 收尾**：
+  - 模块元数据（`title`/`subtitle`/图标/`group`/`isNew`/`mergedInto`）进各模块 `meta.ts`（SDK 新类型 `WorkbenchModuleMeta`），模块声明展开它，旗舰 `builtinModules.ts` 由它推导；组网的元数据在 `web/src/modules/tailscale/meta.ts`。声明里的占位命令（「打开 X」，与 ⌘K 菜单栏重复）和笔记、项目的占位首页卡删除；日程的页签命令保留。死代码 `WIDGET_FEATURE_MAP` 删除。
+  - `createWorkbenchApp({ routeAliases })`（`addRouteAliases`，声明里的 `mergedInto` 也自动登记）。
+  - `cmd/dashbord/home_frontend_test.go`：读取 `homeRegistry.tsx` 与 `GettingStarted.tsx`，核对前端块 ID ⊆ 后端 `defaultHomeOrder`、前端 `priority` 次序与后端一致、置顶块在首位、`requiresFeature`/`requiresSummary` 与 `defaultBlockFeature` 一致（加一个未登记块可让它失败）。
+  - e2e-shell 增加 AGENTS.md §2.3 的宽度、换位、恢复隐藏三项（保存并刷新后核对），78 → 81 项。
+  - AGENTS.md §2.1/§2.2 改为新的登记位置（`homeRegistry.tsx`、模块 `HomeBlocks()`/`homeSystemBlocks()`）与上述测试。
+- **偏离计划**：
+  - 多了 `createWorkbenchHost`：自带设置中心的发行版用它，内核设置页签（同步、令牌、模块数据、能力总线）与插槽卡端口不进其包。`createWorkbenchApp` 带内核缺省。为此顶层 `lazy(() => import(...))` 标了 `/*#__PURE__*/`，否则 rollup 会保留整块。
+  - 旗舰没有改用 `routeAliases`/`sidebarGroups` 选项：路由与模块表仍在 `hostConfig.ts`/`shellModules.tsx` 里于导入期配置。原因：其他模块在导入期、首帧前就要用到前缀、路由别名与模块表，放进 `createWorkbenchApp` 选项就晚了；旗舰的别名还带页签换算（`deployTabKey` 等），不是简单映射。
+  - 元数据放在单独的 `meta.ts` 而不是直接写进 `index.tsx` 的声明：旗舰若导入模块入口，模块页面代码可能被并进主包。
+  - 旗舰的首页块仍在 `homeRegistry.tsx`（依赖旗舰组件与跨模块数据）；模块声明里的 `HomeWidgets` 留给独立宿主（验证台、starter）使用，`homeBlocks` 由 `createWorkbenchApp` 登记。
+  - 「首页按 AGENTS.md §2.3 手工验收」改为 e2e-shell 自动化（侧栏、隐藏、宽度、换位、恢复，均在保存并刷新后核对）。
+- **验收**：
+  - 旗舰：`npx tsc -b` 通过；e2e-shell 81/81（含 375px 手机布局）；e2e-plugins 45/45（§6.5 拖动加宽偶发，重跑即过）；模块冒烟与 ⌘K 查询（部署、主题、设置、笔记、扩展、学习、新）对比 C2 二进制一致（只有热点的实时内容不同）；18 组截图对比只有数据（每周回顾笔记、GitHub 未读数）、行情条和一处焦点环；锁屏、错误口令、解锁、终端坞与 C2 一致；日程提醒贪睡按钮正常。
+  - 内核：`make check-boundary` 通过；starter-app 无头冒烟无错误，设置中心、模块命令、插件命令可用；`schedule-workbench` 验证台页面、⌘K、导航无错误，产物已重建。
+  - C5c 修过的两个壳层缺陷：懒加载页的 `lazy()` 在首挂载就挂起的组件内创建会无限挂起（改为按声明缓存）；页面回调不稳定会让命令注册与壳层渲染互相触发（`ModulePage` memo + 稳定回调）。
+- 体积（gzip）：旗舰主包 222451（C5b）→ 227342（多了 `WorkbenchShell`、模块 `ctx`、锁屏，减去旧 `App.tsx`）；Blank Host 185.0 → 219.3 KiB（改用旗舰同款外框与首页，预算 250 KiB）。

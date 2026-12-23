@@ -1,4 +1,4 @@
-import React from 'react'
+import { scheduleMeta } from './meta'
 import type { WorkbenchModuleContext, WorkbenchModuleUI } from '@workbench/sdk'
 import { ScheduleSettingsPane } from './SettingsPane'
 import { TodayFocusHomeWidget } from './TodayFocusWidget'
@@ -28,11 +28,7 @@ function ScheduleWorkbenchSettingsPane({ ctx }: { ctx: WorkbenchModuleContext })
  * business modules; ready for direct use in both standalone apps and flagship Dashbord.
  */
 export const scheduleModule: WorkbenchModuleUI = {
-  id: 'schedule',
-  title: '日程',
-  subtitle: '今日 · 日历 · 待办 · 目标',
-  icon: 'calendar',
-  group: '效率',
+  ...scheduleMeta,
   fullBleed: true,
   activationEvents: ['onStartup'],
   commands: [

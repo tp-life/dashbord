@@ -29,7 +29,7 @@
 
 新增首页组件时，以下各项必须同时落实：
 
-1. **前端注册**：在 `web/src/workbench/HomeModule.tsx` 的 `blocks` 中 `map.set('<id>', …)`，并加入 `buildDefaultOrder` 的默认顺序。
-2. **后端登记（最容易遗漏）**：在 `cmd/dashbord/main.go` 的 `defaultHomeOrder` 中加入**完全相同的 `<id>`**，位置与前端默认顺序一致；需要默认放在右侧栏的同时加入 `defaultHomeSide`；依附于可选功能/模块的组件在 `defaultBlockFeature` 中登记所属 feature，使其随功能开关显隐；需要置顶的老布局补位块用 `SetLeadBlocks`。
+1. **前端注册**：在 `web/src/workbench/homeRegistry.tsx` 的 `BUILTIN_REGISTRATIONS` 中登记（首页本体是内核 `@workbench/shell` 的 `HomeModule`，旗舰只登记块）：`priority` 决定默认顺序，依附模块的块用 `requiresFeature`（或 `requiresSummary`）随功能显隐。开始使用等置顶块在 `web/src/workbench/homeConfig.tsx` 的 `leadBlock`。用 `createWorkbenchApp` 的发行版也可在模块声明的 `homeBlocks` 中登记。
+2. **后端登记（最容易遗漏）**：在所属模块的 `HomeBlocks()`（`module.HomeContributor`）或 `cmd/dashbord/home.go` 的 `homeSystemBlocks()` 中加入**完全相同的 `<id>`**：`Priority` 与前端 `priority` 次序一致、`FeatureID` 与前端所属 feature 一致、默认放在右侧栏的设 `DefaultSide`、置顶块设 `Lead`；`cmd/dashbord/main.go` 的 `CollectHomeCatalog` 据此生成 `defaultHomeOrder` / `defaultHomeSide` / `defaultBlockFeature`。`go test ./cmd/dashbord -run TestFrontend` 会核对前后端的块 ID、次序与 feature，必须通过。
 3. **验收**：进入首页编辑模式，对新组件分别执行拖动换位、拖入/拖出右侧栏、调整宽度、隐藏再恢复，**保存后刷新页面**确认布局保持；不得只验证编辑态下的拖动效果。
 4. **同步**：首页布局随 `preferences` 模块同步，新增块 ID 无需单独接入同步，但须确认第 1 节的归属判断（组件自身的数据按其业务模块处理）。

@@ -1,4 +1,4 @@
-import { Terminal } from 'lucide-react'
+import { devtoolsMeta } from './meta'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 
 export { DevtoolsModule } from './DevtoolsModule'
@@ -24,19 +24,8 @@ export type {
 } from './api'
 
 export const devtoolsWorkbenchModule: WorkbenchModuleUI = {
-  id: 'devtools',
-  title: '开发',
-  icon: 'Terminal',
-  iconComponent: Terminal,
+  ...devtoolsMeta,
   lazyPage: () => import('./DevtoolsWorkbenchPage'),
-  commands: [
-    {
-      id: 'devtools.open',
-      title: '打开接口调试',
-      sub: 'HTTP / SSE / WebSocket 接口调试与集合管理',
-      run: (ctx) => ctx.navigate({ module: 'devtools' }),
-    },
-  ],
 }
 
 export default devtoolsWorkbenchModule
