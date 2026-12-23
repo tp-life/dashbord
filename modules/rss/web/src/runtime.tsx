@@ -114,8 +114,6 @@ export interface RSSIntegrations {
   TagChip?: ComponentType<any>
   /** 生成卡片 (practice). */
   GenerateCardsModal?: ComponentType<any>
-  /** The audio dock's in-page card for a podcast episode. */
-  EpisodePlayerCard?: ComponentType<any>
   /** 稍后看. */
   useViewLater?: () => ViewLaterApi
   /** The EPUB engine (foliate-js) of the books shelf. */
@@ -188,11 +186,6 @@ export async function loadFoliate(): Promise<{ makeBook: any; Overlayer: any }> 
 
 export function GenerateCardsModal(props: any) {
   const C = integ.GenerateCardsModal
-  return C ? <C {...props} /> : null
-}
-
-export function EpisodePlayerCard(props: any) {
-  const C = integ.EpisodePlayerCard
   return C ? <C {...props} /> : null
 }
 

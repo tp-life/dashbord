@@ -2,8 +2,8 @@
 // End-to-end regression baseline for the frontend shell (docs/plans/shell-convergence.md §6 C0).
 // Starts a fresh Dashbord instance and drives headless Chrome over CDP through the shell surface
 // the convergence must keep: routing and aliases, sidebar groups / order, ⌘K, home layout save +
-// reload, settings tabs, the < 1024px and 375px layouts, toast links, media resume, and the
-// localStorage key list. Exits non-zero on failure.
+// reload, settings tabs, the < 1024px and 375px layouts, toast links, media resume, the terminal and
+// media docks (C7), and the localStorage key list. Exits non-zero on failure.
 //
 //   node scripts/e2e-shell.mjs [--bin bin/dashbord] [--chrome google-chrome-stable] [--update-keys]
 //
@@ -369,6 +369,63 @@ async function main() {
     await m.eval(clickButton('暂停'))
     await collectKeys(m)
     await m.close()
+
+    // ---------------------------------------------------------------- C7: overlays (terminal dock, media docks)
+    // An article track (not generic) gets the distribution's 稍后看 and 收藏 buttons in the kernel's audio dock.
+    const artTrack = { articleId: 'e2e-article', audioUrl: silentWav(), title: 'E2E 播客', feedTitle: 'e2e feed' }
+    const artSeed = `localStorage.setItem('dashbord_audio_last', ${JSON.stringify(JSON.stringify(artTrack))})`
+    const md = await chrome.tab(`${A.base}/#home`, { wait: 4500, before: `if(!sessionStorage.getItem('seeded')){${artSeed}; sessionStorage.setItem('seeded','1')}` })
+    check('C7', 'audio dock shows 稍后看 on an article track (configureMediaDocks)', (await md.until(`document.body.innerText.includes('E2E 播客') && !!document.querySelector('section[aria-label=后台媒体播放器] button[aria-label=加入稍后播放]')`)) === true)
+    await md.eval(clickButton('关闭播放器'))
+    check('C7', 'closing the player removes the dock', (await md.until(`!document.querySelector('section[aria-label=后台媒体播放器]')`)) === true)
+    await md.close()
+
+    // SSH terminals live in the flagship's corner-dock overlay: switching modules must not remount
+    // them (same xterm element, no second WebSocket). The host is unreachable, so the session shows
+    // the connect error, which must still be in the buffer afterwards.
+    const host = (await A.api('POST', '/api/hosts', { name: 'e2e-box', host: '127.0.0.1', port: 1, username: 'e2e', auth_type: 'password', password: 'x' })).json
+    const countWs = `window.__sshWs=0; { const W=window.WebSocket; window.WebSocket=class extends W { constructor(u,p){ super(u,p); if(String(u).includes('/ws/ssh')) window.__sshWs++ } } }`
+    const tm = await chrome.tab(`${A.base}/#deploy/hosts`, { wait: 4000, before: countWs })
+    await tm.combo('k', 2, 800)
+    await tm.type('打开终端 · e2e-box')
+    await tm.until(`${OPTIONS}.some(o=>o.includes('打开终端 · e2e-box'))`, 4000)
+    await tm.eval(clickOption('打开终端 · e2e-box'))
+    const XTERM_TEXT = `(document.querySelector('.xterm-rows')?.textContent || '')`
+    check('C7', '⌘K 打开终端 opens the terminal window', (await tm.until(`!!document.querySelector('.xterm') && ${XTERM_TEXT}.includes('SSH 连接失败')`, 8000)) === true, await tm.eval(XTERM_TEXT))
+    await tm.eval(`document.querySelector('.xterm').__e2e='kept'`)
+    await tm.eval(clickButton('最小化'))
+    const CHIP = `[...document.querySelectorAll('button[title=唤醒终端]')].some(b=>b.textContent.includes('e2e-box'))`
+    check('C7', 'minimize leaves a chip in the corner dock', (await tm.until(CHIP)) === true)
+    let chipKept = true
+    for (const h of ['#notes', '#schedule', '#home', '#rss']) {
+      await tm.eval(`location.hash=${JSON.stringify(h)}`)
+      await sleep(900)
+      if ((await tm.eval(CHIP)) !== true) chipKept = false
+    }
+    check('C7', 'the chip stays across module switches', chipKept === true)
+    await tm.eval(`document.querySelector('button[title=唤醒终端]').click()`)
+    await tm.until(`!!document.querySelector('.xterm')?.checkVisibility()`, 3000)
+    const kept = await tm.eval(`({ same: document.querySelector('.xterm')?.__e2e === 'kept', ws: window.__sshWs, text: ${XTERM_TEXT}.includes('SSH 连接失败') })`)
+    check('C7', 'waking it shows the same session (same xterm, one WebSocket, buffer kept)', same(kept, { same: true, ws: 1, text: true }), kept)
+    // The terminal window's own 关闭 (the one whose window holds the xterm).
+    await tm.eval(`[...document.querySelectorAll('button[aria-label=关闭]')].find(b=>{for(let e=b;e;e=e.parentElement) if(e.querySelector('.xterm')) return true; return false})?.click()`)
+    check('C7', 'closing ends the session', (await tm.until(`!document.querySelector('.xterm') && !(${CHIP})`)) === true)
+    await A.api('DELETE', `/api/hosts/${host.id}`)
+    await tm.close()
+
+    // The desktop bridge overlay, with the Tauri internals stubbed (a real window is checked by hand):
+    // tray / shortcut → ⌘K, notification click → openLink, the attached-backend takeover banner.
+    const tauri = `new MutationObserver((_, o) => { if (document.documentElement) { document.documentElement.dataset.desktop='linux'; o.disconnect() } }).observe(document, { childList: true }); window.__desktopCalls=[]; window.__TAURI_INTERNALS__={ invoke: async (cmd) => { window.__desktopCalls.push(cmd); if (cmd==='desktop_get_info') return { platform:'linux', wayland:true, version:'e2e', mode:'attached', addr:'127.0.0.1:1', backend_version:null, log_path:'', data_dir:'', shortcut:{ backend:'off', accelerator:'' }, events:{ connected:false, needs_auth:false, down_secs:45 }, update:null, autostart:false, headless_service:null }; return null } }`
+    const dk = await chrome.tab(`${A.base}/#home`, { wait: 4000, before: tauri })
+    check('C7', 'desktop bridge mounts and reports ready', (await dk.until(`window.__desktopCalls.includes('desktop_bridge_ready')`)) === true, await dk.eval('window.__desktopCalls'))
+    check('C7', 'attached backend down ≥ 30 s shows the takeover banner', (await dk.until(`[...document.querySelectorAll('button')].some(b=>b.textContent.includes('由桌面端接管启动'))`)) === true)
+    check('C7', 'no palette before the desktop command', (await dk.eval(`${OPTIONS}.length`)) === 0)
+    await dk.eval(`window.dispatchEvent(new CustomEvent('dashbord-desktop:command'))`)
+    check('C7', 'desktop command event opens ⌘K', (await dk.until(`${OPTIONS}.length > 0`)) === true)
+    await dk.key('Escape', 600)
+    await dk.eval(`window.dispatchEvent(new CustomEvent('dashbord-desktop:open-link', { detail: { module: 'notes' } }))`)
+    check('C7', 'desktop open-link event navigates (notification click)', (await dk.until(`location.hash.startsWith('#notes') && ${ACTIVE}==='笔记'`)) === true, await dk.eval('location.hash'))
+    await dk.close()
 
     // ---------------------------------------------------------------- C1: legacy "#m/..." addresses
     const legacy = [

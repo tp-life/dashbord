@@ -1,17 +1,16 @@
 import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
-import { createWorkbenchHost, type ConnectorsCenterProps } from '@workbench/shell'
+import { AudioFloatingDock, configureMediaDocks, createWorkbenchHost, VideoFloatingDock, type ConnectorsCenterProps } from '@workbench/shell'
+import { TrackCollectButton } from '@workbench-modules/collect/Button'
 import { isDesktop } from './shell/desktop'
-import { AudioFloatingDock } from './components/AudioDock'
 import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
-import { VideoFloatingDock } from './components/VideoDock'
 import './shell/localsvcHost'
 import './shell/frpHost'
 import './shell/deployHost'
 import { PanelOpenWarningsModal } from '@workbench-modules/warnings/WarningsUI'
 import { CONNECTOR_MODULES } from './modules/registry'
-import { ViewLaterProvider } from './shell/later'
+import { useViewLater, ViewLaterProvider } from './shell/later'
 import { useFeatures } from './shell/features'
 import { notifyModuleMounted } from './shell/live'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -76,12 +75,21 @@ const MarketDetailHost = lazy(() =>
 )
 const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal as ComponentType<ConnectorsCenterProps> })))
 
-/** Background hosts of enabled modules (reminders, alerts, the desktop bridge). */
+/** Tauri desktop shell glue (tray / shortcut → ⌘K, notification clicks, backend takeover); nothing in a browser. */
+function DesktopHost() {
+  if (!isDesktop()) return null
+  return (
+    <Suspense fallback={null}>
+      <DesktopBridge />
+    </Suspense>
+  )
+}
+
+/** Background hosts of enabled modules (reminders, alerts). */
 function ModuleHosts() {
   const { enabled } = useFeatures()
   return (
     <Suspense fallback={null}>
-      {isDesktop() && <DesktopBridge />}
       {enabled('schedule') && <ScheduleReminders />}
       {enabled('market') && <MarketAlerts />}
       {enabled('collect') && <CollectHost />}
@@ -93,6 +101,9 @@ function MarketDetail() {
   const { enabled } = useFeatures()
   return <Suspense fallback={null}>{enabled('market') && <MarketDetailHost />}</Suspense>
 }
+
+// The kernel's audio and video docks: 稍后看 (reader) and 收藏 on article tracks.
+configureMediaDocks({ useLater: useViewLater, CollectButton: TrackCollectButton })
 
 // Connector modules with their own page (tailscale lives inside 组网).
 const CONNECTOR_PAGES = Object.fromEntries(
@@ -111,7 +122,7 @@ export const flagshipApp = createWorkbenchHost({
   moduleFeature: { books: 'rss' },
   extensions: true,
   providers: [ViewLaterProvider, WorkbenchScheduleHost],
-  overlays: [ProjectsCapabilityHost, LegacyOutboxDrain, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
+  overlays: [ProjectsCapabilityHost, LegacyOutboxDrain, DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
   cornerDock: [TerminalHost, AudioFloatingDock, ListenDock],
   floating: [VideoFloatingDock],
   settings: flagshipSettings,

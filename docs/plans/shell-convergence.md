@@ -426,3 +426,29 @@ v0.4.0-alpha 按用户决定跳过（不打标签、不发布），C4 后直接�
   - 等价：C5d 与新二进制各起一份数据，19 个设置页签的文字一致（只差端口与热点抓取状态）；同步页填写存储、口令外全部字段、勾选模块、proxyd 自动应用、凭据同步、配额与保留后保存，读回 `/api/sync/settings` 只有 `device_id` 不同；预置三条冲突（正文副本、字段合并、proxyd 待应用），冲突中心、对比框（行级 Diff 与按钮）、两处「副本」跳转 `#notes/<id>` 一致，proxyd 条目照旧隐藏；扩展中心能力总线三个子页、带两条令牌的令牌页文字一致；21 组设置截图只差行情条与后台数据。
   - 内核：`make check-boundary` 通过；starter-app 9 个页签（含插件与连接器、能力总线、`module:pomodoro`）无控制台错误；`schedule-workbench` 页面、⌘K、9 个设置页签无错误，产物已重建。
 - 体积（gzip）：旗舰主包 227342（C5d）→ 226832；Blank Host 219.3 → 236.0 KiB（内核设置中心与旗舰同款同步、冲突对比、能力总线面板，均在懒加载块，预算 250 KiB）。
+
+### C7 浮层（2026-12-23）
+
+内核 8eed966，旗舰即记录本节的提交。
+
+- **前几批已完成的部分**：根级抽屉 `HostDrawer` 在 C3c 进了内核 `HostUIProvider`；`overlays`/`cornerDock`/`floating` 接缝与终端请求事件 `openTerminalEvent()` 在 C5c 就有，旗舰的终端坞（`shell/terminalHost.tsx`，挂在 `cornerDock`）、桌面桥、PWA（`shell/pwa.ts`）和 Web Push 客户端（C1 迁到 `shell/push.ts`）一直留在旗舰。
+- **本批**：
+  - 音频坞、视频坞进内核 `services/media/AudioDock.tsx`、`VideoDock.tsx`（§5 原定，之前没有排进哪一批）。`AudioFloatingDock`/`VideoFloatingDock` 在第一次出现音轨时才加载各自的块（gzip 3.3 KiB / 4.5 KiB）。`WorkbenchShell` 的 `cornerDock`/`floating` 缺省就是它们，发行版自己列出时由自己决定位置。starter-app 番茄钟的「三轨播放器」因此又有了悬浮控制栏：C5c 删掉内核 `media.tsx` 后，它一直没有。
+  - 旗舰差异经 `configureMediaDocks({ useLater, CollectButton })` 注入（旗舰在 `App.tsx` 传入稍后看与收藏按钮）。不配置时，这两个按钮不显示。视频坞「前往阅读页」改走 `configureMedia({ articleHref })`（`openArticleSource`），地址仍是 `#rss/all/<id>`。
+  - 播客卡 `EpisodePlayerCard` 从旗舰移到阅读模块（`modules/rss/web/src/EpisodePlayerCard.tsx`），改用内核导出的 `MediaCoverThumb`、`AudioVolumeControl`、`AudioActiveProgress`。`configureRSSIntegrations` 的 `EpisodePlayerCard` 项删除。
+  - 旗舰 `components/AudioDock.tsx`、`VideoDock.tsx` 删除。听书坞 `ListenDock`（依赖阅读模块的朗读器与 AI TTS）和稍后看 `LaterDrawer`（依赖阅读 API）留在旗舰。
+  - 桌面桥从 `ModuleHosts` 拆成独立浮层 `DesktopHost`。
+- **偏离计划**：
+  - §5 写的 broker 能力 `shell.terminal.open` 没有做。模块从 C4 起就用 `useShellChrome().openTerminal` 打开终端，目前没有插件需要这个能力。把 SSH 终端开放给插件，要先单独评估权限（服务器模式默认关闭 exec 能力）。
+  - 桌面版（Tauri）验收：自动化部分在 Chrome 里模拟 Tauri internals，覆盖桥接逻辑（见下）。真实窗口的冒烟留给手工：本机没有 Xvfb，不在用户桌面上弹测试窗口。
+- **验收**：
+  - e2e-shell 95 → 107，新增 C7 共 12 项：
+    - 文章音轨在内核音频坞里显示「稍后看」；关闭播放器后坞消失。
+    - ⌘K「打开终端」后最小化成角落标签，切换 4 个模块后标签仍在；唤醒后是同一个 xterm 元素，只有一条 WebSocket，缓冲区里的连接错误还在；关闭后会话结束。
+    - 模拟 Tauri：桥接上报 `desktop_bridge_ready`；附着后端断开 ≥ 30 秒时出现接管横幅；桌面命令事件打开 ⌘K（事件前没有面板）；通知点击事件跳到 `#notes`。
+  - C6 二进制同样 107/107，说明行为不变。e2e-plugins 45/45。`go test ./cmd/dashbord` 通过。
+  - 截图对比（C6 与新二进制，1440 与 375 宽，展开坞、胶囊、终端窗口、终端标签）只差行情条数字。生成的 CSS 逐字节相同。
+  - 内核：`make check-boundary` 通过。starter-app 桌面与 375px 下，环境音、主音轨都在悬浮控制栏出现，没有配置的稍后看按钮不显示，无控制台错误。`schedule-workbench` 页面与 ⌘K 无错误，产物已重建。
+- 体积（gzip）：
+  - 旗舰主包 226832 → 219428：两个坞改为懒加载。
+  - Blank Host 236.0 → 247.7 KiB，预算 250 KiB。增量是两个坞的懒加载块加上它们用到的图标；预算统计的是全部资源，含懒加载块。C8 要留意这里的余量。
