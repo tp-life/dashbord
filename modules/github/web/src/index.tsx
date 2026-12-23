@@ -3,8 +3,6 @@ import { githubMeta } from './meta'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { GitHubInboxWidget } from './InboxWidget'
 
-export { configureGitHubIntegrations, getGitHubIntegrations } from './integrations'
-export type { GitHubHostIntegrations } from './integrations'
 export { GitHubModule } from './GitHubModule'
 export { GitHubInboxWidget } from './InboxWidget'
 export { GitHubSettingsPane } from './SettingsPane'

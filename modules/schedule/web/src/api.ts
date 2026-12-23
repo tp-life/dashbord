@@ -5,27 +5,7 @@ import { allDayRemindTime } from './settings'
 
 export type Repeat = 'none' | 'daily' | 'weekdays' | 'workdays' | 'weekly' | 'monthly' | 'yearly'
 
-export const REPEAT_LABEL: Record<Repeat, string> = {
-  none: '不重复',
-  daily: '每天',
-  weekdays: '每周一至周五',
-  workdays: '法定工作日（含调休）',
-  weekly: '每周',
-  monthly: '每月',
-  yearly: '每年',
-}
-
-const WEEKDAY_NAMES = ['一', '二', '三', '四', '五', '六', '日']
-
-/** "每 2 周的周一、三" — the rule of a repeating event or todo in words. */
-export function repeatText(r: { repeat: Repeat; repeat_interval?: number; repeat_days?: number[] }): string {
-  const n = r.repeat_interval || 1
-  const days = r.repeat === 'weekly' ? (r.repeat_days || []).map((d) => WEEKDAY_NAMES[d - 1]).join('、') : ''
-  const unit = { daily: '天', weekly: '周', monthly: '个月', yearly: '年' }[r.repeat as string]
-  const base = n > 1 && unit ? `每 ${n} ${unit}` : REPEAT_LABEL[r.repeat]
-  if (!days) return base
-  return n > 1 ? `${base}的周${days}` : `每周${days}`
-}
+export { REPEAT_LABEL, repeatText } from '@workbench/ui/datetime'
 
 /** Which occurrences of a repeating event a change applies to. */
 export type RepeatScope = 'one' | 'following' | 'all'

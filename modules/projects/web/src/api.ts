@@ -906,3 +906,6 @@ export function parseGitUrlMeta(raw: string): { name: string; githubRepo: string
   if (ghMatch) githubRepo = ghMatch[1]
   return { name, githubRepo, isSSH, isHTTP }
 }
+
+/** remind_minutes of an item without a reminder (the value schedule's reminders use). */
+export const NO_REMINDER = -1

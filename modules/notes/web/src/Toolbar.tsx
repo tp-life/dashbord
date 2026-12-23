@@ -33,14 +33,12 @@ import {
   caretRect,
   colorLabel,
   Floating,
-  insertCalendar,
   isHexColor,
   NOTE_COLORS,
   QUICK_TEXT_COLORS,
   setLastColor,
   toggleLastColor,
   useLastColors,
-  type CalendarView,
 } from './rich'
 import { ALT_LABEL, MOD_LABEL, SHORTCUT_GROUPS } from './shortcuts'
 
@@ -641,7 +639,8 @@ export interface ToolbarActions {
   insertVoice: (rect: DOMRect) => void
   insertFile: () => void
   insertDate: (rect: DOMRect) => void
-  insertEvent: (rect: DOMRect) => void
+  /** Absent when 日程 is off. */
+  insertEvent?: (rect: DOMRect) => void
   /** Commands other modules contribute with a toolbar label (notes.editor.slash, e.g. 行情). */
   contributed: { id: string; title: string; label: string; icon: ComponentType<{ className?: string }>; run: (rect: DOMRect) => void }[]
   setLink: () => void
@@ -677,12 +676,7 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
       redo: e.can().redo(),
     }),
   })
-  const [calMenu, setCalMenu] = useState<DOMRect | null>(null)
   const c = () => editor.chain().focus()
-  const cal = (v: CalendarView) => {
-    insertCalendar(editor, v)
-    setCalMenu(null)
-  }
   return (
     <div className="note-toolbar" role="toolbar" aria-label="格式">
       <ToolBtn label="撤销 (Ctrl+Z)" disabled={!st.undo} onClick={() => c().undo().run()}>
@@ -768,41 +762,22 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
       <ToolBtn label={`插入日期 (${ALT_LABEL}+Shift+D 或输入 @)`} onClick={() => actions.insertDate(caretRect(editor))}>
         <CalendarDays className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn label={`插入 / 选中转日程 (${MOD_LABEL}+Shift+E)`} onClick={() => actions.insertEvent(caretRect(editor))}>
-        <CalendarClock className="h-3.5 w-3.5" />
-      </ToolBtn>
+      {actions.insertEvent && (
+        <ToolBtn label={`插入 / 选中转日程 (${MOD_LABEL}+Shift+E)`} onClick={() => actions.insertEvent?.(caretRect(editor))}>
+          <CalendarClock className="h-3.5 w-3.5" />
+        </ToolBtn>
+      )}
       {actions.contributed.map((c) => (
         <ToolBtn key={c.id} label={c.title} onClick={(e) => c.run(e.currentTarget.getBoundingClientRect())}>
           <c.icon className="h-3.5 w-3.5" />
           <span className="text-[12px]">{c.label}</span>
         </ToolBtn>
       ))}
-      <ToolBtn label="插入日历视图" on={!!calMenu} onClick={(e) => setCalMenu(calMenu ? null : e.currentTarget.getBoundingClientRect())}>
-        <span className="text-[12px]">日历</span>
-        <ChevronDown className="h-3 w-3 text-muted" />
-      </ToolBtn>
       <span className="ml-auto flex items-center">
         <ToolBtn label={`快捷键速查 (${MOD_LABEL}+/)`} on={actions.shortcutsOpen} onClick={(e) => actions.toggleShortcuts(e.currentTarget.getBoundingClientRect())}>
           <Keyboard className="h-3.5 w-3.5" />
         </ToolBtn>
       </span>
-      {calMenu && (
-        <Floating rect={calMenu} onClose={() => setCalMenu(null)} width={200}>
-          <div className="px-1 pb-1 text-[11px] text-muted-soft">插入日历视图（实时显示日程）</div>
-          {(
-            [
-              ['week', '本周', '按天列出本周安排'],
-              ['month', '本月', '月历格子'],
-              ['upcoming', '未来 7 天', '只列有安排的日子'],
-            ] as const
-          ).map(([v, t, h]) => (
-            <button key={v} type="button" className="flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-surface-strong" onClick={() => cal(v)}>
-              <span className="text-[13px] text-ink">{t}</span>
-              <span className="text-[11px] text-muted">{h}</span>
-            </button>
-          ))}
-        </Floating>
-      )}
     </div>
   )
 }

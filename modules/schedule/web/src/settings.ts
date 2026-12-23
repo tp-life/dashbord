@@ -26,6 +26,11 @@ const subscribe = (fn: () => void) => {
 
 const load = () => api<ScheduleSettings>('/api/schedule/settings').then(set, () => {})
 
+/** Loads the settings once (callers outside React, e.g. the reminder_options capability). */
+export function loadScheduleSettings(): Promise<void> {
+  return loaded ? Promise.resolve() : load()
+}
+
 export async function saveScheduleSettings(patch: Partial<ScheduleSettings>) {
   set(await api<ScheduleSettings>('/api/schedule/settings', { method: 'PUT', body: JSON.stringify(patch) }))
 }

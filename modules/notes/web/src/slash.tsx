@@ -3,7 +3,6 @@ import { Extension, type Editor, type Range } from '@tiptap/core'
 import Suggestion, { type SuggestionMatch, type Trigger } from '@tiptap/suggestion'
 import { PluginKey } from '@tiptap/pm/state'
 import { toDateInput } from '@workbench/ui/datetime'
-import { insertCalendar } from './rich'
 import {
   CalendarClock,
   CalendarDays,
@@ -304,34 +303,7 @@ export function slashItems(extra: {
       keywords: 'time hm sj 时刻 几点 现在',
       group: '日程与时间',
       run: (e, r) => chain(e, r).insertContent(formatTime() + ' ').run(),
-    },
-    {
-      id: 'cal-week',
-      title: '日历 · 本周',
-      hint: '实时显示本周日程',
-      icon: CalendarRange,
-      keywords: 'calendar week rl bz 日历 本周 周视图',
-      group: '日程与时间',
-      run: (e, r) => insertCalendar(e, 'week', r),
-    },
-    {
-      id: 'cal-month',
-      title: '日历 · 本月',
-      hint: '月历格子',
-      icon: CalendarDays,
-      keywords: 'calendar month rl by 日历 本月 月视图 月历',
-      group: '日程与时间',
-      run: (e, r) => insertCalendar(e, 'month', r),
-    },
-    {
-      id: 'cal-upcoming',
-      title: '日历 · 未来 7 天',
-      hint: '只列有安排的日子',
-      icon: CalendarClock,
-      keywords: 'calendar agenda upcoming rl wl 日历 未来 议程',
-      group: '日程与时间',
-      run: (e, r) => insertCalendar(e, 'upcoming', r),
-    },
+    }
   )
 
   // Quick note templates

@@ -24,7 +24,9 @@
     "./runtime": "./src/runtime.tsx",
     "./settings": "./src/settings.ts",
     "./snooze": "./src/snooze.tsx",
-    "./views": "./src/views.tsx"
+    "./views": "./src/views.tsx",
+    "./setup": "./src/setup.tsx",
+    "./contract": "./src/contract.ts"
   },
   "peerDependencies": {
     "@workbench/sdk": "workspace:*",

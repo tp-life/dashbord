@@ -4,7 +4,7 @@ import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { streamSSE } from './runtime'
 import { renderMarkdown } from '@workbench/ui/markdown'
-import { openNote } from '@workbench-modules/notes/api'
+import { openNote } from './setup'
 import { alertText, fmtPct, fmtPrice, isEquityRef, marketApi, useAlerts, type AlertKind, type CorpEvent, type Kind, type LinkedNote, type MarketAlert, type Quote } from './api'
 import { SectionState, useDetail } from './DetailSections'
 

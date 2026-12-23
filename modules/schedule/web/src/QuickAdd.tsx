@@ -75,19 +75,9 @@ export function quickToTodoInput(q: QuickTodo, defaults?: { listId?: string; pro
   }
 }
 
-/** "明天 15:00–16:00" for a parsed or stored event. */
-export function whenLabel(start: Date, end: Date, allDay: boolean, now = new Date()): string {
-  if (allDay) {
-    const last = new Date(end.getTime() - 1)
-    return sameDay(start, last) ? `${fmtDay(start, now)} 全天` : `${fmtDay(start, now)} – ${fmtDay(last, now)}`
-  }
-  if (sameDay(start, end) || end.getTime() === start.getTime()) return `${fmtDay(start, now)} ${fmtTime(start)}${end > start ? '–' + fmtTime(end) : ''}`
-  return `${fmtDay(start, now)} ${fmtTime(start)} – ${fmtDay(end, now)} ${fmtTime(end)}`
-}
-
-export function todoDueLabel(due: Date, allDay: boolean, now = new Date()): string {
-  return allDay ? `${fmtDay(due, now)} 全天` : `${fmtDay(due, now)} ${fmtTime(due)}`
-}
+// Labels live in @workbench/ui/datetime (shared with notes and projects); re-exported for this module's callers.
+export { todoDueLabel, whenLabel } from '@workbench/ui/datetime'
+import { todoDueLabel, whenLabel } from '@workbench/ui/datetime'
 
 const PRIO_COLOR = ['', 'text-tone-info', 'text-tone-warn', 'text-tone-error']
 const EVENT_CHIPS = ['今天', '明天', '后天', '09:00', '14:00', '15:00', '1小时', '全天', '每周']

@@ -16,7 +16,9 @@
     "./SettingsPane": "./src/SettingsPane.tsx",
     "./api": "./src/api.ts",
     "./runtime": "./src/runtime.tsx",
-    "./integrations": "./src/integrations.tsx"
+    "./integrations": "./src/integrations.tsx",
+    "./setup": "./src/setup.tsx",
+    "./contract": "./src/contract.ts"
   },
   "peerDependencies": {
     "@workbench/sdk": "workspace:*",

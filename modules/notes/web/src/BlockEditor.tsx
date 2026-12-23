@@ -45,7 +45,6 @@ import {
 import { filterSlash, findAtMatch, findSlashMatch, SlashCommand, SlashMenu, slashItems, type SlashItem, type SlashState } from './slash'
 import {
   BgColor,
-  CalendarBlock,
   caretRect,
   DateChip,
   DatePickerPanel,
@@ -72,9 +71,8 @@ import { blockKeys, insertSlotBlock, slotBlockExtensions } from './slotBlocks'
 import type { RawAttrs } from './blockHtml'
 import { BlockHandle } from './BlockHandle'
 import { isSingleUrl, MOD_LABEL, NoteShortcuts } from './shortcuts'
-import { repeatText, scheduleApi } from '@workbench-modules/schedule/api'
-import { fmtDay, isPastDay, parseQuick } from '@workbench/ui/datetime'
-import { quickToInput, whenLabel } from '@workbench-modules/schedule/QuickAdd'
+import { fmtDay, isPastDay, parseQuick, repeatText, whenLabel } from '@workbench/ui/datetime'
+import { scheduleLink, scheduleLinked, useScheduleLinked } from './scheduleLink'
 import { useNoteSettings } from './theme'
 import { DiagramBlock, DiagramHostContext, ExcalidrawEditorModal, insertDiagramBlock, primeDiagramPreviewCache } from './diagram/DiagramBlock'
 import { AiDiagramDialog } from './diagram/AiDiagramDialog'
@@ -153,7 +151,8 @@ function FormatBar({
   editor: Editor
   linking: string | null
   setLinking: (v: string | null) => void
-  onTurnToEvent: () => void
+  /** Absent when 日程 is off. */
+  onTurnToEvent?: () => void
   /** The editor meta the selection actions (notes.editor.selection) get with the selected text. */
   selectionMeta: NotesEditorMeta
   onAiDiagram?: () => void
@@ -200,8 +199,9 @@ function FormatBar({
         !e.isActive('audioBlock') &&
         !e.isActive('fileBlock') &&
         !e.isActive('diagramBlock') &&
-        !e.isActive('calendarBlock') &&
-        !e.isActive('marketBlock') &&
+        // Blocks other modules contribute (and preserved ones) are atoms: no text formatting on them.
+        !String((state.selection as { node?: { type: { name: string } } }).node?.type.name || '').startsWith('slot_') &&
+        !e.isActive('preservedBlock') &&
         !e.isActive('dateChip') &&
         !e.isActive('eventChip')
       }
@@ -284,9 +284,11 @@ function FormatBar({
             <RemoveFormatting className="h-3.5 w-3.5" />
           </MenuBtn>
           <span className="mx-0.5 h-4 w-px bg-hairline" />
-          <MenuBtn label={`转为日程 (${MOD_LABEL}+Shift+E)`} onClick={onTurnToEvent}>
-            <CalendarPlus className="h-3.5 w-3.5 text-primary" />
-          </MenuBtn>
+          {onTurnToEvent && (
+            <MenuBtn label={`转为日程 (${MOD_LABEL}+Shift+E)`} onClick={onTurnToEvent}>
+              <CalendarPlus className="h-3.5 w-3.5 text-primary" />
+            </MenuBtn>
+          )}
           {selectionActions.map((a) => {
             const Icon = selectionActionIcon(a.icon)
             return (
@@ -386,9 +388,11 @@ function atMenuItems(
   const raw = query.trim()
   const q = raw.toLowerCase()
   const items: SlashItem[] = []
+  // Event items need 日程 (its capabilities); dates are notes' own.
+  const withEvents = scheduleLinked()
 
   // 1. Direct natural-language event creation (e.g. "@明天 15:00 评审会")
-  if (raw) {
+  if (raw && withEvents) {
     const parsed = parseQuick(raw)
     if (parsed && parsed.title && parsed.matched.length > 0) {
       const past = isPastDay(parsed.start)
@@ -409,8 +413,8 @@ function atMenuItems(
           }
           e.chain().focus().deleteRange(r).run()
           const insertPos = Math.min(r.from, e.state.doc.content.size)
-          scheduleApi
-            .create({ ...quickToInput(parsed), note_id: opts.noteId() })
+          scheduleLink
+            .quickCreate(raw, opts.noteId())
             .then((ev) => {
               invalidateUpcomingEvents()
               const safePos = Math.min(insertPos, e.state.doc.content.size)
@@ -451,7 +455,7 @@ function atMenuItems(
   }
 
   // 3. Matching upcoming schedule events
-  const upcoming = getCachedUpcomingEvents()
+  const upcoming = withEvents ? getCachedUpcomingEvents() : []
   const seenEv = new Set<string>()
   const matchedEvs = upcoming
     .filter((o) => !seenEv.has(o.id) && seenEv.add(o.id) && (!q || o.title.toLowerCase().includes(q)))
@@ -469,7 +473,7 @@ function atMenuItems(
   }
 
   // 4. Fallback panels
-  if (!q || '新建日程 查找日程 event schedule rc 日程'.includes(q) || items.length === 0) {
+  if (withEvents && (!q || '新建日程 查找日程 event schedule rc 日程'.includes(q) || items.length === 0)) {
     items.push({
       id: 'at-open-event',
       group: '更多',
@@ -631,12 +635,15 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const blocksKey = slotBlocks.map((c) => `${c.contributorId}:${c.dataAttr}`).join('|')
 
   // Warm upcoming events cache so the "@" menu can filter events synchronously.
+  const scheduleOn = useScheduleLinked()
   useEffect(() => {
-    void loadUpcomingEvents()
+    if (scheduleOn) void loadUpcomingEvents()
+  }, [scheduleOn])
+  useEffect(() => {
     void loadNoteIndex()
   }, [])
   useLiveEvent((m) => {
-    if (m.type === 'schedule.changed') {
+    if (m.type === 'schedule.changed' && scheduleLinked()) {
       invalidateUpcomingEvents()
       void loadUpcomingEvents(true)
     }
@@ -702,7 +709,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const openEventFromSelection = useRef<() => void>(() => {})
   openEventFromSelection.current = () => {
     const e = editorRef.current
-    if (!e) return
+    if (!e || !scheduleLinked()) return
     const { from, to, empty } = e.state.selection
     const selectedText = empty ? '' : e.state.doc.textBetween(from, to, ' ').trim()
     setPicker({
@@ -773,7 +780,6 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         BgColor,
         DateChip.configure({ noteId: () => noteIdRef.current }),
         EventChip,
-        CalendarBlock.configure({ noteId: () => noteIdRef.current }),
         PluginBlock,
         PluginChip,
         ...slotBlockExtensions(slotBlocksRef.current, () => slotMetaRef.current),
@@ -837,10 +843,12 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'date', rect: caretRect(e) })
                 },
-                insertEvent: (e: Editor, r: Range) => {
-                  e.chain().focus().deleteRange(r).run()
-                  setPicker({ kind: 'event', rect: caretRect(e) })
-                },
+                insertEvent: scheduleLinked()
+                  ? (e: Editor, r: Range) => {
+                      e.chain().focus().deleteRange(r).run()
+                      setPicker({ kind: 'event', rect: caretRect(e) })
+                    }
+                  : undefined,
                 insertDiagram: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
                   setNewDiagramModal({ title: '未命名图表', seed: null })
@@ -1083,7 +1091,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                 void navigator.clipboard?.writeText(editor.state.doc.textBetween(from, to, '\n'))
               },
             },
-            { label: '转为日程', icon: CalendarPlus, run: () => openEventFromSelection.current() },
+            ...(scheduleOn ? [{ label: '转为日程', icon: CalendarPlus, run: () => openEventFromSelection.current() }] : []),
           ]}
         />
       )}
@@ -1094,7 +1102,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           insertVoice: (rect) => setPicker({ kind: 'voice', rect }),
           insertFile: () => pickFiles({ multiple: true }).then((files) => files.length && insertFiles.current(editor.view, files)),
           insertDate: (rect) => setPicker({ kind: 'date', rect }),
-          insertEvent: () => openEventFromSelection.current(),
+          insertEvent: scheduleOn ? () => openEventFromSelection.current() : undefined,
           contributed: toolbarCommands,
           setLink: () => {
             openLinkAction.current(false)
@@ -1109,7 +1117,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         editor={editor}
         linking={linking}
         setLinking={setLinking}
-        onTurnToEvent={() => openEventFromSelection.current()}
+        onTurnToEvent={scheduleOn ? () => openEventFromSelection.current() : undefined}
         selectionMeta={slotMeta}
         onAiDiagram={aiDiagramFromSelection}
       />

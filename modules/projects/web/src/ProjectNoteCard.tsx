@@ -4,7 +4,7 @@ import { useShell } from './runtime'
 import { useFeatures } from './runtime'
 import { openLink, useLiveEvent } from './runtime'
 import { Card } from './runtime'
-import { notesApi, type Note } from '@workbench-modules/notes/api'
+import { notesLink, type NoteHit } from './notesLink'
 import { projectsApi, relTime, type HubProject, type ProjectNoteTree } from './api'
 
 /**
@@ -16,7 +16,7 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
   const { notify } = useShell()
   const [tree, setTree] = useState<ProjectNoteTree | null>(null)
   const [picking, setPicking] = useState(false)
-  const [allNotes, setAllNotes] = useState<Note[]>([])
+  const [allNotes, setAllNotes] = useState<NoteHit[]>([])
   const [noteQuery, setNoteQuery] = useState('')
   const [creatingChild, setCreatingChild] = useState(false)
   const [childTitle, setChildTitle] = useState('')
@@ -52,13 +52,22 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
       return
     }
     setPicking(true)
-    try {
-      const list = await notesApi.list()
-      setAllNotes(list.filter((n) => !n.deleted_at))
-    } catch {
-      setAllNotes([])
-    }
   }
+  // The picker searches notes by title (notes.search.v1 returns active notes only, at most 50).
+  useEffect(() => {
+    if (!picking) return
+    let alive = true
+    const t = setTimeout(() => {
+      notesLink.search(noteQuery.trim()).then(
+        (list) => alive && setAllNotes(list),
+        () => alive && setAllNotes([]),
+      )
+    }, 150)
+    return () => {
+      alive = false
+      clearTimeout(t)
+    }
+  }, [picking, noteQuery])
 
   const filteredNotes = useMemo(() => {
     const q = noteQuery.trim().toLowerCase()
@@ -73,7 +82,7 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
     setBusy(true)
     try {
       const content = `# ${project.name}\n\n${project.description ? `${project.description}\n\n` : ''}## 概览\n\n- 架构与设计决策\n- 环境与排障记录\n`
-      const created = await notesApi.create({ title: `${project.name} · 项目文档`, icon: '📘', content })
+      const created = await notesLink.create({ title: `${project.name} · 项目文档`, icon: '📘', markdown: content })
       const updated = await projectsApi.meta(project.id, { note_id: created.id })
       onChanged(updated)
       notify(`已创建并关联项目笔记「${created.title}」`, {
@@ -109,10 +118,10 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
     if (!title || !tree?.root) return
     setBusy(true)
     try {
-      const created = await notesApi.create({
+      const created = await notesLink.create({
         title,
         parent_id: tree.root.id,
-        content: `# ${title}\n\n`,
+        markdown: `# ${title}\n\n`,
       })
       setChildTitle('')
       setCreatingChild(false)

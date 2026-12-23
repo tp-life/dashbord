@@ -77,6 +77,11 @@ func (m *Module) Append(r *http.Request, id, md string) (*Note, error) {
 // offline devices converge to the same note). If a note with id already exists and overwrite is
 // true, it snapshots an external revision before updating.
 func (m *Module) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*Note, error) {
+	return m.createFromMarkdown(id, parentID, title, "", md, overwrite, source)
+}
+
+// createFromMarkdown is CreateFromMarkdownWithID with the icon of a new note (an overwrite keeps the existing icon).
+func (m *Module) createFromMarkdown(id, parentID, title, icon, md string, overwrite bool, source string) (*Note, error) {
 	if m.IsEnabled != nil && !m.IsEnabled() {
 		return nil, module.ErrModuleDisabled
 	}
@@ -110,7 +115,7 @@ func (m *Module) CreateFromMarkdownWithID(id, parentID, title, md string, overwr
 			return nil, errors.New("上级笔记已加密，不能直接在其下保存明文笔记")
 		}
 	}
-	n, err := m.st.CreateNoteWithID(Note{ID: id, ParentID: parentID, Title: title, Content: strings.TrimSpace(md) + "\n"})
+	n, err := m.st.CreateNoteWithID(Note{ID: id, ParentID: parentID, Title: title, Icon: icon, Content: strings.TrimSpace(md) + "\n"})
 	if err != nil {
 		return nil, err
 	}

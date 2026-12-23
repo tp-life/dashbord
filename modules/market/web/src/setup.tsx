@@ -1,7 +1,7 @@
 import { TrendingUp } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { NotesSlashRunMeta } from '@workbench-modules/notes/contract'
+import type { NotesFrontendCapabilities, NotesSlashRunMeta } from '@workbench-modules/notes/contract'
 import { normalizePeriod, VALID_REF_RE } from './noteRef'
 
 /** The API client loads with the first action (it is not part of the startup chunk). */
@@ -16,7 +16,16 @@ const MarketPickerPanel = lazyComponent(() => import('./NoteBlocks').then((m) =>
  * (`<div data-market="<ref>" data-period="<period>"></div>`, notes.content.block) and offers the
  * 行情走势 picker in the slash menu and the editor toolbar (notes.editor.slash).
  */
+let marketCtx: WorkbenchModuleContext | null = null
+
+/** Opens a note through notes' notes.open.v1 (nothing happens with notes off). */
+export function openNote(id: string) {
+  type C = NotesFrontendCapabilities['notes.open.v1']
+  void marketCtx?.capabilities.call<C['req'], C['res']>('notes.open.v1', { id }).catch(() => {})
+}
+
 export function setupMarket(ctx: WorkbenchModuleContext): CleanupFn {
+  marketCtx = ctx
   const cleanups: CleanupFn[] = [
     ctx.slots.contributeBlock<{ ref: string; period: string }>({
       id: 'market.note-block',
@@ -52,5 +61,8 @@ export function setupMarket(ctx: WorkbenchModuleContext): CleanupFn {
         )),
     }),
   ]
-  return () => cleanups.forEach((fn) => fn())
+  return () => {
+    cleanups.forEach((fn) => fn())
+    marketCtx = null
+  }
 }

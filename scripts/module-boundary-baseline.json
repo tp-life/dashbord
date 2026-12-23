@@ -5,24 +5,6 @@
   "web_imports": [
     "modules/deploy/web/src/DeployModule.tsx -> @workbench-modules/projects/api",
     "modules/deploy/web/src/pages/OverviewPage.tsx -> @workbench-modules/projects/DevOverviewSection",
-    "modules/localsvc/web/src/components/ProjectRunModal.tsx -> @workbench-modules/projects/api",
-    "modules/market/web/src/DetailExtras.tsx -> @workbench-modules/notes/api",
-    "modules/notes/web/src/BlockEditor.tsx -> @workbench-modules/schedule/api",
-    "modules/notes/web/src/BlockEditor.tsx -> @workbench-modules/schedule/QuickAdd",
-    "modules/notes/web/src/rich.tsx -> @workbench-modules/schedule/api",
-    "modules/notes/web/src/rich.tsx -> @workbench-modules/schedule/EventDialog",
-    "modules/notes/web/src/rich.tsx -> @workbench-modules/schedule/QuickAdd",
-    "modules/projects/web/src/AllTasksPage.tsx -> @workbench-modules/schedule/api",
-    "modules/projects/web/src/PlanDialogs.tsx -> @workbench-modules/schedule/api",
-    "modules/projects/web/src/PlanDialogs.tsx -> @workbench-modules/schedule/EventDialog",
-    "modules/projects/web/src/PlanDialogs.tsx -> @workbench-modules/schedule/settings",
-    "modules/projects/web/src/PlanTab.tsx -> @workbench-modules/schedule/api",
-    "modules/projects/web/src/PlanTab.tsx -> @workbench-modules/schedule/TodoDialog",
-    "modules/projects/web/src/ProjectDetail.tsx -> @workbench-modules/schedule/api",
-    "modules/projects/web/src/ProjectDetail.tsx -> @workbench-modules/schedule/EventDialog",
-    "modules/projects/web/src/ProjectDetail.tsx -> @workbench-modules/schedule/TodoDialog",
-    "modules/projects/web/src/ProjectDetail.tsx -> @workbench-modules/schedule/views",
-    "modules/projects/web/src/ProjectNoteCard.tsx -> @workbench-modules/notes/api",
-    "modules/projects/web/src/ProjectSummaryDialog.tsx -> @workbench-modules/notes/api"
+    "modules/localsvc/web/src/components/ProjectRunModal.tsx -> @workbench-modules/projects/api"
   ]
 }

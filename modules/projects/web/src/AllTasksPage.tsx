@@ -3,10 +3,10 @@ import { CalendarDays, CheckCircle2, Circle, Flag, FolderGit2, Kanban, List, Plu
 import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, SearchField, Segmented, Toolbar } from './runtime'
-import { NO_REMINDER } from '@workbench-modules/schedule/api'
 import { parseQuick } from '@workbench/ui/datetime'
 import {
   isOverdue,
+  NO_REMINDER,
   planApi,
   PRIORITY_LABEL,
   STATUS_LABEL,

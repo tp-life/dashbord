@@ -12,7 +12,7 @@
     "./SettingsPane": "./src/SettingsPane.tsx",
     "./api": "./src/api.ts",
     "./runtime": "./src/runtime.tsx",
-    "./integrations": "./src/integrations.tsx"
+    "./setup": "./src/setup.tsx"
   },
   "peerDependencies": {
     "@workbench/sdk": "workspace:*",

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, BookMarked, Download, ExternalLink, FolderGit2, Loader2, Plus, RefreshCw, Star as StarIcon, StarOff, Tags, X } from 'lucide-react'
 import { useSettingsChanged, useShell } from './runtime'
-import { useFeatures } from './runtime'
 import { Dialog, Drawer, Field, SettingRow, Switch } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, SearchField, Tag, Toolbar } from './runtime'
-import { getGitHubIntegrations } from './integrations'
+import { useCapabilityAvailable } from '@workbench/shell'
+import { renderMarkdown } from '@workbench/ui/markdown'
+import type { CodelabFrontendCapabilities } from '@workbench-modules/codelab/contract'
+import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
+import { getGitHubContext } from './setup'
 import { ago, compact, errText, githubApi, type Release, type Star, type StarList, type StarMeta, type StarsResult } from './api'
 
 const PAGE = 100
@@ -345,7 +348,6 @@ function TagInput({ value, onChange, suggestions, placeholder = '输入标签后
 
 function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; allTags: string[]; onClose: () => void; onChanged: () => void; onUnstar: () => void }) {
   const { notify } = useShell()
-  const { enabled } = useFeatures()
   const [note, setNote] = useState(row.note)
   const [savingNote, setSavingNote] = useState(false)
   const [readme, setReadme] = useState<{ path: string; content: string } | null>(null)
@@ -353,7 +355,6 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
   const [release, setRelease] = useState<Release | null | undefined>(undefined)
   const [releaseError, setReleaseError] = useState('')
   const [busy, setBusy] = useState('')
-  const [clone, setClone] = useState<any>(null)
 
   useEffect(() => {
     let gone = false
@@ -393,16 +394,33 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
     }
   }
   const url = `https://github.com/${row.full_name}`
-  const integ = getGitHubIntegrations()
-  const html = useMemo(() => {
-    if (!readme || !integ.buildReadmeHtml) return ''
-    if (!/\.(md|markdown|mdown)$/i.test(readme.path)) return ''
-    return integ.buildReadmeHtml(
-      { id: '', github_repo: row.full_name, repo_remote: url, default_branch: row.default_branch },
-      { exists: true, source: 'remote', format: 'markdown', path: readme.path, content: readme.content, raw_base_url: `https://raw.githubusercontent.com/${row.full_name}/${row.default_branch || 'HEAD'}` },
-    )
-  }, [integ, readme, row.full_name, row.default_branch, url])
-  const releaseHtml = useMemo(() => (release?.body && integ.renderMarkdown ? integ.renderMarkdown(release.body) : ''), [integ, release])
+  // 源码 / 项目 through their capabilities (the buttons hide when those modules are off).
+  const codelabOn = useCapabilityAvailable('codelab.add_repo.v1')
+  const projectsOn = useCapabilityAvailable('projects.import_remote.v1')
+  const readmeOn = useCapabilityAvailable('projects.render_readme.v1')
+  const [html, setHtml] = useState('')
+  useEffect(() => {
+    setHtml('')
+    if (!readme || !/\.(md|markdown|mdown)$/i.test(readme.path)) return
+    const raw = { exists: true as const, source: 'remote' as const, format: 'markdown' as const, path: readme.path, content: readme.content, raw_base_url: `https://raw.githubusercontent.com/${row.full_name}/${row.default_branch || 'HEAD'}` }
+    // 项目 resolves the README's relative links and images; without it the Markdown renders as is.
+    if (!readmeOn) {
+      setHtml(renderMarkdown(readme.content || ''))
+      return
+    }
+    type R = ProjectsFrontendCapabilities['projects.render_readme.v1']
+    let alive = true
+    getGitHubContext()
+      ?.capabilities.call<R['req'], R['res']>('projects.render_readme.v1', { repo: { id: '', github_repo: row.full_name, repo_remote: url, default_branch: row.default_branch }, readme: raw })
+      .then(
+        (r) => alive && setHtml(r.html),
+        () => alive && setHtml(renderMarkdown(readme.content || '')),
+      )
+    return () => {
+      alive = false
+    }
+  }, [readme, readmeOn, row.full_name, row.default_branch, url])
+  const releaseHtml = useMemo(() => (release?.body ? renderMarkdown(release.body) : ''), [release])
 
   return (
     <>
@@ -426,7 +444,7 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
         footer={
           <>
             <div className="flex flex-wrap gap-2">
-              {enabled('codelab') && integ.addCodeLabRepo && (
+              {codelabOn && (
                 <button
                   type="button"
                   disabled={!!busy}
@@ -434,7 +452,8 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
                     act(
                       'codelab',
                       async () => {
-                        const r = await integ.addCodeLabRepo!({ remote_url: `${url}.git`, auto_clone: true })
+                        type A = CodelabFrontendCapabilities['codelab.add_repo.v1']
+                        const r = await getGitHubContext()!.capabilities.call<A['req'], A['res']>('codelab.add_repo.v1', { remote_url: `${url}.git`, auto_clone: true })
                         notify(r.existed ? '源码阅读中已有这个仓库' : '已加入源码阅读，正在克隆')
                       },
                       '加入源码阅读失败',
@@ -445,7 +464,7 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
                   {busy === 'codelab' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BookMarked className="h-3.5 w-3.5" />} 加入源码阅读
                 </button>
               )}
-              {enabled('projects') && integ.importRemoteProject && (
+              {projectsOn && (
                 <button
                   type="button"
                   disabled={!!busy}
@@ -454,14 +473,22 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
                       'clone',
                       async () => {
                         // Registers the repository as a project first; cloning then binds its folder.
-                        const r = await integ.importRemoteProject!({
+                        type I = ProjectsFrontendCapabilities['projects.import_remote.v1']
+                        const ctx = getGitHubContext()!
+                        const r = await ctx.capabilities.call<I['req'], I['res']>('projects.import_remote.v1', {
                           mode: 'reference',
                           items: [{ name: row.full_name.split('/')[1], repo_url: `${url}.git`, github_repo: row.full_name, default_branch: row.default_branch, description: row.description }],
                         })
                         const res = r.results?.[0]
                         if (!res?.project) throw new Error(res?.error || r.errors?.[0]?.error || '登记项目失败')
-                        if (res.project.local_dir) notify(`「${res.project.name}」已克隆到 ${res.project.local_dir}`)
-                        else setClone(res.project)
+                        const project = res.project as { name?: string; local_dir?: string } & NonNullable<typeof res.project>
+                        if (project.local_dir) notify(`「${project.name}」已克隆到 ${project.local_dir}`)
+                        else {
+                          // 项目's own clone dialog (projects.open_clone_dialog.v1).
+                          type O = ProjectsFrontendCapabilities['projects.open_clone_dialog.v1']
+                          const done = await ctx.capabilities.call<O['req'], O['res']>('projects.open_clone_dialog.v1', { project }, { timeoutMs: 24 * 3600_000 })
+                          if (done.cloned) notify(`已克隆「${project.name}」`)
+                        }
                       },
                       '克隆失败',
                     )
@@ -554,16 +581,6 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
           )}
         </section>
       </Drawer>
-      {clone && integ.CloneProjectDialog && (
-        <integ.CloneProjectDialog
-          project={clone}
-          onClose={() => setClone(null)}
-          onCloned={(p) => {
-            setClone(null)
-            notify(`已克隆「${p.name}」`)
-          }}
-        />
-      )}
     </>
   )
 }

@@ -300,7 +300,7 @@ func (m *Module) createNoteCapability(ctx context.Context, b *broker.Broker, req
 			md = converted
 		}
 	}
-	return m.CreateFromMarkdownWithID(req.ID, req.ParentID, req.Title, md, req.Overwrite, req.Source)
+	return m.createFromMarkdown(req.ID, req.ParentID, req.Title, strings.TrimSpace(req.Icon), md, req.Overwrite, req.Source)
 }
 
 func (m *Module) appendNoteCapability(ctx context.Context, b *broker.Broker, req NoteAppendRequest) (NoteAppendResult, error) {

@@ -22,6 +22,10 @@ import { setupWarnings } from '@workbench-modules/warnings/setup'
 import { setupAssets } from '@workbench-modules/assets/setup'
 import { setupPractice } from '@workbench-modules/practice/setup'
 import { setupHot } from '@workbench-modules/hot/setup'
+import { setupSchedule } from '@workbench-modules/schedule/setup'
+import { setupProjects } from '@workbench-modules/projects/setup'
+import { setupCodelab } from '@workbench-modules/codelab/setup'
+import { setupGitHub } from '@workbench-modules/github/setup'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -30,7 +34,7 @@ import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import { TerminalHost } from './shell/terminalHost'
 import { useSettingsCommands } from './shell/settingsCommands'
 import { flagshipSettings } from './shell/settingsConfig'
-import { loadGitHubPageIntegrations, ProjectsCapabilityHost } from './integrations'
+import { ProjectsCapabilityHost } from './integrations'
 
 /*
  * The panel is the kernel's WorkbenchShell (docs/plans/shell-convergence.md C5): this file only
@@ -56,7 +60,7 @@ const PAGES: [string, () => Promise<Page>][] = [
   ['market', () => import('@workbench-modules/market/MarketModule').then((m) => m.MarketModule)],
   ['hot', () => import('@workbench-modules/hot/HotModule').then((m) => m.HotModule)],
   ['practice', () => import('@workbench-modules/practice/PracticeModule').then((m) => m.PracticeModule)],
-  ['github', () => Promise.all([import('@workbench-modules/github/GitHubModule'), loadGitHubPageIntegrations()]).then(([m]) => m.GitHubModule)],
+  ['github', () => import('@workbench-modules/github/GitHubModule').then((m) => m.GitHubModule)],
   ['devtools', () => import('@workbench-modules/devtools/DevtoolsModule').then((m) => m.DevtoolsModule)],
 ]
 /*
@@ -73,6 +77,10 @@ const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   assets: setupAssets,
   practice: setupPractice,
   hot: setupHot,
+  schedule: setupSchedule,
+  projects: setupProjects,
+  codelab: setupCodelab,
+  github: setupGitHub,
 }
 const MODULES: WorkbenchModuleUI[] = [
   ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id] })),

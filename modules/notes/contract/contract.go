@@ -62,6 +62,8 @@ type CreateReq struct {
 	SourceURL string `json:"source_url,omitempty"`
 	Overwrite bool   `json:"overwrite,omitempty"`
 	Source    string `json:"source,omitempty"`
+	// Icon is a new note's icon (an emoji); an overwrite keeps the existing one.
+	Icon string `json:"icon,omitempty"`
 }
 
 // Note is a note as CreateV1 returns it (the notes module's full note JSON).

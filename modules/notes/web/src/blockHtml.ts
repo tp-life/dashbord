@@ -7,8 +7,8 @@ import type { BlockSlotContribution } from '@workbench/sdk'
  * block was edited, so a block whose module is off or missing is never lost.
  */
 
-/** notes' own block types (diagram, audio, file, calendar, plugin references): parsed by their own nodes, never as a slot block. */
-export const BUILTIN_BLOCK_ATTRS = ['data-diagram', 'data-audio', 'data-file', 'data-calendar', 'data-plugin-block']
+/** notes' own block types (diagram, audio, file, plugin references): parsed by their own nodes, never as a slot block. */
+export const BUILTIN_BLOCK_ATTRS = ['data-diagram', 'data-audio', 'data-file', 'data-plugin-block']
 
 /** Raw attributes of a block element, in document order. */
 export type RawAttrs = [string, string][]

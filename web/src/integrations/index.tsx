@@ -8,10 +8,9 @@ import { excerptPlain, TagChip, useCollectTags } from '@workbench-modules/collec
 import { collectApi, collectLookup, hostOf, itemTitle, openCollectItem, resolveRSSArticle } from '@workbench-modules/collect/api'
 import { configureDeployIntegrations, openDeployHost } from '@workbench-modules/deploy/runtime'
 import { configureFrpIntegrations } from '@workbench-modules/frp/runtime'
-import { configureGitHubIntegrations } from '@workbench-modules/github/integrations'
 import { configureLocalIntegrations } from '@workbench-modules/localsvc/runtime'
 import { configurePracticeIntegrations } from '@workbench-modules/practice/runtime'
-import { projectsApi, remoteApi } from '@workbench-modules/projects/api'
+import { projectsApi } from '@workbench-modules/projects/api'
 import { configureRSSIntegrations } from '@workbench-modules/rss/runtime'
 import { SELECTION_PROMPTS, useSelectionToolbar } from '@workbench-modules/rss/selection'
 import { openArticle, rssApi, videoApi } from '@workbench-modules/rss/api'
@@ -118,30 +117,5 @@ configureFrpIntegrations({ openDeployHost: openDeployHost as any })
 
 const QuickExposeModal = lazyComponent(() => import('@workbench-modules/frp/QuickExposeModal').then((m) => m.QuickExposeModal))
 configureLocalIntegrations({ QuickExposeModal })
-
-// ---------------------------------------------------------------- Star 管理 (github): projects, codelab
-
-/**
- * The Markdown and README rendering (marked, DOMPurify, highlight.js) and the clone dialog, which only the
- * GitHub page uses: handed over while that page's chunk loads (see PAGES in App.tsx), not with the entry chunk.
- */
-export function loadGitHubPageIntegrations(): Promise<void> {
-  return Promise.all([
-    import('@workbench/ui/markdown'),
-    import('@workbench-modules/projects/CloneProjectDialog'),
-    import('@workbench-modules/projects/ReadmeCard'),
-  ]).then(([{ renderMarkdown }, { CloneProjectDialog }, { buildReadmeHtml }]) =>
-    configureGitHubIntegrations({
-      CloneProjectDialog: CloneProjectDialog as any,
-      renderMarkdown,
-      buildReadmeHtml: buildReadmeHtml as any,
-    }),
-  )
-}
-
-configureGitHubIntegrations({
-  addCodeLabRepo: (opts) => codelabApi.addRepo(opts),
-  importRemoteProject: (req) => remoteApi.import(req),
-})
 
 export { ProjectsCapabilityHost } from './projects/ProjectsCapabilityHost'

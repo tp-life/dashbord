@@ -127,6 +127,7 @@ async function main() {
         `<div data-warning="${wr?.id}"></div>`,
         '<div data-plugin-block="e2e-plugin:card" data-ref="r1"></div>',
         '<div data-future-block="x1" data-extra="a&amp;b"></div>',
+        '<div data-calendar="week"></div>',
         `结尾段落${tail}`,
       ].join('\n\n')
     const bnote = (await A.api('POST', '/api/notes', { title: 'e2e 区块', content: blocksMd('') })).json
@@ -167,27 +168,81 @@ async function main() {
       check('editing keeps every embedded block byte for byte', got.replace(/\n+$/, '') === blocksMd('甲'), got)
       const shown = await b.eval(`document.querySelector('.note-prose')?.innerText || ''`)
       check('the editor renders the collect and warning blocks', String(shown).includes('契约摘抄一则') && String(shown).includes('不要跨模块直接导入'), shown)
+      check('日程 renders the calendar block (notes.content.block)', String(shown).includes('本周'), shown)
       await b.close()
-      const slash = await slashFor('行情', '收藏')
-      check('the slash menu offers 行情走势 and 收藏 (contributed)', slash.includes('行情走势') && slash.includes('嵌入为卡片'), slash)
+      const slash = await slashFor('行情', '收藏', '日历')
+      check('the slash menu offers 行情走势, 收藏 and 日历 (contributed)', slash.includes('行情走势') && slash.includes('嵌入为卡片') && slash.includes('日历 · 本周'), slash)
     }
-    for (const f of ['collect', 'market']) await A.api('PUT', `/api/features/${f}`, { enabled: false })
+    for (const f of ['collect', 'market', 'schedule']) await A.api('PUT', `/api/features/${f}`, { enabled: false })
     {
       const { tab: b, got } = await editBlocks('乙')
-      check('with 收藏 / 行情 off an edit keeps their blocks byte for byte', got.replace(/\n+$/, '') === blocksMd('甲乙'), got)
+      check('with 收藏 / 行情 / 日程 off an edit keeps their blocks byte for byte', got.replace(/\n+$/, '') === blocksMd('甲乙'), got)
       const shown = await b.eval(`document.querySelector('.note-prose')?.innerText || ''`)
       check('switched-off blocks do not render their cards', !String(shown).includes('契约摘抄一则'), shown)
       await b.close()
       const slash = await slashFor('行情', '收藏')
       check('with 收藏 / 行情 off their slash items are gone', !slash.includes('行情走势') && !slash.includes('嵌入为卡片'), slash)
+      const cal = await slashFor('日历')
+      check('with 日程 off the calendar slash items are gone', !cal.includes('日历 · 本周'), cal)
     }
-    for (const f of ['collect', 'market']) await A.api('PUT', `/api/features/${f}`, { enabled: true })
+    for (const f of ['collect', 'market', 'schedule']) await A.api('PUT', `/api/features/${f}`, { enabled: true })
     {
       const p = await chrome.tab(`${A.base}/#notes/${bnote.id}`, { wait: 4500 })
       await p.until(`!!document.querySelector('.note-prose')`, 8000)
       const back = await p.until(`(document.querySelector('.note-prose')?.innerText||'').includes('契约摘抄一则')`, 6000)
       check('switched back on, the blocks render again', back === true)
       await p.close()
+    }
+
+    // ---------------------------------------------------------------- 日程 capabilities: "@" quick add, project panels
+    {
+      const enote = (await A.api('POST', '/api/notes', { title: 'e2e 日程' })).json
+      const b = await chrome.tab(`${A.base}/#notes/${enote.id}`, { wait: 4500 })
+      await b.until(`!!document.querySelector('.note-prose')`, 8000)
+      await sleep(800)
+      await b.eval(FOCUS_EDITOR)
+      await b.type('@明天 15:00 契约评审')
+      await sleep(700)
+      const opts = (await b.eval(SLASH_OPTIONS)) || []
+      check('the "@" menu offers to create the event (schedule.quick_create_event.v1)', opts.join('|').includes('创建日程：契约评审'), opts)
+      await b.key('Enter', 1500)
+      let content = ''
+      for (let i = 0; i < 30 && !content.includes('data-event='); i++) {
+        await sleep(250)
+        content = (await A.api('GET', `/api/notes/${enote.id}`)).json?.content || ''
+      }
+      check('the event chip lands in the note', /<span data-event="[^"]+">📅 契约评审/.test(content), content)
+      const evId = /data-event="([^"]+)"/.exec(content)?.[1]
+      const ev = evId ? (await A.api('GET', `/api/schedule/events/${evId}`)).json : null
+      check('the event is created in 日程, linked to the note', ev?.title === '契约评审' && ev?.note_id === enote.id, ev)
+      await b.close()
+
+      const imp = (await A.api('POST', '/api/projects-hub/remote/import', {
+        mode: 'reference',
+        items: [{ name: 'e2e-contract', repo_url: 'https://example.com/e2e/contract.git', github_repo: '', default_branch: 'main', description: '' }],
+      })).json
+      const proj = imp?.results?.[0]?.project
+      check('a reference project for the panel checks', !!proj?.id, imp)
+      const panelShown = async () => {
+        const p = await chrome.tab(`${A.base}/#projects/${proj.id}`, { wait: 4500 })
+        const ok = await p.until(`[...document.querySelectorAll('h2,h3,div')].some(e=>e.textContent.trim()==='近期安排')`, 5000)
+        await p.close()
+        return ok === true
+      }
+      check('日程 adds 近期安排 to the project overview (projects.overview.sections)', await panelShown())
+      const todo = (await A.api('POST', '/api/schedule/todos', { title: 'e2e 关联待办', project_id: proj.id })).json
+      check('a personal todo linked to the project', !!todo?.id, todo)
+      {
+        const p = await chrome.tab(`${A.base}/#projects/${proj.id}`, { wait: 4500 })
+        await p.until(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='计划')`, 5000)
+        await p.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='计划').click()`)
+        const shown = await p.until(`document.body.innerText.includes('关联的个人待办') && document.body.innerText.includes('e2e 关联待办')`, 6000)
+        check('日程 adds the linked todos under the plan (projects.plan.sections)', shown === true)
+        await p.close()
+      }
+      await A.api('PUT', '/api/features/schedule', { enabled: false })
+      check('with 日程 off the panel is gone', !(await panelShown()))
+      await A.api('PUT', '/api/features/schedule', { enabled: true })
     }
 
     check('no console errors or uncaught exceptions', chrome.errors.length === 0, chrome.errors)

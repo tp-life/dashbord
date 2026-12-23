@@ -51,10 +51,8 @@ import { OpenButton, ReleaseDialog } from './ProjectTools'
 import { ProjectAvatar, StatusBlock } from './visual'
 import { CloneProjectDialog } from './CloneProjectDialog'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
-import { openOccurrence, scheduleApi, todoApi, type Occurrence, type ScheduleTodo, type TodoList } from '@workbench-modules/schedule/api'
-import { SourceIcon } from '@workbench-modules/schedule/views'
-import { EventDialog } from '@workbench-modules/schedule/EventDialog'
-import { PromoteTodoDialog, TodoDialog } from '@workbench-modules/schedule/TodoDialog'
+import { SlotPanels } from '@workbench/shell'
+import type { ProjectPanelPayload } from './contract'
 import {
   isDirty,
   isRemoteRef,
@@ -532,7 +530,7 @@ export function ProjectDetail({
           bindingBusy={bindingBusy}
         />
       )}
-      {tab === 'plan' && <PlanTab projectId={project.id} focus={planFocus} onConsumeFocus={onConsumeFocus} />}
+      {tab === 'plan' && <PlanTab projectId={project.id} panel={panelPayload(project, handleTabChange)} focus={planFocus} onConsumeFocus={onConsumeFocus} />}
       {tab === 'collab' && (
         <CollabTab
           project={project}
@@ -751,7 +749,7 @@ function Overview({
           </Card>
 
           <div className="space-y-5">
-            <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
+            <OverviewSections project={project} onOpen={onOpen} />
             <PinnedScriptsCard project={project} onOpenRun={onOpenScriptRun} />
             {local && <LocalRunCard local={local} />}
             <Card
@@ -840,7 +838,7 @@ function Overview({
         </div>
 
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-          <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
+          <OverviewSections project={project} onOpen={onOpen} />
           <div className="space-y-5">
             <Card title="远程仓库" accent="info">
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
@@ -983,7 +981,7 @@ function Overview({
       </Card>
 
       <div className="space-y-5">
-        <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
+        <OverviewSections project={project} onOpen={onOpen} />
         <PinnedScriptsCard project={project} onOpenRun={onOpenScriptRun} />
         {local && <LocalRunCard local={local} />}
         <Card title="仓库" accent={workTone}>
@@ -1074,188 +1072,15 @@ function Overview({
   )
 }
 
-/** Next two weeks of this project's tasks, milestones, attached events, and linked personal todos. */
-function UpcomingCard({ projectId, onPlan }: { projectId: string; onPlan: () => void }) {
-  const { notify } = useShell()
-  const [items, setItems] = useState<Occurrence[] | null>(null)
-  const [linkedTodos, setLinkedTodos] = useState<ScheduleTodo[]>([])
-  const [todoLists, setTodoLists] = useState<TodoList[]>([])
-  const [showUndated, setShowUndated] = useState(false)
-  const [dialog, setDialog] = useState<Occurrence | null>(null)
-  const [todoDlg, setTodoDlg] = useState<ScheduleTodo | null>(null)
-  const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
-  const [seq, setSeq] = useState(0)
+/** The open project as projects' panel slots pass it to contributions. */
+function panelPayload(project: HubProject, onOpen: (t: DetailTab) => void): ProjectPanelPayload {
+  return { projectId: project.id, projectName: project.name, kind: project.kind || '', noteId: project.note_id || '', openTab: (t) => onOpen(t as DetailTab) }
+}
 
-  const reload = useCallback(() => setSeq((n) => n + 1), [])
-
-  useEffect(() => {
-    const from = new Date()
-    from.setHours(0, 0, 0, 0)
-    const to = new Date(from)
-    to.setDate(to.getDate() + 14)
-    scheduleApi.occurrences(from, to).then(
-      (all) => setItems(all.filter((o) => o.project_id === projectId && !o.done)),
-      () => setItems([]),
-    )
-    todoApi.list({ project_id: projectId }).then(setLinkedTodos, () => setLinkedTodos([]))
-    todoApi.lists().then((r) => setTodoLists(r.lists), () => {})
-  }, [projectId, seq])
-
-  useLiveEvent((m) => {
-    if (m.type === 'schedule.changed' || m.type === 'projects.changed') reload()
-  })
-
-  const overdueTodos = useMemo(() => linkedTodos.filter((t) => !!t.overdue && !t.done), [linkedTodos])
-  const undatedTodos = useMemo(() => linkedTodos.filter((t) => !t.due_at && !t.done), [linkedTodos])
-  // Avoid duplicating a dated overdue todo that already appears in today's occurrences window.
-  const upcomingItems = useMemo(() => {
-    if (!items) return null
-    const overdueIds = new Set(overdueTodos.map((t) => t.id))
-    return items.filter((o) => !(o.source === 'todo' && o.ref && overdueIds.has(o.ref)))
-  }, [items, overdueTodos])
-
-  const toggleTodo = async (id: string, title: string) => {
-    try {
-      const res = await todoApi.toggle(id, true)
-      if (res.next) notify(`已完成「${title}」，已生成下次待办`)
-      else notify(`已完成待办：${title}`)
-      reload()
-    } catch (e: any) {
-      notify('更新待办失败：' + e.message, true)
-    }
-  }
-
-  return (
-    <Card
-      title="近期安排"
-      description="逾期待办、未来 14 天的任务、里程碑与关联日程"
-      actions={
-        <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={onPlan}>
-          计划
-        </button>
-      }
-    >
-      {upcomingItems === null ? (
-        <div className="text-[13px] text-muted">加载中…</div>
-      ) : upcomingItems.length === 0 && overdueTodos.length === 0 && undatedTodos.length === 0 ? (
-        <div className="text-[13px] text-muted">没有安排</div>
-      ) : (
-        <div className="space-y-2.5">
-          {overdueTodos.length > 0 && (
-            <div className="space-y-1.5">
-              {overdueTodos.map((t) => (
-                <div key={`ov:${t.id}`} className="flex w-full items-center gap-2 text-left text-[13px]">
-                  <span className="w-24 shrink-0 text-[12px] font-medium text-tone-error">
-                    {t.due_at ? dueLabel(t.due_at, t.all_day) : ''} · 逾期
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void toggleTodo(t.id, t.title)}
-                    className="shrink-0 text-tone-error hover:opacity-80"
-                    title="勾选完成待办"
-                    aria-label="勾选完成待办"
-                  >
-                    <Circle className="h-3.5 w-3.5" />
-                  </button>
-                  <button type="button" onClick={() => setTodoDlg(t)} className="min-w-0 flex-1 truncate text-left text-body hover:text-ink">
-                    {t.title}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {upcomingItems.length > 0 && (
-            <div className="space-y-1.5">
-              {upcomingItems.slice(0, 8).map((o) => (
-                <div key={o.id + o.start} className="flex w-full items-center gap-2 text-left text-[13px]">
-                  <span className="w-24 shrink-0 text-[12px] text-muted">{dueLabel(o.start, o.all_day)}</span>
-                  {o.source === 'todo' && o.ref ? (
-                    <button
-                      type="button"
-                      onClick={() => void toggleTodo(o.ref!, o.title)}
-                      className="shrink-0 text-[var(--cal-todo-solid)] hover:opacity-80"
-                      title="勾选完成待办"
-                      aria-label="勾选完成待办"
-                    >
-                      {o.done ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
-                    </button>
-                  ) : (
-                    <SourceIcon o={o} />
-                  )}
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 truncate text-left text-body hover:text-ink"
-                    onClick={() =>
-                      openOccurrence(o, setDialog, (occ) => {
-                        if (occ.ref) todoApi.get(occ.ref).then(setTodoDlg, () => {})
-                      })
-                    }
-                  >
-                    {o.title}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {undatedTodos.length > 0 && (
-            <div className={upcomingItems.length > 0 || overdueTodos.length > 0 ? 'border-t border-hairline-soft pt-2' : ''}>
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setShowUndated((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[12px] font-medium text-muted hover:text-ink"
-                >
-                  {showUndated ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                  关联的个人待办（无日期）
-                  <span className="font-mono text-[11px]">{undatedTodos.length}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openLink({ module: 'schedule', tab: 'todos' })}
-                  className="text-[11.5px] text-muted hover:text-primary"
-                >
-                  去待办
-                </button>
-              </div>
-              {showUndated && (
-                <div className="mt-1.5 space-y-1 pl-1">
-                  {undatedTodos.map((t) => (
-                    <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
-                      <button
-                        type="button"
-                        onClick={() => void toggleTodo(t.id, t.title)}
-                        className="shrink-0 text-[var(--cal-todo-solid)] hover:opacity-80"
-                        title="勾选完成"
-                        aria-label="勾选完成"
-                      >
-                        <Circle className="h-3.5 w-3.5" />
-                      </button>
-                      <button type="button" onClick={() => setTodoDlg(t)} className="min-w-0 flex-1 truncate text-left text-body hover:text-ink">
-                        {t.title}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-      {dialog && <EventDialog event={dialog} onClose={() => setDialog(null)} onSaved={reload} />}
-      {todoDlg && (
-        <TodoDialog
-          todo={todoDlg}
-          lists={todoLists}
-          onClose={() => setTodoDlg(null)}
-          onSaved={reload}
-          onPromote={(td) => setPromoteTodo(td)}
-        />
-      )}
-      {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={reload} />}
-    </Card>
-  )
+/** Cards other modules add to the overview grid (projects.overview.sections, e.g. 日程's 近期安排). */
+function OverviewSections({ project, onOpen }: { project: HubProject; onOpen: (t: DetailTab) => void }) {
+  const payload = useMemo(() => panelPayload(project, onOpen), [project, onOpen])
+  return <SlotPanels slot="projects.overview.sections" payload={payload} />
 }
 
 // ---------------------------------------------------------------- commits

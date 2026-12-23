@@ -4,10 +4,10 @@ import { useShell } from './runtime'
 import { openLink, useLiveEvent } from './runtime'
 import { Dialog } from './runtime'
 import { Notice, SearchField } from './runtime'
-import { NO_REMINDER, todoApi, type ScheduleTodo, type TodoList } from '@workbench-modules/schedule/api'
 import { fmtTime, parseQuick } from '@workbench/ui/datetime'
-import { PromoteTodoDialog, TodoDialog } from '@workbench-modules/schedule/TodoDialog'
-import { isOverdue, planApi, PRIORITY_LABEL, projectAiApi, STATUS_LABEL, taskInput, type DecomposedTask, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
+import { SlotPanels } from '@workbench/shell'
+import type { ProjectPanelPayload } from './contract'
+import { isOverdue, NO_REMINDER, planApi, PRIORITY_LABEL, projectAiApi, STATUS_LABEL, taskInput, type DecomposedTask, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
 import { useAIReady } from './AIDiagnoseBox'
 import { MilestoneDialog, TaskDialog } from './PlanDialogs'
 import { projectColor } from './visual'
@@ -31,10 +31,13 @@ export interface PlanFocus {
 
 export function PlanTab({
   projectId,
+  panel,
   focus,
   onConsumeFocus,
 }: {
   projectId: string
+  /** The project as panel contributions see it (absent outside a project page). */
+  panel?: ProjectPanelPayload
   focus?: PlanFocus | null
   onConsumeFocus?: (seq: number) => void
 }) {
@@ -44,11 +47,6 @@ export function PlanTab({
   const [msFilter, setMsFilter] = useState<string>(ALL)
   const [taskDlg, setTaskDlg] = useState<{ task?: Task; initial?: Partial<TaskInput> } | null>(null)
   const [msDlg, setMsDlg] = useState<{ milestone?: Milestone } | null>(null)
-  const [linkedTodos, setLinkedTodos] = useState<ScheduleTodo[]>([])
-  const [todoLists, setTodoLists] = useState<TodoList[]>([])
-  const [todosOpen, setTodosOpen] = useState(true)
-  const [todoDlg, setTodoDlg] = useState<ScheduleTodo | null>(null)
-  const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
   const [searchQ, setSearchQ] = useState('')
   const [prioFilter, setPrioFilter] = useState(-1)
   const [decomposeOpen, setDecomposeOpen] = useState(false)
@@ -56,14 +54,7 @@ export function PlanTab({
 
   const load = useCallback(async () => {
     try {
-      const [pl, tds, lr] = await Promise.all([
-        planApi.get(projectId),
-        todoApi.list({ project_id: projectId }).catch(() => [] as ScheduleTodo[]),
-        todoApi.lists().catch(() => ({ lists: [] as TodoList[] })),
-      ])
-      setPlan(pl)
-      setLinkedTodos(tds)
-      setTodoLists(lr.lists)
+      setPlan(await planApi.get(projectId))
       setError('')
     } catch (e: any) {
       setError(e.message)
@@ -170,92 +161,13 @@ export function PlanTab({
         onMoved={load}
       />
 
-      {linkedTodos.length > 0 && (
-        <section className="ui-card overflow-hidden">
-          <div className="flex items-center justify-between gap-2 border-b border-hairline-soft bg-surface/50 px-4 py-2.5">
-            <button
-              type="button"
-              onClick={() => setTodosOpen((v) => !v)}
-              className="flex items-center gap-1.5 text-[13px] font-medium text-ink"
-            >
-              {todosOpen ? <ChevronDown className="h-4 w-4 text-muted" /> : <ChevronRight className="h-4 w-4 text-muted" />}
-              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--cal-todo-solid)]" />
-              关联的个人待办
-              <span className="rounded-full bg-[var(--cal-todo-soft)] px-2 font-mono text-[11px] text-[var(--cal-todo-ink)]">{linkedTodos.length}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openLink({ module: 'schedule', tab: 'todos' })}
-              className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-primary"
-            >
-              在待办中查看 <ArrowUpRight className="h-3 w-3" />
-            </button>
-          </div>
-          {todosOpen && (
-            <div className="divide-y divide-hairline-soft/70 p-1.5">
-              {linkedTodos.map((td) => (
-                <div key={td.id} className="group flex items-start gap-2.5 rounded-md px-2.5 py-2 hover:bg-surface">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const res = await todoApi.toggle(td.id, !td.done)
-                        if (res.next) notify(`已完成「${td.title}」，已生成下次待办`)
-                        else notify(`已完成待办：${td.title}`)
-                        load()
-                      } catch (e: any) {
-                        notify('更新待办失败：' + e.message, true)
-                      }
-                    }}
-                    className="mt-0.5 shrink-0 text-[var(--cal-todo-solid)]"
-                    title="勾选完成"
-                    aria-label="勾选完成"
-                  >
-                    {td.done ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
-                  </button>
-                  <button type="button" onClick={() => setTodoDlg(td)} className="min-w-0 flex-1 text-left">
-                    <div className="truncate text-[13px] font-medium text-ink hover:text-primary">{td.title}</div>
-                    {td.description.trim() && (
-                      <div className="mt-0.5 line-clamp-2 whitespace-pre-line text-[12px] leading-relaxed text-muted">{td.description.trim()}</div>
-                    )}
-                  </button>
-                  {td.due_at ? (
-                    <span className={`shrink-0 font-mono text-[11.5px] ${td.overdue ? 'font-medium text-tone-error' : 'text-muted'}`}>
-                      {dueLabel(td.due_at, td.all_day)}
-                      {td.overdue ? ' · 逾期' : ''}
-                    </span>
-                  ) : (
-                    <span className="shrink-0 text-[11.5px] text-muted-soft">无日期</span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setPromoteTodo(td)}
-                    className="ui-btn h-6 shrink-0 px-2 text-[11.5px] opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-                    title="升级为项目看板任务"
-                  >
-                    <FolderUp className="h-3 w-3" /> 转入看板
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+      {/* Sections other modules add under the board (projects.plan.sections, e.g. 日程's linked personal todos). */}
+      {panel && <SlotPanels slot="projects.plan.sections" payload={panel} />}
 
       {taskDlg && (
         <TaskDialog projectId={projectId} task={taskDlg.task} initial={taskDlg.initial} milestones={milestones} onClose={() => setTaskDlg(null)} onSaved={load} />
       )}
       {msDlg && <MilestoneDialog projectId={projectId} milestone={msDlg.milestone} onClose={() => setMsDlg(null)} onSaved={load} />}
-      {todoDlg && (
-        <TodoDialog
-          todo={todoDlg}
-          lists={todoLists}
-          onClose={() => setTodoDlg(null)}
-          onSaved={load}
-          onPromote={(td) => setPromoteTodo(td)}
-        />
-      )}
-      {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={load} />}
       {decomposeOpen && (
         <AIDecomposeDialog
           projectId={projectId}

@@ -7,7 +7,7 @@ import { copyText, COPY_FAILED } from './runtime'
 import { Dialog } from './runtime'
 import { Segmented } from './runtime'
 import { streamSSE } from './runtime'
-import { notesApi } from '@workbench-modules/notes/api'
+import { notesLink } from './notesLink'
 import { projectAiApi, type HubProject } from './api'
 
 export function ProjectSummaryDialog({
@@ -61,7 +61,7 @@ export function ProjectSummaryDialog({
     if (!project.note_id || !text.trim()) return
     setSaving(true)
     try {
-      await notesApi.append(project.note_id, `\n\n${text.trim()}\n`)
+      await notesLink.append(project.note_id, `\n\n${text.trim()}\n`)
       notify('已追加到项目主笔记', {
         actionLabel: '打开笔记',
         onClick: () => openLink({ module: 'notes', tab: project.note_id }),
@@ -78,10 +78,10 @@ export function ProjectSummaryDialog({
     setSaving(true)
     try {
       const today = new Date().toISOString().slice(0, 10)
-      const created = await notesApi.create({
+      const created = await notesLink.create({
         title: `${project.name} · 进展摘要 (${today})`,
         parent_id: project.note_id || undefined,
-        content: text.trim(),
+        markdown: text.trim(),
       })
       notify(project.note_id ? '已保存为项目子笔记' : '已保存为新笔记', {
         actionLabel: '打开笔记',

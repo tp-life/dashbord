@@ -31,7 +31,6 @@ import { BlockPlaceholder, ContributedBlock, placeholderText } from './blockView
 import type { NotesPagePayload } from './contract'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
-const CalendarCard = lazy(() => import('./rich').then((m) => ({ default: m.CalendarCard })))
 
 type Mode = 'edit' | 'source' | 'preview'
 type SaveState = 'saved' | 'pending' | 'saving' | 'error'
@@ -100,7 +99,6 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
       | { kind: 'unowned'; raw: [string, string][] }
       | { kind: 'audio'; attrs: AudioBlockAttrs }
       | { kind: 'file'; attrs: FileBlockAttrs }
-      | { kind: 'calendar'; view: 'week' | 'month' | 'upcoming' }
       | { kind: 'diagram'; attrs: { diagramId: string; title: string; height: number } }
     )[] = []
     let last = 0
@@ -124,12 +122,6 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
       const file = parseFileAttrsString(attrs)
       if (file) {
         out.push({ kind: 'file', attrs: file })
-        last = m.index + m[0].length
-        continue
-      }
-      const cal = /\bdata-calendar="(week|month|upcoming)"/.exec(attrs)
-      if (cal) {
-        out.push({ kind: 'calendar', view: cal[1] as 'week' | 'month' | 'upcoming' })
         last = m.index + m[0].length
         continue
       }
@@ -172,12 +164,6 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
           <AudioBlockCard key={i} {...p.attrs} />
         ) : p.kind === 'file' ? (
           <FileBlockCard key={i} {...p.attrs} />
-        ) : p.kind === 'calendar' ? (
-          <div key={i} className="note-cal-block">
-            <Suspense fallback={<div className="ui-skeleton h-20" />}>
-              <CalendarCard view={p.view} noteId={noteId} />
-            </Suspense>
-          </div>
         ) : p.kind === 'plugin' ? (
           <SnapshotCard key={i} target={p.target} refId={p.ref} snapshot={decodeSnapshot(p.snapshot)} />
         ) : p.kind === 'slot' ? (

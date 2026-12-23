@@ -3,10 +3,9 @@ import { ArrowUpRight, GitCommitHorizontal, Loader2, Trash2 } from 'lucide-react
 import { useShell } from './runtime'
 import { Dialog, Field } from './runtime'
 import { fromInputs, toDateInput, toTimeInput } from '@workbench/ui/datetime'
-import { NO_REMINDER } from '@workbench-modules/schedule/api'
-import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from '@workbench-modules/schedule/EventDialog'
-import { useScheduleSettings } from '@workbench-modules/schedule/settings'
+import { useReminderOptions } from './reminders'
 import {
+  NO_REMINDER,
   planApi,
   PRIORITY_LABEL,
   relTime,
@@ -40,9 +39,9 @@ function dueToIso(f: DueForm): [string | null, boolean] | string {
 }
 
 function DueFields({ value, onChange }: { value: DueForm; onChange: (v: DueForm) => void }) {
-  useScheduleSettings() // the reminder labels show its time
+  const reminders = useReminderOptions()
   const allDay = !value.time
-  const opts = allDay ? REMIND_ALLDAY : REMIND_TIMED
+  const opts = allDay ? reminders.all_day : reminders.timed
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
       <Field label="截止日期">
@@ -52,10 +51,10 @@ function DueFields({ value, onChange }: { value: DueForm; onChange: (v: DueForm)
         <input type="time" className="ui-input" value={value.time} disabled={!value.date} onChange={(e) => onChange({ ...value, time: e.target.value })} />
       </Field>
       <Field label="提醒">
-        <select className="ui-select" value={opts.includes(value.remind) ? value.remind : NO_REMINDER} disabled={!value.date} onChange={(e) => onChange({ ...value, remind: Number(e.target.value) })}>
-          {opts.map((m) => (
-            <option key={m} value={m}>
-              {remindOption(m, allDay)}
+        <select className="ui-select" value={opts.some((o) => o.minutes === value.remind) ? value.remind : NO_REMINDER} disabled={!value.date} onChange={(e) => onChange({ ...value, remind: Number(e.target.value) })}>
+          {opts.map((o) => (
+            <option key={o.minutes} value={o.minutes}>
+              {o.label}
             </option>
           ))}
         </select>
@@ -245,7 +244,7 @@ export function TaskDialog({
 }
 
 export function MilestoneDialog({ projectId, milestone, onClose, onSaved }: { projectId: string; milestone?: Milestone; onClose: () => void; onSaved: () => void }) {
-  useScheduleSettings() // the reminder labels show its time
+  const reminders = useReminderOptions()
   const { confirm } = useShell()
   const [title, setTitle] = useState(milestone?.title || '')
   const [description, setDescription] = useState(milestone?.description || '')
@@ -315,10 +314,10 @@ export function MilestoneDialog({ projectId, milestone, onClose, onSaved }: { pr
           <input type="date" className="ui-input" value={due.date} onChange={(e) => setDue({ ...due, date: e.target.value })} />
         </Field>
         <Field label="提醒">
-          <select className="ui-select" value={REMIND_ALLDAY.includes(due.remind) ? due.remind : NO_REMINDER} disabled={!due.date} onChange={(e) => setDue({ ...due, remind: Number(e.target.value) })}>
-            {REMIND_ALLDAY.map((m) => (
-              <option key={m} value={m}>
-                {remindOption(m, true)}
+          <select className="ui-select" value={reminders.all_day.some((o) => o.minutes === due.remind) ? due.remind : NO_REMINDER} disabled={!due.date} onChange={(e) => setDue({ ...due, remind: Number(e.target.value) })}>
+            {reminders.all_day.map((o) => (
+              <option key={o.minutes} value={o.minutes}>
+                {o.label}
               </option>
             ))}
           </select>

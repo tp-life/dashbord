@@ -18,7 +18,7 @@ export interface NotesBackendCapabilities {
   'notes.create.v1': { req: CreateNoteReq; res: NoteRef & { content: string } }
   'notes.append.v1': { req: { note_id: string; markdown?: string; html?: string; source_url?: string }; res: NoteRef }
   'notes.append_daily.v1': { req: Record<string, string>; res: { date: string; exists: boolean; note_id?: string; title?: string; folder_title?: string } }
-  'notes.search.v1': { req: { query?: string; parent_id?: string; tag?: string }; res: { notes: (NoteRef & { pinned: boolean; tags?: string[] })[] } }
+  'notes.search.v1': { req: { query?: string; parent_id?: string; tag?: string }; res: { notes: (NoteRef & { pinned: boolean; icon?: string; tags?: string[] })[] } }
 }
 
 export type NotesCapabilityId = keyof NotesFrontendCapabilities | keyof NotesBackendCapabilities
@@ -76,6 +76,8 @@ export interface CreateNoteReq {
   source_url?: string
   overwrite?: boolean
   source?: string
+  /** A new note's icon (an emoji); an overwrite keeps the existing one. */
+  icon?: string
 }
 
 export interface PickAndAppendReq {
