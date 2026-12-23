@@ -1,11 +1,11 @@
 package deployer_test
 
 import (
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/hostkit/model"
 )
 
 func TestBuildDockerRunCmd(t *testing.T) {

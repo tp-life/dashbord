@@ -6,19 +6,19 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
-	"github.com/tp-life/dashbord/modules/deploy/deploytest"
-	"github.com/tp-life/workbench/crypto"
-
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/crypto"
 	"golang.org/x/crypto/ssh"
+
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/deploytest"
+	"dashbord/modules/hostkit/model"
 )
 
 func TestSSHKeysCRUDAndSecretRedaction(t *testing.T) {

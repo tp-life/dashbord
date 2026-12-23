@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
+
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 // HostsAdapter syncs static hosts configuration, init_scripts (custom scripts & pinned quick-command metadata),

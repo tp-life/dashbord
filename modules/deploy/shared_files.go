@@ -7,9 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"io"
 	"net/http"
 	"os"
@@ -19,11 +16,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"dashbord/modules/deploy/deployer"
+	deploystore "dashbord/modules/deploy/store"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	projects "dashbord/modules/projects"
 )
 
 const maxSharedInspectBytes = 2 << 20 // 2 MiB max inline diff/editor payload

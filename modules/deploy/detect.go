@@ -3,12 +3,13 @@ package deploy
 import (
 	"encoding/json"
 	"errors"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"dashbord/modules/hostkit/model"
 )
 
 type DetectedProject struct {

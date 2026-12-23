@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/events"
-	"dashbord/internal/store"
-
 	"github.com/go-chi/chi/v5"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/moduledata"
 	wbstore "github.com/tp-life/workbench/store"
+
+	"dashbord/internal/events"
+	"dashbord/internal/store"
+	modnotes "dashbord/modules/notes"
 )
 
 // These are the plugin host tests that exercise the flagship wiring (schedule, todos, notes,

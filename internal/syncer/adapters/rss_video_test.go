@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"dashbord/internal/store"
-	modrss "github.com/tp-life/dashbord/modules/rss"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modrss "dashbord/modules/rss"
 )
 
 func TestRSSSync_VideoNotesAndDedupe(t *testing.T) {

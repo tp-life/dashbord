@@ -11,10 +11,11 @@ import (
 	"strings"
 	"time"
 
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	wbmodule "github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
+
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 // ErrNotFound is returned when a requested project, milestone, task, or account does not exist.
@@ -237,7 +238,7 @@ func NewStore(wb *wbstore.Store) *Store {
 	return &Store{wb: wb, db: wb.DB()}
 }
 
-func (s *Store) SetHooks(h StoreHooks) { s.hooks = h }
+func (s *Store) SetHooks(h StoreHooks)     { s.hooks = h }
 func (s *Store) Workbench() *wbstore.Store { return s.wb }
 func (s *Store) DB() *sql.DB               { return s.db }
 

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	modcollect "github.com/tp-life/dashbord/modules/collect"
-	modrss "github.com/tp-life/dashbord/modules/rss"
+	modcollect "dashbord/modules/collect"
+	modrss "dashbord/modules/rss"
 )
 
 func TestNormalizeCollectURL(t *testing.T) {

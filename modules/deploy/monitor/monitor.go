@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/deploy/records"
 	"io"
 	"net"
 	"os"
@@ -13,9 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
+	"dashbord/modules/deploy/records"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/hostkit/svcmgr"
 )
 
 // LocalProcessController bridges process_mode="process" on __local__ deployments with the panel's

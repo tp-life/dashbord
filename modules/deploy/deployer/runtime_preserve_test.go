@@ -2,15 +2,15 @@ package deployer
 
 import (
 	"context"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	deploystore "dashbord/modules/deploy/store"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	projects "dashbord/modules/projects"
 )
 
 // fakeRemoteTarget wraps LocalClient with IsLocal()=false so unit tests exercise the exact remote

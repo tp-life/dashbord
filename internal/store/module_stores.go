@@ -10,27 +10,28 @@ import (
 	"strings"
 	"time"
 
-	modassets "github.com/tp-life/dashbord/modules/assets"
-	modbooks "github.com/tp-life/dashbord/modules/books"
-	modcodelab "github.com/tp-life/dashbord/modules/codelab"
-	modcollect "github.com/tp-life/dashbord/modules/collect"
-	deployrecords "github.com/tp-life/dashbord/modules/deploy/records"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	moddevtools "github.com/tp-life/dashbord/modules/devtools"
-	modfrp "github.com/tp-life/dashbord/modules/frp"
-	modgithub "github.com/tp-life/dashbord/modules/github"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	modhot "github.com/tp-life/dashbord/modules/hot"
-	modlocal "github.com/tp-life/dashbord/modules/localsvc"
-	modmarket "github.com/tp-life/dashbord/modules/market"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modpractice "github.com/tp-life/dashbord/modules/practice"
-	modprojects "github.com/tp-life/dashbord/modules/projects"
-	modrss "github.com/tp-life/dashbord/modules/rss"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
-	modwarnings "github.com/tp-life/dashbord/modules/warnings"
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
+
+	modassets "dashbord/modules/assets"
+	modbooks "dashbord/modules/books"
+	modcodelab "dashbord/modules/codelab"
+	modcollect "dashbord/modules/collect"
+	deployrecords "dashbord/modules/deploy/records"
+	deploystore "dashbord/modules/deploy/store"
+	moddevtools "dashbord/modules/devtools"
+	modfrp "dashbord/modules/frp"
+	modgithub "dashbord/modules/github"
+	hostmodel "dashbord/modules/hostkit/model"
+	modhot "dashbord/modules/hot"
+	modlocal "dashbord/modules/localsvc"
+	modmarket "dashbord/modules/market"
+	modnotes "dashbord/modules/notes"
+	modpractice "dashbord/modules/practice"
+	modprojects "dashbord/modules/projects"
+	modrss "dashbord/modules/rss"
+	modschedule "dashbord/modules/schedule"
+	modwarnings "dashbord/modules/warnings"
 )
 
 // Module store factories bound to this flagship SQLite connection, together with the flagship's
@@ -45,15 +46,25 @@ func (s *Store) mustWorkbenchStore(name string) *wbstore.Store {
 	return wb
 }
 
-func (s *Store) AssetsStore() *modassets.Store     { return modassets.NewStore(s.mustWorkbenchStore("AssetsStore")) }
-func (s *Store) CodelabStore() *modcodelab.Store   { return modcodelab.NewStore(s.mustWorkbenchStore("CodelabStore")) }
-func (s *Store) DevtoolsStore() *moddevtools.Store { return moddevtools.NewStore(s.mustWorkbenchStore("DevtoolsStore")) }
-func (s *Store) HotStore() *modhot.Store           { return modhot.NewStore(s.mustWorkbenchStore("HotStore")) }
+func (s *Store) AssetsStore() *modassets.Store {
+	return modassets.NewStore(s.mustWorkbenchStore("AssetsStore"))
+}
+func (s *Store) CodelabStore() *modcodelab.Store {
+	return modcodelab.NewStore(s.mustWorkbenchStore("CodelabStore"))
+}
+func (s *Store) DevtoolsStore() *moddevtools.Store {
+	return moddevtools.NewStore(s.mustWorkbenchStore("DevtoolsStore"))
+}
+func (s *Store) HotStore() *modhot.Store { return modhot.NewStore(s.mustWorkbenchStore("HotStore")) }
 func (s *Store) LocalServicesStore() *modlocal.Store {
 	return modlocal.NewStore(s.mustWorkbenchStore("LocalServicesStore"))
 }
-func (s *Store) PracticeStore() *modpractice.Store { return modpractice.NewStore(s.mustWorkbenchStore("PracticeStore")) }
-func (s *Store) ScheduleStore() *modschedule.Store { return modschedule.NewStore(s.mustWorkbenchStore("ScheduleStore")) }
+func (s *Store) PracticeStore() *modpractice.Store {
+	return modpractice.NewStore(s.mustWorkbenchStore("PracticeStore"))
+}
+func (s *Store) ScheduleStore() *modschedule.Store {
+	return modschedule.NewStore(s.mustWorkbenchStore("ScheduleStore"))
+}
 
 func (s *Store) BooksStore() *modbooks.Store {
 	bs := modbooks.NewStore(s.mustWorkbenchStore("BooksStore"))
@@ -530,33 +541,33 @@ func (b flagshipGitAccountBridge) DeleteGitAccount(id string) error {
 type flagshipDeploymentSyncBridge struct{ st *Store }
 
 type deploymentSyncPayload struct {
-	ProjectID          string                     `json:"project_id"`
-	HostID             string                     `json:"host_id"`
-	InstanceName       string                     `json:"instance_name"`
-	RemoteDir          string                     `json:"remote_dir"`
-	ProcessMode        string                     `json:"process_mode"`
-	ServiceName        string                     `json:"service_name"`
-	ExecStart          string                     `json:"exec_start"`
-	RunUser            string                     `json:"run_user"`
-	AutoStart          bool                       `json:"auto_start"`
-	SharedDirs         []string                   `json:"shared_dirs"`
+	ProjectID          string                       `json:"project_id"`
+	HostID             string                       `json:"host_id"`
+	InstanceName       string                       `json:"instance_name"`
+	RemoteDir          string                       `json:"remote_dir"`
+	ProcessMode        string                       `json:"process_mode"`
+	ServiceName        string                       `json:"service_name"`
+	ExecStart          string                       `json:"exec_start"`
+	RunUser            string                       `json:"run_user"`
+	AutoStart          bool                         `json:"auto_start"`
+	SharedDirs         []string                     `json:"shared_dirs"`
 	SharedPaths        []modprojects.SharedPathRule `json:"shared_paths,omitempty"`
-	DockerConfig       modprojects.DockerConfig   `json:"docker_config"`
-	LegacyCheckCmd     string                     `json:"legacy_check_cmd"`
-	LegacyStartCmd     string                     `json:"legacy_start_cmd"`
-	LegacyStopCmd      string                     `json:"legacy_stop_cmd"`
-	LegacyLogPath      string                     `json:"legacy_log_path"`
-	HealthCheckType    string                     `json:"health_check_type"`
-	HealthCheckTarget  string                     `json:"health_check_target"`
-	HealthCheckTimeout int                        `json:"health_check_timeout"`
-	CaddyEnabled       bool                       `json:"caddy_enabled"`
-	CaddyConfig        hostmodel.CaddyConfig      `json:"caddy_config"`
-	CurrentRelease     string                     `json:"current_release"`
-	LastDeployedAt     *time.Time                 `json:"last_deployed_at,omitempty"`
-	EnvVars            []modprojects.EnvVar       `json:"env_vars,omitempty"`
-	ConfigFiles        []hostmodel.ConfigFile     `json:"config_files,omitempty"`
-	HasSecrets         bool                       `json:"has_secrets,omitempty"`
-	CreatedAt          time.Time                  `json:"created_at"`
+	DockerConfig       modprojects.DockerConfig     `json:"docker_config"`
+	LegacyCheckCmd     string                       `json:"legacy_check_cmd"`
+	LegacyStartCmd     string                       `json:"legacy_start_cmd"`
+	LegacyStopCmd      string                       `json:"legacy_stop_cmd"`
+	LegacyLogPath      string                       `json:"legacy_log_path"`
+	HealthCheckType    string                       `json:"health_check_type"`
+	HealthCheckTarget  string                       `json:"health_check_target"`
+	HealthCheckTimeout int                          `json:"health_check_timeout"`
+	CaddyEnabled       bool                         `json:"caddy_enabled"`
+	CaddyConfig        hostmodel.CaddyConfig        `json:"caddy_config"`
+	CurrentRelease     string                       `json:"current_release"`
+	LastDeployedAt     *time.Time                   `json:"last_deployed_at,omitempty"`
+	EnvVars            []modprojects.EnvVar         `json:"env_vars,omitempty"`
+	ConfigFiles        []hostmodel.ConfigFile       `json:"config_files,omitempty"`
+	HasSecrets         bool                         `json:"has_secrets,omitempty"`
+	CreatedAt          time.Time                    `json:"created_at"`
 }
 
 func toDeploymentSyncPayload(r deploystore.DeploymentSyncRow, includeCreds bool) deploymentSyncPayload {

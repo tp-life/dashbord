@@ -5,19 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/hostkit/cloudflare"
-	"github.com/tp-life/dashbord/modules/hostkit/headscale"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/events"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/hostkit/cloudflare"
+	"dashbord/modules/hostkit/headscale"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 type headscaleInstallRequest struct {

@@ -1,7 +1,7 @@
 package store
 
 import (
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 // GetHostActionsSettings returns prefs along with current connector enabled states and effective visibility.

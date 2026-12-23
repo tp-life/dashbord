@@ -2,9 +2,10 @@ package monitor
 
 import (
 	"errors"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"strings"
 	"testing"
+
+	"dashbord/modules/hostkit/model"
 )
 
 func TestSudoFailureNotice(t *testing.T) {

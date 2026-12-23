@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"dashbord/internal/store"
-	modrss "github.com/tp-life/dashbord/modules/rss"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modrss "dashbord/modules/rss"
 )
 
 // Subtitle display preferences travel with the rss settings; subtitle and translation caches stay

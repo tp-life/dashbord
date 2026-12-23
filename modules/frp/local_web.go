@@ -20,9 +20,9 @@ import (
 
 	psnet "github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
-
-	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
 	"github.com/tp-life/workbench/httpx"
+
+	frpkit "dashbord/modules/hostkit/frp"
 )
 
 // The web services running on this machine, offered by 「暴露本地 Web」. The list is runtime state:

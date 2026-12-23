@@ -6,9 +6,10 @@ import (
 	"testing"
 
 	"github.com/tp-life/workbench/crypto"
+
 	"dashbord/internal/store"
-	modlocal "github.com/tp-life/dashbord/modules/localsvc"
-	modprojects "github.com/tp-life/dashbord/modules/projects"
+	modlocal "dashbord/modules/localsvc"
+	modprojects "dashbord/modules/projects"
 )
 
 func openTestStore(t *testing.T) *store.Store {

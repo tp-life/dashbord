@@ -4,17 +4,18 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
-	"github.com/tp-life/dashbord/modules/deploy/deploytest"
 	"github.com/tp-life/workbench/crypto"
+
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/deploytest"
+	"dashbord/modules/hostkit/model"
+	projects "dashbord/modules/projects"
 )
 
 func TestPackCrossFolderMappingsAndDeltaTarball(t *testing.T) {

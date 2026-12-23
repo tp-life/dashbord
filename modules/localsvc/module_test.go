@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/tp-life/dashbord/modules/localsvc"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
+
+	"dashbord/modules/localsvc"
 )
 
 type harness struct {

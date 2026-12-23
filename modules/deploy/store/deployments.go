@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/tp-life/dashbord/modules/hostkit/sealjson"
+	"dashbord/modules/hostkit/sealjson"
 )
 
 func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {

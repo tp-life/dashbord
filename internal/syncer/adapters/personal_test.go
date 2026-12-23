@@ -10,17 +10,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/workbench/crypto"
-	"dashbord/internal/store"
-	modmarket "github.com/tp-life/dashbord/modules/market"
-	modrss "github.com/tp-life/dashbord/modules/rss"
-	"dashbord/internal/syncer"
-	wbsyncer "github.com/tp-life/workbench/syncer"
-	"github.com/tp-life/dashbord/modules/notes"
-	wbevents "github.com/tp-life/workbench/events"
-
 	"github.com/go-chi/chi/v5"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
+	"github.com/tp-life/workbench/crypto"
+	wbevents "github.com/tp-life/workbench/events"
+	wbsyncer "github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+	modmarket "dashbord/modules/market"
+	"dashbord/modules/notes"
+	modrss "dashbord/modules/rss"
+	modschedule "dashbord/modules/schedule"
 )
 
 func newTestScheduleAdapter(t *testing.T, st *store.Store) *modschedule.SyncAdapter {

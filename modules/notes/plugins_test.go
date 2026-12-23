@@ -57,10 +57,11 @@ func TestPluginCardRenderingIsSafe(t *testing.T) {
 func TestPublishPluginReferences(t *testing.T) {
 	wb, _ := openTestNotesStore(t)
 	files := map[string]string{}
+	var filesMu sync.Mutex // one lock for the shared map: publish dials one writer per target, concurrently
 	m := New(wb, t.TempDir())
 	m.HostLookup = func(id string) (string, error) { return "web", nil }
 	m.HostDial = func(ctx context.Context, _ string) (RemoteWriter, error) {
-		return pluginFakeWriter{mu: &sync.Mutex{}, files: files}, nil
+		return pluginFakeWriter{mu: &filesMu, files: files}, nil
 	}
 	st := m.st
 	enc := snap(map[string]any{"card": map[string]any{

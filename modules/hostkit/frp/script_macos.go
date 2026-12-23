@@ -5,7 +5,7 @@ import (
 	"html"
 	"strings"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/model"
 )
 
 // macOS remote layout: the same binary and config paths as on Linux (/usr/local/bin, /etc/frp,

@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/sealjson"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
+
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sealjson"
 )
 
 // SyncModFrp is the sync module ID of frp servers (internal/store/sync.go registers the toggle).

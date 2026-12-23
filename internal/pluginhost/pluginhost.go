@@ -11,16 +11,16 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/events"
-	"dashbord/internal/httpx"
-	"dashbord/internal/store"
-
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	"github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/workbench/extensions"
 	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/module"
 	wbmoduledata "github.com/tp-life/workbench/moduledata"
+
+	"dashbord/internal/events"
+	"dashbord/internal/httpx"
+	"dashbord/internal/store"
+	modnotes "dashbord/modules/notes"
+	"dashbord/modules/schedule"
 )
 
 // Flagship host permissions (registered with the kernel plugin host by Register).

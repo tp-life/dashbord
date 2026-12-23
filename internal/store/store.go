@@ -9,22 +9,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/workbench/apitokens"
-	"github.com/tp-life/workbench/extensions/connectors"
-	"github.com/tp-life/workbench/extensions/plugins"
-	wbstore "github.com/tp-life/workbench/store"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/tp-life/workbench/crypto"
-
 	"github.com/google/uuid"
+	"github.com/tp-life/workbench/apitokens"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/extensions/connectors"
+	"github.com/tp-life/workbench/extensions/plugins"
+	wbstore "github.com/tp-life/workbench/store"
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
+
+	deploystore "dashbord/modules/deploy/store"
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 // ErrNotFound is shared with the host-domain module stores (modules/hostkit/model).

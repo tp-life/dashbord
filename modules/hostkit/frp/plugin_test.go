@@ -10,7 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/model"
 )
 
 func samplePlugins() []Proxy {

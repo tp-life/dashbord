@@ -4,19 +4,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/deploy/records"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/hostkit/frp"
-	"github.com/tp-life/dashbord/modules/hostkit/proxynode"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
-
 	"github.com/go-chi/chi/v5"
+
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/deploy/records"
+	"dashbord/modules/hostkit/frp"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/proxynode"
+	"dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/hostkit/svcmgr"
 )
 
 // ComponentItem enriches ComponentStatus with display metadata and host compatibility.

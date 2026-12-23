@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/ssh"
+
+	"dashbord/modules/hostkit/sshkit"
 )
 
 type OpsPort struct {

@@ -1,6 +1,6 @@
 package localsvc
 
-import hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+import hostmodel "dashbord/modules/hostkit/model"
 
 // Host-domain types shared with the deploy module (modules/hostkit/model).
 type (

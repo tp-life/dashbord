@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	moddevtools "github.com/tp-life/dashbord/modules/devtools"
-	modgithub "github.com/tp-life/dashbord/modules/github"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	moddevtools "dashbord/modules/devtools"
+	modgithub "dashbord/modules/github"
 )
 
 func TestGitHubSync(t *testing.T) {

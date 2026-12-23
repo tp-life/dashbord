@@ -14,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"github.com/go-chi/chi/v5"
+
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 	"dashbord/internal/store"
-
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/hostkit/cmdkit"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 func (t *Integration) Mount(r chi.Router) {

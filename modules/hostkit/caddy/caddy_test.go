@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/caddy"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/caddy"
+	"dashbord/modules/hostkit/model"
 )
 
 func TestRenderSnippetSPAAndProxy(t *testing.T) {

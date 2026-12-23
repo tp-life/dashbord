@@ -3,14 +3,14 @@ package deploy
 import (
 	"encoding/json"
 	"errors"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net"
 	"net/http"
 	"strings"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cloudflare"
-
 	"github.com/go-chi/chi/v5"
+
+	"dashbord/modules/hostkit/cloudflare"
+	"dashbord/modules/hostkit/model"
 )
 
 func (s *Server) newCFClient(overrideToken string) (*cloudflare.Client, error) {

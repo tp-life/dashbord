@@ -5,19 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/hostkit/proxynode"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/events"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/proxynode"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 type proxyNodeRequest struct {

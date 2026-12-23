@@ -16,18 +16,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/module"
+
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
-	ai "github.com/tp-life/workbench/ai"
-
-	"github.com/go-chi/chi/v5"
-	modhot "github.com/tp-life/dashbord/modules/hot"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modpractice "github.com/tp-life/dashbord/modules/practice"
-	modrss "github.com/tp-life/dashbord/modules/rss"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
-	modwarnings "github.com/tp-life/dashbord/modules/warnings"
-	"github.com/tp-life/workbench/module"
+	modhot "dashbord/modules/hot"
+	modnotes "dashbord/modules/notes"
+	modpractice "dashbord/modules/practice"
+	modrss "dashbord/modules/rss"
+	modschedule "dashbord/modules/schedule"
+	modwarnings "dashbord/modules/warnings"
 )
 
 // BlockID is the home block this module contributes (must match web/src/workbench/HomeModule.tsx).

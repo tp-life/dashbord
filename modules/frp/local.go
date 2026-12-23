@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
-	"github.com/tp-life/dashbord/modules/localsvc"
+	"dashbord/modules/hostkit/cmdkit"
+	frpkit "dashbord/modules/hostkit/frp"
+	"dashbord/modules/localsvc"
 )
 
 // The local frpc runs as a user-level service: no root needed (plan B — a separate process,

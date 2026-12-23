@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	modhot "github.com/tp-life/dashbord/modules/hot"
+	modhot "dashbord/modules/hot"
 )
 
 func TestHotKeywordMatch(t *testing.T) {

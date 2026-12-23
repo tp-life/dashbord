@@ -18,11 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/hostkit/cmdkit"
+	frpkit "dashbord/modules/hostkit/frp"
 )
 
 // An frpc the user already runs on this machine: detect it, import its config (tunnels become

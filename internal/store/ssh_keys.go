@@ -4,12 +4,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
+
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 // SSH key vault types live in modules/hostkit/model (hosts reference vault keys).

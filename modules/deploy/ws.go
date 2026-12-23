@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/wsx"
 	"io"
 	"net/http"
 	"strconv"
@@ -14,15 +12,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
-	"github.com/tp-life/workbench/events"
-
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/tp-life/workbench/events"
+
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/hostkit/svcmgr"
+	"dashbord/modules/hostkit/wsx"
 )
 
 var wsUpgrader = &wsx.WSUpgrader

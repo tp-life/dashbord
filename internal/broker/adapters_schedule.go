@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
+	modschedule "dashbord/modules/schedule"
 )
 
 type (

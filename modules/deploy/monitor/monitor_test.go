@@ -1,10 +1,11 @@
 package monitor
 
 import (
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"dashbord/modules/hostkit/model"
 )
 
 func TestParseKV(t *testing.T) {

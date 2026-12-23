@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	modrss "github.com/tp-life/dashbord/modules/rss"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modrss "dashbord/modules/rss"
 )
 
 // Article highlights and subscription rules across two devices.

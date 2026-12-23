@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"dashbord/internal/store"
-	modrss "github.com/tp-life/dashbord/modules/rss"
+	modrss "dashbord/modules/rss"
 )
 
 func readingArticle(t *testing.T, st *store.Store, feedURL, guid string, age time.Duration) (*modrss.RSSFeed, modrss.RSSArticle) {

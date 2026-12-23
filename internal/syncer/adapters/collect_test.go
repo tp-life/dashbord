@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	modcollect "github.com/tp-life/dashbord/modules/collect"
-	modrss "github.com/tp-life/dashbord/modules/rss"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modcollect "dashbord/modules/collect"
+	modrss "dashbord/modules/rss"
 )
 
 func newCollectPair(t *testing.T) (*testDevice, *testDevice, *syncer.MemoryBackend) {

@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	"dashbord/internal/connector"
-
 	"github.com/go-chi/chi/v5"
+
+	"dashbord/internal/connector"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 type fakeRunner struct {

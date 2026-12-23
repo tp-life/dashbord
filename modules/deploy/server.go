@@ -5,10 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/deploy/records"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"io"
 	"net/http"
 	"os"
@@ -16,15 +12,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/deploy/tasks"
-	"github.com/tp-life/dashbord/modules/hostkit/caddy"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/deploy/records"
+	deploystore "dashbord/modules/deploy/store"
+	"dashbord/modules/deploy/tasks"
+	"dashbord/modules/hostkit/caddy"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	projects "dashbord/modules/projects"
 )
 
 type Server struct {

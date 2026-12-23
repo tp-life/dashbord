@@ -8,10 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tp-life/workbench/module"
+
 	"dashbord/internal/store"
 	"dashbord/internal/weekly"
-	"github.com/tp-life/dashbord/modules/notes"
-	"github.com/tp-life/workbench/module"
+	"dashbord/modules/notes"
 )
 
 type failingReporter struct {

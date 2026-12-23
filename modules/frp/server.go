@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
-	"github.com/go-chi/chi/v5"
+	frpkit "dashbord/modules/hostkit/frp"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 func (m *Module) mountServers(r chi.Router) {

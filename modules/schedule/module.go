@@ -1,5 +1,5 @@
 // Package schedule implements the standalone, directly reusable "日程与待办" Workbench module
-// (`github.com/tp-life/dashbord/modules/schedule`).
+// (`dashbord/modules/schedule`).
 //
 // It depends strictly on the pure Workbench Host Kernel (`pkg/workbench`) with zero imports from
 // any legacy monolith (`dashbord/internal/*`), managing its own `schedule_*` SQLite tables via
@@ -89,18 +89,18 @@ type NoteLockPayload struct {
 
 // Module is the standalone Schedule, GTD Todo, Goal & Daily Focus Planner module.
 type Module struct {
-	st             *scheduleStore
-	wb             *wbstore.Store
-	Events         *events.Bus
-	Broker         *broker.Broker
-	Loc            *time.Location
-	External       ExternalSource
-	AI             PlannerLLM
-	Practice       PracticeSource
+	st              *scheduleStore
+	wb              *wbstore.Store
+	Events          *events.Bus
+	Broker          *broker.Broker
+	Loc             *time.Location
+	External        ExternalSource
+	AI              PlannerLLM
+	Practice        PracticeSource
 	NoteDecryptor   func(noteID string, lock *NoteLockPayload, password string) (string, error)
 	ExcludedNotesFn func() (map[string]bool, error)
 	FeatureEnabled  func(moduleID string) bool
-	now            func() time.Time
+	now             func() time.Time
 
 	mu             sync.Mutex
 	lastCheck      time.Time

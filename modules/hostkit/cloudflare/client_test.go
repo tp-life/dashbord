@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cloudflare"
+	"dashbord/modules/hostkit/cloudflare"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

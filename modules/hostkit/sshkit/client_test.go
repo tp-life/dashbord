@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-
 	"golang.org/x/crypto/ssh"
+
+	"dashbord/modules/hostkit/model"
 )
 
 func newTestSSHServerConfig(t *testing.T, expectedUser, expectedPass string) *ssh.ServerConfig {

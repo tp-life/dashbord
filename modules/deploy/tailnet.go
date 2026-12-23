@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,10 +17,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-
 	"github.com/go-chi/chi/v5"
+
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 // TailnetKeyFunc creates a single-use pre-auth key for a Headscale user ("" = the saved user).

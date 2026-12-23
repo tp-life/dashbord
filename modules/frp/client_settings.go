@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
-	"github.com/go-chi/chi/v5"
+	frpkit "dashbord/modules/hostkit/frp"
 )
 
 func (m *Module) mountClientSettings(r chi.Router) {

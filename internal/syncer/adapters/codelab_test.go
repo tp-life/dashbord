@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"dashbord/internal/store"
-	modcodelab "github.com/tp-life/dashbord/modules/codelab"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modcodelab "dashbord/modules/codelab"
 )
 
 func newCodelabDevice(t *testing.T, id string, be syncer.Backend) *testDevice {

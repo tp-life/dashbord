@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/tp-life/dashbord/modules/hostkit/sealjson"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
+
+	"dashbord/modules/hostkit/sealjson"
 )
 
 // ErrNotFound is returned when a requested local service does not exist.

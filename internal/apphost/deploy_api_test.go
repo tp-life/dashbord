@@ -3,8 +3,6 @@ package apphost_test
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/apphost"
 	"github.com/tp-life/workbench/crypto"
+
+	"dashbord/internal/apphost"
 	"dashbord/internal/store"
-	"github.com/tp-life/dashbord/modules/deploy"
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy"
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/hostkit/model"
+	projects "dashbord/modules/projects"
 )
 
 func TestAPIWorkflowAndSecretRedaction(t *testing.T) {

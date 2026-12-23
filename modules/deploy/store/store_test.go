@@ -6,9 +6,10 @@ import (
 	"testing"
 	"time"
 
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
+
+	projects "dashbord/modules/projects"
 )
 
 type fixture struct {

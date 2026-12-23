@@ -17,12 +17,12 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/go-chi/chi/v5"
-
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
-	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
-	"github.com/tp-life/dashbord/modules/localsvc"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
+
+	"dashbord/modules/hostkit/cmdkit"
+	frpkit "dashbord/modules/hostkit/frp"
+	"dashbord/modules/localsvc"
 )
 
 func openStore(t *testing.T) *Store {

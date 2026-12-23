@@ -3,7 +3,7 @@ package deploy
 import (
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/dashbordserver"
+	"dashbord/modules/hostkit/dashbordserver"
 )
 
 func TestDashbordServerRequestValidate(t *testing.T) {

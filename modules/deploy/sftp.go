@@ -15,10 +15,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-
 	"github.com/go-chi/chi/v5"
 	"github.com/pkg/sftp"
+
+	"dashbord/modules/hostkit/sshkit"
 )
 
 const (

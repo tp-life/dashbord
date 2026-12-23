@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"dashbord/modules/hostkit/model"
 )
 
 type Client struct {

@@ -5,9 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/store"
-	modrss "github.com/tp-life/dashbord/modules/rss"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modrss "dashbord/modules/rss"
 )
 
 func pushOne(t *testing.T, st *store.Store, feedID, guid, title, content string) modrss.PushResult {

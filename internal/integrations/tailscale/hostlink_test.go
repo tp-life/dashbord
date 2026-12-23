@@ -3,7 +3,7 @@ package tailscale
 import (
 	"testing"
 
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 func TestLinkHosts(t *testing.T) {

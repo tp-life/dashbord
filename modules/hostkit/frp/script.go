@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
+	"dashbord/modules/hostkit/svcmgr"
 )
 
 // Remote install layout (Linux / systemd).

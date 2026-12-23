@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/model"
 )
 
 // HostActionsPrefsKey is the app_settings key of the host quick-action preferences (extension

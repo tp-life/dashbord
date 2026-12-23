@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-
 	"golang.org/x/crypto/ssh"
+
+	"dashbord/modules/hostkit/model"
 )
 
 // fakeSudo mimics `sudo -S -p ” ...` / `sudo -n ...`: with -S it reads exactly one line from stdin

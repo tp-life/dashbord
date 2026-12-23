@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // JoinInfo is what the deploy module needs to join a host to this tailnet.

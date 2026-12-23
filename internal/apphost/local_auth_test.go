@@ -8,8 +8,7 @@ import (
 	"testing"
 
 	"dashbord/internal/apphost"
-
-	"github.com/tp-life/dashbord/modules/localsvc"
+	"dashbord/modules/localsvc"
 )
 
 // TestLocalRoutesRequirePanelAuth: once a panel password is set, the 本机服务 routes (which can run

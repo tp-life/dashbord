@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	modnotes "github.com/tp-life/dashbord/modules/notes"
+	modnotes "dashbord/modules/notes"
 )
 
 // MigrateNotesTablesV26 atomically migrates pre-v26 monolithic notes tables (`notes`,

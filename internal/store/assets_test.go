@@ -3,7 +3,7 @@ package store_test
 import (
 	"testing"
 
-	modassets "github.com/tp-life/dashbord/modules/assets"
+	modassets "dashbord/modules/assets"
 )
 
 func TestAssetsStoreCRUDAndFilters(t *testing.T) {

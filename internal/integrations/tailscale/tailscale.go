@@ -21,10 +21,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // ID is the integration identifier and route prefix (/api/x/tailscale).

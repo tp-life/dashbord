@@ -8,23 +8,23 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tp-life/workbench/syncer"
+	"golang.org/x/crypto/ssh"
+
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer/adapters"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	modmarket "github.com/tp-life/dashbord/modules/market"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
-	"github.com/tp-life/workbench/syncer"
-
-	"golang.org/x/crypto/ssh"
+	deploystore "dashbord/modules/deploy/store"
+	hostmodel "dashbord/modules/hostkit/model"
+	modmarket "dashbord/modules/market"
+	modnotes "dashbord/modules/notes"
+	modschedule "dashbord/modules/schedule"
 )
 
 func generateTestEd25519PEM(t *testing.T) string {

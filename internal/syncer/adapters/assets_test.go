@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"dashbord/internal/store"
-	modassets "github.com/tp-life/dashbord/modules/assets"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modassets "dashbord/modules/assets"
 )
 
 func newAssetsPair(t *testing.T, syncCreds bool) (*testDevice, *testDevice, *syncer.MemoryBackend) {

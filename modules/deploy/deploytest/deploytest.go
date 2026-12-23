@@ -14,16 +14,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/ssh"
-
-	"github.com/tp-life/dashbord/modules/deploy/records"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	modfrp "github.com/tp-life/dashbord/modules/frp"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/localsvc"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
+	"golang.org/x/crypto/ssh"
+
+	"dashbord/modules/deploy/records"
+	deploystore "dashbord/modules/deploy/store"
+	modfrp "dashbord/modules/frp"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/localsvc"
+	projects "dashbord/modules/projects"
 )
 
 // Embedded store names (the three packages all call their store Store).

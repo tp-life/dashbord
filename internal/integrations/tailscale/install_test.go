@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // installRunner fakes a machine where the daemon starts answering once `up` is set.

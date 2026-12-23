@@ -5,9 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"io"
 	"net"
 	"net/http"
@@ -18,14 +15,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy"
-	"github.com/tp-life/dashbord/modules/deploy/deployer"
-	"github.com/tp-life/dashbord/modules/deploy/deploytest"
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/localsvc"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/crypto"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/deploy"
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/deploytest"
+	"dashbord/modules/deploy/monitor"
+	deploystore "dashbord/modules/deploy/store"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/localsvc"
+	projects "dashbord/modules/projects"
 )
 
 func openTestStore(t *testing.T) *deploytest.Records {

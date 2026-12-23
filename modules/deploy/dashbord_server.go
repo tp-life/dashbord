@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"net/http"
 	"os"
 	"runtime"
@@ -13,12 +12,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tp-life/dashbord/modules/hostkit/caddy"
-	"github.com/tp-life/dashbord/modules/hostkit/dashbordserver"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"dashbord/modules/hostkit/caddy"
+	"dashbord/modules/hostkit/dashbordserver"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 // 部署 Dashbord 服务器: installs Dashbord itself on a Linux host in the server profile behind Caddy

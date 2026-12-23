@@ -1,6 +1,6 @@
 package deploystore
 
-import "github.com/tp-life/dashbord/modules/hostkit/model"
+import "dashbord/modules/hostkit/model"
 
 // EffectiveSharedPaths merges project-level default SharedPaths, legacy Deployment.SharedDirs, and
 // instance-level Deployment.SharedPaths (instance overrides project on matching path).

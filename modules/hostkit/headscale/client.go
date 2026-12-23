@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // Channel describes which transport a ControlClient is using.

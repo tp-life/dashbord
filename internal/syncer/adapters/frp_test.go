@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {

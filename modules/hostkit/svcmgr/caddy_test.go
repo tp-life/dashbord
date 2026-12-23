@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/model"
 )
 
 func TestCaddyScriptsParseCleanly(t *testing.T) {

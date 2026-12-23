@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/deploy"
+	"dashbord/modules/deploy"
 )
 
 func TestDetectLocalProject(t *testing.T) {

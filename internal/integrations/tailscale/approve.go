@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"dashbord/internal/connector"
 	"dashbord/internal/httpx"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 type approveInput struct {

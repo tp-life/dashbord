@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	modmarket "github.com/tp-life/dashbord/modules/market"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
+	modmarket "dashbord/modules/market"
+	modnotes "dashbord/modules/notes"
 )
 
 func TestMarketWatchlist(t *testing.T) {

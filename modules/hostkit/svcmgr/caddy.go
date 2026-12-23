@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 // ---------- Caddy (host-wide daemon) ----------

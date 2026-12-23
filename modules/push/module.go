@@ -17,13 +17,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/push/webpush"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/push/webpush"
 )
 
 // EventTypeScheduleReminder is the schedule module's reminder event (modules/schedule).

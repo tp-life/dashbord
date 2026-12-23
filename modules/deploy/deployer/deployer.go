@@ -12,9 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/deploy/records"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"io"
 	"net"
 	"net/http"
@@ -28,13 +25,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/hostkit/caddy"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
-
 	"github.com/google/uuid"
+
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/deploy/records"
+	deploystore "dashbord/modules/deploy/store"
+	"dashbord/modules/hostkit/caddy"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/hostkit/svcmgr"
+	projects "dashbord/modules/projects"
 )
 
 type Engine struct {

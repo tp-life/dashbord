@@ -3,12 +3,13 @@ package broker
 import (
 	"context"
 	"errors"
-	moddeploy "github.com/tp-life/dashbord/modules/deploy"
 
 	"github.com/tp-life/workbench/module"
-	modmarket "github.com/tp-life/dashbord/modules/market"
-	modprojects "github.com/tp-life/dashbord/modules/projects"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
+
+	moddeploy "dashbord/modules/deploy"
+	modmarket "dashbord/modules/market"
+	modprojects "dashbord/modules/projects"
+	modschedule "dashbord/modules/schedule"
 )
 
 // MarketSnapshotRequest queries a live quote + sparkline snapshot via `market.note_snapshot.v1`.

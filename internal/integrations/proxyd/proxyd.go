@@ -16,11 +16,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"github.com/go-chi/chi/v5"
+
 	"dashbord/internal/connector"
 	"dashbord/internal/httpx"
-
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // ID is the integration identifier and route prefix (/api/x/proxyd).

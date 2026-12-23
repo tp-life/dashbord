@@ -2,14 +2,15 @@ package tasks_test
 
 import (
 	"context"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/deploytest"
-	"github.com/tp-life/dashbord/modules/deploy/tasks"
 	"github.com/tp-life/workbench/crypto"
+
+	"dashbord/modules/deploy/deploytest"
+	"dashbord/modules/deploy/tasks"
+	"dashbord/modules/hostkit/model"
 )
 
 func openTestStore(t *testing.T) (*deploytest.Records, *model.Host) {

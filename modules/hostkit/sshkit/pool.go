@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-
 	"github.com/pkg/sftp"
+
+	"dashbord/modules/hostkit/model"
 )
 
 const defaultSFTPPoolIdleTTL = 90 * time.Second

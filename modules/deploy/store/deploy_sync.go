@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/sealjson"
+	"dashbord/modules/hostkit/sealjson"
 )
 
 // DeploymentSyncRow holds portable deployment configuration and last deployed release metadata.

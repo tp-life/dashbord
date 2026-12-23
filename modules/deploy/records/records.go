@@ -4,8 +4,8 @@
 package records
 
 import (
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
+	"dashbord/modules/hostkit/model"
+	projects "dashbord/modules/projects"
 )
 
 // Records is everything the deploy module, deployer, task managers and monitor read or write.

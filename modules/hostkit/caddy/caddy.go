@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	"github.com/tp-life/dashbord/modules/hostkit/svcmgr"
-
 	"golang.org/x/crypto/bcrypt"
+
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/hostkit/svcmgr"
 )
 
 // RenderSnippet renders a clean, modular Caddyfile block from a Deployment's CaddyConfig.

@@ -14,12 +14,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/tp-life/dashbord/modules/push/webpush"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/events"
 	wbstore "github.com/tp-life/workbench/store"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/push/webpush"
 )
 
 func setup(t *testing.T) (*Module, *Store, http.Handler) {

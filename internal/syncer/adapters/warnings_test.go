@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"dashbord/internal/store"
-	modwarnings "github.com/tp-life/dashbord/modules/warnings"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modwarnings "dashbord/modules/warnings"
 )
 
 func TestWarningsMultiDeviceSync(t *testing.T) {

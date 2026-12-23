@@ -1,15 +1,16 @@
 package adapters_test
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modnotes "dashbord/modules/notes"
+	modschedule "dashbord/modules/schedule"
 )
 
 func TestPlannerSync_ScheduleGoalsDailyPlansAndTodos(t *testing.T) {

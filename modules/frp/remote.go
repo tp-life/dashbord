@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	frpkit "github.com/tp-life/dashbord/modules/hostkit/frp"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	frpkit "dashbord/modules/hostkit/frp"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 // dialHost opens an SSH connection to a managed host.

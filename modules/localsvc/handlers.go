@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/wsx"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/hostkit/wsx"
 )
 
 var (

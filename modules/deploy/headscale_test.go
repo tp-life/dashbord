@@ -2,11 +2,12 @@ package deploy
 
 import (
 	"errors"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"dashbord/modules/hostkit/model"
 )
 
 func TestPickDNSTarget(t *testing.T) {

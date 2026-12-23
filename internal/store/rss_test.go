@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/crypto"
+
 	"dashbord/internal/store"
-	modrss "github.com/tp-life/dashbord/modules/rss"
+	modrss "dashbord/modules/rss"
 )
 
 func TestRSSFeedsAndArticles(t *testing.T) {

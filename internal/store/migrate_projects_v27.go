@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	modprojects "github.com/tp-life/dashbord/modules/projects"
+	modprojects "dashbord/modules/projects"
 )
 
 // MigrateProjectsTablesV27 atomically migrates pre-v27 monolithic projects tables (`projects`,

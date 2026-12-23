@@ -6,9 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
 	"github.com/tp-life/workbench/syncer"
-	"github.com/tp-life/dashbord/modules/notes"
+
+	"dashbord/internal/store"
+	"dashbord/modules/notes"
 )
 
 func TestPreferencesSync_WeeklyReviewRoundtrip(t *testing.T) {

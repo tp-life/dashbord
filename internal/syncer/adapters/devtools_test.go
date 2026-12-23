@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	moddevtools "github.com/tp-life/dashbord/modules/devtools"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	moddevtools "dashbord/modules/devtools"
 )
 
 func newDevtoolsDevice(t *testing.T, id string, be syncer.Backend, includeCreds bool) *testDevice {

@@ -11,9 +11,10 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
+
+	"dashbord/modules/hostkit/model"
 )
 
 // Sync module IDs the deploy records are recorded under.

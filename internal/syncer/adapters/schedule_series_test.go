@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
 	"dashbord/internal/syncer/adapters"
+	modschedule "dashbord/modules/schedule"
 )
 
 func runSync(t *testing.T, devs ...*testDevice) {

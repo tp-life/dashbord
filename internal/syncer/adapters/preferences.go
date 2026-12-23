@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"time"
 
-	"dashbord/internal/store"
-
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
 	workbench "github.com/tp-life/workbench"
 	wbai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	hostmodel "dashbord/modules/hostkit/model"
+	modnotes "dashbord/modules/notes"
+	modschedule "dashbord/modules/schedule"
 )
 
 // NewPreferencesAdapter returns the kernel preferences adapter (github.com/tp-life/workbench/syncer)

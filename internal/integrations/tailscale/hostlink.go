@@ -6,7 +6,7 @@ package tailscale
 import (
 	"strings"
 
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 // linkHosts fills DeployHostID/DeployHostName on the peers (and self) that are managed hosts. A host

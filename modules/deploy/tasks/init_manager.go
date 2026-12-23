@@ -4,18 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/tp-life/dashbord/modules/deploy/records"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/monitor"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	"github.com/google/uuid"
 	"github.com/tp-life/workbench/events"
 
-	"github.com/google/uuid"
+	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/deploy/records"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 const (

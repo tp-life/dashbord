@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modnotes "dashbord/modules/notes"
 )
 
 func assertZeroSecondNotesSync(t *testing.T, devs ...*testDevice) {

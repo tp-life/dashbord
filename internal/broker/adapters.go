@@ -2,16 +2,17 @@ package broker
 
 import (
 	"context"
-	moddeploy "github.com/tp-life/dashbord/modules/deploy"
 	"net/http"
 	"time"
 
 	"github.com/tp-life/workbench/module"
-	modcollect "github.com/tp-life/dashbord/modules/collect"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modwarnings "github.com/tp-life/dashbord/modules/warnings"
+
+	modcollect "dashbord/modules/collect"
+	moddeploy "dashbord/modules/deploy"
+	hostmodel "dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	modnotes "dashbord/modules/notes"
+	modwarnings "dashbord/modules/warnings"
 )
 
 // Common request/response DTOs shared between capability providers and Broker-backed adapters.

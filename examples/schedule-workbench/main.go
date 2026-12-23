@@ -15,11 +15,12 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/tp-life/dashbord/examples/schedule-workbench/webui"
-	"github.com/tp-life/dashbord/modules/schedule"
 	"github.com/tp-life/workbench"
 	"github.com/tp-life/workbench/datadir"
 	"github.com/tp-life/workbench/store"
+
+	"dashbord/examples/schedule-workbench/webui"
+	"dashbord/modules/schedule"
 )
 
 var version = "0.1.0"

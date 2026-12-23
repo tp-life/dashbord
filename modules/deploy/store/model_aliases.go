@@ -1,8 +1,8 @@
 package deploystore
 
 import (
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
+	"dashbord/modules/hostkit/model"
+	projects "dashbord/modules/projects"
 )
 
 // Host-domain data types live in modules/hostkit/model (shared by the host modules).

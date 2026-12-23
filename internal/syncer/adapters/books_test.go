@@ -5,9 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/store"
-	modbooks "github.com/tp-life/dashbord/modules/books"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modbooks "dashbord/modules/books"
 )
 
 func booksSyncAll(t *testing.T, devs ...*testDevice) {

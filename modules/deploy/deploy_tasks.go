@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/tp-life/dashbord/modules/deploy/tasks"
-
 	"github.com/go-chi/chi/v5"
+
+	"dashbord/modules/deploy/tasks"
 )
 
 func (s *Server) handleListDeployTasks(w http.ResponseWriter, r *http.Request) {

@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/practice"
-	"dashbord/internal/store"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	"dashbord/modules/practice"
 )
 
 func newPracticeDevice(t *testing.T, id string, be syncer.Backend) *testDevice {

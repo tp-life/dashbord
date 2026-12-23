@@ -6,16 +6,16 @@ import (
 
 	ai "github.com/tp-life/workbench/ai"
 
-	assetsmod "github.com/tp-life/dashbord/modules/assets"
-	booksmod "github.com/tp-life/dashbord/modules/books"
-	"github.com/tp-life/dashbord/modules/codelab"
-	collectmod "github.com/tp-life/dashbord/modules/collect"
-	"github.com/tp-life/dashbord/modules/hot"
-	"github.com/tp-life/dashbord/modules/market"
-	"github.com/tp-life/dashbord/modules/practice"
-	"github.com/tp-life/dashbord/modules/projects"
-	"github.com/tp-life/dashbord/modules/rss"
-	"github.com/tp-life/dashbord/modules/schedule"
+	assetsmod "dashbord/modules/assets"
+	booksmod "dashbord/modules/books"
+	"dashbord/modules/codelab"
+	collectmod "dashbord/modules/collect"
+	"dashbord/modules/hot"
+	"dashbord/modules/market"
+	"dashbord/modules/practice"
+	"dashbord/modules/projects"
+	"dashbord/modules/rss"
+	"dashbord/modules/schedule"
 )
 
 // Standalone modules declare their own small LLM request/result types so they never import the

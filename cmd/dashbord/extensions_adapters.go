@@ -5,10 +5,10 @@ import (
 	"errors"
 	"io"
 
-	"dashbord/internal/store"
-
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
 	"github.com/tp-life/workbench/extensions/connectors"
+
+	"dashbord/internal/store"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // cmdRunner adapts the flagship command runner (sudo password from 本机服务 · 设置) to the kernel

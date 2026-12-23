@@ -3,11 +3,12 @@ package deploy
 import (
 	"context"
 	"errors"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
+
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 // EnsureCaddyLocalArg is the in-process argument of deploy.ensure_caddy.v1.

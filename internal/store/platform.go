@@ -1,6 +1,6 @@
 package store
 
-import hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
+import hostmodel "dashbord/modules/hostkit/model"
 
 // LocalHost synthesizes a transient Host descriptor representing the machine running this Dashbord
 // process. It is never persisted in the `hosts` table and never emitted to multi-device sync.

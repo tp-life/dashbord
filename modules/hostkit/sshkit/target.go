@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/model"
 )
 
 // Target abstracts command and file execution across remote SSH hosts (*Client) and the local

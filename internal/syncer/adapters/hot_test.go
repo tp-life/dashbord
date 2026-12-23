@@ -4,10 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"dashbord/internal/store"
-	modhot "github.com/tp-life/dashbord/modules/hot"
-	"dashbord/internal/syncer"
 	wbsyncer "github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+	modhot "dashbord/modules/hot"
 )
 
 func TestHotRadarMultiDeviceSync(t *testing.T) {

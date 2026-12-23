@@ -12,8 +12,9 @@ import (
 	"strings"
 	"sync"
 
-	modrss "github.com/tp-life/dashbord/modules/rss"
 	"github.com/tp-life/workbench/apitokens"
+
+	modrss "dashbord/modules/rss"
 )
 
 // APITokenPrefix starts every token so it is recognisable in configs and secret scanners.

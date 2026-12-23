@@ -4,22 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"dashbord/internal/store"
-	"dashbord/internal/syncer/adapters"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	modhot "github.com/tp-life/dashbord/modules/hot"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/syncer"
 
-	"github.com/go-chi/chi/v5"
+	"dashbord/internal/store"
+	"dashbord/internal/syncer/adapters"
+	deploystore "dashbord/modules/deploy/store"
+	hostmodel "dashbord/modules/hostkit/model"
+	modhot "dashbord/modules/hot"
+	modnotes "dashbord/modules/notes"
+	modschedule "dashbord/modules/schedule"
 )
 
 func newFullTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool, includeCreds bool) *testDevice {

@@ -6,9 +6,10 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/crypto"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	modprojects "github.com/tp-life/dashbord/modules/projects"
-	modschedule "github.com/tp-life/dashbord/modules/schedule"
+
+	modnotes "dashbord/modules/notes"
+	modprojects "dashbord/modules/projects"
+	modschedule "dashbord/modules/schedule"
 )
 
 func openTodoTestStore(t *testing.T) *Store {

@@ -7,9 +7,10 @@ import (
 	"testing"
 
 	"github.com/tp-life/workbench/crypto"
+
 	"dashbord/internal/store"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	modprojects "github.com/tp-life/dashbord/modules/projects"
+	hostmodel "dashbord/modules/hostkit/model"
+	modprojects "dashbord/modules/projects"
 )
 
 func TestStoreCRUDAndRebootDetection(t *testing.T) {

@@ -3,13 +3,14 @@ package tasks_test
 import (
 	"context"
 	"errors"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/deploy/tasks"
 	"github.com/tp-life/workbench/events"
+
+	"dashbord/modules/deploy/tasks"
+	"dashbord/modules/hostkit/model"
 )
 
 type recorder struct {

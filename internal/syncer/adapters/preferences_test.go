@@ -3,17 +3,18 @@ package adapters_test
 import (
 	"context"
 	"encoding/json"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tp-life/workbench/syncer"
+
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer/adapters"
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
-	modnotes "github.com/tp-life/dashbord/modules/notes"
-	"github.com/tp-life/workbench/syncer"
+	deploystore "dashbord/modules/deploy/store"
+	hostmodel "dashbord/modules/hostkit/model"
+	modnotes "dashbord/modules/notes"
 )
 
 func newPrefsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {

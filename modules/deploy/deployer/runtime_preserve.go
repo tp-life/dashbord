@@ -7,9 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	deploystore "github.com/tp-life/dashbord/modules/deploy/store"
-	"github.com/tp-life/dashbord/modules/hostkit/model"
-	projects "github.com/tp-life/dashbord/modules/projects"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,7 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/dashbord/modules/hostkit/sshkit"
+	deploystore "dashbord/modules/deploy/store"
+	"dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sshkit"
+	projects "dashbord/modules/projects"
 )
 
 func shortRandomHex() string {

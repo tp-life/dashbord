@@ -1,6 +1,6 @@
 package deploystore
 
-import "github.com/tp-life/dashbord/modules/hostkit/model"
+import "dashbord/modules/hostkit/model"
 
 // macOS init scripts run as root via sudo like the Linux ones, but Homebrew refuses to run as root,
 // so every brew call is dropped back to the SSH login user ($SUDO_USER). Scripts are self-contained

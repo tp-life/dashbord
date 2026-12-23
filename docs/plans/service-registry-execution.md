@@ -1,0 +1,54 @@
+# 服务注册架构升级：执行计划
+
+> 配套设计方案：`docs/plans/service-registry-architecture.md`（§0 为核查结论与决定，文末为实施记录）。
+> 本文件是逐阶段执行清单，每阶段结束更新「进度」并停下汇报。
+
+## 进度
+- [x] Phase 0 内核原语（内核 e9877e4 后端、bd2627c 前端；记录 594f604）
+- [x] Phase 0.5 单一根 go.mod + 包导入隔离门禁（基线 49 项待 Phase 1–3 清零）
+- [ ] Phase 1 notes ↔ rss 端到端标杆
+- [ ] Phase 2A–2D 后端去适配器
+- [ ] Phase 3A–3D 前端声明式区块与槽位
+- [ ] Phase 4 托管型外部连接器
+- [ ] Phase 5 全量回归 + 内核发版（打 tag 前单独确认）
+
+## 与方案文档不一致的现状（需先修正口径）
+- `web/src/shell/notesHost/` 与 16 个 `*Host/` 目录已在壳层收敛 C8 删除；胶水现位于 `web/src/integrations/notes/`（articleRef/collectRef/marketRef/warningRef/pluginRef/editor）与 `web/src/integrations/projects/`（LocalRunCard、ProjectsCapabilityHost），约 1.9k 行。Phase 1/3 的删除目标改为这两个目录。
+- 后端内核 Go 仍钉 `workbench v0.3.0`（前端已 0.4.0）；内核没有 `host` 包，`broker` 只有 Provide/DeclareConsumer/RegisterSlot/ContributeSlot，没有 Available/Invoke/扩展点。
+- 模块私有 `LLMRequest` 实际 10 处（文档写 12）；`main.go` 1484 行、`ai_adapters.go` 222 行、`internal/broker/adapters*.go` 581 行，数字与文档一致。
+- Go 跨业务导入：deploy → frp/localsvc/projects，frp → localsvc（hostkit 保留）。前端跨模块导入 42 处：schedule 24、notes 15、projects 3。
+- Phase 4（托管连接器 + 进程托管）推翻此前「外部连接器不做进程托管」的决定（已确认）。
+
+## 执行顺序（每个阶段单独提交，阶段结束停下来汇报）
+1. 分支：从 `feat/shell-convergence`（未推送）切出 `feat/service-registry`；内核仓另开 `feat/v0.5-registry`，联调用仓外 GOWORK。
+2. Phase 0 内核后端：新增 `host` 包（Context/Registrar）、`module.FeatureBinder`、`broker/invoke.go`（Available/Invoke/InvokeVoid）、`broker/extension.go`（扩展点 + CollectExtensions）、`syncer.MetaProvider`、泛型描述符 `broker.Capability[Req,Res]`；`App.Register` 自动完成注入、收集同步/首页/特性绑定；Manifest 增加事件发布/订阅登记；`moduletest` 提供 fake host；补单测，并把下方「架构补强」的门禁在本阶段全部落地。
+3. Phase 0 内核前端：sdk 增加 `HostUIApi.openModal`、slash/block/selection 槽位类型；shell 增加 useSlotSlashItems/useSlotBlocks/useCapabilityAvailable。
+4. Phase 0.5：删除 19 个 `modules/*/go.mod/go.sum` 和 `release-workbench-modules.sh`，导入路径改为 `dashbord/modules/<x>`，`examples/schedule-workbench` 改 replace；`check-kernel-boundary.mjs` 改为按包导入做门禁（deploy/frp 先进过渡白名单）。
+5. Phase 1 notes ↔ rss：两个模块实现 Registrar、提供 notes.*.v1 能力；rss 改用 Invoke 调用 notes.create.v1；删除 rssNoteSink/rssTokenVerifier/aiNotes/aiRSS；前端声明 4 个 notes 槽位，ArticlePicker 迁入 rss，`NoteTarget`/`BookReader` 去掉对 notesApi 的直接导入。
+6. Phase 2A–2D（后端分 4 批）：AI 直连并删除 ai_adapters.go → schedule 日历扩展点和只读能力 → Blob 通道、push 订阅、清空 internal/broker、main.go 降到 ≤350 行、flagship.go 刷新表改为自声明 → 清零 deploy/frp 跨包导入并锁定门禁。
+7. Phase 3A–3D（前端分 4 批）：markdown/theme/Mermaid/dates/quickParse 下沉到 @workbench/ui → collect/market/warnings/plugin 区块槽位化，删除 integrations/notes → schedule 编辑弹窗改为能力委托 → projects 槽位反转，删除 integrations/projects，前端跨模块导入锁定为「只允许 `import type` 导入 `@workbench-modules/*/contract`」。
+8. Phase 4（已确认，Phase 3 之后）托管连接器 Supervisor；Phase 5 全量回归，内核打 tag 前单独确认。
+
+## 架构补强（已确认，Phase 0 起即为门禁）
+- 契约叶子包：每个提供方都有 `modules/<x>/contract`，只放能力 ID 常量、请求/响应结构体、错误码、`broker.Capability[Req,Res]` 描述符；提供方注册和消费方调用都用同一个描述符。
+- 契约包导入白名单：只能导入标准库和 `workbench/broker`；不能导入 `dashbord/*`，也不能导入其他契约包；共用类型（如 Link）下沉到内核。
+- 业务包只能导入其他模块的 `/contract`（hostkit 例外）；用 go/ast 扫描禁止契约包出现 interface 和非 `Validate()` 的方法。
+- 契约版本：`.v1` 只能新增可选字段，不兼容变更走 V2；每个能力配提供方维护的 JSON 金样测试。
+- 前端契约：每个模块有 `@workbench-modules/<x>/contract`，只导出类型和 ID 常量；lint 只放行 `import type` 导入 contract。
+- 事件登记：Manifest 声明 Emits/Subscribes；拓扑校验门禁拒绝悬空订阅和不合规的事件名。
+- 区块无损保留：模块关闭时，未注册的块要原样保留原始属性；必须测试「关闭模块 → 编辑 → 保存 → 重新开启」后字节一致。
+- 表访问门禁：模块的 SQL 只能访问自己前缀的表（静态扫描）。
+- 本地能力（ProvideWithLocal）传递的 Go 类型只能来自 hostkit 或内核。
+- 运行时加固：模块后台 goroutine 统一包 recover；文档表述改为「源码隔离不变，第三方依赖版本统一」。
+- 同步清单等价：自动收集得到的同步模块元数据（优先级、默认勾选、本机专属、刷新事件）要与旧版 flagship.go 做快照比对，结果一致。
+- 备选（Phase 4 再定）：从契约结构体导出 JSON Schema，供第三方连接器和 TS 生成类型使用。
+
+## 每批的不变量与验收（AGENTS.md）
+- 不改表、entityID、payload；同步适配器自动收集后要与原来字节等价，二次同步 0 字节；flagship.go 原 switch 的刷新事件逐项对照迁移。
+- 首页块 ID、次序、feature 不变：`go test ./cmd/dashbord -run TestFrontend` 必须通过。
+- 门禁：`go vet ./...`、`go test -race ./...`、`make check-kernel-boundary`、`web pnpm run build`，e2e-shell / e2e-plugins 视批次运行。
+
+## 已确认的决定
+- 分支：暂不合并，新分支从 feat/shell-convergence 切出，等整体彻底完善后再合入 main。
+- 版本：内核 Go 直接升到 v0.5.0，与前端版本号对齐（打 tag 前仍单独确认）。
+- Phase 4：做，推翻「不做进程托管」的旧决定，按 Phase 1→4 顺序实施（排在 Phase 3 之后）。

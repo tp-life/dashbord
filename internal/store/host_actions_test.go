@@ -6,8 +6,9 @@ import (
 	"reflect"
 	"testing"
 
-	hostmodel "github.com/tp-life/dashbord/modules/hostkit/model"
 	"github.com/tp-life/workbench/crypto"
+
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 func TestResolveHostExtensionVisibility(t *testing.T) {

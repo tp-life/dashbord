@@ -5,10 +5,10 @@ import (
 	"reflect"
 	"testing"
 
-	"dashbord/internal/store"
-
-	modnotes "github.com/tp-life/dashbord/modules/notes"
 	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/internal/store"
+	modnotes "dashbord/modules/notes"
 )
 
 func syncNotes(t *testing.T, devs ...*testDevice) {

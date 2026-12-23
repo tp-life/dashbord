@@ -4,8 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	modprojects "github.com/tp-life/dashbord/modules/projects"
 	"github.com/tp-life/workbench/crypto"
+
+	modprojects "dashbord/modules/projects"
 )
 
 func openGitAccountsTestStore(t *testing.T) *Store {

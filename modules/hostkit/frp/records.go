@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/tp-life/dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/model"
 )
 
 // ClientFromRecords builds the full frpc configuration of a stored client: connection details

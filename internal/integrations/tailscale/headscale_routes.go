@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/module"
+
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
-	"github.com/tp-life/dashbord/modules/hostkit/headscale"
 	"dashbord/internal/httpx"
-	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
-
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/hostkit/headscale"
 )
 
 // ControlPlaneModule returns a builtin system module that mounts /api/network/profiles and
@@ -138,12 +138,12 @@ func (t *Integration) handleHSOverview(w http.ResponseWriter, r *http.Request) {
 	routes, _ := cc.ListRoutes(ctx)
 	users, _ := cc.ListUsers(ctx)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"channel":     cc.Channel(),
-		"can_mint":    cc.Exec != nil,
-		"profile":     prof,
-		"nodes":       nodes,
-		"routes":      routes,
-		"users":       users,
+		"channel":  cc.Channel(),
+		"can_mint": cc.Exec != nil,
+		"profile":  prof,
+		"nodes":    nodes,
+		"routes":   routes,
+		"users":    users,
 	})
 }
 

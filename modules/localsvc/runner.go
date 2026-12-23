@@ -3,7 +3,7 @@ package localsvc
 import (
 	"errors"
 
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // Command execution lives in internal/cmdkit (shared with CLI integrations); these aliases keep

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	modrss "github.com/tp-life/dashbord/modules/rss"
+	modrss "dashbord/modules/rss"
 )
 
 // AI companion conversations about an article ("rss:<article id>") or a shelf book ("book:<id>").

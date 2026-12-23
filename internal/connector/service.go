@@ -11,8 +11,7 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-
-	"github.com/tp-life/dashbord/modules/hostkit/cmdkit"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // TypeConnectorService is published after a declared service was started/stopped from the panel.
