@@ -36,6 +36,11 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodPost, "/connectors/{id}/service", features.CapLocalInstall),
 	capRule(http.MethodPost, "/connectors/dynamic/{id}/service", features.CapLocalInstall),
 	capRule(http.MethodPost, "/connectors/dynamic/{id}/install", features.CapLocalInstall),
+	// Managed connectors (workbench-managed-v1): packages installed and run by the panel itself.
+	capRule(http.MethodPost, "/connectors/managed/stage-archive", features.CapLocalInstall),
+	capRule(http.MethodPost, "/connectors/managed/stage-github", features.CapLocalInstall),
+	capRule(http.MethodPost, "/connectors/managed/install", features.CapLocalInstall),
+	capRule(http.MethodPost, "/connectors/dynamic/{id}/managed", features.CapLocalInstall),
 	capRule(http.MethodPut, "/connectors/dynamic/{id}/service-unit", features.CapLocalServices),
 	capRule(http.MethodDelete, "/connectors/dynamic/{id}/service-unit", features.CapLocalServices),
 	capRule("", "/x/proxyd/remote/terminal", features.CapLocalTerminal),

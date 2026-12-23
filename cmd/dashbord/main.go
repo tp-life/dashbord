@@ -237,6 +237,7 @@ func main() {
 	extConns.LocalServicesAllowed = func() bool { return caps.Available(features.CapLocalServices) }
 	extConns.Releases = pluginsMod
 	extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
+	extConns.DataDir = cfg.DataDir // managed connectors: run/ (sockets), logs/connectors/, connectors-data/
 	extConns.InstallAllowed = func() bool { return caps.Available(features.CapLocalInstall) }
 	extConns.Start()
 

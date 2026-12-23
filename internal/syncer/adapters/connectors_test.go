@@ -527,3 +527,142 @@ func TestConnectorsTier3DataSyncAndOfflinePeerSkip(t *testing.T) {
 		t.Fatal("peer B resurrected deleted msg-hello on peer A")
 	}
 }
+
+// managedConn is a managed connector registration (workbench-managed-v1) as installing it writes it.
+func managedConn(id, version string) store.DynamicConnector {
+	return store.DynamicConnector{
+		ID: id, Name: "托管 " + id, Scope: store.ConnectorScopePerDevice, ExpectedManifestID: id, GrantedPerms: []string{"notify"},
+		RuntimeMode: "managed", InstallSource: "github", SourceRepo: "acme/" + id, InstalledVersion: version,
+	}
+}
+
+// installManagedLocal writes the device-bound install record (package dir, runtime state): never synced.
+func installManagedLocal(t *testing.T, st *store.Store, id, version string) {
+	t.Helper()
+	if err := st.SaveDynamicConnectorLocal(store.DynamicConnectorLocal{
+		ConnectorID: id, Enabled: true, Trusted: true, TrustedURL: "http://" + id + ".managed.invalid", RuntimeMode: "managed", UINonce: 2,
+		CachedManifest: json.RawMessage(`{"id":"` + id + `"}`),
+		Managed:        &store.DynamicConnectorManaged{Version: version, Dir: "/home/a/.local/share/dashbord/tools/" + id + "/" + version, Bin: "bin/linux_amd64/" + id, Source: "github", SHA256: "abc"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConnectorsManagedRegistrationSyncMergeAndRestore(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	devA := newConnectorsTestDevice(t, be, "Mac-A", false)
+	devB := newConnectorsTestDevice(t, be, "Linux-B", false)
+
+	if _, err := devA.st.SaveDynamicConnector(managedConn("task-shelf", "1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	installManagedLocal(t, devA.st, "task-shelf", "1.0.0")
+	syncAll(t, devA, devB)
+
+	// B gets the registration (source, repo, version) but nothing device-bound: it shows 「待在本机安装」.
+	c, err := devB.st.GetDynamicConnector("task-shelf")
+	if err != nil {
+		t.Fatalf("managed registration not synced: %v", err)
+	}
+	if c.RuntimeMode != "managed" || c.InstallSource != "github" || c.SourceRepo != "acme/task-shelf" || c.InstalledVersion != "1.0.0" || c.BaseURL != "" || c.Scope != store.ConnectorScopePerDevice {
+		t.Fatalf("B registration: %+v", c)
+	}
+	if _, err := devB.st.GetDynamicConnectorLocal("task-shelf"); err == nil {
+		t.Fatal("sync must not create a local install on the receiver")
+	}
+	// The exported record never carries the package path, socket, token or PID.
+	recs, err := adapters.NewConnectorsAdapter(devA.st).ExportAll(context.Background(), syncer.ExportOpts{IncludeCredentials: true})
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("export: %v %v", recs, err)
+	}
+	for _, leak := range []string{"/home/a/", "managed.invalid", "bin/linux_amd64", "\"sha256\"", "pid", "token"} {
+		if strings.Contains(string(recs[0].Payload), leak) {
+			t.Fatalf("exported payload leaks %q: %s", leak, recs[0].Payload)
+		}
+	}
+
+	// Converged: a second round uploads nothing (No Re-Emit).
+	be.ResetStats()
+	syncAll(t, devB, devA, devB)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after convergence, got %d", be.UploadedBytes)
+	}
+
+	// B installs it locally: local only, nothing goes out.
+	installManagedLocal(t, devB.st, "task-shelf", "1.0.0")
+	be.ResetStats()
+	syncAll(t, devB, devA)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("a local install must not be uploaded, got %d bytes", be.UploadedBytes)
+	}
+
+	// Offline concurrency: A upgrades (managed group) while B renames (base group): both survive.
+	ca, _ := devA.st.GetDynamicConnector("task-shelf")
+	ca.InstalledVersion = "1.1.0"
+	if _, err := devA.st.SaveDynamicConnector(*ca); err != nil {
+		t.Fatal(err)
+	}
+	cb, _ := devB.st.GetDynamicConnector("task-shelf")
+	cb.Name = "书签架"
+	if _, err := devB.st.SaveDynamicConnector(*cb); err != nil {
+		t.Fatal(err)
+	}
+	syncAll(t, devA, devB, devA, devB)
+	for i, d := range []*testDevice{devA, devB} {
+		got, _ := d.st.GetDynamicConnector("task-shelf")
+		if got.Name != "书签架" || got.InstalledVersion != "1.1.0" || got.RuntimeMode != "managed" {
+			t.Fatalf("device %d after field merge: %+v", i, got)
+		}
+	}
+	// B's local install is untouched by A's upgrade (it upgrades when the user asks).
+	if lb, _ := devB.st.GetDynamicConnectorLocal("task-shelf"); lb == nil || lb.Managed == nil || lb.Managed.Version != "1.0.0" {
+		t.Fatalf("B local install changed by sync: %+v", lb)
+	}
+	be.ResetStats()
+	syncAll(t, devA, devB)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after the merge converged, got %d", be.UploadedBytes)
+	}
+
+	// External connectors keep their pre-managed payload (no managed key).
+	if _, err := devA.st.SaveDynamicConnector(dynConn("nas", "http://nas.lan:9090")); err != nil {
+		t.Fatal(err)
+	}
+	syncAll(t, devA, devB)
+	if n, _ := devB.st.GetDynamicConnector("nas"); n == nil || n.RuntimeMode != "" || n.InstallSource != "" {
+		t.Fatalf("external registration got managed fields: %+v", n)
+	}
+
+	// Full backup → restore on a fresh device: the registration comes back, never a local install.
+	bk, err := devA.eng.CreateDeviceBackup(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newConnectorsTestDevice(t, be, "Mac-C", false)
+	if _, err := devC.eng.RestoreDeviceBackup(context.Background(), bk["key"].(string), []string{store.SyncModConnectors}); err != nil {
+		t.Fatal(err)
+	}
+	if rc, err := devC.st.GetDynamicConnector("task-shelf"); err != nil || rc.RuntimeMode != "managed" || rc.InstalledVersion != "1.1.0" || rc.SourceRepo != "acme/task-shelf" {
+		t.Fatalf("restored managed registration: %+v %v", rc, err)
+	}
+	if _, err := devC.st.GetDynamicConnectorLocal("task-shelf"); err == nil {
+		t.Fatal("restore must not create a local install")
+	}
+
+	// Module snapshot rollback restores the registration and keeps A's local install.
+	snaps, err := devA.eng.ListSnapshots(context.Background(), store.SyncModConnectors)
+	if err != nil || len(snaps) == 0 {
+		t.Fatalf("no connectors snapshot: %v", err)
+	}
+	_ = devA.st.SyncDeleteDynamicConnector("task-shelf")
+	installManagedLocal(t, devA.st, "task-shelf", "1.1.0")
+	if _, err := devA.eng.RestoreModuleSnapshot(context.Background(), store.SyncModConnectors, snaps[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := devA.st.GetDynamicConnector("task-shelf"); err != nil || r.RuntimeMode != "managed" {
+		t.Fatalf("snapshot rollback: %+v %v", r, err)
+	}
+	if l, _ := devA.st.GetDynamicConnectorLocal("task-shelf"); l == nil || l.Managed == nil || l.Managed.Version != "1.1.0" {
+		t.Fatalf("snapshot rollback touched the local install: %+v", l)
+	}
+}

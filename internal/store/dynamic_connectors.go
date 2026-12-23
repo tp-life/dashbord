@@ -26,6 +26,8 @@ const (
 type (
 	DynamicConnector      = connectors.DynamicConnector
 	DynamicConnectorLocal = connectors.DynamicConnectorLocal
+	// DynamicConnectorManaged is this device's install of a managed connector (never synced).
+	DynamicConnectorManaged = connectors.ManagedLocal
 )
 
 // DynamicConnectorSyncID is the sync entity ID of a connector registration (natural key).
@@ -86,7 +88,13 @@ CREATE TABLE IF NOT EXISTS dynamic_connector_local (
 	manifest_fetched_at  DATETIME,
 	updated_at           DATETIME NOT NULL
 );`)
-	return err
+	if err != nil {
+		return err
+	}
+	// Schema 28: managed connector columns (runtime_mode / install_source / source_repo /
+	// installed_version on the registration, managed_json on this device's row), added by the
+	// kernel store's idempotent migration so fresh and upgraded databases match.
+	return s.Connectors().Migrate()
 }
 
 // ---------------------------------------------------------------- delegation

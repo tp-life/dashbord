@@ -29,7 +29,8 @@ import (
 // 25: migrate legacy schedule/planner tables (todo_lists, goals, daily_plans, ai_note_digests) into schedule_* namespace for standalone modules/schedule.
 // 26: migrate legacy notes tables (notes, note_publish_targets, note_revisions, note_sealed_assets, note_diagrams, note_links) into notes_* namespace for standalone modules/notes and drop cross-module hosts FK on notes_publish_targets.
 // 27: migrate legacy projects tables (projects, project_milestones, project_tasks, project_task_commits) into projects_* namespace for standalone modules/projects and drop cross-module projects FK on deployments & artifacts.
-const SchemaVersion = 27
+// 28: managed connectors (workbench-managed-v1): dynamic_connectors.runtime_mode / install_source / source_repo / installed_version and dynamic_connector_local.managed_json.
+const SchemaVersion = 28
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

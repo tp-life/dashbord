@@ -9,7 +9,7 @@
 - [x] Phase 1 notes ↔ rss 端到端标杆（内核 799cf60 修 broker 早期可用性；基线余 47 项）
 - [x] Phase 2A–2D 后端去适配器（2A 已完成：12 个模块自注册、删除 ai_adapters.go 与笔记/待办适配器、schedule 契约包；内核 b381679 修正 FeatureBinder 路由门控。2B 已完成：日历两个扩展点 + 11 个只读契约能力，删除 10 个日历/笔记树/收藏桥适配器与 internal/store 的 rss↔collect 桥，main.go 1298 → 978 行，基线余 45 项。2C 已完成：Blob 通道、上传/机器/卡片/对话等契约能力、push/market 自订阅、15 个模块 `syncer.MetaProvider` 与同步清单快照比对、删除 `internal/broker`，main.go 978 → 346 行；`deploy->host:app_settings` 基线归入 2D。2D 已完成：`Project` 类型移入 hostkit/model，localsvc 契约 + frp 经 broker 调用，deploy 测试夹具去跨模块依赖，宿主迁移旧格式偏好；Go 导入与表访问基线清零并锁定，基线 45 → 40（余前端导入））
 - [x] Phase 3A–3D 前端声明式区块与槽位（3A 已完成：markdown/datetime 下沉 `@workbench/ui` 子入口，Mermaid 因内核禁用依赖改走 codelab 接缝，基线 40 → 21。3B 已完成：notes 通用区块工厂 + 无损兜底节点，collect/market/warnings/assets/practice 自注册到 notes 槽位，hot 声明 `hot.item.actions`，删除 `integrations/notes` 与 notes/hot 的 integrations.tsx。3C 已完成：内核新增 `panel` 槽位类型，schedule 提供 8 个前端能力并贡献日历块 / 斜杠项 / 项目面板，notes/projects/market/github 不再导入 schedule、notes/api、projects、codelab，删除 github integrations.tsx，基线 21 → 3（余 deploy/localsvc → projects，3D 清零）。3D 已完成：deploy/localsvc 经 `projects.nav.sections` 反向挂入项目侧栏，assets 挂 `projects.detail.panels`，projects 提供 open_local/list_scripts/open_task_editor，删除 projects/integrations.tsx 与 `web/src/integrations/projects/`，前端跨模块导入基线清零并锁定；内核 fa2a4b2 修正模块弹窗渲染在 LiveProvider 之外（3C 的日程编辑弹窗受影响））
-- [ ] Phase 4 托管型外部连接器
+- [x] Phase 4 托管型外部连接器（内核 Supervisor / 包安装 / 托管代理 / 扩展中心三入口；登记字段随 `connectors` 同步，schema 28；task-shelf 托管示例 + pack.sh；`make e2e-managed` 23/23；Blank Host 预算 250 → 260 KiB；JSON Schema 备选暂不做，见实施记录）
 - [ ] Phase 5 全量回归 + 内核发版（打 tag 前单独确认）
 
 ## 与方案文档不一致的现状（需先修正口径）
@@ -41,7 +41,7 @@
 - 本地能力（ProvideWithLocal）传递的 Go 类型只能来自 hostkit 或内核。
 - 运行时加固：模块后台 goroutine 统一包 recover；文档表述改为「源码隔离不变，第三方依赖版本统一」。
 - 同步清单等价：自动收集得到的同步模块元数据（优先级、默认勾选、本机专属、刷新事件）要与旧版 flagship.go 做快照比对，结果一致。
-- 备选（Phase 4 再定）：从契约结构体导出 JSON Schema，供第三方连接器和 TS 生成类型使用。
+- 备选（Phase 4 再定）：从契约结构体导出 JSON Schema，供第三方连接器和 TS 生成类型使用。**Phase 4 决定暂不做**：托管连接器只需清单；等出现仓外契约消费方再做。
 
 ## 每批的不变量与验收（AGENTS.md）
 - 不改表、entityID、payload；同步适配器自动收集后要与原来字节等价，二次同步 0 字节；flagship.go 原 switch 的刷新事件逐项对照迁移。

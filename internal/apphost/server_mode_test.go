@@ -312,3 +312,21 @@ func sample(route string) string {
 	}
 	return strings.TrimSuffix(strings.Join(parts, "/"), "/*")
 }
+
+// TestManagedConnectorRoutesNeedLocalInstall: installing and running managed connectors acts on
+// this host, so every managed route needs CapLocalInstall (server mode keeps it off by default).
+func TestManagedConnectorRoutesNeedLocalInstall(t *testing.T) {
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/connectors/managed/stage-archive"},
+		{http.MethodPost, "/connectors/managed/stage-github"},
+		{http.MethodPost, "/connectors/managed/install"},
+		{http.MethodPost, "/connectors/dynamic/task-shelf/managed"},
+	} {
+		if got := apphost.CapabilityFor(c.method, c.path); got != features.CapLocalInstall {
+			t.Errorf("%s %s needs %q, rule gives %q", c.method, c.path, features.CapLocalInstall, got)
+		}
+	}
+	if got := apphost.CapabilityFor(http.MethodGet, "/connectors/dynamic/task-shelf/managed"); got != "" {
+		t.Errorf("reading the managed status should not need a capability, got %q", got)
+	}
+}

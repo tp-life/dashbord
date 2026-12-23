@@ -1,6 +1,6 @@
 # Workbench 服务注册与前后端声明式能力/区块挂载架构方案
 
-> 状态：**实施中**（2026-12-23 启动；Phase 0、0.5、1、2A–2D（Phase 2 全部）已完成，见文末「实施记录」）。设计确认于 2026-12-22。
+> 状态：**实施中**（2026-12-23 启动；Phase 0、0.5、1、2A–2D、3A–3D、4 已完成，见文末「实施记录」）。设计确认于 2026-12-22。
 > 前置：`docs/plans/flagship-on-workbench-app.md`（M0–M6）、`docs/plans/module-data-unify.md`（U0–U6）；与 `docs/plans/shell-convergence.md`（v0.4 壳层收敛）前端 C3/C4 协同演进。
 
 ## 0. 实施前核查与决定（2026-12-23）
@@ -815,3 +815,16 @@ flowchart LR
 - **同步归属**：无新表、新键或新偏好；本机运行态本就不同步，部署 / 本机数据归属不变。
 - **验证**：`tsc -b`、`pnpm build` 通过；门禁通过（基线 0，三节均锁定）；内核门禁通过（Blank Host 249.1 KiB < 250 KiB）；`TestFrontend`、`TestSyncCatalog` 通过；`e2e-registry` 50/50（新增：侧栏条目顺序与「快速部署」、概览页「研发态速览」、本机 · 服务列表、本地项目的部署标签页 / 本机运行卡片 / 关联素材包、运行对话框经 `projects.list_scripts.v1` 列出脚本、日程打开项目任务编辑器、笔记芯片「编辑日程」打开日程编辑器），`e2e-shell` 104/104，`e2e-plugins` 45/45。
 - **已知（非本阶段引入）**：日程 › 待办在页面打开前创建的项目任务要等下一次实时刷新才显示，HEAD 构建同样如此（推测是首次加载时 `isAvailable('projects.list_tasks.v1')` 尚未就绪而返回空，未核实）。
+
+### Phase 4 托管型外部连接器（2026-12-23，内核 `feat/v0.5-registry`）
+
+- **Supervisor**（`extensions/connectors/supervisor.go`）：按清单 `runtime.transports` 选择 Unix Socket（`<data>/run/<id>.sock`，路径超过 100 字节时退回 TCP）或 `127.0.0.1` 空闲端口；每次启动生成 32 字节运行时令牌，只在内存里；环境变量白名单（PATH/HOME/LANG 等 + `WORKBENCH_*`，面板自身环境不传）。就绪判定：`health_path` 返回 < 500 或能连上，或标准输出 `{"ready":true,"addr":…}`（只接受回环地址）。进程组 SIGTERM → `graceful_timeout_sec` 后 SIGKILL；Linux 设 Pdeathsig；Windows 用 `CREATE_NEW_PROCESS_GROUP`。崩溃退避 1/2/5/15 秒，60 秒内 5 次熔断（`crashed`，活动流告警）。日志 `<data>/logs/connectors/<id>.log`，5 MiB 轮转。`StartWait` 返回首次启动结果，供安装 / 升级判定。
+- **包安装**（`package_install.go`）：离线清单 `workbench-connector.json`（兼容 `dashbord-connector.json`），`Manifest.Runtime`（协议 `workbench-managed-v1`）；本地 `.tar.gz` / `.zip`（按内容嗅探）与 GitHub Release（附件模板 + sha256 必须可校验：附件摘要 / `.sha256` / checksums）。解压拒绝绝对路径、`..`、反斜杠、链接与特殊文件、重复条目，限制文件数与总大小；先进暂存区（30 分钟 TTL）预览，确认后原子 rename 到 `<tools>/<id>/<version>/`，保留当前 + 上一版本。升级新版本未就绪时自动回滚并删除失败版本。
+- **代理**：托管连接器的地址是占位 `http://<id>.managed.invalid`，`managedRT` 包在模块 transport 外，按 Supervisor 端点拨 Unix Socket / 回环端口并注入 `Authorization: Bearer <运行时令牌>`；清单从已安装的离线清单读取（etag 取文件摘要），探活走 Supervisor 状态 + `health_path`。浏览器仍只访问 `/api/x/<id>/…`。
+- **数据与同步**：`ext_connectors` 新增 `runtime_mode` / `install_source` / `source_repo` / `installed_version`（`Migrate` 以 `ALTER TABLE ADD COLUMN` 补列，旗舰 schema 27 → 28）；本机行新增 `managed_json`（安装目录、可执行文件、sha256、上一版本），不同步。同步 payload 新增独立合并组 `managed`（`omitempty`，外部型连接器的 payload 字节不变），一台设备升级、另一台改名可离线并发合并。收到托管登记的设备显示「待在本机安装」，同步与恢复永远不会安装或启动程序。
+- **路由与权限**：`POST /connectors/managed/stage-archive`、`stage-github`、`install`、`DELETE /connectors/managed/stage/{token}`、`GET/POST /connectors/dynamic/{id}/managed`（start/stop/restart、日志）；写操作需要 `CapLocalInstall`（旗舰 capgate 登记，服务器模式默认关闭），GET 只读不需要。托管连接器拒绝改地址 / 绑定服务 / 改运行方式；本机停用即停止进程，启用即启动；删除可选 `?purge_data=1` 删除专属数据目录。模块 `Start` 时启动已启用的托管连接器，`Close` 时 `StopAll`。
+- **前端**（`@workbench/shell` 懒加载块 `ManagedConnectors.tsx`）：「添加外部连接器」三入口（从 GitHub 安装 / 导入本地压缩包 / 接入远程地址）；安装向导（暂存 → 预览：来源与完整性、平台、监听方式、权限可逐项取消、ID、步骤 → 确认）；详情页「本机托管」区块（状态、启动 / 停止 / 重启、实时日志、升级）与「待在本机安装」区块；列表与状态胶囊的托管状态。旗舰 `DynamicConnectors.tsx` 同步改造。
+- **示例**：`examples/connectors/task-shelf` 1.1.0 支持托管协议（Unix / TCP 监听、令牌、`WORKBENCH_DATA_DIR`、父进程消失即退出、`--print-manifest`），`pack.sh` 生成各平台 `.tar.gz`、全平台 zip、离线清单与 `checksums.txt`。
+- **与方案的偏差**：① 内核 Blank Host 的 gzip 预算 250 → 260 KiB（托管 UI 约 7 KiB，已放入独立懒加载块，Blank Host 仍把扩展中心打进主包；实测 255.8 KiB）。② 方案的「备选：从契约结构体导出 JSON Schema」**本阶段不做**：第三方托管连接器只需要清单（`docs/connectors.md` §8 已完整描述 `runtime` 段与启动约定），契约能力目前只在仓内 Go / TS 两侧使用、各有金样测试；等出现仓外消费方时再做。③ GitHub 来源只做「安装指定 / 最新版本」，不做后台自动升级检查。
+- **同步归属**：纳入现有 `connectors` 模块（登记字段）；程序文件、Socket / 端口、运行时令牌、PID、日志、数据目录明确排除（本机绑定 / 运行态），`SyncPane` 文案已更新。双设备测试 `TestConnectorsManagedRegistrationSyncMergeAndRestore`：双向同步、接收端无本机行、导出不含本机路径 / 令牌、二次同步 0 字节、本机安装不上传、`managed` 与 `base` 组离线并发合并、整机备份恢复与模块快照回滚。
+- **验证**：内核 `go vet`（linux / darwin / windows）、`go test ./...`、`go test -race ./extensions/connectors`（Supervisor 传输 / 令牌 / 环境隔离、优雅超时强杀、退避熔断、就绪行、日志轮转、Zip Slip、清单校验、压缩包安装 → 代理 → 升级 → 回滚 → 卸载、GitHub 摘要校验与篡改、模块重启自动拉起、无安装能力时拒绝、父进程 SIGKILL 后无孤儿）；内核门禁通过；旗舰 `pnpm build` 通过（主入口 gzip 213.98 kB）、门禁通过、capgate 测试；新增 `make e2e-managed` 23/23（pack.sh 打包 → 浏览器导入预览确认 → Unix Socket 运行 → 代理与数据目录 → 连接器页面挂载界面 → 反复 SIGKILL 至熔断、活动流告警、「已熔断」→ 启动恢复 → 停用 / 启用 → 面板 SIGTERM / SIGKILL 后无残留进程、重启面板自动拉起）。
