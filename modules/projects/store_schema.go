@@ -153,7 +153,7 @@ type DeploymentSyncBridge interface {
 	RestoreSnapshot(ctx context.Context, recs []syncer.ChangeRecord, opts syncer.ApplyOpts) (int, error)
 }
 
-// NoteSummaryItem is a minimal note node returned by NoteTreeBridge for project doc trees.
+// NoteSummaryItem is a minimal note node of a project's linked note tree (from notes.list.v1).
 type NoteSummaryItem struct {
 	ID        string    `json:"id"`
 	ParentID  string    `json:"parent_id"`
@@ -164,12 +164,6 @@ type NoteSummaryItem struct {
 	Locked    bool      `json:"locked"`
 	Excerpt   string    `json:"excerpt,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// NoteTreeBridge lets projects display its linked note subtree without importing modules/notes.
-type NoteTreeBridge interface {
-	GetNote(id string) (*NoteSummaryItem, error)
-	ListNotes() ([]NoteSummaryItem, error)
 }
 
 type LLMStreamer interface {

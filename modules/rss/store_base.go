@@ -102,24 +102,6 @@ type CreatedNote struct {
 	Content string `json:"content,omitempty"`
 }
 
-// CollectItemRef is the minimal collect item metadata needed by media_study.go.
-type CollectItemRef struct {
-	ID          string
-	Kind        string
-	Title       string
-	URL         string
-	SourceLabel string
-	FileSHA256  string
-	FileName    string
-	FileMIME    string
-	Meta        map[string]any
-}
-
-// CollectItemSource decouples rss media study from collect's database tables.
-type CollectItemSource interface {
-	GetCollectItem(id string) (*CollectItemRef, error)
-}
-
 // TokenVerifier verifies inbound push webhook API tokens (decouples from flagship api_tokens).
 type TokenVerifier interface {
 	VerifyAPIToken(rawToken, scope string) error

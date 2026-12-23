@@ -24,6 +24,8 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
+	bookscontract "dashbord/modules/books/contract"
+	collectcontract "dashbord/modules/collect/contract"
 	notescontract "dashbord/modules/notes/contract"
 )
 
@@ -44,12 +46,9 @@ type Module struct {
 	// AI generates translations, summaries and companion answers (nil disables them).
 	AI LLMStreamer
 	// Broker is the capability bus: articles are saved as notes through notes.create.v1 (the
-	// "save as note" action is unavailable while notes is off).
+	// "save as note" action is unavailable while notes is off); collect items and files come from
+	// collect.get_item.v1 / collect.local_file.v1 and book highlights from books.highlights.v1.
 	Broker *broker.Broker
-	// CollectFiles reads 收藏 audio / video files for speech-to-text (nil when 收藏 is off).
-	CollectFiles CollectFiles
-	// CollectItems reads collect item metadata for studyCollectItem (optional host bridge).
-	CollectItems CollectItemSource
 	// Tokens verifies inbound push webhook bearer tokens (optional host bridge).
 	Tokens TokenVerifier
 	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
@@ -98,7 +97,12 @@ func (m *Module) ID() string { return "rss" }
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ID: m.ID(), Title: "阅读", Description: "RSS 订阅与乔木精选", Kind: module.KindBuiltin, Enabled: true, State: "ok",
-		Consumes: []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}},
+		Consumes: []module.ConsumedCapability{
+			{ID: notescontract.CreateV1.ID, Optional: true},
+			{ID: collectcontract.GetItemV1.ID, Optional: true},
+			{ID: collectcontract.LocalFileV1.ID, Optional: true},
+			{ID: bookscontract.HighlightsV1.ID, Optional: true},
+		},
 	}
 }
 

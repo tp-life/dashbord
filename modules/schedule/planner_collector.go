@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	practicecontract "dashbord/modules/practice/contract"
 )
 
 // PlannerContext is the structured, token-bounded snapshot collected from enabled data sources
@@ -111,7 +113,7 @@ func (m *Module) isFeatureEnabled(id string) bool {
 	case "notes":
 		return m.hasBrokerCapability("notes.search.v1") || m.hasBrokerCapability("notes.list.v1")
 	case "practice":
-		return m.Practice != nil || m.hasBrokerCapability("practice.today.v1") || m.hasBrokerCapability("practice.due_summary.v1")
+		return practicecontract.DueSummaryV1.Available(m.Broker)
 	case "codelab":
 		return m.hasBrokerCapability("codelab.repos.v1") || m.hasBrokerCapability("codelab.routes.v1")
 	case "collect":
@@ -366,44 +368,20 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		}
 	}
 
-	// 6. Practice via `PracticeSource` or Broker `practice.today.v1` (with `practice.due_summary.v1` fallback)
+	// 6. Practice through practice.due_summary.v1
 	if eff.Practice {
 		at := nowLoc
 		if dayStart.After(at) {
 			at = dayStart
 		}
-		if m.Practice != nil {
-			sum := m.Practice.PlannerSummary(at)
+		if sum, err := practicecontract.DueSummaryV1.Invoke(callCtx, m.Broker, m.ID(), practicecontract.DueSummaryReq{At: at}); err == nil {
 			pctx.PracticeCardsDue = sum.CardsDue
 			for _, p := range sum.Problems {
-				pctx.PracticeProblems = append(pctx.PracticeProblems, practiceSummary(p))
+				if p.Slug == "" {
+					continue
+				}
+				pctx.PracticeProblems = append(pctx.PracticeProblems, practiceSummary{Slug: p.Slug, Title: p.Title, Difficulty: p.Difficulty})
 				pctx.ValidPracticeSlugs[p.Slug] = true
-			}
-		} else {
-			var todayResp struct {
-				DueCards int `json:"due_cards"`
-				Plan     struct {
-					Problems []PracticeProblemRef `json:"problems"`
-				} `json:"plan"`
-			}
-			if ok, err := m.callBroker(callCtx, "practice.today.v1", map[string]any{}, &todayResp); ok && err == nil {
-				pctx.PracticeCardsDue = todayResp.DueCards
-				for _, p := range todayResp.Plan.Problems {
-					if p.Slug == "" {
-						continue
-					}
-					pctx.PracticeProblems = append(pctx.PracticeProblems, practiceSummary(p))
-					pctx.ValidPracticeSlugs[p.Slug] = true
-				}
-			} else {
-				var sum PracticeSummary
-				if ok2, err2 := m.callBroker(callCtx, "practice.due_summary.v1", map[string]any{"at": at.Format(time.RFC3339)}, &sum); ok2 && err2 == nil {
-					pctx.PracticeCardsDue = sum.CardsDue
-					for _, p := range sum.Problems {
-						pctx.PracticeProblems = append(pctx.PracticeProblems, practiceSummary(p))
-						pctx.ValidPracticeSlugs[p.Slug] = true
-					}
-				}
 			}
 		}
 	}

@@ -17,6 +17,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	m.provideHighlights(b)
 
 	_ = b.Provide(
 		"books",

@@ -16,6 +16,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	m.provideContracts(b)
 
 	_ = b.Provide(
 		"practice",

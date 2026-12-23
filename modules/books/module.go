@@ -36,13 +36,9 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
+	collectcontract "dashbord/modules/collect/contract"
 	notescontract "dashbord/modules/notes/contract"
 )
-
-// CollectFiles gives access to 收藏 files kept on this device (collect.Module).
-type CollectFiles interface {
-	LocalFile(sha string) (string, bool)
-}
 
 // Module implements module.Module and module.Lifecycle.
 type Module struct {
@@ -50,12 +46,11 @@ type Module struct {
 	DataDir string
 	Events  *events.Bus
 	Blobs   BlobChannel
-	// Broker reaches notes (export annotations, notes.create.v1); nil disables the export.
-	Broker       *broker.Broker
-	Collect      CollectFiles
-	CollectItems CollectItemSource
-	Chats        ChatStore
-	AI           LLMStreamer
+	// Broker reaches notes (export annotations, notes.create.v1) and collect (import a collected
+	// file, collect.get_item.v1 / collect.local_file.v1); nil disables both.
+	Broker *broker.Broker
+	Chats  ChatStore
+	AI     LLMStreamer
 	// DeviceInfo optionally supplies (deviceID, deviceName) from host sync settings.
 	DeviceInfo func() (id, name string)
 	// PublicOnly reports whether URL imports must refuse private addresses (server mode).
@@ -110,7 +105,11 @@ func (m *Module) FeatureID() string { return "rss" }
 
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: m.ID(), Title: "书架", Description: "本地 EPUB/PDF 电子书阅读、多端进度与划线笔记", Kind: module.KindBuiltin, Enabled: true, State: "ok",
-		Consumes: []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}}}
+		Consumes: []module.ConsumedCapability{
+			{ID: notescontract.CreateV1.ID, Optional: true},
+			{ID: collectcontract.GetItemV1.ID, Optional: true},
+			{ID: collectcontract.LocalFileV1.ID, Optional: true},
+		}}
 }
 
 func (m *Module) Close() error {
@@ -347,28 +346,34 @@ func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleFromCollect(w http.ResponseWriter, r *http.Request) {
-	if m.CollectItems == nil {
+	res, err := collectcontract.GetItemV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.GetItemReq{ID: chi.URLParam(r, "itemID")})
+	if broker.IsUnavailable(err) || errors.Is(err, module.ErrModuleDisabled) {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("收藏模块不可用"))
 		return
 	}
-	it, err := m.CollectItems.GetCollectItem(chi.URLParam(r, "itemID"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	if !res.Found || res.Item == nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("收藏条目不存在"))
+		return
+	}
+	it := res.Item
 	if it.FileSHA256 == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("这条收藏没有文件"))
 		return
 	}
-	if m.Collect == nil {
+	lf, err := collectcontract.LocalFileV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.LocalFileReq{SHA: it.FileSHA256})
+	if err != nil {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("收藏模块不可用"))
 		return
 	}
-	p, ok := m.Collect.LocalFile(it.FileSHA256)
-	if !ok {
+	if !lf.Found {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("这个收藏文件不在本机，请先在收藏中下载"))
 		return
 	}
+	p := lf.Path
 	name := it.Title
 	if it.FileName != "" {
 		name = it.FileName

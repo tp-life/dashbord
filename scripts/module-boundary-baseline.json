@@ -7,9 +7,7 @@
     "frp->localsvc"
   ],
   "tables": [
-    "deploy->host:app_settings",
-    "rss->books:book_annotations",
-    "rss->books:books"
+    "deploy->host:app_settings"
   ],
   "web_imports": [
     "modules/codelab/web/src/RepoReader.tsx -> @workbench-modules/notes/diagram/MermaidFigure",

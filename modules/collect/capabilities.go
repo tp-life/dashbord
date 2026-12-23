@@ -9,6 +9,8 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
+
+	"dashbord/modules/collect/contract"
 )
 
 // Capability DTOs published by collect (re-exported as aliases by flagship internal/broker).
@@ -58,15 +60,6 @@ type CollectCardResult struct {
 	Content string `json:"content"`
 	Source  string `json:"source"`
 	Found   bool   `json:"found"`
-}
-
-type CollectLocalFileRequest struct {
-	SHA string `json:"sha"`
-}
-
-type CollectLocalFileResult struct {
-	Path  string `json:"path"`
-	Found bool   `json:"found"`
 }
 
 // RegisterCapabilities publishes collect's full-fidelity versioned capabilities
@@ -238,26 +231,44 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		},
 	)
 
-	_ = b.ProvideWithLocal(
-		"collect",
-		module.CapabilitySpec{
-			ID:              "collect.local_file.v1",
-			Title:           "定位本机已缓存收藏媒体文件",
-			Description:     "供阅读、书架与素材中心按 SHA-256 寻址本机收藏音视频或文档文件（仅限编译期模块）",
-			Effect:          "read",
-			Visibility:      "compiled_only",
-			RequiredHostCap: "file_browser",
-		},
-		nil,
-		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(CollectLocalFileRequest)
-			if !ok {
-				return nil, errors.New("invalid CollectLocalFileRequest")
-			}
-			p, found := m.LocalFile(req.SHA)
-			return CollectLocalFileResult{Path: p, Found: found}, nil
-		},
-	)
+	_ = contract.LocalFileV1.Provide(b, m.ID(), module.CapabilitySpec{
+		Title:           "定位本机已缓存收藏媒体文件",
+		Description:     "供阅读、书架与素材中心按 SHA-256 寻址本机收藏音视频或文档文件（仅限编译期模块）",
+		Effect:          "read",
+		Visibility:      "compiled_only",
+		RequiredHostCap: "file_browser",
+	}, func(_ context.Context, _ broker.Caller, req contract.LocalFileReq) (contract.LocalFileRes, error) {
+		p, found := m.LocalFile(req.SHA)
+		return contract.LocalFileRes{Path: p, Found: found}, nil
+	})
+
+	_ = contract.GetItemV1.Provide(b, m.ID(), module.CapabilitySpec{
+		Title:       "读取单条收藏元信息（内部）",
+		Description: "供编译期同进程模块（阅读学媒体、书架与素材中心转存）按 ID 读取收藏的标题、链接、来源、元数据与文件信息（不含正文与快照）",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	}, func(_ context.Context, _ broker.Caller, req contract.GetItemReq) (contract.GetItemRes, error) {
+		it, err := m.st.GetCollectItem(strings.TrimSpace(req.ID))
+		if errors.Is(err, ErrNotFound) {
+			return contract.GetItemRes{}, nil
+		}
+		if err != nil {
+			return contract.GetItemRes{}, err
+		}
+		return contract.GetItemRes{Found: true, Item: contractItem(it)}, nil
+	})
+}
+
+// contractItem is the collect.get_item.v1 view of an item.
+func contractItem(it *CollectItem) *contract.Item {
+	out := &contract.Item{
+		ID: it.ID, Kind: it.Kind, Title: it.Title, URL: it.URL, Note: it.Note,
+		Source: it.Source, SourceLabel: it.SourceLabel, Meta: it.Meta, FileSHA256: it.FileSHA256,
+	}
+	if it.File != nil {
+		out.FileName, out.FileMIME = it.File.Name, it.File.MIME
+	}
+	return out
 }
 
 func (m *Module) quickSaveCapability(ctx context.Context, caller broker.Caller, req CollectQuickSaveRequest) (CollectQuickSaveResult, error) {

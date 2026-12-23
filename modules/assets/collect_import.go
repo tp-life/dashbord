@@ -17,9 +17,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/httpx"
+	"github.com/tp-life/workbench/module"
 
 	"github.com/go-chi/chi/v5"
+
+	collectcontract "dashbord/modules/collect/contract"
 )
 
 type importFromCollectReq struct {
@@ -58,15 +62,16 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if m.CollectItems == nil {
+	res, err := collectcontract.GetItemV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.GetItemReq{ID: collectID})
+	if broker.IsUnavailable(err) || errors.Is(err, module.ErrModuleDisabled) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("收藏模块未接入"))
 		return
 	}
-	item, err := m.CollectItems.GetCollectItem(collectID)
-	if err != nil {
+	if err != nil || !res.Found || res.Item == nil {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("收藏条目不存在"))
 		return
 	}
+	item := res.Item
 	src, err := m.st.GetAssetSource(req.SourceID, true)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("目标存储源不存在"))
@@ -97,9 +102,10 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 	// 1. Prefer local collect blob if present on disk (routed via CapabilityBroker `collect.local_file.v1`).
 	if len(item.FileSHA256) == 64 {
 		var blobPath string
-		if m.Collect != nil {
-			if p, ok := m.Collect.LocalFile(item.FileSHA256); ok {
-				blobPath = p
+		if m.Broker != nil {
+			lf, err := collectcontract.LocalFileV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.LocalFileReq{SHA: item.FileSHA256})
+			if err == nil && lf.Found {
+				blobPath = lf.Path
 			}
 		} else {
 			blobPath = filepath.Join(m.DataDir, "collect", "blobs", item.FileSHA256[:2], item.FileSHA256)

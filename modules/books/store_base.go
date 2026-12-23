@@ -40,19 +40,6 @@ type LLMStreamer interface {
 	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
 }
 
-// CollectItemRef is the minimal collect item metadata needed by /api/books/from-collect/{itemID}.
-type CollectItemRef struct {
-	ID         string
-	Title      string
-	FileSHA256 string
-	FileName   string
-}
-
-// CollectItemSource decouples books from collect's database tables.
-type CollectItemSource interface {
-	GetCollectItem(id string) (*CollectItemRef, error)
-}
-
 // ChatTurn represents one saved AI companion message turn.
 type ChatTurn struct {
 	Role    string `json:"role"`

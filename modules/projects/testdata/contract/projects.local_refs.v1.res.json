@@ -1,0 +1,9 @@
+{
+  "projects": [
+    {
+      "id": "p1",
+      "name": "项目",
+      "local_dir": "~/code/p"
+    }
+  ]
+}

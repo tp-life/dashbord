@@ -22,7 +22,6 @@ import (
 	aianthropic "github.com/tp-life/workbench/ai/anthropic"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/datadir"
-	wbevents "github.com/tp-life/workbench/events"
 	wbconnectors "github.com/tp-life/workbench/extensions/connectors"
 	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/module"
@@ -191,7 +190,6 @@ func main() {
 		ArtifactsDir: cfg.ArtifactsDir,
 		BuildGuard:   func() error { return caps.Check(features.CapLocalBuild) },
 	}
-	practice.RunGuard = func() error { return caps.Check(features.CapCodeRunner) }
 	// The event bus links modules (integrations, activity feed); create it before anything publishes.
 	bus := events.New()
 	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(cfg.DataDir, "local"))
@@ -292,19 +290,7 @@ func main() {
 	aiSvc := ai.New(st)
 	aianthropic.Register(aiSvc) // Claude via the official SDK (separate kernel sub-module)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
-	scheduleMod.NoteDecryptor = func(noteID string, lock *schedule.NoteLockPayload, password string) (string, error) {
-		if lock == nil {
-			return "", errors.New("missing note lock")
-		}
-		return notes.DecryptNoteLock(noteID, &notes.NoteLock{
-			Salt:   lock.Salt,
-			Iter:   lock.Iter,
-			Sealed: lock.Sealed,
-		}, password)
-	}
-	scheduleMod.ExcludedNotesFn = notesMod.Store().ListAIExcludedNoteIDs
 	rssMod := rss.NewWithStore(st.RSSStore())
-	rssMod.CollectItems = rssCollectItemsAdapter{st: st}
 
 	hotMod := hot.NewWithStore(st.HotStore())
 
@@ -315,10 +301,8 @@ func main() {
 	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
 	collectMod := collectmod.NewWithStore(st.CollectStore(), cfg.DataDir)
 	collectMod.Pages = capBroker.PageToolsFor("collect")
-	collectMod.RSS = collectRSSBridgeAdapter{st: st}
 	collectMod.Blobs = collectBlobChannelAdapter{sync: syncMod}
 	collectMod.WriteExtensionZip = extension.WriteZip
-	rssMod.CollectFiles = capBroker.CollectFilesFor("rss")
 	collectMod.DeviceName = func() string {
 		if c, err := st.GetSyncSettings(); err == nil && c.DeviceName != "" {
 			return c.DeviceName
@@ -330,8 +314,6 @@ func main() {
 	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
 	booksMod := booksmod.NewWithStore(st.BooksStore(), cfg.DataDir)
 	booksMod.Blobs = booksBlobChannelAdapter{sync: syncMod, st: st}
-	booksMod.Collect = capBroker.CollectFilesFor("books")
-	booksMod.CollectItems = booksCollectItemsAdapter{st: st}
 	booksMod.Chats = booksChatStoreAdapter{st: st}
 	booksMod.DeviceInfo = func() (string, string) {
 		cfg, _ := st.GetSyncSettings()
@@ -341,21 +323,9 @@ func main() {
 
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.NewWithStore(st.AssetsStore(), cfg.DataDir)
-	assetsMod.Collect = capBroker.CollectFilesFor("assets")
-	assetsMod.CollectItems = assetsCollectItemsAdapter{st: st}
 
 	practiceMod := practice.NewWithStore(st.PracticeStore(), cfg.DataDir)
-	practiceMod.CodelabActivityTimestamps = func() []int64 {
-		steps, _ := st.CodelabStore().ListCodelabProgress("")
-		out := make([]int64, len(steps))
-		for i, p := range steps {
-			out[i] = p.DoneAt
-		}
-		return out
-	}
-	scheduleMod.Practice = practiceScheduleAdapter{m: practiceMod}
 	codelabMod := codelab.NewWithStore(st.CodelabStore(), cfg.DataDir)
-	codelabMod.Projects = codelabProjectSourceAdapter{st: st}
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
 	devtoolsMod.Events = bus
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
@@ -381,7 +351,6 @@ func main() {
 	})
 
 	projectsMod := projects.NewWithStore(st.ProjectsStore())
-	projectsMod.NoteTree = projectsNoteTreeAdapter{st: notesMod.Store()}
 	bus.Tap(func(ev events.Event) {
 		if ev.Type == events.TypePreferencesChanged {
 			if ps, err := st.GetPanelSettings(false); err == nil {
@@ -439,14 +408,6 @@ func main() {
 	extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
 	extConns.InstallAllowed = func() bool { return caps.Available(features.CapLocalInstall) }
 	extConns.Start()
-
-	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.
-	scheduleMod.External = schedule.Sources{
-		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsCalendarAdapter{src: projectsMod.CalendarSource()}},
-		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketCalendarAdapter{src: marketMod.CalendarSource()}},
-		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceCalendarAdapter{m: practiceMod}},
-		pluginhost.CalendarSource(pluginsMod),
-	}
 
 	// Bind per-device feature lifecycles and start only currently enabled modules.
 	featReg.Bind("projects", projectsMod)
@@ -711,114 +672,6 @@ func newCapabilities(cfg *config.Config) *features.Capabilities {
 	return caps
 }
 
-// projectsNoteTreeAdapter links standalone modules/projects to standalone modules/notes without
-// coupling either module package to the other.
-type projectsNoteTreeAdapter struct {
-	st *notes.Store
-}
-
-func (a projectsNoteTreeAdapter) GetNote(id string) (*projects.NoteSummaryItem, error) {
-	n, err := a.st.GetNote(id)
-	if err != nil || n == nil || n.DeletedAt != nil {
-		return nil, err
-	}
-	return &projects.NoteSummaryItem{
-		ID: n.ID, ParentID: n.ParentID, Title: n.Title, Icon: n.Icon,
-		Pinned: n.Pinned, SortOrder: n.SortOrder, Locked: n.Locked,
-		Excerpt: n.Excerpt, UpdatedAt: n.UpdatedAt,
-	}, nil
-}
-
-func (a projectsNoteTreeAdapter) ListNotes() ([]projects.NoteSummaryItem, error) {
-	list, err := a.st.ListNotes("")
-	if err != nil {
-		return nil, err
-	}
-	out := make([]projects.NoteSummaryItem, 0, len(list))
-	for _, n := range list {
-		if n.DeletedAt != nil {
-			continue
-		}
-		out = append(out, projects.NoteSummaryItem{
-			ID: n.ID, ParentID: n.ParentID, Title: n.Title, Icon: n.Icon,
-			Pinned: n.Pinned, SortOrder: n.SortOrder, Locked: n.Locked,
-			Excerpt: n.Excerpt, UpdatedAt: n.UpdatedAt,
-		})
-	}
-	return out, nil
-}
-
-// projectsCalendarAdapter bridges standalone projects.Calendar onto standalone schedule.ExternalSource.
-type projectsCalendarAdapter struct {
-	src *projects.Calendar
-}
-
-func (a projectsCalendarAdapter) ProjectName(id string) string {
-	return a.src.ProjectName(id)
-}
-
-func (a projectsCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, error) {
-	items, err := a.src.CalendarItems(from, to)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]schedule.ExternalItem, 0, len(items))
-	for _, it := range items {
-		out = append(out, schedule.ExternalItem{
-			ScheduleEvent: schedule.ScheduleEvent{
-				ID: it.ID, Title: it.Title, Description: it.Description,
-				StartAt: it.StartAt, EndAt: it.EndAt, AllDay: it.AllDay,
-				RemindMinutes: it.RemindMinutes, Repeat: schedule.RepeatNone,
-				ProjectID: it.ProjectID, RemindedAt: it.RemindedAt,
-			},
-			Source:      it.Source,
-			Ref:         it.Ref,
-			ProjectName: it.ProjectName,
-			Done:        it.Done,
-			Link:        &wbevents.Link{Module: "projects", Tab: it.Tab, Ref: it.LinkRef},
-		})
-	}
-	return out, nil
-}
-
-func (a projectsCalendarAdapter) SetItemReminded(it schedule.ExternalItem, occ time.Time) error {
-	return a.src.SetItemReminded(it.Source, it.Ref, occ)
-}
-
-type marketCalendarAdapter struct {
-	src market.CalendarProvider
-}
-
-func (a marketCalendarAdapter) ProjectName(string) string { return "" }
-
-func (a marketCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, error) {
-	items, err := a.src.CalendarItems(from, to)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]schedule.ExternalItem, 0, len(items))
-	for _, it := range items {
-		out = append(out, schedule.ExternalItem{
-			ScheduleEvent: schedule.ScheduleEvent{
-				ID:            it.ID,
-				Title:         it.Title,
-				Description:   it.Description,
-				StartAt:       it.StartAt,
-				EndAt:         it.EndAt,
-				AllDay:        it.AllDay,
-				RemindMinutes: schedule.NoReminder,
-				Repeat:        schedule.RepeatNone,
-			},
-			Source: "market",
-			Ref:    it.Ref,
-			Link:   &wbevents.Link{Module: "market", Ref: it.Ref},
-		})
-	}
-	return out, nil
-}
-
-func (a marketCalendarAdapter) SetItemReminded(schedule.ExternalItem, time.Time) error { return nil }
-
 type notesSSHWriter struct{ c *sshkit.Client }
 
 func (w notesSSHWriter) WriteFile(ctx context.Context, p string, data []byte, mode uint32) (string, error) {
@@ -955,30 +808,6 @@ func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.Ma
 
 // ---------- Standalone collect module adapters ----------
 
-type collectRSSBridgeAdapter struct {
-	st *store.Store
-}
-
-func (a collectRSSBridgeAdapter) MigrateStarred() (int, error) {
-	return a.st.MigrateRSSStarredToCollect()
-}
-func (a collectRSSBridgeAdapter) ArticleSource(articleID string) (string, error) {
-	return a.st.RSSArticleCollectSource(articleID)
-}
-func (a collectRSSBridgeAdapter) ArticleForSource(source, rawURL, title string) (string, error) {
-	return a.st.RSSArticleForCollectSource(source, rawURL, title)
-}
-func (a collectRSSBridgeAdapter) ArticleCollect(articleID string) (collectmod.CollectItemInput, string, error) {
-	return a.st.RSSArticleCollect(articleID)
-}
-func (a collectRSSBridgeAdapter) ArticleExcerptCollect(articleID, content string) (collectmod.CollectItemInput, error) {
-	return a.st.RSSArticleExcerptCollect(articleID, content)
-}
-func (a collectRSSBridgeAdapter) ClearLater(articleID string) error {
-	no := false
-	return a.st.RSSStore().SetRSSArticleFlags(articleID, nil, nil, &no)
-}
-
 type collectBlobChannelAdapter struct {
 	sync *syncer.Engine
 }
@@ -1036,129 +865,7 @@ func (s collectSealedBlobStore) List(ctx context.Context, prefix string) ([]coll
 	return out, nil
 }
 
-// ---------- Standalone assets module adapters ----------
-
-type assetsCollectItemsAdapter struct {
-	st *store.Store
-}
-
-func (a assetsCollectItemsAdapter) GetCollectItem(id string) (*assetsmod.CollectItemRef, error) {
-	it, err := a.st.CollectStore().GetCollectItem(id)
-	if err != nil {
-		return nil, err
-	}
-	ref := &assetsmod.CollectItemRef{
-		ID:          it.ID,
-		Title:       it.Title,
-		URL:         it.URL,
-		Note:        it.Note,
-		SourceLabel: it.SourceLabel,
-		FileSHA256:  it.FileSHA256,
-	}
-	if it.File != nil {
-		ref.FileName = it.File.Name
-		ref.FileMIME = it.File.MIME
-	}
-	return ref, nil
-}
-
-// ---------- Standalone practice module adapters ----------
-
-type practiceScheduleAdapter struct {
-	m *practice.Module
-}
-
-func (a practiceScheduleAdapter) PlannerSummary(now time.Time) schedule.PracticeSummary {
-	s := a.m.PlannerSummary(now)
-	out := schedule.PracticeSummary{
-		CardsDue: s.CardsDue,
-		Problems: make([]schedule.PracticeProblemRef, len(s.Problems)),
-	}
-	for i, p := range s.Problems {
-		out.Problems[i] = schedule.PracticeProblemRef{Slug: p.Slug, Title: p.Title, Difficulty: p.Difficulty}
-	}
-	return out
-}
-
-type practiceCalendarAdapter struct {
-	m *practice.Module
-}
-
-func (a practiceCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, error) {
-	items, err := a.m.CalendarItems(from, to)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]schedule.ExternalItem, len(items))
-	for i, it := range items {
-		out[i] = schedule.ExternalItem{
-			ScheduleEvent: schedule.ScheduleEvent{
-				ID:      it.ID,
-				Title:   it.Title,
-				AllDay:  it.AllDay,
-				StartAt: it.StartAt,
-				EndAt:   it.EndAt,
-				Repeat:  "none",
-			},
-			Source: it.Source,
-			Ref:    it.Ref,
-			Done:   it.Done,
-			Link:   it.Link,
-		}
-	}
-	return out, nil
-}
-
-func (a practiceCalendarAdapter) SetItemReminded(schedule.ExternalItem, time.Time) error { return nil }
-func (a practiceCalendarAdapter) ProjectName(string) string                              { return "" }
-
-// ---------- Standalone codelab module adapters ----------
-
-type codelabProjectSourceAdapter struct {
-	st *store.Store
-}
-
-func (a codelabProjectSourceAdapter) ListProjects() ([]codelab.ProjectRef, error) {
-	ps, err := a.st.ProjectsStore().ListProjects()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]codelab.ProjectRef, len(ps))
-	for i, p := range ps {
-		out[i] = codelab.ProjectRef{ID: p.ID, Name: p.Name, LocalDir: p.LocalDir}
-	}
-	return out, nil
-}
-
-func (a codelabProjectSourceAdapter) GetProject(id string) (*codelab.ProjectRef, error) {
-	p, err := a.st.ProjectsStore().GetProject(id)
-	if err != nil {
-		return nil, err
-	}
-	return &codelab.ProjectRef{ID: p.ID, Name: p.Name, LocalDir: p.LocalDir}, nil
-}
-
 // ---------- Standalone books module adapters ----------
-
-type booksCollectItemsAdapter struct {
-	st *store.Store
-}
-
-func (a booksCollectItemsAdapter) GetCollectItem(id string) (*booksmod.CollectItemRef, error) {
-	it, err := a.st.CollectStore().GetCollectItem(id)
-	if err != nil {
-		return nil, err
-	}
-	ref := &booksmod.CollectItemRef{
-		ID:         it.ID,
-		Title:      it.Title,
-		FileSHA256: it.FileSHA256,
-	}
-	if it.File != nil {
-		ref.FileName = it.File.Name
-	}
-	return ref, nil
-}
 
 type booksChatStoreAdapter struct {
 	st *store.Store
@@ -1268,31 +975,4 @@ func (s booksSealedBlobStore) Usage(ctx context.Context) (int64, int64) {
 		return 0, 0
 	}
 	return rep.TotalBytes, int64(cfg.QuotaMB) << 20
-}
-
-// ---------- Standalone rss module adapters ----------
-
-type rssCollectItemsAdapter struct {
-	st *store.Store
-}
-
-func (a rssCollectItemsAdapter) GetCollectItem(id string) (*rss.CollectItemRef, error) {
-	it, err := a.st.CollectStore().GetCollectItem(id)
-	if err != nil {
-		return nil, err
-	}
-	ref := &rss.CollectItemRef{
-		ID:          it.ID,
-		Kind:        it.Kind,
-		Title:       it.Title,
-		URL:         it.URL,
-		SourceLabel: it.SourceLabel,
-		FileSHA256:  it.FileSHA256,
-		Meta:        it.Meta,
-	}
-	if it.File != nil {
-		ref.FileName = it.File.Name
-		ref.FileMIME = it.File.MIME
-	}
-	return ref, nil
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	wbbroker "github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/syncer"
@@ -28,6 +29,7 @@ import (
 	"dashbord/modules/projects"
 	"dashbord/modules/rss"
 	"dashbord/modules/schedule"
+	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 func openTestStore(t *testing.T) *store.Store {
@@ -242,36 +244,42 @@ func TestModulesStartStopRestartable(t *testing.T) {
 	}
 }
 
-type fakeCalSrc struct{ items []schedule.ExternalItem }
-
-func (f fakeCalSrc) CalendarItems(_, _ time.Time) ([]schedule.ExternalItem, error) {
-	return f.items, nil
-}
-func (f fakeCalSrc) SetItemReminded(_ schedule.ExternalItem, _ time.Time) error { return nil }
-func (f fakeCalSrc) ProjectName(_ string) string                                { return "demo" }
-
-func TestScheduleGatedSourceAndWorkspaceFiltering(t *testing.T) {
+func TestScheduleCalendarContributionsFollowFeatures(t *testing.T) {
 	st := openTestStore(t)
 	reg := features.New(st, nil)
-	src := schedule.Sources{
-		schedule.GatedSource{
-			ModuleID: "projects",
-			Enabled:  reg.Enabled,
-			Source: fakeCalSrc{items: []schedule.ExternalItem{
-				{ScheduleEvent: schedule.ScheduleEvent{ID: "t1", Title: "task"}, Source: "task"},
-			}},
-		},
+	brk := wbbroker.New(reg.Enabled, func() bool { return true })
+	if err := schedulecontract.CalendarItemsV1.Declare(brk, "schedule", module.ExtensionPointSpec{}); err != nil {
+		t.Fatal(err)
 	}
-	now := time.Now()
-	items, err := src.CalendarItems(now, now.Add(time.Hour))
-	if err != nil || len(items) != 1 {
-		t.Fatalf("expected 1 item when enabled, got %d err=%v", len(items), err)
+	_ = schedulecontract.CalendarItemsV1.Contribute(brk, "projects", func(context.Context, wbbroker.Caller, schedulecontract.CalendarRange) (schedulecontract.CalendarItems, error) {
+		return schedulecontract.CalendarItems{Items: []schedulecontract.CalendarItem{{ID: "t1", Title: "task", Source: "task"}}}, nil
+	})
+	collect := func() int {
+		t.Helper()
+		now := time.Now()
+		res, err := schedulecontract.CalendarItemsV1.Collect(context.Background(), brk, "schedule", schedulecontract.CalendarRange{From: now, To: now.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, r := range res {
+			n += len(r.Value.Items)
+		}
+		return n
+	}
+	if n := collect(); n != 1 {
+		t.Fatalf("expected 1 item when projects is enabled, got %d", n)
 	}
 	_ = reg.Set("projects", false)
-	items, err = src.CalendarItems(now, now.Add(time.Hour))
-	if err != nil || len(items) != 0 {
-		t.Fatalf("expected 0 items when projects disabled, got %d err=%v", len(items), err)
+	if n := collect(); n != 0 {
+		t.Fatalf("expected 0 items when projects is disabled, got %d", n)
 	}
+}
+
+func TestWorkspaceSkipsDisabledModules(t *testing.T) {
+	st := openTestStore(t)
+	reg := features.New(st, nil)
+	_ = reg.Set("projects", false)
 
 	// Workspace skips disabled modules in Summary while preserving layout position.
 	w := wbworkspace.NewHome(st, nil, dummyMod{id: "projects"}, dummyMod{id: "rss"})

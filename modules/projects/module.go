@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
@@ -24,6 +25,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	notescontract "dashbord/modules/notes/contract"
 )
 
 const (
@@ -56,10 +59,11 @@ type PathDetector func(path string) (LocalDetectInfo, error)
 // Module implements module.Module, module.Migrator, module.Summarizer, module.HomeContributor,
 // module.UngatedMounter, and syncer.Provider.
 type Module struct {
-	st         *Store
-	Events     *events.Bus
-	AI         LLMStreamer
-	NoteTree   NoteTreeBridge
+	st     *Store
+	Events *events.Bus
+	AI     LLMStreamer
+	// Broker reaches sibling modules (notes for the linked note tree); nil leaves them out.
+	Broker     *broker.Broker
 	Detect     Detector
 	DetectPath PathDetector
 	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
@@ -129,6 +133,7 @@ func (m *Module) Manifest() module.Manifest {
 			Group: "dev",
 		},
 		HomeBlocks: m.HomeBlocks(),
+		Consumes:   []module.ConsumedCapability{{ID: notescontract.ListV1.ID, Optional: true}},
 	}
 }
 

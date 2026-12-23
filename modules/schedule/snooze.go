@@ -58,14 +58,11 @@ func (m *Module) snoozeItem(mod, tab, ref, title string, occ time.Time) (events.
 		Persist:  true,
 	}
 	if mod != m.ID() {
-		if m.External == nil {
-			return ev, occ, false
-		}
 		from, to := now.Add(-maxLead), now.Add(maxLead)
 		if !occ.IsZero() {
 			from, to = occ.Add(-24*time.Hour), occ.Add(24*time.Hour)
 		}
-		items, err := m.External.CalendarItems(from, to)
+		items, err := m.externalItems(from, to)
 		if err != nil {
 			return ev, occ, false
 		}

@@ -1,0 +1,18 @@
+{
+  "found": true,
+  "item": {
+    "id": "c1",
+    "kind": "audio",
+    "title": "播客",
+    "url": "https://e.com/a",
+    "note": "n",
+    "source": "audio:https://e.com/a.mp3",
+    "source_label": "Ex",
+    "meta": {
+      "author": "A"
+    },
+    "file_sha256": "ab",
+    "file_name": "a.mp3",
+    "file_mime": "audio/mpeg"
+  }
+}

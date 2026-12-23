@@ -36,8 +36,6 @@ type (
 	CollectLookupResult     = modcollect.CollectLookupResult
 	CollectCardRequest      = modcollect.CollectCardRequest
 	CollectCardResult       = modcollect.CollectCardResult
-	CollectLocalFileRequest = modcollect.CollectLocalFileRequest
-	CollectLocalFileResult  = modcollect.CollectLocalFileResult
 )
 
 type (
@@ -84,32 +82,6 @@ func (a *CollectSourceAdapter) GetCollectForRender(id string) (title, url, kind,
 		return "", "", "", "", "", "", false
 	}
 	return card.Title, card.URL, card.Kind, card.Note, card.Content, card.Source, true
-}
-
-// CollectFilesAdapter satisfies rss.CollectFiles and books.CollectFiles via `collect.local_file.v1`.
-type CollectFilesAdapter struct {
-	Broker   *Broker
-	CallerID string
-}
-
-func (b *Broker) CollectFilesFor(callerID string) *CollectFilesAdapter {
-	b.DeclareConsumer(callerID, "collect.local_file.v1")
-	return &CollectFilesAdapter{Broker: b, CallerID: callerID}
-}
-
-func (a *CollectFilesAdapter) LocalFile(sha string) (string, bool) {
-	if a == nil || a.Broker == nil {
-		return "", false
-	}
-	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "collect.local_file.v1", CollectLocalFileRequest{SHA: sha})
-	if err != nil {
-		return "", false
-	}
-	out, valid := res.(CollectLocalFileResult)
-	if !valid || !out.Found {
-		return "", false
-	}
-	return out.Path, true
 }
 
 // PageToolsAdapter satisfies collect.PageTools and hot.PageReader via `rss.*` capabilities.

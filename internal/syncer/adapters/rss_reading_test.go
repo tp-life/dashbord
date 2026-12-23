@@ -60,7 +60,7 @@ func TestRSSSync_AnnotationsAndRules(t *testing.T) {
 	if r, err := devB.st.RSSStore().GetRSSRule(rule.ID); err != nil || *r != *rule {
 		t.Fatalf("rule on B: %+v err=%v want %+v", r, err, rule)
 	}
-	if hs, _ := devB.st.RSSStore().ListReadingHighlights(modrss.HighlightFilter{}); len(hs) != 1 || hs[0].SourceID != "" {
+	if hs, _ := devB.st.RSSStore().ListArticleHighlights(modrss.HighlightFilter{}); len(hs) != 1 || hs[0].SourceID != "" {
 		t.Fatalf("highlight without its article on B: %+v", hs)
 	}
 	zero()

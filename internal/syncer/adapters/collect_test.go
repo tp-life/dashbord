@@ -359,11 +359,22 @@ func TestCollectRSSMigrationConverges(t *testing.T) {
 	star(devA, "g1", "g2")
 	star(devB, "g2", "g3")
 	for _, d := range []*testDevice{devA, devB} {
-		if _, err := d.st.MigrateRSSStarredToCollect(); err != nil {
-			t.Fatal(err)
+		// What collect does on start through rss.starred_articles.v1.
+		for i := 0; i < 2; i++ {
+			list, err := d.st.RSSStore().StarredArticles()
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := d.st.CollectStore().ImportRSSStars(list)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 && n != 0 {
+				t.Fatal("migration must be idempotent")
+			}
 		}
-		if n, _ := d.st.MigrateRSSStarredToCollect(); n != 0 {
-			t.Fatal("migration must be idempotent")
+		if !d.st.CollectStore().RSSStarsMigrated() {
+			t.Fatal("migration not marked done")
 		}
 	}
 	runSyncs(t, devA, devB, devA)
@@ -394,7 +405,11 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	aid := added[0].ID
 
 	// Create two excerpts and also collect the whole article on Device A.
-	in1, err := devA.st.RSSArticleExcerptCollect(aid, "第一段划词摘抄")
+	ref, err := devA.st.RSSStore().ArticleRef(aid, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in1, err := modcollect.RSSExcerptInput(*ref, "第一段划词摘抄")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +417,7 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in2, err := devA.st.RSSArticleExcerptCollect(aid, "第二段划词摘抄")
+	in2, err := modcollect.RSSExcerptInput(*ref, "第二段划词摘抄")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,10 +425,7 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	artIn, _, err := devA.st.RSSArticleCollect(aid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	artIn := modcollect.RSSArticleInput(*ref)
 	art, _, err := devA.st.CollectStore().CreateCollectItem(artIn)
 	if err != nil {
 		t.Fatal(err)

@@ -105,6 +105,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	for _, consumed := range m.Manifest().Consumes {
 		b.DeclareConsumer(m.ID(), consumed.ID)
 	}
+	for _, ep := range calendarPointSpecs() {
+		_ = b.RegisterExtensionPoint(m.ID(), ep)
+	}
 
 	_ = b.ProvideWithLocal(
 		"schedule",

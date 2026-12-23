@@ -6,13 +6,17 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/httpx"
 
 	"github.com/go-chi/chi/v5"
+
+	bookscontract "dashbord/modules/books/contract"
 )
 
 // Highlights in articles, the review of article + book highlights, subscription rules, saved
@@ -105,7 +109,7 @@ func (m *Module) handleHighlights(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > maxHighlights {
 		limit = maxHighlights
 	}
-	list, err := m.st.ListReadingHighlights(HighlightFilter{Kind: q.Get("kind"), Color: q.Get("color"), Query: q.Get("q"), Limit: limit})
+	list, err := m.listHighlights(r.Context(), HighlightFilter{Kind: q.Get("kind"), Color: q.Get("color"), Query: q.Get("q"), Limit: limit})
 	if err != nil {
 		writeReadingErr(w, err)
 		return
@@ -115,17 +119,48 @@ func (m *Module) handleHighlights(w http.ResponseWriter, r *http.Request) {
 
 const reviewCount = 5
 
+// listHighlights returns the highlights of articles and (through books.highlights.v1) books,
+// newest first. Book highlights are left out while the shelf is unavailable.
+func (m *Module) listHighlights(ctx context.Context, f HighlightFilter) ([]ReadingHighlight, error) {
+	out := []ReadingHighlight{}
+	if f.Kind != "book" {
+		list, err := m.st.ListArticleHighlights(f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, list...)
+	}
+	if f.Kind != "article" {
+		res, err := bookscontract.HighlightsV1.Invoke(ctx, m.Broker, m.ID(), bookscontract.HighlightsReq{Color: f.Color, Query: f.Query, Limit: f.Limit})
+		if err != nil && !broker.IsUnavailable(err) {
+			return nil, err
+		}
+		for _, h := range res.Highlights {
+			out = append(out, ReadingHighlight{
+				ID: h.ID, Kind: "book", SourceID: h.BookID, Title: h.BookTitle, Sub: h.Chapter,
+				Locator: h.Locator, Exact: h.Exact, Note: h.Note, Color: h.Color, CreatedAt: h.CreatedAt,
+			})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
 // handleReview returns the day's highlights to revisit; date is the browser's local date.
 func (m *Module) handleReview(w http.ResponseWriter, r *http.Request) {
 	date := r.URL.Query().Get("date")
 	if _, err := time.Parse("2006-01-02", date); err != nil {
 		date = time.Now().Format("2006-01-02")
 	}
-	list, err := m.st.ReviewHighlights(date, reviewCount)
+	all, err := m.listHighlights(r.Context(), HighlightFilter{})
 	if err != nil {
 		writeReadingErr(w, err)
 		return
 	}
+	list := PickReview(all, date, reviewCount)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"date": date, "highlights": list})
 }
 

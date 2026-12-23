@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
@@ -32,6 +33,8 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	"github.com/go-chi/chi/v5"
+
+	collectcontract "dashbord/modules/collect/contract"
 )
 
 // AssetView wraps Asset with computed URLs for frontend rendering and copy buttons.
@@ -47,37 +50,16 @@ type AssetView struct {
 	PresetURLs map[string]string `json:"preset_urls,omitempty"`
 }
 
-// CollectFiles resolves cached 收藏 media blobs on this device via `collect.local_file.v1`.
-type CollectFiles interface {
-	LocalFile(sha string) (string, bool)
-}
-
-// CollectItemRef is the minimal collect item metadata needed for importing from 收藏 into 素材中心.
-type CollectItemRef struct {
-	ID          string
-	Title       string
-	URL         string
-	Note        string
-	SourceLabel string
-	FileSHA256  string
-	FileName    string
-	FileMIME    string
-}
-
-// CollectItemSource decouples assets' collect-import endpoint from collect's database tables.
-type CollectItemSource interface {
-	GetCollectItem(id string) (*CollectItemRef, error)
-}
-
 // Module implements module.Module, module.Lifecycle, and module.Summarizer.
 type Module struct {
-	st           *Store
-	Events       *events.Bus
-	AI           LLMStreamer
-	DataDir      string
-	Collect      CollectFiles      // wired via CapabilityBroker in main; falls back to DataDir/collect/blobs in standalone tests
-	CollectItems CollectItemSource // optional host bridge for /api/assets/from-collect/{id}
-	LocalAllowed func() bool       // false in server-only deployments where host filesystem access is disabled
+	st      *Store
+	Events  *events.Bus
+	AI      LLMStreamer
+	DataDir string
+	// Broker reaches collect for /api/assets/from-collect/{id} (collect.get_item.v1 and
+	// collect.local_file.v1); without one, collected files are read from DataDir/collect/blobs.
+	Broker       *broker.Broker
+	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
 
 	ffmpegPath  string
 	ffprobePath string
@@ -130,6 +112,10 @@ func (m *Module) Manifest() module.Manifest {
 		Kind:        module.KindBuiltin,
 		Enabled:     true,
 		State:       "ok",
+		Consumes: []module.ConsumedCapability{
+			{ID: collectcontract.GetItemV1.ID, Optional: true},
+			{ID: collectcontract.LocalFileV1.ID, Optional: true},
+		},
 	}
 }
 

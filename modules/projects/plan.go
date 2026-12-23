@@ -331,7 +331,8 @@ func (m *Module) planChanged(summary string) {
 
 // ---------------------------------------------------------------- calendar source
 
-// Calendar adapts the project plan to schedule.ExternalSource.
+// Calendar lists the project plan's dated tasks and milestones (contributed to
+// schedule.calendar_items.v1, see calendar.go).
 type Calendar struct{ m *Module }
 
 // CalendarSource returns the module's calendar adapter.
@@ -347,14 +348,6 @@ func (c *Calendar) projectNames() map[string]string {
 		}
 	}
 	return names
-}
-
-func (c *Calendar) ProjectName(id string) string {
-	p, err := c.m.st.GetProject(id)
-	if err != nil {
-		return ""
-	}
-	return p.Name
 }
 
 // CalendarItems returns dated project tasks and milestones in [from, to) for external calendar integration.

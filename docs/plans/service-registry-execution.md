@@ -7,7 +7,7 @@
 - [x] Phase 0 内核原语（内核 e9877e4 后端、bd2627c 前端；记录 594f604）
 - [x] Phase 0.5 单一根 go.mod + 包导入隔离门禁（基线 49 项待 Phase 1–3 清零）
 - [x] Phase 1 notes ↔ rss 端到端标杆（内核 799cf60 修 broker 早期可用性；基线余 47 项）
-- [ ] Phase 2A–2D 后端去适配器（2A 已完成：12 个模块自注册、删除 ai_adapters.go 与笔记/待办适配器、schedule 契约包；内核 b381679 修正 FeatureBinder 路由门控）
+- [ ] Phase 2A–2D 后端去适配器（2A 已完成：12 个模块自注册、删除 ai_adapters.go 与笔记/待办适配器、schedule 契约包；内核 b381679 修正 FeatureBinder 路由门控。2B 已完成：日历两个扩展点 + 11 个只读契约能力，删除 10 个日历/笔记树/收藏桥适配器与 internal/store 的 rss↔collect 桥，main.go 1298 → 978 行，基线余 45 项）
 - [ ] Phase 3A–3D 前端声明式区块与槽位
 - [ ] Phase 4 托管型外部连接器
 - [ ] Phase 5 全量回归 + 内核发版（打 tag 前单独确认）

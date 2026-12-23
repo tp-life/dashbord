@@ -27,6 +27,8 @@ var (
 	ListV1 = broker.Cap[ListReq, ListRes]("notes.list.v1")
 	// GetMarkdownV1 reads one unlocked, non-AI-excluded note body (compiled modules only).
 	GetMarkdownV1 = broker.Cap[GetMarkdownReq, MarkdownRes]("notes.get_markdown.v1")
+	// DecryptLockV1 decrypts one locked note's body with its password (compiled modules only).
+	DecryptLockV1 = broker.Cap[DecryptLockReq, DecryptLockRes]("notes.decrypt_lock.v1")
 )
 
 // Events emitted by notes.
@@ -146,15 +148,18 @@ type SearchItem struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// ListReq is ListV1's request (no fields yet).
-type ListReq struct{}
+// ListReq is ListV1's request. IncludeContent adds the bodies of unlocked, non-AI-excluded notes.
+type ListReq struct {
+	IncludeContent bool `json:"include_content,omitempty"`
+}
 
 // ListRes is ListV1's response.
 type ListRes struct {
 	Notes []ListItem `json:"notes"`
 }
 
-// ListItem is one active note in ListV1 (AIExclude includes inherited exclusion).
+// ListItem is one active note in ListV1 (AIExclude includes inherited exclusion). Content is set
+// only when ListReq.IncludeContent asked for it, and never for locked or AI-excluded notes.
 type ListItem struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
@@ -162,6 +167,11 @@ type ListItem struct {
 	Locked    bool      `json:"locked"`
 	AIExclude bool      `json:"ai_exclude"`
 	UpdatedAt time.Time `json:"updated_at"`
+	Icon      string    `json:"icon,omitempty"`
+	Pinned    bool      `json:"pinned,omitempty"`
+	SortOrder int       `json:"sort_order,omitempty"`
+	Excerpt   string    `json:"excerpt,omitempty"`
+	Content   string    `json:"content,omitempty"`
 }
 
 // GetMarkdownReq is GetMarkdownV1's request.
@@ -177,4 +187,16 @@ type MarkdownRes struct {
 	Locked    bool      `json:"locked"`
 	AIExclude bool      `json:"ai_exclude"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// DecryptLockReq is DecryptLockV1's request.
+type DecryptLockReq struct {
+	ID       string `json:"id"`
+	Password string `json:"password"`
+}
+
+// DecryptLockRes is DecryptLockV1's response: the locked note's plaintext Markdown.
+type DecryptLockRes struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
 }

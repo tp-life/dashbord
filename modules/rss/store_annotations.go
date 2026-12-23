@@ -298,8 +298,9 @@ type HighlightFilter struct {
 	Limit              int
 }
 
-// ListReadingHighlights returns the highlights of articles and books, newest first.
-func (s *Store) ListReadingHighlights(f HighlightFilter) ([]ReadingHighlight, error) {
+// ListArticleHighlights returns the highlights made in articles, newest first (book highlights come
+// from books.highlights.v1, see Module.listHighlights).
+func (s *Store) ListArticleHighlights(f HighlightFilter) ([]ReadingHighlight, error) {
 	out := []ReadingHighlight{}
 	tail := ` ORDER BY n.created_at DESC, n.id`
 	var limit []any
@@ -343,13 +344,6 @@ func (s *Store) ListReadingHighlights(f HighlightFilter) ([]ReadingHighlight, er
 			return nil, err
 		}
 	}
-	if f.Kind != "article" {
-		if err := read("book", `SELECT n.id, b.id, b.title, n.chapter, '', '', n.locator, n.exact, n.note, n.color, n.created_at
-			FROM book_annotations n JOIN books b ON b.id=n.book_id WHERE n.kind='highlight' AND n.exact<>''`,
-			[]string{"n.exact", "n.note", "b.title"}); err != nil {
-			return nil, err
-		}
-	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	if f.Limit > 0 && len(out) > f.Limit {
 		out = out[:f.Limit]
@@ -357,13 +351,9 @@ func (s *Store) ListReadingHighlights(f HighlightFilter) ([]ReadingHighlight, er
 	return out, nil
 }
 
-// ReviewHighlights picks n highlights for a day. The choice depends only on the date and the
-// highlights themselves, so synced devices show the same ones and no state has to be stored.
-func (s *Store) ReviewHighlights(date string, n int) ([]ReadingHighlight, error) {
-	all, err := s.ListReadingHighlights(HighlightFilter{})
-	if err != nil {
-		return nil, err
-	}
+// PickReview picks n highlights for a day. The choice depends only on the date and the highlights
+// themselves, so synced devices show the same ones and no state has to be stored.
+func PickReview(all []ReadingHighlight, date string, n int) []ReadingHighlight {
 	rank := func(id string) uint64 {
 		sum := sha256.Sum256([]byte(date + "|" + id))
 		return binary.BigEndian.Uint64(sum[:8])
@@ -372,5 +362,5 @@ func (s *Store) ReviewHighlights(date string, n int) ([]ReadingHighlight, error)
 		a, b := rank(all[i].ID), rank(all[j].ID)
 		return a < b || (a == b && all[i].ID < all[j].ID)
 	})
-	return all[:min(n, len(all))], nil
+	return all[:min(n, len(all))]
 }

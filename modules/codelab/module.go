@@ -47,9 +47,9 @@ type Module struct {
 	Store  *Store
 	Events *events.Bus
 	AI     LLMStreamer
-	// Broker reaches notes (save as note, notes.create.v1); nil disables saving.
+	// Broker reaches notes (save as note, notes.create.v1) and projects (import a local project,
+	// projects.local_refs.v1); nil leaves them out.
 	Broker       *broker.Broker
-	Projects     ProjectSource
 	DataDir      string
 	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
 
@@ -230,10 +230,7 @@ func (m *Module) handleImportableProjects(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 		return
 	}
-	var projs []ProjectRef
-	if m.Projects != nil {
-		projs, _ = m.Projects.ListProjects()
-	}
+	projs := m.localProjects("")
 	type item struct {
 		ID       string `json:"id"`
 		Name     string `json:"name"`
@@ -392,8 +389,9 @@ func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Optional: import from existing project
-	if body.ProjectID != "" && m.Projects != nil {
-		if proj, err := m.Projects.GetProject(body.ProjectID); err == nil && proj != nil {
+	if body.ProjectID != "" {
+		if refs := m.localProjects(body.ProjectID); len(refs) > 0 {
+			proj := refs[0]
 			if body.LocalDir == "" {
 				body.LocalDir = proj.LocalDir
 			}

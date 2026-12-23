@@ -9,6 +9,7 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	notescontract "dashbord/modules/notes/contract"
+	projectscontract "dashbord/modules/projects/contract"
 )
 
 // capFileBrowser is the host capability for reading this host's filesystem.
@@ -29,6 +30,7 @@ func (m *Module) Register(h host.Context) error {
 		m.LocalAllowed = func() bool { return caps.Available(capFileBrowser) }
 	}
 	notescontract.CreateV1.Consume(h.Broker(), m.ID())
+	projectscontract.LocalRefsV1.Consume(h.Broker(), m.ID())
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }

@@ -12,6 +12,7 @@ func (m *Module) Register(h host.Context) error {
 		m.AI = svc
 	}
 	m.ProxyResolver = h.ProxyResolver()
+	m.Broker = h.Broker()
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }

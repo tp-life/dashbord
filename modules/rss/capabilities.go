@@ -26,6 +26,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	m.provideCollectBridge(b)
 
 	b.RegisterSlot(contract.ModuleID, module.SlotSpec{
 		ID:          contract.SlotArticleActions,

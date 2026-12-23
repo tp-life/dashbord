@@ -96,11 +96,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = contract.ListV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
 		Title:       "列出活跃笔记元信息（内部）",
-		Description: "供编译期同进程模块（如日程 AI 记忆）枚举活跃笔记元数据（含 ai_exclude 继承与加锁状态，不含正文）",
+		Description: "供编译期同进程模块（如日程 AI 记忆、项目文档树）枚举活跃笔记元数据（含 ai_exclude 继承与加锁状态）；include_content 时附带未加锁且未排除 AI 的正文",
 		Effect:      "read",
 		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, _ contract.ListReq) (contract.ListRes, error) {
-		return m.listCapability()
+	}, func(_ context.Context, _ broker.Caller, req contract.ListReq) (contract.ListRes, error) {
+		return m.listCapability(req)
 	})
 
 	_ = contract.GetMarkdownV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
@@ -110,6 +110,15 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		Visibility:  "compiled_only",
 	}, func(_ context.Context, _ broker.Caller, req contract.GetMarkdownReq) (contract.MarkdownRes, error) {
 		return m.getMarkdownCapability(req)
+	})
+
+	_ = contract.DecryptLockV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
+		Title:       "用密码解密加锁笔记正文（内部）",
+		Description: "供编译期同进程模块（如日程 AI 记忆）用用户保存的通用解锁密码读取加锁笔记正文；密码错误时返回错误",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	}, func(_ context.Context, _ broker.Caller, req contract.DecryptLockReq) (contract.DecryptLockRes, error) {
+		return m.decryptLockCapability(req)
 	})
 }
 
@@ -175,27 +184,62 @@ func (m *Module) searchCapability(req contract.SearchReq) (contract.SearchRes, e
 	return contract.SearchRes{Notes: out}, nil
 }
 
-func (m *Module) listCapability() (contract.ListRes, error) {
+func (m *Module) listCapability(req contract.ListReq) (contract.ListRes, error) {
 	list, err := m.st.ListNotes("")
 	if err != nil {
 		return contract.ListRes{}, err
 	}
 	excluded, _ := m.st.ListAIExcludedNoteIDs()
+	var bodies map[string]string
+	if req.IncludeContent {
+		full, err := m.st.ListNotesForExport()
+		if err != nil {
+			return contract.ListRes{}, err
+		}
+		bodies = make(map[string]string, len(full))
+		for _, n := range full {
+			bodies[n.ID] = n.Content
+		}
+	}
 	out := make([]contract.ListItem, 0, len(list))
 	for _, n := range list {
 		if n.DeletedAt != nil {
 			continue
 		}
-		out = append(out, contract.ListItem{
+		it := contract.ListItem{
 			ID:        n.ID,
 			Title:     n.Title,
 			ParentID:  n.ParentID,
 			Locked:    n.Locked,
 			AIExclude: n.AIExclude || excluded[n.ID],
 			UpdatedAt: n.UpdatedAt,
-		})
+			Icon:      n.Icon,
+			Pinned:    n.Pinned,
+			SortOrder: n.SortOrder,
+			Excerpt:   n.Excerpt,
+		}
+		if req.IncludeContent && !it.Locked && !it.AIExclude {
+			it.Content = bodies[n.ID]
+		}
+		out = append(out, it)
 	}
 	return contract.ListRes{Notes: out}, nil
+}
+
+func (m *Module) decryptLockCapability(req contract.DecryptLockReq) (contract.DecryptLockRes, error) {
+	id := strings.TrimSpace(req.ID)
+	l, err := m.st.GetNoteLock(id)
+	if err != nil {
+		return contract.DecryptLockRes{}, err
+	}
+	if l == nil {
+		return contract.DecryptLockRes{}, errors.New("笔记未加密")
+	}
+	plain, err := DecryptNoteLock(id, l, req.Password)
+	if err != nil {
+		return contract.DecryptLockRes{}, err
+	}
+	return contract.DecryptLockRes{ID: id, Content: plain}, nil
 }
 
 func (m *Module) getMarkdownCapability(req contract.GetMarkdownReq) (contract.MarkdownRes, error) {

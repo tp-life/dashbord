@@ -36,6 +36,12 @@ func TestContractGoldenJSON(t *testing.T) {
 	golden(contract.GetMarkdownV1.ID+".req", contract.GetMarkdownReq{ID: "n1"})
 	golden(contract.GetMarkdownV1.ID+".res", contract.MarkdownRes{ID: "n1", Title: "标题", Content: "正文", UpdatedAt: at})
 	golden(contract.EventPurged+".event", contract.PurgedEvent{NoteID: "n1", FromSync: true})
+	golden(contract.ListV1.ID+".req", contract.ListReq{IncludeContent: true})
+	golden(contract.ListV1.ID+".full.res", contract.ListRes{Notes: []contract.ListItem{{
+		ID: "n1", Title: "标题", ParentID: "p1", UpdatedAt: at, Icon: "📝", Pinned: true, SortOrder: 3, Excerpt: "摘要", Content: "正文",
+	}}})
+	golden(contract.DecryptLockV1.ID+".req", contract.DecryptLockReq{ID: "n1", Password: "pw"})
+	golden(contract.DecryptLockV1.ID+".res", contract.DecryptLockRes{ID: "n1", Content: "正文"})
 }
 
 // notes.create.v1 answers with exactly the JSON a Note had before the contract existed.

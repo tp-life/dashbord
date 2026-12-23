@@ -5,12 +5,14 @@
 package pluginhost
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/extensions"
 	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/module"
@@ -20,7 +22,7 @@ import (
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 	modnotes "dashbord/modules/notes"
-	"dashbord/modules/schedule"
+	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 // Flagship host permissions (registered with the kernel plugin host by Register).
@@ -64,7 +66,8 @@ type Host struct {
 }
 
 // Register declares the flagship permissions and reserved IDs, installs the host routes on m and
-// returns the Host so callers can set Notes / Blobs later (before requests arrive).
+// returns the Host so callers can set Notes / Blobs later (before requests arrive). m.Broker must be
+// set first: plugin calendar items reach the schedule through it.
 func Register(m *plugins.Module, st *store.Store) *Host {
 	for _, p := range permLabels {
 		plugins.RegisterPermission(p.id, p.label)
@@ -82,6 +85,7 @@ func Register(m *plugins.Module, st *store.Store) *Host {
 	if wst, err := st.WorkbenchStore(); err == nil {
 		m.OnPurgeData = wst.PurgeModuleRecords
 	}
+	contributeCalendar(m, m.Broker)
 	m.AddHostRoutes(h.routes()...)
 	m.AddHostRoutes(extensions.DataRoutes(func() *wbmoduledata.Service { return h.Blobs })...)
 	return h
@@ -110,35 +114,41 @@ func (h *Host) routes() []plugins.HostRoute {
 	}
 }
 
-// CalendarSource exposes plugin calendar items to the schedule (enabled plugins only).
-func CalendarSource(m *plugins.Module) schedule.ExternalSource { return pluginCalendar{m} }
+// contributeCalendar puts enabled plugins' items on the schedule calendar
+// (schedule.calendar_items.v1) and records their reminders (schedule.calendar_reminded.v1).
+func contributeCalendar(m *plugins.Module, b *broker.Broker) {
+	if b == nil {
+		return
+	}
+	_ = schedulecontract.CalendarItemsV1.Contribute(b, m.ID(), func(_ context.Context, _ broker.Caller, req schedulecontract.CalendarRange) (schedulecontract.CalendarItems, error) {
+		items, err := calendarItems(m, req.From, req.To)
+		return schedulecontract.CalendarItems{Items: items}, err
+	})
+	_ = schedulecontract.CalendarRemindedV1.Contribute(b, m.ID(), func(_ context.Context, _ broker.Caller, req schedulecontract.CalendarReminded) (schedulecontract.CalendarRemindedRes, error) {
+		if req.Owner != m.ID() {
+			return schedulecontract.CalendarRemindedRes{}, nil
+		}
+		return schedulecontract.CalendarRemindedRes{}, m.SetExternalItemReminded(req.ID, req.Occurrence)
+	})
+}
 
-type pluginCalendar struct{ m *plugins.Module }
-
-func (c pluginCalendar) CalendarItems(from, to time.Time) ([]schedule.ExternalItem, error) {
-	items, err := c.m.ExternalItems(from, to)
+// calendarItems lists enabled plugins' calendar items in [from, to).
+func calendarItems(m *plugins.Module, from, to time.Time) ([]schedulecontract.CalendarItem, error) {
+	items, err := m.ExternalItems(from, to)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]schedule.ExternalItem, 0, len(items))
+	out := make([]schedulecontract.CalendarItem, 0, len(items))
 	for _, it := range items {
-		out = append(out, schedule.ExternalItem{
-			ScheduleEvent: schedule.ScheduleEvent{
-				ID: it.ID, Title: it.Title, StartAt: it.StartAt, EndAt: it.EndAt, AllDay: it.AllDay,
-				RemindMinutes: it.RemindMin, Repeat: "none", RemindedAt: it.RemindedAt, CreatedAt: it.UpdatedAt, UpdatedAt: it.UpdatedAt,
-			},
+		out = append(out, schedulecontract.CalendarItem{
+			ID: it.ID, Title: it.Title, StartAt: it.StartAt, EndAt: it.EndAt, AllDay: it.AllDay,
+			RemindMinutes: it.RemindMin, RemindedAt: it.RemindedAt, CreatedAt: it.UpdatedAt, UpdatedAt: it.UpdatedAt,
 			Source: "plugin", Ref: it.ID, Done: it.Done,
-			Link: &events.Link{Module: it.PluginID, Tab: it.LinkTab, Ref: it.LinkRef},
+			Link: &schedulecontract.Link{Module: it.PluginID, Tab: it.LinkTab, Ref: it.LinkRef},
 		})
 	}
 	return out, nil
 }
-
-func (c pluginCalendar) SetItemReminded(it schedule.ExternalItem, occ time.Time) error {
-	return c.m.SetExternalItemReminded(it.ID, occ)
-}
-
-func (c pluginCalendar) ProjectName(string) string { return "" }
 
 func (h *Host) forwardTodo(method, suffix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

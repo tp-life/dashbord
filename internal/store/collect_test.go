@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"dashbord/internal/store"
 	modcollect "dashbord/modules/collect"
 	modrss "dashbord/modules/rss"
+	rsscontract "dashbord/modules/rss/contract"
 )
 
 func TestNormalizeCollectURL(t *testing.T) {
@@ -115,6 +117,31 @@ func TestCollectStoreLifecycle(t *testing.T) {
 	}
 }
 
+// articleSource returns an article's collect source key the way collect derives it from
+// rss.article_ref.v1.
+func articleSource(t *testing.T, st *store.Store, aid string) (string, *rsscontract.ArticleRef) {
+	t.Helper()
+	ref, err := st.RSSStore().ArticleRef(aid, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return modcollect.CollectRSSSource(ref.FeedKind, ref.FeedURL, ref.GUID), ref
+}
+
+// findArticle resolves an "rss:<natural id>" collect source to the local article like collect does
+// through rss.find_article.v1.
+func findArticle(st *store.Store, src, link, title string) (string, error) {
+	syncID, ok := strings.CutPrefix(src, "rss:")
+	if !ok || syncID == "" {
+		return "", modcollect.ErrNotFound
+	}
+	id, err := st.RSSStore().FindArticleBySyncID(syncID, link, title)
+	if err == nil && id == "" {
+		err = modcollect.ErrNotFound
+	}
+	return id, err
+}
+
 func TestRSSArticleForCollectSource(t *testing.T) {
 	st := openTestStore(t)
 	f, err := st.RSSStore().CreateRSSFeed(modrss.RSSFeed{URL: "https://example.com/feed.xml", Title: "Ex"})
@@ -134,22 +161,22 @@ func TestRSSArticleForCollectSource(t *testing.T) {
 			aid = a.ID
 		}
 	}
-	src, err := st.RSSArticleCollectSource(aid)
-	if err != nil {
-		t.Fatal(err)
+	src, ref := articleSource(t, st, aid)
+	if src != "rss:"+ref.SyncID {
+		t.Fatalf("collect source %q does not carry the article's sync ID %q", src, ref.SyncID)
 	}
 	// By URL / title candidates.
-	if got, err := st.RSSArticleForCollectSource(src, "https://example.com/b", ""); err != nil || got != aid {
+	if got, err := findArticle(st, src, "https://example.com/b", ""); err != nil || got != aid {
 		t.Fatalf("by url: %q %v", got, err)
 	}
 	// Edited title and missing URL fall back to the full scan.
-	if got, err := st.RSSArticleForCollectSource(src, "", "改过的标题"); err != nil || got != aid {
+	if got, err := findArticle(st, src, "", "改过的标题"); err != nil || got != aid {
 		t.Fatalf("full scan: %q %v", got, err)
 	}
-	if _, err := st.RSSArticleForCollectSource("rss:00000000-0000-0000-0000-000000000000", "", ""); err == nil {
+	if _, err := findArticle(st, "rss:00000000-0000-0000-0000-000000000000", "", ""); err == nil {
 		t.Fatal("unknown source must be ErrNotFound")
 	}
-	if _, err := st.RSSArticleForCollectSource("note:x", "", ""); err == nil {
+	if _, err := findArticle(st, "note:x", "", ""); err == nil {
 		t.Fatal("non-rss source must be ErrNotFound")
 	}
 }
@@ -167,15 +194,12 @@ func TestRSSArticleExcerptCollect(t *testing.T) {
 		t.Fatalf("upsert: %v %d", err, len(added))
 	}
 	aid := added[0].ID
-	src, err := st.RSSArticleCollectSource(aid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.RSSArticleExcerptCollect(aid, "   "); err == nil {
+	src, ref := articleSource(t, st, aid)
+	if _, err := modcollect.RSSExcerptInput(*ref, "   "); err == nil {
 		t.Fatal("blank excerpt must fail")
 	}
 
-	in1, err := st.RSSArticleExcerptCollect(aid, "第一段摘抄")
+	in1, err := modcollect.RSSExcerptInput(*ref, "第一段摘抄")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +211,7 @@ func TestRSSArticleExcerptCollect(t *testing.T) {
 		t.Fatalf("ex1 fields: %+v", ex1)
 	}
 
-	in2, err := st.RSSArticleExcerptCollect(aid, "第二段摘抄")
+	in2, err := modcollect.RSSExcerptInput(*ref, "第二段摘抄")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,15 +228,12 @@ func TestRSSArticleExcerptCollect(t *testing.T) {
 		t.Fatalf("excerpts must not mark article collected: %+v err=%v", found, err)
 	}
 	// Back-navigation to the local article still resolves from the excerpt.
-	if got, err := st.RSSArticleForCollectSource(ex1.Source, ex1.URL, ex1.Title); err != nil || got != aid {
+	if got, err := findArticle(st, ex1.Source, ex1.URL, ex1.Title); err != nil || got != aid {
 		t.Fatalf("resolve article from excerpt: %q err=%v", got, err)
 	}
 
 	// Collecting the whole article afterwards must succeed without colliding with excerpts.
-	artIn, _, err := st.RSSArticleCollect(aid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	artIn := modcollect.RSSArticleInput(*ref)
 	artItem, existed, err := st.CollectStore().CreateCollectItem(artIn)
 	if err != nil || existed {
 		t.Fatalf("collect whole article: %v existed=%v", err, existed)

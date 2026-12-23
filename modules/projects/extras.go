@@ -39,28 +39,25 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if m.NoteTree == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":   "missing",
-			"note_id":  noteID,
-			"root":     nil,
-			"children": []ProjectNoteNode{},
-		})
-		return
-	}
-	root, err := m.NoteTree.GetNote(noteID)
-	if err != nil || root == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":   "missing",
-			"note_id":  noteID,
-			"root":     nil,
-			"children": []ProjectNoteNode{},
-		})
-		return
-	}
-	allNotes, err := m.NoteTree.ListNotes()
+	allNotes, ok, err := m.noteTree(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	var root *NoteSummaryItem
+	for i := range allNotes {
+		if allNotes[i].ID == noteID {
+			root = &allNotes[i]
+			break
+		}
+	}
+	if !ok || root == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "missing",
+			"note_id":  noteID,
+			"root":     nil,
+			"children": []ProjectNoteNode{},
+		})
 		return
 	}
 	byParent := map[string][]NoteSummaryItem{}

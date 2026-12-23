@@ -36,13 +36,6 @@ type ProjectRef struct {
 	ID       string
 	Name     string
 	LocalDir string
-	GitRepo  string
-}
-
-// ProjectSource decouples codelab from the projects module's database tables.
-type ProjectSource interface {
-	ListProjects() ([]ProjectRef, error)
-	GetProject(id string) (*ProjectRef, error)
 }
 
 // Store owns codelab's SQLite persistence over *wbstore.Store.

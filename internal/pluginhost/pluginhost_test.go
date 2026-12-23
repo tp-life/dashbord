@@ -176,13 +176,12 @@ func TestForwardTasksAndCalendar(t *testing.T) {
 	if code := e.do("PUT", "/api/plugin-host/v1/cal/schedule/external/s1", map[string]any{"title": "专注", "start_at": start, "remind_min": 5}, nil); code != 200 {
 		t.Fatalf("external put: %d", code)
 	}
-	src := CalendarSource(e.m)
-	items, _ := src.CalendarItems(time.Now(), time.Now().Add(2*time.Hour))
+	items, _ := calendarItems(e.m, time.Now(), time.Now().Add(2*time.Hour))
 	if len(items) != 1 || items[0].ID != "plugin:cal:s1" || items[0].Link.Module != "cal" || items[0].RemindMinutes != 5 {
 		t.Fatalf("calendar items: %+v", items)
 	}
 	e.do("POST", "/api/plugins/cal/toggle", map[string]any{"enabled": false}, nil)
-	items, _ = src.CalendarItems(time.Now(), time.Now().Add(2*time.Hour))
+	items, _ = calendarItems(e.m, time.Now(), time.Now().Add(2*time.Hour))
 	if len(items) != 0 {
 		t.Fatal("disabled plugin's items still on the calendar")
 	}

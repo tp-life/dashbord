@@ -28,11 +28,6 @@ import (
 // Transcripts come from the platform, from the page (browser extension) or from speech-to-text,
 // which only runs when the user clicks 转写. Generic sites through yt-dlp are not here.
 
-// CollectFiles gives access to 收藏 files kept on this device (collect.Module).
-type CollectFiles interface {
-	LocalFile(sha string) (string, bool)
-}
-
 var audioExts = map[string]bool{".mp3": true, ".m4a": true, ".aac": true, ".ogg": true, ".oga": true, ".opus": true, ".wav": true, ".flac": true, ".weba": true}
 
 const collectBlobPrefix = "/api/collect/blobs/"
@@ -192,10 +187,7 @@ func (m *Module) studyArticle(id string) (*RSSArticle, error) {
 
 // studyCollectItem: a collected video link, an audio link, or an audio / video file.
 func (m *Module) studyCollectItem(ctx context.Context, id string) (*RSSArticle, error) {
-	if m.CollectItems == nil {
-		return nil, errors.New("收藏模块未接入")
-	}
-	it, err := m.CollectItems.GetCollectItem(id)
+	it, err := m.collectItem(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -297,10 +289,10 @@ func (m *Module) mediaFile(ctx context.Context, art *RSSArticle, vidKey, dir str
 	switch {
 	case platform == "collect" || strings.HasPrefix(art.Audio, collectBlobPrefix):
 		sha := strings.TrimPrefix(art.Audio, collectBlobPrefix)
-		if m.CollectFiles == nil {
-			return "", errors.New("收藏模块未启用")
+		p, ok, err := m.collectLocalFile(ctx, sha)
+		if err != nil {
+			return "", err
 		}
-		p, ok := m.CollectFiles.LocalFile(sha)
 		if !ok {
 			return "", errors.New("这个文件不在本机：先在收藏里把文件下载到本机再转写")
 		}

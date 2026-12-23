@@ -17,7 +17,8 @@ var _ host.Registrar = (*Module)(nil)
 
 // Register implements host.Registrar: collect takes its event bus, AI service, broker and host
 // capabilities from the host and publishes its capabilities. Notes are written through
-// notes.create.v1.
+// notes.create.v1; reader articles are collected through the rss.article_ref / find_article /
+// starred_articles / clear_later capabilities.
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
 	m.Broker = h.Broker()
@@ -27,6 +28,7 @@ func (m *Module) Register(h host.Context) error {
 	if caps := h.Capabilities(); caps != nil {
 		m.PublicOnly = func() bool { return !caps.Available(capPrivateNet) }
 	}
+	m.RSS = rssBridge{m}
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }

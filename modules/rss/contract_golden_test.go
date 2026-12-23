@@ -31,6 +31,21 @@ func TestContractGoldenJSON(t *testing.T) {
 	golden(contract.ListArticlesV1.ID+".req", contract.ListArticlesReq{FeedID: "f1", Folder: "tech", View: "later", Query: "go", Limit: 20, IncludeFeeds: true})
 	art, feed := sampleArticle(), sampleFeed()
 	golden(contract.ListArticlesV1.ID+".res", contract.ListArticlesRes{Articles: []contract.Article{contractArticle(art)}, Feeds: []contract.Feed{contractFeed(feed)}})
+	pub := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	ref := contract.ArticleRef{
+		ID: "a1", SyncID: "s1", FeedKind: "rss", FeedURL: "https://e.com/feed", FeedTitle: "Ex", GUID: "g1",
+		URL: "https://e.com/a", Title: "T", TitleZh: "标题", Author: "A", PublishedAt: &pub, SortAt: pub,
+		Image: "https://e.com/i.png", Audio: "https://e.com/a.mp3", MediaKind: "video", VideoID: "youtube:x",
+		DurationS: 60, Summary: "s", CreatedAt: pub, Body: "<p>x</p>",
+	}
+	golden(contract.ArticleRefV1.ID+".req", contract.ArticleRefReq{ID: "a1", IncludeBody: true})
+	golden(contract.ArticleRefV1.ID+".res", contract.ArticleRefRes{Found: true, Article: &ref})
+	golden(contract.FindArticleV1.ID+".req", contract.FindArticleReq{SyncID: "s1", URL: "https://e.com/a", Title: "T"})
+	golden(contract.FindArticleV1.ID+".res", contract.FindArticleRes{Found: true, ID: "a1"})
+	golden(contract.StarredArticlesV1.ID+".req", contract.StarredArticlesReq{})
+	golden(contract.StarredArticlesV1.ID+".res", contract.StarredArticlesRes{Articles: []contract.StarredArticle{{Article: ref, Snapshot: "<p>x</p>"}}})
+	golden(contract.ClearLaterV1.ID+".req", contract.ClearLaterReq{ID: "a1"})
+	golden(contract.ClearLaterV1.ID+".res", contract.ClearLaterRes{})
 }
 
 func sampleArticle() RSSArticle {

@@ -13,6 +13,8 @@ import (
 
 	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/events"
+
+	notescontract "dashbord/modules/notes/contract"
 )
 
 const (
@@ -76,67 +78,42 @@ func truncateNoteForDigest(plaintext string, maxRunes int) string {
 	return string(r[:head]) + "\n...\n" + string(r[len(r)-tail:])
 }
 
-type brokerNoteEntry struct {
-	ID         string    `json:"id"`
-	Title      string    `json:"title"`
-	Content    string    `json:"content"`
-	Locked     bool      `json:"locked"`
-	LockSalt   []byte    `json:"lock_salt,omitempty"`
-	LockIter   int       `json:"lock_iter,omitempty"`
-	LockData   []byte    `json:"lock_data,omitempty"`
-	LockAAD    string    `json:"lock_aad,omitempty"`
-	AIExcluded bool      `json:"ai_excluded"`
-	UpdatedAt  time.Time `json:"updated_at"`
+// fetchNotes lists the active notes through notes.list.v1 (with the bodies of unlocked,
+// non-excluded notes when withContent); nil when notes is unavailable.
+func (m *Module) fetchNotes(ctx context.Context, withContent bool) []notescontract.ListItem {
+	res, err := notescontract.ListV1.Invoke(ctx, m.Broker, m.ID(), notescontract.ListReq{IncludeContent: withContent})
+	if err != nil {
+		return nil
+	}
+	return res.Notes
 }
 
-func (m *Module) fetchBrokerNotes(ctx context.Context, withContent bool) []brokerNoteEntry {
-	var listResp struct {
-		Notes []brokerNoteEntry `json:"notes"`
-	}
-	if ok, err := m.callBroker(ctx, "notes.list.v1", map[string]any{"include_content": withContent, "limit": 200}, &listResp); ok && err == nil {
-		return listResp.Notes
-	}
-	if ok, err := m.callBroker(ctx, "notes.search.v1", map[string]any{}, &listResp); ok && err == nil {
-		if withContent && m.hasBrokerCapability("notes.get_markdown.v1") {
-			for i := range listResp.Notes {
-				if listResp.Notes[i].Locked || listResp.Notes[i].AIExcluded || listResp.Notes[i].Content != "" {
-					continue
-				}
-				var mdResp struct {
-					Markdown string `json:"markdown"`
-					Content  string `json:"content"`
-				}
-				if ok2, err2 := m.callBroker(ctx, "notes.get_markdown.v1", map[string]any{"id": listResp.Notes[i].ID}, &mdResp); ok2 && err2 == nil {
-					if mdResp.Markdown != "" {
-						listResp.Notes[i].Content = mdResp.Markdown
-					} else {
-						listResp.Notes[i].Content = mdResp.Content
-					}
-				}
-			}
+// listExcludedNoteIDs returns the active notes excluded from AI reading (directly or inherited).
+func (m *Module) listExcludedNoteIDs(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range m.fetchNotes(ctx, false) {
+		if n.AIExclude {
+			out[n.ID] = true
 		}
-		return listResp.Notes
 	}
-	return nil
-}
-
-func (m *Module) listExcludedNoteIDs() (map[string]bool, error) {
-	if m.ExcludedNotesFn != nil {
-		return m.ExcludedNotesFn()
-	}
-	return map[string]bool{}, nil
+	return out
 }
 
 func (m *Module) GetMemoryStatus() (MemoryStatus, error) {
 	cfg, _ := m.st.GetPlannerSettings()
 	prof, _ := m.st.GetAIUserProfile()
 	loc, _ := m.st.GetPlannerLocal()
-	excluded, _ := m.listExcludedNoteIDs()
 	digests, _ := m.st.ListAllNoteDigestsMap()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	rows := m.fetchBrokerNotes(ctx, false)
+	rows := m.fetchNotes(ctx, false)
+	excluded := map[string]bool{}
+	for _, r := range rows {
+		if r.AIExclude {
+			excluded[r.ID] = true
+		}
+	}
 
 	cutoff := m.now().UTC().AddDate(0, 0, -cfg.NoteDigestRecentDays)
 	st := MemoryStatus{
@@ -151,11 +128,11 @@ func (m *Module) GetMemoryStatus() (MemoryStatus, error) {
 	for _, r := range rows {
 		st.TotalActiveNotes++
 		titleByID[r.ID] = r.Title
-		if r.AIExcluded || excluded[r.ID] {
+		if r.AIExclude {
 			st.ExcludedNotes++
 			continue
 		}
-		isLocked := r.Locked || r.LockIter > 0
+		isLocked := r.Locked
 		if isLocked {
 			st.LockedNotes++
 		}
@@ -202,7 +179,7 @@ func (m *Module) GetMemoryStatus() (MemoryStatus, error) {
 }
 
 // DigestNotes incrementally digests changed/new notes (including encrypted notes when a common
-// unlock password is saved and NoteDecryptor is wired), strictly skipping excluded and unchanged notes.
+// unlock password is saved; notes.decrypt_lock.v1 opens them), strictly skipping excluded and unchanged notes.
 func (m *Module) DigestNotes(ctx context.Context, mode string) (DigestRunResult, error) {
 	m.plannerOpMu.Lock()
 	defer m.plannerOpMu.Unlock()
@@ -228,15 +205,11 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 	if err != nil {
 		return res, err
 	}
-	excluded, err := m.listExcludedNoteIDs()
-	if err != nil {
-		return res, err
-	}
 	existingDigests, err := m.st.ListAllNoteDigestsMap()
 	if err != nil {
 		return res, err
 	}
-	allNotes := m.fetchBrokerNotes(ctx, true)
+	allNotes := m.fetchNotes(ctx, true)
 	if len(allNotes) == 0 {
 		// Still rebuild profile if flagged dirty after a note exclusion change.
 		if prof, perr := m.st.GetAIUserProfile(); perr == nil && prof.NeedsRebuild {
@@ -257,7 +230,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 	totalChars := 0
 
 	for _, r := range allNotes {
-		if r.AIExcluded || excluded[r.ID] {
+		if r.AIExclude {
 			res.SkippedExcluded++
 			continue
 		}
@@ -265,8 +238,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 			continue
 		}
 
-		hasLockPayload := r.LockIter > 0 && len(r.LockSalt) > 0 && len(r.LockData) > 0
-		isLocked := r.Locked || hasLockPayload
+		isLocked := r.Locked
 		prev, hasPrev := existingDigests[r.ID]
 
 		// Fast path for locked notes: if timestamp hasn't moved since last digest, skip PBKDF2 completely!
@@ -277,22 +249,16 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 
 		plaintext := r.Content
 		if isLocked {
-			if !hasLockPayload || cfg.NoteUnlockPassword == "" || m.NoteDecryptor == nil {
+			if cfg.NoteUnlockPassword == "" {
 				res.LockedSkipped++
 				continue
 			}
-			lock := &NoteLockPayload{
-				Salt:   r.LockSalt,
-				Iter:   r.LockIter,
-				Sealed: r.LockData,
-				AADID:  r.LockAAD,
-			}
-			dec, derr := m.NoteDecryptor(r.ID, lock, cfg.NoteUnlockPassword)
+			dec, derr := notescontract.DecryptLockV1.Invoke(ctx, m.Broker, m.ID(), notescontract.DecryptLockReq{ID: r.ID, Password: cfg.NoteUnlockPassword})
 			if derr != nil {
 				res.LockedSkipped++
 				continue
 			}
-			plaintext = dec
+			plaintext = dec.Content
 			res.LockedDecrypted++
 		}
 
@@ -536,7 +502,7 @@ func (m *Module) mergeDigestsIntoProfile(ctx context.Context, added []NoteDigest
 }
 
 func (m *Module) RebuildUserProfile(ctx context.Context) (AIUserProfile, error) {
-	excluded, _ := m.listExcludedNoteIDs()
+	excluded := m.listExcludedNoteIDs(ctx)
 	digests, err := m.st.ListNoteDigests(40)
 	if err != nil {
 		return AIUserProfile{}, err

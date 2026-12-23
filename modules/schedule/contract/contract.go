@@ -84,3 +84,70 @@ type Subtask struct {
 	SortOrder int       `json:"sort_order"`
 	CreatedAt time.Time `json:"created_at"`
 }
+
+// Extension points owned by schedule.
+var (
+	// CalendarItemsV1 gathers the dated items other modules put on the calendar (project tasks and
+	// milestones, market events, the daily practice plan, plugin items). Each enabled contributor
+	// answers with its items overlapping [From, To).
+	CalendarItemsV1 = broker.Ext[CalendarRange, CalendarItems]("schedule.calendar_items.v1")
+	// CalendarRemindedV1 tells the contributor that owns an item (Owner, its module ID) that the
+	// item's reminder for Occurrence went out. Every contributor receives it and ignores items it
+	// does not own; contributors whose items never remind need not contribute.
+	CalendarRemindedV1 = broker.Ext[CalendarReminded, CalendarRemindedRes]("schedule.calendar_reminded.v1")
+)
+
+// NoReminder is CalendarItem.RemindMinutes for an item that never reminds.
+const NoReminder = -1
+
+// CalendarRange is CalendarItemsV1's request.
+type CalendarRange struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// CalendarItems is one contributor's answer to CalendarItemsV1.
+type CalendarItems struct {
+	Items []CalendarItem `json:"items"`
+}
+
+// CalendarItem is one dated item on the calendar. RemindMinutes is minutes before StartAt (0 = at
+// the start, NoReminder = never); Source names the kind of item (task, milestone, market,
+// practice, plugin) and Ref identifies it within its owner.
+type CalendarItem struct {
+	ID            string     `json:"id"`
+	Title         string     `json:"title"`
+	Description   string     `json:"description,omitempty"`
+	StartAt       time.Time  `json:"start_at"`
+	EndAt         time.Time  `json:"end_at"`
+	AllDay        bool       `json:"all_day"`
+	RemindMinutes int        `json:"remind_minutes"`
+	RemindedAt    *time.Time `json:"reminded_at,omitempty"`
+	ProjectID     string     `json:"project_id,omitempty"`
+	ProjectName   string     `json:"project_name,omitempty"`
+	Source        string     `json:"source"`
+	Ref           string     `json:"ref,omitempty"`
+	Done          bool       `json:"done,omitempty"`
+	Link          *Link      `json:"link,omitempty"`
+	CreatedAt     time.Time  `json:"created_at,omitzero"`
+	UpdatedAt     time.Time  `json:"updated_at,omitzero"`
+}
+
+// Link opens an item in its module (same JSON as the kernel's events.Link).
+type Link struct {
+	Module string `json:"module"`
+	Tab    string `json:"tab,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+}
+
+// CalendarReminded is CalendarRemindedV1's request: the item as CalendarItemsV1 returned it.
+type CalendarReminded struct {
+	Owner      string    `json:"owner"`
+	ID         string    `json:"id"`
+	Source     string    `json:"source"`
+	Ref        string    `json:"ref,omitempty"`
+	Occurrence time.Time `json:"occurrence"`
+}
+
+// CalendarRemindedRes is CalendarRemindedV1's (empty) response.
+type CalendarRemindedRes struct{}

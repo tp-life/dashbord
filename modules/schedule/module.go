@@ -63,44 +63,16 @@ var (
 	_ wbsyncer.Provider      = (*Module)(nil)
 )
 
-// PracticeSource is an optional in-process adapter for spaced-repetition due counts (Broker `practice.due_summary.v1` is also supported).
-type PracticeSource interface {
-	PlannerSummary(now time.Time) PracticeSummary
-}
-
-type PracticeSummary struct {
-	CardsDue int                  `json:"cards_due"`
-	Problems []PracticeProblemRef `json:"problems"`
-}
-
-type PracticeProblemRef struct {
-	Slug       string `json:"slug"`
-	Title      string `json:"title"`
-	Difficulty string `json:"difficulty"`
-}
-
-// NoteLockPayload carries encrypted note parameters when decrypting locked notes for AI memory.
-type NoteLockPayload struct {
-	Salt   []byte
-	Iter   int
-	Sealed []byte
-	AADID  string
-}
-
 // Module is the standalone Schedule, GTD Todo, Goal & Daily Focus Planner module.
 type Module struct {
-	st              *scheduleStore
-	wb              *wbstore.Store
-	Events          *events.Bus
-	Broker          *broker.Broker
-	Loc             *time.Location
-	External        ExternalSource
-	AI              PlannerLLM
-	Practice        PracticeSource
-	NoteDecryptor   func(noteID string, lock *NoteLockPayload, password string) (string, error)
-	ExcludedNotesFn func() (map[string]bool, error)
-	FeatureEnabled  func(moduleID string) bool
-	now             func() time.Time
+	st             *scheduleStore
+	wb             *wbstore.Store
+	Events         *events.Bus
+	Broker         *broker.Broker
+	Loc            *time.Location
+	AI             PlannerLLM
+	FeatureEnabled func(moduleID string) bool
+	now            func() time.Time
 
 	mu             sync.Mutex
 	lastCheck      time.Time
@@ -177,8 +149,9 @@ func (m *Module) Manifest() module.Manifest {
 			Sub:   "今日 · 日历 · 待办 · 目标",
 			Group: "效率",
 		},
-		HomeBlocks:   m.HomeBlocks(),
-		Capabilities: scheduleCapabilitySpecs(),
+		HomeBlocks:      m.HomeBlocks(),
+		Capabilities:    scheduleCapabilitySpecs(),
+		ExtensionPoints: calendarPointSpecs(),
 		Slots: []module.SlotSpec{
 			{ID: "schedule.toolbar.actions", Title: "日程工具栏扩展动作", Kind: "action", Description: "在日程与待办顶部工具栏注入快捷动作"},
 			{ID: "schedule.todo.item.actions", Title: "待办条目扩展菜单", Kind: "action", Description: "对单条 GTD 待办执行自定义操作"},
@@ -191,10 +164,12 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: "projects.create_task.v1", Optional: true},
 			{ID: "projects.update_task.v1", Optional: true},
 			{ID: "notes.search.v1", Optional: true},
+			{ID: "notes.list.v1", Optional: true},
 			{ID: "notes.get_markdown.v1", Optional: true},
+			{ID: "notes.decrypt_lock.v1", Optional: true},
 			{ID: "notes.create.v1", Optional: true},
 			{ID: "ai.chat.v1", Optional: true},
-			{ID: "practice.today.v1", Optional: true},
+			{ID: "practice.due_summary.v1", Optional: true},
 			{ID: "codelab.repos.v1", Optional: true},
 			{ID: "collect.search.v1", Optional: true},
 			{ID: "rss.list_articles.v1", Optional: true},
@@ -526,9 +501,6 @@ func (m *Module) Occurrences(from, to time.Time) ([]Occurrence, error) {
 	for i := range list {
 		e := list[i]
 		pname := projNames[e.ProjectID]
-		if pname == "" && e.ProjectID != "" && m.External != nil {
-			pname = m.External.ProjectName(e.ProjectID)
-		}
 		for _, s := range Overlapping(&e, from, to, m.Loc) {
 			o := m.occurrence(&e, s)
 			o.ProjectName = pname

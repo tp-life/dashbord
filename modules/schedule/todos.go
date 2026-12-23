@@ -52,12 +52,7 @@ func (m *Module) mountTodos(r chi.Router) {
 func (m *Module) enrichTodo(t ScheduleTodo, now time.Time) TodoItem {
 	pname := ""
 	if t.ProjectID != "" {
-		if m.External != nil {
-			pname = m.External.ProjectName(t.ProjectID)
-		}
-		if pname == "" {
-			pname = m.projectNameMap()[t.ProjectID]
-		}
+		pname = m.projectNameMap()[t.ProjectID]
 	}
 	return TodoItem{
 		ScheduleTodo: t,
@@ -76,7 +71,8 @@ func (m *Module) projectNameMap() map[string]string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if ok, err := m.callBroker(ctx, "projects.list.v1", nil, &resp); ok && err == nil {
+	// Archived projects included: a todo or event linked to one still shows its project's name.
+	if ok, err := m.callBroker(ctx, "projects.list.v1", map[string]any{"include_archived": true}, &resp); ok && err == nil {
 		for _, p := range resp.Projects {
 			names[p.ID] = p.Name
 		}

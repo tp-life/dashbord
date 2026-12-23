@@ -65,9 +65,6 @@ type Module struct {
 	LC      *LeetCodeClient
 	DataDir string
 	Now     func() time.Time
-	// CodelabActivityTimestamps optionally supplies Unix timestamps of completed codelab steps
-	// so practice's activity heatmap & streak reflect source-reading days without coupling to codelab.
-	CodelabActivityTimestamps func() []int64
 
 	catalogMu sync.Mutex
 	catalog   CatalogSyncStatus
@@ -789,10 +786,8 @@ func (m *Module) activityByDay(loc *time.Location) map[string]int {
 	for _, r := range reviews {
 		add(r.ReviewedAt)
 	}
-	if m.CodelabActivityTimestamps != nil {
-		for _, ts := range m.CodelabActivityTimestamps() {
-			add(time.Unix(ts, 0))
-		}
+	for _, t := range m.codelabActivity() {
+		add(t)
 	}
 	return days
 }

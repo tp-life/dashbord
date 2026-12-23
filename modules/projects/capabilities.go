@@ -29,6 +29,8 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	m.contributeCalendar(b)
+	m.provideLocalRefs(b)
 
 	b.RegisterSlot("projects", module.SlotSpec{
 		ID:          "projects.detail.actions",

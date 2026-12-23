@@ -58,7 +58,7 @@ func TestAnnotatedAndDiscussedArticlesSurvivePrune(t *testing.T) {
 	if _, err := st.RSSStore().DeleteRSSFeed(marked.FeedID); err != nil {
 		t.Fatal(err)
 	}
-	hs, err := st.RSSStore().ListReadingHighlights(modrss.HighlightFilter{Query: "正文"})
+	hs, err := st.RSSStore().ListArticleHighlights(modrss.HighlightFilter{Query: "正文"})
 	if err != nil || len(hs) != 1 || hs[0].SourceID != "" || hs[0].Title != "标题 marked" {
 		t.Fatalf("highlights after the feed is gone: %+v %v", hs, err)
 	}
@@ -76,7 +76,8 @@ func TestReviewIsStableForADay(t *testing.T) {
 		}
 	}
 	ids := func(date string) string {
-		l, err := st.RSSStore().ReviewHighlights(date, 5)
+		all, err := st.RSSStore().ListArticleHighlights(modrss.HighlightFilter{})
+		l := modrss.PickReview(all, date, 5)
 		if err != nil || len(l) != 5 {
 			t.Fatalf("%v %d", err, len(l))
 		}
