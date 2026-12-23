@@ -4,7 +4,8 @@ import { useShell } from '../runtime'
 import { Card, EmptyState, Pill } from '../runtime'
 import type { RemoteCtx } from './RemoteAccessPage'
 import { maskSecret, parseListen, setEnvSuffix } from './types'
-import { Dialog, Field, Switch, useCopy } from './ui'
+import { Dialog, Field, Switch } from '@workbench/ui'
+import { useCopy } from './ui'
 
 export function ForwardsPanel({ ctx }: { ctx: RemoteCtx }) {
   const { st, act, busy, sshTerm } = ctx

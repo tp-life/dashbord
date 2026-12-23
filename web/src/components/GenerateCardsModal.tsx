@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, CheckCircle2, Loader2, Trash2 } from 'lucide-react'
 import { practiceApi, type ParsedCard, type PracticeDeck } from '@workbench-modules/practice/api'
-import { useShell } from '../shell/context'
-import { Dialog } from '../ui/forms'
-import { Notice, Tag } from '../ui/kit'
+import { useShellChrome } from '@workbench/shell'
+import { Dialog, Notice, Tag } from '@workbench/ui'
 
 interface Props {
   open: boolean
@@ -22,7 +21,7 @@ const KIND_LABEL: Record<string, string> = {
 }
 
 export function GenerateCardsModal({ open, onClose, title, text, sourceKind, sourceId, sourceUrl }: Props) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const [decks, setDecks] = useState<PracticeDeck[]>([])
   const [deckId, setDeckId] = useState('default')
   const [loading, setLoading] = useState(false)

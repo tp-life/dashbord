@@ -1,5 +1,4 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
-import type { ModuleId } from '../../shell/context'
 
 /**
  * Modules whose own settings live in the settings center (「模块设置」 group). Each pane is
@@ -11,7 +10,7 @@ import type { ModuleId } from '../../shell/context'
  * module registry.
  */
 export interface ModuleSettingsDef {
-  id: ModuleId
+  id: string
   description: string
   syncBadge: { label: string; tone: 'neutral' | 'info' }
   Pane: LazyExoticComponent<ComponentType>

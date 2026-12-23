@@ -1,9 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Bookmark } from 'lucide-react'
 import { rssApi, type Article } from '@workbench-modules/rss/api'
-import { useRegisterCommands, useShell, type CommandItem } from './context'
-import { useFeatures } from './features'
-import { useLiveEvent } from './live'
+import {
+  useFeatures,
+  useLiveEvent,
+  useRegisterShellCommands,
+  useShellChrome,
+  type ShellCommand,
+} from '@workbench/shell'
 
 export interface ViewLaterApi {
   items: Article[]
@@ -32,7 +36,7 @@ export function useViewLater(): ViewLaterApi {
  * (including multi-device sync pulls).
  */
 export function ViewLaterProvider({ children }: { children: ReactNode }) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const { enabled } = useFeatures()
   const rssEnabled = enabled('rss')
 
@@ -126,7 +130,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
 
   const toggleOpen = useCallback(() => setOpen((v) => !v), [])
 
-  const commands = useMemo<CommandItem[]>(() => {
+  const commands = useMemo<ShellCommand[]>(() => {
     if (!rssEnabled) return []
     return [
       {
@@ -142,7 +146,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
     ]
   }, [rssEnabled, idSet.size])
 
-  useRegisterCommands('view-later', commands)
+  useRegisterShellCommands('view-later', commands)
 
   const value = useMemo<ViewLaterApi>(
     () => ({

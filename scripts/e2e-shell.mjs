@@ -14,6 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createServer } from 'node:http'
 import { sleep, startChrome, startDashbord } from './lib/e2e-harness.mjs'
 
 const arg = (name, def) => {
@@ -74,13 +75,15 @@ function writeToastFixture() {
   mkdirSync(fx, { recursive: true })
   writeFileSync(
     join(fx, 'manifest.json'),
-    JSON.stringify({ manifest_version: 1, id: 'e2e-shell', name: 'E2E 壳层', version: '0.1.0', entry: 'index.js', permissions: ['notify'], host_permissions: [], settings_schema: [{ key: 'greeting', type: 'text', label: 'E2E 问候语', default: '你好' }], contributes: { page: { title: 'E2E 壳层', icon: 'box', sub: '壳层回归' } } }),
+    JSON.stringify({ manifest_version: 1, id: 'e2e-shell', name: 'E2E 壳层', version: '0.1.0', entry: 'index.js', permissions: ['notify'], host_permissions: [], settings_schema: [{ key: 'greeting', type: 'text', label: 'E2E 问候语', default: '你好' }], contributes: { page: { title: 'E2E 壳层', icon: 'box', sub: '壳层回归' }, slots: [{ target: 'notes.toolbar.actions', id: 'e2e-act', label: 'E2E 插槽动作', kind: 'action' }, { target: 'rss.article.inspector', id: 'e2e-card', label: 'E2E 插槽卡片', kind: 'card' }] } }),
   )
   writeFileSync(
     join(fx, 'index.js'),
     `export function activate(ctx) {
   ctx.registerPage(({ container, data }) => { container.textContent = 'e2e-shell page ' + (data?.tab || ''); return () => {} })
   ctx.registerCommands([{ id: 'toast', title: 'E2E：弹出带链接的提示', run: () => ctx.ui.toast({ message: 'E2E 链接提示', tab: 'linked', actionLabel: '前往' }) }])
+  ctx.slots.contributeAction({ target: 'notes.toolbar.actions', id: 'e2e-act', label: 'E2E 插槽动作', icon: 'sparkles', run: (p) => ctx.ui.toast({ message: 'E2E 插槽动作 ' + p.noteId }) })
+  ctx.slots.contributeCard({ target: 'rss.article.inspector', id: 'e2e-card', title: 'E2E 插槽卡片', mount: ({ container, data }) => { container.textContent = 'e2e-card ' + (data && data.articleId); return () => {} } })
 }
 `,
   )
@@ -358,6 +361,32 @@ async function main() {
     await tt.key('Escape', 600)
     await tt.close()
 
+    // ---------------------------------------------------------------- C8: kernel slot hosts (plugin action + card)
+    const st = await chrome.tab(`${A.base}/#notes/${note.id}`, { wait: 4500 })
+    const actBtn = await st.until(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='E2E 插槽动作')`, 6000)
+    check('slots', 'plugin action rendered in notes.toolbar.actions', actBtn === true)
+    await st.eval(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='E2E 插槽动作')?.click()`)
+    check('slots', 'the action runs with the slot payload', (await st.until(`document.body.innerText.includes('E2E 插槽动作 ${note.id}')`, 4000)) === true)
+    await st.close()
+    // A local feed with one article, so the reader's inspector slot has an article to show.
+    const feedSrv = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' })
+      res.end(`<?xml version="1.0"?><rss version="2.0"><channel><title>E2E 源</title><link>http://127.0.0.1/</link><description>e2e</description><item><title>E2E 插槽文章</title><link>http://127.0.0.1/e2e-slot</link><guid>e2e-slot-1</guid><description>正文</description><pubDate>Tue, 22 Dec 2026 08:00:00 GMT</pubDate></item></channel></rss>`)
+    })
+    await new Promise((r) => feedSrv.listen(0, '127.0.0.1', r))
+    const sub = await A.api('POST', '/api/rss/feeds', { url: `http://127.0.0.1:${feedSrv.address().port}/feed.xml` })
+    const art = ((await A.api('GET', '/api/rss/articles?view=all&limit=5')).json.articles || []).find((a) => a.title === 'E2E 插槽文章')
+    check('slots', 'seeded a feed article', sub.status === 200 && !!art, { status: sub.status, art: !!art })
+    if (art) {
+      const rt = await chrome.tab(`${A.base}/#rss/all/${art.id}`, { wait: 5000 })
+      const card = await rt.until(`(()=>{const s=[...document.querySelectorAll('section')].find(e=>e.textContent.includes('E2E 插槽卡片')); return !!s && s.textContent.includes('E2E 壳层') && (s.shadowRoot || s.querySelector('*'))!=null})()`, 8000)
+      check('slots', 'plugin card mounted in rss.article.inspector (titled, plugin badge)', card === true)
+      const body = await rt.eval(`(()=>{const s=[...document.querySelectorAll('section')].find(e=>e.textContent.includes('E2E 插槽卡片')); const hosts=[...(s?.querySelectorAll('*')||[])].filter(e=>e.shadowRoot); return hosts.map(h=>h.shadowRoot.textContent).join(' ')})()`)
+      check('slots', 'the card mounts with the slot payload', String(body).includes(`e2e-card ${art.id}`), body)
+      await rt.close()
+    }
+    feedSrv.close()
+
     // ---------------------------------------------------------------- media dock resume
     const track = { articleId: 'e2e-track', audioUrl: silentWav(), title: 'E2E 音轨', feedTitle: 'e2e', generic: true }
     const seed = `localStorage.setItem('dashbord_audio_last', ${JSON.stringify(JSON.stringify(track))}); localStorage.setItem('dashbord_audio_positions', JSON.stringify({'e2e-track':{time:4,duration:10,updatedAt:Date.now()}}))`
@@ -459,40 +488,6 @@ async function main() {
     await lr.navigate(`${A.base}/#m/notes/${note.id}`, 4000)
     check('C1', '#m/notes/<id> opens the note in the main shell', (await lr.until(`document.body.innerText.includes('e2e 壳层搜索目标')`)) === true)
     await lr.close()
-
-    // ---------------------------------------------------------------- C1: the phone outbox is drained once
-    const stale = (await A.api('POST', '/api/notes', { title: 'e2e 冲突源', content: '服务器版本' })).json
-    const staleBase = stale.updated_at
-    await sleep(1100)
-    await A.api('PUT', `/api/notes/${stale.id}`, { content: '其他设备改过' })
-    // An entry whose reply got lost: the server already applied this Idempotency-Key.
-    const lostKey = 'e2e-lost-reply-0001'
-    await A.api('POST', '/api/notes', { title: 'e2e 回执丢失' }, { 'Idempotency-Key': lostKey })
-    const entries = [
-      { id: 'e2e-ob-1', kind: 'note.create', method: 'POST', path: '/api/notes', body: { title: 'e2e 离线笔记', content: '手机上写的' }, label: '笔记：e2e 离线笔记', created_at: 1, attempts: 0 },
-      { id: lostKey, kind: 'note.create', method: 'POST', path: '/api/notes', body: { title: 'e2e 回执丢失' }, label: '笔记：e2e 回执丢失', created_at: 2, attempts: 1 },
-      { id: 'e2e-ob-3', kind: 'note.update', method: 'PUT', path: `/api/notes/${stale.id}`, body: { content: '手机版本' }, label: '修改笔记：e2e 冲突源', noteId: stale.id, created_at: 3, attempts: 0 },
-      { id: 'e2e-ob-4', kind: 'todo.create', method: 'POST', path: '/api/schedule/todos', body: { title: 'e2e 离线待办' }, label: '待办：e2e 离线待办', created_at: 4, attempts: 0 },
-    ]
-    // Seed from a same-origin page that is not the app, so the drain cannot start before the seed.
-    const seedTab = await chrome.tab(`${A.base}/api/host`, { wait: 800 })
-    const seeded = await seedTab.eval(`new Promise((res)=>{const r=indexedDB.open('dashbord-mobile',1); r.onupgradeneeded=()=>r.result.createObjectStore('outbox',{keyPath:'id'}); r.onsuccess=()=>{const db=r.result; const t=db.transaction('outbox','readwrite'); for(const e of ${JSON.stringify(entries)}) t.objectStore('outbox').put(e); t.oncomplete=()=>{db.close(); localStorage.setItem('dashbord_mobile_pref','desktop'); localStorage.setItem('dashbord_mobile_draft','x'); localStorage.setItem('dashbord_mobile_note_base:${stale.id}',${JSON.stringify(staleBase)}); res(true)}}; r.onerror=()=>res(false)})`)
-    check('C1', 'seeded the phone outbox (4 entries)', seeded === true, seeded)
-    await seedTab.close()
-    const dr = await chrome.tab(`${A.base}/#home`, { wait: 5000 })
-    const drainToast = await dr.until(`document.body.innerText.includes('已补发手机端离线记录')`, 8000)
-    check('C1', 'drain reports the result in a toast', drainToast === true, await dr.eval(`document.body.innerText.slice(-400)`))
-    const titles = (await A.api('GET', '/api/notes')).json.notes.map((x) => x.title)
-    check('C1', 'queued note created once', titles.filter((x) => x === 'e2e 离线笔记').length === 1, titles)
-    check('C1', 'replayed Idempotency-Key does not duplicate', titles.filter((x) => x === 'e2e 回执丢失').length === 1, titles)
-    check('C1', 'conflicting edit kept as a copy, server version intact', titles.some((x) => x.includes('（手机冲突副本）')) && (await A.api('GET', `/api/notes/${stale.id}`)).json.content.includes('其他设备改过'), titles)
-    const todos = JSON.stringify((await A.api('GET', '/api/schedule/todos')).json)
-    check('C1', 'queued todo created', todos.includes('e2e 离线待办'), todos.slice(0, 300))
-    const left = await dr.eval(`(async()=>({dbs:(await indexedDB.databases()).map(d=>d.name), keys:Object.keys(localStorage).filter(k=>k.startsWith('dashbord_mobile'))}))()`)
-    check('C1', 'IndexedDB dashbord-mobile and dashbord_mobile_* keys removed', !left.dbs.includes('dashbord-mobile') && left.keys.length === 0, left)
-    await dr.reload(4000)
-    check('C1', 'second start does nothing (no toast)', (await dr.eval(`document.body.innerText.includes('已补发手机端离线记录')`)) === false)
-    await dr.close()
 
     // ---------------------------------------------------------------- localStorage keys
     const got = [...keys].filter((k) => k !== 'seeded').sort()

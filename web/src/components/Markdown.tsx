@@ -1,4 +1,4 @@
-import { lazyComponent } from '../ui/lazyComponent'
+import { lazyComponent } from '@workbench/ui'
 
 export type MarkdownProps = {
   text: string

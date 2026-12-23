@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Globe, KeyRound, Loader2, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
-import { emitSettingsChanged, useShell } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
-import { Field, Switch } from '../../ui/forms'
-import { Notice, Pill, Segmented } from '../../ui/kit'
+import { Field, Switch, Notice, Pill, Segmented } from '@workbench/ui'
+import { useLiveEvent, emitSettingsChanged, useShellChrome } from '@workbench/shell'
 import {
   BUILTIN_GITHUB_ACCOUNT_ID,
   ciApi,
@@ -45,7 +43,7 @@ const EMPTY_FORM: GitAccountInput = {
 
 /** Global GitHub default credentials + custom GitLab / Gitea / GitHub accounts manager. */
 export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJumpSSHKeys?: () => void }) {
-  const { notify, confirm } = useShell()
+  const { notify, confirm } = useShellChrome()
   const [accounts, setAccounts] = useState<GitAccount[]>([])
   const [ghStatus, setGhStatus] = useState<GitHubStatus | null>(null)
   const [sshKeys, setSshKeys] = useState<ManagedSSHKey[]>([])

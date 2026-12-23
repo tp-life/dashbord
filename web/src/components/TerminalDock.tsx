@@ -5,9 +5,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Minus, RefreshCw, ShieldAlert, Terminal, X } from 'lucide-react'
 import { wsUrl } from '../api'
 import type { Host } from '../types'
-import { useEscape } from '../hooks/useEscape'
-import { modKey } from '../shell/platform'
-import { useShell } from '../shell/context'
+import { modKey, useShellChrome } from '@workbench/shell'
+import { useEscape } from '@workbench/ui'
 import { fitTerminal } from '../ui/fitTerminal'
 
 export interface TermSession {
@@ -171,7 +170,7 @@ function TerminalWindow({
   onMinimize: () => void
   onClose: () => void
 }) {
-  const { resolvedTheme } = useShell()
+  const { resolvedTheme } = useShellChrome()
   const { host, cwd } = session
   const containerRef = useRef<HTMLDivElement | null>(null)
   const wsRef = useRef<WebSocket | null>(null)

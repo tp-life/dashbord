@@ -1,10 +1,8 @@
-import { Widget } from '@workbench/ui'
+import { Widget, ENTER_Y, useEnterOnChange, fmtAgo } from '@workbench/ui'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, CalendarDays, CheckCircle2, CheckSquare, Circle, FileText, Flag, Flame, GitFork, ListChecks, NotebookPen, Pin, RefreshCw, Rss, Square, Star } from 'lucide-react'
 import { api } from '../api'
-import { useShell } from '../shell/context'
-import { openLink, useLiveEvent } from '../shell/live'
-import { ENTER_Y, useEnterOnChange } from '../shell/motion'
+import { openLink, useLiveEvent, startPolling, useShellChrome } from '@workbench/shell'
 import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '@workbench-modules/projects/api'
 import {
   openOccurrence,
@@ -24,9 +22,7 @@ import { QuickAdd } from '@workbench-modules/schedule/QuickAdd'
 import { OccurrenceRow, ProjectChip } from '@workbench-modules/schedule/views'
 import { notesApi, noteTitle, type Note } from '@workbench-modules/notes/api'
 import { QuickNote } from '@workbench-modules/notes/QuickNote'
-import { fmtAgo } from './shared'
 import { articleTitle, rssApi, type Article } from '@workbench-modules/rss/api'
-import { startPolling } from '../hooks/usePolling'
 
 // Dialogs only open on click: keep them out of the entry bundle.
 const TaskDialog = lazy(() => import('@workbench-modules/projects/PlanDialogs').then((m) => ({ default: m.TaskDialog })))
@@ -36,9 +32,6 @@ const PromoteTodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDia
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
 export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp'])
-
-/** The home widget card moved to @workbench/ui (kernel v0.4 C4). */
-export { Widget }
 
 const WIDGET_PRIO_CHECK: Record<number, string> = {
   0: 'text-muted-soft hover:text-[var(--cal-todo-solid)]',
@@ -53,7 +46,7 @@ type HomeTodoEntry =
 
 /** Today and the next days + GTD personal todos & project tasks, with quick add and direct check-off. */
 export function AgendaWidget({ active }: { active: boolean }) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const [view, setView] = useState<'agenda' | 'todos'>('agenda')
   const [items, setItems] = useState<Occurrence[] | null>(null)
   const [todos, setTodos] = useState<ScheduleTodo[] | null>(null)

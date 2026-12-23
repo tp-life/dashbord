@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Edit2, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react'
 import { api } from '../../api'
-import { emitSettingsChanged, useShell } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
-import { Field } from '../../ui/forms'
-import { Pill } from '../../ui/kit'
+import { Field, Pill } from '@workbench/ui'
+import { useLiveEvent, emitSettingsChanged, useShellChrome } from '@workbench/shell'
 import type { SSHKey } from '../../types'
 
 /** Global managed SSH key vault shared by remote hosts (deploy) and Git cloning (projects). */
 export function SSHKeysPanel({ open }: { open: boolean }) {
-  const { notify, confirm } = useShell()
+  const { notify, confirm } = useShellChrome()
   const [keys, setKeys] = useState<SSHKey[]>([])
   const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState<SSHKey | null>(null)

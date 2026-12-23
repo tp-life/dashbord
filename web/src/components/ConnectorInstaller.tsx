@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Download, Loader2, XCircle } from 'lucide-react'
 import { api } from '../api'
-import { startPolling } from '../hooks/usePolling'
-import { useShell } from '../shell/context'
-import { Switch } from '../ui/forms'
-import { refreshConnectors } from '@workbench/shell'
+import { Switch } from '@workbench/ui'
+import { refreshConnectors, startPolling, useShellChrome } from '@workbench/shell'
 import type { DynamicConnectorInfo } from '@workbench/shell'
 
 /*
@@ -40,7 +38,7 @@ interface InstallInfo {
 
 /** Install options and the running job of connector c. */
 export function useConnectorInstall(c: DynamicConnectorInfo) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const [info, setInfo] = useState<InstallInfo | null>(null)
   const [job, setJob] = useState<InstallJob | null>(null)
   const watching = useRef(false)

@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, Globe, KeyRound, Loader2, Trash2 } from 'lucide-react'
 import { api } from '../../api'
-import { emitSettingsChanged, useShell } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
+import { Field, Switch, Pill } from '@workbench/ui'
+import { useLiveEvent, emitSettingsChanged, useShellChrome } from '@workbench/shell'
 import type { CloudflareConfig, CloudflareZone } from '../../types'
-import { Field, Switch } from '../../ui/forms'
-import { Pill } from '../../ui/kit'
 
 /** Global Cloudflare API token & default DNS zone settings shared by Deploy (Caddy/Headscale/DNS) and FRP. */
 export function CloudflareSettingsPanel({ open }: { open: boolean }) {
-  const { notify, confirm } = useShell()
+  const { notify, confirm } = useShellChrome()
   const [cfg, setCfg] = useState<CloudflareConfig | null>(null)
   const [apiToken, setApiToken] = useState('')
   const [defaultZoneId, setDefaultZoneId] = useState('')

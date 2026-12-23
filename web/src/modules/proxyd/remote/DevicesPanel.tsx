@@ -6,7 +6,8 @@ import { Card, EmptyState, Pill, RowMenu } from '../runtime'
 import { BASE } from '../shared'
 import type { RemoteCtx } from './RemoteAccessPage'
 import { formatTime, maskSecret, parseListen, pathLabel, setEnvSuffix, type ForwardStatus, type Probe } from './types'
-import { Dialog, Field, Snippet, useCopy } from './ui'
+import { Dialog, Field } from '@workbench/ui'
+import { Snippet, useCopy } from './ui'
 
 export function DevicesPanel({ ctx }: { ctx: RemoteCtx }) {
   const { remotes, act, busy, openTerminal, sshTerm, setSshTerm, st } = ctx

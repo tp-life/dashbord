@@ -1,16 +1,15 @@
 import { configureShellComponents } from '@workbench/shell'
-import { SlotActionBar, SlotCardHost } from '../components/SlotHost'
+import { lazyComponent } from '@workbench/ui'
 import { Markdown } from '../components/Markdown'
 import { ModuleDisabled } from '../components/ModuleDisabled'
-import { lazyComponent } from '../ui/lazyComponent'
 import { chooseDirectory, PathPickButton } from '../ui/PathPickButton'
 
 /*
- * The flagship's shell components behind the kernel seam (contract v2, docs/plans/shell-convergence.md
- * C4): flagship implementations of components module pages import from @workbench/shell. The page
- * layout, module nav, footer settings and module labels are the kernel's own since C5.
+ * The flagship's components behind the kernel seam (contract v2): module pages import these from
+ * @workbench/shell and get the flagship's implementations. Layout, module nav, footer settings,
+ * module labels and slot hosts are the kernel's own.
  */
 // The editor and highlight.js load on demand, not with the entry chunk.
 const CodeEditor = lazyComponent(() => import('../components/CodeEditor').then((m) => m.CodeEditor))
 
-configureShellComponents({ SlotActionBar, SlotCardHost, PathPickButton, chooseDirectory, ModuleDisabled, Markdown, CodeEditor })
+configureShellComponents({ PathPickButton, chooseDirectory, ModuleDisabled, Markdown, CodeEditor })

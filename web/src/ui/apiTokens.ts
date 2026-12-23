@@ -1,6 +1,3 @@
-/** Scoped API tokens (接入令牌): machine-local, never synced; the client is the kernel's (C6). */
-export { tokenApi, type APIToken } from '@workbench/shell'
-
 /** Scopes the browser extension may hold, with what they open and the module they belong to.
  * `later` scopes are labelled on existing tokens but not offered yet (their features ship later). */
 export const EXTENSION_SCOPES: { scope: string; label: string; hint: string; feature: string; later?: boolean }[] = [

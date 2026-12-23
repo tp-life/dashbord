@@ -2,7 +2,7 @@ import { configureFeatures, configureHostUI, configureMedia, configureRouting, c
 import { warningsApi } from '@workbench-modules/warnings/api'
 import { api } from '../api'
 import { BUILTIN_BY_ID } from './builtinModules'
-import { flagshipRouting } from './hash'
+import { flagshipRouting } from './routing'
 import { isDesktop } from './desktop'
 
 /*

@@ -5,7 +5,7 @@ import { Card, EmptyState, Notice, Page, PageHeader, Pill, Segmented, StatGrid, 
 import { downloadRaw, useAct, useProxydGet } from '../shared'
 import { RemoteModuleOff, useRemoteModule } from './RemoteAccessPage'
 import { formatTime, maskSecret, pathLabel, type DesktopConnection, type DesktopService, type DesktopSession, type DesktopStatus, type RemotePeer } from './types'
-import { Dialog, Field, Switch } from './ui'
+import { Dialog, Field, Switch } from '@workbench/ui'
 
 const DEFAULT_PORT = { rdp: 3389, vnc: 5900 } as const
 const QUALITY: Record<string, string> = { balanced: '均衡', smooth: '流畅优先', high: '画质优先' }

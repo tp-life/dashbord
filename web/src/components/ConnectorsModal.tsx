@@ -2,21 +2,23 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { CheckCircle2, History, Loader2, Plug, Plus, Puzzle, RefreshCw, X, XCircle, Zap } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { InstallPanel } from './InstallPanel'
-import { useEscape } from '../hooks/useEscape'
-import { useShell } from '../shell/context'
-import { useLiveEvent, type ConnectorState } from '../shell/live'
+import { useEscape, ModalShell } from '@workbench/ui'
+// The kernel's lazy PluginsPanel is its own chunk. (A dynamic import() of '@workbench/shell' itself would
+// keep the whole package namespace in the main bundle.)
 import {
+  PluginsPanelLazy as PluginsPanel,
+  refreshConnectors,
+  usePlugins,
+  useLiveEvent,
+  type ConnectorState,
   AttachRuntimeLabel,
   attachChangeConfirm,
   fetchRuntime,
   runServiceActions,
   ServicesPanel,
   useConnectorStates,
-} from './ConnectorRuntime'
-import { ModalShell } from '../ui/modal'
-// The kernel's lazy PluginsPanel is its own chunk. (A dynamic import() of '@workbench/shell' itself would
-// keep the whole package namespace in the main bundle.)
-import { PluginsPanelLazy as PluginsPanel, refreshConnectors, usePlugins } from '@workbench/shell'
+  useShellChrome,
+} from '@workbench/shell'
 import { AddConnectorWizard, DynamicConnectorDetail, DynamicConnectorListItem } from './DynamicConnectors'
 
 export interface ConnectorField {
@@ -359,7 +361,7 @@ function ConnectorForm({
     }
   }
 
-  const { confirm } = useShell()
+  const { confirm } = useShellChrome()
 
   const persist = async (): Promise<boolean> => {
     try {

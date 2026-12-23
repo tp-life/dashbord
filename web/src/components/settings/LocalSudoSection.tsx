@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, KeyRound, Loader2, XCircle } from 'lucide-react'
 import { api } from '../../api'
-import { emitSettingsChanged } from '../../shell/context'
-import { CAP, useCapability } from '../../shell/features'
+import { useCapability, emitSettingsChanged } from '@workbench/shell'
+import { CAP } from '../../shell/features'
 import type { LocalCapabilities, LocalSettings } from '@workbench-modules/localsvc/types'
 
 /** Machine-local sudo elevation settings shared by autostart, local services, proxyd, tailscale and frp. */

@@ -452,3 +452,29 @@ v0.4.0-alpha 按用户决定跳过（不打标签、不发布），C4 后直接�
 - 体积（gzip）：
   - 旗舰主包 226832 → 219428：两个坞改为懒加载。
   - Blank Host 236.0 → 247.7 KiB，预算 250 KiB。增量是两个坞的懒加载块加上它们用到的图标；预算统计的是全部资源，含懒加载块。C8 要留意这里的余量。
+
+### C8 发布与清理（2026-12-23）
+
+内核 f7c2784（`feat/v0.4-shell`，未推送），旗舰即记录本节的提交。**v0.4.0 的标签与 Release 尚未发布**（需用户同意），旗舰 `web/package.json` 仍指向 v0.3.1 的 tarball，本地验证用覆盖安装的内核构建产物。
+
+- **旗舰清理**：
+  - 转发层全部删除：`ui/{forms,modal,clipboard,lazyComponent,LazyMount,platform,FullscreenComposer,kit}`、`hooks/`、`shell/{Layout,audio,video,mediaBus,motion,platform,visibility,hostUI,theme,live,hash,context,legacyRoutes}`、`workbench/shared.tsx`、`components/{ConfirmModal,CapabilityUnavailable,EnvVarsEditor,ConnectorRuntime,SlotHost}`、`components/settings/{AIStatusCard,PaneSaveBar,useModuleSettingsTab}`。引用处改为直接从 `@workbench/{ui,shell}` 导入（脚本按 TypeScript AST 改写，101 + 24 处），`useShell`/`CommandItem` 等旧名改为内核名 `useShellChrome`/`ShellCommand`。
+  - `shell/hash.ts` 与 `legacyRoutes.ts` 合为 `shell/routing.ts`（`flagshipRouting`：合并模块、页签换算、`#m/…` 重定向）。`#m/…` 旧地址重定向保留，只删一次性排空。
+  - 一次性排空 `shell/legacyOutboxDrain{,Host}.ts(x)` 删除，e2e-shell 的 C1 排空用例（8 项）随之删除。
+  - 集成缝统一装配到 `web/src/integrations/`：`index.tsx` 集中调用各模块的 `configureXxxIntegrations`（源码、学习、收藏、阅读、热点、部署、frp、本机服务、Star 管理），笔记引用卡与项目控制器在 `integrations/notes`、`integrations/projects`。旗舰 `shell/*Host/` 目录全部删除，`App.tsx` 只导入 `./integrations`。
+  - `shell/workbenchContext.tsx` 不再手写日程的 `ctx`（原 289 行），改用内核 `moduleContextFor('schedule')`，只保留 Web Push 适配器的注入。
+  - `shell/broker.ts` 只剩 `shellBroker` 实例；`shell/shellComponents.ts` 不再注入插槽宿主。
+  - DESIGN.md 里指向已删文件的路径改为 `@workbench/ui` / `@workbench/shell`。
+- **内核**：
+  - 插槽宿主只剩一份：`SlotActionBar`/`SlotCardHost` 以旗舰版为底（`ui-btn-sm`/`ui-icon-btn`、出错提示、卡片标题栏与插件名），读壳层的 broker 并唤醒 `onSlot:<slot>` 插件；插件卡（带 `pluginId`）走 `PluginMount`，SDK 卡走 ShadowRoot。`ctx` 改为可选（壳层外才需要），`compact` 去掉。`ShellSlotActionBar`/`ShellSlotCardHost` 缺省就是它们。
+  - `WorkbenchShell` 总是给 broker 设置模块 ctx 解析器（原来发行版自带 broker 时不设，插槽动作拿不到贡献方的 ctx）。
+  - SDK 契约 v2 定稿：`ctx.features`、`ctx.search`、`ctx.settings`、`ctx.route` 与 `ctx.ui.openSettings/openPalette` 改为必选，`createModuleContext` 提供实现（`featureClient`、`settingsBusClient`、`routeClient`、按模块分组的 ⌘K 搜索源；`openSettings` 支持 `focus`）。C4 的偏离仍成立：壳层内的 React 代码用对应 hook，`ctx` 面向插件、Provider 与 React 树外的代码。
+  - 修复：没有功能目录的宿主（未用 `App.WithFeatures`，如 starter-app）`/api/features` 返回 404，`useFeatures().loaded` 一直为 false，壳层因此从不运行模块 `setup`（C5c 起），番茄钟向书签注入的插槽动作不出现。404 现在按「全部启用」处理。
+  - 包版本 0.4.0（peer 依赖 `^0.4.0`）；README 增加「Frontend shell (v0.4)」与「Upgrading from v0.3」；`plugins/host.ts` 注释去掉 `ShellApp`。
+- **偏离计划**：
+  - 模块的 `runtime.tsx` 保留：它们是模块自己的门面（把内核服务按模块代码用的名字转出，并定义集成缝），不是旗舰的转发层；合计 1430 行。
+  - 发布、打标签、旗舰固定 v0.4.0 等待用户同意；内核分支需先合入 `main`（v0.3.x 的做法是 PR 合并后在 `main` 打标签）。
+- **验收**（本地内核产物）：
+  - 旗舰：`npx tsc -b` 通过；e2e-shell 104/104（107 − C1 排空 8 项 + 插槽 5 项）。插槽 5 项（插件向 `notes.toolbar.actions` 注入动作并带载荷执行、向 `rss.article.inspector` 注入卡片并带载荷挂载，阅读文章由本地 RSS 源提供）；C7 二进制跑同一脚本结果相同（新用例打开阅读页带出既有键 `dashbord_books_style`，已加入键快照）。e2e-plugins 45/45。
+  - 内核：`go test ./...`、starter-app `go test` 通过；`make check-boundary` 通过（Blank Host 247.7 → 248.1 KiB，预算 250 KiB，余量不足 2 KiB）；starter-app 无头冒烟 17 项（书签页插槽动作经 `ctx` 执行、切到专注电台并播放环境音、9 个设置页签、⌘K、375px 无横向溢出、无控制台错误）；`schedule-workbench` 验证台 11 项（页面、⌘K、7 个设置页签、首页、无错误），产物已重建。
+- 体积（gzip）：旗舰主包 219428 → 218003。

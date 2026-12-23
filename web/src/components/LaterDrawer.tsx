@@ -16,16 +16,11 @@ import {
   Video,
   X,
 } from 'lucide-react'
-import { useEscape } from '../hooks/useEscape'
+import { useAudioPlayer, type AudioTrack, useFeatures, useVideoPlayer, type VideoPlatform, type VideoTrack } from '@workbench/shell'
+import { useEscape, usePresence, EmptyState, Segmented, fmtAgo } from '@workbench/ui'
 import { articleTitle, openArticle, type Article } from '@workbench-modules/rss/api'
-import { useAudioPlayer, type AudioTrack } from '../shell/audio'
-import { useFeatures } from '../shell/features'
 import { CollectButton } from '@workbench-modules/collect/Button'
 import { useViewLater } from '../shell/later'
-import { usePresence } from '../shell/motion'
-import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../shell/video'
-import { EmptyState, Segmented } from '../ui/kit'
-import { fmtAgo } from '../workbench/shared'
 
 type LaterFilter = 'all' | 'video' | 'audio' | 'article'
 

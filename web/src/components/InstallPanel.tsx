@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Download, Loader2, PlugZap, XCircle } from 'lucide-react'
 import { api } from '../api'
-import { startPolling } from '../hooks/usePolling'
+import { startPolling } from '@workbench/shell'
 
 export interface InstallInfo {
   supported: boolean

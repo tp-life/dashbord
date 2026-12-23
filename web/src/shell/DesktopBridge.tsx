@@ -1,8 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useShell } from './context'
-import { openLink, type UiLink } from './live'
-import { startPolling } from '../hooks/usePolling'
-import { setDesktopHidden } from './visibility'
+import { openLink, type UiLink, startPolling, setDesktopHidden, useShellChrome } from '@workbench/shell'
 import {
   DESKTOP_COMMAND_EVENT,
   DESKTOP_FILE_DROP_EVENT,
@@ -29,7 +26,7 @@ const TAKEOVER_AFTER = 30
  * - an attached backend that went away → banner with 「由桌面端接管启动」.
  */
 export function DesktopBridge() {
-  const { openPalette, notify } = useShell()
+  const { openPalette, notify } = useShellChrome()
   const [info, setInfo] = useState<DesktopInfo | null>(null)
   const [busy, setBusy] = useState(false)
   const desktop = isDesktop()

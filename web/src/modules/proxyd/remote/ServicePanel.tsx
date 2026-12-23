@@ -5,7 +5,8 @@ import { useShell } from '../runtime'
 import { Card, Pill } from '../runtime'
 import { BASE } from '../shared'
 import type { RemoteCtx } from './RemoteAccessPage'
-import { SettingRow, Switch, useCopy } from './ui'
+import { SettingRow, Switch } from '@workbench/ui'
+import { useCopy } from './ui'
 
 export function ServicePanel({ ctx }: { ctx: RemoteCtx }) {
   const { st, act, busy } = ctx

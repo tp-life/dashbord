@@ -1,34 +1,28 @@
 import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
-import { AudioFloatingDock, configureMediaDocks, createWorkbenchHost, VideoFloatingDock, type ConnectorsCenterProps } from '@workbench/shell'
+import {
+  AudioFloatingDock,
+  configureMediaDocks,
+  createWorkbenchHost,
+  VideoFloatingDock,
+  type ConnectorsCenterProps,
+  useFeatures,
+  notifyModuleMounted,
+} from '@workbench/shell'
 import { TrackCollectButton } from '@workbench-modules/collect/Button'
 import { isDesktop } from './shell/desktop'
 import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
-import './shell/localsvcHost'
-import './shell/frpHost'
-import './shell/deployHost'
 import { PanelOpenWarningsModal } from '@workbench-modules/warnings/WarningsUI'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
-import { useFeatures } from './shell/features'
-import { notifyModuleMounted } from './shell/live'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
-import { LegacyOutboxDrain } from './shell/legacyOutboxDrainHost'
 import { shellBroker } from './shell/broker'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import { TerminalHost } from './shell/terminalHost'
 import { useSettingsCommands } from './shell/settingsCommands'
 import { flagshipSettings } from './shell/settingsConfig'
-import './shell/notesHost'
-import './shell/projectsHost'
-import { loadGitHubPageIntegrations } from './shell/githubHost'
-import './shell/hotHost'
-import './shell/collectHost'
-import './shell/practiceHost'
-import './shell/codelabHost'
-import './shell/rssHost'
-import { ProjectsCapabilityHost } from './shell/projectsHost/ProjectsCapabilityHost'
+import { loadGitHubPageIntegrations, ProjectsCapabilityHost } from './integrations'
 
 /*
  * The panel is the kernel's WorkbenchShell (docs/plans/shell-convergence.md C5): this file only
@@ -122,7 +116,7 @@ export const flagshipApp = createWorkbenchHost({
   moduleFeature: { books: 'rss' },
   extensions: true,
   providers: [ViewLaterProvider, WorkbenchScheduleHost],
-  overlays: [ProjectsCapabilityHost, LegacyOutboxDrain, DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
+  overlays: [ProjectsCapabilityHost, DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
   cornerDock: [TerminalHost, AudioFloatingDock, ListenDock],
   floating: [VideoFloatingDock],
   settings: flagshipSettings,

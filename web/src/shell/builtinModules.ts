@@ -13,14 +13,13 @@ import { hotMeta } from '@workbench-modules/hot/meta'
 import { practiceMeta } from '@workbench-modules/practice/meta'
 import { codelabMeta } from '@workbench-modules/codelab/meta'
 import { networkMeta } from '../modules/tailscale/meta'
-import type { ModuleId } from './context'
 
 export type SidebarGroup = '工作' | '效率' | '信息' | '学习' | '扩展'
 
 export const SIDEBAR_GROUPS: readonly SidebarGroup[] = ['工作', '效率', '信息', '学习', '扩展']
 
 export interface BuiltinModuleDef {
-  id: ModuleId
+  id: string
   label: string
   sub: string
   icon: any
@@ -29,7 +28,7 @@ export interface BuiltinModuleDef {
   defaultEnabled: boolean
   isNew?: boolean
   /** Has its own switch, settings and widgets, but its pages live inside this module (no rail entry). */
-  mergedInto?: ModuleId
+  mergedInto?: string
 }
 
 export const HOME_MODULE_DEF: BuiltinModuleDef = {
@@ -74,7 +73,7 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
   builtin(codelabMeta, false),
 ]
 
-export const ALL_BUILTIN_IDS: readonly ModuleId[] = [
+export const ALL_BUILTIN_IDS: readonly string[] = [
   'home',
   'local',
   ...BUILTIN_MODULES.map((m) => m.id),
@@ -85,7 +84,7 @@ export const BUILTIN_BY_ID: Record<string, BuiltinModuleDef> = Object.fromEntrie
 )
 
 /** Whether a module has pages to show: it is enabled itself, or a module merged into it is. */
-export function modulePageEnabled(id: ModuleId, enabled: (id: string) => boolean): boolean {
+export function modulePageEnabled(id: string, enabled: (id: string) => boolean): boolean {
   return enabled(id) || BUILTIN_MODULES.some((m) => m.mergedInto === id && enabled(m.id))
 }
 

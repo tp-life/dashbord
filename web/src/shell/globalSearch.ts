@@ -3,8 +3,8 @@ import { api } from '../api'
 import { searchReading } from '@workbench-modules/rss/search'
 import { scheduleApi } from '@workbench-modules/schedule/api'
 import { fmtDay, fmtTime } from '@workbench-modules/schedule/dates'
-import { openLink } from './live'
-import type { CommandSearch, ModuleId } from './context'
+import { openLink } from '@workbench/shell'
+import type { ShellCommandSearch } from '@workbench/shell'
 
 /**
  * Lightweight ⌘K search providers used before a builtin module has been visited and mounted.
@@ -29,7 +29,7 @@ interface CollectHit {
   source_label?: string
 }
 
-export const FALLBACK_SEARCHES: Partial<Record<ModuleId, CommandSearch>> = {
+export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
   notes: async (query, signal) => {
     const r = await api<{ notes: NoteHit[] }>(`/api/notes?q=${encodeURIComponent(query)}`, { signal })
     return (r.notes || []).slice(0, 8).map((n) => ({
@@ -55,7 +55,7 @@ export const FALLBACK_SEARCHES: Partial<Record<ModuleId, CommandSearch>> = {
         title: o.title,
         sub: [when(o.start, o.all_day), o.location].filter(Boolean).join(' · '),
         icon: CalendarDays,
-        module: 'schedule' as ModuleId,
+        module: 'schedule',
         run: () => openLink({ module: 'schedule', tab: 'agenda', ref: o.id }),
       })),
       ...r.todos.slice(0, 5).map((t) => ({
@@ -64,7 +64,7 @@ export const FALLBACK_SEARCHES: Partial<Record<ModuleId, CommandSearch>> = {
         title: t.title,
         sub: [t.done ? '已完成' : '', t.due_at ? when(t.due_at, t.all_day) : '', ...t.tags.map((x) => '#' + x)].filter(Boolean).join(' · '),
         icon: CheckSquare,
-        module: 'schedule' as ModuleId,
+        module: 'schedule',
         run: () => openLink({ module: 'schedule', tab: 'todos', ref: 'todo:' + t.id }),
       })),
     ]

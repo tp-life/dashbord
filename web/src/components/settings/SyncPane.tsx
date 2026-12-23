@@ -3,9 +3,8 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 import { SyncSettingsPane, type SyncModuleCopy, type SyncPaneCopy, type SyncSettings } from '@workbench/shell/settings'
 import type { SettingsPaneProps } from '@workbench/shell'
 import { api } from '../../api'
-import { useLiveEvent } from '../../shell/live'
-import { Dialog } from '../../ui/forms'
-import { Notice, Pill, Segmented } from '../../ui/kit'
+import { Dialog, Notice, Pill, Segmented } from '@workbench/ui'
+import { useLiveEvent } from '@workbench/shell'
 
 /*
  * 设置 › 同步与备份 for Dashbord: the kernel SyncSettingsPane with the flagship's module copy

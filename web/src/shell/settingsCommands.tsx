@@ -1,14 +1,14 @@
 import { useMemo } from 'react'
 import { Blocks, Cloud, GitBranch, Globe, KeyRound, Monitor, Settings, Sparkles, Webhook } from 'lucide-react'
-import { useShell, type CommandItem } from './context'
+import { useShellChrome, type ShellCommand } from '@workbench/shell'
 import { isDesktop } from './desktop'
 import { promptPwaInstall, usePwaInstall } from './pwa'
 
 /** ⌘K entries of the settings center and the PWA install (listed before the theme commands). */
-export function useSettingsCommands(): CommandItem[] {
-  const { module, openPanelSettings, notify } = useShell()
+export function useSettingsCommands(): ShellCommand[] {
+  const { module, openPanelSettings, notify } = useShellChrome()
   const pwa = usePwaInstall()
-  return useMemo<CommandItem[]>(
+  return useMemo<ShellCommand[]>(
     () => [
       {
         id: 'open-general-settings',
@@ -98,7 +98,7 @@ export function useSettingsCommands(): CommandItem[] {
                   if (outcome === 'accepted') notify('已安装为桌面应用（PWA），可从系统应用启动器或程序坞打开')
                 })
               },
-            } satisfies CommandItem,
+            } satisfies ShellCommand,
           ]
         : []),
     ],

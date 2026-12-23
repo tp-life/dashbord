@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, Download, ExternalLink, FileCode2, Loader2, Play, Plug, RefreshCw, RotateCw, ShieldCheck, Square, Trash2 } from 'lucide-react'
 import { api, formatTime } from '../api'
-import { useShell } from '../shell/context'
-import { Pill, Tag, type Tone } from '../ui/kit'
-import { Switch } from '../ui/forms'
-import { copyText } from '../ui/clipboard'
-import { putConnector, refreshConnectors, usePlugins } from '@workbench/shell'
+import { Pill, Tag, Switch, copyText } from '@workbench/ui'
+import type { UIKitTone as Tone } from '@workbench/ui'
+import { putConnector, refreshConnectors, usePlugins, useShellChrome } from '@workbench/shell'
 import { InstallConfirm, InstallJobLog, useConnectorInstall } from './ConnectorInstaller'
 import type { ConnectorInstallHints, ConnectorInstallMethod, ConnectorServiceRefInfo, ConnectorServiceSpec, DynamicConnectorInfo } from '@workbench/shell'
 
@@ -486,7 +484,7 @@ function hintedSpec(c: DynamicConnectorInfo): ConnectorServiceSpec {
  */
 function ServiceGenPanel({ c, onNotify }: { c: DynamicConnectorInfo; onNotify: (msg: string, isError?: boolean) => void }) {
   const support = useGenSupport()
-  const { confirm } = useShell()
+  const { confirm } = useShellChrome()
   const spec = c.local?.service_spec
   const init = spec || hintedSpec(c)
   const [exec, setExec] = useState(init.exec)
@@ -959,7 +957,7 @@ const RUNTIME_LABEL: Record<string, { label: string; tone: Tone }> = {
 }
 
 export function ConnectorServiceControls({ c, compact, onNotify }: { c: DynamicConnectorInfo; compact?: boolean; onNotify: (msg: string, isError?: boolean) => void }) {
-  const { confirm } = useShell()
+  const { confirm } = useShellChrome()
   const [state, setState] = useState<string>('')
   const [busy, setBusy] = useState('')
   const ref = c.local?.runtime_mode === 'service' ? c.local.service_ref : undefined
@@ -1020,7 +1018,7 @@ export function ConnectorServiceControls({ c, compact, onNotify }: { c: DynamicC
 // ---------------------------------------------------------------- detail
 
 export function DynamicConnectorDetail({ c, onRemoved, onNotify }: { c: DynamicConnectorInfo; onRemoved: () => void; onNotify: (msg: string, isError?: boolean) => void }) {
-  const { confirm } = useShell()
+  const { confirm } = useShellChrome()
   const { connectorPermLabels } = usePlugins()
   const [busy, setBusy] = useState('')
   const pending = c.local_state === 'pending_local' || c.local_state === 'pending_trust'

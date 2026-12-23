@@ -15,7 +15,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 ## 2. 颜色与主题
 
-外观主题由 `web/src/shell/theme.ts` 管理（持久化于 `localStorage['dashbord_theme']`），在 `<head>` 同步初始化 `<html data-theme="light | dark">` 以避免闪烁，并在顶栏菜单、面板设置和 `⌘K` 中均可切换。
+外观主题由内核壳层（`@workbench/shell` 的 `useThemeController`）管理（持久化于 `localStorage['dashbord_theme']`），在 `<head>` 同步初始化 `<html data-theme="light | dark">` 以避免闪烁，并在顶栏菜单、面板设置和 `⌘K` 中均可切换。
 
 ### 2.1 语义 token（浅色 / 深色）
 
@@ -118,7 +118,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 ### 4.2 页面结构
 
-内容页一律用 `web/src/ui/kit.tsx` 拼装，白色卡片放在灰色内容区上：
+内容页一律用 `@workbench/ui` 的页面组件拼装，白色卡片放在灰色内容区上：
 
 1. `PageHeader`：标题（22px）+ 一句说明 + 可选的一行元信息（数量、主机名等），右侧放本页操作，最多一个主按钮。模块面板里已经有的主操作，页面里不再重复。
 2. `Notice`（如有）：白底，左侧 3px 状态色竖条，不用整块彩色背景。
@@ -128,7 +128,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 行内操作：最多露出一个文字按钮和一两个图标按钮，其余收进 `RowMenu`（「更多」菜单，挂在 body 上，不会被表格裁切）。状态用 `Pill`（浅底 + 圆点），元数据用 `Tag`（白底细边框），不再按类型给标签上色。
 
-表单与弹窗：`ui/forms.tsx` 提供 `Switch`（开关）、`SettingRow`（左侧标题说明 + 右侧控件）、`Field`（标签 + 控件 + 提示）和 `Dialog`（标题、说明、可滚动正文、灰底页脚）。新弹窗一律用 `Dialog`；按钮只用 `ui-btn` / `ui-btn-primary` / `ui-btn-danger` / `ui-icon-btn`，不再手写边框与底色。列表页统一「Card + `ui-table`」，空状态用 `EmptyState`，不要只放一行灰字。
+表单与弹窗：`@workbench/ui` 提供 `Switch`（开关）、`SettingRow`（左侧标题说明 + 右侧控件）、`Field`（标签 + 控件 + 提示）和 `Dialog`（标题、说明、可滚动正文、灰底页脚）。新弹窗一律用 `Dialog`；按钮只用 `ui-btn` / `ui-btn-primary` / `ui-btn-danger` / `ui-icon-btn`，不再手写边框与底色。列表页统一「Card + `ui-table`」，空状态用 `EmptyState`，不要只放一行灰字。
 
 间距：区块之间 24px，卡片之间 16px，卡片内边距 20px。圆角：控件 6px，卡片 8px，弹窗 10px。
 
@@ -183,7 +183,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 - **气泡 / 菜单**（任务托盘、页面菜单）：从锚点处轻微放大淡入，点击外部或 Esc 关闭。
 - **提示（toast）**：右下角白底卡片，左侧状态图标；成功 4.5 秒、错误 6.5 秒后自动消失，所有错误活动会自动弹出。
 - **Esc 只关闭最上层**：`useEscape` 维护一个栈，确认框盖在设置弹窗上时只关确认框。
-- **焦点与语义**（`ui/modal.tsx`）：新弹层优先用 `Dialog` / `Drawer`；结构特殊、需要自己写面板的弹层用 `ModalShell` 包住面板（渲染到 `<body>`、给面板加 `role="dialog"` / `aria-modal` / 名称，并困住焦点），Esc 与点遮罩关闭仍由调用方的 `useEscape` / `useFormGuard` 负责。连遮罩也要自己写时，至少调用 `useFocusTrap(ref, open)`：打开时焦点进入弹层（对话框落在第一个输入框，抽屉落在面板本身），Tab 只在最上层循环，关闭后回到打开它的元素；终端、代码编辑器内的 Tab 不拦截。只有图标的关闭按钮必须带 `aria-label="关闭"`。
+- **焦点与语义**（`@workbench/ui` 的 `ModalShell`、`useFocusTrap`）：新弹层优先用 `Dialog` / `Drawer`；结构特殊、需要自己写面板的弹层用 `ModalShell` 包住面板（渲染到 `<body>`、给面板加 `role="dialog"` / `aria-modal` / 名称，并困住焦点），Esc 与点遮罩关闭仍由调用方的 `useEscape` / `useFormGuard` 负责。连遮罩也要自己写时，至少调用 `useFocusTrap(ref, open)`：打开时焦点进入弹层（对话框落在第一个输入框，抽屉落在面板本身），Tab 只在最上层循环，关闭后回到打开它的元素；终端、代码编辑器内的 Tab 不拦截。只有图标的关闭按钮必须带 `aria-label="关闭"`。
 
 ### 5.7 表单
 

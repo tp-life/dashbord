@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ChevronUp, Headphones, Loader2, Minus, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react'
-import { usePresence } from '../shell/motion'
+import { usePresence } from '@workbench/ui'
 import { openArticle } from '@workbench-modules/rss/api'
 import { LISTEN_RATES, narrator, useNarrator } from '@workbench-modules/rss/listen/narrator'
 

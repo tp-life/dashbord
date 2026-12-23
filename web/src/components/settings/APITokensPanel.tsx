@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Loader2, Plus, Webhook } from 'lucide-react'
-import { useHostUI } from '@workbench/shell'
+import {
+  useHostUI,
+  useFeatures,
+  emitSettingsChanged,
+  moduleSettingsTab,
+  useSettingsChanged,
+  useShellChrome,
+} from '@workbench/shell'
 import { APITokensPane } from '@workbench/shell/settings'
-import { emitSettingsChanged, moduleSettingsTab, useSettingsChanged, useShell } from '../../shell/context'
-import { useFeatures } from '../../shell/features'
-import { Field } from '../../ui/forms'
-import { Card, Notice } from '../../ui/kit'
+import { Field, Card, Notice } from '@workbench/ui'
 import { extensionScopeLabel } from '../../ui/apiTokens'
 import { feedTitle, pushSlug, rssApi, type Feed } from '@workbench-modules/rss/api'
 import { PushFeedAccess } from '@workbench-modules/rss/PushFeed'
@@ -21,7 +25,7 @@ const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
  */
 export function APITokensPanel({ open }: { open: boolean }) {
   const { enabled } = useFeatures()
-  const { openPanelSettings, notify } = useShell()
+  const { openPanelSettings, notify } = useShellChrome()
   const ui = useHostUI()
   const rssOn = enabled('rss')
   const collectOn = enabled('collect')
@@ -84,7 +88,7 @@ export function APITokensPanel({ open }: { open: boolean }) {
 }
 
 function PushFeedsCard({ feeds, onCreated }: { feeds: Feed[] | null; onCreated: () => void }) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const [openId, setOpenId] = useState('')
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')

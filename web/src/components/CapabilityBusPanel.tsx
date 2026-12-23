@@ -1,6 +1,6 @@
 import { CapabilityBusPanel as KernelCapabilityBusPanel, type CapabilityProbe } from '@workbench/shell/settings'
 import { shellBroker } from '../shell/broker'
-import { useShell } from '../shell/context'
+import { useShellChrome } from '@workbench/shell'
 
 /*
  * 扩展中心 › 能力总线 (ConnectorsModal): the kernel inspector over the flagship broker, with the
@@ -45,6 +45,6 @@ const PROBES: Record<string, CapabilityProbe> = {
 }
 
 export function CapabilityBusPanel() {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   return <KernelCapabilityBusPanel runtime={shellBroker} moduleLabel={modLabel} probes={PROBES} onNotify={notify} />
 }

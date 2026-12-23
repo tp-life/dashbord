@@ -3,8 +3,6 @@ import { Check, Copy } from 'lucide-react'
 import { useShell } from '../runtime'
 import { copyText, COPY_FAILED } from '../runtime'
 
-export { Dialog, Field, SettingRow, Switch } from '@workbench/ui'
-
 /** Copies text and reports through the global toast. */
 export function useCopy() {
   const { notify } = useShell()
