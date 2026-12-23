@@ -2,38 +2,33 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
+	"sync/atomic"
 	"syscall"
-	"time"
 
+	"github.com/tp-life/workbench"
 	wbactivity "github.com/tp-life/workbench/activity"
 	ai "github.com/tp-life/workbench/ai"
 	aianthropic "github.com/tp-life/workbench/ai/anthropic"
-	"github.com/tp-life/workbench/crypto"
+	wbbroker "github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/datadir"
 	wbconnectors "github.com/tp-life/workbench/extensions/connectors"
 	"github.com/tp-life/workbench/extensions/plugins"
 	"github.com/tp-life/workbench/module"
 	wbmoduledata "github.com/tp-life/workbench/moduledata"
 	"github.com/tp-life/workbench/objstore"
+	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
-	wbworkspace "github.com/tp-life/workbench/workspace"
 
 	"dashbord/extension"
 	"dashbord/internal/apphost"
 	"dashbord/internal/autostart"
-	"dashbord/internal/broker"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
@@ -73,36 +68,6 @@ import (
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
 var version = "dev"
-
-// defaultHomeCatalog aggregates DefaultSystemBlocks() and every builtin module's declarative
-// HomeBlocks() so neither main.go nor HomeModule.tsx needs a duplicated manual list.
-var (
-	defaultHomeCatalog = wbworkspace.CollectHomeCatalog(
-		homeSystemBlocks(),
-		(*warnings.Module)(nil),
-		(*projects.Module)(nil),
-		(*deploy.Server)(nil),
-		(*localsvc.Module)(nil),
-		(*frpmod.Module)(nil),
-		(*schedule.Module)(nil),
-		(*notes.Module)(nil),
-		(*rss.Module)(nil),
-		(*booksmod.Module)(nil),
-		(*market.Module)(nil),
-		(*hot.Module)(nil),
-		(*practice.Module)(nil),
-		(*codelab.Module)(nil),
-		(*devtools.Module)(nil),
-		(*githubmod.Module)(nil),
-		(*collectmod.Module)(nil),
-		(*assetsmod.Module)(nil),
-		(*weekly.Module)(nil),
-		(*trending.Module)(nil),
-	)
-	defaultHomeOrder    = defaultHomeCatalog.Order
-	defaultHomeSide     = defaultHomeCatalog.DefaultSide
-	defaultBlockFeature = defaultHomeCatalog.BlockFeature
-)
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
@@ -144,44 +109,10 @@ func main() {
 		go watchParent(ctx, *parentPID, stop)
 	}
 
-	var cipher *crypto.Cipher
-	if *masterKeyFD >= 0 {
-		key, err := readSecretFD(*masterKeyFD, 32)
-		if err == nil {
-			cipher, err = crypto.FromKey(key)
-			clear(key)
-		}
-		if err != nil {
-			log.Fatalf("init master key from fd %d: %v", *masterKeyFD, err)
-		}
-	} else if cipher, err = crypto.LoadOrCreate(cfg.KeyPath); err != nil {
-		if errors.Is(err, crypto.ErrKeyInKeychain) {
-			log.Fatalf("init master key: 主密钥保存在系统钥匙串中：请通过 Dashbord 桌面端启动，或先在桌面端「设置 › 桌面端」导出回 master.key 文件")
-		}
-		log.Fatalf("init master key: %v", err)
-	}
-	var eventsToken string
-	if *eventsTokenFD >= 0 {
-		tok, err := readSecretFD(*eventsTokenFD, 256)
-		if err != nil {
-			log.Fatalf("read events token from fd %d: %v", *eventsTokenFD, err)
-		}
-		eventsToken = strings.TrimSpace(string(tok))
-		clear(tok)
-	}
-
-	st, err := store.Open(cfg.DBPath, cipher)
-	if errors.Is(err, store.ErrSchemaTooNew) {
-		log.Printf("open database: %v", err)
-		os.Exit(datadir.ExitSchemaTooNew)
-	}
-	if err != nil {
-		log.Fatalf("open database: %v", err)
-	}
+	cipher := loadCipher(cfg, *masterKeyFD)
+	eventsToken := readEventsToken(*eventsTokenFD)
+	st := openDatabase(cfg, cipher)
 	defer st.Close()
-	if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
-		log.Printf("[store] 初始化模块 schema 版本基线失败: %v", err)
-	}
 
 	caps := newCapabilities(cfg)
 	deployRecs := st.DeployRecords()
@@ -198,16 +129,15 @@ func main() {
 	}
 	localMod.Deployments = deployRecs
 	featReg := features.New(st, bus)
-	capBroker := broker.New(
-		func(id string) bool {
-			if id == "books" {
-				return featReg.Enabled("rss")
-			}
-			return featReg.Enabled(id)
-		},
-		func() bool { return !cfg.IsServer() || cfg.AllowExec },
-		caps.Check,
-	)
+	// Capability broker: a provider answers while its own switch and the feature it follows are on
+	// (App.ModuleEnabled once the App is built); privileged calls need exec permission.
+	var appRef atomic.Pointer[workbench.App]
+	capBroker := wbbroker.New(func(id string) bool {
+		if app := appRef.Load(); app != nil {
+			return app.ModuleEnabled(id)
+		}
+		return featReg.Enabled(id)
+	}, func() bool { return !cfg.IsServer() || cfg.AllowExec }, caps.Check)
 	localMod.Events = bus
 	localMod.Start()
 
@@ -229,7 +159,6 @@ func main() {
 	connectors.Start()
 
 	deployMod := deploy.NewServer(deployRecs, depEngine)
-	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 	deployMod.AutoInspectMinutes = func() int {
 		if ps, err := st.GetPanelSettings(false); err == nil {
@@ -237,119 +166,41 @@ func main() {
 		}
 		return 0
 	}
-	deployMod.RemoteSync = func(deviceName string) (*deploy.RemoteSyncConfig, error) {
-		cur, err := st.GetSyncSettings()
-		if err != nil {
-			return nil, err
-		}
-		sc, err := store.ServerSyncSettings(cur, deviceName)
-		if err != nil {
-			return nil, err
-		}
-		return &deploy.RemoteSyncConfig{Bucket: sc.Bucket, Provider: sc.Provider, DeviceName: sc.DeviceName, Settings: sc}, nil
-	}
-
-	deployMod.RegisterCapabilities(capBroker.Broker)
+	deployMod.RemoteSync = deployRemoteSync(st)
 
 	wbStore, err := st.WorkbenchStore()
 	if err != nil {
 		log.Fatalf("init workbench store wrapper: %v", err)
 	}
-	// Modules implementing host.Registrar take the bus, broker, AI, tokens, proxy routing and host
-	// capabilities from the host when the App registers them; main only wires the bridges they
-	// still need (Phase 2B–2D move those onto capabilities and extension points).
+	// Modules implement host.Registrar: the App hands them the bus, broker, AI, tokens, proxy
+	// routing, blob channels and host capabilities, and they reach each other only through
+	// capabilities, events and extension points. Main keeps the host-owned stores they are built on.
 	warningsMod := warnings.NewWithStore(st.WarningsStore())
 	scheduleMod := schedule.New(wbStore, nil, nil)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
 	pushMod := push.New(wbStore, nil, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
-	bus.Subscribe(events.TypeScheduleReminder, "webpush", pushMod.OnReminder)
 	notesMod := notes.NewWithStore(st.NotesStore(), filepath.Join(cfg.DataDir, "notes-assets"))
-	notesMod.Calendar = noteCalendar{cal: capBroker.ScheduleCalendarFor("notes", func() *time.Location { return scheduleMod.Loc })}
-	warnAdapter := capBroker.WarningSourceFor("notes")
-	notesMod.Warnings = warnAdapter
-	notesMod.AssetSourceBridge = notesAssetSourceBridge{st: st}
-	notesMod.HostLookup = func(hostID string) (string, error) {
-		h, err := st.DeployStore().GetHost(hostID)
-		if err != nil {
-			return "", err
-		}
-		return h.Name, nil
-	}
-	notesMod.HostDial = func(ctx context.Context, hostID string) (notes.RemoteWriter, error) {
-		h, err := st.DeployStore().GetHost(hostID)
-		if err != nil {
-			return nil, err
-		}
-		c, err := sshkit.DialContext(ctx, h, 15*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		return notesSSHWriter{c}, nil
-	}
-
 	aiSvc := ai.New(st)
 	aianthropic.Register(aiSvc) // Claude via the official SDK (separate kernel sub-module)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
 	rssMod := rss.NewWithStore(st.RSSStore())
 
 	hotMod := hot.NewWithStore(st.HotStore())
-
-	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.
+	// Multi-device sync engine: its bucket also carries 收藏 / 书架 file bodies (blob channels).
 	syncMod := syncer.New(st, cfg.DataDir)
 	syncMod.Events = bus
-
-	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
 	collectMod := collectmod.NewWithStore(st.CollectStore(), cfg.DataDir)
-	collectMod.Pages = capBroker.PageToolsFor("collect")
-	collectMod.Blobs = collectBlobChannelAdapter{sync: syncMod}
 	collectMod.WriteExtensionZip = extension.WriteZip
-	collectMod.DeviceName = func() string {
-		if c, err := st.GetSyncSettings(); err == nil && c.DeviceName != "" {
-			return c.DeviceName
-		}
-		h, _ := os.Hostname()
-		return h
-	}
-	notesMod.Collect = capBroker.CollectSourceFor("notes")
-	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
+	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (module.FeatureBinder).
 	booksMod := booksmod.NewWithStore(st.BooksStore(), cfg.DataDir)
-	booksMod.Blobs = booksBlobChannelAdapter{sync: syncMod, st: st}
-	booksMod.Chats = booksChatStoreAdapter{st: st}
-	booksMod.DeviceInfo = func() (string, string) {
-		cfg, _ := st.GetSyncSettings()
-		return cfg.DeviceID, cfg.DeviceName
-	}
-	booksMod.ClientFor = capBroker.PageToolsFor("books").ClientFor
-
-	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.NewWithStore(st.AssetsStore(), cfg.DataDir)
-
 	practiceMod := practice.NewWithStore(st.PracticeStore(), cfg.DataDir)
 	codelabMod := codelab.NewWithStore(st.CodelabStore(), cfg.DataDir)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
-	devtoolsMod.Events = bus
-	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-	devtoolsMod.ProxyResolver = integSet.ProxyResolver
-	devtoolsMod.RegisterCapabilities(capBroker.Broker)
 	githubMod := githubmod.NewWithStore(st.GitHubStore())
-
 	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, deployRecs, cfg.DataDir)
 	frpMod.LocalRecords = st.LocalServicesStore()
-	frpMod.Bus = bus
-	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
-	frpMod.EnsureCaddy = capBroker.EnsureCaddyFor("frp")
-	frpMod.UpsertWildcardDNS = capBroker.UpsertWildcardDNSFor("frp")
-
-	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected
-	// (the host proxy resolver, taken in Register).
 	marketMod := market.NewWithStore(st.MarketStore(), nil)
-	notesMod.Market = noteMarket{snap: capBroker.MarketSnapshotFor("notes")}
-	bus.Tap(func(ev events.Event) {
-		if cs, ok := ev.Payload.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
-			marketMod.OnProxyChange()
-		}
-	})
-
 	projectsMod := projects.NewWithStore(st.ProjectsStore())
 	bus.Tap(func(ev events.Event) {
 		if ev.Type == events.TypePreferencesChanged {
@@ -358,26 +209,6 @@ func main() {
 			}
 		}
 	})
-	projDetect := capBroker.DetectProjectFor("projects")
-	projectsMod.Detect = projDetect.DetectDir
-	projectsMod.DetectPath = func(p string) (projects.LocalDetectInfo, error) {
-		d, err := projDetect.DetectPath(p)
-		if err != nil {
-			return projects.LocalDetectInfo{}, err
-		}
-		return projects.LocalDetectInfo{
-			Name:                d.Name,
-			Slug:                d.Slug,
-			ServiceType:         d.ServiceType,
-			Framework:           d.Framework,
-			BuildCommand:        d.BuildCommand,
-			ArtifactMappings:    d.ArtifactMappings,
-			DefaultExecStart:    d.DefaultExecStart,
-			PostExtractCmd:      d.PostExtractCmd,
-			DefaultRemoteDir:    d.DefaultRemoteDir,
-			DefaultDockerConfig: d.DefaultDockerConfig,
-		}, nil
-	}
 	// Frontend JS plugins: package hosting, permissions and the plugin host API.
 	// Structured records + blobs (ctx.collection / ctx.blobs / plugin ctx.db) are the kernel's;
 	// blobs travel on the flagship sync engine's module_data channel.
@@ -389,7 +220,7 @@ func main() {
 	pluginsMod.Events = bus
 	pluginsMod.ProxyResolver = integSet.ProxyResolver
 	pluginsMod.AI = aiSvc
-	pluginsMod.Broker = capBroker.Broker
+	pluginsMod.Broker = capBroker
 	pluginHost := pluginhost.Register(pluginsMod, st)
 	pluginHost.Notes = notesMod
 	pluginHost.Blobs = modData
@@ -408,19 +239,6 @@ func main() {
 	extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
 	extConns.InstallAllowed = func() bool { return caps.Available(features.CapLocalInstall) }
 	extConns.Start()
-
-	// Bind per-device feature lifecycles and start only currently enabled modules.
-	featReg.Bind("projects", projectsMod)
-	featReg.Bind("projects", deployMod)
-	featReg.Bind("schedule", scheduleMod)
-	featReg.Bind("notes", notesMod)
-	featReg.Bind("rss", rssMod)
-	featReg.Bind("rss", booksMod)
-	featReg.Bind("market", marketMod)
-	featReg.Bind("hot", hotMod)
-	featReg.Bind("github", githubMod)
-	featReg.Bind("collect", collectMod)
-	featReg.Bind("assets", assetsMod)
 
 	homeBuiltins := []module.Module{projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod}
 	work := newHome(st, connectors, homeBuiltins...)
@@ -444,73 +262,10 @@ func main() {
 	hub.OnChange = work.Invalidate
 	hub.Start() // module lifecycles stay with main (apphost runs the App WithHostLifecycle)
 
-	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
-	syncMod.Register(notesMod.SyncAdapter()) // remote purges announce notes.purged (预警 detach)
-	syncMod.Register(scheduleMod.SyncAdapter())
-	syncMod.Register(projectsMod.SyncAdapter())
-	syncMod.Register(rssMod.SyncAdapter())
-	syncMod.Register(marketMod.SyncAdapter())
-	syncMod.Register(deploystore.NewHostsAdapter(st.DeployStore()))
-	proxydSync := syncadapters.NewProxydAdapter(st, proxydInteg)
-	syncMod.Register(proxydSync)
-	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
-	syncMod.OnTailscaleSynced = tailscaleInteg.ReloadFromStore
-	syncMod.Register(frpMod.SyncAdapter())
-	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
-	syncMod.Register(syncadapters.NewPluginsAdapter(st))
-	syncMod.Register(wbsyncer.NewRecordsAdapter(wbStore))
-	syncMod.Register(warningsMod.SyncAdapter())
-	syncMod.Register(hotMod.SyncAdapter())
-	syncMod.Register(practiceMod.SyncAdapter())
-	syncMod.Register(codelabMod.SyncAdapter())
-	devtoolsAdapter := devtools.NewDevtoolsAdapter(devtoolsMod.Store)
-	devtoolsAdapter.LegacyGitHubRestore = func(payload json.RawMessage) error {
-		var cfg githubmod.GitHubWatchSettings
-		if err := json.Unmarshal(payload, &cfg); err != nil {
-			return err
-		}
-		return githubMod.Store.SyncSaveGitHubWatchSettings(cfg)
-	}
-	syncMod.Register(devtoolsAdapter)
-	syncMod.Register(syncadapters.NewConnectorsAdapter(st).WithDataBridge(extConns))
-	syncMod.Register(collectMod.SyncAdapter())
-	syncMod.Register(assetsMod.SyncAdapter())
-	syncMod.Register(booksMod.SyncAdapter())
-	syncMod.Register(githubMod.SyncAdapter())
-
-	srv := apphost.New(st,
-		featReg,
-		capBroker,
-		warningsMod,
-		projectsMod,
-		deployMod,
-		localMod,
-		scheduleMod,
-		notesMod,
-		rssMod,
-		marketMod,
-		hotMod,
-		practiceMod,
-		codelabMod,
-		devtoolsMod,
-		githubMod,
-		collectMod,
-		assetsMod,
-		booksMod,
-		frpMod,
-		tailscaleInteg.ControlPlaneModule(),
-		aiSvc,
-		connectors,
-		work,
-		weeklyMod,
-		trendingMod,
-		hub,
-		syncMod,
-		pluginsMod,
-		extConns,
-		pushMod,
-		autostart.New(localRunner, cfg.DataDir),
-	)
+	builtins := []module.Module{warningsMod, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod, booksMod, frpMod}
+	srv := apphost.New(st, append(append([]module.Module{featReg, capBroker}, builtins...),
+		tailscaleInteg.ControlPlaneModule(), aiSvc, connectors, work, weeklyMod, trendingMod, hub, syncMod,
+		pluginsMod, extConns, pushMod, autostart.New(localRunner, cfg.DataDir))...)
 	srv.Features = featReg
 	srv.Capabilities = caps
 	srv.Bus = bus
@@ -523,6 +278,7 @@ func main() {
 	srv.Version, srv.DataDir, srv.ConsoleAddr = version, cfg.DataDir, panelConsoleAddr
 	srv.ListenAddr = cfg.ListenAddr
 	srv.ProxyResolver = integSet.ProxyResolver
+	srv.BlobChannels, srv.DeviceInfo = syncMod, deviceInfo(st)
 	srv.EventsToken = eventsToken
 	srv.StartupLog = func(tok string) {
 		if tok != "" {
@@ -534,445 +290,57 @@ func main() {
 		}
 	}
 	defer srv.Close()
-	if _, err := srv.App(); err != nil {
+	app, err := srv.App()
+	if err != nil {
 		log.Fatalf("init panel host: %v", err)
 	}
+	appRef.Store(app)
 	// Building the App registered every module (host.Registrar modules got their platform services
-	// and published their capabilities); only now start background work that may call across modules.
+	// and published their capabilities); only now wire what the registrations declared and start
+	// background work that may call across modules.
+	bindFeatures(app, featReg, builtins, localMod)
+	featReg.Bind("projects", deployMod) // 部署 follows 项目 without gating its own APIs (frp, 本机服务)
+	for _, sm := range app.SyncModules() {
+		syncMod.RegisterModule(sm.Adapter, sm.Meta, sm.Refresh)
+	}
+	registerHostSync(syncMod, st, wbStore, proxydInteg, tailscaleInteg, extConns)
 	featReg.StartEnabled()
 	weeklyMod.StartWeeklyScheduler()
 	syncMod.Start()
-
-	// Single-sign-on proxy for the full proxyd console on a sibling port (see proxyd.ConsoleProxy).
-	if addr := proxydInteg.ConsoleAddr; addr != "" {
-		_, panelPort, _ := net.SplitHostPort(cfg.ListenAddr)
-		console := &http.Server{
-			Addr: addr,
-			Handler: srv.GuardSibling(func(r *http.Request) string {
-				h := r.Host
-				if hh, _, err := net.SplitHostPort(r.Host); err == nil {
-					h = hh
-				}
-				return "http://" + net.JoinHostPort(h, panelPort) + "/"
-			}, &proxyd.ConsoleProxy{Integration: proxydInteg, Enabled: func() bool { return connectors.Enabled(proxyd.ID) }}),
-			ReadHeaderTimeout: 15 * time.Second,
-		}
-		go func() {
-			if err := console.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("proxyd 控制台单点登录代理未启动 (%s): %v", addr, err)
-			}
-		}()
-		go func() {
-			<-ctx.Done()
-			_ = console.Close()
-		}()
-	}
+	startConsoleProxy(ctx, srv, cfg.ListenAddr, proxydInteg, connectors)
 	// The App serves the panel until ctx is cancelled (graceful shutdown ends event streams first).
 	if err := srv.Run(ctx); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }
 
-// readSecretFD reads a secret the desktop shell wrote into an inherited pipe and closed, so it never
-// appears in argv or the environment (/proc/<pid>/cmdline, /proc/<pid>/environ). At most max bytes.
-func readSecretFD(fd, max int) ([]byte, error) {
-	f := os.NewFile(uintptr(fd), "secret-fd")
-	if f == nil {
-		return nil, fmt.Errorf("invalid fd %d", fd)
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > max {
-		clear(data)
-		return nil, fmt.Errorf("secret longer than %d bytes", max)
-	}
-	return data, nil
-}
-
-// watchParent stops the server once the process that launched it (the desktop shell, passed as
-// --parent-pid) is gone, so a crashed shell never leaves an orphaned backend behind that the next
-// launch would mistake for an independent service. An orphan is re-parented, so its parent pid
-// changes; comparing pids is immune to pid reuse.
-func watchParent(ctx context.Context, pid int, stop context.CancelFunc) {
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	for {
-		if os.Getppid() != pid {
-			log.Printf("父进程 %d 已退出，正在关闭 %s", pid, config.EffectiveAppName())
-			stop()
-			return
+// bindFeatures binds every module with a Start/Stop lifecycle to the feature switch it is gated by
+// (its own ID, or the parent a module.FeatureBinder names). skip lists modules main starts itself.
+func bindFeatures(app *workbench.App, reg *features.Registry, mods []module.Module, skip ...module.Module) {
+next:
+	for _, m := range mods {
+		for _, s := range skip {
+			if m == s {
+				continue next
+			}
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
+		lc, ok := m.(module.Lifecycle)
+		if f := app.FeatureOf(m.ID()); ok && reg.Has(f) {
+			reg.Bind(f, lc)
 		}
 	}
 }
 
-// consoleAddr returns the proxyd console proxy listen address: DASHBORD_PROXYD_CONSOLE_ADDR, "off"
-// to disable, or by default the panel's listen host with port 9528 (off in the server profile: a
-// second plain-HTTP port would bypass the HTTPS reverse proxy in front of the panel).
-func consoleAddr(cfg *config.Config) string {
-	if v := strings.TrimSpace(os.Getenv("DASHBORD_PROXYD_CONSOLE_ADDR")); v != "" {
-		if strings.EqualFold(v, "off") {
-			return ""
-		}
-		return v
-	}
-	if cfg.IsServer() {
-		return ""
-	}
-	host, _, err := net.SplitHostPort(cfg.ListenAddr)
-	if err != nil {
-		host = "127.0.0.1"
-	}
-	port := strings.TrimSpace(config.DefaultConsolePort)
-	if port == "" {
-		port = "9528"
-	}
-	return net.JoinHostPort(host, port)
-}
-
-// trustedProxies returns DASHBORD_TRUSTED_PROXIES, defaulting to loopback in the server profile
-// (Caddy on the same host).
-func trustedProxies(cfg *config.Config) string {
-	if v := strings.TrimSpace(os.Getenv("DASHBORD_TRUSTED_PROXIES")); v != "" {
-		return v
-	}
-	if cfg.IsServer() {
-		return "127.0.0.1,::1"
-	}
-	return ""
-}
-
-// newCapabilities declares the host-bound capabilities (see features/capabilities.go). Exec-group
-// capabilities are restricted in the server profile unless DASHBORD_ALLOW_EXEC=1.
-func newCapabilities(cfg *config.Config) *features.Capabilities {
-	caps := features.NewCapabilities(cfg.IsServer(), cfg.AllowExec)
-	caps.Register(features.CapLocalServices, "本机服务", true, nil)
-	caps.Register(features.CapProjectScripts, "项目脚本与本地仓库写入", true, nil)
-	caps.Register(features.CapLocalBuild, "本地构建", true, nil)
-	caps.Register(features.CapFileBrowser, "本机文件浏览", true, nil)
-	caps.Register(features.CapCodeRunner, "代码运行", true, nil)
-	caps.Register(features.CapLocalTerminal, "本机终端", true, nil)
-	caps.Register(features.CapLocalInstall, "在本机安装外部工具", true, nil)
-	caps.Register(features.CapPrivateNet, "访问本机与内网地址", true, nil)
-	caps.Register(features.CapAutostart, "开机自启", true, nil)
-	caps.Register(features.CapToolBinaries, "辅助程序路径与更新", true, nil)
-	caps.Register(features.CapLocalFrpc, "本机 frpc", false, func() (features.CapStatus, string) {
-		if cfg.IsServer() {
-			return features.CapUnavailable, "服务器上的 frpc 只会暴露服务器自身的服务；本机 frpc 请在桌面端管理"
-		}
-		return features.CapAvailable, ""
-	})
-	return caps
-}
-
-type notesSSHWriter struct{ c *sshkit.Client }
-
-func (w notesSSHWriter) WriteFile(ctx context.Context, p string, data []byte, mode uint32) (string, error) {
-	return w.c.WriteFile(ctx, p, data, os.FileMode(mode))
-}
-func (w notesSSHWriter) Close() error { return w.c.Close() }
-
-type notesAssetSourceBridge struct{ st *store.Store }
-
-func (b notesAssetSourceBridge) GetSource(id string) (*notes.AssetSourceInfo, error) {
-	src, err := b.st.AssetsStore().GetAssetSource(id, true)
-	if err != nil {
-		return nil, err
-	}
-	return &notes.AssetSourceInfo{
-		ID:           src.ID,
-		Name:         src.Name,
-		Kind:         src.Kind,
-		ReadOnly:     src.ReadOnly,
-		UploadPrefix: src.UploadPrefix,
-		Config: notes.ObjectStoreConfig{
-			Endpoint:   src.Endpoint,
-			Region:     src.Region,
-			Bucket:     src.Bucket,
-			AccessKey:  src.AccessKey,
-			SecretKey:  src.SecretKey,
-			PathStyle:  src.PathStyle,
-			PublicACL:  src.PublicACL,
-			PublicBase: src.PublicBase,
-		},
-	}, nil
-}
-
-func (b notesAssetSourceBridge) ResolveKey(src *notes.AssetSourceInfo, customPrefix, fileName string, now time.Time) (string, error) {
-	raw, err := b.st.AssetsStore().GetAssetSource(src.ID, false)
-	if err != nil {
-		return "", err
-	}
-	tpl := strings.TrimSpace(customPrefix)
-	if tpl == "" {
-		tpl = strings.TrimSpace(raw.UploadPrefix)
-	}
-	if tpl == "" {
-		tpl = "notes/{yyyy}/{mm}/"
-	}
-	expanded := strings.NewReplacer(
-		"{yyyy}", now.Format("2006"),
-		"{mm}", now.Format("01"),
-		"{dd}", now.Format("02"),
-	).Replace(tpl)
-	expanded = strings.Trim(expanded, "/")
-	if expanded != "" {
-		expanded += "/"
-	}
-	key := assetsmod.NormalizeAssetObjectKey(expanded + fileName)
-	if !raw.AllowsKey(key) {
-		return "", fmt.Errorf("上传路径 %q 不在素材源「%s」的前缀白名单内，请调整笔记图床路径前缀", key, raw.Name)
-	}
-	return key, nil
-}
-
-func (b notesAssetSourceBridge) RegisterUpload(rec notes.AssetUploadRecord) {
-	metaStatus := assetsmod.AssetMetaReady
-	if rec.Kind == assetsmod.AssetKindImage && (rec.Width <= 0 || rec.Height <= 0) {
-		metaStatus = assetsmod.AssetMetaPending
-	}
-	_, _, _ = b.st.AssetsStore().UpsertAsset(assetsmod.Asset{
-		SourceID:    rec.SourceID,
-		ObjectKey:   rec.ObjectKey,
-		Kind:        rec.Kind,
-		Title:       rec.Title,
-		Filename:    rec.Filename,
-		MimeType:    rec.MimeType,
-		SizeBytes:   rec.SizeBytes,
-		SHA256:      rec.SHA256,
-		Width:       rec.Width,
-		Height:      rec.Height,
-		AspectRatio: assetsmod.ClassifyAspectRatio(rec.Width, rec.Height),
-		LicenseType: assetsmod.AssetLicenseOwned,
-		Origin:      "notes",
-		MetaStatus:  metaStatus,
-	}, nil)
-}
-
-// noteCalendar lets notes render calendar blocks and event chips from schedule via CapabilityBroker.
-type noteCalendar struct {
-	cal *broker.ScheduleCalendarAdapter
-}
-
-func (c noteCalendar) Range(from, to time.Time) ([]notes.CalendarItem, error) {
-	occ, err := c.cal.Range(from, to)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]notes.CalendarItem, len(occ))
-	for i, o := range occ {
-		out[i] = notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}
-	}
-	return out, nil
-}
-
-func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
-	o, ok := c.cal.Event(id)
-	return notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}, ok
-}
-
-func (c noteCalendar) Location() *time.Location { return c.cal.Location() }
-
-// noteMarket lets published notes render embedded market quote & trend cards via CapabilityBroker.
-type noteMarket struct {
-	snap *broker.MarketSnapshotAdapter
-}
-
-func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.MarketSnapshot, error) {
-	s, err := nm.snap.Snapshot(ctx, ref, period)
-	if err != nil {
-		return notes.MarketSnapshot{}, err
-	}
-	return notes.MarketSnapshot{
-		Ref:       s.Ref,
-		Name:      s.Name,
-		Code:      s.Code,
-		Exchange:  s.Exchange,
-		Period:    s.Period,
-		Price:     s.Price,
-		Change:    s.Change,
-		ChangePct: s.ChangePct,
-		Time:      s.Time,
-		Series:    s.Series,
-		Base:      s.Base,
-		UpGreen:   s.UpGreen,
-	}, nil
-}
-
-// ---------- Standalone collect module adapters ----------
-
-type collectBlobChannelAdapter struct {
-	sync *syncer.Engine
-}
-
-func (a collectBlobChannelAdapter) OpenBlobStore(ctx context.Context) (collectmod.BlobStore, error) {
-	be, key, err := a.sync.BlobChannel(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return collectSealedBlobStore{be: be, key: key}, nil
-}
-
-type collectSealedBlobStore struct {
-	be  wbsyncer.Backend
-	key []byte
-}
-
-func (s collectSealedBlobStore) Head(ctx context.Context, key string) error {
-	_, err := s.be.Head(ctx, key)
-	return err
-}
-
-func (s collectSealedBlobStore) Get(ctx context.Context, key string) ([]byte, error) {
-	sealed, err := s.be.Get(ctx, key)
-	if errors.Is(err, wbsyncer.ErrNotFound) {
-		return nil, collectmod.ErrBlobNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return wbsyncer.Open(s.key, key, sealed)
-}
-
-func (s collectSealedBlobStore) Put(ctx context.Context, key string, plaintext []byte) error {
-	sealed, err := wbsyncer.Seal(s.key, key, plaintext)
-	if err != nil {
-		return err
-	}
-	return s.be.Put(ctx, key, sealed, "application/octet-stream")
-}
-
-func (s collectSealedBlobStore) Delete(ctx context.Context, key string) error {
-	return s.be.Delete(ctx, key)
-}
-
-func (s collectSealedBlobStore) List(ctx context.Context, prefix string) ([]collectmod.BlobObject, error) {
-	objs, err := s.be.List(ctx, prefix)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]collectmod.BlobObject, len(objs))
-	for i, o := range objs {
-		out[i] = collectmod.BlobObject{Key: o.Key, LastModified: o.LastModified}
-	}
-	return out, nil
-}
-
-// ---------- Standalone books module adapters ----------
-
-type booksChatStoreAdapter struct {
-	st *store.Store
-}
-
-func (a booksChatStoreAdapter) GetReadingChat(subject string) ([]booksmod.ChatTurn, error) {
-	turns, err := a.st.GetReadingChat(subject)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]booksmod.ChatTurn, len(turns))
-	for i, t := range turns {
-		out[i] = booksmod.ChatTurn{Role: t.Role, Content: t.Content, Quote: t.Quote}
-	}
-	return out, nil
-}
-
-func (a booksChatStoreAdapter) SaveReadingChat(subject string, turns []booksmod.ChatTurn) error {
-	in := make([]store.ReadingChatTurn, len(turns))
-	for i, t := range turns {
-		in[i] = store.ReadingChatTurn{Role: t.Role, Content: t.Content, Quote: t.Quote}
-	}
-	return a.st.SaveReadingChat(subject, in)
-}
-
-type booksBlobChannelAdapter struct {
-	sync *syncer.Engine
-	st   *store.Store
-}
-
-func (a booksBlobChannelAdapter) OpenBooksBlobStore(ctx context.Context) (booksmod.BlobStore, error) {
-	be, key, err := a.sync.ModuleBlobChannel(ctx, store.SyncModBooks)
-	if err != nil {
-		return nil, err
-	}
-	return booksSealedBlobStore{be: be, key: key, st: a.st}, nil
-}
-
-func (a booksBlobChannelAdapter) BooksChannelHint() string {
-	cfg, err := a.st.GetSyncSettings()
-	switch {
-	case err != nil:
-		return err.Error()
-	case cfg.Bucket == "" || cfg.Endpoint == "":
-		return "多端同步尚未配置"
-	case !cfg.Enabled:
-		return "多端同步未启用"
-	case !cfg.ModuleEnabled(store.SyncModBooks):
-		return "同步设置中未勾选「书架」"
-	}
-	return ""
-}
-
-type booksSealedBlobStore struct {
-	be  wbsyncer.Backend
-	key []byte
-	st  *store.Store
-}
-
-func (s booksSealedBlobStore) Head(ctx context.Context, key string) error {
-	_, err := s.be.Head(ctx, key)
-	return err
-}
-
-func (s booksSealedBlobStore) Get(ctx context.Context, key string) ([]byte, error) {
-	sealed, err := s.be.Get(ctx, key)
-	if errors.Is(err, wbsyncer.ErrNotFound) {
-		return nil, booksmod.ErrBlobNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return wbsyncer.Open(s.key, key, sealed)
-}
-
-func (s booksSealedBlobStore) Put(ctx context.Context, key string, plaintext []byte) error {
-	sealed, err := wbsyncer.Seal(s.key, key, plaintext)
-	if err != nil {
-		return err
-	}
-	return s.be.Put(ctx, key, sealed, "application/octet-stream")
-}
-
-func (s booksSealedBlobStore) Delete(ctx context.Context, key string) error {
-	return s.be.Delete(ctx, key)
-}
-
-func (s booksSealedBlobStore) List(ctx context.Context, prefix string) ([]booksmod.BlobObject, error) {
-	objs, err := s.be.List(ctx, prefix)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]booksmod.BlobObject, len(objs))
-	for i, o := range objs {
-		out[i] = booksmod.BlobObject{Key: o.Key, LastModified: o.LastModified}
-	}
-	return out, nil
-}
-
-func (s booksSealedBlobStore) Usage(ctx context.Context) (int64, int64) {
-	cfg, err := s.st.GetSyncSettings()
-	if err != nil {
-		return 0, 0
-	}
-	rep, err := wbsyncer.ComputeUsage(ctx, s.be, cfg.QuotaMB)
-	if err != nil {
-		return 0, 0
-	}
-	return rep.TotalBytes, int64(cfg.QuotaMB) << 20
+// registerHostSync registers the sync modules the host itself owns: machines and scripts, the
+// proxyd / Tailscale integrations, preferences, plugins, structured records and connector
+// registrations (their catalog entries are internal/syncer's hostModules).
+func registerHostSync(e *syncer.Engine, st *store.Store, wb *wbstore.Store, px *proxyd.Integration, ts *tailscale.Integration, conns *wbconnectors.Module) {
+	e.Register(deploystore.NewHostsAdapter(st.DeployStore()))
+	e.Register(syncadapters.NewProxydAdapter(st, px))
+	e.Register(syncadapters.NewTailscaleAdapter(st))
+	e.OnTailscaleSynced = ts.ReloadFromStore
+	e.Register(syncadapters.NewPreferencesAdapter(st))
+	e.Register(syncadapters.NewPluginsAdapter(st))
+	e.Register(wbsyncer.NewRecordsAdapter(wb))
+	e.Register(syncadapters.NewConnectorsAdapter(st).WithDataBridge(conns))
 }

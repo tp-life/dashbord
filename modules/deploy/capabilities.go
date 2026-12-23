@@ -3,61 +3,33 @@ package deploy
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
 
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/deploy/contract"
+	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/hostkit/sshkit"
 )
 
-// EnsureCaddyLocalArg is the in-process argument of deploy.ensure_caddy.v1.
-type EnsureCaddyLocalArg struct {
-	Client *sshkit.Client
-	Emit   func(string)
-}
+// hostDialTimeout bounds deploy.host_dial.v1's SSH handshake.
+const hostDialTimeout = 15 * time.Second
 
-// UpsertWildcardDNSLocalArg is the in-process argument of deploy.upsert_wildcard_dns.v1.
-type UpsertWildcardDNSLocalArg struct {
-	Host     *model.Host
-	Client   *sshkit.Client
-	Name     string
-	Override string
-	Emit     func(string)
-}
-
-// DetectProjectLocalArg inspects a local directory or single file via deploy.detect_project.v1.
-type DetectProjectLocalArg struct {
-	Path    string
-	DirOnly bool
-}
-
-// DetectProjectResult is the transport-neutral deployment metadata returned by deploy.detect_project.v1.
-type DetectProjectResult struct {
-	Name                string                  `json:"name"`
-	Slug                string                  `json:"slug"`
-	ServiceType         string                  `json:"service_type"`
-	Framework           string                  `json:"framework"`
-	BuildCommand        string                  `json:"build_command"`
-	ArtifactMappings    []model.ArtifactMapping `json:"artifact_mappings"`
-	DefaultExecStart    string                  `json:"default_exec_start"`
-	PostExtractCmd      string                  `json:"post_extract_cmd"`
-	DefaultRemoteDir    string                  `json:"default_remote_dir"`
-	DefaultDockerConfig model.DockerConfig      `json:"default_docker_config"`
-}
-
-// RegisterCapabilities publishes deploy's compiled-only infrastructure capabilities (`deploy.ensure_caddy.v1`,
-// `deploy.upsert_wildcard_dns.v1`, `deploy.detect_project.v1`) so sibling modules (`frp`, `projects`)
-// invoke them via CapabilityBroker with Gate 2 & Gate 4 protection rather than direct function/struct wiring.
+// RegisterCapabilities publishes deploy's compiled-only infrastructure capabilities
+// (`deploy.ensure_caddy.v1`, `deploy.upsert_wildcard_dns.v1`, `deploy.detect_project.v1`,
+// `deploy.host_dial.v1`, see hostkit/hostcaps) and `deploy.host_lookup.v1`, so sibling modules
+// (frp, projects, notes) reach them through the broker instead of host wiring.
 func (s *Server) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 
 	_ = b.ProvideWithLocal(
-		"deploy",
+		contract.ModuleID,
 		module.CapabilitySpec{
-			ID:          "deploy.ensure_caddy.v1",
+			ID:          hostcaps.EnsureCaddyV1,
 			Title:       "远端主机自动检测与安装 Caddy",
 			Description: "通过托管 SSH 会话在目标主机检测并按需初始化 Caddy 反向代理（仅限编译期受信任模块）",
 			Effect:      "privileged",
@@ -65,18 +37,18 @@ func (s *Server) RegisterCapabilities(b *broker.Broker) {
 		},
 		nil,
 		func(ctx context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(EnsureCaddyLocalArg)
+			req, ok := arg.(hostcaps.EnsureCaddyArg)
 			if !ok {
-				return nil, errors.New("invalid EnsureCaddyLocalArg")
+				return nil, errors.New("invalid EnsureCaddyArg")
 			}
 			return nil, s.EnsureCaddy(ctx, req.Client, req.Emit)
 		},
 	)
 
 	_ = b.ProvideWithLocal(
-		"deploy",
+		contract.ModuleID,
 		module.CapabilitySpec{
-			ID:          "deploy.upsert_wildcard_dns.v1",
+			ID:          hostcaps.UpsertWildcardDNSV1,
 			Title:       "自动配置 Cloudflare 泛解析记录",
 			Description: "为部署主机或 FRP 穿透节点写入 Cloudflare DNS 解析记录（仅限编译期受信任模块）",
 			Effect:      "write",
@@ -84,18 +56,18 @@ func (s *Server) RegisterCapabilities(b *broker.Broker) {
 		},
 		nil,
 		func(ctx context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(UpsertWildcardDNSLocalArg)
+			req, ok := arg.(hostcaps.UpsertWildcardDNSArg)
 			if !ok {
-				return nil, errors.New("invalid UpsertWildcardDNSLocalArg")
+				return nil, errors.New("invalid UpsertWildcardDNSArg")
 			}
 			return nil, s.UpsertWildcardDNS(ctx, req.Host, req.Client, req.Name, req.Override, req.Emit)
 		},
 	)
 
 	_ = b.ProvideWithLocal(
-		"deploy",
+		contract.ModuleID,
 		module.CapabilitySpec{
-			ID:          "deploy.detect_project.v1",
+			ID:          hostcaps.DetectProjectV1,
 			Title:       "推断本地目录或单文件构建与部署配置",
 			Description: "分析本地仓库或构建产物目录的服务类型、框架、默认构建命令与产物映射（仅限编译期项目模块调用）",
 			Effect:      "read",
@@ -103,9 +75,9 @@ func (s *Server) RegisterCapabilities(b *broker.Broker) {
 		},
 		nil,
 		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(DetectProjectLocalArg)
+			req, ok := arg.(hostcaps.DetectProjectArg)
 			if !ok {
-				return nil, errors.New("invalid DetectProjectLocalArg")
+				return nil, errors.New("invalid DetectProjectArg")
 			}
 			var d DetectedProject
 			if req.DirOnly {
@@ -117,7 +89,7 @@ func (s *Server) RegisterCapabilities(b *broker.Broker) {
 					return nil, err
 				}
 			}
-			return DetectProjectResult{
+			return hostcaps.DetectedProject{
 				Name:                d.Name,
 				Slug:                d.Slug,
 				ServiceType:         d.ServiceType,
@@ -129,6 +101,43 @@ func (s *Server) RegisterCapabilities(b *broker.Broker) {
 				DefaultRemoteDir:    d.DefaultRemoteDir,
 				DefaultDockerConfig: d.DefaultDockerConfig,
 			}, nil
+		},
+	)
+
+	_ = contract.HostLookupV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
+		Title:       "按 ID 读取机器名称",
+		Description: "把部署机器 ID 解析为显示名称（笔记发布到远端主机时展示目标）",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	}, func(_ context.Context, _ broker.Caller, req contract.HostLookupReq) (contract.HostLookupRes, error) {
+		h, err := s.Store.GetHost(strings.TrimSpace(req.ID))
+		if err != nil || h == nil {
+			return contract.HostLookupRes{}, nil
+		}
+		return contract.HostLookupRes{Found: true, Name: h.Name}, nil
+	})
+
+	_ = b.ProvideWithLocal(
+		contract.ModuleID,
+		module.CapabilitySpec{
+			ID:          hostcaps.HostDialV1,
+			Title:       "建立到部署机器的 SSH 会话",
+			Description: "按机器 ID 打开托管 SSH 连接（凭据不出部署模块；仅限编译期受信任模块，调用方负责关闭）",
+			Effect:      "write", // not "privileged": publishing notes to a host is allowed in server mode
+
+			Visibility: "compiled_only",
+		},
+		nil,
+		func(ctx context.Context, _ broker.Caller, arg any) (any, error) {
+			req, ok := arg.(hostcaps.HostDialArg)
+			if !ok {
+				return nil, errors.New("invalid HostDialArg")
+			}
+			h, err := s.Store.GetHost(strings.TrimSpace(req.HostID))
+			if err != nil {
+				return nil, err
+			}
+			return sshkit.DialContext(ctx, h, hostDialTimeout)
 		},
 	)
 }

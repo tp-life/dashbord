@@ -1,0 +1,325 @@
+{
+  "assets": {
+    "title": "素材中心",
+    "order": 19,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "assets.changed",
+        "summary": "同步更新素材中心"
+      }
+    ]
+  },
+  "books": {
+    "title": "书架",
+    "order": 20,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": true,
+    "refresh": [
+      {
+        "type": "books.changed",
+        "summary": "同步更新书架"
+      }
+    ]
+  },
+  "codelab": {
+    "title": "源码阅读",
+    "order": 15,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "codelab.changed",
+        "summary": "同步更新源码阅读记录"
+      }
+    ]
+  },
+  "collect": {
+    "title": "收藏",
+    "order": 18,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": true,
+    "refresh": [
+      {
+        "type": "collect.changed",
+        "summary": "同步更新收藏"
+      }
+    ]
+  },
+  "connectors": {
+    "title": "外部连接器登记",
+    "order": 17,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "connectors.changed",
+        "summary": "同步更新外部连接器登记",
+        "payload": {
+          "source": "sync"
+        }
+      }
+    ]
+  },
+  "devtools": {
+    "title": "开发",
+    "order": 16,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "devtools.changed",
+        "summary": "同步更新开发工具配置"
+      }
+    ]
+  },
+  "frp": {
+    "title": "FRP 服务端目录",
+    "order": 8,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "frp.changed",
+        "summary": "同步更新 FRP 服务端目录"
+      }
+    ]
+  },
+  "github": {
+    "title": "GitHub",
+    "order": 21,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "github.changed",
+        "summary": "同步更新 GitHub 标签与设置"
+      }
+    ]
+  },
+  "hosts": {
+    "title": "机器与脚本",
+    "order": 5,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "hosts.changed",
+        "summary": "同步更新机器与脚本"
+      }
+    ]
+  },
+  "hot": {
+    "title": "热点雷达",
+    "order": 13,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "hot.changed",
+        "summary": "同步更新热点雷达"
+      }
+    ]
+  },
+  "market": {
+    "title": "行情",
+    "order": 4,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "market.changed",
+        "summary": "同步更新行情"
+      }
+    ]
+  },
+  "module_data": {
+    "title": "结构化模块数据底座",
+    "order": 11,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": true,
+    "refresh": [
+      {
+        "type": "module_data.changed",
+        "summary": "同步更新结构化模块数据底座",
+        "payload": {
+          "source": "sync"
+        }
+      }
+    ]
+  },
+  "notes": {
+    "title": "笔记",
+    "order": 0,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "notes.changed",
+        "summary": "同步更新笔记"
+      }
+    ]
+  },
+  "plugins": {
+    "title": "前端插件",
+    "order": 10,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "plugins.changed",
+        "summary": "同步更新前端插件",
+        "payload": {
+          "source": "sync"
+        }
+      },
+      {
+        "type": "plugins.kv_changed",
+        "summary": "同步更新插件数据",
+        "payload": {
+          "source": "sync"
+        }
+      }
+    ]
+  },
+  "practice": {
+    "title": "学习",
+    "order": 14,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "practice.changed",
+        "summary": "同步更新学习记录与卡片"
+      }
+    ]
+  },
+  "preferences": {
+    "title": "全局偏好与集成",
+    "order": 9,
+    "priority": -10,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "preferences.changed",
+        "summary": "同步更新全局偏好与集成配置"
+      }
+    ]
+  },
+  "projects": {
+    "title": "项目与计划",
+    "order": 2,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "projects.changed",
+        "summary": "同步更新项目与计划"
+      }
+    ]
+  },
+  "proxyd": {
+    "title": "proxyd 代理",
+    "order": 6,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": true,
+    "blob_channel": false,
+    "refresh": null
+  },
+  "rss": {
+    "title": "阅读",
+    "order": 3,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "rss.changed",
+        "summary": "同步更新阅读"
+      }
+    ]
+  },
+  "schedule": {
+    "title": "日程与待办",
+    "order": 1,
+    "priority": 0,
+    "default_enabled": true,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "schedule.changed",
+        "summary": "同步更新日程"
+      },
+      {
+        "type": "todos.changed",
+        "summary": "同步更新待办"
+      }
+    ]
+  },
+  "tailscale": {
+    "title": "Tailscale / Headscale 控制面",
+    "order": 7,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": true,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "tailscale.changed",
+        "summary": "同步更新 Tailscale / Headscale 控制面目录"
+      }
+    ]
+  },
+  "warnings": {
+    "title": "自我警示",
+    "order": 12,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "warnings.changed",
+        "summary": "同步更新自我警示"
+      }
+    ]
+  }
+}

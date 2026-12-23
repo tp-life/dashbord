@@ -18,8 +18,9 @@ var _ host.Registrar = (*Module)(nil)
 
 // Register implements host.Registrar: notes takes its platform services (event bus, capability
 // broker, AI, object storage, feature and capability state) from the host and publishes its
-// capabilities. Cross-module bridges a host still injects (calendar, market, warnings …) are left
-// untouched.
+// capabilities. Embedded calendar / market / warning / collect cards, 素材中心 uploads and publishing
+// to deploy hosts go through those modules' capabilities (see host_bridges.go) unless a host
+// injected its own bridge.
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
 	if svc := h.AI(); svc != nil {
@@ -40,7 +41,29 @@ func (m *Module) Register(h host.Context) error {
 	if caps := h.Capabilities(); caps != nil {
 		m.PublicOnly = func() bool { return !caps.Available(capPrivateNet) }
 	}
-	m.RegisterCapabilities(h.Broker())
+	b := h.Broker()
+	if m.Calendar == nil {
+		m.Calendar = brokerCalendar{b}
+	}
+	if m.Market == nil {
+		m.Market = brokerMarket{b}
+	}
+	if m.Warnings == nil {
+		m.Warnings = brokerWarnings{b}
+	}
+	if m.Collect == nil {
+		m.Collect = brokerCollect{b}
+	}
+	if m.AssetSourceBridge == nil {
+		m.AssetSourceBridge = brokerAssets{b}
+	}
+	if m.HostLookup == nil {
+		m.HostLookup = hostLookup(b)
+	}
+	if m.HostDial == nil {
+		m.HostDial = hostDial(b)
+	}
+	m.RegisterCapabilities(b)
 	return nil
 }
 

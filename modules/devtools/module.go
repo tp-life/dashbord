@@ -11,11 +11,14 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
+
+	githubcontract "dashbord/modules/github/contract"
 )
 
 // Module implements module.Module, module.Migrator, module.Summarizer, and syncer.Provider.
@@ -26,6 +29,9 @@ type Module struct {
 	// PublicOnly, when it returns true, restricts the HTTP/WS debugger to public addresses
 	// (server profile without the net.private capability).
 	PublicOnly func() bool
+	// Broker reaches github to restore settings pre-split snapshots still carry
+	// (github.restore_legacy_settings.v1); nil skips those records.
+	Broker *broker.Broker
 }
 
 func New(wb *wbstore.Store) *Module {
@@ -40,7 +46,19 @@ func NewWithStore(st *Store) *Module {
 
 func (m *Module) ID() string                     { return "devtools" }
 func (m *Module) Migrations() []module.Migration { return Migrations() }
-func (m *Module) SyncAdapter() syncer.Adapter    { return NewDevtoolsAdapter(m.Store) }
+
+// SyncAdapter returns the "devtools" sync adapter; legacy github_settings records in old snapshots
+// are handed to github through the broker.
+func (m *Module) SyncAdapter() syncer.Adapter {
+	a := NewDevtoolsAdapter(m.Store)
+	if b := m.Broker; b != nil {
+		a.LegacyGitHubRestore = func(payload json.RawMessage) error {
+			_, err := githubcontract.RestoreLegacySettingsV1.Invoke(context.Background(), b, m.ID(), githubcontract.RestoreLegacySettingsReq{Payload: payload})
+			return err
+		}
+	}
+	return a
+}
 
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
@@ -50,6 +68,7 @@ func (m *Module) Manifest() module.Manifest {
 		Description:     "HTTP / SSE / WebSocket 接口调试工作台，支持集合、环境变量、Postman/OpenAPI 导入与多端加密同步",
 		Version:         "1.0.0",
 		Kind:            module.KindBuiltin,
+		Consumes:        []module.ConsumedCapability{{ID: githubcontract.RestoreLegacySettingsV1.ID, Optional: true}},
 	}
 }
 

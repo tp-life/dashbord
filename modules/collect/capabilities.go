@@ -48,20 +48,6 @@ type CollectLookupResult struct {
 	URLItems []CollectItem     `json:"url_items,omitempty"`
 }
 
-type CollectCardRequest struct {
-	ID string `json:"id"`
-}
-
-type CollectCardResult struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Kind    string `json:"kind"`
-	Note    string `json:"note"`
-	Content string `json:"content"`
-	Source  string `json:"source"`
-	Found   bool   `json:"found"`
-}
-
 // RegisterCapabilities publishes collect's full-fidelity versioned capabilities
 // (`collect.quick_save.v1`, `collect.lookup_sources.v1`, `collect.get_card.v1`, `collect.local_file.v1`)
 // and extension slots (`collect.item.actions`).
@@ -77,7 +63,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		Description: "在收藏详情与批量菜单中注入跨模块或自定义插件动作",
 	})
 
-	_ = b.ProvideWithLocal(
+	_ = b.Provide(
 		"collect",
 		module.CapabilitySpec{
 			ID:              "collect.quick_save.v1",
@@ -94,16 +80,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			}
 			return m.quickSaveCapability(ctx, caller, req)
 		},
-		func(ctx context.Context, caller broker.Caller, arg any) (any, error) {
-			req, ok := arg.(CollectQuickSaveRequest)
-			if !ok {
-				return nil, errors.New("invalid CollectQuickSaveRequest")
-			}
-			return m.quickSaveCapability(ctx, caller, req)
-		},
 	)
 
-	_ = b.ProvideWithLocal(
+	_ = b.Provide(
 		"collect",
 		module.CapabilitySpec{
 			ID:              "collect.lookup_sources.v1",
@@ -122,46 +101,18 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			}
 			return m.lookupCapability(req)
 		},
-		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(CollectLookupRequest)
-			if !ok {
-				return nil, errors.New("invalid CollectLookupRequest")
-			}
-			return m.lookupCapability(req)
-		},
 	)
 
-	_ = b.ProvideWithLocal(
-		"collect",
-		module.CapabilitySpec{
-			ID:              "collect.get_card.v1",
-			Title:           "读取收藏条目渲染卡片",
-			Description:     "按收藏 ID 返回标题、链接、备注与摘要供笔记静态发布或跨模块引用使用",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "按 ID 读取单条收藏摘要信息",
-		},
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			var req CollectCardRequest
-			if err := json.Unmarshal(raw, &req); err != nil {
-				return nil, err
-			}
-			title, u, kind, note, content, src, ok := m.GetCollectForRender(strings.TrimSpace(req.ID))
-			return CollectCardResult{
-				Title: title, URL: u, Kind: kind, Note: note, Content: content, Source: src, Found: ok,
-			}, nil
-		},
-		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(CollectCardRequest)
-			if !ok {
-				return nil, errors.New("invalid CollectCardRequest")
-			}
-			title, u, kind, note, content, src, found := m.GetCollectForRender(strings.TrimSpace(req.ID))
-			return CollectCardResult{
-				Title: title, URL: u, Kind: kind, Note: note, Content: content, Source: src, Found: found,
-			}, nil
-		},
-	)
+	_ = contract.GetCardV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
+		Title:           "读取收藏条目渲染卡片",
+		Description:     "按收藏 ID 返回标题、链接、备注与摘要供笔记静态发布或跨模块引用使用",
+		Effect:          "read",
+		Visibility:      "public",
+		PermissionLabel: "按 ID 读取单条收藏摘要信息",
+	}, func(_ context.Context, _ broker.Caller, req contract.GetCardReq) (contract.Card, error) {
+		title, u, kind, note, content, src, ok := m.GetCollectForRender(strings.TrimSpace(req.ID))
+		return contract.Card{Title: title, URL: u, Kind: kind, Note: note, Content: content, Source: src, Found: ok}, nil
+	})
 
 	_ = b.Provide(
 		"collect",

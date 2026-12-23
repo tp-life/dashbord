@@ -125,6 +125,11 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: rsscontract.FindArticleV1.ID, Optional: true},
 			{ID: rsscontract.StarredArticlesV1.ID, Optional: true},
 			{ID: rsscontract.ClearLaterV1.ID, Optional: true},
+			{ID: rsscontract.ExtractPageV1.ID, Optional: true},
+			{ID: rsscontract.ExtractHTMLV1.ID, Optional: true},
+			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
+			{ID: rsscontract.SanitizeHTMLV1.ID, Optional: true},
+			{ID: rsscontract.HTTPClientV1, Optional: true},
 		}}
 }
 

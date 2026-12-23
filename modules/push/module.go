@@ -24,10 +24,11 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 
 	"dashbord/modules/push/webpush"
+	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 // EventTypeScheduleReminder is the schedule module's reminder event (modules/schedule).
-const EventTypeScheduleReminder = "schedule.reminder"
+const EventTypeScheduleReminder = schedulecontract.EventReminder
 
 // ReminderTTL: a reminder older than this is no longer useful, so the push service may drop it.
 const ReminderTTL = time.Hour
@@ -35,9 +36,10 @@ const ReminderTTL = time.Hour
 var errPrivateEndpoint = errors.New("推送地址指向内网地址，已拦截")
 
 type Module struct {
-	st      *Store
-	subject string
-	client  *http.Client
+	subscribed bool
+	st         *Store
+	subject    string
+	client     *http.Client
 
 	mu   sync.Mutex
 	keys *webpush.Keys
@@ -55,9 +57,7 @@ func NewWithStore(st *Store, bus *events.Bus, subject string) *Module {
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: httpx.PublicOnlyControl(errPrivateEndpoint)}).DialContext
 	tr.Proxy = nil // push services are reached directly; a proxy would bypass the address check
 	m := &Module{st: st, subject: subject, client: &http.Client{Timeout: 15 * time.Second, Transport: tr}}
-	if bus != nil {
-		bus.Subscribe(EventTypeScheduleReminder, "webpush", m.OnReminder)
-	}
+	m.subscribe(bus)
 	return m
 }
 
@@ -83,7 +83,8 @@ func (m *Module) Close() error                   { return nil }
 
 // Manifest marks push as infrastructure: routes, no UI module of its own.
 func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "提醒推送", Kind: module.KindSystem, Enabled: true, State: "ok"}
+	return module.Manifest{ID: m.ID(), Title: "提醒推送", Kind: module.KindSystem, Enabled: true, State: "ok",
+		Subscribes: []string{EventTypeScheduleReminder}}
 }
 
 func (m *Module) Mount(r chi.Router) {
@@ -286,4 +287,13 @@ func (m *Module) OnReminder(ctx context.Context, ev events.Event) (string, error
 		}
 	}
 	return fmt.Sprintf("已推送到 %d 台设备", sent), nil
+}
+
+// subscribe delivers schedule reminders published on bus (once).
+func (m *Module) subscribe(bus *events.Bus) {
+	if bus == nil || m.subscribed {
+		return
+	}
+	m.subscribed = true
+	bus.Subscribe(EventTypeScheduleReminder, "webpush", m.OnReminder)
 }

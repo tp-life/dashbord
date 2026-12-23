@@ -27,6 +27,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	m.provideCollectBridge(b)
+	m.provideChats(b)
 
 	b.RegisterSlot(contract.ModuleID, module.SlotSpec{
 		ID:          contract.SlotArticleActions,

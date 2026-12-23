@@ -230,3 +230,32 @@ type ClearLaterReq struct {
 
 // ClearLaterRes is ClearLaterV1's (empty) response.
 type ClearLaterRes struct{}
+
+// GetChatV1 reads a saved reading-companion conversation (books keep theirs under "book:<id>";
+// compiled_only, device-local data).
+var GetChatV1 = broker.Cap[GetChatReq, Chat]("rss.get_chat.v1")
+
+// SaveChatV1 replaces a saved reading-companion conversation (an empty Turns deletes it;
+// compiled_only).
+var SaveChatV1 = broker.Cap[Chat, SaveChatRes]("rss.save_chat.v1")
+
+// GetChatReq names the conversation.
+type GetChatReq struct {
+	Subject string `json:"subject"`
+}
+
+// Chat is a conversation and its subject.
+type Chat struct {
+	Subject string     `json:"subject"`
+	Turns   []ChatTurn `json:"turns"`
+}
+
+// ChatTurn is one message.
+type ChatTurn struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	Quote   string `json:"quote,omitempty"`
+}
+
+// SaveChatRes is empty.
+type SaveChatRes struct{}

@@ -30,13 +30,15 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
+
+	"dashbord/modules/schedule/contract"
 )
 
 // Domain event type constants published by the schedule module onto events.Bus.
 const (
 	EventTypeScheduleChanged    = "schedule.changed"
 	EventTypeTodosChanged       = "todos.changed"
-	EventTypeScheduleReminder   = "schedule.reminder"
+	EventTypeScheduleReminder   = contract.EventReminder
 	EventTypeHolidaysChanged    = "holidays.changed"
 	EventTypePreferencesChanged = "preferences.changed"
 	EventTypeNotesChanged       = "notes.changed"
@@ -143,6 +145,7 @@ func (m *Module) Manifest() module.Manifest {
 		State:            "ok",
 		MobileReady:      true,
 		ActivationEvents: []string{"onStartup"},
+		Emits:            []module.EventSpec{{Type: contract.EventReminder, Title: "日程提醒到期"}},
 		Page: &module.PageSpec{
 			Title: "日程",
 			Icon:  "calendar",

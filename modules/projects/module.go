@@ -26,6 +26,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"dashbord/modules/hostkit/hostcaps"
 	notescontract "dashbord/modules/notes/contract"
 )
 
@@ -133,7 +134,10 @@ func (m *Module) Manifest() module.Manifest {
 			Group: "dev",
 		},
 		HomeBlocks: m.HomeBlocks(),
-		Consumes:   []module.ConsumedCapability{{ID: notescontract.ListV1.ID, Optional: true}},
+		Consumes: []module.ConsumedCapability{
+			{ID: notescontract.ListV1.ID, Optional: true},
+			{ID: hostcaps.DetectProjectV1, Optional: true},
+		},
 	}
 }
 

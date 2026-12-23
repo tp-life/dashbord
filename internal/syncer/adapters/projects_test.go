@@ -20,7 +20,10 @@ import (
 func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {
 	t.Helper()
 	d := newTestDevice(t, be, name, mods)
-	d.eng.Register(newProjectsAdapter(d.st))
+	// Registered like the App does: with the catalog entry and refresh events projects declares.
+	pm := modprojects.NewWithStore(d.st.ProjectsStore())
+	meta := pm.SyncMeta()
+	d.eng.RegisterModule(newProjectsAdapter(d.st), &meta, pm.SyncRefreshEvents())
 	d.eng.Register(adapters.NewPreferencesAdapter(d.st))
 	return d
 }

@@ -38,6 +38,7 @@ import (
 
 	collectcontract "dashbord/modules/collect/contract"
 	notescontract "dashbord/modules/notes/contract"
+	rsscontract "dashbord/modules/rss/contract"
 )
 
 // Module implements module.Module and module.Lifecycle.
@@ -109,6 +110,9 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: notescontract.CreateV1.ID, Optional: true},
 			{ID: collectcontract.GetItemV1.ID, Optional: true},
 			{ID: collectcontract.LocalFileV1.ID, Optional: true},
+			{ID: rsscontract.GetChatV1.ID, Optional: true},
+			{ID: rsscontract.SaveChatV1.ID, Optional: true},
+			{ID: rsscontract.HTTPClientV1, Optional: true},
 		}}
 }
 

@@ -29,6 +29,16 @@ func (m *Module) Register(h host.Context) error {
 		m.PublicOnly = func() bool { return !caps.Available(capPrivateNet) }
 	}
 	m.RSS = rssBridge{m}
+	// Page extraction is 阅读's; file bodies sync through the host's encrypted bucket.
+	if m.Pages == nil {
+		m.Pages = rssPages{m}
+	}
+	if m.Blobs == nil {
+		m.Blobs = hostBlobs{h}
+	}
+	if m.DeviceName == nil {
+		m.DeviceName = hostDeviceName(h)
+	}
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }

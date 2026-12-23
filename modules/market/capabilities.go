@@ -3,34 +3,13 @@ package market
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
+
+	"dashbord/modules/market/contract"
 )
-
-// MarketSnapshotRequest is the canonical payload for `market.note_snapshot.v1`.
-type MarketSnapshotRequest struct {
-	Ref    string `json:"ref"`
-	Period string `json:"period,omitempty"`
-}
-
-// MarketSnapshotDTO is the canonical quote/series snapshot returned by `market.note_snapshot.v1`.
-type MarketSnapshotDTO struct {
-	Ref       string    `json:"ref"`
-	Name      string    `json:"name"`
-	Code      string    `json:"code"`
-	Exchange  string    `json:"exchange"`
-	Period    string    `json:"period"`
-	Price     string    `json:"price"`
-	Change    string    `json:"change"`
-	ChangePct float64   `json:"change_pct"`
-	Time      string    `json:"time"`
-	Series    []float64 `json:"series,omitempty"`
-	Base      float64   `json:"base"`
-	UpGreen   bool      `json:"up_green"`
-}
 
 // RegisterCapabilities publishes `market.note_snapshot.v1` and `market.watchlist.v1` so notes,
 // plugins, and external connectors query live quote snapshots and watchlists via CapabilityBroker.
@@ -40,31 +19,15 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	}
 	m.contributeCalendar(b)
 
-	_ = b.ProvideWithLocal(
-		"market",
-		module.CapabilitySpec{
-			ID:              "market.note_snapshot.v1",
-			Title:           "获取标的实时报价与趋势快照",
-			Description:     "按市场代码与周期返回最新价格、涨跌幅与分时/K 线序列（供笔记嵌入卡片与分析扩展使用）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "查询股票与加密资产实时行情快照",
-		},
-		func(ctx context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			var req MarketSnapshotRequest
-			if err := json.Unmarshal(raw, &req); err != nil {
-				return nil, err
-			}
-			return m.exportNoteSnapshot(ctx, strings.TrimSpace(req.Ref), strings.TrimSpace(req.Period))
-		},
-		func(ctx context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(MarketSnapshotRequest)
-			if !ok {
-				return nil, errors.New("invalid MarketSnapshotRequest")
-			}
-			return m.exportNoteSnapshot(ctx, strings.TrimSpace(req.Ref), strings.TrimSpace(req.Period))
-		},
-	)
+	_ = contract.NoteSnapshotV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
+		Title:           "获取标的实时报价与趋势快照",
+		Description:     "按市场代码与周期返回最新价格、涨跌幅与分时/K 线序列（供笔记嵌入卡片与分析扩展使用）",
+		Effect:          "read",
+		Visibility:      "public",
+		PermissionLabel: "查询股票与加密资产实时行情快照",
+	}, func(ctx context.Context, _ broker.Caller, req contract.SnapshotReq) (contract.Snapshot, error) {
+		return m.exportNoteSnapshot(ctx, strings.TrimSpace(req.Ref), strings.TrimSpace(req.Period))
+	})
 
 	_ = b.Provide(
 		"market",
@@ -92,12 +55,12 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	)
 }
 
-func (m *Module) exportNoteSnapshot(ctx context.Context, rawRef, period string) (MarketSnapshotDTO, error) {
+func (m *Module) exportNoteSnapshot(ctx context.Context, rawRef, period string) (contract.Snapshot, error) {
 	s, err := m.NoteSnapshot(ctx, rawRef, period)
 	if err != nil {
-		return MarketSnapshotDTO{}, err
+		return contract.Snapshot{}, err
 	}
-	return MarketSnapshotDTO{
+	return contract.Snapshot{
 		Ref:       s.Ref,
 		Name:      s.Name,
 		Code:      s.Code,

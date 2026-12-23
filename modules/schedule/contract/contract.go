@@ -151,3 +151,41 @@ type CalendarReminded struct {
 
 // CalendarRemindedRes is CalendarRemindedV1's (empty) response.
 type CalendarRemindedRes struct{}
+
+// EventReminder is published on the bus when a schedule or calendar reminder is due (Web Push
+// and the desktop notifier deliver it). Summary is the title, Detail the time, Link the item.
+const EventReminder = "schedule.reminder"
+
+// OccurrencesV1 expands the schedule (events, repeats, dated todos and contributed calendar items)
+// between From and To; the response is a bare JSON array.
+var OccurrencesV1 = broker.Cap[OccurrencesReq, []Occurrence]("schedule.occurrences.v1")
+
+// OccurrencesReq is an RFC 3339 time window; To must be after From.
+type OccurrencesReq struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// Occurrence is one expanded calendar entry.
+type Occurrence struct {
+	ID     string    `json:"id"`
+	Title  string    `json:"title"`
+	Start  time.Time `json:"start"`
+	End    time.Time `json:"end"`
+	AllDay bool      `json:"all_day"`
+	Source string    `json:"source,omitempty"`
+}
+
+// NextOccurrenceV1 returns the next (or current) occurrence of a schedule event.
+var NextOccurrenceV1 = broker.Cap[NextOccurrenceReq, NextOccurrence]("schedule.next_occurrence.v1")
+
+// NextOccurrenceReq names a schedule event.
+type NextOccurrenceReq struct {
+	ID string `json:"id"`
+}
+
+// NextOccurrence is the lookup result; Found is false for an unknown or blank ID.
+type NextOccurrence struct {
+	Found bool       `json:"found"`
+	Item  Occurrence `json:"item"`
+}

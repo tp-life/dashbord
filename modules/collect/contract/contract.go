@@ -55,3 +55,22 @@ type LocalFileRes struct {
 	Path  string `json:"path"`
 	Found bool   `json:"found"`
 }
+
+// GetCardV1 returns a collect item's render card (published notes embed it).
+var GetCardV1 = broker.Cap[GetCardReq, Card]("collect.get_card.v1")
+
+// GetCardReq names a collect item.
+type GetCardReq struct {
+	ID string `json:"id"`
+}
+
+// Card is the item's render summary; Found is false for unknown or deleted items.
+type Card struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Kind    string `json:"kind"`
+	Note    string `json:"note"`
+	Content string `json:"content"`
+	Source  string `json:"source"`
+	Found   bool   `json:"found"`
+}

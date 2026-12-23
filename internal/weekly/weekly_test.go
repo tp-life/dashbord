@@ -11,7 +11,6 @@ import (
 	wbbroker "github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
 
-	"dashbord/internal/broker"
 	"dashbord/internal/store"
 	"dashbord/internal/weekly"
 	"dashbord/modules/notes"
@@ -31,9 +30,9 @@ func (f failingReporter) WeeklyStats(_ context.Context, _, _ time.Time) (module.
 
 // notesSink reaches nm through notes.create.v1 on a capability broker, as the flagship does.
 func notesSink(nm *notes.Module) *wbbroker.Broker {
-	b := broker.New(func(id string) bool { return id != "notes" || nm.IsEnabled == nil || nm.IsEnabled() }, func() bool { return true })
-	nm.RegisterCapabilities(b.Broker)
-	return b.Broker
+	b := wbbroker.New(func(id string) bool { return id != "notes" || nm.IsEnabled == nil || nm.IsEnabled() }, func() bool { return true })
+	nm.RegisterCapabilities(b)
+	return b
 }
 
 func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *weekly.Module) {

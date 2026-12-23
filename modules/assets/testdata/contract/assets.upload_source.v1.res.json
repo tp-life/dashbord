@@ -1,0 +1,15 @@
+{
+  "id": "s1",
+  "name": "图床",
+  "kind": "s3",
+  "read_only": false,
+  "upload_prefix": "notes/{yyyy}/{mm}/",
+  "endpoint": "https://r2.example",
+  "region": "auto",
+  "bucket": "b",
+  "access_key": "ak",
+  "secret_key": "sk",
+  "path_style": true,
+  "public_acl": true,
+  "public_base": "https://cdn.example"
+}

@@ -46,6 +46,10 @@ func TestContractGoldenJSON(t *testing.T) {
 	golden(contract.StarredArticlesV1.ID+".res", contract.StarredArticlesRes{Articles: []contract.StarredArticle{{Article: ref, Snapshot: "<p>x</p>"}}})
 	golden(contract.ClearLaterV1.ID+".req", contract.ClearLaterReq{ID: "a1"})
 	golden(contract.ClearLaterV1.ID+".res", contract.ClearLaterRes{})
+	golden(contract.GetChatV1.ID+".req", contract.GetChatReq{Subject: "book:b1"})
+	golden(contract.GetChatV1.ID+".res", contract.Chat{Subject: "book:b1", Turns: []contract.ChatTurn{{Role: "user", Content: "问", Quote: "引文"}, {Role: "assistant", Content: "答"}}})
+	golden(contract.SaveChatV1.ID+".req", contract.Chat{Subject: "book:b1", Turns: []contract.ChatTurn{{Role: "user", Content: "问"}}})
+	golden(contract.SaveChatV1.ID+".res", contract.SaveChatRes{})
 }
 
 func sampleArticle() RSSArticle {

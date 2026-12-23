@@ -52,6 +52,13 @@ func TestContractGoldenJSON(t *testing.T) {
 	}}})
 	golden(contract.CalendarRemindedV1.ID+".req", contract.CalendarReminded{Owner: "projects", ID: "task:t1", Source: "task", Ref: "t1", Occurrence: at})
 	golden(contract.CalendarRemindedV1.ID+".res", contract.CalendarRemindedRes{})
+	golden(contract.OccurrencesV1.ID+".req", contract.OccurrencesReq{From: at, To: at.Add(24 * time.Hour)})
+	golden(contract.OccurrencesV1.ID+".res", []contract.Occurrence{
+		{ID: "e1", Title: "周会", Start: at, End: at.Add(time.Hour), Source: "task"},
+		{ID: "e2", Title: "假期", Start: at, End: at.Add(24 * time.Hour), AllDay: true},
+	})
+	golden(contract.NextOccurrenceV1.ID+".req", contract.NextOccurrenceReq{ID: "e1"})
+	golden(contract.NextOccurrenceV1.ID+".res", contract.NextOccurrence{Found: true, Item: contract.Occurrence{ID: "e1", Title: "周会", Start: at, End: at.Add(time.Hour)}})
 }
 
 // schedule.create_todo.v1 answers with exactly the todo item JSON it served before the contract.

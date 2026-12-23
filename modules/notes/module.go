@@ -25,8 +25,15 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	assetscontract "dashbord/modules/assets/contract"
+	collectcontract "dashbord/modules/collect/contract"
+	deploycontract "dashbord/modules/deploy/contract"
+	"dashbord/modules/hostkit/hostcaps"
+	marketcontract "dashbord/modules/market/contract"
 	"dashbord/modules/notes/contract"
 	rsscontract "dashbord/modules/rss/contract"
+	schedulecontract "dashbord/modules/schedule/contract"
+	warningscontract "dashbord/modules/warnings/contract"
 )
 
 const publishTimeout = 45 * time.Second
@@ -129,6 +136,16 @@ func (m *Module) Manifest() module.Manifest {
 		HomeBlocks: m.HomeBlocks(),
 		Consumes: []module.ConsumedCapability{
 			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
+			{ID: schedulecontract.OccurrencesV1.ID, Optional: true},
+			{ID: schedulecontract.NextOccurrenceV1.ID, Optional: true},
+			{ID: marketcontract.NoteSnapshotV1.ID, Optional: true},
+			{ID: warningscontract.GetSummaryV1.ID, Optional: true},
+			{ID: collectcontract.GetCardV1.ID, Optional: true},
+			{ID: assetscontract.UploadSourceV1.ID, Optional: true},
+			{ID: assetscontract.ResolveUploadV1.ID, Optional: true},
+			{ID: assetscontract.RegisterUploadV1.ID, Optional: true},
+			{ID: deploycontract.HostLookupV1.ID, Optional: true},
+			{ID: hostcaps.HostDialV1, Optional: true},
 		},
 		Emits: []module.EventSpec{
 			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "回收站清理或远端墓碑永久删除笔记后发出（payload: note_id, from_sync）"},

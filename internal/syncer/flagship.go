@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"sync"
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
@@ -19,6 +20,9 @@ import (
 type Engine struct {
 	*wbsyncer.Engine
 
+	mu      sync.RWMutex
+	refresh map[string][]wbsyncer.RefreshEvent // declared by business modules (RegisterModule)
+
 	// Events receives sync status, conflict, proxyd-pending and per-module change events.
 	Events *events.Bus
 	// OnTailscaleSynced is invoked when Tailscale control profiles were updated by sync, so the
@@ -26,42 +30,56 @@ type Engine struct {
 	OnTailscaleSynced func()
 }
 
-// flagshipModules lists the sync modules in UI order with their catalog metadata.
-var flagshipModules = map[string]wbsyncer.ModuleMeta{
-	store.SyncModNotes:       {Title: "笔记", DefaultEnabled: true},
-	store.SyncModSchedule:    {Title: "日程与待办", DefaultEnabled: true},
-	store.SyncModProjects:    {Title: "项目与计划", DefaultEnabled: true},
-	store.SyncModRSS:         {Title: "阅读", DefaultEnabled: true},
-	store.SyncModMarket:      {Title: "行情", DefaultEnabled: true},
+// hostModules is the catalog metadata of the sync modules the host itself owns (integrations,
+// preferences, plugin and connector registrations, host records). Business modules declare theirs
+// (syncer.MetaProvider) and arrive through RegisterModule; store.AllSyncModules fixes the display
+// order of both.
+var hostModules = map[string]wbsyncer.ModuleMeta{
 	store.SyncModHosts:       {Title: "机器与脚本"},
 	store.SyncModProxyd:      {Title: "proxyd 代理", PerMachine: true},
 	store.SyncModTailscale:   {Title: "Tailscale / Headscale 控制面", PerMachine: true},
-	store.SyncModFrp:         {Title: "FRP 服务端目录"},
 	store.SyncModPreferences: {Title: "全局偏好与集成", DefaultEnabled: true, Priority: -10}, // credentials first: hosts/projects reference them
 	store.SyncModPlugins:     {Title: "前端插件", DefaultEnabled: true},
 	store.SyncModModuleData:  {Title: "结构化模块数据底座", DefaultEnabled: true, BlobChannel: true},
-	store.SyncModWarnings:    {Title: "自我警示"},
-	store.SyncModHot:         {Title: "热点雷达"},
-	store.SyncModPractice:    {Title: "学习"},
-	store.SyncModCodelab:     {Title: "源码阅读"},
-	store.SyncModDevtools:    {Title: "开发"},
 	store.SyncModConnectors:  {Title: "外部连接器登记"},
-	store.SyncModCollect:     {Title: "收藏", DefaultEnabled: true, BlobChannel: true},
-	store.SyncModAssets:      {Title: "素材中心"},
-	store.SyncModBooks:       {Title: "书架", DefaultEnabled: true, BlobChannel: true},
-	store.SyncModGitHub:      {Title: "GitHub"},
 }
 
 // New creates the flagship sync engine over st (settings in their legacy typed shape).
 func New(st *store.Store, dataDir string) *Engine {
-	e := &Engine{Engine: wbsyncer.New(st.SyncTables, flagshipSettings{st}, dataDir)}
+	e := &Engine{Engine: wbsyncer.New(st.SyncTables, flagshipSettings{st}, dataDir), refresh: map[string][]wbsyncer.RefreshEvent{}}
 	for i, id := range store.AllSyncModules {
-		m := flagshipModules[id]
-		m.ID, m.Order = id, i
-		e.SetModuleMeta(m)
+		if m, ok := hostModules[id]; ok {
+			m.ID, m.Order = id, i
+			e.SetModuleMeta(m)
+		}
 	}
 	e.Notify = e.notify
 	return e
+}
+
+// RegisterModule registers a business module's adapter with the catalog metadata and refresh
+// events it declared (syncer.MetaProvider, collected by App.Register; meta may be nil).
+func (e *Engine) RegisterModule(ad wbsyncer.Adapter, meta *wbsyncer.ModuleMeta, refresh []wbsyncer.RefreshEvent) {
+	id := ad.Module()
+	if meta != nil {
+		m := *meta
+		m.ID, m.Order = id, displayOrder(id)
+		e.SetModuleMeta(m)
+	}
+	e.mu.Lock()
+	e.refresh[id] = append([]wbsyncer.RefreshEvent(nil), refresh...)
+	e.mu.Unlock()
+	e.Register(ad)
+}
+
+// displayOrder is id's position in the sync settings list (unknown modules go last).
+func displayOrder(id string) int {
+	for i, x := range store.AllSyncModules {
+		if x == id {
+			return i
+		}
+	}
+	return len(store.AllSyncModules)
 }
 
 // Mount registers /api/sync/* plus the legacy proxyd preview routes the settings UI calls.
@@ -112,28 +130,26 @@ func (e *Engine) notify(n wbsyncer.Notice) {
 			})
 		}
 	case wbsyncer.NoticeModuleChanged:
+		e.mu.RLock()
+		declared, ok := e.refresh[n.Module]
+		e.mu.RUnlock()
+		if ok {
+			for _, ev := range declared {
+				e.Events.Publish(events.Event{Type: ev.Type, Source: src, Summary: ev.Summary, Payload: ev.Payload})
+			}
+			return
+		}
 		publishModuleChanged(e.Events, src, n.Module)
 	}
 }
 
-// publishModuleChanged emits the live-refresh event each flagship module listens for after remote
-// data was merged (AGENTS.md §1.2 #7).
+// publishModuleChanged emits the live-refresh events of the host-owned sync modules after remote
+// data was merged (AGENTS.md §1.2 #7); business modules declare theirs (RegisterModule).
 func publishModuleChanged(bus *events.Bus, src, mod string) {
 	pub := func(typ, summary string, data any) {
 		bus.Publish(events.Event{Type: typ, Source: src, Summary: summary, Payload: data})
 	}
 	switch mod {
-	case store.SyncModNotes:
-		pub(events.TypeNotesChanged, "同步更新笔记", nil)
-	case store.SyncModSchedule:
-		pub(events.TypeScheduleChanged, "同步更新日程", nil)
-		pub(events.TypeTodosChanged, "同步更新待办", nil)
-	case store.SyncModProjects:
-		pub(events.TypeProjectsChanged, "同步更新项目与计划", nil)
-	case store.SyncModRSS:
-		pub(events.TypeRSSChanged, "同步更新阅读", nil)
-	case store.SyncModMarket:
-		pub(events.TypeMarketChanged, "同步更新行情", nil)
 	case store.SyncModHosts:
 		pub(events.TypeHostsChanged, "同步更新机器与脚本", nil)
 	case store.SyncModPreferences:
@@ -145,28 +161,8 @@ func publishModuleChanged(bus *events.Bus, src, mod string) {
 		pub(events.TypePluginsKVChanged, "同步更新插件数据", events.PluginChange{Source: "sync"})
 	case store.SyncModModuleData:
 		pub(events.TypeModuleDataChanged, "同步更新结构化模块数据底座", events.PluginChange{Source: "sync"})
-	case store.SyncModWarnings:
-		pub(events.TypeWarningsChanged, "同步更新自我警示", nil)
-	case store.SyncModHot:
-		pub(events.TypeHotChanged, "同步更新热点雷达", nil)
-	case store.SyncModPractice:
-		pub(events.TypePracticeChanged, "同步更新学习记录与卡片", nil)
-	case store.SyncModCodelab:
-		pub(events.TypeCodelabChanged, "同步更新源码阅读记录", nil)
-	case store.SyncModDevtools:
-		pub(events.TypeDevtoolsChanged, "同步更新开发工具配置", nil)
-	case store.SyncModGitHub:
-		pub(events.TypeGitHubChanged, "同步更新 GitHub 标签与设置", nil)
-	case store.SyncModCollect:
-		pub(events.TypeCollectChanged, "同步更新收藏", nil)
-	case store.SyncModAssets:
-		pub(events.TypeAssetsChanged, "同步更新素材中心", nil)
-	case store.SyncModBooks:
-		pub(events.TypeBooksChanged, "同步更新书架", nil)
 	case store.SyncModTailscale:
 		pub(events.TypeTailscaleChanged, "同步更新 Tailscale / Headscale 控制面目录", nil)
-	case store.SyncModFrp:
-		pub(events.TypeFrpChanged, "同步更新 FRP 服务端目录", nil)
 	case store.SyncModConnectors:
 		// The connector manager reads registrations from the store on every request and health
 		// tick, so only the browser needs telling (extension center, rail, workbench widgets).

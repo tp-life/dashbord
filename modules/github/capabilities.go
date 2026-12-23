@@ -15,6 +15,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	m.provideLegacyRestore(b)
 
 	_ = b.Provide(
 		"github",

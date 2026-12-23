@@ -13,28 +13,6 @@ import (
 	"dashbord/modules/schedule/contract"
 )
 
-// ScheduleItemDTO is the portable cross-module DTO returned by `schedule.occurrences.v1` and `schedule.upcoming.v1`.
-type ScheduleItemDTO struct {
-	ID     string    `json:"id"`
-	Title  string    `json:"title"`
-	Start  time.Time `json:"start"`
-	End    time.Time `json:"end"`
-	AllDay bool      `json:"all_day"`
-	Source string    `json:"source,omitempty"`
-}
-
-// ScheduleRangeRequest is the optional typed zero-copy input for CallLocal("schedule.occurrences.v1").
-type ScheduleRangeRequest struct {
-	From time.Time `json:"from"`
-	To   time.Time `json:"to"`
-}
-
-// ScheduleEventLookupResult is returned by `schedule.next_occurrence.v1`.
-type ScheduleEventLookupResult struct {
-	Found bool            `json:"found"`
-	Item  ScheduleItemDTO `json:"item"`
-}
-
 func scheduleCapabilitySpecs() []module.CapabilitySpec {
 	return []module.CapabilitySpec{
 		{
@@ -109,85 +87,24 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		_ = b.RegisterExtensionPoint(m.ID(), ep)
 	}
 
-	_ = b.ProvideWithLocal(
-		"schedule",
-		specs[0],
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			var in struct {
-				From string `json:"from"`
-				To   string `json:"to"`
-			}
-			if err := json.Unmarshal(raw, &in); err != nil {
-				return nil, err
-			}
-			from, err1 := time.Parse(time.RFC3339, strings.TrimSpace(in.From))
-			to, err2 := time.Parse(time.RFC3339, strings.TrimSpace(in.To))
-			if err1 != nil || err2 != nil || !to.After(from) {
-				return nil, errors.New("from/to 需为合法 RFC3339 时间且 to > from")
-			}
-			return m.exportScheduleItems(from, to)
-		},
-		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(ScheduleRangeRequest)
-			if !ok {
-				return nil, errors.New("invalid ScheduleRangeRequest")
-			}
-			return m.exportScheduleItems(req.From, req.To)
-		},
-	)
+	_ = contract.OccurrencesV1.Provide(b, contract.ModuleID, specs[0], func(_ context.Context, _ broker.Caller, req contract.OccurrencesReq) ([]contract.Occurrence, error) {
+		if req.From.IsZero() || req.To.IsZero() || !req.To.After(req.From) {
+			return nil, errors.New("from/to 需为合法 RFC3339 时间且 to > from")
+		}
+		return m.exportScheduleItems(req.From, req.To)
+	})
 
-	_ = b.ProvideWithLocal(
-		"schedule",
-		specs[1],
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			var in struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(raw, &in); err != nil {
-				return nil, err
-			}
-			id := strings.TrimSpace(in.ID)
-			if id == "" {
-				return ScheduleEventLookupResult{}, nil
-			}
-			occ, ok := m.NextOccurrence(id)
-			if !ok {
-				return ScheduleEventLookupResult{Found: false}, nil
-			}
-			return ScheduleEventLookupResult{
-				Found: true,
-				Item: ScheduleItemDTO{
-					ID:     occ.ID,
-					Title:  occ.Title,
-					Start:  occ.Start,
-					End:    occ.End,
-					AllDay: occ.AllDay,
-					Source: occ.Source,
-				},
-			}, nil
-		},
-		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			id, ok := arg.(string)
-			if !ok || strings.TrimSpace(id) == "" {
-				return ScheduleEventLookupResult{}, nil
-			}
-			occ, found := m.NextOccurrence(strings.TrimSpace(id))
-			if !found {
-				return ScheduleEventLookupResult{Found: false}, nil
-			}
-			return ScheduleEventLookupResult{
-				Found: true,
-				Item: ScheduleItemDTO{
-					ID:     occ.ID,
-					Title:  occ.Title,
-					Start:  occ.Start,
-					End:    occ.End,
-					AllDay: occ.AllDay,
-					Source: occ.Source,
-				},
-			}, nil
-		},
-	)
+	_ = contract.NextOccurrenceV1.Provide(b, contract.ModuleID, specs[1], func(_ context.Context, _ broker.Caller, req contract.NextOccurrenceReq) (contract.NextOccurrence, error) {
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			return contract.NextOccurrence{}, nil
+		}
+		occ, ok := m.NextOccurrence(id)
+		if !ok {
+			return contract.NextOccurrence{}, nil
+		}
+		return contract.NextOccurrence{Found: true, Item: contractOccurrence(occ)}, nil
+	})
 
 	_ = b.Provide(
 		"schedule",
@@ -353,21 +270,18 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	)
 }
 
-func (m *Module) exportScheduleItems(from, to time.Time) ([]ScheduleItemDTO, error) {
+func (m *Module) exportScheduleItems(from, to time.Time) ([]contract.Occurrence, error) {
 	occ, err := m.Occurrences(from, to)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ScheduleItemDTO, 0, len(occ))
+	out := make([]contract.Occurrence, 0, len(occ))
 	for _, o := range occ {
-		out = append(out, ScheduleItemDTO{
-			ID:     o.ID,
-			Title:  o.Title,
-			Start:  o.Start,
-			End:    o.End,
-			AllDay: o.AllDay,
-			Source: o.Source,
-		})
+		out = append(out, contractOccurrence(o))
 	}
 	return out, nil
+}
+
+func contractOccurrence(o Occurrence) contract.Occurrence {
+	return contract.Occurrence{ID: o.ID, Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay, Source: o.Source}
 }

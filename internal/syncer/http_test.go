@@ -83,6 +83,12 @@ func (a *memAdapter) RestoreSnapshot(context.Context, []wbsyncer.ChangeRecord, w
 	return wbsyncer.RestoreResult{}, nil
 }
 
+// notesMeta / notesRefresh stand in for what modules/notes declares (syncer.MetaProvider).
+var (
+	notesMeta    = wbsyncer.ModuleMeta{Title: "笔记", DefaultEnabled: true}
+	notesRefresh = []wbsyncer.RefreshEvent{{Type: events.TypeNotesChanged, Summary: "同步更新笔记"}}
+)
+
 // Settings travel in the kernel shape (module map, apply_modes); a legacy client's
 // "proxyd_apply_mode" is still accepted, and secrets never leave the server.
 func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
@@ -90,7 +96,7 @@ func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
 	eng := New(st, dir)
 	eng.BackendOverride = wbsyncer.NewMemoryBackend()
 	eng.KDFMinIters = 1000
-	eng.Register(&memAdapter{mod: store.SyncModNotes, data: map[string]string{"n1": "hello"}})
+	eng.RegisterModule(&memAdapter{mod: store.SyncModNotes, data: map[string]string{"n1": "hello"}}, &notesMeta, notesRefresh)
 
 	r := chi.NewRouter()
 	eng.Mount(r)
@@ -148,8 +154,9 @@ func TestFlagshipSettingsJSONAndSecretRedaction(t *testing.T) {
 	rec = doReq(http.MethodGet, "/sync/status", nil)
 	var status wbsyncer.SyncStatus
 	_ = json.Unmarshal(rec.Body.Bytes(), &status)
-	if len(status.Modules) != len(store.AllSyncModules) || status.Modules[0].Module != store.SyncModNotes {
-		t.Fatalf("status must list the full flagship catalog in UI order: %+v", status.Modules)
+	// The host-owned modules plus the registered business module, in UI order (notes first).
+	if len(status.Modules) != len(hostModules)+1 || status.Modules[0].Module != store.SyncModNotes {
+		t.Fatalf("status must list the catalog in UI order: %+v", status.Modules)
 	}
 	// Legacy proxyd preview routes stay mounted (no proxyd adapter here: nothing pending).
 	if rec = doReq(http.MethodGet, "/sync/proxyd/pending", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"pending":false`) {
@@ -176,7 +183,7 @@ func TestFlagshipNotices(t *testing.T) {
 		eng.KDFMinIters = 1000
 		notes := &memAdapter{mod: store.SyncModNotes, data: map[string]string{}}
 		ts := &memAdapter{mod: store.SyncModTailscale, data: map[string]string{}}
-		eng.Register(notes)
+		eng.RegisterModule(notes, &notesMeta, notesRefresh)
 		eng.Register(ts)
 		return eng, notes, ts
 	}

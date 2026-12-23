@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 
-	"dashbord/internal/broker"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
 	"dashbord/internal/panel"
@@ -24,8 +23,10 @@ import (
 	"github.com/tp-life/workbench/activity"
 	"github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/apitokens"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/moduledata"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 )
 
 type Server struct {
@@ -75,6 +76,11 @@ type Server struct {
 	// ProxyResolver is proxyd's mixed proxy address for modules' outbound requests
 	// (host.Context.ProxyResolver); nil means direct connections.
 	ProxyResolver func(ctx context.Context) (string, error)
+	// BlobChannels opens modules' encrypted sync-bucket channels (host.Context.BlobChannel: collect
+	// and books file bodies); nil means none.
+	BlobChannels wbsyncer.BlobChannelProvider
+	// DeviceInfo returns this device's sync ID and name (host.Context.DeviceInfo).
+	DeviceInfo func() (id, name string)
 
 	tokensOnce sync.Once
 	tokenSvc   *apitokens.Service
@@ -254,6 +260,12 @@ func (s *Server) build() (*workbench.App, error) {
 	if s.Features != nil {
 		opts = append(opts, workbench.WithFeatureRegistry(s.Features))
 	}
+	if s.BlobChannels != nil {
+		opts = append(opts, workbench.WithBlobChannelProvider(s.BlobChannels))
+	}
+	if s.DeviceInfo != nil {
+		opts = append(opts, workbench.WithDeviceInfoProvider(s.DeviceInfo))
+	}
 
 	var mods []module.Module
 	var haveAI, haveWorkspace bool
@@ -269,7 +281,7 @@ func (s *Server) build() (*workbench.App, error) {
 		case *ai.Service:
 			opts, haveAI = append(opts, workbench.WithAIService(v)), true
 		case *broker.Broker:
-			opts = append(opts, workbench.WithBroker(v.Broker))
+			opts = append(opts, workbench.WithBroker(v))
 		default:
 			if m.ID() == "workspace" {
 				ws := m

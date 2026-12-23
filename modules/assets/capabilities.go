@@ -15,6 +15,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	m.provideUploads(b)
 
 	_ = b.Provide(
 		"assets",

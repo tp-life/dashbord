@@ -1,0 +1,17 @@
+{
+  "ref": "cn:600519",
+  "name": "贵州茅台",
+  "code": "600519",
+  "exchange": "SH",
+  "period": "1d",
+  "price": "1500.00",
+  "change": "+12.00",
+  "change_pct": 0.81,
+  "time": "2026-12-23 15:00",
+  "series": [
+    1488,
+    1500
+  ],
+  "base": 1488,
+  "up_green": false
+}
