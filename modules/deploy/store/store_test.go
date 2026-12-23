@@ -1,6 +1,7 @@
 package deploystore
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -9,13 +10,13 @@ import (
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
 
-	projects "dashbord/modules/projects"
+	"dashbord/modules/hostkit/model"
 )
 
 type fixture struct {
 	wb       *wbstore.Store
 	st       *Store
-	projects *projects.Store
+	projects map[string]model.Project // projects' records (the GetProject hook)
 	deleted  []string
 }
 
@@ -33,18 +34,21 @@ func openFixture(t *testing.T) *fixture {
 	t.Cleanup(func() { _ = wb.Close() })
 	// The flagship database has one connection; hooks must not run while rows are open.
 	wb.DB().SetMaxOpenConns(1)
-	if err := wb.MigrateModule("projects", projects.Migrations()); err != nil {
-		t.Fatal(err)
-	}
 	if err := wb.MigrateModule("deploy", Migrations()); err != nil {
 		t.Fatal(err)
 	}
 	if err := SeedBuiltinInitScripts(wb.DB()); err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{wb: wb, projects: projects.NewStore(wb)}
+	f := &fixture{wb: wb, projects: map[string]model.Project{}}
 	f.st = NewStore(wb, Hooks{
-		GetProject: f.projects.GetProject,
+		GetProject: func(id string) (*model.Project, error) {
+			p, ok := f.projects[id]
+			if !ok {
+				return nil, sql.ErrNoRows
+			}
+			return &p, nil
+		},
 		ManagedKey: func(id string) (ManagedKey, bool) {
 			// A real vault lookup runs its own query.
 			var n int
@@ -58,10 +62,8 @@ func openFixture(t *testing.T) *fixture {
 
 func TestHostsDeploymentsAndHooks(t *testing.T) {
 	f := openFixture(t)
-	p, err := f.projects.CreateProject(projects.Project{Name: "api", Slug: "api", ServiceType: "binary", Kind: projects.ProjectKindDeploy})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := &model.Project{ID: "p-api", Name: "api", Slug: "api", ServiceType: "binary", Kind: model.ProjectKindDeploy}
+	f.projects[p.ID] = *p
 	h1, err := f.st.CreateHost(HostInput{Name: "edge", Host: "10.0.0.1", Username: "root", AuthType: "managed_key", SSHKeyID: "k1"})
 	if err != nil {
 		t.Fatal(err)

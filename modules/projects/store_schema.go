@@ -53,45 +53,10 @@ type (
 	DockerConfig    = hostmodel.DockerConfig
 	ArtifactMapping = hostmodel.ArtifactMapping
 	SharedPathRule  = hostmodel.SharedPathRule
+	// Project is shared with deploy (its deploy settings) through hostkit/model as well.
+	Project     = hostmodel.Project
+	ProjectLink = hostmodel.ProjectLink
 )
-
-type ProjectLink struct {
-	Label string `json:"label"`
-	URL   string `json:"url"`
-}
-
-type Project struct {
-	ID                  string            `json:"id"`
-	Name                string            `json:"name"`
-	Slug                string            `json:"slug"`
-	ServiceType         string            `json:"service_type"`
-	Description         string            `json:"description"`
-	LocalDir            string            `json:"local_dir"`
-	BuildCommand        string            `json:"build_command"`
-	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
-	IgnorePatterns      []string          `json:"ignore_patterns"`
-	SharedPaths         []SharedPathRule  `json:"shared_paths"`
-	DefaultRemoteDir    string            `json:"default_remote_dir"`
-	DefaultExecStart    string            `json:"default_exec_start"`
-	PostExtractCmd      string            `json:"post_extract_cmd"`
-	KeepReleases        int               `json:"keep_releases"`
-	DefaultEnvVars      []EnvVar          `json:"default_env_vars"`
-	DefaultDockerConfig DockerConfig      `json:"default_docker_config"`
-	CreatedAt           time.Time         `json:"created_at"`
-	UpdatedAt           time.Time         `json:"updated_at"`
-
-	Kind          string        `json:"kind"`
-	RepoRemote    string        `json:"repo_remote"`
-	GithubRepo    string        `json:"github_repo"`
-	DefaultBranch string        `json:"default_branch"`
-	GitAccountID  string        `json:"git_account_id"`
-	Tags          []string      `json:"tags"`
-	NoteID        string        `json:"note_id"`
-	Archived      bool          `json:"archived"`
-	Pinned        bool          `json:"pinned"`
-	Links         []ProjectLink `json:"links"`
-	Git           *GitSnapshot  `json:"git,omitempty"`
-}
 
 // GitAccount stores credentials and defaults for a remote Git hosting account.
 type GitAccount struct {

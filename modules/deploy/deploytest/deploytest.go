@@ -20,24 +20,18 @@ import (
 
 	"dashbord/modules/deploy/records"
 	deploystore "dashbord/modules/deploy/store"
-	modfrp "dashbord/modules/frp"
 	"dashbord/modules/hostkit/model"
-	"dashbord/modules/localsvc"
-	projects "dashbord/modules/projects"
 )
 
-// Embedded store names (the three packages all call their store Store).
-type (
-	Deploy   = deploystore.Store
-	Projects = projects.Store
-	Frp      = modfrp.Store
-)
+// Deploy is the embedded deploy store (projects and frp records are in memory, records_mem.go).
+type Deploy = deploystore.Store
 
 // Records implements records.Records for tests.
 type Records struct {
 	*Deploy
-	*Projects
-	*Frp
+
+	projects memProjects
+	frp      memFrp
 
 	// Kernel is the kernel store the records live in.
 	Kernel *wbstore.Store
@@ -80,10 +74,7 @@ func OpenAt(t testing.TB, dbPath string, cip *crypto.Cipher) *Records {
 		id string
 		fn func() error
 	}{
-		{"projects", func() error { return wb.MigrateModule("projects", projects.Migrations()) }},
 		{"deploy", func() error { return wb.MigrateModule("deploy", deploystore.Migrations()) }},
-		{"frp", func() error { return wb.MigrateModule("frp", modfrp.Migrations()) }},
-		{"local", func() error { return wb.MigrateModule("local", localsvc.Migrations()) }},
 	} {
 		if err := m.fn(); err != nil {
 			t.Fatalf("migrate %s: %v", m.id, err)
@@ -97,12 +88,12 @@ func OpenAt(t testing.TB, dbPath string, cip *crypto.Cipher) *Records {
 		Cipher:      cip,
 		keys:        map[string]*model.SSHKey{},
 		hostActions: model.DefaultHostActionsPrefs(),
+		projects:    memProjects{items: map[string]model.Project{}},
+		frp:         memFrp{servers: map[string]model.FrpServer{}, clients: map[string]model.FrpClient{}, proxies: map[string]model.FrpProxy{}},
 	}
-	ps := projects.NewStore(wb)
-	fs := modfrp.NewStore(wb)
 	ds := deploystore.NewStore(wb, deploystore.Hooks{
-		GetProject:    ps.GetProject,
-		OnHostDeleted: fs.DeleteFrpByHost,
+		GetProject:    r.GetProject,
+		OnHostDeleted: r.deleteFrpByHost,
 		ManagedKey: func(id string) (deploystore.ManagedKey, bool) {
 			k, err := r.GetSSHKey(id)
 			if err != nil {
@@ -111,18 +102,9 @@ func OpenAt(t testing.TB, dbPath string, cip *crypto.Cipher) *Records {
 			return deploystore.ManagedKey{Name: k.Name, PrivateKey: k.PrivateKey, Passphrase: k.Passphrase}, true
 		},
 	})
-	fs.HostName = func(hostID string) string {
-		if h, err := ds.GetHost(hostID); err == nil {
-			return h.Name
-		}
-		return ""
-	}
-	r.Deploy, r.Projects, r.Frp = ds, ps, fs
+	r.Deploy = ds
 	return r
 }
-
-// LocalServices returns the local services store in the same database.
-func (r *Records) LocalServices() *localsvc.Store { return localsvc.NewStore(r.Kernel) }
 
 // Close is a no-op (the database closes with the test).
 func (r *Records) Close() error { return nil }

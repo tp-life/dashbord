@@ -5,17 +5,19 @@ package localsvc
 
 import (
 	"time"
+
+	"dashbord/modules/localsvc/contract"
 )
 
 // Normalised runtime states.
 const (
-	StateRunning  = "running"
-	StateStopped  = "stopped"
-	StateFailed   = "failed"
-	StateStarting = "starting"
-	StateStopping = "stopping"
-	StateNotFound = "not-found"
-	StateUnknown  = "unknown"
+	StateRunning  = contract.StateRunning
+	StateStopped  = contract.StateStopped
+	StateFailed   = contract.StateFailed
+	StateStarting = contract.StateStarting
+	StateStopping = contract.StateStopping
+	StateNotFound = contract.StateNotFound
+	StateUnknown  = contract.StateUnknown
 )
 
 // Status is the live runtime status of a managed service.

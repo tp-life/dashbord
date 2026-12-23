@@ -1,0 +1,12 @@
+{
+  "kind": "systemd",
+  "scope": "user",
+  "ref": "dashbord-frpc.service",
+  "name": "frpc",
+  "group_name": "frp",
+  "config_paths": [
+    "/home/u/.config/frpc.toml"
+  ],
+  "notes": "由组网管理",
+  "log_path": "/tmp/frpc.log"
+}

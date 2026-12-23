@@ -136,7 +136,7 @@ clean:
 	rm -rf bin $(DIST) web/dist
 	find internal/webui/dist -mindepth 1 ! -name .gitkeep -delete 2>/dev/null || true
 
-test:
+test: check-kernel-boundary
 	go test ./...
 
 test-race:

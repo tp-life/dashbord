@@ -10,7 +10,6 @@ import (
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	projects "dashbord/modules/projects"
 )
 
 // fakeRemoteTarget wraps LocalClient with IsLocal()=false so unit tests exercise the exact remote
@@ -73,7 +72,7 @@ func TestPreserveRuntimeFilesZeroConfigLocalAndRemote(t *testing.T) {
 				dep.HostID = "host-1"
 				dep.ProcessMode = "systemd"
 			}
-			proj := &projects.Project{ID: "proj-1", Slug: "demo", KeepReleases: 2}
+			proj := &model.Project{ID: "proj-1", Slug: "demo", KeepReleases: 2}
 
 			// Build v1 archive: server + static/old.js + seed data/app.db
 			mustWriteFile(t, filepath.Join(srcV1, "server"), "binary-v1")
@@ -234,7 +233,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 				target = &fakeRemoteTarget{LocalClient: sshkit.NewLocalClient(&model.Host{ID: "host-1", Username: "root"})}
 			}
 
-			proj := &projects.Project{
+			proj := &model.Project{
 				ID:       "proj-lifecycle",
 				Slug:     "lifecycle",
 				LocalDir: srcDir,

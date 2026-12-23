@@ -18,7 +18,6 @@ import (
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	projects "dashbord/modules/projects"
 )
 
 func shortRandomHex() string {
@@ -281,7 +280,7 @@ func toCleanPathSet(items []string) map[string]bool {
 func (e *Engine) preserveRuntimeFiles(
 	ctx context.Context,
 	client sshkit.Target,
-	proj *projects.Project,
+	proj *model.Project,
 	dep *model.Deployment,
 	prevManifest map[string]string,
 	nextManifest map[string]string,
@@ -643,7 +642,7 @@ func (e *Engine) syncSharedDirs(
 // inside <depDir>/shared/<path> and symlinks them into the active release directory.
 func (e *Engine) syncSharedPaths(
 	client sshkit.Target,
-	proj *projects.Project,
+	proj *model.Project,
 	dep *model.Deployment,
 	relVersion string,
 	hasReleaseDir bool,

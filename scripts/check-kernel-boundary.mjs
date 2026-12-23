@@ -18,7 +18,8 @@
 //
 // Pre-existing violations are listed in scripts/module-boundary-baseline.json. The baseline may only
 // shrink: a new violation fails, and so does a baseline entry that no longer occurs (run with
-// --prune-baseline to drop those entries).
+// --prune-baseline to drop those entries). Sections that reached zero are locked: Go imports and
+// table access (Phase 2D) can never be baselined again.
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -66,6 +67,12 @@ function walkFiles(dir, test, skip = new Set(['node_modules', 'dist', 'testdata'
 }
 
 const baseline = fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baselinePath, 'utf8')) : {}
+const LOCKED_SECTIONS = ['go_imports', 'tables']
+for (const section of LOCKED_SECTIONS) {
+  for (const key of baseline[section] || []) {
+    fail(`baseline section "${section}" is locked at zero (Phase 2D), remove [${section}: ${key}] and fix the crossing`)
+  }
+}
 const seen = { go_imports: new Set(), tables: new Set(), web_imports: new Set() }
 /** Records a violation that is tolerated when listed in the baseline section. */
 function violation(section, key, msg) {

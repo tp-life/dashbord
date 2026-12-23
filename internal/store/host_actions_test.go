@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/tp-life/workbench/crypto"
@@ -157,8 +158,9 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 }
 
 // Host quick-action prefs moved to the deploy module: values written by the old flagship store
-// ("enc:v1:" + ciphertext) still read, and the new kernel-sealed format stays readable by the old
-// flagship read path (protected JSON, falling back to decrypting the bare ciphertext).
+// ("enc:v1:" + ciphertext) are rewritten into the kernel-sealed format when the store opens, and
+// that format stays readable by the old flagship read path (protected JSON, falling back to
+// decrypting the bare ciphertext).
 func TestHostActionsPrefsStorageCompat(t *testing.T) {
 	st := openStoreForConnectorTest(t)
 	want := HostActionsPrefs{Extensions: map[string]string{"proxynode": "show"}, PinnedBuiltin: []string{}}
@@ -169,6 +171,17 @@ func TestHostActionsPrefsStorageCompat(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.db.Exec(`INSERT INTO app_settings (key, value_enc, updated_at) VALUES ('host_actions_prefs', ?, CURRENT_TIMESTAMP)`, enc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.migrateLegacyHostActionsPrefs(); err != nil { // what the next Open runs
+		t.Fatal(err)
+	}
+	var migrated string
+	_ = st.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key='host_actions_prefs'`).Scan(&migrated)
+	if strings.HasPrefix(migrated, encPrefix) {
+		t.Fatalf("legacy value not migrated: %q", migrated)
+	}
+	if err := st.migrateLegacyHostActionsPrefs(); err != nil { // idempotent
 		t.Fatal(err)
 	}
 	got, err := st.DeployStore().GetHostActionsPrefs()

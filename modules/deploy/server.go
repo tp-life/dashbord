@@ -24,7 +24,6 @@ import (
 	"dashbord/modules/hostkit/caddy"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	projects "dashbord/modules/projects"
 )
 
 type Server struct {
@@ -514,7 +513,7 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
-	var in projects.Project
+	var in model.Project
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -533,7 +532,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var in projects.Project
+	var in model.Project
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

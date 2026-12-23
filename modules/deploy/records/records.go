@@ -5,7 +5,6 @@ package records
 
 import (
 	"dashbord/modules/hostkit/model"
-	projects "dashbord/modules/projects"
 )
 
 // Records is everything the deploy module, deployer, task managers and monitor read or write.
@@ -15,7 +14,7 @@ type Records interface {
 	CreateArtifact(a model.Artifact) (*model.Artifact, error)
 	CreateDeployment(d model.Deployment) (*model.Deployment, error)
 	CreateHost(in model.HostInput) (*model.Host, error)
-	CreateProject(p projects.Project) (*projects.Project, error)
+	CreateProject(p model.Project) (*model.Project, error)
 	CreateRelease(r model.Release) (*model.Release, error)
 	CreateSSHKey(in model.SSHKeyInput) (*model.SSHKey, error)
 	DeleteArtifact(id string) (*model.Artifact, error)
@@ -38,10 +37,10 @@ type Records interface {
 	GetHost(id string) (*model.Host, error)
 	GetHostActionsSettings() (*model.HostActionsSettings, error)
 	GetInitScript(id string) (*model.InitScript, error)
-	GetProject(id string) (*projects.Project, error)
+	GetProject(id string) (*model.Project, error)
 	GetSSHKey(id string) (*model.SSHKey, error)
 	ListArtifacts(projectID string) ([]model.Artifact, error)
-	ListDeployProjects() ([]projects.Project, error)
+	ListDeployProjects() ([]model.Project, error)
 	ListDeployments(projectID, hostID string) ([]model.Deployment, error)
 	ListFrpProxies(clientID string) ([]*model.FrpProxy, error)
 	ListHosts() ([]model.Host, error)
@@ -64,7 +63,7 @@ type Records interface {
 	UpdateHost(id string, in model.HostInput) (*model.Host, error)
 	UpdateHostProbe(id string, osInfo, arch, bootTime, uptimeText string, cpu, mem, disk float64, tools model.InstalledTools, status, lastErr string) (*model.Host, error)
 	UpdateInitScriptQuickMeta(id string, pinned bool, execMode string, sortOrder *int) (*model.InitScript, error)
-	UpdateProject(id string, p projects.Project) (*projects.Project, error)
+	UpdateProject(id string, p model.Project) (*model.Project, error)
 	UpdateSSHKey(id string, in model.SSHKeyInput) (*model.SSHKey, error)
 	UpsertFrpClient(v *model.FrpClient) error
 	UpsertFrpServer(v *model.FrpServer) error

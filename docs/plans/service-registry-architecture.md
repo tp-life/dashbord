@@ -1,6 +1,6 @@
 # Workbench 服务注册与前后端声明式能力/区块挂载架构方案
 
-> 状态：**实施中**（2026-12-23 启动；Phase 0、0.5、1、2A、2B、2C 已完成，见文末「实施记录」）。设计确认于 2026-12-22。
+> 状态：**实施中**（2026-12-23 启动；Phase 0、0.5、1、2A–2D（Phase 2 全部）已完成，见文末「实施记录」）。设计确认于 2026-12-22。
 > 前置：`docs/plans/flagship-on-workbench-app.md`（M0–M6）、`docs/plans/module-data-unify.md`（U0–U6）；与 `docs/plans/shell-convergence.md`（v0.4 壳层收敛）前端 C3/C4 协同演进。
 
 ## 0. 实施前核查与决定（2026-12-23）
@@ -761,3 +761,15 @@ flowchart LR
 - **行为变化**：书架同步提示改用内核更严格的「尚未配置」判定（端点、桶、密钥与口令都需填写），标题取自模块声明；projects 在 deploy 缺失时的本地探测返回 `ErrCapabilityUnavailable`（原为 `ErrModuleDisabled`）；`collect.quick_save` / `lookup_sources` 只保留 JSON 处理器（原有的进程内处理器无调用方）；features 绑定顺序中书架移到素材之后；broker 在 App 构建前（仅注册期间）按特性开关判断，构建后与 App 的父特性规则一致。
 
 - **验证**：经仓外 go.work `go build`/`go vet ./...` 通过；`go test ./...` 与 `go test -race ./...` 无数据竞争，除 devtools、deploy/deployer、localsvc（同 2A/2B 的 go.work / GOTMPDIR 环境问题，去掉 `GOWORK` 运行后含 -race 均通过）外全部通过；`internal/syncer` 两个引擎测试与 projects 同步测试改为按模块声明注册（`RegisterModule`）。`TestFrontend`、`TestSyncCatalogMatchesPreRegistrySnapshot` 通过；门禁通过，基线 45。新增 `internal/contracts/host_bridges_test.go`（拓扑无悬空且各桥由 `Register` 装上、笔记日程/预警卡片经契约渲染、未配置同步时 Blob 通道报原因、旧开发快照的 GitHub 设置经能力恢复）与 26 份契约金样（原金样字节不变）。web 叠加本地内核包后 `pnpm build` 通过（前端本批未改动）。真实二进制冒烟 24/24（16 个新能力注册、同步状态按序列出 22 个模块、笔记与书架路由、日志无 panic）；`e2e-registry` 19/19，`e2e-shell` 104/104。
+
+### Phase 2D 解除 deploy/frp 跨业务 Go 导入（2026-12-23，旗舰 `feat/service-registry`，内核不变 b381679）
+
+- **deploy → projects**：deploy 只用到 `projects.Project`（及 `ProjectKindDeploy`）这一类型，数据本就经宿主实现的 `records.Records` 读写。`Project`、`ProjectLink`、`GitSnapshot`（含 `Dirty`）与项目类型常量移到 `modules/hostkit/model/project.go`，projects 以类型别名保留原名（JSON 与表结构不变）；deploy 全部改用 `model.Project`。
+- **frp → localsvc**：新叶子包 `modules/localsvc/contract`（服务类型 / 状态常量与四个 `compiled_only` 能力 `local.ref_status.v1`、`local.control_ref.v1`、`local.register.v1`（同类型 / 作用域 / 名称已登记则返回 `Existed`）、`local.unregister.v1`，均有金样），localsvc 成为 `host.Registrar` 并以这些常量为准。frp 的 `LocalServices` 接口改用契约类型并吸收原 `LocalServiceRecords`（`EnsureListed`/`Unlist`），`Register` 在未注入时装上经 broker 的实现；删除 `frpMod.LocalRecords` 与 `main.go` 中把 `localMod` 交给 frp 的接线。
+- **deploy 测试夹具**：`modules/deploy/deploytest` 不再构建 projects/frp/localsvc 的真实存储，项目与 frp 记录改为内存实现（`records_mem.go`，套用与 projects 存储相同的创建默认值）；deploy/store 测试的项目钩子改为内存表；依赖本机服务的 `TestLocalDeploySupervisedProcessAndRollback` 移到 `internal/contracts/local_deploy_test.go`，在宿主真实存储组合（`store.DeployRecords()` + `LocalServicesStore()`）上运行。
+- **deploy → 宿主 `app_settings`**：deploy 读取旧版 `enc:v1:` 机器快捷操作偏好的直接 SQL 删除，改由宿主在打开数据库时一次性把该值改写为内核密封格式（去掉前缀即为内核格式，同一密钥、同一明文，不产生同步变更，旧版本仍可读）；`TestHostActionsPrefsStorageCompat` 改为验证迁移。
+- **门禁锁定**：基线 45 → 40（Go 导入 4 → 0，表访问 1 → 0，余下 40 项为 Phase 3 的前端导入）；`check-kernel-boundary.mjs` 把 `go_imports`、`tables` 两段锁定为零（基线中再出现即失败），`make test`（发布 CI 所用）先跑门禁。
+- **与设计的偏差**：设计中 deploy 经 broker 调用 `projects.*`/`localsvc.*`/`frp.*`；实际 deploy 对项目与 frp 记录的读写本就经宿主实现的 `records.Records`（宿主组合各模块存储），只剩类型耦合，故以共享类型解决，未新增能力。localsvc 能力命名为 `local.*`（拓扑要求能力 ID 位于提供方模块 ID `local` 的命名空间），且按 frp 的实际需要拆为状态 / 启停 / 登记 / 移除四项，而非设计中的 `list`/`control`/`register`。
+- **行为变化**：本机服务不可用时（未注册或被移除），frp 查询本机 frpc 状态返回 `unknown`、启停返回能力不可用，登记 / 移除静默跳过（原先由 `main.go` 直接注入，始终可用）。
+
+- **验证**：经仓外 go.work `go build`/`go vet ./...` 通过；`go test ./...` 与 `go test -race ./...` 无数据竞争，除 devtools、localsvc 与迁到 `internal/contracts` 的本机部署测试（均为 go.work / GOTMPDIR 环境问题，去掉 `GOWORK` 运行后含 -race 通过）外全部通过。`TestFrontend`、`TestSyncCatalogMatchesPreRegistrySnapshot` 通过；门禁通过且锁定生效（向 `go_imports` 段写回一条即失败）。新增 `internal/contracts/frp_localsvc_test.go`（拓扑无悬空、四个 `local.*` 能力对 frp 可用、登记幂等与移除、不支持的启停动作被拒）、localsvc 登记 / 移除单测与 8 份契约金样。web 叠加本地内核包后 `pnpm build` 通过（前端未改动）。真实二进制冒烟 31/31（在 2C 的 24 项上增加 4 个 `local.*` 能力、frp 概览与本机 Web、本机服务列表）；`e2e-registry` 19/19，`e2e-shell` 104/104。

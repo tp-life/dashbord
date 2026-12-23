@@ -1,0 +1,6 @@
+{
+  "state": "running",
+  "managed": true,
+  "service_id": "s1",
+  "message": "active"
+}

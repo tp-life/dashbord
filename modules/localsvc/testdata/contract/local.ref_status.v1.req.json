@@ -1,0 +1,5 @@
+{
+  "kind": "systemd",
+  "scope": "user",
+  "ref": "dashbord-frpc.service"
+}

@@ -7,37 +7,17 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 const (
-	ProjectKindDeploy = "deploy"
-	ProjectKindCode   = "code"
+	ProjectKindDeploy = hostmodel.ProjectKindDeploy
+	ProjectKindCode   = hostmodel.ProjectKindCode
 )
 
-// GitSnapshot is the last known repository state of a project, refreshed in the background so
-// the project list never has to run git on every request.
-type GitSnapshot struct {
-	IsRepo     bool      `json:"is_repo"`
-	Branch     string    `json:"branch"`
-	Detached   bool      `json:"detached,omitempty"`
-	Upstream   string    `json:"upstream,omitempty"`
-	Ahead      int       `json:"ahead"`
-	Behind     int       `json:"behind"`
-	Changed    int       `json:"changed"`   // tracked files with staged or unstaged changes
-	Untracked  int       `json:"untracked"` // untracked files
-	Conflicted int       `json:"conflicted,omitempty"`
-	HeadSHA    string    `json:"head_sha,omitempty"`
-	HeadMsg    string    `json:"head_msg,omitempty"`
-	HeadAuthor string    `json:"head_author,omitempty"`
-	HeadAt     time.Time `json:"head_at,omitempty"`
-	// DirtySince is when the working tree was first seen dirty (zero while clean).
-	DirtySince time.Time `json:"dirty_since,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	CheckedAt  time.Time `json:"checked_at"`
-}
-
-// Dirty reports whether the working tree has uncommitted changes.
-func (g *GitSnapshot) Dirty() bool { return g != nil && (g.Changed+g.Untracked+g.Conflicted) > 0 }
+// GitSnapshot is the last known repository state of a project (hostkit/model).
+type GitSnapshot = hostmodel.GitSnapshot
 
 // ProjectMeta is the editable project-hub metadata. Nil fields are left unchanged.
 type ProjectMeta struct {
@@ -474,4 +454,3 @@ func (s *Store) SyncDeleteProject(id string) error {
 	}
 	return err
 }
-

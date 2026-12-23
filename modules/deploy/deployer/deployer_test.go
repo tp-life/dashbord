@@ -15,7 +15,6 @@ import (
 	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/deploytest"
 	"dashbord/modules/hostkit/model"
-	projects "dashbord/modules/projects"
 )
 
 func TestPackCrossFolderMappingsAndDeltaTarball(t *testing.T) {
@@ -207,7 +206,7 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 	if err := os.WriteFile(binPath, []byte("\x7fELFfake-binary-bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	binProj, err := st.CreateProject(projects.Project{
+	binProj, err := st.CreateProject(model.Project{
 		Name:             "My API Binary",
 		Slug:             "my-api-bin",
 		ServiceType:      "binary",
@@ -215,7 +214,7 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 		BuildCommand:     "",
 		ArtifactMappings: []model.ArtifactMapping{{Source: ".", Target: "myapi", Executable: true}},
 		DefaultExecStart: "./myapi",
-		Kind:             projects.ProjectKindDeploy,
+		Kind:             model.ProjectKindDeploy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -238,13 +237,13 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 	}
 
 	// 2. Single file with empty ArtifactMappings falls back to packing the file directly
-	binProj2, err := st.CreateProject(projects.Project{
+	binProj2, err := st.CreateProject(model.Project{
 		Name:             "Fallback Binary",
 		Slug:             "fallback-bin",
 		ServiceType:      "binary",
 		LocalDir:         binPath,
 		ArtifactMappings: []model.ArtifactMapping{},
-		Kind:             projects.ProjectKindDeploy,
+		Kind:             model.ProjectKindDeploy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -269,7 +268,7 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(distDir, "chunks", "a.js"), []byte("export const x = 1"), 0o644)
 	_ = os.WriteFile(filepath.Join(distDir, "node_modules", "mini", "index.js"), []byte("module.exports = 1"), 0o644)
 
-	distProj, err := st.CreateProject(projects.Project{
+	distProj, err := st.CreateProject(model.Project{
 		Name:             "Order Svc Dist",
 		Slug:             "order-svc-dist",
 		ServiceType:      "script",
@@ -278,7 +277,7 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 		ArtifactMappings: []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}},
 		IgnorePatterns:   []string{},
 		DefaultExecStart: "node index.js",
-		Kind:             projects.ProjectKindDeploy,
+		Kind:             model.ProjectKindDeploy,
 	})
 	if err != nil {
 		t.Fatal(err)

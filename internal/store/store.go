@@ -380,10 +380,20 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateGitHub(); err != nil {
 		return err
 	}
-	return nil
+	return s.migrateLegacyHostActionsPrefs()
 }
 
 const encPrefix = "enc:v1:"
+
+// migrateLegacyHostActionsPrefs rewrites the machine quick-action preferences a pre-module build
+// stored as "enc:v1:" + ciphertext into the kernel sealed-setting format (the bare ciphertext in
+// value_enc), so deploy reads them through the kernel alone. Same cipher, same plaintext: nothing
+// to sync, and older builds still read the value.
+func (s *Store) migrateLegacyHostActionsPrefs() error {
+	_, err := s.db.Exec(`UPDATE app_settings SET value_enc = substr(value_enc, ?) WHERE key = ? AND value_enc LIKE ?`,
+		len(encPrefix)+1, deploystore.HostActionsPrefsKey, encPrefix+"%")
+	return err
+}
 
 func (s *Store) marshalEncryptedJSON(v any) (string, error) {
 	raw, err := json.Marshal(v)

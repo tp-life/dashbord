@@ -1,14 +1,7 @@
 {
   "_comment": "Pre-existing module boundary crossings (docs/plans/service-registry-architecture.md §0). Shrink-only: remove entries as Phases 1-3 clear them; never add.",
-  "go_imports": [
-    "deploy->frp",
-    "deploy->localsvc",
-    "deploy->projects",
-    "frp->localsvc"
-  ],
-  "tables": [
-    "deploy->host:app_settings"
-  ],
+  "go_imports": [],
+  "tables": [],
   "web_imports": [
     "modules/codelab/web/src/RepoReader.tsx -> @workbench-modules/notes/diagram/MermaidFigure",
     "modules/collect/web/src/CollectUI.tsx -> @workbench-modules/notes/markdown",

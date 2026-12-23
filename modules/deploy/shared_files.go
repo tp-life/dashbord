@@ -23,7 +23,6 @@ import (
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	projects "dashbord/modules/projects"
 )
 
 const maxSharedInspectBytes = 2 << 20 // 2 MiB max inline diff/editor payload
@@ -66,7 +65,7 @@ func cleanSharedRelPath(raw string) (string, error) {
 
 // resolveLocalProjectPath locates where a deployment-relative path lives inside the local project directory
 // or explicit ArtifactMappings so pre-deploy diffing and manual seed/push actions match packMappingsToTarGz.
-func resolveLocalProjectPath(proj *projects.Project, relPath string) (absPath string, exists bool, isDir bool) {
+func resolveLocalProjectPath(proj *model.Project, relPath string) (absPath string, exists bool, isDir bool) {
 	if proj == nil {
 		return "", false, false
 	}
@@ -186,7 +185,7 @@ func runDepTargetScript(target sshkit.Target, depDir, script string) (string, er
 	return target.RunSudo(script)
 }
 
-func discoverSharedPathSuggestions(proj *projects.Project, existing []model.SharedPathRule) []model.SharedPathRule {
+func discoverSharedPathSuggestions(proj *model.Project, existing []model.SharedPathRule) []model.SharedPathRule {
 	if proj == nil {
 		return nil
 	}

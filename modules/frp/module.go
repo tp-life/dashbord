@@ -24,7 +24,7 @@ import (
 	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	"dashbord/modules/localsvc"
+	localcontract "dashbord/modules/localsvc/contract"
 )
 
 // TypeFrpChanged is a live-only notice that FRP servers, clients, or tunnels changed.
@@ -35,17 +35,15 @@ type Hosts interface {
 	GetHost(id string) (*model.Host, error)
 }
 
-// LocalServiceRecords is the local services store the local frpc unit is registered in.
-type LocalServiceRecords interface {
-	ListLocalServices() ([]localsvc.LocalService, error)
-	CreateLocalService(ls localsvc.LocalService) (*localsvc.LocalService, error)
-	DeleteLocalService(id string) error
-}
-
-// LocalServices is the part of the local services module used to run the local frpc.
+// LocalServices is the part of 本机服务 used to run the local frpc unit and list it there
+// (local.ref_status / control_ref / register / unregister through the broker, see Register).
 type LocalServices interface {
-	StatusOfRef(ctx context.Context, kind, scope, ref string) localsvc.RefStatus
-	ControlRef(ctx context.Context, kind, scope, ref, action string) (localsvc.RefStatus, error)
+	StatusOfRef(ctx context.Context, kind, scope, ref string) localcontract.RefStatus
+	ControlRef(ctx context.Context, kind, scope, ref, action string) (localcontract.RefStatus, error)
+	// EnsureListed lists the unit in 本机服务 unless the same kind / scope / ref is listed already.
+	EnsureListed(ctx context.Context, reg localcontract.Registration) error
+	// Unlist removes the unit from 本机服务.
+	Unlist(ctx context.Context, ref localcontract.ServiceRef) error
 }
 
 type cachedServerLive struct {
@@ -87,9 +85,6 @@ type Module struct {
 	serverLiveCache map[string]cachedServerLive
 	clientLiveCache map[string]cachedClientLive
 
-	// LocalRecords registers the local frpc as a managed local service; nil = not registered.
-	LocalRecords LocalServiceRecords
-
 	// Bus publishes live-only frp.changed events when servers, clients, or tunnels change.
 	Bus *wbevents.Bus
 
@@ -118,21 +113,6 @@ func (m *Module) Store() *Store { return m.st }
 // Migrations returns the module's standalone schema.
 func (m *Module) Migrations() []module.Migration { return Migrations() }
 
-func (m *Module) localStore() LocalServiceRecords {
-	if m.LocalRecords == nil {
-		return noLocalRecords{}
-	}
-	return m.LocalRecords
-}
-
-type noLocalRecords struct{}
-
-func (noLocalRecords) ListLocalServices() ([]localsvc.LocalService, error) { return nil, nil }
-func (noLocalRecords) CreateLocalService(ls localsvc.LocalService) (*localsvc.LocalService, error) {
-	return &ls, nil
-}
-func (noLocalRecords) DeleteLocalService(string) error { return nil }
-
 type noHosts struct{}
 
 func (noHosts) GetHost(string) (*model.Host, error) { return nil, sql.ErrNoRows }
@@ -141,6 +121,9 @@ func (noHosts) GetHost(string) (*model.Host, error) { return nil, sql.ErrNoRows 
 func NewWithStore(st *Store, runner cmdkit.Runner, local LocalServices, hosts Hosts, dataDir string) *Module {
 	if hosts == nil {
 		hosts = noHosts{}
+	}
+	if local == nil {
+		local = noLocal{}
 	}
 	httpClient := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
 	localHTTP := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
@@ -223,6 +206,10 @@ func (m *Module) Manifest() module.Manifest {
 		Consumes: []module.ConsumedCapability{
 			{ID: hostcaps.EnsureCaddyV1, Optional: true},
 			{ID: hostcaps.UpsertWildcardDNSV1, Optional: true},
+			{ID: localcontract.RefStatusV1.ID, Optional: true},
+			{ID: localcontract.ControlRefV1.ID, Optional: true},
+			{ID: localcontract.RegisterV1.ID, Optional: true},
+			{ID: localcontract.UnregisterV1.ID, Optional: true},
 		}}
 }
 

@@ -19,7 +19,7 @@ import (
 
 	"dashbord/modules/hostkit/cmdkit"
 	frpkit "dashbord/modules/hostkit/frp"
-	"dashbord/modules/localsvc"
+	localcontract "dashbord/modules/localsvc/contract"
 )
 
 // The local frpc runs as a user-level service: no root needed (plan B — a separate process,
@@ -50,9 +50,9 @@ func (m *Module) localLabelOf(c *FrpClient) string {
 
 func (m *Module) localRefOf(c *FrpClient) (kind, scope, ref string) {
 	if m.goos == "darwin" {
-		return localsvc.LocalKindLaunchd, "user", m.localLabelOf(c)
+		return localcontract.KindLaunchd, "user", m.localLabelOf(c)
 	}
-	return localsvc.LocalKindSystemd, "user", m.localUnitOf(c)
+	return localcontract.KindSystemd, "user", m.localUnitOf(c)
 }
 
 func (m *Module) configPathOf(c *FrpClient) string {
@@ -403,13 +403,13 @@ func (m *Module) localClientStatus(ctx context.Context, c *FrpClient) (string, [
 
 func localState(s string) string {
 	switch s {
-	case localsvc.StateRunning, localsvc.StateStarting:
+	case localcontract.StateRunning, localcontract.StateStarting:
 		return stateRunning
-	case localsvc.StateStopped, localsvc.StateStopping:
+	case localcontract.StateStopped, localcontract.StateStopping:
 		return stateStopped
-	case localsvc.StateFailed:
+	case localcontract.StateFailed:
 		return stateFailed
-	case localsvc.StateNotFound:
+	case localcontract.StateNotFound:
 		return stateNotInstalled
 	}
 	return stateUnknown
@@ -520,27 +520,18 @@ func (m *Module) ensureLocalServiceListed() {
 
 func (m *Module) ensureLocalServiceListedFor(c *FrpClient) {
 	kind, scope, ref := m.localRefOf(c)
-	list, err := m.localStore().ListLocalServices()
-	if err != nil {
-		return
-	}
-	for _, s := range list {
-		if s.Kind == kind && s.Ref == ref && s.Scope == scope {
-			return
-		}
-	}
 	name := "frpc"
 	if c != nil && c.InstanceKey != "" {
 		name = "frpc (" + c.Name + ")"
 	}
-	svc := localsvc.LocalService{
-		Name: name, GroupName: "frp", Kind: kind, Ref: ref, Scope: scope,
+	reg := localcontract.Registration{
+		ServiceRef: localcontract.ServiceRef{Kind: kind, Scope: scope, Ref: ref}, Name: name, GroupName: "frp",
 		ConfigPaths: []string{m.configPathOf(c)}, Notes: "frp 客户端，由 Dashbord「组网 · FRP」管理；隧道请在那里编辑",
 	}
-	if kind == localsvc.LocalKindLaunchd {
-		svc.Spec.LogPath = m.logPathOf(c)
+	if kind == localcontract.KindLaunchd {
+		reg.LogPath = m.logPathOf(c)
 	}
-	_, _ = m.localStore().CreateLocalService(svc)
+	_ = m.local.EnsureListed(context.Background(), reg)
 }
 
 // installLocal installs the local frpc connected to srv and records it.
@@ -667,12 +658,6 @@ func (m *Module) uninstallLocalFor(ctx context.Context, c *FrpClient) error {
 		}
 	}
 	kind, scope, ref := m.localRefOf(c)
-	if list, err := m.localStore().ListLocalServices(); err == nil {
-		for _, s := range list {
-			if s.Kind == kind && s.Ref == ref && s.Scope == scope {
-				_ = m.localStore().DeleteLocalService(s.ID)
-			}
-		}
-	}
+	_ = m.local.Unlist(context.Background(), localcontract.ServiceRef{Kind: kind, Scope: scope, Ref: ref})
 	return nil
 }

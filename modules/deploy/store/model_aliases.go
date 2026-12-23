@@ -2,13 +2,12 @@ package deploystore
 
 import (
 	"dashbord/modules/hostkit/model"
-	projects "dashbord/modules/projects"
 )
 
 // Host-domain data types live in modules/hostkit/model (shared by the host modules).
 
 type (
-	Project               = projects.Project
+	Project               = model.Project
 	EnvVar                = model.EnvVar
 	DockerConfig          = model.DockerConfig
 	SharedPathRule        = model.SharedPathRule

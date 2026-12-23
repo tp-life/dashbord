@@ -22,7 +22,7 @@ import (
 
 	"dashbord/modules/hostkit/cmdkit"
 	frpkit "dashbord/modules/hostkit/frp"
-	"dashbord/modules/localsvc"
+	localcontract "dashbord/modules/localsvc/contract"
 )
 
 func openStore(t *testing.T) *Store {
@@ -47,18 +47,12 @@ func openStoreAt(t *testing.T, dbPath string, cipher *crypto.Cipher) (*Store, fu
 	if err := wb.MigrateModule("frp", Migrations()); err != nil {
 		t.Fatal(err)
 	}
-	if err := wb.MigrateModule("local", localsvc.Migrations()); err != nil {
-		t.Fatal(err)
-	}
 	return NewStore(wb), func() { wb.Close() }
 }
 
-// newTestModule builds the module the way the flagship wires it: local frpc units are recorded
-// in the local services store.
+// newTestModule builds the module with a fake 本机服务.
 func newTestModule(st *Store, runner cmdkit.Runner, local LocalServices, dataDir string) *Module {
-	m := NewWithStore(st, runner, local, nil, dataDir)
-	m.LocalRecords = localsvc.NewStore(st.WB())
-	return m
+	return NewWithStore(st, runner, local, nil, dataDir)
 }
 
 // fakeRunner accepts every command (frpc verify passes).
@@ -75,11 +69,13 @@ func (f *fakeRunner) LookPath(string) bool { return true }
 
 type fakeLocal struct{ state string }
 
-func (f *fakeLocal) StatusOfRef(context.Context, string, string, string) localsvc.RefStatus {
-	return localsvc.RefStatus{State: f.state}
+func (f *fakeLocal) StatusOfRef(context.Context, string, string, string) localcontract.RefStatus {
+	return localcontract.RefStatus{State: f.state}
 }
-func (f *fakeLocal) ControlRef(context.Context, string, string, string, string) (localsvc.RefStatus, error) {
-	return localsvc.RefStatus{State: f.state}, nil
+func (f *fakeLocal) EnsureListed(context.Context, localcontract.Registration) error { return nil }
+func (f *fakeLocal) Unlist(context.Context, localcontract.ServiceRef) error         { return nil }
+func (f *fakeLocal) ControlRef(context.Context, string, string, string, string) (localcontract.RefStatus, error) {
+	return localcontract.RefStatus{State: f.state}, nil
 }
 
 func seed(t *testing.T, st *Store) (*FrpServer, *FrpClient) {
@@ -191,7 +187,7 @@ func TestLocalApplyReloadAndRollback(t *testing.T) {
 	if err := st.UpsertFrpClient(c); err != nil {
 		t.Fatal(err)
 	}
-	local := &fakeLocal{state: localsvc.StateRunning}
+	local := &fakeLocal{state: localcontract.StateRunning}
 	m := newTestModule(st, &fakeRunner{}, local, t.TempDir())
 	ctx := context.Background()
 
@@ -223,7 +219,7 @@ func TestLocalApplyReloadAndRollback(t *testing.T) {
 
 	// A stopped frpc only gets the file.
 	fail.Store(false)
-	local.state = localsvc.StateStopped
+	local.state = localcontract.StateStopped
 	before := reloads.Load()
 	if note, err := m.applyClient(ctx, c); err != nil || !strings.Contains(note, "未在运行") {
 		t.Fatalf("stopped apply: %q %v", note, err)
@@ -233,7 +229,7 @@ func TestLocalApplyReloadAndRollback(t *testing.T) {
 	}
 
 	// Status goes through the admin API when running.
-	local.state = localsvc.StateRunning
+	local.state = localcontract.StateRunning
 	state, proxies, err := m.localClientStatus(ctx, c)
 	if err != nil || state != stateRunning || len(proxies) != 1 || proxies[0].RemoteAddr != "1.2.3.4:6022" {
 		t.Fatalf("status: %s %+v %v", state, proxies, err)
@@ -495,7 +491,7 @@ func TestUpdateOrphanedServerToken(t *testing.T) {
 	if err := st.UpsertFrpServer(srv); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: localsvc.StateStopped}, t.TempDir())
+	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: localcontract.StateStopped}, t.TempDir())
 	r := chi.NewRouter()
 	m.Mount(r)
 
@@ -579,7 +575,7 @@ func TestCreateExternalServer(t *testing.T) {
 func TestClientSettingsFormGetPreviewAndSave(t *testing.T) {
 	st := openStore(t)
 	srv, c := seed(t, st)
-	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: localsvc.StateStopped}, t.TempDir())
+	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: localcontract.StateStopped}, t.TempDir())
 	r := chi.NewRouter()
 	m.Mount(r)
 

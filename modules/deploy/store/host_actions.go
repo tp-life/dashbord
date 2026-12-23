@@ -12,20 +12,13 @@ import (
 // entity of the "hosts" module.
 const HostActionsPrefsKey = "host_actions_prefs"
 
-// legacyEncPrefix marks values written by the pre-module flagship store ("enc:v1:" + ciphertext in
-// app_settings.value_enc). They are still read; new writes use the kernel sealed-setting format,
-// which older flagship builds also read (their fallback decrypts the bare ciphertext).
-const legacyEncPrefix = "enc:v1:"
-
 // GetHostActionsPrefs returns the saved preferences merged with defaults.
 func (s *Store) GetHostActionsPrefs() (model.HostActionsPrefs, error) {
+	// Values from the pre-module flagship store ("enc:v1:" + ciphertext) are rewritten into the
+	// kernel sealed-setting format by the host when the database opens.
 	plain, found, err := s.wb.GetSealedSetting(HostActionsPrefsKey)
 	if err != nil {
-		var ok bool
-		if plain, ok = s.legacyHostActionsPrefs(); !ok {
-			return model.DefaultHostActionsPrefs(), err
-		}
-		found = true
+		return model.DefaultHostActionsPrefs(), err
 	}
 	if !found || strings.TrimSpace(plain) == "" {
 		return model.DefaultHostActionsPrefs(), nil
@@ -33,23 +26,6 @@ func (s *Store) GetHostActionsPrefs() (model.HostActionsPrefs, error) {
 	var parsed model.HostActionsPrefs
 	_ = json.Unmarshal([]byte(plain), &parsed)
 	return model.NormalizeHostActionsPrefs(parsed), nil
-}
-
-// legacyHostActionsPrefs decrypts an "enc:v1:" value from a flagship database (value_enc column).
-func (s *Store) legacyHostActionsPrefs() (string, bool) {
-	var enc string
-	if err := s.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key=?`, HostActionsPrefsKey).Scan(&enc); err != nil {
-		return "", false
-	}
-	enc = strings.TrimSpace(enc)
-	if !strings.HasPrefix(enc, legacyEncPrefix) || s.cipher == nil {
-		return "", false
-	}
-	plain, err := s.cipher.Decrypt(strings.TrimPrefix(enc, legacyEncPrefix))
-	if err != nil {
-		return "", false
-	}
-	return plain, true
 }
 
 // SaveHostActionsPrefs validates and persists the preferences and records the change for sync.

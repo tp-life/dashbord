@@ -268,7 +268,7 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: dir}),
 		practice.NewWithStore(st.PracticeStore(), dir),
 		connector.NewManager(st, bus, proxyd.New()),
-		frpmod.NewWithStore(st.FrpStore(), runner, localMod, recs, dir),
+		frpmod.NewWithStore(st.FrpStore(), runner, nil, recs, dir),
 		autostart.New(runner, dir),
 		rss.NewWithStore(st.RSSStore()),
 		plugins.New(st.Plugins(), filepath.Join(dir, "plugins")),

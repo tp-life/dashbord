@@ -198,8 +198,8 @@ func main() {
 	codelabMod := codelab.NewWithStore(st.CodelabStore(), cfg.DataDir)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
 	githubMod := githubmod.NewWithStore(st.GitHubStore())
-	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, deployRecs, cfg.DataDir)
-	frpMod.LocalRecords = st.LocalServicesStore()
+	// frp runs and lists its local frpc unit through 本机服务's capabilities (localsvc.*).
+	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, nil, deployRecs, cfg.DataDir)
 	marketMod := market.NewWithStore(st.MarketStore(), nil)
 	projectsMod := projects.NewWithStore(st.ProjectsStore())
 	bus.Tap(func(ev events.Event) {

@@ -84,7 +84,7 @@ func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 		devtools.NewWithStore(st.DevtoolsStore()), githubmod.NewWithStore(st.GitHubStore()),
 		collectmod.NewWithStore(st.CollectStore(), dir), assetsmod.NewWithStore(st.AssetsStore(), dir),
 		booksmod.NewWithStore(st.BooksStore(), dir),
-		frpmod.NewWithStore(st.FrpStore(), runner, localMod, st.DeployRecords(), dir),
+		frpmod.NewWithStore(st.FrpStore(), runner, nil, st.DeployRecords(), dir),
 	}
 	capBroker := wbbroker.New(featReg.Enabled, func() bool { return true })
 	srv := apphost.New(st, append([]module.Module{featReg, capBroker}, builtins...)...)

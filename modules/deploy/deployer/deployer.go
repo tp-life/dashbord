@@ -34,7 +34,6 @@ import (
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 	"dashbord/modules/hostkit/svcmgr"
-	projects "dashbord/modules/projects"
 )
 
 type Engine struct {
@@ -190,14 +189,14 @@ type BuildOptions struct {
 // BuildAndArchive executes the project's local build command (unless skipped or empty), collects files according to
 // ArtifactMappings (supporting cross-folder paths & ignore rules), builds a versioned .tar.gz with
 // .manifest.json inside ~/.dashbord/artifacts/<project_id>/, and registers it in SQLite.
-func (e *Engine) BuildAndArchive(ctx context.Context, project *projects.Project, targetArch, notes string, onLog func(stage, msg string)) (*model.Artifact, error) {
+func (e *Engine) BuildAndArchive(ctx context.Context, project *model.Project, targetArch, notes string, onLog func(stage, msg string)) (*model.Artifact, error) {
 	return e.BuildAndArchiveWithOptions(ctx, project, BuildOptions{
 		TargetArch: targetArch,
 		Notes:      notes,
 	}, onLog)
 }
 
-func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *projects.Project, opts BuildOptions, onLog func(stage, msg string)) (*model.Artifact, error) {
+func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.Project, opts BuildOptions, onLog func(stage, msg string)) (*model.Artifact, error) {
 	logf := func(stage, format string, args ...any) {
 		if onLog != nil {
 			onLog(stage, fmt.Sprintf(format, args...))
@@ -434,7 +433,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *projec
 }
 
 // SaveUploadedArtifact normalizes a user-uploaded file (.tar.gz / .zip / single binary) into the local artifact repo.
-func (e *Engine) SaveUploadedArtifact(project *projects.Project, filename string, r io.Reader, arch, notes string) (*model.Artifact, error) {
+func (e *Engine) SaveUploadedArtifact(project *model.Project, filename string, r io.Reader, arch, notes string) (*model.Artifact, error) {
 	tmpDir, err := os.MkdirTemp("", "dashbord-upload-*")
 	if err != nil {
 		return nil, err
@@ -831,7 +830,7 @@ func parsePrevRelease(out, releasesDir, newRelease string) string {
 }
 
 // autoRollback points `current` back at prevRelease and restarts the process after a failed health check.
-func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *projects.Project, dep *model.Deployment, prevRelease string, emit func(stage, format string, args ...any)) error {
+func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *model.Project, dep *model.Deployment, prevRelease string, emit func(stage, format string, args ...any)) error {
 	emit("rollback", "新版本健康检查未通过，正在自动回滚到上一个版本 %s...", prevRelease)
 	depDir := dep.EffectiveRemoteDir()
 	targetDir := path.Join(depDir, "releases", prevRelease)
@@ -1001,7 +1000,7 @@ func (e *Engine) transferAndExtract(
 	ctx context.Context,
 	client sshkit.Target,
 	dep *model.Deployment,
-	proj *projects.Project,
+	proj *model.Project,
 	artifact *model.Artifact,
 	version string,
 	incremental bool,
@@ -1195,7 +1194,7 @@ func copyFileLocal(src, dst string) error {
 	return closeErr
 }
 
-func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *projects.Project, dep *model.Deployment, relVersion string, hasReleaseDir bool, syncOpts SharedSyncOptions, emit func(stage, format string, args ...any)) error {
+func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *model.Project, dep *model.Deployment, relVersion string, hasReleaseDir bool, syncOpts SharedSyncOptions, emit func(stage, format string, args ...any)) error {
 	depDir := dep.EffectiveRemoteDir()
 	// Merge service-level default env vars with per-instance overrides
 	mergedEnv := model.MergeEnvVars(proj.DefaultEnvVars, dep.EnvVars)
@@ -1309,7 +1308,7 @@ func BuildDockerRunCmd(dep *model.Deployment, imageRef string) string {
 	return strings.Join(parts, " ")
 }
 
-func (e *Engine) activateProcess(ctx context.Context, client sshkit.Target, proj *projects.Project, dep *model.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
+func (e *Engine) activateProcess(ctx context.Context, client sshkit.Target, proj *model.Project, dep *model.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
 	switch dep.ProcessMode {
 	case "process":
 		ctrl := e.processCtrl()

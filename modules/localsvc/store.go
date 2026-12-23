@@ -14,6 +14,7 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 
 	"dashbord/modules/hostkit/sealjson"
+	"dashbord/modules/localsvc/contract"
 )
 
 // ErrNotFound is returned when a requested local service does not exist.
@@ -34,10 +35,10 @@ func NewStore(wb *wbstore.Store) *Store { return &Store{wb: wb, db: wb.DB(), cip
 
 // Local service kinds managed by the "local" module.
 const (
-	LocalKindSystemd = "systemd"
-	LocalKindLaunchd = "launchd"
-	LocalKindBrew    = "brew"
-	LocalKindDocker  = "docker"
+	LocalKindSystemd = contract.KindSystemd
+	LocalKindLaunchd = contract.KindLaunchd
+	LocalKindBrew    = contract.KindBrew
+	LocalKindDocker  = contract.KindDocker
 	LocalKindProcess = "process" // spawned & supervised by dashbord
 	LocalKindAttach  = "attach"  // bound to an already running process by match rules
 )
