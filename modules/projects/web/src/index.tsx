@@ -1,8 +1,6 @@
 import { projectsMeta } from './meta'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 
-export { configureProjectsIntegrations, getProjectsIntegrations } from './integrations'
-export type { ProjectsHostIntegrations, LocalSettings } from './integrations'
 export { ProjectsModule } from './ProjectsModule'
 export { ProjectsSettingsPane } from './SettingsPane'
 export { DevOverviewSection } from './DevOverviewSection'

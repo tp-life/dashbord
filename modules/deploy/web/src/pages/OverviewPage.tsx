@@ -4,7 +4,8 @@ import { useShell } from '../runtime'
 import { openDeployHost, useLive } from '../runtime'
 import { AlertsBar } from '../runtime'
 import { useModuleLabel } from '../runtime'
-import { DevOverviewSection } from '@workbench-modules/projects/DevOverviewSection'
+import { SlotPanels } from '@workbench/shell'
+import type { ProjectsOverviewPayload } from '@workbench-modules/projects/contract'
 import {
   Activity,
   AlertTriangle,
@@ -63,6 +64,7 @@ export function OverviewPage({
   onOpenProjects,
   onOpenPage,
 }: Props) {
+  const overviewPayload: ProjectsOverviewPayload = { openProject: onOpenProject, openProjects: onOpenProjects }
   const { authStatus, refreshAuth } = useShell()
   const { summary } = useLive() as { summary: ModuleSummaries | null }
   const label = useModuleLabel()
@@ -265,7 +267,8 @@ export function OverviewPage({
 
       <AlertsBar summaries={summaries} label={label} />
 
-      <DevOverviewSection onOpenProject={onOpenProject} onOpenProjects={onOpenProjects} />
+      {/* Sections other modules add to 概览 (projects.overview.sections: 项目's 开发概览). */}
+      <SlotPanels<ProjectsOverviewPayload> slot="projects.overview.sections" payload={overviewPayload} />
 
       <h2 className="pt-2 text-[15px] font-semibold text-ink">机器与实例</h2>
 

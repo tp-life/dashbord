@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, ArchiveRestore, ArrowLeft, CheckSquare, Cloud, Download, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutList, Loader2, Pin, Plus, RefreshCw, Square, Zap } from 'lucide-react'
-import { deployTabKey, localTabKey, readHash, writeHash } from './runtime'
+import { readHash, writeHash } from './runtime'
 import { ShellLayout, SidebarNav, type NavItem } from './runtime'
 import { useRegisterCommands, useShell, type CommandItem } from './runtime'
 import { openRefEvent, openTaskEvent, useLiveEvent, type LiveTask } from './runtime'
@@ -9,15 +9,9 @@ import { Dialog } from './runtime'
 import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from './runtime'
 import { isDirty, isLocalNonGit, isRemoteRef, projectsApi, relTime, remoteApi, type CloneTask, type HubProject } from './api'
 import { CloneProgressView } from './CloneProgressView'
-import {
-  LOCAL_KEYS,
-  ServiceEditorModal,
-  ServiceTypeBadge,
-  useDeployController,
-  useLocalController,
-  type DeployTab,
-  type LocalTab,
-} from './integrations'
+import { createService, ServiceTypeBadge } from './hostLinks'
+import { useNavSections } from './navSections'
+import type { ProjectRecord, ProjectsNavSection } from './contract'
 import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDetail'
 import { useModuleLabel } from './runtime'
 import { ProjectAvatar, projectTone, TONE_STRIPE } from './visual'
@@ -29,13 +23,13 @@ const ImportDialog = lazy(() => import('./ImportDialog').then((m) => ({ default:
 const ALL = 'all'
 const TASKS = 'tasks'
 
-/** URL tabs of the deploy pages hosted by this module → deploy page ids. */
-const DEPLOY_KEYS: Record<string, DeployTab> = {
-  deployments: 'deployments',
-  overview: 'overview',
-  hosts: 'hosts',
-  init: 'init',
-  cloudflare: 'cloudflare',
+/** The nav section owning a page key (部署's 概览 / 机器…, 本机…), if any. */
+function ownerOf(sections: ProjectsNavSection[], key: string): { section: ProjectsNavSection; nav: string; label: string } | null {
+  for (const section of sections) {
+    const o = section.owns(key)
+    if (o) return { section, ...o }
+  }
+  return null
 }
 
 const RECENT_KEY = 'dashbord.projects.recent'
@@ -102,11 +96,12 @@ export function ProjectsModule({ active }: { active: boolean }) {
     else setBack({ sel: h.sel, tab: detailTab.current })
   }, [])
 
+  const sectionsRef = useRef<ProjectsNavSection[]>([])
   const select = useCallback((id: string) => {
     setFocus(null)
     setSelState(id)
     writeHash('projects', id)
-    if (id !== ALL && id !== TASKS && id !== 'services' && !DEPLOY_KEYS[id] && !LOCAL_KEYS[id]) {
+    if (id !== ALL && id !== TASKS && id !== 'services' && !ownerOf(sectionsRef.current, id)) {
       setRecent((cur) => {
         const next = [id, ...cur.filter((x) => x !== id)].slice(0, 20)
         try {
@@ -118,49 +113,44 @@ export function ProjectsModule({ active }: { active: boolean }) {
       })
     }
   }, [])
-  const deploy = useDeployController(
-    useCallback(
-      (t: DeployTab) => {
-        if (here.current.module !== 'projects' || entry.current.from || here.current.sel !== deployTabKey(t)) remember()
-        setModule('projects')
-        select(deployTabKey(t))
-      },
-      [setModule, select, remember],
-    ),
-    useCallback(
-      (id: string, ref: string) => {
-        remember()
-        setModule('projects')
-        select(id || ALL)
-        if (!id) return
-        setFocus({ projectId: id, ref, seq: ++focusSeq.current })
-      },
-      [setModule, select, remember],
-    ),
+  // 部署 and 本机服务 contribute their pages as sidebar sections (projects.nav.sections).
+  const navigate = useCallback(
+    (key: string, opts?: { jump?: boolean }) => {
+      const h = here.current
+      if (h.module !== 'projects' || entry.current.from || (opts?.jump !== false && h.sel !== key)) remember()
+      setModule('projects')
+      select(key)
+    },
+    [setModule, select, remember],
   )
-  const local = useLocalController({
-    // 本机 pages and project pages (本机运行 card) show local services.
-    visible: active && (!!LOCAL_KEYS[sel] || !!list?.some((p) => p.id === sel)),
-    navigate: useCallback(
-      (t: LocalTab) => {
-        // Switching between 本机's own tabs is not a jump.
-        if (here.current.module !== 'projects' || entry.current.from) remember()
-        setModule('projects')
-        select(localTabKey(t))
-      },
-      [setModule, select, remember],
-    ),
-    projectName: useCallback((id: string) => list?.find((p) => p.id === id)?.name, [list]),
-    openProject: useCallback(
-      (id: string) => {
-        if (here.current.module !== 'projects' || here.current.sel !== id) remember()
-        setModule('projects')
-        select(id)
-      },
-      [setModule, select, remember],
-    ),
-  })
-  const [creating, setCreating] = useState(false)
+  const openProject = useCallback(
+    (id: string, ref?: string) => {
+      if (here.current.module !== 'projects' || here.current.sel !== (id || ALL)) remember()
+      setModule('projects')
+      select(id || ALL)
+      if (id && ref) setFocus({ projectId: id, ref, seq: ++focusSeq.current })
+    },
+    [setModule, select, remember],
+  )
+  const navPayload = useMemo(
+    () => ({
+      active,
+      selected: sel,
+      projectSelected: !!list?.some((p) => p.id === sel),
+      projects: (list || []) as unknown as ProjectRecord[],
+      navigate,
+      openProject,
+    }),
+    [active, sel, list, navigate, openProject],
+  )
+  const { host: sectionHost, sections } = useNavSections(navPayload)
+  sectionsRef.current = sections
+  const refreshSections = useCallback(() => sectionsRef.current.forEach((x) => x.refresh?.()), [])
+  const projectStats = useMemo(() => {
+    const m: InstanceStats = new Map()
+    for (const x of sections) x.projectStats?.forEach((v, k) => m.set(k, v))
+    return m
+  }, [sections])
 
   const load = useCallback(async () => {
     try {
@@ -267,8 +257,10 @@ export function ProjectsModule({ active }: { active: boolean }) {
     return Array.from(s).sort((a, b) => a.localeCompare(b))
   }, [list])
   const nav = useMemo<NavItem[]>(() => {
-    // 概览 (deploy "overview": alerts of both modules, machines and instances) comes first.
-    const items: NavItem[] = deploy.navItems.filter((it) => it.id === 'overview').map((it) => ({ ...it, id: deployTabKey(it.id) }))
+    const toNav = (it: ProjectsNavSection['items'][number]): NavItem => ({ id: it.id, label: it.label, icon: it.icon as NavItem['icon'], section: it.section, badge: it.badge, alert: it.alert, pulse: it.pulse, dot: it.dot })
+    const contributed = sections.flatMap((x) => x.items)
+    // 概览 (部署's alerts of both modules, machines and instances) comes first.
+    const items: NavItem[] = contributed.filter((it) => it.place === 'lead').map(toNav)
     items.push({ id: ALL, label: '全部项目', icon: LayoutList })
     items.push({ id: TASKS, label: '全部任务', icon: CheckSquare })
     const toProjectNav = (p: HubProject, section: string): NavItem => {
@@ -310,14 +302,18 @@ export function ProjectsModule({ active }: { active: boolean }) {
         icon: FolderGit2,
         section: '已归档',
       })
-    for (const it of deploy.navItems) {
-      if (it.id === 'overview') continue
-      items.push({ ...it, id: deployTabKey(it.id) })
-      // 本机 right after the remote machines.
-      if (it.id === 'hosts') items.push(local.navItem)
+    // The sections' other entries; one with `after` goes right after that entry (本机 after 机器).
+    const tail = contributed.filter((it) => it.place !== 'lead')
+    const placed = new Set<string>()
+    const push = (it: (typeof tail)[number]) => {
+      if (placed.has(it.id)) return
+      placed.add(it.id)
+      items.push(toNav(it))
+      for (const f of tail) if (f.after === it.id) push(f)
     }
+    for (const it of tail) if (!it.after || !tail.some((x) => x.id === it.after)) push(it)
     return items
-  }, [visible, list, sel, recent, deploy.navItems, local.navItem])
+  }, [visible, list, sel, recent, sections])
 
   const commands = useMemo<CommandItem[]>(
     () => [
@@ -342,7 +338,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
   )
   useRegisterCommands('projects', commands)
 
-  if (!active) return null
+  if (!active) return <>{sectionHost}</>
   const current = list?.find((p) => p.id === sel)
   // Plain navigation (sidebar, list) forgets the jump origin.
   const pick = (id: string) => {
@@ -369,27 +365,35 @@ export function ProjectsModule({ active }: { active: boolean }) {
     : (() => {
         const p = list?.find((x) => x.id === back.sel)
         if (p) return back.tab && back.tab !== 'overview' ? `${p.name} · ${DETAIL_TABS.find((t) => t.value === back.tab)?.label || ''}` : p.name
-        return LOCAL_KEYS[back.sel] ? '本机' : nav.find((n) => n.id === back.sel)?.label || '上一页'
+        return ownerOf(sections, back.sel)?.label || nav.find((n) => n.id === back.sel)?.label || '上一页'
       })()
-  const deployTab = DEPLOY_KEYS[sel]
-  const localTab = LOCAL_KEYS[sel]
-  const navActive = current || deployTab || sel === TASKS ? sel : localTab ? 'local' : ALL
+  const owner = current ? null : ownerOf(sections, sel)
+  const navActive = current || sel === TASKS ? sel : owner ? owner.nav : ALL
+  const sideActions = sections.flatMap((x) => x.actions || [])
+  const footerExtra = sections.map((x) => x.footer).filter(Boolean)
+  const localRuntime = current ? sections.map((x) => x.localRuntime?.(current as unknown as ProjectRecord)).find(Boolean) : undefined
+  const deploySection = sections.find((x) => x.deployTab)
 
   return (
     <>
       <ShellLayout
         actions={
-          <div className="grid grid-cols-2 gap-2">
+          <div className={`grid gap-2 ${sideActions.length ? 'grid-cols-2' : 'grid-cols-1'}`}>
             <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="添加本地目录/二进制文件（无需 Git）、扫描 Git 仓库或从远程平台导入">
               <FolderPlus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">导入项目</span>
             </button>
-            <button type="button" onClick={deploy.openQuickDeploy} className="ui-btn" title="一键部署本地二进制 / dist 目录 / Docker 到服务器">
-              <Zap className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">快速部署</span>
-            </button>
+            {sideActions.map((a) => {
+              const Icon = a.icon || Zap
+              return (
+                <button key={a.id} type="button" onClick={a.run} className="ui-btn" title={a.title}>
+                  <Icon className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{a.label}</span>
+                </button>
+              )
+            })}
           </div>
         }
         nav={<SidebarNav items={nav} active={navActive} onSelect={pick} />}
-        footer={<ProjectsFooterSettings extra={deploy.footerExtra} refreshing={refreshing} onRefreshAll={() => void refreshAll()} onOpenOverview={() => pick('overview')} />}
+        footer={<ProjectsFooterSettings extra={footerExtra.length ? <>{footerExtra}</> : undefined} refreshing={refreshing} onRefreshAll={() => void refreshAll()} onOpenOverview={() => pick('overview')} />}
       >
         <div className="ui-vivid">
         {back && (
@@ -397,10 +401,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
             <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}
           </button>
         )}
-        {deployTab ? (
-          deploy.page(deployTab)
-        ) : localTab ? (
-          local.page(localTab)
+        {owner ? (
+          owner.section.page(sel)
         ) : list === null ? (
           <div className="flex items-center gap-2 text-[13px] text-muted">
             <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
@@ -425,41 +427,38 @@ export function ProjectsModule({ active }: { active: boolean }) {
             onChanged={upsert}
             onRemoved={(id) => {
               setList((l) => (l || []).filter((p) => p.id !== id))
-              deploy.refresh()
+              refreshSections()
               select(ALL)
             }}
-            local={
-              current.local_dir || local.services.some((x) => x.project_id === current.id)
-                ? {
-                    services: local.services.filter((x) => x.project_id === current.id),
-                    loaded: local.loaded,
-                    actions: local.actions,
-                    openRun: (script) => local.openProjectRun(current, script),
-                  }
-                : undefined
-            }
+            local={localRuntime}
             renderDeploy={(f, extras) =>
-              deploy.renderProjectDeploy(
-                current,
-                () => {
+              deploySection?.deployTab?.({
+                project: current as unknown as ProjectRecord,
+                onChanged: () => {
                   load()
-                  deploy.refresh()
+                  refreshSections()
                 },
-                f?.ref,
-                f?.seq,
-                extras,
-              )
+                focusRef: f?.ref,
+                focusSeq: f?.seq,
+                ...extras,
+              }) ?? null
             }
           />
         ) : (
           <AllProjects
             key={sel}
             list={list}
-            stats={deploy.instanceStats}
+            stats={projectStats}
             initialFilter={sel === 'services' ? 'deploy' : 'all'}
             onOpen={pick}
             onImport={() => setImporting(true)}
-            onCreateService={() => setCreating(true)}
+            onCreateService={() =>
+              void createService().then((id) => {
+                if (!id) return
+                refreshSections()
+                load().then(() => select(id))
+              })
+            }
             onRefresh={refreshAll}
             onReload={load}
             refreshing={refreshing}
@@ -471,13 +470,13 @@ export function ProjectsModule({ active }: { active: boolean }) {
               onClose={() => setImporting(false)}
               onImported={(ps) => {
                 ps.forEach(upsert)
-                deploy.refresh()
+                refreshSections()
                 if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
                 if (ps.length === 1) select(ps[0].id)
               }}
               onOpenProject={(id) => {
                 setImporting(false)
-                deploy.refresh()
+                refreshSections()
                 load().then(() => select(id))
               }}
             />
@@ -510,20 +509,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         )}
         </div>
       </ShellLayout>
-      {deploy.overlays}
-      {local.overlays}
-      {creating && (
-        <ServiceEditorModal
-          mode="create"
-          onClose={() => setCreating(false)}
-          onSaved={(p) => {
-            setCreating(false)
-            deploy.refresh()
-            load().then(() => select(p.id))
-          }}
-          onNotify={notify}
-        />
-      )}
+      {sectionHost}
     </>
   )
 }

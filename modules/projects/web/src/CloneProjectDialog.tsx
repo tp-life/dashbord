@@ -3,7 +3,7 @@ import { chooseDirectory } from './runtime'
 import { FolderOpen, GitBranch, Loader2 } from 'lucide-react'
 import { Dialog, Field, Switch } from './runtime'
 import { Notice } from './runtime'
-import { FolderPickerModal } from './integrations'
+import { FolderPickerModal } from './hostLinks'
 import {
   parseGitUrlMeta,
   projectsApi,

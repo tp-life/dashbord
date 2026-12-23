@@ -11,7 +11,7 @@ import { EventDialog } from './EventDialog'
 import { PromoteTodoDialog, TodoDialog } from './TodoDialog'
 
 /*
- * 日程's panels in a project's page (projects.overview.sections / projects.plan.sections, Phase 3C):
+ * 日程's panels in a project's page (projects.detail.cards / projects.plan.sections, Phase 3C):
  * the project's upcoming items and the personal todos linked to it. Moved here from projects, which
  * no longer imports schedule.
  */

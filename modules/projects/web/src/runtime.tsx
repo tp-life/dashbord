@@ -3,7 +3,8 @@ import { shellApi, type ShellApiInit } from '@workbench/shell'
 /*
  * The 项目 (projects) module's view of the shell (module contract v2,
  * docs/plans/shell-convergence.md C4): shell services come from @workbench/shell / @workbench/ui
- * under the names the module's code uses. 部署 / 本机服务 / 素材 / frp pieces live in ./integrations.
+ * under the names the module's code uses. 部署 / 本机服务 / 素材 contribute through projects' slots
+ * (setup.tsx, contract.ts).
  */
 
 export * from './hostTypes'
@@ -64,13 +65,3 @@ export const CAP = {
   localBuild: 'local.build',
   fileBrowser: 'local.file_browser',
 } as const
-
-/** The 项目 tab of a 部署 page ("#deploy/projects" → "services"; 部署 and 本机服务 are merged into 项目). */
-export function deployTabKey(tab: string): string {
-  return tab === 'projects' ? 'services' : tab || 'overview'
-}
-
-/** The 项目 tab of a 本机服务 page ("#local/services" → "local-services"). */
-export function localTabKey(tab: string): string {
-  return tab === 'services' || tab === 'settings' ? 'local-' + tab : 'local'
-}

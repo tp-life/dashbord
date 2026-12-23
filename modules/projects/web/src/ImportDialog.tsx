@@ -19,7 +19,7 @@ import type { ArtifactMapping, DockerConfig } from './runtime'
 import { Dialog, Field, Switch } from './runtime'
 import { useSettingsChanged, useShell } from './runtime'
 import { Notice, Pill, Segmented, Tag } from './runtime'
-import { FolderPickerModal } from './integrations'
+import { FolderPickerModal } from './hostLinks'
 import {
   BUILTIN_GITHUB_ACCOUNT_ID,
   parseGitUrlMeta,

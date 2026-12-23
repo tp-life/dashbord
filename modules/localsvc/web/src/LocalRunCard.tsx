@@ -1,16 +1,14 @@
 import { useState } from 'react'
 import { Cable, Hammer, Loader2, MonitorPlay, Play } from 'lucide-react'
-import { formatBytes } from '../../api'
-import { Switch, Card, lazyComponent } from '@workbench/ui'
-import { useFeatures } from '@workbench/shell'
+import { Card, formatBytes, Switch } from '@workbench/ui'
 import type { UIKitTone as Tone } from '@workbench/ui'
-import type { LocalActions } from '@workbench-modules/localsvc/LocalModule'
-import type { RunScript } from '@workbench-modules/localsvc/components/ProjectRunModal'
-import { ServiceRowActions } from '@workbench-modules/localsvc/pages/ServiceRowActions'
-import { formatCPU, formatDuration, StateBadge } from '@workbench-modules/localsvc/shared'
-import type { LocalSnapshot } from '@workbench-modules/localsvc/types'
-
-const QuickExposeModal = lazyComponent(() => import('@workbench-modules/frp/QuickExposeModal').then((m) => m.QuickExposeModal))
+import { useFeatures } from '@workbench/shell'
+import type { LocalActions } from './LocalModule'
+import type { RunScript } from './components/ProjectRunModal'
+import { ServiceRowActions } from './pages/ServiceRowActions'
+import { formatCPU, formatDuration, StateBadge } from './shared'
+import { QuickExposeModal } from './runtime'
+import type { LocalSnapshot } from './types'
 
 /** This project's services in 本机服务 and the way to add one (owned by the local controller). */
 export interface ProjectLocal {

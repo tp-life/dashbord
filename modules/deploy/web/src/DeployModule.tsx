@@ -7,7 +7,8 @@ import { useHostInfo } from './runtime'
 import { deployHostEvent, deployProjectEvent, openRefEvent, openTaskEvent, openLink, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from './runtime'
 import { isLocalHost, type CloudflareConfig, type Deployment, type DeployTask, type Host, type InitTask, type OverviewData, type Project } from './runtime'
 import { copyText } from './runtime'
-import { openApi } from '@workbench-modules/projects/api'
+import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
+import { getDeployContext } from './setup'
 import type { FrpInstallMode } from './components/FrpInstallModal'
 import type { ProjectBasics, ProjectDeployPanelExtras } from './components/ProjectDeployPanel'
 import { startPolling } from './runtime'
@@ -328,14 +329,18 @@ export function useDeployController(
   const openDeployTerminal = useCallback(
     (d: Deployment) => {
       if (isLocalHost(d.host_id)) {
-        openApi
-          .openers()
+        // 项目 opens the directory with its terminal opener (projects.open_local.v1).
+        type Open = ProjectsFrontendCapabilities['projects.open_local.v1']
+        const ctx = getDeployContext()
+        const opened: Promise<Open['res']> =
+          d.project_id && ctx
+            ? ctx.capabilities.call<Open['req'], Open['res']>('projects.open_local.v1', { project_id: d.project_id, kind: 'terminal', path: d.remote_dir })
+            : Promise.resolve({ opened: false })
+        opened
           .then((res) => {
-            const term = (res.openers || []).find((o) => o.kind === 'terminal')
-            if (term && d.project_id) {
-              return openApi.open(d.project_id, term.id, d.remote_dir).then(() => {
-                notify(`已用 ${term.name} 打开本机部署目录`)
-              })
+            if (res.opened) {
+              notify(`已用 ${res.opener_name || '终端'} 打开本机部署目录`)
+              return
             }
             if (d.local_service_id) {
               openLink({ module: 'local', tab: 'services', ref: d.local_service_id })

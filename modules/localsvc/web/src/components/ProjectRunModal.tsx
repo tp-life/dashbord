@@ -5,7 +5,19 @@ import { EnvVarsEditor } from '../runtime'
 import { Dialog, Field } from '../runtime'
 import { Notice } from '../runtime'
 import type { EnvVar } from '../runtime'
-import { scriptsApi, type RunTarget, type Script } from '@workbench-modules/projects/api'
+import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
+import { getLocalContext } from '../setup'
+
+type ListScripts = ProjectsFrontendCapabilities['projects.list_scripts.v1']
+type Script = ListScripts['res']['scripts'][number]
+type RunTarget = ListScripts['res']['run_targets'][number]
+
+/** The project's scripts and run targets, from 项目 (projects.list_scripts.v1). */
+function listScripts(projectId: string): Promise<ListScripts['res']> {
+  const ctx = getLocalContext()
+  if (!ctx) return Promise.reject(new Error('项目未开启'))
+  return ctx.capabilities.call<ListScripts['req'], ListScripts['res']>('projects.list_scripts.v1', { project_id: projectId })
+}
 import { localApi } from '../api'
 import type { LocalServiceSpec, LocalSnapshot } from '../types'
 
@@ -62,7 +74,7 @@ export function ProjectRunModal({
   const [boot, setBoot] = useState<AutostartStatus | null>(null)
 
   useEffect(() => {
-    scriptsApi.list(project.id).then(
+    listScripts(project.id).then(
       (r) => {
         setScripts(r.scripts)
         const ts = r.run_targets || []

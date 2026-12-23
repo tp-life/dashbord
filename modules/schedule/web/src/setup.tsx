@@ -218,7 +218,7 @@ export function setupSchedule(ctx: WorkbenchModuleContext): CleanupFn {
     ctx.slots.contributePanel<ProjectPanelPayload>({
       id: 'schedule.project-upcoming',
       contributorId: 'schedule',
-      target: 'projects.overview.sections',
+      target: 'projects.detail.cards',
       title: '近期安排',
       order: 10,
       render: ProjectUpcomingPanel,

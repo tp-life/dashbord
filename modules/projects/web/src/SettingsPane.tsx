@@ -3,7 +3,12 @@ import { api } from './runtime'
 import { emitSettingsChanged, moduleSettingsTab, useShell } from './runtime'
 import { SettingRow } from './runtime'
 import { Card } from './runtime'
-import type { LocalSettings } from './integrations'
+
+/** 本机服务's sampling settings (GET/PUT /api/local/settings). */
+interface LocalSettings {
+  sample_seconds: number
+  [key: string]: unknown
+}
 
 const REPO_OPTIONS = [0, 1, 5, 10, 30, 60]
 const INSPECT_OPTIONS = [0, 3, 5, 10, 30]

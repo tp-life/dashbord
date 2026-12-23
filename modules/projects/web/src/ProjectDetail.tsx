@@ -33,7 +33,7 @@ import { useShell } from './runtime'
 import { CAP, useCapability } from './runtime'
 import { openLink, useLiveEvent } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag, type Tone } from './runtime'
-import { FolderPickerModal, HostLink, LocalRunCard, ProjectAssetsCard, type ProjectDeployPanelExtras, type ProjectLocal } from './integrations'
+import { FolderPickerModal, HostLink } from './hostLinks'
 import { DiffList } from './DiffView'
 import { ChangesTab } from './ChangesTab'
 import { BranchesTab } from './BranchesTab'
@@ -52,7 +52,7 @@ import { ProjectAvatar, StatusBlock } from './visual'
 import { CloneProjectDialog } from './CloneProjectDialog'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
 import { SlotPanels } from '@workbench/shell'
-import type { ProjectPanelPayload } from './contract'
+import type { ProjectDeployTabArgs, ProjectLocalRuntime as ProjectLocal, ProjectPanelPayload } from './contract'
 import {
   isDirty,
   isRemoteRef,
@@ -111,7 +111,7 @@ export function ProjectDetail({
   onChanged: (p: HubProject) => void
   onRemoved: (id: string) => void
   /** The 部署 tab (rendered by the deploy controller, which owns its dialogs). */
-  renderDeploy: (focus?: PlanFocus | null, extras?: ProjectDeployPanelExtras) => ReactNode
+  renderDeploy: (focus: PlanFocus | null, extras: Pick<ProjectDeployTabArgs, 'isRemoteRef' | 'canCloneRemote' | 'onCloneForDeploy' | 'autoSetupSeq'>) => ReactNode
   /** Reports the open tab (so "back" can return to it). */
   onTab?: (t: DetailTab) => void
   /** 本机运行 (projects with a local directory). */
@@ -751,7 +751,7 @@ function Overview({
           <div className="space-y-5">
             <OverviewSections project={project} onOpen={onOpen} />
             <PinnedScriptsCard project={project} onOpenRun={onOpenScriptRun} />
-            {local && <LocalRunCard local={local} />}
+            {local?.card}
             <Card
               title="部署实例"
               accent={deployTone}
@@ -792,7 +792,7 @@ function Overview({
           </div>
         </div>
         <ProjectNoteCard project={project} onChanged={onChanged} />
-        <ProjectAssetsCard projectId={project.id} projectName={project.name} />
+        <DetailPanels project={project} onOpen={onOpen} />
         <ReadmeCard project={project} refreshKey={seq} />
       </div>
     )
@@ -909,7 +909,7 @@ function Overview({
           </div>
         </div>
         <ProjectNoteCard project={project} onChanged={onChanged} />
-        <ProjectAssetsCard projectId={project.id} projectName={project.name} />
+        <DetailPanels project={project} onOpen={onOpen} />
         <ReadmeCard project={project} refreshKey={seq} />
       </div>
     )
@@ -983,7 +983,7 @@ function Overview({
       <div className="space-y-5">
         <OverviewSections project={project} onOpen={onOpen} />
         <PinnedScriptsCard project={project} onOpenRun={onOpenScriptRun} />
-        {local && <LocalRunCard local={local} />}
+        {local?.card}
         <Card title="仓库" accent={workTone}>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
             <dt className="text-muted">远端</dt>
@@ -1066,7 +1066,7 @@ function Overview({
       </div>
     </div>
     <ProjectNoteCard project={project} onChanged={onChanged} />
-    <ProjectAssetsCard projectId={project.id} projectName={project.name} />
+    <DetailPanels project={project} onOpen={onOpen} />
     <ReadmeCard project={project} refreshKey={seq} />
     </div>
   )
@@ -1077,10 +1077,16 @@ function panelPayload(project: HubProject, onOpen: (t: DetailTab) => void): Proj
   return { projectId: project.id, projectName: project.name, kind: project.kind || '', noteId: project.note_id || '', openTab: (t) => onOpen(t as DetailTab) }
 }
 
-/** Cards other modules add to the overview grid (projects.overview.sections, e.g. 日程's 近期安排). */
+/** Cards other modules add to the overview column (projects.detail.cards: 日程's 近期安排…). */
 function OverviewSections({ project, onOpen }: { project: HubProject; onOpen: (t: DetailTab) => void }) {
   const payload = useMemo(() => panelPayload(project, onOpen), [project, onOpen])
-  return <SlotPanels slot="projects.overview.sections" payload={payload} />
+  return <SlotPanels slot="projects.detail.cards" payload={payload} />
+}
+
+/** Full-width panels other modules add below the overview (projects.detail.panels: 素材…). */
+function DetailPanels({ project, onOpen }: { project: HubProject; onOpen: (t: DetailTab) => void }) {
+  const payload = useMemo(() => panelPayload(project, onOpen), [project, onOpen])
+  return <SlotPanels slot="projects.detail.panels" payload={payload} />
 }
 
 // ---------------------------------------------------------------- commits

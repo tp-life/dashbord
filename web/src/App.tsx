@@ -26,6 +26,8 @@ import { setupSchedule } from '@workbench-modules/schedule/setup'
 import { setupProjects } from '@workbench-modules/projects/setup'
 import { setupCodelab } from '@workbench-modules/codelab/setup'
 import { setupGitHub } from '@workbench-modules/github/setup'
+import { setupDeploy } from '@workbench-modules/deploy/setup'
+import { setupLocal } from '@workbench-modules/localsvc/setup'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -34,7 +36,7 @@ import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import { TerminalHost } from './shell/terminalHost'
 import { useSettingsCommands } from './shell/settingsCommands'
 import { flagshipSettings } from './shell/settingsConfig'
-import { ProjectsCapabilityHost } from './integrations'
+import './integrations'
 
 /*
  * The panel is the kernel's WorkbenchShell (docs/plans/shell-convergence.md C5): this file only
@@ -81,6 +83,8 @@ const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   projects: setupProjects,
   codelab: setupCodelab,
   github: setupGitHub,
+  deploy: setupDeploy,
+  local: setupLocal,
 }
 const MODULES: WorkbenchModuleUI[] = [
   ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id] })),
@@ -153,7 +157,7 @@ export const flagshipApp = createWorkbenchHost({
   moduleFeature: { books: 'rss' },
   extensions: true,
   providers: [ViewLaterProvider, WorkbenchScheduleHost],
-  overlays: [ProjectsCapabilityHost, DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
+  overlays: [DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
   cornerDock: [TerminalHost, AudioFloatingDock, ListenDock],
   floating: [VideoFloatingDock],
   settings: flagshipSettings,

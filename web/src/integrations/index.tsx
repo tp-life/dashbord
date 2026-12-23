@@ -17,15 +17,13 @@ import { openArticle, rssApi, videoApi } from '@workbench-modules/rss/api'
 import { GenerateCardsModal } from '@workbench-modules/practice/GenerateCardsModal'
 import { useViewLater } from '../shell/later'
 import { EXTENSION_SCOPES, extensionScopeLabel } from '../ui/apiTokens'
-import './projects'
 
 /*
  * The flagship's cross-module wiring (docs/plans/shell-convergence.md §4.3): each module reaches
  * the modules it works with only through its configureXxxIntegrations seam, and this distribution
  * decides which modules are installed together. Shell services are not wired here: modules take
- * them from @workbench/shell directly. Notes' embedded blocks come from the modules themselves
- * (notes.content.block / notes.editor.slash slots); the projects controllers and capability host
- * live in ./projects.
+ * them from @workbench/shell directly. Notes' embedded blocks, 项目's 部署 / 本机 sections and the
+ * capabilities between modules come from the modules' own setup (slots, ctx.capabilities).
  *
  * Heavy pieces load with the page that uses them (load*Integrations below, lazyComponent), not
  * with the entry chunk.
@@ -118,4 +116,3 @@ configureFrpIntegrations({ openDeployHost: openDeployHost as any })
 const QuickExposeModal = lazyComponent(() => import('@workbench-modules/frp/QuickExposeModal').then((m) => m.QuickExposeModal))
 configureLocalIntegrations({ QuickExposeModal })
 
-export { ProjectsCapabilityHost } from './projects/ProjectsCapabilityHost'

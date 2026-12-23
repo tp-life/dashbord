@@ -10,7 +10,7 @@
 //
 //   node scripts/e2e-registry.mjs [--bin bin/dashbord] [--chrome google-chrome-stable]
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { sleep, startChrome, startDashbord } from './lib/e2e-harness.mjs'
@@ -215,6 +215,11 @@ async function main() {
       const evId = /data-event="([^"]+)"/.exec(content)?.[1]
       const ev = evId ? (await A.api('GET', `/api/schedule/events/${evId}`)).json : null
       check('the event is created in 日程, linked to the note', ev?.title === '契约评审' && ev?.note_id === enote.id, ev)
+      // The chip's 编辑日程 opens 日程's own editor (schedule.open_event_editor.v1, a ctx.ui modal).
+      await b.eval(`document.querySelector('button.note-event')?.click()`)
+      await b.until(`[...document.querySelectorAll('button')].some(e=>e.textContent.includes('编辑日程'))`, 5000)
+      await b.eval(clickText('编辑日程'))
+      check('编辑日程 opens 日程\'s event editor', (await b.until(`[...document.querySelectorAll('textarea, input')].some(i=>i.value==='契约评审')`, 8000)) === true)
       await b.close()
 
       const imp = (await A.api('POST', '/api/projects-hub/remote/import', {
@@ -229,7 +234,7 @@ async function main() {
         await p.close()
         return ok === true
       }
-      check('日程 adds 近期安排 to the project overview (projects.overview.sections)', await panelShown())
+      check('日程 adds 近期安排 to the project overview (projects.detail.cards)', await panelShown())
       const todo = (await A.api('POST', '/api/schedule/todos', { title: 'e2e 关联待办', project_id: proj.id })).json
       check('a personal todo linked to the project', !!todo?.id, todo)
       {
@@ -243,6 +248,59 @@ async function main() {
       await A.api('PUT', '/api/features/schedule', { enabled: false })
       check('with 日程 off the panel is gone', !(await panelShown()))
       await A.api('PUT', '/api/features/schedule', { enabled: true })
+    }
+
+    // ---------------------------------------------------------------- 项目 sections: 部署 / 本机服务 / 素材 (Phase 3D)
+    {
+      const texts = `[...document.querySelectorAll('nav button, aside button')].map(b=>b.textContent.trim())`
+      const p = await chrome.tab(`${A.base}/#projects`, { wait: 4500 })
+      await p.until(`${texts}.some(t=>t.startsWith('本机'))`, 8000)
+      const nav = (await p.eval(texts)) || []
+      const at = (label) => nav.findIndex((t) => t.startsWith(label))
+      check('部署 adds its pages to the projects sidebar (projects.nav.sections)', at('概览') >= 0 && at('概览') < at('全部项目') && at('机器') > at('全部项目') && at('部署实例') >= 0, nav)
+      check('本机服务 adds 本机 right after 机器', at('本机') === at('机器') + 1, nav)
+      check('the 快速部署 action is contributed', nav.includes('快速部署'), nav)
+      await p.eval(`location.hash='#projects/local-services'`)
+      check('the 本机 · 服务列表 page renders', (await p.until(`document.body.innerText.includes('服务列表')`, 8000)) === true)
+      await p.close()
+
+      const dir = join(work, 'e2e-local-app')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'e2e-local-app', scripts: { dev: 'node server.js' } }))
+      writeFileSync(join(dir, 'server.js'), '')
+      const imp = (await A.api('POST', '/api/projects-hub/import-local', { path: dir, name: 'e2e-local-app' })).json
+      const lp = imp?.project
+      check('a local project for the detail checks', !!lp?.id, imp)
+      const due = new Date(Date.now() + 3 * 86400_000).toISOString()
+      await A.api('POST', `/api/projects-hub/${lp.id}/milestones`, { title: 'e2e 里程碑', description: '', done: false, remind_minutes: -1, due_at: due })
+      {
+        const o = await chrome.tab(`${A.base}/#projects/overview`, { wait: 4500 })
+        check('the 概览 page renders with projects\' 研发态速览 section (projects.overview.sections)', (await o.until(`document.body.innerText.includes('研发态速览') && document.body.innerText.includes('e2e 里程碑')`, 8000)) === true)
+        await o.close()
+      }
+      const d = await chrome.tab(`${A.base}/#projects/${lp.id}`, { wait: 4500 })
+      check('部署 renders the project\'s 部署 tab', (await d.until(`document.body.innerText.includes('部署配置')`, 8000)) === true)
+      // The project's own 概览 tab (not the sidebar's 概览 page).
+      await d.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='概览' && !e.closest('nav,aside'))?.click()`)
+      check('本机服务 adds the 本机运行 card', (await d.until(`[...document.querySelectorAll('h2,h3,div')].some(e=>e.textContent.trim()==='本机运行')`, 8000)) === true)
+      check('素材 adds its panel (projects.detail.panels)', (await d.until(`document.body.innerText.includes('关联素材包')`, 8000)) === true)
+      // The run dialog lists the project's scripts through projects.list_scripts.v1.
+      await d.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='本机运行' && !e.closest('nav,aside'))?.click()`)
+      const scripts = await d.until(`[...document.querySelectorAll('option')].some(o=>o.textContent.includes('dev'))`, 8000)
+      check('本机服务 lists the project scripts via projects.list_scripts.v1', scripts === true, await d.eval(`[...document.querySelectorAll('option')].map(o=>o.textContent)`))
+      await d.close()
+
+      // 日程 edits a project task in 项目's own editor (projects.open_task_editor.v1, from projects' setup).
+      const t = await chrome.tab(`${A.base}/#schedule/todos`, { wait: 4500 })
+      // Created with the page open: 日程 picks it up from the live event.
+      const task = (await A.api('POST', `/api/projects-hub/${lp.id}/tasks`, { title: 'e2e 项目任务', description: '', status: 'todo', priority: 0, milestone_id: '', due_at: new Date().toISOString(), all_day: true, remind_minutes: -1 })).json
+      check('a project task for the editor check', !!task?.id, task)
+      await sleep(1500)
+      await t.eval(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='今天' && !b.closest('nav'))?.click()`)
+      await t.until(`[...document.querySelectorAll('[role=button]')].some(e=>e.textContent.includes('e2e 项目任务'))`, 8000)
+      await t.eval(`[...document.querySelectorAll('[role=button]')].find(e=>e.textContent.includes('e2e 项目任务'))?.click()`)
+      check('日程 opens 项目\'s task editor (projects.open_task_editor.v1, with 里程碑)', (await t.until(`document.body.innerText.includes('里程碑') && [...document.querySelectorAll('input')].some(i=>i.value==='e2e 项目任务')`, 8000)) === true)
+      await t.close()
     }
 
     check('no console errors or uncaught exceptions', chrome.errors.length === 0, chrome.errors)

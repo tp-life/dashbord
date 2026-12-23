@@ -1,10 +1,6 @@
 {
-  "_comment": "Pre-existing module boundary crossings (docs/plans/service-registry-architecture.md §0). Shrink-only: remove entries as Phases 1-3 clear them; never add.",
+  "_comment": "Pre-existing module boundary crossings (docs/plans/service-registry-architecture.md §0). All sections cleared and locked at zero (Phase 2D: Go imports, tables; Phase 3D: frontend imports).",
   "go_imports": [],
   "tables": [],
-  "web_imports": [
-    "modules/deploy/web/src/DeployModule.tsx -> @workbench-modules/projects/api",
-    "modules/deploy/web/src/pages/OverviewPage.tsx -> @workbench-modules/projects/DevOverviewSection",
-    "modules/localsvc/web/src/components/ProjectRunModal.tsx -> @workbench-modules/projects/api"
-  ]
+  "web_imports": []
 }

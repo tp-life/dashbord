@@ -1,6 +1,7 @@
 import { Images } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
+import type { ProjectPanelPayload } from '@workbench-modules/projects/contract'
 import type { AssetsFrontendCapabilities, AssetSourceInfo } from './contract'
 
 /** The API client loads with the first action (it is not part of the startup chunk). */
@@ -8,6 +9,7 @@ const api = () => import('./api')
 
 // Loaded when a note first opens the picker, not with the entry chunk.
 const AssetPickerModal = lazyComponent(() => import('./AssetPickerModal').then((m) => m.AssetPickerModal))
+const ProjectAssetsCard = lazyComponent(() => import('./ProjectAssetsCard').then((m) => m.ProjectAssetsCard))
 
 type ListSources = AssetsFrontendCapabilities['assets.list_sources.v1']
 
@@ -15,10 +17,19 @@ const mdText = (s: string) => s.replace(/[[\]\\]/g, (c) => '\\' + c)
 
 /**
  * 素材's frontend registration: inserts assets into notes from the slash menu (notes.editor.slash) and
- * lists the asset sources for other modules (assets.list_sources.v1, e.g. notes' image store setting).
+ * lists the asset sources for other modules (assets.list_sources.v1, e.g. notes' image store setting);
+ * a project's linked asset collections show on its overview (projects.detail.panels).
  */
 export function setupAssets(ctx: WorkbenchModuleContext): CleanupFn {
   const cleanups: CleanupFn[] = [
+    ctx.slots.contributePanel<ProjectPanelPayload>({
+      id: 'assets.project-assets',
+      contributorId: 'assets',
+      target: 'projects.detail.panels',
+      title: '素材',
+      order: 20,
+      render: ({ payload }) => <ProjectAssetsCard projectId={payload.projectId} projectName={payload.projectName} />,
+    }),
     ctx.capabilities.provide<ListSources['req'], ListSources['res']>('assets.list_sources.v1', async () =>
       (await (await api()).assetsApi.listSources()).map(
         (s): AssetSourceInfo => ({
