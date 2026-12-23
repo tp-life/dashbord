@@ -13,10 +13,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
+
+	notescontract "dashbord/modules/notes/contract"
+	rsscontract "dashbord/modules/rss/contract"
 )
 
 // Default lists shown while a board has no starred symbols.
@@ -40,22 +44,6 @@ const (
 	sparkPoints  = 60
 )
 
-// NoteSink creates a new instrument note when Notes is enabled (wired via CapabilityBroker in host).
-type NoteSink interface {
-	CreateFromMarkdown(parentID, title, md string) (noteID string, err error)
-}
-
-// RSSArticleSummary is a lightweight RSS article excerpt returned by optional RSSSearch hook.
-type RSSArticleSummary struct {
-	ID        string
-	Title     string
-	TitleZh   string
-	URL       string
-	FeedTitle string
-	Summary   string
-	SortAt    time.Time
-}
-
 // Module implements module.Module, module.Migrator, module.Lifecycle, module.Summarizer,
 // module.HomeContributor, and syncer.Provider.
 type Module struct {
@@ -63,10 +51,9 @@ type Module struct {
 	Events *events.Bus
 	// AI writes the 「AI 解读」 of an instrument (nil disables it).
 	AI LLMStreamer
-	// Notes routes new instrument notes through CapabilityBroker (`notes.create.v1`).
-	Notes NoteSink
-	// RSSSearch optionally supplies matching local RSS articles for an instrument's news tab.
-	RSSSearch func(query string, limit int) ([]RSSArticleSummary, error)
+	// Broker reaches notes (new instrument notes, notes.create.v1) and rss (matching 阅读 articles
+	// on an instrument's news tab, rss.list_articles.v1). Nil disables both.
+	Broker *broker.Broker
 
 	cn    *cnClient
 	net   *cryptoNet
@@ -110,6 +97,10 @@ func (m *Module) Manifest() module.Manifest {
 		Kind:            module.KindBuiltin,
 		Enabled:         true,
 		State:           "ok",
+		Consumes: []module.ConsumedCapability{
+			{ID: notescontract.CreateV1.ID, Optional: true},
+			{ID: rsscontract.ListArticlesV1.ID, Optional: true},
+		},
 	}
 }
 

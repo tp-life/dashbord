@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	ai "github.com/tp-life/workbench/ai"
 	wbstore "github.com/tp-life/workbench/store"
 )
 
@@ -21,36 +22,10 @@ var ErrNotFound = errors.New("not found")
 // ErrAINotConfigured is returned when no AI provider is attached/configured.
 var ErrAINotConfigured = errors.New("AI 尚未配置")
 
-// LLMMessage is one chat turn passed to LLMStreamer.
-type LLMMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-// LLMRequest is the prompt payload passed to LLMStreamer.
-type LLMRequest struct {
-	System    string
-	Messages  []LLMMessage
-	MaxTokens int
-}
-
-// LLMResult is the completed response returned by LLMStreamer.
-type LLMResult struct {
-	Text  string
-	Model string
-}
-
 // LLMStreamer decouples practice from flagship internal/ai.
 type LLMStreamer interface {
 	Configured() bool
-	Stream(ctx context.Context, req LLMRequest, onDelta func(string)) (LLMResult, error)
-}
-
-// CreatedNote is the minimal note representation returned by NoteSink.
-type CreatedNote struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Content string `json:"content,omitempty"`
+	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
 }
 
 // Store owns practice's SQLite persistence over *wbstore.Store.

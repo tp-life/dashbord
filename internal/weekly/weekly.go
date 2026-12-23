@@ -1,5 +1,5 @@
 // Package weekly is the flagship 每周回顾 home widget (block "weekly-review"): it aggregates every
-// enabled module's weekly metrics, renders a Markdown review into notes (via WeeklyNoteSink) with an
+// enabled module's weekly metrics, renders a Markdown review into notes (via notes.create.v1) with an
 // optional AI summary, and auto-generates on a schedule on opted-in devices.
 // Sync: settings ride the existing `preferences` module ("weekly_review"); WeeklyReviewLocal is
 // device-local scheduler state and is excluded; generated reviews are notes and sync with `notes`.
@@ -18,6 +18,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/internal/httpx"
@@ -38,9 +40,10 @@ type Module struct {
 	st        *store.Store
 	reporters []module.Module
 
-	AI          *ai.Service
-	WeeklyNotes WeeklyNoteSink
-	Now         func() time.Time
+	AI *ai.Service
+	// Broker reaches notes: reviews are saved through notes.create.v1 (nil keeps them local).
+	Broker *broker.Broker
+	Now    func() time.Time
 	// FeatureEnabled reports whether a module ID is enabled on this device (nil = all enabled).
 	// The flagship passes the kernel workspace.Home.BlockEnabled so block→feature mapping stays in one place.
 	FeatureEnabled func(id string) bool
@@ -57,13 +60,26 @@ func New(st *store.Store, reporters ...module.Module) *Module {
 
 func (w *Module) ID() string { return "weekly" }
 
+// Register implements host.Registrar: weekly takes the AI service (summary) and the broker (reviews
+// are saved through notes.create.v1) from the host.
+func (w *Module) Register(h host.Context) error {
+	w.AI = h.AI()
+	w.Broker = h.Broker()
+	return nil
+}
+
+func (w *Module) saveNote(ctx context.Context, req notescontract.CreateReq) (notescontract.Note, error) {
+	return notescontract.CreateV1.Invoke(ctx, w.Broker, w.ID(), req)
+}
+
 func (w *Module) Close() error {
 	w.stopWeeklyScheduler()
 	return nil
 }
 
 func (w *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: w.ID(), Title: "每周回顾", Kind: module.KindSystem, Enabled: true, State: "ok"}
+	return module.Manifest{ID: w.ID(), Title: "每周回顾", Kind: module.KindSystem, Enabled: true, State: "ok",
+		Consumes: []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}}}
 }
 
 // HomeBlocks keeps the block's historical priority/span so saved and default layouts are unchanged.
@@ -76,11 +92,6 @@ func (w *Module) Mount(r chi.Router) { w.mountWeekly(r) }
 
 func (w *Module) blockEnabled(id string) bool {
 	return w.FeatureEnabled == nil || w.FeatureEnabled(id)
-}
-
-// WeeklyNoteSink matches notes.Module.CreateFromMarkdownWithID.
-type WeeklyNoteSink interface {
-	CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*notescontract.Note, error)
 }
 
 // ISOWeekBounds returns the ISO week label (e.g. "2026-W49") and local-time Monday 00:00 bounds
@@ -590,7 +601,7 @@ func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force 
 
 	// Check existing note first when !force (idempotent, never overwrites unless user confirms regenerate).
 	var existingContent string
-	notesEnabled := w.WeeklyNotes != nil && w.blockEnabled("notes")
+	notesEnabled := notescontract.CreateV1.Available(w.Broker) && w.blockEnabled("notes")
 	if notesEnabled {
 		if existing, err := w.st.NotesStore().GetNote(noteID); err == nil && existing != nil && existing.DeletedAt == nil {
 			existingContent = existing.Content
@@ -682,9 +693,9 @@ func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force 
 		if parentID == "" {
 			parentID = store.WeeklyReviewRootID()
 			// Ensure deterministic root "周报" folder note exists.
-			_, _ = w.WeeklyNotes.CreateFromMarkdownWithID(parentID, "", "周报", "# 每周回顾\n\n每周自动汇总学习、源码、阅读、日程与警示数据。\n", false, "每周回顾")
+			_, _ = w.saveNote(ctx, notescontract.CreateReq{ID: parentID, Title: "周报", Markdown: "# 每周回顾\n\n每周自动汇总学习、源码、阅读、日程与警示数据。\n", Source: "每周回顾"})
 		}
-		if note, err := w.WeeklyNotes.CreateFromMarkdownWithID(noteID, parentID, fmt.Sprintf("周报 · %s", isoWeek), finalMD, force, "每周回顾"); err == nil && note != nil {
+		if note, err := w.saveNote(ctx, notescontract.CreateReq{ID: noteID, ParentID: parentID, Title: fmt.Sprintf("周报 · %s", isoWeek), Markdown: finalMD, Overwrite: force, Source: "每周回顾"}); err == nil {
 			savedNoteID = note.ID
 		}
 	}

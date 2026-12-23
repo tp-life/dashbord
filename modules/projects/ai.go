@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	ai "github.com/tp-life/workbench/ai"
 )
 
 type aiSSE struct {
@@ -39,7 +40,7 @@ func (e *aiSSE) Send(v any) {
 
 func (e *aiSSE) Delta(s string) { e.Send(map[string]string{"delta": s}) }
 
-func (e *aiSSE) Finish(res LLMResult, err error) {
+func (e *aiSSE) Finish(res ai.Result, err error) {
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -151,9 +152,9 @@ func (m *Module) handleAICommitMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sse := startAISSE(w)
-	res, err := m.AI.Stream(ctx, LLMRequest{
+	res, err := m.AI.Stream(ctx, ai.Request{
 		System: fmt.Sprintf("你是一位资深工程师，负责根据 Git diff 生成高质量 Commit Message。%s。%s。直接输出 Commit Message 正文，不要包裹 Markdown 代码块，不要附加解释。", langHint, styleHint),
-		Messages: []LLMMessage{
+		Messages: []ai.Message{
 			{Role: "user", Content: sb.String()},
 		},
 		MaxTokens: 400,
@@ -223,9 +224,9 @@ func (m *Module) handleAIDiagnose(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&sb, "\n失败日志（尾部关键片段）：\n```\n%s\n```\n", tailUTF8(logText, 16000))
 
 	sse := startAISSE(w)
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System: "你是一位经验丰富的全栈与 DevOps 排障专家。请用中文简明扼要地分析下方构建/测试/CI 失败日志，按固定结构输出：\n1. **直接原因**：定位到具体的报错行、文件或依赖。\n2. **排查与修复建议**：给出可直接执行的 1-3 条修复步骤或命令。\n避免空泛套话。",
-		Messages: []LLMMessage{
+		Messages: []ai.Message{
 			{Role: "user", Content: sb.String()},
 		},
 		MaxTokens: 900,
@@ -308,12 +309,12 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&sb, "\n需求描述：\n%s\n", prompt)
 
 	var buf strings.Builder
-	_, err = m.AI.Stream(r.Context(), LLMRequest{
+	_, err = m.AI.Stream(r.Context(), ai.Request{
 		System: `你是资深研发项目经理。请把用户的需求拆解为 3-10 个可执行、粒度适中的看板任务，严格只输出 JSON 数组，不要输出任何额外文字或 Markdown 围栏。
 每个元素结构：
 {"title":"简短明确的动词开头标题","description":"验收标准或实现要点（1-2句）","priority":0|1|2|3,"suggested_due_days":正整数或0}
 其中 priority：0无、1低、2中、3高；suggested_due_days 表示从今天起建议几天内完成（0 表示不设截止日）。`,
-		Messages:  []LLMMessage{{Role: "user", Content: sb.String()}},
+		Messages:  []ai.Message{{Role: "user", Content: sb.String()}},
 		MaxTokens: 1400,
 	}, func(delta string) { buf.WriteString(delta) })
 	if err != nil {
@@ -451,9 +452,9 @@ func (m *Module) handleAISummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sse := startAISSE(w)
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System: fmt.Sprintf("你是一位研发负责人助手。请基于下方项目的真实提交记录、任务与里程碑，生成一份结构清晰、可直接归档到项目笔记的 Markdown 进展摘要（标题包含日期范围 %s ~ %s），包含：\n- **核心进展**（合并归纳同类提交与已完成任务，不要逐条复读 commit）\n- **进行中与下步计划**\n- **风险或阻塞**（如逾期任务，若无则省略）\n语言简洁务实，使用中文。", cutoff.Format("2006-01-02"), time.Now().Format("2006-01-02")),
-		Messages: []LLMMessage{
+		Messages: []ai.Message{
 			{Role: "user", Content: sb.String()},
 		},
 		MaxTokens: 1200,

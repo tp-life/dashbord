@@ -14,24 +14,6 @@ import (
 	"github.com/tp-life/workbench/module"
 )
 
-type fakeNoteSink struct {
-	b *broker.Broker
-}
-
-func (f fakeNoteSink) CreateFromMarkdown(parentID, title, md string) (any, error) {
-	return f.b.Call(context.Background(), broker.Caller{ID: "hot", Kind: module.KindBuiltin}, "notes.create.v1",
-		mustJSON(map[string]any{"parent_id": parentID, "title": title, "markdown": md}))
-}
-
-type fakeTodoSink struct {
-	b *broker.Broker
-}
-
-func (f fakeTodoSink) CreateTodo(title, desc string) (any, error) {
-	return f.b.Call(context.Background(), broker.Caller{ID: "hot", Kind: module.KindBuiltin}, "schedule.create_todo.v1",
-		mustJSON(map[string]any{"title": title, "description": desc}))
-}
-
 func mustJSON(v any) json.RawMessage {
 	raw, _ := json.Marshal(v)
 	return raw
@@ -80,8 +62,7 @@ func TestHotCapabilitiesAndTodoBrokerGate(t *testing.T) {
 
 	m := NewWithStore(st)
 	m.Events = events.New()
-	m.Notes = fakeNoteSink{b: b}
-	m.Todos = fakeTodoSink{b: b}
+	m.Broker = b
 	m.RegisterCapabilities(b)
 
 	pluginCaller := broker.Caller{
@@ -109,8 +90,13 @@ func TestHotCapabilitiesAndTodoBrokerGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hot.to_note.v1 failed: %v", err)
 	}
-	note := noteRaw.(map[string]any)
-	content, _ := note["content"].(string)
+	var note struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(mustJSON(noteRaw), &note); err != nil {
+		t.Fatalf("decode note: %v", err)
+	}
+	content := note.Content
 	if !strings.Contains(content, "## 为什么火") || !strings.Contains(content, "Hacker News · GitHub") {
 		t.Fatalf("unexpected hot note content:\n%s", content)
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	ai "github.com/tp-life/workbench/ai"
 	wbmodule "github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
@@ -171,26 +172,9 @@ type NoteTreeBridge interface {
 	ListNotes() ([]NoteSummaryItem, error)
 }
 
-// LLMMessage / LLMRequest / LLMResult / LLMStreamer power optional AI commit/diagnose/summary/plan features.
-type LLMMessage struct {
-	Role    string
-	Content string
-}
-
-type LLMRequest struct {
-	System    string
-	Messages  []LLMMessage
-	MaxTokens int
-}
-
-type LLMResult struct {
-	Text  string
-	Model string
-}
-
 type LLMStreamer interface {
 	Configured() bool
-	Stream(ctx context.Context, req LLMRequest, onDelta func(string)) (LLMResult, error)
+	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
 }
 
 // PlanCalendarItem mirrors a milestone/task occurrence surfaced to an external calendar/schedule module.

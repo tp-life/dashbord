@@ -1,8 +1,10 @@
 package rss
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tp-life/workbench/moduletest"
 
@@ -26,4 +28,44 @@ func TestContractGoldenJSON(t *testing.T) {
 	golden(contract.SanitizeHTMLV1.ID+".res", contract.HTMLRes{HTML: "<p>x</p>"})
 	golden(contract.ArticleMarkdownV1.ID+".req", contract.ArticleMarkdownReq{ArticleID: "a1", Version: "zh"})
 	golden(contract.ArticleMarkdownV1.ID+".res", contract.ArticleMarkdown{ID: "a1", Title: "标题", URL: "https://e.com/a", FeedTitle: "Example", Version: "original", Markdown: "> 来源\n\nx"})
+	golden(contract.ListArticlesV1.ID+".req", contract.ListArticlesReq{FeedID: "f1", Folder: "tech", View: "later", Query: "go", Limit: 20, IncludeFeeds: true})
+	art, feed := sampleArticle(), sampleFeed()
+	golden(contract.ListArticlesV1.ID+".res", contract.ListArticlesRes{Articles: []contract.Article{contractArticle(art)}, Feeds: []contract.Feed{contractFeed(feed)}})
+}
+
+func sampleArticle() RSSArticle {
+	at := time.Date(2026, 12, 23, 8, 30, 0, 0, time.UTC)
+	return RSSArticle{
+		ID: "a1", FeedID: "f1", GUID: "g1", URL: "https://e.com/a", Title: "Title", TitleZh: "标题", Author: "me",
+		PublishedAt: &at, SortAt: at, Image: "https://e.com/i.png", Audio: "https://e.com/a.mp3", MediaKind: "video",
+		VideoID: "youtube:x", DurationS: 61, Summary: "摘要", Content: "<p>x</p>", FullContent: "<p>full</p>",
+		FullError: "e", Read: true, Starred: true, Later: true, LaterAt: &at, CreatedAt: at, FeedTitle: "Example", FeedKind: "rss",
+	}
+}
+
+func sampleFeed() RSSFeed {
+	at := time.Date(2026, 12, 23, 8, 30, 0, 0, time.UTC)
+	return RSSFeed{
+		ID: "f1", Kind: "rss", URL: "https://e.com/feed", Title: "Example", SiteURL: "https://e.com", Folder: "tech",
+		FullText: "auto", ETag: "etag", LastModified: "lm", LastFetchedAt: &at, LastError: "e", ErrorCount: 1,
+		NextFetchAt: &at, SortOrder: 2, CreatedAt: at, Unread: 3, Total: 9,
+	}
+}
+
+// rss.list_articles.v1 answers with exactly the article and feed JSON rss served before the contract.
+func TestContractArticleMatchesJSON(t *testing.T) {
+	same := func(native, mirrored any) {
+		t.Helper()
+		want, _ := json.Marshal(native)
+		got, _ := json.Marshal(mirrored)
+		if string(got) != string(want) {
+			t.Fatalf("contract JSON differs:\nwant %s\ngot  %s", want, got)
+		}
+	}
+	for _, a := range []RSSArticle{sampleArticle(), {ID: "a2"}} {
+		same(a, contractArticle(a))
+	}
+	for _, f := range []RSSFeed{sampleFeed(), {ID: "f2"}} {
+		same(f, contractFeed(f))
+	}
 }

@@ -18,19 +18,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 )
-
-// NoteSink allows saving attempts or mock interview reports as a Note when Notes is enabled.
-type NoteSink interface {
-	CreateFromMarkdown(parentID, title, md string) (*CreatedNote, error)
-}
 
 // CalendarItem is a decoupled calendar item emitted by practice for host schedule integration.
 type CalendarItem struct {
@@ -61,10 +57,11 @@ type PlannerSummary struct {
 // Module implements the Learning (Practice) built-in module:
 // LeetCode problems + local Go runner + SM-2 review + Knowledge Cards + Mock Interviews.
 type Module struct {
-	Store   *Store
-	Events  *events.Bus
-	AI      LLMStreamer
-	Notes   NoteSink
+	Store  *Store
+	Events *events.Bus
+	AI     LLMStreamer
+	// Broker reaches notes (save as note, notes.create.v1); nil disables saving.
+	Broker  *broker.Broker
 	LC      *LeetCodeClient
 	DataDir string
 	Now     func() time.Time
@@ -81,17 +78,14 @@ type Module struct {
 }
 
 // New creates the practice module backed by the host kernel's *wbstore.Store.
-func New(wb *wbstore.Store, bus *events.Bus, aiSvc LLMStreamer, noteSink NoteSink, dataDir string) *Module {
-	return NewWithStore(NewStore(wb), bus, aiSvc, noteSink, dataDir)
+func New(wb *wbstore.Store, dataDir string) *Module {
+	return NewWithStore(NewStore(wb), dataDir)
 }
 
 // NewWithStore creates the practice module using a pre-configured *Store.
-func NewWithStore(st *Store, bus *events.Bus, aiSvc LLMStreamer, noteSink NoteSink, dataDir string) *Module {
+func NewWithStore(st *Store, dataDir string) *Module {
 	m := &Module{
 		Store:   st,
-		Events:  bus,
-		AI:      aiSvc,
-		Notes:   noteSink,
 		LC:      NewLeetCodeClient(nil),
 		DataDir: dataDir,
 		Now:     time.Now,
@@ -354,11 +348,11 @@ func schedulesOf(attempts []PracticeAttempt) map[string]ScheduleState {
 }
 
 type CardUnit struct {
-	Card        PracticeCard `json:"card"`
-	Cloze       int                `json:"cloze"`
-	Schedule    ScheduleState      `json:"schedule"`
-	IsNew       bool               `json:"is_new"`
-	OverdueDays int                `json:"overdue_days"`
+	Card        PracticeCard  `json:"card"`
+	Cloze       int           `json:"cloze"`
+	Schedule    ScheduleState `json:"schedule"`
+	IsNew       bool          `json:"is_new"`
+	OverdueDays int           `json:"overdue_days"`
 }
 
 // dailyCardQueue is what is left to review today: due cards first, then new ones, within the
@@ -985,7 +979,7 @@ func (m *Module) handleListProblems(w http.ResponseWriter, r *http.Request) {
 
 	type item struct {
 		PracticeProblem
-		Schedule ScheduleState              `json:"schedule"`
+		Schedule ScheduleState        `json:"schedule"`
 		Flags    PracticeProblemFlags `json:"flags"`
 	}
 	out := []item{}
@@ -1379,9 +1373,9 @@ func (m *Module) handleReviewAttempt(w http.ResponseWriter, r *http.Request) {
 	prob, cached, _ := m.loadProblemContent(r.Context(), att.Slug)
 	prompt := fmt.Sprintf("题目：%s (%s)\n难度：%s\n题面：%s\n用户 Go 代码：\n```go\n%s\n```\n自评：%s（提示级别：%d，看过答案：%v）\n\n请用中文简明点评：1. 时间与空间复杂度是否最优；2. 遗漏的边界情况；3. Go 写法改进建议；4. 面试官常见追问。",
 		prob.TitleCN, prob.Slug, prob.Difficulty, statementText(cached, 2500), att.Code, att.Grade, att.HintsUsed, att.UsedAnswer)
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是资深 Go 算法面试官，点评客观精炼。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -1407,7 +1401,7 @@ func (m *Module) handleDeleteAttempt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleSaveAttemptNote(w http.ResponseWriter, r *http.Request) {
-	if m.Notes == nil {
+	if m.Broker == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "笔记模块未启用"})
 		return
 	}
@@ -1437,10 +1431,10 @@ func (m *Module) handleSaveAttemptNote(w http.ResponseWriter, r *http.Request) {
 	if att.AIReview != "" {
 		sb.WriteString("## AI 点评\n\n" + att.AIReview + "\n")
 	}
-	note, err := m.Notes.CreateFromMarkdown("", "刷题 · "+title, sb.String())
+	note, err := m.createNote(r.Context(), "刷题 · "+title, sb.String())
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, module.ErrModuleDisabled) {
+		if noteUnavailable(err) {
 			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})
@@ -1471,9 +1465,9 @@ func (m *Module) handleHint(w http.ResponseWriter, r *http.Request) {
 	}[body.Level]
 	stmt := statementText(cached, 2500)
 	prompt := fmt.Sprintf("题目：%s (%s)\n题面：%s\n当前代码：\n```go\n%s\n```\n请给出%s", prob.TitleCN, slug, stmt, body.Code, levelDesc)
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是算法教练，严格控制提示剧透程度。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -1519,9 +1513,9 @@ Go 代码模板（请严格保持函数/结构体签名一致，不要写 packag
 		if feedback != "" {
 			p += "\n\n上一次生成的代码验证失败，请修正：\n" + feedback
 		}
-		res, e := m.AI.Stream(r.Context(), LLMRequest{
+		res, e := m.AI.Stream(r.Context(), ai.Request{
 			System:   "你是资深 Go 算法专家，输出简洁准确的解法。",
-			Messages: []LLMMessage{{Role: "user", Content: p}},
+			Messages: []ai.Message{{Role: "user", Content: p}},
 		}, nil)
 		if e != nil {
 			return "", "", "", e
@@ -1669,14 +1663,14 @@ func (m *Module) handleAskProblem(w http.ResponseWriter, r *http.Request) {
 	if n := len(body.History); n > 6 {
 		body.History = body.History[n-6:]
 	}
-	var msgs []LLMMessage
+	var msgs []ai.Message
 	for _, h := range body.History {
 		if strings.TrimSpace(h.Q) != "" && strings.TrimSpace(h.A) != "" {
-			msgs = append(msgs, LLMMessage{Role: "user", Content: h.Q}, LLMMessage{Role: "assistant", Content: h.A})
+			msgs = append(msgs, ai.Message{Role: "user", Content: h.Q}, ai.Message{Role: "assistant", Content: h.A})
 		}
 	}
-	msgs = append(msgs, LLMMessage{Role: "user", Content: fmt.Sprintf("我当前的代码：\n```go\n%s\n```\n提问：%s", body.Code, body.Question)})
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	msgs = append(msgs, ai.Message{Role: "user", Content: fmt.Sprintf("我当前的代码：\n```go\n%s\n```\n提问：%s", body.Code, body.Question)})
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System: fmt.Sprintf("你是耐心的 Go 算法导师，直接、清晰地回答用户对本题的疑问。\n\n题目：%s (%s)\n题面：%s",
 			prob.TitleCN, slug, statementText(cached, 2500)),
 		Messages: msgs,
@@ -2416,18 +2410,18 @@ func (m *Module) handleInterviewMessage(w http.ResponseWriter, r *http.Request) 
 
 	reply := "（未配置 AI 服务，已记录你的回答）"
 	if m.aiReady() {
-		aiMsgs := make([]LLMMessage, 0, len(iv.Messages)+1)
+		aiMsgs := make([]ai.Message, 0, len(iv.Messages)+1)
 		for _, mm := range iv.Messages {
 			if mm.Role == "user" || mm.Role == "assistant" {
-				aiMsgs = append(aiMsgs, LLMMessage{Role: mm.Role, Content: mm.Content})
+				aiMsgs = append(aiMsgs, ai.Message{Role: mm.Role, Content: mm.Content})
 			}
 		}
-		aiMsgs = append(aiMsgs, LLMMessage{Role: "user", Content: userText})
+		aiMsgs = append(aiMsgs, ai.Message{Role: "user", Content: userText})
 		sysPrompt := fmt.Sprintf("你是严谨友好的 Go 资深算法面试官。当前题目：%s。请结合候选人的回答和代码进行专业追问（复杂度、边界条件、并发/内存优化或变体），不要直接给出完整答案。", iv.Topic)
 		if iv.Kind == "design" {
 			sysPrompt = fmt.Sprintf("你是资深架构师系统设计面试官。题目：%s。当前阶段：%s（全部阶段：%s）。请根据候选人回答追问关键权衡（瓶颈、数据一致性、容错、扩展性），并在合适时引导进入下一阶段；鼓励候选人用 Mermaid 画架构图。", iv.Topic, iv.Stage, strings.Join(designStages, "→"))
 		}
-		res, err := m.AI.Stream(r.Context(), LLMRequest{System: sysPrompt, Messages: aiMsgs}, nil)
+		res, err := m.AI.Stream(r.Context(), ai.Request{System: sysPrompt, Messages: aiMsgs}, nil)
 		if err != nil {
 			// Nothing is stored, so the candidate can simply send the same answer again.
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "面试官没有回复，请重试：" + err.Error()})
@@ -2495,9 +2489,9 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 
 %s对话记录：
 %s`, iv.Kind, iv.Topic, dims, tagRule, transcript.String())
-		res, err := m.AI.Stream(r.Context(), LLMRequest{
+		res, err := m.AI.Stream(r.Context(), ai.Request{
 			System:   "你是面试评估专家，严格输出合法 JSON。",
-			Messages: []LLMMessage{{Role: "user", Content: prompt}},
+			Messages: []ai.Message{{Role: "user", Content: prompt}},
 		}, nil)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "生成复盘失败，面试仍在进行中，可稍后重试：" + err.Error()})
@@ -2569,7 +2563,7 @@ func (m *Module) catalogTags() map[string]bool {
 }
 
 func (m *Module) handleSaveInterviewNote(w http.ResponseWriter, r *http.Request) {
-	if m.Notes == nil {
+	if m.Broker == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "笔记模块未启用"})
 		return
 	}
@@ -2595,10 +2589,10 @@ func (m *Module) handleSaveInterviewNote(w http.ResponseWriter, r *http.Request)
 		}
 		sb.WriteString(fmt.Sprintf("### %s\n\n%s\n\n", role, mm.Content))
 	}
-	note, err := m.Notes.CreateFromMarkdown("", "面试 · "+iv.Topic, sb.String())
+	note, err := m.createNote(r.Context(), "面试 · "+iv.Topic, sb.String())
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, module.ErrModuleDisabled) {
+		if noteUnavailable(err) {
 			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	wbbroker "github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/internal/broker"
@@ -29,10 +30,10 @@ func (f failingReporter) WeeklyStats(_ context.Context, _, _ time.Time) (module.
 }
 
 // notesSink reaches nm through notes.create.v1 on a capability broker, as the flagship does.
-func notesSink(nm *notes.Module) weekly.WeeklyNoteSink {
+func notesSink(nm *notes.Module) *wbbroker.Broker {
 	b := broker.New(func(id string) bool { return id != "notes" || nm.IsEnabled == nil || nm.IsEnabled() }, func() bool { return true })
 	nm.RegisterCapabilities(b.Broker)
-	return b.NoteSinkFor("workspace")
+	return b.Broker
 }
 
 func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *weekly.Module) {
@@ -45,7 +46,7 @@ func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *weekly.Module
 	t.Cleanup(func() { _ = st.Close() })
 	nm := notes.NewWithStore(st.NotesStore(), filepath.Join(dir, "notes"))
 	wm := weekly.New(st, nm)
-	wm.WeeklyNotes = notesSink(nm)
+	wm.Broker = notesSink(nm)
 	return st, nm, wm
 }
 
@@ -78,7 +79,7 @@ func TestISOWeekBounds(t *testing.T) {
 func TestWeeklyReview_DisabledSkippedAndErrorIsolated(t *testing.T) {
 	st, nm, _ := newWeeklyTestEnv(t)
 	wm := weekly.New(st, nm, failingReporter{Module: nm, err: errors.New("db timeout")})
-	wm.WeeklyNotes = notesSink(nm)
+	wm.Broker = notesSink(nm)
 	wm.FeatureEnabled = func(id string) bool {
 		// Disable hot and practice so they must be skipped.
 		return id != "hot" && id != "practice"

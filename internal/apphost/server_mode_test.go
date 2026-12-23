@@ -266,7 +266,7 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		localMod,
 		projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: dir}),
-		practice.NewWithStore(st.PracticeStore(), nil, nil, nil, dir),
+		practice.NewWithStore(st.PracticeStore(), dir),
 		connector.NewManager(st, bus, proxyd.New()),
 		frpmod.NewWithStore(st.FrpStore(), runner, localMod, recs, dir),
 		autostart.New(runner, dir),

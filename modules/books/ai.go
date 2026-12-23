@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tp-life/workbench/httpx"
-
 	"github.com/go-chi/chi/v5"
+	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // AI 伴读 for books. The server never parses book content: the browser sends the text around the
@@ -58,7 +58,7 @@ func (s *sseWriter) Delta(text string) {
 	s.Send(map[string]string{"delta": text})
 }
 
-func (s *sseWriter) Finish(res LLMResult, err error) {
+func (s *sseWriter) Finish(res ai.Result, err error) {
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -70,7 +70,7 @@ func (s *sseWriter) Finish(res LLMResult, err error) {
 }
 
 type bookChatBody struct {
-	Messages  []LLMMessage `json:"messages"`
+	Messages  []ai.Message `json:"messages"`
 	Selection string       `json:"selection"`
 	Context   struct {
 		Chapter string `json:"chapter"`
@@ -116,6 +116,7 @@ func (m *Module) handleChat(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, errors.New("未知的对话角色"))
 			return
 		}
+		msgs[i].Images = nil // book chat is text-only
 	}
 	if sel := strings.TrimSpace(in.Selection); sel != "" {
 		sel, _ = clipRunesFlag(sel, 8000)
@@ -169,7 +170,7 @@ func (m *Module) handleChat(w http.ResponseWriter, r *http.Request) {
 	if sse == nil {
 		return
 	}
-	res, err := m.AI.Stream(ctx, LLMRequest{System: sb.String(), Messages: msgs}, sse.Delta)
+	res, err := m.AI.Stream(ctx, ai.Request{System: sb.String(), Messages: msgs}, sse.Delta)
 	if err != nil {
 		err = fmt.Errorf("AI 请求失败: %w", err)
 	}

@@ -69,7 +69,7 @@ func TestRegistrarPublishesContracts(t *testing.T) {
 		notescontract.CreateV1.ID, notescontract.AppendV1.ID, notescontract.AppendDailyV1.ID,
 		notescontract.SearchV1.ID, notescontract.ListV1.ID, notescontract.GetMarkdownV1.ID,
 		rsscontract.ExtractPageV1.ID, rsscontract.ExtractHTMLV1.ID, rsscontract.HTMLToMarkdownV1.ID,
-		rsscontract.SanitizeHTMLV1.ID, rsscontract.ArticleMarkdownV1.ID, rsscontract.ListArticlesV1,
+		rsscontract.SanitizeHTMLV1.ID, rsscontract.ArticleMarkdownV1.ID, rsscontract.ListArticlesV1.ID,
 	} {
 		if !broker.Available(b, id) {
 			t.Errorf("%s not available after Register", id)

@@ -2,7 +2,6 @@ package rss
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -107,63 +106,15 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return *md, nil
 	})
 
-	_ = b.Provide(
-		contract.ModuleID,
-		module.CapabilitySpec{
-			ID:              contract.ListArticlesV1,
-			Title:           "查询订阅源与文章列表",
-			Description:     "按订阅源、分组、视图（unread / starred / later / all）或搜索词分页读取文章摘要，可选附带订阅源目录",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "查询阅读器文章与订阅源列表",
-		},
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			var req struct {
-				FeedID       string `json:"feed_id,omitempty"`
-				Folder       string `json:"folder,omitempty"`
-				View         string `json:"view,omitempty"`
-				Query        string `json:"query,omitempty"`
-				Limit        int    `json:"limit,omitempty"`
-				IncludeFeeds bool   `json:"include_feeds,omitempty"`
-			}
-			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &req); err != nil {
-					return nil, err
-				}
-			}
-			f := RSSFilter{
-				FeedID: strings.TrimSpace(req.FeedID),
-				Folder: strings.TrimSpace(req.Folder),
-				Query:  strings.TrimSpace(req.Query),
-				Limit:  req.Limit,
-			}
-			if f.Limit <= 0 {
-				f.Limit = 50
-			}
-			if f.Limit > 200 {
-				f.Limit = 200
-			}
-			switch strings.TrimSpace(req.View) {
-			case "unread":
-				f.Unread = true
-			case "starred":
-				f.Starred = true
-			case "later":
-				f.Later = true
-			}
-			articles, err := m.st.ListRSSArticles(f)
-			if err != nil {
-				return nil, err
-			}
-			res := map[string]any{"articles": articles}
-			if req.IncludeFeeds {
-				if feeds, ferr := m.st.ListRSSFeeds(); ferr == nil {
-					res["feeds"] = feeds
-				}
-			}
-			return res, nil
-		},
-	)
+	_ = contract.ListArticlesV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
+		Title:           "查询订阅源与文章列表",
+		Description:     "按订阅源、分组、视图（unread / starred / later / all）或搜索词分页读取文章摘要，可选附带订阅源目录",
+		Effect:          "read",
+		Visibility:      "public",
+		PermissionLabel: "查询阅读器文章与订阅源列表",
+	}, func(_ context.Context, _ broker.Caller, req contract.ListArticlesReq) (contract.ListArticlesRes, error) {
+		return m.listArticlesCapability(req)
+	})
 
 	_ = b.ProvideWithLocal(
 		contract.ModuleID,

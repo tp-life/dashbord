@@ -1,0 +1,49 @@
+{
+  "articles": [
+    {
+      "id": "a1",
+      "feed_id": "f1",
+      "guid": "g1",
+      "url": "https://e.com/a",
+      "title": "Title",
+      "title_zh": "标题",
+      "author": "me",
+      "published_at": "2026-12-23T08:30:00Z",
+      "sort_at": "2026-12-23T08:30:00Z",
+      "image": "https://e.com/i.png",
+      "audio": "https://e.com/a.mp3",
+      "media_kind": "video",
+      "video_id": "youtube:x",
+      "duration_s": 61,
+      "summary": "摘要",
+      "content": "\u003cp\u003ex\u003c/p\u003e",
+      "full_content": "\u003cp\u003efull\u003c/p\u003e",
+      "full_error": "e",
+      "read": true,
+      "starred": true,
+      "later": true,
+      "later_at": "2026-12-23T08:30:00Z",
+      "created_at": "2026-12-23T08:30:00Z",
+      "feed_title": "Example",
+      "feed_kind": "rss"
+    }
+  ],
+  "feeds": [
+    {
+      "id": "f1",
+      "kind": "rss",
+      "url": "https://e.com/feed",
+      "title": "Example",
+      "site_url": "https://e.com",
+      "folder": "tech",
+      "full_text": "auto",
+      "last_fetched_at": "2026-12-23T08:30:00Z",
+      "last_error": "e",
+      "error_count": 1,
+      "sort_order": 2,
+      "created_at": "2026-12-23T08:30:00Z",
+      "unread": 3,
+      "total": 9
+    }
+  ]
+}

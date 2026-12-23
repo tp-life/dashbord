@@ -17,11 +17,12 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/httpx"
-
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
 	"golang.org/x/net/html"
+
+	"dashbord/internal/httpx"
 )
 
 // BlockID is the home block this module contributes (must match web/src/workbench/HomeModule.tsx).
@@ -39,7 +40,13 @@ type Module struct {
 // New creates the module.
 func New() *Module { return &Module{} }
 
-func (w *Module) ID() string   { return "trending" }
+func (w *Module) ID() string { return "trending" }
+
+// Register implements host.Registrar: GitHub Trending is fetched through the host proxy routing.
+func (w *Module) Register(h host.Context) error {
+	w.ProxyResolver = h.ProxyResolver()
+	return nil
+}
 func (w *Module) Close() error { return nil }
 
 func (w *Module) Manifest() module.Manifest {

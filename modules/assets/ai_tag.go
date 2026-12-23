@@ -12,44 +12,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/workbench/httpx"
-
 	"github.com/go-chi/chi/v5"
+	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/httpx"
 )
 
 // ErrAINotConfigured is returned when no AI provider is attached/configured.
 var ErrAINotConfigured = errors.New("AI 尚未配置")
 
-// LLMImage is an inline base64-encoded image attached to a vision prompt.
-type LLMImage struct {
-	MediaType  string `json:"media_type"`
-	Base64Data string `json:"data"`
-}
-
-// LLMMessage is one turn sent to LLMStreamer.
-type LLMMessage struct {
-	Role    string     `json:"role"`
-	Content string     `json:"content"`
-	Images  []LLMImage `json:"images,omitempty"`
-}
-
-// LLMRequest is the prompt payload passed to LLMStreamer.
-type LLMRequest struct {
-	System    string
-	Messages  []LLMMessage
-	MaxTokens int
-}
-
-// LLMResult is the response returned by LLMStreamer.
-type LLMResult struct {
-	Text  string
-	Model string
-}
-
 // LLMStreamer decouples assets AI tagging from flagship internal/ai.
 type LLMStreamer interface {
 	Configured() bool
-	Stream(ctx context.Context, req LLMRequest, onDelta func(string)) (LLMResult, error)
+	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
 }
 
 // AITagSuggestion is the structured result returned by the vision/LLM tagger.
@@ -67,12 +41,12 @@ type AITagSuggestion struct {
 	UsedVisionImg bool     `json:"used_vision_image"`
 }
 
-func (m *Module) loadVisionImage(ctx context.Context, a Asset) (*LLMImage, error) {
+func (m *Module) loadVisionImage(ctx context.Context, a Asset) (*ai.ImagePart, error) {
 	if a.Kind != AssetKindImage && a.Kind != AssetKindVideo {
 		return nil, nil
 	}
 	// Prefer cached thumbnail (JPEG <= 480px, compact and fast); generate lazily if missing.
-	readCached := func() (*LLMImage, bool) {
+	readCached := func() (*ai.ImagePart, bool) {
 		c, err := m.st.GetAssetMediaCache(a.ID)
 		if err != nil {
 			return nil, false
@@ -88,7 +62,7 @@ func (m *Module) loadVisionImage(ctx context.Context, a Asset) (*LLMImage, error
 		if err != nil || len(data) == 0 || len(data) > 4<<20 {
 			return nil, false
 		}
-		return &LLMImage{
+		return &ai.ImagePart{
 			MediaType:  "image/jpeg",
 			Base64Data: base64.StdEncoding.EncodeToString(data),
 		}, true
@@ -156,17 +130,17 @@ func (m *Module) runAITagForAsset(ctx context.Context, a Asset, apply bool) (AIT
 		fmt.Fprintf(&prompt, "已有标签库（优先从中匹配）：%s\n", strings.Join(existingNames, "、"))
 	}
 
-	msg := LLMMessage{Role: "user", Content: prompt.String()}
+	msg := ai.Message{Role: "user", Content: prompt.String()}
 	if imgPart != nil {
-		msg.Images = []LLMImage{*imgPart}
+		msg.Images = []ai.ImagePart{*imgPart}
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
-	res, err := m.AI.Stream(callCtx, LLMRequest{
+	res, err := m.AI.Stream(callCtx, ai.Request{
 		System:    "You output strict valid JSON only. Use Simplified Chinese for descriptions and tags.",
-		Messages:  []LLMMessage{msg},
+		Messages:  []ai.Message{msg},
 		MaxTokens: 1024,
 	}, func(string) {})
 	if err != nil {

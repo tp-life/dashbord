@@ -7,29 +7,15 @@ import (
 	"fmt"
 	"net/http"
 
+	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/httpx"
 )
 
 var errAINotConfigured = errors.New("未配置 AI 服务")
 
-type LLMMessage struct {
-	Role    string
-	Content string
-}
-
-type LLMRequest struct {
-	System   string
-	Messages []LLMMessage
-}
-
-type LLMResult struct {
-	Text  string
-	Model string
-}
-
 type LLMStreamer interface {
 	Configured() bool
-	Stream(ctx context.Context, req LLMRequest, onDelta func(string)) (LLMResult, error)
+	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
 }
 
 type aiSSE struct {
@@ -59,7 +45,7 @@ func (e *aiSSE) Send(v any) {
 
 func (e *aiSSE) Delta(s string) { e.Send(map[string]string{"delta": s}) }
 
-func (e *aiSSE) Finish(res LLMResult, err error) {
+func (e *aiSSE) Finish(res ai.Result, err error) {
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return

@@ -19,7 +19,7 @@ import (
 // card, then each highlight as a quote followed by its remark. Video time marks come first in time
 // order, other highlights in the order they were made. Each gathered item records a derived link.
 func (m *Module) handleSynthesizeNote(w http.ResponseWriter, r *http.Request) {
-	if m.Notes == nil {
+	if m.Broker == nil {
 		writeErr(w, module.ErrModuleDisabled)
 		return
 	}
@@ -55,7 +55,7 @@ func (m *Module) handleSynthesizeNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fmt.Errorf("%w: 这个网页还没有划线或摘抄", errBadRequest))
 		return
 	}
-	n, err := m.Notes.CreateFromMarkdown(b.ParentID, title, md)
+	n, err := m.createNote(r.Context(), b.ParentID, title, md)
 	if err != nil {
 		writeErr(w, err)
 		return

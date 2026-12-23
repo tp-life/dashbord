@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
@@ -23,9 +24,9 @@ import (
 	"github.com/tp-life/workbench/syncer"
 )
 
-// TextSummarizer abstracts the host AI service used to summarize release notes.
-type TextSummarizer interface {
-	Summarize(ctx context.Context, system, prompt string) (string, error)
+// LLM is the host AI service (*ai.Service) used to summarize release notes.
+type LLM interface {
+	Complete(ctx context.Context, req ai.Request) (ai.Result, error)
 }
 
 // Module implements module.Module, module.Migrator, module.Summarizer, module.HomeContributor,
@@ -33,7 +34,7 @@ type TextSummarizer interface {
 type Module struct {
 	Store  *Store
 	Events *events.Bus
-	AI     TextSummarizer
+	AI     LLM
 	GH     *Client
 
 	inboxMu sync.Mutex // inbox fetches and edits of its cached snapshot

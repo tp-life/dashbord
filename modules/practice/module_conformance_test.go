@@ -34,7 +34,8 @@ func openTestPracticeStore(t *testing.T) (*wbstore.Store, *Store) {
 func TestPracticeModuleFrameworkConformance(t *testing.T) {
 	moduletest.VerifyModule(t, moduletest.Spec{
 		Factory: func(t *testing.T, wb *wbstore.Store, bus *events.Bus, brk *broker.Broker) module.Module {
-			m := New(wb, bus, nil, nil, t.TempDir())
+			m := New(wb, t.TempDir())
+			m.Events, m.Broker = bus, brk
 			m.RegisterCapabilities(brk)
 			return m
 		},

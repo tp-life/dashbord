@@ -17,12 +17,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	"github.com/go-chi/chi/v5"
 )
 
 //go:embed data/recommended.json
@@ -41,16 +42,13 @@ type RecommendedRepo struct {
 	Reason     string `json:"reason"`
 }
 
-type NoteSink interface {
-	CreateFromMarkdown(parentID, title, md string) (*CreatedNote, error)
-}
-
 // Module implements the Source Reading Assistant ("源码", ID "codelab").
 type Module struct {
-	Store        *Store
-	Events       *events.Bus
-	AI           LLMStreamer
-	Notes        NoteSink
+	Store  *Store
+	Events *events.Bus
+	AI     LLMStreamer
+	// Broker reaches notes (save as note, notes.create.v1); nil disables saving.
+	Broker       *broker.Broker
 	Projects     ProjectSource
 	DataDir      string
 	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
@@ -89,17 +87,14 @@ func (m *Module) localAllowed() bool {
 }
 
 // New creates the codelab module backed by the host kernel's *wbstore.Store.
-func New(wb *wbstore.Store, bus *events.Bus, aiSvc LLMStreamer, noteSink NoteSink, dataDir string) *Module {
-	return NewWithStore(NewStore(wb), bus, aiSvc, noteSink, dataDir)
+func New(wb *wbstore.Store, dataDir string) *Module {
+	return NewWithStore(NewStore(wb), dataDir)
 }
 
 // NewWithStore creates the codelab module using a pre-configured *Store.
-func NewWithStore(st *Store, bus *events.Bus, aiSvc LLMStreamer, noteSink NoteSink, dataDir string) *Module {
+func NewWithStore(st *Store, dataDir string) *Module {
 	m := &Module{
 		Store:   st,
-		Events:  bus,
-		AI:      aiSvc,
-		Notes:   noteSink,
 		DataDir: dataDir,
 		clones:  map[string]*CloneStatus{},
 	}
@@ -741,9 +736,9 @@ func (m *Module) handleGenMap(w http.ResponseWriter, r *http.Request) {
 README 摘要：
 %s`, rp.DisplayName, summaryCtx, readme)
 
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是 Go 架构专家，严格输出合法 JSON。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -804,9 +799,9 @@ func (m *Module) handleGenRoute(w http.ResponseWriter, r *http.Request) {
 静态分析提供的真实文件与核心类型：
 %s`, rp.DisplayName, body.Goal, formatAnalysisSummary(analysis))
 
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是 Go 源码导读教练，只引用静态分析中真实存在的文件路径，严格输出 JSON 数组。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -911,9 +906,9 @@ func (m *Module) handleAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	prompt := fmt.Sprintf("仓库：%s\n位置：%s\n\n%s\n\n读者提问：%s\n\n请用中文解释实现原理、设计意图、可能的替代方案及工程取舍，回答中请标注对应行号或符号名。",
 		rp.DisplayName, where, pruned, body.Question)
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是资深 Go 源码导读专家，回答严谨、聚焦代码事实。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -939,7 +934,7 @@ func (m *Module) handleAsk(w http.ResponseWriter, r *http.Request) {
 const fileContextLimit = 12000
 
 func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
-	if m.Notes == nil {
+	if m.Broker == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "笔记模块未启用"})
 		return
 	}
@@ -1000,10 +995,10 @@ func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	note, err := m.Notes.CreateFromMarkdown("", "源码笔记 · "+rp.DisplayName, sb.String())
+	note, err := m.createNote(r.Context(), "源码笔记 · "+rp.DisplayName, sb.String())
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, module.ErrModuleDisabled) {
+		if noteUnavailable(err) {
 			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})

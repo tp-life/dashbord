@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	ai "github.com/tp-life/workbench/ai"
 )
 
 // handleQuiz sets questions about one file, or grades one answer. The last quiz of every file is
@@ -38,9 +39,9 @@ func (m *Module) handleQuiz(w http.ResponseWriter, r *http.Request) {
 
 	prompt := fmt.Sprintf("仓库：%s，刚读完文件：%s\n代码上下文：\n%s\n\n请出 3 道检验理解深度的简答题，严格返回 JSON 数组：[{\"question\":\"...\",\"key_points\":\"...\"}]",
 		rp.DisplayName, body.File, ctxTxt)
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是源码阅读检验官，严格输出 JSON 数组。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -86,9 +87,9 @@ func (m *Module) gradeQuiz(w http.ResponseWriter, r *http.Request, rp *CodelabRe
 	}
 	prompt := fmt.Sprintf("仓库：%s，文件：%s\n检验问题：%s\n参考要点：%s\n读者回答：%s\n\n参考代码上下文：\n%s\n\n请点评回答是否准确、有无遗漏，并给出简明标准答案。第一行只写评级，good（基本正确）、partial（有遗漏）或 poor（没答对）三选一；从第二行开始写中文 Markdown 点评。",
 		rp.DisplayName, file, question, quiz.Items[i].KeyPoints, answer, ctxTxt)
-	res, err := m.AI.Stream(r.Context(), LLMRequest{
+	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是源码阅读检验官，点评精准客观。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/events"
 )
 
@@ -449,9 +450,9 @@ func (m *Module) digestBatchWithAI(ctx context.Context, batch []noteDigestCandid
 			c.NoteID, c.Title, c.UpdatedAt.Format("2006-01-02"), c.Plaintext)
 	}
 
-	res, err := m.completeLLM(ctx, LLMRequest{
+	res, err := m.completeLLM(ctx, ai.Request{
 		System:    "你是严谨的个人知识与日常状态提炼助手，始终返回合法 JSON。",
-		Messages:  []LLMMessage{{Role: "user", Content: b.String()}},
+		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
 		MaxTokens: 16000,
 	})
 	if err != nil {
@@ -519,9 +520,9 @@ func (m *Module) mergeDigestsIntoProfile(ctx context.Context, added []NoteDigest
 		b.WriteString("\n")
 	}
 
-	aiRes, err := m.completeLLM(ctx, LLMRequest{
+	aiRes, err := m.completeLLM(ctx, ai.Request{
 		System:    "你是用户的私人效率规划记忆管家，负责维护紧凑、准确、低噪声的个人画像。",
-		Messages:  []LLMMessage{{Role: "user", Content: b.String()}},
+		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
 		MaxTokens: 8000,
 	})
 	if err != nil {
@@ -604,9 +605,9 @@ func (m *Module) RebuildUserProfile(ctx context.Context) (AIUserProfile, error) 
 		b.WriteString("\n")
 	}
 
-	aiRes, err := m.completeLLM(ctx, LLMRequest{
+	aiRes, err := m.completeLLM(ctx, ai.Request{
 		System:    "你是用户的私人效率规划记忆管家，负责生成紧凑、准确的个人画像。",
-		Messages:  []LLMMessage{{Role: "user", Content: b.String()}},
+		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
 		MaxTokens: 8000,
 	})
 	if err != nil {

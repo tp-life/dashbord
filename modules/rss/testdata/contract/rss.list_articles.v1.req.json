@@ -1,0 +1,8 @@
+{
+  "feed_id": "f1",
+  "folder": "tech",
+  "view": "later",
+  "query": "go",
+  "limit": 20,
+  "include_feeds": true
+}

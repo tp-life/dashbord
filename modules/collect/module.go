@@ -24,25 +24,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
-	"github.com/go-chi/chi/v5"
+	notescontract "dashbord/modules/notes/contract"
 )
 
-// CreatedNote is the minimal note representation returned by NoteSink.
+// CreatedNote is the note summary collect answers with after saving an item as a note.
 type CreatedNote struct {
 	ID      string `json:"id"`
 	Title   string `json:"title"`
 	Content string `json:"content,omitempty"`
-}
-
-// NoteSink creates notes from collect items (notes.Module).
-type NoteSink interface {
-	CreateFromMarkdown(parentID, title, md string) (*CreatedNote, error)
 }
 
 // RSSBridge decouples collect from the reader/RSS module's tables and article operations.
@@ -69,9 +66,10 @@ type PageTools interface {
 
 // Module implements module.Module, module.Lifecycle and module.Summarizer.
 type Module struct {
-	st      *Store
-	Events  *events.Bus
-	Notes   NoteSink
+	st     *Store
+	Events *events.Bus
+	// Broker reaches notes (save as note, notes.create.v1); nil disables saving.
+	Broker  *broker.Broker
 	Pages   PageTools
 	RSS     RSSBridge
 	Blobs   BlobChannel
@@ -119,7 +117,8 @@ func (m *Module) SyncAdapter() syncer.Adapter { return NewCollectAdapter(m.st) }
 func (m *Module) ID() string { return "collect" }
 
 func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "收藏", Description: "链接、摘抄、视频、音频与文件收藏", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+	return module.Manifest{ID: m.ID(), Title: "收藏", Description: "链接、摘抄、视频、音频与文件收藏", Kind: module.KindBuiltin, Enabled: true, State: "ok",
+		Consumes: []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}}}
 }
 
 func (m *Module) Close() error {
@@ -829,7 +828,7 @@ func (m *Module) handleFetchMeta(w http.ResponseWriter, r *http.Request) {
 
 // handleToNote creates a note from an item and records a derived link.
 func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
-	if m.Notes == nil {
+	if m.Broker == nil {
 		writeErr(w, module.ErrModuleDisabled)
 		return
 	}
@@ -850,7 +849,7 @@ func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
 	if body := m.snapshotMarkdown(it.ID); body != "" {
 		md = strings.TrimRight(md, "\n") + "\n\n## 正文\n\n" + body + "\n"
 	}
-	n, err := m.Notes.CreateFromMarkdown(b.ParentID, title, md)
+	n, err := m.createNote(r.Context(), b.ParentID, title, md)
 	if err != nil {
 		writeErr(w, err)
 		return

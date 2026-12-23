@@ -11,9 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
-	"github.com/go-chi/chi/v5"
+	rsscontract "dashbord/modules/rss/contract"
 )
 
 // News is the 资讯 of an instrument: web headlines plus matching articles of the 阅读 module.
@@ -217,7 +218,7 @@ func (m *Module) news(ctx context.Context, r Ref, page int) (any, error) {
 	} else {
 		keywords = coinKeywords(coinBase(r))
 	}
-	out := News{Ref: r.Raw, Items: []NewsItem{}, RSS: m.rssMatches(keywords, 20)}
+	out := News{Ref: r.Raw, Items: []NewsItem{}, RSS: m.rssMatches(ctx, keywords, 20)}
 	cacheKey := fmt.Sprintf("news:%s:%d", r.Raw, page)
 	if !r.isEquity() && len(keywords) > 0 {
 		cacheKey = fmt.Sprintf("news:%s:%d", keywords[0], page)
@@ -247,21 +248,21 @@ func (m *Module) news(ctx context.Context, r Ref, page int) (any, error) {
 }
 
 // rssMatches returns the newest 阅读 articles whose title or summary mentions any keyword.
-func (m *Module) rssMatches(keywords []string, limit int) []NewsItem {
-	if m.RSSSearch == nil {
+func (m *Module) rssMatches(ctx context.Context, keywords []string, limit int) []NewsItem {
+	if !rsscontract.ListArticlesV1.Available(m.Broker) {
 		return []NewsItem{}
 	}
 	seen := map[string]bool{}
-	var arts []RSSArticleSummary
+	var arts []rsscontract.Article
 	for _, kw := range keywords {
 		if len([]rune(kw)) < 2 {
 			continue
 		}
-		list, err := m.RSSSearch(kw, limit)
+		res, err := rsscontract.ListArticlesV1.Invoke(ctx, m.Broker, m.ID(), rsscontract.ListArticlesReq{Query: kw, Limit: limit})
 		if err != nil {
 			continue
 		}
-		for _, a := range list {
+		for _, a := range res.Articles {
 			if !seen[a.ID] {
 				seen[a.ID] = true
 				arts = append(arts, a)

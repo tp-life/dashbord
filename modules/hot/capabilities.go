@@ -9,6 +9,8 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
+
+	notescontract "dashbord/modules/notes/contract"
 )
 
 // RegisterCapabilities publishes hot's ranked topic cluster query and native-fidelity Markdown
@@ -89,8 +91,8 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			Visibility:      "public",
 			PermissionLabel: "将热点聚类及 AI 解读保存为笔记",
 		},
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			if m.Notes == nil {
+		func(ctx context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+			if m.Broker == nil {
 				return nil, module.ErrModuleDisabled
 			}
 			var in struct {
@@ -137,20 +139,30 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			if strings.TrimSpace(in.Title) == "" {
 				return nil, errors.New("标题不能为空")
 			}
-			var md strings.Builder
-			if in.URL != "" {
-				fmt.Fprintf(&md, "> 来源：%s\n> 平台：%s\n\n", in.URL, strings.Join(in.Platforms, " · "))
-			}
-			if in.Desc != "" {
-				md.WriteString(in.Desc + "\n\n")
-			}
-			if in.Why != "" {
-				md.WriteString("## 为什么火\n\n" + in.Why + "\n\n")
-			}
-			if in.Comments != "" {
-				md.WriteString("## 社区讨论总结\n\n" + in.Comments + "\n\n")
-			}
-			return m.Notes.CreateFromMarkdown(strings.TrimSpace(in.ParentID), in.Title, md.String())
+			return m.saveNote(ctx, strings.TrimSpace(in.ParentID), in.Title, noteMarkdown(in.URL, in.Desc, in.Why, in.Comments, in.Platforms))
 		},
 	)
+}
+
+// saveNote creates a note through notes.create.v1.
+func (m *Module) saveNote(ctx context.Context, parentID, title, md string) (notescontract.Note, error) {
+	return notescontract.CreateV1.Invoke(ctx, m.Broker, m.ID(), notescontract.CreateReq{ParentID: parentID, Title: title, Markdown: md})
+}
+
+// noteMarkdown renders a topic (source, summary, AI explanation, comment digest) as a note body.
+func noteMarkdown(srcURL, desc, why, comments string, platforms []string) string {
+	var md strings.Builder
+	if srcURL != "" {
+		fmt.Fprintf(&md, "> 来源：%s\n> 平台：%s\n\n", srcURL, strings.Join(platforms, " · "))
+	}
+	if desc != "" {
+		md.WriteString(desc + "\n\n")
+	}
+	if why != "" {
+		md.WriteString("## 为什么火\n\n" + why + "\n\n")
+	}
+	if comments != "" {
+		md.WriteString("## 社区讨论总结\n\n" + comments + "\n\n")
+	}
+	return md.String()
 }

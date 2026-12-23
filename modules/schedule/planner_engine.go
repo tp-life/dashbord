@@ -11,33 +11,32 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/events"
 )
 
-// LLMMessage is a portable chat turn passed to PlannerLLM or `ai.chat.v1` on CapabilityBroker.
-type LLMMessage struct {
+// PlannerLLM is the host AI service (*ai.Service); when nil, schedule falls back to `ai.chat.v1`
+// on the capability broker (if registered) or its deterministic local rule engine.
+type PlannerLLM interface {
+	Configured() bool
+	Complete(ctx context.Context, req ai.Request) (ai.Result, error)
+}
+
+// aiChatReq / aiChatRes are the `ai.chat.v1` wire shapes.
+type aiChatReq struct {
+	System    string          `json:"system,omitempty"`
+	Messages  []aiChatMessage `json:"messages"`
+	MaxTokens int             `json:"max_tokens,omitempty"`
+}
+
+type aiChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
 
-// LLMRequest is a portable LLM completion request.
-type LLMRequest struct {
-	System    string       `json:"system,omitempty"`
-	Messages  []LLMMessage `json:"messages"`
-	MaxTokens int          `json:"max_tokens,omitempty"`
-}
-
-// LLMResult is a portable LLM completion response.
-type LLMResult struct {
+type aiChatRes struct {
 	Text  string `json:"text"`
 	Model string `json:"model,omitempty"`
-}
-
-// PlannerLLM is an optional host-injected LLM adapter; when nil, schedule automatically falls back
-// to `ai.chat.v1` on CapabilityBroker (if registered) or its deterministic local rule engine.
-type PlannerLLM interface {
-	Configured() bool
-	Complete(ctx context.Context, req LLMRequest) (LLMResult, error)
 }
 
 func (m *Module) aiConfigured() bool {
@@ -47,16 +46,20 @@ func (m *Module) aiConfigured() bool {
 	return m.hasBrokerCapability("ai.chat.v1")
 }
 
-func (m *Module) completeLLM(ctx context.Context, req LLMRequest) (LLMResult, error) {
+func (m *Module) completeLLM(ctx context.Context, req ai.Request) (ai.Result, error) {
 	if m.AI != nil && m.AI.Configured() {
 		return m.AI.Complete(ctx, req)
 	}
-	var out LLMResult
-	ok, err := m.callBroker(ctx, "ai.chat.v1", req, &out)
-	if !ok {
-		return LLMResult{}, ErrAINotReady
+	in := aiChatReq{System: req.System, MaxTokens: req.MaxTokens, Messages: make([]aiChatMessage, len(req.Messages))}
+	for i, msg := range req.Messages {
+		in.Messages[i] = aiChatMessage{Role: msg.Role, Content: msg.Content}
 	}
-	return out, err
+	var out aiChatRes
+	ok, err := m.callBroker(ctx, "ai.chat.v1", in, &out)
+	if !ok {
+		return ai.Result{}, ErrAINotReady
+	}
+	return ai.Result{Text: out.Text, Model: out.Model}, err
 }
 
 type GeneratePlanRequest struct {
@@ -342,9 +345,9 @@ func (m *Module) generateDailyPlanWithAI(ctx context.Context, pctx *PlannerConte
 4. goal_suggestions 最多 2 条（没有明显线索可为空数组 []）。
 `, pctx.PlanDate, pctx.MaxDailyFocus, pctx.FreeMinutes)
 
-	res, err := m.completeLLM(ctx, LLMRequest{
+	res, err := m.completeLLM(ctx, ai.Request{
 		System:    "你是冷静、克制、极度务实的个人日程与目标规划教练。帮助用户在迷茫时一眼看清今天最重要的 3~5 件事，始终返回合法 JSON。",
-		Messages:  []LLMMessage{{Role: "user", Content: b.String()}},
+		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
 		MaxTokens: 12000,
 	})
 	if err != nil {
@@ -1012,9 +1015,9 @@ func (m *Module) whatNowWithAI(ctx context.Context, pctx *PlannerContext, todayI
 }
 `)
 
-	res, err := m.completeLLM(ctx, LLMRequest{
+	res, err := m.completeLLM(ctx, ai.Request{
 		System:    "你是用户的即时行动教练，专门帮用户在发呆/卡壳时 10 秒内找到最合适当下时间与精力的下一步行动。始终返回合法 JSON。",
-		Messages:  []LLMMessage{{Role: "user", Content: b.String()}},
+		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
 		MaxTokens: 8000,
 	})
 	if err != nil {
@@ -1168,9 +1171,9 @@ func (m *Module) BreakdownGoal(ctx context.Context, goalID, mode string) (Breakd
 }
 `, mode)
 
-	aiRes, err := m.completeLLM(ctx, LLMRequest{
+	aiRes, err := m.completeLLM(ctx, ai.Request{
 		System:    "你是目标拆解专家，擅长把宏大目标拆成低阻力、可验证的短期里程碑和具体待办。始终返回合法 JSON。",
-		Messages:  []LLMMessage{{Role: "user", Content: b.String()}},
+		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
 		MaxTokens: 8000,
 	})
 	if err != nil {

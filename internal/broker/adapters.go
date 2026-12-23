@@ -21,7 +21,6 @@ import (
 
 // Notes and rss payloads are defined by their contract packages.
 type (
-	NoteCreateRequest      = notescontract.CreateReq
 	NoteAppendRequest      = notescontract.AppendReq
 	NoteAppendResult       = notescontract.AppendRes
 	NoteDailyAppendRequest = notescontract.DailyAppendReq
@@ -59,39 +58,6 @@ type (
 
 func builtinCaller(id string) Caller {
 	return Caller{ID: id, Kind: module.KindBuiltin, Internal: true}
-}
-
-// NoteSinkAdapter satisfies rss.NoteSink, collect.NoteSink, hot.NoteSink, and books.NoteSink via `notes.create.v1`.
-type NoteSinkAdapter struct {
-	Broker   *Broker
-	CallerID string
-}
-
-func (b *Broker) NoteSinkFor(callerID string) *NoteSinkAdapter {
-	notescontract.CreateV1.Consume(b.Broker, callerID)
-	return &NoteSinkAdapter{Broker: b, CallerID: callerID}
-}
-
-func (a *NoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*notescontract.Note, error) {
-	return a.CreateFromMarkdownWithID("", parentID, title, md, false, "")
-}
-
-func (a *NoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*notescontract.Note, error) {
-	if a == nil || a.Broker == nil {
-		return nil, module.ErrModuleDisabled
-	}
-	n, err := notescontract.CreateV1.Invoke(context.Background(), a.Broker.Broker, a.CallerID, NoteCreateRequest{
-		ID:        id,
-		ParentID:  parentID,
-		Title:     title,
-		Markdown:  md,
-		Overwrite: overwrite,
-		Source:    source,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &n, nil
 }
 
 // CollectSourceAdapter satisfies notes.CollectSource via `collect.get_card.v1`.

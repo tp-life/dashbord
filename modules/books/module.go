@@ -28,19 +28,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
-	"github.com/go-chi/chi/v5"
+	notescontract "dashbord/modules/notes/contract"
 )
-
-// NoteSink writes the exported annotations note (notes.Module).
-type NoteSink interface {
-	CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*CreatedNote, error)
-}
 
 // CollectFiles gives access to 收藏 files kept on this device (collect.Module).
 type CollectFiles interface {
@@ -49,11 +46,12 @@ type CollectFiles interface {
 
 // Module implements module.Module and module.Lifecycle.
 type Module struct {
-	st           *Store
-	DataDir      string
-	Events       *events.Bus
-	Blobs        BlobChannel
-	Notes        NoteSink
+	st      *Store
+	DataDir string
+	Events  *events.Bus
+	Blobs   BlobChannel
+	// Broker reaches notes (export annotations, notes.create.v1); nil disables the export.
+	Broker       *broker.Broker
 	Collect      CollectFiles
 	CollectItems CollectItemSource
 	Chats        ChatStore
@@ -107,8 +105,12 @@ func (m *Module) SyncAdapter() syncer.Adapter { return NewBooksAdapter(m.st) }
 
 func (m *Module) ID() string { return "books" }
 
+// FeatureID implements module.FeatureBinder: 书架 lives in 阅读 and follows the rss switch.
+func (m *Module) FeatureID() string { return "rss" }
+
 func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "书架", Description: "本地 EPUB/PDF 电子书阅读、多端进度与划线笔记", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+	return module.Manifest{ID: m.ID(), Title: "书架", Description: "本地 EPUB/PDF 电子书阅读、多端进度与划线笔记", Kind: module.KindBuiltin, Enabled: true, State: "ok",
+		Consumes: []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}}}
 }
 
 func (m *Module) Close() error {
@@ -897,12 +899,22 @@ func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if m.Notes == nil {
+	if m.Broker == nil {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("笔记模块不可用"))
 		return
 	}
 	anns, _ := m.st.ListBookAnnotations(b.ID)
-	n, err := m.Notes.CreateFromMarkdownWithID(ExportNoteID(b.ID), "", "《"+b.Title+"》读书笔记", RenderAnnotationsMarkdown(b, anns, parseColors(r)), true, "书架导出标注")
+	n, err := notescontract.CreateV1.Invoke(r.Context(), m.Broker, m.ID(), notescontract.CreateReq{
+		ID:        ExportNoteID(b.ID),
+		Title:     "《" + b.Title + "》读书笔记",
+		Markdown:  RenderAnnotationsMarkdown(b, anns, parseColors(r)),
+		Overwrite: true,
+		Source:    "书架导出标注",
+	})
+	if errors.Is(err, module.ErrModuleDisabled) || broker.IsUnavailable(err) {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("笔记模块不可用"))
+		return
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

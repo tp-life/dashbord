@@ -17,13 +17,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
-	"github.com/go-chi/chi/v5"
+	notescontract "dashbord/modules/notes/contract"
+	rsscontract "dashbord/modules/rss/contract"
+	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 const (
@@ -40,31 +44,15 @@ const (
 	aiCommentsTTL = 6 * time.Hour
 )
 
-// NoteSink saves a hot topic cluster as a note (typically bridged to `notes.create.v1`).
-type NoteSink interface {
-	CreateFromMarkdown(parentID, title, md string) (any, error)
-}
-
-// TodoSink saves a hot topic as a read-later schedule todo (typically bridged to `schedule.create_todo.v1`).
-type TodoSink interface {
-	CreateTodo(title, desc string) (any, error)
-}
-
-// PageReader extracts readable pages (matches rss.Module), so AI can read what a topic links to.
-type PageReader interface {
-	ExtractPage(ctx context.Context, pageURL string) (string, error)
-	HTMLToMarkdown(fragment, pageURL string) string
-}
-
 // Module implements module.Module, module.Migrator, module.Lifecycle, module.Summarizer,
 // module.HomeContributor, and syncer.Provider.
 type Module struct {
-	st            *Store
-	Events        *events.Bus
-	AI            LLMStreamer
-	Notes         NoteSink
-	Todos         TodoSink
-	Pages         PageReader
+	st     *Store
+	Events *events.Bus
+	AI     LLMStreamer
+	// Broker reaches other modules: notes (save as note), schedule (read-later todo) and rss (read
+	// the pages a topic links to). Nil degrades those features.
+	Broker        *broker.Broker
 	ProxyResolver func(ctx context.Context) (string, error)
 
 	breaker *httpx.HostBreaker
@@ -118,6 +106,12 @@ func (m *Module) Manifest() module.Manifest {
 		Kind:            module.KindBuiltin,
 		Enabled:         true,
 		State:           "ok",
+		Consumes: []module.ConsumedCapability{
+			{ID: notescontract.CreateV1.ID, Optional: true},
+			{ID: schedulecontract.CreateTodoV1.ID, Optional: true},
+			{ID: rsscontract.ExtractPageV1.ID, Optional: true},
+			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
+		},
 	}
 }
 
@@ -257,10 +251,10 @@ func (m *Module) resolvedSources() []sourceView {
 }
 
 type sourceView struct {
-	Meta   SourceMeta            `json:"meta"`
-	Config HotSourceConfig `json:"config"`
-	Health httpx.BreakerStatus   `json:"health"`
-	State  HotSourceState  `json:"state"`
+	Meta   SourceMeta          `json:"meta"`
+	Config HotSourceConfig     `json:"config"`
+	Health httpx.BreakerStatus `json:"health"`
+	State  HotSourceState      `json:"state"`
 }
 
 func (sv sourceView) interval() time.Duration {
@@ -811,7 +805,7 @@ func (m *Module) handleMarkSeen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
-	if m.Notes == nil {
+	if m.Broker == nil {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("笔记模块不可用"))
 		return
 	}
@@ -827,26 +821,9 @@ func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	var md strings.Builder
-	if in.URL != "" {
-		fmt.Fprintf(&md, "> 来源：%s\n> 平台：%s\n\n", in.URL, strings.Join(in.Platforms, " · "))
-	}
-	if in.Desc != "" {
-		md.WriteString(in.Desc + "\n\n")
-	}
-	if in.Why != "" {
-		md.WriteString("## 为什么火\n\n" + in.Why + "\n\n")
-	}
-	if in.Comments != "" {
-		md.WriteString("## 社区讨论总结\n\n" + in.Comments + "\n\n")
-	}
-	note, err := m.Notes.CreateFromMarkdown("", in.Title, md.String())
+	note, err := m.saveNote(r.Context(), "", in.Title, noteMarkdown(in.URL, in.Desc, in.Why, in.Comments, in.Platforms))
 	if err != nil {
-		if errors.Is(err, module.ErrModuleDisabled) {
-			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})
-			return
-		}
-		httpx.WriteErr(w, http.StatusBadRequest, err)
+		writeSinkErr(w, err, "notes", "笔记模块不可用", http.StatusBadRequest)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, note)
@@ -861,22 +838,32 @@ func (m *Module) handleToTodo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("标题不能为空"))
 		return
 	}
-	title := "稍后读：" + strings.TrimSpace(in.Title)
-	note := in.URL
-	if m.Todos == nil {
+	if m.Broker == nil {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("日程模块不可用"))
 		return
 	}
-	todo, err := m.Todos.CreateTodo(title, note)
-	if errors.Is(err, module.ErrModuleDisabled) {
-		httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "schedule"})
-		return
-	}
+	todo, err := schedulecontract.CreateTodoV1.Invoke(r.Context(), m.Broker, m.ID(), schedulecontract.CreateTodoReq{
+		Title:       "稍后读：" + strings.TrimSpace(in.Title),
+		Description: in.URL,
+	})
 	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		writeSinkErr(w, err, "schedule", "日程模块不可用", http.StatusInternalServerError)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, todo)
+}
+
+// writeSinkErr reports a failed call into another module: 409 module_disabled when it is switched
+// off on this device, 503 when it is not installed, failStatus otherwise.
+func writeSinkErr(w http.ResponseWriter, err error, moduleID, unavailable string, failStatus int) {
+	switch {
+	case errors.Is(err, module.ErrModuleDisabled):
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": moduleID})
+	case broker.IsUnavailable(err):
+		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New(unavailable))
+	default:
+		httpx.WriteErr(w, failStatus, err)
+	}
 }
 
 func (m *Module) handleListSources(w http.ResponseWriter, _ *http.Request) {

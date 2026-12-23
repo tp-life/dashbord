@@ -9,6 +9,8 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
+
+	"dashbord/modules/schedule/contract"
 )
 
 // ScheduleItemDTO is the portable cross-module DTO returned by `schedule.occurrences.v1` and `schedule.upcoming.v1`.
@@ -31,11 +33,6 @@ type ScheduleRangeRequest struct {
 type ScheduleEventLookupResult struct {
 	Found bool            `json:"found"`
 	Item  ScheduleItemDTO `json:"item"`
-}
-
-// TodoCreateLocalArg is the optional typed zero-copy input for CallLocal("schedule.create_todo.v1").
-type TodoCreateLocalArg struct {
-	Todo ScheduleTodo
 }
 
 func scheduleCapabilitySpecs() []module.CapabilitySpec {
@@ -290,38 +287,14 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		},
 	)
 
-	_ = b.ProvideWithLocal(
-		"schedule",
-		specs[5],
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
-			in := ScheduleTodo{
-				AllDay:        true,
-				RemindMinutes: NoReminder,
-				Repeat:        RepeatNone,
-			}
-			if err := json.Unmarshal(raw, &in); err != nil {
-				return nil, err
-			}
-			t, err := m.st.CreateScheduleTodo(in)
-			if err != nil {
-				return nil, err
-			}
-			m.todosChanged("新建待办：" + t.Title)
-			return m.enrichTodo(*t, m.now()), nil
-		},
-		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
-			req, ok := arg.(TodoCreateLocalArg)
-			if !ok {
-				return nil, errors.New("invalid TodoCreateLocalArg")
-			}
-			t, err := m.st.CreateScheduleTodo(req.Todo)
-			if err != nil {
-				return nil, err
-			}
-			m.todosChanged("新建待办：" + t.Title)
-			return t, nil
-		},
-	)
+	_ = contract.CreateTodoV1.Provide(b, contract.ModuleID, specs[5], func(_ context.Context, _ broker.Caller, req contract.CreateTodoReq) (contract.Todo, error) {
+		t, err := m.st.CreateScheduleTodo(todoFromCreateReq(req))
+		if err != nil {
+			return contract.Todo{}, err
+		}
+		m.todosChanged("新建待办：" + t.Title)
+		return contractTodo(m.enrichTodo(*t, m.now())), nil
+	})
 
 	_ = b.Provide(
 		"schedule",

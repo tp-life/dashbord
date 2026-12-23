@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	ai "github.com/tp-life/workbench/ai"
 )
 
 const (
@@ -508,12 +509,19 @@ func (m *Module) fetchReleases(ctx context.Context, cfg GitHubWatchSettings, now
 }
 
 // SummarizeReleaseNotes asks the AI service for a short Chinese summary of release notes.
-func SummarizeReleaseNotes(ctx context.Context, aiSvc TextSummarizer, repo, tag, body string) (string, error) {
+func SummarizeReleaseNotes(ctx context.Context, aiSvc LLM, repo, tag, body string) (string, error) {
 	if aiSvc == nil {
 		return "", fmt.Errorf("未配置 AI 服务")
 	}
 	prompt := fmt.Sprintf("请用简体中文精炼总结 %s %s 的 Release Notes：\n1. 核心新特性；2. Breaking Changes（如有）；3. 重要修复与升级建议。\n\n原文：\n%s", repo, tag, truncateUTF8(body, 10000))
-	return aiSvc.Summarize(ctx, "你是资深基础设施工程师，总结清晰直击升级关注点。", prompt)
+	res, err := aiSvc.Complete(ctx, ai.Request{
+		System:   "你是资深基础设施工程师，总结清晰直击升级关注点。",
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
+	})
+	if err != nil {
+		return "", err
+	}
+	return res.Text, nil
 }
 
 func truncateUTF8(s string, n int) string {

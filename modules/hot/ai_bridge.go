@@ -7,32 +7,15 @@ import (
 	"fmt"
 	"net/http"
 
+	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/httpx"
 )
-
-// LLMMessage is one chat message sent to the host LLM service.
-type LLMMessage struct {
-	Role    string
-	Content string
-}
-
-// LLMRequest describes a text generation request.
-type LLMRequest struct {
-	System   string
-	Messages []LLMMessage
-}
-
-// LLMResult holds the completed text and model identifier.
-type LLMResult struct {
-	Text  string
-	Model string
-}
 
 // LLMStreamer abstracts the host AI service used for hot-topic explanations, comment summaries,
 // daily briefings, and AI-assisted topic merging.
 type LLMStreamer interface {
 	Configured() bool
-	Stream(ctx context.Context, req LLMRequest, onDelta func(string)) (LLMResult, error)
+	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
 }
 
 type aiSSE struct {
@@ -62,7 +45,7 @@ func (e *aiSSE) Send(v any) {
 
 func (e *aiSSE) Delta(s string) { e.Send(map[string]string{"delta": s}) }
 
-func (e *aiSSE) Finish(res LLMResult, err error) {
+func (e *aiSSE) Finish(res ai.Result, err error) {
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return

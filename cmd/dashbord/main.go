@@ -64,7 +64,6 @@ import (
 	"dashbord/modules/localsvc"
 	"dashbord/modules/market"
 	"dashbord/modules/notes"
-	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/practice"
 	"dashbord/modules/projects"
 	"dashbord/modules/push"
@@ -258,10 +257,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("init workbench store wrapper: %v", err)
 	}
-	// notes, rss and warnings take the bus, broker, AI, tokens and proxy routing from the host when
-	// the App registers them (host.Registrar); main only wires the bridges they still need.
+	// Modules implementing host.Registrar take the bus, broker, AI, tokens, proxy routing and host
+	// capabilities from the host when the App registers them; main only wires the bridges they
+	// still need (Phase 2B–2D move those onto capabilities and extension points).
 	warningsMod := warnings.NewWithStore(st.WarningsStore())
-	scheduleMod := schedule.New(wbStore, bus, capBroker.Broker)
+	scheduleMod := schedule.New(wbStore, nil, nil)
 	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
 	pushMod := push.New(wbStore, nil, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
 	bus.Subscribe(events.TypeScheduleReminder, "webpush", pushMod.OnReminder)
@@ -292,7 +292,6 @@ func main() {
 	aiSvc := ai.New(st)
 	aianthropic.Register(aiSvc) // Claude via the official SDK (separate kernel sub-module)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
-	scheduleMod.AI = aiSchedule(aiSvc)
 	scheduleMod.NoteDecryptor = func(noteID string, lock *schedule.NoteLockPayload, password string) (string, error) {
 		if lock == nil {
 			return "", errors.New("missing note lock")
@@ -304,18 +303,10 @@ func main() {
 		}, password)
 	}
 	scheduleMod.ExcludedNotesFn = notesMod.Store().ListAIExcludedNoteIDs
-	scheduleMod.FeatureEnabled = featReg.Enabled
 	rssMod := rss.NewWithStore(st.RSSStore())
 	rssMod.CollectItems = rssCollectItemsAdapter{st: st}
 
 	hotMod := hot.NewWithStore(st.HotStore())
-	hotMod.Events = bus
-	hotMod.AI = aiHot(aiSvc)
-	hotMod.Notes = hotNoteSinkAdapter{sink: capBroker.NoteSinkFor("hot")}
-	hotMod.Todos = hotTodoSinkAdapter{sink: capBroker.TodoSinkFor("hot")}
-	hotMod.Pages = capBroker.PageToolsFor("hot")
-	hotMod.ProxyResolver = integSet.ProxyResolver
-	hotMod.RegisterCapabilities(capBroker.Broker)
 
 	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.
 	syncMod := syncer.New(st, cfg.DataDir)
@@ -323,16 +314,11 @@ func main() {
 
 	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
 	collectMod := collectmod.NewWithStore(st.CollectStore(), cfg.DataDir)
-	collectMod.Events = bus
-	collectMod.Notes = collectNoteSinkAdapter{sink: capBroker.NoteSinkFor("collect")}
 	collectMod.Pages = capBroker.PageToolsFor("collect")
 	collectMod.RSS = collectRSSBridgeAdapter{st: st}
 	collectMod.Blobs = collectBlobChannelAdapter{sync: syncMod}
-	collectMod.AI = aiCollect(aiSvc)
 	collectMod.WriteExtensionZip = extension.WriteZip
-	collectMod.RegisterCapabilities(capBroker.Broker)
 	rssMod.CollectFiles = capBroker.CollectFilesFor("rss")
-	collectMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	collectMod.DeviceName = func() string {
 		if c, err := st.GetSyncSettings(); err == nil && c.DeviceName != "" {
 			return c.DeviceName
@@ -343,32 +329,22 @@ func main() {
 	notesMod.Collect = capBroker.CollectSourceFor("notes")
 	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
 	booksMod := booksmod.NewWithStore(st.BooksStore(), cfg.DataDir)
-	booksMod.Events = bus
 	booksMod.Blobs = booksBlobChannelAdapter{sync: syncMod, st: st}
-	booksMod.Notes = booksNoteSinkAdapter{sink: capBroker.NoteSinkFor("books")}
 	booksMod.Collect = capBroker.CollectFilesFor("books")
 	booksMod.CollectItems = booksCollectItemsAdapter{st: st}
 	booksMod.Chats = booksChatStoreAdapter{st: st}
-	booksMod.AI = aiBooks(aiSvc)
 	booksMod.DeviceInfo = func() (string, string) {
 		cfg, _ := st.GetSyncSettings()
 		return cfg.DeviceID, cfg.DeviceName
 	}
 	booksMod.ClientFor = capBroker.PageToolsFor("books").ClientFor
-	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-	booksMod.LocalFS = func() bool { return caps.Available(features.CapFileBrowser) }
-	booksMod.RegisterCapabilities(capBroker.Broker)
 
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.NewWithStore(st.AssetsStore(), cfg.DataDir)
-	assetsMod.Events = bus
-	assetsMod.AI = aiAssets(aiSvc)
 	assetsMod.Collect = capBroker.CollectFilesFor("assets")
 	assetsMod.CollectItems = assetsCollectItemsAdapter{st: st}
-	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
-	assetsMod.RegisterCapabilities(capBroker.Broker)
 
-	practiceMod := practice.NewWithStore(st.PracticeStore(), bus, aiPractice(aiSvc), practiceNoteSinkAdapter{sink: capBroker.NoteSinkFor("practice")}, cfg.DataDir)
+	practiceMod := practice.NewWithStore(st.PracticeStore(), cfg.DataDir)
 	practiceMod.CodelabActivityTimestamps = func() []int64 {
 		steps, _ := st.CodelabStore().ListCodelabProgress("")
 		out := make([]int64, len(steps))
@@ -377,21 +353,15 @@ func main() {
 		}
 		return out
 	}
-	practiceMod.RegisterCapabilities(capBroker.Broker)
 	scheduleMod.Practice = practiceScheduleAdapter{m: practiceMod}
-	codelabMod := codelab.NewWithStore(st.CodelabStore(), bus, aiCodelab(aiSvc), codelabNoteSinkAdapter{sink: capBroker.NoteSinkFor("codelab")}, cfg.DataDir)
+	codelabMod := codelab.NewWithStore(st.CodelabStore(), cfg.DataDir)
 	codelabMod.Projects = codelabProjectSourceAdapter{st: st}
-	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
-	codelabMod.RegisterCapabilities(capBroker.Broker)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
 	devtoolsMod.Events = bus
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver
 	devtoolsMod.RegisterCapabilities(capBroker.Broker)
 	githubMod := githubmod.NewWithStore(st.GitHubStore())
-	githubMod.Events = bus
-	githubMod.AI = aiGitHub(aiSvc)
-	githubMod.RegisterCapabilities(capBroker.Broker)
 
 	frpMod := frpmod.NewWithStore(st.FrpStore(), localRunner, localMod, deployRecs, cfg.DataDir)
 	frpMod.LocalRecords = st.LocalServicesStore()
@@ -400,31 +370,9 @@ func main() {
 	frpMod.EnsureCaddy = capBroker.EnsureCaddyFor("frp")
 	frpMod.UpsertWildcardDNS = capBroker.UpsertWildcardDNSFor("frp")
 
-	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
-	marketMod := market.NewWithStore(st.MarketStore(), integSet.ProxyResolver)
-	marketMod.Events = bus
-	marketMod.AI = aiMarket(aiSvc)
-	marketMod.Notes = marketNoteSinkAdapter{sink: capBroker.NoteSinkFor("market")}
-	marketMod.RSSSearch = func(query string, limit int) ([]market.RSSArticleSummary, error) {
-		arts, err := st.RSSStore().ListRSSArticles(rss.RSSFilter{Query: query, Limit: limit})
-		if err != nil {
-			return nil, err
-		}
-		out := make([]market.RSSArticleSummary, 0, len(arts))
-		for _, a := range arts {
-			out = append(out, market.RSSArticleSummary{
-				ID:        a.ID,
-				Title:     a.Title,
-				TitleZh:   a.TitleZh,
-				URL:       a.URL,
-				FeedTitle: a.FeedTitle,
-				Summary:   a.Summary,
-				SortAt:    a.SortAt,
-			})
-		}
-		return out, nil
-	}
-	marketMod.RegisterCapabilities(capBroker.Broker)
+	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected
+	// (the host proxy resolver, taken in Register).
+	marketMod := market.NewWithStore(st.MarketStore(), nil)
 	notesMod.Market = noteMarket{snap: capBroker.MarketSnapshotFor("notes")}
 	bus.Tap(func(ev events.Event) {
 		if cs, ok := ev.Payload.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
@@ -433,11 +381,7 @@ func main() {
 	})
 
 	projectsMod := projects.NewWithStore(st.ProjectsStore())
-	projectsMod.Events = bus
-	projectsMod.AI = aiProjects(aiSvc)
 	projectsMod.NoteTree = projectsNoteTreeAdapter{st: notesMod.Store()}
-	projectsMod.ProxyResolver = integSet.ProxyResolver
-	projectsMod.RegisterCapabilities(capBroker.Broker)
 	bus.Tap(func(ev events.Event) {
 		if ev.Type == events.TypePreferencesChanged {
 			if ps, err := st.GetPanelSettings(false); err == nil {
@@ -520,7 +464,6 @@ func main() {
 	homeBuiltins := []module.Module{projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod}
 	work := newHome(st, connectors, homeBuiltins...)
 	trendingMod := trending.New()
-	trendingMod.ProxyResolver = integSet.ProxyResolver
 	weeklyMod := weekly.New(st, homeBuiltins...)
 	work.FeatureEnabled = func(id string) bool {
 		if id == "local" {
@@ -529,8 +472,6 @@ func main() {
 		}
 		return featReg.Enabled(id)
 	}
-	weeklyMod.AI = aiSvc
-	weeklyMod.WeeklyNotes = capBroker.NoteSinkFor("workspace")
 	weeklyMod.FeatureEnabled = work.BlockEnabled
 	work.AssembleHome(homeSystemBlocks(), warningsMod, booksMod, weeklyMod, trendingMod)
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
@@ -844,23 +785,6 @@ func (a projectsCalendarAdapter) SetItemReminded(it schedule.ExternalItem, occ t
 	return a.src.SetItemReminded(it.Source, it.Ref, occ)
 }
 
-type marketNoteSinkAdapter struct {
-	sink interface {
-		CreateFromMarkdown(parentID, title, md string) (*notescontract.Note, error)
-	}
-}
-
-func (a marketNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (string, error) {
-	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
-	if err != nil {
-		return "", err
-	}
-	if n == nil {
-		return "", nil
-	}
-	return n.ID, nil
-}
-
 type marketCalendarAdapter struct {
 	src market.CalendarProvider
 }
@@ -894,26 +818,6 @@ func (a marketCalendarAdapter) CalendarItems(from, to time.Time) ([]schedule.Ext
 }
 
 func (a marketCalendarAdapter) SetItemReminded(schedule.ExternalItem, time.Time) error { return nil }
-
-type hotNoteSinkAdapter struct {
-	sink interface {
-		CreateFromMarkdown(parentID, title, md string) (*notescontract.Note, error)
-	}
-}
-
-func (a hotNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (any, error) {
-	return a.sink.CreateFromMarkdown(parentID, title, md)
-}
-
-type hotTodoSinkAdapter struct {
-	sink interface {
-		CreateTodo(title, desc string) (*schedule.ScheduleTodo, error)
-	}
-}
-
-func (a hotTodoSinkAdapter) CreateTodo(title, desc string) (any, error) {
-	return a.sink.CreateTodo(title, desc)
-}
 
 type notesSSHWriter struct{ c *sshkit.Client }
 
@@ -1051,18 +955,6 @@ func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.Ma
 
 // ---------- Standalone collect module adapters ----------
 
-type collectNoteSinkAdapter struct {
-	sink *broker.NoteSinkAdapter
-}
-
-func (a collectNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*collectmod.CreatedNote, error) {
-	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
-	if err != nil {
-		return nil, err
-	}
-	return &collectmod.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
-}
-
 type collectRSSBridgeAdapter struct {
 	st *store.Store
 }
@@ -1172,18 +1064,6 @@ func (a assetsCollectItemsAdapter) GetCollectItem(id string) (*assetsmod.Collect
 
 // ---------- Standalone practice module adapters ----------
 
-type practiceNoteSinkAdapter struct {
-	sink *broker.NoteSinkAdapter
-}
-
-func (a practiceNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*practice.CreatedNote, error) {
-	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
-	if err != nil {
-		return nil, err
-	}
-	return &practice.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
-}
-
 type practiceScheduleAdapter struct {
 	m *practice.Module
 }
@@ -1234,18 +1114,6 @@ func (a practiceCalendarAdapter) ProjectName(string) string                     
 
 // ---------- Standalone codelab module adapters ----------
 
-type codelabNoteSinkAdapter struct {
-	sink *broker.NoteSinkAdapter
-}
-
-func (a codelabNoteSinkAdapter) CreateFromMarkdown(parentID, title, md string) (*codelab.CreatedNote, error) {
-	n, err := a.sink.CreateFromMarkdown(parentID, title, md)
-	if err != nil {
-		return nil, err
-	}
-	return &codelab.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
-}
-
 type codelabProjectSourceAdapter struct {
 	st *store.Store
 }
@@ -1271,18 +1139,6 @@ func (a codelabProjectSourceAdapter) GetProject(id string) (*codelab.ProjectRef,
 }
 
 // ---------- Standalone books module adapters ----------
-
-type booksNoteSinkAdapter struct {
-	sink *broker.NoteSinkAdapter
-}
-
-func (a booksNoteSinkAdapter) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*booksmod.CreatedNote, error) {
-	n, err := a.sink.CreateFromMarkdownWithID(id, parentID, title, md, overwrite, source)
-	if err != nil {
-		return nil, err
-	}
-	return &booksmod.CreatedNote{ID: n.ID, Title: n.Title, Content: n.Content}, nil
-}
 
 type booksCollectItemsAdapter struct {
 	st *store.Store

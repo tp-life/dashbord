@@ -7,6 +7,7 @@ import (
 	"html"
 	"strings"
 
+	ai "github.com/tp-life/workbench/ai"
 )
 
 // ParsedCard is an intermediate card parsed from Markdown, Anki TSV, or AI output.
@@ -185,9 +186,9 @@ func GenerateCandidateCards(ctx context.Context, aiSvc LLMStreamer, title, text 
 内容：
 %s`, maxCards, title, text)
 
-	res, err := aiSvc.Stream(ctx, LLMRequest{
+	res, err := aiSvc.Stream(ctx, ai.Request{
 		System:   "你是严谨的间隔重复学习卡片专家。严格输出合法 JSON 数组。",
-		Messages: []LLMMessage{{Role: "user", Content: prompt}},
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
 		return nil, err

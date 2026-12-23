@@ -9,7 +9,6 @@ import (
 	moddeploy "dashbord/modules/deploy"
 	modmarket "dashbord/modules/market"
 	modprojects "dashbord/modules/projects"
-	modschedule "dashbord/modules/schedule"
 )
 
 // MarketSnapshotRequest queries a live quote + sparkline snapshot via `market.note_snapshot.v1`.
@@ -46,40 +45,6 @@ func (a *MarketSnapshotAdapter) Snapshot(ctx context.Context, ref, period string
 		return MarketSnapshotDTO{}, errors.New("unexpected market.note_snapshot.v1 response")
 	}
 	return snap, nil
-}
-
-// TodoCreateLocalArg is the typed local payload for `schedule.create_todo.v1`.
-type TodoCreateLocalArg = modschedule.TodoCreateLocalArg
-
-// TodoSinkAdapter routes cross-module todo creation (`hot` -> `schedule`) through `schedule.create_todo.v1`.
-type TodoSinkAdapter struct {
-	Broker   *Broker
-	CallerID string
-}
-
-func (b *Broker) TodoSinkFor(callerID string) *TodoSinkAdapter {
-	b.DeclareConsumer(callerID, "schedule.create_todo.v1")
-	return &TodoSinkAdapter{Broker: b, CallerID: callerID}
-}
-
-func (a *TodoSinkAdapter) CreateTodo(title, desc string) (*modschedule.ScheduleTodo, error) {
-	if a == nil || a.Broker == nil {
-		return nil, module.ErrModuleDisabled
-	}
-	res, err := a.Broker.CallLocal(context.Background(), builtinCaller(a.CallerID), "schedule.create_todo.v1", modschedule.TodoCreateLocalArg{
-		Todo: modschedule.ScheduleTodo{
-			Title:         title,
-			Description:   desc,
-			AllDay:        true,
-			RemindMinutes: modschedule.NoReminder,
-			Repeat:        modschedule.RepeatNone,
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	t, _ := res.(*modschedule.ScheduleTodo)
-	return t, nil
 }
 
 // ProjectTaskSinkAdapter routes cross-module project task creation (`schedule` -> `projects`)
