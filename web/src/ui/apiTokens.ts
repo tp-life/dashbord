@@ -1,20 +1,5 @@
-import { api } from '../api'
-
-/** Scoped API tokens (接入令牌): machine-local, never synced; the secret is returned once on create. */
-export interface APIToken {
-  id: string
-  name: string
-  hint: string
-  scopes: string[]
-  created_at: string
-  last_used_at?: string
-}
-
-export const tokenApi = {
-  list: () => api<{ tokens: APIToken[] }>('/api/api-tokens').then((r) => r.tokens),
-  create: (name: string, scopes: string[]) => api<{ token: APIToken; secret: string }>('/api/api-tokens', { method: 'POST', body: JSON.stringify({ name, scopes }) }),
-  remove: (id: string) => api('/api/api-tokens/' + id, { method: 'DELETE' }),
-}
+/** Scoped API tokens (接入令牌): machine-local, never synced; the client is the kernel's (C6). */
+export { tokenApi, type APIToken } from '@workbench/shell'
 
 /** Scopes the browser extension may hold, with what they open and the module they belong to.
  * `later` scopes are labelled on existing tokens but not offered yet (their features ship later). */

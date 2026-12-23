@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, KeyRound, Loader2, Plus, Trash2, Webhook } from 'lucide-react'
-import { formatTime } from '../../api'
+import { ChevronDown, ChevronRight, Loader2, Plus, Webhook } from 'lucide-react'
+import { useHostUI } from '@workbench/shell'
+import { APITokensPane } from '@workbench/shell/settings'
 import { emitSettingsChanged, moduleSettingsTab, useSettingsChanged, useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { Field } from '../../ui/forms'
 import { Card, Notice } from '../../ui/kit'
-import { extensionScopeLabel, tokenApi, type APIToken } from '../../ui/apiTokens'
+import { extensionScopeLabel } from '../../ui/apiTokens'
 import { feedTitle, pushSlug, rssApi, type Feed } from '@workbench-modules/rss/api'
 import { PushFeedAccess } from '@workbench-modules/rss/PushFeed'
 import { ExtensionAccess } from '@workbench-modules/collect/ExtensionAccess'
@@ -14,12 +15,14 @@ const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 
 /**
  * 设置 › 接入令牌: everything that lets another program write into this panel. Push feeds (阅读)
- * with their endpoints and tokens, the browser extension (收藏), and every token on this device.
- * Tokens are machine-local and never synced; push feeds and their articles sync with 阅读.
+ * with their endpoints and tokens, the browser extension (收藏), and every token on this device
+ * (the kernel APITokensPane list). Tokens are machine-local and never synced; push feeds and their
+ * articles sync with 阅读.
  */
 export function APITokensPanel({ open }: { open: boolean }) {
   const { enabled } = useFeatures()
-  const { openPanelSettings } = useShell()
+  const { openPanelSettings, notify } = useShell()
+  const ui = useHostUI()
   const rssOn = enabled('rss')
   const collectOn = enabled('collect')
   const [feeds, setFeeds] = useState<Feed[] | null>(null)
@@ -36,21 +39,47 @@ export function APITokensPanel({ open }: { open: boolean }) {
   }, [open, loadFeeds])
   useSettingsChanged(moduleSettingsTab('rss'), loadFeeds)
 
+  const feedBySlug = useMemo(() => new Map((feeds || []).map((f) => [pushSlug(f), f])), [feeds])
+  const scopeLabel = useCallback((scope: string) => {
+    if (scope === 'inbound:*') return '所有推送源'
+    if (scope.startsWith('inbound:')) {
+      const slug = scope.slice(8)
+      const f = feedBySlug.get(slug)
+      return '推送源 · ' + (f ? feedTitle(f) : slug)
+    }
+    return extensionScopeLabel(scope)
+  }, [feedBySlug])
+  const confirm = useCallback(
+    async (o: { title: string; description?: string; confirmLabel?: string; danger?: boolean }) =>
+      (await ui.confirm({ title: o.title, description: o.description || '', confirmLabel: o.confirmLabel, tone: o.danger ? 'danger' : 'primary' })).confirmed,
+    [ui],
+  )
+
   return (
-    <div className="space-y-4">
-      <p className="text-[12.5px] leading-relaxed text-muted">
-        外部程序（AI 每日要闻、脚本、浏览器扩展）用接入令牌把内容写进这台面板。每个令牌只开放它被授予的接口，不能登录面板；令牌只在签发它的设备上有效，不会同步，其他设备需要各自生成。
-      </p>
-      {rssOn ? (
-        <PushFeedsCard feeds={feeds} onCreated={loadFeeds} />
-      ) : (
-        <Notice tone="info" action={<button type="button" className="ui-btn ui-btn-sm" onClick={() => openPanelSettings('features')}>功能模块</button>}>
-          推送源属于「阅读」模块，启用阅读后可以创建。
-        </Notice>
-      )}
-      {collectOn && <ExtensionAccess />}
-      <AllTokensCard feeds={feeds} />
-    </div>
+    <APITokensPane
+      onNotify={notify}
+      confirm={confirm}
+      scopeLabel={scopeLabel}
+      showCreator={false}
+      intro={
+        <p className="text-[12.5px] leading-relaxed text-muted">
+          外部程序（AI 每日要闻、脚本、浏览器扩展）用接入令牌把内容写进这台面板。每个令牌只开放它被授予的接口，不能登录面板；令牌只在签发它的设备上有效，不会同步，其他设备需要各自生成。
+        </p>
+      }
+      sections={
+        <>
+          {rssOn ? (
+            <PushFeedsCard feeds={feeds} onCreated={loadFeeds} />
+          ) : (
+            <Notice tone="info" action={<button type="button" className="ui-btn ui-btn-sm" onClick={() => openPanelSettings('features')}>功能模块</button>}>
+              推送源属于「阅读」模块，启用阅读后可以创建。
+            </Notice>
+          )}
+          {collectOn && <ExtensionAccess />}
+        </>
+      }
+      listDescription="新令牌在上面的推送源或浏览器扩展里生成；这里集中查看与撤销。"
+    />
   )
 }
 
@@ -150,88 +179,6 @@ function PushFeedsCard({ feeds, onCreated }: { feeds: Feed[] | null; onCreated: 
           </ul>
         )}
       </div>
-    </Card>
-  )
-}
-
-function scopeLabel(scope: string, feedBySlug: Map<string, Feed>): string {
-  if (scope === 'inbound:*') return '所有推送源'
-  if (scope.startsWith('inbound:')) {
-    const slug = scope.slice(8)
-    const f = feedBySlug.get(slug)
-    return '推送源 · ' + (f ? feedTitle(f) : slug)
-  }
-  const ext = extensionScopeLabel(scope)
-  if (ext) return ext
-  return scope
-}
-
-function AllTokensCard({ feeds }: { feeds: Feed[] | null }) {
-  const { notify, confirm } = useShell()
-  const [tokens, setTokens] = useState<APIToken[] | null>(null)
-  const load = useCallback(
-    () =>
-      tokenApi.list().then(setTokens, (e) => {
-        setTokens([])
-        notify('读取令牌失败：' + e.message, true)
-      }),
-    [notify],
-  )
-  useEffect(() => {
-    void load()
-  }, [load])
-  useSettingsChanged('tokens', () => void load())
-  const feedBySlug = useMemo(() => new Map((feeds || []).map((f) => [pushSlug(f), f])), [feeds])
-
-  const revoke = (t: APIToken) =>
-    confirm({
-      title: `撤销令牌「${t.name}」？`,
-      description: '使用这个令牌的程序或扩展会立即失效，需要换成新令牌。',
-      confirmLabel: '撤销',
-      danger: true,
-      onConfirm: async () => {
-        try {
-          await tokenApi.remove(t.id)
-          notify('已撤销')
-          emitSettingsChanged('tokens')
-        } catch (e: any) {
-          notify('撤销失败：' + e.message, true)
-        }
-      },
-    })
-
-  return (
-    <Card title="本机全部令牌" description="新令牌在上面的推送源或浏览器扩展里生成；这里集中查看与撤销。">
-      {tokens === null ? (
-        <div className="ui-skeleton h-12 rounded-lg" />
-      ) : tokens.length === 0 ? (
-        <div className="rounded-md bg-surface px-3 py-2 text-[12px] text-muted">本机还没有签发令牌。</div>
-      ) : (
-        <ul className="divide-y divide-hairline-soft rounded-lg border border-hairline text-[12px]">
-          {tokens.map((t) => (
-            <li key={t.id} className="flex items-center gap-2 px-3 py-2">
-              <KeyRound className="h-3.5 w-3.5 shrink-0 text-muted" />
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate text-[13px] text-body">{t.name}</span>
-                  <span className="font-mono text-muted-soft">{t.hint}…</span>
-                  {t.scopes.map((sc) => (
-                    <span key={sc} className={`rounded-full px-2 py-px text-[11px] ${sc === 'inbound:*' ? 'bg-tone-warn-soft text-tone-warn' : 'bg-surface-strong text-muted'}`}>
-                      {scopeLabel(sc, feedBySlug)}
-                    </span>
-                  ))}
-                </div>
-                <div className="text-muted-soft">
-                  创建于 {formatTime(t.created_at)} · {t.last_used_at ? '最近使用 ' + formatTime(t.last_used_at) : '从未使用'}
-                </div>
-              </div>
-              <button type="button" className="ui-btn h-7 px-2 text-tone-error" title="撤销" aria-label={`撤销 ${t.name}`} onClick={() => revoke(t)}>
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
     </Card>
   )
 }

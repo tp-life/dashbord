@@ -1,0 +1,292 @@
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { AlertTriangle, Loader2 } from 'lucide-react'
+import { SyncSettingsPane, type SyncModuleCopy, type SyncPaneCopy, type SyncSettings } from '@workbench/shell/settings'
+import type { SettingsPaneProps } from '@workbench/shell'
+import { api } from '../../api'
+import { useLiveEvent } from '../../shell/live'
+import { Dialog } from '../../ui/forms'
+import { Notice, Pill, Segmented } from '../../ui/kit'
+
+/*
+ * 设置 › 同步与备份 for Dashbord: the kernel SyncSettingsPane with the flagship's module copy
+ * (SYNC_MODULE_COPY: what each sync module carries and leaves on this device; keep it in step with
+ * internal/syncer/flagship.go flagshipModules), the proxyd preview-before-apply card, the 书架 file
+ * overview, and conflict copies that open as notes.
+ */
+
+const BookFilesOverviewPanel = lazy(() => import('@workbench-modules/rss/books/Settings').then((m) => ({ default: m.BookFilesOverviewPanel })))
+
+export const SYNC_MODULE_COPY: SyncModuleCopy[] = [
+  { key: 'notes', title: '笔记', include: '笔记树与页面顺序、标题、标签、正文（分别合并：一端排序或改标签、另一端改正文不会产生冲突副本）、流程图/架构图/关系图画板（含加密画板密文与内置贴图）、锁定笔记密文、AI 排除标记、单篇笔记增量摘要、排版外观、每日笔记目录名与闪记模板（每日笔记按日期固定 ID，多端同日追加合并为同一篇）、回收站（30 天）', exclude: '本地图片/语音/附件文件（配置 S3/OSS 存储后通过正文链接跨端共享）、发布目标、双链索引（由正文重建）、附件清理的隔离区与引用登记、历史版本（只保存在本机，整机备份也不包含）' },
+  { key: 'schedule', title: '日程与待办', include: '日程事件、待办事项与子任务（含目标关联）、清单分组、远期/短期目标、每日规划、重复规则与单次改动、提醒配置、逻辑关联', exclude: '本机提醒弹窗流水、稍后提醒、节假日数据缓存' },
+  { key: 'projects', title: '项目与计划', include: '项目元信息（含置顶、标签、常用链接与关联笔记）、构建/部署模板、自定义脚本（含子目录与置顶）、远端主机部署实例（配置、当前版本与最近部署/回滚时间）、里程碑、项目任务看板（开凭据含默认环境变量、脚本环境变量及部署实例的环境变量/配置文件/Caddy BasicAuth 密码）', exclude: '本机路径 local_dir（目录或单文件）、本机（__local__）部署实例及其 local_service_id、所有部署实例的运行态（runtime_status/last_status_msg）与发布日志 releases、Git 状态/工作区/Stash、本地构建产物、提交关联缓存、CI 与 PR/Issue 实时缓存（Git 平台账号已归入全局偏好）' },
+  { key: 'collect', title: '收藏', include: '收藏条目（链接/文字/视频/音频/文件元数据）、页内划线锚点与批注、视频时间点、标签、网页快照、回收站、收藏转笔记与划线汇总笔记的关联', exclude: '文件内容与视频截帧图片（在收藏设置中单独开启，加密上传）、全文索引、本机的链接检查结果、本机文件下载状态、视图偏好与快捷键、快照的 AI 摘要与译文缓存（可重新生成）、浏览器扩展的本机设置与接入令牌' },
+  { key: 'assets', title: '素材中心', include: 'OSS 存储源配置（开凭据含 SecretKey）、本地逻辑卷定义、素材元数据、分组标签、素材集/项目包、版权信息、时间码打点与智能筛选视图', exclude: '图片/音视频原始文件（保留在各自 OSS 桶或本机目录）、本机目录路径绑定、缩略图/雪碧图/音频波形缓存、全文索引与界面偏好' },
+  { key: 'books', title: '书架', include: '阅读 · 书架的书籍信息（标题、作者、小封面、状态、标签、评分）、各设备分别记录的阅读进度、划线 / 高亮 / 划词笔记与书签、每日阅读时长；书籍原文件加密上传到同步存储的独立目录（blobs/books），其他设备在下方「书籍文件」中手动下载', exclude: '本机书库目录路径与本机文件下载状态、书内搜索与目录缓存（可重新生成）、阅读器排版偏好、AI 伴读对话；不会自动下载任何书籍文件' },
+  { key: 'rss', title: '阅读', include: '订阅源（含 YouTube 视频订阅、粘贴的单条视频（YouTube / B 站）、转写学习条目（音频链接、播客单集、收藏音视频文件、经 yt-dlp 识别的其他站点视频）与推送源）、推送源文章（含正文）、收藏文章（已迁移到收藏模块，旧字段兼容同步）、稍后查看队列（文章/播客/视频）、近 30 天已读状态、文章划线与批注、订阅规则、阅读设置（含字幕显示方式、翻译目标语言与听书语速）', exclude: '普通文章 HTML 正文与正文搜索索引、AI 翻译缓存、未读简报、AI 伴读对话（体积大且两端同时追加难以合并，需要跨设备时存为笔记）、文章阅读位置（按设备记忆）、听书语音片段缓存、本机选用的浏览器朗读声音、视频字幕 / 语音转写文字稿、字幕译文与视频摘要缓存（可重新生成）、本机 yt-dlp 路径、推送接入令牌（每台设备单独生成）' },
+  { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
+  { key: 'hosts', title: '机器与脚本', include: '主机静态配置、分组、跳板机、主机指纹、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: '虚拟本机目标（__local__）及其本地部署实例、CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥（托管 SSH 密钥库已归入全局偏好）' },
+  { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile；服务器节点建议不勾选，以免桌面的代理配置写入服务器上的 proxyd' },
+  { key: 'tailscale', title: 'Tailscale / Headscale 控制面', include: '按控制面 URL 合并的共享目录（名称、控制服务器地址、远端 Headscale 主机、默认用户；开凭据含 Headscale API Key）', exclude: '连接器开关、命令路径、sudo 权限、执行位置、本机 headscale_host=local 覆盖、当前激活控制面、节点登录态、出口节点、子网宣告与私钥' },
+  { key: 'frp', title: 'FRP 服务端目录', include: '托管、接管与外部 frps 服务端目录与连接配置（开凭据含 Token、管理 API 密码与自定义扩展配置）', exclude: '本机与远端 frpc 客户端及隧道配置（防多机共享同一 frps 时发生远端端口、子域名与客户端名冲突）' },
+  {
+    key: 'plugins',
+    title: '前端插件',
+    include: '已安装插件（来源、版本、启用状态、权限授权）与插件存储数据、插件设置（开凭据含插件密钥）；其他设备需在扩展中心「下载到本机」',
+    exclude: '插件安装包文件、开发目录链接的插件、标记为仅本机的数据、本机内网访问开关、插件写入日历的条目',
+  },
+  {
+    key: 'module_data',
+    title: '结构化模块数据底座',
+    include: '已编译模块（ctx.collection() / ctx.blobs）与已授权扩展（ctx.db.collection()）写入的 Tier 2 结构化 JSON 文档（支持顶层字段级 HLC 离线并发无损合并；开启凭据开关时同步加密字段）及内容寻址加密 Blob（blobs/module_data）',
+    exclude: '标记为 localOnly 的本机专属集合、本机 FTS5 全文检索索引（各端自动重建）及仅缓存于本机的临时 Blob',
+  },
+  {
+    key: 'connectors',
+    title: '外部连接器',
+    include: '外部连接器登记：名称、地址（共享实例）或默认地址（每机一份）、清单路径、认证方式、已批准的权限、安装提示（开凭据含 Token / 密码）；其他设备需在本机确认启用后才会加载界面',
+    exclude: '每台设备的启用状态与信任确认、本机地址、启动方式与服务绑定、缓存的清单与界面、待批权限、外部程序本身及其数据',
+  },
+  { key: 'preferences', title: '全局偏好与集成', include: 'AI 模型、语音转写与听书朗读声音接口、GitHub 与 Git 平台账号、SSH 密钥库、Cloudflare DNS、笔记图床、首页工作台布局与侧栏固定/排序、每周回顾设置、日程设置（全天提醒时刻、农历与节假日显示）、每日规划偏好与个人日常画像（开凭据含 API Key / Token / 托管私钥 / 加密笔记解锁密码）', exclude: '面板登录密码、本机 sudo 密码、同步自身配置、功能模块开关（按设备独立）、每周回顾与每日规划的本机自动生成开关' },
+  { key: 'warnings', title: '自我警示', include: '警示内容、级别、场景绑定、再犯与解除记录及反思', exclude: '笔记引用索引（本机自动重建）' },
+  { key: 'hot', title: '热点雷达', include: '数据源启用、排序与间隔，盯梢词/屏蔽词，默认视图与分类等设置', exclude: '热榜与历史、数据源抓取状态、AI 解读、简报与合并结果、已读状态' },
+  { key: 'practice', title: '学习', include: '做题记录、代码草稿、参考答案、自建题单、模拟面试、知识卡片与复习记录、学习偏好（含推荐来源）', exclude: '内置题单与题库（随程序提供或可重新拉取）、每日一题与题面缓存、社区题解、本机运行结果与本机 Go 路径' },
+  { key: 'codelab', title: '源码阅读', include: '阅读仓库（远程地址与版本）、架构地图、阅读路线、进度与心得、代码笔记、问答、读后检验的题目与回答', exclude: '本机路径、克隆的代码与克隆进度、静态分析缓存、跳转索引、搜索结果、下载的 TypeScript 程序' },
+  { key: 'devtools', title: '开发', include: 'HTTP 与 WebSocket 请求、集合、文件夹、环境与变量（密钥与敏感变量受凭据开关控制）', exclude: '本机请求历史、未保存的标签页草稿与 WebSocket 消息记录' },
+  { key: 'github', title: 'GitHub', include: 'Star 仓库的标签、备注与「关注新版本」，以及跟踪的仓库设置', exclude: 'Star 列表与动态缓存（各设备从 GitHub 拉取）、GitHub 令牌（随「全局偏好」同步）' },
+]
+
+const FLAGSHIP_SYNC_COPY: Partial<SyncPaneCopy> = {
+  spaceLabel: 'R2 空间',
+  quotaTitle: 'R2 空间配额与保留策略',
+  quotaWarning: (pct) => `云端空间占用已达 ${pct}%，建议点击「清理旧版本」释放旧快照与增量日志，避免触及 R2 10 GB 免费上限。`,
+  storageTitle: '独立私有云端存储与端到端加密',
+  storageDescription: '与「笔记图床」彻底分离，强制私有桶与独立 API Token，所有同步与备份载荷在本地加密后上传。',
+  passphraseNote: '同步口令绝不上传云端，仅用本机 master.key 加密存放；所有设备必须输入相同口令，遗忘将无法恢复云端密文。',
+  bucketPlaceholder: 'dashbord-private-sync',
+  prefixPlaceholder: 'dashbord-sync',
+  modulesTitle: '手动选择要同步的模块',
+  credentialsDescription:
+    '开启后，机器 SSH 密码、Sudo 密码、粘贴私钥、「SSH 密钥库」托管私钥、Git 账号 PAT、项目默认环境变量，以及 Cloudflare / AI / GitHub / 图床密钥将经同步口令本地加密后上传；关闭时绝不上传任何密码、私钥或令牌。',
+  restoreNeedsSetup: '请先完成上方独立 R2 存储与同步口令配置。',
+  snapshotRestoreHint: '执行回滚前，Dashbord 会自动在本地目录保存一份当前状态的预备份，防止误操作。',
+}
+
+const HIDDEN_CONFLICT_TYPES = ['proxyd_pending']
+
+interface ProxydPreviewData {
+  digest?: string
+  restart_required?: boolean
+  counts?: Record<string, { before: number; after: number }> | null
+  changed_fields?: string[] | null
+  warnings?: string[] | null
+  [key: string]: unknown
+}
+
+interface ProxydPendingResp {
+  pending: boolean
+  summary?: string
+  count?: number
+  updated_at?: string
+  items?: { entity_type: string; entity_id: string; action: string; device_name?: string }[]
+  preview?: ProxydPreviewData
+  preview_error?: string
+}
+
+/** Remote proxyd changes wait here for a preview (/api/sync/proxyd/*); focus 'proxyd-preview' opens it. */
+function ProxydPendingCard({ open, focusAction, onFocusHandled, onNotify }: Pick<SettingsPaneProps, 'open' | 'focusAction' | 'onFocusHandled' | 'onNotify'>) {
+  const [pending, setPending] = useState<ProxydPendingResp | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [applying, setApplying] = useState(false)
+
+  const load = useCallback(async () => {
+    setPending(await api<ProxydPendingResp>('/api/sync/proxyd/pending').catch(() => ({ pending: false })))
+  }, [])
+
+  useEffect(() => {
+    if (open) void load()
+  }, [open, load])
+
+  useLiveEvent((m) => {
+    if (open && (m.type === 'sync.status' || m.type === 'sync.conflict' || m.type === 'sync.proxyd_pending')) void load()
+  })
+
+  useEffect(() => {
+    if (!open || focusAction !== 'proxyd-preview' || pending === null) return
+    if (pending.pending) setDialogOpen(true)
+    onFocusHandled?.()
+  }, [open, focusAction, pending, onFocusHandled])
+
+  const apply = async () => {
+    setApplying(true)
+    try {
+      const expectedDigest = typeof pending?.preview?.digest === 'string' ? pending.preview.digest : ''
+      await api('/api/sync/proxyd/apply', {
+        method: 'POST',
+        body: JSON.stringify(expectedDigest ? { expected_digest: expectedDigest } : {}),
+      })
+      onNotify('远端 proxyd 代理配置已安全应用到本机')
+      setDialogOpen(false)
+    } catch (e: any) {
+      onNotify(e.message, true)
+    } finally {
+      setApplying(false)
+      await load()
+    }
+  }
+
+  const dismiss = async () => {
+    try {
+      await api('/api/sync/proxyd/dismiss', { method: 'POST' })
+      onNotify('已忽略待应用的 proxyd 变更')
+      setDialogOpen(false)
+      await load()
+    } catch (e: any) {
+      onNotify(e.message, true)
+    }
+  }
+
+  return (
+    <>
+      {pending?.pending && (
+        <Notice
+          tone="info"
+          icon={AlertTriangle}
+          action={
+            <button type="button" onClick={() => setDialogOpen(true)} className="ui-btn ui-btn-primary shrink-0">
+              预览并应用
+            </button>
+          }
+        >
+          {pending.summary || '收到远端 proxyd 代理配置变更，等待预览确认'}
+        </Notice>
+      )}
+    <Dialog
+      open={dialogOpen}
+      wide
+      title="预览并应用远端 proxyd 代理变更"
+      description="仅合并代理子集（订阅、手动节点、策略组、规则、规则集、去广告、兼容域名），本机 api-secret、TUN、端口与远程隧道配置保持不变。"
+      onClose={() => setDialogOpen(false)}
+      footer={
+        <>
+          <button type="button" onClick={() => void dismiss()} className="ui-btn text-muted">
+            忽略本次变更
+          </button>
+          <button type="button" onClick={() => setDialogOpen(false)} className="ui-btn ui-btn-ghost">
+            稍后决定
+          </button>
+          <button type="button" disabled={applying} onClick={() => void apply()} className="ui-btn ui-btn-primary">
+            {applying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            确认应用到本机 proxyd
+          </button>
+        </>
+      }
+    >
+      {pending?.items && (
+        <div className="space-y-3 text-[12px]">
+          <div className="divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-surface">
+            {pending.items.map((it, idx) => (
+              <div key={idx} className="flex items-center justify-between px-3 py-2">
+                <span className="font-mono text-ink">{it.entity_id}</span>
+                <div className="flex items-center gap-2">
+                  {it.device_name && <span className="text-muted">来自 {it.device_name}</span>}
+                  <Pill tone={it.action === '删除' ? 'warn' : 'info'}>{it.action}</Pill>
+                </div>
+              </div>
+            ))}
+          </div>
+          {pending.preview && (
+            <div className="space-y-2.5">
+              {pending.preview.counts && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {Object.entries(pending.preview.counts).map(([k, c]) => (
+                    <div key={k} className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-2.5 py-1.5">
+                      <span className="text-muted">{k}</span>
+                      <span className={`font-mono tabular-nums ${c.before !== c.after ? 'font-medium text-tone-warn' : 'text-body'}`}>
+                        {c.before} → {c.after}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {pending.preview.changed_fields && pending.preview.changed_fields.length > 0 && (
+                <div className="text-body">
+                  变更字段：<span className="font-mono">{pending.preview.changed_fields.join('、')}</span>
+                </div>
+              )}
+              {pending.preview.warnings && pending.preview.warnings.length > 0 && (
+                <div className="space-y-1 text-tone-warn">
+                  {pending.preview.warnings.map((w, i) => (
+                    <div key={i}>· {w}</div>
+                  ))}
+                </div>
+              )}
+              {pending.preview.restart_required && (
+                <div className="text-[12px] text-muted">应用后需要重启本机 proxyd 生效（当前配置会自动存入配置历史）。</div>
+              )}
+              <details className="rounded-lg border border-hairline-soft bg-surface">
+                <summary className="cursor-pointer select-none px-3 py-1.5 text-[11px] text-muted hover:text-ink">查看完整预检 JSON</summary>
+                <pre className="max-h-48 overflow-auto border-t border-hairline-soft p-3 font-mono text-[11px] text-body">
+                  {JSON.stringify(pending.preview, null, 2)}
+                </pre>
+              </details>
+            </div>
+          )}
+          {pending.preview_error && (
+            <Notice tone="warn" icon={AlertTriangle}>
+              proxyd 预览返回提示：{pending.preview_error}
+            </Notice>
+          )}
+        </div>
+      )}
+    </Dialog>
+    </>
+  )
+}
+
+function renderModuleExtra(moduleId: string, { cfg, setCfg }: { cfg: SyncSettings; setCfg: (next: SyncSettings) => void }) {
+  if (moduleId === 'proxyd') {
+    return (
+      <div className="mt-1.5 flex items-center gap-2">
+        <span className="text-[11px] text-muted">收到远端代理变更时：</span>
+        <Segmented<'preview' | 'auto'>
+          value={cfg.apply_modes?.proxyd === 'auto' ? 'auto' : 'preview'}
+          onChange={(v) => setCfg({ ...cfg, apply_modes: { ...cfg.apply_modes, proxyd: v } })}
+          options={[
+            { value: 'preview', label: '预览确认（推荐）' },
+            { value: 'auto', label: '自动应用' },
+          ]}
+        />
+      </div>
+    )
+  }
+  if (moduleId === 'books') {
+    return (
+      <Suspense fallback={null}>
+        <BookFilesOverviewPanel />
+      </Suspense>
+    )
+  }
+  return null
+}
+
+export function SyncPane({ open, focusAction, onFocusHandled, onNotify, onClose }: SettingsPaneProps) {
+  return (
+    <SyncSettingsPane
+      open={open}
+      focusRef={focusAction || undefined}
+      onFocusHandled={onFocusHandled}
+      onNotify={onNotify}
+      moduleCopy={SYNC_MODULE_COPY}
+      renderModuleExtra={renderModuleExtra}
+      alerts={<ProxydPendingCard open={open} focusAction={focusAction} onFocusHandled={onFocusHandled} onNotify={onNotify} />}
+      hideConflictTypes={HIDDEN_CONFLICT_TYPES}
+      onOpenConflictCopy={(copyId) => {
+        window.location.hash = `#notes/${copyId}`
+        onClose()
+      }}
+      conflictCopyLabel="查看副本笔记"
+      copy={FLAGSHIP_SYNC_COPY}
+    />
+  )
+}

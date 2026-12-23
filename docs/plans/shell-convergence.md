@@ -406,3 +406,23 @@ v0.4.0-alpha 按用户决定跳过（不打标签、不发布），C4 后直接�
   - 内核：`make check-boundary` 通过；starter-app 无头冒烟无错误，设置中心、模块命令、插件命令可用；`schedule-workbench` 验证台页面、⌘K、导航无错误，产物已重建。
   - C5c 修过的两个壳层缺陷：懒加载页的 `lazy()` 在首挂载就挂起的组件内创建会无限挂起（改为按声明缓存）；页面回调不稳定会让命令注册与壳层渲染互相触发（`ModulePage` memo + 稳定回调）。
 - 体积（gzip）：旗舰主包 222451（C5b）→ 227342（多了 `WorkbenchShell`、模块 `ctx`、锁屏，减去旧 `App.tsx`）；Blank Host 185.0 → 219.3 KiB（改用旗舰同款外框与首页，预算 250 KiB）。
+
+### C6 设置中心（2026-12-23）
+
+内核 56e0d82（C6a）/ b5417c2（C6b），旗舰 017d3b9（C6a）/ C6b 即记录本节的提交。
+
+- **C6a 框架与路由**：旗舰 `PanelSettingsModal` 的外框（分组侧栏、最大化、页签头与同步徽标）进内核 `settings/SettingsCenter.tsx`，`createApp` 缺省就带它。内核页签：常规（主题、口令、锁定、发行版 `generalSections`）、功能模块、同步、AI、令牌、模块数据、插件与连接器、能力总线。另外自动生成 `module:<id>`（`moduleSettings`、声明的 `SettingsPane`、带 `settings_schema` 的后端模块，缺省用 `ModuleSchemaPane`）与 `ext:<id>` 页签。发行版用 `settings: SettingsCenterConfig` 覆盖：同 ID 页签按字段合并，`hide` 隐藏，`groups` 定组序，`password` 换口令接口。地址 `#settings/<tab>[/<focus>]`：打开时记下原地址，关闭时还原，切页签用 `replaceState`；`data` 是 `data-collections` 的别名，未知页签落到常规。旗舰改为 `shell/settingsConfig.tsx` 注册旗舰页签（桌面、Git、SSH 密钥库、Cloudflare、同步/AI/令牌的旗舰版），各面板在 `components/settings/flagshipPanes.tsx` 一个懒加载块里。旗舰的 `PanelSettingsModal`、`ExtensionSettingsPane`、`ModuleDataExplorer` 删除，内核的 `ModuleDataPane` 换成旗舰的 `ModuleDataExplorer`（`/api/module-data/v1`）。
+- **C6b 去重**：
+  - 同步：内核 `SyncSettingsPane` 以旗舰版为底，发行版差异改为参数：`moduleCopy`（每个同步模块同步什么、留在本机什么）、`renderModuleExtra`（模块行下的设置，如 proxyd 应用方式、书架文件）、`alerts`（如 proxyd 待预览卡）、`hideConflictTypes`、`onOpenConflictCopy`（冲突副本跳转）、`copy`（存储商与产品相关的文案）。旗舰的冲突对比框（行级 Diff、并排、字段）进内核为 `SyncConflictDialog`，替换内核原来的 JSON 并排框。旗舰只剩 `components/settings/SyncPane.tsx`：`SYNC_MODULE_COPY`（原 `MODULE_META`）、proxyd 待应用卡（`/api/sync/proxyd/*`、`focus=proxyd-preview`）、书架文件总览。旗舰 `SyncSettingsPanel`、`SyncConflictDialog`、`ui/diff.ts` 与 `types.ts` 的同步类型删除；AGENTS.md §1.1/§1.2 的登记位置同步更新。
+  - 令牌：内核 `APITokensPane` 的令牌列表改为旗舰样式（权限范围标签、`*:*` 类范围高亮、创建与最近使用时间），新增 `intro`/`sections`/`showCreator`/`listTitle`/`listDescription`，增删后经设置总线 `tokens` 刷新。旗舰 `APITokensPanel` 只保留推送源卡、浏览器扩展卡与范围名称，`ui/apiTokens.ts` 的 `tokenApi` 转发内核。
+  - 能力总线：内核 `CapabilityBusPanel` 换成旗舰的检视器（指标条、能力/插槽/懒激活三个子页、按提供方筛选、立即唤醒），模块名缺省取壳层模块表，`probes` 由发行版给（旗舰的笔记搜索、HTML 转 Markdown 自检）；旗舰 `CapabilityBusPanel.tsx` 只剩模块名表与自检定义。
+- **偏离计划**：
+  - 多了入口 `@workbench/shell/settings`：设置面板若从内核主入口静态导出，又被懒加载的设置中心使用，rollup 会把它们并进旗舰主包（C6a 首版主包 227342 → 241991）。面板改从这个入口导出，主入口只导出类型与 `SettingsCenterLazy`；AI 与令牌的接口客户端拆成 `ai.ts`、`services/apiTokens.ts`。
+  - C5 记录里「`createWorkbenchHost` 不带内核设置页签」不再成立：设置中心是壳层的缺省部分，`createWorkbenchHost` 也带（Blank Host 因此变大，见体积）。`createWorkbenchApp` 另开 `manifestSwitches`（功能模块页切换后端清单模块）。
+  - 旗舰原来的 `normalizeSettingsTab`/8 个页签白名单删除，`dashbord:open-panel` 与地址直达走同一套解析。
+  - `SlotHost`（插槽动作条、卡片宿主）不在本批：旗舰实现依赖旗舰插件挂载，经 C4 的 `configureShellComponents` 接缝提供，留到 C8 与内核的 `ctx` 版一起定。
+- **验收**：
+  - 旗舰：`npx tsc -b` 通过；e2e-shell 95/95（设置 23 项：12 个页签经 `#settings/<tab>` 直达且背景模块不变、关闭还原地址、事件与点击改写地址、未知页签、冷启动 `#settings/general/panel-password` 聚焦口令框、插件 `ext:` 页签）；e2e-plugins 45/45（§6.5 偶发，重跑即过）。
+  - 等价：C5d 与新二进制各起一份数据，19 个设置页签的文字一致（只差端口与热点抓取状态）；同步页填写存储、口令外全部字段、勾选模块、proxyd 自动应用、凭据同步、配额与保留后保存，读回 `/api/sync/settings` 只有 `device_id` 不同；预置三条冲突（正文副本、字段合并、proxyd 待应用），冲突中心、对比框（行级 Diff 与按钮）、两处「副本」跳转 `#notes/<id>` 一致，proxyd 条目照旧隐藏；扩展中心能力总线三个子页、带两条令牌的令牌页文字一致；21 组设置截图只差行情条与后台数据。
+  - 内核：`make check-boundary` 通过；starter-app 9 个页签（含插件与连接器、能力总线、`module:pomodoro`）无控制台错误；`schedule-workbench` 页面、⌘K、9 个设置页签无错误，产物已重建。
+- 体积（gzip）：旗舰主包 227342（C5d）→ 226832；Blank Host 219.3 → 236.0 KiB（内核设置中心与旗舰同款同步、冲突对比、能力总线面板，均在懒加载块，预算 250 KiB）。

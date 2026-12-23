@@ -6,7 +6,6 @@ import { isDesktop } from '../../shell/desktop'
 import { CAP, useCapability } from '../../shell/features'
 import { promptPwaInstall, usePwaInstall } from '../../shell/pwa'
 import { AISettingsForm } from '../../modules/ai/AISettingsForm'
-import { SyncSettingsPanel } from '../SyncSettingsPanel'
 import { APITokensPanel } from './APITokensPanel'
 import { CloudflareSettingsPanel } from './CloudflareSettingsPanel'
 import { DesktopSettingsPanel } from './DesktopSettingsPanel'
@@ -172,9 +171,7 @@ export function DesktopPane({ open, onNotify }: SettingsPaneProps) {
   return isDesktop() ? <DesktopSettingsPanel open={open} onNotify={onNotify} /> : null
 }
 
-export function SyncPane({ open, focusAction, onFocusHandled, onNotify, onClose }: SettingsPaneProps) {
-  return <SyncSettingsPanel open={open} focusAction={focusAction} onFocusHandled={onFocusHandled} onNotify={onNotify} onCloseModal={onClose} />
-}
+export { SyncPane } from './SyncPane'
 
 export function AIPane() {
   return <AISettingsForm />
