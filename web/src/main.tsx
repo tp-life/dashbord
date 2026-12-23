@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
 // First: configures the kernel shell services (key prefix, API client, routing) before any other module runs.
 import './shell/hostConfig'
+// Rail, ⌘K and home module table, logo, top bar trays and the ticker (after hostConfig: key prefix).
+import './shell/shellModules'
 import './shell/shellComponents'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'

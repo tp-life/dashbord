@@ -4,7 +4,7 @@ import { isDesktop } from './shell/desktop'
 import { promptPwaInstall, usePwaInstall } from './shell/pwa'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, GitBranch, Globe, KeyRound, Loader2, Lock, Monitor, Moon, Puzzle, Settings, Sparkles, Sun, X, Webhook } from 'lucide-react'
-import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
+import { AppShell, homeSwitcherMeta, useSwitcherModules } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
 import { api, AUTH_LOST_EVENT } from './api'
@@ -13,7 +13,7 @@ import { AudioFloatingDock } from './components/AudioDock'
 import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
-import { HostUIProvider, ShellChromeProvider, hostUI, setCommandSearch, setCommands, useCommandRegistry, useHostNotify } from '@workbench/shell'
+import { CommandPalette, HostUIProvider, moduleKeywords, ShellChromeProvider, hostUI, setCommandSearch, setCommands, useCommandRegistry, useHostNotify } from '@workbench/shell'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import './shell/localsvcHost'
 import './shell/frpHost'
@@ -24,7 +24,6 @@ import { AudioPlayerProvider } from './shell/audio'
 import { ViewLaterProvider } from './shell/later'
 import { VideoPlayerProvider } from './shell/video'
 import { ShellContext, useShell, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type PanelSettingsTab, type ShellApi } from './shell/context'
-import { MENU_KEYWORDS } from './shell/menuKeywords'
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID, modulePageEnabled } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
@@ -121,7 +120,6 @@ function ModuleMountedSignal({ id }: { id: ModuleId }) {
   }, [id])
   return null
 }
-const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 
 function initialModule(): ModuleId {
   const h = readHash()
@@ -192,7 +190,7 @@ function EnabledShellBody({
 
   const moduleLabels = useMemo<Record<string, string>>(() => {
     const map: Record<string, string> = {
-      home: HOME_MODULE.label,
+      home: homeSwitcherMeta().label,
       deploy: '部署',
       local: '本机',
     }
@@ -202,9 +200,9 @@ function EnabledShellBody({
 
   const menuCommands = useMemo<CommandItem[]>(() => {
     const connectorTitleById = new Map(connectors.map((c) => [c.id, c.title]))
-    const railItems = [HOME_MODULE, ...switcherModules]
+    const railItems = [homeSwitcherMeta(), ...switcherModules]
     const items: CommandItem[] = railItems.map((m) => {
-      const extra = MENU_KEYWORDS[m.id] || []
+      const extra = moduleKeywords(m.id)
       const cTitle = connectorTitleById.get(m.id)
       const keywords = [m.id, ...(m.group ? [m.group] : []), ...(cTitle && cTitle !== m.label ? [cTitle] : []), ...extra]
       return {

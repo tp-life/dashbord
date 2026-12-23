@@ -26,7 +26,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { api } from '../api'
-import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
+import { homeSwitcherMeta, mergedSwitcherMeta, ShellLayout, useSwitcherModules } from '../shell/Layout'
 import { useFlip } from '../shell/motion'
 import { useShell } from '../shell/context'
 import { useFeatures } from '../shell/features'
@@ -523,7 +523,7 @@ export function HomeModule({ active }: { active: boolean }) {
   const running = tasks.filter((t) => t.status === 'running').length
 
   const iconOf = useCallback(
-    (id: string) => metas.find((m) => m.id === id)?.icon || MERGED_META[id]?.icon,
+    (id: string) => metas.find((m) => m.id === id)?.icon || mergedSwitcherMeta(id)?.icon,
     [metas],
   )
 
@@ -601,7 +601,7 @@ export function HomeModule({ active }: { active: boolean }) {
             s={s}
             icon={Icon}
             editing={editing}
-            onOpen={() => (MERGED_META[s.module_id] ? openLink({ module: s.module_id }) : setModule(s.module_id))}
+            onOpen={() => (mergedSwitcherMeta(s.module_id) ? openLink({ module: s.module_id }) : setModule(s.module_id))}
             style={editing ? undefined : { ['--i' as any]: Math.min(i, 8) }}
           />
         ),
@@ -1095,7 +1095,7 @@ export function HomeModule({ active }: { active: boolean }) {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl">{HOME_MODULE.label}</h1>
+            <h1 className="text-2xl">{homeSwitcherMeta().label}</h1>
             {authStatus?.app_id && authStatus.app_id !== 'dashbord' && (
               <span className="inline-flex items-center rounded-full border border-primary/30 bg-primary-soft px-2.5 py-0.5 text-[11.5px] font-medium text-primary-ink">
                 {authStatus.app_name || authStatus.app_id} · 独立数据库预览
