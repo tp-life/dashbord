@@ -85,9 +85,9 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
-	devA.eng.Register(adapters.NewPreferencesAdapter(devA.st))
+	devA.eng.Register(newPrefsAdapter(devA.st))
 	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
-	devB.eng.Register(adapters.NewPreferencesAdapter(devB.st))
+	devB.eng.Register(newPrefsAdapter(devB.st))
 
 	// Enable sync_credentials on both A and B.
 	for _, dev := range []*testDevice{devA, devB} {

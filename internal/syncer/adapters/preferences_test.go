@@ -11,7 +11,6 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer/adapters"
 	deploystore "dashbord/modules/deploy/store"
 	hostmodel "dashbord/modules/hostkit/model"
 	modnotes "dashbord/modules/notes"
@@ -20,7 +19,7 @@ import (
 func newPrefsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {
 	t.Helper()
 	d := newTestDevice(t, be, name, mods)
-	d.eng.Register(adapters.NewPreferencesAdapter(d.st))
+	d.eng.Register(newPrefsAdapter(d.st))
 	return d
 }
 
@@ -352,7 +351,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	for _, d := range []*testDevice{devA, devB} {
-		d.eng.Register(adapters.NewPreferencesAdapter(d.st))
+		d.eng.Register(newPrefsAdapter(d.st))
 		d.eng.Register(deploystore.NewHostsAdapter(d.st.DeployStore()))
 		d.eng.Register(newProjectsAdapter(d.st))
 	}
@@ -431,7 +430,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 		t.Fatal(err)
 	}
 	devC := newTestDevice(t, be, "Mac-C", mods)
-	devC.eng.Register(adapters.NewPreferencesAdapter(devC.st))
+	devC.eng.Register(newPrefsAdapter(devC.st))
 	devC.eng.Register(deploystore.NewHostsAdapter(devC.st.DeployStore()))
 	devC.eng.Register(newProjectsAdapter(devC.st))
 	cfgC, _ := devC.st.GetSyncSettings()

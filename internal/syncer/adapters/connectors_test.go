@@ -21,7 +21,7 @@ func newConnectorsTestDevice(t *testing.T, be syncer.Backend, name string, creds
 	t.Helper()
 	d := newTestDevice(t, be, name, map[string]bool{store.SyncModConnectors: true, store.SyncModPreferences: true})
 	d.eng.Register(adapters.NewConnectorsAdapter(d.st))
-	d.eng.Register(adapters.NewPreferencesAdapter(d.st))
+	d.eng.Register(newPrefsAdapter(d.st))
 	cfg, _ := d.st.GetSyncSettings()
 	cfg.SyncCredentials = creds
 	_, _ = d.st.SaveSyncSettings(cfg)
@@ -240,7 +240,7 @@ func TestConnectorsLayoutAndBackupRoundTrip(t *testing.T) {
 
 	// B syncs preferences only: connector layout IDs are kept even though the registration is absent.
 	devB := newTestDevice(t, be, "Mac-B", map[string]bool{store.SyncModPreferences: true})
-	devB.eng.Register(adapters.NewPreferencesAdapter(devB.st))
+	devB.eng.Register(newPrefsAdapter(devB.st))
 	devB.eng.Register(adapters.NewConnectorsAdapter(devB.st))
 	syncAll(t, devB)
 	lb, _ := devB.st.GetWorkbenchLayout()

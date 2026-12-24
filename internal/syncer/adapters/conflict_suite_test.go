@@ -32,7 +32,7 @@ func newFullTestDevice(t *testing.T, be syncer.Backend, name string, mods map[st
 	dev.eng.Register(newProjectsAdapter(dev.st))
 	dev.eng.Register(deploystore.NewHostsAdapter(dev.st.DeployStore()))
 	dev.eng.Register(adapters.NewTailscaleAdapter(dev.st))
-	dev.eng.Register(adapters.NewPreferencesAdapter(dev.st))
+	dev.eng.Register(newPrefsAdapter(dev.st))
 	dev.eng.Register(adapters.NewPluginsAdapter(dev.st))
 	dev.eng.Register(newWarningsAdapter(dev.st))
 	dev.eng.Register(newHotAdapter(dev.st))

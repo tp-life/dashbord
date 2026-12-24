@@ -10,7 +10,6 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer/adapters"
 	deploystore "dashbord/modules/deploy/store"
 	hostmodel "dashbord/modules/hostkit/model"
 	modprojects "dashbord/modules/projects"
@@ -24,7 +23,7 @@ func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods ma
 	pm := modprojects.NewWithStore(d.st.ProjectsStore())
 	meta := pm.SyncMeta()
 	d.eng.RegisterModule(newProjectsAdapter(d.st), &meta, pm.SyncRefreshEvents())
-	d.eng.Register(adapters.NewPreferencesAdapter(d.st))
+	d.eng.Register(newPrefsAdapter(d.st))
 	return d
 }
 

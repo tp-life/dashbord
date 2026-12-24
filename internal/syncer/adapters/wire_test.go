@@ -8,7 +8,10 @@ import (
 	"github.com/tp-life/workbench/features"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/moduletest"
+	wbsyncer "github.com/tp-life/workbench/syncer"
 
+	"dashbord/internal/store"
+	"dashbord/internal/syncer/adapters"
 	"dashbord/modules/notes"
 	modschedule "dashbord/modules/schedule"
 	modwarnings "dashbord/modules/warnings"
@@ -50,3 +53,10 @@ func wireDevice(t *testing.T, d *testDevice) *wiredDevice {
 
 // settle waits until every bus subscriber has handled what was published so far.
 func (w *wiredDevice) settle() { w.app.Bus().Wait() }
+
+// newPrefsAdapter is the "preferences" adapter as cmd/dashbord assembles it: the host's items plus
+// those notes and schedule contribute (App.PrefSpecs).
+func newPrefsAdapter(st *store.Store) *wbsyncer.PreferencesAdapter {
+	specs := append(st.NotesStore().PrefSpecs(), st.ScheduleStore().PrefSpecs()...)
+	return adapters.NewPreferencesAdapter(st, specs...)
+}

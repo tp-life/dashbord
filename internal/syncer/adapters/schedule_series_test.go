@@ -9,7 +9,6 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer/adapters"
 	modschedule "dashbord/modules/schedule"
 )
 
@@ -138,8 +137,8 @@ func TestScheduleSettingsSyncAsPreference(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := map[string]bool{store.SyncModSchedule: true, store.SyncModPreferences: true}
 	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
-	a.eng.Register(adapters.NewPreferencesAdapter(a.st))
-	b.eng.Register(adapters.NewPreferencesAdapter(b.st))
+	a.eng.Register(newPrefsAdapter(a.st))
+	b.eng.Register(newPrefsAdapter(b.st))
 	cfg := modschedule.ScheduleSettings{AllDayRemindMinute: 600, ShowLunar: false, ShowHolidays: true}
 	if err := a.st.ScheduleStore().SaveScheduleSettings(cfg); err != nil {
 		t.Fatal(err)

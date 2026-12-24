@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -20,6 +21,7 @@ import (
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
+	syncadapters "dashbord/internal/syncer/adapters"
 	assetsmod "dashbord/modules/assets"
 	booksmod "dashbord/modules/books"
 	"dashbord/modules/codelab"
@@ -100,7 +102,19 @@ func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 	for _, sm := range app.SyncModules() {
 		eng.RegisterModule(sm.Adapter, sm.Meta, sm.Refresh)
 	}
-	registerHostSync(eng, st, wb, proxyd.New(), tailscale.New(st, runner), wbconnectors.New(connectorStore(st), bus))
+	registerHostSync(eng, st, wb, proxyd.New(), tailscale.New(st, runner), wbconnectors.New(connectorStore(st), bus), app.PrefSpecs())
+	// Modules contribute their "preferences" items; with the host's they keep the former order.
+	var prefIDs []string
+	for _, sp := range syncadapters.NewPreferencesAdapter(st, app.PrefSpecs()...).Specs() {
+		id := sp.ID
+		if id == "" {
+			id = sp.EntityType
+		}
+		prefIDs = append(prefIDs, id)
+	}
+	if got, want := strings.Join(prefIDs, ","), "ssh_key,git_account,cloudflare,ai,github,notes_image_store,workbench_layout,sidebar_order,weekly_review,schedule_settings,planner_settings,ai_user_profile"; got != want {
+		t.Fatalf("preferences items:\n got %s\nwant %s", got, want)
+	}
 
 	var mu sync.Mutex
 	var published []refreshEntry

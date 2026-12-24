@@ -7,7 +7,6 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer/adapters"
 	modrss "dashbord/modules/rss"
 )
 
@@ -224,12 +223,12 @@ func TestPreferencesSync_TTSKeyGated(t *testing.T) {
 	}
 
 	// Snapshot restore round trip.
-	recs, err := adapters.NewPreferencesAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{IncludeCredentials: true})
+	recs, err := newPrefsAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{IncludeCredentials: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	devC := newPrefsTestDevice(t, syncer.NewMemoryBackend(), "C", mods)
-	if _, err := adapters.NewPreferencesAdapter(devC.st).RestoreSnapshot(ctx, recs, syncer.ApplyOpts{IncludeCredentials: true}); err != nil {
+	if _, err := newPrefsAdapter(devC.st).RestoreSnapshot(ctx, recs, syncer.ApplyOpts{IncludeCredentials: true}); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := devC.st.GetAISettings()

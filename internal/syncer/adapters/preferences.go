@@ -10,46 +10,45 @@ import (
 
 	"dashbord/internal/store"
 	hostmodel "dashbord/modules/hostkit/model"
-	modnotes "dashbord/modules/notes"
-	modschedule "dashbord/modules/schedule"
 )
 
 // NewPreferencesAdapter returns the kernel preferences adapter (github.com/tp-life/workbench/syncer)
-// with the flagship's items. It syncs global portable preferences, cross-module credentials and
+// with the flagship host's items plus moduleSpecs, the items modules contribute (App.PrefSpecs:
+// notes_image_store from notes; schedule_settings, planner_settings, ai_user_profile from
+// schedule). The host's items are global portable preferences, cross-module credentials and
 // third-party integration settings:
 // - ssh_key (managed SSH private keys; private_key/passphrase guarded by sync_credentials)
 // - git_account (remote Git hosting accounts; token guarded by sync_credentials)
 // - cloudflare (DefaultZoneID/Name/Proxied; APIToken guarded by sync_credentials)
 // - ai (Provider/BaseURL/Model/Effort/ViaProxy; APIKey guarded by sync_credentials)
 // - github (PreferToken; Token guarded by sync_credentials)
-// - notes_image_store (notes.image_store only; SecretKey guarded by sync_credentials; never touches typography)
 // - workbench_layout (home widget order, visibility, spans, sidebar placement)
 // - sidebar_order (left rail module order & overflow hidden set)
 // - weekly_review (auto-gen toggle, schedule time, included modules, parent note ID; excludes weekly_review_local)
-// - schedule_settings, planner_settings (note unlock password guarded), ai_user_profile
 //
-// Spec Order reproduces the record order of the former hand-written adapter (ssh_key → git_account
-// → prefs), so payload bytes and CanonicalHash values are unchanged. Machine-local settings (panel
+// Spec Order (host and module items interleaved) reproduces the record order of the former
+// hand-written adapter (ssh_key → git_account → prefs), so payload bytes and CanonicalHash values
+// are unchanged. Machine-local settings (panel
 // password/session secret, local sudo password, sync config/device_id, and per-device feature
 // module switches in features_local) are strictly excluded.
-func NewPreferencesAdapter(st *store.Store) *syncer.PreferencesAdapter {
-	return syncer.NewPreferencesAdapter(st.RecordSyncChange, PreferenceSpecs(st)...)
+func NewPreferencesAdapter(st *store.Store, moduleSpecs ...syncer.PrefEntitySpec) *syncer.PreferencesAdapter {
+	a := syncer.NewPreferencesAdapter(st.RecordSyncChange, PreferenceSpecs(st)...)
+	a.Register(moduleSpecs...)
+	return a
 }
 
-// Preference spec orders (lower first; referenced entities first).
+// Preference spec orders (lower first; referenced entities first). Modules' items take the gaps:
+// notes.PrefOrderImageStore (60), schedule.PrefOrderScheduleSettings / PlannerSettings /
+// AIUserProfile (100 / 110 / 120).
 const (
 	prefOrderSSHKey     = 10
 	prefOrderGitAccount = 20
 	prefOrderCloudflare = 30
 	prefOrderAI         = workbench.PrefOrderAI // 40
 	prefOrderGitHub     = 50
-	prefOrderImageStore = 60
 	prefOrderLayout     = workbench.PrefOrderLayout // 70
 	prefOrderSidebar    = 80
 	prefOrderWeekly     = 90
-	prefOrderSchedule   = 100
-	prefOrderPlanner    = 110
-	prefOrderAIProfile  = 120
 )
 
 func sshKeyToPayload(k store.SSHKey, includeCreds bool) sshKeyPayload {
@@ -91,7 +90,7 @@ func singleton(st *store.Store, id, label, settingKey string, order int, export 
 
 func unmarshalInto[T any](raw json.RawMessage, v *T) error { return json.Unmarshal(raw, v) }
 
-// PreferenceSpecs are the flagship's preference items.
+// PreferenceSpecs are the flagship host's own preference items.
 func PreferenceSpecs(st *store.Store) []syncer.PrefEntitySpec {
 	return []syncer.PrefEntitySpec{
 		{
@@ -191,39 +190,6 @@ func PreferenceSpecs(st *store.Store) []syncer.PrefEntitySpec {
 				}
 				return st.SyncSaveGitHubSettings(store.GitHubSettings{Token: p.Token, PreferToken: p.PreferToken}, opts.IncludeCredentials && p.HasSecrets)
 			}),
-		singleton(st, "notes_image_store", "笔记图床配置", "notes", prefOrderImageStore,
-			func(opts syncer.ExportOpts) (any, error) {
-				ns, err := st.NotesStore().GetNotesSettings()
-				if err != nil {
-					return nil, err
-				}
-				prev, _ := st.GetSyncState(store.SyncModPreferences, "pref", "notes_image_store")
-				if !isCustomImageStore(ns.ImageStore) && (prev == nil || prev.BaseHash == "") {
-					return nil, nil
-				}
-				img := ns.ImageStore
-				p := imageStorePrefPayload{
-					Type: img.Type, AssetSourceID: img.AssetSourceID, Provider: img.Provider, Endpoint: img.Endpoint,
-					Region: img.Region, Bucket: img.Bucket, AccessKey: img.AccessKey, Prefix: img.Prefix,
-					PublicBase: img.PublicBase, PathStyle: img.PathStyle, PublicACL: img.PublicACL,
-				}
-				if opts.IncludeCredentials {
-					p.SecretKey = img.SecretKey
-					p.HasSecrets = true
-				}
-				return p, nil
-			},
-			func(raw json.RawMessage, opts syncer.ApplyOpts) error {
-				var p imageStorePrefPayload
-				if err := unmarshalInto(raw, &p); err != nil {
-					return err
-				}
-				return st.NotesStore().SyncSaveNotesImageStore(modnotes.ImageStore{
-					Type: p.Type, AssetSourceID: p.AssetSourceID, Provider: p.Provider, Endpoint: p.Endpoint,
-					Region: p.Region, Bucket: p.Bucket, AccessKey: p.AccessKey, SecretKey: p.SecretKey,
-					Prefix: p.Prefix, PublicBase: p.PublicBase, PathStyle: p.PathStyle, PublicACL: p.PublicACL,
-				}, opts.IncludeCredentials && p.HasSecrets)
-			}),
 		syncer.LayoutPrefSpec("workbench_layout", "首页工作台布局", prefOrderLayout,
 			func() bool { return st.HasAppSetting("workbench_layout") }, st.GetWorkbenchLayout, st.SyncSaveWorkbenchLayout),
 		syncer.LayoutPrefSpec("sidebar_order", "侧栏固定与排序", prefOrderSidebar,
@@ -242,71 +208,6 @@ func PreferenceSpecs(st *store.Store) []syncer.PrefEntitySpec {
 					return err
 				}
 				return st.SyncSaveWeeklyReviewSettings(wr)
-			}),
-		singleton(st, "schedule_settings", "日程设置", "schedule_settings", prefOrderSchedule,
-			func(syncer.ExportOpts) (any, error) {
-				cfg, err := st.ScheduleStore().GetScheduleSettings()
-				if err != nil {
-					return nil, err
-				}
-				return cfg, nil
-			},
-			func(raw json.RawMessage, _ syncer.ApplyOpts) error {
-				cfg := modschedule.DefaultScheduleSettings()
-				if err := unmarshalInto(raw, &cfg); err != nil {
-					return err
-				}
-				return st.ScheduleStore().SyncSaveScheduleSettings(cfg)
-			}),
-		singleton(st, "planner_settings", "每日规划设置", "planner_settings", prefOrderPlanner,
-			func(opts syncer.ExportOpts) (any, error) {
-				ps, err := st.ScheduleStore().GetPlannerSettings()
-				if err != nil {
-					return nil, err
-				}
-				p := plannerSettingsPrefPayload{
-					AutoDailyEnabled: ps.AutoDailyEnabled, AutoDailyHour: ps.AutoDailyHour, AutoDailyMinute: ps.AutoDailyMinute,
-					MaxDailyFocus: ps.MaxDailyFocus, WorkdayHours: ps.WorkdayHours, WeekendHours: ps.WeekendHours,
-					Sources: ps.Sources, NoteDigestRecentDays: ps.NoteDigestRecentDays, NoteDigestBatchSize: ps.NoteDigestBatchSize,
-					NoteDigestMaxChars: ps.NoteDigestMaxChars,
-				}
-				if opts.IncludeCredentials {
-					p.NoteUnlockPassword = ps.NoteUnlockPassword
-					p.HasSecrets = true
-				}
-				return p, nil
-			},
-			func(raw json.RawMessage, opts syncer.ApplyOpts) error {
-				var p plannerSettingsPrefPayload
-				if err := unmarshalInto(raw, &p); err != nil {
-					return err
-				}
-				return st.ScheduleStore().SyncSavePlannerSettings(modschedule.PlannerSettings{
-					AutoDailyEnabled: p.AutoDailyEnabled, AutoDailyHour: p.AutoDailyHour, AutoDailyMinute: p.AutoDailyMinute,
-					MaxDailyFocus: p.MaxDailyFocus, WorkdayHours: p.WorkdayHours, WeekendHours: p.WeekendHours,
-					Sources: p.Sources, NoteDigestRecentDays: p.NoteDigestRecentDays, NoteDigestBatchSize: p.NoteDigestBatchSize,
-					NoteDigestMaxChars: p.NoteDigestMaxChars, NoteUnlockPassword: p.NoteUnlockPassword,
-				}, opts.IncludeCredentials && p.HasSecrets)
-			}),
-		singleton(st, "ai_user_profile", "AI 个人日常画像", "ai_user_profile", prefOrderAIProfile,
-			func(syncer.ExportOpts) (any, error) {
-				prof, err := st.ScheduleStore().GetAIUserProfile()
-				if err != nil {
-					return nil, err
-				}
-				return aiUserProfilePrefPayload{
-					Content: prof.Content, NeedsRebuild: prof.NeedsRebuild, DigestedCount: prof.DigestedCount,
-					UpdatedAt: prof.UpdatedAt.UTC().Truncate(time.Second),
-				}, nil
-			},
-			func(raw json.RawMessage, _ syncer.ApplyOpts) error {
-				var p aiUserProfilePrefPayload
-				if err := unmarshalInto(raw, &p); err != nil {
-					return err
-				}
-				return st.ScheduleStore().SyncSaveAIUserProfile(modschedule.AIUserProfile{
-					Content: p.Content, NeedsRebuild: p.NeedsRebuild, DigestedCount: p.DigestedCount, UpdatedAt: p.UpdatedAt,
-				})
 			}),
 	}
 }
@@ -363,53 +264,4 @@ type githubPrefPayload struct {
 	PreferToken bool   `json:"prefer_token"`
 	Token       string `json:"token,omitempty"`
 	HasSecrets  bool   `json:"has_secrets,omitempty"`
-}
-
-type plannerSettingsPrefPayload struct {
-	AutoDailyEnabled     bool                       `json:"auto_daily_enabled"`
-	AutoDailyHour        int                        `json:"auto_daily_hour"`
-	AutoDailyMinute      int                        `json:"auto_daily_minute"`
-	MaxDailyFocus        int                        `json:"max_daily_focus"`
-	WorkdayHours         float64                    `json:"workday_hours"`
-	WeekendHours         float64                    `json:"weekend_hours"`
-	Sources              modschedule.PlannerSources `json:"sources"`
-	NoteDigestRecentDays int                        `json:"note_digest_recent_days"`
-	NoteDigestBatchSize  int                        `json:"note_digest_batch_size"`
-	NoteDigestMaxChars   int                        `json:"note_digest_max_chars"`
-	NoteUnlockPassword   string                     `json:"note_unlock_password,omitempty"`
-	HasSecrets           bool                       `json:"has_secrets,omitempty"`
-}
-
-type aiUserProfilePrefPayload struct {
-	Content       string    `json:"content"`
-	NeedsRebuild  bool      `json:"needs_rebuild,omitempty"`
-	DigestedCount int       `json:"digested_count,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
-}
-
-type imageStorePrefPayload struct {
-	Type          string `json:"type"`
-	AssetSourceID string `json:"asset_source_id,omitempty"`
-	Provider      string `json:"provider"`
-	Endpoint      string `json:"endpoint"`
-	Region        string `json:"region"`
-	Bucket        string `json:"bucket"`
-	AccessKey     string `json:"access_key"`
-	Prefix        string `json:"prefix"`
-	PublicBase    string `json:"public_base"`
-	PathStyle     bool   `json:"path_style"`
-	PublicACL     bool   `json:"public_acl"`
-	SecretKey     string `json:"secret_key,omitempty"`
-	HasSecrets    bool   `json:"has_secrets,omitempty"`
-}
-
-func isCustomImageStore(img modnotes.ImageStore) bool {
-	if img.Type != "" && img.Type != modnotes.ImageStoreLocal {
-		return true
-	}
-	if img.AssetSourceID != "" || img.Provider != "" || img.Endpoint != "" || img.Region != "" || img.Bucket != "" ||
-		img.AccessKey != "" || img.SecretKey != "" || img.PublicBase != "" || img.PathStyle || img.PublicACL {
-		return true
-	}
-	return img.Prefix != "" && img.Prefix != "notes/{yyyy}/{mm}/"
 }
