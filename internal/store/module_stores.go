@@ -181,7 +181,6 @@ func (s *Store) FrpStore() *modfrp.Store {
 func (s *Store) GitHubStore() *modgithub.Store {
 	gs := modgithub.NewStore(s.mustWorkbenchStore("GitHubStore"))
 	gs.SetHooks(modgithub.StoreHooks{
-		CacheTable: "devtools_github_cache",
 		GetTokenSettings: func() (modgithub.GitHubTokenSettings, error) {
 			cfg, err := s.GetGitHubSettings()
 			return modgithub.GitHubTokenSettings{
@@ -200,9 +199,6 @@ func (s *Store) MarketStore() *modmarket.Store {
 func (s *Store) RSSStore() *modrss.Store {
 	rs := modrss.NewStore(s.mustWorkbenchStore("RSSStore"))
 	rs.ChatsTable = "reading_chats"
-	rs.VideoSubtitlesTable = "video_subtitles"
-	rs.VideoAISummariesTable = "video_ai_summaries"
-	rs.VideoTranslationsTable = "video_subtitle_translations"
 	return rs
 }
 

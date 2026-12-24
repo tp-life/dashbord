@@ -178,20 +178,20 @@ CREATE TABLE IF NOT EXISTS codelab_analysis (
 	data_gz     BLOB NOT NULL,
 	analyzed_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS video_subtitles (
+CREATE TABLE IF NOT EXISTS rss_video_subtitles (
 	video_key   TEXT PRIMARY KEY,
 	lang        TEXT NOT NULL DEFAULT '',
 	segments_gz BLOB NOT NULL,
 	status      TEXT NOT NULL DEFAULT 'ok',
 	fetched_at  INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS video_ai_summaries (
+CREATE TABLE IF NOT EXISTS rss_video_ai_summaries (
 	cache_key    TEXT PRIMARY KEY,
 	summary_json TEXT NOT NULL,
 	model        TEXT NOT NULL DEFAULT '',
 	created_at   INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS devtools_github_cache (
+CREATE TABLE IF NOT EXISTS github_cache (
 	cache_key     TEXT PRIMARY KEY,
 	payload_json  TEXT NOT NULL,
 	last_modified TEXT NOT NULL DEFAULT '',
@@ -216,7 +216,7 @@ CREATE TABLE IF NOT EXISTS asset_media_cache (
 	last_accessed_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_asset_media_cache_lru ON asset_media_cache(last_accessed_at);
-CREATE TABLE IF NOT EXISTS video_subtitle_translations (
+CREATE TABLE IF NOT EXISTS rss_video_subtitle_translations (
 	video_key   TEXT NOT NULL,
 	target_lang TEXT NOT NULL,
 	source_hash TEXT NOT NULL,
@@ -236,6 +236,10 @@ CREATE TABLE IF NOT EXISTS collect_ai_cache (
 	PRIMARY KEY(item_id, kind)
 );
 `
+	if err := renameCacheTables(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("rename cache tables: %w", err)
+	}
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate cache db: %w", err)
@@ -244,6 +248,46 @@ CREATE TABLE IF NOT EXISTS collect_ai_cache (
 		_ = os.Chmod(cachePath, 0o600)
 	}
 	return db, nil
+}
+
+// cacheTableRenames are cache tables that used flagship-only names before B5
+// (docs/plans/host-assembly.md); they now carry the names the modules' CacheUpSQL creates.
+var cacheTableRenames = [][2]string{
+	{"devtools_github_cache", "github_cache"},
+	{"video_subtitles", "rss_video_subtitles"},
+	{"video_ai_summaries", "rss_video_ai_summaries"},
+	{"video_subtitle_translations", "rss_video_subtitle_translations"},
+}
+
+// renameCacheTables keeps what an older cache.db already holds (subtitles, translations and AI
+// summaries cost time or money to regenerate) by renaming the tables in place.
+func renameCacheTables(db *sql.DB) error {
+	exists := func(name string) (bool, error) {
+		var n int
+		err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&n)
+		return n > 0, err
+	}
+	for _, r := range cacheTableRenames {
+		oldOK, err := exists(r[0])
+		if err != nil || !oldOK {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		newOK, err := exists(r[1])
+		if err != nil {
+			return err
+		}
+		stmt := fmt.Sprintf(`ALTER TABLE %q RENAME TO %q`, r[0], r[1])
+		if newOK { // both present (should not happen): the new one wins, the old copy is a cache
+			stmt = fmt.Sprintf(`DROP TABLE %q`, r[0])
+		}
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func gzipCompress(s string) ([]byte, error) {

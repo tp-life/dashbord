@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
+	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/monitor"
@@ -122,6 +123,10 @@ func (s *Server) checkLocalHostAllowed(w http.ResponseWriter, hostID string) boo
 
 // ID implements module.Module.
 func (s *Server) ID() string { return "deploy" }
+
+// Migrations implements module.Migrator: the deploy tables (machines, artifacts, deployments,
+// releases, init scripts) come from deploy/store.
+func (s *Server) Migrations() []module.Migration { return deploystore.Migrations() }
 
 // SetEvents links the module and its task managers to the event bus (integrations, task tray).
 func (s *Server) SetEvents(bus *events.Bus) {

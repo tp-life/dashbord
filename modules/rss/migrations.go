@@ -108,6 +108,9 @@ CREATE TABLE IF NOT EXISTS rss_push_bodies (
 	content TEXT NOT NULL DEFAULT '',
 	updated_at DATETIME NOT NULL
 );
+`,
+			// Regenerable caches (cache.db in the flagship; see module.Migration.CacheUpSQL).
+			CacheUpSQL: `
 CREATE TABLE IF NOT EXISTS rss_article_bodies (
 	article_id TEXT PRIMARY KEY,
 	content_gz BLOB NOT NULL DEFAULT x'',

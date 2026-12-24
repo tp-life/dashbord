@@ -140,7 +140,6 @@ func main() {
 		return featReg.Enabled(id)
 	}, func() bool { return !cfg.IsServer() || cfg.AllowExec }, caps.Check)
 	localMod.Events = bus
-	localMod.Start()
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
 	localRunner := cmdkit.NewExecRunner(st.LocalServicesStore().LocalSudoPassword)
@@ -157,7 +156,6 @@ func main() {
 	objstore.SetProxyResolver(integSet.ProxyResolver)
 	connectors.SetRuntimeProbe(integrations.RuntimeProbe(localMod))
 	connectors.SetServiceController(integrations.ServiceController(localMod))
-	connectors.Start()
 
 	deployMod := deploy.NewServer(deployRecs, depEngine)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
@@ -293,10 +291,19 @@ func main() {
 	}
 	defer srv.Close()
 	app, err := srv.App()
+	if errors.Is(err, wbstore.ErrModuleSchemaTooNew) {
+		// A module's tables were migrated by a newer Dashbord: same exit as a too-new dashbord.db.
+		log.Printf("init panel host: %v", err)
+		os.Exit(datadir.ExitSchemaTooNew)
+	}
 	if err != nil {
 		log.Fatalf("init panel host: %v", err)
 	}
 	appRef.Store(app)
+	// 本机服务 and the connector manager (which probes it) start only once registration ran the
+	// module migrations.
+	localMod.Start()
+	connectors.Start()
 	// Building the App registered every module (host.Registrar modules got their platform services
 	// and published their capabilities); only now wire what the registrations declared and start
 	// background work that may call across modules.

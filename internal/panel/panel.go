@@ -528,9 +528,11 @@ func (a *Auth) handleMintEventsToken(w http.ResponseWriter, r *http.Request) {
 type Health struct {
 	Auth          *Auth
 	SchemaVersion int
-	Version       string
-	DataDir       string
-	ConsoleAddr   string
+	// ModuleSchemaVersions reports each module's applied migration version (_module_schema_versions).
+	ModuleSchemaVersions func() (map[string]int, error)
+	Version              string
+	DataDir              string
+	ConsoleAddr          string
 }
 
 // Body returns the /api/health body.
@@ -549,6 +551,11 @@ func (h Health) Extend(body map[string]any) {
 	body["ok"] = true
 	body["app"] = h.Auth.AppIDOrDefault()
 	body["schema_version"] = h.SchemaVersion
+	if h.ModuleSchemaVersions != nil {
+		if v, err := h.ModuleSchemaVersions(); err == nil && len(v) > 0 {
+			body["module_schema_versions"] = v
+		}
+	}
 	delete(body, "app_name")
 	delete(body, "version")
 	delete(body, "data_dir")

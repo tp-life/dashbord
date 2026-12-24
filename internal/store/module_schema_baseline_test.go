@@ -58,3 +58,30 @@ func TestSyncLegacyModuleSchemaBaselinePreservesInitialFingerprint(t *testing.T)
 		t.Fatalf("notes version downgraded to %d, want 2", after["notes"])
 	}
 }
+
+func TestSyncLegacyModuleSchemaBaselineFixesLocalServicesID(t *testing.T) {
+	st := openTestStore(t)
+	if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
+		t.Fatal(err)
+	}
+	// Older builds recorded 本机服务 as "localsvc" (its module ID is "local") and left out push.
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wb.DB().Exec(`DELETE FROM _module_schema_versions WHERE module_id IN ('local', 'push');
+		INSERT INTO _module_schema_versions (module_id, version, updated_at) VALUES ('localsvc', 3, CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
+		t.Fatal(err)
+	}
+	v, err := st.ListModuleSchemaVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := v["localsvc"]; ok || v["local"] != 3 || v["push"] != 1 {
+		t.Fatalf("versions = %v, want local=3 (kept), push=1, no localsvc", v)
+	}
+}
+

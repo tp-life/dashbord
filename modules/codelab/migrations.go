@@ -88,6 +88,9 @@ CREATE TABLE IF NOT EXISTS codelab_quizzes (
 	items_json TEXT NOT NULL DEFAULT '[]',
 	created_at INTEGER NOT NULL
 );
+`,
+			// Regenerable caches (cache.db in the flagship; see module.Migration.CacheUpSQL).
+			CacheUpSQL: `
 CREATE TABLE IF NOT EXISTS codelab_analysis (
 	cache_key   TEXT PRIMARY KEY,
 	data_gz     BLOB NOT NULL,

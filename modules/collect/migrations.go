@@ -121,7 +121,9 @@ CREATE TABLE IF NOT EXISTS collect_link_checks (
 	checked_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_collect_link_checks_status ON collect_link_checks(status);
-
+`,
+			// Regenerable caches (cache.db in the flagship; see module.Migration.CacheUpSQL).
+			CacheUpSQL: `
 CREATE TABLE IF NOT EXISTS collect_ai_cache (
 	item_id       TEXT NOT NULL,
 	kind          TEXT NOT NULL,

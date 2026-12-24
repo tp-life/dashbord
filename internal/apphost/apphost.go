@@ -210,12 +210,13 @@ func (s *Server) build() (*workbench.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	health := panel.Health{Auth: pa, SchemaVersion: store.SchemaVersion, Version: s.Version, DataDir: s.DataDir, ConsoleAddr: s.ConsoleAddr}
+	health := panel.Health{Auth: pa, SchemaVersion: store.SchemaVersion, ModuleSchemaVersions: s.Store.ListModuleSchemaVersions, Version: s.Version, DataDir: s.DataDir, ConsoleAddr: s.ConsoleAddr}
 
 	opts := []workbench.Option{
-		// The flagship store is opened, locked, keyed and schema-checked by main (dashbord.db).
+		// The flagship store is opened, locked, keyed and schema-checked by main (dashbord.db). The
+		// kernel runs the modules' own migrations past the v1 baseline the flagship DDL created
+		// (store.SyncLegacyModuleSchemaBaseline; docs/plans/host-assembly.md B5.1).
 		workbench.WithExistingStore(wst),
-		workbench.WithHostSchema(),
 		workbench.WithHostLifecycle(),
 		workbench.WithTokenService(s.tokens()),
 		workbench.WithCapabilities(s.Capabilities),

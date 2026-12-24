@@ -161,11 +161,9 @@ func (s *sseWriter) Finish(res LLMResult, err error) {
 type Store struct {
 	wb *wbstore.Store
 
-	// Legacy table name overrides for flagship compatibility (empty => standalone "rss_*" names).
-	ChatsTable             string
-	VideoSubtitlesTable    string
-	VideoAISummariesTable  string
-	VideoTranslationsTable string
+	// ChatsTable overrides the reading-chat table (the flagship keeps them in its own
+	// reading_chats table, shared with 书架); empty means rss_chats.
+	ChatsTable string
 
 	// CollectedSources optionally returns the set of "rss:*" sources protected from pruning (set by
 	// Register through collect.rss_sources.v1). An error means unknown: pruning then waits.
@@ -191,26 +189,11 @@ func (s *Store) chatsTable() string {
 	return "rss_chats"
 }
 
-func (s *Store) videoSubtitlesTable() string {
-	if s.VideoSubtitlesTable != "" {
-		return s.VideoSubtitlesTable
-	}
-	return "rss_video_subtitles"
-}
+func (s *Store) videoSubtitlesTable() string { return "rss_video_subtitles" }
 
-func (s *Store) videoAISummariesTable() string {
-	if s.VideoAISummariesTable != "" {
-		return s.VideoAISummariesTable
-	}
-	return "rss_video_ai_summaries"
-}
+func (s *Store) videoAISummariesTable() string { return "rss_video_ai_summaries" }
 
-func (s *Store) videoTranslationsTable() string {
-	if s.VideoTranslationsTable != "" {
-		return s.VideoTranslationsTable
-	}
-	return "rss_video_subtitle_translations"
-}
+func (s *Store) videoTranslationsTable() string { return "rss_video_subtitle_translations" }
 
 func (s *Store) recordSyncChange(entityType, entityID string, deleted bool) {
 	_ = s.wb.RecordSyncChange(SyncModRSS, entityType, entityID, deleted)

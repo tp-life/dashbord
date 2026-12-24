@@ -120,6 +120,9 @@ CREATE TABLE IF NOT EXISTS practice_card_reviews (
 	reviewed_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_practice_crev_card ON practice_card_reviews(card_id, cloze, reviewed_at);
+`,
+			// Regenerable caches (cache.db in the flagship; see module.Migration.CacheUpSQL).
+			CacheUpSQL: `
 CREATE TABLE IF NOT EXISTS practice_content (
 	slug          TEXT PRIMARY KEY,
 	html          TEXT NOT NULL DEFAULT '',

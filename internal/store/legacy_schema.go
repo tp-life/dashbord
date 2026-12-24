@@ -169,7 +169,8 @@ CREATE TABLE IF NOT EXISTS schedule_todo_subtasks (
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_todo_subtasks_todo ON schedule_todo_subtasks(todo_id, sort_order);
+DROP INDEX IF EXISTS idx_todo_subtasks_todo;
+CREATE INDEX IF NOT EXISTS idx_schedule_todo_subtasks_todo ON schedule_todo_subtasks(todo_id, sort_order);
 `)
 	if err != nil {
 		return err

@@ -125,10 +125,13 @@ CREATE TABLE IF NOT EXISTS github_star_meta (
 	watch      INTEGER NOT NULL DEFAULT 0,
 	updated_at INTEGER NOT NULL
 );
+`,
+			// Regenerable caches (cache.db in the flagship; see module.Migration.CacheUpSQL).
+			CacheUpSQL: `
 CREATE TABLE IF NOT EXISTS github_stars (
 	repo_id    INTEGER PRIMARY KEY,
 	full_name  TEXT NOT NULL,
-	starred_at INTEGER NOT NULL,
+	starred_at INTEGER NOT NULL DEFAULT 0,
 	data_json  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS github_cache (
@@ -144,13 +147,10 @@ CREATE TABLE IF NOT EXISTS github_cache (
 	}
 }
 
-// StoreHooks lets host distributions (such as flagship Dashbord) bridge shared credentials or
-// separate cache.db tables without leaking monolith types into modules/github.
+// StoreHooks lets host distributions (such as flagship Dashbord) bridge shared credentials
+// without leaking monolith types into modules/github.
 type StoreHooks struct {
 	GetTokenSettings func() (GitHubTokenSettings, error)
-	// CacheTable overrides the API cache table name when backed by a separate cache.db
-	// (flagship Dashbord uses "devtools_github_cache" in cache.db).
-	CacheTable string
 }
 
 type Store struct {
@@ -173,12 +173,7 @@ func (s *Store) cacheDB() *sql.DB {
 	return s.wb.DB()
 }
 
-func (s *Store) cacheTable() string {
-	if s.hooks.CacheTable != "" {
-		return s.hooks.CacheTable
-	}
-	return "github_cache"
-}
+func (s *Store) cacheTable() string { return "github_cache" }
 
 func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) {
 	if s != nil && s.wb != nil {

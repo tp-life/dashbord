@@ -33,3 +33,12 @@
 2. **后端登记（最容易遗漏）**：在所属模块的 `HomeBlocks()`（`module.HomeContributor`）或 `cmd/dashbord/home.go` 的 `homeSystemBlocks()` 中加入**完全相同的 `<id>`**：`Priority` 与前端 `priority` 次序一致、`FeatureID` 与前端所属 feature 一致、默认放在右侧栏的设 `DefaultSide`、置顶块设 `Lead`；`cmd/dashbord/main.go` 的 `CollectHomeCatalog` 据此生成 `defaultHomeOrder` / `defaultHomeSide` / `defaultBlockFeature`。`go test ./cmd/dashbord -run TestFrontend` 会核对前后端的块 ID、次序与 feature，必须通过。
 3. **验收**：进入首页编辑模式，对新组件分别执行拖动换位、拖入/拖出右侧栏、调整宽度、隐藏再恢复，**保存后刷新页面**确认布局保持；不得只验证编辑态下的拖动效果。
 4. **同步**：首页布局随 `preferences` 模块同步，新增块 ID 无需单独接入同步，但须确认第 1 节的归属判断（组件自身的数据按其业务模块处理）。
+
+## 3. 数据库表变更只走模块迁移（强制）
+
+模块的表只有一个来源：模块自己的 `Migrations()`。旗舰把它们交给内核在模块注册时执行；`internal/store` 的旧 DDL（`legacy_schema.go`、`migrate_*`）冻结在 schema 29，只负责把旧库升级上来（`docs/plans/host-assembly.md` B5.1）。
+
+1. **改模块表**：在该模块的 `Migrations()` 追加新版本（v2 起），不要改已发布的版本，也不要再改 `legacy_schema.go` 或升 `store.SchemaVersion`。`SchemaVersion` 和旧 DDL 只用于宿主自有表（`app_settings`、`sync_*`、`plugins` 等）。
+2. **缓存表**（可再生、不同步）写在迁移的 `CacheUpSQL`：旗舰会在 `cache.db` 执行，没有缓存库的宿主在主库执行。`CacheUpSQL` 必须可重复执行（`IF NOT EXISTS` / `IF EXISTS`）。
+3. **新模块**：模块 ID 加入 `store.BuiltinLegacyModuleIDs` 之前先确认它的 v1 是否已由旧 DDL 建好；全新模块不必加，由内核从 v1 建表。
+4. `go test ./cmd/dashbord -run TestModuleMigrationsMatchFlagshipSchema` 核对模块 v1 与旗舰库逐表一致（列、索引、外键，主库和 `cache.db` 分别比较），必须通过；新增宿主自有表要登记到该测试的 `hostMainTables` / `hostCacheTables`。

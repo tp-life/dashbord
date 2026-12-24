@@ -8,20 +8,16 @@ import (
 	"time"
 )
 
-// BuiltinLegacyModuleIDs lists the 17 first-party modules whose relational tables were created by
-// the legacy `SchemaVersion = 21` kernel migration in `store.Open()`.
+// BuiltinLegacyModuleIDs lists the first-party modules whose v1 tables the flagship's own DDL
+// (store.Open, legacy_schema.go) creates. Their module IDs must match module.Module.ID().
 //
-// Per Architecture Plan §3.2.2 & §9 Phase 4:
-//   - `store.Open()` MUST NOT eagerly create `_module_schema_versions` so `TestSchemaFingerprint`
-//     (`internal/store/testdata/schema_fingerprint.txt`) remains 100% unchanged;
-//   - At host startup (`cmd/dashbord/main.go`), `SyncLegacyModuleSchemaBaseline()` idempotently
-//     seeds `version = 1` into `_module_schema_versions` for every legacy module once `user_version >= 21`,
-//     allowing subsequent per-module migrations (`version >= 2`) to evolve independently without
-//     bumping the global kernel `SchemaVersion`.
+// The kernel runs each module's Migrations() at registration (docs/plans/host-assembly.md B5.1):
+// seeding version 1 here tells it v1 is already in place, so only later migrations (v2+) run.
+// store.Open itself never creates _module_schema_versions, so TestSchemaFingerprint is unaffected.
 var BuiltinLegacyModuleIDs = []string{
 	"projects",
 	"deploy",
-	"localsvc",
+	"local",
 	"frp",
 	"schedule",
 	"notes",
@@ -36,10 +32,14 @@ var BuiltinLegacyModuleIDs = []string{
 	"collect",
 	"assets",
 	"warnings",
+	"push",
 }
 
+// legacyModuleIDRenames fixes baseline rows written under a wrong module ID by older builds.
+var legacyModuleIDRenames = [][2]string{{"localsvc", "local"}}
+
 // SyncLegacyModuleSchemaBaseline idempotently records baseline `version = 1` in
-// `_module_schema_versions` for all 17 builtin modules when `PRAGMA user_version >= SchemaVersion`.
+// `_module_schema_versions` for every builtin module when `PRAGMA user_version >= SchemaVersion`.
 // Existing module rows (including modules already migrated to `version >= 2`) are never overwritten.
 func (s *Store) SyncLegacyModuleSchemaBaseline() error {
 	if s == nil || s.db == nil {
@@ -72,6 +72,14 @@ func (s *Store) SyncLegacyModuleSchemaBaseline() error {
 	}
 	defer stmt.Close()
 
+	for _, r := range legacyModuleIDRenames {
+		if _, err := tx.Exec(`UPDATE OR IGNORE _module_schema_versions SET module_id = ? WHERE module_id = ?`, r[1], r[0]); err != nil {
+			return fmt.Errorf("rename module schema baseline (%s): %w", r[0], err)
+		}
+		if _, err := tx.Exec(`DELETE FROM _module_schema_versions WHERE module_id = ?`, r[0]); err != nil {
+			return fmt.Errorf("drop module schema baseline (%s): %w", r[0], err)
+		}
+	}
 	for _, modID := range BuiltinLegacyModuleIDs {
 		if _, err := stmt.Exec(modID, now); err != nil {
 			return fmt.Errorf("seed module schema baseline (%s): %w", modID, err)

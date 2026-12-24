@@ -177,7 +177,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 	markers_text,
 	tokenize='unicode61'
 );
-
+`,
+			// Regenerable caches (cache.db in the flagship; see module.Migration.CacheUpSQL).
+			CacheUpSQL: `
 CREATE TABLE IF NOT EXISTS asset_media_cache (
 	asset_id         TEXT PRIMARY KEY,
 	fingerprint      TEXT NOT NULL DEFAULT '',

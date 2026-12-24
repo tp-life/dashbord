@@ -137,6 +137,9 @@ CREATE TABLE IF NOT EXISTS hot_keywords (
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
+`,
+			// Regenerable caches (cache.db in the flagship; see module.Migration.CacheUpSQL).
+			CacheUpSQL: `
 CREATE TABLE IF NOT EXISTS hot_items (
 	id            TEXT PRIMARY KEY,
 	source        TEXT NOT NULL,

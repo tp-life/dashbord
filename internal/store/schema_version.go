@@ -30,7 +30,10 @@ import (
 // 26: migrate legacy notes tables (notes, note_publish_targets, note_revisions, note_sealed_assets, note_diagrams, note_links) into notes_* namespace for standalone modules/notes and drop cross-module hosts FK on notes_publish_targets.
 // 27: migrate legacy projects tables (projects, project_milestones, project_tasks, project_task_commits) into projects_* namespace for standalone modules/projects and drop cross-module projects FK on deployments & artifacts.
 // 28: managed connectors (workbench-managed-v1): dynamic_connectors.runtime_mode / install_source / source_repo / installed_version and dynamic_connector_local.managed_json.
-const SchemaVersion = 28
+// 29: idx_todo_subtasks_todo renamed idx_schedule_todo_subtasks_todo (the schedule module's name). The
+// last change through this legacy DDL path for module tables: from here on module tables change only
+// in the modules' own Migrations() (v2+), which the kernel runs (docs/plans/host-assembly.md B5.1).
+const SchemaVersion = 29
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")
