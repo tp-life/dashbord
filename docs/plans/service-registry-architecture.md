@@ -1,6 +1,6 @@
 # Workbench 服务注册与前后端声明式能力/区块挂载架构方案
 
-> 状态：**实施中**（2026-12-23 启动；Phase 0、0.5、1、2A–2D、3A–3D、4 已完成，见文末「实施记录」）。设计确认于 2026-12-22。
+> 状态：**已完成**（2026-12-23 启动，2026-12-24 Phase 5 收官并发布内核 v0.5.0；各阶段见文末「实施记录」）。设计确认于 2026-12-22。
 > 前置：`docs/plans/flagship-on-workbench-app.md`（M0–M6）、`docs/plans/module-data-unify.md`（U0–U6）；与 `docs/plans/shell-convergence.md`（v0.4 壳层收敛）前端 C3/C4 协同演进。
 
 ## 0. 实施前核查与决定（2026-12-23）
@@ -828,3 +828,11 @@ flowchart LR
 - **与方案的偏差**：① 内核 Blank Host 的 gzip 预算 250 → 260 KiB（托管 UI 约 7 KiB，已放入独立懒加载块，Blank Host 仍把扩展中心打进主包；实测 255.8 KiB）。② 方案的「备选：从契约结构体导出 JSON Schema」**本阶段不做**：第三方托管连接器只需要清单（`docs/connectors.md` §8 已完整描述 `runtime` 段与启动约定），契约能力目前只在仓内 Go / TS 两侧使用、各有金样测试；等出现仓外消费方时再做。③ GitHub 来源只做「安装指定 / 最新版本」，不做后台自动升级检查。
 - **同步归属**：纳入现有 `connectors` 模块（登记字段）；程序文件、Socket / 端口、运行时令牌、PID、日志、数据目录明确排除（本机绑定 / 运行态），`SyncPane` 文案已更新。双设备测试 `TestConnectorsManagedRegistrationSyncMergeAndRestore`：双向同步、接收端无本机行、导出不含本机路径 / 令牌、二次同步 0 字节、本机安装不上传、`managed` 与 `base` 组离线并发合并、整机备份恢复与模块快照回滚。
 - **验证**：内核 `go vet`（linux / darwin / windows）、`go test ./...`、`go test -race ./extensions/connectors`（Supervisor 传输 / 令牌 / 环境隔离、优雅超时强杀、退避熔断、就绪行、日志轮转、Zip Slip、清单校验、压缩包安装 → 代理 → 升级 → 回滚 → 卸载、GitHub 摘要校验与篡改、模块重启自动拉起、无安装能力时拒绝、父进程 SIGKILL 后无孤儿）；内核门禁通过；旗舰 `pnpm build` 通过（主入口 gzip 213.98 kB）、门禁通过、capgate 测试；新增 `make e2e-managed` 23/23（pack.sh 打包 → 浏览器导入预览确认 → Unix Socket 运行 → 代理与数据目录 → 连接器页面挂载界面 → 反复 SIGKILL 至熔断、活动流告警、「已熔断」→ 启动恢复 → 停用 / 启用 → 面板 SIGTERM / SIGKILL 后无残留进程、重启面板自动拉起）。
+
+### Phase 5 全量回归与内核发版（2026-12-24）
+
+- **回归（工作区联调）**：内核 `go vet ./...`、`go test ./...`、starter-app 测试、`check-boundary`（Blank Host 255.8 KiB < 260 KiB）；旗舰 `go vet ./...`、`go test -race ./...`（含 `TestFrontend`、`TestSyncCatalogMatchesPreRegistrySnapshot`）、`make check-kernel-boundary`（基线 0，三节锁定）、`pnpm build`（主入口 gzip 213.99 kB）；`e2e-shell` 104/104、`e2e-plugins` 45/45、`e2e-registry` 50/50、`e2e-managed` 23/23。
+- **发版**（经确认）：内核 `9ecf25e` 包版本 0.5.0、README v0.5 说明与升级说明、重建 Blank Host / starter-app 产物；PR #5 CI 通过后合入 main（20b7464），打 tag `v0.5.0`，GitHub Release 附 `workbench-{sdk,ui,shell}-0.5.0.tgz`。
+- **旗舰钉版**：`go.mod` `github.com/tp-life/workbench v0.3.0 → v0.5.0`，`web/package.json` 依赖改为 v0.5.0 Release 包（lockfile 已更新）。`GOWORK=off` 下 `make build`、`go vet ./...`、`go test ./...`、`check-kernel-boundary`、`e2e-managed` 23/23、`e2e-registry` 50/50 通过。
+- **环境注意**：`devtools` / `internal/contracts` 中编译 Go 代码的测试在仓外 GOWORK 下失败（`go work use` / `-mod`），`GOWORK=off` 下通过；`localsvc` 的 `TestConfigSniffingFromRunningProcess` 在 TMPDIR / GOTMPDIR 位于 `~/.cache/` 下时失败（配置嗅探有意跳过 `/.cache/` 路径，`config_sniff.go`），换到其他临时目录后通过。均与本次改动无关。
+- **pnpm 对等依赖告警**（`lucide-react ^0.468.0` 与已装 0.487.0 等）在 0.4.0 时已存在，0.5.0 的 peerDependencies 与 0.4.0 相同。
