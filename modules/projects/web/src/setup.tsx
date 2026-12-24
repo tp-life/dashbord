@@ -73,6 +73,11 @@ export function setupProjects(ctx: WorkbenchModuleContext): CleanupFn {
       await openApi.open(project_id, o.id, path)
       return { opened: true, opener_name: o.name }
     }),
+    provide('projects.mark_deployable.v1', async ({ project_id }) => {
+      const { projectsApi } = await import('./api')
+      await projectsApi.meta(project_id, { kind: 'deploy' })
+      return {}
+    }),
     provide('projects.list_scripts.v1', async ({ project_id }) => {
       const { scriptsApi } = await import('./api')
       const r = await scriptsApi.list(project_id)

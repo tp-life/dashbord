@@ -1,16 +1,15 @@
-import { useState } from 'react'
 import { Cable, Hammer, Loader2, Pencil, Play, Power, PowerOff, RotateCw, ScrollText, Square, Trash2 } from 'lucide-react'
 import { useFeatures } from '../runtime'
 import { RowMenu } from '../runtime'
 import type { LocalActions } from '../LocalModule'
 import { btnIcon } from '../shared'
 import type { LocalSnapshot } from '../types'
-import { QuickExposeModal } from '../runtime'
+import { useQuickExpose } from '../runtime'
 
 /** Start/stop/restart/logs + overflow menu used by cards and table rows. */
 export function ServiceRowActions({ svc, actions }: { svc: LocalSnapshot; actions: LocalActions }) {
   const { enabled: featureEnabled } = useFeatures()
-  const [exposePort, setExposePort] = useState<number | null>(null)
+  const quickExpose = useQuickExpose()
   const busy = actions.busy[svc.id]
   const running = svc.status.state === 'running' || svc.status.state === 'starting'
   const canEnable = svc.kind === 'systemd' || svc.kind === 'launchd' || svc.kind === 'docker'
@@ -37,8 +36,8 @@ export function ServiceRowActions({ svc, actions }: { svc: LocalSnapshot; action
           {
             label: firstPort ? `通过 FRP 暴露端口 (:${firstPort})` : '通过 FRP 暴露端口',
             icon: Cable,
-            hidden: !featureEnabled('network') || !firstPort,
-            onClick: () => firstPort && setExposePort(firstPort),
+            hidden: !featureEnabled('network') || !quickExpose.available || !firstPort,
+            onClick: () => firstPort && void quickExpose.expose({ name: svc.name, local_port: firstPort }),
           },
           { label: '重新构建并重启', icon: Hammer, hidden: svc.kind !== 'process' || !svc.spec.build, onClick: () => actions.rebuild(svc) },
           { label: '设为开机自启', icon: Power, hidden: !canEnable, onClick: () => actions.control(svc, 'enable') },
@@ -53,14 +52,6 @@ export function ServiceRowActions({ svc, actions }: { svc: LocalSnapshot; action
           { label: '移除纳管', icon: Trash2, danger: true, onClick: () => actions.remove(svc) },
         ]}
       />
-      {exposePort !== null && (
-        <QuickExposeModal
-          open
-          defaultName={svc.name}
-          localPort={exposePort}
-          onClose={() => setExposePort(null)}
-        />
-      )}
     </div>
   )
 }

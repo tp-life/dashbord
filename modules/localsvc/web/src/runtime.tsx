@@ -1,11 +1,12 @@
-import type { ComponentType } from 'react'
-import { shellApi, type ShellApiInit } from '@workbench/shell'
+import { useCallback } from 'react'
+import { shellApi, useCapabilityAvailable, type ShellApiInit } from '@workbench/shell'
+import type { FrpFrontendCapabilities } from '@workbench-modules/frp/contract'
+import { getLocalContext } from './setup'
 
 /*
  * The 本机服务 (localsvc) module's view of the shell (module contract v2,
  * docs/plans/shell-convergence.md C4): shell services come from @workbench/shell / @workbench/ui
- * under the names the module's code uses. Quick expose (frp) is an integration
- * (configureLocalIntegrations).
+ * under the names the module's code uses. Quick expose goes through frp's frp.quick_expose.v1.
  */
 
 export * from './hostTypes'
@@ -58,20 +59,18 @@ export function api<T = any>(path: string, init?: ShellApiInit): Promise<T> {
 /** Capabilities the module checks (host feature probes). */
 export const CAP = { localServices: 'local.services' } as const
 
-// ---------------------------------------------------------------- integrations
+// ---------------------------------------------------------------- 暴露到公网 (frp)
 
-export interface LocalIntegrations {
-  /** 暴露到公网 through frp (the 组网 module). */
-  QuickExposeModal?: ComponentType<any>
-}
+type QuickExpose = FrpFrontendCapabilities['frp.quick_expose.v1']
 
-const integ: LocalIntegrations = {}
-
-export function configureLocalIntegrations(patch: LocalIntegrations) {
-  Object.assign(integ, patch)
-}
-
-export function QuickExposeModal(props: any) {
-  const C = integ.QuickExposeModal
-  return C ? <C {...props} /> : null
+/** 暴露到公网 through frp.quick_expose.v1: available is false while frp is not installed or off. */
+export function useQuickExpose(): { available: boolean; expose: (req: QuickExpose['req']) => Promise<QuickExpose['res']> } {
+  const ctx = getLocalContext()
+  const available = useCapabilityAvailable('frp.quick_expose.v1', ctx ?? undefined)
+  const expose = useCallback(
+    (req: QuickExpose['req']) =>
+      ctx ? ctx.capabilities.call<QuickExpose['req'], QuickExpose['res']>('frp.quick_expose.v1', req).catch(() => ({ exposed: false })) : Promise.resolve({ exposed: false }),
+    [ctx],
+  )
+  return { available: Boolean(ctx) && available, expose }
 }

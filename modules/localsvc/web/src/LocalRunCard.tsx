@@ -7,7 +7,7 @@ import type { LocalActions } from './LocalModule'
 import type { RunScript } from './components/ProjectRunModal'
 import { ServiceRowActions } from './pages/ServiceRowActions'
 import { formatCPU, formatDuration, StateBadge } from './shared'
-import { QuickExposeModal } from './runtime'
+import { useQuickExpose } from './runtime'
 import type { LocalSnapshot } from './types'
 
 /** This project's services in 本机服务 and the way to add one (owned by the local controller). */
@@ -23,7 +23,7 @@ export function LocalRunCard({ local }: { local: ProjectLocal }) {
   const { services, actions } = local
   const { enabled: featureEnabled } = useFeatures()
   const [toggling, setToggling] = useState('')
-  const [expose, setExpose] = useState<{ name: string; port: number } | null>(null)
+  const quickExpose = useQuickExpose()
   const toggle = async (s: LocalSnapshot) => {
     setToggling(s.id)
     await actions.setAutostart(s, !s.spec.autostart)
@@ -96,11 +96,11 @@ export function LocalRunCard({ local }: { local: ProjectLocal }) {
                       <span className="font-mono">{s.usage.rss ? formatBytes(s.usage.rss) : '—'}</span>
                       <span>{formatDuration(s.status.since)}</span>
                       {s.usage.ports.slice(0, 3).map((p) =>
-                        featureEnabled('network') ? (
+                        featureEnabled('network') && quickExpose.available ? (
                           <button
                             key={p}
                             type="button"
-                            onClick={() => setExpose({ name: s.name, port: p })}
+                            onClick={() => void quickExpose.expose({ name: s.name, local_port: p })}
                             title={`通过 FRP 暴露本地端口 :${p}`}
                             className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-body hover:bg-surface-strong hover:text-tone-info"
                           >
@@ -125,14 +125,6 @@ export function LocalRunCard({ local }: { local: ProjectLocal }) {
             )
           })}
         </div>
-      )}
-      {expose && (
-        <QuickExposeModal
-          open
-          defaultName={expose.name}
-          localPort={expose.port}
-          onClose={() => setExpose(null)}
-        />
       )}
     </Card>
   )

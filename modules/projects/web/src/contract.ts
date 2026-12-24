@@ -197,6 +197,8 @@ export interface ProjectsFrontendCapabilities {
    * ('terminal', 'editor'…). opened false when there is no such opener.
    */
   'projects.open_local.v1': { req: { project_id: string; opener?: string; kind?: string; path?: string }; res: { opened: boolean; opener_name?: string } }
+  /** Marks a project deployable (its kind becomes 'deploy'), e.g. once 部署 starts tracking it. */
+  'projects.mark_deployable.v1': { req: { project_id: string }; res: Record<string, never> }
   /** A project's runnable scripts and suggested run targets. */
   'projects.list_scripts.v1': {
     req: { project_id: string }

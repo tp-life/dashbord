@@ -1,4 +1,3 @@
-export { configureFrpIntegrations, type FrpIntegrations } from './runtime'
 export { useFrp, HostLink, Modal, isP2P } from './FrpPages'
 export type { FrpServer, FrpClient, FrpProxy, Overview, FrpData } from './FrpPages'
 export { FrpServersTab } from './FrpServers'

@@ -1,9 +1,10 @@
 import { openLink, shellApi, type ShellApiInit } from '@workbench/shell'
+import type { DeployFrontendCapabilities } from '@workbench-modules/deploy/contract'
 
 /*
  * The frp module's view of the shell (module contract v2, docs/plans/shell-convergence.md C4):
  * shell services come from @workbench/shell / @workbench/ui under the names the module's code uses.
- * Opening a host in 部署 · 机器 is an integration (configureFrpIntegrations).
+ * Opening a host in 项目 · 机器 goes through 部署's deploy.open_hosts.v1.
  */
 
 export * from './hostTypes'
@@ -46,18 +47,12 @@ export type FrpDeployHostRequest =
   | { kind: 'show'; query: string; hostId?: string }
   | { kind: 'frp'; mode: 'frps' | 'frpc'; hostId: string; from?: { module: string; tab?: string; ref?: string } }
 
-export interface FrpIntegrations {
-  openDeployHost?: (req: FrpDeployHostRequest) => void
-}
-
-const integ: FrpIntegrations = {}
-
-export function configureFrpIntegrations(patch: FrpIntegrations) {
-  Object.assign(integ, patch)
-}
-
-/** Opens 部署 · 机器 for a host request (only the hosts page without 部署). */
+/** Opens 项目 · 机器 for a host request through deploy.open_hosts.v1 (only the hosts page without it). */
 export function openDeployHost(req: FrpDeployHostRequest) {
-  if (integ.openDeployHost) integ.openDeployHost(req)
-  else openLink({ module: 'deploy', tab: 'hosts' })
+  type Open = DeployFrontendCapabilities['deploy.open_hosts.v1']
+  void import('./setup').then(({ getFrpContext }) => {
+    const ctx = getFrpContext()
+    const call = ctx ? ctx.capabilities.call<Open['req'], Open['res']>('deploy.open_hosts.v1', { request: req }) : Promise.reject(new Error('no context'))
+    call.catch(() => openLink({ module: 'deploy', tab: 'hosts' }))
+  })
 }

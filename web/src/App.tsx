@@ -28,6 +28,7 @@ import { setupCodelab } from '@workbench-modules/codelab/setup'
 import { setupGitHub } from '@workbench-modules/github/setup'
 import { setupDeploy } from '@workbench-modules/deploy/setup'
 import { setupLocal } from '@workbench-modules/localsvc/setup'
+import { setupFrp } from '@workbench-modules/frp/setup'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -85,6 +86,7 @@ const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   github: setupGitHub,
   deploy: setupDeploy,
   local: setupLocal,
+  frp: setupFrp,
 }
 const MODULES: WorkbenchModuleUI[] = [
   ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id] })),

@@ -26,6 +26,9 @@ const children = []
 let failures = 0
 let total = 0
 
+// Frontend capabilities that replaced web/src/integrations wiring (docs/plans/service-registry-execution.md Phase 6 B2).
+const PHASE6_FRONTEND_CAPS = ['projects.mark_deployable.v1', 'deploy.open_hosts.v1', 'frp.quick_expose.v1']
+
 function check(name, ok, got) {
   total++
   if (ok) console.log(`ok    ${name}`)
@@ -301,6 +304,16 @@ async function main() {
       await t.eval(`[...document.querySelectorAll('[role=button]')].find(e=>e.textContent.includes('e2e 项目任务'))?.click()`)
       check('日程 opens 项目\'s task editor (projects.open_task_editor.v1, with 里程碑)', (await t.until(`document.body.innerText.includes('里程碑') && [...document.querySelectorAll('input')].some(i=>i.value==='e2e 项目任务')`, 8000)) === true)
       await t.close()
+    }
+
+    // ---------------------------------------------------------------- Phase 6 B2: wiring between modules as frontend capabilities
+    {
+      const b = await chrome.tab(`${A.base}/#projects`, { wait: 4500 })
+      await b.eval(`window.dispatchEvent(new CustomEvent('dashbord:open-connectors', { detail: 'bus' }))`)
+      const ids = PHASE6_FRONTEND_CAPS
+      const listed = await b.until(`${JSON.stringify(ids)}.every((id) => document.body.innerText.includes(id))`, 8000)
+      check('modules register the frontend capabilities that replaced host wiring', listed === true, ids)
+      await b.close()
     }
 
     check('no console errors or uncaught exceptions', chrome.errors.length === 0, chrome.errors)

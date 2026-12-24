@@ -6,11 +6,7 @@ import { configureCollectIntegrations } from '@workbench-modules/collect/runtime
 import { CollectButton, CollectedMark } from '@workbench-modules/collect/Button'
 import { excerptPlain, TagChip, useCollectTags } from '@workbench-modules/collect/tags'
 import { collectApi, collectLookup, hostOf, itemTitle, openCollectItem, resolveRSSArticle } from '@workbench-modules/collect/api'
-import { configureDeployIntegrations, openDeployHost } from '@workbench-modules/deploy/runtime'
-import { configureFrpIntegrations } from '@workbench-modules/frp/runtime'
-import { configureLocalIntegrations } from '@workbench-modules/localsvc/runtime'
 import { configurePracticeIntegrations } from '@workbench-modules/practice/runtime'
-import { projectsApi } from '@workbench-modules/projects/api'
 import { configureRSSIntegrations } from '@workbench-modules/rss/runtime'
 import { SELECTION_PROMPTS, useSelectionToolbar } from '@workbench-modules/rss/selection'
 import { openArticle, rssApi, videoApi } from '@workbench-modules/rss/api'
@@ -102,17 +98,3 @@ configureRSSIntegrations({
     return { makeBook, Overlayer }
   },
 })
-
-// ---------------------------------------------------------------- 部署 (deploy) ↔ 项目, frp ↔ 部署 · 机器, 本机服务 ↔ frp
-
-configureDeployIntegrations({
-  markProjectDeployable: async (projectId: string) => {
-    await projectsApi.meta(projectId, { kind: 'deploy' })
-  },
-})
-
-configureFrpIntegrations({ openDeployHost: openDeployHost as any })
-
-const QuickExposeModal = lazyComponent(() => import('@workbench-modules/frp/QuickExposeModal').then((m) => m.QuickExposeModal))
-configureLocalIntegrations({ QuickExposeModal })
-

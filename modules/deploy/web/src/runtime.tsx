@@ -1,11 +1,12 @@
 import { dispatchToModule, hostKey, openLink, shellApi, type ShellApiInit } from '@workbench/shell'
 import type { DeployHostRequest } from './hostTypes'
+import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
 
 /*
  * The 部署 (deploy) module's view of the shell (module contract v2, docs/plans/shell-convergence.md
  * C4): shell services come from @workbench/shell / @workbench/ui under the names the module's code
  * uses. The module owns its deep-link events (open a host, open a project); marking a project
- * deployable is an integration with 项目 (configureDeployIntegrations).
+ * deployable goes through 项目's projects.mark_deployable.v1.
  */
 
 export * from './hostTypes'
@@ -89,19 +90,11 @@ export function openDeployProject(req: { projectId: string; tab?: 'projects' | '
   dispatchToModule('deploy', deployProjectEvent(), req)
 }
 
-// ---------------------------------------------------------------- integrations
-
-export interface DeployIntegrations {
-  /** Marks a 项目 project as deployable (its kind) when 部署 starts tracking it. */
-  markProjectDeployable?: (projectId: string) => Promise<void>
-}
-
-const integ: DeployIntegrations = {}
-
-export function configureDeployIntegrations(patch: DeployIntegrations) {
-  Object.assign(integ, patch)
-}
-
+/** Marks a 项目 project as deployable when 部署 starts tracking it (projects.mark_deployable.v1; a no-op without 项目). */
 export async function markProjectDeployable(projectId: string): Promise<void> {
-  await integ.markProjectDeployable?.(projectId)
+  const { getDeployContext } = await import('./setup')
+  const ctx = getDeployContext()
+  if (!ctx) return
+  type Mark = ProjectsFrontendCapabilities['projects.mark_deployable.v1']
+  await ctx.capabilities.call<Mark['req'], Mark['res']>('projects.mark_deployable.v1', { project_id: projectId }).catch(() => undefined)
 }

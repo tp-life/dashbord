@@ -76,6 +76,11 @@ export function setupDeploy(ctx: WorkbenchModuleContext): CleanupFn {
         )
       }),
     ),
+    provide('deploy.open_hosts.v1', async ({ request }) => {
+      const { openDeployHost } = await import('./runtime')
+      openDeployHost(request as any)
+      return {}
+    }),
     provide('deploy.show_host.v1', async ({ host_id, name }) => {
       const { isLocalHost, openDeployHost, openLink } = await import('./runtime')
       if (isLocalHost(host_id)) openLink({ module: 'local' })

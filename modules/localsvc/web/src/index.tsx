@@ -1,4 +1,3 @@
-export { configureLocalIntegrations, type LocalIntegrations } from './runtime'
 export { LOCAL_KEYS, useLocalController } from './LocalModule'
 export type { LocalActions, LocalController, LocalControllerOptions, LocalTab } from './LocalModule'
 export { ACTION_LABEL, localApi } from './api'
