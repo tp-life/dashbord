@@ -135,15 +135,6 @@ func TestLocalServiceProjectLink(t *testing.T) {
 	if svc.ProjectID != p.ID || !svc.Spec.AutoStart {
 		t.Fatalf("project link / autostart not stored: %+v", svc)
 	}
-	// Deleting the project keeps the service but unlinks it.
-	if err := st.ProjectsStore().DeleteProject(p.ID); err != nil {
-		t.Fatal(err)
-	}
-	got, err := st.LocalServicesStore().GetLocalService(svc.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ProjectID != "" {
-		t.Fatalf("project_id = %q after deleting the project, want empty", got.ProjectID)
-	}
+	// Deleting the project keeps the service but unlinks it: 本机服务 handles projects.deleted
+	// (internal/contracts TestWeakRefsProjectDelete).
 }

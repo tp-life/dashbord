@@ -16,6 +16,7 @@ func TestWarningsMultiDeviceSync(t *testing.T) {
 	mods := map[string]bool{store.SyncModWarnings: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
+	wiredB := wireDevice(t, devB) // warnings asks notes.meta.v1 whether source notes exist
 	devA.eng.Register(newWarningsAdapter(devA.st))
 	devB.eng.Register(newWarningsAdapter(devB.st))
 
@@ -37,7 +38,7 @@ func TestWarningsMultiDeviceSync(t *testing.T) {
 		t.Fatalf("sync B: %v", err)
 	}
 
-	gotB, err := devB.st.WarningsStore().GetWarning(w.ID)
+	gotB, err := wiredB.warnings.Store().GetWarning(w.ID)
 	if err != nil || gotB.Text != w.Text || !gotB.SourceNoteDeleted {
 		t.Fatalf("expected warning on B with SourceNoteDeleted=true, got %+v err=%v", gotB, err)
 	}

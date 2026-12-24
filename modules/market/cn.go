@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 

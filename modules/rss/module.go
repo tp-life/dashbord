@@ -101,6 +101,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: notescontract.CreateV1.ID, Optional: true},
 			{ID: collectcontract.GetItemV1.ID, Optional: true},
 			{ID: collectcontract.LocalFileV1.ID, Optional: true},
+			{ID: collectcontract.RSSSourcesV1.ID, Optional: true},
 			{ID: bookscontract.HighlightsV1.ID, Optional: true},
 		},
 	}

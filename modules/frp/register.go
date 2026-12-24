@@ -6,6 +6,8 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
 
+	deploycontract "dashbord/modules/deploy/contract"
+	"dashbord/modules/hostkit/eventx"
 	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
@@ -23,10 +25,28 @@ var _ host.Registrar = (*Module)(nil)
 // (deploy.ensure_caddy.v1 / deploy.upsert_wildcard_dns.v1, see hostkit/hostcaps).
 func (m *Module) Register(h host.Context) error {
 	m.Bus = h.Bus()
+	// A deleted deploy host takes its frp server / client records with it.
+	eventx.Subscribe(h.Bus(), deploycontract.EventHostDeleted, m.ID(), func(_ context.Context, p deploycontract.HostDeletedEvent) (string, error) {
+		m.st.DeleteFrpByHost(p.HostID)
+		return "", nil
+	})
 	if caps := h.Capabilities(); caps != nil {
 		m.LocalAllowed = func() error { return caps.Check(capLocalFrpc) }
 	}
 	b := h.Broker()
+	if m.st.HostName == nil {
+		// Host names come from deploy (deploy.host_lookup.v1); empty when deploy is off.
+		m.st.HostName = func(hostID string) string {
+			if hostID == "" {
+				return ""
+			}
+			res, err := deploycontract.HostLookupV1.Invoke(context.Background(), b, m.ID(), deploycontract.HostLookupReq{ID: hostID})
+			if err != nil || !res.Found {
+				return ""
+			}
+			return res.Name
+		}
+	}
 	if _, none := m.local.(noLocal); none || m.local == nil {
 		m.local = brokerLocal{b: b, caller: m.ID()}
 	}

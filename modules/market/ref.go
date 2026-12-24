@@ -4,7 +4,6 @@ import (
 	"errors"
 	"regexp"
 	"strings"
-
 )
 
 // Exchanges / sources a ref can point at.

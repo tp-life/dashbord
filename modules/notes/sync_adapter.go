@@ -614,7 +614,6 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			}
 			_, _, _ = a.st.SaveNoteRevision(localRow.ID, localRow.Title, localRow.Icon, localRow.Content, localRow.LockData, "sync", "远端彻底删除前备份 · "+dev)
 		}
-		_ = a.st.SyncClearNoteScheduleRefs(rec.EntityID)
 		if a.OnNotePurged != nil {
 			a.OnNotePurged(rec.EntityID)
 		}
@@ -1033,7 +1032,6 @@ func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 		if localRow, err := a.st.GetNoteForSync(entityID); err == nil && localRow != nil {
 			_, _, _ = a.st.SaveNoteRevision(localRow.ID, localRow.Title, localRow.Icon, localRow.Content, localRow.LockData, "sync", "冲突裁决删除前备份")
 		}
-		_ = a.st.SyncClearNoteScheduleRefs(entityID)
 		if a.OnNotePurged != nil {
 			a.OnNotePurged(entityID)
 		}
@@ -1125,7 +1123,6 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 	if existing, err := a.st.ListAllNotesForSync(); err == nil {
 		for i := len(existing) - 1; i >= 0; i-- {
 			if !keepNotes[existing[i].ID] {
-				_ = a.st.SyncClearNoteScheduleRefs(existing[i].ID)
 				if a.OnNotePurged != nil {
 					a.OnNotePurged(existing[i].ID)
 				}

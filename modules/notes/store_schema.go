@@ -6,13 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/tp-life/workbench/events"
 	wbmodule "github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
+
+	"dashbord/modules/notes/contract"
 )
 
 // ErrNotFound is returned when a requested note, diagram, revision, or target does not exist.
@@ -55,20 +59,15 @@ type DigestSyncBridge interface {
 	MarkAIUserProfileNeedsRebuild() error
 }
 
-// StoreHooks provides optional host callbacks for cross-module weak references and local cleanup.
-// All fields are optional; standalone hosts can leave them nil.
+// StoreHooks provides optional host callbacks for weak references.
+// All fields are optional; standalone hosts can leave them nil. Cross-module cleanup is not a hook:
+// the store publishes contract.EventPurged / contract.EventRefsChanged (see SetPublisher) and the
+// referencing modules update their own tables.
 type StoreHooks struct {
 	// ValidateHost validates a publish target host_id when newly added.
 	ValidateHost func(hostID string) error
 	// HostName resolves a display name for a publish target host_id.
 	HostName func(hostID string) string
-	// OnNoteContentChanged is called when unlocked note content is updated locally or via sync.
-	OnNoteContentChanged func(noteID, content string, fromSync bool)
-	// OnNoteDigestsPurge removes cached AI digests for the given note IDs.
-	OnNoteDigestsPurge func(noteIDs []string, fromSync bool) (int, error)
-	// OnNotesPurged clears weak cross-module references (e.g. schedule events/todos, collect links, warnings).
-	// When userInitiated is true, the host may emit sync outbox updates for affected modules.
-	OnNotesPurged func(noteIDs []string, userInitiated bool)
 	// DigestBridge bridges optional note_digest sync entities.
 	DigestBridge DigestSyncBridge
 }
@@ -138,9 +137,10 @@ type DiagramLLM interface {
 
 // Store encapsulates all SQLite persistence for the standalone notes module on top of wbstore.Store.
 type Store struct {
-	wb    *wbstore.Store
-	db    *sql.DB
-	hooks StoreHooks
+	wb      *wbstore.Store
+	db      *sql.DB
+	hooks   StoreHooks
+	publish func(events.Event)
 }
 
 // NewStore wraps a Workbench kernel store for the notes module.
@@ -151,6 +151,13 @@ func NewStore(wb *wbstore.Store) *Store {
 // SetHooks installs optional host integration hooks.
 func (s *Store) SetHooks(h StoreHooks) {
 	s.hooks = h
+}
+
+// SetPublisher installs the event sink for contract.EventPurged and contract.EventRefsChanged
+// (normally the host bus's Publish). Every store instance bound to the same database should get
+// one, so purges and edits made through any of them reach the subscribers.
+func (s *Store) SetPublisher(fn func(events.Event)) {
+	s.publish = fn
 }
 
 // Workbench returns the underlying kernel store.
@@ -191,27 +198,74 @@ type rowScanner interface {
 }
 
 func (s *Store) purgeDigests(noteIDs []string, fromSync bool) int {
-	if len(noteIDs) == 0 {
+	if len(noteIDs) == 0 || s.hooks.DigestBridge == nil {
 		return 0
 	}
-	if s.hooks.OnNoteDigestsPurge != nil {
-		n, _ := s.hooks.OnNoteDigestsPurge(noteIDs, fromSync)
-		return n
-	}
-	if s.hooks.DigestBridge != nil {
-		n, _ := s.hooks.DigestBridge.DeleteNoteDigests(noteIDs)
-		if !fromSync && n > 0 {
-			_ = s.hooks.DigestBridge.MarkAIUserProfileNeedsRebuild()
+	if fromSync {
+		// Applying a remote change: drop the local copies without recording tombstones.
+		for _, nid := range noteIDs {
+			_ = s.hooks.DigestBridge.SyncDeleteNoteDigest(nid)
 		}
-		return n
+		return len(noteIDs)
 	}
-	return 0
+	n, _ := s.hooks.DigestBridge.DeleteNoteDigests(noteIDs)
+	if n > 0 {
+		_ = s.hooks.DigestBridge.MarkAIUserProfileNeedsRebuild()
+	}
+	return n
 }
 
+// notifyNotesPurged publishes contract.EventPurged for each permanently deleted note.
+// userInitiated is false for purges applied from a remote tombstone or snapshot restore.
 func (s *Store) notifyNotesPurged(noteIDs []string, userInitiated bool) {
-	if len(noteIDs) > 0 && s.hooks.OnNotesPurged != nil {
-		s.hooks.OnNotesPurged(noteIDs, userInitiated)
+	if s.publish == nil {
+		return
 	}
+	for _, nid := range noteIDs {
+		if nid == "" {
+			continue
+		}
+		s.publish(events.Event{
+			Type:    contract.EventPurged,
+			Source:  contract.ModuleID,
+			Payload: contract.PurgedEvent{NoteID: nid, FromSync: !userInitiated},
+		})
+	}
+}
+
+// noteRefRe matches the embedded-block references other modules index (data-collect="…",
+// data-warning="…", …): kind and ID only, so note bodies never travel on the bus.
+var noteRefRe = regexp.MustCompile(`data-([a-z][a-z0-9-]*)="([A-Za-z0-9_-]{8,64})"`)
+
+// NoteRefs extracts the embedded-block references of a note body, by kind, sorted and unique.
+func NoteRefs(content string) map[string][]string {
+	out := map[string][]string{}
+	seen := map[string]bool{}
+	for _, m := range noteRefRe.FindAllStringSubmatch(content, -1) {
+		key := m[1] + "\x00" + m[2]
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out[m[1]] = append(out[m[1]], m[2])
+	}
+	for k := range out {
+		sort.Strings(out[k])
+	}
+	return out
+}
+
+// notifyContentChanged publishes contract.EventRefsChanged after an unlocked note body was written
+// locally (fromSync false) or from sync, so modules can rebuild their local embed indexes.
+func (s *Store) notifyContentChanged(noteID, content string, fromSync bool) {
+	if s.publish == nil || noteID == "" {
+		return
+	}
+	s.publish(events.Event{
+		Type:    contract.EventRefsChanged,
+		Source:  contract.ModuleID,
+		Payload: contract.RefsChangedEvent{NoteID: noteID, Refs: NoteRefs(content), FromSync: fromSync},
+	})
 }
 
 // NoteDigest is an alias for NoteDigestRecord.

@@ -526,6 +526,11 @@ func (s *Store) MarketNoteCounts() (map[string]int, error) {
 	if s.hooks.NoteCounts != nil {
 		return s.hooks.NoteCounts()
 	}
+	return s.rawNoteCounts()
+}
+
+// rawNoteCounts counts links per instrument without checking the notes still exist.
+func (s *Store) rawNoteCounts() (map[string]int, error) {
 	rows, err := s.wb.DB().Query(`SELECT ref, COUNT(*) FROM market_note_links GROUP BY ref`)
 	if err != nil {
 		return nil, err

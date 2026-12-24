@@ -146,9 +146,7 @@ func (s *Store) DeleteProject(id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if s.hooks.OnProjectDeleted != nil {
-		s.hooks.OnProjectDeleted(id, false)
-	}
+	s.notifyDeleted(id, false)
 	s.RecordSyncChange(SyncModProjects, "project", id, true)
 	for _, mid := range milestoneIDs {
 		s.RecordSyncChange(SyncModProjects, "milestone", mid, true)

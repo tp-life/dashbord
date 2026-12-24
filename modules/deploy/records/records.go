@@ -47,6 +47,7 @@ type Records interface {
 	ListInitScripts() ([]model.InitScript, error)
 	ListReleases(deploymentID string, limit int) ([]model.Release, error)
 	ListSSHKeys() ([]model.SSHKey, error)
+	PurgeProjectDeployments(projectID string, fromSync bool) error
 	LocalHost() *model.Host
 	ResetHostKeyFP(id string) (*model.Host, error)
 	SaveCloudflareConfig(in model.CloudflareConfigInput) (*model.CloudflareConfig, error)

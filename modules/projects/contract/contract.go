@@ -15,6 +15,21 @@ var (
 	LocalRefsV1 = broker.Cap[LocalRefsReq, LocalRefs]("projects.local_refs.v1")
 )
 
+// Events emitted by projects.
+const (
+	// EventDeleted is published after a project is deleted, locally or from a remote tombstone
+	// (payload DeletedEvent): modules referencing it drop or unlink their own records.
+	EventDeleted = "projects.deleted"
+)
+
+// DeletedEvent is EventDeleted's payload. FromSync is set when a remote tombstone deleted the
+// project: subscribers must then not record sync changes of their own (the other device cleans
+// up its copy), so sync stays loop-free.
+type DeletedEvent struct {
+	ProjectID string `json:"project_id"`
+	FromSync  bool   `json:"from_sync,omitempty"`
+}
+
 // LocalRefsReq is LocalRefsV1's request; an empty ID lists every project (archived included).
 type LocalRefsReq struct {
 	ID string `json:"id,omitempty"`

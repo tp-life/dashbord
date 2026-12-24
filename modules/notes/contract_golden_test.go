@@ -40,6 +40,11 @@ func TestContractGoldenJSON(t *testing.T) {
 	golden(contract.ListV1.ID+".full.res", contract.ListRes{Notes: []contract.ListItem{{
 		ID: "n1", Title: "标题", ParentID: "p1", UpdatedAt: at, Icon: "📝", Pinned: true, SortOrder: 3, Excerpt: "摘要", Content: "正文",
 	}}})
+	golden(contract.MetaV1.ID+".req", contract.MetaReq{IDs: []string{"n1", "n2"}, IncludeTrashed: true})
+	golden(contract.MetaV1.ID+".res", contract.MetaRes{Notes: []contract.Note{note}})
+	golden(contract.ScanContentV1.ID+".req", contract.ScanContentReq{Contains: "data-collect=", IncludeTrashed: true})
+	golden(contract.ScanContentV1.ID+".res", contract.ScanContentRes{Notes: []contract.NoteBody{{ID: "n1", Content: "正文"}}})
+	golden(contract.EventRefsChanged+".event", contract.RefsChangedEvent{NoteID: "n1", Refs: map[string][]string{"collect": {"c1234567"}, "warning": {"w1234567"}}, FromSync: true})
 	golden(contract.DecryptLockV1.ID+".req", contract.DecryptLockReq{ID: "n1", Password: "pw"})
 	golden(contract.DecryptLockV1.ID+".res", contract.DecryptLockRes{ID: "n1", Content: "正文"})
 }

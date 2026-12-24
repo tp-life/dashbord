@@ -844,7 +844,7 @@ func (m *Module) startCloneTask(ctx context.Context, p cloneStartParams) (*Clone
 				_ = os.RemoveAll(targetDir)
 			}
 		} else {
-			// Clone succeeded: register or bind project in 
+			// Clone succeeded: register or bind project in
 			proj, regErr := m.finalizeClonedProject(context.Background(), p, targetDir)
 			if regErr != nil {
 				finalStatus = "error"
@@ -1008,10 +1008,10 @@ type remoteImportRequest struct {
 }
 
 type remoteImportRefResult struct {
-	RepoURL string         `json:"repo_url"`
+	RepoURL string   `json:"repo_url"`
 	Project *Project `json:"project,omitempty"`
-	Existed bool           `json:"existed,omitempty"`
-	Error   string         `json:"error,omitempty"`
+	Existed bool     `json:"existed,omitempty"`
+	Error   string   `json:"error,omitempty"`
 }
 
 type remoteImportCloneError struct {

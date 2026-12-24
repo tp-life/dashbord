@@ -11,6 +11,13 @@
 - [x] Phase 3A–3D 前端声明式区块与槽位（3A 已完成：markdown/datetime 下沉 `@workbench/ui` 子入口，Mermaid 因内核禁用依赖改走 codelab 接缝，基线 40 → 21。3B 已完成：notes 通用区块工厂 + 无损兜底节点，collect/market/warnings/assets/practice 自注册到 notes 槽位，hot 声明 `hot.item.actions`，删除 `integrations/notes` 与 notes/hot 的 integrations.tsx。3C 已完成：内核新增 `panel` 槽位类型，schedule 提供 8 个前端能力并贡献日历块 / 斜杠项 / 项目面板，notes/projects/market/github 不再导入 schedule、notes/api、projects、codelab，删除 github integrations.tsx，基线 21 → 3（余 deploy/localsvc → projects，3D 清零）。3D 已完成：deploy/localsvc 经 `projects.nav.sections` 反向挂入项目侧栏，assets 挂 `projects.detail.panels`，projects 提供 open_local/list_scripts/open_task_editor，删除 projects/integrations.tsx 与 `web/src/integrations/projects/`，前端跨模块导入基线清零并锁定；内核 fa2a4b2 修正模块弹窗渲染在 LiveProvider 之外（3C 的日程编辑弹窗受影响））
 - [x] Phase 4 托管型外部连接器（内核 Supervisor / 包安装 / 托管代理 / 扩展中心三入口；登记字段随 `connectors` 同步，schema 28；task-shelf 托管示例 + pack.sh；`make e2e-managed` 23/23；Blank Host 预算 250 → 260 KiB；JSON Schema 备选暂不做，见实施记录）
 - [x] Phase 5 全量回归 + 内核发版（2026-12-24 经确认发版：内核 PR #5 合入 main 20b7464，tag `v0.5.0`，Release 附 sdk/ui/shell 0.5.0 包；旗舰 go.mod 与 web 依赖钉到 v0.5.0，`GOWORK=off` 构建与测试通过）
+- [ ] Phase 6 收尾：剩余宿主胶水（2026-12-24 起）
+  - [x] 已知小问题：阅读文章状态 sort_at 不一致导致无限互推；日程待办冷启动不显示项目任务（bfac953）
+  - [x] B1 宿主级联改事件：`internal/store/module_stores.go` 不再替模块跨表删改，也不再写裸 SQL 查别的模块的表。笔记新增 `notes.refs_changed` 事件和 `notes.meta.v1` / `notes.scan_content.v1` 两个能力（compiled_only）。项目、机器删除时分别发 `projects.deleted` / `deploy.host_deleted`。收藏新增 `collect.rss_sources.v1`。日程 / 收藏 / 警示 / 部署 / 本机服务 / frp 各自订阅这些事件，只清理自己的表；行情 / 收藏 / 警示经 broker 读笔记。远端同步来的删除带 `FromSync`，不再写 outbox。笔记关闭时，收藏判定文件「引用未知」，暂不回收；阅读同理暂缓清理过期文章。内核 v0.5.1 拓扑校验不再报告「订阅了本宿主未装配模块的事件」。回归测试见 `internal/contracts/weak_refs_test.go`
+  - [ ] B4 模块偏好 PrefSpec 贡献接口（内核）
+  - [ ] B3 动态连接器 UI 复用内核 `@workbench/shell` 导出
+  - [ ] B2 `web/src/integrations/index.tsx` 的 `configure*Integrations` 改能力 / 槽位
+  - [ ] B5 main.go 装配方式 / 双 schema 路径：先出方案再动
 
 ## 与方案文档不一致的现状（需先修正口径）
 - `web/src/shell/notesHost/` 与 16 个 `*Host/` 目录已在壳层收敛 C8 删除；胶水现位于 `web/src/integrations/notes/`（articleRef/collectRef/marketRef/warningRef/pluginRef/editor）与 `web/src/integrations/projects/`（LocalRunCard、ProjectsCapabilityHost），约 1.9k 行。Phase 1/3 的删除目标改为这两个目录。

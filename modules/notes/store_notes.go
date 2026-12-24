@@ -865,9 +865,9 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		// Local-only index; r.Content is empty for locked notes.
 		s.rebuildNoteLinks(r.ID, r.Content)
 	}
-	if err == nil && r.LockIter == 0 && s.hooks.OnNoteContentChanged != nil {
+	if err == nil && r.LockIter == 0 {
 		// Local-only regenerable index updates (e.g. data-collect / warning embeds, never synced).
-		s.hooks.OnNoteContentChanged(r.ID, r.Content, true)
+		s.notifyContentChanged(r.ID, r.Content, true)
 	}
 	if err == nil && (r.AIExclude || (r.DeletedAt != nil && !r.DeletedAt.IsZero())) {
 		// Local cleanup without re-emitting sync outbox: never retain stale digests for excluded/trashed notes.
@@ -880,13 +880,6 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		}
 	}
 	return err
-}
-
-// SyncClearNoteScheduleRefs clears local cross-module references to a purged note WITHOUT
-// emitting sync_outbox records (the peer clears its own copy on tombstone apply).
-func (s *Store) SyncClearNoteScheduleRefs(noteID string) error {
-	s.notifyNotesPurged([]string{noteID}, false)
-	return nil
 }
 
 // SyncDeleteNote removes a note from sync without emitting to sync_outbox.

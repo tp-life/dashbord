@@ -67,10 +67,7 @@ type Module struct {
 	IsEnabled func() bool
 	// PublicOnly, when returning true, blocks loopback/private/metadata probe requests (server mode).
 	PublicOnly func() bool
-	// OnPurged is optionally invoked when a note is permanently purged (besides the
-	// contract.EventPurged bus event); fromSync is set for purges applied from a remote tombstone.
-	OnPurged func(noteID string, fromSync bool)
-	unlock   *unlockSessions
+	unlock     *unlockSessions
 
 	stopMu sync.Mutex
 	stop   chan struct{}
@@ -98,9 +95,7 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 
 // SyncAdapter implements syncer.Provider so Workbench kernels and Dashbord can register notes sync directly.
 func (m *Module) SyncAdapter() syncer.Adapter {
-	ad := NewNotesAdapter(m.st)
-	ad.OnNotePurged = func(noteID string) { m.notifyPurged(noteID, true) }
-	return ad
+	return NewNotesAdapter(m.st)
 }
 
 // SetHooks configures optional cross-module store hooks.
@@ -148,7 +143,8 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: hostcaps.HostDialV1, Optional: true},
 		},
 		Emits: []module.EventSpec{
-			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "回收站清理或远端墓碑永久删除笔记后发出（payload: note_id, from_sync）"},
+			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "彻底删除、回收站清理或远端墓碑删除笔记后逐条发出（payload: note_id, from_sync）"},
+			{Type: contract.EventRefsChanged, Title: "笔记内嵌引用变化", Description: "未加锁笔记正文写入（本机或同步）后发出，供收藏 / 预警重建本机内嵌索引（payload: note_id, refs, from_sync）"},
 		},
 	}
 }
@@ -498,8 +494,8 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if plain != nil {
 		n.Content, n.Unlocked = *plain, true
 	}
-	if !n.Locked && m.st.hooks.OnNoteContentChanged != nil {
-		m.st.hooks.OnNoteContentChanged(n.ID, n.Content, false)
+	if !n.Locked {
+		m.st.notifyContentChanged(n.ID, n.Content, false)
 	}
 	m.changed(n.ID)
 	httpx.WriteJSON(w, http.StatusOK, struct {

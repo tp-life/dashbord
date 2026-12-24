@@ -420,7 +420,7 @@ func (m *Module) maintain(stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	refs := m.st.ReferencedCollectBlobs()
+	refs, complete := m.st.ReferencedCollectBlobsChecked()
 	cfg := m.st.GetCollectLocalSettings()
 	changed := false
 
@@ -433,14 +433,14 @@ func (m *Module) maintain(stop <-chan struct{}) {
 			_ = m.st.SetCollectBlobState(b.SHA256, &has, nil)
 			b.Local = has
 		}
-		if !refs[b.SHA256] {
+		if !refs[b.SHA256] && complete {
 			since := m.st.CollectBlobOrphanSince(b.SHA256, now)
 			if now.Sub(since) > localOrphanTTL {
 				_ = os.Remove(m.blobPath(b.SHA256))
 				_ = m.st.DeleteCollectBlobRow(b.SHA256)
 				changed = true
 			}
-		} else {
+		} else if refs[b.SHA256] {
 			m.st.ClearCollectBlobOrphan(b.SHA256)
 		}
 	}
@@ -486,7 +486,7 @@ func (m *Module) maintain(stop <-chan struct{}) {
 		}
 	}
 	// 4. Remote GC (conservative, daily, only on devices with file sync on).
-	if cfg.SyncFiles && time.Since(m.lastGC) > remoteGCEvery {
+	if cfg.SyncFiles && complete && time.Since(m.lastGC) > remoteGCEvery {
 		m.lastGC = time.Now()
 		if n := m.remoteGC(ctx, be, refs); n > 0 {
 			log.Printf("收藏：清理了同步存储中 %d 个无引用文件", n)

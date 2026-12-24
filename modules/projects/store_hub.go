@@ -449,8 +449,8 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 // SyncDeleteProject removes a project from sync without emitting to outbox, preserving local services (unlinked).
 func (s *Store) SyncDeleteProject(id string) error {
 	_, err := s.db.Exec(`DELETE FROM projects_items WHERE id=?`, id)
-	if err == nil && s.hooks.OnProjectDeleted != nil {
-		s.hooks.OnProjectDeleted(id, true)
+	if err == nil {
+		s.notifyDeleted(id, true)
 	}
 	return err
 }

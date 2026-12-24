@@ -7,6 +7,7 @@ import (
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/host"
 
+	"dashbord/modules/hostkit/eventx"
 	notescontract "dashbord/modules/notes/contract"
 )
 
@@ -19,6 +20,20 @@ func (m *Module) Register(h host.Context) error {
 	m.RegisterCapabilities(h.Broker())
 	if bus := h.Bus(); bus != nil {
 		bus.Subscribe(notescontract.EventPurged, m.ID(), m.onNotePurged)
+		// Local edits re-index the note's embedded warnings (sync applies keep the index as it is).
+		eventx.Subscribe(bus, notescontract.EventRefsChanged, m.ID(), func(_ context.Context, p notescontract.RefsChangedEvent) (string, error) {
+			if !p.FromSync {
+				m.st.SetWarningNoteRefs(p.NoteID, p.Refs["warning"])
+			}
+			return "", nil
+		})
+	}
+	if b := h.Broker(); b != nil && m.st.NoteExists == nil {
+		// A source note counts as gone only when notes says so; unknown (notes off) keeps it.
+		m.st.NoteExists = func(noteID string) bool {
+			res, err := notescontract.MetaV1.Invoke(context.Background(), b, m.ID(), notescontract.MetaReq{IDs: []string{noteID}})
+			return err != nil || len(res.Notes) > 0
+		}
 	}
 	return nil
 }

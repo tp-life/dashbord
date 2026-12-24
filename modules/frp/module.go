@@ -19,6 +19,7 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 
+	deploycontract "dashbord/modules/deploy/contract"
 	"dashbord/modules/hostkit/cmdkit"
 	frpkit "dashbord/modules/hostkit/frp"
 	"dashbord/modules/hostkit/hostcaps"
@@ -210,7 +211,9 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: localcontract.ControlRefV1.ID, Optional: true},
 			{ID: localcontract.RegisterV1.ID, Optional: true},
 			{ID: localcontract.UnregisterV1.ID, Optional: true},
-		}}
+			{ID: deploycontract.HostLookupV1.ID, Optional: true},
+		},
+		Subscribes: []string{deploycontract.EventHostDeleted}}
 }
 
 // Close implements module.Module.

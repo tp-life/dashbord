@@ -9,6 +9,7 @@ var _ host.Registrar = (*Module)(nil)
 // its capabilities. A module built with New(wb, bus, brk) has already registered them.
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
+	m.subscribeWeakRefs(h.Bus())
 	if svc := h.AI(); svc != nil {
 		m.AI = svc
 	}

@@ -203,21 +203,21 @@ func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
 
 // exportedItem is one entry of the JSON export: portable fields only, tags by name.
 type exportedItem struct {
-	ID          string                 `json:"id"`
-	Kind        string                 `json:"kind"`
-	Title       string                 `json:"title"`
-	URL         string                 `json:"url,omitempty"`
-	Content     string                 `json:"content,omitempty"`
-	Note        string                 `json:"note,omitempty"`
-	Source      string                 `json:"source,omitempty"`
-	SourceLabel string                 `json:"source_label,omitempty"`
-	Tags        []string               `json:"tags"`
-	Meta        map[string]any         `json:"meta,omitempty"`
+	ID          string           `json:"id"`
+	Kind        string           `json:"kind"`
+	Title       string           `json:"title"`
+	URL         string           `json:"url,omitempty"`
+	Content     string           `json:"content,omitempty"`
+	Note        string           `json:"note,omitempty"`
+	Source      string           `json:"source,omitempty"`
+	SourceLabel string           `json:"source_label,omitempty"`
+	Tags        []string         `json:"tags"`
+	Meta        map[string]any   `json:"meta,omitempty"`
 	File        *CollectFileMeta `json:"file,omitempty"`
-	Pinned      bool                   `json:"pinned,omitempty"`
-	Archived    bool                   `json:"archived,omitempty"`
-	CreatedAt   time.Time              `json:"created_at"`
-	UpdatedAt   time.Time              `json:"updated_at"`
+	Pinned      bool             `json:"pinned,omitempty"`
+	Archived    bool             `json:"archived,omitempty"`
+	CreatedAt   time.Time        `json:"created_at"`
+	UpdatedAt   time.Time        `json:"updated_at"`
 }
 
 func (m *Module) exportItems() ([]exportedItem, error) {

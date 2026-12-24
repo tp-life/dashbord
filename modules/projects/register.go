@@ -15,6 +15,9 @@ var _ host.Registrar = (*Module)(nil)
 // Local directory detection is deploy's (deploy.detect_project.v1, see hostkit/hostcaps).
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
+	if bus := h.Bus(); bus != nil && m.st.publish == nil {
+		m.st.SetPublisher(bus.Publish)
+	}
 	if svc := h.AI(); svc != nil {
 		m.AI = svc
 	}

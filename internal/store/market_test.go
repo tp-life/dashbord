@@ -5,7 +5,6 @@ import (
 	"time"
 
 	modmarket "dashbord/modules/market"
-	modnotes "dashbord/modules/notes"
 )
 
 func TestMarketWatchlist(t *testing.T) {
@@ -86,31 +85,9 @@ func TestMarketWatchlist(t *testing.T) {
 	}
 }
 
-func TestMarketNotesAndAlerts(t *testing.T) {
+// Linked notes resolve through notes.meta.v1: see internal/contracts (TestWeakRefs*).
+func TestMarketAlerts(t *testing.T) {
 	s := openTestStore(t)
-	n, err := s.NotesStore().CreateNote(modnotes.Note{Title: "茅台", Content: "关注理由"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.MarketStore().LinkMarketNote("cn:sh600519", n.ID); err != nil {
-		t.Fatal(err)
-	}
-	_ = s.MarketStore().LinkMarketNote("cn:sh600519", n.ID) // idempotent
-	list, err := s.ListMarketNotes("cn:sh600519")
-	if err != nil || len(list) != 1 || list[0].Title != "茅台" || list[0].Excerpt == "" {
-		t.Fatalf("notes = %+v, %v", list, err)
-	}
-	counts, _ := s.MarketNoteCounts()
-	if counts["cn:sh600519"] != 1 {
-		t.Fatalf("counts = %v", counts)
-	}
-	if _, err := s.NotesStore().DeleteNote(n.ID); err != nil {
-		t.Fatal(err)
-	}
-	if list, _ := s.ListMarketNotes("cn:sh600519"); len(list) != 0 {
-		t.Fatalf("deleted note still listed: %+v", list)
-	}
-
 	if _, err := s.MarketStore().SaveMarketAlert(modmarket.MarketAlert{Ref: "bn:spot:BTCUSDT", Kind: "bogus", Value: 1}); err == nil {
 		t.Fatal("bad kind accepted")
 	}

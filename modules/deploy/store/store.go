@@ -12,8 +12,10 @@ import (
 	"errors"
 
 	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/events"
 	wbstore "github.com/tp-life/workbench/store"
 
+	"dashbord/modules/deploy/contract"
 	"dashbord/modules/hostkit/model"
 )
 
@@ -42,8 +44,11 @@ type Hooks struct {
 	ManagedKey func(id string) (key ManagedKey, ok bool)
 	// LocalSudoPassword returns the sudo password stored for this machine (local services settings).
 	LocalSudoPassword func() string
-	// OnHostDeleted cleans up other modules' records of a deleted host (frp servers/clients).
+	// OnHostDeleted cleans up other modules' records of a deleted host in-process (test fixtures);
+	// hosts normally rely on Publish and contract.EventHostDeleted instead.
 	OnHostDeleted func(hostID string)
+	// Publish is the event sink for contract.EventHostDeleted (normally the host bus's Publish).
+	Publish func(events.Event)
 }
 
 // Store is the deploy records store over the host kernel store.
@@ -88,7 +93,20 @@ func (s *Store) onHostDeleted(hostID string) {
 	if s.hooks.OnHostDeleted != nil {
 		s.hooks.OnHostDeleted(hostID)
 	}
+	if s.hooks.Publish != nil {
+		s.hooks.Publish(events.Event{
+			Type:    contract.EventHostDeleted,
+			Source:  contract.ModuleID,
+			Payload: contract.HostDeletedEvent{HostID: hostID},
+		})
+	}
 }
+
+// SetPublisher installs the event sink for contract.EventHostDeleted.
+func (s *Store) SetPublisher(fn func(events.Event)) { s.hooks.Publish = fn }
+
+// HasPublisher reports whether an event sink is installed.
+func (s *Store) HasPublisher() bool { return s.hooks.Publish != nil }
 
 func (s *Store) resolveManagedKey(h *Host) {
 	if h == nil || h.SSHKeyID == "" || s.hooks.ManagedKey == nil {

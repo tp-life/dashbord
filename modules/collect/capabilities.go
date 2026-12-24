@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -191,6 +192,24 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	}, func(_ context.Context, _ broker.Caller, req contract.LocalFileReq) (contract.LocalFileRes, error) {
 		p, found := m.LocalFile(req.SHA)
 		return contract.LocalFileRes{Path: p, Found: found}, nil
+	})
+
+	_ = contract.RSSSourcesV1.Provide(b, m.ID(), module.CapabilitySpec{
+		Title:       "列出收藏的阅读文章来源（内部）",
+		Description: "供阅读清理过期文章时保留已收藏的文章：返回未删除收藏的 rss:<文章 ID> 来源",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	}, func(_ context.Context, _ broker.Caller, _ contract.RSSSourcesReq) (contract.RSSSourcesRes, error) {
+		set, err := m.st.CollectedRSSSourcesChecked()
+		if err != nil {
+			return contract.RSSSourcesRes{}, err
+		}
+		out := contract.RSSSourcesRes{Sources: make([]string, 0, len(set))}
+		for src := range set {
+			out.Sources = append(out.Sources, src)
+		}
+		sort.Strings(out.Sources)
+		return out, nil
 	})
 
 	_ = contract.GetItemV1.Provide(b, m.ID(), module.CapabilitySpec{

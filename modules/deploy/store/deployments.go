@@ -272,6 +272,40 @@ func (s *Store) UpdateDeploymentRuntime(id, currentRelease, status, statusMsg st
 	return err
 }
 
+// PurgeProjectDeployments drops a deleted project's deployments and build artifacts
+// (projects.deleted). Remote deployments sync inside the projects module: their tombstones are
+// recorded only for a deletion made on this device; for a remote tombstone (fromSync) each device
+// purges its own copy.
+func (s *Store) PurgeProjectDeployments(projectID string, fromSync bool) error {
+	if projectID == "" {
+		return nil
+	}
+	var depIDs []string
+	if !fromSync {
+		rows, err := s.db.Query(`SELECT id FROM deployments WHERE project_id=? AND host_id<>?`, projectID, LocalHostID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				depIDs = append(depIDs, id)
+			}
+		}
+		_ = rows.Close()
+	}
+	if _, err := s.db.Exec(`DELETE FROM deployments WHERE project_id=?`, projectID); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM artifacts WHERE project_id=?`, projectID); err != nil {
+		return err
+	}
+	for _, id := range depIDs {
+		s.recordSyncChange(SyncModProjects, "deployment", id, true)
+	}
+	return nil
+}
+
 func (s *Store) DeleteDeployment(id string) error {
 	var hostID string
 	_ = s.db.QueryRow(`SELECT host_id FROM deployments WHERE id=?`, id).Scan(&hostID)

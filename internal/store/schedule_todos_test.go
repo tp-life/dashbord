@@ -7,8 +7,6 @@ import (
 
 	"github.com/tp-life/workbench/crypto"
 
-	modnotes "dashbord/modules/notes"
-	modprojects "dashbord/modules/projects"
 	modschedule "dashbord/modules/schedule"
 )
 
@@ -231,23 +229,8 @@ func TestTodoWeakFKUpdateAndCleanup(t *testing.T) {
 		t.Fatalf("updating synced todo with weak FKs failed: err=%v updated=%+v", err, updated)
 	}
 
-	// Local DeleteNote / DeleteProject must clear links on schedule_todos.
-	note, _ := st.NotesStore().CreateNote(modnotes.Note{Title: "临时笔记"})
-	proj, _ := st.ProjectsStore().CreateProject(modprojects.Project{Name: "临时项目", Kind: modprojects.ProjectKindCode})
-	localTodo, err := st.ScheduleStore().CreateScheduleTodo(modschedule.ScheduleTodo{Title: "本地关联", NoteID: note.ID, ProjectID: proj.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.NotesStore().DeleteNote(note.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.ProjectsStore().DeleteProject(proj.ID); err != nil {
-		t.Fatal(err)
-	}
-	after, err := st.ScheduleStore().GetScheduleTodo(localTodo.ID)
-	if err != nil || after.NoteID != "" || after.ProjectID != "" {
-		t.Fatalf("expected weak refs cleared after note/project delete, got err=%v after=%+v", err, after)
-	}
+	// Deleting the note / project unlinks local todos: schedule handles notes.purged /
+	// projects.deleted (internal/contracts TestWeakRefsNotePurge / TestWeakRefsProjectDelete).
 }
 
 func TestTodoSmartViewsFilterAndReorder(t *testing.T) {

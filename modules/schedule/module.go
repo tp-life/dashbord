@@ -31,6 +31,8 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 
+	notescontract "dashbord/modules/notes/contract"
+	projectscontract "dashbord/modules/projects/contract"
 	"dashbord/modules/schedule/contract"
 )
 
@@ -146,6 +148,7 @@ func (m *Module) Manifest() module.Manifest {
 		MobileReady:      true,
 		ActivationEvents: []string{"onStartup"},
 		Emits:            []module.EventSpec{{Type: contract.EventReminder, Title: "日程提醒到期"}},
+		Subscribes:       []string{notescontract.EventPurged, projectscontract.EventDeleted},
 		Page: &module.PageSpec{
 			Title: "日程",
 			Icon:  "calendar",

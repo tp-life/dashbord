@@ -23,6 +23,9 @@ var _ host.Registrar = (*Module)(nil)
 // injected its own bridge.
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
+	if bus := h.Bus(); bus != nil && m.st.publish == nil {
+		m.st.SetPublisher(bus.Publish)
+	}
 	if svc := h.AI(); svc != nil {
 		m.AI = kernelLLM{svc: svc}
 	}
@@ -59,6 +62,19 @@ func (m *Module) Register(h host.Context) error {
 	}
 	if m.HostLookup == nil {
 		m.HostLookup = hostLookup(b)
+	}
+	if m.st.hooks.ValidateHost == nil && m.st.hooks.HostName == nil {
+		// Publish targets reference deploy hosts weakly: validate new ones and show their names
+		// through deploy.host_lookup.v1 (unknown when deploy is off).
+		lookup := m.HostLookup
+		m.st.hooks.ValidateHost = func(hostID string) error {
+			_, err := lookup(hostID)
+			return err
+		}
+		m.st.hooks.HostName = func(hostID string) string {
+			name, _ := lookup(hostID)
+			return name
+		}
 	}
 	if m.HostDial == nil {
 		m.HostDial = hostDial(b)

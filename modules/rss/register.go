@@ -8,6 +8,8 @@ import (
 	"github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/apitokens"
 	"github.com/tp-life/workbench/host"
+
+	collectcontract "dashbord/modules/collect/contract"
 )
 
 // capPrivateNet is the host capability allowing outbound requests to private addresses.
@@ -30,6 +32,22 @@ func (m *Module) Register(h host.Context) error {
 	m.ProxyResolver = h.ProxyResolver()
 	if caps := h.Capabilities(); caps != nil {
 		m.PublicOnly = func() bool { return !caps.Available(capPrivateNet) }
+	}
+	if b := h.Broker(); b != nil && m.st.CollectedSources == nil {
+		m.st.CollectedSources = func() (map[string]bool, error) {
+			res, err := collectcontract.RSSSourcesV1.Invoke(context.Background(), b, m.ID(), collectcontract.RSSSourcesReq{})
+			if err != nil {
+				if _, _, _, registered := b.LookupCapability(collectcontract.RSSSourcesV1.ID); !registered {
+					return nil, nil // no 收藏 in this host: nothing to keep
+				}
+				return nil, err
+			}
+			out := make(map[string]bool, len(res.Sources))
+			for _, src := range res.Sources {
+				out[src] = true
+			}
+			return out, nil
+		}
 	}
 	m.RegisterCapabilities(h.Broker())
 	return nil

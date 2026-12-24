@@ -1009,7 +1009,11 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 	}
 
 	// Articles collected into 收藏 (rss:<natural id> sources) are kept like starred ones.
-	keepSQL, keepArgs := s.collectedRSSArticleFilter()
+	keepSQL, keepArgs, ok := s.collectedRSSArticleFilter()
+	if !ok {
+		// 收藏 could not say which articles it keeps (switched off): prune another time.
+		return 0, nil
+	}
 	keepSQL += s.rssAnnotatedKeep()
 
 	var n1 int64
@@ -1472,17 +1476,20 @@ func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
 
 // collectedRSSArticleFilter returns an " AND id NOT IN (...)" clause protecting local articles that
 // have a 收藏 item (their source is the natural-key UUID, so the match is computed here).
-func (s *Store) collectedRSSArticleFilter() (string, []any) {
+func (s *Store) collectedRSSArticleFilter() (string, []any, bool) {
 	var sources map[string]bool
 	if s.CollectedSources != nil {
-		sources = s.CollectedSources()
+		var err error
+		if sources, err = s.CollectedSources(); err != nil {
+			return "", nil, false
+		}
 	}
 	if len(sources) == 0 {
-		return "", nil
+		return "", nil, true
 	}
 	rows, err := s.db().Query(`SELECT a.id, f.kind, f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE a.starred=0`)
 	if err != nil {
-		return "", nil
+		return "", nil, false
 	}
 	defer rows.Close()
 	var keep []any
@@ -1493,7 +1500,7 @@ func (s *Store) collectedRSSArticleFilter() (string, []any) {
 		}
 	}
 	if len(keep) == 0 || len(keep) > 30000 {
-		return "", nil
+		return "", nil, true
 	}
-	return ` AND id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",") + `)`, keep
+	return ` AND id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",") + `)`, keep, true
 }

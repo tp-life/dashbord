@@ -27,7 +27,6 @@ const (
 	CollectLinkUnknown = "unknown" // refused, rate limited, server error, timeout: may well still work
 )
 
-
 // snapshotPlainText returns the visible text of a snapshot with whitespace collapsed. Only block
 // elements separate words: "<b>Re</b>act" stays one word.
 func snapshotPlainText(h string) string {

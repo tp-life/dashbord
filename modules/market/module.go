@@ -99,6 +99,7 @@ func (m *Module) Manifest() module.Manifest {
 		State:           "ok",
 		Consumes: []module.ConsumedCapability{
 			{ID: notescontract.CreateV1.ID, Optional: true},
+			{ID: notescontract.MetaV1.ID, Optional: true},
 			{ID: rsscontract.ListArticlesV1.ID, Optional: true},
 		},
 	}

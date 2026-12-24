@@ -18,6 +18,7 @@ func TestNotesTrashAndRevisionsMultiDeviceSync(t *testing.T) {
 	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
+	wiredB := wireDevice(t, devB) // schedule unlinks purged notes (notes.purged)
 
 	// 1. A creates parent + child, syncs to B.
 	parent, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "Roadmap", Content: "initial body"})
@@ -153,6 +154,7 @@ func TestNotesTrashAndRevisionsMultiDeviceSync(t *testing.T) {
 	if _, err := devB.st.NotesStore().GetNote(parent.ID); err == nil {
 		t.Fatalf("expected tombstone to win on B")
 	}
+	wiredB.settle()
 	if gotEv, _ := devB.st.ScheduleStore().GetScheduleEvent(evB.ID); gotEv.NoteID != "" {
 		t.Fatalf("expected B schedule ref cleared after remote tombstone, got %q", gotEv.NoteID)
 	}

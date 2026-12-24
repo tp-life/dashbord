@@ -8,10 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
-
-	"dashbord/modules/notes/contract"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -66,34 +63,15 @@ func (m *Module) Stop() {
 
 func (m *Module) runMaintenance() {
 	now := time.Now().UTC()
-	if n, purgedIDs, err := m.st.PurgeExpiredTrash(now); err != nil {
+	if n, _, err := m.st.PurgeExpiredTrash(now); err != nil {
 		log.Printf("[notes] 清理过期回收站失败: %v", err)
 	} else if n > 0 {
-		for _, nid := range purgedIDs {
-			m.notifyPurged(nid, false)
-		}
 		m.changed("")
 	}
 	if _, err := m.st.PruneNoteRevisions(now); err != nil {
 		log.Printf("[notes] 清理历史版本失败: %v", err)
 	}
 	m.expireQuarantine(now)
-}
-
-// notifyPurged announces a permanently deleted note (contract.EventPurged) so modules referencing
-// it (预警 source notes …) can detach; fromSync marks purges applied from a remote tombstone.
-func (m *Module) notifyPurged(noteID string, fromSync bool) {
-	if noteID == "" {
-		return
-	}
-	if m.OnPurged != nil {
-		m.OnPurged(noteID, fromSync)
-	}
-	m.Events.Publish(events.Event{
-		Type:    contract.EventPurged,
-		Source:  contract.ModuleID,
-		Payload: contract.PurgedEvent{NoteID: noteID, FromSync: fromSync},
-	})
 }
 
 func (m *Module) localDeviceName() string {
@@ -203,7 +181,7 @@ func (m *Module) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handlePurgeTrashBatch(w http.ResponseWriter, r *http.Request) {
 	batch := chi.URLParam(r, "batch")
-	n, ids, err := m.st.PurgeTrashBatch(batch)
+	n, _, err := m.st.PurgeTrashBatch(batch)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("回收站批次不存在"))
@@ -212,21 +190,15 @@ func (m *Module) handlePurgeTrashBatch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	for _, nid := range ids {
-		m.notifyPurged(nid, false)
-	}
 	m.changed("")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": n})
 }
 
 func (m *Module) handleEmptyTrash(w http.ResponseWriter, _ *http.Request) {
-	n, ids, err := m.st.EmptyTrash()
+	n, _, err := m.st.EmptyTrash()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
-	}
-	for _, nid := range ids {
-		m.notifyPurged(nid, false)
 	}
 	m.changed("")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": n})

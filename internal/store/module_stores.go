@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
+	"github.com/tp-life/workbench/events"
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 
@@ -32,9 +31,31 @@ import (
 	modwarnings "dashbord/modules/warnings"
 )
 
-// Module store factories bound to this flagship SQLite connection, together with the flagship's
-// cross-module hooks (weak foreign references, unified sync bridges, RSS <-> Collect helpers,
-// and deployrecords.Records composition).
+// Module store factories bound to this flagship SQLite connection. Every instance gets the event
+// sink (SetPublisher), so cross-module cleanup travels as contract events (notes.purged,
+// notes.refs_changed, projects.deleted, deploy.host_deleted) that the referencing modules handle on
+// their own tables; cross-module reads go through the broker from each module's Register. What
+// stays here is host-owned data (git accounts, SSH keys, GitHub / panel settings, reading chats),
+// the sync wire-compatibility bridges (remote deployments inside "projects", note digests inside
+// "notes") and the deployrecords.Records composition.
+
+// SetPublisher installs the event sink handed to every module store (normally the bus's Publish).
+// Stores created before the call publish through it as well.
+func (s *Store) SetPublisher(fn func(events.Event)) {
+	s.pubMu.Lock()
+	s.publisher = fn
+	s.pubMu.Unlock()
+}
+
+// publish forwards ev to the installed event sink (dropped while none is set).
+func (s *Store) publish(ev events.Event) {
+	s.pubMu.RLock()
+	fn := s.publisher
+	s.pubMu.RUnlock()
+	if fn != nil {
+		fn(ev)
+	}
+}
 
 func (s *Store) mustWorkbenchStore(name string) *wbstore.Store {
 	wb, err := s.WorkbenchStore()
@@ -73,63 +94,7 @@ func (s *Store) BooksStore() *modbooks.Store {
 }
 
 func (s *Store) CollectStore() *modcollect.Store {
-	cs := modcollect.NewStore(s.mustWorkbenchStore("CollectStore"))
-	cs.NoteTitleLookup = func(ids []string) map[string]string {
-		out := map[string]string{}
-		if len(ids) == 0 {
-			return out
-		}
-		ph := strings.Repeat("?,", len(ids))
-		args := make([]any, len(ids))
-		for i, id := range ids {
-			args[i] = id
-		}
-		rows, err := s.db.Query(`SELECT id, title FROM notes_pages WHERE deleted_at IS NULL AND id IN (`+ph[:len(ph)-1]+`)`, args...)
-		if err != nil {
-			return out
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id, title string
-			if rows.Scan(&id, &title) == nil {
-				out[id] = title
-			}
-		}
-		return out
-	}
-	cs.NoteBlobRefs = func() []string {
-		var out []string
-		rows, err := s.db.Query(`SELECT content FROM notes_pages WHERE content LIKE '%/api/collect/blobs/%'`)
-		if err != nil {
-			return out
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var c string
-			if rows.Scan(&c) == nil {
-				for _, m := range modcollect.CollectBlobURLRe.FindAllStringSubmatch(c, -1) {
-					out = append(out, m[1])
-				}
-			}
-		}
-		return out
-	}
-	cs.NoteEmbedDocs = func() []modcollect.NoteEmbedDoc {
-		var out []modcollect.NoteEmbedDoc
-		rows, err := s.db.Query(`SELECT id, content FROM notes_pages WHERE deleted_at IS NULL AND lock_iter=0 AND content LIKE '%data-collect=%'`)
-		if err != nil {
-			return out
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var d modcollect.NoteEmbedDoc
-			if rows.Scan(&d.ID, &d.Content) == nil {
-				out = append(out, d)
-			}
-		}
-		return out
-	}
-	return cs
+	return modcollect.NewStore(s.mustWorkbenchStore("CollectStore"))
 }
 
 func (s *Store) DeployStore() *deploystore.Store {
@@ -142,7 +107,7 @@ func (s *Store) DeployStore() *deploystore.Store {
 			return p, err
 		},
 		LocalSudoPassword: s.LocalServicesStore().LocalSudoPassword,
-		OnHostDeleted:     func(hostID string) { s.FrpStore().DeleteFrpByHost(hostID) },
+		Publish:           s.publish,
 		ManagedKey: func(id string) (deploystore.ManagedKey, bool) {
 			k, err := s.GetSSHKey(id)
 			if err != nil || k == nil {
@@ -192,22 +157,25 @@ var _ deployrecords.Records = (*deployRecordsBridge)(nil)
 
 // DeployRecords composes the persistence port required by modules/deploy, localsvc, and frp.
 func (s *Store) DeployRecords() deployRecordsBridge {
+	ds := s.DeployStore()
+	fs := s.FrpStore()
+	// deploy owns the hosts: frp records seen through deploy show their host's name.
+	fs.HostName = func(hostID string) string {
+		if h, err := ds.GetHost(hostID); err == nil {
+			return h.Name
+		}
+		return ""
+	}
 	return deployRecordsBridge{
 		Store:                 s,
-		deployStoreEmbedded:   s.DeployStore(),
+		deployStoreEmbedded:   ds,
 		projectsStoreEmbedded: s.ProjectsStore(),
-		frpStoreEmbedded:      s.FrpStore(),
+		frpStoreEmbedded:      fs,
 	}
 }
 
 func (s *Store) FrpStore() *modfrp.Store {
-	fs := modfrp.NewStore(s.mustWorkbenchStore("FrpStore"))
-	fs.HostName = func(hostID string) string {
-		var name string
-		_ = s.db.QueryRow(`SELECT name FROM hosts WHERE id = ?`, hostID).Scan(&name)
-		return name
-	}
-	return fs
+	return modfrp.NewStore(s.mustWorkbenchStore("FrpStore"))
 }
 
 func (s *Store) GitHubStore() *modgithub.Store {
@@ -226,73 +194,7 @@ func (s *Store) GitHubStore() *modgithub.Store {
 }
 
 func (s *Store) MarketStore() *modmarket.Store {
-	ms := modmarket.NewStore(s.mustWorkbenchStore("MarketStore"))
-	ms.SetHooks(modmarket.StoreHooks{
-		ListLinkedNotes: func(ref string) (any, error) {
-			return s.ListMarketNotes(ref)
-		},
-		NoteCounts: func() (map[string]int, error) {
-			return s.MarketNoteCounts()
-		},
-		NoteExists: func(id string) bool {
-			_, err := s.NotesStore().GetNote(id)
-			return err == nil
-		},
-	})
-	return ms
-}
-
-func (s *Store) ListMarketNotes(ref string) ([]modnotes.Note, error) {
-	rows, err := s.db.Query(`SELECT n.id, COALESCE(n.parent_id, ''), n.title, n.icon, n.content, n.pinned, n.sort_order, n.ai_exclude, n.lock_iter > 0, n.deleted_at, COALESCE(n.trash_batch, ''), COALESCE(n.trash_device, ''), n.tags_json, n.created_at, n.updated_at FROM market_note_links l JOIN notes_pages n ON n.id=l.note_id WHERE l.ref=? AND n.deleted_at IS NULL ORDER BY n.updated_at DESC`, ref)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []modnotes.Note{}
-	for rows.Next() {
-		var n modnotes.Note
-		var parent, tagsJSON string
-		var delAt sql.NullTime
-		if err := rows.Scan(
-			&n.ID, &parent, &n.Title, &n.Icon, &n.Content, &n.Pinned, &n.SortOrder,
-			&n.AIExclude, &n.Locked, &delAt, &n.TrashBatch, &n.TrashDevice, &tagsJSON,
-			&n.CreatedAt, &n.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		n.ParentID = parent
-		if delAt.Valid {
-			t := delAt.Time
-			n.DeletedAt = &t
-		}
-		var tags []string
-		_ = json.Unmarshal([]byte(tagsJSON), &tags)
-		n.Tags = modnotes.NormalizeNoteTags(tags)
-		if !n.Locked {
-			n.Excerpt = modnotes.NoteExcerpt(n.Content)
-		}
-		n.Content = ""
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) MarketNoteCounts() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT l.ref, COUNT(*) FROM market_note_links l JOIN notes_pages n ON n.id=l.note_id GROUP BY l.ref`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]int{}
-	for rows.Next() {
-		var ref string
-		var cnt int
-		if err := rows.Scan(&ref, &cnt); err != nil {
-			return nil, err
-		}
-		out[ref] = cnt
-	}
-	return out, rows.Err()
+	return modmarket.NewStore(s.mustWorkbenchStore("MarketStore"))
 }
 
 func (s *Store) RSSStore() *modrss.Store {
@@ -301,21 +203,14 @@ func (s *Store) RSSStore() *modrss.Store {
 	rs.VideoSubtitlesTable = "video_subtitles"
 	rs.VideoAISummariesTable = "video_ai_summaries"
 	rs.VideoTranslationsTable = "video_subtitle_translations"
-	rs.CollectedSources = func() map[string]bool { return s.CollectStore().CollectedRSSSources() }
 	return rs
 }
 
 func (s *Store) WarningsStore() *modwarnings.Store {
-	ws := modwarnings.NewStore(s.mustWorkbenchStore("WarningsStore"))
-	ws.NoteExists = func(noteID string) bool {
-		var n int
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM notes_pages WHERE id=? AND deleted_at IS NULL`, noteID).Scan(&n)
-		return n > 0
-	}
-	return ws
+	return modwarnings.NewStore(s.mustWorkbenchStore("WarningsStore"))
 }
 
-// ---------- NotesStore & cross-module hooks ----------
+// ---------- NotesStore & the note_digest sync bridge ----------
 
 type flagshipDigestBridge struct{ st *Store }
 
@@ -374,92 +269,15 @@ func (b flagshipDigestBridge) MarkAIUserProfileNeedsRebuild() error {
 	return b.st.ScheduleStore().MarkAIUserProfileNeedsRebuild()
 }
 
-// NotesStoreHooks wires weak cross-module references for modules/notes.
-func (s *Store) NotesStoreHooks() modnotes.StoreHooks {
-	return modnotes.StoreHooks{
-		ValidateHost: func(hostID string) error {
-			_, err := s.DeployStore().GetHost(hostID)
-			return err
-		},
-		HostName: func(hostID string) string {
-			if h, err := s.DeployStore().GetHost(hostID); err == nil {
-				return h.Name
-			}
-			return ""
-		},
-		OnNoteContentChanged: func(noteID, content string, fromSync bool) {
-			if !fromSync {
-				s.WarningsStore().RebuildWarningNoteRefs(noteID, content)
-			}
-			s.CollectStore().RebuildCollectNoteEmbeds(noteID, content)
-		},
-		OnNoteDigestsPurge: func(noteIDs []string, fromSync bool) (int, error) {
-			if fromSync {
-				for _, nid := range noteIDs {
-					_, _ = s.db.Exec(`DELETE FROM schedule_note_digests WHERE note_id=?`, nid)
-				}
-				return len(noteIDs), nil
-			}
-			n, err := s.ScheduleStore().DeleteNoteDigests(noteIDs)
-			if n > 0 {
-				_ = s.ScheduleStore().MarkAIUserProfileNeedsRebuild()
-			}
-			return n, err
-		},
-		OnNotesPurged: func(noteIDs []string, userInitiated bool) {
-			if len(noteIDs) == 0 {
-				return
-			}
-			if userInitiated {
-				var affectedEvents, affectedTodos []string
-				for _, nid := range noteIDs {
-					if rows, err := s.db.Query(`SELECT id FROM schedule_events WHERE note_id=?`, nid); err == nil {
-						for rows.Next() {
-							var eid string
-							if rows.Scan(&eid) == nil {
-								affectedEvents = append(affectedEvents, eid)
-							}
-						}
-						_ = rows.Close()
-					}
-					if rows, err := s.db.Query(`SELECT id FROM schedule_todos WHERE note_id=?`, nid); err == nil {
-						for rows.Next() {
-							var tid string
-							if rows.Scan(&tid) == nil {
-								affectedTodos = append(affectedTodos, tid)
-							}
-						}
-						_ = rows.Close()
-					}
-					_, _ = s.db.Exec(`UPDATE schedule_events SET note_id=NULL WHERE note_id=?`, nid)
-					_, _ = s.db.Exec(`UPDATE schedule_todos SET note_id=NULL WHERE note_id=?`, nid)
-				}
-				s.CollectStore().DetachCollectNote(noteIDs)
-				for _, eid := range affectedEvents {
-					s.RecordSyncChange(SyncModSchedule, "event", eid, false)
-				}
-				for _, tid := range affectedTodos {
-					s.RecordSyncChange(SyncModSchedule, "todo", tid, false)
-				}
-			} else {
-				for _, nid := range noteIDs {
-					_, _ = s.db.Exec(`UPDATE schedule_events SET note_id=NULL WHERE note_id=?`, nid)
-					_, _ = s.db.Exec(`UPDATE schedule_todos SET note_id=NULL WHERE note_id=?`, nid)
-					_, _ = s.db.Exec(`DELETE FROM collect_note_links WHERE note_id=? AND kind=?`, nid, modcollect.CollectLinkEmbed)
-				}
-			}
-		},
-		DigestBridge: flagshipDigestBridge{st: s},
-	}
-}
-
 func (s *Store) NotesStore() *modnotes.Store {
 	ns := modnotes.NewStore(s.mustWorkbenchStore("NotesStore"))
-	ns.SetHooks(s.NotesStoreHooks())
+	// note_digest entities sync inside "notes" but live in schedule's table (R2 wire compatibility).
+	ns.SetHooks(modnotes.StoreHooks{DigestBridge: flagshipDigestBridge{st: s}})
+	ns.SetPublisher(s.publish)
 	return ns
 }
 
-// ---------- ProjectsStore & cross-module hooks ----------
+// ---------- ProjectsStore: host-owned credentials and the deployment sync bridge ----------
 
 type flagshipGitAccountBridge struct{ st *Store }
 
@@ -772,54 +590,6 @@ func (b flagshipDeploymentSyncBridge) RestoreSnapshot(_ context.Context, recs []
 
 func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 	return modprojects.StoreHooks{
-		OnProjectDeleted: func(projectID string, fromSync bool) {
-			var depIDs, eventIDs, todoIDs []string
-			if !fromSync {
-				if rows, err := s.db.Query(`SELECT id FROM deployments WHERE project_id=? AND host_id<>'__local__'`, projectID); err == nil {
-					for rows.Next() {
-						var did string
-						if rows.Scan(&did) == nil {
-							depIDs = append(depIDs, did)
-						}
-					}
-					_ = rows.Close()
-				}
-				if rows, err := s.db.Query(`SELECT id FROM schedule_events WHERE project_id=?`, projectID); err == nil {
-					for rows.Next() {
-						var eid string
-						if rows.Scan(&eid) == nil {
-							eventIDs = append(eventIDs, eid)
-						}
-					}
-					_ = rows.Close()
-				}
-				if rows, err := s.db.Query(`SELECT id FROM schedule_todos WHERE project_id=?`, projectID); err == nil {
-					for rows.Next() {
-						var tid string
-						if rows.Scan(&tid) == nil {
-							todoIDs = append(todoIDs, tid)
-						}
-					}
-					_ = rows.Close()
-				}
-			}
-			_, _ = s.db.Exec(`DELETE FROM deployments WHERE project_id=?`, projectID)
-			_, _ = s.db.Exec(`DELETE FROM artifacts WHERE project_id=?`, projectID)
-			_, _ = s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, projectID)
-			_, _ = s.db.Exec(`UPDATE schedule_events SET project_id=NULL WHERE project_id=?`, projectID)
-			_, _ = s.db.Exec(`UPDATE schedule_todos SET project_id=NULL WHERE project_id=?`, projectID)
-			if !fromSync {
-				for _, did := range depIDs {
-					s.RecordSyncChange(SyncModProjects, "deployment", did, true)
-				}
-				for _, eid := range eventIDs {
-					s.RecordSyncChange(SyncModSchedule, "event", eid, false)
-				}
-				for _, tid := range todoIDs {
-					s.RecordSyncChange(SyncModSchedule, "todo", tid, false)
-				}
-			}
-		},
 		GitAccounts: flagshipGitAccountBridge{st: s},
 		GetSSHKey: func(id string) (*modprojects.SSHKeyMaterial, error) {
 			k, err := s.GetSSHKey(id)
@@ -843,5 +613,6 @@ func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 func (s *Store) ProjectsStore() *modprojects.Store {
 	ps := modprojects.NewStore(s.mustWorkbenchStore("ProjectsStore"))
 	ps.SetHooks(s.ProjectsStoreHooks())
+	ps.SetPublisher(s.publish)
 	return ps
 }

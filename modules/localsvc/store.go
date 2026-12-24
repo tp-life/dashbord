@@ -176,6 +176,16 @@ func normalizeLocalService(in *LocalService) error {
 	return nil
 }
 
+// UnlinkProject clears a deleted project from the local services linked to it (projects.deleted).
+// Local services are machine-local, so nothing is recorded for sync.
+func (s *Store) UnlinkProject(projectID string) error {
+	if projectID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, projectID)
+	return err
+}
+
 const localServiceCols = `id, name, group_name, kind, ref, scope, spec_json, env_enc, config_paths_json, notes, project_id, sort_order, created_at, updated_at`
 
 func (s *Store) scanLocalService(sc interface{ Scan(...any) error }) (*LocalService, error) {

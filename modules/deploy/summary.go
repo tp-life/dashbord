@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/module"
+
+	deploycontract "dashbord/modules/deploy/contract"
+	projectscontract "dashbord/modules/projects/contract"
 )
 
 const maxListedAlerts = 5
@@ -164,5 +167,11 @@ func toneIf(cond bool, t module.Tone) module.Tone {
 
 // Manifest implements module.Describer.
 func (s *Server) Manifest() module.Manifest {
-	return module.Manifest{ID: s.ID(), Title: "部署", Description: "部署实例、机器与巡检（在「项目」模块中）", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+	return module.Manifest{
+		ID: s.ID(), Title: "部署", Description: "部署实例、机器与巡检（在「项目」模块中）", Kind: module.KindBuiltin, Enabled: true, State: "ok",
+		Emits: []module.EventSpec{
+			{Type: deploycontract.EventHostDeleted, Title: "机器已删除", Description: "本机删除部署机器后发出（payload: host_id），frp 等据此清理该机器的记录"},
+		},
+		Subscribes: []string{projectscontract.EventDeleted},
+	}
 }

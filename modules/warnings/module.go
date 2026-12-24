@@ -49,7 +49,8 @@ func (m *Module) Close() error { return nil }
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ID: m.ID(), Title: "自我警示", Description: "首页常驻警示、再犯追踪与场景提醒", Kind: module.KindSystem, Enabled: true, State: "ok",
-		Subscribes: []string{notescontract.EventPurged},
+		Subscribes: []string{notescontract.EventPurged, notescontract.EventRefsChanged},
+		Consumes:   []module.ConsumedCapability{{ID: notescontract.MetaV1.ID, Optional: true}},
 	}
 }
 

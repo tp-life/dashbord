@@ -22,6 +22,8 @@ var _ host.Registrar = (*Module)(nil)
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
 	m.Broker = h.Broker()
+	m.subscribeNotes(h.Bus())
+	m.installNoteLookups(h.Broker())
 	if svc := h.AI(); svc != nil {
 		m.AI = svc
 	}

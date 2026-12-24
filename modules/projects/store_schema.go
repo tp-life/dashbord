@@ -12,11 +12,13 @@ import (
 	"time"
 
 	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/events"
 	wbmodule "github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
 	hostmodel "dashbord/modules/hostkit/model"
+	"dashbord/modules/projects/contract"
 )
 
 // ErrNotFound is returned when a requested project, milestone, task, or account does not exist.
@@ -157,9 +159,6 @@ type PlanCalendarItem struct {
 
 // StoreHooks installs optional host callbacks for cross-module weak references and credential bridges.
 type StoreHooks struct {
-	// OnProjectDeleted clears cross-module weak refs (deployments, artifacts, local_services, schedule).
-	// When fromSync is false, the host may emit sync outbox updates for affected entities.
-	OnProjectDeleted func(projectID string, fromSync bool)
 	// GitAccounts bridges global git_accounts (flagship) instead of standalone projects_git_accounts.
 	GitAccounts GitAccountStore
 	// GetSSHKey resolves an optional managed SSH private key by ID for SSH git clone/fetch/push.
@@ -172,9 +171,27 @@ type StoreHooks struct {
 
 // Store encapsulates SQLite persistence for the standalone projects module.
 type Store struct {
-	wb    *wbstore.Store
-	db    *sql.DB
-	hooks StoreHooks
+	wb      *wbstore.Store
+	db      *sql.DB
+	hooks   StoreHooks
+	publish func(events.Event)
+}
+
+// SetPublisher installs the event sink for contract.EventDeleted (normally the host bus's
+// Publish). Every store instance bound to the same database should get one.
+func (s *Store) SetPublisher(fn func(events.Event)) { s.publish = fn }
+
+// notifyDeleted publishes contract.EventDeleted: deployments, local services and schedule entries
+// referencing the project clean up their own tables.
+func (s *Store) notifyDeleted(projectID string, fromSync bool) {
+	if s.publish == nil || projectID == "" {
+		return
+	}
+	s.publish(events.Event{
+		Type:    contract.EventDeleted,
+		Source:  contract.ModuleID,
+		Payload: contract.DeletedEvent{ProjectID: projectID, FromSync: fromSync},
+	})
 }
 
 func NewStore(wb *wbstore.Store) *Store {

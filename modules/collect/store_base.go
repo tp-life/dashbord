@@ -38,13 +38,15 @@ type NoteEmbedDoc struct {
 type Store struct {
 	wb *wbstore.Store
 
-	// Optional cross-module read hooks injected by the host (nil in standalone mode).
-	// NoteTitleLookup resolves note titles by note IDs (replaces LEFT JOIN notes_pages).
+	// Optional reads of notes (set by Register through notes.meta.v1 / notes.scan_content.v1; nil
+	// in standalone mode). An error means the answer is unknown (notes switched off): blob GC and
+	// index rebuilds then wait instead of acting on a partial picture.
+	// NoteTitleLookup resolves note titles by note IDs.
 	NoteTitleLookup func(ids []string) map[string]string
-	// NoteBlobRefs returns collect blob sha256 hashes referenced inside notes (replaces scanning notes_pages).
-	NoteBlobRefs func() []string
-	// NoteEmbedDocs returns unlocked notes containing data-collect embeds (replaces scanning notes_pages).
-	NoteEmbedDocs func() []NoteEmbedDoc
+	// NoteBlobRefs returns collect blob sha256 hashes referenced inside notes.
+	NoteBlobRefs func() ([]string, error)
+	// NoteEmbedDocs returns unlocked notes containing data-collect embeds.
+	NoteEmbedDocs func() ([]NoteEmbedDoc, error)
 }
 
 // NewStore creates a collect Store bound to wb.

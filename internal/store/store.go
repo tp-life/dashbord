@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tp-life/workbench/apitokens"
 	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/extensions/connectors"
 	"github.com/tp-life/workbench/extensions/plugins"
 	wbstore "github.com/tp-life/workbench/store"
@@ -31,6 +32,10 @@ import (
 var ErrNotFound = hostmodel.ErrNotFound
 
 type Store struct {
+	// pubMu guards publisher, the event sink handed to module stores (SetPublisher).
+	pubMu     sync.RWMutex
+	publisher func(events.Event)
+
 	db          *sql.DB
 	tokens      *apitokens.Service
 	plugins     *plugins.SQLStore

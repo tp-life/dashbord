@@ -28,6 +28,7 @@ import (
 
 	"dashbord/modules/hostkit/hostcaps"
 	notescontract "dashbord/modules/notes/contract"
+	"dashbord/modules/projects/contract"
 )
 
 const (
@@ -127,6 +128,9 @@ func (m *Module) Manifest() module.Manifest {
 		Group:           "dev",
 		Enabled:         true,
 		State:           "ok",
+		Emits: []module.EventSpec{
+			{Type: contract.EventDeleted, Title: "项目已删除", Description: "本机删除或远端墓碑删除项目后发出（payload: project_id, from_sync），部署 / 本机服务 / 日程据此清理或解除关联"},
+		},
 		Page: &module.PageSpec{
 			Title: "项目",
 			Icon:  "FolderGit2",
@@ -567,10 +571,10 @@ func (m *Module) handleScan(w http.ResponseWriter, r *http.Request) {
 }
 
 type importResult struct {
-	Dir     string         `json:"dir"`
+	Dir     string   `json:"dir"`
 	Project *Project `json:"project,omitempty"`
-	Error   string         `json:"error,omitempty"`
-	Existed bool           `json:"existed,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	Existed bool     `json:"existed,omitempty"`
 }
 
 func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
@@ -602,19 +606,19 @@ func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
 // Node dist/ folder) as a project without requiring a .git repository.
 func (m *Module) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Path                string                  `json:"path"`
-		Name                string                  `json:"name"`
-		Slug                string                  `json:"slug"`
-		ServiceType         string                  `json:"service_type"`
-		Description         string                  `json:"description"`
-		BuildCommand        *string                 `json:"build_command"`
+		Path                string            `json:"path"`
+		Name                string            `json:"name"`
+		Slug                string            `json:"slug"`
+		ServiceType         string            `json:"service_type"`
+		Description         string            `json:"description"`
+		BuildCommand        *string           `json:"build_command"`
 		ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
-		IgnorePatterns      []string                `json:"ignore_patterns"`
-		DefaultRemoteDir    string                  `json:"default_remote_dir"`
-		DefaultExecStart    *string                 `json:"default_exec_start"`
-		PostExtractCmd      *string                 `json:"post_extract_cmd"`
+		IgnorePatterns      []string          `json:"ignore_patterns"`
+		DefaultRemoteDir    string            `json:"default_remote_dir"`
+		DefaultExecStart    *string           `json:"default_exec_start"`
+		PostExtractCmd      *string           `json:"post_extract_cmd"`
 		DefaultDockerConfig *DockerConfig     `json:"default_docker_config"`
-		Kind                string                  `json:"kind"` // default "deploy"
+		Kind                string            `json:"kind"` // default "deploy"
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)

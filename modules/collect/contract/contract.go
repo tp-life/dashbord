@@ -17,7 +17,18 @@ var (
 	// LocalFileV1 locates a collected file cached on this device by its SHA-256 (compiled modules
 	// only; needs the host's file_browser capability).
 	LocalFileV1 = broker.Cap[LocalFileReq, LocalFileRes]("collect.local_file.v1")
+	// RSSSourcesV1 lists the "rss:<article id>" sources of live collect items (compiled modules
+	// only): 阅读 keeps those articles when pruning.
+	RSSSourcesV1 = broker.Cap[RSSSourcesReq, RSSSourcesRes]("collect.rss_sources.v1")
 )
+
+// RSSSourcesReq is RSSSourcesV1's request.
+type RSSSourcesReq struct{}
+
+// RSSSourcesRes is RSSSourcesV1's response, sorted.
+type RSSSourcesRes struct {
+	Sources []string `json:"sources"`
+}
 
 // GetItemReq is GetItemV1's request.
 type GetItemReq struct {

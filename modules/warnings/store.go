@@ -568,6 +568,22 @@ func (s *Store) RebuildWarningNoteRefs(noteID, content string) {
 	}
 }
 
+// SetWarningNoteRefs replaces one note's entries in the local warning_note_refs index with ids
+// (the data-warning references notes reported in notes.refs_changed).
+func (s *Store) SetWarningNoteRefs(noteID string, ids []string) {
+	if noteID == "" {
+		return
+	}
+	_, _ = s.db.Exec(`DELETE FROM warning_note_refs WHERE note_id=?`, noteID)
+	seen := map[string]bool{}
+	for _, wid := range ids {
+		if wid != "" && !seen[wid] {
+			seen[wid] = true
+			_, _ = s.db.Exec(`INSERT OR IGNORE INTO warning_note_refs (note_id, warning_id) VALUES (?, ?)`, noteID, wid)
+		}
+	}
+}
+
 // ---------------------------------------------------------------- Sync helpers (NO RecordSyncChange!)
 
 // ListAllWarningsForSync returns raw warning rows for sync export.

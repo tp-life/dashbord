@@ -1,4 +1,5 @@
 package store
+
 type PanelSettings struct {
 	PasswordEnabled    bool `json:"password_enabled"`
 	EnvTokenEnabled    bool `json:"env_token_enabled"`

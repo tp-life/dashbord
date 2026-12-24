@@ -9,7 +9,9 @@ import (
 	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
 
+	"dashbord/modules/hostkit/eventx"
 	"dashbord/modules/localsvc/contract"
+	projectscontract "dashbord/modules/projects/contract"
 )
 
 var _ host.Registrar = (*Module)(nil)
@@ -21,6 +23,9 @@ func (m *Module) Register(h host.Context) error {
 	if m.Events == nil {
 		m.Events = h.Bus()
 	}
+	eventx.Subscribe(h.Bus(), projectscontract.EventDeleted, m.ID(), func(_ context.Context, p projectscontract.DeletedEvent) (string, error) {
+		return "", m.st.UnlinkProject(p.ProjectID)
+	})
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }

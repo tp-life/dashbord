@@ -174,7 +174,6 @@ func (s *Store) SaveCollectLocalSettings(c CollectLocalSettings) (CollectLocalSe
 	return c, s.saveSettingJSON(CollectLocalKey, c)
 }
 
-
 // ---------------------------------------------------------------- normalization
 
 var collectTrackingParams = map[string]bool{
@@ -1672,18 +1671,27 @@ func (s *Store) ListCollectBlobs() ([]CollectBlob, error) {
 }
 
 // CollectBlobReferenced reports whether any item, snapshot image or note points at sha.
+// An incomplete answer (notes unreadable) counts as referenced, so nothing is dropped early.
 func (s *Store) CollectBlobReferenced(sha string) bool {
-	return s.ReferencedCollectBlobs()[sha]
+	refs, complete := s.ReferencedCollectBlobsChecked()
+	return !complete || refs[sha]
 }
 
 // ReferencedCollectBlobs returns the set of sha256 referenced locally (items in the recycle bin count,
 // so restoring one never loses its file): item files, images inside web
 // snapshots (/api/collect/blobs/<sha>) and the same image URLs in notes (收藏转笔记 keeps them).
 func (s *Store) ReferencedCollectBlobs() map[string]bool {
+	out, _ := s.ReferencedCollectBlobsChecked()
+	return out
+}
+
+// ReferencedCollectBlobsChecked is ReferencedCollectBlobs plus whether every source answered:
+// when it is false (the notes lookup failed) nothing may be deleted as unreferenced.
+func (s *Store) ReferencedCollectBlobsChecked() (map[string]bool, bool) {
 	out := map[string]bool{}
 	rows, err := s.db().Query(`SELECT DISTINCT file_sha256 FROM collect_items WHERE file_sha256<>''`)
 	if err != nil {
-		return out
+		return out, false
 	}
 	for rows.Next() {
 		var sha string
@@ -1697,13 +1705,17 @@ func (s *Store) ReferencedCollectBlobs() map[string]bool {
 	}
 	s.collectItemInlineBlobRefs(out)
 	if s.NoteBlobRefs != nil {
-		for _, sha := range s.NoteBlobRefs() {
+		shas, err := s.NoteBlobRefs()
+		if err != nil {
+			return out, false
+		}
+		for _, sha := range shas {
 			if sha != "" {
 				out[sha] = true
 			}
 		}
 	}
-	return out
+	return out, true
 }
 
 // CollectBlobURLRe matches a local collect file URL and captures its sha256.
@@ -1835,15 +1847,39 @@ func (s *Store) RebuildCollectNoteEmbeds(noteID, content string) {
 	}
 }
 
-// RebuildAllCollectNoteEmbeds rebuilds the embed index from every unlocked note.
+// RebuildAllCollectNoteEmbeds rebuilds the embed index from every unlocked note. The index is
+// kept as it is when notes cannot be read (switched off).
 func (s *Store) RebuildAllCollectNoteEmbeds() {
-	_, _ = s.db().Exec(`DELETE FROM collect_note_links WHERE kind=?`, CollectLinkEmbed)
-	if s.NoteEmbedDocs == nil {
-		return
+	var docs []NoteEmbedDoc
+	if s.NoteEmbedDocs != nil {
+		var err error
+		if docs, err = s.NoteEmbedDocs(); err != nil {
+			return
+		}
 	}
-	for _, doc := range s.NoteEmbedDocs() {
+	_, _ = s.db().Exec(`DELETE FROM collect_note_links WHERE kind=?`, CollectLinkEmbed)
+	for _, doc := range docs {
 		s.RebuildCollectNoteEmbeds(doc.ID, doc.Content)
 	}
+}
+
+// SetCollectNoteEmbeds replaces one note's entries in the local embed index with ids (the
+// data-collect references notes reported in notes.refs_changed).
+func (s *Store) SetCollectNoteEmbeds(noteID string, ids []string) {
+	if noteID == "" {
+		return
+	}
+	_, _ = s.db().Exec(`DELETE FROM collect_note_links WHERE note_id=? AND kind=?`, noteID, CollectLinkEmbed)
+	now := time.Now().UTC()
+	for _, id := range sortedUnique(ids) {
+		_, _ = s.db().Exec(`INSERT OR IGNORE INTO collect_note_links (item_id, note_id, kind, created_at) VALUES (?,?,?,?)`, id, noteID, CollectLinkEmbed, now)
+	}
+}
+
+// DropCollectNoteEmbeds removes a purged note's entries from the local embed index only (a remote
+// tombstone: derived links sync through their items, so the other device keeps them consistent).
+func (s *Store) DropCollectNoteEmbeds(noteID string) {
+	_, _ = s.db().Exec(`DELETE FROM collect_note_links WHERE note_id=? AND kind=?`, noteID, CollectLinkEmbed)
 }
 
 // DetachCollectNote drops the links of deleted notes: derived links are synced through their items.
@@ -2206,10 +2242,16 @@ func (s *Store) ListCollectItemsByBlob(sha string) ([]CollectItem, error) {
 
 // CollectedRSSSources returns the set of rss:* sources that have a collect item (prune protection).
 func (s *Store) CollectedRSSSources() map[string]bool {
+	out, _ := s.CollectedRSSSourcesChecked()
+	return out
+}
+
+// CollectedRSSSourcesChecked is CollectedRSSSources with the query error.
+func (s *Store) CollectedRSSSourcesChecked() (map[string]bool, error) {
 	out := map[string]bool{}
 	rows, err := s.db().Query(`SELECT source FROM collect_items WHERE source LIKE 'rss:%' AND deleted_at IS NULL`)
 	if err != nil {
-		return out
+		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -2218,5 +2260,5 @@ func (s *Store) CollectedRSSSources() map[string]bool {
 			out[src] = true
 		}
 	}
-	return out
+	return out, rows.Err()
 }

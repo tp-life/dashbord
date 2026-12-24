@@ -112,6 +112,40 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return m.getMarkdownCapability(req)
 	})
 
+	_ = contract.MetaV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
+		Title:       "按 ID 读取笔记元信息（内部）",
+		Description: "供编译期同进程模块（收藏、预警、行情）解析弱引用的笔记标题、是否存在与关联笔记列表；不含正文",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	}, func(_ context.Context, _ broker.Caller, req contract.MetaReq) (contract.MetaRes, error) {
+		list, err := m.st.NotesMeta(req.IDs, req.IncludeTrashed)
+		if err != nil {
+			return contract.MetaRes{}, err
+		}
+		out := contract.MetaRes{Notes: make([]contract.Note, 0, len(list))}
+		for i := range list {
+			out.Notes = append(out.Notes, contractNote(&list[i]))
+		}
+		return out, nil
+	})
+
+	_ = contract.ScanContentV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
+		Title:       "扫描含指定标记的笔记正文（内部）",
+		Description: "供编译期同进程模块（如收藏）重建自己在笔记中的引用索引：返回正文包含标记的未加锁笔记",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	}, func(_ context.Context, _ broker.Caller, req contract.ScanContentReq) (contract.ScanContentRes, error) {
+		list, err := m.st.ScanNoteContent(req.Contains, req.IncludeTrashed)
+		if err != nil {
+			return contract.ScanContentRes{}, err
+		}
+		out := contract.ScanContentRes{Notes: make([]contract.NoteBody, 0, len(list))}
+		for _, n := range list {
+			out.Notes = append(out.Notes, contract.NoteBody{ID: n.ID, Content: n.Content})
+		}
+		return out, nil
+	})
+
 	_ = contract.DecryptLockV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
 		Title:       "用密码解密加锁笔记正文（内部）",
 		Description: "供编译期同进程模块（如日程 AI 记忆）用用户保存的通用解锁密码读取加锁笔记正文；密码错误时返回错误",

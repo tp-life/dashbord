@@ -29,12 +29,21 @@ var (
 	GetMarkdownV1 = broker.Cap[GetMarkdownReq, MarkdownRes]("notes.get_markdown.v1")
 	// DecryptLockV1 decrypts one locked note's body with its password (compiled modules only).
 	DecryptLockV1 = broker.Cap[DecryptLockReq, DecryptLockRes]("notes.decrypt_lock.v1")
+	// MetaV1 reads notes' metadata by ID (compiled modules only), for modules that reference notes
+	// weakly (titles, existence, linked-note lists).
+	MetaV1 = broker.Cap[MetaReq, MetaRes]("notes.meta.v1")
+	// ScanContentV1 lists the unlocked notes whose body contains a marker (compiled modules only),
+	// for modules indexing their own references inside notes (embedded blocks, file URLs).
+	ScanContentV1 = broker.Cap[ScanContentReq, ScanContentRes]("notes.scan_content.v1")
 )
 
 // Events emitted by notes.
 const (
 	// EventPurged is published after a note is permanently deleted (payload PurgedEvent).
 	EventPurged = "notes.purged"
+	// EventRefsChanged is published after an unlocked note body was written, locally or from sync
+	// (payload RefsChangedEvent): modules indexing their embedded blocks rebuild that note's entries.
+	EventRefsChanged = "notes.refs_changed"
 )
 
 // Frontend slots owned by notes.
@@ -50,6 +59,46 @@ const (
 type PurgedEvent struct {
 	NoteID   string `json:"note_id"`
 	FromSync bool   `json:"from_sync,omitempty"`
+}
+
+// RefsChangedEvent is EventRefsChanged's payload: the note's embedded-block references by kind
+// (the X of data-X="<id>", e.g. "collect", "warning"), each sorted and unique. A kind missing from
+// Refs has no references left in the note.
+type RefsChangedEvent struct {
+	NoteID   string              `json:"note_id"`
+	Refs     map[string][]string `json:"refs,omitempty"`
+	FromSync bool                `json:"from_sync,omitempty"`
+}
+
+// MetaReq is MetaV1's request: unknown IDs are left out of the answer, trashed notes too unless
+// IncludeTrashed.
+type MetaReq struct {
+	IDs            []string `json:"ids"`
+	IncludeTrashed bool     `json:"include_trashed,omitempty"`
+}
+
+// MetaRes is MetaV1's response, newest first. Content is always empty; Excerpt is set for
+// unlocked notes.
+type MetaRes struct {
+	Notes []Note `json:"notes"`
+}
+
+// ScanContentReq is ScanContentV1's request. Contains is a literal substring (an empty one matches
+// nothing); trashed notes are scanned only with IncludeTrashed.
+type ScanContentReq struct {
+	Contains       string `json:"contains"`
+	IncludeTrashed bool   `json:"include_trashed,omitempty"`
+}
+
+// ScanContentRes is ScanContentV1's response.
+type ScanContentRes struct {
+	Notes []NoteBody `json:"notes"`
+}
+
+// NoteBody is one unlocked note's ID and body.
+type NoteBody struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
 }
 
 // CreateReq is CreateV1's request.

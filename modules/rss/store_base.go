@@ -167,8 +167,9 @@ type Store struct {
 	VideoAISummariesTable  string
 	VideoTranslationsTable string
 
-	// CollectedSources optionally returns the set of "rss:*" sources protected from pruning.
-	CollectedSources func() map[string]bool
+	// CollectedSources optionally returns the set of "rss:*" sources protected from pruning (set by
+	// Register through collect.rss_sources.v1). An error means unknown: pruning then waits.
+	CollectedSources func() (map[string]bool, error)
 }
 
 // NewStore creates an rss Store bound to wb.

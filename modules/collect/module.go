@@ -121,6 +121,8 @@ func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: m.ID(), Title: "收藏", Description: "链接、摘抄、视频、音频与文件收藏", Kind: module.KindBuiltin, Enabled: true, State: "ok",
 		Consumes: []module.ConsumedCapability{
 			{ID: notescontract.CreateV1.ID, Optional: true},
+			{ID: notescontract.MetaV1.ID, Optional: true},
+			{ID: notescontract.ScanContentV1.ID, Optional: true},
 			{ID: rsscontract.ArticleRefV1.ID, Optional: true},
 			{ID: rsscontract.FindArticleV1.ID, Optional: true},
 			{ID: rsscontract.StarredArticlesV1.ID, Optional: true},
@@ -130,7 +132,8 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
 			{ID: rsscontract.SanitizeHTMLV1.ID, Optional: true},
 			{ID: rsscontract.HTTPClientV1, Optional: true},
-		}}
+		},
+		Subscribes: []string{notescontract.EventPurged, notescontract.EventRefsChanged}}
 }
 
 func (m *Module) Close() error {

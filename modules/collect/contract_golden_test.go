@@ -25,5 +25,7 @@ func TestContractGoldenJSON(t *testing.T) {
 	golden(contract.LocalFileV1.ID+".req", contract.LocalFileReq{SHA: "ab"})
 	golden(contract.LocalFileV1.ID+".res", contract.LocalFileRes{Path: "/data/collect/blobs/ab/ab", Found: true})
 	golden(contract.GetCardV1.ID+".req", contract.GetCardReq{ID: "c1"})
+	golden(contract.RSSSourcesV1.ID+".req", contract.RSSSourcesReq{})
+	golden(contract.RSSSourcesV1.ID+".res", contract.RSSSourcesRes{Sources: []string{"rss:a1", "rss:b2"}})
 	golden(contract.GetCardV1.ID+".res", contract.Card{Title: "标题", URL: "https://e.com", Kind: "link", Note: "备注", Content: "正文", Source: "rss:a1", Found: true})
 }

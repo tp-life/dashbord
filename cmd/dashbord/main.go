@@ -123,6 +123,7 @@ func main() {
 	}
 	// The event bus links modules (integrations, activity feed); create it before anything publishes.
 	bus := events.New()
+	st.SetPublisher(bus.Publish) // module stores announce purges / deletions to the modules referencing them
 	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(cfg.DataDir, "local"))
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
