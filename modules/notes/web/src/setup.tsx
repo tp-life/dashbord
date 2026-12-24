@@ -1,10 +1,13 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
+import type { CodelabDiagramPayload } from '@workbench-modules/codelab/contract'
 import type { NotesFrontendCapabilities, NotesSlotId, PickAndAppendRes } from './contract'
 import { bindNotesContext } from './runtime'
 
 // Loaded when another module first asks for the picker, not with the entry chunk.
 const NotePickAppend = lazyComponent(() => import('./NotePickAppend').then((m) => m.NotePickAppend))
+// Mermaid loads with the first diagram another module shows.
+const MermaidFigure = lazyComponent(() => import('./diagram/MermaidFigure').then((m) => m.MermaidFigure))
 
 const SLOTS: { id: NotesSlotId; kind: 'action' | 'slash-command' | 'block' | 'selection-action'; title: string; description: string }[] = [
   { id: 'notes.toolbar.actions', kind: 'action', title: '笔记编辑器工具栏操作', description: '在当前打开笔记的顶部操作栏注入跨模块或自定义插件动作' },
@@ -23,6 +26,16 @@ type Caps = NotesFrontendCapabilities
 export function setupNotes(ctx: WorkbenchModuleContext): CleanupFn {
   bindNotesContext(ctx)
   const cleanups: CleanupFn[] = SLOTS.map((s) => ctx.slots.declareSlot(s))
+  // 源码's architecture map (and other Mermaid figures) render with notes' diagram renderer.
+  cleanups.push(
+    ctx.slots.contributePanel<CodelabDiagramPayload>({
+      id: 'notes.mermaid',
+      contributorId: 'notes',
+      target: 'codelab.diagram.renderers',
+      title: 'Mermaid 图',
+      render: ({ payload }) => <MermaidFigure code={payload.code} title={payload.title} />,
+    }),
+  )
 
   cleanups.push(
     ctx.capabilities.provide<Caps['notes.pick_and_append.v1']['req'], PickAndAppendRes>(

@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef } from 'react'
-import { highlightLines, type TokenKinds } from './highlightLines'
+import { highlightLines, type TokenKinds } from '@workbench-modules/codelab/highlightLines'
 
 export interface CodeLineMark {
   line: number

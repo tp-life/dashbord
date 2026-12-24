@@ -1,12 +1,9 @@
 import { lazy } from 'react'
 import { lazyComponent } from '@workbench/ui'
-import { configureCodelabIntegrations } from '@workbench-modules/codelab/runtime'
-import { codelabApi } from '@workbench-modules/codelab/api'
 import { configureCollectIntegrations } from '@workbench-modules/collect/runtime'
 import { CollectButton, CollectedMark } from '@workbench-modules/collect/Button'
 import { excerptPlain, TagChip, useCollectTags } from '@workbench-modules/collect/tags'
 import { collectApi, collectLookup, hostOf, itemTitle, openCollectItem, resolveRSSArticle } from '@workbench-modules/collect/api'
-import { configurePracticeIntegrations } from '@workbench-modules/practice/runtime'
 import { configureRSSIntegrations } from '@workbench-modules/rss/runtime'
 import { SELECTION_PROMPTS, useSelectionToolbar } from '@workbench-modules/rss/selection'
 import { openArticle, rssApi, videoApi } from '@workbench-modules/rss/api'
@@ -24,34 +21,6 @@ import { EXTENSION_SCOPES, extensionScopeLabel } from '../ui/apiTokens'
  * Heavy pieces load with the page that uses them (load*Integrations below, lazyComponent), not
  * with the entry chunk.
  */
-
-// ---------------------------------------------------------------- 源码 (codelab)
-
-/** Awaited before the repo reader's code loads, the only place that highlights through the runtime. */
-function loadCodelabHighlighting(): Promise<void> {
-  return import('../components/highlightLines').then(({ highlightLines, languageOfPath }) =>
-    configureCodelabIntegrations({ highlightLines: highlightLines as any, languageOfPath }),
-  )
-}
-
-const MermaidFigure = lazyComponent(() => import('@workbench-modules/notes/diagram/MermaidFigure').then((m) => m.MermaidFigure))
-
-configureCodelabIntegrations({ GenerateCardsModal, MermaidFigure })
-
-// ---------------------------------------------------------------- 学习 (practice): the 源码 views
-
-const ReposOverview = lazy(() => import('@workbench-modules/codelab/ReposOverview').then((m) => ({ default: m.ReposOverview })))
-const RecommendedView = lazy(() => import('@workbench-modules/codelab/RecommendedView').then((m) => ({ default: m.RecommendedView })))
-const RepoReader = lazy(() =>
-  Promise.all([import('@workbench-modules/codelab/RepoReader'), loadCodelabHighlighting()]).then(([m]) => ({ default: m.RepoReader })),
-)
-
-configurePracticeIntegrations({
-  codelabApi: codelabApi as any,
-  ReposOverview,
-  RecommendedView,
-  RepoReader,
-})
 
 // ---------------------------------------------------------------- 收藏 (collect): assets, practice, reader, books, extension scopes
 

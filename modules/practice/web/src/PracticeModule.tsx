@@ -6,7 +6,7 @@ import { useRegisterCommands, type CommandItem } from './runtime'
 import { useFeatures } from './runtime'
 import { openRefEvent, useLiveEvent } from './runtime'
 import { ModuleDisabled } from './runtime'
-import { useModuleSettingsTab, ReposOverview, RecommendedView, RepoReader } from './runtime'
+import { useModuleSettingsTab, CodelabView } from './runtime'
 import { ProblemSolver } from './ProblemSolver'
 import { TodayView, ProblemsView, ListsView } from './ProblemsViews'
 import { CardsView, ReviewView } from './CardsViews'
@@ -165,7 +165,7 @@ export function PracticeModule({ active }: { active: boolean }) {
       ) : (
         <Suspense fallback={<div className="ui-skeleton m-6 h-40 rounded-xl" />}>
           {view.repo ? (
-            <RepoReader key={view.repo.id} repoId={view.repo.id} start={view.repo.at} rev={rev} onBack={closeEntry} onReload={reload} />
+            <CodelabView key={view.repo.id} payload={{ view: 'reader', repoId: view.repo.id, start: view.repo.at, rev, onBack: closeEntry, onReload: reload }} />
           ) : (
             <>
               {view.tab === 'today' && <TodayView rev={rev} onOpen={openProblem} onOpenRepo={openRepo} onGoTab={setTab} />}
@@ -176,22 +176,28 @@ export function PracticeModule({ active }: { active: boolean }) {
               {view.tab === 'interview' && <InterviewView rev={rev} onReload={reload} />}
               {view.tab === 'stats' && <StatsView rev={rev} />}
               {view.tab === 'repos' && (
-                <ReposOverview
-                  rev={rev}
-                  addOpen={addOpen}
-                  onOpenAdd={() => setAddOpen(true)}
-                  onCloseAdd={() => setAddOpen(false)}
-                  onOpen={openRepo}
-                  onOpenSettings={() => setTab('codelab-settings')}
-                  onReload={reload}
+                <CodelabView
+                  payload={{
+                    view: 'repos',
+                    rev,
+                    addOpen,
+                    onOpenAdd: () => setAddOpen(true),
+                    onCloseAdd: () => setAddOpen(false),
+                    onOpen: openRepo,
+                    onOpenSettings: () => setTab('codelab-settings'),
+                    onReload: reload,
+                  }}
                 />
               )}
               {view.tab === 'recommended' && (
-                <RecommendedView
-                  onAdded={(repo) => {
-                    reload()
-                    if (repo.cloned) openRepo(repo.id)
-                    else setTab('repos')
+                <CodelabView
+                  payload={{
+                    view: 'recommended',
+                    onAdded: (repo) => {
+                      reload()
+                      if (repo.cloned) openRepo(repo.id)
+                      else setTab('repos')
+                    },
                   }}
                 />
               )}

@@ -27,7 +27,7 @@ let failures = 0
 let total = 0
 
 // Frontend capabilities that replaced web/src/integrations wiring (docs/plans/service-registry-execution.md Phase 6 B2).
-const PHASE6_FRONTEND_CAPS = ['projects.mark_deployable.v1', 'deploy.open_hosts.v1', 'frp.quick_expose.v1']
+const PHASE6_FRONTEND_CAPS = ['projects.mark_deployable.v1', 'deploy.open_hosts.v1', 'frp.quick_expose.v1', 'codelab.list_repos.v1', 'practice.generate_cards.v1']
 
 function check(name, ok, got) {
   total++
@@ -308,6 +308,12 @@ async function main() {
 
     // ---------------------------------------------------------------- Phase 6 B2: wiring between modules as frontend capabilities
     {
+      // 源码 (off by default) renders its views inside 学习 through practice.codelab.views.
+      await A.api('PUT', '/api/features/codelab', { enabled: true })
+      const pr = await chrome.tab(`${A.base}/#practice/repos`, { wait: 4500 })
+      check('源码 renders its repos view inside 学习 (practice.codelab.views)', (await pr.until(`document.body.innerText.includes('克隆任意 Go 项目')`, 8000)) === true, await pr.eval('document.body.innerText.slice(0, 300)'))
+      await pr.close()
+
       const b = await chrome.tab(`${A.base}/#projects`, { wait: 4500 })
       await b.eval(`window.dispatchEvent(new CustomEvent('dashbord:open-connectors', { detail: 'bus' }))`)
       const ids = PHASE6_FRONTEND_CAPS
