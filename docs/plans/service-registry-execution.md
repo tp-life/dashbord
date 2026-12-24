@@ -17,6 +17,9 @@
   - [x] B4 模块偏好 PrefSpec 贡献接口：内核 v0.5.1 新增 `syncer.PrefProvider` 和 `App.PrefSpecs()`。notes（notes_image_store）和 schedule（schedule_settings / planner_settings / ai_user_profile）自带偏好同步项，宿主的 `NewPreferencesAdapter(st, app.PrefSpecs()...)` 只保留自有项（SSH 密钥、Git 账号、Cloudflare、AI、GitHub、布局、侧栏、每周回顾）。Order 沿用旧值；与旧适配器导出逐字节一致（开 / 关凭据都比对过）；`TestSyncCatalogMatchesPreRegistrySnapshot` 锁定项目次序
   - [x] B3 动态连接器 UI 复用内核：shell 0.5.1 导出 `AddConnectorWizardLazy` / `DynamicConnectorDetailLazy` / `DynamicConnectorListItemLazy`，删除旗舰的 `DynamicConnectors.tsx`（1385 行）和 `ConnectorInstaller.tsx`（157 行）。连接器中心改用内核文案：「Dashbord 经同源代理」改为「面板经同源代理」，「经 Tailscale」改为「经组网 VPN」。Blank Host 仍是 255.8 KiB；e2e-managed 23/23、e2e-shell 104/104、e2e-registry 50/50
   - [ ] B2 `web/src/integrations/index.tsx` 的 `configure*Integrations` 改能力 / 槽位
+    - [x] 部署 / frp / 本机服务：`projects.mark_deployable.v1`、`deploy.open_hosts.v1`、`frp.quick_expose.v1`
+    - [x] 源码 ↔ 学习 / 笔记：`practice.codelab.views` 槽位、`practice.generate_cards.v1`、`codelab.list_repos.v1`、`codelab.diagram.renderers`（笔记贡献 Mermaid）；highlightLines 移入源码
+    - [ ] 收藏 ↔ 阅读 / 素材 / 学习（待定方案）：收藏快照阅读器复用阅读的伴读面板、划词工具栏和提示词；阅读复用收藏的按钮、标记、标签、查找缓存和 4 个 API；另有宿主自有的稍后看、foliate-js、扩展令牌 scope
   - [ ] B5 main.go 装配方式 / 双 schema 路径：先出方案再动
 
 ## 与方案文档不一致的现状（需先修正口径）
