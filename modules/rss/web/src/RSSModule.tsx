@@ -9,9 +9,9 @@ import { useVideoPlayer } from './runtime'
 import { useFeatures } from './runtime'
 import { useLiveEvent } from './runtime'
 import { ArticleList, type ListState } from './ArticleList'
-import { StarredList } from './StarredList'
 import { FeedPanel } from './FeedPanel'
-import { collectApi, collectLookup, openCollectItem, resolveRSSArticle, type CollectItem } from './runtime'
+import { ReaderSlot, saveExcerpt, toggleCollectArticle, useCollectOn, useReaderSlot } from './runtime'
+import type { RSSCollectedListPayload } from './contract'
 import { Reader, ReaderEmpty } from './Reader'
 import { QuoteToNoteDialog } from './NoteTarget'
 import { BooksView } from './books/Shelf'
@@ -104,7 +104,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     setCompanion(true)
     setAsk({ quote, prompt, seq: Date.now() })
   }, [])
-  const collectOn = featureEnabled('collect')
+  const collectOn = useCollectOn()
+  const collectList = useReaderSlot('rss.collected.list').length > 0
   const selectionActions = useCallback(
     (_text: string): SelectionAction[] => [
       ...(articleMarker()
@@ -133,10 +134,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               run: (t: string) => {
                 const a = articleRef.current
                 if (!a) return
-                collectApi.fromRSSExcerpt(a.id, { content: t }).then(
-                  (r) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
-                  (e) => notify(`收藏失败：${e.message}`, true),
-                )
+                saveExcerpt({ article_id: a.id, content: t }).catch((e: Error) => notify(`收藏失败：${e.message}`, true))
               },
             },
           ]
@@ -192,7 +190,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const lq = useMemo(() => ({ selection: sel, unreadOnly, q: query }), [sel, unreadOnly, query])
   const loadList = useCallback(async () => {
     const seq = ++listSeq.current
-    if (lq.selection.kind === 'books' || lq.selection.kind === 'highlights' || (lq.selection.kind === 'starred' && collectOn)) return
+    if (lq.selection.kind === 'books' || lq.selection.kind === 'highlights' || (lq.selection.kind === 'starred' && collectList)) return
     setList((l) => ({ ...l, loading: true, error: undefined }))
     try {
       const r = await rssApi.articles(lq)
@@ -203,7 +201,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       if (seq !== listSeq.current) return
       setList((l) => ({ items: l.items ?? [], next: '', loading: false, error: e.message }))
     }
-  }, [lq, collectOn])
+  }, [lq, collectList])
 
   const loadMore = useCallback(async () => {
     if (list.loading || !list.next) return
@@ -332,44 +330,16 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   )
 
   // 收藏 view (collect enabled): the list shows collect items from 阅读, clicking one opens its local article.
-  const collectView = sel.kind === 'starred' && featureEnabled('collect')
-  const [activeCollectId, setActiveCollectId] = useState('')
-  useEffect(() => {
-    if (!collectView || !activeId) {
-      if (!activeId) setActiveCollectId('')
-      return
-    }
-    let live = true
-    collectApi.lookupRSS([activeId]).then(
-      (r) => {
-        const cid = r.found[activeId]
-        if (live && cid) setActiveCollectId((cur) => cur || cid)
-      },
-      () => {},
-    )
-    return () => {
-      live = false
-    }
-  }, [collectView, activeId])
-  const openCollected = useCallback(
-    async (it: CollectItem) => {
-      setActiveCollectId(it.id)
-      const aid = await resolveRSSArticle(it)
-      if (!aid) {
-        notify('本机阅读里没有这篇文章（未订阅该源或已被清理），已打开收藏详情')
-        openCollectItem(it.id)
-        return
-      }
-      if (it.kind === 'video') setKnownVideoIds((m) => ({ ...m, [aid]: true }))
-      setActiveId(aid)
-    },
-    [notify],
-  )
+  const collectView = sel.kind === 'starred' && collectList
+  // The 收藏 view's list is 收藏's (rss.collected.list); it hands back the article to open.
+  const openCollected = useCallback((aid: string, opts: { video: boolean }) => {
+    if (opts.video) setKnownVideoIds((m) => ({ ...m, [aid]: true }))
+    setActiveId(aid)
+  }, [])
 
   const select = (s: Selection) => {
     setSel(s)
     setActiveId('')
-    setActiveCollectId('')
     setQ('')
     setQuery('')
   }
@@ -466,17 +436,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           step(-1)
           break
         case 's':
-          if (cur && featureEnabled('collect')) {
-            const found = collectLookup.rss(cur.id)
-            if (found) openCollectItem(found)
-            else
-              collectApi.fromRSS(cur.id).then(
-                (r) => {
-                  collectLookup.setRSS(cur.id, r.item.id)
-                  notify('已收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' })
-                },
-                (err) => notify(`收藏失败：${err.message}`, true),
-              )
+          if (cur && collectOn) {
+            toggleCollectArticle(cur.id).catch((err: Error) => notify(`收藏失败：${err.message}`, true))
           } else if (cur) {
             markLocal(cur.id, { starred: !cur.starred })
             rssApi.setState(cur.id, { starred: !cur.starred }).catch(() => {})
@@ -583,7 +544,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       <div className="flex h-full">
         <div className={`h-full w-full shrink-0 xl:block xl:w-[360px] ${activeId ? 'hidden' : 'block'}`}>
           {collectView ? (
-            <StarredList activeId={activeCollectId} onOpen={openCollected} />
+            <ReaderSlot<RSSCollectedListPayload> slot="rss.collected.list" payload={{ active_article_id: activeId, openArticle: openCollected }} />
           ) : (
           <ArticleList
             title={listTitle}

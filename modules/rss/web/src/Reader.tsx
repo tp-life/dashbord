@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, Bookmark, BookmarkCheck, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Highlighter, Languages, Loader2, RotateCcw, Square, Star, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
-import { useFeatures } from './runtime'
-import { CollectButton } from './runtime'
+import { ReaderSlot, useReaderSlot } from './runtime'
 import { useViewLater } from './runtime'
 import { EpisodePlayerCard } from './EpisodePlayerCard'
 import { EmptyState } from './runtime'
@@ -64,7 +63,7 @@ export function Reader({
 }) {
   const { notify, confirm } = useShell()
   const { isLater, toggleLater } = useViewLater()
-  const collectOn = useFeatures().enabled('collect')
+  const readerActions = useReaderSlot('rss.reader.actions')
   const [a, setA] = useState<ArticleDetail | null>(null)
   const [err, setErr] = useState('')
   const [version, setVersion] = useState<ReadingVersion>('original')
@@ -339,8 +338,8 @@ export function Reader({
             >
               {isLater(a.id) ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
             </button>
-            {collectOn ? (
-              <CollectButton rssArticleId={a.id} className="ui-icon-btn" />
+            {readerActions.length ? (
+              <ReaderSlot slot="rss.reader.actions" payload={{ article_id: a.id, className: 'ui-icon-btn' }} />
             ) : (
               <button type="button" className="ui-icon-btn" onClick={toggleStar} title={a.starred ? '取消收藏 (s)' : '收藏 (s)'} aria-label={a.starred ? '取消收藏' : '收藏'} aria-pressed={a.starred}>
                 <Star className={`h-4 w-4 ${a.starred ? 'fill-current text-tone-warn' : ''}`} />

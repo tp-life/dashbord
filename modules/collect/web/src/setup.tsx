@@ -3,6 +3,9 @@ import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
 import type { NotesSelectionPayload } from '@workbench-modules/notes/contract'
 import type { HotItemPayload } from '@workbench-modules/hot/contract'
+import type { RSSArticlePayload, RSSCollectedListPayload } from '@workbench-modules/rss/contract'
+import type { CollectFrontendCapabilities as Caps } from './contract'
+import { bindCollectContext } from './runtime'
 
 /** The API client loads with the first action (it is not part of the startup chunk). */
 const api = () => import('./api')
@@ -10,6 +13,10 @@ const api = () => import('./api')
 // Loaded with the first note that shows or inserts a collect block, not with the entry chunk.
 const CollectNoteBlock = lazyComponent(() => import('./NoteBlocks').then((m) => m.CollectNoteBlock))
 const CollectPickerPanel = lazyComponent(() => import('./NoteBlocks').then((m) => m.CollectPickerPanel))
+// Loaded with the reader view that shows them.
+const CollectButton = lazyComponent(() => import('./Button').then((m) => m.CollectButton))
+const CollectedMark = lazyComponent(() => import('./Button').then((m) => m.CollectedMark))
+const StarredList = lazyComponent(() => import('./StarredList').then((m) => m.StarredList))
 
 const COLLECT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
 
@@ -20,7 +27,58 @@ const COLLECT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
  * modules' code; with them off nothing is shown.
  */
 export function setupCollect(ctx: WorkbenchModuleContext): CleanupFn {
+  bindCollectContext(ctx)
+  const provide = <K extends keyof Caps>(id: K, fn: (req: Caps[K]['req']) => Promise<Caps[K]['res']>) =>
+    ctx.capabilities.provide<Caps[K]['req'], Caps[K]['res']>(id, fn as any)
+  const saved = (id: string, message: string) =>
+    api().then(({ openCollectItem }) => ctx.ui.toast({ tone: 'ok', message, actionLabel: '加标签/备注', onAction: () => openCollectItem(id) }))
   const cleanups: CleanupFn[] = [
+    provide('collect.open_item.v1', async ({ id }) => {
+      ;(await api()).openCollectItem(id)
+      return {}
+    }),
+    provide('collect.lookup_rss.v1', async ({ article_ids }) => (await api()).collectApi.lookupRSS(article_ids)),
+    provide('collect.toggle_rss_article.v1', async ({ article_id }) => {
+      const { collectApi, collectLookup, openCollectItem } = await api()
+      const known = collectLookup.rss(article_id) || (await collectApi.lookupRSS([article_id])).found[article_id]
+      if (known) {
+        openCollectItem(known)
+        return { item_id: known, created: false }
+      }
+      const r = await collectApi.fromRSS(article_id)
+      collectLookup.setRSS(article_id, r.item.id)
+      void saved(r.item.id, '已收藏')
+      return { item_id: r.item.id, created: true }
+    }),
+    provide('collect.save_excerpt.v1', async (req) => {
+      const { collectApi } = await api()
+      const r = req.article_id
+        ? await collectApi.fromRSSExcerpt(req.article_id, { content: req.content, note: req.note })
+        : await collectApi.create({ kind: 'text', title: req.title, content: req.content, note: req.note, source: req.source, source_label: req.source_label, meta: req.meta as Record<string, any> | undefined })
+      void saved(r.item.id, '已添加到收藏')
+      return { item_id: r.item.id }
+    }),
+    ctx.slots.contributePanel<RSSArticlePayload>({
+      id: 'collect.rss-button',
+      contributorId: 'collect',
+      target: 'rss.reader.actions',
+      title: '收藏',
+      render: ({ payload }) => <CollectButton rssArticleId={payload.article_id} className={payload.className || 'ui-icon-btn'} />,
+    }),
+    ctx.slots.contributePanel<RSSArticlePayload>({
+      id: 'collect.rss-mark',
+      contributorId: 'collect',
+      target: 'rss.article.marks',
+      title: '已收藏',
+      render: ({ payload }) => <CollectedMark rssArticleId={payload.article_id} />,
+    }),
+    ctx.slots.contributePanel<RSSCollectedListPayload>({
+      id: 'collect.rss-list',
+      contributorId: 'collect',
+      target: 'rss.collected.list',
+      title: '收藏',
+      render: ({ payload }) => <StarredList activeArticleId={payload.active_article_id} openArticle={payload.openArticle} />,
+    }),
     ctx.slots.contributeBlock<{ id: string }>({
       id: 'collect.note-block',
       contributorId: 'collect',
@@ -76,5 +134,8 @@ export function setupCollect(ctx: WorkbenchModuleContext): CleanupFn {
       },
     }),
   ]
-  return () => cleanups.forEach((fn) => fn())
+  return () => {
+    cleanups.forEach((fn) => fn())
+    bindCollectContext(null)
+  }
 }

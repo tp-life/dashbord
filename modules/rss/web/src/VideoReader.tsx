@@ -21,8 +21,7 @@ import {
 } from 'lucide-react'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
-import { CollectButton } from './runtime'
-import { collectApi, openCollectItem } from './runtime'
+import { ReaderSlot, saveExcerpt, useCollectOn, useReaderSlot } from './runtime'
 import { useViewLater } from './runtime'
 import { useVideoPlayer, type VideoPlatform, type VideoTrack } from './runtime'
 import { useAudioPlayer } from './runtime'
@@ -63,6 +62,9 @@ export function VideoReader({
 }) {
   const { notify } = useShell()
   const { enabled } = useFeatures()
+  const collectOn = useCollectOn()
+  // Contributions are payload-independent here; the toolbar renders them for the open article.
+  const readerActions = useReaderSlot('rss.reader.actions')
   const videoPlayer = useVideoPlayer()
   const audioPlayer = useAudioPlayer()
   const nativeVideoRef = useRef<HTMLVideoElement | null>(null)
@@ -368,8 +370,8 @@ export function VideoReader({
             >
               {isLater(article.id) ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
             </button>
-            {enabled('collect') ? (
-              <CollectButton rssArticleId={article.id} className="ui-icon-btn" />
+            {readerActions.length ? (
+              <ReaderSlot slot="rss.reader.actions" payload={{ article_id: article.id, className: 'ui-icon-btn' }} />
             ) : (
             <button
               type="button"
@@ -736,14 +738,11 @@ export function VideoReader({
                             引用
                           </button>
                         )}
-                        {enabled('collect') && (
+                        {collectOn && (
                           <button
                             type="button"
                             onClick={() =>
-                              collectApi.fromRSSExcerpt(article.id, { content: `[${fmtSec(s.start)}] ${segText(s, s.i)}` }).then(
-                                (r) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
-                                (e) => notify(`收藏失败：${e.message}`, true),
-                              )
+                              saveExcerpt({ article_id: article.id, content: `[${fmtSec(s.start)}] ${segText(s, s.i)}` }).catch((e: Error) => notify(`收藏失败：${e.message}`, true))
                             }
                             className="shrink-0 text-[12px] text-primary opacity-100 hover:underline sm:opacity-0 sm:group-hover:opacity-100"
                           >

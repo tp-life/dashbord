@@ -4,7 +4,7 @@
 //
 // Sync: highlights made here are ordinary 收藏 text items (synced by the collect module). Summaries
 // and translations are cached in cache.db (never synced). Size / width here are per-session only.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, GraduationCap, Highlighter, Languages, Lightbulb, Loader2, MessageSquareQuote, RefreshCw, Sparkles, X } from 'lucide-react'
 import { useShell } from './runtime'
@@ -13,12 +13,15 @@ import { useLiveEvent } from './runtime'
 import { GenerateCardsModal } from './runtime'
 import { articleFragment } from './articleHtml'
 import { locate, selectionAnchor, textIndex, type TextAnchor } from './textAnchor'
-import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './runtime'
-import { rssApi } from './runtime'
+import { SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './runtime'
+import { appendToNote, readerPrefs, useCapability } from './runtime'
 import { renderMarkdown } from '@workbench/ui/markdown'
 import { streamSSE } from './runtime'
 import { api } from './runtime'
 import { collectApi, hostOf, itemTitle, type CollectItem } from './api'
+
+// The companion (and the Markdown renderer it uses) loads when it is first opened.
+const AICompanionPanel = lazy(() => import('@workbench/shell/reading').then((m) => ({ default: m.AICompanionPanel })))
 
 type Version = 'original' | 'translation' | 'summary'
 const VERSION_LABEL: Record<Version, string> = { original: '原文', translation: 'AI 译文', summary: 'AI 摘要' }
@@ -87,20 +90,18 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
   const abort = useRef<AbortController | null>(null)
   const aiOn = enabled('ai')
   const practiceOn = enabled('practice')
+  const notesOn = useCapability('notes.pick_and_append.v1')
 
   useEffect(() => {
     collectApi.snapshot(item.id).then(
       (r) => setHtml(r.html),
       () => setHtml(''),
     )
-    if (enabled('rss'))
-      rssApi.settings().then(
-        (s) => {
-          setSize(s.font_size || 17)
-          setWidth(s.width === 'wide' ? 'wide' : 'normal')
-        },
-        () => {},
-      )
+    void readerPrefs().then((s) => {
+      if (!s) return
+      setSize(s.font_size || 17)
+      setWidth(s.width === 'wide' ? 'wide' : 'normal')
+    })
     return () => abort.current?.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id])
@@ -391,15 +392,19 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
         </aside>
       )}
       {companion && aiOn && (
-        <CompanionPanel
-          articleId={'collect:' + item.id}
-          chatURL={`/api/collect/items/${encodeURIComponent(item.id)}/chat`}
-          intro="问问关于这份收藏的任何事。在正文里选中一段文字，可以只针对那一段翻译、解释或提问。"
-          pending={ask}
-          onConsumed={() => setAsk(null)}
-          onClose={() => setCompanion(false)}
-          onOpenSettings={() => openPanelSettings('ai')}
-        />
+        <Suspense fallback={null}>
+          <AICompanionPanel
+            articleId={'collect:' + item.id}
+            chatURL={`/api/collect/items/${encodeURIComponent(item.id)}/chat`}
+            subject={() => ({ title: itemTitle(item), source: item.url ? `[${itemTitle(item)}](${item.url})` : '收藏' })}
+            intro="问问关于这份收藏的任何事。在正文里选中一段文字，可以只针对那一段翻译、解释或提问。"
+            pending={ask}
+            onConsumed={() => setAsk(null)}
+            onClose={() => setCompanion(false)}
+            onOpenSettings={() => openPanelSettings('ai')}
+            onSaveNote={notesOn ? (md, title) => void appendToNote(md, title, '存为笔记', '问答会加到笔记末尾，并附上出处。').catch((e: Error) => notify(e.message, true)) : undefined}
+          />
+        </Suspense>
       )}
       {toolbar}
       {cards && <GenerateCardsModal open onClose={() => setCards(null)} title={cards.title} text={cards.text} sourceKind="collect" sourceId={item.id} sourceUrl={item.url || undefined} />}

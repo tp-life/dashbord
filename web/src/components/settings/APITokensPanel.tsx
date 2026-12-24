@@ -10,7 +10,7 @@ import {
 } from '@workbench/shell'
 import { APITokensPane } from '@workbench/shell/settings'
 import { Field, Card, Notice } from '@workbench/ui'
-import { extensionScopeLabel } from '../../ui/apiTokens'
+import { extensionScopeLabel } from '@workbench-modules/collect/extensionScopes'
 import { feedTitle, pushSlug, rssApi, type Feed } from '@workbench-modules/rss/api'
 import { PushFeedAccess } from '@workbench-modules/rss/PushFeed'
 import { ExtensionAccess } from '@workbench-modules/collect/ExtensionAccess'

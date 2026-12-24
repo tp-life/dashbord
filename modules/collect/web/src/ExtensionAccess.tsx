@@ -5,7 +5,8 @@ import { emitSettingsChanged, useSettingsChanged, useShell } from './runtime'
 import { copyText } from './runtime'
 import { useFeatures } from './runtime'
 import { Card } from './runtime'
-import { getExtensionScopes, extensionScopeLabel, tokenApi, type APIToken } from './runtime'
+import { tokenApi, type APIToken } from './runtime'
+import { EXTENSION_SCOPES, extensionScopeLabel } from './extensionScopes'
 
 /**
  * 设置 › 接入令牌 › 浏览器扩展: download the bundled extension and mint the scoped token it uses.
@@ -18,7 +19,7 @@ export function ExtensionAccess() {
   const [tokens, setTokens] = useState<APIToken[] | null>(null)
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
-  const available = getExtensionScopes().filter((s) => !s.later && (s.scope === 'collect:write' || enabled(s.feature)))
+  const available = EXTENSION_SCOPES.filter((s) => !s.later && (s.scope === 'collect:write' || enabled(s.feature)))
   const [picked, setPicked] = useState<Set<string> | null>(null)
   const scopes = picked ?? new Set(available.map((s) => s.scope))
   const toggle = (scope: string) => {

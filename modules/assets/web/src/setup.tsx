@@ -8,10 +8,12 @@ import type { AssetsFrontendCapabilities, AssetSourceInfo } from './contract'
 const api = () => import('./api')
 
 // Loaded when a note first opens the picker, not with the entry chunk.
+const SaveFromCollectModal = lazyComponent(() => import('./SaveFromCollectModal').then((m) => m.SaveFromCollectModal))
 const AssetPickerModal = lazyComponent(() => import('./AssetPickerModal').then((m) => m.AssetPickerModal))
 const ProjectAssetsCard = lazyComponent(() => import('./ProjectAssetsCard').then((m) => m.ProjectAssetsCard))
 
 type ListSources = AssetsFrontendCapabilities['assets.list_sources.v1']
+type SaveFromCollect = AssetsFrontendCapabilities['assets.save_from_collect.v1']
 
 const mdText = (s: string) => s.replace(/[[\]\\]/g, (c) => '\\' + c)
 
@@ -43,6 +45,27 @@ export function setupAssets(ctx: WorkbenchModuleContext): CleanupFn {
           endpoint: s.endpoint,
         }),
       ),
+    ),
+    ctx.capabilities.provide<SaveFromCollect['req'], SaveFromCollect['res']>('assets.save_from_collect.v1', ({ collect_item_id, title }) =>
+      new Promise((resolve) => {
+        let saved: SaveFromCollect['res']['saved'] = null
+        ctx.ui.openModal({
+          title: '转存到素材中心',
+          chromeless: true,
+          onClose: () => resolve({ saved }),
+          render: ({ close }) => (
+            <SaveFromCollectModal
+              collectItemId={collect_item_id}
+              title={title}
+              onClose={close}
+              onSaved={(a) => {
+                saved = { id: a.id, title: a.title }
+              }}
+              onNotify={(msg: string, isError?: boolean) => ctx.ui.toast({ message: msg, tone: isError ? 'error' : 'info' })}
+            />
+          ),
+        })
+      }),
     ),
     ctx.slots.contributeSlash({
       id: 'assets.insert',

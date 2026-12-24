@@ -37,7 +37,6 @@ import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import { TerminalHost } from './shell/terminalHost'
 import { useSettingsCommands } from './shell/settingsCommands'
 import { flagshipSettings } from './shell/settingsConfig'
-import './integrations'
 
 /*
  * The panel is the kernel's WorkbenchShell (docs/plans/shell-convergence.md C5): this file only
@@ -139,7 +138,8 @@ function MarketDetail() {
   return <Suspense fallback={null}>{enabled('market') && <MarketDetailHost />}</Suspense>
 }
 
-// The kernel's audio and video docks: 稍后看 (reader) and 收藏 on article tracks.
+// The kernel's audio and video docks: 稍后看 (reader) and 收藏 on article tracks. The later list
+// is also what modules read through useHostLater (阅读's later toggles).
 configureMediaDocks({ useLater: useViewLater, CollectButton: TrackCollectButton })
 
 // Connector modules with their own page (tailscale lives inside 组网).

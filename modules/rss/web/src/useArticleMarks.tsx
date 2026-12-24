@@ -5,7 +5,7 @@ import { useFeatures } from './runtime'
 import { useLiveEvent } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
 import { GenerateCardsModal } from './runtime'
-import { collectApi, openCollectItem } from './runtime'
+import { saveExcerpt, useCollectOn } from './runtime'
 import { AnnotationEditor, Floating, loadPen, NoteEditor, savePen, ToolBtn, type AnchorRect } from './annotateUI'
 import { ANN_COLORS, annColor, type AnnColor, type AnnStyle } from './books/api'
 import { QuoteToNoteDialog } from './NoteTarget'
@@ -103,6 +103,7 @@ export function useArticleMarks({
 }): { count: number; open: boolean; toggle: () => void; panel: ReactNode; popups: ReactNode } {
   const { notify } = useShell()
   const { enabled } = useFeatures()
+  const collectOn = useCollectOn()
   const id = article?.id || ''
   const [anns, setAnns] = useState<ArticleAnnotation[]>([])
   const [ranges, setRanges] = useState<Map<string, Range>>(new Map())
@@ -293,15 +294,12 @@ export function useArticleMarks({
             <ToolBtn icon={Copy} label="复制" onClick={() => copyText(cur.exact).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))} />
             {onAsk && <ToolBtn icon={MessageSquareQuote} label="问 AI" onClick={() => (onAsk(cur.exact), closeEditing())} />}
             {enabled('notes') && <ToolBtn icon={NotebookPen} label="引用到笔记" onClick={() => (setQuote(toQuote({ ...cur, note: editing.note })), closeEditing())} />}
-            {enabled('collect') && (
+            {collectOn && (
               <ToolBtn
                 icon={BookmarkPlus}
                 label="收藏"
                 onClick={() => {
-                  collectApi.fromRSSExcerpt(id, { content: cur.exact }).then(
-                    (r) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
-                    (e) => notify(`收藏失败：${e.message}`, true),
-                  )
+                  saveExcerpt({ article_id: id, content: cur.exact }).catch((e: Error) => notify(`收藏失败：${e.message}`, true))
                   closeEditing()
                 }}
               />

@@ -38,7 +38,7 @@ import { GenerateCardsModal } from '../runtime'
 import { CompanionPanel, SELECTION_PROMPTS } from '../Companion'
 import { AnnotationEditor, Floating, loadPen, NoteEditor, savePen, StylePicker, Swatches, ToolBtn } from '../annotateUI'
 import { QuoteToNoteDialog } from '../NoteTarget'
-import { collectApi, openCollectItem } from '../runtime'
+import { saveExcerpt, useCollectOn } from '../runtime'
 import { openNoteViaNotes } from '../NoteTarget'
 import {
   ANN_COLORS,
@@ -88,6 +88,7 @@ type NotesFilter = 'all' | 'notes' | 'bookmarks' | AnnColor
 export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => void }) {
   const { notify, confirm, openPanelSettings } = useShell()
   const { enabled: featureOn } = useFeatures()
+  const collectOn = useCollectOn()
   const [book, setBook] = useState<Book | null>(null)
   const [state, setState] = useState<'loading' | 'ready' | 'nofile' | 'error'>('loading')
   const [error, setError] = useState('')
@@ -415,12 +416,9 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     `> ${text.replace(/\n+/g, '\n> ')}\n>\n> —— ${bookTitle}${book?.author ? ' · ' + book.author : ''}${chapter ? ' · ' + chapter : ''}` + (note ? `\n\n${note}` : '')
 
   const toCollect = (text: string, chapter: string, note = '') => {
-    collectApi
-      .create({ kind: 'text', title: `${bookTitle}${chapter ? ' · ' + chapter : ''}`, content: text, note, source: 'books', source_label: '书架', meta: { book_id: bookId, author: book?.author || '' } })
-      .then(
-        (r: any) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item?.id || r.id), actionLabel: '查看' }),
-        (e) => notify('收藏失败：' + e.message, true),
-      )
+    saveExcerpt({ title: `${bookTitle}${chapter ? ' · ' + chapter : ''}`, content: text, note, source: 'books', source_label: '书架', meta: { book_id: bookId, author: book?.author || '' } }).catch((e: Error) =>
+      notify('收藏失败：' + e.message, true),
+    )
   }
 
   const current = loc
@@ -1128,7 +1126,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
               <ToolBtn icon={Lightbulb} label="解释" onClick={() => (askAI(sel.text, SELECTION_PROMPTS.explain), setSel(null))} />
               <ToolBtn icon={MessageSquareQuote} label="问 AI" onClick={() => (askAI(sel.text), setSel(null))} />
               {featureOn('notes') && <ToolBtn icon={NotebookPen} label="引用到笔记" onClick={() => (setQuote({ markdown: quoteMd(sel.text, sel.chapter), title: `${bookTitle}读书笔记` }), setSel(null))} />}
-              {featureOn('collect') && <ToolBtn icon={BookmarkPlus} label="收藏" onClick={() => (toCollect(sel.text, sel.chapter), setSel(null))} />}
+              {collectOn && <ToolBtn icon={BookmarkPlus} label="收藏" onClick={() => (toCollect(sel.text, sel.chapter), setSel(null))} />}
               {featureOn('practice') && <ToolBtn icon={Layers} label="制卡" onClick={() => (setCards(sel.text), setSel(null))} />}
             </div>
           </div>
@@ -1165,7 +1163,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
             <ToolBtn icon={Copy} label="复制" onClick={() => copyText(editing.ann.exact).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))} />
             <ToolBtn icon={MessageSquareQuote} label="问 AI" onClick={() => (askAI(editing.ann.exact), setEditing(null))} />
             {featureOn('notes') && <ToolBtn icon={NotebookPen} label="引用到笔记" onClick={() => (setQuote({ markdown: quoteMd(editing.ann.exact, editing.ann.chapter, editing.note), title: `${bookTitle}读书笔记` }), setEditing(null))} />}
-            {featureOn('collect') && <ToolBtn icon={BookmarkPlus} label="收藏" onClick={() => (toCollect(editing.ann.exact, editing.ann.chapter, editing.note), setEditing(null))} />}
+            {collectOn && <ToolBtn icon={BookmarkPlus} label="收藏" onClick={() => (toCollect(editing.ann.exact, editing.ann.chapter, editing.note), setEditing(null))} />}
           </AnnotationEditor>
         </Floating>
       )}

@@ -1,14 +1,17 @@
-import type { ComponentType } from 'react'
+import { useEffect, useRef } from 'react'
 import type { WorkbenchModuleContext } from '@workbench/sdk'
-import { Tag as BaseTag } from '@workbench/ui'
-import { shellApi, type ShellApiInit } from '@workbench/shell'
+import { shellApi, useCapabilityAvailable, useHostLater, useShellChrome, useSlotPanels, type ShellApiInit } from '@workbench/shell'
+import type { RSSSlotId } from './contract'
+import type { CollectFrontendCapabilities } from '@workbench-modules/collect/contract'
+import type { PracticeFrontendCapabilities } from '@workbench-modules/practice/contract'
+
+type GenerateCards = PracticeFrontendCapabilities['practice.generate_cards.v1']
 
 /*
  * The reader module's view of the shell (module contract v2, docs/plans/shell-convergence.md C4):
  * shell services come from @workbench/shell / @workbench/ui under the names the module's code uses.
- * Cross-module pieces (collect buttons and lookups, practice cards, the audio dock's episode card,
- * 稍后看, the EPUB engine) are integrations the distribution supplies with
- * configureRSSIntegrations; without them the matching UI renders nothing.
+ * Other modules (收藏, 学习, 笔记) are reached through their frontend capabilities (callCapability)
+ * and contribute to the reader's slots (contract.ts); 稍后看 is the distribution's (useHostLater).
  */
 
 export {
@@ -66,143 +69,107 @@ export function api<T = any>(path: string, init?: ShellApiInit): Promise<T> {
   return shellApi<T>(path, init)
 }
 
-// ---------------------------------------------------------------- integrations
+// ---------------------------------------------------------------- other modules
 
-export interface CollectItem {
-  id: string
-  title: string
-  url: string
-  kind?: string
-  content?: string
-  note?: string
-  source: string
-  source_label: string
-  meta?: Record<string, any>
-  tag_ids: string[]
-  created_at?: string
-  [key: string]: any
+/**
+ * The distribution's 稍后看 list (configured on the shell's media docks); nothing is later without it.
+ */
+export function useViewLater() {
+  return useHostLater()
 }
 
-export interface CollectLookupApi {
-  subscribe: (l: () => void) => () => boolean
-  source: (src: string) => string | null | undefined
-  rss: (articleId: string) => string | null | undefined
-  setSource: (src: string, id: string | null) => void
-  setRSS: (articleId: string, id: string | null) => void
-  invalidate: () => void
+/** Calls another module's frontend capability; rejects with `offline` when it is not there. */
+export function callCapability<Req, Res>(id: string, req: Req, offline: string, opts?: { timeoutMs?: number }): Promise<Res> {
+  const ctx = rssCtx
+  if (!ctx || !ctx.capabilities.isAvailable(id)) return Promise.reject(new Error(offline))
+  return ctx.capabilities.call<Req, Res>(id, req, opts)
 }
 
-/** 稍后看 (the distribution's later list of articles and episodes). */
-export interface ViewLaterApi {
-  items: any[]
-  count: number
-  isLater: (articleId: string) => boolean
-  toggleLater: (articleId: string, label?: string) => Promise<void>
+/** Whether another module's frontend capability is there (re-renders as modules come and go). */
+export function useCapability(id: string): boolean {
+  return useCapabilityAvailable(id, rssCtx || undefined)
 }
 
-export interface RSSIntegrations {
-  // 收藏 (collect)
-  collectApi?: Record<string, (...args: any[]) => Promise<any>>
-  collectLookup?: CollectLookupApi
-  openCollectItem?: (id: string) => void
-  resolveRSSArticle?: (it: Pick<CollectItem, 'id' | 'source'>) => Promise<string | null>
-  hostOf?: (url: string) => string
-  itemTitle?: (item: any) => string
-  excerptPlain?: (item: any) => string
-  useCollectTags?: () => any[]
-  CollectButton?: ComponentType<any>
-  CollectedMark?: ComponentType<any>
-  TagChip?: ComponentType<any>
-  /** 生成卡片 (practice). */
-  GenerateCardsModal?: ComponentType<any>
-  /** 稍后看. */
-  useViewLater?: () => ViewLaterApi
-  /** The EPUB engine (foliate-js) of the books shelf. */
-  loadFoliate?: () => Promise<{ makeBook: any; Overlayer: any }>
+type CollectCaps = CollectFrontendCapabilities
+
+/** 收藏 (collect) is there to save articles and passages to. */
+export function useCollectOn(): boolean {
+  return useCapability('collect.save_excerpt.v1')
 }
 
-const integ: RSSIntegrations = {}
-
-export function configureRSSIntegrations(patch: RSSIntegrations) {
-  Object.assign(integ, patch)
-}
-
-const noLater: ViewLaterApi = { items: [], count: 0, isLater: () => false, toggleLater: async () => {} }
-const noLaterHook = () => noLater
-
-export function useViewLater(): ViewLaterApi {
-  return (integ.useViewLater || noLaterHook)()
-}
-
-export const collectApi: Record<string, (...args: any[]) => Promise<any>> = new Proxy({} as Record<string, (...args: any[]) => Promise<any>>, {
-  get(_target, prop: string) {
-    return integ.collectApi?.[prop] ?? (() => Promise.resolve(null))
-  },
-})
-
-export const collectLookup: CollectLookupApi = {
-  subscribe: (l) => (integ.collectLookup ? integ.collectLookup.subscribe(l) : () => false),
-  source: (src) => integ.collectLookup?.source(src),
-  rss: (articleId) => integ.collectLookup?.rss(articleId),
-  setSource: (src, id) => integ.collectLookup?.setSource(src, id),
-  setRSS: (articleId, id) => integ.collectLookup?.setRSS(articleId, id),
-  invalidate: () => integ.collectLookup?.invalidate(),
-}
-
+/** Opens a 收藏 item. */
 export function openCollectItem(id: string) {
-  integ.openCollectItem?.(id)
+  void callCapability<CollectCaps['collect.open_item.v1']['req'], unknown>('collect.open_item.v1', { id }, '收藏未开启').catch(() => {})
 }
 
-export function resolveRSSArticle(it: Pick<CollectItem, 'id' | 'source'>): Promise<string | null> {
-  return integ.resolveRSSArticle ? integ.resolveRSSArticle(it) : Promise.resolve(null)
+/** 收藏 on an article (opens the item when it is already collected); 收藏 confirms with a toast. */
+export function toggleCollectArticle(articleId: string) {
+  return callCapability<CollectCaps['collect.toggle_rss_article.v1']['req'], CollectCaps['collect.toggle_rss_article.v1']['res']>(
+    'collect.toggle_rss_article.v1',
+    { article_id: articleId },
+    '收藏未开启',
+  )
 }
 
-export function hostOf(url: string): string {
-  if (integ.hostOf) return integ.hostOf(url)
-  try {
-    return url ? new URL(url).hostname : ''
-  } catch {
-    return ''
-  }
+/** Saves a passage to 收藏 (of an article with article_id); 收藏 confirms with a toast. */
+export function saveExcerpt(req: CollectCaps['collect.save_excerpt.v1']['req']) {
+  return callCapability<CollectCaps['collect.save_excerpt.v1']['req'], CollectCaps['collect.save_excerpt.v1']['res']>('collect.save_excerpt.v1', req, '收藏未开启')
 }
 
-export function itemTitle(item: any): string {
-  return integ.itemTitle ? integ.itemTitle(item) : item?.title || item?.url || ''
+/** Which of these articles are collected (article id → item id); empty without 收藏. */
+export function lookupCollected(articleIds: string[]): Promise<Record<string, string>> {
+  return callCapability<CollectCaps['collect.lookup_rss.v1']['req'], CollectCaps['collect.lookup_rss.v1']['res']>('collect.lookup_rss.v1', { article_ids: articleIds }, '').then(
+    (r) => r.found || {},
+    () => ({}),
+  )
 }
 
-export function excerptPlain(item: any): string {
-  return integ.excerptPlain ? integ.excerptPlain(item) : String(item?.content || '').slice(0, 240)
+/** What other modules contribute to one of the reader's panel slots (contract.ts), in order. */
+export function useReaderSlot<P>(slot: RSSSlotId, payload?: P) {
+  return useSlotPanels<P>(slot, payload)
 }
 
-const noTags = () => [] as any[]
-
-export function useCollectTags(): any[] {
-  return (integ.useCollectTags || noTags)()
+/** Renders every contribution to a reader slot with this payload. */
+export function ReaderSlot<P>({ slot, payload }: { slot: RSSSlotId; payload: P }) {
+  const panels = useReaderSlot<P>(slot, payload)
+  return (
+    <>
+      {panels.map((p) => {
+        const Render = p.render
+        return <Render key={p.id} payload={payload} ctx={undefined as any} />
+      })}
+    </>
+  )
 }
 
-export async function loadFoliate(): Promise<{ makeBook: any; Overlayer: any }> {
-  if (integ.loadFoliate) return integ.loadFoliate()
-  throw new Error('EPUB 渲染引擎未配置')
-}
-
-export function GenerateCardsModal(props: any) {
-  const C = integ.GenerateCardsModal
-  return C ? <C {...props} /> : null
-}
-
-export function CollectButton(props: any) {
-  const C = integ.CollectButton
-  return C ? <C {...props} /> : null
-}
-
-export function CollectedMark(props: any) {
-  const C = integ.CollectedMark
-  return C ? <C {...props} /> : null
-}
-
-export function TagChip(props: any) {
-  const C = integ.TagChip
-  return C ? <C {...props} /> : <BaseTag>{props.tag?.name || props.name || ''}</BaseTag>
+/** 生成卡片 (practice): opens practice's dialog and closes when it does. */
+export function GenerateCardsModal({ open, onClose, title, text, sourceKind, sourceId, sourceUrl }: {
+  open: boolean
+  onClose: () => void
+  title: string
+  text: string
+  sourceKind: GenerateCards['req']['source_kind']
+  sourceId?: string
+  sourceUrl?: string
+}) {
+  const { notify } = useShellChrome()
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    callCapability<GenerateCards['req'], GenerateCards['res']>('practice.generate_cards.v1', { title, text, source_kind: sourceKind, source_id: sourceId, source_url: sourceUrl }, '学习模块未启用，无法生成卡片')
+      .catch((e: Error) => notify(e.message, true))
+      .finally(() => {
+        if (live) closeRef.current()
+      })
+    return () => {
+      live = false
+    }
+    // Opens once per open; the text is read when it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+  return null
 }
 
 // ---------------------------------------------------------------- module context

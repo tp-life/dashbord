@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Headphones, Loader2, MoreHorizontal, Pin, Quote, RefreshCw, Search, Video, X } from 'lucide-react'
-import { useLiveEvent } from './runtime'
-import { fmtAgo } from './runtime'
-import { collectApi, hostOf, itemTitle, openCollectItem, type CollectItem } from './runtime'
-import { excerptPlain, TagChip, useCollectTags } from './runtime'
+import { fmtAgo } from '@workbench/ui'
+import { useLiveEvent, useShell } from './runtime'
+import { collectApi, hostOf, itemTitle, openCollectItem, resolveRSSArticle, type CollectItem } from './api'
+import { excerptPlain, TagChip, useCollectTags } from './tags'
 
 function starredTitle(it: CollectItem): string {
   if (it.kind === 'text') {
@@ -27,8 +27,45 @@ function starredFeed(it: CollectItem): string {
   return it.source_label || (typeof it.meta?.site === 'string' ? it.meta.site : '') || hostOf(it.url) || '阅读'
 }
 
-/** Middle column for #rss/starred (when collect is enabled): mirrors ArticleList so titles, excerpts, notes and tags read clearly in the narrow pane. */
-export function StarredList({ activeId, onOpen }: { activeId: string; onOpen: (it: CollectItem) => void }) {
+/**
+ * Middle column of 阅读 › 收藏 (#rss/starred, the reader's rss.collected.list slot): mirrors the
+ * reader's article list so titles, excerpts, notes and tags read clearly in the narrow pane. An item
+ * opens its local article in the reader, or its 收藏 detail when this device does not have it.
+ */
+export function StarredList({ activeArticleId, openArticle }: { activeArticleId: string; openArticle: (articleId: string, opts: { video: boolean }) => void }) {
+  const { notify } = useShell()
+  const [activeId, setActiveId] = useState('')
+  // The item of the article the reader opened (also when it was opened from elsewhere).
+  useEffect(() => {
+    if (!activeArticleId) {
+      setActiveId('')
+      return
+    }
+    let live = true
+    collectApi.lookupRSS([activeArticleId]).then(
+      (r) => {
+        const cid = r.found[activeArticleId]
+        if (live && cid) setActiveId((cur) => cur || cid)
+      },
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [activeArticleId])
+  const onOpen = useCallback(
+    async (it: CollectItem) => {
+      setActiveId(it.id)
+      const aid = await resolveRSSArticle(it)
+      if (!aid) {
+        notify('本机阅读里没有这篇文章（未订阅该源或已被清理），已打开收藏详情')
+        openCollectItem(it.id)
+        return
+      }
+      openArticle(aid, { video: it.kind === 'video' })
+    },
+    [notify, openArticle],
+  )
   const tags = useCollectTags()
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const [q, setQ] = useState('')

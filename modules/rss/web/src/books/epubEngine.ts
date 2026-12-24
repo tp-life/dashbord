@@ -5,7 +5,14 @@ import { annColor } from './api'
 import { prefersReducedMotion, rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 import type { RemoteFile } from './remoteFile'
 import { TapTurner } from './tap'
-import { loadFoliate } from '../runtime'
+
+/** The EPUB engine (vendored foliate-js, books/vendor/foliate-js), loaded with the first EPUB. */
+async function loadFoliate(): Promise<{ makeBook: any; Overlayer: any }> {
+  // view.js defines <foliate-view> when it is evaluated.
+  const { makeBook } = await import('./vendor/foliate-js/view.js')
+  const { Overlayer } = await import('./vendor/foliate-js/overlayer.js')
+  return { makeBook, Overlayer }
+}
 type FoliateBook = any
 type FoliateTocItem = { label?: string; href: string; subitems?: FoliateTocItem[] }
 type View = any

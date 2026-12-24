@@ -29,7 +29,7 @@ import { openLink, useLiveEvent } from './runtime'
 import { useAudioPlayer } from './runtime'
 import { useVideoPlayer } from './runtime'
 import { Dialog, Drawer, Field } from './runtime'
-import { SaveFromCollectModal } from './runtime'
+import { saveToAssets } from './runtime'
 import { SnapshotReader } from './SnapshotReader'
 import { openArticle, videoApi } from './runtime'
 import { articleFragment } from './articleHtml'
@@ -602,8 +602,8 @@ function StudyButton({ item }: { item: CollectItem }) {
         onClick={async () => {
           setBusy(true)
           try {
-            const r = await videoApi.study({ collect_item_id: item.id })
-            openArticle(r.article.id)
+            const r = await videoApi.study(item.id)
+            openArticle(r.article_id)
           } catch (e: any) {
             notify('进入学习失败：' + e.message, true)
           } finally {
@@ -635,9 +635,8 @@ function BookButton({ item, onOpened }: { item: CollectItem; onOpened?: () => vo
       onClick={async () => {
         setBusy(true)
         try {
-          const r = await booksFromCollect(item.id)
+          await booksFromCollect(item.id)
           onOpened?.()
-          window.location.hash = `#rss/books/${r.book.id}`
         } catch (e: any) {
           notify('加入书架失败：' + e.message, true)
         } finally {
@@ -691,7 +690,6 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
   const [item, setItem] = useState<CollectItem | null | 'missing'>(null)
   const [edit, setEdit] = useState<{ form: ItemForm; base: ItemForm }>({ form: EMPTY_FORM, base: EMPTY_FORM })
   const [busy, setBusy] = useState('')
-  const [saveAssetOpen, setSaveAssetOpen] = useState(false)
   const readerId = useRSSArticle(item && item !== 'missing' ? item : null)
 
   const load = useCallback(() => {
@@ -902,7 +900,12 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
             </button>
           )}
           {enabled('assets') && (Boolean(item.file?.local) || (item.kind !== 'text' && Boolean(item.url))) && (
-            <button type="button" className="ui-btn ui-btn-sm" disabled={!!busy} onClick={() => setSaveAssetOpen(true)}>
+            <button type="button" className="ui-btn ui-btn-sm" disabled={!!busy} onClick={() =>
+                void saveToAssets(item.id, itemTitle(item)).then(
+                  ({ saved }) => saved && notify(`已转存到素材中心「${saved.title}」`, { link: { module: 'assets', tab: `item/${saved.id}` }, actionLabel: '查看素材' }),
+                  (e: Error) => notify(e.message, true),
+                )
+              }>
               <Images className="h-3 w-3" /> 转存到素材中心
             </button>
           )}
@@ -956,20 +959,6 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
           </div>
         )}
       </div>
-      {saveAssetOpen && (
-        <SaveFromCollectModal
-          collectItemId={item.id}
-          title={itemTitle(item)}
-          onClose={() => setSaveAssetOpen(false)}
-          onSaved={(saved) => {
-            notify(`已转存到素材中心「${saved.title}」`, {
-              link: { module: 'assets', tab: `item/${saved.id}` },
-              actionLabel: '查看素材',
-            })
-          }}
-          onNotify={notify}
-        />
-      )}
     </Drawer>
   )
 }

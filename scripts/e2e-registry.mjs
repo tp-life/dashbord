@@ -27,7 +27,22 @@ let failures = 0
 let total = 0
 
 // Frontend capabilities that replaced web/src/integrations wiring (docs/plans/service-registry-execution.md Phase 6 B2).
-const PHASE6_FRONTEND_CAPS = ['projects.mark_deployable.v1', 'deploy.open_hosts.v1', 'frp.quick_expose.v1', 'codelab.list_repos.v1', 'practice.generate_cards.v1']
+const PHASE6_FRONTEND_CAPS = [
+  'projects.mark_deployable.v1',
+  'deploy.open_hosts.v1',
+  'frp.quick_expose.v1',
+  'codelab.list_repos.v1',
+  'practice.generate_cards.v1',
+  'assets.save_from_collect.v1',
+  'rss.open_article.v1',
+  'rss.study_collect_item.v1',
+  'rss.open_collect_book.v1',
+  'rss.reader_prefs.v1',
+  'collect.open_item.v1',
+  'collect.lookup_rss.v1',
+  'collect.toggle_rss_article.v1',
+  'collect.save_excerpt.v1',
+]
 
 function check(name, ok, got) {
   total++
@@ -313,6 +328,39 @@ async function main() {
       const pr = await chrome.tab(`${A.base}/#practice/repos`, { wait: 4500 })
       check('源码 renders its repos view inside 学习 (practice.codelab.views)', (await pr.until(`document.body.innerText.includes('克隆任意 Go 项目')`, 8000)) === true, await pr.eval('document.body.innerText.slice(0, 300)'))
       await pr.close()
+
+      await A.api('PUT', '/api/features/rss', { enabled: true })
+      // 收藏 inside 阅读: the toolbar button (rss.reader.actions), the list mark (rss.article.marks)
+      // and the 收藏 view's list (rss.collected.list) are collect's contributions.
+      const rd = await chrome.tab(`${A.base}/#rss/all/${articleId}`, { wait: 4500 })
+      const collectBtn = `[...document.querySelectorAll('button[aria-label=收藏]')].find(b=>b.closest('article,main,section'))`
+      check('阅读\'s toolbar shows 收藏\'s button (rss.reader.actions)', (await rd.until(`!!${collectBtn}`, 8000)) === true, await rd.eval('document.body.innerText.slice(0, 300)'))
+      await rd.eval(`${collectBtn}?.click()`)
+      const lookedUp = await (async () => {
+        for (let i = 0; i < 20; i++) {
+          const r = await A.api('POST', '/api/collect/lookup/rss', { article_ids: [articleId] })
+          if (r.json?.found?.[articleId]) return r.json.found[articleId]
+          await sleep(250)
+        }
+        return ''
+      })()
+      check('the button collects the article (collect.from-rss)', !!lookedUp)
+      // The reader's AI companion is the kernel's (@workbench/shell/reading), with the article's quick prompts.
+      await rd.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))`)
+      check('阅读 opens the kernel\'s AI companion (AICompanionPanel)', (await rd.until(`!!document.querySelector('aside[aria-label="AI 伴读"]') && document.querySelector('aside[aria-label="AI 伴读"]').innerText.includes('概括要点')`, 8000)) === true)
+      // The article was read by opening it: list all articles, not only unread ones.
+      await rd.eval(`[...document.querySelectorAll('section[aria-label=文章列表] [role=tab]')].find(t=>t.textContent.trim()==='全部')?.click()`)
+      check('the list marks it collected (rss.article.marks)', (await rd.until(`!!document.querySelector('section[aria-label=文章列表] [aria-label=已收藏]')`, 8000)) === true)
+      await rd.close()
+      const sv = await chrome.tab(`${A.base}/#rss/starred`, { wait: 4500 })
+      check('阅读 › 收藏 lists 收藏\'s items (rss.collected.list)', (await sv.until(`!!document.querySelector('section[aria-label=收藏列表]') && document.querySelector('section[aria-label=收藏列表]').innerText.includes('契约之路')`, 8000)) === true)
+      await sv.eval(`[...document.querySelectorAll('section[aria-label=收藏列表] li button, section[aria-label=收藏列表] li [role=button]')].find(e=>e.textContent.includes('契约之路'))?.click()`)
+      check('opening an item opens its article in the reader', (await sv.until(`location.hash.includes(${JSON.stringify(articleId)}) || document.querySelectorAll('h1').length > 0 && [...document.querySelectorAll('h1')].some(h=>h.textContent.includes('契约之路'))`, 8000)) === true, await sv.eval('location.hash'))
+      await sv.eval(`document.querySelector('section[aria-label=收藏列表] button[aria-label=编辑收藏]')?.click()`)
+      await sv.until(`[...document.querySelectorAll('button')].some(b=>b.textContent.includes('转存到素材中心'))`, 8000)
+      await sv.eval(clickText('转存到素材中心'))
+      check('收藏 opens 素材\'s dialog (assets.save_from_collect.v1)', (await sv.until(`document.body.innerText.includes('将收藏的文件或媒体链接转存到素材中心') || document.body.innerText.includes('条目：契约之路')`, 8000)) === true)
+      await sv.close()
 
       const b = await chrome.tab(`${A.base}/#projects`, { wait: 4500 })
       await b.eval(`window.dispatchEvent(new CustomEvent('dashbord:open-connectors', { detail: 'bus' }))`)

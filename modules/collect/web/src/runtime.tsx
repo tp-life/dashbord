@@ -1,12 +1,19 @@
-import type { ComponentType, ReactNode } from 'react'
-import { shellApi, type ShellApiInit } from '@workbench/shell'
+import { useEffect, useRef } from 'react'
+import type { WorkbenchModuleContext } from '@workbench/sdk'
+import { shellApi, useCapabilityAvailable, useShellChrome, type ShellApiInit } from '@workbench/shell'
+import type { AssetsFrontendCapabilities as Assets } from '@workbench-modules/assets/contract'
+import type { NotesFrontendCapabilities } from '@workbench-modules/notes/contract'
+import type { PracticeFrontendCapabilities } from '@workbench-modules/practice/contract'
+import type { RSSFrontendCapabilities as RSS } from '@workbench-modules/rss/contract'
+
+type GenerateCards = PracticeFrontendCapabilities['practice.generate_cards.v1']
+type PickAndAppend = NotesFrontendCapabilities['notes.pick_and_append.v1']
 
 /*
  * The collect module's view of the shell (module contract v2, docs/plans/shell-convergence.md C4):
  * shell services come from @workbench/shell / @workbench/ui under the names the module's code uses.
- * Cross-module pieces (save to assets, cards, companion, reader, books, extension scopes) are
- * integrations the distribution supplies with configureCollectIntegrations; without them the
- * matching buttons render nothing.
+ * Other modules (素材, 学习, 阅读 / 书架, 笔记) are reached through their frontend capabilities
+ * (callCapability); without them the matching buttons are hidden or report the module is off.
  */
 
 export {
@@ -60,97 +67,100 @@ export function api<T = any>(path: string, init?: ShellApiInit): Promise<T> {
   return shellApi<T>(path, init)
 }
 
-// ---------------------------------------------------------------- integrations
+// ---------------------------------------------------------------- module context and other modules
 
-export interface ExtensionScopeDef {
-  scope: string
-  label: string
-  hint: string
-  feature: string
-  later?: boolean
+let collectCtx: WorkbenchModuleContext | null = null
+
+/** Remembers collect's module context (set by setup) for code outside React's tree. */
+export function bindCollectContext(ctx: WorkbenchModuleContext | null) {
+  collectCtx = ctx
 }
 
-export interface SelectionAction {
-  label: string
-  icon?: ComponentType<{ size?: number; className?: string }>
-  run: (text: string, range?: Range) => void
+/** Collect's module context, null before setup ran (or after the module was switched off). */
+export function getCollectContext(): WorkbenchModuleContext | null {
+  return collectCtx
 }
 
-export interface CollectIntegrations {
-  /** 存入素材 (assets). */
-  SaveFromCollectModal?: ComponentType<{ collectItemId: string; title: string; onClose: () => void; onSaved?: (saved: any) => void; onNotify?: any; [key: string]: any }>
-  /** 生成卡片 (practice). */
-  GenerateCardsModal?: ComponentType<any>
-  /** Reading companion (rss). */
-  CompanionPanel?: ComponentType<any>
-  SELECTION_PROMPTS?: { translate: string; explain: string; [key: string]: string }
-  useSelectionToolbar?: (actions: SelectionAction[] | ((text: string) => SelectionAction[])) => { attach: (el: HTMLElement | null) => void; toolbar: ReactNode }
-  openArticle?: (id: string) => void
-  booksFromCollect?: (itemId: string) => Promise<{ book: { id: string } }>
-  videoApi?: { study: (body: any) => Promise<any> }
-  rssApi?: { settings: () => Promise<any> }
-  /** Scopes the browser extension may hold. */
-  EXTENSION_SCOPES?: ExtensionScopeDef[]
-  extensionScopeLabel?: (scope: string) => string | undefined
+/** Calls another module's frontend capability; rejects with `offline` when it is not there. */
+export function callCapability<Req, Res>(id: string, req: Req, offline: string, opts?: { timeoutMs?: number }): Promise<Res> {
+  const ctx = collectCtx
+  if (!ctx || !ctx.capabilities.isAvailable(id)) return Promise.reject(new Error(offline))
+  return ctx.capabilities.call<Req, Res>(id, req, opts)
 }
 
-const integ: CollectIntegrations = {}
-
-export function configureCollectIntegrations(patch: CollectIntegrations) {
-  Object.assign(integ, patch)
+/** Whether another module's frontend capability is there (re-renders as modules come and go). */
+export function useCapability(id: string): boolean {
+  return useCapabilityAvailable(id, collectCtx || undefined)
 }
 
-export function SaveFromCollectModal(props: { collectItemId: string; title: string; onClose: () => void; onSaved?: (saved: any) => void; onNotify?: any; [key: string]: any }) {
-  const C = integ.SaveFromCollectModal
-  return C ? <C {...props} /> : null
-}
+export { SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from '@workbench/ui'
 
-export function GenerateCardsModal(props: any) {
-  const C = integ.GenerateCardsModal
-  return C ? <C {...props} /> : null
-}
-
-export function CompanionPanel(props: any) {
-  const C = integ.CompanionPanel
-  return C ? <C {...props} /> : null
-}
-
-export const SELECTION_PROMPTS = {
-  get translate() {
-    return integ.SELECTION_PROMPTS?.translate || '请将这段内容翻译成简体中文。'
-  },
-  get explain() {
-    return integ.SELECTION_PROMPTS?.explain || '请简明解释这段内容的核心含义。'
-  },
-}
-
-const noSelectionToolbar = () => ({ attach: () => {}, toolbar: null as ReactNode })
-
-export function useSelectionToolbar(actions: SelectionAction[] | ((text: string) => SelectionAction[])) {
-  return (integ.useSelectionToolbar || noSelectionToolbar)(actions)
-}
-
-export function openArticle(id: string) {
-  integ.openArticle?.(id)
-}
-
-export async function booksFromCollect(itemId: string): Promise<{ book: { id: string } }> {
-  if (integ.booksFromCollect) return integ.booksFromCollect(itemId)
-  throw new Error('书架模块未启用')
+export function openArticle(articleId: string) {
+  void callCapability<RSS['rss.open_article.v1']['req'], unknown>('rss.open_article.v1', { article_id: articleId }, '阅读模块未启用').catch(() => {})
 }
 
 export const videoApi = {
-  study: (body: any) => (integ.videoApi ? integ.videoApi.study(body) : Promise.reject(new Error('阅读模块未启用'))),
+  /** Creates the 转写学习 article for an item's video / audio (rss). */
+  study: (collectItemId: string) =>
+    callCapability<RSS['rss.study_collect_item.v1']['req'], RSS['rss.study_collect_item.v1']['res']>('rss.study_collect_item.v1', { collect_item_id: collectItemId }, '阅读模块未启用'),
 }
 
-export const rssApi = {
-  settings: () => (integ.rssApi ? integ.rssApi.settings() : Promise.resolve({})),
+/** Adds an item's EPUB / PDF to 书架 and opens it (rss). */
+export function booksFromCollect(collectItemId: string) {
+  return callCapability<RSS['rss.open_collect_book.v1']['req'], RSS['rss.open_collect_book.v1']['res']>('rss.open_collect_book.v1', { collect_item_id: collectItemId }, '书架模块未启用')
 }
 
-export function getExtensionScopes(): ExtensionScopeDef[] {
-  return integ.EXTENSION_SCOPES || []
+/** The reader's typography (rss), null when the reader is off. */
+export function readerPrefs(): Promise<RSS['rss.reader_prefs.v1']['res'] | null> {
+  return callCapability<RSS['rss.reader_prefs.v1']['req'], RSS['rss.reader_prefs.v1']['res']>('rss.reader_prefs.v1', {}, '').catch(() => null)
 }
 
-export function extensionScopeLabel(scope: string): string | undefined {
-  return integ.extensionScopeLabel?.(scope)
+/** 转存到素材中心 (assets); the saved asset, or null when cancelled. */
+export function saveToAssets(collectItemId: string, title: string) {
+  return callCapability<Assets['assets.save_from_collect.v1']['req'], Assets['assets.save_from_collect.v1']['res']>(
+    'assets.save_from_collect.v1',
+    { collect_item_id: collectItemId, title },
+    '素材模块未启用',
+  )
+}
+
+/** 生成卡片 (practice): opens practice's dialog and closes when it does. */
+export function GenerateCardsModal({ open, onClose, title, text, sourceKind, sourceId, sourceUrl }: {
+  open: boolean
+  onClose: () => void
+  title: string
+  text: string
+  sourceKind: GenerateCards['req']['source_kind']
+  sourceId?: string
+  sourceUrl?: string
+}) {
+  const { notify } = useShellChrome()
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    callCapability<GenerateCards['req'], GenerateCards['res']>('practice.generate_cards.v1', { title, text, source_kind: sourceKind, source_id: sourceId, source_url: sourceUrl }, '学习模块未启用，无法生成卡片')
+      .catch((e: Error) => notify(e.message, true))
+      .finally(() => {
+        if (live) closeRef.current()
+      })
+    return () => {
+      live = false
+    }
+    // Opens once per open; the text is read when it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+  return null
+}
+
+/** Picks a note through 笔记 (notes.pick_and_append.v1) and appends the Markdown to it. */
+export function appendToNote(markdown: string, newTitle: string, title: string, description: string): Promise<unknown> {
+  return callCapability<PickAndAppend['req'], PickAndAppend['res']>(
+    'notes.pick_and_append.v1',
+    { markdown, new_title: newTitle, title, description },
+    '笔记模块未开启：开启后才能把内容加入笔记',
+    // The note picker waits for the user.
+    { timeoutMs: 24 * 60 * 60 * 1000 },
+  )
 }

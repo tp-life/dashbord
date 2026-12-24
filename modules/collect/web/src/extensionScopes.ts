@@ -1,3 +1,5 @@
+// 收藏's browser extension (extension/) asks for these scopes; the host's 接入令牌 page labels them too.
+
 /** Scopes the browser extension may hold, with what they open and the module they belong to.
  * `later` scopes are labelled on existing tokens but not offered yet (their features ship later). */
 export const EXTENSION_SCOPES: { scope: string; label: string; hint: string; feature: string; later?: boolean }[] = [

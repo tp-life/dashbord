@@ -2,7 +2,6 @@ import { collectMeta } from './meta'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { CollectRecentWidget, CollectReviewWidget } from './Widgets'
 
-export { configureCollectIntegrations, type CollectIntegrations } from './runtime'
 export { CollectModule } from './CollectModule'
 export { CollectHost } from './Host'
 export { CollectButton, TrackCollectButton } from './Button'

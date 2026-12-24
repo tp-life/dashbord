@@ -27,6 +27,7 @@
       "@workbench/ui/markdown": ["./node_modules/@workbench/ui/dist/markdown/index.d.ts"],
       "@workbench/ui/datetime": ["./node_modules/@workbench/ui/dist/datetime/index.d.ts"],
       "@workbench/shell": ["./node_modules/@workbench/shell/dist/index.d.ts"],
+      "@workbench/shell/reading": ["./node_modules/@workbench/shell/dist/reading.d.ts"],
       "@workbench-modules/schedule": ["../modules/schedule/web/src/index.tsx"],
       "@workbench-modules/schedule/*": ["../modules/schedule/web/src/*"],
       "@workbench-modules/notes": ["../modules/notes/web/src/index.tsx"],
