@@ -20,6 +20,7 @@
     - [x] 部署 / frp / 本机服务：`projects.mark_deployable.v1`、`deploy.open_hosts.v1`、`frp.quick_expose.v1`
     - [x] 源码 ↔ 学习 / 笔记：`practice.codelab.views` 槽位、`practice.generate_cards.v1`、`codelab.list_repos.v1`、`codelab.diagram.renderers`（笔记贡献 Mermaid）；highlightLines 移入源码
     - [x] 收藏 ↔ 阅读 / 素材 / 学习：划词工具栏与提示词下沉 `@workbench/ui`，AI 伴读面板下沉 `@workbench/shell/reading`（`AICompanionPanel`，存入笔记由调用方经 `notes.pick_and_append.v1` 提供），稍后看经内核 `useHostLater`（宿主 `configureMediaDocks` 的 `useLater`）。收藏提供 `collect.open_item.v1` / `lookup_rss.v1` / `toggle_rss_article.v1` / `save_excerpt.v1`，并向阅读的 `rss.reader.actions` / `rss.article.marks` / `rss.collected.list` 槽位贡献按钮、已收藏标记和收藏列表（StarredList 移入收藏）；阅读提供 `rss.open_article.v1` / `study_collect_item.v1` / `open_collect_book.v1` / `reader_prefs.v1`；素材提供 `assets.save_from_collect.v1`；生成卡片走 `practice.generate_cards.v1`。foliate-js 移入 `modules/rss/web/src/books/vendor/`，扩展令牌 scope 移入收藏（`extensionScopes.ts`）。内核 25d8a2a；e2e-registry 59/59（新增阅读 ↔ 收藏界面往返与伴读面板检查）、e2e-shell 104/104、e2e-managed 23/23；Blank Host 255.9 KiB
+  - [x] 内核 v0.5.1 发版（2026-12-24 经确认：内核 PR #6 合入 main e75c7f8，tag `v0.5.1`，Release 附 sdk/ui/shell 0.5.1 包；旗舰 go.mod 与 web 依赖钉到 v0.5.1，`GOWORK=off` 构建、`go test ./...`、e2e-registry 59/59 / e2e-shell 104/104 / e2e-managed 23/23 通过）
   - [ ] B5 main.go 装配方式 / 双 schema 路径：先出方案再动
 
 ## 与方案文档不一致的现状（需先修正口径）
