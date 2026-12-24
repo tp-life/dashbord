@@ -15,7 +15,7 @@
   - [x] 已知小问题：阅读文章状态 sort_at 不一致导致无限互推；日程待办冷启动不显示项目任务（bfac953）
   - [x] B1 宿主级联改事件：`internal/store/module_stores.go` 不再替模块跨表删改，也不再写裸 SQL 查别的模块的表。笔记新增 `notes.refs_changed` 事件和 `notes.meta.v1` / `notes.scan_content.v1` 两个能力（compiled_only）。项目、机器删除时分别发 `projects.deleted` / `deploy.host_deleted`。收藏新增 `collect.rss_sources.v1`。日程 / 收藏 / 警示 / 部署 / 本机服务 / frp 各自订阅这些事件，只清理自己的表；行情 / 收藏 / 警示经 broker 读笔记。远端同步来的删除带 `FromSync`，不再写 outbox。笔记关闭时，收藏判定文件「引用未知」，暂不回收；阅读同理暂缓清理过期文章。内核 v0.5.1 拓扑校验不再报告「订阅了本宿主未装配模块的事件」。回归测试见 `internal/contracts/weak_refs_test.go`
   - [x] B4 模块偏好 PrefSpec 贡献接口：内核 v0.5.1 新增 `syncer.PrefProvider` 和 `App.PrefSpecs()`。notes（notes_image_store）和 schedule（schedule_settings / planner_settings / ai_user_profile）自带偏好同步项，宿主的 `NewPreferencesAdapter(st, app.PrefSpecs()...)` 只保留自有项（SSH 密钥、Git 账号、Cloudflare、AI、GitHub、布局、侧栏、每周回顾）。Order 沿用旧值；与旧适配器导出逐字节一致（开 / 关凭据都比对过）；`TestSyncCatalogMatchesPreRegistrySnapshot` 锁定项目次序
-  - [ ] B3 动态连接器 UI 复用内核 `@workbench/shell` 导出
+  - [x] B3 动态连接器 UI 复用内核：shell 0.5.1 导出 `AddConnectorWizardLazy` / `DynamicConnectorDetailLazy` / `DynamicConnectorListItemLazy`，删除旗舰的 `DynamicConnectors.tsx`（1385 行）和 `ConnectorInstaller.tsx`（157 行）。连接器中心改用内核文案：「Dashbord 经同源代理」改为「面板经同源代理」，「经 Tailscale」改为「经组网 VPN」。Blank Host 仍是 255.8 KiB；e2e-managed 23/23、e2e-shell 104/104、e2e-registry 50/50
   - [ ] B2 `web/src/integrations/index.tsx` 的 `configure*Integrations` 改能力 / 槽位
   - [ ] B5 main.go 装配方式 / 双 schema 路径：先出方案再动
 

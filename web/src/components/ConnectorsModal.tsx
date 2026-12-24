@@ -18,8 +18,10 @@ import {
   ServicesPanel,
   useConnectorStates,
   useShellChrome,
+  AddConnectorWizardLazy as AddConnectorWizard,
+  DynamicConnectorDetailLazy as DynamicConnectorDetail,
+  DynamicConnectorListItemLazy as DynamicConnectorListItem,
 } from '@workbench/shell'
-import { AddConnectorWizard, DynamicConnectorDetail, DynamicConnectorListItem } from './DynamicConnectors'
 
 export interface ConnectorField {
   key: string
@@ -231,17 +233,19 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               </button>
             ))}
             <div className="hidden px-3 pb-0.5 pt-3 text-[11px] font-medium text-muted-soft md:block">外部程序</div>
-            {dynList.map((c) => (
-              <DynamicConnectorListItem
-                key={c.id}
-                c={c}
-                active={view === 'config' && selected === 'dyn:' + c.id}
-                onSelect={() => {
-                  setSelected('dyn:' + c.id)
-                  setView('config')
-                }}
-              />
-            ))}
+            <Suspense fallback={null}>
+              {dynList.map((c) => (
+                <DynamicConnectorListItem
+                  key={c.id}
+                  c={c}
+                  active={view === 'config' && selected === 'dyn:' + c.id}
+                  onSelect={() => {
+                    setSelected('dyn:' + c.id)
+                    setView('config')
+                  }}
+                />
+              ))}
+            </Suspense>
             <button
               type="button"
               onClick={() => {
@@ -267,6 +271,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
           </div>
 
           <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-5">
+            <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
             {view === 'log' ? (
               <EventLog />
             ) : selected === 'add' ? (
@@ -306,6 +311,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                 onNotify={onNotify}
               />
             ) : null}
+            </Suspense>
           </div>
         </div>
         )}
