@@ -1445,8 +1445,15 @@ func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
 	case err != nil:
 		return err
 	default:
-		_, err = s.db().Exec(`UPDATE rss_articles SET read=?, starred=?, later=?, later_at=?, sort_at=CASE WHEN ?=? THEN ? ELSE sort_at END, audio=CASE WHEN ?!='' THEN ? ELSE audio END, media_kind=CASE WHEN ?!='' THEN ? ELSE media_kind END, video_id=CASE WHEN ?!='' THEN ? ELSE video_id END, duration_s=CASE WHEN ?>0 THEN ? ELSE duration_s END, image=CASE WHEN ?!='' THEN ? ELSE image END WHERE id=?`,
-			st.Read, st.Starred, st.Later, laterAt, st.FeedKind, FeedKindVideoInbox, st.SortAt.UTC(), st.Audio, st.Audio, st.MediaKind, st.MediaKind, st.VideoID, st.VideoID, st.DurationS, st.DurationS, st.Image, st.Image, existingID)
+		// sort_at is part of the synced payload and its hash, so adopt the remote value for every
+		// kind: two devices that fetched an undated article in different seconds would otherwise keep
+		// their own sort_at and re-push the same state to each other forever.
+		adoptSort := 0
+		if !st.SortAt.IsZero() {
+			adoptSort = 1
+		}
+		_, err = s.db().Exec(`UPDATE rss_articles SET read=?, starred=?, later=?, later_at=?, sort_at=CASE WHEN ?=1 THEN ? ELSE sort_at END, audio=CASE WHEN ?!='' THEN ? ELSE audio END, media_kind=CASE WHEN ?!='' THEN ? ELSE media_kind END, video_id=CASE WHEN ?!='' THEN ? ELSE video_id END, duration_s=CASE WHEN ?>0 THEN ? ELSE duration_s END, image=CASE WHEN ?!='' THEN ? ELSE image END WHERE id=?`,
+			st.Read, st.Starred, st.Later, laterAt, adoptSort, st.SortAt.UTC(), st.Audio, st.Audio, st.MediaKind, st.MediaKind, st.VideoID, st.VideoID, st.DurationS, st.DurationS, st.Image, st.Image, existingID)
 		if err != nil {
 			return err
 		}

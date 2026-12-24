@@ -241,3 +241,74 @@ func TestRSSSync_ViewLaterQueueAndConflictAndSnapshot(t *testing.T) {
 		t.Fatalf("expected 2 view-later items restored on C, got %d: %+v", len(laterC), laterC)
 	}
 }
+
+// Two devices that fetched the same undated article in different seconds hold different sort_at
+// values. Merging a concurrent flag edit must converge on one sort_at, otherwise both sides keep
+// re-pushing the state (sort_at is part of the payload hash) and the second sync is never empty.
+func TestRSSSync_ArticleStateConvergesAcrossDifferentSortAt(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	mods := map[string]bool{store.SyncModRSS: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Linux-B", mods)
+	devA.eng.Register(newRSSAdapter(devA.st))
+	devB.eng.Register(newRSSAdapter(devB.st))
+
+	const feedURL = "https://undated.example.com/rss.xml"
+	article := []modrss.RSSArticle{{GUID: "undated-1", URL: "https://undated.example.com/1", Title: "No pubDate"}}
+	setup := func(d *testDevice, sortAt string) string {
+		t.Helper()
+		f, err := d.st.RSSStore().CreateRSSFeed(modrss.RSSFeed{Kind: modrss.FeedKindRSS, URL: feedURL, Title: "Undated"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		arts, err := d.st.RSSStore().UpsertRSSArticles(f.ID, article)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wb, err := d.st.WorkbenchStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wb.DB().Exec(`UPDATE rss_articles SET sort_at=? WHERE id=?`, sortAt, arts[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		return arts[0].ID
+	}
+	idA := setup(devA, "2026-12-01T08:00:00Z")
+	idB := setup(devB, "2026-12-01T08:00:07Z")
+
+	tr := true
+	if err := devA.st.RSSStore().SetRSSArticleFlags(idA, &tr, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := devB.st.RSSStore().SetRSSArticleFlags(idB, nil, nil, &tr); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a, _ := devA.st.RSSStore().GetRSSArticle(idA)
+	b, _ := devB.st.RSSStore().GetRSSArticle(idB)
+	if !a.Read || !a.Later || !b.Read || !b.Later {
+		t.Fatalf("flags not merged: A=(read=%v,later=%v) B=(read=%v,later=%v)", a.Read, a.Later, b.Read, b.Later)
+	}
+	if !a.SortAt.Equal(b.SortAt) {
+		t.Fatalf("sort_at did not converge: A=%s B=%s", a.SortAt, b.SortAt)
+	}
+	for _, d := range []*testDevice{devA, devB} {
+		rep, err := d.eng.RunSync(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, ok := rep.Modules[store.SyncModRSS]; ok && (s.Pushed != 0 || s.Pulled != 0) {
+			t.Fatalf("expected 0-byte second sync, got pushed=%d pulled=%d", s.Pushed, s.Pulled)
+		}
+	}
+}

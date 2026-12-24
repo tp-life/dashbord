@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCapabilityAvailable } from '@workbench/shell'
 import { pageNotificationsEnabled, api, initialTab, readHash, writeHash, ShellLayout, SidebarNav, type NavItem, useRegisterCommands, useShell, type CommandItem, OPEN_REF_EVENT, openLink, openRefEvent, useLiveEvent } from './runtime'
 import {
   CalendarClock,
@@ -197,6 +198,12 @@ export function ScheduleModule({
     }
   }, [from, to, notify])
 
+  // Project tasks and names come from the projects module's backend capabilities, whose catalog
+  // loads after the first render: reload once they become available instead of waiting for the
+  // next live refresh (cold start used to show no project tasks).
+  const projectTasksOn = useCapabilityAvailable('projects.list_tasks.v1')
+  const projectsOn = useCapabilityAvailable('projects.list.v1')
+
   const loadMeta = useCallback(async () => {
     try {
       const [lr, openTodos, tasks, projs] = await Promise.all([
@@ -213,7 +220,7 @@ export function ScheduleModule({
     } catch {
       // keep previous state on transient errors
     }
-  }, [])
+  }, [projectTasksOn, projectsOn])
 
   const loadScopedTodos = useCallback(async () => {
     try {
