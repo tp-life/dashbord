@@ -1,6 +1,6 @@
-# B5：宿主装配方式与双 schema 路径（方案，待确认）
+# B5：宿主装配方式与双 schema 路径（已完成，待发内核 v0.5.2）
 
-> 服务注册收尾的最后一项（`docs/plans/service-registry-execution.md` Phase 6 · B5）。本文只是方案，确认后再动手；每一步单独提交，做完停下汇报。
+> 服务注册收尾的最后一项（`docs/plans/service-registry-execution.md` Phase 6 · B5）。B5.1 / B5.2 / B5.3 均已实施并逐批提交；待确认发布 `workbench v0.5.2` 并在旗舰 `go.mod` 钉定版本。
 
 ## 1. 现状核查（2026-12-24，旗舰 cf81133，内核 v0.5.1）
 
@@ -96,3 +96,10 @@
 1. **范围**：建议做 B5.1 + B5.2。B5.3 是纯重构，可以放到最后再定。
 2. **缓存表改名**：建议把 `cache.db` 里改过名的 4 张缓存表改回模块的名字（缓存可以直接重建），删掉 GitHub 和阅读的表名覆盖。`reading_chats` 是主库里按设备保存的对话，改名要做数据迁移，建议保持现状，继续用覆盖。
 3. **内核 v0.5.2**：B5.1 和 B5.2 的内核改动合在一起，在 B5.2 完成后一次发版。
+
+## 6. 实施记录（2026-12-24 – 2026-12-25）
+- **B5.1（内核 3df2cb4 / 旗舰 c11ed5f）**：内核新增 `module.Migration.CacheUpSQL`；旗舰去掉 `WithHostSchema`，旧 DDL 冻结在 schema 29，修正基线 `local`/`push`，将 `cache.db` 中 4 张改名缓存表（`github_cache`、`rss_video_*`）平滑迁回模块原名（`reading_chats` 保持主库覆盖），补充 `ErrModuleSchemaTooNew` 退出码、`/api/health` 的 `module_schema_versions`、`AGENTS.md` 第 3 条，以及常驻比对/迁移门禁测试。
+- **B5.2（内核 1f71021 / 旗舰 604cdca）**：内核新增 `module.Starter`（由 `Lifecycle` 嵌入）与 `module.FeatureFollower`（`LifecycleFeatureID()`），`App.BuildHandler` 按 `LifecycleFeatureOf` 绑定生命周期、`App.Run` 按注册顺序一次性启动常驻 `Starter` 与启用的 `Lifecycle`（同时对 `activity.Hub`、`plugins.Module`、`connectors.Module` 的 `Start()` 做幂等保护）。旗舰去掉 `WithHostLifecycle()`：`deploy.Server` 实现 `FeatureFollower`（跟随 `projects`，路由与能力不拦截，且 `NewServer` 初始化 `inspectEnabled=false`），`weekly.Module` 实现 `Starter`，`localsvc` 与 `connector.Manager` 的 `Start()` 幂等加固，删去 `main.go` 中全部 `bindFeatures` / `StartEnabled` 与 7 处手工 `Start()`。补充 `cmd/dashbord/lifecycle_test.go`。
+- **B5.3（旗舰 b3ab6f3）**：拆出 `cmd/dashbord/host.go`（宿主基础设施装配与同步登记）和 `cmd/dashbord/modules.go`（业务模块清单），`cmd/dashbord/main.go` 缩至 80 行；`cmd/dashbord/lifecycle_test.go` 补充桌面/服务器双画像全装配测试。
+- **验证**：内核 `go vet ./...`、`go test -race ./...`、内核边界门禁（Blank Host 255.9 KiB < 260 KiB）全绿；旗舰经仓外 `GOWORK` 执行 `go vet ./...`、`go test ./...`（含 `GOWORK=off` 复跑 `devtools` 与 `contracts` 子进程编译测试）、`cmd/dashbord` 等核心包 `-race`、`make check-kernel-boundary`（基线 0）全绿；`e2e-registry` 59/59、`e2e-managed` 23/23、`e2e-shell` 104/104，真实二进制桌面画像与服务器画像冒烟全部通过。
+- **待确认**：合并 `workbench` `feat/v0.5.2` → `main`、打 tag `v0.5.2`（本次无前端包改动）并将旗舰 `go.mod` 钉到 `v0.5.2` 后用 `GOWORK=off` 复验。
