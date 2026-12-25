@@ -20,6 +20,7 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/internal/apphost"
+	"dashbord/internal/config"
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
@@ -289,5 +290,125 @@ func TestResidentStartersAreIdempotent(t *testing.T) {
 		if err := m.Close(); err != nil {
 			t.Fatalf("Close %T: %v", m, err)
 		}
+	}
+}
+
+// TestFullHostAssemblyDesktopAndServerSmoke exercises the exact production assembly path
+// (newHostServices -> assembleModules -> buildServer -> App -> registerSync -> Run) in both
+// desktop and server profiles, checking topology, /api/health module versions, feature toggles
+// (deploy ungated / books gated), and server-profile auth/capability restrictions.
+func TestFullHostAssemblyDesktopAndServerSmoke(t *testing.T) {
+	for _, profile := range []string{config.ProfileDesktop, config.ProfileServer} {
+		t.Run(profile, func(t *testing.T) {
+			st := openStore(t)
+			if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			cfg := &config.Config{
+				ListenAddr:   "127.0.0.1:0",
+				DataDir:      dir,
+				DBPath:       filepath.Join(dir, "dashbord.db"),
+				KeyPath:      filepath.Join(dir, "master.key"),
+				ArtifactsDir: filepath.Join(dir, "artifacts"),
+				Profile:      profile,
+			}
+			host, err := newHostServices(cfg, st, "", "")
+			if err != nil {
+				t.Fatalf("newHostServices: %v", err)
+			}
+			mods, err := assembleModules(host)
+			if err != nil {
+				t.Fatalf("assembleModules: %v", err)
+			}
+			srv := host.buildServer(mods)
+			ready := make(chan string, 1)
+			srv.StartupLog = func(tok string) { ready <- tok }
+			t.Cleanup(srv.Close)
+
+			app, err := srv.App()
+			if err != nil {
+				t.Fatalf("App: %v", err)
+			}
+			if probs := app.ValidateTopology(); len(probs) != 0 {
+				t.Fatalf("topology problems: %v", probs)
+			}
+			host.appRef.Store(app)
+			host.registerSync(app)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			runErr := make(chan error, 1)
+			go func() { runErr <- srv.Run(ctx) }()
+
+			var setupTok string
+			select {
+			case setupTok = <-ready:
+			case err := <-runErr:
+				t.Fatalf("Run exited early: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("Run did not reach StartupLog")
+			}
+
+			h := srv.Router()
+			doGet := func(path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				return rec
+			}
+
+			// /api/health is always unauthenticated and includes module_schema_versions.
+			hrec := doGet("/api/health")
+			if hrec.Code != http.StatusOK || !strings.Contains(hrec.Body.String(), `"module_schema_versions"`) {
+				t.Fatalf("GET /api/health = %d %s", hrec.Code, hrec.Body.String())
+			}
+
+			if profile == config.ProfileServer {
+				if setupTok == "" {
+					t.Fatal("server profile should emit a one-time setup token when no password is set")
+				}
+				if rec := doGet("/api/modules"); rec.Code != http.StatusUnauthorized {
+					t.Fatalf("server profile unauthenticated /api/modules = %d, want 401", rec.Code)
+				}
+				if host.caps.Available(features.CapLocalServices) {
+					t.Fatal("server profile without AllowExec must restrict CapLocalServices")
+				}
+			} else {
+				if setupTok != "" {
+					t.Fatalf("desktop loopback should not require setup token, got %q", setupTok)
+				}
+				if rec := doGet("/api/modules"); rec.Code != http.StatusOK {
+					t.Fatalf("desktop /api/modules = %d, want 200", rec.Code)
+				}
+				if err := host.featReg.Set("projects", false); err != nil {
+					t.Fatal(err)
+				}
+				if rec := doGet("/api/hosts"); rec.Code != http.StatusOK {
+					t.Fatalf("desktop /api/hosts with projects off = %d, want 200", rec.Code)
+				}
+				if err := host.featReg.Set("projects", true); err != nil {
+					t.Fatal(err)
+				}
+				if err := host.featReg.Set("rss", false); err != nil {
+					t.Fatal(err)
+				}
+				if rec := doGet("/api/books"); rec.Code != http.StatusConflict {
+					t.Fatalf("desktop /api/books with rss off = %d, want 409", rec.Code)
+				}
+				if err := host.featReg.Set("rss", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cancel()
+			select {
+			case err := <-runErr:
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Run did not exit on cancel")
+			}
+		})
 	}
 }

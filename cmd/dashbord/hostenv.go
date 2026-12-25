@@ -24,8 +24,27 @@ import (
 	"dashbord/modules/deploy"
 )
 
-// Process bootstrap for main: secrets handed over by the desktop shell, the database, host
-// capabilities and the proxyd console sibling port.
+// Process bootstrap for main: data directory lock, secrets handed over by the desktop shell, the
+// database, host capabilities and the proxyd console sibling port.
+
+// acquireDataDirLock enforces one writer per data directory (docs/plans/desktop-app.md §4.0).
+// Taken before the master key and database are touched; released when the process exits.
+func acquireDataDirLock(cfg *config.Config, panelConsoleAddr string) *datadir.Lock {
+	holder := datadir.Holder{PID: os.Getpid(), Addr: cfg.ListenAddr, ConsoleAddr: panelConsoleAddr, Version: version}
+	lock, cur, err := datadir.Acquire(cfg.DataDir, config.EffectiveLockFile(), holder)
+	if errors.Is(err, datadir.ErrLocked) {
+		if cur != nil {
+			log.Printf("%s（数据目录 %s，pid %d，地址 http://%s）", err, cfg.DataDir, cur.PID, cur.Addr)
+		} else {
+			log.Printf("%s（数据目录 %s）", err, cfg.DataDir)
+		}
+		os.Exit(datadir.ExitLocked)
+	}
+	if err != nil {
+		log.Fatalf("lock data directory: %v", err)
+	}
+	return lock
+}
 
 // loadCipher returns the master key cipher: from the desktop shell's inherited pipe (key ring mode)
 // or master.key. Exits on failure.
