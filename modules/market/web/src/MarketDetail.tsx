@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bell, GitCompareArrows, Loader2, NotebookPen, Search, Sparkles, X } from 'lucide-react'
+import { Bell, GitCompareArrows, Loader2, Maximize2, Minimize2, NotebookPen, Search, Sparkles, X } from 'lucide-react'
 import { useEscape } from './runtime'
 import { Segmented } from './runtime'
-import { IntradayChart, KlineChart, type IntradayCompare, type KlineCompare } from './Charts'
+import {
+  IntradayChart,
+  KlineChart,
+  mergeLiveBar,
+  type AlertPriceLine,
+  type IntradayCompare,
+  type KlineCompare,
+  type MainOverlay,
+  type SubIndicator,
+} from './Charts'
 import {
   boardOf,
   displayCode,
@@ -19,6 +28,7 @@ import {
   toneText,
   useAlerts,
   useStarred,
+  type AdjustMode,
   type Board,
   type Candle,
   type Intraday,
@@ -54,10 +64,15 @@ const INFO_TABS: Record<Kind, InfoTab[]> = {
 const HKUS_INFO_TABS: InfoTab[] = ['news', 'ai', 'notes', 'alerts']
 const INFO_KEY = 'dashbord_market_detail_info'
 
-type Tab = 'intraday' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w' | '1M'
+type Tab = 'intraday' | 'intraday5' | '1m' | '5m' | '15m' | '30m' | '60m' | '1h' | '4h' | '1d' | '1w' | '1M'
 
 const CN_TABS: { value: Tab; label: string }[] = [
   { value: 'intraday', label: '分时' },
+  { value: 'intraday5', label: '5日' },
+  { value: '5m', label: '5分' },
+  { value: '15m', label: '15分' },
+  { value: '30m', label: '30分' },
+  { value: '60m', label: '60分' },
   { value: '1d', label: '日K' },
   { value: '1w', label: '周K' },
   { value: '1M', label: '月K' },
@@ -67,6 +82,7 @@ const CRYPTO_TABS: { value: Tab; label: string }[] = [
   { value: '1m', label: '1分' },
   { value: '5m', label: '5分' },
   { value: '15m', label: '15分' },
+  { value: '30m', label: '30分' },
   { value: '1h', label: '1时' },
   { value: '4h', label: '4时' },
   { value: '1d', label: '日K' },
@@ -74,7 +90,28 @@ const CRYPTO_TABS: { value: Tab; label: string }[] = [
   { value: '1M', label: '月K' },
 ]
 
+const ADJUST_OPTIONS: { value: AdjustMode; label: string }[] = [
+  { value: 'qfq', label: '前复权' },
+  { value: 'hfq', label: '后复权' },
+  { value: 'none', label: '不复权' },
+]
+const OVERLAY_OPTIONS: { value: MainOverlay; label: string }[] = [
+  { value: 'ma', label: 'MA' },
+  { value: 'ema', label: 'EMA' },
+  { value: 'boll', label: 'BOLL' },
+  { value: 'none', label: '关' },
+]
+const SUB_OPTIONS: { value: SubIndicator; label: string }[] = [
+  { value: 'none', label: '成交量' },
+  { value: 'macd', label: 'MACD' },
+  { value: 'rsi', label: 'RSI' },
+  { value: 'kdj', label: 'KDJ' },
+]
+
 const TAB_KEY = 'dashbord_market_detail_tab'
+const ADJUST_KEY = 'dashbord_market_kline_adjust'
+const OVERLAY_KEY = 'dashbord_market_kline_overlay'
+const SUB_KEY = 'dashbord_market_kline_sub'
 
 interface CompareTarget {
   ref: string
@@ -139,7 +176,17 @@ function Stat({ label, children, className = '' }: { label: string; children: Re
 }
 
 /** K-line / 分时 drawer for one instrument. */
-export function MarketDetail({ target, seed, onClose }: { target: string; seed?: Partial<Quote>; onClose: () => void }) {
+export function MarketDetail({
+  target,
+  seed,
+  initialInfo,
+  onClose,
+}: {
+  target: string
+  seed?: Partial<Quote>
+  initialInfo?: string
+  onClose: () => void
+}) {
   const board = boardOf(target)
   const cn = board === 'cn'
   const hk = board === 'hk'
@@ -150,6 +197,19 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     const saved = localStorage.getItem(`${TAB_KEY}_${equity ? 'cn' : 'crypto'}`) as Tab | null
     return saved && tabs.some((t) => t.value === saved) ? saved : equity ? 'intraday' : '1h'
   })
+  const [adjust, setAdjust] = useState<AdjustMode>(() => {
+    const saved = localStorage.getItem(ADJUST_KEY) as AdjustMode | null
+    return saved === 'hfq' || saved === 'none' ? saved : 'qfq'
+  })
+  const [overlay, setOverlay] = useState<MainOverlay>(() => {
+    const saved = localStorage.getItem(OVERLAY_KEY) as MainOverlay | null
+    return saved === 'ema' || saved === 'boll' || saved === 'none' ? saved : 'ma'
+  })
+  const [subIndicator, setSubIndicator] = useState<SubIndicator>(() => {
+    const saved = localStorage.getItem(SUB_KEY) as SubIndicator | null
+    return saved === 'macd' || saved === 'rsi' || saved === 'kdj' ? saved : 'none'
+  })
+  const [expanded, setExpanded] = useState(false)
   const [q, setQ] = useState<Quote | null>(seed && seed.price !== undefined ? (seed as Quote) : null)
   const [qErr, setQErr] = useState('')
   const [intraday, setIntraday] = useState<Intraday | null>(null)
@@ -172,11 +232,27 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
   const meta = { ref: target, kind }
   const infoTabs = hk || us ? HKUS_INFO_TABS : INFO_TABS[kind]
   const showBook = (cn && kind === 'stock') || !equity
-  const [info, setInfo] = useState<InfoTab | null>(() => localStorage.getItem(`${INFO_KEY}_${hk || us ? 'hkus' : refKind(target)}`) as InfoTab | null)
+  const [info, setInfo] = useState<InfoTab | null>(() => {
+    if (initialInfo && infoTabs.includes(initialInfo as InfoTab)) return initialInfo as InfoTab
+    return localStorage.getItem(`${INFO_KEY}_${hk || us ? 'hkus' : refKind(target)}`) as InfoTab | null
+  })
   const infoTab = info && infoTabs.includes(info) ? info : infoTabs[0]
   const infoRef = useRef<HTMLDivElement | null>(null)
   const { items: alerts } = useAlerts(target)
   const activeAlerts = (alerts || []).filter((a) => a.enabled).length
+  const alertLines = useMemo<AlertPriceLine[]>(
+    () =>
+      (alerts || [])
+        .filter((a): a is typeof a & { kind: 'price_above' | 'price_below' } => a.enabled && (a.kind === 'price_above' || a.kind === 'price_below'))
+        .map((a) => ({ id: a.id, price: a.value, kind: a.kind, note: a.note })),
+    [alerts],
+  )
+  useEffect(() => {
+    if (initialInfo && infoTabs.includes(initialInfo as InfoTab)) {
+      requestAnimationFrame(() => infoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const jumpInfo = (t: InfoTab) => {
     setInfo(t)
     requestAnimationFrame(() => infoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -219,7 +295,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     }
   }, [target, quoteLive, quoteStale])
 
-  // Reload K-line bars when a quote rolls over to a new trading day while the drawer stays open.
+  // Reload K-line bars when a quote rolls over to a new trading day or candle bucket while open.
   const klineDayRef = useRef('')
   const [klineRollTick, setKlineRollTick] = useState(0)
   useEffect(() => {
@@ -230,15 +306,20 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     klineDayRef.current = quoteDay
   }, [quoteDay])
 
+  const isIntradayTab = tab === 'intraday' || tab === 'intraday5'
+  const isDailyOrHigher = tab === '1d' || tab === '1w' || tab === '1M'
+  const showAdjust = equity && isDailyOrHigher
+
   // Chart data for the selected tab.
   useEffect(() => {
     let alive = true
     setChartErr('')
     setMore(false)
-    if (tab === 'intraday') {
+    if (isIntradayTab) {
       setBars(null)
+      const days = tab === 'intraday5' ? 5 : 1
       const load = () =>
-        marketApi.intraday(target).then(
+        marketApi.intraday(target, { days }).then(
           (d) => {
             if (!alive) return
             setIntraday(d)
@@ -246,7 +327,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
           },
           (e) => alive && setChartErr(e.message),
         )
-      const stop = startPolling(load, 30000)
+      const stop = startPolling(load, tab === 'intraday5' ? 60000 : 30000)
       return () => {
         alive = false
         stop()
@@ -254,19 +335,30 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     }
     setIntraday(null)
     setBars(null)
-    marketApi.kline(target, tab).then(
-      (r) => {
-        if (!alive) return
-        setBars(r.bars)
-        setMore(r.more)
-        setSource(r.source)
-      },
-      (e) => alive && setChartErr(e.message),
-    )
+    const adj = showAdjust ? adjust : undefined
+    const loadKline = () =>
+      marketApi.kline(target, tab, undefined, adj ? { adjust: adj } : undefined).then(
+        (r) => {
+          if (!alive) return
+          setBars(r.bars)
+          setMore(r.more)
+          setSource(r.source)
+        },
+        (e) => alive && setChartErr(e.message),
+      )
+    if (!isDailyOrHigher && quoteLive) {
+      // Sub-day K-line periods refresh periodically so newly formed bars appear automatically.
+      const stop = startPolling(loadKline, 30000)
+      return () => {
+        alive = false
+        stop()
+      }
+    }
+    void loadKline()
     return () => {
       alive = false
     }
-  }, [target, tab, klineRollTick])
+  }, [target, tab, adjust, showAdjust, isIntradayTab, isDailyOrHigher, quoteLive, klineRollTick])
 
   // Comparison series for the active chart tab.
   useEffect(() => {
@@ -280,7 +372,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     let alive = true
     setCmpBusy(true)
     setCmpErr('')
-    if (tab === 'intraday') {
+    if (isIntradayTab) {
       setCmpBars(null)
       if (boardOf(cmpTarget.ref) !== board) {
         setCmpIntraday(null)
@@ -288,29 +380,31 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
         setCmpErr('跨市场分时不可对比，请切换日K/周K/月K')
         return
       }
+      const days = tab === 'intraday5' ? 5 : 1
       const load = () =>
         marketApi
-          .intraday(cmpTarget.ref)
+          .intraday(cmpTarget.ref, { days })
           .then(
             (d) => alive && (setCmpIntraday(d), setCmpErr('')),
             (e) => alive && setCmpErr(e.message),
           )
           .finally(() => alive && setCmpBusy(false))
-      const stop = startPolling(load, 30000)
+      const stop = startPolling(load, tab === 'intraday5' ? 60000 : 30000)
       return () => {
         alive = false
         stop()
       }
     }
     setCmpIntraday(null)
-    if (isEquityRef(cmpTarget.ref) && !['1d', '1w', '1M'].includes(tab)) {
+    if (isEquityRef(cmpTarget.ref) && !['5m', '15m', '30m', '60m', '1d', '1w', '1M'].includes(tab)) {
       setCmpBars(null)
       setCmpBusy(false)
-      setCmpErr('股票对比仅支持日K / 周K / 月K')
+      setCmpErr('股票对比仅支持 5分/15分/30分/60分/日K/周K/月K')
       return
     }
+    const cmpAdj = isEquityRef(cmpTarget.ref) && isDailyOrHigher ? adjust : undefined
     marketApi
-      .kline(cmpTarget.ref, tab)
+      .kline(cmpTarget.ref, tab, undefined, cmpAdj ? { adjust: cmpAdj } : undefined)
       .then(
         (r) => alive && (setCmpBars(r.bars), setCmpErr('')),
         (e) => alive && setCmpErr(e.message),
@@ -319,7 +413,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     return () => {
       alive = false
     }
-  }, [cmpTarget, tab, board])
+  }, [cmpTarget, tab, adjust, board, isIntradayTab, isDailyOrHigher])
 
   const selectTab = (t: Tab) => {
     setTab(t)
@@ -329,13 +423,37 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
       // ignore
     }
   }
+  const selectAdjust = (a: AdjustMode) => {
+    setAdjust(a)
+    try {
+      localStorage.setItem(ADJUST_KEY, a)
+    } catch {
+      // ignore
+    }
+  }
+  const selectOverlay = (o: MainOverlay) => {
+    setOverlay(o)
+    try {
+      localStorage.setItem(OVERLAY_KEY, o)
+    } catch {
+      // ignore
+    }
+  }
+  const selectSub = (s: SubIndicator) => {
+    setSubIndicator(s)
+    try {
+      localStorage.setItem(SUB_KEY, s)
+    } catch {
+      // ignore
+    }
+  }
 
   const pickCompare = (c: CompareTarget | null) => {
     setCmpTarget(c)
     if (!c) return
-    if (tab === 'intraday' && boardOf(c.ref) !== board) {
+    if (isIntradayTab && boardOf(c.ref) !== board) {
       selectTab('1d')
-    } else if (isEquityRef(c.ref) && !['1d', '1w', '1M'].includes(tab)) {
+    } else if (isEquityRef(c.ref) && !['intraday', 'intraday5', '5m', '15m', '30m', '60m', '1d', '1w', '1M'].includes(tab)) {
       selectTab('1d')
     }
   }
@@ -347,7 +465,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     if (!cur?.length || loadingMore) return
     setLoadingMore(true)
     try {
-      const r = await marketApi.kline(target, tab, cur[0].t)
+      const r = await marketApi.kline(target, tab, cur[0].t, showAdjust ? { adjust } : undefined)
       setBars((b) => (b && b[0]?.t === cur[0].t ? [...r.bars.filter((x) => x.t < cur[0].t), ...b] : b))
       setMore(r.more && r.bars.length > 0)
     } catch {
@@ -355,21 +473,19 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     } finally {
       setLoadingMore(false)
     }
-  }, [target, tab, loadingMore])
+  }, [target, tab, adjust, showAdjust, loadingMore])
 
-  // The newest bar follows the live price.
-  const liveBars = useMemo(() => {
-    if (!bars?.length || !q?.price) return bars
-    const last = bars[bars.length - 1]
-    if (new Date(q.time).getTime() < last.t) return bars
-    const upd = {
-      ...last,
-      c: q.price,
-      h: Math.max(last.h, q.price),
-      l: Math.min(last.l, q.price),
-    }
-    return [...bars.slice(0, -1), upd]
-  }, [bars, q?.price, q?.time])
+  // Update only the latest candle when q.time falls in the same bucket; roll cleanly on new bucket.
+  const mergedLive = useMemo(() => mergeLiveBar(bars, q, tab, target), [bars, q?.price, q?.time, tab, target])
+  const liveBars = mergedLive.bars
+  const lastRollRef = useRef(0)
+  useEffect(() => {
+    if (!mergedLive.rolled || isIntradayTab) return
+    const now = Date.now()
+    if (now - lastRollRef.current < 15000) return
+    lastRollRef.current = now
+    setKlineRollTick((n) => n + 1)
+  }, [mergedLive.rolled, isIntradayTab])
 
   const klineCompare = useMemo<KlineCompare | null>(() => {
     if (!cmpTarget || !cmpBars?.length) return null
@@ -436,6 +552,8 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
             value: q.turnover ? `${q.turnover.toFixed(2)}%` : '—',
           },
           { label: '市盈率 TTM', value: q.pe ? q.pe.toFixed(2) : '—' },
+          ...(q.pb ? [{ label: '市净率 PB', value: q.pb.toFixed(2) }] : []),
+          ...(q.div_yield ? [{ label: '股息率', value: `${q.div_yield.toFixed(2)}%` }] : []),
           { label: '总市值', value: fmtBig(q.market_cap, curUnit) },
         )
       } else {
@@ -473,9 +591,18 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     }
   }
 
+  const chartHeight = expanded ? 500 : 360
+  const has52W = !!(q && q.high_52w && q.low_52w && q.high_52w > q.low_52w && q.price > 0)
+  const pct52W = has52W ? Math.max(0, Math.min(100, ((q!.price - q!.low_52w!) / (q!.high_52w! - q!.low_52w!)) * 100)) : 0
+
   return (
     <div ref={layerRef} className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={`${name} 行情`} className="flex h-full w-full max-w-[1000px] flex-col border-l border-hairline-soft bg-surface pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl sm:pb-0 sm:pt-0">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${name} 行情`}
+        className={`flex h-full w-full flex-col border-l border-hairline-soft bg-surface pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl transition-[max-width] duration-150 sm:pb-0 sm:pt-0 ${expanded ? 'max-w-[1440px]' : 'max-w-[1000px]'}`}
+      >
         <div className="border-b border-hairline-soft bg-canvas px-4 pb-3.5 pt-3 sm:px-5 sm:pb-4 sm:pt-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-3">
             <div className="min-w-0 flex-1">
@@ -514,6 +641,15 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
                 {activeAlerts > 0 && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-tone-warn-bright" />}
               </button>
               <StarButton target={target} name={name} on={isStarred} className="h-8 w-8" />
+              <button
+                type="button"
+                title={expanded ? '还原宽度' : '放大看图'}
+                aria-label={expanded ? '还原宽度' : '放大看图'}
+                onClick={() => setExpanded((v) => !v)}
+                className="ui-icon-btn hidden sm:inline-flex"
+              >
+                {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              </button>
               <button type="button" aria-label="关闭" onClick={onClose} className="ui-icon-btn">
                 <X className="h-4 w-4" />
               </button>
@@ -528,13 +664,29 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
               ))}
             </div>
           )}
+          {has52W && (
+            <div className="mt-3 flex items-center gap-2.5 text-[11px] text-muted">
+              <span className="shrink-0">52周区间</span>
+              <span className="shrink-0 font-mono tabular-nums text-body">{fmtPrice(q!, q!.low_52w!)}</span>
+              <div className="relative h-1.5 flex-1 rounded-full bg-surface-strong">
+                <div className="h-full rounded-full bg-primary/40" style={{ width: `${pct52W}%` }} />
+                <span
+                  className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-surface bg-primary"
+                  style={{ left: `${pct52W}%` }}
+                  title={`当前处于 52 周区间 ${pct52W.toFixed(0)}% 位置`}
+                />
+              </div>
+              <span className="shrink-0 font-mono tabular-nums text-body">{fmtPrice(q!, q!.high_52w!)}</span>
+              <span className="hidden shrink-0 font-mono tabular-nums text-muted-soft sm:inline">{pct52W.toFixed(0)}%</span>
+            </div>
+          )}
         </div>
         <div className="@container min-h-0 flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-5 sm:py-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 max-w-full overflow-x-auto">
               <Segmented options={tabs} value={tab} onChange={selectTab} />
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {cmpTarget && (
                 <span
                   className="inline-flex h-7 items-center gap-1.5 rounded-md border border-blue-500/30 bg-blue-500/10 pl-2 pr-1 text-[12px] text-blue-500"
@@ -556,54 +708,131 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
               <ComparePicker board={board} selfRef={target} active={cmpTarget} onPick={pickCompare} />
             </div>
           </div>
+          {!isIntradayTab && (
+            <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11.5px]">
+              {showAdjust && (
+                <div className="flex items-center gap-1">
+                  <span className="text-muted">复权</span>
+                  <div className="inline-flex rounded-md border border-hairline p-0.5">
+                    {ADJUST_OPTIONS.map((o) => (
+                      <button
+                        key={o.value}
+                        type="button"
+                        onClick={() => selectAdjust(o.value)}
+                        className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
+                          adjust === o.value ? 'bg-surface-strong font-medium text-ink' : 'text-muted hover:text-ink'
+                        }`}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {!cmpTarget && (
+                <>
+                  <div className="flex items-center gap-1">
+                    <span className="text-muted">主图</span>
+                    <div className="inline-flex rounded-md border border-hairline p-0.5">
+                      {OVERLAY_OPTIONS.map((o) => (
+                        <button
+                          key={o.value}
+                          type="button"
+                          onClick={() => selectOverlay(o.value)}
+                          className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
+                            overlay === o.value ? 'bg-surface-strong font-medium text-ink' : 'text-muted hover:text-ink'
+                          }`}
+                        >
+                          {o.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-muted">副图</span>
+                    <div className="inline-flex rounded-md border border-hairline p-0.5">
+                      {SUB_OPTIONS.map((o) => (
+                        <button
+                          key={o.value}
+                          type="button"
+                          onClick={() => selectSub(o.value)}
+                          className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
+                            subIndicator === o.value ? 'bg-surface-strong font-medium text-ink' : 'text-muted hover:text-ink'
+                          }`}
+                        >
+                          {o.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {cmpErr && <div className="mb-2 text-[12px] text-tone-warn">{cmpErr}</div>}
           <div className={`grid items-start gap-3 ${showBook ? '@[760px]:grid-cols-[minmax(0,1fr)_216px]' : ''}`}>
             <div className="min-w-0">
               <div className="ui-card relative overflow-hidden p-2">
                 {chartErr ? (
-                  <div className="flex h-[360px] items-center justify-center px-6 text-center text-[13px] text-tone-error">{chartErr}</div>
-                ) : tab === 'intraday' ? (
+                  <div className="flex items-center justify-center px-6 text-center text-[13px] text-tone-error" style={{ height: chartHeight }}>
+                    {chartErr}
+                  </div>
+                ) : isIntradayTab ? (
                   intraday ? (
                     intraday.points.length ? (
-                      <IntradayChart data={intraday} q={meta} compare={intradayCompare} />
+                      <IntradayChart
+                        key={tab}
+                        data={intraday}
+                        q={meta}
+                        compare={intradayCompare}
+                        alertLines={alertLines}
+                        multiDay={tab === 'intraday5'}
+                        height={chartHeight}
+                      />
                     ) : (
-                      <div className="flex h-[360px] items-center justify-center text-[13px] text-muted">今天还没有分时数据</div>
+                      <div className="flex items-center justify-center text-[13px] text-muted" style={{ height: chartHeight }}>
+                        今天还没有分时数据
+                      </div>
                     )
                   ) : (
-                    <ChartLoading />
+                    <ChartLoading height={chartHeight} />
                   )
                 ) : liveBars ? (
                   liveBars.length ? (
                     <KlineChart
-                      key={tab}
+                      key={`${tab}:${showAdjust ? adjust : ''}`}
                       bars={liveBars}
                       q={meta}
                       compare={klineCompare}
-                      intradayPeriod={!['1d', '1w', '1M'].includes(tab)}
+                      alertLines={alertLines}
+                      overlay={overlay}
+                      subIndicator={subIndicator}
+                      intradayPeriod={!isDailyOrHigher}
                       more={more}
                       loadingMore={loadingMore}
                       onMore={loadMore}
+                      height={chartHeight}
                     />
                   ) : (
-                    <div className="flex h-[360px] items-center justify-center text-[13px] text-muted">没有 K 线数据</div>
+                    <div className="flex items-center justify-center text-[13px] text-muted" style={{ height: chartHeight }}>
+                      没有 K 线数据
+                    </div>
                   )
                 ) : (
-                  <ChartLoading />
+                  <ChartLoading height={chartHeight} />
                 )}
               </div>
               <div className="mt-2 flex flex-wrap justify-between gap-2 text-[11px] text-muted-soft">
                 <span>
                   {cmpTarget
                     ? `对比模式 · 蓝线为 ${cmpTarget.name}，纵轴显示相对涨跌幅（%）`
-                    : tab === 'intraday'
-                      ? cn || hk
-                        ? '分时 · 黄线为均价'
-                        : us
-                          ? '分时 · 美东交易时段'
+                    : tab === 'intraday5'
+                      ? `近 ${intraday?.days?.length || 5} 日分时 · 黄线为当日均价，虚线为起始基准价`
+                      : tab === 'intraday'
+                        ? equity
+                          ? `分时 · 虚线为昨收，黄线为均价${us ? '（美东交易时段）' : ''}`
                           : '最近 24 小时 · 5 分钟'
-                      : equity
-                        ? '前复权 · 均线 MA5 / 10 / 20 / 60'
-                        : '均线 MA5 / 10 / 20 / 60 · 向左拖动加载更早数据'}
+                        : `${showAdjust ? `${ADJUST_OPTIONS.find((x) => x.value === adjust)?.label} · ` : ''}${overlay === 'ma' ? 'MA5/10/20/60' : overlay === 'ema' ? 'EMA12/26/60' : overlay === 'boll' ? 'BOLL(20,2)' : '纯 K 线'}${subIndicator !== 'none' ? ` + ${subIndicator.toUpperCase()}` : ''}${more ? ' · 向左拖动加载更早数据' : ''}`}
                 </span>
                 {source && <span>数据来源：{SOURCE_LABEL[source] || source}</span>}
               </div>
@@ -630,8 +859,8 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
               {infoTab === 'boards' && <BoardsPanel target={target} live={quoteLive} starred={starred} />}
               {infoTab === 'derivs' && <DerivsPanel target={target} base={q?.name || ''} />}
               {infoTab === 'trades' && <TradesPanel target={target} kind={kind} base={q?.name || ''} />}
-              {infoTab === 'ai' && <AIPanel target={target} />}
-              {infoTab === 'notes' && <NotesPanel target={target} q={q} period={tab} onLeave={onClose} />}
+              {infoTab === 'ai' && <AIPanel target={target} q={q} period={tab === 'intraday5' ? 'intraday' : tab} onLeave={onClose} />}
+              {infoTab === 'notes' && <NotesPanel target={target} q={q} period={tab === 'intraday5' ? 'intraday' : tab} onLeave={onClose} />}
               {infoTab === 'alerts' && <AlertsPanel target={target} kind={kind} q={q} />}
             </div>
           </div>
@@ -791,9 +1020,9 @@ function ComparePicker({
   )
 }
 
-function ChartLoading() {
+function ChartLoading({ height = 360 }: { height?: number }) {
   return (
-    <div className="flex h-[360px] items-center justify-center text-muted" aria-busy="true">
+    <div className="flex items-center justify-center text-muted" style={{ height }} aria-busy="true">
       <Loader2 className="h-5 w-5 animate-spin" />
     </div>
   )

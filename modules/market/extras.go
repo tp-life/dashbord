@@ -26,6 +26,7 @@ import (
 
 func (m *Module) mountExtras(r chi.Router) {
 	r.Get("/notes", m.handleNotes)
+	r.Get("/notes/search", m.handleSearchNotes)
 	r.Post("/notes", m.handleNewNote)
 	r.Delete("/notes", m.handleUnlinkNote)
 	r.Get("/note-counts", m.handleNoteCounts)
@@ -72,17 +73,39 @@ func (m *Module) handleNoteCounts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"counts": c})
 }
 
-// POST /market/notes {ref, note_id?, name?, code?, period?} — links an existing note, or creates
-// a new note embedding the instrument's live price and trend chart when note_id is empty.
+// GET /market/notes/search?q= — searches active notes via notes.search.v1 for linking.
+func (m *Module) handleSearchNotes(w http.ResponseWriter, r *http.Request) {
+	if !notescontract.SearchV1.Available(m.Broker) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"notes": []notescontract.SearchItem{}})
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	res, err := notescontract.SearchV1.Invoke(r.Context(), m.Broker, m.ID(), notescontract.SearchReq{Query: q})
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if res.Notes == nil {
+		res.Notes = []notescontract.SearchItem{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"notes": res.Notes})
+}
+
+// POST /market/notes {ref, note_id?, append_note_id?, title?, markdown?, name?, code?, period?} —
+// links an existing note, appends markdown to an existing note and links it, or creates a new note
+// embedding the instrument's live price and trend chart (with optional markdown body).
 func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Ref    string  `json:"ref"`
-		NoteID string  `json:"note_id"`
-		Name   string  `json:"name"`
-		Code   string  `json:"code"`
-		Period string  `json:"period"`
-		Price  string  `json:"price"`
-		Pct    float64 `json:"pct"`
+		Ref          string  `json:"ref"`
+		NoteID       string  `json:"note_id"`
+		AppendNoteID string  `json:"append_note_id"`
+		Title        string  `json:"title"`
+		Markdown     string  `json:"markdown"`
+		Name         string  `json:"name"`
+		Code         string  `json:"code"`
+		Period       string  `json:"period"`
+		Price        string  `json:"price"`
+		Pct          float64 `json:"pct"`
 	}
 	if !decodeBody(w, r, &in) {
 		return
@@ -92,18 +115,55 @@ func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	appendID := strings.TrimSpace(in.AppendNoteID)
+	if appendID != "" {
+		if m.Broker == nil {
+			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})
+			return
+		}
+		md := strings.TrimSpace(in.Markdown)
+		if md == "" {
+			badRequest(w, errors.New("缺少追加内容"))
+			return
+		}
+		_, err = notescontract.AppendV1.Invoke(r.Context(), m.Broker, m.ID(), notescontract.AppendReq{
+			NoteID:   appendID,
+			Markdown: md,
+		})
+		if errors.Is(err, module.ErrModuleDisabled) || broker.IsUnavailable(err) {
+			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})
+			return
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if err := m.st.LinkMarketNote(ref.Raw, appendID); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		m.changed("关联笔记")
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"note_id": appendID})
+		return
+	}
 	id := strings.TrimSpace(in.NoteID)
 	if id == "" {
 		name := strings.TrimSpace(in.Name)
 		if name == "" {
 			name = ref.defaultName()
 		}
-		title := name
-		if c := strings.TrimSpace(in.Code); c != "" && c != name {
-			title += " " + c
+		title := strings.TrimSpace(in.Title)
+		if title == "" {
+			title = name
+			if c := strings.TrimSpace(in.Code); c != "" && c != name {
+				title += " " + c
+			}
 		}
 		period := normalizeNotePeriod(in.Period, ref)
 		content := fmt.Sprintf("<div data-market=\"%s\" data-period=\"%s\"></div>\n\n", ref.Raw, period)
+		if md := strings.TrimSpace(in.Markdown); md != "" {
+			content += md + "\n"
+		}
 		if m.Broker == nil {
 			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})
 			return
@@ -133,9 +193,9 @@ func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 
 func normalizeNotePeriod(p string, ref Ref) string {
 	switch p {
-	case "intraday", "1d", "1w", "1M":
+	case "intraday", "5m", "15m", "30m", "60m", "1d", "1w", "1M":
 		return p
-	case "1m", "5m", "15m", "1h", "4h":
+	case "1m", "1h", "4h":
 		if !ref.isEquity() {
 			return p
 		}
@@ -310,6 +370,49 @@ var (
 
 const aiTTL = 2 * time.Hour
 
+func (m *Module) getAICache(ref string) (aiCacheEntry, bool) {
+	if m.st != nil {
+		if text, model, at, ok := m.st.GetAICache(ref); ok {
+			return aiCacheEntry{text: text, model: model, at: at}, true
+		}
+	}
+	aiMu.Lock()
+	c, ok := aiCache[ref]
+	aiMu.Unlock()
+	return c, ok
+}
+
+func (m *Module) saveAICache(ref string, c aiCacheEntry) {
+	if m.st != nil {
+		m.st.SaveAICache(ref, c.text, c.model, c.at)
+	}
+	aiMu.Lock()
+	if len(aiCache) > 200 {
+		cutoff := time.Now().Add(-aiTTL)
+		for k, v := range aiCache {
+			if v.at.Before(cutoff) {
+				delete(aiCache, k)
+			}
+		}
+	}
+	aiCache[ref] = c
+	aiMu.Unlock()
+}
+
+func (m *Module) pruneAICache(maxAge time.Duration) {
+	if m.st != nil {
+		m.st.PruneAICache(maxAge)
+	}
+	aiMu.Lock()
+	now := time.Now()
+	for k, v := range aiCache {
+		if elapsedSince(v.at, now) > maxAge {
+			delete(aiCache, k)
+		}
+	}
+	aiMu.Unlock()
+}
+
 // POST /market/ai?ref=&force=1 — streams a short read of the instrument's day (SSE).
 func (m *Module) handleAI(w http.ResponseWriter, r *http.Request) {
 	ref, err := ParseRef(r.URL.Query().Get("ref"))
@@ -318,9 +421,7 @@ func (m *Module) handleAI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("force") != "1" {
-		aiMu.Lock()
-		c, ok := aiCache[ref.Raw]
-		aiMu.Unlock()
+		c, ok := m.getAICache(ref.Raw)
 		now := time.Now()
 		if ok && elapsedSince(c.at, now) < aiTTL && sameDay(c.at, now, exchangeLocation(ref.Exchange)) {
 			if sse := startAISSE(w); sse != nil {
@@ -355,21 +456,81 @@ func (m *Module) handleAI(w http.ResponseWriter, r *http.Request) {
 		Messages: []ai.Message{{Role: "user", Content: material + "\n\n" + prompt}},
 	}, sse.Delta)
 	if err == nil && strings.TrimSpace(res.Text) != "" {
-		aiMu.Lock()
-		aiCache[ref.Raw] = aiCacheEntry{text: strings.TrimSpace(res.Text), model: res.Model, at: time.Now()}
-		aiMu.Unlock()
+		m.saveAICache(ref.Raw, aiCacheEntry{text: strings.TrimSpace(res.Text), model: res.Model, at: time.Now()})
 	}
 	sse.Finish(res, err)
 }
 
-// aiMaterial gathers what the model reads: quote, recent daily bars, flows or contract data,
-// announcements and headlines. Sections that fail are left out.
+// aiMaterial gathers what the model reads concurrently: quote, recent daily bars, flows or contract
+// data, announcements and headlines. Sections that fail are left out.
 func (m *Module) aiMaterial(ctx context.Context, r Ref) (string, error) {
 	qs, errs := m.quotes(ctx, []Ref{r})
 	q, ok := qs[r.Raw]
 	if !ok {
 		return "", fmt.Errorf("取不到报价：%s", strings.Join(errs, "；"))
 	}
+
+	var (
+		wg      sync.WaitGroup
+		klineRes KlineResult
+		klineErr error
+		flowVal  Flow
+		flowOK   bool
+		notices  []NewsItem
+		boards   []BoardItem
+		derivs   Derivs
+		derivsOK bool
+		newsVal  News
+		newsOK   bool
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		klineRes, klineErr = m.kline(ctx, r, "1d", 0)
+	}()
+	if r.Exchange == exCN && r.Kind == kindStock {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			if v, err := m.detail(ctx, "flow", r, 1); err == nil {
+				flowVal, flowOK = v.(Flow)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if v, err := m.detail(ctx, "notices", r, 1); err == nil {
+				if mp, ok := v.(map[string]any); ok {
+					notices, _ = mp["items"].([]NewsItem)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if v, err := m.detail(ctx, "boards", r, 1); err == nil {
+				if bv, ok := v.(Boards); ok {
+					boards = bv.Boards
+				}
+			}
+		}()
+	}
+	if r.Kind == kindPerp {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if v, err := m.detail(ctx, "derivs", r, 1); err == nil {
+				derivs, derivsOK = v.(Derivs)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if v, err := m.detail(ctx, "news", r, 1); err == nil {
+			newsVal, newsOK = v.(News)
+		}
+	}()
+	wg.Wait()
+
 	var b strings.Builder
 	b.WriteString("<market>\n")
 	fmt.Fprintf(&b, "标的：%s（%s）\n时间：%s\n", q.Name, q.Code, time.Now().In(shanghai).Format("2006-01-02 15:04"))
@@ -390,6 +551,9 @@ func (m *Module) aiMaterial(ctx context.Context, r Ref) (string, error) {
 		if q.PE > 0 {
 			fmt.Fprintf(&b, "，市盈率 %.2f", q.PE)
 		}
+		if q.High52W > 0 && q.Low52W > 0 {
+			fmt.Fprintf(&b, "，52周区间 %.2f–%.2f", q.Low52W, q.High52W)
+		}
 		b.WriteString("\n")
 	} else {
 		fmt.Fprintf(&b, "最新价 %g，24 小时涨跌 %+.2f%%，24 小时最高 %g，最低 %g，24 小时成交额 %.0f %s\n", q.Price, q.ChangePct, q.High, q.Low, q.Amount, q.Quote)
@@ -398,9 +562,8 @@ func (m *Module) aiMaterial(ctx context.Context, r Ref) (string, error) {
 		}
 	}
 
-	period := "1d"
-	if res, err := m.kline(ctx, r, period, 0); err == nil && len(res.Bars) > 0 {
-		bars := res.Bars
+	if klineErr == nil && len(klineRes.Bars) > 0 {
+		bars := klineRes.Bars
 		if len(bars) > 20 {
 			bars = bars[len(bars)-20:]
 		}
@@ -417,58 +580,45 @@ func (m *Module) aiMaterial(ctx context.Context, r Ref) (string, error) {
 		}
 	}
 
-	if r.Exchange == exCN && r.Kind == kindStock {
-		if v, err := m.detail(ctx, "flow", r, 1); err == nil {
-			f := v.(Flow)
-			fmt.Fprintf(&b, "\n今日资金（元）：主力净流入 %.0f，超大单 %.0f，大单 %.0f，中单 %.0f，小单 %.0f\n", f.Today.Main, f.Today.Huge, f.Today.Large, f.Today.Medium, f.Today.Small)
-			if len(f.Daily) > 1 {
-				var sum float64
-				for _, p := range f.Daily {
-					sum += p.Main
-				}
-				fmt.Fprintf(&b, "近 %d 日主力净流入合计 %.0f 元\n", len(f.Daily), sum)
+	if flowOK {
+		fmt.Fprintf(&b, "\n今日资金（元）：主力净流入 %.0f，超大单 %.0f，大单 %.0f，中单 %.0f，小单 %.0f\n", flowVal.Today.Main, flowVal.Today.Huge, flowVal.Today.Large, flowVal.Today.Medium, flowVal.Today.Small)
+		if len(flowVal.Daily) > 1 {
+			var sum float64
+			for _, p := range flowVal.Daily {
+				sum += p.Main
 			}
-		}
-		if v, err := m.detail(ctx, "notices", r, 1); err == nil {
-			items, _ := v.(map[string]any)["items"].([]NewsItem)
-			if len(items) > 0 {
-				b.WriteString("\n最近公告：\n")
-				for i, n := range items {
-					if i >= 6 {
-						break
-					}
-					fmt.Fprintf(&b, "- %s %s\n", n.Time[:min(10, len(n.Time))], n.Title)
-				}
-			}
-		}
-		if v, err := m.detail(ctx, "boards", r, 1); err == nil {
-			bs := v.(Boards).Boards
-			if len(bs) > 0 {
-				b.WriteString("\n所属板块今日涨跌：")
-				for i, x := range bs {
-					if i >= 8 {
-						break
-					}
-					fmt.Fprintf(&b, "%s %+.2f%%；", x.Name, x.ChangePct)
-				}
-				b.WriteString("\n")
-			}
+			fmt.Fprintf(&b, "近 %d 日主力净流入合计 %.0f 元\n", len(flowVal.Daily), sum)
 		}
 	}
-	if r.Kind == kindPerp {
-		if v, err := m.detail(ctx, "derivs", r, 1); err == nil {
-			d := v.(Derivs)
-			if n := len(d.OpenInterest); n > 1 {
-				fmt.Fprintf(&b, "\n持仓量 48 小时变化：%.2f%%（%g → %g）\n", (d.OpenInterest[n-1].V-d.OpenInterest[0].V)/d.OpenInterest[0].V*100, d.OpenInterest[0].V, d.OpenInterest[n-1].V)
+	if len(notices) > 0 {
+		b.WriteString("\n最近公告：\n")
+		for i, n := range notices {
+			if i >= 6 {
+				break
 			}
-			if n := len(d.LongShort); n > 0 {
-				fmt.Fprintf(&b, "多空账户比：%.2f\n", d.LongShort[n-1].V)
-			}
+			fmt.Fprintf(&b, "- %s %s\n", n.Time[:min(10, len(n.Time))], n.Title)
 		}
 	}
-	if v, err := m.detail(ctx, "news", r, 1); err == nil {
-		nw := v.(News)
-		all := append(append([]NewsItem{}, nw.RSS...), nw.Items...)
+	if len(boards) > 0 {
+		b.WriteString("\n所属板块今日涨跌：")
+		for i, x := range boards {
+			if i >= 8 {
+				break
+			}
+			fmt.Fprintf(&b, "%s %+.2f%%；", x.Name, x.ChangePct)
+		}
+		b.WriteString("\n")
+	}
+	if derivsOK {
+		if n := len(derivs.OpenInterest); n > 1 && derivs.OpenInterest[0].V > 0 {
+			fmt.Fprintf(&b, "\n持仓量 48 小时变化：%.2f%%（%g → %g）\n", (derivs.OpenInterest[n-1].V-derivs.OpenInterest[0].V)/derivs.OpenInterest[0].V*100, derivs.OpenInterest[0].V, derivs.OpenInterest[n-1].V)
+		}
+		if n := len(derivs.LongShort); n > 0 {
+			fmt.Fprintf(&b, "多空账户比：%.2f\n", derivs.LongShort[n-1].V)
+		}
+	}
+	if newsOK {
+		all := append(append([]NewsItem{}, newsVal.RSS...), newsVal.Items...)
 		if len(all) > 0 {
 			b.WriteString("\n相关资讯（标题 — 摘要）：\n")
 			for i, n := range all {
@@ -587,10 +737,13 @@ func (m *Module) checkAlerts(ctx context.Context, now time.Time) {
 		if err != nil {
 			continue
 		}
+		if a.CooldownMin > 0 && a.TriggeredAt != nil && elapsedSince(*a.TriggeredAt, now) < time.Duration(a.CooldownMin)*time.Minute {
+			continue
+		}
 		if r.isEquity() {
 			live, checked := liveEx[r.Exchange]
 			if !checked {
-				live = sessionLive(m.equityStatus(ctx, r.Exchange))
+				live = sessionExtended(r.Exchange, m.equityStatus(ctx, r.Exchange))
 				liveEx[r.Exchange] = live
 			}
 			if !live {
@@ -644,6 +797,10 @@ func alertHit(a MarketAlert, q Quote) (bool, string) {
 		return q.Price <= a.Value, fmt.Sprintf("价格跌至 %s（≤ %s）", p, trimFloat(a.Value))
 	case AlertPctAbove:
 		return math.Abs(q.ChangePct) >= a.Value, fmt.Sprintf("涨跌幅 %+.2f%%（超过 ±%s%%），现价 %s", q.ChangePct, trimFloat(a.Value), p)
+	case AlertPctUp:
+		return q.ChangePct >= a.Value, fmt.Sprintf("涨幅达 %+.2f%%（≥ +%s%%），现价 %s", q.ChangePct, trimFloat(a.Value), p)
+	case AlertPctDown:
+		return q.ChangePct <= -a.Value, fmt.Sprintf("跌幅达 %+.2f%%（≤ -%s%%），现价 %s", q.ChangePct, trimFloat(a.Value), p)
 	case AlertFunding:
 		if q.Kind != kindPerp {
 			return false, ""

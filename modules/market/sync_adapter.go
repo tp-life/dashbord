@@ -39,6 +39,7 @@ type marketAlertPayload struct {
 	Value          float64    `json:"value"`
 	Note           string     `json:"note"`
 	Enabled        bool       `json:"enabled"`
+	CooldownMin    int        `json:"cooldown_min,omitempty"`
 	TriggeredAt    *time.Time `json:"triggered_at,omitempty"`
 	TriggeredPrice float64    `json:"triggered_price,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
@@ -84,7 +85,7 @@ func (a *MarketAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syn
 		}
 		p := marketAlertPayload{
 			Ref: al.Ref, Name: al.Name, Kind: al.Kind, Value: al.Value, Note: al.Note,
-			Enabled: al.Enabled, TriggeredAt: trig, TriggeredPrice: al.TriggeredPrice,
+			Enabled: al.Enabled, CooldownMin: al.CooldownMin, TriggeredAt: trig, TriggeredPrice: al.TriggeredPrice,
 			CreatedAt: al.CreatedAt.UTC().Truncate(time.Second),
 		}
 		raw, _ := json.Marshal(p)
@@ -250,7 +251,7 @@ func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, 
 				}
 				lp := marketAlertPayload{
 					Ref: al.Ref, Name: al.Name, Kind: al.Kind, Value: al.Value, Note: al.Note,
-					Enabled: al.Enabled, TriggeredAt: trig, TriggeredPrice: al.TriggeredPrice,
+					Enabled: al.Enabled, CooldownMin: al.CooldownMin, TriggeredAt: trig, TriggeredPrice: al.TriggeredPrice,
 					CreatedAt: al.CreatedAt.UTC().Truncate(time.Second),
 				}
 				raw, h := syncer.MarshalAndHash(lp)
@@ -269,7 +270,7 @@ func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, 
 			ApplyRemote: func() (bool, error) {
 				err := a.st.SyncUpsertMarketAlert(MarketAlert{
 					ID: rec.EntityID, Ref: p.Ref, Name: p.Name, Kind: p.Kind, Value: p.Value, Note: p.Note,
-					Enabled: p.Enabled, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
+					Enabled: p.Enabled, CooldownMin: p.CooldownMin, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
 				})
 				return err == nil, err
 			},
@@ -337,7 +338,7 @@ func (a *MarketAdapter) ApplyConflictPayload(_ context.Context, entityType, enti
 		}
 		if err := a.st.SyncUpsertMarketAlert(MarketAlert{
 			ID: entityID, Ref: p.Ref, Name: p.Name, Kind: p.Kind, Value: p.Value, Note: p.Note,
-			Enabled: p.Enabled, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
+			Enabled: p.Enabled, CooldownMin: p.CooldownMin, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
 		}); err != nil {
 			return err
 		}
@@ -379,7 +380,7 @@ func (a *MarketAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chan
 			if json.Unmarshal(rec.Payload, &p) == nil {
 				_ = a.st.SyncUpsertMarketAlert(MarketAlert{
 					ID: rec.EntityID, Ref: p.Ref, Name: p.Name, Kind: p.Kind, Value: p.Value, Note: p.Note,
-					Enabled: p.Enabled, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
+					Enabled: p.Enabled, CooldownMin: p.CooldownMin, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
 				})
 				res.Restored++
 			}

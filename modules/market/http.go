@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tp-life/workbench/httpx"
@@ -154,17 +155,31 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 		items := m.searchCrypto(r.Context(), q, 40)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "route": m.net.route()})
 	case "all":
-		items := []SearchItem{}
-		for _, b := range []string{MarketBoardCN, MarketBoardHK, MarketBoardUS} {
-			if got, err := m.cn.search(r.Context(), b, q); err == nil {
-				if len(got) > 10 {
-					got = got[:10]
+		boards := []string{MarketBoardCN, MarketBoardHK, MarketBoardUS}
+		results := make([][]SearchItem, len(boards)+1)
+		var wg sync.WaitGroup
+		for i, b := range boards {
+			wg.Add(1)
+			go func(idx int, board string) {
+				defer wg.Done()
+				if got, err := m.cn.search(r.Context(), board, q); err == nil {
+					if len(got) > 10 {
+						got = got[:10]
+					}
+					results[idx] = got
 				}
-				items = append(items, got...)
-			}
+			}(i, b)
 		}
-		cr := m.searchCrypto(r.Context(), q, 10)
-		items = append(items, cr...)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[len(boards)] = m.searchCrypto(r.Context(), q, 10)
+		}()
+		wg.Wait()
+		items := []SearchItem{}
+		for _, part := range results {
+			items = append(items, part...)
+		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 	default:
 		badRequest(w, errors.New("board 只能是 cn、hk、us、crypto 或 all"))
@@ -177,13 +192,21 @@ func (m *Module) handleIntraday(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	days := 1
+	if r.URL.Query().Get("days") == "5" {
+		days = 5
+	}
 	if r.URL.Query().Get("fresh") == "1" {
 		if ref.isEquity() {
 			m.cn.resetPrimaryBreakers()
 		}
-		m.cache.drop("intraday:" + ref.Raw)
+		if days == 5 {
+			m.cache.drop("intraday5:" + ref.Raw)
+		} else {
+			m.cache.drop("intraday:" + ref.Raw)
+		}
 	}
-	d, err := m.intraday(r.Context(), ref)
+	d, err := m.intradayDays(r.Context(), ref, days)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
@@ -191,7 +214,7 @@ func (m *Module) handleIntraday(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, d)
 }
 
-// GET /market/kline?ref=&period=1m|5m|15m|1h|4h|1d|1w|1M&before=<unix ms>
+// GET /market/kline?ref=&period=1m|5m|15m|30m|60m|1h|4h|1d|1w|1M&before=<unix ms>&adjust=qfq|hfq|none
 func (m *Module) handleKline(w http.ResponseWriter, r *http.Request) {
 	ref, err := ParseRef(r.URL.Query().Get("ref"))
 	if err != nil {
@@ -208,10 +231,11 @@ func (m *Module) handleKline(w http.ResponseWriter, r *http.Request) {
 	}
 	if ref.isEquity() {
 		if _, ok := cnPeriods[period]; !ok {
-			badRequest(w, errors.New("股票只支持日 K、周 K、月 K"))
+			badRequest(w, errors.New("股票只支持 5分、15分、30分、60分、日 K、周 K、月 K"))
 			return
 		}
 	}
+	adjust := r.URL.Query().Get("adjust")
 	var before int64
 	if b := r.URL.Query().Get("before"); b != "" {
 		if before, err = strconv.ParseInt(b, 10, 64); err != nil || before < 0 {
@@ -219,7 +243,13 @@ func (m *Module) handleKline(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := m.kline(r.Context(), ref, period, before)
+	if r.URL.Query().Get("fresh") == "1" {
+		if ref.isEquity() {
+			m.cn.resetPrimaryBreakers()
+		}
+		m.cache.dropPrefix("kline:" + ref.Raw + ":" + period + ":")
+	}
+	res, err := m.klineAdjusted(r.Context(), ref, period, adjust, before)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { CalendarDays, ChevronRight, Download, Upload, Waypoints, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
+import { CalendarDays, ChevronRight, ChevronsDownUp, Download, EyeOff, FilePlus2, FileText, Hash, LayoutGrid, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, Upload, Waypoints, X } from 'lucide-react'
 import { readHash, writeHash } from './runtime'
 import { ShellLayout } from './runtime'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from './runtime'
@@ -41,15 +41,40 @@ function useExpanded() {
       return next
     })
   }, [])
-  return [open, toggle] as const
+  const collapseAll = useCallback(() => {
+    setOpen({})
+    try {
+      localStorage.setItem('dashbord_notes_open', '{}')
+    } catch {
+      // ignore
+    }
+  }, [])
+  return [open, toggle, collapseAll] as const
 }
 
-function NoteIcon({ n, className = '' }: { n: Note; className?: string }) {
+function NoteIcon({ n, active = false, className = '' }: { n: Note; active?: boolean; className?: string }) {
   return n.icon ? (
-    <span className={`w-4 shrink-0 text-center text-[14px] leading-none ${className}`}>{n.icon}</span>
+    <span className={`inline-flex h-4 w-4 shrink-0 items-center justify-center text-[13.5px] leading-none ${className}`}>{n.icon}</span>
   ) : (
-    <FileText className={`h-4 w-4 shrink-0 text-muted ${className}`} strokeWidth={1.8} />
+    <FileText
+      className={`h-3.5 w-3.5 shrink-0 transition-colors duration-[var(--duration-fast)] ${active ? 'text-primary' : 'text-muted group-hover:text-body'} ${className}`}
+      strokeWidth={active ? 2.1 : 1.75}
+    />
   )
+}
+
+/** Max visual indent depth so deeply nested trees stay readable inside the 232px sidebar. */
+const MAX_INDENT_DEPTH = 6
+const treePadLeft = (depth: number) => 6 + Math.min(depth, MAX_INDENT_DEPTH) * 14
+const treeGuideLeft = (depth: number) => 14.5 + Math.min(depth, MAX_INDENT_DEPTH) * 14
+
+const NAV_ROW_BASE =
+  'group relative flex min-h-8 items-center rounded-lg border text-[13px] transition-[color,background-color,border-color,box-shadow,transform] duration-[var(--duration-fast)] active:scale-[0.99] sm:h-[30px] sm:min-h-0'
+const NAV_ROW_ACTIVE = 'border-hairline-soft bg-canvas font-medium text-ink shadow-[var(--shadow-indicator)]'
+const NAV_ROW_IDLE = 'border-transparent text-body hover:bg-surface-strong/60 hover:text-ink'
+
+function ActiveBar() {
+  return <span aria-hidden className="pointer-events-none absolute left-0 top-1/2 h-3.5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-primary" />
 }
 
 /** Marks every occurrence of q in text. */
@@ -103,6 +128,7 @@ function TreeRow({
   open,
   toggle,
   onAddChild,
+  onNavigate,
   dnd,
 }: {
   n: Note
@@ -112,14 +138,16 @@ function TreeRow({
   open: Record<string, boolean>
   toggle: (id: string, v?: boolean) => void
   onAddChild: (id: string) => void
+  onNavigate: () => void
   dnd: TreeDnd
 }) {
   const children = kids.get(n.id) || []
   const isOpen = !!open[n.id]
   const active = n.id === activeId
   const zone = dnd.target?.id === n.id ? dnd.target.zone : ''
+  const dropDepth = zone === 'after' && isOpen && children.length ? depth + 1 : depth
   return (
-    <>
+    <div>
       <div
         draggable
         onDragStart={(e) => dnd.start(e, n)}
@@ -127,45 +155,116 @@ function TreeRow({
         onDrop={(e) => dnd.drop(e, n)}
         onDragEnd={dnd.end}
         data-drop={zone || undefined}
-        className={`group relative flex min-h-8 items-center gap-1 rounded-md py-0.5 pr-1 text-[13px] sm:h-7 sm:min-h-0 sm:py-0 ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'} ${zone === 'inside' ? 'ring-2 ring-inset ring-primary' : ''} ${dnd.dragging === n.id ? 'opacity-50' : ''}`}
-        style={{ paddingLeft: 4 + depth * 14 }}
+        className={`${NAV_ROW_BASE} gap-1 py-0.5 pr-1 sm:py-0 ${active ? NAV_ROW_ACTIVE : NAV_ROW_IDLE} ${zone === 'inside' ? '!border-primary/60 !bg-primary-soft/75 !text-primary-ink ring-1 ring-inset ring-primary/40' : ''} ${dnd.dragging === n.id ? 'scale-[0.98] opacity-40' : ''}`}
+        style={{ paddingLeft: treePadLeft(depth) }}
       >
+        {active && <ActiveBar />}
         {(zone === 'before' || zone === 'after') && (
-          <span aria-hidden className={`pointer-events-none absolute right-0 h-0.5 rounded bg-primary ${zone === 'before' ? '-top-px' : '-bottom-px'}`} style={{ left: 8 + (zone === 'after' && isOpen && children.length ? depth + 1 : depth) * 14 }} />
+          <span
+            aria-hidden
+            className={`pointer-events-none absolute right-1 z-20 h-[2px] rounded-full bg-primary ${zone === 'before' ? '-top-[2px]' : '-bottom-[2px]'}`}
+            style={{ left: 10 + Math.min(dropDepth, MAX_INDENT_DEPTH) * 14 }}
+          >
+            <span className="absolute -left-1 -top-[2px] h-1.5 w-1.5 rounded-full bg-primary" />
+          </span>
         )}
-        <button
-          type="button"
-          aria-label={isOpen ? '收起' : '展开'}
-          onClick={() => toggle(n.id)}
-          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-soft hover:bg-surface-strong hover:text-ink sm:h-5 sm:w-5 ${children.length ? '' : 'invisible'}`}
-        >
-          <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-[var(--duration-fast)] ${isOpen ? 'rotate-90' : ''}`} />
-        </button>
-        <a href={`#notes/${n.id}`} draggable={false} className="flex min-w-0 flex-1 items-center gap-1.5" aria-current={active ? 'page' : undefined}>
-          <NoteIcon n={n} />
-          <span className="truncate">{noteTitle(n)}</span>
+        {children.length ? (
+          <button
+            type="button"
+            aria-label={isOpen ? '收起' : '展开'}
+            aria-expanded={isOpen}
+            onClick={() => toggle(n.id)}
+            className="flex h-5 w-4 shrink-0 items-center justify-center rounded text-muted-soft transition-colors hover:bg-surface-strong hover:text-ink"
+          >
+            <ChevronRight className={`h-3 w-3 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] ${isOpen ? 'rotate-90 text-muted' : ''}`} />
+          </button>
+        ) : (
+          <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center">
+            <span className={`h-[3px] w-[3px] rounded-full transition-colors duration-[var(--duration-fast)] ${active ? 'bg-primary/50' : 'bg-muted-soft/35 group-hover:bg-muted-soft/80'}`} />
+          </span>
+        )}
+        <a href={`#notes/${n.id}`} draggable={false} onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5" aria-current={active ? 'page' : undefined}>
+          <NoteIcon n={n} active={active} />
+          <span className="truncate leading-snug">{noteTitle(n)}</span>
           {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
           {n.ai_exclude && <EyeOff className="h-3 w-3 shrink-0 text-muted-soft" aria-label="对 AI 隐藏" />}
         </a>
+        {children.length > 0 && !isOpen && (
+          <span
+            aria-hidden
+            className={`shrink-0 rounded px-1 py-px font-mono text-[10px] leading-tight tabular-nums sm:group-hover:hidden sm:group-focus-within:hidden ${active ? 'bg-surface text-muted' : 'bg-surface-sunken/90 text-muted-soft'}`}
+          >
+            {children.length}
+          </span>
+        )}
         <button
           type="button"
           aria-label="新建子页面"
           title="新建子页面"
           onClick={() => onAddChild(n.id)}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink sm:hidden sm:h-5 sm:w-5 sm:group-hover:flex"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-strong hover:text-ink sm:hidden sm:group-hover:flex sm:group-focus-within:flex"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
       </div>
-      {isOpen && children.map((c) => <TreeRow key={c.id} n={c} depth={depth + 1} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={onAddChild} dnd={dnd} />)}
-    </>
+      {isOpen && children.length > 0 && (
+        <div className="relative mt-0.5 space-y-0.5">
+          <span aria-hidden className="pointer-events-none absolute bottom-1.5 top-0.5 w-px bg-hairline/90" style={{ left: treeGuideLeft(depth) }} />
+          {children.map((c) => (
+            <TreeRow key={c.id} n={c} depth={depth + 1} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={onAddChild} onNavigate={onNavigate} dnd={dnd} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SidebarSectionHeader({
+  icon: Icon,
+  label,
+  count,
+  open,
+  onToggle,
+  right,
+}: {
+  icon?: typeof Pin
+  label: string
+  count?: number
+  open?: boolean
+  onToggle?: () => void
+  right?: ReactNode
+}) {
+  const title = (
+    <span className="flex min-w-0 items-center gap-1.5">
+      {onToggle && (
+        <ChevronRight className={`h-3 w-3 shrink-0 text-muted-soft transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] ${open ? 'rotate-90' : ''}`} />
+      )}
+      {Icon && <Icon className="h-3 w-3 shrink-0 text-muted-soft" strokeWidth={1.9} />}
+      <span className="ui-eyebrow truncate">{label}</span>
+      {count !== undefined && <span className="font-mono text-[10.5px] font-medium tabular-nums text-muted-soft/80">{count}</span>}
+    </span>
+  )
+  return (
+    <div className="mb-1 flex items-center justify-between gap-1 px-1.5">
+      {onToggle ? (
+        <button type="button" onClick={onToggle} aria-expanded={open} className="group flex min-w-0 flex-1 items-center rounded py-0.5 text-left transition-colors hover:text-ink">
+          {title}
+        </button>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center py-0.5">{title}</div>
+      )}
+      {right && <div className="flex shrink-0 items-center gap-0.5">{right}</div>}
+    </div>
   )
 }
 
 function NotesPanel({ notes, activeId, onCreate, onMoved }: { notes: Note[] | null; activeId: string; onCreate: (parentId?: string) => void; onMoved: () => Promise<void> }) {
-  const { notify } = useShell()
+  const { notify, closeSidebar } = useShell()
   const tagCounts = useTagCounts(notes)
-  const [open, toggle] = useExpanded()
+  const [open, toggle, collapseAll] = useExpanded()
+  const [pinnedOpen, setPinnedOpen] = useState(true)
+  const [tagsOpen, setTagsOpen] = useState(true)
+  const [showAllTags, setShowAllTags] = useState(false)
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<Note[] | null>(null)
   useEffect(() => {
@@ -216,6 +315,8 @@ function NotesPanel({ notes, activeId, onCreate, onMoved }: { notes: Note[] | nu
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, byId])
+
+  const hasExpanded = useMemo(() => [...kids.keys()].some((id) => open[id]), [kids, open])
 
   const [dragging, setDragging] = useState('')
   const [target, setTarget] = useState<TreeDnd['target']>(null)
@@ -275,86 +376,246 @@ function NotesPanel({ notes, activeId, onCreate, onMoved }: { notes: Note[] | nu
   }
 
   const pinned = (notes || []).filter((n) => n.pinned)
-  const words = q.split(/\s+/).filter((w) => !/^tag:./i.test(w)).join(' ')
-  const row = (n: Note) => (
-    <a
-      key={n.id}
-      href={`#notes/${n.id}`}
-      className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] ${n.id === activeId ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
-    >
-      <NoteIcon n={n} />
-      <span className="truncate">{noteTitle(n)}</span>
-      {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
-      {n.ai_exclude && <EyeOff className="h-3 w-3 shrink-0 text-muted-soft" aria-label="对 AI 隐藏" />}
-    </a>
-  )
+  const tagTokens = q
+    .trim()
+    .split(/\s+/)
+    .filter((w) => /^tag:./i.test(w))
+    .map((w) => w.slice(4))
+  const words = q
+    .split(/\s+/)
+    .filter((w) => !/^tag:./i.test(w))
+    .join(' ')
+  const shownTags = showAllTags ? tagCounts : tagCounts.slice(0, 10)
+
+  const pinnedRow = (n: Note) => {
+    const active = n.id === activeId
+    return (
+      <a
+        key={n.id}
+        href={`#notes/${n.id}`}
+        onClick={closeSidebar}
+        aria-current={active ? 'page' : undefined}
+        className={`${NAV_ROW_BASE} gap-1.5 px-2 ${active ? NAV_ROW_ACTIVE : NAV_ROW_IDLE}`}
+      >
+        {active && <ActiveBar />}
+        <NoteIcon n={n} active={active} />
+        <span className="truncate leading-snug">{noteTitle(n)}</span>
+        {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
+        {n.ai_exclude && <EyeOff className="h-3 w-3 shrink-0 text-muted-soft" aria-label="对 AI 隐藏" />}
+      </a>
+    )
+  }
 
   return (
-    <div>
-      <label className="relative mb-2 block px-0.5">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索，tag:标签" className="ui-input ui-input-sm h-8 pl-7 pr-7" aria-label="搜索笔记" />
+    <div className="space-y-3">
+      {/* Search box */}
+      <label className="group relative block">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft transition-colors duration-[var(--duration-fast)] group-focus-within:text-primary" />
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="搜索笔记，tag:标签"
+          className="h-8 w-full rounded-lg border border-hairline bg-canvas/90 pl-8 pr-7 text-[12.5px] text-ink shadow-[var(--shadow-xs)] placeholder:text-muted-soft transition-[border-color,box-shadow,background-color] duration-[var(--duration-fast)] hover:border-hairline-strong hover:bg-canvas focus:border-primary focus:bg-canvas focus:shadow-[var(--focus-ring)] focus:outline-none"
+          aria-label="搜索笔记"
+        />
         {q && (
-          <button type="button" aria-label="清除搜索" onClick={() => setQ('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-soft hover:text-ink">
-            <X className="h-3.5 w-3.5" />
+          <button
+            type="button"
+            aria-label="清除搜索"
+            onClick={() => setQ('')}
+            className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-muted-soft transition-colors hover:bg-surface-strong hover:text-ink"
+          >
+            <X className="h-3 w-3" />
           </button>
         )}
       </label>
+
       {hits ? (
-        <>
-          <div className="ui-eyebrow px-2 pb-1 pt-2">搜索结果 · {hits.length}</div>
-          {hits.length === 0 ? <div className="px-2 text-[12px] text-muted-soft">没有匹配的笔记</div> : hits.map((n) => (
-            <a
-              key={n.id}
-              href={`#notes/${n.id}`}
-              className={`block rounded-md px-2 py-1.5 text-[13px] ${n.id === activeId ? 'bg-surface-strong text-ink' : 'text-body hover:bg-surface-strong/60'}`}
-            >
-              <span className="flex items-center gap-1.5">
-                <NoteIcon n={n} />
-                <span className="truncate">
-                  <Highlight text={noteTitle(n)} q={words} />
-                </span>
-                {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
-              </span>
-              {!n.locked && n.excerpt && (
-                <span className="mt-0.5 line-clamp-2 block pl-[22px] text-[11.5px] leading-snug text-muted">
-                  <Highlight text={n.excerpt} q={words} />
-                </span>
-              )}
-            </a>
-          ))}
-        </>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 px-1.5">
+            <span className="ui-eyebrow">搜索结果</span>
+            <span className="rounded-full bg-surface-sunken px-1.5 py-px font-mono text-[10.5px] tabular-nums text-muted">{hits.length}</span>
+          </div>
+          {tagTokens.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 px-1">
+              {tagTokens.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setQ((prev) => prev.replace(new RegExp(`(^|\\s)tag:${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`, 'gi'), ' ').trim())}
+                  className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary-soft px-1.5 py-0.5 text-[11px] font-medium text-primary-ink hover:border-primary/50"
+                  title="移除标签筛选"
+                >
+                  <span>#{t}</span>
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              ))}
+            </div>
+          )}
+          {hits.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-hairline px-3 py-5 text-center">
+              <Search className="mx-auto mb-1.5 h-4 w-4 text-muted-soft" strokeWidth={1.7} />
+              <div className="text-[12px] text-muted">没有匹配的笔记</div>
+              <button type="button" onClick={() => setQ('')} className="mt-2 text-[11.5px] font-medium text-primary hover:underline">
+                清除搜索
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {hits.map((n) => {
+                const active = n.id === activeId
+                const parent = n.parent_id ? byId.get(n.parent_id) : undefined
+                return (
+                  <a
+                    key={n.id}
+                    href={`#notes/${n.id}`}
+                    onClick={closeSidebar}
+                    aria-current={active ? 'page' : undefined}
+                    className={`group relative block rounded-lg border px-2.5 py-1.5 text-[13px] transition-[color,background-color,border-color,box-shadow] duration-[var(--duration-fast)] ${active ? NAV_ROW_ACTIVE : NAV_ROW_IDLE}`}
+                  >
+                    {active && <ActiveBar />}
+                    <span className="flex items-center gap-1.5">
+                      <NoteIcon n={n} active={active} />
+                      <span className="min-w-0 flex-1 truncate leading-snug">
+                        <Highlight text={noteTitle(n)} q={words} />
+                      </span>
+                      {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
+                    </span>
+                    {!n.locked && n.excerpt && (
+                      <span className="mt-0.5 line-clamp-2 block pl-[22px] text-[11.5px] leading-snug text-muted">
+                        <Highlight text={n.excerpt} q={words} />
+                      </span>
+                    )}
+                    <span className="mt-1 flex items-center gap-1.5 pl-[22px] text-[10.5px] text-muted-soft">
+                      {parent && <span className="truncate">{noteTitle(parent)}</span>}
+                      {parent && <span aria-hidden>·</span>}
+                      <span className="shrink-0">{fmtAgo(n.updated_at)}</span>
+                    </span>
+                  </a>
+                )
+              })}
+            </div>
+          )}
+        </div>
       ) : notes === null ? (
-        <div className="space-y-2 px-2 pt-2">
-          <div className="ui-skeleton h-4 w-3/4" />
-          <div className="ui-skeleton h-4 w-1/2" />
+        <div className="space-y-2 px-1.5 pt-1">
+          <div className="flex items-center gap-2">
+            <div className="ui-skeleton h-4 w-4 rounded" />
+            <div className="ui-skeleton h-3.5 w-2/3" />
+          </div>
+          <div className="flex items-center gap-2 pl-4">
+            <div className="ui-skeleton h-3.5 w-3.5 rounded" />
+            <div className="ui-skeleton h-3.5 w-1/2" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="ui-skeleton h-4 w-4 rounded" />
+            <div className="ui-skeleton h-3.5 w-3/4" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="ui-skeleton h-4 w-4 rounded" />
+            <div className="ui-skeleton h-3.5 w-1/2" />
+          </div>
         </div>
       ) : (
         <>
+          {/* Overview entry */}
+          <a
+            href="#notes/"
+            onClick={closeSidebar}
+            aria-current={!activeId ? 'page' : undefined}
+            className={`${NAV_ROW_BASE} gap-2 px-2 ${!activeId ? NAV_ROW_ACTIVE : NAV_ROW_IDLE}`}
+          >
+            {!activeId && <ActiveBar />}
+            <LayoutGrid className={`h-3.5 w-3.5 shrink-0 ${!activeId ? 'text-primary' : 'text-muted group-hover:text-body'}`} strokeWidth={!activeId ? 2.1 : 1.8} />
+            <span className="truncate">全部笔记</span>
+            <span className={`ml-auto shrink-0 font-mono text-[11px] tabular-nums ${!activeId ? 'text-muted' : 'text-muted-soft'}`}>{notes.length}</span>
+          </a>
+
+          {/* Pinned notes */}
           {pinned.length > 0 && (
-            <>
-              <div className="ui-eyebrow px-2 pb-1 pt-2">置顶</div>
-              {pinned.map(row)}
-            </>
+            <section className="border-t border-hairline-soft pt-3">
+              <SidebarSectionHeader icon={Pin} label="置顶" count={pinned.length} open={pinnedOpen} onToggle={() => setPinnedOpen((v) => !v)} />
+              {pinnedOpen && <div className="space-y-0.5">{pinned.map(pinnedRow)}</div>}
+            </section>
           )}
-          <div className="flex items-center justify-between px-2 pb-1 pt-4">
-            <span className="ui-eyebrow">全部页面</span>
-            <button type="button" aria-label="新建页面" title="新建页面" onClick={() => onCreate()} className="rounded p-0.5 text-muted hover:bg-surface-strong hover:text-ink">
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          {roots.length === 0 ? (
-            <div className="px-2 text-[12px] text-muted-soft">还没有页面</div>
-          ) : (
-            roots.map((n) => <TreeRow key={n.id} n={n} depth={0} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={(id) => onCreate(id)} dnd={dnd} />)
-          )}
-          {tagCounts.length > 0 && (
-            <>
-              <div className="ui-eyebrow px-2 pb-1.5 pt-4">标签</div>
-              <div className="px-2">
-                <TagFilter counts={tagCounts} value="" onChange={(t) => setQ(`tag:${t}`)} />
+
+          {/* Page hierarchy tree */}
+          <section className="border-t border-hairline-soft pt-3">
+            <SidebarSectionHeader
+              label="页面"
+              count={roots.length > 0 ? notes.length : undefined}
+              right={
+                <>
+                  {hasExpanded && (
+                    <button
+                      type="button"
+                      aria-label="全部折叠"
+                      title="全部折叠"
+                      onClick={collapseAll}
+                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted-soft transition-colors hover:bg-surface-strong hover:text-ink"
+                    >
+                      <ChevronsDownUp className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="新建页面"
+                    title="新建页面"
+                    onClick={() => onCreate()}
+                    className="flex h-5 w-5 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-strong hover:text-ink"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              }
+            />
+            {roots.length === 0 ? (
+              <div className="mt-1 rounded-lg border border-dashed border-hairline px-3 py-4 text-center">
+                <NotebookPen className="mx-auto mb-1.5 h-4 w-4 text-muted-soft" strokeWidth={1.7} />
+                <div className="text-[12px] text-muted-soft">还没有页面</div>
+                <button type="button" onClick={() => onCreate()} className="mt-1.5 text-[11.5px] font-medium text-primary hover:underline">
+                  新建第一个页面
+                </button>
               </div>
-            </>
+            ) : (
+              <div className="space-y-0.5">
+                {roots.map((n) => (
+                  <TreeRow key={n.id} n={n} depth={0} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={(id) => onCreate(id)} onNavigate={closeSidebar} dnd={dnd} />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Compact sidebar tags */}
+          {tagCounts.length > 0 && (
+            <section className="border-t border-hairline-soft pt-3">
+              <SidebarSectionHeader icon={Hash} label="标签" count={tagCounts.length} open={tagsOpen} onToggle={() => setTagsOpen((v) => !v)} />
+              {tagsOpen && (
+                <div className="flex flex-wrap gap-1.5 px-1 pt-0.5" role="group" aria-label="按标签筛选">
+                  {shownTags.map((c) => (
+                    <button
+                      key={c.tag}
+                      type="button"
+                      onClick={() => setQ(`tag:${c.tag}`)}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline/90 bg-canvas/75 px-1.5 py-0.5 text-[11.5px] text-body shadow-[0_1px_1px_rgb(15_23_42/0.02)] transition-[color,background-color,border-color,box-shadow,transform] duration-[var(--duration-fast)] hover:border-hairline-strong hover:bg-canvas hover:text-ink hover:shadow-[var(--shadow-xs)] active:scale-[0.97]"
+                    >
+                      <span className="text-muted-soft">#</span>
+                      <span className="max-w-[116px] truncate">{c.tag}</span>
+                      <span className="font-mono text-[10px] tabular-nums text-muted-soft">{c.count}</span>
+                    </button>
+                  ))}
+                  {tagCounts.length > 10 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTags((v) => !v)}
+                      className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-strong/60 hover:text-ink"
+                    >
+                      {showAllTags ? '收起' : `+${tagCounts.length - 10} 更多`}
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
           )}
         </>
       )}
@@ -788,25 +1049,48 @@ export function NotesModule({ active }: { active: boolean }) {
             <button type="button" onClick={() => void create()} className="ui-btn ui-btn-primary min-w-0 flex-1">
               <Plus className="h-3.5 w-3.5" /> 新建页面
             </button>
-            <button type="button" onClick={() => void openToday()} className="ui-btn shrink-0" title="打开今天的每日笔记（浏览器扩展的闪记也追加到这里）">
-              <CalendarDays className="h-3.5 w-3.5" /> 今日
+            <button type="button" onClick={() => void openToday()} className="ui-btn shrink-0 px-2.5" title="打开今天的每日笔记（浏览器扩展的闪记也追加到这里）">
+              <CalendarDays className="h-3.5 w-3.5 text-muted" /> 今日
             </button>
           </div>
         }
         nav={<NotesPanel notes={notes} activeId={activeId} onCreate={(p) => void create(p)} onMoved={load} />}
         footer={
-          <div className="flex items-center justify-between gap-2">
+          <div className="-mx-1.5 flex items-center justify-between gap-1">
             <button
               type="button"
               onClick={() => setTrashOpen(true)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink"
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
               title="笔记回收站（保留 30 天）"
             >
-              <Trash2 className="h-3.5 w-3.5" /> 回收站{trashCount > 0 ? ` (${trashCount})` : ''}
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>回收站</span>
+              {trashCount > 0 && (
+                <span className="rounded-full bg-surface-strong px-1.5 py-px font-mono text-[10.5px] leading-tight tabular-nums text-body">{trashCount}</span>
+              )}
             </button>
-            <button type="button" onClick={openSettings} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="主题与图床设置">
-              <Palette className="h-3.5 w-3.5" /> 设置
-            </button>
+            <div className="flex items-center gap-0.5">
+              {!!notes?.length && (
+                <button
+                  type="button"
+                  onClick={() => setGraphOpen(true)}
+                  aria-label="关系图谱"
+                  title="查看笔记之间的链接关系图谱"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
+                >
+                  <Waypoints className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openSettings}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
+                title="主题与图床设置"
+              >
+                <Palette className="h-3.5 w-3.5 shrink-0" />
+                <span>设置</span>
+              </button>
+            </div>
           </div>
         }
       >

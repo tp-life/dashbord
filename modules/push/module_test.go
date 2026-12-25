@@ -112,6 +112,10 @@ func TestReminderPushedAndGoneDropped(t *testing.T) {
 	if err != nil || hits.Load() != 1 || !strings.Contains(msg, "1 台") {
 		t.Fatalf("reminder: %q %v hits=%d", msg, err, hits.Load())
 	}
+	mmsg, err := m.OnMarketAlert(context.Background(), events.Event{Type: EventTypeMarketAlert, Summary: "行情提醒：BTC 突破 100000", Detail: "突破前高", Link: &events.Link{Module: "market", Ref: "bn:spot:BTCUSDT"}})
+	if err != nil || hits.Load() != 2 || !strings.Contains(mmsg, "1 台") {
+		t.Fatalf("market alert push: %q %v hits=%d", mmsg, err, hits.Load())
+	}
 	subs, _ := st.ListPushSubscriptions()
 	if len(subs) != 1 || subs[0].LastOKAt == nil {
 		t.Fatalf("subs = %+v", subs)

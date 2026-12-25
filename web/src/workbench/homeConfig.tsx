@@ -1,11 +1,15 @@
 import { useMemo } from 'react'
 import { Rocket } from 'lucide-react'
 import { configureShellHome, type ActivityItem } from '@workbench/shell'
-import { CriticalWarningsBanner } from '@workbench-modules/warnings/WarningsUI'
+import { lazyComponent } from '@workbench/ui'
 import { canSnooze, SnoozeButtons } from '@workbench-modules/schedule/snooze'
 import { allStepsDone, GETTING_STARTED_BLOCK, GettingStartedWidget, useOnboarding } from './GettingStarted'
-import { WIDGET_MODULES } from './HomeWidgets'
 import './homeRegistry'
+
+const CriticalWarningsBanner = lazyComponent(() => import('@workbench-modules/warnings/WarningsUI').then((m) => m.CriticalWarningsBanner))
+
+/** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
+const WIDGET_MODULES = ['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp']
 
 /*
  * The flagship's pieces of the kernel home page and notification center (docs/plans/shell-convergence.md
@@ -33,7 +37,7 @@ function useGettingStarted(active: boolean) {
 }
 
 configureShellHome({
-  widgetModules: [...WIDGET_MODULES],
+  widgetModules: WIDGET_MODULES,
   iconTints: {
     projects: 'bg-primary-soft text-primary border-tone-info-line/70',
     deploy: 'bg-violet-500/10 text-violet-400 border-violet-500/20',

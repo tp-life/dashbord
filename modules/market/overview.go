@@ -63,10 +63,61 @@ type CryptoOverview struct {
 	Gainers      []Quote       `json:"gainers"`
 	Losers       []Quote       `json:"losers"`
 	Active       []Quote       `json:"active"` // by 24 h quote volume
+	Source       string        `json:"source,omitempty"`
 	Errors       []string      `json:"errors,omitempty"`
 }
 
-// GET /market/overview?board=cn|crypto
+// EquitySector groups a curated HK/US sector tile with its member quotes.
+type EquitySector struct {
+	Code      string   `json:"code"`
+	Name      string   `json:"name"`
+	ChangePct float64  `json:"change_pct"`
+	Leader    string   `json:"leader,omitempty"`
+	LeaderPct float64  `json:"leader_pct,omitempty"`
+	Members   []Member `json:"members,omitempty"`
+}
+
+// EquityOverview is the HK / US side of 市场概览, built from a single batch quote of major indices
+// and core liquid stocks grouped by sector.
+type EquityOverview struct {
+	Board   string         `json:"board"`
+	Status  string         `json:"status"`
+	Indices []Quote        `json:"indices"`
+	Breadth *Breadth       `json:"breadth,omitempty"`
+	Sectors []EquitySector `json:"sectors"`
+	Gainers []Member       `json:"gainers"`
+	Losers  []Member       `json:"losers"`
+	Active  []Member       `json:"active"`
+	Sources []string       `json:"sources,omitempty"`
+	Errors  []string       `json:"errors,omitempty"`
+}
+
+type sectorSpec struct {
+	Code string
+	Name string
+	Refs []string
+}
+
+var (
+	hkOverviewSectors = []sectorSpec{
+		{Code: "hk_tech", Name: "互联网科技", Refs: []string{"hk:00700", "hk:09988", "hk:03690", "hk:01810", "hk:09888", "hk:09618", "hk:09999", "hk:01024", "hk:00981", "hk:00992"}},
+		{Code: "hk_ev", Name: "新能源与汽车", Refs: []string{"hk:01211", "hk:02015", "hk:09868", "hk:09866", "hk:00175", "hk:09863"}},
+		{Code: "hk_fin", Name: "金融与地产", Refs: []string{"hk:00005", "hk:01299", "hk:00388", "hk:02318", "hk:00939", "hk:01398", "hk:03968", "hk:00016"}},
+		{Code: "hk_cons", Name: "消费与文旅", Refs: []string{"hk:09961", "hk:09633", "hk:02020", "hk:09992", "hk:01876", "hk:02331", "hk:06862"}},
+		{Code: "hk_energy", Name: "能源与电信", Refs: []string{"hk:00883", "hk:00941", "hk:00857", "hk:01088", "hk:00386", "hk:02899"}},
+		{Code: "hk_med", Name: "医药生物", Refs: []string{"hk:02269", "hk:06160", "hk:01801", "hk:01093", "hk:01177"}},
+	}
+	usOverviewSectors = []sectorSpec{
+		{Code: "us_mag7", Name: "科技巨头", Refs: []string{"us:AAPL", "us:MSFT", "us:NVDA", "us:GOOG", "us:AMZN", "us:META", "us:TSLA"}},
+		{Code: "us_semi", Name: "半导体与 AI", Refs: []string{"us:AVGO", "us:AMD", "us:TSM", "us:ASML", "us:MU", "us:QCOM", "us:ORCL", "us:PLTR"}},
+		{Code: "us_cn", Name: "热门中概", Refs: []string{"us:BABA", "us:PDD", "us:JD", "us:BIDU", "us:NTES", "us:TCOM", "us:NIO", "us:LI", "us:XPEV", "us:FUTU"}},
+		{Code: "us_fin", Name: "金融与支付", Refs: []string{"us:BRK.B", "us:JPM", "us:V", "us:MA", "us:GS", "us:COIN"}},
+		{Code: "us_cons", Name: "消费与医疗", Refs: []string{"us:LLY", "us:UNH", "us:WMT", "us:COST", "us:NFLX", "us:NKE", "us:KO"}},
+		{Code: "us_etf", Name: "核心 ETF", Refs: []string{"us:SPY", "us:QQQ", "us:IWM", "us:TLT", "us:GLD", "us:SOXX", "us:KWEB"}},
+	}
+)
+
+// GET /market/overview?board=cn|hk|us|crypto
 func (m *Module) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var (
 		v   any
@@ -74,7 +125,7 @@ func (m *Module) handleOverview(w http.ResponseWriter, r *http.Request) {
 	)
 	fresh := r.URL.Query().Get("fresh") == "1"
 	// A result with failed parts is retried after 15 s instead of living out its TTL.
-	for _, k := range []string{"overview:cn", "overview:crypto"} {
+	for _, k := range []string{"overview:cn", "overview:hk", "overview:us", "overview:crypto"} {
 		if v, at := m.cache.peek(k); v != nil && elapsedSince(at, time.Now()) > 15*time.Second && overviewHasErrors(v) {
 			m.cache.drop(k)
 		}
@@ -85,6 +136,34 @@ func (m *Module) handleOverview(w http.ResponseWriter, r *http.Request) {
 			m.cache.drop("overview:crypto")
 		}
 		v, err = m.cached(r.Context(), "overview:crypto", time.Minute, func(ctx context.Context) (any, error) { return m.cryptoOverview(ctx), nil })
+	case "hk":
+		if fresh {
+			m.cn.resetPrimaryBreakers()
+			m.cache.drop("overview:hk")
+			m.cache.dropPrefix("q:hk:")
+		}
+		status := m.hkStatus(r.Context())
+		ttl := 30 * time.Second
+		if !sessionLive(status) {
+			ttl = 5 * time.Minute
+		}
+		v, err = m.cachedTag(r.Context(), "overview:hk", sessionTag(time.Now(), exHK, status), ttl, func(ctx context.Context) (any, error) {
+			return m.equityOverview(ctx, MarketBoardHK, hkIndexStrip, hkOverviewSectors, status), nil
+		})
+	case "us":
+		if fresh {
+			m.cn.resetPrimaryBreakers()
+			m.cache.drop("overview:us")
+			m.cache.dropPrefix("q:us:")
+		}
+		status := m.usStatus(r.Context())
+		ttl := 30 * time.Second
+		if !sessionExtended(exUS, status) {
+			ttl = 5 * time.Minute
+		}
+		v, err = m.cachedTag(r.Context(), "overview:us", sessionTag(time.Now(), exUS, status), ttl, func(ctx context.Context) (any, error) {
+			return m.equityOverview(ctx, MarketBoardUS, usIndexStrip, usOverviewSectors, status), nil
+		})
 	default:
 		if fresh {
 			m.cn.resetPrimaryBreakers()
@@ -104,6 +183,74 @@ func (m *Module) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, v)
+}
+
+func (m *Module) equityOverview(ctx context.Context, board string, indexRefs []string, specs []sectorSpec, status string) EquityOverview {
+	out := EquityOverview{Board: board, Status: status, Sources: []string{"tencent"}}
+	var allRefs []string
+	allRefs = append(allRefs, indexRefs...)
+	for _, s := range specs {
+		allRefs = append(allRefs, s.Refs...)
+	}
+	qs, errs := m.quotes(ctx, parseRefs(allRefs))
+	if len(errs) > 0 {
+		out.Errors = errs
+	}
+	for _, ref := range indexRefs {
+		if q, ok := qs[ref]; ok {
+			out.Indices = append(out.Indices, q)
+		}
+	}
+	breadth := &Breadth{Buckets: map[int]int{}}
+	seen := map[string]bool{}
+	var pool []Member
+	for _, sp := range specs {
+		sec := EquitySector{Code: sp.Code, Name: sp.Name}
+		var sumPct float64
+		var count int
+		for _, ref := range sp.Refs {
+			q, ok := qs[ref]
+			if !ok || q.Price <= 0 {
+				continue
+			}
+			mem := Member{Ref: q.Ref, Name: q.Name, Code: q.Code, Price: q.Price, ChangePct: q.ChangePct, Amount: q.Amount}
+			sec.Members = append(sec.Members, mem)
+			sumPct += q.ChangePct
+			count++
+			if !seen[q.Ref] {
+				seen[q.Ref] = true
+				pool = append(pool, mem)
+				switch {
+				case q.ChangePct > 0:
+					breadth.Up++
+				case q.ChangePct < 0:
+					breadth.Down++
+				default:
+					breadth.Flat++
+				}
+			}
+		}
+		sort.Slice(sec.Members, func(i, j int) bool { return sec.Members[i].ChangePct > sec.Members[j].ChangePct })
+		if count > 0 {
+			sec.ChangePct = sumPct / float64(count)
+			sec.Leader = sec.Members[0].Name
+			sec.LeaderPct = sec.Members[0].ChangePct
+			out.Sectors = append(out.Sectors, sec)
+		}
+	}
+	sort.Slice(out.Sectors, func(i, j int) bool { return out.Sectors[i].ChangePct > out.Sectors[j].ChangePct })
+	if len(pool) > 0 {
+		out.Breadth = breadth
+		pick := func(less func(a, b Member) bool) []Member {
+			s := append([]Member(nil), pool...)
+			sort.Slice(s, func(i, j int) bool { return less(s[i], s[j]) })
+			return s[:min(10, len(s))]
+		}
+		out.Gainers = pick(func(a, b Member) bool { return a.ChangePct > b.ChangePct })
+		out.Losers = pick(func(a, b Member) bool { return a.ChangePct < b.ChangePct })
+		out.Active = pick(func(a, b Member) bool { return a.Amount > b.Amount })
+	}
+	return out
 }
 
 func (m *Module) cnOverview(ctx context.Context) CNOverview {
@@ -366,26 +513,54 @@ func (m *Module) cryptoOverview(ctx context.Context) CryptoOverview {
 	}()
 	go func() {
 		defer wg.Done()
-		var all []binanceTicker
-		if err := m.net.getJSON(ctx, binanceSpotURL+"/api/v3/ticker/24hr?type=MINI", &all); err != nil {
-			fail(errors.New("币安行情: " + err.Error()))
-			return
-		}
 		var list []Quote
-		for _, t := range all {
-			base, quote := splitBinance(t.Symbol)
-			if quote != "USDT" || stableBases[base] || strings.HasSuffix(base, "UP") || strings.HasSuffix(base, "DOWN") {
-				continue
+		var all []binanceTicker
+		if err := m.net.getJSON(ctx, binanceSpotURL+"/api/v3/ticker/24hr?type=MINI", &all); err == nil {
+			out.Source = "binance"
+			for _, t := range all {
+				base, quote := splitBinance(t.Symbol)
+				if quote != "USDT" || stableBases[base] || strings.HasSuffix(base, "UP") || strings.HasSuffix(base, "DOWN") {
+					continue
+				}
+				q := t.quote(kindSpot)
+				if q.Amount < 2e6 || q.Price == 0 {
+					continue
+				}
+				if q.Open > 0 {
+					q.Change = q.Price - q.Open
+					q.ChangePct = q.Change / q.Open * 100
+				}
+				list = append(list, q)
 			}
-			q := t.quote(kindSpot)
-			if q.Amount < 2e6 || q.Price == 0 {
-				continue
+		} else {
+			// Fallback to OKX spot tickers when Binance is unreachable.
+			okxRows, oerr := okxGet[okxTicker](ctx, m, "/api/v5/market/tickers?instType=SPOT")
+			if oerr != nil {
+				fail(errors.New("币安行情: " + err.Error()))
+				return
 			}
-			if q.Open > 0 {
-				q.Change = q.Price - q.Open
-				q.ChangePct = q.Change / q.Open * 100
+			out.Source = "okx"
+			for _, t := range okxRows {
+				base, quote := splitOKX(t.InstID)
+				if quote != "USDT" || stableBases[base] {
+					continue
+				}
+				last, open := pf(t.Last), pf(t.Open24h)
+				amt := pf(t.VolCcy24h)
+				if amt < 2e6 || last == 0 {
+					continue
+				}
+				q := Quote{
+					Ref: exOKX + ":" + kindSpot + ":" + t.InstID, Exchange: exOKX, Kind: kindSpot,
+					Name: base, Code: t.InstID, Quote: quote, Price: last, Open: open, PrevClose: open,
+					High: pf(t.High24h), Low: pf(t.Low24h), Volume: pf(t.Vol24h), Amount: amt, Source: "okx",
+				}
+				if open > 0 {
+					q.Change = last - open
+					q.ChangePct = q.Change / open * 100
+				}
+				list = append(list, q)
 			}
-			list = append(list, q)
 		}
 		pick := func(less func(a, b Quote) bool) []Quote {
 			s := append([]Quote(nil), list...)
@@ -419,6 +594,8 @@ func fearGreedLabel(class string) string {
 func overviewHasErrors(v any) bool {
 	switch o := v.(type) {
 	case CNOverview:
+		return len(o.Errors) > 0
+	case EquityOverview:
 		return len(o.Errors) > 0
 	case CryptoOverview:
 		return len(o.Errors) > 0

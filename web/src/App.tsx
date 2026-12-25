@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
+import { lazyComponent, LazyMount } from '@workbench/ui'
 import {
   AudioFloatingDock,
   configureMediaDocks,
@@ -9,11 +10,7 @@ import {
   useFeatures,
   notifyModuleMounted,
 } from '@workbench/shell'
-import { TrackCollectButton } from '@workbench-modules/collect/Button'
 import { isDesktop } from './shell/desktop'
-import { ListenDock } from './components/ListenDock'
-import { LaterDrawer } from './components/LaterDrawer'
-import { PanelOpenWarningsModal } from '@workbench-modules/warnings/WarningsUI'
 import { setupNotes } from '@workbench-modules/notes/setup'
 import { setupRSS } from '@workbench-modules/rss/setup'
 import { setupCollect } from '@workbench-modules/collect/setup'
@@ -110,6 +107,28 @@ const MarketDetailHost = lazy(() =>
   })),
 )
 const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal as ComponentType<ConnectorsCenterProps> })))
+const TrackCollectButton = lazyComponent(() => import('@workbench-modules/collect/Button').then((m) => m.TrackCollectButton))
+const PanelOpenWarningsModal = lazyComponent(() => import('@workbench-modules/warnings/WarningsUI').then((m) => m.PanelOpenWarningsModal))
+const LaterDrawerLazy = lazy(() => import('./components/LaterDrawer').then((m) => ({ default: m.LaterDrawer })))
+const ListenDockLazy = lazy(() => import('./components/ListenDock').then((m) => ({ default: m.ListenDock })))
+
+function LaterDrawerHost() {
+  const { open } = useViewLater()
+  return (
+    <LazyMount when={open}>
+      <LaterDrawerLazy />
+    </LazyMount>
+  )
+}
+
+function ListenDockHost() {
+  const { enabled } = useFeatures()
+  return enabled('rss') ? (
+    <Suspense fallback={null}>
+      <ListenDockLazy />
+    </Suspense>
+  ) : null
+}
 
 /** Tauri desktop shell glue (tray / shortcut → ⌘K, notification clicks, backend takeover); nothing in a browser. */
 function DesktopHost() {
@@ -159,8 +178,8 @@ export const flagshipApp = createWorkbenchHost({
   moduleFeature: { books: 'rss' },
   extensions: true,
   providers: [ViewLaterProvider, WorkbenchScheduleHost],
-  overlays: [DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawer, MarketDetail],
-  cornerDock: [TerminalHost, AudioFloatingDock, ListenDock],
+  overlays: [DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawerHost, MarketDetail],
+  cornerDock: [TerminalHost, AudioFloatingDock, ListenDockHost],
   floating: [VideoFloatingDock],
   settings: flagshipSettings,
   ConnectorsCenter: ConnectorsModal,

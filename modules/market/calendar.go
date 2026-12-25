@@ -4,10 +4,11 @@ import "time"
 
 // A 股 session states.
 const (
-	statusPre     = "pre"     // 盘前（9:15 前）
+	statusPre     = "pre"     // 盘前（A 股 9:15 前 / 港股 9:00 前 / 美股 4:00–9:30 ET）
 	statusAuction = "auction" // 集合竞价（9:15–9:30）
 	statusOpen    = "open"    // 交易中
 	statusLunch   = "lunch"   // 午间休市
+	statusPost    = "post"    // 盘后（美股 16:00–20:00 ET）
 	statusClosed  = "closed"  // 已收盘
 	statusHoliday = "holiday" // 休市（周末 / 节假日）
 )
@@ -85,8 +86,8 @@ func hkSessionStatus(now, lastQuote time.Time) string {
 	return statusClosed
 }
 
-// usSessionStatus is the regular US equity session (America/New_York, handles DST):
-// 04:00–09:30 pre-market, 09:30–16:00 regular trading.
+// usSessionStatus is the US equity session (America/New_York, handles DST):
+// 04:00–09:30 pre-market, 09:30–16:00 regular trading, 16:00–20:00 after-hours.
 func usSessionStatus(now, lastQuote time.Time) string {
 	t := now.In(newYork)
 	if wd := t.Weekday(); wd == time.Saturday || wd == time.Sunday {
@@ -100,16 +101,28 @@ func usSessionStatus(now, lastQuote time.Time) string {
 		}
 	}
 	switch {
+	case mins < 4*60:
+		return statusClosed
 	case mins < 9*60+30:
 		return statusPre
 	case mins < 16*60:
 		return statusOpen
+	case mins < 20*60:
+		return statusPost
 	}
 	return statusClosed
 }
 
 // sessionLive reports whether prices move in this state (fast refresh).
 func sessionLive(s string) bool { return s == statusOpen || s == statusAuction }
+
+// sessionExtended reports whether quotes / alerts should be treated as active (includes US pre/post).
+func sessionExtended(exchange, s string) bool {
+	if sessionLive(s) {
+		return true
+	}
+	return exchange == exUS && (s == statusPre || s == statusPost)
+}
 
 func exchangeLocation(exchange string) *time.Location {
 	if exchange == exUS {

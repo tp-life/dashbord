@@ -24,6 +24,10 @@ type Quote struct {
 	// 股票 (A 股 / 港股 / 美股)
 	Turnover  float64 `json:"turnover,omitempty"`   // 换手率 %
 	PE        float64 `json:"pe,omitempty"`         // 市盈率 (TTM)
+	PB        float64 `json:"pb,omitempty"`         // 市净率
+	DivYield  float64 `json:"div_yield,omitempty"`  // 股息率 %
+	High52W   float64 `json:"high_52w,omitempty"`   // 52 周最高
+	Low52W    float64 `json:"low_52w,omitempty"`    // 52 周最低
 	MarketCap float64 `json:"market_cap,omitempty"` // 总市值 (本币)
 	LimitUp   float64 `json:"limit_up,omitempty"`
 	LimitDown float64 `json:"limit_down,omitempty"`
@@ -59,15 +63,16 @@ type Point struct {
 	Volume float64 `json:"v"`
 }
 
-// Intraday is the 分时 series of one instrument.
+// Intraday is the 分时 series of one instrument (single trading day or 5-day).
 type Intraday struct {
 	Ref       string  `json:"ref"`
 	PrevClose float64 `json:"prev_close"`
 	// Session bounds (unix ms) so the chart can show the whole trading day before it ends.
-	Start  int64   `json:"start"`
-	End    int64   `json:"end"`
-	Points []Point `json:"points"`
-	Source string  `json:"source"`
+	Start  int64    `json:"start"`
+	End    int64    `json:"end"`
+	Days   []string `json:"days,omitempty"` // trading dates present (5-day intraday)
+	Points []Point  `json:"points"`
+	Source string   `json:"source"`
 }
 
 // SearchItem is one search hit.

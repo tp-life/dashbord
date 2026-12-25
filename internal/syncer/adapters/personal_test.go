@@ -358,8 +358,23 @@ func TestMarketSyncAndZeroPingPong(t *testing.T) {
 	if err := devA.st.MarketStore().LinkMarketNote("cn:sh600519", "note-uuid-1"); err != nil {
 		t.Fatal(err)
 	}
-	al, err := devA.st.MarketStore().SaveMarketAlert(modmarket.MarketAlert{Ref: "bn:spot:BTCUSDT", Name: "BTC", Kind: modmarket.AlertPriceAbove, Value: 120000, Note: "突破提醒", Enabled: true})
+	al, err := devA.st.MarketStore().SaveMarketAlert(modmarket.MarketAlert{
+		Ref: "bn:spot:BTCUSDT", Name: "BTC", Kind: modmarket.AlertPctUp, Value: 5, CooldownMin: 60, Note: "突破提醒", Enabled: true,
+	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Configure Ticker.Groups referencing "核心", then rename the group -> both watchlist and Ticker.Groups must sync.
+	_ = devA.st.MarketStore().SaveMarketSettings(modmarket.MarketSettings{
+		UpColor: "red",
+		Ticker:  modmarket.TickerSettings{Boards: "both", Speed: "normal", Groups: []string{"核心"}},
+	})
+	if err := devA.st.MarketStore().RenameMarketWatchGroup(modmarket.MarketBoardCN, "核心", "白酒"); err != nil {
+		t.Fatal(err)
+	}
+	// Add a 2nd CN watch and reorder only the first ref -> shifted tail row must also sync cleanly.
+	_, _ = devA.st.MarketStore().AddMarketWatch(modmarket.MarketWatch{Ref: "cn:sz300750", Board: modmarket.MarketBoardCN, Name: "宁德时代"})
+	if err := devA.st.MarketStore().ReorderMarketWatch(modmarket.MarketBoardCN, []string{"cn:sz300750"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -370,12 +385,16 @@ func TestMarketSyncAndZeroPingPong(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	listB, _ := devB.st.MarketStore().ListMarketWatch("")
-	if len(listB) != 2 {
-		t.Fatalf("expected 2 watchlist items on B, got %+v", listB)
+	listB, _ := devB.st.MarketStore().ListMarketWatch(modmarket.MarketBoardCN)
+	if len(listB) != 2 || listB[0].Ref != "cn:sz300750" || listB[1].Ref != "cn:sh600519" || listB[1].Group != "白酒" {
+		t.Fatalf("expected synced CN order & renamed group on B, got %+v", listB)
+	}
+	cfgB, _ := devB.st.MarketStore().GetMarketSettings()
+	if len(cfgB.Ticker.Groups) != 1 || cfgB.Ticker.Groups[0] != "白酒" {
+		t.Fatalf("expected Ticker.Groups renamed to 白酒 on B, got %+v", cfgB.Ticker.Groups)
 	}
 	alB, err := devB.st.MarketStore().GetMarketAlert(al.ID)
-	if err != nil || alB.Value != 120000 || alB.Note != "突破提醒" {
+	if err != nil || alB.Kind != modmarket.AlertPctUp || alB.Value != 5 || alB.CooldownMin != 60 || alB.Note != "突破提醒" {
 		t.Fatalf("alert not synced to B: err=%v al=%+v", err, alB)
 	}
 

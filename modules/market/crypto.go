@@ -280,7 +280,9 @@ func (m *Module) binancePerpQuotes(ctx context.Context, symbols []string) (map[s
 	return out, nil
 }
 
-var binanceIntervals = map[string]string{"1m": "1m", "5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w", "1M": "1M"}
+var binanceIntervals = map[string]string{
+	"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "60m": "1h", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1w", "1M": "1M",
+}
 
 func (m *Module) binanceKline(ctx context.Context, r Ref, period string, before int64, limit int) ([]Candle, error) {
 	iv, ok := binanceIntervals[period]
@@ -382,14 +384,32 @@ func (m *Module) okxQuotes(ctx context.Context, kind string, insts []string) (ma
 		}
 		out[t.InstID] = q
 	}
-	if kind == kindPerp {
-		for inst, q := range out {
-			f, err := m.okxFunding(ctx, inst)
-			if err == nil {
-				q.FundingRate, q.NextFundingTime = f.rate, f.next
-				out[inst] = q
-			}
+	if kind == kindPerp && len(out) > 0 {
+		var (
+			wg  sync.WaitGroup
+			mu  sync.Mutex
+			sem = make(chan struct{}, 6)
+		)
+		for inst := range out {
+			wg.Add(1)
+			go func(inst string) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				if f, err := m.okxFunding(ctx, inst); err == nil {
+					mu.Lock()
+					q := out[inst]
+					q.FundingRate, q.NextFundingTime = f.rate, f.next
+					out[inst] = q
+					mu.Unlock()
+				}
+			}(inst)
 		}
+		wg.Wait()
 	}
 	return out, nil
 }
@@ -421,7 +441,9 @@ func (m *Module) okxFunding(ctx context.Context, inst string) (okxFundingInfo, e
 	return v.(okxFundingInfo), nil
 }
 
-var okxBars = map[string]string{"1m": "1m", "5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1Dutc", "1w": "1Wutc", "1M": "1Mutc"}
+var okxBars = map[string]string{
+	"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "60m": "1H", "1h": "1H", "4h": "4H", "1d": "1Dutc", "1w": "1Wutc", "1M": "1Mutc",
+}
 
 func (m *Module) okxKline(ctx context.Context, r Ref, period string, before int64, limit int) ([]Candle, error) {
 	bar, ok := okxBars[period]

@@ -1,5 +1,4 @@
 import { configureFeatures, configureHostUI, configureMedia, configureRouting, configureShellHost } from '@workbench/shell'
-import { warningsApi } from '@workbench-modules/warnings/api'
 import { api } from '../api'
 import { BUILTIN_BY_ID } from './builtinModules'
 import { flagshipRouting } from './routing'
@@ -20,6 +19,6 @@ configureFeatures({
   },
 })
 // The confirm dialog shows the active 风险提示 of the action's scene (deploy, git_push, …).
-configureHostUI({ sceneWarnings: (scene) => warningsApi.list({ status: 'active', scene }) })
+configureHostUI({ sceneWarnings: (scene) => import('@workbench-modules/warnings/api').then((m) => m.warningsApi.list({ status: 'active', scene })) })
 // Audio tracks of 阅读 articles open their article.
 configureMedia({ articleHref: (id) => `#rss/all/${id}` })

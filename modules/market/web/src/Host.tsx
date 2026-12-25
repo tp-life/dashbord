@@ -9,8 +9,8 @@ const MarketDetail = lazy(() => import('./MarketDetail'))
 
 /** Mounted once by the app: shows the K-line drawer requested through openMarketDetail(). */
 export function MarketDetailHost() {
-  const [open, setOpen] = useState<{ ref: string; seed?: Partial<Quote> } | null>(null)
-  useMarketDetailRequests((ref, seed) => setOpen({ ref, seed }))
+  const [open, setOpen] = useState<{ ref: string; seed?: Partial<Quote>; infoTab?: string } | null>(null)
+  useMarketDetailRequests((ref, seed, infoTab) => setOpen({ ref, seed, infoTab }))
   // Links into 行情 with an instrument (notification center, calendar) open its drawer.
   useEffect(() => {
     const on = (e: Event) => {
@@ -23,7 +23,7 @@ export function MarketDetailHost() {
   if (!open) return null
   return (
     <Suspense fallback={null}>
-      <MarketDetail key={open.ref} target={open.ref} seed={open.seed} onClose={() => setOpen(null)} />
+      <MarketDetail key={`${open.ref}:${open.infoTab || ''}`} target={open.ref} seed={open.seed} initialInfo={open.infoTab} onClose={() => setOpen(null)} />
     </Suspense>
   )
 }

@@ -1,7 +1,5 @@
 import { Bookmark, CalendarDays, CheckSquare, FileText, Images } from 'lucide-react'
 import { api } from '../api'
-import { searchReading } from '@workbench-modules/rss/search'
-import { scheduleApi } from '@workbench-modules/schedule/api'
 import { fmtDay, fmtTime } from '@workbench/ui/datetime'
 import { openLink } from '@workbench/shell'
 import type { ShellCommandSearch } from '@workbench/shell'
@@ -53,8 +51,9 @@ export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
       },
     }))
   },
-  rss: searchReading,
+  rss: (query, signal) => import('@workbench-modules/rss/search').then((m) => m.searchReading(query, signal)),
   schedule: async (query, signal) => {
+    const { scheduleApi } = await import('@workbench-modules/schedule/api')
     const r = await scheduleApi.search(query, signal)
     const when = (iso: string, allDay: boolean) => fmtDay(new Date(iso)) + (allDay ? '' : ' ' + fmtTime(new Date(iso)))
     return [

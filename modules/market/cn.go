@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,10 @@ var (
 	tencentQuoteURL    = "https://qt.gtimg.cn/q="
 	tencentMinuteURL   = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
 	tencentUSMinuteURL = "https://web.ifzq.gtimg.cn/appstock/app/UsMinute/query"
+	tencentDayURL      = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
+	tencentUSDayURL    = "https://web.ifzq.gtimg.cn/appstock/app/UsDay/query"
 	tencentKlineURL    = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+	tencentMinKlineURL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
 	tencentSearchURL   = "https://smartbox.gtimg.cn/s3/"
 	eastmoneyKline     = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 )
@@ -199,11 +203,18 @@ func parseTencentQuote(line string) (Quote, bool) {
 		}
 		if kind == kindStock {
 			q.MarketCap = num(45) * 1e8
+			q.PB = num(46)
 			if v := num(47); v > 0 {
 				q.LimitUp = v
 			}
 			if v := num(48); v > 0 {
 				q.LimitDown = v
+			}
+			if v := num(64); v > 0 {
+				q.DivYield = v
+			}
+			if hi, lo := num(67), num(68); hi > 0 && lo > 0 && hi >= lo {
+				q.High52W, q.Low52W = hi, lo
 			}
 		} else {
 			q.PE = 0
@@ -241,6 +252,9 @@ func parseTencentQuote(line string) (Quote, bool) {
 			q.Turnover = num(59)
 			q.PE = num(39)
 			q.MarketCap = num(45) * 1e8
+			if hi, lo := num(48), num(49); hi > 0 && lo > 0 && hi >= lo {
+				q.High52W, q.Low52W = hi, lo
+			}
 		} else {
 			q.Amount = num(37) * 1e4
 		}
@@ -277,6 +291,11 @@ func parseTencentQuote(line string) (Quote, bool) {
 			q.Turnover = num(38)
 			q.PE = num(39)
 			q.MarketCap = num(45) * 1e8
+			if hi, lo := num(48), num(49); hi > 0 && lo > 0 && hi >= lo {
+				q.High52W, q.Low52W = hi, lo
+			}
+			q.PB = num(51)
+			q.DivYield = num(52)
 		}
 		if t, err := time.ParseInLocation("2006-01-02 15:04:05", strings.TrimSpace(f[30]), newYork); err == nil {
 			q.Time = t
@@ -354,7 +373,7 @@ func (c *cnClient) intraday(ctx context.Context, r Ref) (Intraday, error) {
 	if r.Exchange == exCN && len(qt) > 61 && qt[61] == "ZS" {
 		isIndex = true
 	}
-	var prevVol float64
+	var prevVol, cumPV, cumVol float64
 	for _, row := range d.Data.Data {
 		p := strings.Fields(row)
 		if len(p) < 3 || len(p[0]) != 4 {
@@ -364,14 +383,30 @@ func (c *cnClient) intraday(ctx context.Context, r Ref) (Intraday, error) {
 		mm, _ := strconv.Atoi(p[0][2:])
 		price, _ := strconv.ParseFloat(p[1], 64)
 		vol, _ := strconv.ParseFloat(p[2], 64)
-		pt := Point{T: day.Add(time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute).UnixMilli(), Price: price, Volume: max(vol-prevVol, 0)}
+		deltaVol := max(vol-prevVol, 0)
+		pt := Point{T: day.Add(time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute).UnixMilli(), Price: price, Volume: deltaVol}
 		prevVol = vol
-		if len(p) >= 4 && !isIndex && vol > 0 {
-			amt, _ := strconv.ParseFloat(p[3], 64)
-			if r.Exchange == exCN {
-				pt.Avg = amt / (vol * 100)
-			} else if r.Exchange == exHK {
-				pt.Avg = amt / vol
+		if !isIndex && price > 0 {
+			if len(p) >= 4 && vol > 0 {
+				amt, _ := strconv.ParseFloat(p[3], 64)
+				var avg float64
+				if r.Exchange == exCN {
+					avg = amt / (vol * 100)
+				} else if r.Exchange == exHK {
+					avg = amt / vol
+				}
+				if avg > price*0.5 && avg < price*2 {
+					pt.Avg = avg
+				}
+			}
+			if pt.Avg == 0 {
+				if deltaVol > 0 {
+					cumPV += price * deltaVol
+					cumVol += deltaVol
+				}
+				if cumVol > 0 {
+					pt.Avg = cumPV / cumVol
+				}
 			}
 		}
 		out.Points = append(out.Points, pt)
@@ -379,7 +414,141 @@ func (c *cnClient) intraday(ctx context.Context, r Ref) (Intraday, error) {
 	return out, nil
 }
 
-var cnPeriods = map[string]string{"1d": "day", "1w": "week", "1M": "month"}
+// intraday5 returns the 5-day intraday series of an equity ref (A 股 / 港股 / 美股).
+func (c *cnClient) intraday5(ctx context.Context, r Ref) (Intraday, error) {
+	endpoint := tencentDayURL
+	loc := shanghai
+	if r.Exchange == exUS {
+		endpoint = tencentUSDayURL
+		loc = newYork
+	}
+	body, err := c.get(ctx, endpoint+"?code="+url.QueryEscape(r.Symbol), false)
+	if err != nil {
+		return Intraday{}, fmt.Errorf("腾讯五日分时: %w", err)
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data map[string]struct {
+			Data []struct {
+				Date string   `json:"date"`
+				Prec string   `json:"prec"`
+				Data []string `json:"data"`
+			} `json:"data"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return Intraday{}, fmt.Errorf("腾讯五日分时: %w", err)
+	}
+	d, ok := resp.Data[r.Symbol]
+	if !ok || len(d.Data) == 0 {
+		return Intraday{}, errors.New("腾讯五日分时: 没有该代码的数据")
+	}
+	// Sort trading days oldest-first (Tencent returns newest-first).
+	days := append([]struct {
+		Date string   `json:"date"`
+		Prec string   `json:"prec"`
+		Data []string `json:"data"`
+	}(nil), d.Data...)
+	sort.Slice(days, func(i, j int) bool { return days[i].Date < days[j].Date })
+	if len(days) > 5 {
+		days = days[len(days)-5:]
+	}
+	isIndex := r.Kind == kindIndex
+	out := Intraday{Ref: r.Raw, Source: "tencent"}
+	if prec, err := strconv.ParseFloat(strings.TrimSpace(days[0].Prec), 64); err == nil && prec > 0 {
+		out.PrevClose = prec
+	}
+	for _, dayRec := range days {
+		day, err := time.ParseInLocation("20060102", strings.TrimSpace(dayRec.Date), loc)
+		if err != nil {
+			continue
+		}
+		out.Days = append(out.Days, day.Format("2006-01-02"))
+		var prevVol, cumPV, cumVol float64
+		for _, row := range dayRec.Data {
+			p := strings.Fields(row)
+			if len(p) < 3 || len(p[0]) != 4 {
+				continue
+			}
+			hh, _ := strconv.Atoi(p[0][:2])
+			mm, _ := strconv.Atoi(p[0][2:])
+			price, _ := strconv.ParseFloat(p[1], 64)
+			if price <= 0 {
+				continue
+			}
+			vol, _ := strconv.ParseFloat(p[2], 64)
+			deltaVol := max(vol-prevVol, 0)
+			prevVol = vol
+			pt := Point{
+				T:      day.Add(time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute).UnixMilli(),
+				Price:  price,
+				Volume: deltaVol,
+			}
+			if !isIndex {
+				if len(p) >= 4 && vol > 0 {
+					amt, _ := strconv.ParseFloat(p[3], 64)
+					var avg float64
+					if r.Exchange == exCN {
+						avg = amt / (vol * 100)
+					} else if r.Exchange == exHK {
+						avg = amt / vol
+					}
+					if avg > price*0.5 && avg < price*2 {
+						pt.Avg = avg
+					}
+				}
+				if pt.Avg == 0 {
+					if deltaVol > 0 {
+						cumPV += price * deltaVol
+						cumVol += deltaVol
+					}
+					if cumVol > 0 {
+						pt.Avg = cumPV / cumVol
+					}
+				}
+			}
+			out.Points = append(out.Points, pt)
+		}
+	}
+	if len(out.Points) == 0 {
+		return Intraday{}, errors.New("腾讯五日分时: 没有分时点位")
+	}
+	out.Start = out.Points[0].T
+	out.End = out.Points[len(out.Points)-1].T
+	if out.PrevClose == 0 {
+		out.PrevClose = out.Points[0].Price
+	}
+	return out, nil
+}
+
+var cnPeriods = map[string]string{
+	"5m":  "m5",
+	"15m": "m15",
+	"30m": "m30",
+	"60m": "m60",
+	"1d":  "day",
+	"1w":  "week",
+	"1M":  "month",
+}
+
+func isEquityMinutePeriod(period string) bool {
+	switch period {
+	case "5m", "15m", "30m", "60m":
+		return true
+	}
+	return false
+}
+
+func normalizeAdjust(adj string) string {
+	switch strings.ToLower(strings.TrimSpace(adj)) {
+	case "hfq":
+		return "hfq"
+	case "none", "bfq":
+		return "none"
+	default:
+		return "qfq"
+	}
+}
 
 // usKlineSymbol resolves "usAAPL" -> "usAAPL.OQ" so Tencent's fqkline endpoint returns full history.
 func (c *cnClient) usKlineSymbol(ctx context.Context, sym string) string {
@@ -399,30 +568,66 @@ func (c *cnClient) usKlineSymbol(ctx context.Context, sym string) string {
 	return sym
 }
 
-// kline returns up to limit forward-adjusted bars ending before `before` (unix ms, 0 = latest),
-// oldest first.
-func (c *cnClient) kline(ctx context.Context, r Ref, period string, before int64, limit int) ([]Candle, string, error) {
+// kline returns up to limit bars ending before `before` (unix ms, 0 = latest), oldest first.
+// adjust is "qfq" (forward, default), "hfq" (backward), or "none" (unadjusted); minute bars ignore adjust.
+func (c *cnClient) kline(ctx context.Context, r Ref, period, adjust string, before int64, limit int) ([]Candle, string, error) {
 	p, ok := cnPeriods[period]
 	if !ok {
-		return nil, "", errors.New("股票只支持日 K、周 K、月 K")
+		return nil, "", errors.New("股票只支持 5分/15分/30分/60分/日K/周K/月K")
 	}
+	adjust = normalizeAdjust(adjust)
 	sym := r.Symbol
 	loc := shanghai
 	if r.Exchange == exUS {
 		sym = c.usKlineSymbol(ctx, r.Symbol)
 		loc = newYork
 	}
-	bars, err := c.tencentKline(ctx, sym, p, before, limit, loc)
+	if isEquityMinutePeriod(period) {
+		// Tencent mkline does not accept an end cursor; for older A-share pages try Eastmoney first.
+		if before > 0 {
+			if r.Exchange == exCN {
+				bars, err := c.eastmoneyKline(ctx, r.Symbol, period, adjust, before, limit)
+				if err == nil {
+					return bars, "eastmoney", nil
+				}
+			}
+			return []Candle{}, "tencent", nil
+		}
+		bars, err := c.tencentMinKline(ctx, sym, p, limit, loc)
+		if err == nil && len(bars) > 0 {
+			return bars, "tencent", nil
+		}
+		if r.Exchange != exCN {
+			if err != nil {
+				return nil, "", err
+			}
+			return bars, "tencent", nil
+		}
+		if bars2, err2 := c.sinaKline(ctx, r.Symbol, period, before, limit); err2 == nil {
+			return bars2, "sina", nil
+		}
+		bars3, err3 := c.eastmoneyKline(ctx, r.Symbol, period, adjust, before, limit)
+		if err3 == nil {
+			return bars3, "eastmoney", nil
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("%v；%v", err, err3)
+		}
+		return nil, "", err3
+	}
+	bars, err := c.tencentKline(ctx, sym, p, adjust, before, limit, loc)
 	if err == nil {
 		return bars, "tencent", nil
 	}
 	if r.Exchange != exCN {
 		return nil, "", err
 	}
-	if bars, err2 := c.sinaKline(ctx, r.Symbol, period, before, limit); err2 == nil {
-		return bars, "sina", nil
+	if adjust == "qfq" {
+		if bars, err2 := c.sinaKline(ctx, r.Symbol, period, before, limit); err2 == nil {
+			return bars, "sina", nil
+		}
 	}
-	bars, err3 := c.eastmoneyKline(ctx, r.Symbol, period, before, limit)
+	bars, err3 := c.eastmoneyKline(ctx, r.Symbol, period, adjust, before, limit)
 	if err3 == nil {
 		return bars, "eastmoney", nil
 	}
@@ -436,8 +641,64 @@ func endDate(before int64, loc *time.Location) string {
 	return time.UnixMilli(before).In(loc).AddDate(0, 0, -1).Format("2006-01-02")
 }
 
-func (c *cnClient) tencentKline(ctx context.Context, code, p string, before int64, limit int, loc *time.Location) ([]Candle, error) {
-	param := fmt.Sprintf("%s,%s,,%s,%d,qfq", code, p, endDate(before, loc), limit)
+func parseMinuteBarTime(s string, loc *time.Location) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{"200601021504", "2006-01-02 15:04:05", "2006-01-02 15:04", "20060102150405"} {
+		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("无法解析时间 %q", s)
+}
+
+func (c *cnClient) tencentMinKline(ctx context.Context, code, p string, limit int, loc *time.Location) ([]Candle, error) {
+	if limit > 320 {
+		limit = 320
+	}
+	param := fmt.Sprintf("%s,%s,,%d", code, p, limit)
+	body, err := c.get(ctx, tencentMinKlineURL+"?param="+url.QueryEscape(param), false)
+	if err != nil {
+		return nil, fmt.Errorf("腾讯分钟 K 线: %w", err)
+	}
+	var resp struct {
+		Code int                                   `json:"code"`
+		Msg  string                                `json:"msg"`
+		Data map[string]map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("腾讯分钟 K 线: %w", err)
+	}
+	d := resp.Data[code]
+	raw, ok := d[p]
+	if !ok {
+		return nil, errors.New("腾讯分钟 K 线: 没有数据")
+	}
+	var rows [][]any
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("腾讯分钟 K 线: %w", err)
+	}
+	out := make([]Candle, 0, len(rows))
+	for _, r := range rows {
+		if len(r) < 6 {
+			continue
+		}
+		ds, _ := r[0].(string)
+		t, err := parseMinuteBarTime(ds, loc)
+		if err != nil {
+			continue
+		}
+		out = append(out, Candle{T: t.UnixMilli(), Open: anyFloat(r[1]), Close: anyFloat(r[2]), High: anyFloat(r[3]), Low: anyFloat(r[4]), Volume: anyFloat(r[5])})
+	}
+	return out, nil
+}
+
+func (c *cnClient) tencentKline(ctx context.Context, code, p, adjust string, before int64, limit int, loc *time.Location) ([]Candle, error) {
+	var param string
+	if adjust == "none" {
+		param = fmt.Sprintf("%s,%s,,%s,%d", code, p, endDate(before, loc), limit)
+	} else {
+		param = fmt.Sprintf("%s,%s,,%s,%d,%s", code, p, endDate(before, loc), limit, adjust)
+	}
 	body, err := c.get(ctx, tencentKlineURL+"?param="+url.QueryEscape(param), false)
 	if err != nil {
 		return nil, fmt.Errorf("腾讯 K 线: %w", err)
@@ -451,7 +712,11 @@ func (c *cnClient) tencentKline(ctx context.Context, code, p string, before int6
 		return nil, fmt.Errorf("腾讯 K 线: %w", err)
 	}
 	d := resp.Data[code]
-	raw, ok := d["qfq"+p]
+	var raw json.RawMessage
+	var ok bool
+	if adjust != "none" {
+		raw, ok = d[adjust+p]
+	}
 	if !ok {
 		raw, ok = d[p]
 	}
@@ -478,18 +743,29 @@ func (c *cnClient) tencentKline(ctx context.Context, code, p string, before int6
 	return out, nil
 }
 
-func (c *cnClient) eastmoneyKline(ctx context.Context, code, period string, before int64, limit int) ([]Candle, error) {
-	klt := map[string]string{"1d": "101", "1w": "102", "1M": "103"}[period]
+func (c *cnClient) eastmoneyKline(ctx context.Context, code, period, adjust string, before int64, limit int) ([]Candle, error) {
+	klt := map[string]string{
+		"5m": "5", "15m": "15", "30m": "30", "60m": "60",
+		"1d": "101", "1w": "102", "1M": "103",
+	}[period]
+	if klt == "" {
+		return nil, errors.New("东方财富 K 线: 不支持的周期")
+	}
+	fqt := map[string]string{"none": "0", "qfq": "1", "hfq": "2"}[normalizeAdjust(adjust)]
 	secid := "0." + code[2:]
 	if strings.HasPrefix(code, "sh") {
 		secid = "1." + code[2:]
 	}
 	end := "20500101"
 	if before > 0 {
-		end = time.UnixMilli(before).In(shanghai).AddDate(0, 0, -1).Format("20060102")
+		if isEquityMinutePeriod(period) {
+			end = time.UnixMilli(before).In(shanghai).Format("20060102")
+		} else {
+			end = time.UnixMilli(before).In(shanghai).AddDate(0, 0, -1).Format("20060102")
+		}
 	}
 	q := url.Values{
-		"secid": {secid}, "klt": {klt}, "fqt": {"1"}, "end": {end}, "lmt": {strconv.Itoa(limit)},
+		"secid": {secid}, "klt": {klt}, "fqt": {fqt}, "end": {end}, "lmt": {strconv.Itoa(limit)},
 		"fields1": {"f1,f2,f3"}, "fields2": {"f51,f52,f53,f54,f55,f56,f57"},
 	}
 	body, err := c.emGet(ctx, eastmoneyKline+"?"+q.Encode(), "https://quote.eastmoney.com/")
@@ -507,13 +783,19 @@ func (c *cnClient) eastmoneyKline(ctx context.Context, code, period string, befo
 	if resp.Data == nil {
 		return nil, errors.New("东方财富 K 线: 没有数据")
 	}
+	isMin := isEquityMinutePeriod(period)
 	out := make([]Candle, 0, len(resp.Data.Klines))
 	for _, row := range resp.Data.Klines {
 		p := strings.Split(row, ",")
 		if len(p) < 7 {
 			continue
 		}
-		t, err := time.ParseInLocation("2006-01-02", p[0], shanghai)
+		var t time.Time
+		if isMin {
+			t, err = parseMinuteBarTime(p[0], shanghai)
+		} else {
+			t, err = time.ParseInLocation("2006-01-02", p[0], shanghai)
+		}
 		if err != nil {
 			continue
 		}

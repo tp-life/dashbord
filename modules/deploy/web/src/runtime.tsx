@@ -1,6 +1,7 @@
 import { dispatchToModule, hostKey, openLink, shellApi, type ShellApiInit } from '@workbench/shell'
 import type { DeployHostRequest } from './hostTypes'
 import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
+import { getDeployContext } from './setup'
 
 /*
  * The 部署 (deploy) module's view of the shell (module contract v2, docs/plans/shell-convergence.md
@@ -92,7 +93,6 @@ export function openDeployProject(req: { projectId: string; tab?: 'projects' | '
 
 /** Marks a 项目 project as deployable when 部署 starts tracking it (projects.mark_deployable.v1; a no-op without 项目). */
 export async function markProjectDeployable(projectId: string): Promise<void> {
-  const { getDeployContext } = await import('./setup')
   const ctx = getDeployContext()
   if (!ctx) return
   type Mark = ProjectsFrontendCapabilities['projects.mark_deployable.v1']

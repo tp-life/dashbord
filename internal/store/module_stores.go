@@ -227,7 +227,11 @@ func (s *Store) GitHubStore() *modgithub.Store {
 }
 
 func (s *Store) MarketStore() *modmarket.Store {
-	return modmarket.NewStore(s.mustWorkbenchStore("MarketStore"))
+	wb := s.mustWorkbenchStore("MarketStore")
+	if v, err := wb.ModuleSchemaVersion("market"); err == nil && v < 2 {
+		_ = wb.MigrateModule("market", modmarket.Migrations())
+	}
+	return modmarket.NewStore(wb)
 }
 
 func (s *Store) RSSStore() *modrss.Store {

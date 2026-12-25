@@ -3,7 +3,6 @@ import { ArrowRight, Bot, CheckCircle2, Circle, CloudUpload, FolderGit2, KeyRoun
 import { api } from '../api'
 import { Widget } from '@workbench/ui'
 import { usePolling, useFeatures, useLiveEvent, useShellChrome } from '@workbench/shell'
-import { openDeployHost } from '@workbench-modules/deploy/runtime'
 
 /*
  * 「开始使用」清单 on the workbench (block id "getting-started").
@@ -74,7 +73,7 @@ export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null
       icon: Server,
       done: facts.hosts > 0,
       action: '添加机器',
-      run: () => openDeployHost({ kind: 'create', input: {} }),
+      run: () => void import('@workbench-modules/deploy/runtime').then((m) => m.openDeployHost({ kind: 'create', input: {} })),
     })
   }
   if (facts.projects !== null) {

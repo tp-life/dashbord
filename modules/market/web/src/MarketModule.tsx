@@ -16,6 +16,7 @@ import {
   GripVertical,
   LayoutDashboard,
   Loader2,
+  NotebookPen,
   Pencil,
   RefreshCw,
   Search,
@@ -44,8 +45,10 @@ import {
   MOVER_PCT,
   openMarketDetail,
   toneText,
+  useAlerts,
   useBoardQuotes,
   useMarketSettings,
+  useNoteCounts,
   useSparks,
   useStarred,
   type Board,
@@ -194,6 +197,15 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
   const { notify } = useShell()
   const { data, error, loading, moves, reload } = useBoardQuotes(board, true)
   const { starred } = useStarred()
+  const noteCounts = useNoteCounts()
+  const { items: allAlerts } = useAlerts()
+  const alertCounts = useMemo(() => {
+    const m: Record<string, number> = {}
+    for (const a of allAlerts || []) {
+      if (a.enabled) m[a.ref] = (m[a.ref] || 0) + 1
+    }
+    return m
+  }, [allAlerts])
   const [sort, setSort] = useState<MarketSort>('custom')
   const [groupFilter, setGroupFilter] = useState<string>('')
   const [moversOnly, setMoversOnly] = useState(false)
@@ -597,6 +609,34 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate text-[14px] font-medium leading-snug text-ink">{q.name}</span>
                       <KindTag q={q} />
+                      {(alertCounts[q.ref] || 0) > 0 && (
+                        <button
+                          type="button"
+                          title={`${alertCounts[q.ref]} 条活跃提醒`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openMarketDetail(q.ref, q, 'alerts')
+                          }}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-tone-warn-soft px-1 text-[10px] leading-[15px] text-tone-warn hover:brightness-95"
+                        >
+                          <Bell className="h-2.5 w-2.5" />
+                          {alertCounts[q.ref]}
+                        </button>
+                      )}
+                      {(noteCounts[q.ref] || 0) > 0 && (
+                        <button
+                          type="button"
+                          title={`${noteCounts[q.ref]} 篇关联笔记`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openMarketDetail(q.ref, q, 'notes')
+                          }}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-surface-strong px-1 text-[10px] leading-[15px] text-muted hover:text-ink"
+                        >
+                          <NotebookPen className="h-2.5 w-2.5" />
+                          {noteCounts[q.ref]}
+                        </button>
+                      )}
                     </div>
                     <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
                       <span className="truncate font-mono">{displayCode(q)}</span>
@@ -734,10 +774,38 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                   >
                     <td className="!py-2 !pl-3 !pr-0 text-muted-soft">{canDrag && <GripVertical className="h-4 w-4 cursor-grab" aria-label="拖动排序" />}</td>
                     <td className="!py-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate font-medium text-ink">{q.name}</span>
                         <KindTag q={q} />
                         {data.starred && <GroupTag refKey={q.ref} group={q.group || ''} groups={groups} />}
+                        {(alertCounts[q.ref] || 0) > 0 && (
+                          <button
+                            type="button"
+                            title={`${alertCounts[q.ref]} 条活跃提醒`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openMarketDetail(q.ref, q, 'alerts')
+                            }}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-tone-warn-soft px-1 text-[10.5px] leading-[16px] text-tone-warn hover:brightness-95"
+                          >
+                            <Bell className="h-2.5 w-2.5" />
+                            {alertCounts[q.ref]}
+                          </button>
+                        )}
+                        {(noteCounts[q.ref] || 0) > 0 && (
+                          <button
+                            type="button"
+                            title={`${noteCounts[q.ref]} 篇关联笔记`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openMarketDetail(q.ref, q, 'notes')
+                            }}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-surface-strong px-1 text-[10.5px] leading-[16px] text-muted hover:text-ink"
+                          >
+                            <NotebookPen className="h-2.5 w-2.5" />
+                            {noteCounts[q.ref]}
+                          </button>
+                        )}
                       </div>
                       <div className="font-mono text-[11px] text-muted">
                         {displayCode(q)}

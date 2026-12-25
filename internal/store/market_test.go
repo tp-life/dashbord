@@ -108,10 +108,25 @@ func TestMarketAlerts(t *testing.T) {
 	}
 	got.Enabled = true
 	re, err := s.MarketStore().SaveMarketAlert(*got)
-	if err != nil || !re.Enabled || re.TriggeredAt != nil {
+	if err != nil || !re.Enabled || re.TriggeredAt != nil || re.TriggeredPrice != 0 {
 		t.Fatalf("re-armed = %+v, %v", re, err)
 	}
 	if err := s.MarketStore().DeleteMarketAlert(a.ID); err != nil {
 		t.Fatal(err)
+	}
+
+	// Repeating alert stays enabled on fire and preserves cooldown_min.
+	rep, err := s.MarketStore().SaveMarketAlert(modmarket.MarketAlert{
+		Ref: "cn:sh600519", Name: "茅台", Kind: modmarket.AlertPctUp, Value: 3, CooldownMin: 60,
+	})
+	if err != nil || !rep.Enabled || rep.CooldownMin != 60 {
+		t.Fatalf("repeating alert = %+v, %v", rep, err)
+	}
+	if ok, err := s.MarketStore().FireMarketAlert(rep.ID, 1520, time.Now()); err != nil || !ok {
+		t.Fatalf("fire repeating = %v, %v", ok, err)
+	}
+	afterRep, _ := s.MarketStore().GetMarketAlert(rep.ID)
+	if !afterRep.Enabled || afterRep.TriggeredAt == nil || afterRep.TriggeredPrice != 1520 {
+		t.Fatalf("after fire repeating = %+v", afterRep)
 	}
 }

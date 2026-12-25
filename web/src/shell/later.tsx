@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Bookmark } from 'lucide-react'
-import { rssApi, type Article } from '@workbench-modules/rss/api'
+import type { Article } from '@workbench-modules/rss/api'
 import {
   useFeatures,
   useLiveEvent,
@@ -8,6 +8,8 @@ import {
   useShellChrome,
   type ShellCommand,
 } from '@workbench/shell'
+
+const loadRssApi = () => import('@workbench-modules/rss/api')
 
 export interface ViewLaterApi {
   items: Article[]
@@ -60,6 +62,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
     }
     setLoading(true)
     try {
+      const { rssApi } = await loadRssApi()
       const r = await rssApi.later()
       if (!mountedRef.current) return
       setItems(r.items || [])
@@ -102,6 +105,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
         setItems((prev) => prev.filter((x) => x.id !== articleId))
       }
       try {
+        const { rssApi } = await loadRssApi()
         await rssApi.setState(articleId, { later })
         if (!opts?.silent) {
           const kindLabel = opts?.label || '稍后查看'

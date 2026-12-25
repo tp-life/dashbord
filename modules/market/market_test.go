@@ -125,11 +125,17 @@ func TestSessionStatus(t *testing.T) {
 		t.Errorf("hk 15:30 = %s, want open", got)
 	}
 	nyAt := func(d, h, m int) time.Time { return time.Date(2026, 12, d, h, m, 0, 0, newYork) }
+	if got := usSessionStatus(nyAt(2, 8, 0), time.Time{}); got != statusPre {
+		t.Errorf("us 08:00 ET = %s, want pre", got)
+	}
 	if got := usSessionStatus(nyAt(2, 10, 0), nyAt(2, 9, 55)); got != statusOpen {
 		t.Errorf("us 10:00 ET = %s, want open", got)
 	}
-	if got := usSessionStatus(nyAt(2, 16, 5), nyAt(2, 16, 0)); got != statusClosed {
-		t.Errorf("us 16:05 ET = %s, want closed", got)
+	if got := usSessionStatus(nyAt(2, 16, 5), nyAt(2, 16, 0)); got != statusPost {
+		t.Errorf("us 16:05 ET = %s, want post", got)
+	}
+	if got := usSessionStatus(nyAt(2, 20, 5), nyAt(2, 16, 0)); got != statusClosed {
+		t.Errorf("us 20:05 ET = %s, want closed", got)
 	}
 }
 
@@ -213,6 +219,9 @@ func TestAlertHit(t *testing.T) {
 		{AlertPriceBelow, 99.9, false},
 		{AlertPctAbove, 5, true},
 		{AlertPctAbove, 6, false},
+		{AlertPctUp, 5, false},
+		{AlertPctDown, 5, true},
+		{AlertPctDown, 6, false},
 		{AlertFunding, 0.1, true},
 		{AlertFunding, 0.2, false},
 	}
@@ -220,6 +229,13 @@ func TestAlertHit(t *testing.T) {
 		if got, _ := alertHit(MarketAlert{Kind: c.kind, Value: c.value}, q); got != c.want {
 			t.Errorf("%s %v: got %v", c.kind, c.value, got)
 		}
+	}
+	qUp := Quote{Kind: kindStock, Price: 100, ChangePct: 6.2}
+	if got, _ := alertHit(MarketAlert{Kind: AlertPctUp, Value: 5}, qUp); !got {
+		t.Error("pct_up 5 should fire at +6.2%")
+	}
+	if got, _ := alertHit(MarketAlert{Kind: AlertPctDown, Value: 5}, qUp); got {
+		t.Error("pct_down 5 should not fire at +6.2%")
 	}
 	q.Kind = kindSpot
 	if got, _ := alertHit(MarketAlert{Kind: AlertFunding, Value: 0.01}, q); got {
@@ -341,7 +357,7 @@ func TestParseSinaAndCNInfo(t *testing.T) {
 		{"day":"2026-11-30","open":"10","high":"12","low":"9","close":"11","volume":"1000"},
 		{"day":"2026-12-01","open":"11","high":"13","low":"10","close":"12.5","volume":"2000"}
 	]`)
-	bars, err := parseSinaKline(kRaw)
+	bars, err := parseSinaKline(kRaw, false)
 	if err != nil || len(bars) != 2 || bars[0].Volume != 10 {
 		t.Fatalf("sina kline = %+v, err = %v", bars, err)
 	}
@@ -608,4 +624,142 @@ func TestLiveCNProviders(t *testing.T) {
 		t.Fatalf("qqProfile: %+v err=%v", qp, err)
 	}
 	t.Logf("qqProfile fallback OK: %s ind=%s fin=%d", qp.FullName, qp.Industry, len(qp.Fin))
+}
+
+func TestParseTencentQuoteFundamentals(t *testing.T) {
+	cnLine := `v_sh600519="1~贵州茅台~600519~1483.31~1481.06~1470.58~24722~14075~10639~1483.30~1~1483.21~1~1483.08~10~1483.01~1~1483.00~17~1484.00~12~1484.19~9~1484.21~1~1484.36~1~1484.50~6~~20261202130421~2.25~0.15~1494.74~1462.00~1483.31/24722/3650546117~24722~365055~0.20~22.57~~1494.74~1462.00~2.21~18542.59~18542.59~6.84~1629.17~1332.95~1.16~1~1476.61~21.57~22.52~~~-0.07~365054.6117~0.0000~0~   A~GP-A~9.94~0.57~3.51~30.29~26.74~1539.98~1151.01~2.82~2.55~14.14~1250081601~1250081601~1.69~7.97~1250081601~~~7.17~-0.28~~CNY~0~___D__F__N~1485.00~-10~"`
+	cnq, ok := parseTencentQuote(cnLine)
+	if !ok || cnq.PB != 6.84 || cnq.DivYield != 3.51 || cnq.High52W != 1539.98 || cnq.Low52W != 1151.01 {
+		t.Fatalf("cn fundamentals = %+v", cnq)
+	}
+	hkLine := `v_hk00700="100~腾讯控股~00700~343.000~350.000~347.200~19214254.0~0~0~343.000~0~0~0~0~0~0~0~0~0~343.000~0~0~0~0~0~0~0~0~0~19214254.0~2026/12/02 15:12:54~-7.000~-2.00~351.400~339.000~343.000~19214254.0~6596253447.488~0~12.53~~0~0~3.54~31187.7718~31187.7718~TENCENT~1.55~633.700~333.000~0.80~18.50~0~0~0~0~0~11.34~2.21~0.21~100~-42.23~1.66~GP~19.38~10.24~-7.99~-14.59~-21.76~9092644829.00~9092644829.00~11.30~5.315~343.300~-36.62~HKD~1~30";`
+	hkq, ok := parseTencentQuote(hkLine)
+	if !ok || hkq.High52W != 633.7 || hkq.Low52W != 333.0 {
+		t.Fatalf("hk fundamentals = %+v", hkq)
+	}
+	usLine := `v_usAAPL="200~苹果~AAPL.OQ~351.19~354.00~350.99~38480745~0~0~351.60~200~0~0~0~0~0~0~0~0~351.64~440~0~0~0~0~0~0~0~0~~2026-12-01 16:00:01~-2.81~-0.79~351.72~348.45~USD~38480745~13499968488~0.26~39.11~~39.11~~0.92~51003.71309~51035.56997~Apple Inc.~8.98~360.83~242.57~-240~45.53~0.30~51035.56997~29.63~0.60~GP~142.26~34.61~-0.45~3.89~9.85~14532182000~14523110878~0.80~39.11~1.07~350.82~~~~~";`
+	usq, ok := parseTencentQuote(usLine)
+	if !ok || usq.High52W != 360.83 || usq.Low52W != 242.57 || usq.PB != 45.53 || usq.DivYield != 0.30 {
+		t.Fatalf("us fundamentals = %+v", usq)
+	}
+}
+
+func TestEquityMinuteKlineAdjustAndIntraday5(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/mkline"):
+			_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"m15":[["202612241030","1500","1510","1515","1498","1200"],["202612241045","1510","1520","1525","1508","1500"]]}}}`))
+		case strings.Contains(r.URL.Path, "/fqkline"):
+			param := r.URL.Query().Get("param")
+			if strings.HasSuffix(param, ",hfq") {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"hfqday":[["2026-12-24","12000","12100","12200","11900","25000"]]}}}`))
+			} else if strings.HasSuffix(param, ",qfq") {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"qfqday":[["2026-12-24","1500","1510","1520","1490","25000"]]}}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"day":[["2026-12-24","1480","1490","1500","1470","25000"]]}}}`))
+			}
+		case strings.Contains(r.URL.Path, "/day/query"):
+			// Intentionally return days newest-first to verify chronological sorting.
+			_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"data":[
+				{"date":"20261225","prec":"1510","data":["0930 1515 10 1515000","0931 1520 25 3795000"]},
+				{"date":"20261224","prec":"1490","data":["0930 1495 10 1495000","1500 1510 30 4510000"]}
+			]}}}`))
+		case strings.Contains(r.URL.Path, "/UsMinute/query"):
+			// US intraday has no amount column -> VWAP fallback must populate Avg.
+			_, _ = w.Write([]byte(`{"code":0,"data":{"usAAPL":{"data":{"date":"20261224","data":["0930 200.00 100","0931 202.00 300"]},"qt":{"usAAPL":["200","苹果","AAPL.OQ","202","199"]}}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	oldMin, oldFQ, oldDay, oldUSMin := tencentMinKlineURL, tencentKlineURL, tencentDayURL, tencentUSMinuteURL
+	tencentMinKlineURL = srv.URL + "/mkline"
+	tencentKlineURL = srv.URL + "/fqkline"
+	tencentDayURL = srv.URL + "/day/query"
+	tencentUSMinuteURL = srv.URL + "/UsMinute/query"
+	t.Cleanup(func() {
+		tencentMinKlineURL, tencentKlineURL, tencentDayURL, tencentUSMinuteURL = oldMin, oldFQ, oldDay, oldUSMin
+	})
+
+	c := newCNClient()
+	refCN, _ := ParseRef("cn:sh600519")
+	ctx := context.Background()
+
+	minBars, src, err := c.kline(ctx, refCN, "15m", "qfq", 0, 100)
+	if err != nil || src != "tencent" || len(minBars) != 2 || minBars[1].Close != 1520 {
+		t.Fatalf("minute kline: src=%s bars=%+v err=%v", src, minBars, err)
+	}
+	hfqBars, _, err := c.kline(ctx, refCN, "1d", "hfq", 0, 100)
+	if err != nil || len(hfqBars) != 1 || hfqBars[0].Close != 12100 {
+		t.Fatalf("hfq kline: bars=%+v err=%v", hfqBars, err)
+	}
+	noneBars, _, err := c.kline(ctx, refCN, "1d", "none", 0, 100)
+	if err != nil || len(noneBars) != 1 || noneBars[0].Close != 1490 {
+		t.Fatalf("unadjusted kline: bars=%+v err=%v", noneBars, err)
+	}
+
+	d5, err := c.intraday5(ctx, refCN)
+	if err != nil || len(d5.Days) != 2 || d5.Days[0] != "2026-12-24" || d5.PrevClose != 1490 || len(d5.Points) != 4 || d5.Points[0].Price != 1495 {
+		t.Fatalf("intraday5 = %+v, err=%v", d5, err)
+	}
+
+	refUS, _ := ParseRef("us:AAPL")
+	usIntraday, err := c.intraday(ctx, refUS)
+	if err != nil || len(usIntraday.Points) != 2 || usIntraday.Points[0].Avg != 200 || usIntraday.Points[1].Avg <= 201 {
+		t.Fatalf("us intraday VWAP = %+v, err=%v", usIntraday, err)
+	}
+}
+
+func TestCryptoOverviewOKXFallbackAndAICache(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/api/v3/ticker/24hr"):
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case strings.Contains(r.URL.Path, "/api/v5/market/tickers"):
+			_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[
+				{"instId":"BTC-USDT","last":"95000","open24h":"90000","high24h":"96000","low24h":"89000","vol24h":"100","volCcy24h":"9500000","ts":"1798000000000"},
+				{"instId":"ETH-USDT","last":"3200","open24h":"3500","high24h":"3550","low24h":"3150","vol24h":"1000","volCcy24h":"3200000","ts":"1798000000000"}
+			]}`))
+		case strings.Contains(r.URL.Path, "/fng"):
+			_, _ = w.Write([]byte(`{"data":[{"value":"62","value_classification":"Greed","timestamp":"1798000000"}]}`))
+		case strings.Contains(r.URL.Path, "/global"):
+			_, _ = w.Write([]byte(`{"data":{"total_market_cap":{"usd":3200000000000},"market_cap_percentage":{"btc":55.2,"eth":14.8},"market_cap_change_percentage_24h_usd":2.1}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	oldBN, oldOKX, oldFG, oldCG := binanceSpotURL, okxURL, fearGreedURL, coingeckoGlobe
+	binanceSpotURL = srv.URL
+	okxURL = srv.URL
+	fearGreedURL = srv.URL + "/fng"
+	coingeckoGlobe = srv.URL + "/global"
+	t.Cleanup(func() {
+		binanceSpotURL, okxURL, fearGreedURL, coingeckoGlobe = oldBN, oldOKX, oldFG, oldCG
+	})
+
+	_, st := openTestMarketStore(t)
+	m := NewWithStore(st, nil)
+	ov := m.cryptoOverview(context.Background())
+	if ov.Source != "okx" || len(ov.Gainers) != 2 || ov.Gainers[0].Name != "BTC" || ov.Losers[0].Name != "ETH" {
+		t.Fatalf("cryptoOverview fallback = %+v", ov)
+	}
+
+	// Verify local cache.db AI read persistence and pruning.
+	now := time.Now().UTC().Truncate(time.Second)
+	st.SaveAICache("cn:sh600519", "今日缩量整理", "test-model", now)
+	txt, mdl, at, ok := st.GetAICache("cn:sh600519")
+	if !ok || txt != "今日缩量整理" || mdl != "test-model" || at.IsZero() {
+		t.Fatalf("GetAICache = %q %q %v %v", txt, mdl, at, ok)
+	}
+	st.SaveAICache("cn:sh000001", "过期解读", "test-model", now.Add(-48*time.Hour))
+	st.PruneAICache(24 * time.Hour)
+	if _, _, _, ok := st.GetAICache("cn:sh000001"); ok {
+		t.Fatal("stale AI cache entry was not pruned")
+	}
+	if _, _, _, ok := st.GetAICache("cn:sh600519"); !ok {
+		t.Fatal("fresh AI cache entry was pruned")
+	}
 }

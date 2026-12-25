@@ -30,9 +30,6 @@ const EventDialog = lazy(() => import('@workbench-modules/schedule/EventDialog')
 const TodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
 const PromoteTodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDialog').then((m) => ({ default: m.PromoteTodoDialog })))
 
-/** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
-export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp'])
-
 const WIDGET_PRIO_CHECK: Record<number, string> = {
   0: 'text-muted-soft hover:text-[var(--cal-todo-solid)]',
   1: 'text-tone-info',

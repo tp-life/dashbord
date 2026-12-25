@@ -27,6 +27,8 @@ const KlineChart = lazy(() => import('./Charts').then((m) => ({ default: m.Kline
 
 const EQUITY_PERIODS: { value: MarketPeriod; label: string }[] = [
   { value: 'intraday', label: '分时' },
+  { value: '15m', label: '15分' },
+  { value: '60m', label: '60分' },
   { value: '1d', label: '日K' },
   { value: '1w', label: '周K' },
   { value: '1M', label: '月K' },
@@ -104,7 +106,7 @@ export function MarketCard({
   const tabs = useMemo(() => {
     const base = equity ? EQUITY_PERIODS : CRYPTO_PERIODS
     if (!base.some((t) => t.value === period)) {
-      const lbl = period === '1m' ? '1分' : period === '5m' ? '5分' : period === '1M' ? '月K' : period
+      const lbl = period === '1m' ? '1分' : period === '5m' ? '5分' : period === '30m' ? '30分' : period === '1M' ? '月K' : period
       return [...base, { value: period, label: lbl }]
     }
     return base
@@ -190,9 +192,14 @@ export function MarketCard({
   }, [refCode, period, loadingMore])
 
   const liveBars = useMemo(() => {
-    if (!bars?.length || !q?.price) return bars
+    if (!bars?.length || !q?.price || !q.time) return bars
+    const qMs = new Date(q.time).getTime()
     const last = bars[bars.length - 1]
-    if (new Date(q.time).getTime() < last.t) return bars
+    if (!Number.isFinite(qMs) || qMs < last.t) return bars
+    // Only merge live price into the latest candle if it falls within the same bar span.
+    const spanMs =
+      period === '1m' ? 60_000 : period === '5m' ? 300_000 : period === '15m' ? 900_000 : period === '30m' ? 1_800_000 : period === '60m' || period === '1h' ? 3_600_000 : period === '4h' ? 14_400_000 : 86_400_000
+    if (qMs - last.t >= spanMs) return bars
     const upd = {
       ...last,
       c: q.price,
@@ -200,7 +207,7 @@ export function MarketCard({
       l: Math.min(last.l, q.price),
     }
     return [...bars.slice(0, -1), upd]
-  }, [bars, q?.price, q?.time])
+  }, [bars, q?.price, q?.time, period])
 
   const pickPeriod = (p: MarketPeriod) => {
     setPeriod(p)

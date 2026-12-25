@@ -35,7 +35,11 @@ const (
 	AlertPriceAbove = "price_above" // price >= value
 	AlertPriceBelow = "price_below" // price <= value
 	AlertPctAbove   = "pct_above"   // |change %| >= value
+	AlertPctUp      = "pct_up"      // change % >= +value
+	AlertPctDown    = "pct_down"    // change % <= -value
 	AlertFunding    = "funding"     // |funding rate| >= value (percent)
+
+	MaxAlertCooldownMin = 10080 // 7 days
 )
 
 type rowScanner interface {
@@ -79,7 +83,8 @@ type TickerSettings struct {
 	MoversOnly   bool     `json:"movers_only"`
 }
 
-// MarketAlert is a one-shot price alert: it switches itself off when it fires.
+// MarketAlert is a price alert: one-shot by default (CooldownMin == 0), or repeating with a
+// minimum cooldown interval in minutes between triggers (CooldownMin > 0).
 type MarketAlert struct {
 	ID             string     `json:"id"`
 	Ref            string     `json:"ref"`
@@ -88,6 +93,7 @@ type MarketAlert struct {
 	Value          float64    `json:"value"`
 	Note           string     `json:"note"`
 	Enabled        bool       `json:"enabled"`
+	CooldownMin    int        `json:"cooldown_min,omitempty"`
 	TriggeredAt    *time.Time `json:"triggered_at,omitempty"`
 	TriggeredPrice float64    `json:"triggered_price,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
@@ -218,6 +224,40 @@ CREATE INDEX IF NOT EXISTS idx_market_alerts_ref ON market_alerts(ref);
 				return err
 			},
 		},
+		{
+			Version: 2,
+			// Repeating alert cooldown column (synced with alert) + local-only AI cache table
+			// (regenerable cache in cache.db, explicitly excluded from multi-device sync).
+			UpFunc: func(tx *sql.Tx) error {
+				rows, err := tx.Query(`PRAGMA table_info(market_alerts)`)
+				if err != nil {
+					return err
+				}
+				found := false
+				for rows.Next() {
+					var cid, notnull, pk int
+					var name, typ string
+					var dflt sql.NullString
+					if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == "cooldown_min" {
+						found = true
+					}
+				}
+				_ = rows.Close()
+				if found {
+					return nil
+				}
+				_, err = tx.Exec(`ALTER TABLE market_alerts ADD COLUMN cooldown_min INTEGER NOT NULL DEFAULT 0`)
+				return err
+			},
+			CacheUpSQL: `
+CREATE TABLE IF NOT EXISTS market_ai_cache (
+	ref TEXT PRIMARY KEY,
+	text TEXT NOT NULL,
+	model TEXT NOT NULL DEFAULT '',
+	cached_at DATETIME NOT NULL
+);
+`,
+		},
 	}
 }
 
@@ -239,6 +279,50 @@ func NewStore(wb *wbstore.Store) *Store { return &Store{wb: wb} }
 func (s *Store) SetHooks(h StoreHooks) { s.hooks = h }
 
 func (s *Store) DB() *sql.DB { return s.wb.DB() }
+
+func (s *Store) cacheDB() *sql.DB {
+	if s == nil || s.wb == nil {
+		return nil
+	}
+	if cdb := s.wb.CacheDB(); cdb != nil {
+		return cdb
+	}
+	return s.wb.DB()
+}
+
+// GetAICache loads a regenerable AI analysis cached locally in cache.db (never synced).
+func (s *Store) GetAICache(ref string) (text, model string, at time.Time, ok bool) {
+	db := s.cacheDB()
+	if db == nil {
+		return "", "", time.Time{}, false
+	}
+	err := db.QueryRow(`SELECT text, model, cached_at FROM market_ai_cache WHERE ref=?`, ref).Scan(&text, &model, &at)
+	if err != nil {
+		return "", "", time.Time{}, false
+	}
+	return text, model, at, true
+}
+
+// SaveAICache stores a regenerable AI analysis in cache.db (never synced).
+func (s *Store) SaveAICache(ref, text, model string, at time.Time) {
+	db := s.cacheDB()
+	if db == nil {
+		return
+	}
+	_, _ = db.Exec(`
+		INSERT INTO market_ai_cache(ref, text, model, cached_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(ref) DO UPDATE SET text=excluded.text, model=excluded.model, cached_at=excluded.cached_at
+	`, ref, text, model, at.UTC())
+}
+
+// PruneAICache removes stale cached AI analyses older than maxAge.
+func (s *Store) PruneAICache(maxAge time.Duration) {
+	db := s.cacheDB()
+	if db == nil {
+		return
+	}
+	_, _ = db.Exec(`DELETE FROM market_ai_cache WHERE cached_at < ?`, time.Now().UTC().Add(-maxAge))
+}
 
 func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) {
 	if s != nil && s.wb != nil {
@@ -367,6 +451,25 @@ func (s *Store) RenameMarketWatchGroup(board, from, to string) error {
 		for _, ref := range refs {
 			s.RecordSyncChange(SyncModMarket, "watch", ref, false)
 		}
+		// Keep TickerSettings.Groups in sync when a group is renamed or dissolved.
+		if cfg, serr := s.GetMarketSettings(); serr == nil && len(cfg.Ticker.Groups) > 0 {
+			changed := false
+			next := make([]string, 0, len(cfg.Ticker.Groups))
+			for _, g := range cfg.Ticker.Groups {
+				if g == from {
+					changed = true
+					if to != "" {
+						next = append(next, to)
+					}
+				} else {
+					next = append(next, g)
+				}
+			}
+			if changed {
+				cfg.Ticker.Groups = next
+				_ = s.SaveMarketSettings(cfg)
+			}
+		}
 	}
 	return err
 }
@@ -385,6 +488,17 @@ func (s *Store) ReorderMarketWatch(board string, refs []string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Collect all existing refs on this board so shifted tail rows also emit sync changes.
+	var allRefs []string
+	if rows, qerr := tx.Query(`SELECT ref FROM market_watchlist WHERE board=?`, board); qerr == nil {
+		for rows.Next() {
+			var r string
+			if rows.Scan(&r) == nil {
+				allRefs = append(allRefs, r)
+			}
+		}
+		_ = rows.Close()
+	}
 	for i, ref := range refs {
 		if _, err := tx.Exec(`UPDATE market_watchlist SET sort_order=? WHERE ref=? AND board=?`, i+1, ref, board); err != nil {
 			return err
@@ -397,8 +511,18 @@ func (s *Store) ReorderMarketWatch(board string, refs []string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	seen := make(map[string]bool, len(allRefs)+len(refs))
 	for _, ref := range refs {
-		s.RecordSyncChange(SyncModMarket, "watch", ref, false)
+		if !seen[ref] {
+			seen[ref] = true
+			s.RecordSyncChange(SyncModMarket, "watch", ref, false)
+		}
+	}
+	for _, ref := range allRefs {
+		if !seen[ref] {
+			seen[ref] = true
+			s.RecordSyncChange(SyncModMarket, "watch", ref, false)
+		}
 	}
 	return nil
 }
@@ -557,12 +681,12 @@ func (s *Store) NoteExists(id string) bool {
 
 // ---------------------------------------------------------------- Price alerts
 
-const alertCols = `id, ref, name, kind, value, note, enabled, triggered_at, triggered_price, created_at`
+const alertCols = `id, ref, name, kind, value, note, enabled, cooldown_min, triggered_at, triggered_price, created_at`
 
 func scanAlert(r rowScanner) (MarketAlert, error) {
 	var a MarketAlert
 	var trig sql.NullTime
-	err := r.Scan(&a.ID, &a.Ref, &a.Name, &a.Kind, &a.Value, &a.Note, &a.Enabled, &trig, &a.TriggeredPrice, &a.CreatedAt)
+	err := r.Scan(&a.ID, &a.Ref, &a.Name, &a.Kind, &a.Value, &a.Note, &a.Enabled, &a.CooldownMin, &trig, &a.TriggeredPrice, &a.CreatedAt)
 	if trig.Valid {
 		t := trig.Time
 		a.TriggeredAt = &t
@@ -600,7 +724,7 @@ func validateAlert(a *MarketAlert) error {
 		if a.Value <= 0 {
 			return errors.New("价格必须大于 0")
 		}
-	case AlertPctAbove:
+	case AlertPctAbove, AlertPctUp, AlertPctDown:
 		if a.Value <= 0 || a.Value > 100 {
 			return errors.New("涨跌幅需在 0–100% 之间")
 		}
@@ -610,6 +734,9 @@ func validateAlert(a *MarketAlert) error {
 		}
 	default:
 		return errors.New("未知的提醒类型")
+	}
+	if a.CooldownMin < 0 || a.CooldownMin > MaxAlertCooldownMin {
+		return errors.New("冷却时间需在 0–10080 分钟之间")
 	}
 	if a.Ref == "" {
 		return errors.New("缺少标的")
@@ -636,14 +763,19 @@ func (s *Store) SaveMarketAlert(a MarketAlert) (*MarketAlert, error) {
 		}
 		a.ID = uuid.NewString()
 		a.CreatedAt = now
-		_, err := s.wb.DB().Exec(`INSERT INTO market_alerts(id, ref, name, kind, value, note, enabled, created_at) VALUES(?,?,?,?,?,?,1,?)`,
-			a.ID, a.Ref, a.Name, a.Kind, a.Value, a.Note, now)
+		_, err := s.wb.DB().Exec(`INSERT INTO market_alerts(id, ref, name, kind, value, note, enabled, cooldown_min, created_at) VALUES(?,?,?,?,?,?,1,?,?)`,
+			a.ID, a.Ref, a.Name, a.Kind, a.Value, a.Note, a.CooldownMin, now)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		res, err := s.wb.DB().Exec(`UPDATE market_alerts SET kind=?, value=?, note=?, enabled=?, triggered_at=CASE WHEN ? THEN NULL ELSE triggered_at END WHERE id=?`,
-			a.Kind, a.Value, a.Note, a.Enabled, a.Enabled, a.ID)
+		res, err := s.wb.DB().Exec(`
+			UPDATE market_alerts
+			SET kind=?, value=?, note=?, enabled=?, cooldown_min=?,
+				triggered_at=CASE WHEN ? THEN NULL ELSE triggered_at END,
+				triggered_price=CASE WHEN ? THEN 0 ELSE triggered_price END
+			WHERE id=?`,
+			a.Kind, a.Value, a.Note, a.Enabled, a.CooldownMin, a.Enabled, a.Enabled, a.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -675,7 +807,12 @@ func (s *Store) DeleteMarketAlert(id string) error {
 }
 
 func (s *Store) FireMarketAlert(id string, price float64, at time.Time) (bool, error) {
-	res, err := s.wb.DB().Exec(`UPDATE market_alerts SET enabled=0, triggered_at=?, triggered_price=? WHERE id=? AND enabled=1`, at.UTC(), price, id)
+	res, err := s.wb.DB().Exec(`
+		UPDATE market_alerts
+		SET enabled = CASE WHEN cooldown_min > 0 THEN 1 ELSE 0 END,
+			triggered_at = ?,
+			triggered_price = ?
+		WHERE id = ? AND enabled = 1`, at.UTC(), price, id)
 	if err != nil {
 		return false, err
 	}
@@ -691,12 +828,13 @@ func (s *Store) SyncUpsertMarketAlert(a MarketAlert) error {
 		a.CreatedAt = time.Now().UTC()
 	}
 	_, err := s.wb.DB().Exec(`
-		INSERT INTO market_alerts (id, ref, name, kind, value, note, enabled, triggered_at, triggered_price, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO market_alerts (id, ref, name, kind, value, note, enabled, cooldown_min, triggered_at, triggered_price, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			ref=excluded.ref, name=excluded.name, kind=excluded.kind, value=excluded.value, note=excluded.note,
-			enabled=excluded.enabled, triggered_at=excluded.triggered_at, triggered_price=excluded.triggered_price
-	`, a.ID, a.Ref, a.Name, a.Kind, a.Value, a.Note, a.Enabled, timeArg(a.TriggeredAt), a.TriggeredPrice, a.CreatedAt.UTC())
+			enabled=excluded.enabled, cooldown_min=excluded.cooldown_min,
+			triggered_at=excluded.triggered_at, triggered_price=excluded.triggered_price
+	`, a.ID, a.Ref, a.Name, a.Kind, a.Value, a.Note, a.Enabled, a.CooldownMin, timeArg(a.TriggeredAt), a.TriggeredPrice, a.CreatedAt.UTC())
 	return err
 }
 

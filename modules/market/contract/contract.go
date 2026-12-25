@@ -7,6 +7,9 @@ import "github.com/tp-life/workbench/broker"
 // ModuleID is the provider module's ID.
 const ModuleID = "market"
 
+// EventAlert is published when a price alert fires (consumed by push & UI live notifications).
+const EventAlert = "market.alert"
+
 // NoteSnapshotV1 returns a live quote and trend series for a market reference (published notes
 // embed it as a card).
 var NoteSnapshotV1 = broker.Cap[SnapshotReq, Snapshot]("market.note_snapshot.v1")

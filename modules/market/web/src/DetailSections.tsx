@@ -580,7 +580,7 @@ function BoardRow({ b, open, onToggle, starred }: { b: BoardItem; open: boolean;
   )
 }
 
-function BoardMembers({ code, starred }: { code: string; starred: Set<string> }) {
+export function BoardMembers({ code, starred }: { code: string; starred: Set<string> }) {
   const [items, setItems] = useState<Member[] | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { configureShellFrame, configureShellModules, useFeatures } from '@workbench/shell'
-import { TickerBar } from '@workbench-modules/market/Ticker'
+import { lazyComponent } from '@workbench/ui'
 import { HardDrive, Rocket } from 'lucide-react'
-import { LaterTrayButton } from '../components/LaterDrawer'
+import { LaterTrayButton } from '../components/LaterTrayButton'
 import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
 import { Logo } from '../ui/Logo'
 import { BUILTIN_BY_ID, BUILTIN_MODULES, HOME_MODULE_DEF, SIDEBAR_GROUPS } from './builtinModules'
@@ -75,6 +75,8 @@ configureShellModules({
   keywords: MENU_KEYWORDS,
   tags: PALETTE_TAGS,
 })
+
+const TickerBar = lazyComponent(() => import('@workbench-modules/market/Ticker').then((m) => m.TickerBar))
 
 function MarketTicker() {
   const { enabled } = useFeatures()

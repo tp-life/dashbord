@@ -19,18 +19,26 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react'
-import { WarningsWidget } from '@workbench-modules/warnings/WarningsUI'
-import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget } from './HomeWidgets'
-import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
-import { TodayFocusWidget } from './TodayFocusWidget'
-import { WeeklyReviewWidget } from './WeeklyReviewWidget'
 
 /*
  * The flagship's home blocks, registered with the kernel home registry (pairs with Go
  * `module.HomeContributor`; priorities mirror it). Imported for its side effect by homeConfig.
  */
 
-// Opt-in module widgets stay code-split in their respective feature chunks.
+// Keep all home widgets code-split out of the entry chunk so module API clients stay in their own chunks.
+const homeWidgets = () => import('./HomeWidgets')
+const marketWidgets = () => import('./MarketWidgets')
+const WarningsWidget = lazy(() => import('@workbench-modules/warnings/WarningsUI').then((m) => ({ default: m.WarningsWidget })))
+const TodayFocusWidget = lazy(() => import('./TodayFocusWidget').then((m) => ({ default: m.TodayFocusWidget })))
+const WeeklyReviewWidget = lazy(() => import('./WeeklyReviewWidget').then((m) => ({ default: m.WeeklyReviewWidget })))
+const AgendaWidget = lazy(() => homeWidgets().then((m) => ({ default: m.AgendaWidget })))
+const GitHubTrendingWidget = lazy(() => homeWidgets().then((m) => ({ default: m.GitHubTrendingWidget })))
+const NotesWidget = lazy(() => homeWidgets().then((m) => ({ default: m.NotesWidget })))
+const RSSWidget = lazy(() => homeWidgets().then((m) => ({ default: m.RSSWidget })))
+const MarketCNWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketCNWidget })))
+const MarketCryptoWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketCryptoWidget })))
+const MarketHKWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketHKWidget })))
+const MarketUSWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketUSWidget })))
 const BooksReadingWidget = lazy(() => import('@workbench-modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
 const CollectRecentWidget = lazy(() => import('@workbench-modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
 const HighlightsReviewWidget = lazy(() => import('@workbench-modules/rss/HighlightsWidget').then((m) => ({ default: m.HighlightsReviewWidget })))
@@ -59,7 +67,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     icon: ShieldAlert,
     defaultSpan: 6,
     priority: 30,
-    render: ({ active }) => <WarningsWidget active={active} />,
+    render: lazyRender(WarningsWidget),
   },
   {
     id: 'today-focus',
@@ -68,7 +76,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 40,
     requiresSummary: 'schedule',
-    render: ({ active }) => <TodayFocusWidget active={active} />,
+    render: lazyRender(TodayFocusWidget),
   },
   {
     id: 'weekly-review',
@@ -76,7 +84,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     icon: Sparkles,
     defaultSpan: 6,
     priority: 50,
-    render: ({ active }) => <WeeklyReviewWidget active={active} />,
+    render: lazyRender(WeeklyReviewWidget),
   },
   {
     id: 'schedule',
@@ -85,7 +93,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 60,
     requiresSummary: 'schedule',
-    render: ({ active }) => <AgendaWidget active={active} />,
+    render: lazyRender(AgendaWidget),
   },
   {
     id: 'notes',
@@ -94,7 +102,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 70,
     requiresSummary: 'notes',
-    render: ({ active }) => <NotesWidget active={active} />,
+    render: lazyRender(NotesWidget),
   },
   {
     id: 'github-trending',
@@ -102,7 +110,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     icon: Flame,
     defaultSpan: 6,
     priority: 80,
-    render: ({ active }) => <GitHubTrendingWidget active={active} />,
+    render: lazyRender(GitHubTrendingWidget),
   },
   {
     id: 'rss',
@@ -111,7 +119,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 90,
     requiresSummary: 'rss',
-    render: ({ active }) => <RSSWidget active={active} />,
+    render: lazyRender(RSSWidget),
   },
   {
     id: 'books-reading',
@@ -210,7 +218,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 170,
     requiresSummary: 'market',
-    render: ({ active }) => <MarketCNWidget active={active} />,
+    render: lazyRender(MarketCNWidget),
   },
   {
     id: 'market-crypto',
@@ -219,7 +227,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 175,
     requiresSummary: 'market',
-    render: ({ active }) => <MarketCryptoWidget active={active} />,
+    render: lazyRender(MarketCryptoWidget),
   },
   {
     id: 'market-hk',
@@ -228,7 +236,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 180,
     requiresSummary: 'market',
-    render: ({ active }) => <MarketHKWidget active={active} />,
+    render: lazyRender(MarketHKWidget),
   },
   {
     id: 'market-us',
@@ -237,7 +245,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 185,
     requiresSummary: 'market',
-    render: ({ active }) => <MarketUSWidget active={active} />,
+    render: lazyRender(MarketUSWidget),
   },
   {
     id: 'network',

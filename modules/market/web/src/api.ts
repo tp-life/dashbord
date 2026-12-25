@@ -7,7 +7,8 @@ import { isPageHidden, subscribePageVisibility, usePageVisible } from './runtime
 export type Board = 'cn' | 'hk' | 'us' | 'crypto'
 export type Exchange = 'cn' | 'hk' | 'us' | 'bn' | 'okx'
 export type Kind = 'stock' | 'index' | 'spot' | 'perp'
-export type CNStatus = 'pre' | 'auction' | 'open' | 'lunch' | 'closed' | 'holiday'
+export type CNStatus = 'pre' | 'auction' | 'open' | 'lunch' | 'post' | 'closed' | 'holiday'
+export type AdjustMode = 'qfq' | 'hfq' | 'none'
 
 export const ALL_BOARDS: readonly Board[] = ['cn', 'hk', 'us', 'crypto']
 export const BOARD_LABEL: Record<Board, string> = { cn: 'A 股', hk: '港股', us: '美股', crypto: '加密货币' }
@@ -33,6 +34,10 @@ export interface Quote {
   amount: number
   turnover?: number
   pe?: number
+  pb?: number
+  div_yield?: number
+  high_52w?: number
+  low_52w?: number
   market_cap?: number
   limit_up?: number
   limit_down?: number
@@ -67,6 +72,7 @@ export interface Intraday {
   prev_close: number
   start: number
   end: number
+  days?: string[]
   points: Point[]
   source: string
 }
@@ -84,6 +90,7 @@ export interface Candle {
 export interface KlineResult {
   ref: string
   period: string
+  adjust?: AdjustMode
   bars: Candle[]
   source: string
   more: boolean
@@ -265,7 +272,17 @@ export interface LinkedNote {
   updated_at: string
 }
 
-export type AlertKind = 'price_above' | 'price_below' | 'pct_above' | 'funding'
+export interface NoteSearchItem {
+  id: string
+  title: string
+  parent_id?: string
+  locked: boolean
+  pinned: boolean
+  tags?: string[]
+  updated_at: string
+}
+
+export type AlertKind = 'price_above' | 'price_below' | 'pct_above' | 'pct_up' | 'pct_down' | 'funding'
 
 export interface MarketAlert {
   id: string
@@ -275,6 +292,7 @@ export interface MarketAlert {
   value: number
   note: string
   enabled: boolean
+  cooldown_min?: number
   triggered_at?: string
   triggered_price?: number
   created_at: string
@@ -303,6 +321,28 @@ export interface CNOverview {
   errors?: string[]
 }
 
+export interface EquitySector {
+  code: string
+  name: string
+  change_pct: number
+  leader?: string
+  leader_pct?: number
+  members?: Member[]
+}
+
+export interface EquityOverview {
+  board: Board
+  status: CNStatus
+  indices: Quote[]
+  breadth?: Breadth
+  sectors: EquitySector[] | null
+  gainers: Member[] | null
+  losers: Member[] | null
+  active: Member[] | null
+  sources?: string[]
+  errors?: string[]
+}
+
 export interface CryptoOverview {
   fear_greed: SeriesPoint[] | null
   fear_greed_tag: string
@@ -313,6 +353,7 @@ export interface CryptoOverview {
   gainers: Quote[] | null
   losers: Quote[] | null
   active: Quote[] | null
+  source?: string
   errors?: string[]
 }
 
@@ -322,13 +363,26 @@ export const marketApi = {
   overview: <T,>(board: Board, fresh = false) =>
     api<T>(`/api/market/overview?board=${board}${fresh ? '&fresh=1' : ''}`, { timeoutMs: 25_000 }),
   notes: (ref: string) => api<{ notes: LinkedNote[] }>(`/api/market/notes?ref=${encodeURIComponent(ref)}`),
-  newNote: (b: { ref: string; note_id?: string; name?: string; code?: string; period?: string; price?: string; pct?: number }) =>
-    api<{ note_id: string }>('/api/market/notes', { method: 'POST', body: JSON.stringify(b) }),
+  searchNotes: (q: string) => api<{ notes: NoteSearchItem[] }>(`/api/market/notes/search?q=${encodeURIComponent(q)}`),
+  newNote: (b: {
+    ref: string
+    note_id?: string
+    append_note_id?: string
+    title?: string
+    markdown?: string
+    name?: string
+    code?: string
+    period?: string
+    price?: string
+    pct?: number
+  }) => api<{ note_id: string }>('/api/market/notes', { method: 'POST', body: JSON.stringify(b) }),
   unlinkNote: (ref: string, noteId: string) => api<{ ok: boolean }>(`/api/market/notes?ref=${encodeURIComponent(ref)}&note_id=${encodeURIComponent(noteId)}`, { method: 'DELETE' }),
   noteCounts: () => api<{ counts: Record<string, number> }>('/api/market/note-counts'),
   alerts: (ref?: string) => api<{ alerts: MarketAlert[] }>(`/api/market/alerts${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`),
-  createAlert: (a: { ref: string; name?: string; kind: AlertKind; value: number; note?: string }) => api<MarketAlert>('/api/market/alerts', { method: 'POST', body: JSON.stringify(a) }),
-  updateAlert: (id: string, a: { kind: AlertKind; value: number; note: string; enabled: boolean }) => api<MarketAlert>(`/api/market/alerts/${id}`, { method: 'PUT', body: JSON.stringify(a) }),
+  createAlert: (a: { ref: string; name?: string; kind: AlertKind; value: number; note?: string; cooldown_min?: number }) =>
+    api<MarketAlert>('/api/market/alerts', { method: 'POST', body: JSON.stringify(a) }),
+  updateAlert: (id: string, a: { kind: AlertKind; value: number; note: string; enabled: boolean; cooldown_min?: number }) =>
+    api<MarketAlert>(`/api/market/alerts/${id}`, { method: 'PUT', body: JSON.stringify(a) }),
   deleteAlert: (id: string) => api<{ ok: boolean }>(`/api/market/alerts/${id}`, { method: 'DELETE' }),
   detail: <T,>(section: DetailSection, ref: string, page = 1) => api<T>(`/api/market/detail/${section}?ref=${encodeURIComponent(ref)}${page > 1 ? `&page=${page}` : ''}`),
   members: (code: string) => api<{ code: string; items: Member[] }>(`/api/market/detail/members?code=${encodeURIComponent(code)}`),
@@ -345,10 +399,18 @@ export const marketApi = {
       { timeoutMs: 20_000 },
     ),
   search: (board: Board | 'all', q: string) => api<{ items: SearchItem[] }>(`/api/market/search?board=${board}&q=${encodeURIComponent(q)}`),
-  intraday: (ref: string, fresh = false) =>
-    api<Intraday>(`/api/market/intraday?ref=${encodeURIComponent(ref)}${fresh ? '&fresh=1' : ''}`, { timeoutMs: MARKET_TIMEOUT_MS }),
-  kline: (ref: string, period: string, before?: number) =>
-    api<KlineResult>(`/api/market/kline?ref=${encodeURIComponent(ref)}&period=${period}${before ? `&before=${before}` : ''}`),
+  intraday: (ref: string, opts?: boolean | { fresh?: boolean; days?: 1 | 5 }) => {
+    const fresh = typeof opts === 'boolean' ? opts : !!opts?.fresh
+    const days = typeof opts === 'object' && opts?.days === 5 ? 5 : 1
+    return api<Intraday>(
+      `/api/market/intraday?ref=${encodeURIComponent(ref)}${days === 5 ? '&days=5' : ''}${fresh ? '&fresh=1' : ''}`,
+      { timeoutMs: MARKET_TIMEOUT_MS },
+    )
+  },
+  kline: (ref: string, period: string, before?: number, opts?: { adjust?: AdjustMode; fresh?: boolean }) =>
+    api<KlineResult>(
+      `/api/market/kline?ref=${encodeURIComponent(ref)}&period=${period}${before ? `&before=${before}` : ''}${opts?.adjust ? `&adjust=${opts.adjust}` : ''}${opts?.fresh ? '&fresh=1' : ''}`,
+    ),
   watchlist: (board?: Board) => api<{ items: Watch[] }>(`/api/market/watchlist${board ? `?board=${board}` : ''}`),
   star: (ref: string, name: string, group?: string) => api<Watch>('/api/market/watchlist', { method: 'POST', body: JSON.stringify({ ref, name, group }) }),
   unstar: (ref: string) => api<{ ok: boolean }>(`/api/market/watchlist?ref=${encodeURIComponent(ref)}`, { method: 'DELETE' }),
@@ -407,11 +469,13 @@ export const STATUS_LABEL: Record<CNStatus, string> = {
   auction: '集合竞价',
   open: '交易中',
   lunch: '午间休市',
+  post: '盘后',
   closed: '已收盘',
   holiday: '休市',
 }
 
 export const isLive = (s?: CNStatus) => s === 'open' || s === 'auction'
+export const isExtendedLive = (board: Board, s?: CNStatus) => isLive(s) || (board === 'us' && (s === 'pre' || s === 'post'))
 
 export const EXCHANGE_LABEL: Record<string, string> = { cn: 'A 股', hk: '港股', us: '美股', bn: '币安', okx: 'OKX' }
 export const SOURCE_LABEL: Record<string, string> = {
@@ -560,17 +624,17 @@ export function useMarketSettings(): [MarketSettings, (s: MarketSettings) => Pro
 const DETAIL_EVENT = 'dashbord:market-detail'
 
 /** Opens the K-line / 分时 drawer for an instrument (handled by MarketDetailHost). */
-export function openMarketDetail(ref: string, seed?: Partial<Quote>) {
-  window.dispatchEvent(new CustomEvent(DETAIL_EVENT, { detail: { ref, seed } }))
+export function openMarketDetail(ref: string, seed?: Partial<Quote>, infoTab?: string) {
+  window.dispatchEvent(new CustomEvent(DETAIL_EVENT, { detail: { ref, seed, infoTab } }))
 }
 
-export function useMarketDetailRequests(fn: (ref: string, seed?: Partial<Quote>) => void) {
+export function useMarketDetailRequests(fn: (ref: string, seed?: Partial<Quote>, infoTab?: string) => void) {
   const ref = useRef(fn)
   ref.current = fn
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent).detail
-      ref.current(d.ref, d.seed)
+      ref.current(d.ref, d.seed, d.infoTab)
     }
     window.addEventListener(DETAIL_EVENT, on)
     return () => window.removeEventListener(DETAIL_EVENT, on)
@@ -642,6 +706,7 @@ class BoardStore {
 
   private get interval() {
     if (this.board === 'crypto' || isLive(this.state.data?.status)) return 3000
+    if (this.board === 'us' && (this.state.data?.status === 'pre' || this.state.data?.status === 'post')) return 10000
     if (this.state.data?.stale || this.state.error || this.state.data?.errors?.length) return 5000
     return 60000
   }
@@ -800,17 +865,44 @@ export function useStarred() {
   return { items, starred: set, reload: load }
 }
 
+/** Linked note counts per ref (for watchlist badges), kept in sync over the live stream. */
+export function useNoteCounts() {
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  const load = useCallback(() => {
+    marketApi.noteCounts().then((r) => setCounts(r.counts || {}), () => {})
+  }, [])
+  useEffect(load, [load])
+  useLiveEvent((m) => {
+    if (m.type === 'market.changed' || m.type === 'notes.changed') load()
+  })
+  return counts
+}
+
 export const ALERT_LABEL: Record<AlertKind, string> = {
   price_above: '价格高于',
   price_below: '价格低于',
   pct_above: '涨跌幅超过 ±',
+  pct_up: '涨幅达到 +',
+  pct_down: '跌幅达到 −',
   funding: '资金费率超过 ±',
 }
 
 /** One-line description of an alert: 价格高于 100,000. */
 export function alertText(a: Pick<MarketAlert, 'kind' | 'value'>): string {
   const v = a.value.toLocaleString('en-US', { maximumFractionDigits: 8 })
-  return a.kind === 'pct_above' || a.kind === 'funding' ? `${ALERT_LABEL[a.kind]}${v}%` : `${ALERT_LABEL[a.kind]} ${v}`
+  return a.kind === 'pct_above' || a.kind === 'pct_up' || a.kind === 'pct_down' || a.kind === 'funding'
+    ? `${ALERT_LABEL[a.kind]}${v}%`
+    : `${ALERT_LABEL[a.kind]} ${v}`
+}
+
+export function cooldownLabel(min?: number): string {
+  if (!min || min <= 0) return '一次性'
+  if (min < 60) return `每 ${min} 分钟`
+  if (min === 60) return '每小时'
+  if (min === 1440) return '每天'
+  if (min % 1440 === 0) return `每 ${min / 1440} 天`
+  if (min % 60 === 0) return `每 ${min / 60} 小时`
+  return `每 ${min} 分钟`
 }
 
 /** Alerts of the whole panel, shared and kept in sync over the live stream. */

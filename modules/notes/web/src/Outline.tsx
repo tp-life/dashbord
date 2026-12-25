@@ -96,34 +96,43 @@ export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | 
   if (items.length < 2) return null
   const top = Math.min(...items.map((h) => h.level))
   const list = (
-    <ul className="space-y-0.5">
-      {items.map((h, i) => (
-        <li key={i}>
-          <button
-            type="button"
-            title={h.text}
-            aria-current={i === active ? 'location' : undefined}
-            onClick={() => {
-              setOpen(false)
-              const el = headingEls(sheet.current)[i]
-              if (!el) return
-              el.style.scrollMarginTop = '64px'
-              el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-            }}
-            className={`block w-full truncate rounded px-2 py-1 text-left text-[12px] leading-snug hover:bg-surface-strong ${i === active ? 'font-medium text-ink' : 'text-muted'}`}
-            style={{ paddingLeft: 8 + (h.level - top) * 12 }}
-          >
-            {h.text}
-          </button>
-        </li>
-      ))}
+    <ul className="relative space-y-0.5 border-l border-hairline">
+      {items.map((h, i) => {
+        const isActive = i === active
+        return (
+          <li key={i} className="relative">
+            {isActive && <span aria-hidden className="pointer-events-none absolute -left-[1.5px] top-1 bottom-1 w-[2px] rounded-full bg-primary" />}
+            <button
+              type="button"
+              title={h.text}
+              aria-current={isActive ? 'location' : undefined}
+              onClick={() => {
+                setOpen(false)
+                const el = headingEls(sheet.current)[i]
+                if (!el) return
+                el.style.scrollMarginTop = '64px'
+                el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }}
+              className={`block w-full truncate rounded-r-md py-1 pr-2 text-left text-[12px] leading-snug transition-colors duration-[var(--duration-fast)] ${
+                isActive ? 'bg-primary-soft/60 font-medium text-primary-ink' : 'text-muted hover:bg-surface-strong/55 hover:text-ink'
+              }`}
+              style={{ paddingLeft: 10 + (h.level - top) * 11 }}
+            >
+              {h.text}
+            </button>
+          </li>
+        )
+      })}
     </ul>
   )
   if (roomy) {
     return (
       <div className="pointer-events-none absolute inset-y-0 right-0" style={{ width: PINNED_WIDTH }}>
-        <nav aria-label="大纲" className="pointer-events-auto sticky top-14 max-h-[calc(100dvh-140px)] overflow-y-auto">
-          <div className="px-2 pb-1 text-[11px] font-medium text-muted-soft">大纲</div>
+        <nav aria-label="大纲" className="pointer-events-auto sticky top-14 max-h-[calc(100dvh-140px)] overflow-y-auto pl-2">
+          <div className="mb-2 flex items-center gap-1.5 text-muted-soft">
+            <ListTree className="h-3 w-3 shrink-0" strokeWidth={1.9} />
+            <span className="ui-eyebrow">大纲</span>
+          </div>
           {list}
         </nav>
       </div>
@@ -136,7 +145,11 @@ export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | 
           <ListTree className="h-4 w-4" />
         </button>
         {open && (
-          <nav aria-label="大纲" className="ui-pop mt-1 max-h-[60dvh] w-[240px] overflow-y-auto rounded-lg border border-hairline bg-canvas p-1.5 shadow-xl">
+          <nav aria-label="大纲" className="ui-pop ui-glass-menu mt-1.5 max-h-[60dvh] w-[240px] overflow-y-auto rounded-lg border border-hairline p-2 shadow-xl">
+            <div className="mb-1.5 flex items-center gap-1.5 px-1 text-muted-soft">
+              <ListTree className="h-3 w-3 shrink-0" strokeWidth={1.9} />
+              <span className="ui-eyebrow">大纲</span>
+            </div>
             {list}
           </nav>
         )}

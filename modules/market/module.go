@@ -97,8 +97,13 @@ func (m *Module) Manifest() module.Manifest {
 		Kind:            module.KindBuiltin,
 		Enabled:         true,
 		State:           "ok",
+		Emits: []module.EventSpec{
+			{Type: TypeMarketAlert, Title: "行情价格提醒触发"},
+		},
 		Consumes: []module.ConsumedCapability{
 			{ID: notescontract.CreateV1.ID, Optional: true},
+			{ID: notescontract.AppendV1.ID, Optional: true},
+			{ID: notescontract.SearchV1.ID, Optional: true},
 			{ID: notescontract.MetaV1.ID, Optional: true},
 			{ID: rsscontract.ListArticlesV1.ID, Optional: true},
 		},
@@ -152,6 +157,7 @@ func (m *Module) pruneLoop(stop <-chan struct{}) {
 			return
 		case <-t.C:
 			m.cache.prune(7 * time.Hour)
+			m.pruneAICache(24 * time.Hour)
 		}
 	}
 }
@@ -436,6 +442,25 @@ func (m *Module) equityStatus(ctx context.Context, exchange string) string {
 // ---------------------------------------------------------------- charts
 
 func (m *Module) intraday(ctx context.Context, r Ref) (Intraday, error) {
+	return m.intradayDays(ctx, r, 1)
+}
+
+func (m *Module) intradayDays(ctx context.Context, r Ref, days int) (Intraday, error) {
+	if days >= 5 && r.isEquity() {
+		status := m.equityStatus(ctx, r.Exchange)
+		tag := sessionTag(time.Now(), r.Exchange, status)
+		ttl := 45 * time.Second
+		if !sessionLive(status) {
+			ttl = 10 * time.Minute
+		}
+		v, _, _, err := m.cache.getTag("intraday5:"+r.Raw, tag, ttl, func() (any, error) {
+			return m.cn.intraday5(ctx, r)
+		})
+		if v == nil {
+			return Intraday{}, err
+		}
+		return v.(Intraday), nil
+	}
 	ttl := 20 * time.Second
 	tag := ""
 	if r.isEquity() {
@@ -495,6 +520,7 @@ func (m *Module) cryptoKline(ctx context.Context, r Ref, period string, before i
 type KlineResult struct {
 	Ref    string   `json:"ref"`
 	Period string   `json:"period"`
+	Adjust string   `json:"adjust,omitempty"`
 	Bars   []Candle `json:"bars"`
 	Source string   `json:"source"`
 	// More is false when the source has no older bars.
@@ -502,12 +528,20 @@ type KlineResult struct {
 }
 
 func (m *Module) kline(ctx context.Context, r Ref, period string, before int64) (KlineResult, error) {
+	return m.klineAdjusted(ctx, r, period, "qfq", before)
+}
+
+func (m *Module) klineAdjusted(ctx context.Context, r Ref, period, adjust string, before int64) (KlineResult, error) {
 	limit := 300
 	ttl := 15 * time.Second
 	if before > 0 {
 		ttl = 30 * time.Minute
 	}
-	key := fmt.Sprintf("kline:%s:%s:%d", r.Raw, period, before)
+	adj := ""
+	if r.isEquity() && !isEquityMinutePeriod(period) {
+		adj = normalizeAdjust(adjust)
+	}
+	key := fmt.Sprintf("kline:%s:%s:%s:%d", r.Raw, period, adj, before)
 	v, _, _, err := m.cache.get(key, ttl, func() (any, error) {
 		var (
 			bars []Candle
@@ -515,7 +549,7 @@ func (m *Module) kline(ctx context.Context, r Ref, period string, before int64) 
 			err  error
 		)
 		if r.isEquity() {
-			bars, src, err = m.cn.kline(ctx, r, period, before, limit)
+			bars, src, err = m.cn.kline(ctx, r, period, adj, before, limit)
 		} else {
 			bars, src, err = m.cryptoKline(ctx, r, period, before, limit)
 		}
@@ -531,7 +565,11 @@ func (m *Module) kline(ctx context.Context, r Ref, period string, before int64) 
 			}
 			bars = kept
 		}
-		return KlineResult{Ref: r.Raw, Period: period, Bars: bars, Source: src, More: len(bars) >= limit/3*2 || (src == "okx" && len(bars) >= 60)}, nil
+		hasMore := len(bars) >= limit/3*2 || (src == "okx" && len(bars) >= 60)
+		if r.isEquity() && isEquityMinutePeriod(period) && r.Exchange != exCN {
+			hasMore = false
+		}
+		return KlineResult{Ref: r.Raw, Period: period, Adjust: adj, Bars: bars, Source: src, More: hasMore}, nil
 	})
 	if v == nil {
 		return KlineResult{}, err

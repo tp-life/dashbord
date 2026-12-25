@@ -66,21 +66,31 @@ func (c *cnClient) sinaGet(ctx context.Context, u string, gbk bool) ([]byte, err
 	return body, nil
 }
 
-// sinaKline fetches daily bars from Sina (and aggregates into weekly/monthly bars when needed).
+// sinaKline fetches minute or daily bars from Sina (aggregating daily into weekly/monthly when needed).
 func (c *cnClient) sinaKline(ctx context.Context, code, period string, before int64, limit int) ([]Candle, error) {
 	if before > 0 {
 		// Sina's getKLineData only returns the latest N bars without an end-date cursor.
 		return nil, errors.New("新浪 K 线不支持翻页")
 	}
+	scale := "240"
 	fetchN := limit
-	if period == "1w" {
+	switch period {
+	case "5m":
+		scale = "5"
+	case "15m":
+		scale = "15"
+	case "30m":
+		scale = "30"
+	case "60m":
+		scale = "60"
+	case "1w":
 		fetchN = min(limit*5, 1000)
-	} else if period == "1M" {
+	case "1M":
 		fetchN = min(limit*22, 1000)
 	}
 	q := url.Values{
 		"symbol":  {code},
-		"scale":   {"240"},
+		"scale":   {scale},
 		"ma":      {"no"},
 		"datalen": {strconv.Itoa(fetchN)},
 	}
@@ -88,7 +98,7 @@ func (c *cnClient) sinaKline(ctx context.Context, code, period string, before in
 	if err != nil {
 		return nil, fmt.Errorf("新浪 K 线: %w", err)
 	}
-	bars, err := parseSinaKline(body)
+	bars, err := parseSinaKline(body, isEquityMinutePeriod(period))
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +111,7 @@ func (c *cnClient) sinaKline(ctx context.Context, code, period string, before in
 	return bars, nil
 }
 
-func parseSinaKline(body []byte) ([]Candle, error) {
+func parseSinaKline(body []byte, isMin bool) ([]Candle, error) {
 	var rows []struct {
 		Day    string `json:"day"`
 		Open   string `json:"open"`
@@ -119,7 +129,15 @@ func parseSinaKline(body []byte) ([]Candle, error) {
 	pf := func(s string) float64 { v, _ := strconv.ParseFloat(strings.TrimSpace(s), 64); return v }
 	out := make([]Candle, 0, len(rows))
 	for _, r := range rows {
-		t, err := time.ParseInLocation("2006-01-02", dateOnly(r.Day), shanghai)
+		var (
+			t   time.Time
+			err error
+		)
+		if isMin {
+			t, err = parseMinuteBarTime(r.Day, shanghai)
+		} else {
+			t, err = time.ParseInLocation("2006-01-02", dateOnly(r.Day), shanghai)
+		}
 		if err != nil {
 			continue
 		}
