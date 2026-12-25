@@ -174,8 +174,8 @@ func (s *Server) Router() http.Handler {
 	return s.handler
 }
 
-// Run serves the panel on ListenAddr until ctx is cancelled. Module lifecycles stay with the
-// caller (main starts them and binds them to the feature registry).
+// Run starts enabled modules (and resident Starters), binds feature lifecycles, and serves the
+// panel on ListenAddr until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
 	app, err := s.App()
 	if err != nil {
@@ -217,7 +217,6 @@ func (s *Server) build() (*workbench.App, error) {
 		// kernel runs the modules' own migrations past the v1 baseline the flagship DDL created
 		// (store.SyncLegacyModuleSchemaBaseline; docs/plans/host-assembly.md B5.1).
 		workbench.WithExistingStore(wst),
-		workbench.WithHostLifecycle(),
 		workbench.WithTokenService(s.tokens()),
 		workbench.WithCapabilities(s.Capabilities),
 		workbench.WithCapRules(capRules...),

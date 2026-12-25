@@ -124,6 +124,10 @@ func (s *Server) checkLocalHostAllowed(w http.ResponseWriter, hostID string) boo
 // ID implements module.Module.
 func (s *Server) ID() string { return "deploy" }
 
+// LifecycleFeatureID implements module.FeatureFollower: auto-inspection follows the "projects"
+// feature switch while host/deployment APIs and broker capabilities stay ungated for frp / local / notes.
+func (*Server) LifecycleFeatureID() string { return "projects" }
+
 // Migrations implements module.Migrator: the deploy tables (machines, artifacts, deployments,
 // releases, init scripts) come from deploy/store.
 func (s *Server) Migrations() []module.Migration { return deploystore.Migrations() }
@@ -178,12 +182,11 @@ func (s *Server) OnAutoInspectMinutes(minutes int) {
 
 func NewServer(st records.Records, dep *deployer.Engine) *Server {
 	return &Server{
-		Store:          st,
-		Deployer:       dep,
-		InitTasks:      tasks.NewInitManager(st),
-		DeployTasks:    tasks.NewDeployManager(st, dep),
-		inspectEnabled: true,
-		sftpPool:       sshkit.NewSFTPPool(0),
+		Store:       st,
+		Deployer:    dep,
+		InitTasks:   tasks.NewInitManager(st),
+		DeployTasks: tasks.NewDeployManager(st, dep),
+		sftpPool:    sshkit.NewSFTPPool(0),
 	}
 }
 

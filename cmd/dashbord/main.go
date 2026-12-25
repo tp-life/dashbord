@@ -223,7 +223,6 @@ func main() {
 	pluginHost := pluginhost.Register(pluginsMod, st)
 	pluginHost.Notes = notesMod
 	pluginHost.Blobs = modData
-	pluginsMod.Start()
 
 	// Dynamic external connectors: programs that serve their own ESM UI.
 	wbconnectors.Brand = "dashbord"
@@ -238,7 +237,6 @@ func main() {
 	extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
 	extConns.DataDir = cfg.DataDir // managed connectors: run/ (sockets), logs/connectors/, connectors-data/
 	extConns.InstallAllowed = func() bool { return caps.Available(features.CapLocalInstall) }
-	extConns.Start()
 
 	homeBuiltins := []module.Module{projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod}
 	work := newHome(st, connectors, homeBuiltins...)
@@ -260,7 +258,6 @@ func main() {
 	hub.Persist = events.Persisted
 	hub.Decorate = events.DecorateActivity
 	hub.OnChange = work.Invalidate
-	hub.Start() // module lifecycles stay with main (apphost runs the App WithHostLifecycle)
 
 	builtins := []module.Module{warningsMod, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod, booksMod, frpMod}
 	srv := apphost.New(st, append(append([]module.Module{featReg, capBroker}, builtins...),
@@ -300,43 +297,18 @@ func main() {
 		log.Fatalf("init panel host: %v", err)
 	}
 	appRef.Store(app)
-	// 本机服务 and the connector manager (which probes it) start only once registration ran the
-	// module migrations.
-	localMod.Start()
-	connectors.Start()
 	// Building the App registered every module (host.Registrar modules got their platform services
-	// and published their capabilities); only now wire what the registrations declared and start
-	// background work that may call across modules.
-	bindFeatures(app, featReg, builtins, localMod)
-	featReg.Bind("projects", deployMod) // 部署 follows 项目 without gating its own APIs (frp, 本机服务)
+	// and published their capabilities); register sync adapters before Run starts the modules and
+	// binds feature lifecycles inside the kernel.
 	for _, sm := range app.SyncModules() {
 		syncMod.RegisterModule(sm.Adapter, sm.Meta, sm.Refresh)
 	}
 	registerHostSync(syncMod, st, wbStore, proxydInteg, tailscaleInteg, extConns, app.PrefSpecs())
-	featReg.StartEnabled()
-	weeklyMod.StartWeeklyScheduler()
-	syncMod.Start()
 	startConsoleProxy(ctx, srv, cfg.ListenAddr, proxydInteg, connectors)
-	// The App serves the panel until ctx is cancelled (graceful shutdown ends event streams first).
+	// The App starts enabled lifecycles, resident Starters and the activity hub, then serves the
+	// panel until ctx is cancelled (graceful shutdown ends event streams first).
 	if err := srv.Run(ctx); err != nil {
 		log.Fatalf("server error: %v", err)
-	}
-}
-
-// bindFeatures binds every module with a Start/Stop lifecycle to the feature switch it is gated by
-// (its own ID, or the parent a module.FeatureBinder names). skip lists modules main starts itself.
-func bindFeatures(app *workbench.App, reg *features.Registry, mods []module.Module, skip ...module.Module) {
-next:
-	for _, m := range mods {
-		for _, s := range skip {
-			if m == s {
-				continue next
-			}
-		}
-		lc, ok := m.(module.Lifecycle)
-		if f := app.FeatureOf(m.ID()); ok && reg.Has(f) {
-			reg.Bind(f, lc)
-		}
 	}
 }
 

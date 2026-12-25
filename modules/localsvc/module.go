@@ -53,6 +53,7 @@ type Module struct {
 
 	lastAccess atomic.Int64
 	wake       chan struct{}
+	startMu    sync.Mutex
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -123,22 +124,33 @@ func (m *Module) register(p Provider) {
 }
 
 // Start adopts leftover processes, autostarts configured ones and launches the background sampler.
+// Implements module.Starter; safe to call more than once.
 func (m *Module) Start() {
-	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.startMu.Lock()
+	if m.cancel != nil {
+		m.startMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.ctx, m.cancel = ctx, cancel
+	m.startMu.Unlock()
 	if list, err := m.st.ListLocalServices(); err == nil {
 		m.sup.Adopt(list)
 	} else {
 		log.Printf("[local] 读取本机服务失败: %v", err)
 	}
 	m.wg.Add(1)
-	go m.samplerLoop()
+	go m.samplerLoop(ctx)
 }
 
 func (m *Module) ID() string { return "local" }
 
 func (m *Module) Close() error {
-	if m.cancel != nil {
-		m.cancel()
+	m.startMu.Lock()
+	cancel := m.cancel
+	m.startMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	m.wg.Wait()
 	m.sup.Shutdown()
@@ -177,20 +189,20 @@ func (m *Module) interval() time.Duration {
 	return time.Duration(sec) * time.Second
 }
 
-func (m *Module) samplerLoop() {
+func (m *Module) samplerLoop(ctx context.Context) {
 	defer m.wg.Done()
-	m.sampleAll(m.ctx)
+	m.sampleAll(ctx)
 	for {
 		timer := time.NewTimer(m.interval())
 		select {
-		case <-m.ctx.Done():
+		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-m.wake:
 			timer.Stop()
 		case <-timer.C:
 		}
-		m.sampleAll(m.ctx)
+		m.sampleAll(ctx)
 	}
 }
 

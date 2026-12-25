@@ -1,0 +1,293 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench"
+	wbactivity "github.com/tp-life/workbench/activity"
+	wbbroker "github.com/tp-life/workbench/broker"
+	wbconnectors "github.com/tp-life/workbench/extensions/connectors"
+	"github.com/tp-life/workbench/extensions/plugins"
+	"github.com/tp-life/workbench/module"
+
+	"dashbord/internal/apphost"
+	"dashbord/internal/connector"
+	"dashbord/internal/events"
+	"dashbord/internal/features"
+	"dashbord/internal/syncer"
+	"dashbord/internal/weekly"
+	booksmod "dashbord/modules/books"
+	"dashbord/modules/deploy"
+	deploycontract "dashbord/modules/deploy/contract"
+	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/localsvc"
+)
+
+type spyStarter struct {
+	id     string
+	starts atomic.Int32
+	onRun  func(id string)
+}
+
+func (s *spyStarter) ID() string       { return s.id }
+func (s *spyStarter) Mount(chi.Router) {}
+func (s *spyStarter) Close() error     { return nil }
+func (s *spyStarter) Start() {
+	s.starts.Add(1)
+	if s.onRun != nil {
+		s.onRun(s.id)
+	}
+}
+
+type spyLifecycle struct {
+	spyStarter
+	stops atomic.Int32
+}
+
+func (s *spyLifecycle) Stop() { s.stops.Add(1) }
+
+type spyFollower struct {
+	spyLifecycle
+	follow string
+}
+
+func (s *spyFollower) LifecycleFeatureID() string { return s.follow }
+
+type spyBinder struct {
+	spyLifecycle
+	parent string
+}
+
+func (s *spyBinder) FeatureID() string { return s.parent }
+
+// TestKernelLifecycleStartsEachModuleOnceAndFollowsFeatures verifies B5.2:
+// with WithHostLifecycle removed, App.Run starts resident Starters in registration order and
+// enabled Lifecycles exactly once, binds FeatureBinder / FeatureFollower to their parent feature,
+// and keeps FeatureFollower (deploy) APIs and capabilities ungated when "projects" is off.
+func TestKernelLifecycleStartsEachModuleOnceAndFollowsFeatures(t *testing.T) {
+	st := openStore(t)
+	dir := t.TempDir()
+	bus := events.New()
+	featReg := features.New(st, bus)
+	var appRef atomic.Pointer[workbench.App]
+	capBroker := wbbroker.New(func(id string) bool {
+		if a := appRef.Load(); a != nil {
+			return a.ModuleEnabled(id)
+		}
+		return featReg.Enabled(id)
+	}, func() bool { return true })
+
+	var orderMu sync.Mutex
+	var startOrder []string
+	record := func(id string) {
+		orderMu.Lock()
+		startOrder = append(startOrder, id)
+		orderMu.Unlock()
+	}
+
+	resLocal := &spyStarter{id: "res-local", onRun: record}
+	resConns := &spyStarter{id: "res-conns", onRun: record}
+	rssLC := &spyLifecycle{spyStarter: spyStarter{id: "rss", onRun: record}}
+	booksLC := &spyBinder{spyLifecycle: spyLifecycle{spyStarter: spyStarter{id: "books-spy", onRun: record}}, parent: "rss"}
+	hotLC := &spyLifecycle{spyStarter: spyStarter{id: "hot", onRun: record}}
+	followProjects := &spyFollower{spyLifecycle: spyLifecycle{spyStarter: spyStarter{id: "deploy-spy", onRun: record}}, follow: "projects"}
+
+	deployRecs := st.DeployRecords()
+	deployMod := deploy.NewServer(deployRecs, &deployer.Engine{Store: deployRecs})
+	var inspectRead atomic.Int32
+	deployMod.AutoInspectMinutes = func() int {
+		inspectRead.Add(1)
+		return 0
+	}
+	booksReal := booksmod.NewWithStore(st.BooksStore(), dir)
+	hub := wbactivity.New(st, bus)
+
+	srv := apphost.New(st, featReg, capBroker, hub, resLocal, rssLC, booksLC, booksReal, hotLC, deployMod, followProjects, resConns)
+	srv.Features, srv.Bus, srv.DataDir = featReg, bus, dir
+	srv.ListenAddr = "127.0.0.1:0"
+	ready := make(chan struct{})
+	srv.StartupLog = func(string) { close(ready) }
+	t.Cleanup(srv.Close)
+
+	app, err := srv.App()
+	if err != nil {
+		t.Fatalf("App: %v", err)
+	}
+	appRef.Store(app)
+	h := srv.Router()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runErr := make(chan error, 1)
+	go func() { runErr <- srv.Run(ctx) }()
+	select {
+	case <-ready:
+	case err := <-runErr:
+		t.Fatalf("Run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not reach StartupLog")
+	}
+
+	// Each resident Starter and enabled Lifecycle started exactly once, in order; disabled hot did not.
+	orderMu.Lock()
+	gotOrder := strings.Join(startOrder, ",")
+	orderMu.Unlock()
+	if gotOrder != "res-local,rss,books-spy,deploy-spy,res-conns" {
+		t.Fatalf("start order = %q, want res-local,rss,books-spy,deploy-spy,res-conns", gotOrder)
+	}
+	if resLocal.starts.Load() != 1 || resConns.starts.Load() != 1 || rssLC.starts.Load() != 1 || booksLC.starts.Load() != 1 || followProjects.starts.Load() != 1 {
+		t.Fatalf("expected exactly 1 start each: local=%d conns=%d rss=%d books=%d deploy=%d",
+			resLocal.starts.Load(), resConns.starts.Load(), rssLC.starts.Load(), booksLC.starts.Load(), followProjects.starts.Load())
+	}
+	if inspectRead.Load() != 1 {
+		t.Fatalf("deploy.Start called %d times, want 1", inspectRead.Load())
+	}
+	if hotLC.starts.Load() != 0 {
+		t.Fatalf("disabled hot started %d times, want 0", hotLC.starts.Load())
+	}
+
+	doGet := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Turning "projects" OFF stops deploy (FeatureFollower) without gating /api/hosts or deploy capabilities.
+	if err := featReg.Set("projects", false); err != nil {
+		t.Fatal(err)
+	}
+	if followProjects.stops.Load() != 1 {
+		t.Fatalf("deploy-spy stops = %d, want 1", followProjects.stops.Load())
+	}
+	if rec := doGet("/api/hosts"); rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/hosts with projects off = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if !deploycontract.HostLookupV1.Available(capBroker) {
+		t.Fatal("deploy.host_lookup.v1 became unavailable when projects was disabled")
+	}
+
+	// Turning "projects" back ON restarts deploy once.
+	if err := featReg.Set("projects", true); err != nil {
+		t.Fatal(err)
+	}
+	if followProjects.starts.Load() != 2 || inspectRead.Load() != 2 {
+		t.Fatalf("deploy restart counts: spy=%d real=%d, want 2/2", followProjects.starts.Load(), inspectRead.Load())
+	}
+
+	// Turning "rss" OFF stops rss + books (FeatureBinder) and gates /api/books with 409 module=rss.
+	if err := featReg.Set("rss", false); err != nil {
+		t.Fatal(err)
+	}
+	if rssLC.stops.Load() != 1 || booksLC.stops.Load() != 1 {
+		t.Fatalf("rss/books stops = %d/%d, want 1/1", rssLC.stops.Load(), booksLC.stops.Load())
+	}
+	if rec := doGet("/api/books"); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"module":"rss"`) {
+		t.Fatalf("GET /api/books with rss off = %d %s, want 409 module=rss", rec.Code, rec.Body.String())
+	}
+	if err := featReg.Set("rss", true); err != nil {
+		t.Fatal(err)
+	}
+	if rssLC.starts.Load() != 2 || booksLC.starts.Load() != 2 {
+		t.Fatalf("rss/books restarts = %d/%d, want 2/2", rssLC.starts.Load(), booksLC.starts.Load())
+	}
+	if rec := doGet("/api/books"); rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/books with rss back on = %d, want 200", rec.Code)
+	}
+
+	// Toggling disabled-by-default "hot" ON then OFF starts and stops it once.
+	if err := featReg.Set("hot", true); err != nil {
+		t.Fatal(err)
+	}
+	if hotLC.starts.Load() != 1 {
+		t.Fatalf("hot starts = %d, want 1", hotLC.starts.Load())
+	}
+	if err := featReg.Set("hot", false); err != nil {
+		t.Fatal(err)
+	}
+	if hotLC.stops.Load() != 1 {
+		t.Fatalf("hot stops = %d, want 1", hotLC.stops.Load())
+	}
+
+	cancel()
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not exit on cancel")
+	}
+}
+
+func TestDeploySkippedWhenProjectsDisabledAtStartup(t *testing.T) {
+	st := openStore(t)
+	bus := events.New()
+	featReg := features.New(st, bus)
+	if err := featReg.Set("projects", false); err != nil {
+		t.Fatal(err)
+	}
+	deployRecs := st.DeployRecords()
+	deployMod := deploy.NewServer(deployRecs, &deployer.Engine{Store: deployRecs})
+	var starts atomic.Int32
+	deployMod.AutoInspectMinutes = func() int {
+		starts.Add(1)
+		return 0
+	}
+	srv := apphost.New(st, featReg, deployMod)
+	srv.Features, srv.Bus, srv.DataDir = featReg, bus, t.TempDir()
+	srv.ListenAddr = "127.0.0.1:0"
+	ctx, cancel := context.WithCancel(context.Background())
+	srv.StartupLog = func(string) { cancel() }
+	t.Cleanup(srv.Close)
+
+	if err := srv.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if starts.Load() != 0 {
+		t.Fatalf("deploy started %d times when projects was disabled at startup, want 0", starts.Load())
+	}
+}
+
+// TestResidentStartersAreIdempotent verifies every host/kernel resident Starter tolerates repeated
+// Start() calls and closes cleanly without goroutine leaks or races.
+func TestResidentStartersAreIdempotent(t *testing.T) {
+	st := openStore(t)
+	dir := t.TempDir()
+	bus := events.New()
+
+	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(dir, "local"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conns := connector.NewManager(st, bus)
+	weeklyMod := weekly.New(st)
+	syncMod := syncer.New(st, dir)
+	pluginsMod := plugins.New(st.Plugins(), filepath.Join(dir, "plugins"))
+	extConns := wbconnectors.New(connectorStore(st), bus)
+	extConns.DataDir = dir
+	hub := wbactivity.New(st, bus)
+
+	mods := []interface {
+		module.Starter
+		Close() error
+	}{localMod, conns, weeklyMod, syncMod, pluginsMod, extConns, hub}
+
+	for _, m := range mods {
+		m.Start()
+		m.Start()
+	}
+	for _, m := range mods {
+		if err := m.Close(); err != nil {
+			t.Fatalf("Close %T: %v", m, err)
+		}
+	}
+}

@@ -762,6 +762,9 @@ func ShouldAutoGenerate(now time.Time, cfg store.WeeklyReviewSettings, loc store
 	return "", time.Time{}, false
 }
 
+// Start implements module.Starter so the kernel starts the weekly review scheduler on App.Run.
+func (w *Module) Start() { w.StartWeeklyScheduler() }
+
 func (w *Module) StartWeeklyScheduler() {
 	w.weeklyMu.Lock()
 	if w.weeklyStop != nil {
