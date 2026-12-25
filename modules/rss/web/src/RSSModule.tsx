@@ -627,7 +627,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                         setSavingNote(true)
                         try {
                           const n = await rssApi.toNote(a.id, v && !v.missing ? v.version : 'original')
-                          notify(`已存为笔记「${n.title}」`)
+                          notify(`已存为笔记「${n.title}」`, n.id ? { link: { module: 'notes', tab: n.id }, actionLabel: '打开笔记' } : undefined)
                         } catch (e: any) {
                           notify('存为笔记失败：' + e.message, true)
                         } finally {

@@ -130,7 +130,15 @@ export const scheduleModule: WorkbenchModuleUI = {
 // Re-export portable primitives, widgets, and dialogs for flagship host composition
 export * from './api'
 export * from './dates'
-export { openPlanItem, planItemHasTarget } from './planItemLink'
+export {
+  formatTargetLabel,
+  openPlanItem,
+  openPlanTarget,
+  planItemHasTarget,
+  resolveItemTargets,
+  targetKindLabel,
+} from './planItemLink'
+export { PlanTargetChips } from './PlanTargetChips'
 export { canSnooze, SNOOZE_CHOICES, SnoozeButtons, snoozeReminder } from './snooze'
 export { parseQuickTodo } from './quickParse'
 export { QuickAdd, quickToTodoInput, todoDueLabel } from './QuickAdd'

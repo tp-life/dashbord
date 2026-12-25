@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
-import { Bookmark, BookmarkCheck } from 'lucide-react'
+import { Star } from 'lucide-react'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
 import { collectApi, collectLookup, openCollectItem, type QuickCollectRequest } from './api'
@@ -69,11 +69,10 @@ export function CollectButton({
       setBusy(false)
     }
   }
-  const Icon = on ? BookmarkCheck : Bookmark
   const title = on ? '已收藏 · 点击编辑' : '收藏'
   return (
     <button type="button" className={className} aria-label={title} title={title} aria-pressed={on} disabled={busy} onClick={click}>
-      <Icon className={`${iconClass} ${on ? 'fill-current text-tone-warn' : ''}`} />
+      <Star className={`${iconClass} ${on ? 'fill-current text-tone-warn' : ''}`} />
       {label && <span>{on ? '已收藏' : label}</span>}
     </button>
   )
@@ -82,7 +81,7 @@ export function CollectButton({
 /** Small read-only indicator for lists (e.g. reader article list). */
 export function CollectedMark({ rssArticleId, className = 'h-3 w-3' }: { rssArticleId: string; className?: string }) {
   const found = useSyncExternalStore(collectLookup.subscribe, () => collectLookup.rss(rssArticleId))
-  return found ? <BookmarkCheck aria-label="已收藏" className={`${className} shrink-0 fill-current text-tone-warn`} /> : null
+  return found ? <Star aria-label="已收藏" className={`${className} shrink-0 fill-current text-tone-warn`} /> : null
 }
 
 /** Collect button for the audio / video docks: player tracks are RSS articles, or collect items ("collect:<id>"). */
@@ -93,7 +92,7 @@ export function TrackCollectButton({ articleId, className, iconClass }: { articl
     const id = articleId.slice(8)
     return (
       <button type="button" className={className || 'ui-icon-btn h-7 w-7'} title="已收藏 · 点击编辑" aria-label="已收藏 · 点击编辑" onClick={() => openCollectItem(id)}>
-        <BookmarkCheck className={`${iconClass || 'h-3.5 w-3.5'} fill-current text-tone-warn`} />
+        <Star className={`${iconClass || 'h-3.5 w-3.5'} fill-current text-tone-warn`} />
       </button>
     )
   }

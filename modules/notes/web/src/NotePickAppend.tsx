@@ -34,7 +34,7 @@ export function NotePickAppend({ markdown, newTitle, onDone }: { markdown: strin
     } catch {
       // ignore
     }
-    notify(`已加入笔记「${n.title || '无标题'}」`)
+    notify(`已加入笔记「${n.title || '无标题'}」`, n.id ? { link: { module: 'notes', tab: n.id }, actionLabel: '打开笔记' } : undefined)
     onDone({ id: n.id, title: n.title })
   }
 

@@ -23,8 +23,9 @@ const timedTodoLength = 30 * time.Minute
 // TodoItem is the API view of a ScheduleTodo enriched with resolved metadata.
 type TodoItem struct {
 	ScheduleTodo
-	ProjectName string `json:"project_name,omitempty"`
-	Overdue     bool   `json:"overdue,omitempty"`
+	ProjectName string           `json:"project_name,omitempty"`
+	Overdue     bool             `json:"overdue,omitempty"`
+	Targets     []PlanTargetView `json:"targets,omitempty"`
 }
 
 func (m *Module) mountTodos(r chi.Router) {
@@ -54,11 +55,13 @@ func (m *Module) enrichTodo(t ScheduleTodo, now time.Time) TodoItem {
 	if t.ProjectID != "" {
 		pname = m.projectNameMap()[t.ProjectID]
 	}
-	return TodoItem{
+	items := []TodoItem{{
 		ScheduleTodo: t,
 		ProjectName:  pname,
 		Overdue:      IsTodoOverdue(&t, now, m.Loc),
-	}
+	}}
+	m.enrichTodoItems(items)
+	return items[0]
 }
 
 func (m *Module) projectNameMap() map[string]string {
@@ -293,6 +296,7 @@ func (m *Module) handleListTodos(w http.ResponseWriter, r *http.Request) {
 			Overdue:      IsTodoOverdue(&t, now, m.Loc),
 		})
 	}
+	m.enrichTodoItems(out)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"todos": out})
 }
 

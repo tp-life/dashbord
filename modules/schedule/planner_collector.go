@@ -45,6 +45,11 @@ type PlannerContext struct {
 	ValidCodelabRepoIDs map[string]bool
 	ValidCollectIDs     map[string]bool
 	ValidRSSIDs         map[string]bool
+	ValidPractice       map[string]practiceSummary
+	ValidCodelab        map[string]codelabSummary
+	ValidCollect        map[string]collectSummary
+	ValidRSS            map[string]rssSummary
+	ValidNotes          map[string]string
 }
 
 type plannerProjectTask struct {
@@ -192,6 +197,11 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		ValidCodelabRepoIDs: map[string]bool{},
 		ValidCollectIDs:     map[string]bool{},
 		ValidRSSIDs:         map[string]bool{},
+		ValidPractice:       map[string]practiceSummary{},
+		ValidCodelab:        map[string]codelabSummary{},
+		ValidCollect:        map[string]collectSummary{},
+		ValidRSS:            map[string]rssSummary{},
+		ValidNotes:          map[string]string{},
 	}
 
 	callCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -364,6 +374,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 					GoalHints: d.GoalHints,
 					UpdatedAt: d.NoteUpdatedAt,
 				})
+				pctx.ValidNotes[d.NoteID] = title
 			}
 		}
 	}
@@ -380,8 +391,10 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				if p.Slug == "" {
 					continue
 				}
-				pctx.PracticeProblems = append(pctx.PracticeProblems, practiceSummary{Slug: p.Slug, Title: p.Title, Difficulty: p.Difficulty})
+				ps := practiceSummary{Slug: p.Slug, Title: p.Title, Difficulty: p.Difficulty}
+				pctx.PracticeProblems = append(pctx.PracticeProblems, ps)
 				pctx.ValidPracticeSlugs[p.Slug] = true
+				pctx.ValidPractice[p.Slug] = ps
 			}
 		}
 	}
@@ -414,6 +427,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				}
 				pctx.CodelabItems = append(pctx.CodelabItems, item)
 				pctx.ValidCodelabRepoIDs[rp.ID] = true
+				pctx.ValidCodelab[rp.ID] = item
 				if len(pctx.CodelabItems) >= 5 {
 					break
 				}
@@ -426,6 +440,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				pctx.CodelabItems = clResp.Items
 				for _, it := range clResp.Items {
 					pctx.ValidCodelabRepoIDs[it.RepoID] = true
+					pctx.ValidCodelab[it.RepoID] = it
 				}
 			}
 		}
@@ -441,6 +456,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				}
 				pctx.CollectItems = append(pctx.CollectItems, it)
 				pctx.ValidCollectIDs[it.ID] = true
+				pctx.ValidCollect[it.ID] = it
 			}
 		} else if ok2, err2 := m.callBroker(callCtx, "collect.list.v1", map[string]any{"limit": 6, "sort": "updated"}, &colResp); ok2 && err2 == nil {
 			for _, it := range colResp.Items {
@@ -449,6 +465,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				}
 				pctx.CollectItems = append(pctx.CollectItems, it)
 				pctx.ValidCollectIDs[it.ID] = true
+				pctx.ValidCollect[it.ID] = it
 			}
 		}
 	}
@@ -461,11 +478,13 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				a.Later = true
 				pctx.RSSItems = append(pctx.RSSItems, a)
 				pctx.ValidRSSIDs[a.ID] = true
+				pctx.ValidRSS[a.ID] = a
 			}
 		} else if ok2, err2 := m.callBroker(callCtx, "rss.list.v1", map[string]any{"later": true, "limit": 6}, &rssResp); ok2 && err2 == nil {
 			for _, a := range rssResp.Articles {
 				pctx.RSSItems = append(pctx.RSSItems, a)
 				pctx.ValidRSSIDs[a.ID] = true
+				pctx.ValidRSS[a.ID] = a
 			}
 		}
 	}
@@ -505,9 +524,9 @@ func (c *PlannerContext) RenderPromptContext() string {
 			b.WriteString("\n\n")
 		}
 		if len(c.RecentDigests) > 0 {
-			b.WriteString("### 近期活跃笔记摘要\n")
+			b.WriteString("### 近期活跃笔记摘要（若建议回看某篇笔记可用 source_kind=\"note\", source_id=note_id）\n")
 			for _, d := range c.RecentDigests {
-				fmt.Fprintf(&b, "- 《%s》(%s)：%s", d.Title, d.UpdatedAt.Format("01-02"), truncateStr(d.Summary, 160))
+				fmt.Fprintf(&b, "- [note_id=%s] 《%s》(%s)：%s", d.NoteID, d.Title, d.UpdatedAt.Format("01-02"), truncateStr(d.Summary, 160))
 				if len(d.GoalHints) > 0 {
 					fmt.Fprintf(&b, " [目标线索: %s]", strings.Join(d.GoalHints, " / "))
 				}
@@ -584,6 +603,62 @@ func (c *PlannerContext) RenderPromptContext() string {
 		}
 		for _, pt := range c.ProjectTasks {
 			fmt.Fprintf(&b, "- [task_id=%s] (%s | %s | P%d) %s\n", pt.ID, pt.ProjectName, pt.Status, pt.Priority, pt.Title)
+		}
+		b.WriteString("\n")
+	}
+
+	if c.ActiveSources.WeeklyReview && len(c.WeeklyNextSteps) > 0 {
+		b.WriteString("## 最近周报的下周建议（引用时 source_kind=\"weekly\"")
+		if c.WeeklyNoteID != "" {
+			fmt.Fprintf(&b, ", source_id=%q", c.WeeklyNoteID)
+		}
+		b.WriteString("）\n")
+		for _, s := range c.WeeklyNextSteps {
+			fmt.Fprintf(&b, "- %s\n", s)
+		}
+		b.WriteString("\n")
+	}
+
+	if c.ActiveSources.Practice && (c.PracticeCardsDue > 0 || len(c.PracticeProblems) > 0) {
+		b.WriteString("## 学习 / 刷题与记忆卡片（引用单题或多题时 source_kind=\"practice\"；source_id 填主题目 slug，若一条任务包含多道题请在 source_ids 填入全部准确 slug 数组；仅复习卡片则留空）\n")
+		if c.PracticeCardsDue > 0 {
+			fmt.Fprintf(&b, "- 当前活跃待复习记忆卡片：%d 张\n", c.PracticeCardsDue)
+		}
+		for _, p := range c.PracticeProblems {
+			fmt.Fprintf(&b, "- [slug=%s] (%s) %s\n", p.Slug, p.Difficulty, p.Title)
+		}
+		b.WriteString("\n")
+	}
+
+	if c.ActiveSources.Codelab && len(c.CodelabItems) > 0 {
+		b.WriteString("## 源码阅读进度（引用时 source_kind=\"codelab\", source_id=repo_id，多仓库填 source_ids）\n")
+		for _, it := range c.CodelabItems {
+			next := truncateStr(it.NextStep, 100)
+			if next != "" {
+				fmt.Fprintf(&b, "- [repo_id=%s] %s (%s) 下一步：%s (约 %d 分钟)\n", it.RepoID, it.RepoName, it.Route, next, maxInt(it.EstMin, 25))
+			} else {
+				fmt.Fprintf(&b, "- [repo_id=%s] %s (%s) (约 %d 分钟)\n", it.RepoID, it.RepoName, it.Route, maxInt(it.EstMin, 25))
+			}
+		}
+		b.WriteString("\n")
+	}
+
+	if c.ActiveSources.Collect && len(c.CollectItems) > 0 {
+		b.WriteString("## 收藏待复习（引用时 source_kind=\"collect\", source_id=collect_id，多条填 source_ids）\n")
+		for _, it := range c.CollectItems {
+			fmt.Fprintf(&b, "- [collect_id=%s] [%s] %s (%s)\n", it.ID, it.Kind, truncateStr(it.Title, 80), it.Site)
+		}
+		b.WriteString("\n")
+	}
+
+	if c.ActiveSources.RSS && len(c.RSSItems) > 0 {
+		b.WriteString("## RSS 稍后阅读 / 重点文章（引用时 source_kind=\"rss\", source_id=article_id，多篇填 source_ids）\n")
+		for _, it := range c.RSSItems {
+			tag := "重点未读"
+			if it.Later {
+				tag = "稍后看"
+			}
+			fmt.Fprintf(&b, "- [article_id=%s] [%s] %s\n", it.ID, tag, truncateStr(it.Title, 80))
 		}
 		b.WriteString("\n")
 	}

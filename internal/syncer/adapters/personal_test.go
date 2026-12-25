@@ -25,11 +25,7 @@ import (
 
 func newTestScheduleAdapter(t *testing.T, st *store.Store) *modschedule.SyncAdapter {
 	t.Helper()
-	wb, err := st.WorkbenchStore()
-	if err != nil {
-		t.Fatalf("WorkbenchStore: %v", err)
-	}
-	return modschedule.NewSyncAdapterFromStore(wb)
+	return modschedule.NewSyncAdapter(st.ScheduleStore())
 }
 
 type testDevice struct {

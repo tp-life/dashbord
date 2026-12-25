@@ -40,6 +40,7 @@ import { addDays, fmtDay, fmtTime, startOfDay } from './dates'
 import { BatchBar } from './BatchBar'
 import { moveToDay, patchTodos } from './postpone'
 import { ProjectChip } from './views'
+import { PlanTargetChips } from './PlanTargetChips'
 
 export type TodoScope =
   | { kind: 'smart'; view: TodoSmartView }
@@ -383,6 +384,15 @@ export function TodosView({
               <p className={`mt-0.5 line-clamp-2 whitespace-pre-line text-[12px] leading-relaxed ${t.done ? 'text-muted-soft' : 'text-muted'}`}>
                 {t.description.trim()}
               </p>
+            )}
+
+            {t.targets && t.targets.length > 0 && (
+              <PlanTargetChips
+                targets={t.targets}
+                compact
+                className="mt-1.5"
+                onError={(e) => notify(e.message || '打开失败', true)}
+              />
             )}
 
             <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-muted">

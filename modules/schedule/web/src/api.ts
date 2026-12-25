@@ -82,6 +82,14 @@ export interface TodoSubtask {
   created_at: string
 }
 
+export interface PlanTarget {
+  kind: 'practice' | 'codelab' | 'collect' | 'rss' | 'note' | 'weekly' | 'project_task' | 'project' | 'todo' | 'goal' | 'url' | string
+  id: string
+  label?: string
+  meta?: string
+  done?: boolean
+}
+
 export interface ScheduleTodo {
   id: string
   list_id: string
@@ -103,6 +111,7 @@ export interface ScheduleTodo {
   goal_id?: string
   project_name?: string
   overdue?: boolean
+  targets?: PlanTarget[]
   sort_order: number
   subtasks: TodoSubtask[]
   created_at: string
@@ -126,6 +135,7 @@ export interface TodoInput {
   note_id: string
   project_id: string
   goal_id?: string
+  targets?: PlanTarget[]
   subtasks?: { title: string; done?: boolean }[]
 }
 
@@ -390,6 +400,7 @@ export interface DailyPlanItem {
   goal_color?: string
   source_kind: string
   source_id?: string
+  targets?: PlanTarget[]
   todo_id?: string
   event_id?: string
   adopted: boolean
@@ -433,6 +444,7 @@ export interface WhatNowOption {
   goal_title?: string
   source_kind: string
   source_id?: string
+  targets?: PlanTarget[]
   todo_id?: string
 }
 

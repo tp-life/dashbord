@@ -41,6 +41,7 @@ type hubEnv struct {
 	pm *projects.Module
 	bm *books.Module
 	cm *collect.Module
+	pr *practice.Module
 }
 
 func newHubEnv(t *testing.T) hubEnv {
@@ -63,8 +64,9 @@ func newHubEnv(t *testing.T) hubEnv {
 		pm:         projects.New(wb),
 		bm:         books.New(wb, dir),
 		cm:         collect.New(wb, dir),
+		pr:         practice.New(wb, dir),
 	}
-	mods := []module.Module{e.nm, e.rm, e.sm, e.pm, practice.New(wb, dir), codelab.New(wb, dir), e.cm, e.bm, assets.New(wb, dir)}
+	mods := []module.Module{e.nm, e.rm, e.sm, e.pm, e.pr, codelab.New(wb, dir), e.cm, e.bm, assets.New(wb, dir)}
 	if err := app.Register(mods...); err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -79,7 +81,7 @@ func newHubEnv(t *testing.T) hubEnv {
 func TestScheduleHubRegistersWithoutDanglingTopology(t *testing.T) {
 	e := newHubEnv(t)
 	for _, id := range []string{
-		practicecontract.DueSummaryV1.ID, codelabcontract.ActivityV1.ID, projectscontract.LocalRefsV1.ID,
+		practicecontract.DueSummaryV1.ID, practicecontract.ResolveProblemsV1.ID, codelabcontract.ActivityV1.ID, projectscontract.LocalRefsV1.ID,
 		notescontract.DecryptLockV1.ID, bookscontract.HighlightsV1.ID, collectcontract.GetItemV1.ID,
 		rsscontract.ArticleRefV1.ID, rsscontract.FindArticleV1.ID, rsscontract.StarredArticlesV1.ID, rsscontract.ClearLaterV1.ID,
 	} {
@@ -334,5 +336,107 @@ func TestReaderHighlightsIncludeBooks(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	if rec.Code != http.StatusOK || len(body.Highlights) != 0 {
 		t.Fatalf("books disabled: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Daily plan items and adopted/personal todos resolve multi-problem practice targets and URLs
+// through practice.resolve_problems.v1 even when source_id is empty.
+func TestPlannerResolvesMultiProblemAndTodoTargets(t *testing.T) {
+	e := newHubEnv(t)
+	if err := e.pr.Store.UpsertPracticeProblems([]practice.PracticeProblem{
+		{Slug: "two-sum", FrontendID: "1", Title: "Two Sum", TitleCN: "两数之和", Difficulty: "Easy"},
+		{Slug: "trapping-rain-water", FrontendID: "42", Title: "Trapping Rain Water", TitleCN: "接雨水", Difficulty: "Hard"},
+		{Slug: "lru-cache", FrontendID: "146", Title: "LRU Cache", TitleCN: "LRU 缓存", Difficulty: "Medium"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pr.Store.CreatePracticeAttempt(practice.PracticeAttempt{
+		Slug:       "two-sum",
+		Mode:       "daily",
+		StartedAt:  time.Now(),
+		FinishedAt: time.Now(),
+		Grade:      "good",
+		Passed:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Standalone personal todo mentioning 2 problems + 1 external URL resolves all 3 targets.
+	rec := e.do(t, http.MethodPost, "/api/schedule/todos", `{"title":"今天刷两道题：两数之和 和 接雨水，参考 https://example.com/notes"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create todo: %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID      string                    `json:"id"`
+		Targets []schedule.PlanTargetView `json:"targets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if len(created.Targets) != 3 {
+		t.Fatalf("expected 2 practice problems + 1 url target on todo, got: %s", rec.Body.String())
+	}
+	if created.Targets[0].Kind != "practice" || created.Targets[0].ID != "two-sum" || !created.Targets[0].Done ||
+		created.Targets[1].Kind != "practice" || created.Targets[1].ID != "trapping-rain-water" || created.Targets[1].Done ||
+		created.Targets[2].Kind != "url" || created.Targets[2].ID != "https://example.com/notes" {
+		t.Fatalf("unexpected todo targets: %+v", created.Targets)
+	}
+
+	// Generate daily plan (rule fallback) and verify it creates a multi-problem practice item with >=2 targets.
+	rec = e.do(t, http.MethodPost, "/api/schedule/planner/generate", `{"date":"2026-12-25"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("generate plan: %d %s", rec.Code, rec.Body.String())
+	}
+	var genResp struct {
+		Plan schedule.DailyPlanView `json:"plan"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &genResp); err != nil {
+		t.Fatal(err)
+	}
+	var multiItemID string
+	for _, it := range genResp.Plan.Items {
+		if len(it.Targets) >= 2 && it.Targets[0].Kind == "practice" && it.Targets[1].Kind == "practice" {
+			multiItemID = it.ID
+			break
+		}
+	}
+	if multiItemID == "" {
+		t.Fatalf("expected generated daily plan to include a multi-problem practice item with >=2 targets, got: %s", rec.Body.String())
+	}
+
+	// Adopt the multi-problem plan item into a real ScheduleTodo and verify targets persist directly on the todo
+	// (surviving even if the daily plan is later replaced/deleted).
+	rec = e.do(t, http.MethodPost, "/api/schedule/planner/plans/2026-12-25/adopt", `{"item_ids":["`+multiItemID+`"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("adopt plan item: %d %s", rec.Code, rec.Body.String())
+	}
+	var adoptResp struct {
+		Plan schedule.DailyPlanView `json:"plan"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &adoptResp); err != nil {
+		t.Fatal(err)
+	}
+	var adoptedTodoID string
+	for _, it := range adoptResp.Plan.Items {
+		if it.ID == multiItemID {
+			adoptedTodoID = it.TodoID
+			break
+		}
+	}
+	if adoptedTodoID == "" {
+		t.Fatalf("expected adopted item to create a todo_id, got: %s", rec.Body.String())
+	}
+	rec = e.do(t, http.MethodGet, "/api/schedule/todos/"+adoptedTodoID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get adopted todo: %d %s", rec.Code, rec.Body.String())
+	}
+	var adoptedTodo struct {
+		Targets []schedule.PlanTargetView `json:"targets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &adoptedTodo); err != nil {
+		t.Fatal(err)
+	}
+	if len(adoptedTodo.Targets) < 2 || adoptedTodo.Targets[0].Kind != "practice" || adoptedTodo.Targets[1].Kind != "practice" {
+		t.Fatalf("expected adopted todo to persist >=2 practice targets, got: %s", rec.Body.String())
 	}
 }

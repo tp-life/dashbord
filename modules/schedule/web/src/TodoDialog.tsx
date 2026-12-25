@@ -19,6 +19,7 @@ import { addDays, fromInputs, toDateInput, toTimeInput } from './dates'
 import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from './EventDialog'
 import { useScheduleSettings } from './settings'
 import { RepeatDetails, RepeatSelect, shiftDays, type RepeatForm } from './RepeatField'
+import { PlanTargetChips } from './PlanTargetChips'
 
 const PRIO_BTN: Record<number, string> = {
   0: 'border-hairline text-muted hover:text-ink',
@@ -343,6 +344,16 @@ export function TodoDialog({
         }}
         className="space-y-4"
       >
+        {todo?.targets && todo.targets.length > 0 && (
+          <div className="rounded-lg border border-primary/25 bg-primary-soft/25 px-3 py-2">
+            <div className="mb-1.5 text-[11.5px] font-medium text-muted">快捷跳转</div>
+            <PlanTargetChips
+              targets={todo.targets}
+              onOpened={onClose}
+              onError={(e) => notify(e.message || '打开失败', true)}
+            />
+          </div>
+        )}
         <Field label="标题">
           <textarea
             autoFocus

@@ -4,7 +4,8 @@ import { Widget } from '@workbench/ui'
 import { useLiveEvent, useShellChrome } from '@workbench/shell'
 import { planApi } from '@workbench-modules/projects/api'
 import { plannerApi, todoApi, type DailyPlan, type DailyPlanItem } from '@workbench-modules/schedule/api'
-import { openPlanItem, planItemHasTarget } from '@workbench-modules/schedule/planItemLink'
+import { openPlanItem, planItemHasTarget, resolveItemTargets } from '@workbench-modules/schedule/planItemLink'
+import { PlanTargetChips } from '@workbench-modules/schedule/PlanTargetChips'
 
 const WhatNowModal = lazy(() => import('@workbench-modules/schedule/WhatNowModal').then((m) => ({ default: m.WhatNowModal })))
 
@@ -28,7 +29,7 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
   }, [active, load])
 
   useLiveEvent((m) => {
-    if (m.type === 'schedule.changed' || m.type === 'todos.changed') load()
+    if (m.type === 'schedule.changed' || m.type === 'todos.changed' || m.type === 'practice.changed') load()
   })
 
   const generate = async () => {
@@ -131,6 +132,7 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
               {plan?.summary && <p className="line-clamp-2 text-[12px] text-muted">{plan.summary}</p>}
               <ul className="divide-y divide-hairline-soft">
                 {visible.slice(0, 5).map((item) => {
+                  const targets = resolveItemTargets(item)
                   const openable = planItemHasTarget(item)
                   const open = () => openPlanItem(item).catch((e: any) => notify(e?.message || '打开失败', true))
                   const canCheck = item.adopted && (!!item.todo_id || (item.source_kind === 'project_task' && !!item.source_id))
@@ -195,6 +197,14 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
                           )}
                           {!item.adopted && <span className="text-tone-info">待采纳</span>}
                         </div>
+                        {targets.length > 0 && (
+                          <PlanTargetChips
+                            targets={targets}
+                            compact
+                            className="mt-1.5"
+                            onError={(e) => notify(e.message || '打开失败', true)}
+                          />
+                        )}
                       </div>
                     </li>
                   )

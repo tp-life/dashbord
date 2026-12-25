@@ -256,7 +256,7 @@ export function ScheduleModule({
 
   useLiveEvent((m) => {
     if (!active) return
-    if (m.type === 'schedule.changed' || m.type === 'todos.changed' || m.type === 'projects.changed' || m.type === 'reset') {
+    if (m.type === 'schedule.changed' || m.type === 'todos.changed' || m.type === 'projects.changed' || m.type === 'practice.changed' || m.type === 'reset') {
       reloadAll()
     }
   })

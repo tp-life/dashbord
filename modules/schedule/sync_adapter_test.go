@@ -92,6 +92,10 @@ func TestScheduleSyncAdapterComplianceAllEntities(t *testing.T) {
 					DueAt:    &due,
 					Priority: 2,
 					Tags:     []string{"release"},
+					Targets: []PlanTarget{
+						{Kind: "practice", ID: "two-sum", Label: "两数之和", Meta: "Easy"},
+						{Kind: "rss", ID: "art-1", Label: "发布说明"},
+					},
 				})
 				if err != nil {
 					t.Fatalf("create todo: %v", err)
@@ -194,7 +198,18 @@ func TestScheduleSyncAdapterComplianceAllEntities(t *testing.T) {
 					Status:   "draft",
 					Summary:  "今日聚焦",
 					Items: []DailyPlanItem{
-						{ID: "i1", Title: "事项 A", IsTop: true, SortOrder: 1},
+						{
+							ID:         "i1",
+							Title:      "刷两道算法题",
+							IsTop:      true,
+							SourceKind: "practice",
+							SourceID:   "two-sum",
+							Targets: []PlanTarget{
+								{Kind: "practice", ID: "two-sum", Label: "两数之和", Meta: "Easy"},
+								{Kind: "practice", ID: "lru-cache", Label: "LRU 缓存", Meta: "Medium"},
+							},
+							SortOrder: 1,
+						},
 						{ID: "i2", Title: "事项 B", SortOrder: 2},
 					},
 				})

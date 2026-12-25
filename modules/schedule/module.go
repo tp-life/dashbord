@@ -176,6 +176,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: "notes.create.v1", Optional: true},
 			{ID: "ai.chat.v1", Optional: true},
 			{ID: "practice.due_summary.v1", Optional: true},
+			{ID: "practice.resolve_problems.v1", Optional: true},
 			{ID: "codelab.repos.v1", Optional: true},
 			{ID: "collect.search.v1", Optional: true},
 			{ID: "rss.list_articles.v1", Optional: true},

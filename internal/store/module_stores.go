@@ -82,7 +82,11 @@ func (s *Store) PracticeStore() *modpractice.Store {
 	return modpractice.NewStore(s.mustWorkbenchStore("PracticeStore"))
 }
 func (s *Store) ScheduleStore() *modschedule.Store {
-	return modschedule.NewStore(s.mustWorkbenchStore("ScheduleStore"))
+	wb := s.mustWorkbenchStore("ScheduleStore")
+	if v, err := wb.ModuleSchemaVersion("schedule"); err == nil && v < 2 {
+		_ = wb.MigrateModule("schedule", modschedule.Migrations())
+	}
+	return modschedule.NewStore(wb)
 }
 
 func (s *Store) BooksStore() *modbooks.Store {

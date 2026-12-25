@@ -19,6 +19,7 @@
     "./api": "./src/api.ts",
     "./dates": "./src/dates.ts",
     "./planItemLink": "./src/planItemLink.ts",
+    "./PlanTargetChips": "./src/PlanTargetChips.tsx",
     "./postpone": "./src/postpone.ts",
     "./quickParse": "./src/quickParse.ts",
     "./runtime": "./src/runtime.tsx",

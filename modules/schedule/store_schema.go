@@ -176,8 +176,19 @@ CREATE TABLE IF NOT EXISTS schedule_kv (
 );
 `,
 		},
+		{
+			Version: 2,
+			UpSQL: `
+-- Direct jump targets carried by a todo (e.g. multiple practice problems, RSS articles,
+-- collect items, codelab repos, or links adopted from 今日规划 / WhatNow). Synced with todo.
+ALTER TABLE schedule_todos ADD COLUMN targets_json TEXT NOT NULL DEFAULT '[]';
+`,
+		},
 	}
 }
+
+// Migrations returns the module-isolated SQLite migrations for `schedule`.
+func Migrations() []module.Migration { return scheduleMigrations() }
 
 // Migrations implements module.Migrator so workbench.App.Register automatically provisions
 // all `schedule_*` tables and tracks their version in `_module_schema_versions`.

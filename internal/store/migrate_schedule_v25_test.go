@@ -81,6 +81,16 @@ func TestMigrateScheduleV25PreservesLegacyData(t *testing.T) {
 	}
 	defer st.Close()
 
+	// WorkbenchStore wrapper must share DB, CacheDB, and start at v1 baseline before module v2+ migrations.
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatalf("WorkbenchStore: %v", err)
+	}
+	ver, err := wb.ModuleSchemaVersion("schedule")
+	if err != nil || ver != 1 {
+		t.Fatalf("expected _module_schema_versions['schedule'] == 1, got %d (err=%v)", ver, err)
+	}
+
 	sched := st.ScheduleStore()
 	l, err := sched.GetTodoList("list-1")
 	if err != nil || l.Name != "工作清单" {
@@ -97,15 +107,5 @@ func TestMigrateScheduleV25PreservesLegacyData(t *testing.T) {
 	nd, err := sched.GetNoteDigest("note-1")
 	if err != nil || nd.Summary != "摘要内容" {
 		t.Fatalf("migrated note_digest lost: %+v (err=%v)", nd, err)
-	}
-
-	// WorkbenchStore wrapper must share DB, CacheDB, and _module_schema_versions('schedule') == 1.
-	wb, err := st.WorkbenchStore()
-	if err != nil {
-		t.Fatalf("WorkbenchStore: %v", err)
-	}
-	ver, err := wb.ModuleSchemaVersion("schedule")
-	if err != nil || ver != 1 {
-		t.Fatalf("expected _module_schema_versions['schedule'] == 1, got %d (err=%v)", ver, err)
 	}
 }

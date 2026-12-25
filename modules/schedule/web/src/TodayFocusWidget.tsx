@@ -3,6 +3,8 @@ import { ArrowRight, CheckCircle2, Circle, Compass, Loader2, Sparkles } from 'lu
 import type { WorkbenchModuleContext } from '@workbench/sdk'
 import { Card, Pill } from '@workbench/ui'
 import { plannerApi, todoApi, type DailyPlan, type DailyPlanItem } from './api'
+import { openPlanItem, planItemHasTarget, resolveItemTargets } from './planItemLink'
+import { PlanTargetChips } from './PlanTargetChips'
 import { bindScheduleContext, formatToastCall } from './runtime'
 
 export function TodayFocusHomeWidget({ ctx }: { ctx: WorkbenchModuleContext; span: number }) {
@@ -25,7 +27,7 @@ export function TodayFocusHomeWidget({ ctx }: { ctx: WorkbenchModuleContext; spa
   useEffect(() => {
     void load()
     return ctx.events.subscribe((ev) => {
-      if (ev.type === 'schedule.changed' || ev.type === 'todos.changed') {
+      if (ev.type === 'schedule.changed' || ev.type === 'todos.changed' || ev.type === 'practice.changed') {
         void load()
       }
     })
@@ -110,33 +112,65 @@ export function TodayFocusHomeWidget({ ctx }: { ctx: WorkbenchModuleContext; spa
         </div>
       ) : (
         <div className="space-y-1.5">
-          {visibleItems.map((it) => (
-            <div
-              key={it.id}
-              className="flex items-center gap-2.5 rounded-md px-2.5 py-2 transition-colors hover:bg-surface-strong/60"
-            >
-              <button
-                type="button"
-                onClick={() => void toggleItem(it)}
-                className="shrink-0 text-muted hover:text-primary"
-                aria-label={it.done ? '标记未完成' : '标记已完成'}
+          {visibleItems.map((it) => {
+            const targets = resolveItemTargets(it)
+            const openable = planItemHasTarget(it)
+            const open = () => openPlanItem(it).catch((e: any) => formatToastCall(ctx, e?.message || '打开失败', true))
+            return (
+              <div
+                key={it.id}
+                className="flex items-start gap-2.5 rounded-md px-2.5 py-2 transition-colors hover:bg-surface-strong/60"
               >
-                {it.done ? <CheckCircle2 className="h-4 w-4 text-tone-ok" /> : <Circle className="h-4 w-4" />}
-              </button>
-              <div className="min-w-0 flex-1">
-                <div className={`truncate text-[13px] font-medium ${it.done ? 'text-muted line-through' : 'text-ink'}`}>
-                  {it.is_top && (
-                    <span className="mr-1.5 inline-block rounded bg-primary-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-primary">
-                      TOP 1
-                    </span>
+                <button
+                  type="button"
+                  onClick={() => void toggleItem(it)}
+                  className="mt-0.5 shrink-0 text-muted hover:text-primary"
+                  aria-label={it.done ? '标记未完成' : '标记已完成'}
+                >
+                  {it.done ? <CheckCircle2 className="h-4 w-4 text-tone-ok" /> : <Circle className="h-4 w-4" />}
+                </button>
+                <div
+                  className={`group min-w-0 flex-1 ${openable ? 'cursor-pointer' : ''}`}
+                  role={openable ? 'button' : undefined}
+                  tabIndex={openable ? 0 : undefined}
+                  onClick={openable ? open : undefined}
+                  onKeyDown={
+                    openable
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            void open()
+                          }
+                        }
+                      : undefined
+                  }
+                >
+                  <div
+                    className={`truncate text-[13px] font-medium ${it.done ? 'text-muted line-through' : 'text-ink'} ${
+                      openable ? 'group-hover:text-primary group-hover:underline' : ''
+                    }`}
+                  >
+                    {it.is_top && (
+                      <span className="mr-1.5 inline-block rounded bg-primary-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-primary">
+                        TOP 1
+                      </span>
+                    )}
+                    {it.title}
+                  </div>
+                  {it.reason && <div className="truncate text-[11.5px] text-muted">{it.reason}</div>}
+                  {targets.length > 0 && (
+                    <PlanTargetChips
+                      targets={targets}
+                      compact
+                      className="mt-1"
+                      onError={(e) => formatToastCall(ctx, e.message || '打开失败', true)}
+                    />
                   )}
-                  {it.title}
                 </div>
-                {it.reason && <div className="truncate text-[11.5px] text-muted">{it.reason}</div>}
+                <span className="mt-0.5 shrink-0 font-mono text-[11.5px] tabular-nums text-muted">{it.est_minutes}m</span>
               </div>
-              <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-muted">{it.est_minutes}m</span>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </Card>

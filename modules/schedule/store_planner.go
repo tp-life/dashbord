@@ -76,22 +76,38 @@ type Goal struct {
 	StalledDays int `json:"stalled_days,omitempty"`
 }
 
+// PlanTarget is one concrete jump destination attached to a DailyPlanItem (e.g. one or more
+// practice problems, RSS articles, collect items, codelab repos, project tasks, notes, or URLs).
+type PlanTarget struct {
+	Kind  string `json:"kind"`            // practice | codelab | collect | rss | note | weekly | project_task | project | todo | url
+	ID    string `json:"id"`              // slug / repo_id / collect_id / article_id / note_id / task_id / project_id / todo_id / url
+	Label string `json:"label,omitempty"` // human-readable label for direct click chips
+	Meta  string `json:"meta,omitempty"`  // optional secondary context (e.g. project_id for project_task, difficulty for practice)
+}
+
+// PlanTargetView extends PlanTarget with live read-time status (never persisted or synced).
+type PlanTargetView struct {
+	PlanTarget
+	Done bool `json:"done,omitempty"`
+}
+
 // DailyPlanItem is one recommended/adopted focus item inside a DailyPlan.
 type DailyPlanItem struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	IsTop       bool   `json:"is_top"`
-	EstMinutes  int    `json:"est_minutes"`
-	Reason      string `json:"reason"`
-	GoalID      string `json:"goal_id,omitempty"`
-	SourceKind  string `json:"source_kind"`
-	SourceID    string `json:"source_id,omitempty"`
-	TodoID      string `json:"todo_id,omitempty"`
-	EventID     string `json:"event_id,omitempty"`
-	Adopted     bool   `json:"adopted"`
-	Dismissed   bool   `json:"dismissed"`
-	SortOrder   int    `json:"sort_order"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Description string       `json:"description,omitempty"`
+	IsTop       bool         `json:"is_top"`
+	EstMinutes  int          `json:"est_minutes"`
+	Reason      string       `json:"reason"`
+	GoalID      string       `json:"goal_id,omitempty"`
+	SourceKind  string       `json:"source_kind"`
+	SourceID    string       `json:"source_id,omitempty"`
+	Targets     []PlanTarget `json:"targets,omitempty"`
+	TodoID      string       `json:"todo_id,omitempty"`
+	EventID     string       `json:"event_id,omitempty"`
+	Adopted     bool         `json:"adopted"`
+	Dismissed   bool         `json:"dismissed"`
+	SortOrder   int          `json:"sort_order"`
 }
 
 // GoalSuggestion is an AI/rule-surfaced proposal (potential new goal, milestone, or stalled goal nudge).
@@ -702,6 +718,7 @@ func normalizeDailyPlan(p *DailyPlan) {
 		if p.Items[i].SortOrder == 0 {
 			p.Items[i].SortOrder = i + 1
 		}
+		p.Items[i].Targets = normalizePlanTargets(p.Items[i].Targets)
 	}
 	if p.GoalSuggestions == nil {
 		p.GoalSuggestions = []GoalSuggestion{}

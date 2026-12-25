@@ -78,15 +78,17 @@ type WhatNowRequest struct {
 }
 
 type WhatNowOption struct {
-	Title      string `json:"title"`
-	FirstStep  string `json:"first_step"`
-	EstMinutes int    `json:"est_minutes"`
-	Reason     string `json:"reason"`
-	GoalID     string `json:"goal_id,omitempty"`
-	GoalTitle  string `json:"goal_title,omitempty"`
-	SourceKind string `json:"source_kind"`
-	SourceID   string `json:"source_id,omitempty"`
-	TodoID     string `json:"todo_id,omitempty"`
+	Title      string           `json:"title"`
+	FirstStep  string           `json:"first_step"`
+	EstMinutes int              `json:"est_minutes"`
+	Reason     string           `json:"reason"`
+	GoalID     string           `json:"goal_id,omitempty"`
+	GoalTitle  string           `json:"goal_title,omitempty"`
+	SourceKind string           `json:"source_kind"`
+	SourceID   string           `json:"source_id,omitempty"`
+	SourceIDs  []string         `json:"source_ids,omitempty"`
+	Targets    []PlanTargetView `json:"targets,omitempty"`
+	TodoID     string           `json:"todo_id,omitempty"`
 }
 
 type WhatNowResponse struct {
@@ -119,9 +121,10 @@ type BreakdownTodo struct {
 
 type DailyPlanItemView struct {
 	DailyPlanItem
-	Done      bool   `json:"done"`
-	GoalTitle string `json:"goal_title,omitempty"`
-	GoalColor string `json:"goal_color,omitempty"`
+	Targets   []PlanTargetView `json:"targets,omitempty"`
+	Done      bool             `json:"done"`
+	GoalTitle string           `json:"goal_title,omitempty"`
+	GoalColor string           `json:"goal_color,omitempty"`
 }
 
 type DailyPlanView struct {
@@ -148,6 +151,8 @@ func (m *Module) EnrichDailyPlan(p *DailyPlan) DailyPlanView {
 			goalByID[g.ID] = g
 		}
 	}
+	todosByID := map[string]ScheduleTodo{}
+	taskMetaByID := map[string]struct{ ProjectID, Title string }{}
 	for _, it := range p.Items {
 		iv := DailyPlanItemView{DailyPlanItem: it}
 		if it.EventID != "" {
@@ -164,19 +169,29 @@ func (m *Module) EnrichDailyPlan(p *DailyPlan) DailyPlanView {
 		if it.TodoID != "" {
 			if td, err := m.st.GetScheduleTodo(it.TodoID); err == nil {
 				iv.Done = td.Done
+				todosByID[it.TodoID] = *td
+			}
+		} else if it.SourceKind == "todo" && it.SourceID != "" {
+			if td, err := m.st.GetScheduleTodo(it.SourceID); err == nil {
+				iv.Done = td.Done
+				todosByID[it.SourceID] = *td
 			}
 		} else if it.SourceKind == "project_task" && it.SourceID != "" {
 			var tk struct {
-				Status string `json:"status"`
+				ProjectID string `json:"project_id"`
+				Title     string `json:"title"`
+				Status    string `json:"status"`
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			if ok, err := m.callBroker(ctx, "projects.get_task.v1", map[string]any{"id": it.SourceID}, &tk); ok && err == nil {
 				iv.Done = tk.Status == "done"
+				taskMetaByID[it.SourceID] = struct{ ProjectID, Title string }{ProjectID: tk.ProjectID, Title: tk.Title}
 			}
 			cancel()
 		}
 		view.Items = append(view.Items, iv)
 	}
+	m.enrichDailyPlanTargets(view.Items, todosByID, taskMetaByID)
 	return view
 }
 
@@ -288,9 +303,10 @@ type aiDailyPlanJSON struct {
 		IsTop       bool   `json:"is_top"`
 		EstMinutes  int    `json:"est_minutes"`
 		Reason      string `json:"reason"`
-		GoalID      string `json:"goal_id"`
-		SourceKind  string `json:"source_kind"`
-		SourceID    string `json:"source_id"`
+		GoalID      string   `json:"goal_id"`
+		SourceKind  string   `json:"source_kind"`
+		SourceID    string   `json:"source_id"`
+		SourceIDs   []string `json:"source_ids"`
 	} `json:"items"`
 	GoalSuggestions []struct {
 		Kind        string `json:"kind"`
@@ -322,8 +338,9 @@ func (m *Module) generateDailyPlanWithAI(ctx context.Context, pctx *PlannerConte
       "est_minutes": 45,
       "reason": "为什么要今天做它（关联目标/截止/近期笔记线索）",
       "goal_id": "若关联活跃目标请填写上方出现的准确 goal_id，否则留空",
-      "source_kind": "todo | project_task | goal_new | practice | codelab | collect | rss | weekly",
-      "source_id": "引用了上方已列出的具体条目时填写其准确 ID，否则留空"
+      "source_kind": "todo | project_task | goal_new | practice | codelab | collect | rss | note | weekly",
+      "source_id": "引用了上方已列出的具体条目时填写其准确 ID，否则留空",
+      "source_ids": ["若同一行动包含多个具体条目（例如一次刷多道题、读多篇文章），请把所有准确 ID 依次填入此数组，否则省略或为空数组"]
     }
   ],
   "goal_suggestions": [
@@ -387,7 +404,7 @@ func (m *Module) generateDailyPlanWithAI(ctx context.Context, pctx *PlannerConte
 		if _, ok := pctx.ValidGoalIDs[goalID]; !ok {
 			goalID = ""
 		}
-		srcKind, srcID := sanitizeSourceRef(pctx, rawItem.SourceKind, rawItem.SourceID)
+		srcKind, srcID, targets := sanitizeSourceTargets(pctx, rawItem.SourceKind, rawItem.SourceID, rawItem.SourceIDs, title, rawItem.Description)
 		if srcKind == "todo" && goalID == "" {
 			goalID = pctx.ValidTodoIDs[srcID].GoalID
 		}
@@ -406,6 +423,7 @@ func (m *Module) generateDailyPlanWithAI(ctx context.Context, pctx *PlannerConte
 			GoalID:      goalID,
 			SourceKind:  srcKind,
 			SourceID:    srcID,
+			Targets:     targets,
 			SortOrder:   i + 1,
 		})
 	}
@@ -502,6 +520,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 				Reason:     reason,
 				SourceKind: "project_task",
 				SourceID:   pt.ID,
+				Targets:    []PlanTarget{{Kind: "project_task", ID: pt.ID, Label: pt.Title, Meta: pt.ProjectID}},
 			},
 		})
 	}
@@ -545,6 +564,36 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 		}
 	}
 
+	if len(pctx.PracticeProblems) > 0 {
+		take := minInt(len(pctx.PracticeProblems), 2)
+		picked := pctx.PracticeProblems[:take]
+		names := make([]string, 0, take)
+		targets := make([]PlanTarget, 0, take)
+		for _, p := range picked {
+			lbl := p.Title
+			if lbl == "" {
+				lbl = p.Slug
+			}
+			names = append(names, lbl)
+			targets = append(targets, PlanTarget{Kind: "practice", ID: p.Slug, Label: lbl, Meta: p.Difficulty})
+		}
+		title := "刷题：" + strings.Join(names, "、")
+		if take > 1 {
+			title = fmt.Sprintf("完成今日 %d 道算法题：%s", take, strings.Join(names, "、"))
+		}
+		cands = append(cands, scored{
+			score: 25,
+			item: DailyPlanItem{
+				ID:         uuid.NewString(),
+				Title:      title,
+				EstMinutes: 25 * take,
+				Reason:     "推进今日算法练习与到期复盘",
+				SourceKind: "practice",
+				SourceID:   picked[0].Slug,
+				Targets:    targets,
+			},
+		})
+	}
 	if pctx.PracticeCardsDue > 0 {
 		cands = append(cands, scored{
 			score: 24,
@@ -561,6 +610,10 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 		if i >= 2 {
 			break
 		}
+		var wt []PlanTarget
+		if pctx.WeeklyNoteID != "" {
+			wt = []PlanTarget{{Kind: "weekly", ID: pctx.WeeklyNoteID, Label: "最近周报"}}
+		}
 		cands = append(cands, scored{
 			score: 22 - i,
 			item: DailyPlanItem{
@@ -570,6 +623,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 				Reason:     "来自上周周报的待办延续",
 				SourceKind: "weekly",
 				SourceID:   pctx.WeeklyNoteID,
+				Targets:    wt,
 			},
 		})
 	}
@@ -588,6 +642,22 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 				Reason:     "推进进行中的代码学习路线",
 				SourceKind: "codelab",
 				SourceID:   c.RepoID,
+				Targets:    []PlanTarget{{Kind: "codelab", ID: c.RepoID, Label: c.RepoName}},
+			},
+		})
+	}
+	if len(pctx.CollectItems) > 0 {
+		col := pctx.CollectItems[0]
+		cands = append(cands, scored{
+			score: 15,
+			item: DailyPlanItem{
+				ID:         uuid.NewString(),
+				Title:      "回顾收藏：" + col.Title,
+				EstMinutes: 15,
+				Reason:     "消化近期收藏的资料",
+				SourceKind: "collect",
+				SourceID:   col.ID,
+				Targets:    []PlanTarget{{Kind: "collect", ID: col.ID, Label: col.Title}},
 			},
 		})
 	}
@@ -602,6 +672,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 				Reason:     "消化近期收藏的阅读内容",
 				SourceKind: "rss",
 				SourceID:   a.ID,
+				Targets:    []PlanTarget{{Kind: "rss", ID: a.ID, Label: a.Title}},
 			},
 		})
 	}
@@ -669,6 +740,21 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 	}
 
 	changedTodos := false
+	enrichedView := m.EnrichDailyPlan(plan)
+	viewTargetsByItem := map[string][]PlanTarget{}
+	for _, iv := range enrichedView.Items {
+		var pts []PlanTarget
+		for _, tv := range iv.Targets {
+			if tv.Kind == "todo" {
+				continue
+			}
+			pts = append(pts, tv.PlanTarget)
+		}
+		if len(pts) > 0 {
+			viewTargetsByItem[iv.ID] = normalizePlanTargets(pts)
+		}
+	}
+
 	for i := range plan.Items {
 		it := &plan.Items[i]
 		if it.Dismissed || it.Adopted {
@@ -676,6 +762,10 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 		}
 		if !adoptAll && !wanted[it.ID] {
 			continue
+		}
+		itemTargets := viewTargetsByItem[it.ID]
+		if len(itemTargets) == 0 {
+			itemTargets = normalizePlanTargets(it.Targets)
 		}
 		switch it.SourceKind {
 		case "todo":
@@ -691,6 +781,13 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 						td.GoalID = it.GoalID
 						needUpdate = true
 					}
+					if len(itemTargets) > 0 {
+						mergedTargets := normalizePlanTargets(append(append([]PlanTarget{}, td.Targets...), itemTargets...))
+						if len(mergedTargets) != len(td.Targets) {
+							td.Targets = mergedTargets
+							needUpdate = true
+						}
+					}
 					if needUpdate {
 						_, _ = m.st.UpdateScheduleTodo(td.ID, *td)
 						changedTodos = true
@@ -701,7 +798,7 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 				}
 			}
 			fallthrough
-		case "goal_new", "practice", "codelab", "collect", "rss", "weekly":
+		case "goal_new", "practice", "codelab", "collect", "rss", "note", "weekly":
 			prio := TodoPriorityMedium
 			if it.IsTop {
 				prio = TodoPriorityHigh
@@ -713,13 +810,33 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 				}
 				desc += "规划理由：" + it.Reason
 			}
+			noteID := ""
+			projectID := ""
+			if (it.SourceKind == "note" || it.SourceKind == "weekly") && it.SourceID != "" {
+				noteID = it.SourceID
+			}
+			var todoTargets []PlanTarget
+			for _, tg := range itemTargets {
+				if noteID == "" && (tg.Kind == "note" || tg.Kind == "weekly") {
+					noteID = tg.ID
+				}
+				if projectID == "" && tg.Kind == "project" {
+					projectID = tg.ID
+				}
+				if tg.Kind != "todo" {
+					todoTargets = append(todoTargets, tg)
+				}
+			}
 			created, err := m.st.CreateScheduleTodo(ScheduleTodo{
 				Title:       it.Title,
 				Description: desc,
 				Priority:    prio,
 				DueAt:       &dueToday,
 				AllDay:      true,
+				NoteID:      noteID,
+				ProjectID:   projectID,
 				GoalID:      it.GoalID,
+				Targets:     normalizePlanTargets(todoTargets),
 			})
 			if err != nil {
 				return nil, err
@@ -1007,8 +1124,9 @@ func (m *Module) whatNowWithAI(ctx context.Context, pctx *PlannerContext, todayI
     "est_minutes": 25,
     "reason": "为什么此时此刻最适合做它",
     "goal_id": "真实 goal_id 或空",
-    "source_kind": "todo | project_task | goal_new | practice | codelab | collect | rss | weekly",
+    "source_kind": "todo | project_task | goal_new | practice | codelab | collect | rss | note | weekly",
     "source_id": "真实条目 ID 或空",
+    "source_ids": ["涉及多个具体条目（如多道题目）时填写全部准确 ID 数组，否则省略"],
     "todo_id": "若对应已有待办填其 todo_id，否则留空"
   },
   "alternatives": []
@@ -1039,7 +1157,15 @@ func (m *Module) whatNowWithAI(ctx context.Context, pctx *PlannerContext, todayI
 		if _, ok := pctx.ValidTodoIDs[opt.TodoID]; !ok {
 			opt.TodoID = ""
 		}
-		opt.SourceKind, opt.SourceID = sanitizeSourceRef(pctx, opt.SourceKind, opt.SourceID)
+		var targets []PlanTarget
+		opt.SourceKind, opt.SourceID, targets = sanitizeSourceTargets(pctx, opt.SourceKind, opt.SourceID, opt.SourceIDs, opt.Title, opt.FirstStep)
+		opt.SourceIDs = nil
+		if len(targets) > 0 {
+			opt.Targets = make([]PlanTargetView, len(targets))
+			for i, tg := range targets {
+				opt.Targets[i] = PlanTargetView{PlanTarget: tg}
+			}
+		}
 	}
 	sanitize(&parsed.Primary)
 	alts := make([]WhatNowOption, 0, len(parsed.Alternatives))
@@ -1050,13 +1176,15 @@ func (m *Module) whatNowWithAI(ctx context.Context, pctx *PlannerContext, todayI
 		sanitize(&parsed.Alternatives[i])
 		alts = append(alts, parsed.Alternatives[i])
 	}
-	return WhatNowResponse{
+	resp := WhatNowResponse{
 		Primary:      parsed.Primary,
 		Alternatives: alts,
 		SourcesUsed:  pctx.SourcesUsed,
 		Model:        res.Model,
 		GeneratedAt:  m.now().UTC(),
-	}, nil
+	}
+	m.enrichWhatNowTargets(&resp)
+	return resp, nil
 }
 
 func (m *Module) whatNowFallback(pctx *PlannerContext, todayItems []DailyPlanItem, mins int, energy string) WhatNowResponse {
@@ -1074,6 +1202,9 @@ func (m *Module) whatNowFallback(pctx *PlannerContext, todayItems []DailyPlanIte
 			SourceKind: it.SourceKind,
 			SourceID:   it.SourceID,
 			TodoID:     it.TodoID,
+		}
+		for _, tg := range it.Targets {
+			opt.Targets = append(opt.Targets, PlanTargetView{PlanTarget: tg})
 		}
 		if g, ok := pctx.ValidGoalIDs[it.GoalID]; ok {
 			opt.GoalTitle = g.Title
@@ -1095,6 +1226,9 @@ func (m *Module) whatNowFallback(pctx *PlannerContext, todayItems []DailyPlanIte
 				SourceKind: it.SourceKind,
 				SourceID:   it.SourceID,
 				TodoID:     it.SourceID,
+			}
+			for _, tg := range it.Targets {
+				opt.Targets = append(opt.Targets, PlanTargetView{PlanTarget: tg})
 			}
 			if it.SourceKind != "todo" {
 				opt.TodoID = ""
@@ -1124,6 +1258,7 @@ func (m *Module) whatNowFallback(pctx *PlannerContext, todayItems []DailyPlanIte
 	if len(opts) > 1 {
 		resp.Alternatives = opts[1:minInt(len(opts), 3)]
 	}
+	m.enrichWhatNowTargets(&resp)
 	return resp
 }
 
@@ -1273,43 +1408,13 @@ func (m *Module) CheckDailyPlanner() {
 }
 
 func sanitizeSourceRef(pctx *PlannerContext, kind, id string) (string, string) {
-	kind = strings.TrimSpace(kind)
-	id = strings.TrimSpace(id)
-	valid := func(m map[string]bool) string {
-		if m[id] {
-			return id
-		}
-		return ""
-	}
-	switch kind {
-	case "todo":
-		if _, ok := pctx.ValidTodoIDs[id]; ok {
-			return kind, id
-		}
-		return "goal_new", ""
-	case "project_task":
-		if _, ok := pctx.ValidProjectTaskIDs[id]; ok {
-			return kind, id
-		}
-		return "goal_new", ""
-	case "practice":
-		return kind, valid(pctx.ValidPracticeSlugs)
-	case "codelab":
-		return kind, valid(pctx.ValidCodelabRepoIDs)
-	case "collect":
-		return kind, valid(pctx.ValidCollectIDs)
-	case "rss":
-		return kind, valid(pctx.ValidRSSIDs)
-	case "weekly":
-		return kind, pctx.WeeklyNoteID
-	default:
-		return "goal_new", ""
-	}
+	k, resolvedID, _ := sanitizeSourceTargets(pctx, kind, id, nil, "", "")
+	return k, resolvedID
 }
 
 func uniqueSourceKind(kind string) bool {
 	switch kind {
-	case "todo", "project_task", "practice", "collect", "rss":
+	case "todo", "project_task", "practice", "collect", "rss", "note":
 		return true
 	}
 	return false

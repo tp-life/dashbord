@@ -31,7 +31,8 @@ import {
   type PlannerSources,
 } from './api'
 import { PlannerSettingsModal } from './PlannerSettingsModal'
-import { openPlanItem, planItemHasTarget } from './planItemLink'
+import { formatTargetLabel, openPlanItem, planItemHasTarget, resolveItemTargets } from './planItemLink'
+import { PlanTargetChips } from './PlanTargetChips'
 import { WhatNowModal } from './WhatNowModal'
 import { useDayChange, useToday } from './useToday'
 
@@ -43,6 +44,7 @@ const SOURCE_KIND_LABEL: Record<string, string> = {
   codelab: '源码阅读',
   collect: '收藏复习',
   rss: '稍后阅读',
+  note: '笔记复盘',
   weekly: '周报延续',
 }
 
@@ -98,6 +100,7 @@ export function TodayPlanView({
       m.type === 'schedule.changed' ||
       m.type === 'todos.changed' ||
       m.type === 'projects.changed' ||
+      m.type === 'practice.changed' ||
       m.type === 'preferences.changed' ||
       m.type === 'reset'
     ) {
@@ -362,6 +365,7 @@ export function TodayPlanView({
               onDismiss={() => void dismiss({ item_id: topItem.id })}
               onSchedule={() => void scheduleToCalendar(topItem)}
               onOpen={() => openItem(topItem)}
+              onOpenError={(msg) => notify(msg, true)}
             />
           )}
 
@@ -378,6 +382,7 @@ export function TodayPlanView({
                   onDismiss={() => void dismiss({ item_id: it.id })}
                   onSchedule={() => void scheduleToCalendar(it)}
                   onOpen={() => openItem(it)}
+                  onOpenError={(msg) => notify(msg, true)}
                 />
               ))}
             </div>
@@ -449,6 +454,7 @@ function PlanItemCard({
   onDismiss,
   onSchedule,
   onOpen,
+  onOpenError,
 }: {
   item: DailyPlanItem
   hero?: boolean
@@ -458,9 +464,19 @@ function PlanItemCard({
   onDismiss: () => void
   onSchedule: () => void
   onOpen: () => void
+  onOpenError: (msg: string) => void
 }) {
+  const targets = resolveItemTargets(item)
   const openable = planItemHasTarget(item)
   const canCheck = item.adopted && (!!item.todo_id || (item.source_kind === 'project_task' && !!item.source_id))
+  const openTitle =
+    targets.length > 1
+      ? '点击打开下一未完成目标，或点击下方标签直达指定条目'
+      : targets.length === 1
+        ? `打开：${formatTargetLabel(targets[0])}`
+        : openable
+          ? '打开对应事项'
+          : undefined
   return (
     <div
       className={`rounded-xl border p-4 transition-colors ${
@@ -494,7 +510,7 @@ function PlanItemCard({
           className={`group min-w-0 flex-1 ${openable ? 'cursor-pointer' : ''}`}
           role={openable ? 'button' : undefined}
           tabIndex={openable ? 0 : undefined}
-          title={openable ? '打开对应事项' : undefined}
+          title={openTitle}
           onClick={openable ? onOpen : undefined}
           onKeyDown={
             openable
@@ -535,6 +551,13 @@ function PlanItemCard({
             )}
           </div>
           {item.description && <p className="mt-1 text-[12.5px] text-body">{item.description}</p>}
+          {targets.length > 0 && (
+            <PlanTargetChips
+              targets={targets}
+              className="mt-2"
+              onError={(e) => onOpenError(e.message || '打开失败')}
+            />
+          )}
           {item.reason && <p className="mt-1 text-[11.5px] text-muted">推荐理由：{item.reason}</p>}
         </div>
 

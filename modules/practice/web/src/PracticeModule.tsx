@@ -102,8 +102,22 @@ export function PracticeModule({ active }: { active: boolean }) {
   }, [])
 
   useEffect(() => {
+    if (!active) return
+    // Becoming active through a deep link (e.g. #practice/problem:<slug>): follow it instead of overwriting it.
+    const h = readHash()
+    const next = h.module === 'practice' ? parseView(h.tab) : null
+    if (next && viewHash(view) !== viewHash(next)) {
+      setView(next)
+      return
+    }
+    writeHash('practice', viewHash(view))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active])
+
+  useEffect(() => {
     if (active) writeHash('practice', viewHash(view))
-  }, [active, view])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view])
 
   // Links to one entry (e.g. from 今日规划): {module:'practice', ref:'problem:<slug>'} or {module:'codelab', ref:'repo:<id>'}.
   useEffect(() => {

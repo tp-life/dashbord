@@ -68,6 +68,7 @@ type ScheduleTodo struct {
 	NoteID         string        `json:"note_id"`
 	ProjectID      string        `json:"project_id"`
 	GoalID         string        `json:"goal_id"`
+	Targets        []PlanTarget  `json:"targets,omitempty"`
 	SortOrder      int           `json:"sort_order"`
 	Subtasks       []TodoSubtask `json:"subtasks"`
 	CreatedAt      time.Time     `json:"created_at"`
@@ -257,17 +258,17 @@ func (s *scheduleStore) DeleteTodoList(id string) error {
 
 // ---------------------------------------------------------------- Todos (`schedule_todos`)
 
-const todoCols = `id, COALESCE(list_id, ''), title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, COALESCE(note_id, ''), COALESCE(project_id, ''), COALESCE(goal_id, ''), sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days`
+const todoCols = `id, COALESCE(list_id, ''), title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, COALESCE(note_id, ''), COALESCE(project_id, ''), COALESCE(goal_id, ''), sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days, targets_json`
 
 func scanTodo(r rowScanner) (ScheduleTodo, error) {
 	var t ScheduleTodo
 	var doneAt, dueAt, remindedAt, repeatUntil sql.NullTime
-	var tagsJSON, days string
+	var tagsJSON, days, targetsJSON string
 	err := r.Scan(
 		&t.ID, &t.ListID, &t.Title, &t.Description, &t.Done, &doneAt, &t.Priority,
 		&tagsJSON, &dueAt, &t.AllDay, &t.RemindMinutes, &remindedAt, &t.Repeat, &repeatUntil,
 		&t.NoteID, &t.ProjectID, &t.GoalID, &t.SortOrder, &t.CreatedAt, &t.UpdatedAt, &t.RepeatDay, &t.RepeatFrom,
-		&t.RepeatInterval, &days,
+		&t.RepeatInterval, &days, &targetsJSON,
 	)
 	if err != nil {
 		return t, err
@@ -277,9 +278,31 @@ func scanTodo(r rowScanner) (ScheduleTodo, error) {
 	t.RemindedAt = sqlNullTime(remindedAt)
 	t.RepeatUntil = sqlNullTime(repeatUntil)
 	t.Tags = parseTagsJSON(tagsJSON)
+	t.Targets = parseTargetsJSON(targetsJSON)
 	t.RepeatDays = parseRepeatDays(days)
 	t.Subtasks = []TodoSubtask{}
 	return t, nil
+}
+
+func parseTargetsJSON(raw string) []PlanTarget {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []PlanTarget
+	_ = json.Unmarshal([]byte(raw), &out)
+	return normalizePlanTargets(out)
+}
+
+func marshalTargets(targets []PlanTarget) string {
+	norm := normalizePlanTargets(targets)
+	if len(norm) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(norm)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func parseTagsJSON(raw string) []string {
@@ -659,11 +682,11 @@ func (s *scheduleStore) CreateScheduleTodo(t ScheduleTodo) (*ScheduleTodo, error
 	if t.Done {
 		doneAt = &now
 	}
-	_, err = tx.Exec(`INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_interval, repeat_days)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.Exec(`INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_interval, repeat_days, targets_json)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(doneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.Repeat, timeArg(t.RepeatUntil),
-		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, now, now, t.RepeatInterval, formatRepeatDays(t.RepeatDays))
+		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, now, now, t.RepeatInterval, formatRepeatDays(t.RepeatDays), marshalTargets(t.Targets))
 	if err != nil {
 		return nil, err
 	}
@@ -722,10 +745,10 @@ func updateTodoRow(db rowExecer, old, t *ScheduleTodo, repeatDay int, now time.T
 	if t.SortOrder != 0 {
 		sortOrder = t.SortOrder
 	}
-	_, err := db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, goal_id=?, sort_order=?, repeat_day=?, repeat_interval=?, repeat_days=?, updated_at=? WHERE id=?`,
+	_, err := db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, goal_id=?, sort_order=?, repeat_day=?, repeat_interval=?, repeat_days=?, targets_json=?, updated_at=? WHERE id=?`,
 		nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(doneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, timeArg(reminded),
-		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, sortOrder, repeatDay, t.RepeatInterval, formatRepeatDays(t.RepeatDays), now, old.ID)
+		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, sortOrder, repeatDay, t.RepeatInterval, formatRepeatDays(t.RepeatDays), marshalTargets(t.Targets), now, old.ID)
 	return err
 }
 
@@ -926,12 +949,12 @@ func completeTodoTx(tx *sql.Tx, old *ScheduleTodo, now time.Time, loc *time.Loca
 	if hasNext {
 		nextDueUTC := nextDue.UTC().Truncate(time.Second)
 		nextID = TodoRepeatNextID(id, nextDueUTC.Unix())
-		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days)
-VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days, targets_json)
+VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			nextID, nullID(old.ListID), old.Title, old.Description, old.Priority,
 			marshalTags(old.Tags), nextDueUTC, old.AllDay, old.RemindMinutes,
 			old.Repeat, timeArg(old.RepeatUntil), nullID(old.NoteID), nullID(old.ProjectID), old.GoalID,
-			old.SortOrder, old.CreatedAt.UTC(), nowUTC, clampedRepeatDay(old.Repeat, repeatAnchorDay(old.RepeatDay, base), nextDue), id, old.RepeatInterval, formatRepeatDays(old.RepeatDays))
+			old.SortOrder, old.CreatedAt.UTC(), nowUTC, clampedRepeatDay(old.Repeat, repeatAnchorDay(old.RepeatDay, base), nextDue), id, old.RepeatInterval, formatRepeatDays(old.RepeatDays), marshalTargets(old.Targets))
 		if err != nil {
 			return "", false, err
 		}
@@ -1369,8 +1392,8 @@ func (s *scheduleStore) SyncUpsertScheduleTodo(t ScheduleTodo) error {
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.Exec(`
-		INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days, targets_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			list_id=excluded.list_id, title=excluded.title, description=excluded.description,
 			done=excluded.done, done_at=excluded.done_at, priority=excluded.priority,
@@ -1380,10 +1403,10 @@ func (s *scheduleStore) SyncUpsertScheduleTodo(t ScheduleTodo) error {
 			repeat=excluded.repeat, repeat_until=excluded.repeat_until,
 			note_id=excluded.note_id, project_id=excluded.project_id, goal_id=excluded.goal_id, sort_order=excluded.sort_order,
 			updated_at=excluded.updated_at, repeat_day=excluded.repeat_day, repeat_from=excluded.repeat_from,
-			repeat_interval=excluded.repeat_interval, repeat_days=excluded.repeat_days
+			repeat_interval=excluded.repeat_interval, repeat_days=excluded.repeat_days, targets_json=excluded.targets_json
 	`, t.ID, nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(t.DoneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.Repeat, timeArg(t.RepeatUntil),
-		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.RepeatDay, t.RepeatFrom, max(t.RepeatInterval, 1), formatRepeatDays(t.RepeatDays))
+		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.RepeatDay, t.RepeatFrom, max(t.RepeatInterval, 1), formatRepeatDays(t.RepeatDays), marshalTargets(t.Targets))
 	if err != nil {
 		return err
 	}

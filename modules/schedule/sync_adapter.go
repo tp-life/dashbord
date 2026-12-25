@@ -90,6 +90,7 @@ type scheduleTodoPayload struct {
 	NoteID         string               `json:"note_id,omitempty"`
 	ProjectID      string               `json:"project_id,omitempty"`
 	GoalID         string               `json:"goal_id,omitempty"`
+	Targets        []PlanTarget         `json:"targets,omitempty"`
 	SortOrder      int                  `json:"sort_order"`
 	RepeatDay      int                  `json:"repeat_day,omitempty"`
 	RepeatFrom     string               `json:"repeat_from,omitempty"`
@@ -225,6 +226,7 @@ func toScheduleTodoPayload(t ScheduleTodo) scheduleTodoPayload {
 		NoteID:         t.NoteID,
 		ProjectID:      t.ProjectID,
 		GoalID:         t.GoalID,
+		Targets:        normalizePlanTargets(t.Targets),
 		SortOrder:      t.SortOrder,
 		RepeatDay:      t.RepeatDay,
 		RepeatFrom:     t.RepeatFrom,
@@ -264,6 +266,7 @@ func fromScheduleTodoPayload(id string, p scheduleTodoPayload) ScheduleTodo {
 		NoteID:         p.NoteID,
 		ProjectID:      p.ProjectID,
 		GoalID:         p.GoalID,
+		Targets:        normalizePlanTargets(p.Targets),
 		SortOrder:      p.SortOrder,
 		RepeatDay:      p.RepeatDay,
 		RepeatFrom:     p.RepeatFrom,
@@ -318,9 +321,10 @@ func fromGoalPayload(id string, p goalPayload, updatedAt time.Time) Goal {
 }
 
 func toDailyPlanPayload(p DailyPlan) dailyPlanPayload {
-	items := p.Items
-	if items == nil {
-		items = []DailyPlanItem{}
+	items := make([]DailyPlanItem, len(p.Items))
+	for i, it := range p.Items {
+		it.Targets = normalizePlanTargets(it.Targets)
+		items[i] = it
 	}
 	sugg := p.GoalSuggestions
 	if sugg == nil {
@@ -385,6 +389,9 @@ func mergeDailyPlanItems(local, remote []DailyPlanItem, remoteWins bool) []Daily
 			}
 			if it.EventID != "" && out[idx].EventID == "" {
 				out[idx].EventID = it.EventID
+			}
+			if len(it.Targets) > 0 && len(out[idx].Targets) == 0 {
+				out[idx].Targets = normalizePlanTargets(it.Targets)
 			}
 			continue
 		}
@@ -825,6 +832,13 @@ func (a *SyncAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, ba
 				merged = localP
 			}
 			merged.Subtasks = mergeTodoSubtasks(localP.Subtasks, p.Subtasks, remoteWins, baseWallMS)
+			if len(merged.Targets) == 0 {
+				if remoteWins && len(localP.Targets) > 0 {
+					merged.Targets = normalizePlanTargets(localP.Targets)
+				} else if !remoteWins && len(p.Targets) > 0 {
+					merged.Targets = normalizePlanTargets(p.Targets)
+				}
+			}
 			mergedHash, _ := syncer.CanonicalHash(merged)
 
 			localScalar := localP
