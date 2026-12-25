@@ -1,4 +1,4 @@
-import { Bookmark, CalendarDays, CheckSquare, FileText } from 'lucide-react'
+import { Bookmark, CalendarDays, CheckSquare, FileText, Images } from 'lucide-react'
 import { api } from '../api'
 import { searchReading } from '@workbench-modules/rss/search'
 import { scheduleApi } from '@workbench-modules/schedule/api'
@@ -27,6 +27,15 @@ interface CollectHit {
   content?: string
   note?: string
   source_label?: string
+}
+
+interface AssetHit {
+  id: string
+  kind: string
+  title?: string
+  filename?: string
+  source_name?: string
+  note?: string
 }
 
 export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
@@ -82,6 +91,23 @@ export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
       module: 'collect',
       run: () => {
         window.dispatchEvent(new CustomEvent<string>('dashbord:collect-edit', { detail: it.id }))
+      },
+    }))
+  },
+  assets: async (query, signal) => {
+    const q = query.trim()
+    if (!q) return []
+    const r = await api<{ items: AssetHit[] }>(`/api/assets/items?q=${encodeURIComponent(q)}&limit=8`, { signal })
+    const kindLabel: Record<string, string> = { image: '图片', video: '视频', audio: '音频', file: '文件' }
+    return (r.items || []).map((it) => ({
+      id: 'asset.' + it.id,
+      category: '素材',
+      title: it.title?.trim() || it.filename || '未命名素材',
+      sub: [kindLabel[it.kind] || it.kind, it.source_name, it.note].filter(Boolean).join(' · '),
+      icon: Images,
+      module: 'assets',
+      run: () => {
+        window.location.hash = `#assets/item/${it.id}`
       },
     }))
   },

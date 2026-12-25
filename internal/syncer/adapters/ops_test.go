@@ -456,7 +456,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	if _, err := devA.st.DeployStore().UpdateInitScriptQuickMeta("builtin-docker", true, "terminal", &order1); err != nil {
 		t.Fatal(err)
 	}
-	prefs := store.DefaultHostActionsPrefs()
+	prefs := hostmodel.DefaultHostActionsPrefs()
 	prefs.Extensions["frps"] = "show"
 	prefs.Extensions["proxynode"] = "hide"
 	prefs.ExtensionOrder = []string{"frps", "frpc", "tailscale", "headscale", "proxynode"}

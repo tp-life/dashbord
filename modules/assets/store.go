@@ -92,6 +92,8 @@ type AssetSource struct {
 	LocalRootPath    string     `json:"local_root_path,omitempty"`
 	DefaultExportDir string     `json:"default_export_dir,omitempty"`
 	LastScanAt       *time.Time `json:"last_scan_at,omitempty"`
+	LastScanError    string     `json:"last_scan_error,omitempty"`
+	AutoScanMinutes  int        `json:"auto_scan_minutes,omitempty"`
 	AssetCount       int        `json:"asset_count,omitempty"`
 	TotalBytes       int64      `json:"total_bytes,omitempty"`
 }
@@ -103,6 +105,8 @@ type AssetLocalBinding struct {
 	DefaultExportDir string     `json:"default_export_dir"`
 	LastScanAt       *time.Time `json:"last_scan_at,omitempty"`
 	LastScanSummary  string     `json:"last_scan_summary,omitempty"`
+	LastScanError    string     `json:"last_scan_error,omitempty"`
+	AutoScanMinutes  int        `json:"auto_scan_minutes,omitempty"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
@@ -149,6 +153,7 @@ type Asset struct {
 	CollectionIDs []string `json:"collection_ids,omitempty"`
 	MarkerCount   int      `json:"marker_count,omitempty"`
 	RemoteMissing bool     `json:"remote_missing,omitempty"`
+	LocalFP       string   `json:"-"` // machine-local size:mtime fingerprint, NEVER synced
 	HasThumb      bool     `json:"has_thumb,omitempty"`
 	HasSprite     bool     `json:"has_sprite,omitempty"`
 	HasWaveform   bool     `json:"has_waveform,omitempty"`
@@ -225,6 +230,12 @@ type AssetSavedFilter struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 }
 
+// AssetSavedFilterPatch is a partial update; nil fields stay as they are.
+type AssetSavedFilterPatch struct {
+	Name  *string        `json:"name"`
+	Query map[string]any `json:"query"`
+}
+
 // AssetMediaCache describes locally cached regenerable preview artifacts (in cache.db).
 type AssetMediaCache struct {
 	AssetID        string `json:"asset_id"`
@@ -242,7 +253,8 @@ type AssetQuery struct {
 	Q            string
 	Kind         string
 	SourceID     string
-	Prefix       string
+	Prefix       string // literal, case-sensitive start of the object key
+	DirectOnly   bool   // only files directly under Prefix, not in its subfolders
 	TagIDs       []string
 	CollectionID string
 	AspectRatio  string
@@ -255,10 +267,18 @@ type AssetQuery struct {
 	Untagged     bool
 	Favorite     bool
 	Trashed      bool
-	Sort         string // created_desc | updated_desc | size_desc | duration_desc | rating_desc | title_asc
-	Limit        int
+	Missing      bool   // the last scan on this device did not find the file
+	Sort         string // created_desc | updated_desc | size_desc | duration_desc | rating_desc | title_asc | collection (its own order, needs CollectionID)
+	Limit        int    // 0 = 60 per page, capped at AssetPageMax; AllAssets = no limit
 	Offset       int
 }
+
+const (
+	// AllAssets as AssetQuery.Limit returns every match, for exports and other whole-set work.
+	AllAssets = -1
+	// AssetPageMax is the largest page one query returns.
+	AssetPageMax = 500
+)
 
 // AssetCounts summarizes sidebar counts.
 type AssetCounts struct {
@@ -266,6 +286,7 @@ type AssetCounts struct {
 	Favorite int            `json:"favorite"`
 	Untagged int            `json:"untagged"`
 	Trashed  int            `json:"trashed"`
+	Missing  int            `json:"missing"` // as seen by this device, never synced
 	ByKind   map[string]int `json:"by_kind"`
 }
 
@@ -416,7 +437,6 @@ func validAssetLicense(l string) bool {
 
 // ---------- Migration ----------
 
-
 // ---------- Asset Sources ----------
 
 func normalizeAllowedPrefixes(in []string) []string {
@@ -527,6 +547,8 @@ func (s *Store) ListAssetSources() ([]AssetSource, error) {
 			out[i].LocalRootPath = b.LocalRootPath
 			out[i].DefaultExportDir = b.DefaultExportDir
 			out[i].LastScanAt = b.LastScanAt
+			out[i].LastScanError = b.LastScanError
+			out[i].AutoScanMinutes = b.AutoScanMinutes
 		}
 		out[i].AssetCount = counts[out[i].ID]
 		out[i].TotalBytes = sizes[out[i].ID]
@@ -570,6 +592,8 @@ func (s *Store) GetAssetSource(id string, decryptSecret bool) (AssetSource, erro
 		src.LocalRootPath = b.LocalRootPath
 		src.DefaultExportDir = b.DefaultExportDir
 		src.LastScanAt = b.LastScanAt
+		src.LastScanError = b.LastScanError
+		src.AutoScanMinutes = b.AutoScanMinutes
 	}
 	return src, nil
 }
@@ -646,11 +670,12 @@ func (s *Store) CreateAssetSource(in AssetSource) (AssetSource, error) {
 		return AssetSource{}, err
 	}
 
-	if in.LocalRootPath != "" || in.DefaultExportDir != "" {
+	if in.LocalRootPath != "" || in.DefaultExportDir != "" || in.AutoScanMinutes > 0 {
 		_ = s.SaveAssetLocalBinding(AssetLocalBinding{
 			SourceID:         in.ID,
 			LocalRootPath:    in.LocalRootPath,
 			DefaultExportDir: in.DefaultExportDir,
+			AutoScanMinutes:  in.AutoScanMinutes,
 		})
 	}
 	for _, oid := range clearedDefaults {
@@ -736,18 +761,9 @@ func (s *Store) UpdateAssetSource(id string, in AssetSource) (AssetSource, error
 
 // DeleteAssetSource removes a storage source config (and optionally removes its indexed assets from DB, never touching remote files).
 func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
-	var assetIDs []string
-	if purgeIndex {
-		rows, _ := s.db().Query(`SELECT id FROM assets WHERE source_id=?`, id)
-		if rows != nil {
-			for rows.Next() {
-				var aid string
-				if rows.Scan(&aid) == nil {
-					assetIDs = append(assetIDs, aid)
-				}
-			}
-			rows.Close()
-		}
+	ignored, err := s.ListAssetIgnoredKeys(id)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db().Begin()
 	if err != nil {
@@ -755,17 +771,24 @@ func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
 	}
 	defer tx.Rollback()
 
-	if purgeIndex && len(assetIDs) > 0 {
+	del := newAssetDeletion()
+	if purgeIndex {
+		assetIDs, err := queryStringsTx(tx, `SELECT id FROM assets WHERE source_id=?`, id)
+		if err != nil {
+			return err
+		}
 		for _, aid := range assetIDs {
-			_, _ = tx.Exec(`DELETE FROM asset_item_tags WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM asset_collection_items WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM asset_markers WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM asset_local_status WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM assets_fts WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM assets WHERE id=?`, aid)
+			if err := del.deleteTx(tx, aid); err != nil {
+				return err
+			}
 		}
 	}
-	_, _ = tx.Exec(`DELETE FROM asset_local_bindings WHERE source_id=?`, id)
+	if _, err := tx.Exec(`DELETE FROM asset_local_bindings WHERE source_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM asset_ignored_keys WHERE source_id=?`, id); err != nil {
+		return err
+	}
 	res, err := tx.Exec(`DELETE FROM asset_sources WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -776,8 +799,9 @@ func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	for _, aid := range assetIDs {
-		s.recordSyncChange("asset", aid, true)
+	s.recordAssetDeletion(del)
+	for _, k := range ignored {
+		s.recordSyncChange("ignored_key", k.ID, true)
 	}
 	s.recordSyncChange("source", id, true)
 	return nil
@@ -789,9 +813,9 @@ func (s *Store) GetAssetLocalBinding(sourceID string) (AssetLocalBinding, error)
 	var b AssetLocalBinding
 	var lastScan sql.NullTime
 	err := s.db().QueryRow(`
-		SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, updated_at
+		SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, last_scan_error, auto_scan_minutes, updated_at
 		FROM asset_local_bindings WHERE source_id=?
-	`, sourceID).Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.UpdatedAt)
+	`, sourceID).Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.LastScanError, &b.AutoScanMinutes, &b.UpdatedAt)
 	if err != nil {
 		return b, err
 	}
@@ -803,7 +827,7 @@ func (s *Store) GetAssetLocalBinding(sourceID string) (AssetLocalBinding, error)
 }
 
 func (s *Store) ListAssetLocalBindings() (map[string]AssetLocalBinding, error) {
-	rows, err := s.db().Query(`SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, updated_at FROM asset_local_bindings`)
+	rows, err := s.db().Query(`SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, last_scan_error, auto_scan_minutes, updated_at FROM asset_local_bindings`)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +836,7 @@ func (s *Store) ListAssetLocalBindings() (map[string]AssetLocalBinding, error) {
 	for rows.Next() {
 		var b AssetLocalBinding
 		var lastScan sql.NullTime
-		if err := rows.Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.UpdatedAt); err != nil {
+		if err := rows.Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.LastScanError, &b.AutoScanMinutes, &b.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if lastScan.Valid {
@@ -824,7 +848,7 @@ func (s *Store) ListAssetLocalBindings() (map[string]AssetLocalBinding, error) {
 	return out, rows.Err()
 }
 
-// SaveAssetLocalBinding writes machine-local path bindings (explicitly does NOT emit to sync outbox).
+// SaveAssetLocalBinding writes machine-local path bindings and auto-scan interval (explicitly does NOT emit to sync outbox).
 func (s *Store) SaveAssetLocalBinding(b AssetLocalBinding) error {
 	now := time.Now().UTC().Truncate(time.Second)
 	var lastScan any
@@ -835,16 +859,34 @@ func (s *Store) SaveAssetLocalBinding(b AssetLocalBinding) error {
 	if summary == "" {
 		summary = "{}"
 	}
+	autoMins := b.AutoScanMinutes
+	if autoMins < 0 {
+		autoMins = 0
+	}
 	_, err := s.db().Exec(`
-		INSERT INTO asset_local_bindings (source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO asset_local_bindings (source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, auto_scan_minutes, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source_id) DO UPDATE SET
 			local_root_path=excluded.local_root_path,
 			default_export_dir=excluded.default_export_dir,
 			last_scan_at=COALESCE(excluded.last_scan_at, asset_local_bindings.last_scan_at),
 			last_scan_summary=CASE WHEN excluded.last_scan_summary != '{}' THEN excluded.last_scan_summary ELSE asset_local_bindings.last_scan_summary END,
+			auto_scan_minutes=excluded.auto_scan_minutes,
 			updated_at=excluded.updated_at
-	`, b.SourceID, strings.TrimSpace(b.LocalRootPath), strings.TrimSpace(b.DefaultExportDir), lastScan, summary, now)
+	`, b.SourceID, strings.TrimSpace(b.LocalRootPath), strings.TrimSpace(b.DefaultExportDir), lastScan, summary, autoMins, now)
+	return err
+}
+
+// SetAssetAutoScanMinutes updates only the machine-local auto_scan_minutes setting for a source (NOT synced).
+func (s *Store) SetAssetAutoScanMinutes(sourceID string, minutes int) error {
+	if minutes < 0 {
+		minutes = 0
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := s.db().Exec(`
+		INSERT INTO asset_local_bindings (source_id, auto_scan_minutes, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(source_id) DO UPDATE SET auto_scan_minutes=excluded.auto_scan_minutes, updated_at=excluded.updated_at
+	`, sourceID, minutes, now)
 	return err
 }
 
@@ -857,8 +899,19 @@ func (s *Store) RecordAssetScanTime(sourceID, summaryJSON string) error {
 	_, err := s.db().Exec(`
 		INSERT INTO asset_local_bindings (source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, updated_at)
 		VALUES (?, '', '', ?, ?, ?)
-		ON CONFLICT(source_id) DO UPDATE SET last_scan_at=excluded.last_scan_at, last_scan_summary=excluded.last_scan_summary, updated_at=excluded.updated_at
+		ON CONFLICT(source_id) DO UPDATE SET last_scan_at=excluded.last_scan_at, last_scan_summary=excluded.last_scan_summary, last_scan_error='', updated_at=excluded.updated_at
 	`, sourceID, now, summaryJSON, now)
+	return err
+}
+
+// RecordAssetScanError remembers why the last scan on this device failed (NOT synced).
+// last_scan_at keeps the time of the last successful scan.
+func (s *Store) RecordAssetScanError(sourceID, msg string) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := s.db().Exec(`
+		INSERT INTO asset_local_bindings (source_id, last_scan_error, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(source_id) DO UPDATE SET last_scan_error=excluded.last_scan_error, updated_at=excluded.updated_at
+	`, sourceID, msg, now)
 	return err
 }
 
@@ -870,6 +923,84 @@ func (s *Store) SetAssetRemoteMissing(assetID string, missing bool) error {
 		ON CONFLICT(asset_id) DO UPDATE SET remote_missing=excluded.remote_missing, checked_at=excluded.checked_at
 	`, assetID, boolToInt(missing), now)
 	return err
+}
+
+// SetAssetLocalFingerprint records the size:mtime of this machine's copy of a file (NOT synced: two
+// machines holding the same volume have different mtimes and would overwrite each other forever).
+func (s *Store) SetAssetLocalFingerprint(assetID, fp string) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := s.db().Exec(`
+		INSERT INTO asset_local_status (asset_id, remote_missing, local_fp, checked_at) VALUES (?, 0, ?, ?)
+		ON CONFLICT(asset_id) DO UPDATE SET remote_missing=0, local_fp=excluded.local_fp, checked_at=excluded.checked_at
+	`, assetID, fp, now)
+	return err
+}
+
+// AssetScanEntry is what a scan compares a listed object with.
+type AssetScanEntry struct {
+	ID, ETag, SHA256, LocalFP string
+	Size                      int64
+	Trashed, Missing          bool
+}
+
+// ListAssetScanIndex returns every indexed object of a source by key. Trashed assets are included, so
+// that scans can tell "in the trash" from "never seen".
+func (s *Store) ListAssetScanIndex(sourceID string) (map[string]AssetScanEntry, error) {
+	rows, err := s.db().Query(`
+		SELECT a.id, a.object_key, a.etag, a.sha256, a.size_bytes, a.trashed_at IS NOT NULL,
+		       COALESCE(ls.remote_missing, 0), COALESCE(ls.local_fp, '')
+		FROM assets a LEFT JOIN asset_local_status ls ON ls.asset_id = a.id
+		WHERE a.source_id = ?
+	`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]AssetScanEntry{}
+	for rows.Next() {
+		var key string
+		var e AssetScanEntry
+		if err := rows.Scan(&e.ID, &key, &e.ETag, &e.SHA256, &e.Size, &e.Trashed, &e.Missing, &e.LocalFP); err != nil {
+			return nil, err
+		}
+		out[key] = e
+	}
+	return out, rows.Err()
+}
+
+// ReplaceAssetContent records that the file behind an asset now has other content. Everything derived
+// from the old bytes is dropped (a stale sha256 would make deduplication delete a file that is not a
+// duplicate); what the user entered stays.
+func (s *Store) ReplaceAssetContent(id string, size int64, etag, mimeType string, modified *time.Time) (Asset, error) {
+	var remMod any
+	if modified != nil {
+		remMod = modified.UTC()
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	res, err := s.db().Exec(`
+		UPDATE assets SET
+			size_bytes=?, etag=?, mime_type=?, remote_modified_at=?, sha256='', width=0, height=0, aspect_ratio='',
+			duration_ms=0, fps=0, video_codec='', audio_codec='', bitrate=0, dominant_color='', meta_status=?, updated_at=?
+		WHERE id=?
+	`, size, etag, mimeType, remMod, AssetMetaPending, now, id)
+	if err != nil {
+		return Asset{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Asset{}, sql.ErrNoRows
+	}
+	_ = s.DeleteAssetMediaCache(id)
+	s.recordSyncChange("asset", id, false)
+	return s.GetAsset(id)
+}
+
+// SetAssetETag fills in the ETag of an object whose content is known to be unchanged.
+func (s *Store) SetAssetETag(id, etag string) error {
+	if _, err := s.db().Exec(`UPDATE assets SET etag=?, updated_at=? WHERE id=?`, etag, time.Now().UTC().Truncate(time.Second), id); err != nil {
+		return err
+	}
+	s.recordSyncChange("asset", id, false)
+	return nil
 }
 
 // ---------- Assets CRUD ----------
@@ -1009,7 +1140,7 @@ func (s *Store) UpsertAsset(in Asset, tagIDs []string) (Asset, bool, error) {
 				bitrate=CASE WHEN ? > 0 THEN ? ELSE bitrate END,
 				dominant_color=CASE WHEN ? != '' THEN ? ELSE dominant_color END,
 				meta_status=CASE WHEN ? != 'pending' THEN ? ELSE meta_status END,
-				trashed_at=NULL,
+				trashed_at=CASE WHEN ? = 'scan' THEN trashed_at ELSE NULL END, -- only a deliberate upload restores
 				updated_at=?
 			WHERE id=?
 		`, in.Kind, in.Kind, in.MimeType, in.MimeType, in.SizeBytes,
@@ -1017,7 +1148,7 @@ func (s *Store) UpsertAsset(in Asset, tagIDs []string) (Asset, bool, error) {
 			in.Width, in.Width, in.Height, in.Height, in.AspectRatio, in.AspectRatio,
 			in.DurationMs, in.DurationMs, in.FPS, in.FPS, in.VideoCodec, in.VideoCodec,
 			in.AudioCodec, in.AudioCodec, in.Bitrate, in.Bitrate, in.DominantColor, in.DominantColor,
-			in.MetaStatus, in.MetaStatus, now, id)
+			in.MetaStatus, in.MetaStatus, in.Origin, now, id)
 		if err != nil {
 			return Asset{}, false, err
 		}
@@ -1028,8 +1159,20 @@ func (s *Store) UpsertAsset(in Asset, tagIDs []string) (Asset, bool, error) {
 	if err := upsertAssetFTSTx(tx, id); err != nil {
 		return Asset{}, false, err
 	}
+	unignored := false
+	if in.Origin != "scan" { // a deliberate upload to an ignored path takes it back into the index
+		res, err := tx.Exec(`DELETE FROM asset_ignored_keys WHERE id=?`, id)
+		if err != nil {
+			return Asset{}, false, err
+		}
+		n, _ := res.RowsAffected()
+		unignored = n > 0
+	}
 	if err := tx.Commit(); err != nil {
 		return Asset{}, false, err
+	}
+	if unignored {
+		s.recordSyncChange("ignored_key", id, true)
 	}
 	_ = s.SetAssetRemoteMissing(id, false)
 	s.recordSyncChange("asset", id, false)
@@ -1103,13 +1246,14 @@ func (s *Store) hydrateAssets(items []Asset) {
 		rows.Close()
 	}
 	// Local missing status
-	if rows, err := s.db().Query(`SELECT asset_id, remote_missing FROM asset_local_status WHERE asset_id IN (`+inClause+`)`, args...); err == nil {
+	if rows, err := s.db().Query(`SELECT asset_id, remote_missing, local_fp FROM asset_local_status WHERE asset_id IN (`+inClause+`)`, args...); err == nil {
 		for rows.Next() {
-			var aid string
+			var aid, fp string
 			var m int
-			if rows.Scan(&aid, &m) == nil {
+			if rows.Scan(&aid, &m, &fp) == nil {
 				if p, ok := idx[aid]; ok {
 					items[p].RemoteMissing = m != 0
+					items[p].LocalFP = fp
 				}
 			}
 		}
@@ -1310,39 +1454,60 @@ func (s *Store) RestoreAsset(id string) error {
 }
 
 // HardDeleteAsset permanently removes an asset from the index and records tombstones for it & its markers.
-func (s *Store) HardDeleteAsset(id string) error {
-	var markerIDs []string
-	if rows, err := s.db().Query(`SELECT id FROM asset_markers WHERE asset_id=?`, id); err == nil {
-		for rows.Next() {
-			var mid string
-			if rows.Scan(&mid) == nil {
-				markerIDs = append(markerIDs, mid)
-			}
-		}
-		rows.Close()
-	}
-	var affectedColls []string
-	if rows, err := s.db().Query(`SELECT collection_id FROM asset_collection_items WHERE asset_id=?`, id); err == nil {
-		for rows.Next() {
-			var cid string
-			if rows.Scan(&cid) == nil {
-				affectedColls = append(affectedColls, cid)
-			}
-		}
-		rows.Close()
-	}
-
+// ignoreKey puts its path on the ignore list: use it when the file stays in storage, or the next scan
+// would bring the asset back.
+func (s *Store) HardDeleteAsset(id string, ignoreKey bool) error {
 	tx, err := s.db().Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	_, _ = tx.Exec(`DELETE FROM asset_item_tags WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM asset_collection_items WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM asset_markers WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM asset_local_status WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM assets_fts WHERE asset_id=?`, id)
+	if ignoreKey {
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO asset_ignored_keys (id, source_id, object_key, created_at)
+			SELECT id, source_id, object_key, ? FROM assets WHERE id=?
+		`, time.Now().UTC().Truncate(time.Second), id); err != nil {
+			return err
+		}
+	}
+	del := newAssetDeletion()
+	if err := del.deleteTx(tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.recordAssetDeletion(del)
+	if ignoreKey {
+		s.recordSyncChange("ignored_key", id, false)
+	}
+	return nil
+}
+
+// assetDeletion collects what index deletions touched, so that all of it reaches the outbox after commit.
+type assetDeletion struct {
+	assets, markers []string
+	collections     map[string]bool
+}
+
+func newAssetDeletion() *assetDeletion { return &assetDeletion{collections: map[string]bool{}} }
+
+// deleteTx removes one asset with everything that belongs to it; sql.ErrNoRows if it does not exist.
+func (d *assetDeletion) deleteTx(tx *sql.Tx, id string) error {
+	markers, err := queryStringsTx(tx, `SELECT id FROM asset_markers WHERE asset_id=?`, id)
+	if err != nil {
+		return err
+	}
+	colls, err := queryStringsTx(tx, `SELECT collection_id FROM asset_collection_items WHERE asset_id=?`, id)
+	if err != nil {
+		return err
+	}
+	for _, table := range []string{"asset_item_tags", "asset_collection_items", "asset_markers", "asset_local_status", "assets_fts"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE asset_id=?`, id); err != nil {
+			return err
+		}
+	}
 	res, err := tx.Exec(`DELETE FROM assets WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -1350,96 +1515,205 @@ func (s *Store) HardDeleteAsset(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
 	}
-	if err := tx.Commit(); err != nil {
-		return err
+	d.assets = append(d.assets, id)
+	d.markers = append(d.markers, markers...)
+	for _, c := range colls {
+		d.collections[c] = true
 	}
-	_ = s.DeleteAssetMediaCache(id)
-	for _, mid := range markerIDs {
-		s.recordSyncChange("marker", mid, true)
-	}
-	for _, cid := range affectedColls {
-		s.recordSyncChange("collection", cid, false)
-	}
-	s.recordSyncChange("asset", id, true)
 	return nil
 }
 
-// BatchUpdateAssets applies batch tag add/remove, license, favorite, trash, or restore.
+func (s *Store) recordAssetDeletion(d *assetDeletion) {
+	for _, id := range d.markers {
+		s.recordSyncChange("marker", id, true)
+	}
+	for id := range d.collections {
+		s.recordSyncChange("collection", id, false)
+	}
+	for _, id := range d.assets {
+		_ = s.DeleteAssetMediaCache(id)
+		s.recordSyncChange("asset", id, true)
+	}
+}
+
+func queryStringsTx(tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// ---------- Ignored keys (removed from the index, file kept in storage) ----------
+
+// AssetIgnoredKey is an object that scans skip. Its ID is AssetSyncID(source_id, object_key), the ID the
+// asset had.
+type AssetIgnoredKey struct {
+	ID        string    `json:"id"`
+	SourceID  string    `json:"source_id"`
+	ObjectKey string    `json:"object_key"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ListAssetIgnoredKeys returns the ignore list of a source, newest first.
+func (s *Store) ListAssetIgnoredKeys(sourceID string) ([]AssetIgnoredKey, error) {
+	rows, err := s.db().Query(`
+		SELECT id, source_id, object_key, created_at FROM asset_ignored_keys
+		WHERE source_id=? ORDER BY created_at DESC, object_key ASC
+	`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetIgnoredKey{}
+	for rows.Next() {
+		var k AssetIgnoredKey
+		if err := rows.Scan(&k.ID, &k.SourceID, &k.ObjectKey, &k.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// UnignoreAssetKeys takes objects of a source off the ignore list; the next scan indexes them again.
+func (s *Store) UnignoreAssetKeys(sourceID string, ids []string) (int, error) {
+	removed := 0
+	for _, id := range dedupStrings(ids) {
+		res, err := s.db().Exec(`DELETE FROM asset_ignored_keys WHERE id=? AND source_id=?`, id, sourceID)
+		if err != nil {
+			return removed, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			removed++
+			s.recordSyncChange("ignored_key", id, true)
+		}
+	}
+	return removed, nil
+}
+
+// BatchUpdateAssets applies one action to many assets in a single transaction and returns how many of
+// them really changed.
 func (s *Store) BatchUpdateAssets(ids []string, action string, tagIDs []string, collectionID, licenseType string) (int, error) {
-	ids = dedupStrings(ids)
+	ids, tagIDs = dedupStrings(ids), dedupStrings(tagIDs)
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	if action == "add_collection" || action == "remove_collection" {
+		if collectionID == "" {
+			return 0, errors.New("缺少素材集 ID")
+		}
+		return s.changeCollectionItems(collectionID, ids, action == "add_collection")
+	}
+
 	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := s.db().Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) (int64, error) {
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	}
+
+	var apply func(id string) (int64, error)
 	switch action {
-	case "add_tags":
-		for _, id := range ids {
-			for _, tid := range dedupStrings(tagIDs) {
-				_, _ = s.db().Exec(`INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) VALUES (?, ?)`, id, tid)
+	case "add_tags", "remove_tags":
+		query := `DELETE FROM asset_item_tags WHERE asset_id=? AND tag_id=?`
+		if action == "add_tags" {
+			query = `INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) SELECT a.id, t.id FROM assets a, asset_tags t WHERE a.id=? AND t.id=?`
+			for _, tid := range tagIDs {
+				var n int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM asset_tags WHERE id=?`, tid).Scan(&n); err != nil {
+					return 0, err
+				}
+				if n == 0 {
+					return 0, errors.New("标签不存在，可能已被删除或改名，请刷新后重试")
+				}
 			}
-			_, _ = s.db().Exec(`UPDATE assets SET updated_at=? WHERE id=?`, now, id)
-			s.recordSyncChange("asset", id, false)
 		}
-		return len(ids), nil
-	case "remove_tags":
-		for _, id := range ids {
-			for _, tid := range dedupStrings(tagIDs) {
-				_, _ = s.db().Exec(`DELETE FROM asset_item_tags WHERE asset_id=? AND tag_id=?`, id, tid)
+		apply = func(id string) (int64, error) {
+			var total int64
+			for _, tid := range tagIDs {
+				n, err := exec(query, id, tid)
+				if err != nil {
+					return 0, err
+				}
+				total += n
 			}
-			_, _ = s.db().Exec(`UPDATE assets SET updated_at=? WHERE id=?`, now, id)
-			s.recordSyncChange("asset", id, false)
+			if total > 0 {
+				_, err := exec(`UPDATE assets SET updated_at=? WHERE id=?`, now, id)
+				return total, err
+			}
+			return 0, nil
 		}
-		return len(ids), nil
-	case "add_collection":
-		if collectionID == "" {
-			return 0, errors.New("缺少素材集 ID")
-		}
-		return len(ids), s.AddAssetsToCollection(collectionID, ids)
-	case "remove_collection":
-		if collectionID == "" {
-			return 0, errors.New("缺少素材集 ID")
-		}
-		return len(ids), s.RemoveAssetsFromCollection(collectionID, ids)
 	case "set_license":
 		if !validAssetLicense(licenseType) {
 			return 0, fmt.Errorf("无效授权类型: %s", licenseType)
 		}
-		for _, id := range ids {
-			_, _ = s.db().Exec(`UPDATE assets SET license_type=?, updated_at=? WHERE id=?`, licenseType, now, id)
-			s.recordSyncChange("asset", id, false)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET license_type=?, updated_at=? WHERE id=? AND license_type<>?`, licenseType, now, id, licenseType)
 		}
-		return len(ids), nil
 	case "favorite":
-		for _, id := range ids {
-			_, _ = s.db().Exec(`UPDATE assets SET favorite=1, updated_at=? WHERE id=?`, now, id)
-			s.recordSyncChange("asset", id, false)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET favorite=1, updated_at=? WHERE id=? AND favorite=0`, now, id)
 		}
-		return len(ids), nil
 	case "unfavorite":
-		for _, id := range ids {
-			_, _ = s.db().Exec(`UPDATE assets SET favorite=0, updated_at=? WHERE id=?`, now, id)
-			s.recordSyncChange("asset", id, false)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET favorite=0, updated_at=? WHERE id=? AND favorite<>0`, now, id)
 		}
-		return len(ids), nil
 	case "trash":
-		for _, id := range ids {
-			_ = s.TrashAsset(id)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET trashed_at=?, updated_at=? WHERE id=? AND trashed_at IS NULL`, now, now, id)
 		}
-		return len(ids), nil
 	case "restore":
-		for _, id := range ids {
-			_ = s.RestoreAsset(id)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET trashed_at=NULL, updated_at=? WHERE id=? AND trashed_at IS NOT NULL`, now, id)
 		}
-		return len(ids), nil
 	default:
 		return 0, fmt.Errorf("不支持的批量操作: %s", action)
 	}
+
+	var changed []string
+	for _, id := range ids {
+		n, err := apply(id)
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			changed = append(changed, id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	for _, id := range changed {
+		s.recordSyncChange("asset", id, false)
+	}
+	return len(changed), nil
 }
 
 // ListAssets queries assets with multi-dimensional filters, FTS5 search, and pagination.
 func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
-	if q.Limit <= 0 || q.Limit > 200 {
+	switch {
+	case q.Limit < 0: // AllAssets; SQLite also reads a negative LIMIT as "no limit"
+	case q.Limit == 0:
 		q.Limit = 60
+	case q.Limit > AssetPageMax:
+		q.Limit = AssetPageMax
 	}
 	if q.Offset < 0 {
 		q.Offset = 0
@@ -1460,9 +1734,15 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 		where = append(where, `a.source_id = ?`)
 		args = append(args, q.SourceID)
 	}
-	if p := strings.TrimLeft(strings.TrimSpace(strings.ReplaceAll(q.Prefix, "\\", "/")), "/"); p != "" {
-		where = append(where, `a.object_key LIKE ?`)
-		args = append(args, p+"%")
+	prefix := strings.TrimLeft(strings.ReplaceAll(q.Prefix, "\\", "/"), "/")
+	if prefix != "" {
+		// Compared literally: LIKE would treat "_" and "%" in folder names as wildcards and ignore case.
+		where = append(where, `substr(a.object_key, 1, length(?)) = ?`)
+		args = append(args, prefix, prefix)
+	}
+	if q.DirectOnly {
+		where = append(where, `instr(substr(a.object_key, length(?) + 1), '/') = 0`)
+		args = append(args, prefix)
 	}
 	if q.AspectRatio != "" {
 		where = append(where, `a.aspect_ratio = ?`)
@@ -1491,6 +1771,9 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 	if q.Favorite {
 		where = append(where, `a.favorite = 1`)
 	}
+	if q.Missing {
+		where = append(where, `EXISTS (SELECT 1 FROM asset_local_status ls WHERE ls.asset_id = a.id AND ls.remote_missing = 1)`)
+	}
 	if q.Untagged {
 		where = append(where, `NOT EXISTS (SELECT 1 FROM asset_item_tags t WHERE t.asset_id = a.id)`)
 	}
@@ -1504,15 +1787,19 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 	}
 	if needle := strings.TrimSpace(q.Q); needle != "" {
 		// Combine FTS5 match + LIKE fallback for CJK substrings (unicode61 tokenizes words, not arbitrary substrings).
-		like := "%" + needle + "%"
-		ftsExpr := buildFTSQuery(needle)
-		if ftsExpr != "" {
-			where = append(where, `(a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?) OR a.title LIKE ? OR a.filename LIKE ? OR a.note LIKE ? OR a.object_key LIKE ? OR EXISTS (SELECT 1 FROM asset_markers m WHERE m.asset_id = a.id AND (m.label LIKE ? OR m.note LIKE ?)))`)
-			args = append(args, ftsExpr, like, like, like, like, like, like)
-		} else {
-			where = append(where, `(a.title LIKE ? OR a.filename LIKE ? OR a.note LIKE ? OR a.object_key LIKE ?)`)
-			args = append(args, like, like, like, like)
+		like := likeArg(needle)
+		conds := []string{}
+		if ftsExpr := buildFTSQuery(needle); ftsExpr != "" {
+			conds = append(conds, `a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?)`)
+			args = append(args, ftsExpr)
 		}
+		for _, col := range []string{"title", "filename", "note", "object_key"} {
+			conds = append(conds, `a.`+col+` LIKE ? ESCAPE '\'`)
+			args = append(args, like)
+		}
+		conds = append(conds, `EXISTS (SELECT 1 FROM asset_markers m WHERE m.asset_id = a.id AND (m.label LIKE ? ESCAPE '\' OR m.note LIKE ? ESCAPE '\'))`)
+		args = append(args, like, like)
+		where = append(where, `(`+strings.Join(conds, " OR ")+`)`)
 	}
 
 	whereSQL := ""
@@ -1520,69 +1807,117 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
 	}
 
-	var total int
-	if err := s.db().QueryRow(`SELECT COUNT(*) FROM assets a`+whereSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
+	fromSQL := ` FROM assets a`
+	// Every order ends in the unique ID, so paging never repeats or skips an item.
 	orderBy := `a.created_at DESC, a.id ASC`
 	switch q.Sort {
 	case "updated_desc":
 		orderBy = `a.updated_at DESC, a.id ASC`
 	case "size_desc":
-		orderBy = `a.size_bytes DESC, a.created_at DESC`
+		orderBy = `a.size_bytes DESC, a.created_at DESC, a.id ASC`
 	case "duration_desc":
-		orderBy = `a.duration_ms DESC, a.created_at DESC`
+		orderBy = `a.duration_ms DESC, a.created_at DESC, a.id ASC`
 	case "rating_desc":
-		orderBy = `a.rating DESC, a.created_at DESC`
+		orderBy = `a.rating DESC, a.created_at DESC, a.id ASC`
 	case "title_asc":
 		orderBy = `a.title COLLATE NOCASE ASC, a.id ASC`
+	case "collection":
+		if q.CollectionID != "" { // same order as ListAssetCollectionItems, which exports follow
+			fromSQL += ` JOIN asset_collection_items ord ON ord.asset_id = a.id AND ord.collection_id = ?`
+			args = append([]any{q.CollectionID}, args...)
+			orderBy = `ord.sort_order ASC, ord.added_at ASC, a.id ASC`
+		}
 	}
 
-	// Color filter (approximate RGB distance in Go when specified, since hex color matching isn't exact).
-	fetchLimit := q.Limit
-	fetchOffset := q.Offset
-	colorFilter := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(q.Color)), "#")
-	if len(colorFilter) == 6 {
-		fetchLimit = 500
-		fetchOffset = 0
+	fromSQL += whereSQL
+	orderSQL := ` ORDER BY ` + orderBy
+	if color := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(q.Color)), "#"); len(color) == 6 {
+		return s.listAssetsNearColor(q, "#"+color, fromSQL+orderSQL, args)
 	}
 
-	querySQL := `SELECT ` + prefixedCols("a", assetSelectCols) + ` FROM assets a` + whereSQL + ` ORDER BY ` + orderBy + ` LIMIT ? OFFSET ?`
-	qArgs := append(append([]any{}, args...), fetchLimit, fetchOffset)
-	rows, err := s.db().Query(querySQL, qArgs...)
-	if err != nil {
+	var total int
+	if err := s.db().QueryRow(`SELECT COUNT(*)`+fromSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	out, err := s.queryAssets(fromSQL+orderSQL+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), q.Limit, q.Offset))
+	return out, total, err
+}
 
+// queryAssets loads full assets, with tags and other relations, for a "FROM assets a ..." clause.
+func (s *Store) queryAssets(fromSQL string, args []any) ([]Asset, error) {
+	rows, err := s.db().Query(`SELECT `+prefixedCols("a", assetSelectCols)+fromSQL, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	out := []Asset{}
 	for rows.Next() {
 		a, err := s.scanAssetRow(rows)
 		if err != nil {
-			return nil, 0, err
-		}
-		if len(colorFilter) == 6 && !hexColorNear(a.DominantColor, "#"+colorFilter, 72) {
-			continue
+			return nil, err
 		}
 		out = append(out, a)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := 0; i < len(out); i += AssetPageMax {
+		s.hydrateAssets(out[i:min(i+AssetPageMax, len(out))])
+	}
+	return out, nil
+}
+
+// ListAssetsByObjectKey returns the assets of every source stored under one path, trash included.
+func (s *Store) ListAssetsByObjectKey(key string) ([]Asset, error) {
+	return s.queryAssets(` FROM assets a WHERE a.object_key = ? ORDER BY a.id ASC`, []any{key})
+}
+
+// listAssetsNearColor pages through the assets whose dominant colour is close to color. Distance is
+// computed here rather than in SQL, so it first reads only ID and colour of every candidate and then
+// loads the requested page.
+func (s *Store) listAssetsNearColor(q AssetQuery, color, orderedFrom string, args []any) ([]Asset, int, error) {
+	rows, err := s.db().Query(`SELECT a.id, a.dominant_color`+orderedFrom, args...)
+	if err != nil {
 		return nil, 0, err
 	}
-	if len(colorFilter) == 6 {
-		total = len(out)
-		if q.Offset >= len(out) {
-			out = []Asset{}
-		} else {
-			end := q.Offset + q.Limit
-			if end > len(out) {
-				end = len(out)
-			}
-			out = out[q.Offset:end]
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id, c string
+		if err := rows.Scan(&id, &c); err != nil {
+			return nil, 0, err
+		}
+		if hexColorNear(c, color, 72) {
+			ids = append(ids, id)
 		}
 	}
-	s.hydrateAssets(out)
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
+
+	total := len(ids)
+	ids = ids[min(q.Offset, total):]
+	if q.Limit >= 0 {
+		ids = ids[:min(q.Limit, len(ids))]
+	}
+	out := make([]Asset, 0, len(ids))
+	for len(ids) > 0 {
+		chunk := ids[:min(AssetPageMax, len(ids))]
+		ids = ids[len(chunk):]
+		pos := make(map[string]int, len(chunk))
+		idArgs := make([]any, len(chunk))
+		for i, id := range chunk {
+			pos[id], idArgs[i] = i, id
+		}
+		page, err := s.queryAssets(` FROM assets a WHERE a.id IN (`+placeholders(len(chunk))+`)`, idArgs)
+		if err != nil {
+			return nil, 0, err
+		}
+		sort.Slice(page, func(i, j int) bool { return pos[page[i].ID] < pos[page[j].ID] })
+		out = append(out, page...)
+	}
 	return out, total, nil
 }
 
@@ -1595,6 +1930,7 @@ func (s *Store) GetAssetCounts() (AssetCounts, error) {
 	_ = s.db().QueryRow(`SELECT COUNT(*) FROM assets WHERE trashed_at IS NULL AND favorite = 1`).Scan(&c.Favorite)
 	_ = s.db().QueryRow(`SELECT COUNT(*) FROM assets a WHERE a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM asset_item_tags t WHERE t.asset_id = a.id)`).Scan(&c.Untagged)
 	_ = s.db().QueryRow(`SELECT COUNT(*) FROM assets WHERE trashed_at IS NOT NULL`).Scan(&c.Trashed)
+	_ = s.db().QueryRow(`SELECT COUNT(*) FROM assets a JOIN asset_local_status ls ON ls.asset_id = a.id WHERE a.trashed_at IS NULL AND ls.remote_missing = 1`).Scan(&c.Missing)
 	if rows, err := s.db().Query(`SELECT kind, COUNT(*) FROM assets WHERE trashed_at IS NULL GROUP BY kind`); err == nil {
 		for rows.Next() {
 			var k string
@@ -1673,6 +2009,14 @@ func (s *Store) ListAssetTagGroups() ([]AssetTagGroup, error) {
 	return out, rows.Err()
 }
 
+// GetAssetTagGroup returns one tag group; sql.ErrNoRows if it does not exist.
+func (s *Store) GetAssetTagGroup(id string) (AssetTagGroup, error) {
+	var g AssetTagGroup
+	err := s.db().QueryRow(`SELECT id, name, color, sort_order, created_at, updated_at FROM asset_tag_groups WHERE id=?`, id).
+		Scan(&g.ID, &g.Name, &g.Color, &g.SortOrder, &g.CreatedAt, &g.UpdatedAt)
+	return g, err
+}
+
 func (s *Store) CreateAssetTagGroup(name, color string, sortOrder int) (AssetTagGroup, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -1692,10 +2036,20 @@ func (s *Store) CreateAssetTagGroup(name, color string, sortOrder int) (AssetTag
 	return AssetTagGroup{ID: id, Name: name, Color: strings.TrimSpace(color), SortOrder: sortOrder, CreatedAt: now, UpdatedAt: now}, nil
 }
 
+// UpdateAssetTagGroup edits a group. A new name gives it a new ID, see renameAssetTag.
 func (s *Store) UpdateAssetTagGroup(id, name, color string, sortOrder int) (AssetTagGroup, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return AssetTagGroup{}, errors.New("分组名称不能为空")
+	}
+	if newID := AssetTagGroupID(name); newID != id {
+		if err := s.renameAssetTagGroup(id, newID, name, strings.TrimSpace(color), sortOrder); err != nil {
+			return AssetTagGroup{}, err
+		}
+		var g AssetTagGroup
+		err := s.db().QueryRow(`SELECT id, name, color, sort_order, created_at, updated_at FROM asset_tag_groups WHERE id=?`, newID).
+			Scan(&g.ID, &g.Name, &g.Color, &g.SortOrder, &g.CreatedAt, &g.UpdatedAt)
+		return g, err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	res, err := s.db().Exec(`UPDATE asset_tag_groups SET name=?, color=?, sort_order=?, updated_at=? WHERE id=?`,
@@ -1711,6 +2065,45 @@ func (s *Store) UpdateAssetTagGroup(id, name, color string, sortOrder int) (Asse
 	_ = s.db().QueryRow(`SELECT id, name, color, sort_order, created_at, updated_at FROM asset_tag_groups WHERE id=?`, id).
 		Scan(&g.ID, &g.Name, &g.Color, &g.SortOrder, &g.CreatedAt, &g.UpdatedAt)
 	return g, nil
+}
+
+// renameAssetTagGroup is renameAssetTag for groups: its tags move to the group of the new name.
+func (s *Store) renameAssetTagGroup(oldID, newID, name, color string, sortOrder int) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := s.db().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var created time.Time
+	if err := tx.QueryRow(`SELECT created_at FROM asset_tag_groups WHERE id=?`, oldID).Scan(&created); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO asset_tag_groups (id, name, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET color=CASE WHEN asset_tag_groups.color='' THEN excluded.color ELSE asset_tag_groups.color END, updated_at=excluded.updated_at
+	`, newID, name, color, sortOrder, created, now); err != nil {
+		return err
+	}
+	tagIDs, err := queryStringsTx(tx, `SELECT id FROM asset_tags WHERE group_id=?`, oldID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE asset_tags SET group_id=?, updated_at=? WHERE group_id=?`, newID, now, oldID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM asset_tag_groups WHERE id=?`, oldID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.recordSyncChange("tag_group", newID, false)
+	for _, id := range tagIDs {
+		s.recordSyncChange("tag", id, false)
+	}
+	s.recordSyncChange("tag_group", oldID, true)
+	return nil
 }
 
 func (s *Store) DeleteAssetTagGroup(id string) error {
@@ -1770,6 +2163,14 @@ func (s *Store) ListAssetTags() ([]AssetTag, error) {
 	return out, rows.Err()
 }
 
+// GetAssetTag returns one tag without its count; sql.ErrNoRows if it does not exist.
+func (s *Store) GetAssetTag(id string) (AssetTag, error) {
+	var t AssetTag
+	err := s.db().QueryRow(`SELECT id, group_id, name, color, sort_order, created_at, updated_at FROM asset_tags WHERE id=?`, id).
+		Scan(&t.ID, &t.GroupID, &t.Name, &t.Color, &t.SortOrder, &t.CreatedAt, &t.UpdatedAt)
+	return t, err
+}
+
 func (s *Store) CreateAssetTag(name, groupID, color string, sortOrder int) (AssetTag, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -1796,10 +2197,20 @@ func (s *Store) CreateAssetTag(name, groupID, color string, sortOrder int) (Asse
 	return out, nil
 }
 
+// UpdateAssetTag edits a tag. A new name gives it a new ID, see renameAssetTag.
 func (s *Store) UpdateAssetTag(id, name, groupID, color string, sortOrder int) (AssetTag, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return AssetTag{}, errors.New("标签名不能为空")
+	}
+	if newID := AssetTagID(name); newID != id {
+		if err := s.renameAssetTag(id, newID, name, strings.TrimSpace(groupID), strings.TrimSpace(color), sortOrder); err != nil {
+			return AssetTag{}, err
+		}
+		var out AssetTag
+		err := s.db().QueryRow(`SELECT id, group_id, name, color, sort_order, created_at, updated_at FROM asset_tags WHERE id=?`, newID).
+			Scan(&out.ID, &out.GroupID, &out.Name, &out.Color, &out.SortOrder, &out.CreatedAt, &out.UpdatedAt)
+		return out, err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	res, err := s.db().Exec(`UPDATE asset_tags SET name=?, group_id=?, color=?, sort_order=?, updated_at=? WHERE id=?`,
@@ -1815,6 +2226,105 @@ func (s *Store) UpdateAssetTag(id, name, groupID, color string, sortOrder int) (
 	_ = s.db().QueryRow(`SELECT id, group_id, name, color, sort_order, created_at, updated_at FROM asset_tags WHERE id=?`, id).
 		Scan(&out.ID, &out.GroupID, &out.Name, &out.Color, &out.SortOrder, &out.CreatedAt, &out.UpdatedAt)
 	return out, nil
+}
+
+// renameAssetTag moves a tag to the ID of its new name. Tag IDs derive from names so that devices agree
+// offline; keeping the old ID would let the next tag created under the old name rename this one back.
+// If the new name already exists the two are merged and the existing tag keeps its group and colour.
+func (s *Store) renameAssetTag(oldID, newID, name, groupID, color string, sortOrder int) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := s.db().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var created time.Time
+	if err := tx.QueryRow(`SELECT created_at FROM asset_tags WHERE id=?`, oldID).Scan(&created); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO asset_tags (id, group_id, name, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			group_id=CASE WHEN asset_tags.group_id='' THEN excluded.group_id ELSE asset_tags.group_id END,
+			color=CASE WHEN asset_tags.color='' THEN excluded.color ELSE asset_tags.color END,
+			updated_at=excluded.updated_at
+	`, newID, groupID, name, color, sortOrder, created, now); err != nil {
+		return err
+	}
+	assetIDs, err := queryStringsTx(tx, `SELECT asset_id FROM asset_item_tags WHERE tag_id=?`, oldID)
+	if err != nil {
+		return err
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) SELECT asset_id, ? FROM asset_item_tags WHERE tag_id=?`, []any{newID, oldID}},
+		{`DELETE FROM asset_item_tags WHERE tag_id=?`, []any{oldID}},
+		{`UPDATE assets SET updated_at=? WHERE id IN (SELECT asset_id FROM asset_item_tags WHERE tag_id=?)`, []any{now, newID}},
+		{`DELETE FROM asset_tags WHERE id=?`, []any{oldID}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
+			return err
+		}
+	}
+	filterIDs, err := replaceTagInSavedFiltersTx(tx, oldID, newID, now)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.recordSyncChange("tag", newID, false)
+	for _, id := range assetIDs {
+		s.recordSyncChange("asset", id, false)
+	}
+	for _, id := range filterIDs {
+		s.recordSyncChange("saved_filter", id, false)
+	}
+	s.recordSyncChange("tag", oldID, true)
+	return nil
+}
+
+// replaceTagInSavedFiltersTx points saved filters at the new tag ID and returns the ones it changed.
+func replaceTagInSavedFiltersTx(tx *sql.Tx, oldID, newID string, now time.Time) ([]string, error) {
+	ids, err := queryStringsTx(tx, `SELECT id FROM asset_saved_filters WHERE instr(query_json, ?) > 0`, oldID)
+	if err != nil {
+		return nil, err
+	}
+	var changed []string
+	for _, id := range ids {
+		var raw string
+		if err := tx.QueryRow(`SELECT query_json FROM asset_saved_filters WHERE id=?`, id).Scan(&raw); err != nil {
+			return nil, err
+		}
+		query := map[string]any{}
+		if json.Unmarshal([]byte(raw), &query) != nil {
+			continue
+		}
+		list, _ := query["tag_ids"].([]any)
+		tagIDs := make([]string, 0, len(list))
+		for _, v := range list {
+			tid, _ := v.(string)
+			if tid == oldID {
+				tid = newID
+			}
+			tagIDs = append(tagIDs, tid)
+		}
+		if len(tagIDs) == 0 {
+			continue
+		}
+		query["tag_ids"] = dedupStrings(tagIDs)
+		out, err := json.Marshal(query)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`UPDATE asset_saved_filters SET query_json=?, updated_at=? WHERE id=?`, string(out), now, id); err != nil {
+			return nil, err
+		}
+		changed = append(changed, id)
+	}
+	return changed, nil
 }
 
 func (s *Store) DeleteAssetTag(id string) error {
@@ -1859,7 +2369,7 @@ func (s *Store) ListAssetCollections() ([]AssetCollection, error) {
 		       c.pinned, c.archived, c.sort_order, c.created_at, c.updated_at,
 		       (SELECT COUNT(*) FROM asset_collection_items ci JOIN assets a ON a.id = ci.asset_id WHERE ci.collection_id = c.id AND a.trashed_at IS NULL)
 		FROM asset_collections c
-		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC
+		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC, c.id ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -1914,7 +2424,7 @@ func (s *Store) ListAssetCollectionsByProject(projectID string) ([]AssetCollecti
 		       (SELECT COUNT(*) FROM asset_collection_items ci JOIN assets a ON a.id = ci.asset_id WHERE ci.collection_id = c.id AND a.trashed_at IS NULL)
 		FROM asset_collections c
 		WHERE c.project_id = ? AND c.archived = 0
-		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC
+		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC, c.id ASC
 	`, strings.TrimSpace(projectID))
 	if err != nil {
 		return nil, err
@@ -1944,7 +2454,7 @@ func (s *Store) ListAssetCollectionItems(collectionID string) ([]AssetCollection
 		SELECT collection_id, asset_id, sort_order, note, added_at
 		FROM asset_collection_items
 		WHERE collection_id = ?
-		ORDER BY sort_order ASC, added_at ASC
+		ORDER BY sort_order ASC, added_at ASC, asset_id ASC
 	`, collectionID)
 	if err != nil {
 		return nil, err
@@ -2036,20 +2546,146 @@ func (s *Store) DeleteAssetCollection(id string) error {
 }
 
 func (s *Store) AddAssetsToCollection(collectionID string, assetIDs []string) error {
+	_, err := s.changeCollectionItems(collectionID, assetIDs, true)
+	return err
+}
+
+func (s *Store) RemoveAssetsFromCollection(collectionID string, assetIDs []string) error {
+	_, err := s.changeCollectionItems(collectionID, assetIDs, false)
+	return err
+}
+
+// changeCollectionItems adds or removes members and returns how many memberships changed.
+func (s *Store) changeCollectionItems(collectionID string, assetIDs []string, add bool) (int, error) {
 	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := s.db().Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var exists, maxOrd int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM asset_collections WHERE id=?`, collectionID).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if exists == 0 {
+		return 0, errors.New("素材集不存在")
+	}
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM asset_collection_items WHERE collection_id=?`, collectionID).Scan(&maxOrd); err != nil {
+		return 0, err
+	}
+	changed := 0
+	for _, aid := range dedupStrings(assetIDs) {
+		var res sql.Result
+		if add {
+			maxOrd++
+			res, err = tx.Exec(`
+				INSERT OR IGNORE INTO asset_collection_items (collection_id, asset_id, sort_order, note, added_at)
+				SELECT ?, id, ?, '', ? FROM assets WHERE id=?
+			`, collectionID, maxOrd, now, aid)
+		} else {
+			res, err = tx.Exec(`DELETE FROM asset_collection_items WHERE collection_id=? AND asset_id=?`, collectionID, aid)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed++
+		}
+	}
+	if changed == 0 {
+		return 0, nil
+	}
+	if _, err := tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, now, collectionID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.recordSyncChange("collection", collectionID, false)
+	return changed, nil
+}
+
+// OrderFirst as a move target puts the moved entries at the front; "" puts them at the end.
+const OrderFirst = "first"
+
+// moveBefore takes the moved IDs out of order and puts them, in the given sequence, before the entry target.
+func moveBefore(order, moved []string, target string) ([]string, error) {
+	present := make(map[string]bool, len(order))
+	for _, id := range order {
+		present[id] = true
+	}
+	moving := map[string]bool{}
+	var block []string
+	for _, id := range dedupStrings(moved) {
+		if present[id] {
+			moving[id] = true
+			block = append(block, id)
+		}
+	}
+	rest := make([]string, 0, len(order))
+	at := -1
+	for _, id := range order {
+		if !moving[id] {
+			if id == target {
+				at = len(rest)
+			}
+			rest = append(rest, id)
+		}
+	}
+	switch {
+	case len(block) == 0:
+		return order, nil
+	case target == OrderFirst:
+		at = 0
+	case target == "":
+		at = len(rest)
+	case moving[target]:
+		return order, nil // dropped onto itself
+	case at < 0:
+		return nil, errors.New("目标位置已不存在，请刷新后重试")
+	}
+	out := append(make([]string, 0, len(order)), rest[:at]...)
+	out = append(out, block...)
+	return append(out, rest[at:]...), nil
+}
+
+// MoveCollectionItems moves assets inside a collection before another member (OrderFirst or "" for the
+// ends). Moving relative to a neighbour also works for a client that has loaded only part of the list.
+func (s *Store) MoveCollectionItems(collectionID string, assetIDs []string, before string) error {
+	items, err := s.ListAssetCollectionItems(collectionID)
+	if err != nil {
+		return err
+	}
+	order := make([]string, len(items))
+	current := make(map[string]int, len(items))
+	for i, it := range items {
+		order[i], current[it.AssetID] = it.AssetID, it.SortOrder
+	}
+	next, err := moveBefore(order, assetIDs, before)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db().Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var maxOrd int
-	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM asset_collection_items WHERE collection_id=?`, collectionID).Scan(&maxOrd)
-	for _, aid := range dedupStrings(assetIDs) {
-		maxOrd++
-		_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_collection_items (collection_id, asset_id, sort_order, note, added_at) VALUES (?, ?, ?, '', ?)`,
-			collectionID, aid, maxOrd, now)
+	changed := false
+	for i, id := range next {
+		if current[id] == i+1 {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE asset_collection_items SET sort_order=? WHERE collection_id=? AND asset_id=?`, i+1, collectionID, id); err != nil {
+			return err
+		}
+		changed = true
 	}
-	_, _ = tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, now, collectionID)
+	if !changed {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, time.Now().UTC().Truncate(time.Second), collectionID); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -2057,21 +2693,55 @@ func (s *Store) AddAssetsToCollection(collectionID string, assetIDs []string) er
 	return nil
 }
 
-func (s *Store) RemoveAssetsFromCollection(collectionID string, assetIDs []string) error {
-	now := time.Now().UTC().Truncate(time.Second)
+// MoveAssetCollection moves a collection before another one in the sidebar ("" = end). Pinned and other
+// collections are ordered separately.
+func (s *Store) MoveAssetCollection(id, before string) error {
+	list, err := s.ListAssetCollections()
+	if err != nil {
+		return err
+	}
+	var self *AssetCollection
+	for i := range list {
+		if list[i].ID == id {
+			self = &list[i]
+		}
+	}
+	if self == nil {
+		return sql.ErrNoRows
+	}
+	var order []string
+	current := map[string]int{}
+	for _, c := range list {
+		if c.Pinned == self.Pinned && c.Archived == self.Archived {
+			order = append(order, c.ID)
+			current[c.ID] = c.SortOrder
+		}
+	}
+	next, err := moveBefore(order, []string{id}, before)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db().Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, aid := range dedupStrings(assetIDs) {
-		_, _ = tx.Exec(`DELETE FROM asset_collection_items WHERE collection_id=? AND asset_id=?`, collectionID, aid)
+	var changed []string
+	for i, cid := range next {
+		if current[cid] == i+1 {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE asset_collections SET sort_order=? WHERE id=?`, i+1, cid); err != nil {
+			return err
+		}
+		changed = append(changed, cid)
 	}
-	_, _ = tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, now, collectionID)
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.recordSyncChange("collection", collectionID, false)
+	for _, cid := range changed {
+		s.recordSyncChange("collection", cid, false)
+	}
 	return nil
 }
 
@@ -2223,6 +2893,36 @@ func (s *Store) CreateAssetSavedFilter(in AssetSavedFilter) (AssetSavedFilter, e
 	s.recordSyncChange("saved_filter", in.ID, false)
 	in.CreatedAt, in.UpdatedAt = now, now
 	return in, nil
+}
+
+// UpdateAssetSavedFilter changes the fields given in the patch.
+func (s *Store) UpdateAssetSavedFilter(id string, patch AssetSavedFilterPatch) (AssetSavedFilter, error) {
+	var f AssetSavedFilter
+	var qRaw string
+	if err := s.db().QueryRow(`SELECT id, name, icon, query_json, sort_order, created_at FROM asset_saved_filters WHERE id=?`, id).
+		Scan(&f.ID, &f.Name, &f.Icon, &qRaw, &f.SortOrder, &f.CreatedAt); err != nil {
+		return AssetSavedFilter{}, err
+	}
+	f.Query = map[string]any{}
+	_ = json.Unmarshal([]byte(qRaw), &f.Query)
+	if patch.Name != nil {
+		if f.Name = strings.TrimSpace(*patch.Name); f.Name == "" {
+			return AssetSavedFilter{}, errors.New("筛选视图名称不能为空")
+		}
+	}
+	if patch.Query != nil {
+		f.Query = patch.Query
+	}
+	raw, err := json.Marshal(f.Query)
+	if err != nil {
+		return AssetSavedFilter{}, err
+	}
+	f.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+	if _, err := s.db().Exec(`UPDATE asset_saved_filters SET name=?, query_json=?, updated_at=? WHERE id=?`, f.Name, string(raw), f.UpdatedAt, id); err != nil {
+		return AssetSavedFilter{}, err
+	}
+	s.recordSyncChange("saved_filter", id, false)
+	return f, nil
 }
 
 func (s *Store) DeleteAssetSavedFilter(id string) error {

@@ -139,6 +139,36 @@ func (b deployRecordsBridge) LocalHost() *hostmodel.Host {
 	return b.Store.LocalHost()
 }
 
+// LocalHost synthesizes a transient Host descriptor representing the machine running this Dashbord
+// process. It is never persisted in the `hosts` table and never emitted to multi-device sync.
+func (s *Store) LocalHost() *hostmodel.Host {
+	var sudoPass string
+	if s != nil {
+		sudoPass = s.LocalServicesStore().LocalSudoPassword()
+	}
+	return hostmodel.LocalHost(sudoPass)
+}
+
+// GetHostActionsSettings returns host quick-action prefs along with current connector enabled states
+// and effective visibility (satisfies deploy/records.Records).
+func (s *Store) GetHostActionsSettings() (*hostmodel.HostActionsSettings, error) {
+	prefs, err := s.DeployStore().GetHostActionsPrefs()
+	if err != nil {
+		return nil, err
+	}
+	connStates := make(map[string]bool, 2)
+	for _, id := range []string{"tailscale", "proxyd"} {
+		if c, err := s.GetConnector(id); err == nil && c != nil {
+			connStates[id] = c.Enabled
+		}
+	}
+	return &hostmodel.HostActionsSettings{
+		Prefs:               prefs,
+		ConnectorStates:     connStates,
+		EffectiveExtensions: hostmodel.ResolveHostExtensionVisibility(prefs, connStates),
+	}, nil
+}
+
 func (b deployRecordsBridge) ProjectRef(projectID string) (*hostmodel.ProjectRef, error) {
 	p, err := b.projectsStoreEmbedded.GetProject(projectID)
 	if err != nil {

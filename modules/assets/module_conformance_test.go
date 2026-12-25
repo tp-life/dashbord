@@ -123,7 +123,7 @@ func TestAssetsSyncAdapterCompliance(t *testing.T) {
 				}
 			},
 			DeleteDeviceA: func(t *testing.T) {
-				if err := stA.HardDeleteAsset(assetID); err != nil {
+				if err := stA.HardDeleteAsset(assetID, false); err != nil {
 					t.Fatalf("HardDeleteAsset: %v", err)
 				}
 			},

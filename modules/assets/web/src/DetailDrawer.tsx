@@ -3,11 +3,15 @@ import {
   Clock,
   Copy,
   Download,
+  FileText,
   Film,
   FolderPlus,
   Headphones,
+  Images,
   Link2,
   Loader2,
+  Lock,
+  Merge,
   Music,
   Plus,
   RefreshCw,
@@ -26,7 +30,10 @@ import { useAudioPlayer } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
 import { ConfirmModal, type ConfirmState } from './runtime'
 import {
+  assetEmbedURL,
+  assetLink,
   assetsApi,
+  copiedLabel,
   formatDuration,
   formatTimecode,
   KIND_LABEL,
@@ -38,7 +45,9 @@ import {
   type AssetSource,
   type AssetTag,
   type AssetTagGroup,
+  type AssetUsages,
   type AssetView,
+  type SimilarImageMatch,
 } from './api'
 import { isTypingTarget, parseRatingDigitKey } from './ImageLightbox'
 
@@ -54,6 +63,7 @@ interface Props {
   onClose: () => void
   onChanged: () => void
   onOpenLightbox?: (item: AssetView, playUrl: string) => void
+  onSelectAsset?: (id: string) => void
   onNotify: (msg: string, isError?: boolean) => void
   onTagCreated: (tag: AssetTag) => void
 }
@@ -70,6 +80,7 @@ export function DetailDrawer({
   onClose,
   onChanged,
   onOpenLightbox,
+  onSelectAsset,
   onNotify,
   onTagCreated,
 }: Props) {
@@ -84,6 +95,10 @@ export function DetailDrawer({
   const [aiSug, setAiSug] = useState<AITagSuggestion | null>(null)
   const [aiPickExisting, setAiPickExisting] = useState<Set<string>>(new Set())
   const [aiPickNew, setAiPickNew] = useState<Set<string>>(new Set())
+  const [usages, setUsages] = useState<AssetUsages | null>(null)
+  const [similarOpen, setSimilarOpen] = useState(false)
+  const [similarBusy, setSimilarBusy] = useState(false)
+  const [similarMatches, setSimilarMatches] = useState<SimilarImageMatch[]>([])
 
   // Editable form state
   const [title, setTitle] = useState('')
@@ -137,6 +152,14 @@ export function DetailDrawer({
       setLoopMarkerId(null)
       setPlayRate(1)
       setAiSug(null)
+      setUsages(null)
+      setSimilarOpen(false)
+      setSimilarMatches([])
+
+      assetsApi
+        .itemUsages(res.item.id)
+        .then(setUsages)
+        .catch(() => setUsages(null))
 
       if (res.item.kind === 'video' || res.item.kind === 'audio' || res.item.kind === 'image') {
         try {
@@ -448,13 +471,55 @@ export function DetailDrawer({
     }
   }
 
+  const handleFindSimilar = async () => {
+    if (!item || item.kind !== 'image') return
+    setSimilarOpen(true)
+    setSimilarBusy(true)
+    try {
+      const res = await assetsApi.findSimilarItem(item.id, 10, 24)
+      setSimilarMatches(res.matches || [])
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setSimilarBusy(false)
+    }
+  }
+
+  const handleMergeSimilarToTrash = async (removeId: string) => {
+    if (!item) return
+    try {
+      await assetsApi.mergeDuplicates({ keep_id: item.id, remove_ids: [removeId], delete_remote: false })
+      setSimilarMatches((prev) => prev.filter((m) => m.item.id !== removeId))
+      onNotify('已保留当前素材，并将相似项合并移入回收站（未删除原文件）')
+      onChanged()
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
   const openHardDeleteConfirm = () => {
     if (!item) return
+    const impacts: string[] = [`存储源：${source?.name || item.source_id}`, `路径：${item.object_key}`]
+    if (usages) {
+      if (usages.notes.length > 0) {
+        impacts.push(`正被 ${usages.notes.length} 篇笔记引用：${usages.notes.slice(0, 3).map((n) => `「${n.title}」`).join('、')}${usages.notes.length > 3 ? '…' : ''}`)
+      }
+      if (usages.encrypted_notes_count > 0) {
+        impacts.push(`另有 ${usages.encrypted_notes_count} 篇加密笔记无法检查引用`)
+      }
+      if (usages.collections.length > 0) {
+        impacts.push(`所属素材集：${usages.collections.map((c) => c.name).join('、')}`)
+      }
+    }
     setConfirmState({
       title: '彻底删除素材',
-      description: `确定要从素材中心索引中永久移除「${item.title}」吗？默认仅移出索引，不会影响存储源中的原文件。`,
-      impactTitle: '对象信息',
-      impactItems: [`存储源：${source?.name || item.source_id}`, `路径：${item.object_key}`],
+      description: `确定要从素材中心索引中永久移除「${item.title}」吗？${
+        item.remote_missing
+          ? '上次扫描没有找到它的原文件；如果该路径以后又出现文件，会作为新素材入库。'
+          : '默认保留存储源中的原文件，并记入忽略名单，以后扫描会跳过它；可在存储源设置里恢复。'
+      }`,
+      impactTitle: '影响与引用检查',
+      impactItems: impacts,
       options: canDeleteRemote
         ? [
             {
@@ -473,7 +538,7 @@ export function DetailDrawer({
         const delRemote = Boolean(checked.delete_remote) && canDeleteRemote
         try {
           await assetsApi.deleteItem(item.id, { permanent: true, deleteRemote: delRemote })
-          onNotify(delRemote ? '已从索引及远端 OSS 彻底删除' : '已移出素材库索引（保留原文件）')
+          onNotify(delRemote ? '已从索引及远端 OSS 彻底删除' : item.remote_missing ? '已移出素材库' : '已移出素材库（保留原文件，以后扫描会跳过）')
           setConfirmState(null)
           onChanged()
           onClose()
@@ -506,7 +571,7 @@ export function DetailDrawer({
   if (!assetId) return null
 
   const canDeleteRemote = source?.kind === 's3' && !source.read_only
-  const baseLink = item?.public_url || playUrl
+  const embedLink = item ? assetEmbedURL(item) : ''
   const imagePreviewUrl = item?.preview_url || playUrl || item?.thumb_url || ''
 
   return (
@@ -669,29 +734,25 @@ export function DetailDrawer({
 
             {/* Quick action bar */}
             <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline-soft bg-canvas px-2.5 py-2">
-              {baseLink && (
+              <button type="button" className="ui-btn text-xs" onClick={() => void handleCopy(assetLink(item), copiedLabel('URL', assetLink(item)))}>
+                <Copy className="h-3 w-3" /> URL
+              </button>
+              {item.kind === 'image' && (
                 <>
-                  <button type="button" className="ui-btn text-xs" onClick={() => void handleCopy(baseLink, 'URL')}>
-                    <Copy className="h-3 w-3" /> URL
+                  <button
+                    type="button"
+                    className="ui-btn text-xs"
+                    onClick={() => void handleCopy(`![${item.title}](${embedLink})`, copiedLabel('Markdown', embedLink))}
+                  >
+                    MD
                   </button>
-                  {item.kind === 'image' && (
-                    <>
-                      <button
-                        type="button"
-                        className="ui-btn text-xs"
-                        onClick={() => void handleCopy(`![${item.title}](${baseLink})`, 'Markdown')}
-                      >
-                        MD
-                      </button>
-                      <button
-                        type="button"
-                        className="ui-btn text-xs"
-                        onClick={() => void handleCopy(`<img src="${baseLink}" alt="${item.title}" />`, 'HTML')}
-                      >
-                        HTML
-                      </button>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    className="ui-btn text-xs"
+                    onClick={() => void handleCopy(`<img src="${embedLink}" alt="${item.title}" />`, copiedLabel('HTML', embedLink))}
+                  >
+                    HTML
+                  </button>
                 </>
               )}
               {source?.kind === 's3' && (
@@ -960,7 +1021,7 @@ export function DetailDrawer({
                 <FolderPlus className="h-3.5 w-3.5 text-primary" /> 所属素材集 / 项目包
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {collections.map((c) => {
+                {collections.filter((c) => !c.archived || item.collection_ids?.includes(c.id)).map((c) => {
                   const active = (item.collection_ids || []).includes(c.id)
                   return (
                     <button
@@ -1219,6 +1280,122 @@ export function DetailDrawer({
               </div>
             )}
           </div>
+
+          {/* 4B: Find similar images */}
+          {item.kind === 'image' && (
+            <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-medium text-ink">
+                  <Images className="h-3.5 w-3.5 text-primary" /> 相似图片
+                </span>
+                <button
+                  type="button"
+                  className="ui-btn px-2 py-1 text-[11px]"
+                  disabled={similarBusy}
+                  onClick={() => void handleFindSimilar()}
+                >
+                  {similarBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Images className="h-3 w-3" />}
+                  {similarOpen ? '重新查找' : '查找相似'}
+                </button>
+              </div>
+              {similarOpen && !similarBusy && (
+                similarMatches.length === 0 ? (
+                  <p className="text-[11px] text-muted">未找到视觉相似的其他图片。</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {similarMatches.map((m) => (
+                      <div key={m.item.id} className="flex items-center gap-2 rounded border border-hairline-soft bg-page p-1.5">
+                        <div className="h-8 w-10 shrink-0 overflow-hidden rounded bg-surface-strong">
+                          {m.item.thumb_url && <img src={m.item.thumb_url} alt={m.item.title} className="h-full w-full object-cover" />}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[11px] font-medium text-ink">{m.item.title}</div>
+                          <div className="text-[10px] text-muted">
+                            相似度 {m.similarity}% · {m.item.width > 0 ? `${m.item.width}×${m.item.height}` : formatBytes(m.item.size_bytes)}
+                          </div>
+                        </div>
+                        {onSelectAsset && (
+                          <button
+                            type="button"
+                            className="shrink-0 text-[11px] text-muted hover:text-primary"
+                            onClick={() => onSelectAsset(m.item.id)}
+                          >
+                            查看
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-amber-600 hover:bg-amber-500/10"
+                          title="将相似项标签和打点合并到当前素材，并将相似项移入回收站（不删原文件）"
+                          onClick={() => void handleMergeSimilarToTrash(m.item.id)}
+                        >
+                          <Merge className="inline h-3 w-3" /> 移入回收站
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )
+              )}
+            </div>
+          )}
+
+          {/* 4A: Reverse usages */}
+          {usages && (
+            <div className="space-y-1.5 rounded-lg border border-hairline-soft bg-surface p-3 text-[11px]">
+              <div className="flex items-center gap-1.5 font-medium text-ink">
+                <Link2 className="h-3.5 w-3.5 text-primary" /> 引用位置
+              </div>
+              {usages.notes.length === 0 && usages.collections.length === 0 && usages.projects.length === 0 ? (
+                <div className="text-muted">暂未发现笔记、素材集或项目引用。</div>
+              ) : (
+                <div className="space-y-1">
+                  {usages.notes.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-muted">笔记：</span>
+                      {usages.notes.map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          className="inline-flex items-center gap-1 rounded bg-surface-strong px-1.5 py-0.5 text-ink hover:text-primary"
+                          onClick={() => {
+                            window.location.hash = `#notes/${n.id}`
+                          }}
+                        >
+                          <FileText className="h-3 w-3" /> {n.title}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {usages.collections.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-muted">素材集：</span>
+                      {usages.collections.map((c) => (
+                        <span key={c.id} className="rounded bg-surface-strong px-1.5 py-0.5 text-ink">
+                          {c.name}{c.is_cover ? '（封面）' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {usages.projects.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-muted">项目：</span>
+                      {usages.projects.map((p) => (
+                        <span key={p.id} className="rounded bg-surface-strong px-1.5 py-0.5 text-ink">
+                          {p.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {usages.encrypted_notes_count > 0 && (
+                <div className="flex items-center gap-1 text-[10.5px] text-amber-600">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  另有 {usages.encrypted_notes_count} 篇加密笔记无法检查引用内容
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Safe Deletion Footer */}
           <div className="flex items-center justify-between gap-2 border-t border-hairline-soft pt-3">

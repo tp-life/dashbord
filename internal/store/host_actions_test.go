@@ -13,10 +13,10 @@ import (
 )
 
 func TestResolveHostExtensionVisibility(t *testing.T) {
-	prefs := DefaultHostActionsPrefs()
+	prefs := hostmodel.DefaultHostActionsPrefs()
 
 	// Both connectors disabled -> connector-gated extensions hidden; builtin FRP extensions stay visible.
-	vis := ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": false, "proxyd": false})
+	vis := hostmodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": false, "proxyd": false})
 	for _, k := range []string{"tailscale", "headscale", "proxynode"} {
 		if vis[k] {
 			t.Fatalf("expected %s hidden when connectors disabled, got true", k)
@@ -29,7 +29,7 @@ func TestResolveHostExtensionVisibility(t *testing.T) {
 	}
 
 	// Enable tailscale only -> tailscale/headscale/frps/frpc visible, proxynode hidden
-	vis = ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
+	vis = hostmodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
 	for _, k := range []string{"tailscale", "headscale", "frps", "frpc"} {
 		if !vis[k] {
 			t.Fatalf("expected %s visible when tailscale connector enabled", k)
@@ -42,7 +42,7 @@ func TestResolveHostExtensionVisibility(t *testing.T) {
 	// Manual overrides take precedence over connector state
 	prefs.Extensions["proxynode"] = "show"
 	prefs.Extensions["headscale"] = "hide"
-	vis = ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
+	vis = hostmodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
 	if !vis["proxynode"] {
 		t.Fatalf("expected proxynode=show override to force visible")
 	}
@@ -85,7 +85,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	}
 
 	// Save manual override + custom order + explicit empty PinnedBuiltin
-	saved, err := st.DeployStore().SaveHostActionsPrefs(HostActionsPrefs{
+	saved, err := st.DeployStore().SaveHostActionsPrefs(hostmodel.HostActionsPrefs{
 		Extensions: map[string]string{
 			"tailscale": "show",
 			"proxynode": "hide",
@@ -96,7 +96,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.ExtensionOrder[0] != "proxynode" || saved.ExtensionOrder[1] != "frps" || len(saved.ExtensionOrder) != len(HostExtensionKeys) {
+	if saved.ExtensionOrder[0] != "proxynode" || saved.ExtensionOrder[1] != "frps" || len(saved.ExtensionOrder) != len(hostmodel.HostExtensionKeys) {
 		t.Fatalf("unexpected normalized order: %v", saved.ExtensionOrder)
 	}
 	if len(saved.PinnedBuiltin) != 0 {
@@ -163,10 +163,10 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 // decrypting the bare ciphertext).
 func TestHostActionsPrefsStorageCompat(t *testing.T) {
 	st := openStoreForConnectorTest(t)
-	want := HostActionsPrefs{Extensions: map[string]string{"proxynode": "show"}, PinnedBuiltin: []string{}}
+	want := hostmodel.HostActionsPrefs{Extensions: map[string]string{"proxynode": "show"}, PinnedBuiltin: []string{}}
 
 	// Old flagship write -> new read.
-	enc, err := st.marshalEncryptedJSON(NormalizeHostActionsPrefs(want))
+	enc, err := st.marshalEncryptedJSON(hostmodel.NormalizeHostActionsPrefs(want))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestHostActionsPrefsStorageCompat(t *testing.T) {
 	if err := st.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key='host_actions_prefs'`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	var old HostActionsPrefs
+	var old hostmodel.HostActionsPrefs
 	if !st.unmarshalProtectedJSONChecked(stored, &old) {
 		plain, err := st.cipher.Decrypt(stored)
 		if err != nil {

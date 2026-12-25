@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Film, File as FileIcon, Image as ImageIcon, Loader2, Music, Search } from 'lucide-react'
 import { formatBytes } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Dialog } from './runtime'
-import { assetsApi, formatDuration, KIND_LABEL, type AssetKind, type AssetTag, type AssetView } from './api'
+import { useDebounced } from './useDebounced'
+import { assetEmbedURL, assetsApi, formatDuration, isPrivateAssetURL, KIND_LABEL, type AssetKind, type AssetTag, type AssetView } from './api'
+import { LoadMore } from './LoadMore'
+import { useAssetList } from './useAssetList'
 
 export interface PickedAsset {
   item: AssetView
@@ -23,59 +26,42 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
   const [kind, setKind] = useState<AssetKind | ''>(defaultKind)
   const [tagId, setTagId] = useState('')
   const [tags, setTags] = useState<AssetTag[]>([])
-  const [items, setItems] = useState<AssetView[]>([])
-  const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<AssetView | null>(null)
   const [presetKey, setPresetKey] = useState('')
+  const scroller = useRef<HTMLDivElement | null>(null)
 
-  const load = useCallback(async () => {
-    if (!open) return
-    setLoading(true)
-    try {
-      const [res, tgs] = await Promise.all([
-        assetsApi.listItems({
-          q: q.trim() || undefined,
-          kind: kind || undefined,
-          tag_ids: tagId ? [tagId] : undefined,
-          limit: 60,
-          sort: 'created_desc',
-        }),
-        assetsApi.listTags(),
-      ])
-      setItems(res.items)
-      setTags(tgs)
-    } catch {
-      setItems([])
-    } finally {
-      setLoading(false)
-    }
-  }, [open, q, kind, tagId])
+  const settledQ = useDebounced(q.trim())
+  const list = useAssetList(
+    open ? { q: settledQ || undefined, kind: kind || undefined, tag_ids: tagId ? [tagId] : undefined, sort: 'created_desc' } : null,
+  )
+  const { items, key: listKey, refresh } = list
+
+  const loadTags = () =>
+    assetsApi
+      .listTags()
+      .then(setTags)
+      .catch(() => {})
 
   useEffect(() => {
-    if (!open) return
+    if (open) void loadTags()
+  }, [open])
+
+  useEffect(() => {
     setSelected(null)
     setPresetKey('')
-    void load()
-  }, [open, load])
+    scroller.current?.scrollTo(0, 0)
+  }, [listKey])
 
   useLiveEvent((ev) => {
-    if (open && ev.type === 'assets.changed') void load()
+    if (!open || ev.type !== 'assets.changed') return
+    void loadTags()
+    refresh()
   })
 
-  const resolveURL = async (it: AssetView, preset?: string): Promise<string> => {
-    if (preset && it.preset_urls?.[preset]) return it.preset_urls[preset]
-    if (it.public_url) return it.public_url
-    try {
-      const p = await assetsApi.playURL(it.id, { expires_seconds: 86400 })
-      return p.url
-    } catch {
-      return `/api/assets/items/${encodeURIComponent(it.id)}/stream`
-    }
-  }
+  const resolveURL = (it: AssetView, preset?: string) => (preset && it.preset_urls?.[preset]) || assetEmbedURL(it)
 
-  const handleConfirm = async (it: AssetView, chosenPreset?: string) => {
-    const url = await resolveURL(it, chosenPreset)
-    onPick({ item: it, url, presetName: chosenPreset || undefined })
+  const handleConfirm = (it: AssetView, chosenPreset?: string) => {
+    onPick({ item: it, url: resolveURL(it, chosenPreset), presetName: chosenPreset || undefined })
   }
 
   const presets = selected?.preset_urls ? Object.keys(selected.preset_urls) : []
@@ -105,7 +91,14 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
                 ))}
               </select>
             )}
-            {selected && <span className="truncate">{selected.title}</span>}
+            {selected && (
+              <span className="min-w-0">
+                <span className="block truncate">{selected.title}</span>
+                {isPrivateAssetURL(resolveURL(selected, presetKey)) && (
+                  <span className="block text-[11px] text-amber-600">插入后只有能访问本 Dashbord 的人能看到，发布到外部不会显示</span>
+                )}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button type="button" className="ui-btn" onClick={onClose}>
@@ -115,7 +108,7 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
               type="button"
               className="ui-btn ui-btn-primary"
               disabled={!selected}
-              onClick={() => selected && void handleConfirm(selected, presetKey)}
+              onClick={() => selected && handleConfirm(selected, presetKey)}
             >
               插入到笔记
             </button>
@@ -185,8 +178,15 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
           </div>
         )}
 
-        <div className="max-h-[420px] overflow-y-auto rounded-lg border border-hairline-soft bg-surface p-2">
-          {loading ? (
+        <div ref={scroller} className="max-h-[420px] overflow-y-auto rounded-lg border border-hairline-soft bg-surface p-2">
+          {list.error ? (
+            <div className="flex flex-col items-center gap-2 py-12 text-xs text-rose-500">
+              加载失败：{list.error}
+              <button type="button" className="ui-btn text-xs" onClick={refresh}>
+                重试
+              </button>
+            </div>
+          ) : list.loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted">
               <Loader2 className="h-4 w-4 animate-spin" /> 加载素材中…
             </div>
@@ -204,7 +204,7 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
                       setSelected(it)
                       setPresetKey('')
                     }}
-                    onDoubleClick={() => void handleConfirm(it)}
+                    onDoubleClick={() => handleConfirm(it)}
                     className={`group flex flex-col overflow-hidden rounded-lg border text-left transition ${
                       isSel ? 'border-primary ring-2 ring-primary/25 bg-primary-soft/20' : 'border-hairline-soft bg-page hover:border-hairline-strong'
                     }`}
@@ -242,6 +242,7 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
               })}
             </div>
           )}
+          {!list.error && <LoadMore list={list} root={scroller} />}
         </div>
       </div>
     </Dialog>

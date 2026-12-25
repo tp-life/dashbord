@@ -8,8 +8,6 @@ package store
 // issues its own, so a token leaked from one machine never opens another and revocation is local.
 
 import (
-	"errors"
-	"strings"
 	"sync"
 
 	"github.com/tp-life/workbench/apitokens"
@@ -19,12 +17,6 @@ import (
 
 // APITokenPrefix starts every token so it is recognisable in configs and secret scanners.
 const APITokenPrefix = "dbt_"
-
-// APIToken is a stored token (never the plaintext); the kernel's apitokens.Token.
-type APIToken = apitokens.Token
-
-// ErrTokenScope is returned for a valid token that lacks the required scope.
-var ErrTokenScope = apitokens.ErrScope
 
 // The api_tokens CREATE text stays here: the flagship schema fingerprint covers it. The kernel
 // apitokens.Service reads and writes the same columns.
@@ -95,33 +87,4 @@ func (s *Store) Tokens() *apitokens.Service {
 		s.tokens = t
 	}
 	return s.tokens
-}
-
-// ValidAPITokenScope reports whether scope is one the server understands.
-func (s *Store) ValidAPITokenScope(scope string) bool { return s.Tokens().ValidScope(scope) }
-
-func mapTokenErr(err error) error {
-	if errors.Is(err, apitokens.ErrNotFound) {
-		return ErrNotFound
-	}
-	return err
-}
-
-// CreateAPIToken issues a token and returns it with its plaintext (shown to the user once).
-func (s *Store) CreateAPIToken(name string, scopes []string) (*APIToken, string, error) {
-	return s.Tokens().Create(name, scopes)
-}
-
-// ListAPITokens returns every token, newest first.
-func (s *Store) ListAPITokens() ([]APIToken, error) { return s.Tokens().List() }
-
-// DeleteAPIToken revokes a token.
-func (s *Store) DeleteAPIToken(id string) error { return mapTokenErr(s.Tokens().Delete(id)) }
-
-// VerifyAPIToken checks plain against the stored hashes and that it grants scope ("inbound:<slug>"
-// is also granted by "inbound:*"); an empty scope only checks the token. It returns ErrNotFound for
-// unknown tokens.
-func (s *Store) VerifyAPIToken(plain, scope string) (*APIToken, error) {
-	t, err := s.Tokens().Verify(strings.TrimSpace(plain), scope)
-	return t, mapTokenErr(err)
 }

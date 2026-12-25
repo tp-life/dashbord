@@ -46,7 +46,7 @@ func sudoErr(err error) error {
 // collide with installed plugins.
 func connectorStore(st *store.Store) connectors.Store {
 	return connectors.StoreWith(st.Connectors(), func(id string) bool {
-		_, err := st.GetPlugin(id)
+		_, err := st.Plugins().GetPlugin(id)
 		return err == nil
 	})
 }

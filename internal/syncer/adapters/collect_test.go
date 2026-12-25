@@ -207,7 +207,7 @@ func sortedNames(v ...string) []string {
 
 func TestCollectDeterministicIDsConvergeOffline(t *testing.T) {
 	devA, devB, _ := newCollectPair(t)
-	src := "rss:" + store.RSSArticleSyncID("rss", "https://blog.example/feed", "guid-1")
+	src := "rss:" + modrss.RSSArticleSyncID("rss", "https://blog.example/feed", "guid-1")
 	in := modcollect.CollectItemInput{Kind: "link", URL: "https://blog.example/p/1", Title: "Post 1", Source: src, SourceLabel: "Blog"}
 	a, _, err := devA.st.CollectStore().CreateCollectItem(in)
 	if err != nil {

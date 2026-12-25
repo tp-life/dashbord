@@ -27,7 +27,6 @@ import (
 	"strings"
 	"time"
 
-
 	_ "golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
@@ -78,15 +77,17 @@ func needsWebPreviewTranscode(filename, mimeType string) bool {
 
 type ffprobeOutput struct {
 	Streams []struct {
-		CodecType    string `json:"codec_type"`
-		CodecName    string `json:"codec_name"`
-		Width        int    `json:"width"`
-		Height       int    `json:"height"`
-		AvgFrameRate string `json:"avg_frame_rate"`
-		RFrameRate   string `json:"r_frame_rate"`
-		SampleRate   string `json:"sample_rate"`
-		Channels     int    `json:"channels"`
-		Duration     string `json:"duration"`
+		CodecType    string            `json:"codec_type"`
+		CodecName    string            `json:"codec_name"`
+		Width        int               `json:"width"`
+		Height       int               `json:"height"`
+		AvgFrameRate string            `json:"avg_frame_rate"`
+		RFrameRate   string            `json:"r_frame_rate"`
+		SampleRate   string            `json:"sample_rate"`
+		Channels     int               `json:"channels"`
+		Duration     string            `json:"duration"`
+		Tags         map[string]string `json:"tags"`
+		SideDataList []ffprobeSideData `json:"side_data_list"`
 	} `json:"streams"`
 	Format struct {
 		Duration string `json:"duration"`
@@ -144,8 +145,15 @@ func (m *Module) runFFprobe(ctx context.Context, input string) (AssetProbeUpdate
 		switch st.CodecType {
 		case "video":
 			if upd.Width == 0 && st.Width > 0 {
-				upd.Width = st.Width
-				upd.Height = st.Height
+				w, h := st.Width, st.Height
+				if rot := parseFFprobeRotation(st.Tags, st.SideDataList); rot != 0 {
+					extra["rotation"] = rot
+					if rot == 90 || rot == 270 {
+						w, h = h, w
+					}
+				}
+				upd.Width = w
+				upd.Height = h
 				upd.VideoCodec = st.CodecName
 				fps := parseFrac(st.AvgFrameRate)
 				if fps <= 0 || fps > 240 {
@@ -229,6 +237,9 @@ func extractImageInfo(data []byte) (w, h int, domColor string, thumbJPEG []byte,
 	if err != nil {
 		return 0, 0, "", nil, false
 	}
+	if orient := readJPEGExifOrientation(data); orient > 1 {
+		img = applyExifOrientation(img, orient)
+	}
 	b := img.Bounds()
 	w, h = b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
@@ -310,38 +321,106 @@ func (m *Module) generateVideoPreview(ctx context.Context, assetID, input string
 		_, _, domColor, _, _ = extractImageInfo(data)
 	}
 
-	// 2. Hover sprite sheet (4x3 = 12 frames, 320x180 tiles) for videos >= 1.5s
+	// 2. Hover sprite sheet (4x3 = 12 frames) for videos >= 1.5s: seek directly to 12 timestamps
+	// instead of decoding the entire video stream.
 	if durationMs >= 1500 {
 		spriteRel = filepath.Join("sprites", assetID+".jpg")
 		spriteAbs := filepath.Join(m.cacheRoot(), spriteRel)
-		fpsVal := 12.0 / (float64(durationMs) / 1000.0)
-		if fpsVal <= 0 {
-			fpsVal = 0.5
-		}
-		vf := fmt.Sprintf("fps=%.6f,scale=320:-2,tile=4x3", fpsVal)
-		sctx, scancel := context.WithTimeout(ctx, 45*time.Second)
-		defer scancel()
-		scmd := exec.CommandContext(sctx, m.ffmpegPath,
-			"-y", "-hide_banner", "-loglevel", "error",
-			"-i", input,
-			"-vf", vf,
-			"-frames:v", "1",
-			"-q:v", "6",
-			spriteAbs,
-		)
-		if err := scmd.Run(); err == nil {
-			if st, statErr := os.Stat(spriteAbs); statErr == nil && st.Size() > 0 {
-				totalBytes += st.Size()
-				metaRaw, _ := json.Marshal(map[string]int{"cols": 4, "rows": 3, "count": 12})
-				spriteMeta = string(metaRaw)
-			} else {
-				spriteRel = ""
-			}
+		if sm, sBytes, sErr := m.generateSeekSpriteSheet(ctx, input, durationMs, spriteAbs); sErr == nil && sBytes > 0 {
+			totalBytes += sBytes
+			spriteMeta = sm
 		} else {
 			spriteRel = ""
 		}
 	}
 	return thumbRel, spriteRel, spriteMeta, domColor, totalBytes, nil
+}
+
+// generateSeekSpriteSheet extracts up to 12 frames by input-seeking (-ss before -i) at evenly spaced
+// timestamps and stitches them into a 4x3 JPEG sprite sheet in Go, avoiding full-video decoding.
+func (m *Module) generateSeekSpriteSheet(ctx context.Context, input string, durationMs int64, dstAbs string) (spriteMeta string, byteSize int64, err error) {
+	const cols, rows = 4, 3
+	const count = cols * rows
+	dSec := float64(durationMs) / 1000.0
+	if dSec <= 0 {
+		return "", 0, errors.New("invalid video duration")
+	}
+
+	sctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+
+	frames := make([]image.Image, 0, count)
+	var tileW, tileH int
+	for i := 0; i < count; i++ {
+		if sctx.Err() != nil {
+			return "", 0, sctx.Err()
+		}
+		// Spread sample points across [5%, 95%] of the video to avoid black head/tail frames.
+		frac := 0.05 + (0.90 * float64(i) / float64(count-1))
+		ts := dSec * frac
+		if ts >= dSec {
+			ts = math.Max(0, dSec-0.1)
+		}
+		fctx, fcancel := context.WithTimeout(sctx, 8*time.Second)
+		cmd := exec.CommandContext(fctx, m.ffmpegPath,
+			"-hide_banner", "-loglevel", "error",
+			"-ss", fmt.Sprintf("%.3f", ts),
+			"-i", input,
+			"-frames:v", "1",
+			"-vf", "scale='min(320,iw)':'min(320,ih)':force_original_aspect_ratio=decrease",
+			"-f", "image2pipe",
+			"-vcodec", "mjpeg",
+			"-q:v", "6",
+			"pipe:1",
+		)
+		out, runErr := cmd.Output()
+		fcancel()
+		if runErr != nil || len(out) == 0 {
+			continue
+		}
+		img, _, decErr := image.Decode(bytes.NewReader(out))
+		if decErr != nil {
+			continue
+		}
+		if tileW == 0 {
+			b := img.Bounds()
+			tileW, tileH = b.Dx(), b.Dy()
+		}
+		frames = append(frames, img)
+	}
+	if len(frames) == 0 || tileW <= 0 || tileH <= 0 {
+		return "", 0, errors.New("无法抽帧生成雪碧图")
+	}
+	// Pad to 12 tiles if a few edge seeks failed so frontend 4x3 indexing always lands on a valid frame.
+	for len(frames) < count {
+		frames = append(frames, frames[len(frames)-1])
+	}
+
+	sheet := image.NewRGBA(image.Rect(0, 0, tileW*cols, tileH*rows))
+	for i := 0; i < count; i++ {
+		c := i % cols
+		r := i / cols
+		dstRect := image.Rect(c*tileW, r*tileH, (c+1)*tileW, (r+1)*tileH)
+		src := frames[i]
+		sb := src.Bounds()
+		if sb.Dx() == tileW && sb.Dy() == tileH {
+			draw.Draw(sheet, dstRect, src, sb.Min, draw.Src)
+		} else {
+			xdraw.BiLinear.Scale(sheet, dstRect, src, sb, xdraw.Src, nil)
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, sheet, &jpeg.Options{Quality: 78}); err != nil {
+		return "", 0, err
+	}
+	if err := writeFileAtomic(dstAbs, buf.Bytes()); err != nil {
+		return "", 0, err
+	}
+	metaRaw, _ := json.Marshal(map[string]int{
+		"cols": cols, "rows": rows, "count": count,
+		"tile_w": tileW, "tile_h": tileH,
+	})
+	return string(metaRaw), int64(buf.Len()), nil
 }
 
 func (m *Module) generateAudioWaveform(ctx context.Context, input string) (string, error) {
@@ -445,10 +524,20 @@ func (m *Module) transcodeLocalImageToJPEG(ctx context.Context, localPath, dstPa
 			_ = cf.Close()
 		}
 		if safePixels {
+			orient := 1
+			if hf, hErr := os.Open(localPath); hErr == nil {
+				hdr := make([]byte, 128<<10)
+				n, _ := io.ReadFull(hf, hdr)
+				_ = hf.Close()
+				orient = readJPEGExifOrientation(hdr[:n])
+			}
 			if f, oErr := os.Open(localPath); oErr == nil {
 				img, _, dErr := image.Decode(f)
 				_ = f.Close()
 				if dErr == nil {
+					if orient > 1 {
+						img = applyExifOrientation(img, orient)
+					}
 					b := img.Bounds()
 					if out, eErr := encodeResizedJPEG(img, maxEdge, quality); eErr == nil && len(out) > 0 {
 						if wErr := writeFileAtomic(dstPath, out); wErr == nil {
@@ -632,16 +721,7 @@ func (m *Module) generateImageThumbFromFile(ctx context.Context, assetID, input,
 
 // previewCachePath returns a fingerprint-keyed disk cache path for high-res web preview JPEGs.
 func (m *Module) previewCachePath(a Asset) string {
-	fp := a.SHA256
-	if fp == "" {
-		fp = a.ETag
-	}
-	if fp == "" {
-		fp = fmt.Sprintf("%d-%d", a.SizeBytes, a.UpdatedAt.Unix())
-	}
-	sum := sha256.Sum256([]byte(fp))
-	tag := hex.EncodeToString(sum[:6])
-	return filepath.Join(m.cacheRoot(), "previews", a.ID+"-"+tag+".jpg")
+	return filepath.Join(m.cacheRoot(), "previews", a.ID+"-"+mediaCacheVersionTag(a)+".jpg")
 }
 
 func (m *Module) removePreviewCacheFiles(assetID string) {
@@ -652,13 +732,29 @@ func (m *Module) removePreviewCacheFiles(assetID string) {
 }
 
 // getOrBuildImagePreview returns a cached high-resolution JPEG (max 2400px) for browser-incompatible
-// image formats such as TIFF/HEIC/HEIF.
+// image formats such as TIFF/HEIC/HEIF. Concurrent requests for the same asset are deduplicated and bounded.
 func (m *Module) getOrBuildImagePreview(ctx context.Context, a Asset, src AssetSource) ([]byte, error) {
 	cachePath := m.previewCachePath(a)
 	if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
 		return data, nil
 	}
+	key := a.ID + ":" + mediaCacheFingerprint(a)
+	return m.previewFlight.Do(ctx, key, func() ([]byte, error) {
+		if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
+			return data, nil
+		}
+		workCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		release, err := m.acquireMediaSlot(workCtx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return m.buildImagePreviewLocked(workCtx, a, src, cachePath)
+	})
+}
 
+func (m *Module) buildImagePreviewLocked(ctx context.Context, a Asset, src AssetSource, cachePath string) ([]byte, error) {
 	// Clean any stale preview files for this asset before writing the current fingerprint.
 	m.removePreviewCacheFiles(a.ID)
 
@@ -724,13 +820,9 @@ func (m *Module) getOrBuildImagePreview(ctx context.Context, a Asset, src AssetS
 		if ok && len(thumbJPEG) > 0 && !a.HasThumb {
 			thumbRel := filepath.Join("thumbs", a.ID+".jpg")
 			if writeFileAtomic(filepath.Join(m.cacheRoot(), thumbRel), thumbJPEG) == nil {
-				fp := a.ETag
-				if fp == "" {
-					fp = fmt.Sprintf("%d", a.SizeBytes)
-				}
 				_ = m.st.UpsertAssetMediaCache(AssetMediaCache{
 					AssetID:     a.ID,
-					Fingerprint: fp,
+					Fingerprint: mediaCacheFingerprint(a),
 					ThumbRel:    thumbRel,
 					ByteSize:    int64(len(thumbJPEG)),
 				})
@@ -742,7 +834,22 @@ func (m *Module) getOrBuildImagePreview(ctx context.Context, a Asset, src AssetS
 }
 
 // probeAndCacheAsset extracts metadata + preview artifacts for one asset (local path or S3 presigned URL).
+// Concurrent probes for the same asset are deduplicated and globally concurrency-limited.
 func (m *Module) probeAndCacheAsset(ctx context.Context, a Asset, localFileOverride string) (Asset, error) {
+	key := a.ID + ":" + mediaCacheFingerprint(a) + ":" + localFileOverride
+	return m.probeFlight.Do(ctx, key, func() (Asset, error) {
+		workCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		release, err := m.acquireMediaSlot(workCtx)
+		if err != nil {
+			return a, err
+		}
+		defer release()
+		return m.probeAndCacheAssetLocked(workCtx, a, localFileOverride)
+	})
+}
+
+func (m *Module) probeAndCacheAssetLocked(ctx context.Context, a Asset, localFileOverride string) (Asset, error) {
 	src, err := m.st.GetAssetSource(a.SourceID, true)
 	if err != nil {
 		return a, err
@@ -769,10 +876,7 @@ func (m *Module) probeAndCacheAsset(ctx context.Context, a Asset, localFileOverr
 		}
 	}
 
-	fp := a.ETag
-	if fp == "" {
-		fp = fmt.Sprintf("%d", a.SizeBytes)
-	}
+	fp := mediaCacheFingerprint(a)
 
 	var upd AssetProbeUpdate
 	cacheEntry := AssetMediaCache{AssetID: a.ID, Fingerprint: fp}
@@ -845,14 +949,23 @@ func (m *Module) probeAndCacheAsset(ctx context.Context, a Asset, localFileOverr
 		upd.MetaStatus = AssetMetaReady
 	}
 
-	if cacheEntry.ThumbRel != "" || cacheEntry.SpriteRel != "" || (cacheEntry.WaveformJSON != "" && cacheEntry.WaveformJSON != "[]") {
-		_ = m.st.UpsertAssetMediaCache(cacheEntry)
-		m.evictCacheIfNeeded()
-	}
 	if upd.MetaStatus != "" || upd.Width > 0 || upd.DurationMs > 0 || upd.SHA256 != "" {
 		if updated, err := m.st.UpdateAssetProbe(a.ID, upd); err == nil {
 			a = updated
 		}
+	}
+	// Refresh fingerprint after UpdateAssetProbe (e.g. if SHA-256 was just populated) so cache lookup hits cleanly.
+	cacheEntry.Fingerprint = mediaCacheFingerprint(a)
+	if cacheEntry.ThumbRel != "" || cacheEntry.SpriteRel != "" || (cacheEntry.WaveformJSON != "" && cacheEntry.WaveformJSON != "[]") {
+		_ = m.st.UpsertAssetMediaCache(cacheEntry)
+		if a.Kind == AssetKindImage && cacheEntry.ThumbRel != "" {
+			if thumbBytes, rErr := os.ReadFile(filepath.Join(m.cacheRoot(), cacheEntry.ThumbRel)); rErr == nil {
+				if dh, ok := computeDHash64FromBytes(thumbBytes); ok {
+					_ = m.st.UpsertAssetImageHash(a.ID, cacheEntry.Fingerprint, dh)
+				}
+			}
+		}
+		m.evictCacheIfNeeded()
 	}
 	return a, nil
 }

@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarChart3,
-  BookmarkCheck,
   Check,
-  CheckSquare,
   ChevronRight,
   Cloud,
   Copy,
   File as FileIcon,
+  FileWarning,
   Film,
   Folder,
-  FolderOpen,
   FolderOutput,
   HardDrive,
   Headphones,
@@ -27,9 +25,7 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
-  Sparkles,
   Star,
-  Tag as TagIcon,
   Trash2,
   Upload,
   Wand2,
@@ -42,12 +38,18 @@ import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { locationEvent } from './runtime'
 import { useAudioPlayer } from './runtime'
+import { ConfirmModal, type ConfirmState } from './runtime'
+import { useDebounced } from './useDebounced'
+import { useEscape } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
-import { Dialog, Field } from './runtime'
+import { Dialog } from './runtime'
 import { EmptyState, Notice, Segmented } from './runtime'
 import {
   ASPECT_OPTIONS,
+  assetEmbedURL,
+  assetLink,
   assetsApi,
+  copiedLabel,
   COLOR_SWATCHES,
   formatDuration,
   KIND_LABEL,
@@ -56,6 +58,7 @@ import {
   type AssetCapabilities,
   type AssetCollection,
   type AssetCounts,
+  type AssetJob,
   type AssetKind,
   type AssetLicense,
   type AssetSavedFilter,
@@ -63,14 +66,22 @@ import {
   type AssetTag,
   type AssetTagGroup,
   type AssetView,
-  type BrowseResult,
 } from './api'
+import { BatchBar } from './BatchBar'
+import { CollectionDialog } from './CollectionDialog'
 import { DetailDrawer } from './DetailDrawer'
 import { ExportCollectionModal } from './ExportCollectionModal'
-import { ImageLightbox } from './ImageLightbox'
+import { ImageLightbox, isTypingTarget } from './ImageLightbox'
 import { ImageStudioModal, loadStudioEnabled, saveStudioEnabled } from './ImageStudioModal'
 import { InsightsModal } from './InsightsModal'
+import { NameDialog } from './NameDialog'
+import { CollectionCover, SidebarCollections, SidebarFilters } from './SidebarLists'
 import { SourceModal } from './SourceModal'
+import { TagManagerDialog } from './TagManagerDialog'
+import { LoadMore } from './LoadMore'
+import { UploadQueue, useUploadQueue } from './UploadQueue'
+import { batchProblems, useBatchRunner } from './useBatchRunner'
+import { useAssetFolders, useAssetList, useAssetSelection, type AssetListQuery } from './useAssetList'
 
 type NavMode = 'logic' | 'storage'
 type LogicView =
@@ -78,18 +89,85 @@ type LogicView =
   | 'favorite'
   | 'untagged'
   | 'trashed'
+  | 'missing'
   | `kind:${AssetKind}`
   | `collection:${string}`
   | `filter:${string}`
 
+const SORT_OPTIONS = [
+  { id: 'created_desc', label: '最新入库' },
+  { id: 'updated_desc', label: '最近更新' },
+  { id: 'size_desc', label: '体积从大到小' },
+  { id: 'duration_desc', label: '时长从长到短' },
+  { id: 'rating_desc', label: '评分最高' },
+  { id: 'title_asc', label: '名称 A-Z' },
+]
+
+/** How this browser likes to look at the library. A display preference of this machine, so it is not synced. */
+interface ViewPrefs {
+  view: 'grid' | 'list'
+  sort: string
+  /** Inside a collection; 'collection' is the order arranged by hand. */
+  collectionSort: string
+}
+const VIEW_PREFS_KEY = 'dashbord_assets_view'
+
+function loadViewPrefs(): ViewPrefs {
+  let raw: Partial<ViewPrefs> = {}
+  try {
+    raw = (JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) || '{}') as Partial<ViewPrefs> | null) ?? {}
+  } catch {
+    // unreadable or blocked storage: use the defaults
+  }
+  const known = (id?: string) => SORT_OPTIONS.some((o) => o.id === id)
+  return {
+    view: raw.view === 'list' ? 'list' : 'grid',
+    sort: known(raw.sort) ? raw.sort! : 'created_desc',
+    collectionSort: known(raw.collectionSort) ? raw.collectionSort! : 'collection',
+  }
+}
+
+/** The conditions a smart filter holds, in words. */
+function describeFilter(q: AssetListQuery, names: { tags: Map<string, AssetTag>; collections: AssetCollection[]; sources: AssetSource[] }): string {
+  const parts = [
+    q.q && `搜索「${q.q}」`,
+    q.kind && KIND_LABEL[q.kind as AssetKind],
+    q.favorite && '星标',
+    q.untagged && '未打标',
+    q.collection_id && `素材集「${names.collections.find((c) => c.id === q.collection_id)?.name ?? '已删除'}」`,
+    q.source_id && `存储源「${names.sources.find((s) => s.id === q.source_id)?.name ?? '已删除'}」`,
+    q.prefix && `目录 ${q.prefix}`,
+    q.tag_ids?.length && q.tag_ids.map((id) => `#${names.tags.get(id)?.name ?? '已删除'}`).join(' '),
+    q.aspect && (ASPECT_OPTIONS.find((o) => o.id === q.aspect)?.label ?? q.aspect),
+    q.rating !== undefined && `${q.rating} 星`,
+    q.min_rating !== undefined && `${q.min_rating} 星及以上`,
+    q.color && `主色 ${COLOR_SWATCHES.find((c) => c.hex === q.color)?.name ?? q.color}`,
+    q.license && (LICENSE_META[q.license as AssetLicense]?.label ?? q.license),
+  ]
+  return parts.filter(Boolean).join(' · ')
+}
+
+const sampleTitles = (titles: string[], total: number) =>
+  total > 5 ? [...titles.slice(0, 5), `…等共 ${total} 项`] : titles
+
+/** Shift- or Ctrl/Cmd-click selects instead of opening. */
+const isSelectClick = (e: React.MouseEvent) => e.shiftKey || e.ctrlKey || e.metaKey
+
+/** Shift-click would otherwise also select the text between the two clicks. */
+const keepTextUnselected = (e: React.MouseEvent) => {
+  if (e.shiftKey) e.preventDefault()
+}
+
 interface AssetCardProps {
   item: AssetView
   selected: boolean
+  /** Something is selected: keep every checkbox visible. */
+  selecting: boolean
   active: boolean
   tagsById: Map<string, AssetTag>
-  onSelect: () => void
+  onSelect: (e: React.MouseEvent) => void
   onZoomImage?: () => void
-  onToggleCheck: () => void
+  onToggleCheck: (range: boolean) => void
   onCopyUrl: () => void
   onCopyMd: () => void
   onPlayAudio: () => void
@@ -98,6 +176,7 @@ interface AssetCardProps {
 function AssetGridCard({
   item,
   selected,
+  selecting,
   active,
   tagsById,
   onSelect,
@@ -109,6 +188,9 @@ function AssetGridCard({
 }: AssetCardProps) {
   const [scrubIdx, setScrubIdx] = useState<number | null>(null)
   const [imgErr, setImgErr] = useState(false)
+  useEffect(() => {
+    setImgErr(false)
+  }, [item.thumb_url])
 
   // 4x3 sprite sheet hover scrub
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -134,8 +216,9 @@ function AssetGridCard({
   return (
     <div
       onClick={onSelect}
-      onDoubleClick={() => {
-        if (item.kind === 'image') onZoomImage?.()
+      onMouseDown={keepTextUnselected}
+      onDoubleClick={(e) => {
+        if (item.kind === 'image' && !isSelectClick(e)) onZoomImage?.()
       }}
       className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border transition ${
         active
@@ -182,14 +265,16 @@ function AssetGridCard({
             type="button"
             onClick={(e) => {
               e.stopPropagation()
-              onToggleCheck()
+              onToggleCheck(e.shiftKey)
             }}
             className={`flex h-5 w-5 items-center justify-center rounded border backdrop-blur-sm transition ${
               selected
                 ? 'border-primary bg-primary text-white opacity-100'
-                : 'border-white/60 bg-black/35 text-white opacity-0 group-hover:opacity-100'
+                : `border-white/60 bg-black/35 text-white ${selecting ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100'}`
             }`}
-            title="选择"
+            title="选择（按住 Shift 连选）"
+            aria-label={`选择 ${item.title}`}
+            aria-pressed={selected}
           >
             {selected && <Check className="h-3.5 w-3.5" />}
           </button>
@@ -235,7 +320,7 @@ function AssetGridCard({
               <ZoomIn className="h-3 w-3" /> 放大
             </button>
           )}
-          {item.kind === 'image' && item.public_url && (
+          {item.kind === 'image' && (
             <>
               <button
                 type="button"
@@ -349,7 +434,6 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [logicView, setLogicView] = useState<LogicView>('all')
   const [activeSourceId, setActiveSourceId] = useState<string>('')
   const [browsePrefix, setBrowsePrefix] = useState<string>('')
-  const [browseData, setBrowseData] = useState<BrowseResult | null>(null)
 
   const [searchQ, setSearchQ] = useState('')
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
@@ -357,41 +441,46 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [ratingFilter, setRatingFilter] = useState('')
   const [colorFilter, setColorFilter] = useState('')
   const [licenseFilter, setLicenseFilter] = useState('')
-  const [sortBy, setSortBy] = useState('created_desc')
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
+  const [prefs, setPrefs] = useState(loadViewPrefs)
+  const changePrefs = (patch: Partial<ViewPrefs>) => {
+    const next = { ...prefs, ...patch }
+    setPrefs(next)
+    try {
+      localStorage.setItem(VIEW_PREFS_KEY, JSON.stringify(next))
+    } catch {
+      // still applies until the page reloads
+    }
+  }
+  const viewMode = prefs.view
+  const inCollection = navMode === 'logic' && logicView.startsWith('collection:')
+  const sortBy = inCollection ? prefs.collectionSort : prefs.sort
   const [showFilters, setShowFilters] = useState(false)
 
-  // Data
-  const [items, setItems] = useState<AssetView[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(false)
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null)
   const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null)
   const [lightboxSeed, setLightboxSeed] = useState<{ item?: AssetView; playUrl?: string }>({})
   const [syncedRating, setSyncedRating] = useState<{ id: string; rating: number } | null>(null)
   const lightboxDirtyRef = useRef(false)
-  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set())
 
   // Modals & uploads
   const [sourceModalOpen, setSourceModalOpen] = useState(false)
   const [editingSource, setEditingSource] = useState<AssetSource | null>(null)
   const [scanningId, setScanningId] = useState<string | null>(null)
-  const [uploading, setUploading] = useState<{ name: string; pct: number } | null>(null)
+  const [jobs, setJobs] = useState<AssetJob[]>([])
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Quick modals for Collection / Tag / Credits / Batch
-  const [collModalOpen, setCollModalOpen] = useState(false)
-  const [newCollName, setNewCollName] = useState('')
-  const [newCollDesc, setNewCollDesc] = useState('')
+  const [collDialog, setCollDialog] = useState<{ initial: AssetCollection | null } | null>(null)
+  const [tagsOpen, setTagsOpen] = useState(false)
+  const [filterDialog, setFilterDialog] = useState<{ rename?: AssetSavedFilter; query?: AssetListQuery } | null>(null)
   const [creditsModal, setCreditsModal] = useState<{ title: string; text: string; warnings: string[] } | null>(null)
   const [exportColl, setExportColl] = useState<AssetCollection | null>(null)
   const [insightsOpen, setInsightsOpen] = useState(false)
   const [studioEnabled, setStudioEnabled] = useState<boolean>(() => loadStudioEnabled())
   const [studioFiles, setStudioFiles] = useState<File[] | null>(null)
-  const [batchAiBusy, setBatchAiBusy] = useState(false)
-  const [batchTagOpen, setBatchTagOpen] = useState(false)
-  const [batchTagPick, setBatchTagPick] = useState<string[]>([])
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
+  const runner = useBatchRunner()
 
   const tagsById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const writableSources = useMemo(() => sources.filter((s) => !s.read_only), [sources])
@@ -423,76 +512,117 @@ export function AssetsModule({ active }: { active: boolean }) {
     }
   }, [notify])
 
-  const loadItems = useCallback(async () => {
-    setLoading(true)
-    try {
-      if (navMode === 'storage' && activeSourceId) {
-        const res = await assetsApi.browseSource(activeSourceId, browsePrefix, false)
-        setBrowseData(res)
-        let list = res.items
-        if (ratingFilter.startsWith('eq:')) {
-          const target = Number(ratingFilter.slice(3))
-          list = list.filter((it) => (it.rating || 0) === target)
-        } else if (ratingFilter.startsWith('min:')) {
-          const min = Number(ratingFilter.slice(4))
-          list = list.filter((it) => (it.rating || 0) >= min)
-        }
-        setItems(list)
-        setTotal(list.length)
-        return
-      }
-      setBrowseData(null)
-      const params: Record<string, unknown> = {
-        q: searchQ.trim() || undefined,
-        tag_ids: selectedTagIds.length ? selectedTagIds : undefined,
-        aspect: aspectFilter || undefined,
-        color: colorFilter || undefined,
-        license: licenseFilter || undefined,
-        sort: sortBy,
-        limit: 120,
-      }
-      if (ratingFilter.startsWith('eq:')) {
-        params.rating = Number(ratingFilter.slice(3))
-      } else if (ratingFilter.startsWith('min:')) {
-        params.min_rating = Number(ratingFilter.slice(4))
-      }
-      if (logicView === 'favorite') params.favorite = true
-      else if (logicView === 'untagged') params.untagged = true
-      else if (logicView === 'trashed') params.trashed = true
-      else if (logicView.startsWith('kind:')) params.kind = logicView.slice(5)
-      else if (logicView.startsWith('collection:')) params.collection_id = logicView.slice(11)
-      else if (logicView.startsWith('filter:')) {
-        const sf = savedFilters.find((f) => f.id === logicView.slice(7))
-        if (sf?.query) Object.assign(params, sf.query)
-      }
-      const res = await assetsApi.listItems(params)
-      setItems(res.items)
-      setTotal(res.total)
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e), true)
-    } finally {
-      setLoading(false)
+  const settledQ = useDebounced(searchQ.trim())
+  const filtersOn = Boolean(aspectFilter || ratingFilter || colorFilter || licenseFilter || selectedTagIds.length)
+  const narrowed = filtersOn || settledQ !== ''
+  const activeFilter = navMode === 'logic' && logicView.startsWith('filter:') ? savedFilters.find((f) => f.id === logicView.slice(7)) : undefined
+
+  const query = useMemo(() => {
+    const params: AssetListQuery = {
+      q: settledQ || undefined,
+      tag_ids: selectedTagIds.length ? selectedTagIds : undefined,
+      aspect: aspectFilter || undefined,
+      color: colorFilter || undefined,
+      license: licenseFilter || undefined,
+      sort: sortBy,
     }
-  }, [navMode, activeSourceId, browsePrefix, searchQ, selectedTagIds, aspectFilter, ratingFilter, colorFilter, licenseFilter, sortBy, logicView, savedFilters, notify])
+    if (ratingFilter.startsWith('eq:')) params.rating = Number(ratingFilter.slice(3))
+    else if (ratingFilter.startsWith('min:')) params.min_rating = Number(ratingFilter.slice(4))
+
+    if (navMode === 'storage') {
+      if (!activeSourceId) return null
+      // A plain folder shows its own files; searching or filtering also looks into its subfolders.
+      return { ...params, source_id: activeSourceId, prefix: browsePrefix || undefined, direct: !narrowed }
+    }
+    if (logicView === 'favorite') params.favorite = true
+    else if (logicView === 'untagged') params.untagged = true
+    else if (logicView === 'trashed') params.trashed = true
+    else if (logicView === 'missing') params.missing = true
+    else if (logicView.startsWith('kind:')) params.kind = logicView.slice(5)
+    else if (logicView.startsWith('collection:')) params.collection_id = logicView.slice(11)
+    else if (activeFilter) {
+      // What is set on screen replaces the same condition of the saved filter; tags add up.
+      const saved = { ...(activeFilter.query as AssetListQuery) }
+      if (ratingFilter) {
+        delete saved.rating
+        delete saved.min_rating
+      }
+      const own = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined))
+      return { ...saved, ...own, tag_ids: [...new Set([...selectedTagIds, ...(saved.tag_ids ?? [])])] }
+    }
+    return params
+  }, [navMode, activeSourceId, browsePrefix, settledQ, narrowed, selectedTagIds, aspectFilter, ratingFilter, colorFilter, licenseFilter, sortBy, logicView, activeFilter])
+
+  const list = useAssetList(active ? query : null)
+  const { items, total, loading, hasMore, loadMore, refresh: loadItems, patchItem } = list
+  const inFolder = navMode === 'storage' && !narrowed
+  const folders = useAssetFolders(active && inFolder ? activeSourceId : '', browsePrefix, list.revision)
+  const selection = useAssetSelection(items, list.key)
+
+  // Sorting by hand: only where the whole order is visible, not in a filtered part of it.
+  const arranging = inCollection && sortBy === 'collection' && !narrowed
+  const [draggedIds, setDraggedIds] = useState<string[]>([])
+  const [dropId, setDropId] = useState('')
+  /** Something dragged from this page, not files from outside. */
+  const ownDrag = useRef(false)
+  const endDrag = () => {
+    ownDrag.current = false
+    setDraggedIds([])
+    setDropId('')
+  }
+
+  const scroller = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!loading) scroller.current?.scrollTo(0, 0)
+  }, [list.key, loading])
+
+  const resetFilters = () => {
+    setAspectFilter('')
+    setRatingFilter('')
+    setColorFilter('')
+    setLicenseFilter('')
+    setSelectedTagIds([])
+  }
 
   useEffect(() => {
     if (!active) return
     void loadMeta()
   }, [active, loadMeta])
 
-  useEffect(() => {
-    if (!active) return
-    void loadItems()
-  }, [active, loadItems])
-
   // Live refresh on multi-tab or multi-device sync events
   useLiveEvent((ev) => {
     if (!active) return
     if (ev.type === 'assets.changed') {
       void loadMeta()
-      void loadItems()
+      // Rating in the lightbox must not reshuffle the images it steps through.
+      if (lightboxAssetId) lightboxDirtyRef.current = true
+      else loadItems()
     }
   })
+
+  // The lightbox steps through loaded images: fetch more before it runs out.
+  useEffect(() => {
+    if (!lightboxAssetId || !hasMore || list.loadingMore || list.moreError) return
+    const at = items.findIndex((it) => it.id === lightboxAssetId)
+    if (at >= 0 && items.slice(at + 1).filter((it) => it.kind === 'image').length < 3) loadMore()
+  }, [lightboxAssetId, hasMore, list.loadingMore, list.moreError, items, loadMore])
+
+  useEscape(active && selection.ids.length > 0 && !lightboxAssetId, selection.clear)
+
+  // Ctrl/Cmd+A selects everything loaded instead of the page text.
+  const selectAllRef = useRef(selection.selectAll)
+  selectAllRef.current = selection.selectAll
+  useEffect(() => {
+    if (!active || lightboxAssetId) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'a' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+      if (e.defaultPrevented || isTypingTarget(e.target) || document.querySelector('[aria-modal="true"]')) return
+      e.preventDefault()
+      selectAllRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, lightboxAssetId])
 
   // Deep-link hash routing: #assets/collection/<id>, #assets/source/<id>, #assets/item/<id>
   useEffect(() => {
@@ -523,6 +653,68 @@ export function AssetsModule({ active }: { active: boolean }) {
     }
   }, [])
 
+  const uploadQueue = useUploadQueue({
+    onUploaded: () => {
+      void loadMeta()
+      loadItems()
+    },
+    onNotify: notify,
+  })
+
+  const trackJob = useCallback((job: AssetJob) => {
+    setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)])
+  }, [])
+
+  const runningJobs = useMemo(() => jobs.filter((j) => j.status === 'running'), [jobs])
+
+  // Load any running background jobs when module becomes active.
+  useEffect(() => {
+    if (!active) return
+    assetsApi
+      .listJobs()
+      .then((list) => setJobs(list.filter((j) => j.status === 'running')))
+      .catch(() => {})
+  }, [active])
+
+  // Poll active background jobs until finished, then refresh view and notify user.
+  const prevRunningRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (runningJobs.length === 0) return
+    for (const j of runningJobs) prevRunningRef.current.add(j.id)
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await assetsApi.listJobs()
+        const byId = new Map(latest.map((j) => [j.id, j]))
+        let anyDone = false
+        for (const id of Array.from(prevRunningRef.current)) {
+          const cur = byId.get(id)
+          if (cur && cur.status !== 'running') {
+            prevRunningRef.current.delete(id)
+            anyDone = true
+            if (cur.status === 'success') {
+              notify(`${cur.title}完成${cur.message ? `：${cur.message}` : ''}`)
+            } else if (cur.status === 'cancelled') {
+              notify(`${cur.title}已取消`)
+            } else {
+              notify(`${cur.title}失败：${cur.error || cur.message || '未知错误'}`, true)
+            }
+          }
+        }
+        const stillRunning = latest.filter((j) => j.status === 'running')
+        setJobs(stillRunning)
+        const scanningJob = stillRunning.find((j) => j.kind === 'scan')
+        setScanningId(scanningJob?.source_id || null)
+        if (anyDone) {
+          void loadMeta()
+          loadItems()
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    }, 800)
+    return () => window.clearInterval(timer)
+  }, [runningJobs, loadItems, loadMeta, notify])
+
   const handleUploadFiles = useCallback(
     async (files: FileList | File[]) => {
       const list = Array.from(files)
@@ -536,31 +728,12 @@ export function AssetsModule({ active }: { active: boolean }) {
         return
       }
       const collId = logicView.startsWith('collection:') ? logicView.slice(11) : undefined
-      let okCount = 0
-      for (const f of list) {
-        setUploading({ name: f.name, pct: 5 })
-        try {
-          await assetsApi.uploadFile(f, {
-            sourceId: targetSrc.id,
-            sourceKind: targetSrc.kind,
-            prefix: navMode === 'storage' ? browsePrefix : undefined,
-            tagIds: selectedTagIds,
-            collectionId: collId,
-            onProgress: (pct) => setUploading({ name: f.name, pct }),
-          })
-          okCount++
-        } catch (e) {
-          notify(`上传「${f.name}」失败: ${e instanceof Error ? e.message : String(e)}`, true)
-        }
-      }
-      setUploading(null)
-      if (okCount > 0) {
-        notify(`已成功上传 ${okCount} 个素材到「${targetSrc.name}」`)
-        void loadMeta()
-        void loadItems()
-      }
+      uploadQueue.enqueue(list, targetSrc, {
+        prefix: navMode === 'storage' ? browsePrefix : undefined,
+        collectionId: collId,
+      })
     },
-    [navMode, sources, activeSourceId, defaultUploadSource, logicView, browsePrefix, selectedTagIds, notify, loadMeta, loadItems],
+    [navMode, sources, activeSourceId, defaultUploadSource, logicView, browsePrefix, notify, uploadQueue],
   )
 
   const handleIncomingFiles = useCallback(
@@ -583,27 +756,6 @@ export function AssetsModule({ active }: { active: boolean }) {
     [studioEnabled, handleUploadFiles],
   )
 
-  const handleBatchAITag = async () => {
-    const ids = Array.from(checkedIds)
-    if (ids.length === 0) return
-    if (ids.length > 20) {
-      notify('单次批量 AI 识别最多支持 20 项，请缩小勾选范围', true)
-      return
-    }
-    setBatchAiBusy(true)
-    try {
-      const res = await assetsApi.batchAITag(ids, true)
-      notify(`AI 批量打标完成：成功 ${res.succeeded}/${res.total} 项`)
-      setCheckedIds(new Set())
-      void loadMeta()
-      void loadItems()
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e), true)
-    } finally {
-      setBatchAiBusy(false)
-    }
-  }
-
   // Global paste image upload when module is active
   useEffect(() => {
     if (!active) return
@@ -623,31 +775,177 @@ export function AssetsModule({ active }: { active: boolean }) {
   const handleScan = async (src: AssetSource) => {
     setScanningId(src.id)
     try {
-      const res = await assetsApi.scanSource(src.id)
-      notify(`扫描「${src.name}」完成：新增 ${res.added} · 更新 ${res.updated} · 跳过 ${res.skipped}${res.missing ? ` · 缺失 ${res.missing}` : ''}`)
-      void loadMeta()
-      void loadItems()
+      const job = await assetsApi.startScanJob(src.id)
+      trackJob(job)
+      notify(`已启动后台扫描「${src.name}」`)
     } catch (e) {
-      notify(e instanceof Error ? e.message : String(e), true)
-    } finally {
       setScanningId(null)
+      notify(e instanceof Error ? e.message : String(e), true)
     }
   }
 
-  const handleSaveCurrentFilter = async () => {
-    const name = window.prompt('保存当前筛选为智能视图，请输入名称：')
-    if (!name?.trim()) return
-    const query: Record<string, unknown> = {}
-    if (aspectFilter) query.aspect = aspectFilter
-    if (ratingFilter.startsWith('eq:')) query.rating = Number(ratingFilter.slice(3))
-    else if (ratingFilter.startsWith('min:')) query.min_rating = Number(ratingFilter.slice(4))
-    if (colorFilter) query.color = colorFilter
-    if (licenseFilter) query.license = licenseFilter
-    if (selectedTagIds.length) query.tag_ids = selectedTagIds
-    if (logicView.startsWith('kind:')) query.kind = logicView.slice(5)
+  /** The conditions on screen, without paging, order or tags that no longer exist. */
+  const currentFilterQuery = (): AssetListQuery => {
+    const { sort: _sort, direct: _direct, ...conditions } = query ?? {}
+    const tagIds = conditions.tag_ids?.filter((id) => tagsById.has(id))
+    return { ...conditions, tag_ids: tagIds?.length ? tagIds : undefined }
+  }
+
+  const updateActiveFilter = async () => {
+    if (!activeFilter) return
     try {
-      await assetsApi.createSavedFilter({ name: name.trim(), query })
-      notify('已保存智能筛选视图')
+      await assetsApi.updateSavedFilter(activeFilter.id, { query: currentFilterQuery() as Record<string, unknown> })
+      notify(`已更新智能筛选「${activeFilter.name}」`)
+      setSearchQ('')
+      resetFilters()
+      void loadMeta()
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const submitFilterName = async (name: string) => {
+    if (filterDialog?.rename) {
+      await assetsApi.updateSavedFilter(filterDialog.rename.id, { name })
+    } else {
+      await assetsApi.createSavedFilter({ name, query: (filterDialog?.query ?? {}) as Record<string, unknown> })
+      notify('已保存智能筛选')
+    }
+    void loadMeta()
+  }
+
+  const confirmDeleteFilter = (f: AssetSavedFilter) =>
+    setConfirmState({
+      title: `删除智能筛选「${f.name}」`,
+      description: '只删除这组筛选条件，素材不受影响。',
+      confirmLabel: '删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await assetsApi.deleteSavedFilter(f.id)
+          setLogicView((cur) => (cur === `filter:${f.id}` ? 'all' : cur))
+          void loadMeta()
+        } catch (e) {
+          notify(e instanceof Error ? e.message : String(e), true)
+        }
+      },
+    })
+
+  const confirmDeleteCollection = (c: AssetCollection) =>
+    setConfirmState({
+      title: `删除素材集「${c.name}」`,
+      description: `只删除素材集和里面的排列顺序，${c.item_count ?? 0} 项素材仍留在素材库。暂时不用的素材集可以改为归档。`,
+      confirmLabel: '删除素材集',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await assetsApi.deleteCollection(c.id)
+          setCollDialog(null)
+          setLogicView((cur) => (cur === `collection:${c.id}` ? 'all' : cur))
+          notify('素材集已删除')
+          void loadMeta()
+        } catch (e) {
+          notify(e instanceof Error ? e.message : String(e), true)
+        }
+      },
+    })
+
+  const confirmDeleteSource = (src: AssetSource) =>
+    setConfirmState({
+      title: `删除存储源「${src.name}」`,
+      description: `只从面板移除这个存储源的配置，${src.kind === 's3' ? 'OSS 桶' : '本机目录'}里的原文件不会删除。改动会同步到其他设备。`,
+      options: [
+        {
+          id: 'purge',
+          label: `同时清除它的素材索引（${src.asset_count ?? 0} 项）`,
+          hint: '标签、备注和打点一并删除，不可恢复。不勾选则保留这些条目，但无法再预览和下载；以后重新添加同一个存储源，会作为新素材入库。',
+          danger: true,
+        },
+      ],
+      confirmLabel: '删除存储源',
+      danger: true,
+      onConfirm: async (checked) => {
+        try {
+          await assetsApi.deleteSource(src.id, Boolean(checked.purge))
+          setSourceModalOpen(false)
+          if (activeSourceId === src.id) {
+            setActiveSourceId(sources.find((s) => s.id !== src.id)?.id ?? '')
+            setBrowsePrefix('')
+          }
+          notify(`已删除存储源「${src.name}」`)
+          void loadMeta()
+          loadItems()
+        } catch (e) {
+          notify(e instanceof Error ? e.message : String(e), true)
+        }
+      },
+    })
+
+  const moveCollection = async (id: string, before: string) => {
+    try {
+      await assetsApi.moveCollection(id, before)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+    void loadMeta()
+  }
+
+  /** before: an asset id, 'first', or empty for the end. */
+  const moveItems = async (ids: string[], before: string) => {
+    if (!ids.length) return
+    const moving = new Set(ids)
+    const rest = items.filter((it) => !moving.has(it.id))
+    const at = before === 'first' ? 0 : rest.findIndex((it) => it.id === before)
+    // The end of a list that is only partly loaded is not on screen yet; the refresh shows it.
+    if (at >= 0 || !hasMore) {
+      const to = at < 0 ? rest.length : at
+      list.reorder([...rest.slice(0, to), ...items.filter((it) => moving.has(it.id)), ...rest.slice(to)])
+    }
+    try {
+      await assetsApi.moveCollectionItems(logicView.slice(11), items.filter((it) => moving.has(it.id)).map((it) => it.id), before)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+    loadItems()
+  }
+
+  /** Dragging down drops behind the item under the pointer, dragging up in front of it. */
+  const dropOn = (id: string) => {
+    const from = items.findIndex((it) => it.id === draggedIds[0])
+    const to = items.findIndex((it) => it.id === id)
+    const after = items.slice(to + 1).find((it) => !draggedIds.includes(it.id))
+    const behind = from < to && (after || !hasMore)
+    void moveItems(draggedIds, behind ? (after?.id ?? '') : id)
+  }
+
+  const arrangeProps = (it: AssetView): React.HTMLAttributes<HTMLDivElement> =>
+    arranging
+      ? {
+          draggable: true,
+          onDragStart: (e) => {
+            e.dataTransfer.effectAllowed = 'move'
+            e.dataTransfer.setData('text/plain', it.title)
+            setDraggedIds(selection.has(it.id) ? items.filter((x) => selection.has(x.id)).map((x) => x.id) : [it.id])
+          },
+          onDragOver: (e) => {
+            if (!draggedIds.length || draggedIds.includes(it.id)) return
+            e.preventDefault()
+            setDropId(it.id)
+          },
+          onDrop: (e) => {
+            if (!draggedIds.length || draggedIds.includes(it.id)) return
+            e.preventDefault()
+            dropOn(it.id)
+          },
+        }
+      : {}
+  const arrangeClass = (id: string) => `${draggedIds.includes(id) ? 'opacity-40' : ''} ${dropId === id ? 'ring-2 ring-primary' : ''}`
+
+  const setCover = async (item: AssetView) => {
+    try {
+      await assetsApi.updateCollection(logicView.slice(11), { cover_asset_id: item.id })
+      notify(`已把「${item.title}」设为封面`)
+      selection.clear()
       void loadMeta()
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
@@ -658,7 +956,7 @@ export function AssetsModule({ active }: { active: boolean }) {
     async (id: string, rating: number) => {
       try {
         const updated = await assetsApi.updateItem(id, { rating })
-        setItems((prev) => prev.map((it) => (it.id === id ? { ...it, rating: updated.rating } : it)))
+        patchItem(id, { rating: updated.rating })
         setLightboxSeed((prev) =>
           prev.item?.id === id ? { ...prev, item: { ...prev.item, rating: updated.rating } } : prev,
         )
@@ -669,7 +967,7 @@ export function AssetsModule({ active }: { active: boolean }) {
         throw e
       }
     },
-    [notify],
+    [notify, patchItem],
   )
 
   const handleCloseLightbox = useCallback(() => {
@@ -677,21 +975,78 @@ export function AssetsModule({ active }: { active: boolean }) {
     setLightboxSeed({})
     if (lightboxDirtyRef.current) {
       lightboxDirtyRef.current = false
-      void loadItems()
+      loadItems()
       void loadMeta()
     }
   }, [loadItems, loadMeta])
 
-  const handleBatch = async (action: string, extra?: { tag_ids?: string[]; collection_id?: string; license_type?: string }) => {
-    const ids = Array.from(checkedIds)
-    if (ids.length === 0) return
+  /** Deletes for good what the trash or the missing-files view shows; anything that left it meanwhile stays. */
+  const purge = async (only: 'trashed' | 'missing', ids: string[], deleteRemote: boolean) => {
+    const r = await runner.run(only === 'trashed' ? '彻底删除' : '移出缺失素材', ids, 20, (chunk) =>
+      assetsApi.batchItems({ ids: chunk, action: 'delete', only, delete_remote: deleteRemote }),
+    )
+    if (!r) return
+    const files = deleteRemote ? `（删除 OSS 原文件 ${r.remoteDeleted} 个${r.keptFiles ? `，保留 ${r.keptFiles} 个` : ''}）` : ''
+    notify(`已移出素材库 ${r.affected} 项${files}${batchProblems(r)}`, r.failed.length > 0 || r.error !== '')
+    selection.clear()
+    void loadMeta()
+    loadItems()
+  }
+
+  const confirmPurge = (only: 'trashed' | 'missing', ids: string[], opts: { title: string; samples?: string[]; sourceIds: string[] }) => {
+    const withRemote = only === 'trashed' && sources.some((s) => opts.sourceIds.includes(s.id) && s.kind === 's3' && !s.read_only)
+    setConfirmState({
+      title: opts.title,
+      description:
+        only === 'trashed'
+          ? `${ids.length} 项素材会永久移出素材库，标签、备注、打点和素材集关系一并删除，并同步到其他设备。存储源里的原文件默认保留，以后扫描会跳过。`
+          : `${ids.length} 项素材会永久移出素材库，标签、备注和打点一并删除，并同步到其他设备。「缺失」只代表本机上次扫描的结果；执行前会再核对一次，文件还在或存储源不可访问的会跳过。`,
+      impactTitle: '包括',
+      impactItems: opts.samples,
+      options: withRemote
+        ? [
+            {
+              id: 'remote',
+              label: '同时删除 OSS 里的原文件（不可恢复）',
+              hint: '本机目录和只读存储源的原文件不会删除；文件仍被其他素材使用的，会留在回收站并列出原因。',
+              danger: true,
+            },
+          ]
+        : undefined,
+      confirmLabel: only === 'trashed' ? '彻底删除' : '移出素材库',
+      danger: true,
+      scene: withRemote ? 'assets_delete_remote' : undefined,
+      // Progress shows above the list, so the dialog does not wait for it.
+      onConfirm: (checked) => void purge(only, ids, withRemote && Boolean(checked.remote)),
+    })
+  }
+
+  const purgePicked = (picked: AssetView[]) =>
+    confirmPurge(
+      logicView === 'trashed' ? 'trashed' : 'missing',
+      picked.map((it) => it.id),
+      {
+        title: logicView === 'trashed' ? `彻底删除 ${picked.length} 项素材` : `移出 ${picked.length} 项缺失素材`,
+        samples: sampleTitles(picked.map((it) => it.title), picked.length),
+        sourceIds: picked.map((it) => it.source_id),
+      },
+    )
+
+  const emptyTrash = async () => {
     try {
-      const res = await assetsApi.batchItems({ ids, action, ...extra })
-      notify(`批量操作已完成（影响 ${res.affected} 项）`)
-      setCheckedIds(new Set())
-      setBatchTagOpen(false)
-      void loadMeta()
-      void loadItems()
+      // The whole trash, whatever the search box and filters currently show.
+      const all: AssetView[] = []
+      for (;;) {
+        const res = await assetsApi.listItems({ trashed: true, limit: 500, offset: all.length })
+        all.push(...res.items)
+        if (res.items.length === 0 || all.length >= res.total) break
+      }
+      if (all.length === 0) return
+      confirmPurge(
+        'trashed',
+        all.map((it) => it.id),
+        { title: '清空素材回收站', samples: sampleTitles(all.map((it) => it.title), all.length), sourceIds: all.map((it) => it.source_id) },
+      )
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
     }
@@ -720,6 +1075,11 @@ export function AssetsModule({ active }: { active: boolean }) {
     }
   }
 
+  const openOrSelect = (e: React.MouseEvent, id: string) => {
+    if (isSelectClick(e)) selection.toggle(id, e.shiftKey)
+    else setActiveAssetId(id)
+  }
+
   const toggleTagFilter = (tagId: string) => {
     setNavMode('logic')
     setSelectedTagIds((prev) => (prev.includes(tagId) ? prev.filter((x) => x !== tagId) : [...prev, tagId]))
@@ -727,8 +1087,9 @@ export function AssetsModule({ active }: { active: boolean }) {
 
   const groupedTags = useMemo(() => {
     const byGroup = new Map<string, AssetTag[]>()
+    const known = new Set(tagGroups.map((g) => g.id))
     for (const t of tags) {
-      const k = t.group_id || ''
+      const k = known.has(t.group_id) ? t.group_id : ''
       const arr = byGroup.get(k) || []
       arr.push(t)
       byGroup.set(k, arr)
@@ -827,88 +1188,37 @@ export function AssetsModule({ active }: { active: boolean }) {
             })}
           </div>
 
-          {/* Collections */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between px-2.5">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">素材集 / 项目包</span>
-              <button
-                type="button"
-                className="text-muted hover:text-primary"
-                title="新建素材集"
-                onClick={() => setCollModalOpen(true)}
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {collections.length === 0 ? (
-              <div className="px-2.5 text-[11px] text-muted/70">暂无项目包</div>
-            ) : (
-              collections.map((c) => {
-                const isCur = logicView === `collection:${c.id}`
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setLogicView(`collection:${c.id}`)}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
-                      isCur ? 'bg-primary-soft font-medium text-primary' : 'text-ink hover:bg-surface-strong'
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{c.name}</span>
-                    </span>
-                    <span className="text-[11px] opacity-70">{c.item_count ?? 0}</span>
-                  </button>
-                )
-              })
-            )}
-          </div>
+          <SidebarCollections
+            collections={collections}
+            currentId={logicView.startsWith('collection:') ? logicView.slice(11) : ''}
+            onOpen={(id) => setLogicView(`collection:${id}`)}
+            onCreate={() => setCollDialog({ initial: null })}
+            onEdit={(initial) => setCollDialog({ initial })}
+            onMove={(id, before) => void moveCollection(id, before)}
+          />
 
-          {/* Saved smart filters */}
-          {savedFilters.length > 0 && (
-            <div className="space-y-0.5">
-              <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted">智能筛选</div>
-              {savedFilters.map((sf) => {
-                const isCur = logicView === `filter:${sf.id}`
-                return (
-                  <div key={sf.id} className="group flex items-center">
-                    <button
-                      type="button"
-                      onClick={() => setLogicView(`filter:${sf.id}`)}
-                      className={`flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
-                        isCur ? 'bg-primary-soft font-medium text-primary' : 'text-ink hover:bg-surface-strong'
-                      }`}
-                    >
-                      <BookmarkCheck className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{sf.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="p-1 text-muted opacity-0 hover:text-rose-500 group-hover:opacity-100"
-                      onClick={async () => {
-                        await assetsApi.deleteSavedFilter(sf.id)
-                        if (isCur) setLogicView('all')
-                        void loadMeta()
-                      }}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          )}
+          <SidebarFilters
+            filters={savedFilters}
+            currentId={activeFilter?.id ?? ''}
+            onOpen={(f) => setLogicView(`filter:${f.id}`)}
+            onRename={(rename) => setFilterDialog({ rename })}
+            onDelete={confirmDeleteFilter}
+          />
 
           {/* Grouped tags */}
           <div className="space-y-2">
             <div className="flex items-center justify-between px-2.5">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">分组标签</span>
-              {selectedTagIds.length > 0 && (
-                <button type="button" className="text-[11px] text-primary hover:underline" onClick={() => setSelectedTagIds([])}>
-                  清空({selectedTagIds.length})
+              <span className="flex items-center gap-2">
+                {selectedTagIds.length > 0 && (
+                  <button type="button" className="text-[11px] text-primary hover:underline" onClick={() => setSelectedTagIds([])}>
+                    清空({selectedTagIds.length})
+                  </button>
+                )}
+                <button type="button" className="text-muted hover:text-primary" title="管理标签" aria-label="管理标签" onClick={() => setTagsOpen(true)}>
+                  <Settings className="h-3.5 w-3.5" />
                 </button>
-              )}
+              </span>
             </div>
             {groupedTags.map((g) => (
               <div key={g.id || 'free'} className="space-y-1 px-2">
@@ -944,7 +1254,22 @@ export function AssetsModule({ active }: { active: boolean }) {
             ))}
           </div>
 
-          <div className="mt-auto border-t border-hairline-soft pt-2">
+          <div className="mt-auto space-y-0.5 border-t border-hairline-soft pt-2">
+            {((counts?.missing ?? 0) > 0 || logicView === 'missing') && (
+              <button
+                type="button"
+                onClick={() => setLogicView('missing')}
+                title="上次扫描没有在存储源里找到原文件的素材"
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                  logicView === 'missing' ? 'bg-amber-500/10 font-medium text-amber-600' : 'text-muted hover:bg-surface-strong hover:text-ink'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <FileWarning className="h-3.5 w-3.5" /> 缺失文件
+                </span>
+                <span className="text-[11px]">{counts?.missing ?? 0}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setLogicView('trashed')}
@@ -1037,6 +1362,11 @@ export function AssetsModule({ active }: { active: boolean }) {
                   {src.kind === 'local' && !src.local_root_path && (
                     <div className="mt-1 text-[10px] text-amber-600">未绑定本机路径，点击编辑绑定</div>
                   )}
+                  {src.last_scan_error && (
+                    <div className="mt-1 line-clamp-2 text-[10px] text-rose-500" title={src.last_scan_error}>
+                      上次扫描失败：{src.last_scan_error}
+                    </div>
+                  )}
                 </div>
               )
             })
@@ -1093,14 +1423,24 @@ export function AssetsModule({ active }: { active: boolean }) {
 
       <div
         className="relative flex h-full min-h-0 flex-1 overflow-hidden"
+        // Dragging a thumbnail also carries a file: without this, letting go would upload the asset again.
+        onDragStart={() => {
+          ownDrag.current = true
+        }}
+        onDragEnd={endDrag}
         onDragOver={(e) => {
+          if (ownDrag.current || !e.dataTransfer.types.includes('Files')) return
           e.preventDefault()
           setDragOver(true)
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={(e) => {
-          e.preventDefault()
           setDragOver(false)
+          if (ownDrag.current) {
+            endDrag()
+            return
+          }
+          e.preventDefault()
           if (e.dataTransfer.files?.length) handleIncomingFiles(e.dataTransfer.files)
         }}
       >
@@ -1121,7 +1461,9 @@ export function AssetsModule({ active }: { active: boolean }) {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
                 <input
                   className="ui-input pl-8 text-xs"
-                  placeholder="搜索素材名、备注、出处、时间码打点..."
+                  placeholder={
+                    activeFilter?.query.q ? `正在搜索「${String(activeFilter.query.q)}」，输入其他词可替换` : '搜索素材名、备注、出处、时间码打点...'
+                  }
                   value={searchQ}
                   onChange={(e) => setSearchQ(e.target.value)}
                 />
@@ -1148,13 +1490,18 @@ export function AssetsModule({ active }: { active: boolean }) {
                 ))}
               </select>
 
-              <select className="ui-input w-auto text-xs" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-                <option value="created_desc">最新入库</option>
-                <option value="updated_desc">最近更新</option>
-                <option value="size_desc">体积从大到小</option>
-                <option value="duration_desc">时长从长到短</option>
-                <option value="rating_desc">评分最高</option>
-                <option value="title_asc">名称 A-Z</option>
+              <select
+                className="ui-input w-auto text-xs"
+                value={sortBy}
+                aria-label="排序"
+                onChange={(e) => changePrefs(inCollection ? { collectionSort: e.target.value } : { sort: e.target.value })}
+              >
+                {inCollection && <option value="collection">素材集内顺序</option>}
+                {SORT_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
               </select>
 
               <button
@@ -1182,7 +1529,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                 <button
                   type="button"
                   className={`rounded p-1 ${viewMode === 'grid' ? 'bg-primary text-white' : 'text-muted'}`}
-                  onClick={() => setViewMode('grid')}
+                  onClick={() => changePrefs({ view: 'grid' })}
                   title="网格视图"
                 >
                   <LayoutGrid className="h-3.5 w-3.5" />
@@ -1190,7 +1537,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                 <button
                   type="button"
                   className={`rounded p-1 ${viewMode === 'list' ? 'bg-primary text-white' : 'text-muted'}`}
-                  onClick={() => setViewMode('list')}
+                  onClick={() => changePrefs({ view: 'list' })}
                   title="列表视图"
                 >
                   <List className="h-3.5 w-3.5" />
@@ -1223,20 +1570,24 @@ export function AssetsModule({ active }: { active: boolean }) {
                     </option>
                   ))}
                 </select>
-                {(aspectFilter || ratingFilter || colorFilter || licenseFilter || selectedTagIds.length > 0) && (
+                {narrowed && (
                   <>
-                    <button type="button" className="ui-btn text-xs" onClick={() => void handleSaveCurrentFilter()}>
-                      保存为智能筛选
-                    </button>
+                    {(navMode === 'storage' || (logicView !== 'trashed' && logicView !== 'missing')) && (
+                      <button type="button" className="ui-btn text-xs" onClick={() => setFilterDialog({ query: currentFilterQuery() })}>
+                        保存为智能筛选
+                      </button>
+                    )}
+                    {activeFilter && (
+                      <button type="button" className="ui-btn text-xs" onClick={() => void updateActiveFilter()}>
+                        更新「{activeFilter.name}」
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="text-xs text-muted hover:text-ink"
                       onClick={() => {
-                        setAspectFilter('')
-                        setRatingFilter('')
-                        setColorFilter('')
-                        setLicenseFilter('')
-                        setSelectedTagIds([])
+                        setSearchQ('')
+                        resetFilters()
                       }}
                     >
                       重置筛选
@@ -1249,11 +1600,19 @@ export function AssetsModule({ active }: { active: boolean }) {
             {/* Collection header / Storage breadcrumb */}
             {activeCollection && navMode === 'logic' && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-1.5 text-xs">
-                <div>
-                  <span className="font-semibold text-ink">{activeCollection.name}</span>
-                  {activeCollection.description && <span className="ml-2 text-muted">{activeCollection.description}</span>}
+                <div className="flex min-w-0 items-center gap-2">
+                  {activeCollection.cover_asset_id && <CollectionCover assetId={activeCollection.cover_asset_id} className="h-7 w-11" />}
+                  <div className="min-w-0">
+                    <span className="font-semibold text-ink">{activeCollection.name}</span>
+                    {activeCollection.archived && <span className="ml-2 rounded bg-surface-strong px-1 text-[10px] text-muted">已归档</span>}
+                    {activeCollection.description && <span className="ml-2 text-muted">{activeCollection.description}</span>}
+                    {arranging && items.length > 1 && <span className="ml-2 text-muted-soft">拖动素材可调整顺序</span>}
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button type="button" className="ui-btn text-xs" onClick={() => setCollDialog({ initial: activeCollection })}>
+                    <Pencil className="h-3.5 w-3.5" /> 编辑
+                  </button>
                   <button type="button" className="ui-btn text-xs" onClick={() => setExportColl(activeCollection)}>
                     <FolderOutput className="h-3.5 w-3.5" /> 落地剪辑目录
                   </button>
@@ -1261,6 +1620,38 @@ export function AssetsModule({ active }: { active: boolean }) {
                     <Copy className="h-3.5 w-3.5" /> 导出版权署名清单
                   </button>
                 </div>
+              </div>
+            )}
+
+            {navMode === 'logic' && logicView === 'trashed' && (counts?.trashed ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-1.5 text-xs text-muted">
+                <span>回收站里的素材可以随时还原，重新扫描也不会把它们带回素材库。</span>
+                <button type="button" className="ui-btn text-xs text-rose-500" disabled={runner.progress !== null} onClick={() => void emptyTrash()}>
+                  <Trash2 className="h-3.5 w-3.5" /> 清空回收站
+                </button>
+              </div>
+            )}
+
+            {navMode === 'logic' && logicView === 'missing' && (
+              <div className="rounded-lg bg-surface px-3 py-1.5 text-xs text-muted">
+                本机上次扫描没有找到这些文件。把文件放回原位后重新扫描，标记会自动消失，标签和备注都还在；确定不要了再移出素材库。
+              </div>
+            )}
+
+            {navMode === 'storage' && selectedTagIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-muted">标签筛选：</span>
+                {selectedTagIds.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="flex items-center gap-1 rounded-full border border-primary bg-primary-soft px-2 py-0.5 text-[11px] text-primary"
+                    title="移除这个标签条件"
+                    onClick={() => setSelectedTagIds((prev) => prev.filter((x) => x !== id))}
+                  >
+                    {tagsById.get(id)?.name ?? '已删除的标签'} <X className="h-3 w-3" />
+                  </button>
+                ))}
               </div>
             )}
 
@@ -1284,6 +1675,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                         </span>
                       )
                     })}
+                  {narrowed && <span className="ml-1 text-[11px]">（含子目录）</span>}
                 </div>
                 <button
                   type="button"
@@ -1298,20 +1690,64 @@ export function AssetsModule({ active }: { active: boolean }) {
             )}
           </div>
 
-          {uploading && (
+          <UploadQueue
+            entries={uploadQueue.entries}
+            onCancel={uploadQueue.cancel}
+            onRetry={uploadQueue.retry}
+            onDismiss={uploadQueue.dismiss}
+            onClearFinished={uploadQueue.clearFinished}
+          />
+
+          {runningJobs.length > 0 && (
+            <div className="space-y-1 border-b border-hairline-soft bg-primary-soft/50 px-4 py-2 text-xs">
+              {runningJobs.map((j) => (
+                <div key={j.id} className="flex items-center gap-3">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                  <span className="truncate font-medium text-ink">{j.title}</span>
+                  {j.total > 0 ? (
+                    <>
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-strong">
+                        <div className="h-full bg-primary transition-all" style={{ width: `${Math.round((j.done / j.total) * 100)}%` }} />
+                      </div>
+                      <span className="shrink-0 font-mono text-primary">
+                        {j.done}/{j.total}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="flex-1 truncate text-muted">{j.message || '后台执行中…'}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="ui-btn px-2 py-0.5 text-[11px]"
+                    onClick={() => void assetsApi.cancelJob(j.id)}
+                  >
+                    取消
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {runner.progress && (
             <div className="flex items-center gap-3 border-b border-hairline-soft bg-primary-soft/50 px-4 py-2 text-xs">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-              <span className="truncate font-medium text-ink">正在上传 {uploading.name}</span>
+              <span className="truncate font-medium text-ink">{runner.progress.label}</span>
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-strong">
-                <div className="h-full bg-primary transition-all" style={{ width: `${uploading.pct}%` }} />
+                <div className="h-full bg-primary transition-all" style={{ width: `${(runner.progress.done / runner.progress.total) * 100}%` }} />
               </div>
-              <span className="font-mono text-primary">{uploading.pct}%</span>
+              <span className="font-mono text-primary">
+                {runner.progress.done}/{runner.progress.total}
+              </span>
+              <button type="button" className="ui-btn text-xs" disabled={runner.progress.stopping} onClick={runner.stop}>
+                {runner.progress.stopping ? '正在停止…' : '停止'}
+              </button>
             </div>
           )}
 
           {/* Content Scroll Area */}
-          <div className="flex-1 overflow-y-auto p-4">
-            {sources.length === 0 ? (
+          <div ref={scroller} className="flex-1 overflow-y-auto p-4">
+            {/* A deleted source can leave its assets behind: those stay visible. */}
+            {sources.length === 0 && (navMode === 'storage' || (items.length === 0 && !narrowed && !loading)) ? (
               <EmptyState
                 icon={Images}
                 title="先接入你的第一个 OSS 桶或本机素材目录"
@@ -1329,16 +1765,27 @@ export function AssetsModule({ active }: { active: boolean }) {
                   </button>
                 }
               />
-            ) : loading ? (
+            ) : list.error ? (
+              <EmptyState
+                icon={Images}
+                title="素材列表加载失败"
+                description={list.error}
+                action={
+                  <button type="button" className="ui-btn" onClick={loadItems}>
+                    <RefreshCw className="h-4 w-4" /> 重试
+                  </button>
+                }
+              />
+            ) : loading && items.length === 0 ? (
               <div className="flex h-48 items-center justify-center text-muted">
                 <Loader2 className="h-6 w-6 animate-spin" />
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className={`space-y-4 ${loading ? 'pointer-events-none opacity-60' : ''}`}>
                 {/* Subfolders in storage browse view */}
-                {navMode === 'storage' && browseData && browseData.folders.length > 0 && (
+                {folders.length > 0 && (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-                    {browseData.folders.map((f) => (
+                    {folders.map((f) => (
                       <button
                         key={f.prefix}
                         type="button"
@@ -1353,7 +1800,41 @@ export function AssetsModule({ active }: { active: boolean }) {
                   </div>
                 )}
 
-                {items.length === 0 ? (
+                {items.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted">
+                    <span>共 {total} 项</span>
+                    <button
+                      type="button"
+                      className="hover:text-primary"
+                      title="Ctrl+A 全选，Shift 点击连选，Esc 取消"
+                      onClick={selection.ids.length === items.length ? selection.clear : selection.selectAll}
+                    >
+                      {selection.ids.length === items.length ? '取消全选' : hasMore ? `全选已加载的 ${items.length} 项` : '全选'}
+                    </button>
+                  </div>
+                )}
+
+                {items.length === 0 && narrowed ? (
+                  <EmptyState
+                    icon={Images}
+                    title="没有符合条件的素材"
+                    description="换个关键词，或清除筛选条件再试。"
+                    action={
+                      <button
+                        type="button"
+                        className="ui-btn"
+                        onClick={() => {
+                          setSearchQ('')
+                          resetFilters()
+                        }}
+                      >
+                        清除搜索和筛选
+                      </button>
+                    }
+                  />
+                ) : items.length === 0 && folders.length > 0 ? (
+                  <div className="py-6 text-center text-xs text-muted">这一层没有直接存放的文件，请进入子目录查看</div>
+                ) : items.length === 0 ? (
                   <EmptyState
                     icon={Images}
                     title="当前视图没有素材"
@@ -1362,38 +1843,31 @@ export function AssetsModule({ active }: { active: boolean }) {
                 ) : viewMode === 'grid' ? (
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                     {items.map((it) => (
-                      <AssetGridCard
-                        key={it.id}
-                        item={it}
-                        active={activeAssetId === it.id}
-                        selected={checkedIds.has(it.id)}
-                        tagsById={tagsById}
-                        onSelect={() => setActiveAssetId(it.id)}
-                        onZoomImage={() => {
-                          setActiveAssetId(it.id)
-                          setLightboxSeed({ item: it })
-                          setLightboxAssetId(it.id)
-                        }}
-                        onToggleCheck={() =>
-                          setCheckedIds((prev) => {
-                            const next = new Set(prev)
-                            if (next.has(it.id)) next.delete(it.id)
-                            else next.add(it.id)
-                            return next
-                          })
-                        }
-                        onCopyUrl={async () => {
-                          if (!it.public_url) return
-                          const ok = await copyText(it.public_url)
-                          notify(ok ? '已复制图片链接' : COPY_FAILED, !ok)
-                        }}
-                        onCopyMd={async () => {
-                          if (!it.public_url) return
-                          const ok = await copyText(`![${it.title}](${it.public_url})`)
-                          notify(ok ? '已复制 Markdown' : COPY_FAILED, !ok)
-                        }}
-                        onPlayAudio={() => void handlePlayAudioCard(it)}
-                      />
+                      <div key={it.id} {...arrangeProps(it)} className={`grid min-w-0 rounded-xl ${arrangeClass(it.id)}`}>
+                        <AssetGridCard
+                          item={it}
+                          active={activeAssetId === it.id}
+                          selected={selection.has(it.id)}
+                          selecting={selection.ids.length > 0}
+                          tagsById={tagsById}
+                          onSelect={(e) => openOrSelect(e, it.id)}
+                          onZoomImage={() => {
+                            setActiveAssetId(it.id)
+                            setLightboxSeed({ item: it })
+                            setLightboxAssetId(it.id)
+                          }}
+                          onToggleCheck={(range) => selection.toggle(it.id, range)}
+                          onCopyUrl={async () => {
+                            const ok = await copyText(assetLink(it))
+                            notify(ok ? copiedLabel('已复制图片链接', assetLink(it)) : COPY_FAILED, !ok)
+                          }}
+                          onCopyMd={async () => {
+                            const ok = await copyText(`![${it.title}](${assetEmbedURL(it)})`)
+                            notify(ok ? copiedLabel('已复制 Markdown', assetEmbedURL(it)) : COPY_FAILED, !ok)
+                          }}
+                          onPlayAudio={() => void handlePlayAudioCard(it)}
+                        />
+                      </div>
                     ))}
                   </div>
                 ) : (
@@ -1401,9 +1875,11 @@ export function AssetsModule({ active }: { active: boolean }) {
                     {items.map((it) => (
                       <div
                         key={it.id}
-                        onClick={() => setActiveAssetId(it.id)}
-                        onDoubleClick={() => {
-                          if (it.kind === 'image') {
+                        {...arrangeProps(it)}
+                        onClick={(e) => openOrSelect(e, it.id)}
+                        onMouseDown={keepTextUnselected}
+                        onDoubleClick={(e) => {
+                          if (it.kind === 'image' && !isSelectClick(e)) {
                             setActiveAssetId(it.id)
                             setLightboxSeed({ item: it })
                             setLightboxAssetId(it.id)
@@ -1411,25 +1887,19 @@ export function AssetsModule({ active }: { active: boolean }) {
                         }}
                         className={`flex cursor-pointer items-center gap-3 px-3 py-2 text-xs transition ${
                           activeAssetId === it.id ? 'bg-primary-soft/50' : 'hover:bg-surface-strong'
-                        }`}
+                        } ${dropId === it.id ? 'ring-inset' : ''} ${arrangeClass(it.id)}`}
                       >
                         <input
                           type="checkbox"
-                          checked={checkedIds.has(it.id)}
+                          checked={selection.has(it.id)}
+                          aria-label={`选择 ${it.title}`}
                           onClick={(e) => e.stopPropagation()}
-                          onChange={() =>
-                            setCheckedIds((prev) => {
-                              const next = new Set(prev)
-                              if (next.has(it.id)) next.delete(it.id)
-                              else next.add(it.id)
-                              return next
-                            })
-                          }
+                          onChange={(e) => selection.toggle(it.id, (e.nativeEvent as MouseEvent).shiftKey)}
                         />
                         <div
                           className={`h-9 w-12 shrink-0 overflow-hidden rounded bg-surface-strong ${it.kind === 'image' ? 'cursor-zoom-in' : ''}`}
                           onClick={(e) => {
-                            if (it.kind === 'image') {
+                            if (it.kind === 'image' && !isSelectClick(e)) {
                               e.stopPropagation()
                               setActiveAssetId(it.id)
                               setLightboxSeed({ item: it })
@@ -1439,7 +1909,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                           title={it.kind === 'image' ? '点击放大预览' : undefined}
                         >
                           {it.thumb_url ? (
-                            <img src={it.thumb_url} alt="" className="h-full w-full object-cover" />
+                            <img src={it.thumb_url} alt="" loading="lazy" className="h-full w-full object-cover" />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-muted">
                               {it.kind === 'video' ? <Film className="h-4 w-4" /> : it.kind === 'audio' ? <Music className="h-4 w-4" /> : <FileIcon className="h-4 w-4" />}
@@ -1464,55 +1934,30 @@ export function AssetsModule({ active }: { active: boolean }) {
                   </div>
                 )}
 
-                {total > items.length && (
-                  <div className="pt-2 text-center text-xs text-muted">
-                    显示前 {items.length} 项，共 {total} 项匹配结果
-                  </div>
-                )}
+                <LoadMore list={list} root={scroller} />
               </div>
             )}
           </div>
 
-          {/* Multi-select batch action bar */}
-          {checkedIds.size > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface px-4 py-2 text-xs shadow-lg">
-              <div className="flex items-center gap-2">
-                <CheckSquare className="h-4 w-4 text-primary" />
-                <span className="font-medium text-ink">已选 {checkedIds.size} 项</span>
-                <button type="button" className="text-muted hover:text-ink" onClick={() => setCheckedIds(new Set())}>
-                  取消选择
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button type="button" className="ui-btn text-xs" onClick={() => setBatchTagOpen(true)}>
-                  <TagIcon className="h-3.5 w-3.5" /> 批量打标
-                </button>
-                <button
-                  type="button"
-                  className="ui-btn text-xs"
-                  disabled={batchAiBusy}
-                  title="调用已配置的 AI 模型批量识别标签与画面摘要（每次最多 20 项）"
-                  onClick={() => void handleBatchAITag()}
-                >
-                  {batchAiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
-                  AI 批量打标
-                </button>
-                <button type="button" className="ui-btn text-xs" onClick={() => void handleBatch('probe')}>
-                  <RefreshCw className="h-3.5 w-3.5" /> 补全元信息
-                </button>
-                <button type="button" className="ui-btn text-xs" onClick={() => void handleBatch('favorite')}>
-                  <Star className="h-3.5 w-3.5" /> 星标
-                </button>
-                <button
-                  type="button"
-                  className="ui-btn text-xs text-rose-500"
-                  onClick={() => void handleBatch(logicView === 'trashed' ? 'restore' : 'trash')}
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> {logicView === 'trashed' ? '批量还原' : '移入回收站'}
-                </button>
-              </div>
-            </div>
-          )}
+          <BatchBar
+            view={navMode === 'logic' && (logicView === 'trashed' || logicView === 'missing') ? logicView : 'normal'}
+            collectionId={navMode === 'logic' && activeCollection ? activeCollection.id : ''}
+            onMove={arranging ? (to) => void moveItems(selection.ids, to === 'first' ? 'first' : '') : undefined}
+            onSetCover={inCollection && activeCollection ? (item) => void setCover(item) : undefined}
+            items={items}
+            selection={selection}
+            tags={tags}
+            collections={collections}
+            sources={sources}
+            runner={runner}
+            onPurge={purgePicked}
+            onJobStarted={trackJob}
+            onDone={() => {
+              void loadMeta()
+              loadItems()
+            }}
+            onNotify={notify}
+          />
         </div>
 
         {/* Right Inspector Drawer */}
@@ -1526,8 +1971,10 @@ export function AssetsModule({ active }: { active: boolean }) {
           shortcutsDisabled={Boolean(
             lightboxAssetId ||
               sourceModalOpen ||
-              collModalOpen ||
-              batchTagOpen ||
+              collDialog ||
+              tagsOpen ||
+              filterDialog ||
+              confirmState ||
               insightsOpen ||
               exportColl ||
               studioFiles ||
@@ -1537,12 +1984,13 @@ export function AssetsModule({ active }: { active: boolean }) {
           onClose={() => setActiveAssetId(null)}
           onChanged={() => {
             void loadMeta()
-            void loadItems()
+            loadItems()
           }}
           onOpenLightbox={(item, playUrl) => {
             setLightboxSeed({ item, playUrl })
             setLightboxAssetId(item.id)
           }}
+          onSelectAsset={(id) => setActiveAssetId(id)}
           onNotify={notify}
           onTagCreated={(t) => setTags((prev) => (prev.some((x) => x.id === t.id) ? prev : [...prev, t]))}
         />
@@ -1573,90 +2021,81 @@ export function AssetsModule({ active }: { active: boolean }) {
           void loadMeta()
           if (navMode === 'storage') setActiveSourceId(saved.id)
         }}
+        onDelete={confirmDeleteSource}
         onNotify={notify}
       />
 
-      {/* New Collection Modal */}
-      <Dialog
-        open={collModalOpen}
-        onClose={() => setCollModalOpen(false)}
-        title="新建素材集 / 项目包"
-        footer={
-          <div className="flex justify-end gap-2">
-            <button type="button" className="ui-btn" onClick={() => setCollModalOpen(false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="ui-btn ui-btn-primary"
-              onClick={async () => {
-                if (!newCollName.trim()) return
-                try {
-                  const created = await assetsApi.createCollection({ name: newCollName.trim(), description: newCollDesc.trim() })
-                  setNewCollName('')
-                  setNewCollDesc('')
-                  setCollModalOpen(false)
-                  setNavMode('logic')
-                  setLogicView(`collection:${created.id}`)
-                  void loadMeta()
-                } catch (e) {
-                  notify(e instanceof Error ? e.message : String(e), true)
-                }
-              }}
-            >
-              创建
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-3">
-          <Field label="名称 *">
-            <input className="ui-input" value={newCollName} onChange={(e) => setNewCollName(e.target.value)} placeholder="如：2026-12 AI 工具测评视频素材包" />
-          </Field>
-          <Field label="说明（可选）">
-            <textarea className="ui-input min-h-[60px]" value={newCollDesc} onChange={(e) => setNewCollDesc(e.target.value)} placeholder="记录本期视频的画幅要求、BGM 风格等" />
-          </Field>
-        </div>
-      </Dialog>
+      {collDialog && (
+        <CollectionDialog
+          key={collDialog.initial?.id ?? 'new'}
+          initial={collDialog.initial}
+          onClose={() => setCollDialog(null)}
+          onSaved={(saved, created) => {
+            if (created) {
+              setNavMode('logic')
+              setLogicView(`collection:${saved.id}`)
+            }
+            void loadMeta()
+          }}
+          onDelete={confirmDeleteCollection}
+        />
+      )}
 
-      {/* Batch Tag Modal */}
+      {tagsOpen && (
+        <TagManagerDialog
+          groups={tagGroups}
+          tags={tags}
+          savedFilters={savedFilters}
+          onClose={() => setTagsOpen(false)}
+          onChanged={() => {
+            void loadMeta()
+            loadItems()
+          }}
+          onReplaced={(oldId, newId) =>
+            setSelectedTagIds((prev) =>
+              prev.includes(oldId) ? [...new Set(prev.map((id) => (id === oldId ? (newId ?? '') : id)).filter(Boolean))] : prev,
+            )
+          }
+          onConfirm={setConfirmState}
+          onNotify={notify}
+        />
+      )}
+
+      {filterDialog && (
+        <NameDialog
+          title={filterDialog.rename ? '重命名智能筛选' : '保存为智能筛选'}
+          label="名称"
+          initial={filterDialog.rename?.name}
+          hint={`条件：${
+            describeFilter((filterDialog.rename?.query ?? filterDialog.query ?? {}) as AssetListQuery, { tags: tagsById, collections, sources }) || '无'
+          }`}
+          onSubmit={submitFilterName}
+          onClose={() => setFilterDialog(null)}
+        />
+      )}
+
+      <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+
+      {/* What a batch could not handle */}
       <Dialog
-        open={batchTagOpen}
-        onClose={() => setBatchTagOpen(false)}
-        title={`批量打标签（${checkedIds.size} 项）`}
+        open={runner.failures !== null}
+        onClose={runner.dismissFailures}
+        title={`${runner.failures?.title ?? ''}：${runner.failures?.items.length ?? 0} 项没有完成`}
+        description="其余素材已处理，这些保持原样。"
         footer={
-          <div className="flex justify-end gap-2">
-            <button type="button" className="ui-btn" onClick={() => setBatchTagOpen(false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="ui-btn ui-btn-primary"
-              disabled={batchTagPick.length === 0}
-              onClick={() => void handleBatch('add_tags', { tag_ids: batchTagPick })}
-            >
-              应用所选标签
-            </button>
-          </div>
+          <button type="button" className="ui-btn" onClick={runner.dismissFailures}>
+            知道了
+          </button>
         }
       >
-        <div className="flex flex-wrap gap-1.5">
-          {tags.map((t) => {
-            const on = batchTagPick.includes(t.id)
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setBatchTagPick((prev) => (on ? prev.filter((x) => x !== t.id) : [...prev, t.id]))}
-                className={`rounded-full border px-2.5 py-1 text-xs ${
-                  on ? 'border-primary bg-primary text-white' : 'border-hairline-soft bg-surface text-ink'
-                }`}
-              >
-                {t.name}
-              </button>
-            )
-          })}
-        </div>
+        <ul className="divide-y divide-hairline-soft text-xs">
+          {runner.failures?.items.map((f) => (
+            <li key={f.id} className="py-2">
+              <div className="font-medium text-ink">{f.title || f.id}</div>
+              <div className="mt-0.5 break-words text-rose-500">{f.error}</div>
+            </li>
+          ))}
+        </ul>
       </Dialog>
 
       {/* Pre-Upload Image Studio Modal */}
@@ -1672,10 +2111,11 @@ export function AssetsModule({ active }: { active: boolean }) {
         onClose={() => setInsightsOpen(false)}
         onChanged={() => {
           void loadMeta()
-          void loadItems()
+          loadItems()
         }}
         onNotify={notify}
         onSelectAsset={(id) => setActiveAssetId(id)}
+        onConfirm={setConfirmState}
       />
 
       {/* Export Collection to Local Editing Directory Modal */}

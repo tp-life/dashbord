@@ -55,7 +55,7 @@ type Store struct {
 	*wbstore.SyncTables
 
 	// wbMu guards wbCached, the kernel-store wrapper shared by WorkbenchStore callers (module
-	// stores and compat forwarders), so its kernel migrations run once rather than per call.
+	// stores and host services), so its kernel migrations run once rather than per call.
 	wbMu     sync.Mutex
 	wbCached *wbstore.Store
 }
@@ -818,6 +818,23 @@ func (s *Store) RotatePanelSession() error {
 	}
 	p.SessionSecret = secret
 	return s.savePanelPayload(p)
+}
+
+type PanelSettings struct {
+	PasswordEnabled    bool `json:"password_enabled"`
+	EnvTokenEnabled    bool `json:"env_token_enabled"`
+	AutoInspectMinutes int  `json:"auto_inspect_minutes"` // 0 = disabled
+	// RepoRefreshMinutes is how often the 项目 module re-reads every local repository's git status
+	// (0 = disabled). Local-only like the rest of the panel settings: it paces this machine's own
+	// background work and is not synced.
+	RepoRefreshMinutes int `json:"repo_refresh_minutes"`
+}
+
+type PanelSettingsInput struct {
+	NewPassword        string `json:"new_password"`
+	ClearPassword      bool   `json:"clear_password"`
+	AutoInspectMinutes *int   `json:"auto_inspect_minutes"`
+	RepoRefreshMinutes *int   `json:"repo_refresh_minutes"` // 0 = disabled
 }
 
 func (s *Store) GetPanelSettings(envTokenEnabled bool) (*PanelSettings, error) {

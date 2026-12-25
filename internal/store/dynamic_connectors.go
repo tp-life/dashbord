@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"sync"
 
 	"github.com/tp-life/workbench/extensions/connectors"
@@ -16,25 +15,6 @@ import (
  * synced: it is bound to this machine and its network. The SQL lives in the kernel
  * (connectors.SQLStore); the flagship keeps its own CREATE statements (schema fingerprint).
  */
-
-// Dynamic connector scopes.
-const (
-	ConnectorScopeShared    = connectors.ConnectorScopeShared
-	ConnectorScopePerDevice = connectors.ConnectorScopePerDevice
-)
-
-type (
-	DynamicConnector      = connectors.DynamicConnector
-	DynamicConnectorLocal = connectors.DynamicConnectorLocal
-	// DynamicConnectorManaged is this device's install of a managed connector (never synced).
-	DynamicConnectorManaged = connectors.ManagedLocal
-)
-
-// DynamicConnectorSyncID is the sync entity ID of a connector registration (natural key).
-func DynamicConnectorSyncID(id string) string { return connectors.DynamicConnectorSyncID(id) }
-
-// NormStringSet trims, de-duplicates and sorts a string list (never nil).
-func NormStringSet(in []string) []string { return connectors.NormStringSet(in) }
 
 var connectorsMu sync.Mutex
 
@@ -95,40 +75,4 @@ CREATE TABLE IF NOT EXISTS dynamic_connector_local (
 	// installed_version on the registration, managed_json on this device's row), added by the
 	// kernel store's idempotent migration so fresh and upgraded databases match.
 	return s.Connectors().Migrate()
-}
-
-// ---------------------------------------------------------------- delegation
-
-func (s *Store) ListDynamicConnectors() ([]DynamicConnector, error) {
-	return s.Connectors().ListDynamicConnectors()
-}
-func (s *Store) GetDynamicConnector(id string) (*DynamicConnector, error) {
-	return s.Connectors().GetDynamicConnector(id)
-}
-func (s *Store) SaveDynamicConnector(c DynamicConnector) (*DynamicConnector, error) {
-	return s.Connectors().SaveDynamicConnector(c)
-}
-func (s *Store) SetDynamicConnectorGrants(id string, perms, hosts []string) (*DynamicConnector, error) {
-	return s.Connectors().SetDynamicConnectorGrants(id, perms, hosts)
-}
-func (s *Store) SetDynamicConnectorInstallHints(id string, hints json.RawMessage) error {
-	return s.Connectors().SetDynamicConnectorInstallHints(id, hints)
-}
-func (s *Store) DeleteDynamicConnector(id string) error {
-	return s.Connectors().DeleteDynamicConnector(id)
-}
-func (s *Store) SyncUpsertDynamicConnector(c DynamicConnector, keepLocalSecrets bool) error {
-	return s.Connectors().SyncUpsertDynamicConnector(c, keepLocalSecrets)
-}
-func (s *Store) SyncDeleteDynamicConnector(id string) error {
-	return s.Connectors().SyncDeleteDynamicConnector(id)
-}
-func (s *Store) GetDynamicConnectorLocal(id string) (*DynamicConnectorLocal, error) {
-	return s.Connectors().GetDynamicConnectorLocal(id)
-}
-func (s *Store) ListDynamicConnectorLocals() (map[string]DynamicConnectorLocal, error) {
-	return s.Connectors().ListDynamicConnectorLocals()
-}
-func (s *Store) SaveDynamicConnectorLocal(l DynamicConnectorLocal) error {
-	return s.Connectors().SaveDynamicConnectorLocal(l)
 }

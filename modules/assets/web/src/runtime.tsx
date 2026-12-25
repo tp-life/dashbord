@@ -18,6 +18,7 @@ export {
   Widget,
   copyText,
   formatBytes,
+  useEscape,
 } from '@workbench/ui'
 export {
   ConfirmModal,

@@ -36,8 +36,65 @@ export interface AssetSource {
   local_root_path?: string
   default_export_dir?: string
   last_scan_at?: string
+  last_scan_error?: string
+  auto_scan_minutes?: number
   asset_count?: number
   total_bytes?: number
+}
+
+export interface AssetJob {
+  id: string
+  kind: 'scan' | 'ai_tag' | 'probe' | 'backfill_sha256'
+  title: string
+  source_id?: string
+  status: 'running' | 'success' | 'error' | 'cancelled'
+  done: number
+  total: number
+  succeeded: number
+  failed: number
+  skipped: number
+  message?: string
+  error?: string
+  result?: Record<string, unknown>
+  started_at: string
+  finished_at?: string
+}
+
+export interface AssetUsages {
+  asset_id: string
+  notes: { id: string; title: string }[]
+  encrypted_notes_count: number
+  collections: { id: string; name: string; project_id?: string; is_cover?: boolean }[]
+  projects: { id: string; name: string }[]
+}
+
+export interface SimilarImageMatch {
+  item: AssetView
+  distance: number
+  similarity: number
+}
+
+export interface SimilarImageGroup {
+  id: string
+  max_distance: number
+  similarity: number
+  items: AssetView[]
+}
+
+export interface SimilarAnalytics {
+  threshold: number
+  groups: SimilarImageGroup[]
+  hashed_count: number
+  total_images: number
+  unhashed_count: number
+}
+
+/** An object scans skip: removed from the index while its file stays in storage. */
+export interface AssetIgnoredKey {
+  id: string
+  source_id: string
+  object_key: string
+  created_at: string
 }
 
 export interface AssetView {
@@ -148,6 +205,8 @@ export interface AssetCounts {
   favorite: number
   untagged: number
   trashed: number
+  /** Files the last scan on this device did not find. */
+  missing: number
   by_kind: Record<AssetKind, number>
 }
 
@@ -216,7 +275,6 @@ export interface AssetDuplicateGroup {
 export interface BrowseResult {
   prefix: string
   folders: { prefix: string; name: string; count: number }[]
-  items: AssetView[]
 }
 
 export interface AssetFilterParams {
@@ -224,6 +282,8 @@ export interface AssetFilterParams {
   kind?: string
   source_id?: string
   prefix?: string
+  /** Only files directly in prefix, not in its subfolders. */
+  direct?: boolean
   tag_ids?: string[]
   collection_id?: string
   aspect?: string
@@ -236,6 +296,7 @@ export interface AssetFilterParams {
   untagged?: boolean
   favorite?: boolean
   trashed?: boolean
+  missing?: boolean
   sort?: string
   limit?: number
   offset?: number
@@ -326,6 +387,7 @@ function buildQuery(params: AssetFilterParams): string {
   if (params.kind) q.set('kind', params.kind)
   if (params.source_id) q.set('source_id', params.source_id)
   if (params.prefix) q.set('prefix', params.prefix)
+  if (params.direct) q.set('direct', '1')
   if (params.tag_ids?.length) q.set('tag_ids', params.tag_ids.join(','))
   if (params.collection_id) q.set('collection_id', params.collection_id)
   if (params.aspect) q.set('aspect', params.aspect)
@@ -338,6 +400,7 @@ function buildQuery(params: AssetFilterParams): string {
   if (params.untagged) q.set('untagged', '1')
   if (params.favorite) q.set('favorite', '1')
   if (params.trashed) q.set('trashed', '1')
+  if (params.missing) q.set('missing', '1')
   if (params.sort) q.set('sort', params.sort)
   if (params.limit) q.set('limit', String(params.limit))
   if (params.offset) q.set('offset', String(params.offset))
@@ -346,6 +409,35 @@ function buildQuery(params: AssetFilterParams): string {
 }
 
 const SINGLE_UPLOAD_MAX = 64 * 1024 * 1024
+
+/** One asset a batch operation could not handle. */
+export interface AssetItemFailure {
+  id: string
+  title: string
+  error: string
+}
+
+/**
+ * Address for embedding an asset in a note. Only public buckets have a lasting address of their own;
+ * everything else goes through Dashbord, which never expires but needs access to it. Formats browsers
+ * cannot show (TIFF, HEIC) use the converted preview.
+ */
+export function assetEmbedURL(it: AssetView): string {
+  if (it.kind === 'image' && it.preview_url) return it.preview_url
+  return it.public_url || `/api/assets/items/${encodeURIComponent(it.id)}/stream`
+}
+
+/** Full address for the clipboard. */
+export function assetLink(it: AssetView): string {
+  return it.public_url || new URL(`/api/assets/items/${encodeURIComponent(it.id)}/stream`, window.location.origin).href
+}
+
+/** True if an address only opens for people who can open this Dashbord. */
+export const isPrivateAssetURL = (url: string) => url.startsWith('/') || url.startsWith(`${window.location.origin}/`)
+
+/** Clipboard message that says when the copied address is not public. */
+export const copiedLabel = (label: string, url: string) =>
+  isPrivateAssetURL(url) ? `${label}（仅能访问本 Dashbord 的人可见）` : label
 
 export const assetsApi = {
   capabilities: () => api<AssetCapabilities>('/api/assets/capabilities'),
@@ -360,15 +452,21 @@ export const assetsApi = {
     api<{ ok: boolean }>(`/api/assets/sources/${encodeURIComponent(id)}?purge_index=${purgeIndex ? '1' : '0'}`, { method: 'DELETE' }),
   testSource: (id: string, checkWrite = false) =>
     api<{ ok: boolean; message: string }>(`/api/assets/sources/${encodeURIComponent(id)}/test?check_write=${checkWrite ? '1' : '0'}`, { method: 'POST' }),
-  setLocalBinding: (id: string, body: { local_root_path: string; default_export_dir?: string }) =>
+  setLocalBinding: (id: string, body: { local_root_path: string; default_export_dir?: string; auto_scan_minutes?: number }) =>
     api<AssetSource>(`/api/assets/sources/${encodeURIComponent(id)}/local-binding`, { method: 'PUT', body: JSON.stringify(body) }),
   scanSource: (id: string, prefix = '') =>
-    api<{ added: number; updated: number; skipped: number; missing: number }>(`/api/assets/sources/${encodeURIComponent(id)}/scan`, {
+    api<{ added: number; updated: number; skipped: number; missing: number; ignored: number }>(`/api/assets/sources/${encodeURIComponent(id)}/scan`, {
       method: 'POST',
       body: JSON.stringify({ prefix }),
     }),
-  browseSource: (id: string, prefix = '', recursive = false) =>
-    api<BrowseResult>(`/api/assets/sources/${encodeURIComponent(id)}/browse?prefix=${encodeURIComponent(prefix)}&recursive=${recursive ? '1' : '0'}`),
+  listIgnored: (id: string) => api<AssetIgnoredKey[]>(`/api/assets/sources/${encodeURIComponent(id)}/ignored`),
+  restoreIgnored: (id: string, ids: string[]) =>
+    api<{ restored: number }>(`/api/assets/sources/${encodeURIComponent(id)}/ignored/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  browseSource: (id: string, prefix = '') =>
+    api<BrowseResult>(`/api/assets/sources/${encodeURIComponent(id)}/browse?prefix=${encodeURIComponent(prefix)}`),
 
   listItems: (params: AssetFilterParams) =>
     api<{ items: AssetView[]; total: number }>(`/api/assets/items${buildQuery(params)}`),
@@ -393,7 +491,10 @@ export const assetsApi = {
     license_type?: string
     target_source_id?: string
     target_prefix?: string
-  }) => api<{ affected: number }>('/api/assets/items/batch', { method: 'POST', body: JSON.stringify(body) }),
+    delete_remote?: boolean
+    /** delete: skip anything that is not (or no longer) in the trash / missing. */
+    only?: 'trashed' | 'missing'
+  }) => api<{ affected: number; failed?: AssetItemFailure[]; remote_deleted?: number; kept_files?: number }>('/api/assets/items/batch', { method: 'POST', body: JSON.stringify(body) }),
   playURL: (id: string, opts?: { expires_seconds?: number; download?: boolean }) =>
     api<{ url: string; public_url?: string; expires_in?: number; kind: string }>(`/api/assets/items/${encodeURIComponent(id)}/play-url`, {
       method: 'POST',
@@ -404,7 +505,8 @@ export const assetsApi = {
   waveform: (id: string) =>
     api<{ peaks: number[] }>(`/api/assets/items/${encodeURIComponent(id)}/waveform`),
 
-  // Smart upload: uses single-shot form upload <= 64 MB, and S3 multipart chunking for large videos.
+  // Smart upload: <= 64 MB uses single-shot XHR with real progress; > 64 MB uses chunked multipart
+  // for BOTH S3 and local volumes with per-part retries (up to 3x) and AbortSignal cancellation.
   async uploadFile(
     file: File,
     opts: {
@@ -414,10 +516,14 @@ export const assetsApi = {
       tagIds?: string[]
       collectionId?: string
       licenseType?: string
+      signal?: AbortSignal
       onProgress?: (pct: number) => void
     },
   ): Promise<AssetView> {
-    if (file.size <= SINGLE_UPLOAD_MAX || opts.sourceKind === 'local') {
+    if (opts.signal?.aborted) {
+      throw new DOMException('上传已取消', 'AbortError')
+    }
+    if (file.size <= SINGLE_UPLOAD_MAX) {
       const fd = new FormData()
       fd.append('file', file)
       fd.append('source_id', opts.sourceId)
@@ -425,25 +531,53 @@ export const assetsApi = {
       if (opts.tagIds?.length) fd.append('tag_ids', JSON.stringify(opts.tagIds))
       if (opts.collectionId) fd.append('collection_id', opts.collectionId)
       if (opts.licenseType) fd.append('license_type', opts.licenseType)
-      opts.onProgress?.(20)
-      const res = await fetch('/api/assets/items/upload', { method: 'POST', body: fd, credentials: 'same-origin' })
-      if (!res.ok) {
-        const text = await res.text()
-        let msg = text
-        try {
-          msg = JSON.parse(text).error || text
-        } catch {
-          // ignore
+
+      return await new Promise<AssetView>((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', '/api/assets/items/upload')
+        xhr.withCredentials = true
+        const onAbort = () => xhr.abort()
+        opts.signal?.addEventListener('abort', onAbort, { once: true })
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            opts.onProgress?.(Math.min(98, Math.round((ev.loaded / ev.total) * 98)))
+          }
         }
-        throw new Error(msg || `上传失败 (${res.status})`)
-      }
-      opts.onProgress?.(100)
-      return (await res.json()) as AssetView
+        xhr.onload = () => {
+          opts.signal?.removeEventListener('abort', onAbort)
+          if (xhr.status >= 200 && xhr.status < 300) {
+            opts.onProgress?.(100)
+            try {
+              resolve(JSON.parse(xhr.responseText) as AssetView)
+            } catch {
+              reject(new Error('解析上传响应失败'))
+            }
+          } else {
+            let msg = xhr.responseText
+            try {
+              msg = JSON.parse(xhr.responseText).error || msg
+            } catch {
+              // ignore
+            }
+            reject(new Error(msg || `上传失败 (${xhr.status})`))
+          }
+        }
+        xhr.onerror = () => {
+          opts.signal?.removeEventListener('abort', onAbort)
+          reject(new Error('网络错误，上传失败'))
+        }
+        xhr.onabort = () => {
+          opts.signal?.removeEventListener('abort', onAbort)
+          reject(new DOMException('上传已取消', 'AbortError'))
+        }
+        xhr.send(fd)
+      })
     }
 
-    // S3 Multipart upload
+    // Multipart chunked upload (supported for both S3 and local sources)
     const init = await api<{ upload_id: string; object_key: string; part_size: number }>('/api/assets/uploads/multipart/init', {
       method: 'POST',
+      signal: opts.signal,
       body: JSON.stringify({
         source_id: opts.sourceId,
         filename: file.name,
@@ -456,22 +590,71 @@ export const assetsApi = {
       }),
     })
     const partSize = init.part_size || 8 * 1024 * 1024
-    const totalParts = Math.ceil(file.size / partSize)
+    const totalParts = Math.max(1, Math.ceil(file.size / partSize))
+    let uploadedBytes = 0
+
+    const uploadPartWithRetry = async (partNum: number, slice: Blob): Promise<void> => {
+      const maxAttempts = 3
+      let lastErr: unknown = null
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (opts.signal?.aborted) {
+          throw new DOMException('上传已取消', 'AbortError')
+        }
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const xhr = new XMLHttpRequest()
+            xhr.open('PUT', `/api/assets/uploads/multipart/${encodeURIComponent(init.upload_id)}/part/${partNum}`)
+            xhr.withCredentials = true
+            const onAbort = () => xhr.abort()
+            opts.signal?.addEventListener('abort', onAbort, { once: true })
+            xhr.upload.onprogress = (ev) => {
+              if (ev.lengthComputable && file.size > 0) {
+                const loaded = uploadedBytes + ev.loaded
+                opts.onProgress?.(Math.min(96, Math.round((loaded / file.size) * 96)))
+              }
+            }
+            xhr.onload = () => {
+              opts.signal?.removeEventListener('abort', onAbort)
+              if (xhr.status >= 200 && xhr.status < 300) {
+                resolve()
+              } else {
+                reject(new Error(`分片 ${partNum}/${totalParts} 上传失败 (${xhr.status})`))
+              }
+            }
+            xhr.onerror = () => {
+              opts.signal?.removeEventListener('abort', onAbort)
+              reject(new Error(`分片 ${partNum}/${totalParts} 网络错误`))
+            }
+            xhr.onabort = () => {
+              opts.signal?.removeEventListener('abort', onAbort)
+              reject(new DOMException('上传已取消', 'AbortError'))
+            }
+            xhr.send(slice)
+          })
+          return
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err
+          lastErr = err
+          if (attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 600 * attempt))
+          }
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error(`分片 ${partNum}/${totalParts} 上传失败`)
+    }
+
     try {
       for (let i = 0; i < totalParts; i++) {
-        const slice = file.slice(i * partSize, Math.min(file.size, (i + 1) * partSize))
-        const r = await fetch(`/api/assets/uploads/multipart/${encodeURIComponent(init.upload_id)}/part/${i + 1}`, {
-          method: 'PUT',
-          body: slice,
-          credentials: 'same-origin',
-        })
-        if (!r.ok) {
-          throw new Error(`分片 ${i + 1}/${totalParts} 上传失败 (${r.status})`)
-        }
-        opts.onProgress?.(Math.round(((i + 1) / totalParts) * 95))
+        const start = i * partSize
+        const end = Math.min(file.size, start + partSize)
+        const slice = file.slice(start, end)
+        await uploadPartWithRetry(i + 1, slice)
+        uploadedBytes += end - start
+        opts.onProgress?.(Math.min(97, Math.round((uploadedBytes / Math.max(1, file.size)) * 97)))
       }
       const done = await api<AssetView>(`/api/assets/uploads/multipart/${encodeURIComponent(init.upload_id)}/complete`, {
         method: 'POST',
+        signal: opts.signal,
       })
       opts.onProgress?.(100)
       return done
@@ -484,13 +667,16 @@ export const assetsApi = {
   listTagGroups: () => api<AssetTagGroup[]>('/api/assets/tag-groups'),
   createTagGroup: (body: { name: string; color?: string; sort_order?: number }) =>
     api<AssetTagGroup>('/api/assets/tag-groups', { method: 'POST', body: JSON.stringify(body) }),
+  updateTagGroup: (id: string, body: { name?: string; color?: string; sort_order?: number }) =>
+    api<AssetTagGroup>(`/api/assets/tag-groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteTagGroup: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/tag-groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listTags: () => api<AssetTag[]>('/api/assets/tags'),
   createTag: (body: { name: string; group_id?: string; color?: string }) =>
     api<AssetTag>('/api/assets/tags', { method: 'POST', body: JSON.stringify(body) }),
-  updateTag: (id: string, body: { name: string; group_id?: string; color?: string; sort_order?: number }) =>
+  /** A new name gives the tag a new id; an existing name merges the two. */
+  updateTag: (id: string, body: { name?: string; group_id?: string; color?: string; sort_order?: number }) =>
     api<AssetTag>(`/api/assets/tags/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteTag: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/tags/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -503,6 +689,15 @@ export const assetsApi = {
     api<AssetCollection>(`/api/assets/collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteCollection: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** before: the collection to put it in front of; empty for the end. */
+  moveCollection: (id: string, before: string) =>
+    api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}/move`, { method: 'POST', body: JSON.stringify({ before }) }),
+  /** before: an asset id, 'first', or empty for the end. */
+  moveCollectionItems: (id: string, assetIds: string[], before: string) =>
+    api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}/items/move`, {
+      method: 'POST',
+      body: JSON.stringify({ asset_ids: assetIds, before }),
+    }),
   addCollectionItems: (id: string, assetIds: string[]) =>
     api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}/items`, {
       method: 'POST',
@@ -553,6 +748,8 @@ export const assetsApi = {
   listSavedFilters: () => api<AssetSavedFilter[]>('/api/assets/saved-filters'),
   createSavedFilter: (body: { name: string; query: Record<string, unknown> }) =>
     api<AssetSavedFilter>('/api/assets/saved-filters', { method: 'POST', body: JSON.stringify(body) }),
+  updateSavedFilter: (id: string, body: { name?: string; query?: Record<string, unknown> }) =>
+    api<AssetSavedFilter>(`/api/assets/saved-filters/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteSavedFilter: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/saved-filters/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -578,7 +775,7 @@ export const assetsApi = {
   storageAnalytics: () => api<AssetStorageAnalytics>('/api/assets/analytics/storage'),
   duplicateGroups: () => api<{ groups: AssetDuplicateGroup[]; total_groups: number; reclaimable_bytes: number }>('/api/assets/analytics/duplicates'),
   mergeDuplicates: (body: { keep_id: string; remove_ids: string[]; delete_remote?: boolean }) =>
-    api<{ item: AssetView; merged: number; remote_deleted: number }>('/api/assets/analytics/duplicates/merge', {
+    api<{ item: AssetView; merged: number; remote_deleted: number; failed: AssetItemFailure[] }>('/api/assets/analytics/duplicates/merge', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -587,4 +784,30 @@ export const assetsApi = {
       method: 'POST',
       body: JSON.stringify(body || {}),
     }),
+
+  // Phase 3B: Background jobs
+  listJobs: () => api<AssetJob[]>('/api/assets/jobs'),
+  getJob: (jobId: string) => api<AssetJob>(`/api/assets/jobs/${encodeURIComponent(jobId)}`),
+  cancelJob: (jobId: string) => api<AssetJob>(`/api/assets/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }),
+  startScanJob: (sourceId: string, prefix = '') =>
+    api<AssetJob>('/api/assets/jobs/scan', { method: 'POST', body: JSON.stringify({ source_id: sourceId, prefix }) }),
+  startAITagJob: (ids: string[], apply = true) =>
+    api<AssetJob>('/api/assets/jobs/ai-tag', { method: 'POST', body: JSON.stringify({ ids, apply }) }),
+  startProbeJob: (body: { ids?: string[]; source_id?: string }) =>
+    api<AssetJob>('/api/assets/jobs/probe', { method: 'POST', body: JSON.stringify(body) }),
+  startBackfillSHA256Job: (body?: { source_id?: string; limit?: number }) =>
+    api<AssetJob>('/api/assets/jobs/backfill-sha256', { method: 'POST', body: JSON.stringify(body || {}) }),
+
+  // Phase 4A: Usages reverse lookup
+  itemUsages: (id: string) => api<AssetUsages>(`/api/assets/items/${encodeURIComponent(id)}/usages`),
+
+  // Phase 4B: Perceptual similar image search
+  findSimilarItem: (id: string, threshold = 8, limit = 24) =>
+    api<{ asset_id: string; threshold: number; matches: SimilarImageMatch[] }>(
+      `/api/assets/items/${encodeURIComponent(id)}/similar?threshold=${threshold}&limit=${limit}`,
+    ),
+  analyticsSimilar: (threshold = 8, limit = 50) =>
+    api<SimilarAnalytics>(`/api/assets/analytics/similar?threshold=${threshold}&limit=${limit}`),
+  backfillSimilarHashes: () =>
+    api<{ computed: number; failed: number; total: number }>('/api/assets/analytics/similar/backfill', { method: 'POST' }),
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	wbai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/events"
@@ -66,8 +67,8 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{
-		Provider: store.AIProviderOpenAI,
+	if _, err := devA.st.SaveAISettings(wbai.Settings{
+		Provider: wbai.ProviderOpenAI,
 		BaseURL:  "https://api.deepseek.com/v1",
 		Model:    "deepseek-chat",
 		Effort:   "high",
@@ -219,8 +220,8 @@ func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testi
 	ctx := context.Background()
 
 	// A only configures AI and notes typography (NOT cloudflare or notes_image_store).
-	if _, err := devA.st.SaveAISettings(store.AISettings{
-		Provider: store.AIProviderAnthropic,
+	if _, err := devA.st.SaveAISettings(wbai.Settings{
+		Provider: wbai.ProviderAnthropic,
 		Model:    "claude-sonnet-5-5",
 		Effort:   "medium",
 	}, false); err != nil {

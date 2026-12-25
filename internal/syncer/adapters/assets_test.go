@@ -2,8 +2,15 @@ package adapters_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/store"
@@ -17,6 +24,16 @@ func newAssetsPair(t *testing.T, syncCreds bool) (*testDevice, *testDevice, *syn
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	for _, d := range []*testDevice{devA, devB} {
+		if err := d.st.SyncLegacyModuleSchemaBaseline(); err != nil {
+			t.Fatal(err)
+		}
+		wb, err := d.st.WorkbenchStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wb.MigrateModule("assets", modassets.Migrations()); err != nil {
+			t.Fatal(err)
+		}
 		cfg, _ := d.st.GetSyncSettings()
 		cfg.SyncCredentials = syncCreds
 		if _, err := d.st.SaveSyncSettings(cfg); err != nil {
@@ -294,7 +311,7 @@ func TestAssetsDuplicateMergeSyncsCleanlyWithZeroByteResync(t *testing.T) {
 	}
 
 	// Device A merges a2 into a1 (soft-trash)
-	if _, _, err := devA.st.AssetsStore().MergeDuplicateAssets(a1.ID, []string{a2.ID}, false); err != nil {
+	if _, _, err := devA.st.AssetsStore().MergeDuplicateAssets(a1.ID, []string{a2.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -333,4 +350,275 @@ func TestAssetsDuplicateMergeSyncsCleanlyWithZeroByteResync(t *testing.T) {
 	if be.UploadedBytes != 0 {
 		t.Fatalf("expected 0 bytes on second sync after duplicate merge, got %d", be.UploadedBytes)
 	}
+}
+
+// scanAssetsOn scans a source through the module of one device.
+func scanAssetsOn(t *testing.T, d *testDevice, sourceID string) {
+	t.Helper()
+	r := chi.NewRouter()
+	modassets.NewWithStore(d.st.AssetsStore(), t.TempDir()).Mount(r)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/assets/sources/"+sourceID+"/scan", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scan: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Two machines hold the same local volume with different mtimes: scanning on either must not touch the
+// synced rows of the other.
+func TestAssetsLocalVolumeScansDoNotPingPong(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, err := devA.st.AssetsStore().CreateAssetSource(modassets.AssetSource{Name: "剪辑盘", Kind: modassets.AssetSourceLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB)
+	for i, d := range []*testDevice{devA, devB} {
+		root := t.TempDir()
+		p := filepath.Join(root, "clip.bin")
+		if err := os.WriteFile(p, []byte("same bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mtime := time.Date(2026, 1, 1+i, 0, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.st.AssetsStore().SaveAssetLocalBinding(modassets.AssetLocalBinding{SourceID: src.ID, LocalRootPath: root}); err != nil {
+			t.Fatal(err)
+		}
+		scanAssetsOn(t, d, src.ID) // both offline
+	}
+	runSyncs(t, devA, devB, devA)
+	if cs, err := devA.st.ListSyncConflicts(false); err != nil || len(cs) != 0 {
+		t.Fatalf("identical files must not conflict: %+v err=%v", cs, err)
+	}
+	for range 2 {
+		scanAssetsOn(t, devA, src.ID)
+		scanAssetsOn(t, devB, src.ID)
+		assertZeroAssetsResync(t, devA, devB, devA)
+	}
+}
+
+func TestAssetsIgnoreListSync(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, err := devA.st.AssetsStore().CreateAssetSource(modassets.AssetSource{Name: "剪辑盘", Kind: modassets.AssetSourceLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, key := range []string{"both.bin", "a.bin", "gone.bin"} {
+		a, _, err := devA.st.AssetsStore().UpsertAsset(modassets.Asset{SourceID: src.ID, ObjectKey: key, SizeBytes: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[key] = a.ID
+	}
+	runSyncs(t, devA, devB)
+	ignored := func(d *testDevice) map[string]bool {
+		t.Helper()
+		list, err := d.st.AssetsStore().ListAssetIgnoredKeys(src.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]bool{}
+		for _, k := range list {
+			m[k.ObjectKey] = true
+		}
+		return m
+	}
+
+	// Offline on both: the same file, plus one only on A.
+	for d, keys := range map[*testDevice][]string{devA: {"both.bin", "a.bin"}, devB: {"both.bin"}} {
+		for _, key := range keys {
+			if err := d.st.AssetsStore().HardDeleteAsset(ids[key], true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runSyncs(t, devA, devB, devA)
+	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
+		if got := ignored(d); len(got) != 2 || !got["both.bin"] || !got["a.bin"] {
+			t.Fatalf("ignore list on %s: %v", name, got)
+		}
+		if _, total, _ := d.st.AssetsStore().ListAssets(modassets.AssetQuery{}); total != 1 {
+			t.Fatalf("assets on %s: %d", name, total)
+		}
+	}
+	if cs, err := devA.st.ListSyncConflicts(false); err != nil || len(cs) != 0 {
+		t.Fatalf("same decision on both devices must not conflict: %+v err=%v", cs, err)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	// Snapshot round trip keeps the list.
+	ad := newAssetsAdapter(devB.st)
+	recs, err := ad.ExportAll(context.Background(), syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ad.RestoreSnapshot(context.Background(), recs, syncer.ApplyOpts{}); err != nil || res.Restored != len(recs) {
+		t.Fatalf("restore: %+v err=%v", res, err)
+	}
+	if got := ignored(devB); len(got) != 2 {
+		t.Fatalf("ignore list after restore: %v", got)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	// Restoring on B reaches A; deleting the source clears the rest everywhere.
+	if n, err := devB.st.AssetsStore().UnignoreAssetKeys(src.ID, []string{ids["a.bin"]}); err != nil || n != 1 {
+		t.Fatalf("unignore: %d %v", n, err)
+	}
+	runSyncs(t, devB, devA)
+	if got := ignored(devA); len(got) != 1 || !got["both.bin"] {
+		t.Fatalf("ignore list on A after restore on B: %v", got)
+	}
+	if err := devA.st.AssetsStore().DeleteAssetSource(src.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB)
+	if got := ignored(devB); len(got) != 0 {
+		t.Fatalf("ignore list must go with its source: %v", got)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+}
+
+func TestAssetsTagRenameAndSourcePurgeSync(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, err := devA.st.AssetsStore().CreateAssetSource(modassets.AssetSource{Name: "剪辑盘", Kind: modassets.AssetSourceLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := devA.st.AssetsStore().CreateAssetSource(modassets.AssetSource{Name: "别的盘", Kind: modassets.AssetSourceLocal})
+	grp, _ := devA.st.AssetsStore().CreateAssetTagGroup("情绪", "#111111", 0)
+	tag, _ := devA.st.AssetsStore().CreateAssetTag("燃", grp.ID, "#ef4444", 0)
+	a, _, _ := devA.st.AssetsStore().UpsertAsset(modassets.Asset{SourceID: src.ID, ObjectKey: "a.mp4", SizeBytes: 1}, []string{tag.ID})
+	keep, _, _ := devA.st.AssetsStore().UpsertAsset(modassets.Asset{SourceID: other.ID, ObjectKey: "k.mp4", SizeBytes: 1}, nil)
+	coll, _ := devA.st.AssetsStore().CreateAssetCollection(modassets.AssetCollection{Name: "集"})
+	_ = devA.st.AssetsStore().AddAssetsToCollection(coll.ID, []string{a.ID, keep.ID})
+	mk, _ := devA.st.AssetsStore().CreateAssetMarker(modassets.AssetMarker{AssetID: a.ID, StartMs: 1, Label: "点"})
+	runSyncs(t, devA, devB)
+
+	// A renames the tag and its group while B, offline, edits the same asset.
+	if _, err := devA.st.AssetsStore().UpdateAssetTagGroup(grp.ID, "氛围", "#111111", 0); err != nil {
+		t.Fatal(err)
+	}
+	hot, err := devA.st.AssetsStore().UpdateAssetTag(tag.ID, "热血", modassets.AssetTagGroupID("氛围"), "#ef4444", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "B 的备注"
+	if _, err := devB.st.AssetsStore().UpdateAsset(a.ID, modassets.AssetPatch{Note: &note}); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB, devA, devB)
+	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
+		got, err := d.st.AssetsStore().GetAsset(a.ID)
+		if err != nil || got.Note != note || len(got.TagIDs) != 1 || got.TagIDs[0] != hot.ID {
+			t.Fatalf("asset on %s: %+v %v", name, got, err)
+		}
+		tags, _ := d.st.AssetsStore().ListAssetTags()
+		if len(tags) != 1 || tags[0].Name != "热血" || tags[0].GroupID != modassets.AssetTagGroupID("氛围") {
+			t.Fatalf("tags on %s: %+v", name, tags)
+		}
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	// Deleting a source with its index also removes its markers and collection entries on B.
+	if err := devA.st.AssetsStore().DeleteAssetSource(src.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB)
+	if _, err := devB.st.AssetsStore().GetAsset(a.ID); err == nil {
+		t.Fatal("asset must be gone on B")
+	}
+	if list, _ := devB.st.AssetsStore().ListAssetMarkers(a.ID); len(list) != 0 {
+		t.Fatalf("marker %s left on B: %+v", mk.ID, list)
+	}
+	if items, _ := devB.st.AssetsStore().ListAssetCollectionItems(coll.ID); len(items) != 1 || items[0].AssetID != keep.ID {
+		t.Fatalf("collection on B: %+v", items)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+}
+
+func TestAssetsCollectionOrderAndSavedFilterEditSync(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, _ := devA.st.AssetsStore().CreateAssetSource(modassets.AssetSource{Name: "盘", Kind: modassets.AssetSourceLocal})
+	var ids []string
+	for _, k := range []string{"0.mp4", "1.mp4", "2.mp4", "3.mp4"} {
+		a, _, err := devA.st.AssetsStore().UpsertAsset(modassets.Asset{SourceID: src.ID, ObjectKey: k, SizeBytes: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	coll, _ := devA.st.AssetsStore().CreateAssetCollection(modassets.AssetCollection{Name: "集"})
+	other, _ := devA.st.AssetsStore().CreateAssetCollection(modassets.AssetCollection{Name: "另一个"})
+	_ = devA.st.AssetsStore().AddAssetsToCollection(coll.ID, ids[:3])
+	filter, _ := devA.st.AssetsStore().CreateAssetSavedFilter(modassets.AssetSavedFilter{Name: "旧名", Query: map[string]any{"q": "海"}})
+	runSyncs(t, devA, devB)
+
+	// Offline: A reorders, B adds a member and archives nothing else; both edits survive.
+	if err := devA.st.AssetsStore().MoveCollectionItems(coll.ID, []string{ids[2]}, modassets.OrderFirst); err != nil {
+		t.Fatal(err)
+	}
+	if err := devA.st.AssetsStore().MoveAssetCollection(other.ID, coll.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := devB.st.AssetsStore().AddAssetsToCollection(coll.ID, ids[3:]); err != nil {
+		t.Fatal(err)
+	}
+	name := "新名"
+	if _, err := devB.st.AssetsStore().UpdateAssetSavedFilter(filter.ID, modassets.AssetSavedFilterPatch{Name: &name, Query: map[string]any{"q": "海边"}}); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB, devA, devB)
+
+	orders := map[string]string{}
+	for dev, d := range map[string]*testDevice{"A": devA, "B": devB} {
+		items, _ := d.st.AssetsStore().ListAssetCollectionItems(coll.ID)
+		for _, it := range items {
+			orders[dev] += it.AssetID + " "
+		}
+		if len(items) != 4 {
+			t.Fatalf("members on %s: %+v", dev, items)
+		}
+		filters, _ := d.st.AssetsStore().ListAssetSavedFilters()
+		if len(filters) != 1 || filters[0].Name != "新名" || filters[0].Query["q"] != "海边" {
+			t.Fatalf("filters on %s: %+v", dev, filters)
+		}
+	}
+	if orders["A"] != orders["B"] {
+		t.Fatalf("orders differ:\nA %s\nB %s", orders["A"], orders["B"])
+	}
+
+	// With nothing concurrent the exact order and flags arrive.
+	if err := devB.st.AssetsStore().MoveCollectionItems(coll.ID, []string{ids[3], ids[0]}, modassets.OrderFirst); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := devB.st.AssetsStore().GetAssetCollection(coll.ID)
+	c.CoverAssetID, c.Pinned, c.Archived = ids[0], true, true
+	if _, err := devB.st.AssetsStore().UpdateAssetCollection(coll.ID, c); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devB, devA)
+	items, _ := devA.st.AssetsStore().ListAssetCollectionItems(coll.ID)
+	if items[0].AssetID != ids[3] || items[1].AssetID != ids[0] {
+		t.Fatalf("order on A: %+v", items)
+	}
+	if got, _ := devA.st.AssetsStore().GetAssetCollection(coll.ID); got.CoverAssetID != ids[0] || !got.Pinned || !got.Archived {
+		t.Fatalf("collection on A: %+v", got)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	ad := newAssetsAdapter(devA.st)
+	recs, err := ad.ExportAll(context.Background(), syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ad.RestoreSnapshot(context.Background(), recs, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := devA.st.AssetsStore().ListAssetCollectionItems(coll.ID); len(after) != 4 || after[0].AssetID != ids[3] || after[1].AssetID != ids[0] {
+		t.Fatalf("order after restore: %+v", after)
+	}
+	assertZeroAssetsResync(t, devA, devB)
 }

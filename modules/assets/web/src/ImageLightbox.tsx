@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { formatBytes } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
-import { assetsApi, type AssetView } from './api'
+import { assetLink, assetsApi, copiedLabel, type AssetView } from './api'
 
 interface Props {
   items: AssetView[]
@@ -241,7 +241,7 @@ export function ImageLightbox({
   const canPrev = curIdx > 0
   const canNext = curIdx >= 0 && curIdx < imageItems.length - 1
   const displayStars = hoverStar !== null ? hoverStar : localRating
-  const copyLink = item.public_url || (item.preview_url ? '' : resolvedUrl)
+  const copyLink = assetLink(item)
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault()
@@ -354,19 +354,17 @@ export function ImageLightbox({
 
           <div className="mx-1 h-4 w-px bg-white/15" />
 
-          {copyLink && (
-            <button
-              type="button"
-              className="rounded-lg p-1.5 text-white/80 transition hover:bg-white/15 hover:text-white"
-              title="复制链接"
-              onClick={async () => {
-                const ok = await copyText(copyLink)
-                onNotify(ok ? '已复制图片链接' : COPY_FAILED, !ok)
-              }}
-            >
-              <Copy className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            className="rounded-lg p-1.5 text-white/80 transition hover:bg-white/15 hover:text-white"
+            title="复制链接"
+            onClick={async () => {
+              const ok = await copyText(copyLink)
+              onNotify(ok ? copiedLabel('已复制图片链接', copyLink) : COPY_FAILED, !ok)
+            }}
+          >
+            <Copy className="h-4 w-4" />
+          </button>
           <button
             type="button"
             className="rounded-lg p-1.5 text-white/80 transition hover:bg-white/15 hover:text-white"

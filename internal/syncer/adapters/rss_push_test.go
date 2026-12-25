@@ -52,7 +52,7 @@ func TestRSSSync_PushFeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := devA.st.CreateAPIToken("job", []string{"inbound:ai-daily"}); err != nil {
+	if _, _, err := devA.st.Tokens().Create("job", []string{"inbound:ai-daily"}); err != nil {
 		t.Fatal(err)
 	}
 	r1 := pushOne(t, devA.st, feedA.ID, "2026-12-14", "要闻 12-14", "<p>第一版</p>")
@@ -70,7 +70,7 @@ func TestRSSSync_PushFeeds(t *testing.T) {
 	if fullB.Content != "<p>第一版</p>" || fullB.Title != "要闻 12-14" {
 		t.Fatalf("pushed body missing on B: %+v", fullB)
 	}
-	if toks, _ := devB.st.ListAPITokens(); len(toks) != 0 {
+	if toks, _ := devB.st.Tokens().List(); len(toks) != 0 {
 		t.Fatalf("API tokens leaked to B: %+v", toks)
 	}
 	zeroSync(t, devA, "A")

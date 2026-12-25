@@ -7,16 +7,15 @@
 package assets
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -24,6 +23,9 @@ import (
 	"sync"
 	"time"
 
+	collectcontract "dashbord/modules/collect/contract"
+	notescontract "dashbord/modules/notes/contract"
+	projectscontract "dashbord/modules/projects/contract"
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
@@ -33,8 +35,6 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	"github.com/go-chi/chi/v5"
-
-	collectcontract "dashbord/modules/collect/contract"
 )
 
 // AssetView wraps Asset with computed URLs for frontend rendering and copy buttons.
@@ -68,6 +68,14 @@ type Module struct {
 
 	mpMu       sync.Mutex
 	mpSessions map[string]*multipartSession
+
+	mediaSemOnce  sync.Once
+	mediaSem      chan struct{}
+	probeFlight   inflightGroup[Asset]
+	previewFlight inflightGroup[[]byte]
+
+	jobsOnce sync.Once
+	jobs     *jobManager
 
 	stopMu sync.Mutex
 	stop   chan struct{}
@@ -115,6 +123,10 @@ func (m *Module) Manifest() module.Manifest {
 		Consumes: []module.ConsumedCapability{
 			{ID: collectcontract.GetItemV1.ID, Optional: true},
 			{ID: collectcontract.LocalFileV1.ID, Optional: true},
+			{ID: notescontract.ScanContentV1.ID, Optional: true},
+			{ID: notescontract.MetaV1.ID, Optional: true},
+			{ID: notescontract.ListV1.ID, Optional: true},
+			{ID: projectscontract.LocalRefsV1.ID, Optional: true},
 		},
 	}
 }
@@ -125,9 +137,30 @@ func (m *Module) Start() {
 		m.stopMu.Unlock()
 		return
 	}
-	m.stop = make(chan struct{})
+	ch := make(chan struct{})
+	m.stop = ch
 	m.stopMu.Unlock()
 	_ = m.st.EnsureDefaultAssetTagGroups()
+	go m.backgroundLoop(ch)
+}
+
+func (m *Module) backgroundLoop(stop <-chan struct{}) {
+	// Clean orphaned upload staging dirs left from a previous run.
+	m.cleanupExpiredMultipartSessions(time.Now())
+	cleanupTicker := time.NewTicker(30 * time.Minute)
+	autoScanTicker := time.NewTicker(time.Minute)
+	defer cleanupTicker.Stop()
+	defer autoScanTicker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-cleanupTicker.C:
+			m.cleanupExpiredMultipartSessions(now)
+		case now := <-autoScanTicker.C:
+			m.runDueAutoScans(now)
+		}
+	}
 }
 
 func (m *Module) Stop() {
@@ -138,6 +171,7 @@ func (m *Module) Stop() {
 	if ch != nil {
 		close(ch)
 	}
+	m.cancelAllJobs()
 }
 
 func (m *Module) Close() error {
@@ -199,6 +233,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Put("/sources/{id}/local-binding", m.handleLocalBinding)
 		r.Post("/sources/{id}/scan", m.handleScanSource)
 		r.Get("/sources/{id}/browse", m.handleBrowseSource)
+		r.Get("/sources/{id}/ignored", m.handleListIgnored)
+		r.Post("/sources/{id}/ignored/restore", m.handleRestoreIgnored)
 
 		// Items
 		r.Get("/items", m.handleListItems)
@@ -218,6 +254,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/items/{id}/probe", m.handleProbeItem)
 		r.Patch("/items/{id}/probe-client", m.handleProbeClient)
 		r.Post("/items/{id}/ai-tag", m.handleAITagItem)
+		r.Get("/items/{id}/usages", m.handleItemUsages)
+		r.Get("/items/{id}/similar", m.handleFindSimilarItem)
 
 		// Multipart upload
 		r.Post("/uploads/multipart/init", m.handleMultipartInit)
@@ -241,7 +279,9 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/collections", m.handleCreateCollection)
 		r.Patch("/collections/{id}", m.handleUpdateCollection)
 		r.Delete("/collections/{id}", m.handleDeleteCollection)
+		r.Post("/collections/{id}/move", m.handleMoveCollection)
 		r.Post("/collections/{id}/items", m.handleCollectionAddItems)
+		r.Post("/collections/{id}/items/move", m.handleMoveCollectionItems)
 		r.Delete("/collections/{id}/items", m.handleCollectionRemoveItems)
 		r.Get("/collections/{id}/credits", m.handleCollectionCredits)
 		r.Get("/collections/{id}/manifest", m.handleCollectionManifest)
@@ -256,16 +296,28 @@ func (m *Module) Mount(r chi.Router) {
 		// Saved filters
 		r.Get("/saved-filters", m.handleListSavedFilters)
 		r.Post("/saved-filters", m.handleCreateSavedFilter)
+		r.Patch("/saved-filters/{id}", m.handleUpdateSavedFilter)
 		r.Delete("/saved-filters/{id}", m.handleDeleteSavedFilter)
 
 		// Cross-module integrations
 		r.Post("/from-collect/{collectItemId}", m.handleImportFromCollect)
 
-		// Storage analytics & SHA-256 deduplication
+		// Storage analytics, SHA-256 deduplication & perceptual similarity
 		r.Get("/analytics/storage", m.handleAnalyticsStorage)
 		r.Get("/analytics/duplicates", m.handleAnalyticsDuplicates)
 		r.Post("/analytics/duplicates/merge", m.handleMergeDuplicates)
 		r.Post("/analytics/backfill-sha256", m.handleBackfillSHA256)
+		r.Get("/analytics/similar", m.handleAnalyticsSimilar)
+		r.Post("/analytics/similar/backfill", m.handleBackfillSimilarHashes)
+
+		// Background jobs
+		r.Get("/jobs", m.handleListJobs)
+		r.Get("/jobs/{jobId}", m.handleGetJob)
+		r.Post("/jobs/{jobId}/cancel", m.handleCancelJob)
+		r.Post("/jobs/scan", m.handleStartScanJob)
+		r.Post("/jobs/ai-tag", m.handleStartAITagJob)
+		r.Post("/jobs/probe", m.handleStartProbeJob)
+		r.Post("/jobs/backfill-sha256", m.handleStartBackfillSHA256Job)
 
 		// Cache maintenance
 		r.Delete("/cache", m.handleClearCache)
@@ -361,6 +413,12 @@ func applyCDNPreset(baseURL, objectKey string, p AssetCDNPreset) string {
 	return baseURL + "?" + suf
 }
 
+// publiclyReadable reports whether object URLs of a source open without a signature, as far as its settings
+// tell. Other addresses would only work for the owner, so none are handed out.
+func publiclyReadable(src AssetSource) bool {
+	return src.PublicACL || strings.TrimSpace(src.PublicBase) != ""
+}
+
 func (m *Module) decorateAsset(a Asset, src AssetSource) AssetView {
 	v := AssetView{
 		Asset:      a,
@@ -375,28 +433,36 @@ func (m *Module) decorateAsset(a Asset, src AssetSource) AssetView {
 			Endpoint: src.Endpoint, Region: src.Region, Bucket: src.Bucket,
 			AccessKey: "x", SecretKey: "x", PathStyle: src.PathStyle, PublicBase: src.PublicBase,
 		}); err == nil {
-			v.PublicURL = cli.PublicURL(a.ObjectKey)
+			public := publiclyReadable(src)
+			objectURL := cli.PublicURL(a.ObjectKey)
+			if public {
+				v.PublicURL = objectURL
+			}
 			for _, p := range src.CDNPresets {
 				if p.KindFilter != "" && p.KindFilter != a.Kind {
 					continue
 				}
-				u := applyCDNPreset(v.PublicURL, a.ObjectKey, p)
+				if !public && !strings.Contains(p.Suffix, "{key}") { // a {key} template has an address of its own
+					continue
+				}
+				u := applyCDNPreset(objectURL, a.ObjectKey, p)
 				v.PresetURLs[p.ID] = u
-				if p.IsThumb && a.Kind == AssetKindImage && !transcodePreview && v.ThumbURL == "" && (src.PublicACL || src.PublicBase != "") {
+				if p.IsThumb && a.Kind == AssetKindImage && !transcodePreview && v.ThumbURL == "" && public {
 					v.ThumbURL = u
 				}
 			}
 		}
 	}
+	vTag := mediaCacheVersionTag(a)
 	if transcodePreview {
-		v.ThumbURL = fmt.Sprintf("/api/assets/items/%s/thumb", a.ID)
-		v.PreviewURL = fmt.Sprintf("/api/assets/items/%s/preview", a.ID)
+		v.ThumbURL = fmt.Sprintf("/api/assets/items/%s/thumb?v=%s", a.ID, vTag)
+		v.PreviewURL = fmt.Sprintf("/api/assets/items/%s/preview?v=%s", a.ID, vTag)
 	}
 	if v.ThumbURL == "" && (a.HasThumb || a.Kind == AssetKindImage) {
-		v.ThumbURL = fmt.Sprintf("/api/assets/items/%s/thumb", a.ID)
+		v.ThumbURL = fmt.Sprintf("/api/assets/items/%s/thumb?v=%s", a.ID, vTag)
 	}
 	if a.HasSprite {
-		v.SpriteURL = fmt.Sprintf("/api/assets/items/%s/sprite", a.ID)
+		v.SpriteURL = fmt.Sprintf("/api/assets/items/%s/sprite?v=%s", a.ID, vTag)
 	}
 	return v
 }
@@ -468,11 +534,44 @@ func (m *Module) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var in AssetSource
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	var raw map[string]json.RawMessage
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	var in AssetSource
+	if err := json.Unmarshal(bodyBytes, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	_ = json.Unmarshal(bodyBytes, &raw)
+	_, hasAutoScan := raw["auto_scan_minutes"]
+	// The path, export folder, and auto-scan interval live in a machine-local row (NEVER synced).
+	binding, err := m.st.GetAssetLocalBinding(id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	autoMins := binding.AutoScanMinutes
+	if hasAutoScan {
+		autoMins = in.AutoScanMinutes
+		if autoMins < 0 {
+			autoMins = 0
+		}
+	}
+	next := AssetLocalBinding{
+		SourceID:         id,
+		LocalRootPath:    cmp.Or(strings.TrimSpace(in.LocalRootPath), binding.LocalRootPath),
+		DefaultExportDir: cmp.Or(strings.TrimSpace(in.DefaultExportDir), binding.DefaultExportDir),
+		AutoScanMinutes:  autoMins,
+	}
+	rebindPath := next.LocalRootPath != binding.LocalRootPath || next.DefaultExportDir != binding.DefaultExportDir
+	if rebindPath && !m.localAllowed() {
+		httpx.WriteErr(w, http.StatusForbidden, errors.New("当前服务端运行模式不支持本机目录绑定"))
+		return
+	}
+	rebind := rebindPath || (hasAutoScan && next.AutoScanMinutes != binding.AutoScanMinutes)
 	out, err := m.st.UpdateAssetSource(id, in)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -482,13 +581,15 @@ func (m *Module) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if in.LocalRootPath != "" || in.DefaultExportDir != "" {
-		_ = m.st.SaveAssetLocalBinding(AssetLocalBinding{
-			SourceID:         id,
-			LocalRootPath:    in.LocalRootPath,
-			DefaultExportDir: in.DefaultExportDir,
-		})
-		out, _ = m.st.GetAssetSource(id, false)
+	if rebind {
+		if err := m.st.SaveAssetLocalBinding(next); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if out, err = m.st.GetAssetSource(id, false); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	m.changed("更新存储源「" + out.Name + "」")
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -497,6 +598,10 @@ func (m *Module) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	purge := r.URL.Query().Get("purge_index") == "true" || r.URL.Query().Get("purge_index") == "1"
+	var purged map[string]AssetScanEntry
+	if purge {
+		purged, _ = m.st.ListAssetScanIndex(id) // only to clean up cached previews afterwards
+	}
 	if err := m.st.DeleteAssetSource(id, purge); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("存储源不存在"))
@@ -504,6 +609,9 @@ func (m *Module) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	for _, e := range purged {
+		m.dropMediaCacheFiles(e.ID)
 	}
 	m.changed("删除存储源")
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -560,6 +668,7 @@ func (m *Module) handleLocalBinding(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LocalRootPath    string `json:"local_root_path"`
 		DefaultExportDir string `json:"default_export_dir"`
+		AutoScanMinutes  *int   `json:"auto_scan_minutes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -572,10 +681,19 @@ func (m *Module) handleLocalBinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	existing, _ := m.st.GetAssetLocalBinding(id)
+	autoMins := existing.AutoScanMinutes
+	if req.AutoScanMinutes != nil {
+		autoMins = *req.AutoScanMinutes
+		if autoMins < 0 {
+			autoMins = 0
+		}
+	}
 	if err := m.st.SaveAssetLocalBinding(AssetLocalBinding{
 		SourceID:         id,
 		LocalRootPath:    req.LocalRootPath,
 		DefaultExportDir: req.DefaultExportDir,
+		AutoScanMinutes:  autoMins,
 	}); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -588,188 +706,8 @@ func (m *Module) handleLocalBinding(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, src)
 }
 
-// handleScanSource performs an incremental scan of an OSS bucket (respecting allowed_prefixes) or a bound local directory.
-func (m *Module) handleScanSource(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	src, err := m.st.GetAssetSource(id, true)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusNotFound, errors.New("存储源不存在"))
-		return
-	}
-	var req struct {
-		Prefix string `json:"prefix"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	existing, err := m.st.ListAssetKeysBySource(src.ID)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	seenKeys := map[string]bool{}
-	var added, updated, skipped, missing int
-
-	if src.Kind == AssetSourceS3 {
-		cli, err := s3ClientFromSource(src)
-		if err != nil {
-			httpx.WriteErr(w, http.StatusBadRequest, err)
-			return
-		}
-		prefixes := src.AllowedPrefixes
-		if p := strings.TrimLeft(strings.TrimSpace(req.Prefix), "/"); p != "" {
-			if !src.AllowsKey(p) {
-				httpx.WriteErr(w, http.StatusForbidden, errors.New("扫描前缀不在该存储源的白名单内"))
-				return
-			}
-			prefixes = []string{p}
-		}
-		if len(prefixes) == 0 {
-			prefixes = []string{""}
-		}
-		for _, pref := range prefixes {
-			objs, err := cli.List(r.Context(), pref, "")
-			if err != nil {
-				httpx.WriteErr(w, http.StatusBadGateway, err)
-				return
-			}
-			for _, o := range objs {
-				if strings.HasSuffix(o.Key, "/") || o.Size == 0 {
-					continue
-				}
-				normKey := NormalizeAssetObjectKey(o.Key)
-				if normKey == "" || !src.AllowsKey(normKey) || strings.HasPrefix(path.Base(normKey), ".") {
-					continue
-				}
-				seenKeys[normKey] = true
-				if prev, ok := existing[normKey]; ok && prev.ETag == o.ETag && prev.Size == o.Size {
-					skipped++
-					_ = m.st.SetAssetRemoteMissing(prev.ID, false)
-					continue
-				}
-				lm := o.LastModified.UTC()
-				_, created, uErr := m.st.UpsertAsset(Asset{
-					SourceID:         src.ID,
-					ObjectKey:        normKey,
-					Kind:             InferAssetKind(normKey, ""),
-					Filename:         path.Base(normKey),
-					MimeType:         detectMime(normKey, nil),
-					SizeBytes:        o.Size,
-					ETag:             o.ETag,
-					RemoteModifiedAt: &lm,
-					MetaStatus:       AssetMetaPending,
-					Origin:           "scan",
-				}, nil)
-				if uErr != nil {
-					continue
-				}
-				if created {
-					added++
-				} else {
-					updated++
-				}
-			}
-		}
-	} else if src.Kind == AssetSourceLocal {
-		if !m.localAllowed() {
-			httpx.WriteErr(w, http.StatusForbidden, errors.New("当前服务端运行模式不支持扫描本机目录"))
-			return
-		}
-		root := expandHome(src.LocalRootPath)
-		if root == "" {
-			httpx.WriteErr(w, http.StatusBadRequest, errors.New("请先绑定本机目录路径"))
-			return
-		}
-		absRoot, err := filepath.Abs(root)
-		if err != nil {
-			httpx.WriteErr(w, http.StatusBadRequest, err)
-			return
-		}
-		skipDirs := map[string]bool{".git": true, "node_modules": true, "CacheClip": true, "Render Files": true, ".Trash": true, "@eaDir": true}
-		err = filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			name := d.Name()
-			if d.IsDir() {
-				if p != absRoot && (strings.HasPrefix(name, ".") || skipDirs[name]) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if strings.HasPrefix(name, ".") {
-				return nil
-			}
-			info, iErr := d.Info()
-			if iErr != nil || info.Size() == 0 {
-				return nil
-			}
-			rel, rErr := filepath.Rel(absRoot, p)
-			if rErr != nil {
-				return nil
-			}
-			normKey := NormalizeAssetObjectKey(filepath.ToSlash(rel))
-			if !src.AllowsKey(normKey) {
-				return nil
-			}
-			seenKeys[normKey] = true
-			fp := fmt.Sprintf("local:%d:%d", info.Size(), info.ModTime().Unix())
-			if prev, ok := existing[normKey]; ok && prev.ETag == fp {
-				skipped++
-				_ = m.st.SetAssetRemoteMissing(prev.ID, false)
-				return nil
-			}
-			lm := info.ModTime().UTC()
-			asset, created, uErr := m.st.UpsertAsset(Asset{
-				SourceID:         src.ID,
-				ObjectKey:        normKey,
-				Kind:             InferAssetKind(normKey, ""),
-				Filename:         path.Base(normKey),
-				MimeType:         detectMime(normKey, nil),
-				SizeBytes:        info.Size(),
-				ETag:             fp,
-				RemoteModifiedAt: &lm,
-				MetaStatus:       AssetMetaPending,
-				Origin:           "scan",
-			}, nil)
-			if uErr == nil {
-				if created {
-					added++
-				} else {
-					updated++
-				}
-				// For local images, extract header dimensions quickly if small enough.
-				if asset.Kind == AssetKindImage && info.Size() <= 20<<20 {
-					_, _ = m.probeAndCacheAsset(r.Context(), asset, p)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, err)
-			return
-		}
-	}
-
-	// Mark missing only on full-source scan (no sub-prefix override).
-	if strings.TrimSpace(req.Prefix) == "" {
-		for k, prev := range existing {
-			if !seenKeys[k] {
-				missing++
-				_ = m.st.SetAssetRemoteMissing(prev.ID, true)
-			}
-		}
-	}
-
-	summary := map[string]int{"added": added, "updated": updated, "skipped": skipped, "missing": missing}
-	sumRaw, _ := json.Marshal(summary)
-	_ = m.st.RecordAssetScanTime(src.ID, string(sumRaw))
-	if added > 0 || updated > 0 {
-		m.changed(fmt.Sprintf("扫描「%s」新增 %d 更新 %d", src.Name, added, updated))
-	}
-	httpx.WriteJSON(w, http.StatusOK, summary)
-}
-
-// handleBrowseSource lists virtual folders (prefixes) and direct files under a prefix for OSS bucket view.
+// handleBrowseSource lists the virtual folders under a prefix. Their files come from the items list
+// (source_id + prefix + direct=1), so search, filters, sorting and paging work the same everywhere.
 func (m *Module) handleBrowseSource(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	src, err := m.st.GetAssetSource(id, true)
@@ -777,7 +715,7 @@ func (m *Module) handleBrowseSource(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("存储源不存在"))
 		return
 	}
-	prefix := strings.TrimLeft(strings.TrimSpace(r.URL.Query().Get("prefix")), "/")
+	prefix := strings.TrimLeft(r.URL.Query().Get("prefix"), "/")
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
 		prefix += "/"
 	}
@@ -811,31 +749,9 @@ func (m *Module) handleBrowseSource(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
 
-	// Also fetch direct items at this prefix level (or all under prefix if recursive=1).
-	recursive := r.URL.Query().Get("recursive") == "1"
-	items, _, err := m.st.ListAssets(AssetQuery{
-		SourceID: src.ID,
-		Prefix:   prefix,
-		Limit:    200,
-	})
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	filtered := items
-	if !recursive {
-		filtered = make([]Asset, 0, len(items))
-		for _, it := range items {
-			rest := strings.TrimPrefix(it.ObjectKey, prefix)
-			if !strings.Contains(rest, "/") {
-				filtered = append(filtered, it)
-			}
-		}
-	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"prefix":  prefix,
 		"folders": folders,
-		"items":   m.decorateAssets(filtered),
 	})
 }
 
@@ -866,6 +782,7 @@ func (m *Module) handleListItems(w http.ResponseWriter, r *http.Request) {
 		Kind:         q.Get("kind"),
 		SourceID:     q.Get("source_id"),
 		Prefix:       q.Get("prefix"),
+		DirectOnly:   q.Get("direct") == "1",
 		TagIDs:       tagIDs,
 		CollectionID: q.Get("collection_id"),
 		AspectRatio:  q.Get("aspect"),
@@ -878,8 +795,9 @@ func (m *Module) handleListItems(w http.ResponseWriter, r *http.Request) {
 		Untagged:     q.Get("untagged") == "1" || q.Get("untagged") == "true",
 		Favorite:     q.Get("favorite") == "1" || q.Get("favorite") == "true",
 		Trashed:      q.Get("trashed") == "1" || q.Get("trashed") == "true",
+		Missing:      q.Get("missing") == "1",
 		Sort:         q.Get("sort"),
-		Limit:        limit,
+		Limit:        max(limit, 0), // only internal callers may ask for everything
 		Offset:       offset,
 	})
 	if err != nil {
@@ -963,34 +881,27 @@ func (m *Module) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, errors.New("无法加载所属存储源，取消远端删除"))
 			return
 		}
-		if src.Kind != AssetSourceS3 {
-			httpx.WriteErr(w, http.StatusForbidden, errors.New("为防止误删原片，本机目录素材不支持从界面删除磁盘原文件（仅支持移出索引）"))
+		if err := remoteDeleteBlocked(src, a.ObjectKey); err != nil {
+			httpx.WriteErr(w, http.StatusForbidden, err)
 			return
 		}
-		if src.ReadOnly {
-			httpx.WriteErr(w, http.StatusForbidden, errors.New("该存储源已设为只读，禁止删除远端 OSS 原文件"))
-			return
-		}
-		if !src.AllowsKey(a.ObjectKey) {
-			httpx.WriteErr(w, http.StatusForbidden, errors.New("对象路径不在白名单内，拒绝删除远端文件"))
-			return
-		}
-		cli, err := s3ClientFromSource(src)
-		if err != nil {
-			httpx.WriteErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if err := cli.Delete(r.Context(), a.ObjectKey); err != nil {
-			httpx.WriteErr(w, http.StatusBadGateway, err)
+		if err := m.deleteStoredObject(r.Context(), a, src); err != nil {
+			code := http.StatusBadGateway
+			if errors.Is(err, errSharedObject) {
+				code = http.StatusConflict
+			}
+			httpx.WriteErr(w, code, err)
 			return
 		}
 	}
 
-	if err := m.st.HardDeleteAsset(id); err != nil {
+	// A file that stays in storage goes on the ignore list. One that a scan already missed does not: if
+	// that path shows up again it is a new file.
+	if err := m.st.HardDeleteAsset(id, !deleteRemote && !a.RemoteMissing); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	m.removePreviewCacheFiles(id)
+	m.dropMediaCacheFiles(id)
 	m.changed("彻底删除素材")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_remote": deleteRemote})
 }
@@ -1012,15 +923,29 @@ func (m *Module) handleRestoreItem(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs            []string `json:"ids"`
-		Action         string   `json:"action"` // add_tags | remove_tags | add_collection | remove_collection | set_license | favorite | unfavorite | trash | restore | probe | copy_to_source
+		Action         string   `json:"action"` // add_tags | remove_tags | add_collection | remove_collection | set_license | favorite | unfavorite | trash | restore | delete | probe | copy_to_source
 		TagIDs         []string `json:"tag_ids"`
 		CollectionID   string   `json:"collection_id"`
 		LicenseType    string   `json:"license_type"`
 		TargetSourceID string   `json:"target_source_id"`
 		TargetPrefix   string   `json:"target_prefix"`
+		DeleteRemote   bool     `json:"delete_remote"` // delete: also delete the stored files
+		Only           string   `json:"only"`          // delete: "trashed" or "missing" skips anything else
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Action == "delete" {
+		res, err := m.purgeAssets(r.Context(), req.IDs, req.DeleteRemote, req.Only)
+		if res.Affected > 0 || len(res.Failed) > 0 { // a failure can have cleared a missing flag
+			m.changed(fmt.Sprintf("彻底删除 %d 项素材", res.Affected))
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, res)
 		return
 	}
 	if req.Action == "probe" {
@@ -1039,15 +964,15 @@ func (m *Module) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "copy_to_source" {
-		affected, err := m.batchCopyToSource(r.Context(), req.IDs, req.TargetSourceID, req.TargetPrefix)
+		affected, failed, err := m.batchCopyToSource(r.Context(), req.IDs, req.TargetSourceID, req.TargetPrefix)
+		if affected > 0 {
+			m.changed(fmt.Sprintf("跨源复制 %d 项素材", affected))
+		}
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if affected > 0 {
-			m.changed(fmt.Sprintf("跨源复制 %d 项素材", affected))
-		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]int{"affected": affected})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"affected": affected, "failed": failed})
 		return
 	}
 
@@ -1056,85 +981,10 @@ func (m *Module) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	m.changed("批量操作素材")
+	if n > 0 {
+		m.changed("批量操作素材")
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]int{"affected": n})
-}
-
-func (m *Module) batchCopyToSource(ctx context.Context, ids []string, dstSourceID, dstPrefix string) (int, error) {
-	dstSrc, err := m.st.GetAssetSource(dstSourceID, true)
-	if err != nil {
-		return 0, errors.New("目标存储源不存在")
-	}
-	if dstSrc.ReadOnly {
-		return 0, errors.New("目标存储源已设为只读")
-	}
-	if dstSrc.Kind != AssetSourceS3 {
-		return 0, errors.New("目标存储源仅支持 S3/OSS 桶")
-	}
-	dstCli, err := s3ClientFromSource(dstSrc)
-	if err != nil {
-		return 0, err
-	}
-	copied := 0
-	for _, id := range ids {
-		a, err := m.st.GetAsset(id)
-		if err != nil {
-			continue
-		}
-		src, err := m.st.GetAssetSource(a.SourceID, true)
-		if err != nil {
-			continue
-		}
-		dstKey := buildTargetObjectKey(dstSrc, dstPrefix, a.Filename, "")
-		if !dstSrc.AllowsKey(dstKey) {
-			continue
-		}
-		if src.Kind == AssetSourceS3 && src.Endpoint == dstSrc.Endpoint && src.AccessKey == dstSrc.AccessKey {
-			if err := dstCli.CopyObject(ctx, src.Bucket, a.ObjectKey, dstKey, dstSrc.PublicACL); err != nil {
-				return copied, err
-			}
-		} else if src.Kind == AssetSourceS3 {
-			srcCli, err := s3ClientFromSource(src)
-			if err != nil {
-				return copied, err
-			}
-			data, err := srcCli.Get(ctx, a.ObjectKey)
-			if err != nil {
-				return copied, err
-			}
-			if dstSrc.PublicACL {
-				if err := dstCli.Put(ctx, dstKey, data, a.MimeType); err != nil {
-					return copied, err
-				}
-			} else {
-				if err := dstCli.PutPrivate(ctx, dstKey, data, a.MimeType); err != nil {
-					return copied, err
-				}
-			}
-		} else if src.Kind == AssetSourceLocal {
-			abs, err := m.resolveLocalAssetPath(src, a.ObjectKey)
-			if err != nil {
-				return copied, err
-			}
-			f, err := os.Open(abs)
-			if err != nil {
-				return copied, err
-			}
-			_, err = dstCli.PutStream(ctx, dstKey, f, a.SizeBytes, a.MimeType, dstSrc.PublicACL)
-			_ = f.Close()
-			if err != nil {
-				return copied, err
-			}
-		}
-		clone := a
-		clone.SourceID = dstSrc.ID
-		clone.ObjectKey = dstKey
-		clone.Origin = "copy"
-		if _, _, err := m.st.UpsertAsset(clone, a.TagIDs); err == nil {
-			copied++
-		}
-	}
-	return copied, nil
 }
 
 // handlePlayURL returns a playback or temporary share URL (presigned for S3, or local /stream for local volume).
@@ -1184,12 +1034,24 @@ func (m *Module) handlePlayURL(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"url":        u,
-		"public_url": cli.PublicURL(a.ObjectKey),
-		"expires_in": req.ExpiresSeconds,
-		"kind":       "presigned",
-	})
+	out := map[string]any{"url": u, "expires_in": req.ExpiresSeconds, "kind": "presigned"}
+	if publiclyReadable(src) {
+		out["public_url"] = cli.PublicURL(a.ObjectKey)
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// setStreamHeaders keeps stored files from scripting this origin: everything a browser could run
+// (SVG, HTML, ...) opens in a sandbox. <img>, <video> and <audio> are not affected by it.
+func setStreamHeaders(h http.Header, contentType string) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch {
+	case strings.HasPrefix(ct, "image/") && !strings.Contains(ct, "svg"),
+		strings.HasPrefix(ct, "video/"), strings.HasPrefix(ct, "audio/"), ct == "application/pdf":
+	default:
+		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
+	}
 }
 
 // handleStreamItem streams a local-volume file (with HTTP Range support) or proxies an S3 object.
@@ -1226,13 +1088,15 @@ func (m *Module) handleStreamItem(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if a.MimeType != "" {
-			w.Header().Set("Content-Type", a.MimeType)
+		ct := a.MimeType
+		if ct == "" {
+			ct = detectMime(a.Filename, nil)
 		}
+		w.Header().Set("Content-Type", ct)
+		setStreamHeaders(w.Header(), ct)
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(a.Filename, `"`, "")))
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.ServeContent(w, r, a.Filename, st.ModTime(), f)
 		return
 	}
@@ -1252,14 +1116,20 @@ func (m *Module) handleStreamItem(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(h, v)
 		}
 	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	setStreamHeaders(w.Header(), resp.Header.Get("Content-Type"))
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 }
 
 func (m *Module) handleItemThumb(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if c, err := m.st.GetAssetMediaCache(id); err == nil && c.ThumbRel != "" {
+	a, err := m.st.GetAsset(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	wantFP := mediaCacheFingerprint(a)
+	if c, err := m.st.GetAssetMediaCache(id); err == nil && c.ThumbRel != "" && c.Fingerprint == wantFP {
 		abs := filepath.Join(m.cacheRoot(), c.ThumbRel)
 		if data, rErr := os.ReadFile(abs); rErr == nil {
 			w.Header().Set("Content-Type", "image/jpeg")
@@ -1268,13 +1138,8 @@ func (m *Module) handleItemThumb(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Lazy-generate thumbnail for images on demand (videos wait for explicit probe to protect OSS bandwidth,
-	// unless local volume where disk read is free).
-	a, err := m.st.GetAsset(id)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
+	// Lazy-generate (or regenerate on stale fingerprint) thumbnail for images and local volumes.
+	// Videos on remote OSS wait for explicit probe unless they already had a cached thumb being refreshed.
 	src, err := m.st.GetAssetSource(a.SourceID, false)
 	if err != nil {
 		http.NotFound(w, r)
@@ -1331,8 +1196,21 @@ func (m *Module) handleItemPreview(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleItemSprite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	a, err := m.st.GetAsset(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	wantFP := mediaCacheFingerprint(a)
 	c, err := m.st.GetAssetMediaCache(id)
-	if err != nil || c.SpriteRel == "" {
+	if err != nil || c.SpriteRel == "" || c.Fingerprint != wantFP {
+		if src, sErr := m.st.GetAssetSource(a.SourceID, false); sErr == nil && src.Kind == AssetSourceLocal {
+			if _, pErr := m.probeAndCacheAsset(r.Context(), a, ""); pErr == nil {
+				c, err = m.st.GetAssetMediaCache(id)
+			}
+		}
+	}
+	if err != nil || c.SpriteRel == "" || c.Fingerprint != wantFP {
 		http.NotFound(w, r)
 		return
 	}
@@ -1348,8 +1226,14 @@ func (m *Module) handleItemSprite(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleItemWaveform(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	a, err := m.st.GetAsset(id)
+	if err != nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"peaks": []float64{}})
+		return
+	}
+	wantFP := mediaCacheFingerprint(a)
 	c, err := m.st.GetAssetMediaCache(id)
-	if err != nil || c.WaveformJSON == "" {
+	if err != nil || c.WaveformJSON == "" || c.Fingerprint != wantFP {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"peaks": []float64{}})
 		return
 	}
@@ -1432,17 +1316,18 @@ func (m *Module) handleCreateTagGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleUpdateTagGroup(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	var req struct {
-		Name      string `json:"name"`
-		Color     string `json:"color"`
-		SortOrder int    `json:"sort_order"`
+	cur, err := m.st.GetAssetTagGroup(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("标签分组不存在，可能已被删除或改名"))
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// PATCH: fields missing from the body keep their value.
+	in := cur
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out, err := m.st.UpdateAssetTagGroup(id, req.Name, req.Color, req.SortOrder)
+	out, err := m.st.UpdateAssetTagGroup(cur.ID, in.Name, in.Color, in.SortOrder)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -1490,18 +1375,18 @@ func (m *Module) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	var req struct {
-		Name      string `json:"name"`
-		GroupID   string `json:"group_id"`
-		Color     string `json:"color"`
-		SortOrder int    `json:"sort_order"`
+	cur, err := m.st.GetAssetTag(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("标签不存在，可能已被删除或改名"))
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// PATCH: fields missing from the body keep their value.
+	in := cur
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out, err := m.st.UpdateAssetTag(id, req.Name, req.GroupID, req.Color, req.SortOrder)
+	out, err := m.st.UpdateAssetTag(cur.ID, in.Name, in.GroupID, in.Color, in.SortOrder)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -1554,13 +1439,22 @@ func (m *Module) handleCreateCollection(w http.ResponseWriter, r *http.Request) 
 }
 
 func (m *Module) handleUpdateCollection(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	var in AssetCollection
+	cur, err := m.st.GetAssetCollection(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("素材集不存在，可能已被删除或改名"))
+		return
+	}
+	// PATCH: fields missing from the body keep their value.
+	in := cur
+	in.ExportProfile = nil // the decoder would merge into the existing map
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out, err := m.st.UpdateAssetCollection(id, in)
+	if in.ExportProfile == nil {
+		in.ExportProfile = cur.ExportProfile
+	}
+	out, err := m.st.UpdateAssetCollection(cur.ID, in)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -1575,6 +1469,41 @@ func (m *Module) handleDeleteCollection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	m.changed("删除素材集")
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleMoveCollection changes the sidebar order: {"before": "<collection id>"}, empty for the end.
+func (m *Module) handleMoveCollection(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Before string `json:"before"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := m.st.MoveAssetCollection(chi.URLParam(r, "id"), req.Before); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.changed("调整素材集顺序")
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleMoveCollectionItems reorders members: before is an asset ID, "first", or empty for the end.
+func (m *Module) handleMoveCollectionItems(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AssetIDs []string `json:"asset_ids"`
+		Before   string   `json:"before"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := m.st.MoveCollectionItems(chi.URLParam(r, "id"), req.AssetIDs, req.Before); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.changed("调整素材集内顺序")
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -1614,7 +1543,7 @@ func (m *Module) handleCollectionRemoveItems(w http.ResponseWriter, r *http.Requ
 
 func (m *Module) handleCollectionCredits(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	items, _, err := m.st.ListAssets(AssetQuery{CollectionID: id, Limit: 200})
+	items, _, err := m.st.ListAssets(AssetQuery{CollectionID: id, Limit: AllAssets})
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -1720,6 +1649,25 @@ func (m *Module) handleCreateSavedFilter(w http.ResponseWriter, r *http.Request)
 	}
 	m.changed("保存智能筛选「" + out.Name + "」")
 	httpx.WriteJSON(w, http.StatusCreated, out)
+}
+
+func (m *Module) handleUpdateSavedFilter(w http.ResponseWriter, r *http.Request) {
+	var patch AssetSavedFilterPatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	out, err := m.st.UpdateAssetSavedFilter(chi.URLParam(r, "id"), patch)
+	if errors.Is(err, sql.ErrNoRows) {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("智能筛选不存在，可能已被删除"))
+		return
+	}
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.changed("更新智能筛选「" + out.Name + "」")
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (m *Module) handleDeleteSavedFilter(w http.ResponseWriter, r *http.Request) {

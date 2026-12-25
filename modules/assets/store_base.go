@@ -53,6 +53,18 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+func likeArg(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(q) + "%"
+}
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
 // normalizeTagName applies the canonical tag naming rule: trim, full-width ASCII to half-width,
 // lowercase and collapsed spaces. Matches collect/notes NormalizeTagName for deterministic UUIDv5.
 func normalizeTagName(name string) string {

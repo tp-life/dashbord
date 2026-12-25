@@ -213,13 +213,17 @@ func (m *Module) runAITagForAsset(ctx context.Context, a Asset, apply bool) (AIT
 			finalTagIDs = append(finalTagIDs, created.ID)
 		}
 	}
-	summary := sug.Summary
-	ocr := sug.OCRText
-	updated, err := m.st.UpdateAsset(a.ID, AssetPatch{
-		AISummary: &summary,
-		AIOCR:     &ocr,
-		TagIDs:    &finalTagIDs,
-	})
+	patch := AssetPatch{TagIDs: &finalTagIDs}
+	// Do not overwrite existing summary/OCR when AI returns an empty string.
+	if sug.Summary != "" {
+		summary := sug.Summary
+		patch.AISummary = &summary
+	}
+	if sug.OCRText != "" {
+		ocr := sug.OCRText
+		patch.AIOCR = &ocr
+	}
+	updated, err := m.st.UpdateAsset(a.ID, patch)
 	if err != nil {
 		return sug, nil, err
 	}
@@ -272,10 +276,6 @@ func (m *Module) handleBatchAITag(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请选择要识别的素材"))
 		return
 	}
-	if len(req.IDs) > 20 {
-		httpx.WriteErr(w, http.StatusBadRequest, errors.New("单次批量 AI 识别最多支持 20 项，请分批触发"))
-		return
-	}
 	if m.AI == nil || !m.AI.Configured() {
 		httpx.WriteErr(w, http.StatusPreconditionFailed, ErrAINotConfigured)
 		return
@@ -283,6 +283,15 @@ func (m *Module) handleBatchAITag(w http.ResponseWriter, r *http.Request) {
 	apply := true
 	if req.Apply != nil {
 		apply = *req.Apply
+	}
+	if r.URL.Query().Get("async") == "1" {
+		job, err := m.startAITagJob(req.IDs, apply)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusAccepted, job)
+		return
 	}
 
 	type batchItemRes struct {

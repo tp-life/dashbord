@@ -40,11 +40,11 @@ func TestScopedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := apphost.New(st, collectProbe{}).Router()
-	_, ext, _ := st.CreateAPIToken("ext", []string{store.ScopeCollectWrite})
-	_, push, _ := st.CreateAPIToken("push", []string{"inbound:x"})
-	_, notes, _ := st.CreateAPIToken("notes", []string{store.ScopeCollectWrite, store.ScopeNotesAppend})
-	_, aiTok, _ := st.CreateAPIToken("ai", []string{store.ScopeCollectWrite, store.ScopeAICompanion})
-	_, rssTok, _ := st.CreateAPIToken("rss", []string{store.ScopeRSSSubscribe})
+	_, ext, _ := st.Tokens().Create("ext", []string{store.ScopeCollectWrite})
+	_, push, _ := st.Tokens().Create("push", []string{"inbound:x"})
+	_, notes, _ := st.Tokens().Create("notes", []string{store.ScopeCollectWrite, store.ScopeNotesAppend})
+	_, aiTok, _ := st.Tokens().Create("ai", []string{store.ScopeCollectWrite, store.ScopeAICompanion})
+	_, rssTok, _ := st.Tokens().Create("rss", []string{store.ScopeRSSSubscribe})
 
 	try := func(method, path, tok, origin string) int {
 		req := httptest.NewRequest(method, "http://127.0.0.1:9527"+path, strings.NewReader("{}"))

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, HardDrive, Loader2, Plus, Trash2 } from 'lucide-react'
 import { Dialog, Field, SettingRow, Switch } from './runtime'
 import { PathPickButton } from './runtime'
+import { IgnoredKeysBox } from './IgnoredKeysBox'
 import { assetsApi, S3_PROVIDERS, type AssetCDNPreset, type AssetSource } from './api'
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
   localAllowed: boolean
   onClose: () => void
   onSaved: (src: AssetSource) => void
+  onDelete: (src: AssetSource) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
 
@@ -24,7 +26,7 @@ const QUICK_CDN_PRESETS: Record<string, AssetCDNPreset[]> = {
   ],
 }
 
-export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onNotify }: Props) {
+export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onDelete, onNotify }: Props) {
   const isEdit = Boolean(initial?.id)
   const [kind, setKind] = useState<'s3' | 'local'>('s3')
   const [name, setName] = useState('')
@@ -43,6 +45,7 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
   const [isDefault, setIsDefault] = useState(false)
   const [cdnPresets, setCdnPresets] = useState<AssetCDNPreset[]>([])
   const [localRootPath, setLocalRootPath] = useState('')
+  const [autoScanMinutes, setAutoScanMinutes] = useState(0)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
 
@@ -66,6 +69,7 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
       setIsDefault(Boolean(initial.is_default))
       setCdnPresets(initial.cdn_presets || [])
       setLocalRootPath(initial.local_root_path || '')
+      setAutoScanMinutes(initial.auto_scan_minutes || 0)
     } else {
       setKind('s3')
       setName('')
@@ -84,6 +88,7 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
       setIsDefault(false)
       setCdnPresets([])
       setLocalRootPath('')
+      setAutoScanMinutes(0)
     }
   }, [open, initial])
 
@@ -125,6 +130,7 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
         cdn_presets: cdnPresets.filter((p) => p.name.trim() && p.suffix.trim()),
         is_default: isDefault,
         local_root_path: localRootPath.trim(),
+        auto_scan_minutes: autoScanMinutes,
       }
       const saved = isEdit && initial ? await assetsApi.updateSource(initial.id, payload) : await assetsApi.createSource(payload)
       onNotify(isEdit ? '存储源已更新' : '存储源已创建')
@@ -161,12 +167,17 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
       wide
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <div>
-            {isEdit && (
-              <button type="button" className="ui-btn" disabled={testing} onClick={() => void handleTest()}>
-                {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                测试连通性
-              </button>
+          <div className="flex items-center gap-2">
+            {isEdit && initial && (
+              <>
+                <button type="button" className="ui-btn" disabled={testing} onClick={() => void handleTest()}>
+                  {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                  测试连通性
+                </button>
+                <button type="button" className="ui-btn text-rose-500" onClick={() => onDelete(initial)}>
+                  <Trash2 className="h-3.5 w-3.5" /> 删除
+                </button>
+              </>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -271,7 +282,7 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
               </Field>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field label="自定义访问域名 / CDN（可选）" hint="留空时默认使用对象存储原始 URL；私有桶播放走预签名链">
+              <Field label="自定义访问域名 / CDN（可选）" hint="公开读的桶请填访问域名，也可以填桶的默认域名。留空且未开启 public-read 时按私有桶处理，复制和插入笔记的链接只在 Dashbord 内有效">
                 <input className="ui-input" value={publicBase} onChange={(e) => setPublicBase(e.target.value)} placeholder="https://cdn.example.com" />
               </Field>
               <Field label="上传路径前缀" hint="支持 {yyyy} {mm} {dd} 占位符">
@@ -296,6 +307,19 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
           </SettingRow>
           <SettingRow title="设为默认上传源" description="点击上传或剪贴板粘贴图片时默认选中的存储源">
             <Switch label="设为默认上传源" checked={isDefault} onChange={setIsDefault} />
+          </SettingRow>
+          <SettingRow title="自动增量扫描（仅本机生效）" description="定期在后台扫描本存储源的新增与变动文件；目录不可用时跳过并显示错误">
+            <select
+              className="ui-input w-auto text-xs"
+              value={autoScanMinutes}
+              onChange={(e) => setAutoScanMinutes(Number(e.target.value) || 0)}
+            >
+              <option value={0}>关闭</option>
+              <option value={15}>每 15 分钟</option>
+              <option value={60}>每 1 小时</option>
+              <option value={360}>每 6 小时</option>
+              <option value={1440}>每天</option>
+            </select>
           </SettingRow>
           {kind === 's3' && (
             <>
@@ -373,6 +397,8 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
             ))}
           </div>
         )}
+
+        {open && initial?.id && <IgnoredKeysBox sourceId={initial.id} onNotify={onNotify} />}
       </div>
     </Dialog>
   )

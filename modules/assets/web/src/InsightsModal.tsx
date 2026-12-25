@@ -15,14 +15,18 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { formatBytes } from './runtime'
+import type { ConfirmState } from './runtime'
 import { Dialog } from './runtime'
 import { Notice, Segmented } from './runtime'
 import {
   assetsApi,
   KIND_LABEL,
   type AssetDuplicateGroup,
+  type AssetJob,
   type AssetKind,
   type AssetStorageAnalytics,
+  type SimilarAnalytics,
+  type SimilarImageGroup,
 } from './api'
 
 interface Props {
@@ -31,6 +35,7 @@ interface Props {
   onChanged: () => void
   onNotify: (msg: string, isError?: boolean) => void
   onSelectAsset?: (id: string) => void
+  onConfirm: (state: ConfirmState) => void
 }
 
 const KIND_BAR_COLOR: Record<AssetKind, string> = {
@@ -40,8 +45,8 @@ const KIND_BAR_COLOR: Record<AssetKind, string> = {
   file: 'bg-amber-500',
 }
 
-export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsset }: Props) {
-  const [tab, setTab] = useState<'storage' | 'duplicates'>('storage')
+export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsset, onConfirm }: Props) {
+  const [tab, setTab] = useState<'storage' | 'duplicates' | 'similar'>('storage')
   const [loading, setLoading] = useState(false)
   const [stats, setStats] = useState<AssetStorageAnalytics | null>(null)
   const [groups, setGroups] = useState<AssetDuplicateGroup[]>([])
@@ -49,6 +54,13 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
   const [delRemoteByHash, setDelRemoteByHash] = useState<Record<string, boolean>>({})
   const [mergingHash, setMergingHash] = useState<string | null>(null)
   const [backfilling, setBackfilling] = useState<string | null>(null)
+  const [backfillJob, setBackfillJob] = useState<AssetJob | null>(null)
+  const [similarData, setSimilarData] = useState<SimilarAnalytics | null>(null)
+  const [similarThreshold, setSimilarThreshold] = useState(8)
+  const [similarLoading, setSimilarLoading] = useState(false)
+  const [similarBackfilling, setSimilarBackfilling] = useState(false)
+  const [keepBySimilar, setKeepBySimilar] = useState<Record<string, string>>({})
+  const [mergingSimilar, setMergingSimilar] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!open) return
@@ -75,33 +87,151 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
     }
   }, [open, onNotify])
 
+  const loadSimilar = useCallback(async (th = similarThreshold) => {
+    setSimilarLoading(true)
+    try {
+      const sim = await assetsApi.analyticsSimilar(th)
+      setSimilarData(sim)
+      setKeepBySimilar((prev) => {
+        const next = { ...prev }
+        for (const g of sim.groups || []) {
+          if (!next[g.id] && g.items.length > 0) {
+            next[g.id] = g.items[0].id
+          }
+        }
+        return next
+      })
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setSimilarLoading(false)
+    }
+  }, [similarThreshold, onNotify])
+
   useEffect(() => {
     if (open) void load()
   }, [open, load])
 
+  useEffect(() => {
+    if (open && tab === 'similar') {
+      void loadSimilar(similarThreshold)
+    }
+  }, [open, tab, similarThreshold, loadSimilar])
+
+  useEffect(() => {
+    if (!open || !backfillJob || backfillJob.status !== 'running') return
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await assetsApi.getJob(backfillJob.id)
+        setBackfillJob(latest)
+        if (latest.status !== 'running') {
+          setBackfilling(null)
+          if (latest.status === 'success') {
+            onNotify(`SHA-256 指纹补全完成：${latest.message || ''}`)
+          } else if (latest.status === 'cancelled') {
+            onNotify('指纹补全任务已取消')
+          } else if (latest.error) {
+            onNotify(latest.error, true)
+          }
+          onChanged()
+          void load()
+        }
+      } catch {
+        // ignore transient polling error
+      }
+    }, 600)
+    return () => window.clearInterval(timer)
+  }, [open, backfillJob, load, onChanged, onNotify])
+
   const handleBackfill = async (sourceId?: string) => {
     setBackfilling(sourceId || 'all')
     try {
-      const res = await assetsApi.backfillSHA256({ source_id: sourceId, limit: 40 })
-      onNotify(`SHA-256 指纹补全完成：更新 ${res.updated} · 跳过(大文件) ${res.skipped}${res.failed ? ` · 失败 ${res.failed}` : ''}`)
-      onChanged()
-      void load()
+      const job = await assetsApi.startBackfillSHA256Job({ source_id: sourceId, limit: 500 })
+      setBackfillJob(job)
+    } catch (e) {
+      setBackfilling(null)
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const handleBackfillSimilar = async () => {
+    setSimilarBackfilling(true)
+    try {
+      const res = await assetsApi.backfillSimilarHashes()
+      onNotify(`已计算 ${res.computed} 张图片的感知指纹${res.failed ? `（${res.failed} 张失败）` : ''}`)
+      void loadSimilar(similarThreshold)
     } catch (e) {
       onNotify(e instanceof Error ? e.message : String(e), true)
     } finally {
-      setBackfilling(null)
+      setSimilarBackfilling(false)
+    }
+  }
+
+  const handleMergeSimilar = async (g: SimilarImageGroup) => {
+    const keep = g.items.find((x) => x.id === keepBySimilar[g.id]) || g.items[0]
+    if (!keep) return
+    const remove = g.items.filter((x) => x.id !== keep.id)
+    if (remove.length === 0) return
+    setMergingSimilar(g.id)
+    try {
+      const res = await assetsApi.mergeDuplicates({
+        keep_id: keep.id,
+        remove_ids: remove.map((x) => x.id),
+        delete_remote: false,
+      })
+      onNotify(`已保留「${keep.title}」，其余 ${res.merged} 项相似图片合并并移入回收站（原文件未删除）`)
+      onChanged()
+      void loadSimilar(similarThreshold)
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setMergingSimilar(null)
     }
   }
 
   const handleMerge = async (g: AssetDuplicateGroup) => {
-    const keepId = keepByHash[g.sha256] || g.items[0]?.id
-    if (!keepId) return
-    const removeIds = g.items.filter((x) => x.id !== keepId).map((x) => x.id)
-    if (removeIds.length === 0) return
-    const deleteRemote = Boolean(delRemoteByHash[g.sha256])
-    if (deleteRemote && !window.confirm(`确定合并并永久删除 ${removeIds.length} 个重复项的 OSS 远端原文件吗？此操作不可撤销。`)) {
+    const keep = g.items.find((x) => x.id === keepByHash[g.sha256]) || g.items[0]
+    if (!keep) return
+    const remove = g.items.filter((x) => x.id !== keep.id)
+    if (remove.length === 0) return
+    const ids = remove.map((x) => x.id)
+    if (!delRemoteByHash[g.sha256]) {
+      void merge(g, keep.id, ids, false)
       return
     }
+    const impactItems = remove.map((x) => `${x.source_name || ''} ${x.object_key}`.trim())
+    // Check note usages before remote deletion
+    try {
+      const usageList = await Promise.all(remove.slice(0, 5).map((x) => assetsApi.itemUsages(x.id).catch(() => null)))
+      const noteNames = new Set<string>()
+      let encrypted = 0
+      for (const u of usageList) {
+        if (!u) continue
+        for (const n of u.notes) noteNames.add(n.title)
+        if (u.encrypted_notes_count > encrypted) encrypted = u.encrypted_notes_count
+      }
+      if (noteNames.size > 0) {
+        impactItems.push(`⚠️ 有 ${noteNames.size} 篇笔记正在引用待删文件：${Array.from(noteNames).slice(0, 3).join('、')}`)
+      }
+      if (encrypted > 0) {
+        impactItems.push(`另有 ${encrypted} 篇加密笔记无法检查引用`)
+      }
+    } catch {
+      // ignore usage lookup error
+    }
+    onConfirm({
+      title: `合并并删除 ${remove.length} 个重复文件`,
+      description: `保留「${keep.title}」，其余 ${remove.length} 项的标签、素材集和打点合并过去，OSS 里的原文件永久删除，不可恢复。删除前会先核对保留的文件完好。`,
+      impactTitle: '将删除的文件与引用提示',
+      impactItems,
+      confirmLabel: '合并并删除',
+      danger: true,
+      scene: 'assets_delete_remote',
+      onConfirm: () => void merge(g, keep.id, ids, true),
+    })
+  }
+
+  const merge = async (g: AssetDuplicateGroup, keepId: string, removeIds: string[], deleteRemote: boolean) => {
     setMergingHash(g.sha256)
     try {
       const res = await assetsApi.mergeDuplicates({
@@ -112,6 +242,10 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
       onNotify(
         `已归并 ${res.merged} 个重复条目（标签、素材集与打点已合并保留${res.remote_deleted ? `，并删除 ${res.remote_deleted} 个远端冗余对象` : ''}）`,
       )
+      if (res.failed.length > 0) {
+        const first = res.failed[0]
+        onNotify(`${res.failed.length} 项没有删除远端文件。「${first.title}」：${first.error}`, true)
+      }
       onChanged()
       void load()
     } catch (e) {
@@ -140,28 +274,49 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
       }
     >
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Segmented
             value={tab}
-            onChange={(v) => setTab(v as 'storage' | 'duplicates')}
+            onChange={(v) => setTab(v as 'storage' | 'duplicates' | 'similar')}
             options={[
               { value: 'storage', label: '多桶存储看板' },
               {
                 value: 'duplicates',
                 label: `重复素材去重${stats?.duplicate_groups ? ` (${stats.duplicate_groups})` : ''}`,
               },
+              {
+                value: 'similar',
+                label: `相似图片${similarData?.groups?.length ? ` (${similarData.groups.length})` : ''}`,
+              },
             ]}
           />
-          {stats && stats.total_missing_sha256 > 0 && (
-            <button
-              type="button"
-              className="ui-btn text-xs"
-              disabled={Boolean(backfilling)}
-              onClick={() => void handleBackfill()}
-            >
-              {backfilling === 'all' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CopyCheck className="h-3.5 w-3.5" />}
-              补全缺失 SHA-256 ({stats.total_missing_sha256})
-            </button>
+          {backfillJob && backfillJob.status === 'running' ? (
+            <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary-soft/50 px-2.5 py-1 text-xs">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+              <span className="text-ink">
+                补全指纹 {backfillJob.done}/{backfillJob.total || '?'}
+              </span>
+              <button
+                type="button"
+                className="text-rose-500 hover:underline"
+                onClick={() => void assetsApi.cancelJob(backfillJob.id)}
+              >
+                取消
+              </button>
+            </div>
+          ) : (
+            stats &&
+            stats.total_missing_sha256 > 0 && (
+              <button
+                type="button"
+                className="ui-btn text-xs"
+                disabled={Boolean(backfilling)}
+                onClick={() => void handleBackfill()}
+              >
+                {backfilling === 'all' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CopyCheck className="h-3.5 w-3.5" />}
+                补全缺失 SHA-256 ({stats.total_missing_sha256})
+              </button>
+            )
           )}
         </div>
 
@@ -286,7 +441,7 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
               )}
             </div>
           </div>
-        ) : (
+        ) : tab === 'duplicates' ? (
           <div className="space-y-3">
             {groups.length === 0 ? (
               <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface py-10 text-center text-xs text-muted">
@@ -339,7 +494,7 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
                               type="button"
                               className="ui-btn ui-btn-primary text-xs"
                               disabled={busy}
-                              onClick={() => void handleMerge(g)}
+                              onClick={() => handleMerge(g)}
                             >
                               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Merge className="h-3.5 w-3.5" />}
                               保留选中项并合并
@@ -416,6 +571,132 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
                   })}
                 </div>
               </>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-muted">
+                <span>相似度阈值：</span>
+                <select
+                  className="ui-input w-auto py-1 text-xs"
+                  value={similarThreshold}
+                  onChange={(e) => setSimilarThreshold(Number(e.target.value) || 8)}
+                >
+                  <option value={5}>严格（≥92%）</option>
+                  <option value={8}>标准（≥88%）</option>
+                  <option value={12}>宽松（≥81%）</option>
+                </select>
+                {similarData && (
+                  <span>
+                    已建指纹 {similarData.hashed_count}/{similarData.total_images} 张
+                  </span>
+                )}
+              </div>
+              {similarData && similarData.unhashed_count > 0 && (
+                <button
+                  type="button"
+                  className="ui-btn text-xs"
+                  disabled={similarBackfilling}
+                  onClick={() => void handleBackfillSimilar()}
+                >
+                  {similarBackfilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  补全图片感知指纹 ({similarData.unhashed_count})
+                </button>
+              )}
+            </div>
+            <Notice tone="info">
+              相似图片基于缩略图 64 位感知哈希聚组，适合整理缩放、转码或轻微调色版本。为保证安全，相似图片合并仅移入回收站，不提供删除远端文件选项。
+            </Notice>
+            {similarLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted">
+                <Loader2 className="h-4 w-4 animate-spin" /> 正在比对图片感知指纹…
+              </div>
+            ) : !similarData || similarData.groups.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-hairline-strong py-10 text-center text-xs text-muted">
+                当前阈值下未发现视觉相似的图片组。
+              </div>
+            ) : (
+              <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
+                {similarData.groups.map((g) => {
+                  const keepId = keepBySimilar[g.id] || g.items[0]?.id
+                  const busy = mergingSimilar === g.id
+                  return (
+                    <div key={g.id} className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10.5px] font-medium text-primary">
+                            {g.items.length} 张相似
+                          </span>
+                          <span className="text-muted">相似度 ≥ {g.similarity}%</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="ui-btn ui-btn-primary px-2.5 py-1 text-xs"
+                          disabled={busy}
+                          onClick={() => void handleMergeSimilar(g)}
+                        >
+                          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Merge className="h-3.5 w-3.5" />}
+                          保留主项，其余移入回收站
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        {g.items.map((it) => {
+                          const isKeep = keepId === it.id
+                          return (
+                            <div
+                              key={it.id}
+                              onClick={() => setKeepBySimilar((prev) => ({ ...prev, [g.id]: it.id }))}
+                              className={`flex cursor-pointer items-center gap-2.5 rounded-md border px-2.5 py-1.5 transition ${
+                                isKeep ? 'border-primary bg-primary-soft/30' : 'border-hairline-soft bg-page hover:border-hairline-strong'
+                              }`}
+                            >
+                              <span
+                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                  isKeep ? 'border-primary bg-primary text-white' : 'border-hairline-strong'
+                                }`}
+                              >
+                                {isKeep && <Check className="h-3 w-3" />}
+                              </span>
+                              <div className="h-9 w-12 shrink-0 overflow-hidden rounded bg-surface-strong">
+                                {it.thumb_url && <img src={it.thumb_url} alt={it.title} className="h-full w-full object-cover" />}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="truncate font-medium text-ink">{it.title}</span>
+                                  {it.width > 0 && (
+                                    <span className="shrink-0 text-[10.5px] text-muted">
+                                      {it.width}×{it.height}
+                                    </span>
+                                  )}
+                                  <span className="shrink-0 text-[10.5px] text-muted">{formatBytes(it.size_bytes)}</span>
+                                  {isKeep && <span className="shrink-0 text-[10px] font-medium text-primary">保留主项</span>}
+                                </div>
+                                <div className="truncate font-mono text-[10.5px] text-muted">
+                                  {it.source_name || it.source_id} · {it.object_key}
+                                </div>
+                              </div>
+                              {onSelectAsset && (
+                                <button
+                                  type="button"
+                                  className="shrink-0 text-[11px] text-muted hover:text-primary"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    onSelectAsset(it.id)
+                                    onClose()
+                                  }}
+                                >
+                                  查看
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
             )}
           </div>
         )}

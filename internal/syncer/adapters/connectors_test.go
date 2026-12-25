@@ -11,16 +11,16 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-	"github.com/tp-life/workbench/syncer"
-	"dashbord/internal/syncer/adapters"
 
+	wbconnectors "github.com/tp-life/workbench/extensions/connectors"
 	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
 )
 
 func newConnectorsTestDevice(t *testing.T, be syncer.Backend, name string, creds bool) *testDevice {
 	t.Helper()
 	d := newTestDevice(t, be, name, map[string]bool{store.SyncModConnectors: true, store.SyncModPreferences: true})
-	d.eng.Register(adapters.NewConnectorsAdapter(d.st))
+	d.eng.Register(wbconnectors.NewSyncAdapter(d.st.Connectors(), d.st))
 	d.eng.Register(newPrefsAdapter(d.st))
 	cfg, _ := d.st.GetSyncSettings()
 	cfg.SyncCredentials = creds
@@ -28,9 +28,9 @@ func newConnectorsTestDevice(t *testing.T, be syncer.Backend, name string, creds
 	return d
 }
 
-func dynConn(id, base string, perms ...string) store.DynamicConnector {
-	return store.DynamicConnector{
-		ID: id, Name: "工具 " + id, Scope: store.ConnectorScopeShared, ExpectedManifestID: id, BaseURL: base,
+func dynConn(id, base string, perms ...string) wbconnectors.DynamicConnector {
+	return wbconnectors.DynamicConnector{
+		ID: id, Name: "工具 " + id, Scope: wbconnectors.ConnectorScopeShared, ExpectedManifestID: id, BaseURL: base,
 		AuthType: "bearer", Secrets: map[string]string{"token": "tok-" + id}, GrantedPerms: perms,
 		InstallHints: json.RawMessage(`{"homepage":"https://example.com/` + id + `"}`),
 	}
@@ -38,7 +38,7 @@ func dynConn(id, base string, perms ...string) store.DynamicConnector {
 
 func trustLocal(t *testing.T, st *store.Store, id, url string) {
 	t.Helper()
-	if err := st.SaveDynamicConnectorLocal(store.DynamicConnectorLocal{
+	if err := st.Connectors().SaveDynamicConnectorLocal(wbconnectors.DynamicConnectorLocal{
 		ConnectorID: id, Enabled: true, Trusted: true, TrustedURL: url, CachedManifest: json.RawMessage(`{"id":"` + id + `"}`), UINonce: 3,
 	}); err != nil {
 		t.Fatal(err)
@@ -58,13 +58,13 @@ func TestConnectorsBidirectionalPendingLocalAndZeroByte(t *testing.T) {
 	})
 	devB.eng.Events = busB
 
-	if _, err := devA.st.SaveDynamicConnector(dynConn("task-shelf", "http://nas.lan:9090", "notify")); err != nil {
+	if _, err := devA.st.Connectors().SaveDynamicConnector(dynConn("task-shelf", "http://nas.lan:9090", "notify")); err != nil {
 		t.Fatal(err)
 	}
 	trustLocal(t, devA.st, "task-shelf", "http://nas.lan:9090")
 	syncAll(t, devA, devB)
 
-	c, err := devB.st.GetDynamicConnector("task-shelf")
+	c, err := devB.st.Connectors().GetDynamicConnector("task-shelf")
 	if err != nil {
 		t.Fatalf("registration not synced: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestConnectorsBidirectionalPendingLocalAndZeroByte(t *testing.T) {
 		t.Fatalf("credentials off: token leaked to B: %v", c.Secrets)
 	}
 	// Receiver: pending local enablement — no local row (no probe, no code, no trust).
-	if _, err := devB.st.GetDynamicConnectorLocal("task-shelf"); err == nil {
+	if _, err := devB.st.Connectors().GetDynamicConnectorLocal("task-shelf"); err == nil {
 		t.Fatal("sync must not create a local row on the receiver")
 	}
 	if changed == 0 {
@@ -97,26 +97,26 @@ func TestConnectorsBidirectionalPendingLocalAndZeroByte(t *testing.T) {
 	}
 
 	// B renames; A follows. A deletes; B drops registration and its local row.
-	cb, _ := devB.st.GetDynamicConnector("task-shelf")
+	cb, _ := devB.st.Connectors().GetDynamicConnector("task-shelf")
 	cb.Name = "书签库"
-	if _, err := devB.st.SaveDynamicConnector(*cb); err != nil {
+	if _, err := devB.st.Connectors().SaveDynamicConnector(*cb); err != nil {
 		t.Fatal(err)
 	}
 	syncAll(t, devB, devA)
-	if ca, _ := devA.st.GetDynamicConnector("task-shelf"); ca.Name != "书签库" {
+	if ca, _ := devA.st.Connectors().GetDynamicConnector("task-shelf"); ca.Name != "书签库" {
 		t.Fatalf("rename not synced: %q", ca.Name)
 	}
-	if la, _ := devA.st.GetDynamicConnectorLocal("task-shelf"); la == nil || !la.Enabled || la.UINonce != 3 {
+	if la, _ := devA.st.Connectors().GetDynamicConnectorLocal("task-shelf"); la == nil || !la.Enabled || la.UINonce != 3 {
 		t.Fatalf("A local row changed by remote edit: %+v", la)
 	}
-	if err := devA.st.DeleteDynamicConnector("task-shelf"); err != nil {
+	if err := devA.st.Connectors().DeleteDynamicConnector("task-shelf"); err != nil {
 		t.Fatal(err)
 	}
 	syncAll(t, devA, devB)
-	if _, err := devB.st.GetDynamicConnector("task-shelf"); err == nil {
+	if _, err := devB.st.Connectors().GetDynamicConnector("task-shelf"); err == nil {
 		t.Fatal("delete not synced")
 	}
-	if _, err := devB.st.GetDynamicConnectorLocal("task-shelf"); err == nil {
+	if _, err := devB.st.Connectors().GetDynamicConnectorLocal("task-shelf"); err == nil {
 		t.Fatal("local row should go with the registration")
 	}
 }
@@ -127,30 +127,30 @@ func TestConnectorsSharedAddressChangeAndPerDevice(t *testing.T) {
 	devB := newConnectorsTestDevice(t, be, "Mac-B", false)
 	shared := dynConn("shared-tool", "http://nas.lan:1")
 	per := dynConn("local-tool", "http://127.0.0.1:9090")
-	per.Scope = store.ConnectorScopePerDevice
-	_, _ = devA.st.SaveDynamicConnector(shared)
-	_, _ = devA.st.SaveDynamicConnector(per)
+	per.Scope = wbconnectors.ConnectorScopePerDevice
+	_, _ = devA.st.Connectors().SaveDynamicConnector(shared)
+	_, _ = devA.st.Connectors().SaveDynamicConnector(per)
 	syncAll(t, devA, devB)
 	trustLocal(t, devB.st, "shared-tool", "http://nas.lan:1")
-	_ = devB.st.SaveDynamicConnectorLocal(store.DynamicConnectorLocal{ConnectorID: "local-tool", Enabled: true, Trusted: true,
+	_ = devB.st.Connectors().SaveDynamicConnectorLocal(wbconnectors.DynamicConnectorLocal{ConnectorID: "local-tool", Enabled: true, Trusted: true,
 		OverrideBaseURL: "http://127.0.0.1:7777", TrustedURL: "http://127.0.0.1:7777"})
 
 	// A moves the shared instance and changes the per-device default address.
-	s, _ := devA.st.GetDynamicConnector("shared-tool")
+	s, _ := devA.st.Connectors().GetDynamicConnector("shared-tool")
 	s.BaseURL = "http://nas2.lan:1"
-	_, _ = devA.st.SaveDynamicConnector(*s)
-	p, _ := devA.st.GetDynamicConnector("local-tool")
+	_, _ = devA.st.Connectors().SaveDynamicConnector(*s)
+	p, _ := devA.st.Connectors().GetDynamicConnector("local-tool")
 	p.BaseURL = "http://127.0.0.1:9191"
-	_, _ = devA.st.SaveDynamicConnector(*p)
+	_, _ = devA.st.Connectors().SaveDynamicConnector(*p)
 	syncAll(t, devA, devB)
 
-	sb, _ := devB.st.GetDynamicConnector("shared-tool")
-	lb, _ := devB.st.GetDynamicConnectorLocal("shared-tool")
+	sb, _ := devB.st.Connectors().GetDynamicConnector("shared-tool")
+	lb, _ := devB.st.Connectors().GetDynamicConnectorLocal("shared-tool")
 	if sb.BaseURL != "http://nas2.lan:1" || lb.TrustedURL == sb.BaseURL {
 		t.Fatalf("shared address change must invalidate B's trust (trusted=%s now=%s)", lb.TrustedURL, sb.BaseURL)
 	}
-	pb, _ := devB.st.GetDynamicConnector("local-tool")
-	plb, _ := devB.st.GetDynamicConnectorLocal("local-tool")
+	pb, _ := devB.st.Connectors().GetDynamicConnector("local-tool")
+	plb, _ := devB.st.Connectors().GetDynamicConnectorLocal("local-tool")
 	if pb.BaseURL != "http://127.0.0.1:9191" || plb.OverrideBaseURL != "http://127.0.0.1:7777" || plb.TrustedURL != plb.OverrideBaseURL {
 		t.Fatalf("per-device local address must be unaffected: %+v %+v", pb, plb)
 	}
@@ -160,17 +160,17 @@ func TestConnectorsCredentialsSwitch(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	devA := newConnectorsTestDevice(t, be, "Mac-A", false)
 	devB := newConnectorsTestDevice(t, be, "Mac-B", false)
-	_, _ = devA.st.SaveDynamicConnector(dynConn("vault", "https://vault.example.com"))
+	_, _ = devA.st.Connectors().SaveDynamicConnector(dynConn("vault", "https://vault.example.com"))
 	syncAll(t, devA, devB)
-	cb, _ := devB.st.GetDynamicConnector("vault")
+	cb, _ := devB.st.Connectors().GetDynamicConnector("vault")
 	cb.Secrets = map[string]string{"token": "tok-B-local"}
-	_ = devB.st.SyncUpsertDynamicConnector(*cb, false) // B's own credential, entered on B
+	_ = devB.st.Connectors().SyncUpsertDynamicConnector(*cb, false) // B's own credential, entered on B
 	time.Sleep(5 * time.Millisecond)
-	ca, _ := devA.st.GetDynamicConnector("vault")
+	ca, _ := devA.st.Connectors().GetDynamicConnector("vault")
 	ca.Name = "Vault"
-	_, _ = devA.st.SaveDynamicConnector(*ca)
+	_, _ = devA.st.Connectors().SaveDynamicConnector(*ca)
 	syncAll(t, devA, devB)
-	if cb, _ := devB.st.GetDynamicConnector("vault"); cb.Secrets["token"] != "tok-B-local" || cb.Name != "Vault" {
+	if cb, _ := devB.st.Connectors().GetDynamicConnector("vault"); cb.Secrets["token"] != "tok-B-local" || cb.Name != "Vault" {
 		t.Fatalf("credentials off: B must keep its token (got %v, name %q)", cb.Secrets, cb.Name)
 	}
 
@@ -180,11 +180,11 @@ func TestConnectorsCredentialsSwitch(t *testing.T) {
 		_, _ = d.st.SaveSyncSettings(cfg)
 	}
 	time.Sleep(5 * time.Millisecond)
-	ca, _ = devA.st.GetDynamicConnector("vault")
+	ca, _ = devA.st.Connectors().GetDynamicConnector("vault")
 	ca.Secrets = map[string]string{"token": "tok-A2"}
-	_, _ = devA.st.SaveDynamicConnector(*ca)
+	_, _ = devA.st.Connectors().SaveDynamicConnector(*ca)
 	syncAll(t, devA, devB)
-	if cb, _ := devB.st.GetDynamicConnector("vault"); cb.Secrets["token"] != "tok-A2" {
+	if cb, _ := devB.st.Connectors().GetDynamicConnector("vault"); cb.Secrets["token"] != "tok-A2" {
 		t.Fatalf("credentials on: token not delivered, got %v", cb.Secrets)
 	}
 }
@@ -195,29 +195,29 @@ func TestConnectorsOfflineConcurrentCreateAndFieldMerge(t *testing.T) {
 	devB := newConnectorsTestDevice(t, be, "Mac-B", false)
 
 	// Both devices register the same ID offline: one entity, no duplicate.
-	_, _ = devA.st.SaveDynamicConnector(dynConn("shelf", "http://nas.lan:9090", "notify", "tasks"))
+	_, _ = devA.st.Connectors().SaveDynamicConnector(dynConn("shelf", "http://nas.lan:9090", "notify", "tasks"))
 	time.Sleep(5 * time.Millisecond)
-	_, _ = devB.st.SaveDynamicConnector(dynConn("shelf", "http://nas.lan:9191", "notify", "tasks"))
+	_, _ = devB.st.Connectors().SaveDynamicConnector(dynConn("shelf", "http://nas.lan:9191", "notify", "tasks"))
 	syncAll(t, devA, devB, devA, devB)
-	ca, _ := devA.st.GetDynamicConnector("shelf")
-	cb, _ := devB.st.GetDynamicConnector("shelf")
+	ca, _ := devA.st.Connectors().GetDynamicConnector("shelf")
+	cb, _ := devB.st.Connectors().GetDynamicConnector("shelf")
 	if ca.BaseURL != cb.BaseURL {
 		t.Fatalf("concurrent create did not converge: A=%s B=%s", ca.BaseURL, cb.BaseURL)
 	}
-	if list, _ := devA.st.ListDynamicConnectors(); len(list) != 1 {
+	if list, _ := devA.st.Connectors().ListDynamicConnectors(); len(list) != 1 {
 		t.Fatalf("duplicate registrations: %d", len(list))
 	}
 
 	// Offline: A renames (base group), B revokes tasks (grants group) — both survive.
 	ca.Name = "共享书签"
-	_, _ = devA.st.SaveDynamicConnector(*ca)
+	_, _ = devA.st.Connectors().SaveDynamicConnector(*ca)
 	time.Sleep(5 * time.Millisecond)
-	if _, err := devB.st.SetDynamicConnectorGrants("shelf", []string{"notify"}, nil); err != nil {
+	if _, err := devB.st.Connectors().SetDynamicConnectorGrants("shelf", []string{"notify"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	syncAll(t, devA, devB, devA, devB)
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		c, _ := d.st.GetDynamicConnector("shelf")
+		c, _ := d.st.Connectors().GetDynamicConnector("shelf")
 		if c.Name != "共享书签" || strings.Join(c.GrantedPerms, ",") != "notify" {
 			t.Fatalf("%s: field groups not merged: name=%q perms=%v", name, c.Name, c.GrantedPerms)
 		}
@@ -232,7 +232,7 @@ func TestConnectorsOfflineConcurrentCreateAndFieldMerge(t *testing.T) {
 func TestConnectorsLayoutAndBackupRoundTrip(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	devA := newConnectorsTestDevice(t, be, "Mac-A", true)
-	_, _ = devA.st.SaveDynamicConnector(dynConn("shelf", "http://nas.lan:9090", "notify"))
+	_, _ = devA.st.Connectors().SaveDynamicConnector(dynConn("shelf", "http://nas.lan:9090", "notify"))
 	trustLocal(t, devA.st, "shelf", "http://nas.lan:9090")
 	_ = devA.st.SaveWorkbenchLayout(store.WorkbenchLayout{Order: []string{"schedule", "connector:shelf:overview"}, Hidden: []string{}, Side: []string{"connector:shelf:overview"}})
 	_ = devA.st.SaveSidebarOrder(store.WorkbenchLayout{Order: []string{"connector:shelf", "notes"}, Hidden: []string{}})
@@ -241,7 +241,7 @@ func TestConnectorsLayoutAndBackupRoundTrip(t *testing.T) {
 	// B syncs preferences only: connector layout IDs are kept even though the registration is absent.
 	devB := newTestDevice(t, be, "Mac-B", map[string]bool{store.SyncModPreferences: true})
 	devB.eng.Register(newPrefsAdapter(devB.st))
-	devB.eng.Register(adapters.NewConnectorsAdapter(devB.st))
+	devB.eng.Register(wbconnectors.NewSyncAdapter(devB.st.Connectors(), devB.st))
 	syncAll(t, devB)
 	lb, _ := devB.st.GetWorkbenchLayout()
 	sb, _ := devB.st.GetSidebarOrder()
@@ -258,11 +258,11 @@ func TestConnectorsLayoutAndBackupRoundTrip(t *testing.T) {
 	if _, err := devC.eng.RestoreDeviceBackup(context.Background(), bk["key"].(string), []string{store.SyncModConnectors}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := devC.st.GetDynamicConnector("shelf")
+	c, err := devC.st.Connectors().GetDynamicConnector("shelf")
 	if err != nil || c.BaseURL != "http://nas.lan:9090" || c.Secrets["token"] != "tok-shelf" || strings.Join(c.GrantedPerms, ",") != "notify" || !strings.Contains(string(c.InstallHints), "homepage") {
 		t.Fatalf("restored registration: %+v %v", c, err)
 	}
-	if _, err := devC.st.GetDynamicConnectorLocal("shelf"); err == nil {
+	if _, err := devC.st.Connectors().GetDynamicConnectorLocal("shelf"); err == nil {
 		t.Fatal("restore must not create local state")
 	}
 
@@ -271,15 +271,15 @@ func TestConnectorsLayoutAndBackupRoundTrip(t *testing.T) {
 	if err != nil || len(snaps) == 0 {
 		t.Fatalf("no connectors snapshot: %v", err)
 	}
-	_ = devA.st.SyncDeleteDynamicConnector("shelf")
+	_ = devA.st.Connectors().SyncDeleteDynamicConnector("shelf")
 	trustLocal(t, devA.st, "shelf", "http://nas.lan:9090")
 	if _, err := devA.eng.RestoreModuleSnapshot(context.Background(), store.SyncModConnectors, snaps[0].Key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.GetDynamicConnector("shelf"); err != nil {
+	if _, err := devA.st.Connectors().GetDynamicConnector("shelf"); err != nil {
 		t.Fatal("snapshot rollback did not restore the registration")
 	}
-	if l, _ := devA.st.GetDynamicConnectorLocal("shelf"); l == nil || l.UINonce != 3 {
+	if l, _ := devA.st.Connectors().GetDynamicConnectorLocal("shelf"); l == nil || l.UINonce != 3 {
 		t.Fatal("snapshot rollback touched local state")
 	}
 }
@@ -287,17 +287,17 @@ func TestConnectorsLayoutAndBackupRoundTrip(t *testing.T) {
 type fakeConnectorDataBridge struct {
 	mu     sync.Mutex
 	online bool
-	items  map[string]store.ConnectorSyncItem // "<connID>/<key>" -> item
+	items  map[string]wbconnectors.SyncItem // "<connID>/<key>" -> item
 }
 
 func newFakeConnectorDataBridge(online bool) *fakeConnectorDataBridge {
 	return &fakeConnectorDataBridge{
 		online: online,
-		items:  map[string]store.ConnectorSyncItem{},
+		items:  map[string]wbconnectors.SyncItem{},
 	}
 }
 
-var _ store.ConnectorSyncBridge = (*fakeConnectorDataBridge)(nil)
+var _ wbconnectors.SyncBridge = (*fakeConnectorDataBridge)(nil)
 
 func (b *fakeConnectorDataBridge) setOnline(v bool) {
 	b.mu.Lock()
@@ -305,31 +305,31 @@ func (b *fakeConnectorDataBridge) setOnline(v bool) {
 	b.mu.Unlock()
 }
 
-func (b *fakeConnectorDataBridge) put(st *store.Store, it store.ConnectorSyncItem) {
+func (b *fakeConnectorDataBridge) put(st *store.Store, it wbconnectors.SyncItem) {
 	b.mu.Lock()
 	canon, _, _ := wbstore.NormalizeJSONDocument(it.Data)
 	it.Data = canon
 	b.items[it.ConnectorID+"/"+it.Key] = it
 	b.mu.Unlock()
 	if st != nil {
-		st.RecordSyncChange(store.SyncModConnectors, "connector_data", store.ConnectorDataSyncID(it.ConnectorID, it.Key), false)
+		st.RecordSyncChange(store.SyncModConnectors, "connector_data", wbconnectors.DataSyncID(it.ConnectorID, it.Key), false)
 	}
 }
 
-func (b *fakeConnectorDataBridge) get(connID, key string) (store.ConnectorSyncItem, bool) {
+func (b *fakeConnectorDataBridge) get(connID, key string) (wbconnectors.SyncItem, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	it, ok := b.items[connID+"/"+key]
 	return it, ok
 }
 
-func (b *fakeConnectorDataBridge) ExportAllConnectorData(_ context.Context, includeCredentials bool) ([]store.ConnectorSyncItem, error) {
+func (b *fakeConnectorDataBridge) ExportAllConnectorData(_ context.Context, includeCredentials bool) ([]wbconnectors.SyncItem, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.online {
 		return nil, nil
 	}
-	out := make([]store.ConnectorSyncItem, 0, len(b.items))
+	out := make([]wbconnectors.SyncItem, 0, len(b.items))
 	for _, it := range b.items {
 		cp := it
 		if !includeCredentials {
@@ -348,7 +348,7 @@ func (b *fakeConnectorDataBridge) AllSyncConnectorsOnline(_ context.Context) boo
 	return b.online
 }
 
-func (b *fakeConnectorDataBridge) CheckConnectorDataEntityOnline(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, bool, error) {
+func (b *fakeConnectorDataBridge) CheckConnectorDataEntityOnline(ctx context.Context, entityID string, includeCredentials bool) (*wbconnectors.SyncItem, bool, error) {
 	b.mu.Lock()
 	online := b.online
 	b.mu.Unlock()
@@ -359,13 +359,13 @@ func (b *fakeConnectorDataBridge) CheckConnectorDataEntityOnline(ctx context.Con
 	return it, true, err
 }
 
-func (b *fakeConnectorDataBridge) ExportConnectorDataByEntityID(ctx context.Context, entityID string, includeCredentials bool) (*store.ConnectorSyncItem, error) {
+func (b *fakeConnectorDataBridge) ExportConnectorDataByEntityID(ctx context.Context, entityID string, includeCredentials bool) (*wbconnectors.SyncItem, error) {
 	all, err := b.ExportAllConnectorData(ctx, includeCredentials)
 	if err != nil {
 		return nil, err
 	}
 	for i := range all {
-		if store.ConnectorDataSyncID(all[i].ConnectorID, all[i].Key) == entityID {
+		if wbconnectors.DataSyncID(all[i].ConnectorID, all[i].Key) == entityID {
 			cp := all[i]
 			return &cp, nil
 		}
@@ -373,7 +373,7 @@ func (b *fakeConnectorDataBridge) ExportConnectorDataByEntityID(ctx context.Cont
 	return nil, nil
 }
 
-func (b *fakeConnectorDataBridge) ExportConnectorDataItem(_ context.Context, connectorID, key string, includeCredentials bool) (*store.ConnectorSyncItem, bool, error) {
+func (b *fakeConnectorDataBridge) ExportConnectorDataItem(_ context.Context, connectorID, key string, includeCredentials bool) (*wbconnectors.SyncItem, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.online {
@@ -391,7 +391,7 @@ func (b *fakeConnectorDataBridge) ExportConnectorDataItem(_ context.Context, con
 	return &cp, true, nil
 }
 
-func (b *fakeConnectorDataBridge) ApplyConnectorDataItem(_ context.Context, item store.ConnectorSyncItem, deleted bool, _ string) (bool, error) {
+func (b *fakeConnectorDataBridge) ApplyConnectorDataItem(_ context.Context, item wbconnectors.SyncItem, deleted bool, _ string) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.online {
@@ -418,7 +418,7 @@ func (b *fakeConnectorDataBridge) DeleteConnectorDataByEntityID(_ context.Contex
 		return false, nil
 	}
 	for k, it := range b.items {
-		if store.ConnectorDataSyncID(it.ConnectorID, it.Key) == entityID {
+		if wbconnectors.DataSyncID(it.ConnectorID, it.Key) == entityID {
 			delete(b.items, k)
 			return true, nil
 		}
@@ -426,7 +426,7 @@ func (b *fakeConnectorDataBridge) DeleteConnectorDataByEntityID(_ context.Contex
 	return true, nil
 }
 
-func (b *fakeConnectorDataBridge) RestoreConnectorDataItems(_ context.Context, connectorID string, items []store.ConnectorSyncItem) (int, error) {
+func (b *fakeConnectorDataBridge) RestoreConnectorDataItems(_ context.Context, connectorID string, items []wbconnectors.SyncItem) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.online {
@@ -438,10 +438,10 @@ func (b *fakeConnectorDataBridge) RestoreConnectorDataItems(_ context.Context, c
 	return len(items), nil
 }
 
-func newConnectorsTier3Device(t *testing.T, be syncer.Backend, name string, creds bool, bridge store.ConnectorSyncBridge) *testDevice {
+func newConnectorsTier3Device(t *testing.T, be syncer.Backend, name string, creds bool, bridge wbconnectors.SyncBridge) *testDevice {
 	t.Helper()
 	d := newTestDevice(t, be, name, map[string]bool{store.SyncModConnectors: true})
-	d.eng.Register(adapters.NewConnectorsAdapter(d.st).WithDataBridge(bridge))
+	d.eng.Register(wbconnectors.NewSyncAdapter(d.st.Connectors(), d.st).WithDataBridge(bridge))
 	cfg, _ := d.st.GetSyncSettings()
 	cfg.SyncCredentials = creds
 	_, _ = d.st.SaveSyncSettings(cfg)
@@ -459,10 +459,10 @@ func TestConnectorsTier3DataSyncAndOfflinePeerSkip(t *testing.T) {
 	devC := newConnectorsTier3Device(t, be, "Desk-C", false, bridgeC)
 
 	conn := dynConn("live-board", "http://127.0.0.1:9091", "notify")
-	conn.Scope = store.ConnectorScopePerDevice
-	_, _ = devA.st.SaveDynamicConnector(conn)
+	conn.Scope = wbconnectors.ConnectorScopePerDevice
+	_, _ = devA.st.Connectors().SaveDynamicConnector(conn)
 
-	bridgeA.put(devA.st, store.ConnectorSyncItem{
+	bridgeA.put(devA.st, wbconnectors.SyncItem{
 		ConnectorID: "live-board",
 		Key:         "msg-hello",
 		Data:        json.RawMessage(`{"text":"跨端留言同步","pinned":true}`),
@@ -509,7 +509,7 @@ func TestConnectorsTier3DataSyncAndOfflinePeerSkip(t *testing.T) {
 	}
 
 	// 5. Explicit delete on online peer A while peer B is offline -> deferred until B comes back online!
-	eidHello := store.ConnectorDataSyncID("live-board", "msg-hello")
+	eidHello := wbconnectors.DataSyncID("live-board", "msg-hello")
 	_, _ = bridgeA.DeleteConnectorDataByEntityID(context.Background(), eidHello, "")
 	devA.st.RecordSyncChange(store.SyncModConnectors, "connector_data", eidHello, true)
 	syncAll(t, devA, devB, devC)
@@ -529,9 +529,9 @@ func TestConnectorsTier3DataSyncAndOfflinePeerSkip(t *testing.T) {
 }
 
 // managedConn is a managed connector registration (workbench-managed-v1) as installing it writes it.
-func managedConn(id, version string) store.DynamicConnector {
-	return store.DynamicConnector{
-		ID: id, Name: "托管 " + id, Scope: store.ConnectorScopePerDevice, ExpectedManifestID: id, GrantedPerms: []string{"notify"},
+func managedConn(id, version string) wbconnectors.DynamicConnector {
+	return wbconnectors.DynamicConnector{
+		ID: id, Name: "托管 " + id, Scope: wbconnectors.ConnectorScopePerDevice, ExpectedManifestID: id, GrantedPerms: []string{"notify"},
 		RuntimeMode: "managed", InstallSource: "github", SourceRepo: "acme/" + id, InstalledVersion: version,
 	}
 }
@@ -539,10 +539,10 @@ func managedConn(id, version string) store.DynamicConnector {
 // installManagedLocal writes the device-bound install record (package dir, runtime state): never synced.
 func installManagedLocal(t *testing.T, st *store.Store, id, version string) {
 	t.Helper()
-	if err := st.SaveDynamicConnectorLocal(store.DynamicConnectorLocal{
+	if err := st.Connectors().SaveDynamicConnectorLocal(wbconnectors.DynamicConnectorLocal{
 		ConnectorID: id, Enabled: true, Trusted: true, TrustedURL: "http://" + id + ".managed.invalid", RuntimeMode: "managed", UINonce: 2,
 		CachedManifest: json.RawMessage(`{"id":"` + id + `"}`),
-		Managed:        &store.DynamicConnectorManaged{Version: version, Dir: "/home/a/.local/share/dashbord/tools/" + id + "/" + version, Bin: "bin/linux_amd64/" + id, Source: "github", SHA256: "abc"},
+		Managed:        &wbconnectors.ManagedLocal{Version: version, Dir: "/home/a/.local/share/dashbord/tools/" + id + "/" + version, Bin: "bin/linux_amd64/" + id, Source: "github", SHA256: "abc"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -553,25 +553,25 @@ func TestConnectorsManagedRegistrationSyncMergeAndRestore(t *testing.T) {
 	devA := newConnectorsTestDevice(t, be, "Mac-A", false)
 	devB := newConnectorsTestDevice(t, be, "Linux-B", false)
 
-	if _, err := devA.st.SaveDynamicConnector(managedConn("task-shelf", "1.0.0")); err != nil {
+	if _, err := devA.st.Connectors().SaveDynamicConnector(managedConn("task-shelf", "1.0.0")); err != nil {
 		t.Fatal(err)
 	}
 	installManagedLocal(t, devA.st, "task-shelf", "1.0.0")
 	syncAll(t, devA, devB)
 
 	// B gets the registration (source, repo, version) but nothing device-bound: it shows 「待在本机安装」.
-	c, err := devB.st.GetDynamicConnector("task-shelf")
+	c, err := devB.st.Connectors().GetDynamicConnector("task-shelf")
 	if err != nil {
 		t.Fatalf("managed registration not synced: %v", err)
 	}
-	if c.RuntimeMode != "managed" || c.InstallSource != "github" || c.SourceRepo != "acme/task-shelf" || c.InstalledVersion != "1.0.0" || c.BaseURL != "" || c.Scope != store.ConnectorScopePerDevice {
+	if c.RuntimeMode != "managed" || c.InstallSource != "github" || c.SourceRepo != "acme/task-shelf" || c.InstalledVersion != "1.0.0" || c.BaseURL != "" || c.Scope != wbconnectors.ConnectorScopePerDevice {
 		t.Fatalf("B registration: %+v", c)
 	}
-	if _, err := devB.st.GetDynamicConnectorLocal("task-shelf"); err == nil {
+	if _, err := devB.st.Connectors().GetDynamicConnectorLocal("task-shelf"); err == nil {
 		t.Fatal("sync must not create a local install on the receiver")
 	}
 	// The exported record never carries the package path, socket, token or PID.
-	recs, err := adapters.NewConnectorsAdapter(devA.st).ExportAll(context.Background(), syncer.ExportOpts{IncludeCredentials: true})
+	recs, err := wbconnectors.NewSyncAdapter(devA.st.Connectors(), devA.st).ExportAll(context.Background(), syncer.ExportOpts{IncludeCredentials: true})
 	if err != nil || len(recs) != 1 {
 		t.Fatalf("export: %v %v", recs, err)
 	}
@@ -597,25 +597,25 @@ func TestConnectorsManagedRegistrationSyncMergeAndRestore(t *testing.T) {
 	}
 
 	// Offline concurrency: A upgrades (managed group) while B renames (base group): both survive.
-	ca, _ := devA.st.GetDynamicConnector("task-shelf")
+	ca, _ := devA.st.Connectors().GetDynamicConnector("task-shelf")
 	ca.InstalledVersion = "1.1.0"
-	if _, err := devA.st.SaveDynamicConnector(*ca); err != nil {
+	if _, err := devA.st.Connectors().SaveDynamicConnector(*ca); err != nil {
 		t.Fatal(err)
 	}
-	cb, _ := devB.st.GetDynamicConnector("task-shelf")
+	cb, _ := devB.st.Connectors().GetDynamicConnector("task-shelf")
 	cb.Name = "书签架"
-	if _, err := devB.st.SaveDynamicConnector(*cb); err != nil {
+	if _, err := devB.st.Connectors().SaveDynamicConnector(*cb); err != nil {
 		t.Fatal(err)
 	}
 	syncAll(t, devA, devB, devA, devB)
 	for i, d := range []*testDevice{devA, devB} {
-		got, _ := d.st.GetDynamicConnector("task-shelf")
+		got, _ := d.st.Connectors().GetDynamicConnector("task-shelf")
 		if got.Name != "书签架" || got.InstalledVersion != "1.1.0" || got.RuntimeMode != "managed" {
 			t.Fatalf("device %d after field merge: %+v", i, got)
 		}
 	}
 	// B's local install is untouched by A's upgrade (it upgrades when the user asks).
-	if lb, _ := devB.st.GetDynamicConnectorLocal("task-shelf"); lb == nil || lb.Managed == nil || lb.Managed.Version != "1.0.0" {
+	if lb, _ := devB.st.Connectors().GetDynamicConnectorLocal("task-shelf"); lb == nil || lb.Managed == nil || lb.Managed.Version != "1.0.0" {
 		t.Fatalf("B local install changed by sync: %+v", lb)
 	}
 	be.ResetStats()
@@ -625,11 +625,11 @@ func TestConnectorsManagedRegistrationSyncMergeAndRestore(t *testing.T) {
 	}
 
 	// External connectors keep their pre-managed payload (no managed key).
-	if _, err := devA.st.SaveDynamicConnector(dynConn("nas", "http://nas.lan:9090")); err != nil {
+	if _, err := devA.st.Connectors().SaveDynamicConnector(dynConn("nas", "http://nas.lan:9090")); err != nil {
 		t.Fatal(err)
 	}
 	syncAll(t, devA, devB)
-	if n, _ := devB.st.GetDynamicConnector("nas"); n == nil || n.RuntimeMode != "" || n.InstallSource != "" {
+	if n, _ := devB.st.Connectors().GetDynamicConnector("nas"); n == nil || n.RuntimeMode != "" || n.InstallSource != "" {
 		t.Fatalf("external registration got managed fields: %+v", n)
 	}
 
@@ -642,10 +642,10 @@ func TestConnectorsManagedRegistrationSyncMergeAndRestore(t *testing.T) {
 	if _, err := devC.eng.RestoreDeviceBackup(context.Background(), bk["key"].(string), []string{store.SyncModConnectors}); err != nil {
 		t.Fatal(err)
 	}
-	if rc, err := devC.st.GetDynamicConnector("task-shelf"); err != nil || rc.RuntimeMode != "managed" || rc.InstalledVersion != "1.1.0" || rc.SourceRepo != "acme/task-shelf" {
+	if rc, err := devC.st.Connectors().GetDynamicConnector("task-shelf"); err != nil || rc.RuntimeMode != "managed" || rc.InstalledVersion != "1.1.0" || rc.SourceRepo != "acme/task-shelf" {
 		t.Fatalf("restored managed registration: %+v %v", rc, err)
 	}
-	if _, err := devC.st.GetDynamicConnectorLocal("task-shelf"); err == nil {
+	if _, err := devC.st.Connectors().GetDynamicConnectorLocal("task-shelf"); err == nil {
 		t.Fatal("restore must not create a local install")
 	}
 
@@ -654,15 +654,15 @@ func TestConnectorsManagedRegistrationSyncMergeAndRestore(t *testing.T) {
 	if err != nil || len(snaps) == 0 {
 		t.Fatalf("no connectors snapshot: %v", err)
 	}
-	_ = devA.st.SyncDeleteDynamicConnector("task-shelf")
+	_ = devA.st.Connectors().SyncDeleteDynamicConnector("task-shelf")
 	installManagedLocal(t, devA.st, "task-shelf", "1.1.0")
 	if _, err := devA.eng.RestoreModuleSnapshot(context.Background(), store.SyncModConnectors, snaps[0].Key); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := devA.st.GetDynamicConnector("task-shelf"); err != nil || r.RuntimeMode != "managed" {
+	if r, err := devA.st.Connectors().GetDynamicConnector("task-shelf"); err != nil || r.RuntimeMode != "managed" {
 		t.Fatalf("snapshot rollback: %+v %v", r, err)
 	}
-	if l, _ := devA.st.GetDynamicConnectorLocal("task-shelf"); l == nil || l.Managed == nil || l.Managed.Version != "1.1.0" {
+	if l, _ := devA.st.Connectors().GetDynamicConnectorLocal("task-shelf"); l == nil || l.Managed == nil || l.Managed.Version != "1.1.0" {
 		t.Fatalf("snapshot rollback touched the local install: %+v", l)
 	}
 }

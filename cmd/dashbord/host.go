@@ -219,7 +219,7 @@ func registerHostSync(e *syncer.Engine, st *store.Store, wb *wbstore.Store, px *
 	e.Register(syncadapters.NewTailscaleAdapter(st))
 	e.OnTailscaleSynced = ts.ReloadFromStore
 	e.Register(syncadapters.NewPreferencesAdapter(st, modulePrefs...))
-	e.Register(syncadapters.NewPluginsAdapter(st))
+	e.Register(plugins.NewSyncAdapter(st.Plugins(), st))
 	e.Register(wbsyncer.NewRecordsAdapter(wb))
-	e.Register(syncadapters.NewConnectorsAdapter(st).WithDataBridge(conns))
+	e.Register(wbconnectors.NewSyncAdapter(st.Connectors(), st).WithDataBridge(conns))
 }

@@ -193,5 +193,35 @@ CREATE TABLE IF NOT EXISTS asset_media_cache (
 CREATE INDEX IF NOT EXISTS idx_asset_media_cache_lru ON asset_media_cache(last_accessed_at);
 `,
 		},
+		{
+			Version: 2,
+			UpSQL: `
+-- Objects removed from the index whose file stays in storage: scans skip them (synced).
+-- id = AssetSyncID(source_id, object_key).
+CREATE TABLE IF NOT EXISTS asset_ignored_keys (
+	id         TEXT PRIMARY KEY,
+	source_id  TEXT NOT NULL,
+	object_key TEXT NOT NULL,
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_ignored_keys_source ON asset_ignored_keys(source_id);
+
+-- Machine-local columns excluded from multi-device sync:
+-- local_fp describes the copy of the file on this disk;
+-- auto_scan_minutes and last_scan_error describe scheduled scans of this device.
+ALTER TABLE asset_local_status ADD COLUMN local_fp TEXT NOT NULL DEFAULT '';
+ALTER TABLE asset_local_bindings ADD COLUMN auto_scan_minutes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asset_local_bindings ADD COLUMN last_scan_error TEXT NOT NULL DEFAULT '';
+`,
+			CacheUpSQL: `
+-- Perceptual 64-bit dHash cache for similar image search (regenerable cache, never synced).
+CREATE TABLE IF NOT EXISTS asset_image_hashes (
+	asset_id    TEXT PRIMARY KEY,
+	fingerprint TEXT NOT NULL DEFAULT '',
+	dhash       INTEGER NOT NULL,
+	updated_at  INTEGER NOT NULL
+);
+`,
+		},
 	}
 }

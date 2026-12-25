@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	wbai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/store"
@@ -19,11 +20,11 @@ func TestPreferencesSync_ASRKeyGated(t *testing.T) {
 	devA := newPrefsTestDevice(t, be, "A", mods)
 	devB := newPrefsTestDevice(t, be, "B", mods)
 
-	if _, err := devB.st.SaveAISettings(store.AISettings{Provider: "openai", BaseURL: "https://b.example/v1", Model: "m",
+	if _, err := devB.st.SaveAISettings(wbai.Settings{Provider: "openai", BaseURL: "https://b.example/v1", Model: "m",
 		ASRBaseURL: "https://b.example/v1", ASRAPIKey: "asr_local_B"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat", APIKey: "sk_A",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat", APIKey: "sk_A",
 		ASRBaseURL: "https://asr.example/v1", ASRModel: "whisper-large-v3", ASRAPIKey: "asr_A"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestPreferencesSync_ASRKeyGated(t *testing.T) {
 		cfg.SyncCredentials = true
 		_, _ = d.st.SaveSyncSettings(cfg)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat",
 		ASRBaseURL: "https://asr.example/v1", ASRModel: "whisper-large-v3"}, false); err != nil { // empty keys keep the saved ones
 		t.Fatal(err)
 	}
@@ -176,11 +177,11 @@ func TestPreferencesSync_TTSKeyGated(t *testing.T) {
 	devA := newPrefsTestDevice(t, be, "A", mods)
 	devB := newPrefsTestDevice(t, be, "B", mods)
 
-	if _, err := devB.st.SaveAISettings(store.AISettings{Provider: "anthropic", Model: "claude-opus-5-5",
+	if _, err := devB.st.SaveAISettings(wbai.Settings{Provider: "anthropic", Model: "claude-opus-5-5",
 		TTSBaseURL: "http://127.0.0.1:8880/v1", TTSAPIKey: "tts_local_B"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "anthropic", Model: "claude-opus-5-5", APIKey: "sk_A",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "anthropic", Model: "claude-opus-5-5", APIKey: "sk_A",
 		TTSBaseURL: "https://tts.example/v1", TTSModel: "gpt-4o-mini-tts", TTSVoice: "sage", TTSInstructions: "像朋友一样读", TTSAPIKey: "tts_A"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +209,7 @@ func TestPreferencesSync_TTSKeyGated(t *testing.T) {
 		cfg.SyncCredentials = true
 		_, _ = d.st.SaveSyncSettings(cfg)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "anthropic", Model: "claude-opus-5-5",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "anthropic", Model: "claude-opus-5-5",
 		TTSBaseURL: "https://tts.example/v1", TTSModel: "gpt-4o-mini-tts", TTSVoice: "coral"}, false); err != nil {
 		t.Fatal(err)
 	}

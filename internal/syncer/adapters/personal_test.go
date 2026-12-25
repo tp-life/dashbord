@@ -649,7 +649,7 @@ func TestRSSAlreadySyncedArticleSecondEditDirtyAndNoGhostTombstone(t *testing.T)
 	if err := devB.st.RSSStore().SetRSSArticleState(artB[0].ID, nil, &tr); err != nil {
 		t.Fatal(err)
 	}
-	artSyncID := store.RSSArticleSyncID(fB.Kind, fB.URL, "art-1")
+	artSyncID := modrss.RSSArticleSyncID(fB.Kind, fB.URL, "art-1")
 	stB, err := devB.st.GetSyncState(store.SyncModRSS, "article_state", artSyncID)
 	if err != nil || stB == nil || !stB.LocalDirty {
 		t.Fatalf("expected sync_state.local_dirty=true for natural UUIDv5 %s, got %+v err=%v", artSyncID, stB, err)

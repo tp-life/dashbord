@@ -187,7 +187,7 @@ func TestForwardTasksAndCalendar(t *testing.T) {
 	}
 	// Uninstall removes the items.
 	e.do("DELETE", "/api/plugins/cal", nil, nil)
-	if rows, _ := e.st.ListPluginScheduleItems(time.Now().Add(-time.Hour), time.Now().Add(3*time.Hour)); len(rows) != 0 {
+	if rows, _ := e.st.Plugins().ListExternalItems(time.Now().Add(-time.Hour), time.Now().Add(3*time.Hour)); len(rows) != 0 {
 		t.Fatal("items kept after uninstall")
 	}
 }
