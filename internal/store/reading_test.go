@@ -5,18 +5,19 @@ import (
 	"time"
 
 	"dashbord/internal/store"
+	modrss "dashbord/modules/rss"
 )
 
-func readingArticle(t *testing.T, st *store.Store, feedURL, guid string, age time.Duration) (*store.RSSFeed, store.RSSArticle) {
+func readingArticle(t *testing.T, st *store.Store, feedURL, guid string, age time.Duration) (*modrss.RSSFeed, modrss.RSSArticle) {
 	t.Helper()
-	f, err := st.FindRSSFeed(store.FeedKindRSS, feedURL)
+	f, err := st.RSSStore().FindRSSFeed(modrss.FeedKindRSS, feedURL)
 	if err != nil {
-		if f, err = st.CreateRSSFeed(store.RSSFeed{URL: feedURL, Folder: "技术"}); err != nil {
+		if f, err = st.RSSStore().CreateRSSFeed(modrss.RSSFeed{URL: feedURL, Folder: "技术"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	at := time.Now().Add(-age)
-	added, err := st.UpsertRSSArticles(f.ID, []store.RSSArticle{{GUID: guid, Title: "标题 " + guid, PublishedAt: &at, Content: "<p>正文</p>"}})
+	added, err := st.RSSStore().UpsertRSSArticles(f.ID, []modrss.RSSArticle{{GUID: guid, Title: "标题 " + guid, PublishedAt: &at, Content: "<p>正文</p>"}})
 	if err != nil || len(added) != 1 {
 		t.Fatalf("add article: %v %d", err, len(added))
 	}
@@ -31,12 +32,12 @@ func TestAnnotatedAndDiscussedArticlesSurvivePrune(t *testing.T) {
 	_, chatted := readingArticle(t, st, url, "chatted", old)
 	_, plain := readingArticle(t, st, url, "plain", old)
 	yes := true
-	for _, a := range []store.RSSArticle{marked, chatted, plain} {
-		if err := st.SetRSSArticleState(a.ID, &yes, nil); err != nil {
+	for _, a := range []modrss.RSSArticle{marked, chatted, plain} {
+		if err := st.RSSStore().SetRSSArticleState(a.ID, &yes, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	an, err := st.CreateRSSAnnotation(marked.ID, store.RSSAnnotation{Exact: "正文", Color: "green", Version: "nonsense"})
+	an, err := st.RSSStore().CreateRSSAnnotation(marked.ID, modrss.RSSAnnotation{Exact: "正文", Color: "green", Version: "nonsense"})
 	if err != nil || an.Version != "original" || an.Title != "标题 marked" {
 		t.Fatalf("annotation: %+v %v", an, err)
 	}
@@ -46,18 +47,18 @@ func TestAnnotatedAndDiscussedArticlesSurvivePrune(t *testing.T) {
 	if turns, _ := st.GetReadingChat(store.RSSChatSubject(chatted.ID)); len(turns) != 2 || turns[0].Role != "user" {
 		t.Fatalf("saved chat must start with a question: %+v", turns)
 	}
-	if n, err := st.PruneRSS(30 * 24 * time.Hour); err != nil || n != 1 {
+	if n, err := st.RSSStore().PruneRSS(30 * 24 * time.Hour); err != nil || n != 1 {
 		t.Fatalf("pruned %d, %v; want only the plain article", n, err)
 	}
-	if _, err := st.GetRSSArticle(plain.ID); err == nil {
+	if _, err := st.RSSStore().GetRSSArticle(plain.ID); err == nil {
 		t.Fatal("plain article kept")
 	}
 
 	// The highlight outlives its feed; the conversation goes with the article.
-	if _, err := st.DeleteRSSFeed(marked.FeedID); err != nil {
+	if _, err := st.RSSStore().DeleteRSSFeed(marked.FeedID); err != nil {
 		t.Fatal(err)
 	}
-	hs, err := st.ListReadingHighlights(store.HighlightFilter{Query: "正文"})
+	hs, err := st.RSSStore().ListArticleHighlights(modrss.HighlightFilter{Query: "正文"})
 	if err != nil || len(hs) != 1 || hs[0].SourceID != "" || hs[0].Title != "标题 marked" {
 		t.Fatalf("highlights after the feed is gone: %+v %v", hs, err)
 	}
@@ -70,12 +71,13 @@ func TestReviewIsStableForADay(t *testing.T) {
 	st := openTestStore(t)
 	_, a := readingArticle(t, st, "https://example.com/r.xml", "1", time.Hour)
 	for i := 0; i < 12; i++ {
-		if _, err := st.CreateRSSAnnotation(a.ID, store.RSSAnnotation{Exact: "第" + string(rune('A'+i)) + "条"}); err != nil {
+		if _, err := st.RSSStore().CreateRSSAnnotation(a.ID, modrss.RSSAnnotation{Exact: "第" + string(rune('A'+i)) + "条"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ids := func(date string) string {
-		l, err := st.ReviewHighlights(date, 5)
+		all, err := st.RSSStore().ListArticleHighlights(modrss.HighlightFilter{})
+		l := modrss.PickReview(all, date, 5)
 		if err != nil || len(l) != 5 {
 			t.Fatalf("%v %d", err, len(l))
 		}
@@ -96,25 +98,25 @@ func TestReviewIsStableForADay(t *testing.T) {
 func TestRuleValidationAndFolderRename(t *testing.T) {
 	st := openTestStore(t)
 	f, _ := readingArticle(t, st, "https://example.com/x.xml", "1", time.Hour)
-	for _, bad := range []store.RSSRule{{Pattern: " "}, {Pattern: "(", Match: "regex"}, {Pattern: "a", Scope: "folder"}, {Pattern: "a", Scope: "feed"}} {
-		if _, err := st.SaveRSSRule(bad); err == nil {
+	for _, bad := range []modrss.RSSRule{{Pattern: " "}, {Pattern: "(", Match: "regex"}, {Pattern: "a", Scope: "folder"}, {Pattern: "a", Scope: "feed"}} {
+		if _, err := st.RSSStore().SaveRSSRule(bad); err == nil {
 			t.Errorf("accepted %+v", bad)
 		}
 	}
-	r, err := st.SaveRSSRule(store.RSSRule{Enabled: true, Scope: "folder", Folder: "技术", Pattern: "广告"})
+	r, err := st.RSSStore().SaveRSSRule(modrss.RSSRule{Enabled: true, Scope: "folder", Folder: "技术", Pattern: "广告"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RenameRSSFolder("技术", "科技"); err != nil {
+	if _, err := st.RSSStore().RenameRSSFolder("技术", "科技"); err != nil {
 		t.Fatal(err)
 	}
-	r, _ = st.GetRSSRule(r.ID)
-	f, _ = st.GetRSSFeed(f.ID)
-	m, err := store.CompileRSSRule(*r)
+	r, _ = st.RSSStore().GetRSSRule(r.ID)
+	f, _ = st.RSSStore().GetRSSFeed(f.ID)
+	m, err := modrss.CompileRSSRule(*r)
 	if err != nil || !m.InScope(f) {
 		t.Fatalf("rule lost its renamed folder: %+v %v", r, err)
 	}
-	if !m.Matches(&store.RSSArticle{Title: "限时广告"}, nil) || m.Matches(&store.RSSArticle{Title: "新闻"}, nil) {
+	if !m.Matches(&modrss.RSSArticle{Title: "限时广告"}, nil) || m.Matches(&modrss.RSSArticle{Title: "新闻"}, nil) {
 		t.Fatal("matching is wrong")
 	}
 }

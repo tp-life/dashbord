@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Loader2, Play, Plus, RotateCw, Settings2, Square } from 'lucide-react'
 import { api } from '../api'
-import { useShell } from '../shell/context'
-import { readHash, writeHash } from '../shell/hash'
-import { openLink } from '../shell/live'
-import { ACTION_LABEL, localApi } from './local/api'
-import { StateBadge } from './local/shared'
-import { Card } from '../ui/kit'
-import type { LocalAction, LocalOverview, LocalSnapshot } from './local/types'
+import { Card } from '@workbench/ui'
+import { readHash, writeHash, openLink, startPolling, useShellChrome } from '@workbench/shell'
+import { ACTION_LABEL, localApi } from '@workbench-modules/localsvc/api'
+import { StateBadge } from '@workbench-modules/localsvc/shared'
+import type { LocalAction, LocalOverview, LocalSnapshot } from '@workbench-modules/localsvc/types'
 import type { ConnectorServiceRef } from '../components/ConnectorsModal'
-import { startPolling } from '../hooks/usePolling'
 
 /** Tab state persisted in the URL hash, following hash edits while the module is active. */
 export function useModuleTab<T extends string>(module: string, valid: readonly T[], fallback: T, active: boolean) {
@@ -32,7 +29,7 @@ export function useModuleTab<T extends string>(module: string, valid: readonly T
 
 /** Banner shown when the integration is enabled but unreachable. */
 export function ConnectorStateBanner({ id }: { id: string }) {
-  const { connectors, openConnectors } = useShell()
+  const { connectors, openConnectors } = useShellChrome()
   const c = connectors.find((x) => x.id === id)
   if (!c || c.state === 'ok') return null
   return (
@@ -56,7 +53,7 @@ export function ConnectorStateBanner({ id }: { id: string }) {
  * shows its state with start/stop/restart, or offers to add it to the local services list.
  */
 export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] }) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const [all, setAll] = useState<LocalSnapshot[] | null>(null)
   const [busy, setBusy] = useState<string>('')
 

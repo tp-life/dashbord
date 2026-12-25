@@ -6,18 +6,18 @@ package tailscale
 import (
 	"strings"
 
-	"dashbord/internal/store"
+	hostmodel "dashbord/modules/hostkit/model"
 )
 
 // linkHosts fills DeployHostID/DeployHostName on the peers (and self) that are managed hosts. A host
 // matches a node when its SSH address is one of the node's Tailscale IPs or MagicDNS names, or when
 // its last probe reported one of the node's Tailscale IPs (host managed via public IP or a jump).
-func linkHosts(hosts []store.Host, self *Peer, peers []Peer) {
+func linkHosts(hosts []hostmodel.Host, self *Peer, peers []Peer) {
 	if len(hosts) == 0 {
 		return
 	}
-	byAddr := map[string]*store.Host{}
-	byIP := map[string]*store.Host{}
+	byAddr := map[string]*hostmodel.Host{}
+	byIP := map[string]*hostmodel.Host{}
 	for i := range hosts {
 		h := &hosts[i]
 		if a := normAddr(h.Host); a != "" {
@@ -45,7 +45,7 @@ func linkHosts(hosts []store.Host, self *Peer, peers []Peer) {
 	}
 }
 
-func matchHost(p *Peer, byAddr, byIP map[string]*store.Host) *store.Host {
+func matchHost(p *Peer, byAddr, byIP map[string]*hostmodel.Host) *hostmodel.Host {
 	for _, ip := range p.IPs {
 		if h := byAddr[ip]; h != nil {
 			return h

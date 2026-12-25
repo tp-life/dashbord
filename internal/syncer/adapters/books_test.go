@@ -5,9 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tp-life/workbench/syncer"
+
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	modbooks "dashbord/modules/books"
 )
 
 func booksSyncAll(t *testing.T, devs ...*testDevice) {
@@ -25,78 +26,78 @@ func booksSyncAll(t *testing.T, devs ...*testDevice) {
 func TestBooksMultiDeviceSync(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Books: true}
+	mods := map[string]bool{store.SyncModBooks: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewBooksAdapter(devA.st))
-	devB.eng.Register(adapters.NewBooksAdapter(devB.st))
+	devA.eng.Register(newBooksAdapter(devA.st))
+	devB.eng.Register(newBooksAdapter(devB.st))
 	sha := strings.Repeat("ab", 32)
 
 	// 1. Both devices import the same file offline: deterministic ID → one book, no conflict copy.
-	bA, created, err := devA.st.ImportBook(store.Book{FileSHA256: sha, Format: "epub", FileName: "dune.epub", Size: 1234, Title: "Dune", Author: "Frank Herbert", OriginDevice: "Mac-A"})
+	bA, created, err := devA.st.BooksStore().ImportBook(modbooks.Book{FileSHA256: sha, Format: "epub", FileName: "dune.epub", Size: 1234, Title: "Dune", Author: "Frank Herbert", OriginDevice: "Mac-A"})
 	if err != nil || !created {
 		t.Fatalf("import A: %v created=%v", err, created)
 	}
-	bB, _, err := devB.st.ImportBook(store.Book{FileSHA256: sha, Format: "epub", FileName: "dune.epub", Size: 1234, Title: "Dune", Author: "Frank Herbert", OriginDevice: "Linux-B"})
+	bB, _, err := devB.st.BooksStore().ImportBook(modbooks.Book{FileSHA256: sha, Format: "epub", FileName: "dune.epub", Size: 1234, Title: "Dune", Author: "Frank Herbert", OriginDevice: "Linux-B"})
 	if err != nil || bB.ID != bA.ID {
 		t.Fatalf("import B: %v id=%s want %s", err, bB.ID, bA.ID)
 	}
 	booksSyncAll(t, devA, devB)
-	listA, _ := devA.st.ListBooks(store.BookFilter{})
-	listB, _ := devB.st.ListBooks(store.BookFilter{})
+	listA, _ := devA.st.BooksStore().ListBooks(modbooks.BookFilter{})
+	listB, _ := devB.st.BooksStore().ListBooks(modbooks.BookFilter{})
 	if len(listA) != 1 || len(listB) != 1 {
 		t.Fatalf("expected one book on each device, got A=%d B=%d", len(listA), len(listB))
 	}
 
 	// 2. Offline concurrent edits of independent fields merge (status on A, rating + tag on B).
-	finished := store.BookStatusFinished
-	if _, err := devA.st.UpdateBook(bA.ID, store.BookPatch{Status: &finished, Tags: &[]string{"科幻"}}); err != nil {
+	finished := modbooks.BookStatusFinished
+	if _, err := devA.st.BooksStore().UpdateBook(bA.ID, modbooks.BookPatch{Status: &finished, Tags: &[]string{"科幻"}}); err != nil {
 		t.Fatal(err)
 	}
 	five := 5
-	if _, err := devB.st.UpdateBook(bA.ID, store.BookPatch{Rating: &five, Tags: &[]string{"经典"}}); err != nil {
+	if _, err := devB.st.BooksStore().UpdateBook(bA.ID, modbooks.BookPatch{Rating: &five, Tags: &[]string{"经典"}}); err != nil {
 		t.Fatal(err)
 	}
 	booksSyncAll(t, devA, devB)
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		b, err := d.st.GetBook(bA.ID)
+		b, err := d.st.BooksStore().GetBook(bA.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b.Status != store.BookStatusFinished || b.Rating != 5 || b.FinishedAt == nil || strings.Join(b.Tags, ",") != "科幻,经典" {
+		if b.Status != modbooks.BookStatusFinished || b.Rating != 5 || b.FinishedAt == nil || strings.Join(b.Tags, ",") != "科幻,经典" {
 			t.Fatalf("%s: field merge lost data: status=%s rating=%d finished=%v tags=%v", name, b.Status, b.Rating, b.FinishedAt, b.Tags)
 		}
 	}
 
 	// 3. Per-device progress: both devices keep their own position and see the other's.
-	if _, err := devA.st.SaveBookProgress(bA.ID, "dev-a", "Mac-A", "epubcfi(/6/4!/4/2)", 0.25, "第一章"); err != nil {
+	if _, err := devA.st.BooksStore().SaveBookProgress(bA.ID, "dev-a", "Mac-A", "epubcfi(/6/4!/4/2)", 0.25, "第一章"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.SaveBookProgress(bA.ID, "dev-b", "Linux-B", "epubcfi(/6/10!/4/2)", 0.6, "第五章"); err != nil {
+	if _, err := devB.st.BooksStore().SaveBookProgress(bA.ID, "dev-b", "Linux-B", "epubcfi(/6/10!/4/2)", 0.6, "第五章"); err != nil {
 		t.Fatal(err)
 	}
 	// 4. Annotations added on both sides offline; reading time on both devices.
-	ha, err := devA.st.CreateBookAnnotation(store.BookAnnotation{BookID: bA.ID, Color: "green", Style: "underline", Locator: "epubcfi(/6/4!/4/2,/1:0,/1:10)", Exact: "I must not fear.", Note: "恐惧是思维杀手"})
+	ha, err := devA.st.BooksStore().CreateBookAnnotation(modbooks.BookAnnotation{BookID: bA.ID, Color: "green", Style: "underline", Locator: "epubcfi(/6/4!/4/2,/1:0,/1:10)", Exact: "I must not fear.", Note: "恐惧是思维杀手"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	hb, err := devB.st.CreateBookAnnotation(store.BookAnnotation{BookID: bA.ID, Color: "red", Locator: "epubcfi(/6/10!/4/2,/1:0,/1:5)", Exact: "The spice must flow."})
+	hb, err := devB.st.BooksStore().CreateBookAnnotation(modbooks.BookAnnotation{BookID: bA.ID, Color: "red", Locator: "epubcfi(/6/10!/4/2,/1:0,/1:5)", Exact: "The spice must flow."})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = devA.st.AddBookReading("2026-12-15", "dev-a", bA.ID, 600, 12)
-	_ = devB.st.AddBookReading("2026-12-15", "dev-b", bA.ID, 300, 5)
+	_ = devA.st.BooksStore().AddBookReading("2026-12-15", "dev-a", bA.ID, 600, 12)
+	_ = devB.st.BooksStore().AddBookReading("2026-12-15", "dev-b", bA.ID, 300, 5)
 	booksSyncAll(t, devA, devB)
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		b, _ := d.st.GetBook(bA.ID)
+		b, _ := d.st.BooksStore().GetBook(bA.ID)
 		if len(b.Progress) != 2 {
 			t.Fatalf("%s: expected 2 progress rows, got %+v", name, b.Progress)
 		}
-		anns, _ := d.st.ListBookAnnotations(bA.ID)
+		anns, _ := d.st.BooksStore().ListBookAnnotations(bA.ID)
 		if len(anns) != 2 {
 			t.Fatalf("%s: expected 2 annotations, got %d", name, len(anns))
 		}
-		tot, _ := d.st.ListBookReadingTotals("2026-12-01")
+		tot, _ := d.st.BooksStore().ListBookReadingTotals("2026-12-01")
 		if len(tot) != 1 || tot[0].Seconds != 900 || tot[0].Pages != 17 {
 			t.Fatalf("%s: reading totals should sum devices, got %+v", name, tot)
 		}
@@ -104,15 +105,15 @@ func TestBooksMultiDeviceSync(t *testing.T) {
 
 	// 5. Edit + delete propagate.
 	purple := "purple"
-	if _, err := devB.st.UpdateBookAnnotation(ha.ID, store.BookAnnotationPatch{Color: &purple}); err != nil {
+	if _, err := devB.st.BooksStore().UpdateBookAnnotation(ha.ID, modbooks.BookAnnotationPatch{Color: &purple}); err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.DeleteBookAnnotation(hb.ID); err != nil {
+	if err := devA.st.BooksStore().DeleteBookAnnotation(hb.ID); err != nil {
 		t.Fatal(err)
 	}
 	booksSyncAll(t, devA, devB)
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		anns, _ := d.st.ListBookAnnotations(bA.ID)
+		anns, _ := d.st.BooksStore().ListBookAnnotations(bA.ID)
 		if len(anns) != 1 || anns[0].ID != ha.ID || anns[0].Color != "purple" || anns[0].Note != "恐惧是思维杀手" {
 			t.Fatalf("%s: edit/delete did not propagate: %+v", name, anns)
 		}
@@ -124,7 +125,7 @@ func TestBooksMultiDeviceSync(t *testing.T) {
 	}
 
 	// 6. Machine-local file state never syncs.
-	_ = devA.st.RegisterBookFile(sha, "watch", "/home/a/Books/dune.epub")
+	_ = devA.st.BooksStore().RegisterBookFile(sha, "watch", "/home/a/Books/dune.epub")
 	// 7. Second sync is quiet (no ping-pong).
 	for _, d := range []*testDevice{devA, devB} {
 		rep, err := d.eng.RunSync(ctx, nil)
@@ -135,12 +136,12 @@ func TestBooksMultiDeviceSync(t *testing.T) {
 			t.Fatalf("expected quiet second sync, got %+v", m)
 		}
 	}
-	if f, err := devB.st.GetBookFile(sha); err == nil && f.LocalPath != "" {
+	if f, err := devB.st.BooksStore().GetBookFile(sha); err == nil && f.LocalPath != "" {
 		t.Fatalf("local path leaked to B: %+v", f)
 	}
 
 	// 8. Snapshot restore round trip keeps book, annotation, both progress rows and stats.
-	snap, err := adapters.NewBooksAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{})
+	snap, err := newBooksAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,17 +151,17 @@ func TestBooksMultiDeviceSync(t *testing.T) {
 		}
 	}
 	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Fresh-C", mods)
-	if _, err := adapters.NewBooksAdapter(devC.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
+	if _, err := newBooksAdapter(devC.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	bC, err := devC.st.GetBook(bA.ID)
+	bC, err := devC.st.BooksStore().GetBook(bA.ID)
 	if err != nil || bC.Rating != 5 || len(bC.Progress) != 2 || bC.Counts.Notes != 1 {
 		t.Fatalf("restore mismatch: %+v err=%v", bC, err)
 	}
-	if tot, _ := devC.st.ListBookReadingTotals("2026-12-01"); len(tot) != 1 || tot[0].Seconds != 900 {
+	if tot, _ := devC.st.BooksStore().ListBookReadingTotals("2026-12-01"); len(tot) != 1 || tot[0].Seconds != 900 {
 		t.Fatalf("restore stats mismatch: %+v", tot)
 	}
-	again, _ := adapters.NewBooksAdapter(devC.st).ExportAll(ctx, syncer.ExportOpts{})
+	again, _ := newBooksAdapter(devC.st).ExportAll(ctx, syncer.ExportOpts{})
 	if len(again) != len(snap) {
 		t.Fatalf("restore lost records: %d vs %d", len(again), len(snap))
 	}
@@ -171,17 +172,17 @@ func TestBooksMultiDeviceSync(t *testing.T) {
 	}
 
 	// 9. Deleting the book removes annotations and progress everywhere; stats remain.
-	if err := devA.st.DeleteBook(bA.ID); err != nil {
+	if err := devA.st.BooksStore().DeleteBook(bA.ID); err != nil {
 		t.Fatal(err)
 	}
 	booksSyncAll(t, devA, devB)
-	if _, err := devB.st.GetBook(bA.ID); err == nil {
+	if _, err := devB.st.BooksStore().GetBook(bA.ID); err == nil {
 		t.Fatalf("book should be deleted on B")
 	}
-	if anns, _ := devB.st.ListBookAnnotations(bA.ID); len(anns) != 0 {
+	if anns, _ := devB.st.BooksStore().ListBookAnnotations(bA.ID); len(anns) != 0 {
 		t.Fatalf("annotations should be deleted on B: %+v", anns)
 	}
-	if tot, _ := devB.st.ListBookReadingTotals("2026-12-01"); len(tot) != 1 {
+	if tot, _ := devB.st.BooksStore().ListBookReadingTotals("2026-12-01"); len(tot) != 1 {
 		t.Fatalf("stats should be kept: %+v", tot)
 	}
 }
@@ -189,16 +190,16 @@ func TestBooksMultiDeviceSync(t *testing.T) {
 // Annotations may arrive before their book (weak reference) and attach once it does.
 func TestBooksAnnotationBeforeBook(t *testing.T) {
 	ctx := context.Background()
-	devA := newTestDevice(t, syncer.NewMemoryBackend(), "A", store.SyncModules{Books: true})
+	devA := newTestDevice(t, syncer.NewMemoryBackend(), "A", map[string]bool{store.SyncModBooks: true})
 	sha := strings.Repeat("cd", 32)
-	b, _, err := devA.st.ImportBook(store.Book{FileSHA256: sha, Format: "pdf", FileName: "paper.pdf"})
+	b, _, err := devA.st.BooksStore().ImportBook(modbooks.Book{FileSHA256: sha, Format: "pdf", FileName: "paper.pdf"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.CreateBookAnnotation(store.BookAnnotation{BookID: b.ID, Locator: `{"page":3,"rects":[[0.1,0.2,0.5,0.03]]}`, Exact: "attention"}); err != nil {
+	if _, err := devA.st.BooksStore().CreateBookAnnotation(modbooks.BookAnnotation{BookID: b.ID, Locator: `{"page":3,"rects":[[0.1,0.2,0.5,0.03]]}`, Exact: "attention"}); err != nil {
 		t.Fatal(err)
 	}
-	snap, _ := adapters.NewBooksAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{})
+	snap, _ := newBooksAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{})
 	// Reverse order: annotation first.
 	var anns, books []syncer.ChangeRecord
 	for _, r := range snap {
@@ -208,14 +209,14 @@ func TestBooksAnnotationBeforeBook(t *testing.T) {
 			anns = append(anns, r)
 		}
 	}
-	devB := newTestDevice(t, syncer.NewMemoryBackend(), "B", store.SyncModules{Books: true})
-	ad := adapters.NewBooksAdapter(devB.st)
+	devB := newTestDevice(t, syncer.NewMemoryBackend(), "B", map[string]bool{store.SyncModBooks: true})
+	ad := newBooksAdapter(devB.st)
 	for _, r := range append(anns, books...) {
 		if _, err := ad.ApplyRemote(ctx, r, nil, syncer.ApplyOpts{LocalDeviceID: "B"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := devB.st.GetBook(b.ID)
+	got, err := devB.st.BooksStore().GetBook(b.ID)
 	if err != nil || got.Counts.Highlights != 1 || got.Title != "paper" {
 		t.Fatalf("weak reference failed: %+v err=%v", got, err)
 	}

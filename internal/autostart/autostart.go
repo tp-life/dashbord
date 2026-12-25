@@ -26,11 +26,11 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/cmdkit"
-	"dashbord/internal/httpx"
-	"dashbord/internal/module"
-
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/module"
+
+	"dashbord/internal/httpx"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 const (

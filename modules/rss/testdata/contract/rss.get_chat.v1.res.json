@@ -1,0 +1,14 @@
+{
+  "subject": "book:b1",
+  "turns": [
+    {
+      "role": "user",
+      "content": "问",
+      "quote": "引文"
+    },
+    {
+      "role": "assistant",
+      "content": "答"
+    }
+  ]
+}

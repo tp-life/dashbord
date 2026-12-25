@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpCircle, Globe2, Loader2, Network, Power, RefreshCw, Shield, Waypoints } from 'lucide-react'
-import { formatBytes } from '../../api'
-import { useShell } from '../../shell/context'
-import { Card as KitCard, Notice, Page, PageHeader, StatGrid } from '../../ui/kit'
+import { formatBytes } from './runtime'
+import { useShell } from './runtime'
+import { Card as KitCard, Notice, Page, PageHeader, StatGrid } from './runtime'
 import { ServiceLinkCard } from '../connectorKit'
 import { BASE, KV, Row, Segmented, Stat, Toggle, useProxydGet, type ActFn, type Overview } from './shared'
 

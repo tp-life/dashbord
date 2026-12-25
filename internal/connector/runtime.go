@@ -5,37 +5,24 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/module"
+	wbconnector "github.com/tp-life/workbench/connector"
+	"github.com/tp-life/workbench/module"
 )
 
-// Runtime states of the tool process (independent of whether the integration is enabled).
+// Runtime states and types (github.com/tp-life/workbench/connector).
 const (
-	RuntimeRunning      = "running"
-	RuntimeStopped      = "stopped"
-	RuntimeFailed       = "failed"
-	RuntimeNotInstalled = "not_installed"
-	RuntimeUnknown      = "unknown"
+	RuntimeRunning      = wbconnector.RuntimeRunning
+	RuntimeStopped      = wbconnector.RuntimeStopped
+	RuntimeFailed       = wbconnector.RuntimeFailed
+	RuntimeNotInstalled = wbconnector.RuntimeNotInstalled
+	RuntimeUnknown      = wbconnector.RuntimeUnknown
 )
 
-// ServiceRuntime is the probed state of one declared service.
-type ServiceRuntime struct {
-	ServiceRef
-	State string `json:"state"`
-	// Managed is true when the service is in the local services list; ServiceID is its ID there.
-	Managed   bool   `json:"managed"`
-	ServiceID string `json:"service_id,omitempty"`
-	Message   string `json:"message,omitempty"`
-}
-
-// Runtime is the combined state of every service an integration declares.
-type Runtime struct {
-	State    string           `json:"state"`
-	Services []ServiceRuntime `json:"services"`
-}
-
-// RuntimeProbe reports the state of a local service. It is provided by the local services module
-// (wired in main) so this package does not depend on it. Probes must be read-only.
-type RuntimeProbe func(ctx context.Context, ref ServiceRef) ServiceRuntime
+type (
+	ServiceRuntime = wbconnector.ServiceRuntime
+	Runtime        = wbconnector.Runtime
+	RuntimeProbe   = wbconnector.RuntimeProbe
+)
 
 // Summarizer is optionally implemented by integrations that provide a workbench summary.
 // It is only called while the integration is enabled and its last health check succeeded.
@@ -108,25 +95,7 @@ func (m *Manager) Runtime(ctx context.Context, id string) Runtime {
 // healthFreshness is how recent a successful health check must be to vouch for a running tool.
 const healthFreshness = 2 * time.Minute
 
-// combineRuntime folds service states: the tool counts as running only when every service runs.
-func combineRuntime(svcs []ServiceRuntime) string {
-	if len(svcs) == 0 {
-		return RuntimeUnknown
-	}
-	rank := map[string]int{RuntimeRunning: 0, RuntimeUnknown: 1, RuntimeStopped: 2, RuntimeNotInstalled: 3, RuntimeFailed: 4}
-	worst := RuntimeRunning
-	for _, s := range svcs {
-		r, ok := rank[s.State]
-		if !ok {
-			r = rank[RuntimeUnknown]
-			s.State = RuntimeUnknown
-		}
-		if r > rank[worst] {
-			worst = s.State
-		}
-	}
-	return worst
-}
+func combineRuntime(svcs []ServiceRuntime) string { return wbconnector.CombineRuntime(svcs) }
 
 // States reports every integration (enabled or not) with health and runtime, probed concurrently.
 func (m *Manager) States(ctx context.Context) []State {

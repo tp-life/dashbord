@@ -2,7 +2,7 @@
 
 Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台机器、本机服务和外部工具的状态，并处理异常。设计目标是**一眼看出哪里有问题、点一下就能到处理的地方**，而不是好看的展示页。
 
-本文是写新界面和改旧界面时的依据。颜色和尺寸的唯一来源是 `web/src/index.css` 中的 `@theme`；本文只解释怎么用。
+本文是写新界面和改旧界面时的依据。颜色和尺寸的唯一来源是内核 `@workbench/ui` 的 `tokens.css`（`@theme`、基础层与 `ui-*` 组件类，旗舰在 `web/src/index.css` 中引入）；本文只解释怎么用。
 
 ## 1. 原则
 
@@ -15,7 +15,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 ## 2. 颜色与主题
 
-外观主题由 `web/src/shell/theme.ts` 管理（持久化于 `localStorage['dashbord_theme']`），在 `<head>` 同步初始化 `<html data-theme="light | dark">` 以避免闪烁，并在顶栏菜单、面板设置和 `⌘K` 中均可切换。
+外观主题由内核壳层（`@workbench/shell` 的 `useThemeController`）管理（持久化于 `localStorage['dashbord_theme']`），在 `<head>` 同步初始化 `<html data-theme="light | dark">` 以避免闪烁，并在顶栏菜单、面板设置和 `⌘K` 中均可切换。
 
 ### 2.1 语义 token（浅色 / 深色）
 
@@ -68,11 +68,11 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 ### 2.3 旧代码
 
-旧页面中还有约 1000 处 `slate-*`、`indigo-*` 等调色板类名。`index.css` 把它们**反转映射**到浅色方案（`slate-950` = 白底，`slate-100` = 正文黑，`indigo-600` = 强调蓝）。旧弹窗的面板（`bg-slate-900`）在 `ui-overlay` 内会被改成白底。规则：
+旧页面中还有约 1000 处 `slate-*`、`indigo-*` 等调色板类名。`tokens.css` 把它们**反转映射**到浅色方案（`slate-950` = 白底，`slate-100` = 正文黑，`indigo-600` = 强调蓝）。旧弹窗的面板（`bg-slate-900`）在 `ui-overlay` 内会被改成白底。规则：
 
 - 新文件只用语义类名，不写 `slate-*`。
 - 改到哪个旧文件，就顺手把那个文件迁移到语义类名。
-- 全部迁移完之后，删除 `index.css` 中的映射。
+- 全部迁移完之后，删除 `tokens.css` 中的映射。
 
 ## 3. 文字
 
@@ -118,7 +118,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 ### 4.2 页面结构
 
-内容页一律用 `web/src/ui/kit.tsx` 拼装，白色卡片放在灰色内容区上：
+内容页一律用 `@workbench/ui` 的页面组件拼装，白色卡片放在灰色内容区上：
 
 1. `PageHeader`：标题（22px）+ 一句说明 + 可选的一行元信息（数量、主机名等），右侧放本页操作，最多一个主按钮。模块面板里已经有的主操作，页面里不再重复。
 2. `Notice`（如有）：白底，左侧 3px 状态色竖条，不用整块彩色背景。
@@ -128,7 +128,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 行内操作：最多露出一个文字按钮和一两个图标按钮，其余收进 `RowMenu`（「更多」菜单，挂在 body 上，不会被表格裁切）。状态用 `Pill`（浅底 + 圆点），元数据用 `Tag`（白底细边框），不再按类型给标签上色。
 
-表单与弹窗：`ui/forms.tsx` 提供 `Switch`（开关）、`SettingRow`（左侧标题说明 + 右侧控件）、`Field`（标签 + 控件 + 提示）和 `Dialog`（标题、说明、可滚动正文、灰底页脚）。新弹窗一律用 `Dialog`；按钮只用 `ui-btn` / `ui-btn-primary` / `ui-btn-danger` / `ui-icon-btn`，不再手写边框与底色。列表页统一「Card + `ui-table`」，空状态用 `EmptyState`，不要只放一行灰字。
+表单与弹窗：`@workbench/ui` 提供 `Switch`（开关）、`SettingRow`（左侧标题说明 + 右侧控件）、`Field`（标签 + 控件 + 提示）和 `Dialog`（标题、说明、可滚动正文、灰底页脚）。新弹窗一律用 `Dialog`；按钮只用 `ui-btn` / `ui-btn-primary` / `ui-btn-danger` / `ui-icon-btn`，不再手写边框与底色。列表页统一「Card + `ui-table`」，空状态用 `EmptyState`，不要只放一行灰字。
 
 间距：区块之间 24px，卡片之间 16px，卡片内边距 20px。圆角：控件 6px，卡片 8px，弹窗 10px。
 
@@ -183,7 +183,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 - **气泡 / 菜单**（任务托盘、页面菜单）：从锚点处轻微放大淡入，点击外部或 Esc 关闭。
 - **提示（toast）**：右下角白底卡片，左侧状态图标；成功 4.5 秒、错误 6.5 秒后自动消失，所有错误活动会自动弹出。
 - **Esc 只关闭最上层**：`useEscape` 维护一个栈，确认框盖在设置弹窗上时只关确认框。
-- **焦点与语义**（`ui/modal.tsx`）：新弹层优先用 `Dialog` / `Drawer`；结构特殊、需要自己写面板的弹层用 `ModalShell` 包住面板（渲染到 `<body>`、给面板加 `role="dialog"` / `aria-modal` / 名称，并困住焦点），Esc 与点遮罩关闭仍由调用方的 `useEscape` / `useFormGuard` 负责。连遮罩也要自己写时，至少调用 `useFocusTrap(ref, open)`：打开时焦点进入弹层（对话框落在第一个输入框，抽屉落在面板本身），Tab 只在最上层循环，关闭后回到打开它的元素；终端、代码编辑器内的 Tab 不拦截。只有图标的关闭按钮必须带 `aria-label="关闭"`。
+- **焦点与语义**（`@workbench/ui` 的 `ModalShell`、`useFocusTrap`）：新弹层优先用 `Dialog` / `Drawer`；结构特殊、需要自己写面板的弹层用 `ModalShell` 包住面板（渲染到 `<body>`、给面板加 `role="dialog"` / `aria-modal` / 名称，并困住焦点），Esc 与点遮罩关闭仍由调用方的 `useEscape` / `useFormGuard` 负责。连遮罩也要自己写时，至少调用 `useFocusTrap(ref, open)`：打开时焦点进入弹层（对话框落在第一个输入框，抽屉落在面板本身），Tab 只在最上层循环，关闭后回到打开它的元素；终端、代码编辑器内的 Tab 不拦截。只有图标的关闭按钮必须带 `aria-label="关闭"`。
 
 ### 5.7 表单
 
@@ -214,7 +214,7 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 动效的目的在于**说明空间因果、提供清晰的按压触感与柔和的状态衔接**。进场与滑块移动带轻微阻尼回弹，退场干脆利落。
 
-### 8.1 token（`index.css` 中的 `--ease-*` / `--duration-*`）
+### 8.1 token（`tokens.css` 中的 `--ease-*` / `--duration-*`）
 
 | token | 值 | 用于 |
 |---|---|---|

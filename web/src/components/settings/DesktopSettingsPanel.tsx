@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Bell, Copy, Download, ExternalLink, FileText, Keyboard, KeyRound, Loader2, Monitor, RefreshCw } from 'lucide-react'
-import { SettingRow, Switch } from '../../ui/forms'
+import { SettingRow, Switch } from '@workbench/ui'
 import { PathPickButton } from '../../ui/PathPickButton'
 import {
   getDesktopInfo,

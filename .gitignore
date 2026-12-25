@@ -8,4 +8,7 @@ internal/webui/dist/*
 *.db-shm
 *.db-wal
 /dist/
+packages/*/dist/
 web/tsconfig.tsbuildinfo
+/dashbord
+/dashbord-next

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Check as CheckIcon, ChevronDown, Layers, Pencil, Plus, Search, Trash2, Waypoints } from 'lucide-react'
-import { useShell } from '../../shell/context'
+import { useShell } from './runtime'
 import { Btn, Card, Delay, Empty, srcLabel, Field, Modal, ModalActions, PageTitle, Row, type ActFn, type GroupEntry, type NodeEntry, type Overview } from './shared'
 
 const GROUP_TYPES = [

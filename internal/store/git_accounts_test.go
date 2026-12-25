@@ -4,7 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
+
+	modprojects "dashbord/modules/projects"
 )
 
 func openGitAccountsTestStore(t *testing.T) *Store {
@@ -81,7 +83,8 @@ func TestGitAccountsCRUDAndEncryption(t *testing.T) {
 	}
 
 	// Link project to account, then delete account -> project.git_account_id cleared
-	proj, err := st.CreateProject(Project{Name: "demo", Kind: ProjectKindCode, GitAccountID: gh.ID})
+	ps := st.ProjectsStore()
+	proj, err := ps.CreateProject(modprojects.Project{Name: "demo", Kind: modprojects.ProjectKindCode, GitAccountID: gh.ID})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
@@ -90,7 +93,7 @@ func TestGitAccountsCRUDAndEncryption(t *testing.T) {
 	}
 
 	// BindProjectLocal
-	bound, err := st.BindProjectLocal(proj.ID, "/tmp/demo", "binary", "go build ./...")
+	bound, err := ps.BindProjectLocal(proj.ID, "/tmp/demo", "binary", "go build ./...")
 	if err != nil {
 		t.Fatalf("BindProjectLocal: %v", err)
 	}
@@ -101,7 +104,7 @@ func TestGitAccountsCRUDAndEncryption(t *testing.T) {
 	if err := st.DeleteGitAccount(gh.ID); err != nil {
 		t.Fatalf("DeleteGitAccount: %v", err)
 	}
-	after, err := st.GetProject(proj.ID)
+	after, err := ps.GetProject(proj.ID)
 	if err != nil {
 		t.Fatalf("GetProject: %v", err)
 	}

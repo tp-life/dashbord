@@ -1,0 +1,9 @@
+{
+  "title": "标题",
+  "url": "https://e.com",
+  "kind": "link",
+  "note": "备注",
+  "content": "正文",
+  "source": "rss:a1",
+  "found": true
+}

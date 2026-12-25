@@ -98,15 +98,94 @@ function excalidrawAssets(): Plugin {
   };
 }
 
+// Mermaid registers the ELK layouts (`flowchart-elk`, `layout: elk`) as a lazy chunk holding elkjs (~1.6 MB).
+// The build leaves them out the way mermaid's own tiny build does: such diagrams then fall back to the default
+// dagre layout (mermaid logs a warning). `vite dev` keeps them.
+function mermaidWithoutElk(): Plugin {
+  let stripped = 0;
+  return {
+    name: "dashbord-mermaid-without-elk",
+    transform(code, id) {
+      if (this.environment.mode !== "build" || !id.includes("/mermaid/dist/") || !code.includes("...elkLayoutLoaders()")) return;
+      stripped++;
+      return { code: code.replace("...elkLayoutLoaders()", ""), map: null };
+    },
+    buildEnd() {
+      if (stripped !== 1) this.error("Mermaid's ELK layout registration was not found: update mermaidWithoutElk() in vite.config.ts");
+    },
+  };
+}
+
 // The files Excalidraw's font-subsetting worker imports (their names carry a hash per release).
 const excalidrawWorkerFiles = [
   ...readFileSync(join(EXCALIDRAW_DIST, "subset-worker.chunk.js"), "utf8").matchAll(/["']\.\/([\w.-]+\.js)["']/g),
 ].map((m) => m[1]);
 
+// Allow standalone modules outside web/ (e.g. ../modules/*/web/src, ../packages/*/src) to resolve
+// shared bare npm dependencies (@tiptap/*, @excalidraw/*, mermaid, marked, etc.) from web/node_modules.
+function resolveFromWebNodeModules(): Plugin {
+  const webRoot = resolve(__dirname);
+  const webEntry = resolve(__dirname, "src/main.tsx");
+  return {
+    name: "dashbord-resolve-external-module-deps",
+    async resolveId(source, importer, options) {
+      if (!importer || importer.startsWith(webRoot)) return null;
+      if (source.startsWith(".") || source.startsWith("/") || source.startsWith("\0") || source.startsWith("@workbench-modules/")) {
+        return null;
+      }
+      return this.resolve(source, webEntry, { ...options, skipSelf: true });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfjsAssets(), excalidrawAssets()],
+  plugins: [resolveFromWebNodeModules(), react(), tailwindcss(), pdfjsAssets(), excalidrawAssets(), mermaidWithoutElk()],
+  resolve: {
+    dedupe: ["react", "react-dom", "lucide-react"],
+    alias: [
+      // @workbench/shell imports the kernel's Tailwind entry (@workbench/ui/styles.css). src/index.css is a superset of it
+      // (same tokens plus flagship styles) and scans every module: a second Tailwind build appended after it re-emits
+      // plain utilities such as `.hidden` after our responsive / container-query variants and silently overrides them.
+      { find: /^@workbench\/ui\/styles\.css$/, replacement: resolve(__dirname, "src/kernel-styles-stub.css") },
+      { find: /^@workbench-modules\/schedule\/(.+)$/, replacement: resolve(__dirname, "../modules/schedule/web/src/$1") },
+      { find: "@workbench-modules/schedule", replacement: resolve(__dirname, "../modules/schedule/web/src/index.tsx") },
+      { find: /^@workbench-modules\/notes\/(.+)$/, replacement: resolve(__dirname, "../modules/notes/web/src/$1") },
+      { find: "@workbench-modules/notes", replacement: resolve(__dirname, "../modules/notes/web/src/index.tsx") },
+      { find: /^@workbench-modules\/projects\/(.+)$/, replacement: resolve(__dirname, "../modules/projects/web/src/$1") },
+      { find: "@workbench-modules/projects", replacement: resolve(__dirname, "../modules/projects/web/src/index.tsx") },
+      { find: /^@workbench-modules\/devtools\/(.+)$/, replacement: resolve(__dirname, "../modules/devtools/web/src/$1") },
+      { find: "@workbench-modules/devtools", replacement: resolve(__dirname, "../modules/devtools/web/src/index.tsx") },
+      { find: /^@workbench-modules\/github\/(.+)$/, replacement: resolve(__dirname, "../modules/github/web/src/$1") },
+      { find: "@workbench-modules/github", replacement: resolve(__dirname, "../modules/github/web/src/index.tsx") },
+      { find: /^@workbench-modules\/hot\/(.+)$/, replacement: resolve(__dirname, "../modules/hot/web/src/$1") },
+      { find: "@workbench-modules/hot", replacement: resolve(__dirname, "../modules/hot/web/src/index.tsx") },
+      { find: /^@workbench-modules\/market\/(.+)$/, replacement: resolve(__dirname, "../modules/market/web/src/$1") },
+      { find: "@workbench-modules/market", replacement: resolve(__dirname, "../modules/market/web/src/index.tsx") },
+      { find: /^@workbench-modules\/collect\/(.+)$/, replacement: resolve(__dirname, "../modules/collect/web/src/$1") },
+      { find: "@workbench-modules/collect", replacement: resolve(__dirname, "../modules/collect/web/src/index.tsx") },
+      { find: /^@workbench-modules\/assets\/(.+)$/, replacement: resolve(__dirname, "../modules/assets/web/src/$1") },
+      { find: "@workbench-modules/assets", replacement: resolve(__dirname, "../modules/assets/web/src/index.tsx") },
+      { find: /^@workbench-modules\/practice\/(.+)$/, replacement: resolve(__dirname, "../modules/practice/web/src/$1") },
+      { find: "@workbench-modules/practice", replacement: resolve(__dirname, "../modules/practice/web/src/index.tsx") },
+      { find: /^@workbench-modules\/codelab\/(.+)$/, replacement: resolve(__dirname, "../modules/codelab/web/src/$1") },
+      { find: "@workbench-modules/codelab", replacement: resolve(__dirname, "../modules/codelab/web/src/index.tsx") },
+      { find: /^@workbench-modules\/rss\/(.+)$/, replacement: resolve(__dirname, "../modules/rss/web/src/$1") },
+      { find: "@workbench-modules/rss", replacement: resolve(__dirname, "../modules/rss/web/src/index.tsx") },
+      { find: /^@workbench-modules\/deploy\/(.+)$/, replacement: resolve(__dirname, "../modules/deploy/web/src/$1") },
+      { find: "@workbench-modules/deploy", replacement: resolve(__dirname, "../modules/deploy/web/src/index.tsx") },
+      { find: /^@workbench-modules\/frp\/(.+)$/, replacement: resolve(__dirname, "../modules/frp/web/src/$1") },
+      { find: "@workbench-modules/frp", replacement: resolve(__dirname, "../modules/frp/web/src/index.tsx") },
+      { find: /^@workbench-modules\/localsvc\/(.+)$/, replacement: resolve(__dirname, "../modules/localsvc/web/src/$1") },
+      { find: "@workbench-modules/localsvc", replacement: resolve(__dirname, "../modules/localsvc/web/src/index.tsx") },
+      { find: /^@workbench-modules\/warnings\/(.+)$/, replacement: resolve(__dirname, "../modules/warnings/web/src/$1") },
+      { find: "@workbench-modules/warnings", replacement: resolve(__dirname, "../modules/warnings/web/src/index.tsx") },
+    ],
+  },
   server: {
     port: 5173,
+    fs: {
+      allow: [resolve(__dirname, "..")],
+    },
     proxy: {
       "/api": {
         target: "/",
@@ -126,6 +205,8 @@ export default defineConfig({
         manualChunks(id) {
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
           if (/node_modules\/lucide-react\//.test(id)) return "icons";
+          // The block editor (笔记 and the note blocks of other modules) loads only with a note or editor.
+          if (/node_modules\/(@tiptap|prosemirror-[\w-]+)\//.test(id)) return "tiptap";
           // Excalidraw subsets fonts in a worker; its code must not share a chunk with the app, which needs a window.
           if (excalidrawWorkerFiles.some((f) => id.endsWith(`/excalidraw/dist/prod/${f}`))) return "excalidraw-subset";
         },

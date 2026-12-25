@@ -6,13 +6,13 @@ import (
 	"testing"
 
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 	"dashbord/internal/syncer/adapters"
 )
 
 func TestTailscaleProfileSyncMultiClusterNoConflictAndLocalIsolation(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Tailscale: true}
+	mods := map[string]bool{store.SyncModTailscale: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(adapters.NewTailscaleAdapter(devA.st))

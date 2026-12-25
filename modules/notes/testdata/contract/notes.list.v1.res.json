@@ -1,0 +1,12 @@
+{
+  "notes": [
+    {
+      "id": "n1",
+      "title": "标题",
+      "parent_id": "p1",
+      "locked": true,
+      "ai_exclude": true,
+      "updated_at": "2026-12-23T08:30:00Z"
+    }
+  ]
+}

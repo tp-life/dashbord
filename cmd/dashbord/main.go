@@ -5,126 +5,27 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
-	"time"
 
-	"dashbord/internal/activity"
-	"dashbord/internal/ai"
-	"dashbord/internal/autostart"
-	"dashbord/internal/cmdkit"
+	"github.com/tp-life/workbench/datadir"
+	wbstore "github.com/tp-life/workbench/store"
+
 	"dashbord/internal/config"
-	"dashbord/internal/connector"
-	"dashbord/internal/core"
-	"dashbord/internal/crypto"
-	"dashbord/internal/datadir"
-	"dashbord/internal/deployer"
-	"dashbord/internal/events"
-	"dashbord/internal/extconn"
-	"dashbord/internal/features"
-	"dashbord/internal/integrations"
-	"dashbord/internal/integrations/proxyd"
-	"dashbord/internal/integrations/tailscale"
-	assetsmod "dashbord/internal/modules/assets"
-	booksmod "dashbord/internal/modules/books"
-	"dashbord/internal/modules/codelab"
-	collectmod "dashbord/internal/modules/collect"
-	"dashbord/internal/modules/deploy"
-	"dashbord/internal/modules/devtools"
-	frpmod "dashbord/internal/modules/frp"
-	githubmod "dashbord/internal/modules/github"
-	"dashbord/internal/modules/hot"
-	"dashbord/internal/modules/localsvc"
-	"dashbord/internal/modules/market"
-	"dashbord/internal/modules/notes"
-	"dashbord/internal/modules/practice"
-	"dashbord/internal/modules/projects"
-	"dashbord/internal/modules/push"
-	"dashbord/internal/modules/rss"
-	"dashbord/internal/modules/schedule"
-	"dashbord/internal/monitor"
-	"dashbord/internal/objstore"
-	"dashbord/internal/plugins"
-	"dashbord/internal/sshkit"
-	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	syncadapters "dashbord/internal/syncer/adapters"
-	"dashbord/internal/warnings"
-	"dashbord/internal/workspace"
 )
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
 var version = "dev"
 
-var defaultHomeOrder = []string{
-	"getting-started", // 开始使用清单：全部完成后前端不再渲染；隐藏状态随工作台布局（preferences）同步
-	"alerts",
-	"warnings",
-	"today-focus", // 今日专注：依附 schedule 模块，前端仅在 schedule 启用时渲染
-	"weekly-review",
-	"schedule",
-	"notes",
-	"github-trending",
-	"rss",
-	"books-reading",     // 在读：依附阅读（rss）功能；书籍数据随 books 同步模块
-	"highlights-review", // 划线回顾：依附阅读（rss）功能；划线随 rss / books 同步模块
-	"collect",
-	"collect-review",
-	"assets-recent",
-	"assets-overview",
-	"hot-rising",
-	"practice-today",
-	"codelab-reading",
-	"github-inbox",
-	"market-cn",
-	"market-crypto",
-	"market-hk",
-	"market-us",
-	"projects",
-	"deploy",
-	"local",
-	"network",
-	workspace.ConnectorsSlot,
-	"tasks",
-	"activity",
-}
-
-var defaultHomeSide = []string{"tasks", "activity"}
-
-var defaultBlockFeature = map[string]string{
-	"deploy":            "projects",
-	"local":             "local",
-	"network":           "network",
-	"market-cn":         "market",
-	"market-crypto":     "market",
-	"market-hk":         "market",
-	"market-us":         "market",
-	"hot-rising":        "hot",
-	"practice-today":    "practice",
-	"codelab-reading":   "codelab",
-	"github-inbox":      "github",
-	"collect-review":    "collect",
-	"today-focus":       "schedule",
-	"assets-recent":     "assets",
-	"assets-overview":   "assets",
-	"books-reading":     "rss",
-	"highlights-review": "rss",
-}
-
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
-		fmt.Println("dashbord", version)
+		fmt.Println(config.EffectiveAppID(), version)
 		return
 	}
 
-	flags := flag.NewFlagSet("dashbord", flag.ExitOnError)
+	flags := flag.NewFlagSet(config.EffectiveAppID(), flag.ExitOnError)
 	parentPID := flags.Int("parent-pid", 0, "exit gracefully when this parent process goes away (set by the desktop shell)")
 	masterKeyFD := flags.Int("master-key-fd", -1, "read the 32-byte master key from this inherited pipe instead of master.key (desktop shell, key ring mode)")
 	eventsTokenFD := flags.Int("events-token-fd", -1, "read a loopback-only /api/events/stream token from this inherited pipe (desktop shell notifier)")
@@ -135,21 +36,7 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 	panelConsoleAddr := consoleAddr(cfg)
-
-	// One writer per data directory (docs/plans/desktop-app.md §4.0). Taken before the master key
-	// and the database are touched; released by the kernel when the process exits.
-	dirLock, holder, err := datadir.Acquire(cfg.DataDir, datadir.Holder{PID: os.Getpid(), Addr: cfg.ListenAddr, ConsoleAddr: panelConsoleAddr, Version: version})
-	if errors.Is(err, datadir.ErrLocked) {
-		if holder != nil {
-			log.Printf("%s（数据目录 %s，pid %d，地址 http://%s）", err, cfg.DataDir, holder.PID, holder.Addr)
-		} else {
-			log.Printf("%s（数据目录 %s）", err, cfg.DataDir)
-		}
-		os.Exit(datadir.ExitLocked)
-	}
-	if err != nil {
-		log.Fatalf("lock data directory: %v", err)
-	}
+	dirLock := acquireDataDirLock(cfg, panelConsoleAddr)
 	defer dirLock.Release()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -158,532 +45,36 @@ func main() {
 		go watchParent(ctx, *parentPID, stop)
 	}
 
-	var cipher *crypto.Cipher
-	if *masterKeyFD >= 0 {
-		key, err := readSecretFD(*masterKeyFD, 32)
-		if err == nil {
-			cipher, err = crypto.FromKey(key)
-			clear(key)
-		}
-		if err != nil {
-			log.Fatalf("init master key from fd %d: %v", *masterKeyFD, err)
-		}
-	} else if cipher, err = crypto.LoadOrCreate(cfg.KeyPath); err != nil {
-		log.Fatalf("init master key: %v", err)
+	st := openDatabase(cfg, loadCipher(cfg, *masterKeyFD))
+	defer st.Close()
+
+	host, err := newHostServices(cfg, st, panelConsoleAddr, readEventsToken(*eventsTokenFD))
+	if err != nil {
+		log.Fatalf("init host services: %v", err)
 	}
-	var eventsToken string
-	if *eventsTokenFD >= 0 {
-		tok, err := readSecretFD(*eventsTokenFD, 256)
-		if err != nil {
-			log.Fatalf("read events token from fd %d: %v", *eventsTokenFD, err)
-		}
-		eventsToken = strings.TrimSpace(string(tok))
-		clear(tok)
+	mods, err := assembleModules(host)
+	if err != nil {
+		log.Fatalf("init feature modules: %v", err)
 	}
 
-	st, err := store.Open(cfg.DBPath, cipher)
-	if errors.Is(err, store.ErrSchemaTooNew) {
-		log.Printf("open database: %v", err)
+	srv := host.buildServer(mods)
+	defer srv.Close()
+	app, err := srv.App()
+	if errors.Is(err, wbstore.ErrModuleSchemaTooNew) {
+		// A module's tables were migrated by a newer Dashbord: same exit as a too-new dashbord.db.
+		log.Printf("init panel host: %v", err)
 		os.Exit(datadir.ExitSchemaTooNew)
 	}
 	if err != nil {
-		log.Fatalf("open database: %v", err)
+		log.Fatalf("init panel host: %v", err)
 	}
-	defer st.Close()
+	host.appRef.Store(app)
+	host.registerSync(app)
+	startConsoleProxy(ctx, srv, cfg.ListenAddr, host.proxydInteg, host.connectors)
 
-	caps := newCapabilities(cfg)
-	localGuard := func() error { return caps.Check(features.CapLocalServices) }
-	depEngine := &deployer.Engine{
-		Store:        st,
-		ArtifactsDir: cfg.ArtifactsDir,
-		BuildGuard:   func() error { return caps.Check(features.CapLocalBuild) },
-		LocalGuard:   localGuard,
-	}
-	practice.RunGuard = func() error { return caps.Check(features.CapCodeRunner) }
-	localMod, err := localsvc.New(st, filepath.Join(cfg.DataDir, "local"))
-	if err != nil {
-		log.Fatalf("init local services module: %v", err)
-	}
-	depEngine.ProcessCtrl = localMod
-	monitor.SetLocalProcessController(localMod)
-	// The event bus links modules (integrations, activity feed); create it before anything publishes.
-	bus := events.New()
-	featReg := features.New(st, bus)
-	localMod.Events = bus
-	localMod.Start()
-
-	// External tools (plan B): separate processes integrated through their API or CLI.
-	localRunner := cmdkit.NewExecRunner(st.LocalSudoPassword)
-	proxydInteg := proxyd.New()
-	proxydInteg.Local = localRunner
-	proxydInteg.ConsoleAddr = panelConsoleAddr
-	tailscaleInteg := tailscale.New(st, localRunner)
-	tailscaleInteg.Bus = bus
-	connectors := connector.NewManager(st, bus, proxydInteg, tailscaleInteg)
-	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
-	tailscaleInteg.ProxyResolver = integSet.ProxyResolver
-	integrations.Link(bus, integSet)
-	sshkit.SetProxyResolver(integSet.ProxyResolver)
-	objstore.SetProxyResolver(integSet.ProxyResolver)
-	connectors.SetRuntimeProbe(integrations.RuntimeProbe(localMod))
-	connectors.SetServiceController(integrations.ServiceController(localMod))
-	connectors.Start()
-
-	deployMod := deploy.NewServer(st, depEngine)
-	deployMod.LocalGuard = localGuard
-	deployMod.SetEvents(bus)
-	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
-
-	warningsMod := warnings.New(st)
-	warningsMod.Events = bus
-
-	scheduleMod := schedule.New(st)
-	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
-	pushMod := push.New(st, bus, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
-	scheduleMod.Events = bus
-	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
-	notesMod.Events = bus
-	notesMod.Calendar = noteCalendar{scheduleMod}
-	notesMod.Warnings = warningsMod
-	notesMod.OnPurged = func(noteID string) { warningsMod.DetachNote(noteID, true) }
-	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
-	notesMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-
-	aiSvc := ai.New(st)
-	aiSvc.ProxyResolver = integSet.ProxyResolver
-	notesMod.AI = aiSvc
-	scheduleMod.AI = aiSvc
-	scheduleMod.NoteDecryptor = notes.DecryptNoteLock
-	scheduleMod.FeatureEnabled = featReg.Enabled
-	rssMod := rss.New(st)
-	rssMod.Events = bus
-	rssMod.AI = aiSvc
-	rssMod.Notes = notesMod
-	rssMod.ProxyResolver = integSet.ProxyResolver
-	rssMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-
-	hotMod := hot.New(st)
-	hotMod.Events = bus
-	hotMod.AI = aiSvc
-	hotMod.Notes = notesMod
-	hotMod.Pages = rssMod
-	hotMod.ProxyResolver = integSet.ProxyResolver
-
-	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.
-	syncMod := syncer.New(st, cfg.DataDir)
-	syncMod.Events = bus
-
-	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
-	collectMod := collectmod.New(st, cfg.DataDir)
-	collectMod.Events = bus
-	collectMod.Notes = notesMod
-	collectMod.Pages = rssMod
-	collectMod.Blobs = syncMod
-	collectMod.AI = aiSvc
-	rssMod.CollectFiles = collectMod
-	collectMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-	collectMod.DeviceName = func() string {
-		if c, err := st.GetSyncSettings(); err == nil && c.DeviceName != "" {
-			return c.DeviceName
-		}
-		h, _ := os.Hostname()
-		return h
-	}
-	notesMod.Collect = collectMod
-	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
-	booksMod := booksmod.New(st, cfg.DataDir)
-	booksMod.Events = bus
-	booksMod.Blobs = syncMod
-	booksMod.Notes = notesMod
-	booksMod.Collect = collectMod
-	booksMod.AI = aiSvc
-	booksMod.ClientFor = rssMod.ClientFor
-	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-	booksMod.LocalFS = func() bool { return caps.Available(features.CapFileBrowser) }
-
-	// 素材中心: multi-OSS & local volume creative asset library.
-	assetsMod := assetsmod.New(st, cfg.DataDir)
-	assetsMod.Events = bus
-	assetsMod.AI = aiSvc
-	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
-
-	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
-	scheduleMod.Practice = practiceMod
-	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
-	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
-	devtoolsMod := devtools.New(st, bus, aiSvc)
-	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
-	devtoolsMod.ProxyResolver = integSet.ProxyResolver
-	githubMod := githubmod.New(st, bus, aiSvc)
-
-	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
-	frpMod.Bus = bus
-	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
-	frpMod.EnsureCaddy = deployMod.EnsureCaddy
-	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
-
-	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
-	marketMod := market.New(st, integSet.ProxyResolver)
-	marketMod.Events = bus
-	marketMod.AI = aiSvc
-	notesMod.Market = noteMarket{marketMod}
-	bus.Tap(func(ev events.Event) {
-		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
-			marketMod.OnProxyChange()
-		}
-	})
-
-	projectsMod := projects.New(st)
-	projectsMod.Events = bus
-	projectsMod.AI = aiSvc
-	projectsMod.ProxyResolver = integSet.ProxyResolver
-	projectsMod.Detect = func(dir string) (string, string) {
-		d := deploy.DetectLocalProject(dir)
-		return d.ServiceType, d.BuildCommand
-	}
-	projectsMod.DetectPath = func(p string) (projects.LocalDetectInfo, error) {
-		d, err := deploy.DetectLocalPath(p)
-		if err != nil {
-			return projects.LocalDetectInfo{}, err
-		}
-		return projects.LocalDetectInfo{
-			Name:                d.Name,
-			Slug:                d.Slug,
-			ServiceType:         d.ServiceType,
-			Framework:           d.Framework,
-			BuildCommand:        d.BuildCommand,
-			ArtifactMappings:    d.ArtifactMappings,
-			DefaultExecStart:    d.DefaultExecStart,
-			PostExtractCmd:      d.PostExtractCmd,
-			DefaultRemoteDir:    d.DefaultRemoteDir,
-			DefaultDockerConfig: d.DefaultDockerConfig,
-		}, nil
-	}
-	// Frontend JS plugins: package hosting, permissions and the plugin host API.
-	pluginsMod := plugins.New(st, filepath.Join(cfg.DataDir, "plugins"))
-	pluginsMod.HostVersion = version
-	pluginsMod.Events = bus
-	pluginsMod.ProxyResolver = integSet.ProxyResolver
-	pluginsMod.Notes = notesMod
-	pluginsMod.AI = aiSvc
-	pluginsMod.Start()
-
-	// Dynamic external connectors: programs that serve their own ESM UI.
-	extConns := extconn.New(st, bus)
-	extConns.Host = pluginsMod
-	extConns.PrivateNetAllowed = func() bool { return caps.Available(features.CapPrivateNet) }
-	extConns.Probe = integrations.RuntimeProbe(localMod)
-	extConns.Control = integrations.ServiceController(localMod)
-	extConns.Gen = &extconn.ServiceGen{Runner: localRunner, Euid: -1, Uid: -1}
-	extConns.LocalServicesAllowed = func() bool { return caps.Available(features.CapLocalServices) }
-	extConns.Releases = pluginsMod
-	extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
-	extConns.InstallAllowed = func() bool { return caps.Available(features.CapLocalInstall) }
-	extConns.Start()
-
-	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.
-	scheduleMod.External = schedule.Sources{
-		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsMod.CalendarSource()},
-		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketMod.CalendarSource()},
-		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceMod.CalendarSource()},
-		pluginsMod.CalendarSource(),
-	}
-
-	// Bind per-device feature lifecycles and start only currently enabled modules.
-	featReg.Bind("projects", projectsMod)
-	featReg.Bind("projects", deployMod)
-	featReg.Bind("schedule", scheduleMod)
-	featReg.Bind("notes", notesMod)
-	featReg.Bind("rss", rssMod)
-	featReg.Bind("rss", booksMod)
-	featReg.Bind("market", marketMod)
-	featReg.Bind("hot", hotMod)
-	featReg.Bind("github", githubMod)
-	featReg.Bind("collect", collectMod)
-	featReg.Bind("assets", assetsMod)
-	featReg.StartEnabled()
-
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod)
-	work.ProxyResolver = integSet.ProxyResolver
-	work.FeatureEnabled = func(id string) bool {
-		if id == "local" {
-			// 本机服务 block: hidden with its module, and on hosts where the capability is unavailable.
-			return featReg.Enabled("projects") && caps.Available(features.CapLocalServices)
-		}
-		return featReg.Enabled(id)
-	}
-	work.AI = aiSvc
-	work.WeeklyNotes = notesMod
-	work.BlockFeature = defaultBlockFeature
-	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
-	work.SetHomeOrder(defaultHomeOrder...)
-	work.SetDefaultSide(defaultHomeSide...)
-	work.SetLeadBlocks("getting-started")
-	work.PluginWidgets = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
-	work.PluginPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
-	work.StartWeeklyScheduler()
-	hub := activity.New(st, bus)
-	hub.OnChange = work.Invalidate
-	hub.Start()
-
-	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
-	notesAdapter := syncadapters.NewNotesAdapter(st)
-	notesAdapter.OnNotePurged = func(noteID string) { warningsMod.DetachNote(noteID, false) }
-	syncMod.Register(notesAdapter)
-	syncMod.Register(syncadapters.NewScheduleAdapter(st))
-	syncMod.Register(syncadapters.NewProjectsAdapter(st))
-	syncMod.Register(syncadapters.NewRSSAdapter(st))
-	syncMod.Register(syncadapters.NewMarketAdapter(st))
-	syncMod.Register(syncadapters.NewHostsAdapter(st))
-	proxydSync := syncadapters.NewProxydAdapter(st, proxydInteg)
-	syncMod.Register(proxydSync)
-	syncMod.ProxydPendingFn = proxydSync.PendingPreview
-	syncMod.ProxydApplyFn = proxydSync.ApplyPending
-	syncMod.ProxydDismissFn = proxydSync.DismissPending
-	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
-	syncMod.OnTailscaleSynced = tailscaleInteg.ReloadFromStore
-	syncMod.Register(syncadapters.NewFrpAdapter(st))
-	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
-	syncMod.Register(syncadapters.NewPluginsAdapter(st))
-	syncMod.Register(syncadapters.NewWarningsAdapter(st))
-	syncMod.Register(syncadapters.NewHotAdapter(st))
-	syncMod.Register(syncadapters.NewPracticeAdapter(st))
-	syncMod.Register(syncadapters.NewCodelabAdapter(st))
-	syncMod.Register(syncadapters.NewDevtoolsAdapter(st))
-	syncMod.Register(syncadapters.NewConnectorsAdapter(st))
-	syncMod.Register(syncadapters.NewCollectAdapter(st))
-	syncMod.Register(syncadapters.NewAssetsAdapter(st))
-	syncMod.Register(syncadapters.NewBooksAdapter(st))
-	syncMod.Register(syncadapters.NewGitHubAdapter(st))
-	syncMod.Start()
-
-	srv := core.New(st,
-		featReg,
-		warningsMod,
-		projectsMod,
-		deployMod,
-		localMod,
-		scheduleMod,
-		notesMod,
-		rssMod,
-		marketMod,
-		hotMod,
-		practiceMod,
-		codelabMod,
-		devtoolsMod,
-		githubMod,
-		collectMod,
-		assetsMod,
-		booksMod,
-		frpMod,
-		tailscaleInteg.ControlPlaneModule(),
-		aiSvc,
-		connectors,
-		work,
-		hub,
-		syncMod,
-		pluginsMod,
-		extConns,
-		pushMod,
-		autostart.New(localRunner, cfg.DataDir),
-	)
-	srv.Features = featReg
-	srv.Capabilities = caps
-	srv.Profile = cfg.Profile
-	srv.RequireAuth = cfg.RequireAuth()
-	srv.TrustedProxies = core.ParseTrustedProxies(trustedProxies(cfg))
-	srv.Version, srv.DataDir, srv.ConsoleAddr = version, cfg.DataDir, panelConsoleAddr
-	srv.EventsToken = eventsToken
-	if tok := srv.PrepareSetup(); tok != "" {
-		log.Printf("面板尚未设置访问口令。请用以下初始化令牌登录，然后在「设置 › 通用」中设置访问口令：%s", tok)
-	}
-	defer srv.Close()
-
-	httpServer := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           srv.Router(),
-		ReadHeaderTimeout: 15 * time.Second,
-	}
-	// End event streams first so a graceful shutdown does not wait for long-lived SSE requests.
-	httpServer.RegisterOnShutdown(func() { _ = hub.Close() })
-
-	// Single-sign-on proxy for the full proxyd console on a sibling port (see proxyd.ConsoleProxy).
-	if addr := proxydInteg.ConsoleAddr; addr != "" {
-		_, panelPort, _ := net.SplitHostPort(cfg.ListenAddr)
-		console := &http.Server{
-			Addr: addr,
-			Handler: srv.GuardSibling(func(r *http.Request) string {
-				h := r.Host
-				if hh, _, err := net.SplitHostPort(r.Host); err == nil {
-					h = hh
-				}
-				return "http://" + net.JoinHostPort(h, panelPort) + "/"
-			}, &proxyd.ConsoleProxy{Integration: proxydInteg, Enabled: func() bool { return connectors.Enabled(proxyd.ID) }}),
-			ReadHeaderTimeout: 15 * time.Second,
-		}
-		go func() {
-			if err := console.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("proxyd 控制台单点登录代理未启动 (%s): %v", addr, err)
-			}
-		}()
-		go func() {
-			<-ctx.Done()
-			_ = console.Close()
-		}()
-	}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
-
-	log.Printf("Dashbord %s 已启动 -> http://%s (数据目录: %s, 运行画像: %s)", version, cfg.ListenAddr, cfg.DataDir, cfg.Profile)
-	if cfg.IsServer() && !cfg.AllowExec {
-		log.Printf("服务器模式：本机服务、脚本运行、文件浏览等高危能力已关闭（DASHBORD_ALLOW_EXEC=1 可开启）")
-	}
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	// The App starts enabled lifecycles, resident Starters and the activity hub, then serves the
+	// panel until ctx is cancelled (graceful shutdown ends event streams first).
+	if err := srv.Run(ctx); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
-}
-
-// readSecretFD reads a secret the desktop shell wrote into an inherited pipe and closed, so it never
-// appears in argv or the environment (/proc/<pid>/cmdline, /proc/<pid>/environ). At most max bytes.
-func readSecretFD(fd, max int) ([]byte, error) {
-	f := os.NewFile(uintptr(fd), "secret-fd")
-	if f == nil {
-		return nil, fmt.Errorf("invalid fd %d", fd)
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > max {
-		clear(data)
-		return nil, fmt.Errorf("secret longer than %d bytes", max)
-	}
-	return data, nil
-}
-
-// watchParent stops the server once the process that launched it (the desktop shell, passed as
-// --parent-pid) is gone, so a crashed shell never leaves an orphaned backend behind that the next
-// launch would mistake for an independent service. An orphan is re-parented, so its parent pid
-// changes; comparing pids is immune to pid reuse.
-func watchParent(ctx context.Context, pid int, stop context.CancelFunc) {
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	for {
-		if os.Getppid() != pid {
-			log.Printf("父进程 %d 已退出，正在关闭 Dashbord", pid)
-			stop()
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
-}
-
-// consoleAddr returns the proxyd console proxy listen address: DASHBORD_PROXYD_CONSOLE_ADDR, "off"
-// to disable, or by default the panel's listen host with port 9528 (off in the server profile: a
-// second plain-HTTP port would bypass the HTTPS reverse proxy in front of the panel).
-func consoleAddr(cfg *config.Config) string {
-	if v := strings.TrimSpace(os.Getenv("DASHBORD_PROXYD_CONSOLE_ADDR")); v != "" {
-		if strings.EqualFold(v, "off") {
-			return ""
-		}
-		return v
-	}
-	if cfg.IsServer() {
-		return ""
-	}
-	host, _, err := net.SplitHostPort(cfg.ListenAddr)
-	if err != nil {
-		host = "127.0.0.1"
-	}
-	return net.JoinHostPort(host, "9528")
-}
-
-// trustedProxies returns DASHBORD_TRUSTED_PROXIES, defaulting to loopback in the server profile
-// (Caddy on the same host).
-func trustedProxies(cfg *config.Config) string {
-	if v := strings.TrimSpace(os.Getenv("DASHBORD_TRUSTED_PROXIES")); v != "" {
-		return v
-	}
-	if cfg.IsServer() {
-		return "127.0.0.1,::1"
-	}
-	return ""
-}
-
-// newCapabilities declares the host-bound capabilities (see features/capabilities.go). Exec-group
-// capabilities are restricted in the server profile unless DASHBORD_ALLOW_EXEC=1.
-func newCapabilities(cfg *config.Config) *features.Capabilities {
-	caps := features.NewCapabilities(cfg.IsServer(), cfg.AllowExec)
-	caps.Register(features.CapLocalServices, "本机服务", true, nil)
-	caps.Register(features.CapProjectScripts, "项目脚本与本地仓库写入", true, nil)
-	caps.Register(features.CapLocalBuild, "本地构建", true, nil)
-	caps.Register(features.CapFileBrowser, "本机文件浏览", true, nil)
-	caps.Register(features.CapCodeRunner, "代码运行", true, nil)
-	caps.Register(features.CapLocalTerminal, "本机终端", true, nil)
-	caps.Register(features.CapLocalInstall, "在本机安装外部工具", true, nil)
-	caps.Register(features.CapPrivateNet, "访问本机与内网地址", true, nil)
-	caps.Register(features.CapAutostart, "开机自启", true, nil)
-	caps.Register(features.CapToolBinaries, "辅助程序路径与更新", true, nil)
-	caps.Register(features.CapLocalFrpc, "本机 frpc", false, func() (features.CapStatus, string) {
-		if cfg.IsServer() {
-			return features.CapUnavailable, "服务器上的 frpc 只会暴露服务器自身的服务；本机 frpc 请在桌面端管理"
-		}
-		return features.CapAvailable, ""
-	})
-	return caps
-}
-
-// noteCalendar lets notes render calendar blocks and event chips from the schedule.
-type noteCalendar struct{ m *schedule.Module }
-
-func (c noteCalendar) Range(from, to time.Time) ([]notes.CalendarItem, error) {
-	occ, err := c.m.Occurrences(from, to)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]notes.CalendarItem, len(occ))
-	for i, o := range occ {
-		out[i] = notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}
-	}
-	return out, nil
-}
-
-func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
-	o, ok := c.m.NextOccurrence(id)
-	return notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}, ok
-}
-
-func (c noteCalendar) Location() *time.Location { return c.m.Loc }
-
-// noteMarket lets published notes render embedded market quote & trend cards.
-type noteMarket struct{ m *market.Module }
-
-func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.MarketSnapshot, error) {
-	s, err := nm.m.NoteSnapshot(ctx, ref, period)
-	if err != nil {
-		return notes.MarketSnapshot{}, err
-	}
-	return notes.MarketSnapshot{
-		Ref:       s.Ref,
-		Name:      s.Name,
-		Code:      s.Code,
-		Exchange:  s.Exchange,
-		Period:    s.Period,
-		Price:     s.Price,
-		Change:    s.Change,
-		ChangePct: s.ChangePct,
-		Time:      s.Time,
-		Series:    s.Series,
-		Base:      s.Base,
-		UpGreen:   s.UpGreen,
-	}, nil
 }

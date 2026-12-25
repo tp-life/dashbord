@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strings"
 
-	"dashbord/internal/cmdkit"
 	"dashbord/internal/connector"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // macOS LaunchDaemon that runs proxyd as root (the counterpart of proxyd.service on Linux).

@@ -4,9 +4,11 @@ import (
 	"context"
 	"testing"
 
+	wbai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/syncer"
+
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	modrss "dashbord/modules/rss"
 )
 
 // The speech-to-text endpoint travels with the AI settings; its key only with sync_credentials,
@@ -14,15 +16,15 @@ import (
 func TestPreferencesSync_ASRKeyGated(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "A", mods)
 	devB := newPrefsTestDevice(t, be, "B", mods)
 
-	if _, err := devB.st.SaveAISettings(store.AISettings{Provider: "openai", BaseURL: "https://b.example/v1", Model: "m",
+	if _, err := devB.st.SaveAISettings(wbai.Settings{Provider: "openai", BaseURL: "https://b.example/v1", Model: "m",
 		ASRBaseURL: "https://b.example/v1", ASRAPIKey: "asr_local_B"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat", APIKey: "sk_A",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat", APIKey: "sk_A",
 		ASRBaseURL: "https://asr.example/v1", ASRModel: "whisper-large-v3", ASRAPIKey: "asr_A"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +52,7 @@ func TestPreferencesSync_ASRKeyGated(t *testing.T) {
 		cfg.SyncCredentials = true
 		_, _ = d.st.SaveSyncSettings(cfg)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "openai", BaseURL: "https://api.example/v1", Model: "deepseek-chat",
 		ASRBaseURL: "https://asr.example/v1", ASRModel: "whisper-large-v3"}, false); err != nil { // empty keys keep the saved ones
 		t.Fatal(err)
 	}
@@ -78,18 +80,18 @@ func TestPreferencesSync_ASRKeyGated(t *testing.T) {
 func TestRSSSync_StudyMediaConverges(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
-	devA.eng.Register(adapters.NewRSSAdapter(devA.st))
-	devB.eng.Register(adapters.NewRSSAdapter(devB.st))
+	devA.eng.Register(newRSSAdapter(devA.st))
+	devB.eng.Register(newRSSAdapter(devB.st))
 
-	sm := store.StudyMedia{Platform: "audio", MediaID: "0123abcd", URL: "https://pod.example/ep.mp3", Title: "第一期", MediaKind: "audio", Audio: "https://pod.example/ep.mp3"}
-	a, err := devA.st.UpsertStudyMedia(sm)
+	sm := modrss.StudyMedia{Platform: "audio", MediaID: "0123abcd", URL: "https://pod.example/ep.mp3", Title: "第一期", MediaKind: "audio", Audio: "https://pod.example/ep.mp3"}
+	a, err := devA.st.RSSStore().UpsertStudyMedia(sm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := devB.st.UpsertStudyMedia(sm)
+	b, err := devB.st.RSSStore().UpsertStudyMedia(sm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +104,8 @@ func TestRSSSync_StudyMediaConverges(t *testing.T) {
 		}
 	}
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		feed, _ := d.st.EnsureVideoInboxFeed()
-		list, err := d.st.ListRSSArticles(store.RSSFilter{FeedID: feed.ID})
+		feed, _ := d.st.RSSStore().EnsureVideoInboxFeed()
+		list, err := d.st.RSSStore().ListRSSArticles(modrss.RSSFilter{FeedID: feed.ID})
 		if err != nil || len(list) != 1 {
 			t.Fatalf("%s has %d entries (%v)", name, len(list), err)
 		}
@@ -126,17 +128,17 @@ func TestRSSSync_StudyMediaConverges(t *testing.T) {
 func TestRSSSync_WebMediaConverges(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{RSS: true}
+	mods := map[string]bool{store.SyncModRSS: true}
 	devA := newTestDevice(t, be, "A", mods)
 	devB := newTestDevice(t, be, "B", mods)
-	devA.eng.Register(adapters.NewRSSAdapter(devA.st))
-	devB.eng.Register(adapters.NewRSSAdapter(devB.st))
+	devA.eng.Register(newRSSAdapter(devA.st))
+	devB.eng.Register(newRSSAdapter(devB.st))
 
-	sm := store.StudyMedia{Platform: "web", MediaID: "vimeo:123", URL: "https://vimeo.com/123", Title: "Talk", Author: "Ann", DurationS: 95, MediaKind: "video"}
-	if _, err := devA.st.UpsertStudyMedia(sm); err != nil {
+	sm := modrss.StudyMedia{Platform: "web", MediaID: "vimeo:123", URL: "https://vimeo.com/123", Title: "Talk", Author: "Ann", DurationS: 95, MediaKind: "video"}
+	if _, err := devA.st.RSSStore().UpsertStudyMedia(sm); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.UpsertStudyMedia(sm); err != nil {
+	if _, err := devB.st.RSSStore().UpsertStudyMedia(sm); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []*testDevice{devA, devB, devA} {
@@ -145,12 +147,12 @@ func TestRSSSync_WebMediaConverges(t *testing.T) {
 		}
 	}
 	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
-		feed, _ := d.st.EnsureVideoInboxFeed()
-		list, err := d.st.ListRSSArticles(store.RSSFilter{FeedID: feed.ID})
+		feed, _ := d.st.RSSStore().EnsureVideoInboxFeed()
+		list, err := d.st.RSSStore().ListRSSArticles(modrss.RSSFilter{FeedID: feed.ID})
 		if err != nil || len(list) != 1 {
 			t.Fatalf("%s has %d entries (%v)", name, len(list), err)
 		}
-		if got := list[0]; got.VideoID != "web:vimeo:123" || got.MediaKind != "video" || got.DurationS != 95 || got.GUID != store.VideoGUID("web", "vimeo:123") {
+		if got := list[0]; got.VideoID != "web:vimeo:123" || got.MediaKind != "video" || got.DurationS != 95 || got.GUID != modrss.VideoGUID("web", "vimeo:123") {
 			t.Fatalf("entry on %s: %+v", name, got)
 		}
 	}
@@ -171,15 +173,15 @@ func TestRSSSync_WebMediaConverges(t *testing.T) {
 func TestPreferencesSync_TTSKeyGated(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "A", mods)
 	devB := newPrefsTestDevice(t, be, "B", mods)
 
-	if _, err := devB.st.SaveAISettings(store.AISettings{Provider: "anthropic", Model: "claude-opus-5-5",
+	if _, err := devB.st.SaveAISettings(wbai.Settings{Provider: "anthropic", Model: "claude-opus-5-5",
 		TTSBaseURL: "http://127.0.0.1:8880/v1", TTSAPIKey: "tts_local_B"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "anthropic", Model: "claude-opus-5-5", APIKey: "sk_A",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "anthropic", Model: "claude-opus-5-5", APIKey: "sk_A",
 		TTSBaseURL: "https://tts.example/v1", TTSModel: "gpt-4o-mini-tts", TTSVoice: "sage", TTSInstructions: "像朋友一样读", TTSAPIKey: "tts_A"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +209,7 @@ func TestPreferencesSync_TTSKeyGated(t *testing.T) {
 		cfg.SyncCredentials = true
 		_, _ = d.st.SaveSyncSettings(cfg)
 	}
-	if _, err := devA.st.SaveAISettings(store.AISettings{Provider: "anthropic", Model: "claude-opus-5-5",
+	if _, err := devA.st.SaveAISettings(wbai.Settings{Provider: "anthropic", Model: "claude-opus-5-5",
 		TTSBaseURL: "https://tts.example/v1", TTSModel: "gpt-4o-mini-tts", TTSVoice: "coral"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -222,12 +224,12 @@ func TestPreferencesSync_TTSKeyGated(t *testing.T) {
 	}
 
 	// Snapshot restore round trip.
-	recs, err := adapters.NewPreferencesAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{IncludeCredentials: true})
+	recs, err := newPrefsAdapter(devA.st).ExportAll(ctx, syncer.ExportOpts{IncludeCredentials: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	devC := newPrefsTestDevice(t, syncer.NewMemoryBackend(), "C", mods)
-	if _, err := adapters.NewPreferencesAdapter(devC.st).RestoreSnapshot(ctx, recs, syncer.ApplyOpts{IncludeCredentials: true}); err != nil {
+	if _, err := newPrefsAdapter(devC.st).RestoreSnapshot(ctx, recs, syncer.ApplyOpts{IncludeCredentials: true}); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := devC.st.GetAISettings()

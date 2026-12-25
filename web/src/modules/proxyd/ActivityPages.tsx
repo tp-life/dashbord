@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
-import { api, formatBytes, formatTime } from '../../api'
-import { useShell } from '../../shell/context'
-import { PageHeader, SearchField, Toolbar } from '../../ui/kit'
+import { api, formatBytes, formatTime } from './runtime'
+import { useShell } from './runtime'
+import { PageHeader, SearchField, Toolbar } from './runtime'
 import { BASE, ErrorBox } from './shared'
-import { startPolling } from '../../hooks/usePolling'
+import { startPolling } from './runtime'
 
 // ---------------------------------------------------------------- connections
 

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/crypto"
 	"dashbord/internal/store"
+	"github.com/tp-life/workbench/crypto"
 )
 
 const fingerprintFile = "testdata/schema_fingerprint.txt"

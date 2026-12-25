@@ -1,21 +1,27 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, History, Loader2, Plug, Plus, Puzzle, RefreshCw, X, XCircle } from 'lucide-react'
+import { CheckCircle2, History, Loader2, Plug, Plus, Puzzle, RefreshCw, X, XCircle, Zap } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { InstallPanel } from './InstallPanel'
-import { useEscape } from '../hooks/useEscape'
-import { useShell } from '../shell/context'
-import { useLiveEvent, type ConnectorState } from '../shell/live'
+import { useEscape, ModalShell } from '@workbench/ui'
+// The kernel's lazy PluginsPanel is its own chunk. (A dynamic import() of '@workbench/shell' itself would
+// keep the whole package namespace in the main bundle.)
 import {
+  PluginsPanelLazy as PluginsPanel,
+  refreshConnectors,
+  usePlugins,
+  useLiveEvent,
+  type ConnectorState,
   AttachRuntimeLabel,
   attachChangeConfirm,
   fetchRuntime,
   runServiceActions,
   ServicesPanel,
   useConnectorStates,
-} from './ConnectorRuntime'
-import { ModalShell } from '../ui/modal'
-import { refreshConnectors, usePlugins } from '../plugins/store'
-import { AddConnectorWizard, DynamicConnectorDetail, DynamicConnectorListItem } from './DynamicConnectors'
+  useShellChrome,
+  AddConnectorWizardLazy as AddConnectorWizard,
+  DynamicConnectorDetailLazy as DynamicConnectorDetail,
+  DynamicConnectorListItemLazy as DynamicConnectorListItem,
+} from '@workbench/shell'
 
 export interface ConnectorField {
   key: string
@@ -94,7 +100,7 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void
 }
 
-const PluginsPanel = lazy(() => import('../plugins/PluginsPanel').then((m) => ({ default: m.PluginsPanel })))
+const CapabilityBusPanel = lazy(() => import('./CapabilityBusPanel').then((m) => ({ default: m.CapabilityBusPanel })))
 
 /**
  * 扩展中心: external tools (configure, test and enable integrations; the cross-module event log) and
@@ -103,11 +109,16 @@ const PluginsPanel = lazy(() => import('../plugins/PluginsPanel').then((m) => ({
  */
 export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) {
   const pluginFocus = focus === 'plugins' || focus?.startsWith('plugin:')
-  const [section, setSection] = useState<'connectors' | 'plugins'>(pluginFocus ? 'plugins' : 'connectors')
+  const busFocus = focus === 'bus'
+  const [section, setSection] = useState<'connectors' | 'plugins' | 'bus'>(busFocus ? 'bus' : pluginFocus ? 'plugins' : 'connectors')
+  useEffect(() => {
+    if (focus === 'bus') setSection('bus')
+    else if (focus === 'plugins' || focus?.startsWith('plugin:')) setSection('plugins')
+  }, [focus])
   const [list, setList] = useState<ConnectorView[] | null>(null)
   // Selection: a builtin integration ID, "dyn:<id>" for a dynamic connector, or "add".
   const [selected, setSelected] = useState<string>(
-    pluginFocus ? '' : focus === 'connector:new' ? 'add' : focus?.startsWith('connector:') ? 'dyn:' + focus.slice(10) : focus || '',
+    pluginFocus || busFocus ? '' : focus === 'connector:new' ? 'add' : focus?.startsWith('connector:') ? 'dyn:' + focus.slice(10) : focus || '',
   )
   const { connectors: dynamic, connectorsLoaded } = usePlugins()
   useEffect(() => {
@@ -160,6 +171,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                 [
                   ['connectors', '外部连接器', Plug],
                   ['plugins', '前端插件', Puzzle],
+                  ['bus', '能力与插槽总线', Zap],
                 ] as const
               ).map(([id, label, Icon]) => (
                 <button
@@ -176,7 +188,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               ))}
             </div>
             <span className="hidden truncate text-[12px] font-normal text-muted md:inline">
-              {section === 'connectors' ? '独立运行的外部程序，经 API 接入 Dashbord，可注入自己的界面' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
+              {section === 'bus' ? '双向模块能力契约（CapabilityBroker）、类型化扩展槽与按需懒激活实时拓扑' : section === 'connectors' ? '独立运行的外部程序，经 API 接入 Dashbord，可注入自己的界面' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
             </span>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
@@ -184,7 +196,11 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
           </button>
         </div>
 
-        {section === 'plugins' ? (
+        {section === 'bus' ? (
+          <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
+            <CapabilityBusPanel />
+          </Suspense>
+        ) : section === 'plugins' ? (
           <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
             <PluginsPanel focus={focus?.startsWith('plugin:') ? focus.slice(7) : undefined} />
           </Suspense>
@@ -217,17 +233,19 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               </button>
             ))}
             <div className="hidden px-3 pb-0.5 pt-3 text-[11px] font-medium text-muted-soft md:block">外部程序</div>
-            {dynList.map((c) => (
-              <DynamicConnectorListItem
-                key={c.id}
-                c={c}
-                active={view === 'config' && selected === 'dyn:' + c.id}
-                onSelect={() => {
-                  setSelected('dyn:' + c.id)
-                  setView('config')
-                }}
-              />
-            ))}
+            <Suspense fallback={null}>
+              {dynList.map((c) => (
+                <DynamicConnectorListItem
+                  key={c.id}
+                  c={c}
+                  active={view === 'config' && selected === 'dyn:' + c.id}
+                  onSelect={() => {
+                    setSelected('dyn:' + c.id)
+                    setView('config')
+                  }}
+                />
+              ))}
+            </Suspense>
             <button
               type="button"
               onClick={() => {
@@ -253,6 +271,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
           </div>
 
           <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-5">
+            <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
             {view === 'log' ? (
               <EventLog />
             ) : selected === 'add' ? (
@@ -292,6 +311,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                 onNotify={onNotify}
               />
             ) : null}
+            </Suspense>
           </div>
         </div>
         )}
@@ -347,7 +367,7 @@ function ConnectorForm({
     }
   }
 
-  const { confirm } = useShell()
+  const { confirm } = useShellChrome()
 
   const persist = async (): Promise<boolean> => {
     try {

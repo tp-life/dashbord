@@ -1,0 +1,6 @@
+{
+  "_comment": "Pre-existing module boundary crossings (docs/plans/service-registry-architecture.md §0). All sections cleared and locked at zero (Phase 2D: Go imports, tables; Phase 3D: frontend imports).",
+  "go_imports": [],
+  "tables": [],
+  "web_imports": []
+}

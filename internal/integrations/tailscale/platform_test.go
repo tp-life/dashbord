@@ -5,7 +5,7 @@ import (
 	"io"
 	"testing"
 
-	"dashbord/internal/cmdkit"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 type noPath struct{}

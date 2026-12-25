@@ -1,4 +1,4 @@
-.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
+.PHONY: plugin-sdk plugin-example e2e-plugins e2e-shell e2e-registry e2e-managed plan-check plan-check-e2e dev dev-api dev-web web build build-next run-next release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -6,6 +6,25 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 DIST    := dist
 # Release targets (pure-Go SQLite, so CGO is off and cross-compiling just works).
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+
+# Side-by-side preview build ("dashbord-next"): uses a separate binary name, UI title, data dir,
+# SQLite database file, lock file, session cookie, and listen port so it never touches ~/.dashbord/dashbord.db
+# and can run simultaneously alongside an existing `dashbord` process for visual/functional comparison.
+NEXT_BIN_NAME     ?= dashbord-next
+NEXT_APP_ID       ?= dashbord-next
+NEXT_APP_NAME     ?= Dashbord Next
+NEXT_DATA_DIR     ?= .dashbord-next
+NEXT_DB_FILE      ?= dashbord-next.db
+NEXT_ADDR         ?= 127.0.0.1:9537
+NEXT_CONSOLE_PORT ?= 9538
+NEXT_LDFLAGS      := $(LDFLAGS) \
+	-X 'dashbord/internal/config.AppID=$(NEXT_APP_ID)' \
+	-X 'dashbord/internal/config.AppName=$(NEXT_APP_NAME)' \
+	-X 'dashbord/internal/config.DefaultDataDirName=$(NEXT_DATA_DIR)' \
+	-X 'dashbord/internal/config.DefaultDBFileName=$(NEXT_DB_FILE)' \
+	-X 'dashbord/internal/config.DefaultListenAddr=$(NEXT_ADDR)' \
+	-X 'dashbord/internal/config.DefaultConsolePort=$(NEXT_CONSOLE_PORT)' \
+	-X 'dashbord/internal/config.DefaultLockFile=$(NEXT_APP_ID).lock'
 
 dev-api:
 	go run ./cmd/dashbord
@@ -53,9 +72,22 @@ web:
 	find internal/webui/dist/assets internal/webui/dist/pdfjs -type f ! -name '*.woff2' ! -name '*.png' -exec gzip -9nf {} +
 	touch internal/webui/dist/.gitkeep
 
-# Local binary for this machine.
+# Local binary for this machine (classic `bin/dashbord`, uses ~/.dashbord/dashbord.db on 127.0.0.1:9527).
 build: web
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/dashbord ./cmd/dashbord
+
+# Isolated next-gen architecture preview binary (`bin/dashbord-next`, uses ~/.dashbord-next/dashbord-next.db on 127.0.0.1:9537).
+build-next: web
+	@mkdir -p bin
+	go build -trimpath -ldflags "$(NEXT_LDFLAGS)" -o bin/$(NEXT_BIN_NAME) ./cmd/dashbord
+	@echo "==> 已构建独立预览版: bin/$(NEXT_BIN_NAME)"
+	@echo "    应用名称: $(NEXT_APP_NAME)"
+	@echo "    默认监听: http://$(NEXT_ADDR)"
+	@echo "    独立数据目录与数据库: ~/$(NEXT_DATA_DIR)/$(NEXT_DB_FILE)"
+
+# Build (if needed) and immediately launch the isolated preview binary.
+run-next: build-next
+	./bin/$(NEXT_BIN_NAME)
 
 # Cross-compile every platform into dist/ (frontend built once).
 release: web
@@ -104,11 +136,11 @@ clean:
 	rm -rf bin $(DIST) web/dist
 	find internal/webui/dist -mindepth 1 ! -name .gitkeep -delete 2>/dev/null || true
 
-test:
+test: check-kernel-boundary
 	go test ./...
 
 test-race:
-	go test -race ./...
+	go test -race -timeout 30m ./...
 
 install-launchd: build
 	./scripts/install_launchd.sh
@@ -116,7 +148,7 @@ install-launchd: build
 uninstall-launchd:
 	./scripts/uninstall_launchd.sh
 
-# Frontend plugin SDK type declarations (sdk/dashbord-plugin-sdk.d.ts) from web/src/plugins/types.ts.
+# Frontend plugin SDK type declarations (sdk/dashbord-plugin-sdk.d.ts) from the kernel @workbench/shell src/plugins/types.ts (WORKBENCH_DIR, default ../workbench).
 plugin-sdk:
 	scripts/gen-plugin-sdk.sh
 
@@ -129,6 +161,18 @@ plugin-example:
 e2e-plugins: build plugin-example
 	node scripts/e2e-plugins.mjs --bin bin/dashbord --zip $(DIST)/pomodoro-player.zip
 
+# Shell regression baseline (docs/plans/shell-convergence.md): routing, sidebar, ⌘K, home layout,
+# settings tabs, narrow/phone layouts, toast links, media resume and the localStorage key list.
+e2e-shell: build
+	node scripts/e2e-shell.mjs --bin bin/dashbord
+
+# Browser check of the service-registry contracts (notes ↔ rss capabilities and slots).
+e2e-registry: build
+	node scripts/e2e-registry.mjs --bin bin/dashbord
+
+e2e-managed: build
+	node scripts/e2e-managed.mjs --bin bin/dashbord
+
 # Plan traceability: every §1–§8 section of the plugin plan mapped to passing tests
 # (docs/plans/plugin-plan-coverage.json). plan-check-e2e also runs the browser suite.
 plan-check:
@@ -136,3 +180,30 @@ plan-check:
 
 plan-check-e2e: build plugin-example
 	node scripts/plan-check.mjs --e2e
+
+# ---------------------------------------------------------------------------
+# Standalone Reusable Modules & Schedule 1:1 Pilot Verification
+# (Workbench Host Kernel now lives at https://github.com/tp-life/workbench)
+# ---------------------------------------------------------------------------
+.PHONY: build-pilot run-pilot test-modules check-kernel-boundary build-desktop-brand
+
+build-pilot:
+	@mkdir -p bin
+	cd examples/schedule-workbench && CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ../../bin/schedule-workbench .
+	@echo "==> 已构建候选 1（日程模块 1:1 纯新底座验证版）: bin/schedule-workbench"
+	@echo "    默认监听: http://127.0.0.1:9547"
+	@echo "    独立数据目录与数据库: ~/.schedule-workbench/schedule-workbench.db"
+
+run-pilot: build-pilot
+	./bin/schedule-workbench
+
+test-modules:
+	go test ./modules/...
+
+check-kernel-boundary:
+	node scripts/check-kernel-boundary.mjs
+
+build-desktop-brand:
+	node scripts/build-desktop-brand.mjs $(BRAND_ARGS)
+
+

@@ -1,0 +1,108 @@
+package codelab
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+
+	ai "github.com/tp-life/workbench/ai"
+	wbstore "github.com/tp-life/workbench/store"
+)
+
+// SyncModCodelab is the canonical sync module ID for codelab.
+const SyncModCodelab = "codelab"
+
+// TypeCodelabChanged is the live event type emitted when codelab data changes.
+const TypeCodelabChanged = "codelab.changed"
+
+// ErrNotFound is returned when a requested codelab entity does not exist.
+var ErrNotFound = errors.New("not found")
+
+// ErrAINotConfigured is returned when no AI provider is attached/configured.
+var ErrAINotConfigured = errors.New("AI 尚未配置")
+
+// LLMStreamer decouples codelab from flagship internal/ai.
+type LLMStreamer interface {
+	Configured() bool
+	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
+}
+
+// ProjectRef is the minimal project info needed for importing a local project repo into codelab.
+type ProjectRef struct {
+	ID       string
+	Name     string
+	LocalDir string
+}
+
+// Store owns codelab's SQLite persistence over *wbstore.Store.
+type Store struct {
+	wb *wbstore.Store
+}
+
+// NewStore creates a codelab Store bound to wb.
+func NewStore(wb *wbstore.Store) *Store {
+	return &Store{wb: wb}
+}
+
+// Workbench returns the underlying kernel store.
+func (s *Store) Workbench() *wbstore.Store { return s.wb }
+
+func (s *Store) db() *sql.DB { return s.wb.DB() }
+
+func (s *Store) cacheDB() *sql.DB { return s.wb.CacheDB() }
+
+func (s *Store) recordSyncChange(entityType, entityID string, deleted bool) {
+	_ = s.wb.RecordSyncChange(SyncModCodelab, entityType, entityID, deleted)
+}
+
+func (s *Store) getSettingJSON(key string, dst any) (bool, error) {
+	raw, ok, err := s.wb.GetSetting(key)
+	if err != nil || !ok || raw == "" {
+		return false, err
+	}
+	if err := json.Unmarshal([]byte(raw), dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) saveSettingJSON(key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.wb.PutSetting(key, string(b), false)
+}
+
+func gzipCompress(s string) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write([]byte(s)); err != nil {
+		_ = zw.Close()
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func gzipDecompress(b []byte) (string, error) {
+	if len(b) == 0 {
+		return "", nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	defer zr.Close()
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}

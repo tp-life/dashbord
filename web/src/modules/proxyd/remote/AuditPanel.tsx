@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { RefreshCw, ScrollText } from 'lucide-react'
-import { formatBytes } from '../../../api'
-import { Card, EmptyState, Pill, SearchField, Segmented, Toolbar } from '../../../ui/kit'
+import { formatBytes } from '../runtime'
+import { Card, EmptyState, Pill, SearchField, Segmented, Toolbar } from '../runtime'
 import { useProxydGet } from '../shared'
 import { AUDIT_ACTION, formatTime, maskKey, type AuditEntry } from './types'
 

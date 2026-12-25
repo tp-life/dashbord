@@ -12,7 +12,7 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"github.com/tp-life/workbench/syncer"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -365,7 +365,7 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 		}
 	}
 
-	if opts.ProxydApplyMode == "auto" {
+	if opts.ApplyMode == "auto" {
 		mergedYAML, err := spliceProxySubset(localYAML, []syncer.ChangeRecord{rec})
 		if err != nil {
 			return syncer.ApplyResult{}, err
@@ -466,7 +466,7 @@ func (a *ProxydAdapter) previewAndImport(ctx context.Context, mergedYAML, expect
 		return nil, errors.New("proxyd 预检未返回配置摘要 (digest)，请检查 proxyd 版本后重试")
 	}
 	if expectedDigest != "" && liveDigest != expectedDigest {
-		return nil, syncer.ErrProxydPreviewStale
+		return nil, syncer.ErrPendingPreviewStale
 	}
 	return a.client.ImportConfigYAML(ctx, mergedYAML, liveDigest)
 }
@@ -538,7 +538,7 @@ func (a *ProxydAdapter) RestoreSnapshot(ctx context.Context, records []syncer.Ch
 	if a.client == nil {
 		return syncer.RestoreResult{Warnings: []string{"proxyd 未连接，跳过恢复"}}, nil
 	}
-	if opts.ProxydApplyMode == "auto" {
+	if opts.ApplyMode == "auto" {
 		localYAML, _, err := a.client.ExportConfigYAML(ctx)
 		if err != nil {
 			return syncer.RestoreResult{}, err

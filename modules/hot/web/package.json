@@ -1,0 +1,25 @@
+{
+  "name": "@workbench-modules/hot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./HotModule": "./src/HotModule.tsx",
+    "./SettingsPane": "./src/SettingsPane.tsx",
+    "./api": "./src/api.ts",
+    "./runtime": "./src/runtime.tsx",
+    "./setup": "./src/setup.tsx",
+    "./contract": "./src/contract.ts"
+  },
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

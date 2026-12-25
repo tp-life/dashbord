@@ -1,9 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Bookmark } from 'lucide-react'
-import { rssApi, type Article } from '../modules/rss/api'
-import { useRegisterCommands, useShell, type CommandItem } from './context'
-import { useFeatures } from './features'
-import { useLiveEvent } from './live'
+import type { Article } from '@workbench-modules/rss/api'
+import {
+  useFeatures,
+  useLiveEvent,
+  useRegisterShellCommands,
+  useShellChrome,
+  type ShellCommand,
+} from '@workbench/shell'
+
+const loadRssApi = () => import('@workbench-modules/rss/api')
 
 export interface ViewLaterApi {
   items: Article[]
@@ -32,7 +38,7 @@ export function useViewLater(): ViewLaterApi {
  * (including multi-device sync pulls).
  */
 export function ViewLaterProvider({ children }: { children: ReactNode }) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const { enabled } = useFeatures()
   const rssEnabled = enabled('rss')
 
@@ -56,6 +62,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
     }
     setLoading(true)
     try {
+      const { rssApi } = await loadRssApi()
       const r = await rssApi.later()
       if (!mountedRef.current) return
       setItems(r.items || [])
@@ -98,6 +105,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
         setItems((prev) => prev.filter((x) => x.id !== articleId))
       }
       try {
+        const { rssApi } = await loadRssApi()
         await rssApi.setState(articleId, { later })
         if (!opts?.silent) {
           const kindLabel = opts?.label || '稍后查看'
@@ -126,7 +134,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
 
   const toggleOpen = useCallback(() => setOpen((v) => !v), [])
 
-  const commands = useMemo<CommandItem[]>(() => {
+  const commands = useMemo<ShellCommand[]>(() => {
     if (!rssEnabled) return []
     return [
       {
@@ -142,7 +150,7 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
     ]
   }, [rssEnabled, idSet.size])
 
-  useRegisterCommands('view-later', commands)
+  useRegisterShellCommands('view-later', commands)
 
   const value = useMemo<ViewLaterApi>(
     () => ({

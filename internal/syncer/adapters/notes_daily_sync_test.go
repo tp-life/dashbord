@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/modules/notes"
+	"github.com/tp-life/workbench/syncer"
+
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
+	"dashbord/modules/notes"
 )
 
 // Two devices append flash notes to the same day offline: the deterministic daily note and folder
@@ -17,19 +18,19 @@ import (
 // the daily settings sync without touching the local image store, and a second sync uploads 0 bytes.
 func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
-	nmA := notes.New(devA.st, filepath.Join(t.TempDir(), "notesA"))
-	nmB := notes.New(devB.st, filepath.Join(t.TempDir(), "notesB"))
+	nmA := notes.NewWithStore(devA.st.NotesStore(), filepath.Join(t.TempDir(), "notesA"))
+	nmB := notes.NewWithStore(devB.st.NotesStore(), filepath.Join(t.TempDir(), "notesB"))
 
-	nsB, _ := devB.st.GetNotesSettings()
-	nsB.ImageStore = store.ImageStore{Type: store.ImageStoreS3, Bucket: "b-images", Endpoint: "https://img.b.example", SecretKey: "b-secret"}
-	_ = devB.st.SaveNotesSettings(nsB)
-	nsA, _ := devA.st.GetNotesSettings()
+	nsB, _ := devB.st.NotesStore().GetNotesSettings()
+	nsB.ImageStore = notes.ImageStore{Type: notes.ImageStoreS3, Bucket: "b-images", Endpoint: "https://img.b.example", SecretKey: "b-secret"}
+	_ = devB.st.NotesStore().SaveNotesSettings(nsB)
+	nsA, _ := devA.st.NotesStore().GetNotesSettings()
 	nsA.DailyFolderTitle, nsA.ClipTemplate = "日记", "- {{time}} {{note}}"
-	_ = devA.st.SaveNotesSettings(nsA)
+	_ = devA.st.NotesStore().SaveNotesSettings(nsA)
 
 	if _, err := nmA.AppendFlashNote(nil, &notes.FlashNote{Date: "2026-12-14", Time: "09:00", Note: "来自 A"}); err != nil {
 		t.Fatal(err)
@@ -44,9 +45,9 @@ func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 		}
 	}
 
-	dayID, rootID := store.DailyNoteID("2026-12-14"), store.DailyNotesRootID()
+	dayID, rootID := notes.DailyNoteID("2026-12-14"), notes.DailyNotesRootID()
 	for label, st := range map[string]*store.Store{"A": devA.st, "B": devB.st} {
-		list, _ := st.ListAllNotesForSync()
+		list, _ := st.NotesStore().ListAllNotesForSync()
 		roots, days, all := 0, 0, ""
 		for _, n := range list {
 			if n.ID == rootID {
@@ -55,7 +56,7 @@ func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 			if n.ID == dayID {
 				days++
 			}
-			full, _ := st.GetNote(n.ID)
+			full, _ := st.NotesStore().GetNote(n.ID)
 			all += full.Content
 		}
 		if roots != 1 || days != 1 || len(list) > 3 {
@@ -65,7 +66,7 @@ func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 			t.Fatalf("device %s lost a flash note: %q", label, all)
 		}
 	}
-	got, _ := devB.st.GetNotesSettings()
+	got, _ := devB.st.NotesStore().GetNotesSettings()
 	if got.DailyFolderTitle != "日记" || got.ClipTemplate != "- {{time}} {{note}}" || got.ImageStore.Bucket != "b-images" || got.ImageStore.SecretKey != "b-secret" {
 		t.Fatalf("B settings after sync: %+v", got)
 	}

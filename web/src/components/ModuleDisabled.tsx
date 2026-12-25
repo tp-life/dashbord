@@ -1,15 +1,12 @@
 import { useState, type ReactNode } from 'react'
 import { ArrowLeft, Loader2, Power } from 'lucide-react'
-import { ShellLayout } from '../shell/Layout'
+import { EmptyState } from '@workbench/ui'
+import { FrameLayout as ShellLayout, useFeatures, useLive, useShellChrome } from '@workbench/shell'
 import { BUILTIN_BY_ID } from '../shell/builtinModules'
-import { useFeatures } from '../shell/features'
-import { useShell } from '../shell/context'
-import { useLive } from '../shell/live'
-import { EmptyState } from '../ui/kit'
 
 /** `nav` keeps the sidebar of a module whose other pages still work (merged modules). */
 export function ModuleDisabled({ moduleId, nav }: { moduleId: string; nav?: ReactNode }) {
-  const { setModule, notify, refreshModules } = useShell()
+  const { setModule, notify, refreshModules } = useShellChrome()
   const { setFeature } = useFeatures()
   const { reloadSummary } = useLive()
   const [busy, setBusy] = useState(false)

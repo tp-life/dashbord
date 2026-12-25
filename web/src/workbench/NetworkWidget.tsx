@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowUpRight, Cable, ExternalLink, Loader2, Network, Play, Plus, Shield, Square } from 'lucide-react'
 import { api } from '../api'
-import { useShell } from '../shell/context'
-import { openLink, useLive, useLiveEvent } from '../shell/live'
-import { Pill, StatusDot, Tag } from '../ui/kit'
-import { CopyText } from '../modules/tailscale/frp/ConnectGuide'
-import { type FrpProxy, type Overview, isP2P } from '../modules/tailscale/frp/FrpPages'
-import { QuickExposeModal } from '../modules/tailscale/frp/QuickExposeModal'
-import { localTarget, opensInBrowser, publicAddr } from '../modules/tailscale/frp/tunnelUtil'
+import { Pill, StatusDot, Tag } from '@workbench/ui'
+import { openLink, useLive, useLiveEvent, useShellChrome } from '@workbench/shell'
+import { CopyText } from '@workbench-modules/frp/ConnectGuide'
+import { type FrpProxy, type Overview, isP2P } from '@workbench-modules/frp/FrpPages'
+import { QuickExposeModal } from '@workbench-modules/frp/QuickExposeModal'
+import { localTarget, opensInBrowser, publicAddr } from '@workbench-modules/frp/tunnelUtil'
 
 interface TSStatusBrief {
   backend_state: string
@@ -16,7 +15,7 @@ interface TSStatusBrief {
 }
 
 export function NetworkWidget({ active }: { active: boolean }) {
-  const { connectors, notify } = useShell()
+  const { connectors, notify } = useShellChrome()
   const { summary } = useLive()
   const tsEnabled = Boolean(connectors.find((c) => c.id === 'tailscale')?.enabled)
   const [ts, setTs] = useState<TSStatusBrief | null>(null)

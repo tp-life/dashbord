@@ -1,0 +1,66 @@
+package schedule
+
+import (
+	"context"
+
+	"github.com/tp-life/workbench/events"
+
+	"dashbord/modules/hostkit/eventx"
+	notescontract "dashbord/modules/notes/contract"
+	projectscontract "dashbord/modules/projects/contract"
+)
+
+// Events and todos reference notes and projects weakly (no foreign keys across modules). When one
+// of those is permanently deleted, its owner publishes an event and schedule unlinks its own rows.
+
+// subscribeWeakRefs installs the notes.purged / projects.deleted handlers.
+func (m *Module) subscribeWeakRefs(bus *events.Bus) {
+	eventx.Subscribe(bus, notescontract.EventPurged, m.ID(), func(_ context.Context, p notescontract.PurgedEvent) (string, error) {
+		return "", m.st.DetachNote(p.NoteID, !p.FromSync)
+	})
+	eventx.Subscribe(bus, projectscontract.EventDeleted, m.ID(), func(_ context.Context, p projectscontract.DeletedEvent) (string, error) {
+		return "", m.st.DetachProject(p.ProjectID, !p.FromSync)
+	})
+}
+
+// DetachNote clears noteID from events and todos. record is false when a remote tombstone purged
+// the note: the other device unlinks its own copies, so nothing is recorded for sync.
+func (s *scheduleStore) DetachNote(noteID string, record bool) error {
+	return s.detachRef("note_id", noteID, record)
+}
+
+// DetachProject clears projectID from events and todos (see DetachNote for record).
+func (s *scheduleStore) DetachProject(projectID string, record bool) error {
+	return s.detachRef("project_id", projectID, record)
+}
+
+// detachRef nulls column (note_id / project_id, fixed by the callers) on events and todos equal to
+// id, recording the changed rows for sync when record is set.
+func (s *scheduleStore) detachRef(column, id string, record bool) error {
+	if id == "" {
+		return nil
+	}
+	for _, t := range []struct{ table, entity string }{{"schedule_events", "event"}, {"schedule_todos", "todo"}} {
+		var ids []string
+		if record {
+			rows, err := s.db().Query(`SELECT id FROM `+t.table+` WHERE `+column+`=?`, id)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var rid string
+				if rows.Scan(&rid) == nil {
+					ids = append(ids, rid)
+				}
+			}
+			_ = rows.Close()
+		}
+		if _, err := s.db().Exec(`UPDATE `+t.table+` SET `+column+`=NULL WHERE `+column+`=?`, id); err != nil {
+			return err
+		}
+		for _, rid := range ids {
+			s.recordSync(SyncModSchedule, t.entity, rid, false)
+		}
+	}
+	return nil
+}

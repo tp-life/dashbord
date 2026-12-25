@@ -6,17 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	wbstore "github.com/tp-life/workbench/store"
 )
 
-// WorkbenchLayout is the order, visibility, column spans and right-sidebar placement of the
-// workbench home blocks (widgets and module cards). Order may contain modules that are currently
-// not shown (e.g. disabled connectors) so they return to their previous position when enabled again.
-type WorkbenchLayout struct {
-	Order  []string       `json:"order"`
-	Hidden []string       `json:"hidden"`
-	Spans  map[string]int `json:"spans,omitempty"`
-	Side   []string       `json:"side,omitempty"`
-}
+// WorkbenchLayout aliases pkg/workbench/store.WorkbenchLayout so flagship and kernel workspace
+// engines share the exact same layout type and Merge/Arrange algorithms.
+type WorkbenchLayout = wbstore.WorkbenchLayout
 
 const workbenchLayoutKey = "workbench_layout"
 

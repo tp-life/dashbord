@@ -5,16 +5,16 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/modules/practice"
+	"github.com/tp-life/workbench/syncer"
+
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	"dashbord/modules/practice"
 )
 
 func newPracticeDevice(t *testing.T, id string, be syncer.Backend) *testDevice {
 	t.Helper()
-	dev := newTestDevice(t, be, id, store.SyncModules{Practice: true})
-	dev.eng.Register(adapters.NewPracticeAdapter(dev.st))
+	dev := newTestDevice(t, be, id, map[string]bool{store.SyncModPractice: true})
+	dev.eng.Register(newPracticeAdapter(dev.st))
 	return dev
 }
 
@@ -26,7 +26,7 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 
 	// 1. Attempt bidirectional sync + weak reference (slug not in devB's practice_problems catalog)
 	t1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	att1, err := devA.st.CreatePracticeAttempt(store.PracticeAttempt{
+	att1, err := devA.st.PracticeStore().CreatePracticeAttempt(practice.PracticeAttempt{
 		Slug:       "remote-only-slug",
 		Mode:       "daily",
 		FinishedAt: t1,
@@ -38,7 +38,7 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Also save machine-local Go path on A: must NOT leak to B!
-	_ = devA.st.SavePracticeLocalSettings(store.PracticeLocalSettings{GoBinaryPath: "/opt/dev-a/go"})
+	_ = devA.st.PracticeStore().SavePracticeLocalSettings(practice.PracticeLocalSettings{GoBinaryPath: "/opt/dev-a/go"})
 
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
@@ -47,18 +47,18 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gotB, err := devB.st.GetPracticeAttempt(att1.ID)
+	gotB, err := devB.st.PracticeStore().GetPracticeAttempt(att1.ID)
 	if err != nil || gotB.Slug != "remote-only-slug" || gotB.Grade != "good" {
 		t.Fatalf("devB missing synced attempt with weak slug ref: %+v %v", gotB, err)
 	}
-	localB, _ := devB.st.GetPracticeLocalSettings()
+	localB, _ := devB.st.PracticeStore().GetPracticeLocalSettings()
 	if localB.GoBinaryPath != "" {
 		t.Fatalf("machine-local go path leaked across sync: %q", localB.GoBinaryPath)
 	}
 
 	// 2. Offline concurrent attempts & card reviews -> identical SM-2 schedule after sync
-	card, err := devA.st.SavePracticeCard(store.PracticeCard{
-		DeckID:     store.DefaultPracticeDeckID,
+	card, err := devA.st.PracticeStore().SavePracticeCard(practice.PracticeCard{
+		DeckID:     practice.DefaultPracticeDeckID,
 		Kind:       "qa",
 		Front:      "What is Raft?",
 		Back:       "Consensus algorithm",
@@ -73,37 +73,37 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 	_, _ = devB.eng.RunSync(ctx, nil)
 
 	// Offline on A and B simultaneously:
-	_, _ = devA.st.CreatePracticeAttempt(store.PracticeAttempt{Slug: "remote-only-slug", FinishedAt: t1.Add(24 * time.Hour), Grade: "good"})
-	_, _ = devB.st.CreatePracticeAttempt(store.PracticeAttempt{Slug: "remote-only-slug", FinishedAt: t1.Add(48 * time.Hour), Grade: "easy"})
-	_, _ = devA.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "good", ReviewedAt: t1.Add(24 * time.Hour)})
-	_, _ = devB.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "hard", ReviewedAt: t1.Add(48 * time.Hour)})
+	_, _ = devA.st.PracticeStore().CreatePracticeAttempt(practice.PracticeAttempt{Slug: "remote-only-slug", FinishedAt: t1.Add(24 * time.Hour), Grade: "good"})
+	_, _ = devB.st.PracticeStore().CreatePracticeAttempt(practice.PracticeAttempt{Slug: "remote-only-slug", FinishedAt: t1.Add(48 * time.Hour), Grade: "easy"})
+	_, _ = devA.st.PracticeStore().AddPracticeCardReview(practice.PracticeCardReview{CardID: card.ID, Grade: "good", ReviewedAt: t1.Add(24 * time.Hour)})
+	_, _ = devB.st.PracticeStore().AddPracticeCardReview(practice.PracticeCardReview{CardID: card.ID, Grade: "hard", ReviewedAt: t1.Add(48 * time.Hour)})
 
 	// 3. Offline concurrent card field edits: A edits Front, B edits Back + Status
 	time.Sleep(2 * time.Millisecond)
-	cardA, _ := devA.st.GetPracticeCard(card.ID)
+	cardA, _ := devA.st.PracticeStore().GetPracticeCard(card.ID)
 	cardA.Front = "What is Raft consensus?"
-	_, _ = devA.st.SavePracticeCard(*cardA)
+	_, _ = devA.st.PracticeStore().SavePracticeCard(*cardA)
 
 	time.Sleep(2 * time.Millisecond)
-	cardB, _ := devB.st.GetPracticeCard(card.ID)
+	cardB, _ := devB.st.PracticeStore().GetPracticeCard(card.ID)
 	cardB.Back = "Leader-based consensus algorithm with log replication"
 	cardB.Status = "mastered"
-	_, _ = devB.st.SavePracticeCard(*cardB)
+	_, _ = devB.st.PracticeStore().SavePracticeCard(*cardB)
 
 	// 4. Draft conflict: both edit offline -> LocalDirty preserved on B until pushed
-	_ = devA.st.SavePracticeDraft("two-sum", "code-from-A")
-	_ = devB.st.SavePracticeDraft("two-sum", "code-from-B")
+	_ = devA.st.PracticeStore().SavePracticeDraft("two-sum", "code-from-A")
+	_ = devB.st.PracticeStore().SavePracticeDraft("two-sum", "code-from-B")
 
 	// 5. Answer verified wins over unverified
-	_ = devA.st.SavePracticeAnswer(store.PracticeAnswer{Slug: "two-sum", Code: "unverified", Verified: false})
-	_ = devB.st.SavePracticeAnswer(store.PracticeAnswer{Slug: "two-sum", Code: "verified-solution", Verified: true})
+	_ = devA.st.PracticeStore().SavePracticeAnswer(practice.PracticeAnswer{Slug: "two-sum", Code: "unverified", Verified: false})
+	_ = devB.st.PracticeStore().SavePracticeAnswer(practice.PracticeAnswer{Slug: "two-sum", Code: "verified-solution", Verified: true})
 
 	// 6. Interview message merge
-	iv, _ := devA.st.SavePracticeInterview(store.PracticeInterview{Kind: "algo", Topic: "two-sum", Status: "active"})
-	_, _ = devA.st.AddInterviewMessage(store.InterviewMessage{InterviewID: iv.ID, Role: "user", Content: "msg-A"})
+	iv, _ := devA.st.PracticeStore().SavePracticeInterview(practice.PracticeInterview{Kind: "algo", Topic: "two-sum", Status: "active"})
+	_, _ = devA.st.PracticeStore().AddInterviewMessage(practice.InterviewMessage{InterviewID: iv.ID, Role: "user", Content: "msg-A"})
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
-	_, _ = devB.st.AddInterviewMessage(store.InterviewMessage{InterviewID: iv.ID, Role: "assistant", Content: "msg-B"})
+	_, _ = devB.st.PracticeStore().AddInterviewMessage(practice.InterviewMessage{InterviewID: iv.ID, Role: "assistant", Content: "msg-B"})
 
 	// Converge both devices
 	_, _ = devB.eng.RunSync(ctx, nil)
@@ -111,12 +111,12 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 	_, _ = devB.eng.RunSync(ctx, nil)
 
 	// Verify identical SM-2 replay on attempts & card reviews
-	attsA, _ := devA.st.ListPracticeAttempts("remote-only-slug")
-	attsB, _ := devB.st.ListPracticeAttempts("remote-only-slug")
+	attsA, _ := devA.st.PracticeStore().ListPracticeAttempts("remote-only-slug")
+	attsB, _ := devB.st.PracticeStore().ListPracticeAttempts("remote-only-slug")
 	if len(attsA) != 3 || len(attsB) != 3 {
 		t.Fatalf("expected 3 attempts on both devices, got %d and %d", len(attsA), len(attsB))
 	}
-	toEvs := func(atts []store.PracticeAttempt) []practice.ReviewEvent {
+	toEvs := func(atts []practice.PracticeAttempt) []practice.ReviewEvent {
 		out := make([]practice.ReviewEvent, len(atts))
 		for i, a := range atts {
 			out[i] = practice.ReviewEvent{ID: a.ID, At: a.FinishedAt, Grade: a.Grade}
@@ -129,8 +129,8 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 	}
 
 	// Verify card field-level merge converged on both devices
-	mA, _ := devA.st.GetPracticeCard(card.ID)
-	mB, _ := devB.st.GetPracticeCard(card.ID)
+	mA, _ := devA.st.PracticeStore().GetPracticeCard(card.ID)
+	mB, _ := devB.st.PracticeStore().GetPracticeCard(card.ID)
 	if mA.Front != "What is Raft consensus?" || mA.Back != "Leader-based consensus algorithm with log replication" || mA.Status != "mastered" {
 		t.Fatalf("devA card merge mismatch: %+v", mA)
 	}
@@ -139,15 +139,15 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 	}
 
 	// Verify verified answer won
-	ansA, _ := devA.st.GetPracticeAnswer("two-sum")
-	ansB, _ := devB.st.GetPracticeAnswer("two-sum")
+	ansA, _ := devA.st.PracticeStore().GetPracticeAnswer("two-sum")
+	ansB, _ := devB.st.PracticeStore().GetPracticeAnswer("two-sum")
 	if !ansA.Verified || !ansB.Verified || ansA.Code != "verified-solution" {
 		t.Fatalf("expected verified answer to win: A=%+v B=%+v", ansA, ansB)
 	}
 
 	// Verify interview messages merged
-	msgsA, _ := devA.st.ListInterviewMessages(iv.ID)
-	msgsB, _ := devB.st.ListInterviewMessages(iv.ID)
+	msgsA, _ := devA.st.PracticeStore().ListInterviewMessages(iv.ID)
+	msgsB, _ := devB.st.PracticeStore().ListInterviewMessages(iv.ID)
 	if len(msgsA) != 2 || len(msgsB) != 2 {
 		t.Fatalf("expected 2 interview messages on both devices, got %d and %d", len(msgsA), len(msgsB))
 	}
@@ -162,43 +162,43 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 	}
 
 	// 8. Delete card deletes its reviews on both devices; delete custom deck moves cards to default
-	deck2, _ := devA.st.SavePracticeDeck(store.PracticeDeck{Name: "TempDeck"})
-	c2, _ := devA.st.SavePracticeCard(store.PracticeCard{DeckID: deck2.ID, Front: "Stay alive", Back: "Yes"})
+	deck2, _ := devA.st.PracticeStore().SavePracticeDeck(practice.PracticeDeck{Name: "TempDeck"})
+	c2, _ := devA.st.PracticeStore().SavePracticeCard(practice.PracticeCard{DeckID: deck2.ID, Front: "Stay alive", Back: "Yes"})
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
 
-	_ = devA.st.DeletePracticeCard(card.ID)
-	_ = devA.st.DeletePracticeDeck(deck2.ID)
+	_ = devA.st.PracticeStore().DeletePracticeCard(card.ID)
+	_ = devA.st.PracticeStore().DeletePracticeDeck(deck2.ID)
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
 
-	if _, err := devB.st.GetPracticeCard(card.ID); err == nil {
+	if _, err := devB.st.PracticeStore().GetPracticeCard(card.ID); err == nil {
 		t.Fatal("deleted card still exists on B")
 	}
-	if revsB, _ := devB.st.ListPracticeCardReviews(card.ID); len(revsB) != 0 {
+	if revsB, _ := devB.st.PracticeStore().ListPracticeCardReviews(card.ID); len(revsB) != 0 {
 		t.Fatalf("reviews of deleted card still exist on B: %d", len(revsB))
 	}
-	movedB, err := devB.st.GetPracticeCard(c2.ID)
-	if err != nil || movedB.DeckID != store.DefaultPracticeDeckID {
+	movedB, err := devB.st.PracticeStore().GetPracticeCard(c2.ID)
+	if err != nil || movedB.DeckID != practice.DefaultPracticeDeckID {
 		t.Fatalf("card from deleted deck should move to default on B: %+v %v", movedB, err)
 	}
 
 	// 9. Snapshot restore roundtrip
-	adapterA := adapters.NewPracticeAdapter(devA.st)
+	adapterA := newPracticeAdapter(devA.st)
 	snap, err := adapterA.ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	devC := newPracticeDevice(t, "dev-c", syncer.NewMemoryBackend())
-	adapterC := adapters.NewPracticeAdapter(devC.st)
+	adapterC := newPracticeAdapter(devC.st)
 	res, err := adapterC.RestoreSnapshot(ctx, snap, syncer.ApplyOpts{})
 	if err != nil || res.Skipped != 0 || res.Restored == 0 {
 		t.Fatalf("snapshot restore failed: %+v %v", res, err)
 	}
-	if msgsC, _ := devC.st.ListInterviewMessages(iv.ID); len(msgsC) != 2 {
+	if msgsC, _ := devC.st.PracticeStore().ListInterviewMessages(iv.ID); len(msgsC) != 2 {
 		t.Fatalf("snapshot restore lost interview child messages: %d", len(msgsC))
 	}
-	if c2C, err := devC.st.GetPracticeCard(c2.ID); err != nil || c2C.Front != "Stay alive" {
+	if c2C, err := devC.st.PracticeStore().GetPracticeCard(c2.ID); err != nil || c2C.Front != "Stay alive" {
 		t.Fatalf("snapshot restore lost card: %+v %v", c2C, err)
 	}
 }
@@ -217,19 +217,19 @@ func TestPracticeSync_AttemptReviewWrittenLater(t *testing.T) {
 	}
 	review := func(d *testDevice, id string) string {
 		t.Helper()
-		a, err := d.st.GetPracticeAttempt(id)
+		a, err := d.st.PracticeStore().GetPracticeAttempt(id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return a.AIReview
 	}
-	att, err := devA.st.CreatePracticeAttempt(store.PracticeAttempt{Slug: "two-sum", Grade: "good", Code: "x"})
+	att, err := devA.st.PracticeStore().CreatePracticeAttempt(practice.PracticeAttempt{Slug: "two-sum", Grade: "good", Code: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	run(devA)
 	run(devB)
-	if err := devA.st.SetPracticeAttemptReview(att.ID, "O(n)"); err != nil {
+	if err := devA.st.PracticeStore().SetPracticeAttemptReview(att.ID, "O(n)"); err != nil {
 		t.Fatal(err)
 	}
 	// Meanwhile B pushes a newer record that still has no review.
@@ -260,32 +260,32 @@ func TestPracticeSync_UndoReviewAndRecommendSource(t *testing.T) {
 			}
 		}
 	}
-	card, err := a.st.SavePracticeCard(store.PracticeCard{Front: "q", Back: "a"})
+	card, err := a.st.PracticeStore().SavePracticeCard(practice.PracticeCard{Front: "q", Back: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev, err := a.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "again"})
+	rev, err := a.st.PracticeStore().AddPracticeCardReview(practice.PracticeCardReview{CardID: card.ID, Grade: "again"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, _ := a.st.GetPracticeSettings()
+	cfg, _ := a.st.PracticeStore().GetPracticeSettings()
 	cfg.RecommendSource = "list-unknown-to-b"
-	if err := a.st.SavePracticeSettings(cfg); err != nil {
+	if err := a.st.PracticeStore().SavePracticeSettings(cfg); err != nil {
 		t.Fatal(err)
 	}
 	run(a, b)
-	if got, _ := b.st.GetPracticeSettings(); got.RecommendSource != cfg.RecommendSource {
+	if got, _ := b.st.PracticeStore().GetPracticeSettings(); got.RecommendSource != cfg.RecommendSource {
 		t.Fatalf("source not synced: %+v", got)
 	}
 
 	// Offline: A takes the grade back while B reviews the card again. Only A's grade goes away.
-	if err := a.st.DeletePracticeCardReview(rev.ID); err != nil {
+	if err := a.st.PracticeStore().DeletePracticeCardReview(rev.ID); err != nil {
 		t.Fatal(err)
 	}
-	kept, _ := b.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "good"})
+	kept, _ := b.st.PracticeStore().AddPracticeCardReview(practice.PracticeCardReview{CardID: card.ID, Grade: "good"})
 	run(a, b, a)
 	for _, d := range []*testDevice{a, b} {
-		revs, _ := d.st.ListPracticeCardReviews(card.ID)
+		revs, _ := d.st.PracticeStore().ListPracticeCardReviews(card.ID)
 		if len(revs) != 1 || revs[0].ID != kept.ID {
 			t.Fatalf("got %+v", revs)
 		}
@@ -300,7 +300,7 @@ func TestPracticeSync_UndoReviewAndRecommendSource(t *testing.T) {
 		}
 	}
 
-	snap, err := adapters.NewPracticeAdapter(a.st).ExportAll(ctx, syncer.ExportOpts{})
+	snap, err := newPracticeAdapter(a.st).ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,10 +310,10 @@ func TestPracticeSync_UndoReviewAndRecommendSource(t *testing.T) {
 		}
 	}
 	c := newPracticeDevice(t, "dev-c", syncer.NewMemoryBackend())
-	if _, err := adapters.NewPracticeAdapter(c.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
+	if _, err := newPracticeAdapter(c.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := c.st.GetPracticeSettings(); got.RecommendSource != cfg.RecommendSource {
+	if got, _ := c.st.PracticeStore().GetPracticeSettings(); got.RecommendSource != cfg.RecommendSource {
 		t.Fatalf("source lost in snapshot: %+v", got)
 	}
 }

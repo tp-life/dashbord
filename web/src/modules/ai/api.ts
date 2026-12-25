@@ -1,4 +1,4 @@
-import { api } from '../../api'
+import { api } from './runtime'
 
 export type AIProvider = 'anthropic' | 'openai'
 
@@ -20,78 +20,6 @@ export interface AISettings {
   tts_instructions?: string
   has_tts_key?: boolean
 }
-
-/** Starting points for the 听书 voice: endpoint, model and the voices that read most naturally. */
-export const TTS_PRESETS: { id: string; label: string; base: string; model: string; voices: { id: string; label: string }[]; note: string }[] = [
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    base: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini-tts',
-    voices: [
-      { id: 'coral', label: 'coral · 温暖亲切' },
-      { id: 'sage', label: 'sage · 平和知性' },
-      { id: 'ballad', label: 'ballad · 柔和抒情' },
-      { id: 'ash', label: 'ash · 沉稳男声' },
-      { id: 'verse', label: 'verse · 有表现力' },
-      { id: 'nova', label: 'nova · 明亮' },
-      { id: 'onyx', label: 'onyx · 低沉男声' },
-      { id: 'shimmer', label: 'shimmer · 轻柔' },
-    ],
-    note: 'gpt-4o-mini-tts 会按下面的「朗读风格」调整语气，最像真人；中英文都能读。',
-  },
-  {
-    id: 'gemini',
-    label: 'Gemini',
-    base: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-3.8-flash-lite-tts',
-    voices: [
-      { id: 'Kore', label: 'Kore · 坚定清晰' },
-      { id: 'Aoede', label: 'Aoede · 轻快自然' },
-      { id: 'Leda', label: 'Leda · 年轻柔和' },
-      { id: 'Callirrhoe', label: 'Callirrhoe · 从容' },
-      { id: 'Sulafat', label: 'Sulafat · 温暖' },
-      { id: 'Achernar', label: 'Achernar · 轻柔' },
-      { id: 'Charon', label: 'Charon · 知性男声' },
-      { id: 'Puck', label: 'Puck · 活泼男声' },
-      { id: 'Orus', label: 'Orus · 沉稳男声' },
-      { id: 'Iapetus', label: 'Iapetus · 清晰男声' },
-    ],
-    note: 'Gemini 原生语音模型（gemini-3.8-flash-lite-tts），按下面的「朗读风格」调整语气；需要 Google AI Studio 的 API Key，国内网络可开启代理。',
-  },
-  {
-    id: 'siliconflow',
-    label: '硅基流动 CosyVoice',
-    base: 'https://api.siliconflow.cn/v1',
-    model: 'FunAudioLLM/CosyVoice2-0.5B',
-    voices: [
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:anna', label: 'anna · 沉稳女声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:bella', label: 'bella · 激情女声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:claire', label: 'claire · 温柔女声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:diana', label: 'diana · 欢快女声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:alex', label: 'alex · 沉稳男声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:benjamin', label: 'benjamin · 低沉男声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:charles', label: 'charles · 磁性男声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:david', label: 'david · 欢快男声' },
-    ],
-    note: '国内直连，中文语气自然，有情感起伏。',
-  },
-  {
-    id: 'kokoro',
-    label: '本地 Kokoro',
-    base: 'http://127.0.0.1:8880/v1',
-    model: 'kokoro',
-    voices: [
-      { id: 'zf_xiaoxiao', label: 'zf_xiaoxiao · 中文女声' },
-      { id: 'zf_xiaoyi', label: 'zf_xiaoyi · 中文女声' },
-      { id: 'zm_yunxi', label: 'zm_yunxi · 中文男声' },
-      { id: 'zm_yunjian', label: 'zm_yunjian · 中文男声' },
-      { id: 'af_heart', label: 'af_heart · 英文女声' },
-      { id: 'am_michael', label: 'am_michael · 英文男声' },
-    ],
-    note: '在本机运行 Kokoro-FastAPI 等 OpenAI 兼容服务，免费离线，不需要 API Key。',
-  },
-]
 
 export interface AIMessage {
   role: 'user' | 'assistant'
@@ -185,17 +113,4 @@ export async function streamEvents(url: string, onEvent: (ev: any) => void, sign
       }
     }
   }
-}
-
-export const MODEL_PRESETS: Record<AIProvider, { base: string; models: string[]; hint: string }> = {
-  anthropic: {
-    base: '',
-    models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'],
-    hint: '在 platform.claude.com 创建 API Key。接口地址留空即官方地址，用中转服务时再填写。',
-  },
-  openai: {
-    base: 'https://api.deepseek.com/v1',
-    models: ['deepseek-chat', 'deepseek-reasoner', 'qwen-plus', 'gpt-5'],
-    hint: '任何兼容 OpenAI Chat Completions 的服务：DeepSeek、通义千问（dashscope 兼容模式）、Kimi、本地 Ollama（http://localhost:11434/v1）等。',
-  },
 }

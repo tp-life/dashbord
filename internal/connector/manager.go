@@ -13,8 +13,9 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"dashbord/internal/module"
 	"dashbord/internal/store"
+
+	"github.com/tp-life/workbench/module"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -39,8 +40,9 @@ type Manager struct {
 	jobMu sync.Mutex
 	jobs  map[string]*installJob
 
-	stop chan struct{}
-	wg   sync.WaitGroup
+	startOnce sync.Once
+	stop      chan struct{}
+	wg        sync.WaitGroup
 }
 
 // NewManager registers integrations; IDs must be unique.
@@ -61,20 +63,23 @@ func NewManager(st *store.Store, bus *events.Bus, integrations ...Integration) *
 }
 
 // Start applies the saved configs and begins background health checks.
+// Implements module.Starter; safe to call more than once.
 func (m *Manager) Start() {
-	for _, in := range m.integ {
-		cfg, err := m.load(in.ID())
-		if err != nil {
-			log.Printf("加载外部工具配置 %s 失败: %v", in.ID(), err)
-			continue
+	m.startOnce.Do(func() {
+		for _, in := range m.integ {
+			cfg, err := m.load(in.ID())
+			if err != nil {
+				log.Printf("加载外部工具配置 %s 失败: %v", in.ID(), err)
+				continue
+			}
+			m.apply(in, cfg)
+			if cfg.Enabled {
+				go m.check(in)
+			}
 		}
-		m.apply(in, cfg)
-		if cfg.Enabled {
-			go m.check(in)
-		}
-	}
-	m.wg.Add(1)
-	go m.healthLoop()
+		m.wg.Add(1)
+		go m.healthLoop()
+	})
 }
 
 func (m *Manager) load(id string) (Config, error) {
@@ -136,8 +141,8 @@ func (m *Manager) check(in Integration) Status {
 		title := in.Spec().Title
 		ev := events.Event{
 			Type: events.TypeConnectorStatus, Source: in.ID(), Detail: st.Message,
-			Link: &events.Link{Module: in.ID()},
-			Data: events.ConnectorStatus{ID: in.ID(), State: st.State, Prev: prev.State, Message: st.Message},
+			Link:    &events.Link{Module: in.ID()},
+			Payload: events.ConnectorStatus{ID: in.ID(), State: st.State, Prev: prev.State, Message: st.Message},
 		}
 		switch st.State {
 		case StateOK:

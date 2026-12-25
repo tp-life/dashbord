@@ -14,12 +14,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tp-life/workbench/syncer"
+	"golang.org/x/crypto/ssh"
+
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
-
-	"golang.org/x/crypto/ssh"
+	deploystore "dashbord/modules/deploy/store"
+	hostmodel "dashbord/modules/hostkit/model"
+	modmarket "dashbord/modules/market"
+	modnotes "dashbord/modules/notes"
+	modschedule "dashbord/modules/schedule"
 )
 
 func generateTestEd25519PEM(t *testing.T) string {
@@ -76,13 +81,13 @@ func (m *mockProxyd) ImportConfigYAML(_ context.Context, yamlText, digest string
 
 func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true, Preferences: true}
+	mods := map[string]bool{store.SyncModHosts: true, store.SyncModPreferences: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
-	devA.eng.Register(adapters.NewPreferencesAdapter(devA.st))
-	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
-	devB.eng.Register(adapters.NewPreferencesAdapter(devB.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
+	devA.eng.Register(newPrefsAdapter(devA.st))
+	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
+	devB.eng.Register(newPrefsAdapter(devB.st))
 
 	// Enable sync_credentials on both A and B.
 	for _, dev := range []*testDevice{devA, devB} {
@@ -101,7 +106,7 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	}
 
 	// Host 1 & 2 share the managed SSH key; Host 3 uses local key_file under $HOME.
-	h1, err := devA.st.CreateHost(store.HostInput{
+	h1, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name: "Prod-1", Host: "10.0.0.1", Port: 22, Username: "ubuntu",
 		AuthType: "managed_key", SSHKeyID: sk.ID,
 	})
@@ -109,10 +114,10 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Populate runtime probe metrics on A -> MUST NOT sync to B!
-	_, _ = devA.st.UpdateHostProbe(h1.ID, "Ubuntu 24.04", "amd64", "2026-12-01", "up 5d", 77.5, 66.2, 40.0, store.InstalledTools{Docker: true}, "online", "")
+	_, _ = devA.st.DeployStore().UpdateHostProbe(h1.ID, "Ubuntu 24.04", "amd64", "2026-12-01", "up 5d", 77.5, 66.2, 40.0, hostmodel.InstalledTools{Docker: true}, "online", "")
 
 	home, _ := os.UserHomeDir()
-	h3, err := devA.st.CreateHost(store.HostInput{
+	h3, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name: "LocalKeyHost", Host: "10.0.0.3", Port: 22, Username: "root",
 		AuthType: "key_file", KeyPath: filepath.Join(home, ".ssh", "nonexistent_test_id"),
 	})
@@ -133,7 +138,7 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	if len(keysB) != 1 || keysB[0].Fingerprint != sk.Fingerprint || keysB[0].PrivateKey != strings.TrimSpace(pemKey) {
 		t.Fatalf("managed ssh key did not sync cleanly: %+v", keysB)
 	}
-	h1B, err := devB.st.GetHost(h1.ID)
+	h1B, err := devB.st.DeployStore().GetHost(h1.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +150,7 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	}
 
 	// Verify key_file path normalized to ~/ and missing flag is a gentle warning, not an error.
-	h3B, err := devB.st.GetHost(h3.ID)
+	h3B, err := devB.st.DeployStore().GetHost(h3.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +159,7 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	}
 
 	// Set a machine-local key_file override on B -> MUST NOT push back to A!
-	if err := devB.st.SetHostLocalKeyPath(h3.ID, "/custom/b-only/id_rsa"); err != nil {
+	if err := devB.st.DeployStore().SetHostLocalKeyPath(h3.ID, "/custom/b-only/id_rsa"); err != nil {
 		t.Fatal(err)
 	}
 	be.ResetStats()
@@ -168,7 +173,7 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 
 func TestProxydSubsetSyncPreviewApplyAndZeroPingPong(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Proxyd: true}
+	mods := map[string]bool{store.SyncModProxyd: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 
@@ -242,7 +247,7 @@ rules:
 	}
 
 	// Stale expected_digest must be rejected without mutating live proxyd.
-	if _, err := adB.ApplyPending(ctx, "stale-digest"); !errors.Is(err, syncer.ErrProxydPreviewStale) {
+	if _, err := adB.ApplyPending(ctx, "stale-digest"); !errors.Is(err, syncer.ErrPendingPreviewStale) {
 		t.Fatalf("expected ErrProxydPreviewStale for mismatched digest, got %v", err)
 	}
 	if pxB.importCount != 0 {
@@ -280,7 +285,7 @@ rules:
 
 	// Auto mode: A updates rules and B pulls in auto mode -> must preflight preview + import cleanly.
 	cfgB, _ := devB.st.GetSyncSettings()
-	cfgB.ProxydApplyMode = "auto"
+	cfgB.ApplyModes = map[string]string{store.SyncModProxyd: "auto"}
 	_, _ = devB.st.SaveSyncSettings(cfgB)
 	pxA.yamlText = strings.Replace(pxA.yamlText, "DOMAIN-SUFFIX,example.com,PROXY", "DOMAIN-SUFFIX,auto.example.com,PROXY", 1)
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -296,7 +301,7 @@ rules:
 
 func TestTailscalePortableSyncPreservesLocalCLI(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Tailscale: true}
+	mods := map[string]bool{store.SyncModTailscale: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
 	devA.eng.Register(adapters.NewTailscaleAdapter(devA.st))
@@ -339,19 +344,19 @@ func TestTailscalePortableSyncPreservesLocalCLI(t *testing.T) {
 
 func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	allMods := store.SyncModules{Notes: true, Schedule: true, Market: true, Hosts: true}
+	allMods := map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true, store.SyncModMarket: true, store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", allMods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
 	cfgA, _ := devA.st.GetSyncSettings()
 	cfgA.SyncCredentials = true
 	_, _ = devA.st.SaveSyncSettings(cfgA)
 
 	ctx := context.Background()
-	n1, _ := devA.st.CreateNote(store.Note{Title: "重要笔记", Content: "不可丢失的正文"})
+	n1, _ := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "重要笔记", Content: "不可丢失的正文"})
 	start := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	_, _ = devA.st.CreateScheduleEvent(store.ScheduleEvent{Title: "重要日程", StartAt: start, EndAt: start.Add(time.Hour)})
-	_, _ = devA.st.AddMarketWatch(store.MarketWatch{Ref: "us:NVDA", Board: store.MarketBoardUS, Name: "NVIDIA"})
-	_, _ = devA.st.CreateHost(store.HostInput{Name: "DB-1", Host: "10.1.1.1", Port: 22, Username: "root", AuthType: "password", Password: "db-secret"})
+	_, _ = devA.st.ScheduleStore().CreateScheduleEvent(modschedule.ScheduleEvent{Title: "重要日程", StartAt: start, EndAt: start.Add(time.Hour)})
+	_, _ = devA.st.MarketStore().AddMarketWatch(modmarket.MarketWatch{Ref: "us:NVDA", Board: modmarket.MarketBoardUS, Name: "NVIDIA"})
+	_, _ = devA.st.DeployStore().CreateHost(hostmodel.HostInput{Name: "DB-1", Host: "10.1.1.1", Port: 22, Username: "root", AuthType: "password", Password: "db-secret"})
 
 	// Sync to produce initial module snapshots.
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -370,7 +375,7 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 
 	// Brand new empty Device C selectively restores ONLY ["notes", "market", "hosts"] (NOT schedule).
 	devC := newTestDevice(t, be, "New-Mac-C", allMods)
-	devC.eng.Register(adapters.NewHostsAdapter(devC.st))
+	devC.eng.Register(deploystore.NewHostsAdapter(devC.st.DeployStore()))
 	cfgC, _ := devC.st.GetSyncSettings()
 	cfgC.SyncCredentials = true
 	_, _ = devC.st.SaveSyncSettings(cfgC)
@@ -383,16 +388,16 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if gotNote, err := devC.st.GetNote(n1.ID); err != nil || gotNote.Content != "不可丢失的正文" {
+	if gotNote, err := devC.st.NotesStore().GetNote(n1.ID); err != nil || gotNote.Content != "不可丢失的正文" {
 		t.Fatalf("notes not restored: err=%v note=%+v", err, gotNote)
 	}
-	if watches, _ := devC.st.ListMarketWatch(""); len(watches) != 1 || watches[0].Ref != "us:NVDA" {
+	if watches, _ := devC.st.MarketStore().ListMarketWatch(""); len(watches) != 1 || watches[0].Ref != "us:NVDA" {
 		t.Fatalf("market not restored: %+v", watches)
 	}
-	if hosts, _ := devC.st.ListHosts(); len(hosts) != 1 || hosts[0].Password != "db-secret" {
+	if hosts, _ := devC.st.DeployStore().ListHosts(); len(hosts) != 1 || hosts[0].Password != "db-secret" {
 		t.Fatalf("hosts+credentials not restored: %+v", hosts)
 	}
-	if evs, _ := devC.st.ListScheduleEvents(); len(evs) != 0 {
+	if evs, _ := devC.st.ScheduleStore().ListScheduleEvents(); len(evs) != 0 {
 		t.Fatalf("unchecked module schedule must stay empty, got %d", len(evs))
 	}
 	// Verify local pre-restore safety backup was written on C.
@@ -402,7 +407,7 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	}
 
 	// Point-in-time snapshot rollback: delete note on A, then roll back from historical snapshot.
-	if _, err := devA.st.DeleteNote(n1.ID); err != nil {
+	if _, err := devA.st.NotesStore().DeleteNote(n1.ID); err != nil {
 		t.Fatal(err)
 	}
 	snaps, err := devA.eng.ListSnapshots(ctx, store.SyncModNotes)
@@ -412,18 +417,18 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModNotes, snaps[0].Key); err != nil {
 		t.Fatal(err)
 	}
-	if recovered, err := devA.st.GetNote(n1.ID); err != nil || recovered.Content != "不可丢失的正文" {
+	if recovered, err := devA.st.NotesStore().GetNote(n1.ID); err != nil || recovered.Content != "不可丢失的正文" {
 		t.Fatalf("snapshot rollback did not recover deleted note: err=%v note=%+v", err, recovered)
 	}
 }
 
 func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true}
+	mods := map[string]bool{store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
-	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
+	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
 
 	busB := events.New()
 	var gotHostsChanged int
@@ -435,7 +440,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	devB.eng.Events = busB
 
 	// A creates a custom quick-command script, pins a builtin script, and customizes host_actions_prefs.
-	custom, err := devA.st.SaveInitScript(store.InitScript{
+	custom, err := devA.st.DeployStore().SaveInitScript(hostmodel.InitScript{
 		Name:             "查看磁盘与内存",
 		Description:      "快捷运维检查",
 		Script:           "df -h && free -m",
@@ -448,15 +453,15 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 		t.Fatal(err)
 	}
 	order1 := 1
-	if _, err := devA.st.UpdateInitScriptQuickMeta("builtin-docker", true, "terminal", &order1); err != nil {
+	if _, err := devA.st.DeployStore().UpdateInitScriptQuickMeta("builtin-docker", true, "terminal", &order1); err != nil {
 		t.Fatal(err)
 	}
-	prefs := store.DefaultHostActionsPrefs()
+	prefs := hostmodel.DefaultHostActionsPrefs()
 	prefs.Extensions["frps"] = "show"
 	prefs.Extensions["proxynode"] = "hide"
 	prefs.ExtensionOrder = []string{"frps", "frpc", "tailscale", "headscale", "proxynode"}
 	prefs.PinnedBuiltin = []string{"workbench.ops", "ssh.copy"}
-	if _, err := devA.st.SaveHostActionsPrefs(prefs); err != nil {
+	if _, err := devA.st.DeployStore().SaveHostActionsPrefs(prefs); err != nil {
 		t.Fatal(err)
 	}
 
@@ -474,15 +479,15 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	}
 
 	// Verify custom script, builtin pin metadata, and host_actions_prefs all arrived on B.
-	gotCustom, err := devB.st.GetInitScript(custom.ID)
+	gotCustom, err := devB.st.DeployStore().GetInitScript(custom.ID)
 	if err != nil || gotCustom.Name != "查看磁盘与内存" || !gotCustom.PinnedToHostMenu || gotCustom.ExecMode != "terminal" || gotCustom.SortOrder != 2 {
 		t.Fatalf("custom init_script did not sync cleanly: err=%v got=%+v", err, gotCustom)
 	}
-	gotBuiltin, err := devB.st.GetInitScript("builtin-docker")
+	gotBuiltin, err := devB.st.DeployStore().GetInitScript("builtin-docker")
 	if err != nil || !gotBuiltin.PinnedToHostMenu || gotBuiltin.ExecMode != "terminal" || gotBuiltin.SortOrder != 1 {
 		t.Fatalf("builtin init_script quick meta did not sync: err=%v got=%+v", err, gotBuiltin)
 	}
-	gotPrefs, err := devB.st.GetHostActionsPrefs()
+	gotPrefs, err := devB.st.DeployStore().GetHostActionsPrefs()
 	if err != nil || gotPrefs.Extensions["frps"] != "show" || gotPrefs.Extensions["proxynode"] != "hide" || len(gotPrefs.PinnedBuiltin) != 2 || gotPrefs.ExtensionOrder[0] != "frps" {
 		t.Fatalf("host_actions_prefs did not sync cleanly: err=%v got=%+v", err, gotPrefs)
 	}
@@ -500,27 +505,27 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	}
 
 	// Snapshot restore round-trip on brand-new Device C.
-	adA := adapters.NewHostsAdapter(devA.st)
+	adA := deploystore.NewHostsAdapter(devA.st.DeployStore())
 	exported, err := adA.ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Mac-C", mods)
-	adC := adapters.NewHostsAdapter(devC.st)
+	adC := deploystore.NewHostsAdapter(devC.st.DeployStore())
 	if _, err := adC.RestoreSnapshot(ctx, exported, syncer.ApplyOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	restoredCustom, err := devC.st.GetInitScript(custom.ID)
+	restoredCustom, err := devC.st.DeployStore().GetInitScript(custom.ID)
 	if err != nil || !restoredCustom.PinnedToHostMenu {
 		t.Fatalf("restored custom script missing: err=%v got=%+v", err, restoredCustom)
 	}
-	restoredPrefs, err := devC.st.GetHostActionsPrefs()
+	restoredPrefs, err := devC.st.DeployStore().GetHostActionsPrefs()
 	if err != nil || restoredPrefs.Extensions["frps"] != "show" || restoredPrefs.ExtensionOrder[0] != "frps" {
 		t.Fatalf("restored host_actions_prefs mismatch: err=%v got=%+v", err, restoredPrefs)
 	}
 
 	// Delete custom script on B -> sync -> deleted on A, builtin scripts stay intact.
-	if err := devB.st.DeleteInitScript(custom.ID); err != nil {
+	if err := devB.st.DeployStore().DeleteInitScript(custom.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
@@ -529,24 +534,24 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.GetInitScript(custom.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := devA.st.DeployStore().GetInitScript(custom.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected custom init_script to be deleted on A, got err=%v", err)
 	}
-	if _, err := devA.st.GetInitScript("builtin-docker"); err != nil {
+	if _, err := devA.st.DeployStore().GetInitScript("builtin-docker"); err != nil {
 		t.Fatalf("builtin script should stay intact: %v", err)
 	}
 }
 
 func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true}
+	mods := map[string]bool{store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
-	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
-	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
+	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
 	ctx := context.Background()
 
-	h, err := devA.st.CreateHost(store.HostInput{
+	h, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name: "Edge-1", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password", Password: "p1",
 	})
 	if err != nil {
@@ -560,7 +565,7 @@ func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	}
 
 	// A edits earlier and pushes.
-	if _, err := devA.st.UpdateHost(h.ID, store.HostInput{
+	if _, err := devA.st.DeployStore().UpdateHost(h.ID, hostmodel.HostInput{
 		Name: "Edge-1-Older-A", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password",
 	}); err != nil {
 		t.Fatal(err)
@@ -571,7 +576,7 @@ func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 
 	// Wait so B's offline edit is strictly newer in wall clock than A's pushed HLC.
 	time.Sleep(25 * time.Millisecond)
-	if _, err := devB.st.UpdateHost(h.ID, store.HostInput{
+	if _, err := devB.st.DeployStore().UpdateHost(h.ID, hostmodel.HostInput{
 		Name: "Edge-1-Newer-B", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password",
 	}); err != nil {
 		t.Fatal(err)
@@ -586,8 +591,8 @@ func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hA, _ := devA.st.GetHost(h.ID)
-	hB, _ := devB.st.GetHost(h.ID)
+	hA, _ := devA.st.DeployStore().GetHost(h.ID)
+	hB, _ := devB.st.DeployStore().GetHost(h.ID)
 	if hB.Name != "Edge-1-Newer-B" || hA.Name != "Edge-1-Newer-B" {
 		t.Fatalf("expected both devices to converge to newer offline edit Edge-1-Newer-B, got A=%q B=%q", hA.Name, hB.Name)
 	}

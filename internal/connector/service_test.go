@@ -11,12 +11,12 @@ import (
 	"sync"
 	"testing"
 
-	"dashbord/internal/cmdkit"
-	"dashbord/internal/crypto"
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/crypto"
+
 	"dashbord/internal/events"
 	"dashbord/internal/store"
-
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 type svcInteg struct{ fakeInteg }

@@ -1,10 +1,9 @@
+import { Widget, ENTER_Y, useEnterOnChange, fmtAgo } from '@workbench/ui'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, CalendarDays, CheckCircle2, CheckSquare, Circle, FileText, Flag, Flame, GitFork, ListChecks, NotebookPen, Pin, RefreshCw, Rss, Square, Star } from 'lucide-react'
 import { api } from '../api'
-import { useShell } from '../shell/context'
-import { openLink, useLiveEvent } from '../shell/live'
-import { ENTER_Y, useEnterOnChange } from '../shell/motion'
-import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '../modules/projects/api'
+import { openLink, useLiveEvent, startPolling, useShellChrome } from '@workbench/shell'
+import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '@workbench-modules/projects/api'
 import {
   openOccurrence,
   scheduleApi,
@@ -17,75 +16,19 @@ import {
   type TodoCounts,
   type TodoInput,
   type TodoList,
-} from '../modules/schedule/api'
-import { fmtDay, fmtTime } from '../modules/schedule/dates'
-import { QuickAdd } from '../modules/schedule/QuickAdd'
-import { OccurrenceRow, ProjectChip } from '../modules/schedule/views'
-import { notesApi, noteTitle, type Note } from '../modules/notes/api'
-import { QuickNote } from '../modules/notes/QuickNote'
-import { fmtAgo } from './shared'
-import { articleTitle, rssApi, type Article } from '../modules/rss/api'
-import { startPolling } from '../hooks/usePolling'
+} from '@workbench-modules/schedule/api'
+import { fmtDay, fmtTime } from '@workbench/ui/datetime'
+import { QuickAdd } from '@workbench-modules/schedule/QuickAdd'
+import { OccurrenceRow, ProjectChip } from '@workbench-modules/schedule/views'
+import { notesApi, noteTitle, type Note } from '@workbench-modules/notes/api'
+import { QuickNote } from '@workbench-modules/notes/QuickNote'
+import { articleTitle, rssApi, type Article } from '@workbench-modules/rss/api'
 
 // Dialogs only open on click: keep them out of the entry bundle.
-const TaskDialog = lazy(() => import('../modules/projects/PlanDialogs').then((m) => ({ default: m.TaskDialog })))
-const EventDialog = lazy(() => import('../modules/schedule/EventDialog').then((m) => ({ default: m.EventDialog })))
-const TodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
-const PromoteTodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) => ({ default: m.PromoteTodoDialog })))
-
-/** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
-export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp'])
-
-export function Widget({
-  title,
-  icon: Icon,
-  iconTone = 'text-muted bg-surface border-hairline-soft',
-  href,
-  external,
-  linkLabel = '全部',
-  meta,
-  actions,
-  children,
-}: {
-  title: string
-  icon: any
-  iconTone?: string
-  href?: string
-  external?: boolean
-  linkLabel?: string
-  meta?: ReactNode
-  actions?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <section className="ui-card @container flex h-full min-w-0 flex-col overflow-hidden">
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-surface/50 px-4 py-1.5">
-        <h3 className="flex min-w-0 items-center gap-2 text-[13px]">
-          <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${iconTone}`}>
-            <Icon className="h-3.5 w-3.5" strokeWidth={1.9} />
-          </span>
-          <span className="truncate">{title}</span>
-          {meta}
-        </h3>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {actions}
-          {href && (
-            <a
-              href={href}
-              target={external ? '_blank' : undefined}
-              rel={external ? 'noopener noreferrer' : undefined}
-              className="group inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[12px] text-muted hover:bg-surface-strong/75 hover:text-ink"
-            >
-              {linkLabel}{' '}
-              <ArrowUpRight className="h-3 w-3 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-hover:-translate-y-px group-hover:translate-x-px" />
-            </a>
-          )}
-        </div>
-      </div>
-      {children}
-    </section>
-  )
-}
+const TaskDialog = lazy(() => import('@workbench-modules/projects/PlanDialogs').then((m) => ({ default: m.TaskDialog })))
+const EventDialog = lazy(() => import('@workbench-modules/schedule/EventDialog').then((m) => ({ default: m.EventDialog })))
+const TodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
+const PromoteTodoDialog = lazy(() => import('@workbench-modules/schedule/TodoDialog').then((m) => ({ default: m.PromoteTodoDialog })))
 
 const WIDGET_PRIO_CHECK: Record<number, string> = {
   0: 'text-muted-soft hover:text-[var(--cal-todo-solid)]',
@@ -100,7 +43,7 @@ type HomeTodoEntry =
 
 /** Today and the next days + GTD personal todos & project tasks, with quick add and direct check-off. */
 export function AgendaWidget({ active }: { active: boolean }) {
-  const { notify } = useShell()
+  const { notify } = useShellChrome()
   const [view, setView] = useState<'agenda' | 'todos'>('agenda')
   const [items, setItems] = useState<Occurrence[] | null>(null)
   const [todos, setTodos] = useState<ScheduleTodo[] | null>(null)

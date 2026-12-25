@@ -1,0 +1,28 @@
+{
+  "name": "@workbench-modules/assets",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./AssetsModule": "./src/AssetsModule.tsx",
+    "./AssetPickerModal": "./src/AssetPickerModal.tsx",
+    "./ProjectAssetsCard": "./src/ProjectAssetsCard.tsx",
+    "./SaveFromCollectModal": "./src/SaveFromCollectModal.tsx",
+    "./Widgets": "./src/Widgets.tsx",
+    "./api": "./src/api.ts",
+    "./runtime": "./src/runtime.tsx",
+    "./setup": "./src/setup.tsx",
+    "./contract": "./src/contract.ts"
+  },
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

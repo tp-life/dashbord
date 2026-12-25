@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/modules/notes"
+	"github.com/tp-life/workbench/syncer"
+
 	"dashbord/internal/store"
-	"dashbord/internal/syncer"
-	"dashbord/internal/syncer/adapters"
+	"dashbord/modules/notes"
 )
 
 func TestPreferencesSync_WeeklyReviewRoundtrip(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Preferences: true}
+	mods := map[string]bool{store.SyncModPreferences: true}
 	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
 	devB := newPrefsTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
@@ -100,15 +100,15 @@ func TestPreferencesSync_WeeklyReviewRoundtrip(t *testing.T) {
 
 func TestNotesSync_WeeklyReviewDeterministicNoDuplicate(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Notes: true}
+	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(adapters.NewNotesAdapter(devA.st))
-	devB.eng.Register(adapters.NewNotesAdapter(devB.st))
+	devA.eng.Register(newNotesAdapter(devA.st))
+	devB.eng.Register(newNotesAdapter(devB.st))
 	ctx := context.Background()
 
-	nmA := notes.New(devA.st, filepath.Join(t.TempDir(), "notesA"))
-	nmB := notes.New(devB.st, filepath.Join(t.TempDir(), "notesB"))
+	nmA := notes.NewWithStore(devA.st.NotesStore(), filepath.Join(t.TempDir(), "notesA"))
+	nmB := notes.NewWithStore(devB.st.NotesStore(), filepath.Join(t.TempDir(), "notesB"))
 
 	rootID := store.WeeklyReviewRootID()
 	weekID := store.WeeklyReviewNoteID("2026-W49")
@@ -141,7 +141,7 @@ func TestNotesSync_WeeklyReviewDeterministicNoDuplicate(t *testing.T) {
 
 	// Verify there is only ONE root "周报" note and ONE "周报 · 2026-W49" note on both devices (no duplicates!).
 	for label, st := range map[string]*store.Store{"A": devA.st, "B": devB.st} {
-		list, err := st.ListNotes("")
+		list, err := st.NotesStore().ListNotes("")
 		if err != nil {
 			t.Fatal(err)
 		}

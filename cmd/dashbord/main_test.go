@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/crypto"
-	"dashbord/internal/module"
+	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/module"
 	"dashbord/internal/store"
-	"dashbord/internal/workspace"
+	wbworkspace "github.com/tp-life/workbench/workspace"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -38,7 +38,7 @@ func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	w := workspace.New(st, nil,
+	w := newHome(st, nil,
 		stubMod{"projects"},
 		stubMod{"deploy"},
 		stubMod{"local"},
@@ -66,7 +66,7 @@ func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
 		t.Fatalf("PUT /workspace/layout = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var saved workspace.Layout
+	var saved wbworkspace.Layout
 	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
 		t.Fatalf("decode saved layout: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestDefaultHomeOrderPersistsAssetsWidgets(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	assetsEnabled := true
-	w := workspace.New(st, nil,
+	w := newHome(st, nil,
 		stubMod{"projects"},
 		stubMod{"deploy"},
 		stubMod{"local"},
@@ -135,7 +135,7 @@ func TestDefaultHomeOrderPersistsAssetsWidgets(t *testing.T) {
 		t.Fatalf("PUT /workspace/layout = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var saved workspace.Layout
+	var saved wbworkspace.Layout
 	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
 		t.Fatalf("decode saved layout: %v", err)
 	}
@@ -203,5 +203,52 @@ func TestDefaultHomeOrderPersistsAssetsWidgets(t *testing.T) {
 	}
 	if got := strings.Join(sumReenabled.Layout.Side, ","); got != "assets-recent,tasks,activity" {
 		t.Fatalf("re-enabled side = %q, want %q", got, "assets-recent,tasks,activity")
+	}
+}
+
+func TestDeclarativeCatalogMatchesCanonicalDashbordOrder(t *testing.T) {
+	want := []string{
+		"getting-started",
+		"alerts",
+		"warnings",
+		"today-focus",
+		"weekly-review",
+		"schedule",
+		"notes",
+		"github-trending",
+		"rss",
+		"books-reading",
+		"highlights-review",
+		"collect",
+		"collect-review",
+		"assets-recent",
+		"assets-overview",
+		"hot-rising",
+		"practice-today",
+		"codelab-reading",
+		"github-inbox",
+		"market-cn",
+		"market-crypto",
+		"market-hk",
+		"market-us",
+		"projects",
+		"deploy",
+		"local",
+		"network",
+		wbworkspace.ConnectorsSlot,
+		"tasks",
+		"activity",
+	}
+	if strings.Join(defaultHomeOrder, ",") != strings.Join(want, ",") {
+		t.Fatalf("declarative defaultHomeOrder = %v, want %v", defaultHomeOrder, want)
+	}
+	// Flagship widget modules (internal/weekly, internal/trending) are never feature-gated.
+	for _, id := range []string{"weekly-review", "github-trending"} {
+		if f, ok := defaultBlockFeature[id]; ok {
+			t.Fatalf("%s must not be gated by a feature, got %q", id, f)
+		}
+	}
+	if defaultBlockFeature["deploy"] != "projects" || defaultBlockFeature["books-reading"] != "rss" || defaultBlockFeature["market-hk"] != "market" {
+		t.Fatalf("unexpected declarative defaultBlockFeature: %+v", defaultBlockFeature)
 	}
 }

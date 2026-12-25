@@ -16,16 +16,11 @@ import {
   Video,
   X,
 } from 'lucide-react'
-import { useEscape } from '../hooks/useEscape'
-import { articleTitle, openArticle, type Article } from '../modules/rss/api'
-import { useAudioPlayer, type AudioTrack } from '../shell/audio'
-import { useFeatures } from '../shell/features'
-import { CollectButton } from '../modules/collect/Button'
+import { useAudioPlayer, type AudioTrack, useFeatures, useVideoPlayer, type VideoPlatform, type VideoTrack } from '@workbench/shell'
+import { useEscape, usePresence, EmptyState, Segmented, fmtAgo } from '@workbench/ui'
+import { articleTitle, openArticle, type Article } from '@workbench-modules/rss/api'
+import { CollectButton } from '@workbench-modules/collect/Button'
 import { useViewLater } from '../shell/later'
-import { usePresence } from '../shell/motion'
-import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../shell/video'
-import { EmptyState, Segmented } from '../ui/kit'
-import { fmtAgo } from '../workbench/shared'
 
 type LaterFilter = 'all' | 'video' | 'audio' | 'article'
 
@@ -65,44 +60,6 @@ function parseAudioTrack(a: Article): AudioTrack | null {
     image: a.image,
     articleUrl: a.url,
   }
-}
-
-/** Top-bar button opening the global unified "稍后查看" drawer from any page. */
-export function LaterTrayButton() {
-  const { enabled } = useFeatures()
-  const { count, open, toggleOpen } = useViewLater()
-  const { track: audioTrack, status: audioStatus } = useAudioPlayer()
-  const { track: videoTrack, isPlaying: videoPlaying } = useVideoPlayer()
-
-  if (!enabled('rss')) return null
-
-  const activeMedia = Boolean(audioTrack || videoTrack)
-  const isPlayingNow = audioStatus === 'playing' || videoPlaying
-
-  return (
-    <button
-      type="button"
-      onClick={toggleOpen}
-      aria-label={`稍后查看${count > 0 ? `（${count} 项）` : ''}`}
-      aria-expanded={open}
-      title={`稍后查看${count > 0 ? ` · ${count} 项待看/待听` : ''}`}
-      className={`ui-icon-btn relative ${open ? 'bg-surface-strong text-ink' : ''}`}
-    >
-      <Bookmark className="h-4 w-4" strokeWidth={1.85} />
-      {count > 0 ? (
-        <span className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] font-semibold leading-none text-white ring-2 ring-canvas">
-          {count > 99 ? '99+' : count}
-        </span>
-      ) : activeMedia ? (
-        <span
-          aria-hidden
-          className={`pointer-events-none absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-canvas ${
-            isPlayingNow ? 'ui-live-dot bg-primary text-primary' : 'bg-muted-soft'
-          }`}
-        />
-      ) : null}
-    </button>
-  )
 }
 
 /**

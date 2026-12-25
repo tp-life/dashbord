@@ -1,0 +1,12 @@
+{
+  "note_id": "n1",
+  "refs": {
+    "collect": [
+      "c1234567"
+    ],
+    "warning": [
+      "w1234567"
+    ]
+  },
+  "from_sync": true
+}

@@ -1,0 +1,6 @@
+{
+  "kind": "systemd",
+  "scope": "user",
+  "ref": "dashbord-frpc.service",
+  "action": "restart"
+}

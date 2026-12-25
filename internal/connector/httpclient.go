@@ -9,10 +9,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"syscall"
 	"time"
+
+	wbconnector "github.com/tp-life/workbench/connector"
 )
 
 // HTTPClient talks to a tool's local HTTP API with optional Basic or Bearer authentication.
@@ -43,22 +44,7 @@ func (e *HTTPError) Error() string {
 }
 
 // NormalizeBaseURL validates and normalizes an http(s) base URL (no trailing slash).
-func NormalizeBaseURL(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", errors.New("地址不能为空")
-	}
-	if !strings.Contains(raw, "://") {
-		raw = "http://" + raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("地址格式不正确: %s", raw)
-	}
-	u.Path = strings.TrimRight(u.Path, "/")
-	u.RawQuery, u.Fragment = "", ""
-	return u.String(), nil
-}
+func NormalizeBaseURL(raw string) (string, error) { return wbconnector.NormalizeBaseURL(raw) }
 
 func (c *HTTPClient) httpClient() *http.Client {
 	if c.Client != nil {

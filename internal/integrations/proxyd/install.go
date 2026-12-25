@@ -33,8 +33,8 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/cmdkit"
 	"dashbord/internal/connector"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 const (

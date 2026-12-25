@@ -1,6 +1,6 @@
 /*
  * Dashbord connector SDK — type declarations for the UI of dynamic external connectors.
- * Generated from web/src/plugins/types.ts by scripts/gen-plugin-sdk.sh; do not edit by hand.
+ * Generated from @workbench/shell src/plugins/types.ts by scripts/gen-plugin-sdk.sh; do not edit by hand.
  *
  * Usage (TypeScript or JSDoc):
  *   import type { DashbordConnectorContext } from './dashbord-connector-sdk'
@@ -101,6 +101,465 @@ export interface StorageChange {
   source: 'local' | 'sync'
 }
 
+// ---------------- Top-level Host UI Delegation (ctx.ui) ----------------
+
+export interface PluginConfirmOptions {
+  title: string
+  description: string
+  impacts?: string[]
+  impactTitle?: string
+  extraCheck?: {
+    label: string
+    hint?: string
+    riskHint?: string
+    defaultChecked?: boolean
+    danger?: boolean
+  }
+  confirmLabel?: string
+  tone?: 'primary' | 'danger'
+}
+
+export interface PluginConfirmResult {
+  confirmed: boolean
+  extraChecked: boolean
+}
+
+export interface PluginToastOptions {
+  message: string
+  tone?: 'ok' | 'info' | 'warn' | 'error'
+  tab?: string
+  ref?: string
+  actionLabel?: string
+  duration?: number
+}
+
+export interface PluginDrawerOptions {
+  title: string
+  subtitle?: string
+  /** Drawer width in px (clamped between 320 and 720; defaults to 440). */
+  width?: number
+  onClose?: () => void
+  /** Mounted in a top-level host drawer (with open ShadowRoot isolation when manifest.shadow_dom !== false). */
+  mount: (props: MountProps<{ close: () => void }>) => CleanupFn | void
+}
+
+export interface PluginHostUIApi {
+  /** Opens a top-level host confirmation dialog and resolves whether the user confirmed. */
+  confirm(opts: PluginConfirmOptions): Promise<PluginConfirmResult>
+  /** Opens a root-level right slide-over drawer escaping widget/page overflow clipping; returns a close function. */
+  openDrawer(opts: PluginDrawerOptions): CleanupFn
+  /** Pushes an ephemeral corner toast into the host's unified toast stack. */
+  toast(opts: string | PluginToastOptions): void
+}
+
+// ---------------- Global 3-Track Media Service (ctx.media) ----------------
+
+export type PluginSynthPreset = 'rain' | 'brown' | 'white' | 'waves' | 'focus-tone'
+export type PluginSfxPreset = 'chime' | 'done'
+
+export interface PluginMediaTrack {
+  id: string
+  /** Audio stream URL (e.g. ctx.asset('assets/rain.mp3') or remote podcast URL). */
+  src?: string
+  /** Built-in zero-asset WebAudio procedural soundscape ("rain" | "brown" | "white" | "waves" | "focus-tone"). */
+  synthPreset?: PluginSynthPreset
+  title: string
+  subtitle?: string
+  author?: string
+  image?: string
+  articleUrl?: string
+  /** Optional target view inside this plugin opened when the user clicks the floating player title. */
+  tab?: string
+  ref?: string
+  rememberPosition?: boolean
+}
+
+export interface PluginMediaState {
+  mainTrack: PluginMediaTrack | null
+  mainStatus: 'idle' | 'loading' | 'playing' | 'paused' | 'error'
+  ambientTrack: PluginMediaTrack | null
+  ambientPlaying: boolean
+  ambientVolume: number
+  autoDuck: boolean
+  /** True while ambient soundscape is smoothly ducked to 28% gain due to active foreground voice/podcast playback. */
+  ducked: boolean
+  volume: number
+  muted: boolean
+}
+
+export interface PluginMediaApi {
+  /** Plays a foreground stream on Channel 1 (`main`), pausing competing foreground streams across tabs. */
+  playMain(track: PluginMediaTrack, opts?: { fromStart?: boolean; startAt?: number }): void
+  toggleMain(): void
+  pauseMain(): void
+  closeMain(): void
+  /** Plays a looping white-noise / soundscape on Channel 2 (`ambient`), auto-ducking to 28% when main/narrator speaks. */
+  playAmbient(track: PluginMediaTrack): void
+  toggleAmbient(): void
+  stopAmbient(): void
+  setAmbientVolume(volume: number): void
+  setAutoDuck(enabled: boolean): void
+  /** Plays a transient cue on Channel 3 (`sfx`) without interrupting `main` or `ambient`. */
+  playSfx(input?: PluginSfxPreset | { src?: string; preset?: PluginSfxPreset }): void
+  getState(): PluginMediaState
+  onChange(cb: (state: PluginMediaState) => void): CleanupFn
+}
+
+// ---------------- Bidirectional Capability & Slot Broker (ctx.capabilities & ctx.slots) ----------------
+
+export interface PluginCapabilityCallOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
+export interface BuiltinCollectQuickSaveInput {
+  kind?: 'link' | 'text' | 'video' | 'audio' | 'file'
+  title?: string
+  url?: string
+  content?: string
+  content_html?: string
+  note?: string
+  source?: string
+  source_label?: string
+  meta?: Record<string, unknown>
+  file_sha256?: string
+  pinned?: boolean
+  tags?: string[]
+  tag_ids?: string[]
+  /** Collect an RSS article (deterministic cross-device sync source + body snapshot) or passage (`excerpt`). */
+  rss_article_id?: string
+  excerpt?: string
+  /** Capture & persist readable HTML snapshot (or supply pre-extracted `snapshot_html` / `extracted_html` / `page_html`). */
+  snapshot?: boolean
+  snapshot_html?: string
+  extracted_html?: string
+  page_html?: string
+  fetch_meta?: boolean
+  allow_dup?: boolean
+  remove_later?: boolean
+}
+
+export interface BuiltinCollectQuickSaveResult {
+  item: Record<string, unknown> & { id: string; title: string; has_snapshot?: boolean }
+  existed: boolean
+  duplicates?: Record<string, unknown>[]
+  snapshot_error?: string
+}
+
+export interface BuiltinCollectLookupInput {
+  sources?: string[]
+  rss_article_ids?: string[]
+  url?: string
+}
+
+export interface BuiltinCollectLookupResult {
+  found: Record<string, string>
+  rss_found?: Record<string, string>
+  url_items?: Record<string, unknown>[]
+}
+
+export interface BuiltinNoteCreateInput {
+  id?: string
+  parent_id?: string
+  title: string
+  markdown?: string
+  html?: string
+  source_url?: string
+  overwrite?: boolean
+  source?: string
+}
+
+export interface BuiltinNoteAppendInput {
+  note_id: string
+  markdown?: string
+  html?: string
+  source_url?: string
+}
+
+export interface BuiltinNoteDailyAppendInput {
+  /** YYYY-MM-DD in local time; defaults to server local today. */
+  date?: string
+  /** HH:MM in local time; defaults to server local now. */
+  time?: string
+  title?: string
+  url?: string
+  site?: string
+  quote?: string
+  quote_html?: string
+  note?: string
+  markdown?: string
+}
+
+export interface BuiltinNoteDailyAppendResult {
+  date: string
+  exists: boolean
+  note_id: string
+  title: string
+  folder_title: string
+}
+
+export interface BuiltinRSSArticleMarkdownInput {
+  article_id: string
+  version?: 'original' | 'translation' | 'rewrite'
+}
+
+export interface BuiltinRSSArticleMarkdownResult {
+  id: string
+  title: string
+  url: string
+  feed_title: string
+  version: string
+  markdown: string
+}
+
+export interface BuiltinCollectSearchInput {
+  query?: string
+  kind?: 'link' | 'text' | 'video' | 'audio' | 'file'
+  tag_id?: string
+  tag_name?: string
+  source?: string
+  site?: string
+  archived?: '' | 'only' | 'all'
+  pinned?: boolean
+  sort?: 'created' | 'updated' | 'title'
+  cursor?: string
+  limit?: number
+  include_tags?: boolean
+}
+
+export interface BuiltinNoteSearchInput {
+  query?: string
+  parent_id?: string
+  tag?: string
+}
+
+export interface BuiltinScheduleListTodosInput {
+  view?: 'inbox' | 'today' | 'upcoming' | 'overdue' | 'all'
+  list_id?: string
+  project_id?: string
+  goal_id?: string
+  tag?: string
+  q?: string
+  include_done?: boolean
+  priority?: number
+  include_counts?: boolean
+}
+
+export interface BuiltinScheduleCreateTodoInput {
+  title: string
+  description?: string
+  list_id?: string
+  project_id?: string
+  priority?: number
+  due_at?: string
+  all_day?: boolean
+  tags?: string[]
+  remind_minutes?: number
+  repeat?: string
+}
+
+export interface BuiltinProjectsListTasksInput {
+  project_id?: string
+  status?: 'open' | 'done' | 'all'
+  milestone_id?: string
+  priority?: number
+  overdue?: boolean
+  q?: string
+  include_archived?: boolean
+}
+
+export interface BuiltinProjectsCreateTaskInput {
+  project_id: string
+  milestone_id?: string
+  title: string
+  description?: string
+  status?: 'todo' | 'doing' | 'done'
+  priority?: number
+  due_at?: string
+  all_day?: boolean
+}
+
+export interface BuiltinHotClustersInput {
+  category?: 'tech' | 'general'
+  rising?: boolean
+  matched?: boolean
+  unseen?: boolean
+  limit?: number
+}
+
+export interface BuiltinBooksExportAnnotationsInput {
+  book_id: string
+  colors?: string[]
+}
+
+export interface BuiltinAssetsSearchInput {
+  q?: string
+  kind?: 'image' | 'video' | 'audio' | 'file'
+  source_id?: string
+  prefix?: string
+  tag_ids?: string[]
+  collection_id?: string
+  license?: string
+  favorite?: boolean
+  sort?: string
+  limit?: number
+  offset?: number
+}
+
+export interface BuiltinPracticeCreateCardInput {
+  deck_id?: string
+  kind?: 'qa' | 'cloze' | 'concept'
+  front: string
+  back?: string
+  tags?: string[]
+  source_kind?: string
+  source_id?: string
+  source_url?: string
+}
+
+export interface BuiltinGitHubStarsSearchInput {
+  query?: string
+  language?: string
+  tag?: string
+  watched_only?: boolean
+  limit?: number
+}
+
+export interface PluginCapabilitiesApi {
+  /** Exports a capability (`<plugin_id>.<action>.v<N>`) declared under `provides.capabilities` in manifest.json. */
+  provide<Req = unknown, Res = unknown>(
+    capabilityId: string,
+    handler: (input: Req, meta: { callerId: string; signal: AbortSignal }) => Promise<Res> | Res,
+  ): CleanupFn
+  /** Checks whether a target capability is currently registered and its provider module is enabled. */
+  isAvailable(capabilityId: string): boolean
+  /** Subscribes to availability changes of `capabilityId` (e.g. when a user toggles a feature module). */
+  onAvailabilityChange(capabilityId: string, cb: (available: boolean) => void): CleanupFn
+  /** Invokes a cross-module capability (requires `"cap:<capabilityId>"` in manifest permissions for backend capabilities). */
+  call<Res = unknown, Req = unknown>(
+    capabilityId: string,
+    input?: Req,
+    opts?: PluginCapabilityCallOptions,
+  ): Promise<Res>
+}
+
+export interface PluginActionSlotContribution<TPayload = Record<string, unknown>> {
+  /** Target host slot ID, e.g. `"rss.article.actions"`, `"collect.item.actions"`, `"notes.toolbar.actions"`. */
+  target: string
+  id: string
+  label: string
+  title?: string
+  icon?: string
+  when?: (payload: TPayload) => boolean
+  run: (payload: TPayload) => void | Promise<void>
+}
+
+export interface PluginCardSlotContribution<TPayload = Record<string, unknown>> {
+  /** Target Level 2 card slot ID, e.g. `"rss.article.inspector"`. */
+  target: string
+  id: string
+  title: string
+  when?: (payload: TPayload) => boolean
+  mount: (props: MountProps<TPayload>) => CleanupFn | void
+}
+
+export interface PluginSlotsApi {
+  /** Injects a native DESIGN.md-styled button into a target action slot without exposing raw toolbar DOM. */
+  contributeAction<TPayload = Record<string, unknown>>(item: PluginActionSlotContribution<TPayload>): CleanupFn
+  /** Injects a ShadowRoot-isolated card into a target inspector/sidebar card slot. */
+  contributeCard<TPayload = Record<string, unknown>>(item: PluginCardSlotContribution<TPayload>): CleanupFn
+}
+
+// ---------------- Tier 2 Structured Synced Collections & Blobs (ctx.db & ctx.blobs) ----------------
+
+export interface PluginRecord<T = Record<string, unknown>> {
+  id: string
+  module_id: string
+  collection: string
+  data: T
+  secrets?: Record<string, string>
+  secrets_set?: string[]
+  idx_str_1?: string
+  idx_str_2?: string
+  idx_num_1?: number
+  search_text?: string
+  local_only?: boolean
+  field_hlcs?: Record<string, string>
+  created_at: string
+  updated_at: string
+}
+
+export interface PluginRecordPutOptions {
+  secrets?: Record<string, string>
+  idxStr1?: string
+  idxStr2?: string
+  idxNum1?: number
+  searchText?: string
+  localOnly?: boolean
+}
+
+export interface PluginRecordPatchOptions {
+  secrets?: Record<string, string>
+  clearSecrets?: string[]
+  idxStr1?: string
+  idxStr2?: string
+  idxNum1?: number
+  searchText?: string
+}
+
+export interface PluginRecordQuery {
+  idxStr1?: string
+  idxStr2?: string
+  num1Min?: number
+  num1Max?: number
+  q?: string
+  orderBy?: 'updated_desc' | 'updated_asc' | 'created_desc' | 'num1_desc' | 'num1_asc' | 'id_asc'
+  limit?: number
+  offset?: number
+}
+
+export interface PluginRecordChangeEvent {
+  collection: string
+  keys: string[]
+  source: 'local' | 'sync'
+}
+
+export interface PluginCollection<T = Record<string, unknown>> {
+  get(id: string): Promise<PluginRecord<T> | null>
+  put(id: string, data: T, opts?: PluginRecordPutOptions): Promise<PluginRecord<T>>
+  patch(id: string, partial: Partial<T>, opts?: PluginRecordPatchOptions): Promise<PluginRecord<T>>
+  delete(id: string): Promise<boolean>
+  query(filter?: PluginRecordQuery): Promise<{ items: PluginRecord<T>[]; total: number }>
+  onChange(cb: (ev: PluginRecordChangeEvent) => void): CleanupFn
+}
+
+export interface PluginDBApi {
+  /** Opens a Tier 2 multi-device field-level HLC synced collection (requires `"collections"` permission). */
+  collection<T = Record<string, unknown>>(name: string): PluginCollection<T>
+}
+
+export interface PluginBlobMeta {
+  sha256: string
+  module_id: string
+  size: number
+  mime: string
+  synced: boolean
+  created_at: string
+}
+
+export interface PluginBlobsApi {
+  /** Stores a content-addressed blob locally (and encrypted to R2 when sync is active), returning its SHA-256 metadata. */
+  put(data: Blob | ArrayBuffer | Uint8Array | string, opts?: { mime?: string; sync?: boolean }): Promise<PluginBlobMeta>
+  /** Fetches a content-addressed blob (auto-pulling from encrypted R2 on cache miss). */
+  get(sha256: string): Promise<Response>
+  /** Returns a same-origin URL for `<img src>` / `<audio src>` inside the panel. */
+  url(sha256: string): string
+  /** Checks whether `sha256` exists locally (or on remote sync bucket when `checkRemote` is true). */
+  has(sha256: string, opts?: { checkRemote?: boolean }): Promise<boolean>
+  /** Deletes the local cached copy of `sha256`. */
+  delete(sha256: string): Promise<void>
+}
+
 /** Health of a dynamic external connector's upstream program. */
 export interface ConnectorStatusInfo {
   state: 'ok' | 'error' | 'unknown' | 'disabled'
@@ -164,6 +623,12 @@ export interface DashbordPluginContext {
   registerCommands(items: PluginCommand[]): void
   setRightDockBadge(badge: DockBadge | null): void
 
+  // Top-level host UI delegation, global 3-track media bus & bidirectional capability/slot broker
+  ui: PluginHostUIApi
+  media: PluginMediaApi
+  capabilities: PluginCapabilitiesApi
+  slots: PluginSlotsApi
+
   // Theme, routing and multi-tab cooperation
   getTheme(): 'light' | 'dark'
   onThemeChange(cb: (theme: 'light' | 'dark') => void): CleanupFn
@@ -172,7 +637,6 @@ export interface DashbordPluginContext {
   isLeaderTab(): boolean
   /** Runs fn in a single tab only; the signal aborts when the returned cleanup runs or the tab closes. */
   runAsLeader(taskKey: string, fn: (signal: AbortSignal) => void | Promise<void>): CleanupFn
-  /** Host live events the plugin is allowed to see (schedule.changed, notes.changed, …). */
   /** Host events, filtered by granted permission: schedule.changed / schedule.reminder (schedule:read),
    *  todos.changed (todos:read), notes.changed / notes.published (notes:read). */
   onHostEvent(type: string, cb: (payload: unknown) => void): CleanupFn
@@ -180,7 +644,7 @@ export interface DashbordPluginContext {
   // Declarative settings (manifest settings_schema), secrets included
   getSettings<T = Record<string, unknown>>(): Promise<T>
 
-  // Isolated KV storage
+  // Isolated KV storage (Tier 1)
   storage: {
     get<T = unknown>(key: string): Promise<T | null>
     set(key: string, value: unknown, opts?: { secret?: boolean; localOnly?: boolean }): Promise<void>
@@ -190,18 +654,14 @@ export interface DashbordPluginContext {
     onChange(cb: (ev: StorageChange) => void): CleanupFn
   }
 
+  // Tier 2 structured multi-device field-level HLC collections & content-addressed encrypted blobs
+  db: PluginDBApi
+  blobs: PluginBlobsApi
+
   // Host infrastructure
   /** Buffered cross-origin request through the host (JSON-wrapped result; response ≤ 10 MB). Prefer `net.fetch`. */
   fetch(url: string, init?: FetchInit): Promise<FetchResult>
   net: {
-    /**
-     * Cross-origin `fetch` through the host with the native signature: resolves to a standard
-     * `Response` (any upstream status, streamed body: `.json()`, `.blob()`, `.body.getReader()`, SSE…).
-     * Rejects (like native fetch) when the host refuses the request: address outside the granted
-     * `host_permissions`, local/LAN address without the local network exception, timeout before
-     * response headers (`timeoutMs`, default 30 s, max 60 s), or request body > 32 MB.
-     * Cookie / Origin / Referer headers are never forwarded and `Set-Cookie` is never returned.
-     */
     fetch(input: string | URL | Request, init?: NetFetchInit): Promise<Response>
   }
   notify(input: { severity?: 'info' | 'ok' | 'warn' | 'error'; title: string; detail?: string; tab?: string; ref?: string }): Promise<void>
@@ -243,11 +703,6 @@ export interface DashbordPluginModule {
   deactivate?(): void | Promise<void>
 }
 
-/**
- * The context a dynamic external connector's UI receives (docs/connectors.md): the plugin context
- * with ctx.connector always present. ctx.storage only keeps values in memory and getSettings()
- * returns {} — a connector keeps its data and configuration in its own program.
- */
 export type DashbordConnectorContext = Omit<DashbordPluginContext, 'connector'> & { connector: ConnectorChannel }
 
 export interface DashbordConnectorModule {

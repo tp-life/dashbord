@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"dashbord/internal/cmdkit"
 	"dashbord/internal/connector"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 // installRunner fakes a machine where the daemon starts answering once `up` is set.

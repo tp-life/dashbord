@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/cmdkit"
+	"dashbord/modules/hostkit/cmdkit"
 )
 
 type fakeRunner struct{ calls []string }

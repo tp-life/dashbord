@@ -14,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"dashbord/internal/cmdkit"
+	"github.com/go-chi/chi/v5"
+
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
-	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
-
-	"github.com/go-chi/chi/v5"
+	"dashbord/modules/hostkit/cmdkit"
+	"dashbord/modules/hostkit/sshkit"
 )
 
 func (t *Integration) Mount(r chi.Router) {

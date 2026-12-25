@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react'
 import { Copy, Download, KeyRound, Loader2, Plus, RotateCw, Trash2, Unplug, Upload, Users } from 'lucide-react'
-import { api, formatBytes } from '../../../api'
-import { useShell } from '../../../shell/context'
-import { Card, Pill, RowMenu, Tag } from '../../../ui/kit'
+import { api, formatBytes } from '../runtime'
+import { useShell } from '../runtime'
+import { Card, Pill, RowMenu, Tag } from '../runtime'
 import { BASE, downloadRaw } from '../shared'
 import type { RemoteCtx } from './RemoteAccessPage'
 import { allowExpiry, formatTime, maskKey, pathLabel, type AllowEntry, type SSHKey } from './types'
-import { Switch, useCopy } from './ui'
+import { Switch } from '@workbench/ui'
+import { useCopy } from './ui'
 
 const TTL: Record<string, number> = { '1h': 3_600_000, '1d': 86_400_000, '7d': 604_800_000 }
 

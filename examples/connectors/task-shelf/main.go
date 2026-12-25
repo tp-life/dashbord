@@ -1,11 +1,18 @@
 // Command task-shelf is the official example of a Dashbord dynamic external connector
-// (docs/connectors.md): a tiny bookmark / snippet shelf that runs on its own, keeps its data in
-// its own JSON file, and serves a native-ESM UI that Dashbord injects into the panel.
+// (docs/connectors.md): a tiny bookmark / snippet shelf that keeps its data in its own JSON file
+// and serves a native-ESM UI that Dashbord injects into the panel. It runs two ways:
 //
-//	go run ./examples/connectors/task-shelf --addr 127.0.0.1:9090 --token secret
+//   - managed (workbench-managed-v1, the default for users): package it with ./pack.sh and install
+//     the archive in 扩展中心 › 添加外部连接器 › 导入本地压缩包 (or from a GitHub release). The
+//     panel then runs it itself: it reads WORKBENCH_LISTEN_UNIX / WORKBENCH_LISTEN_ADDR,
+//     WORKBENCH_AUTH_TOKEN and WORKBENCH_DATA_DIR from its environment and exits with the panel;
 //
-// Then in Dashbord: 扩展中心 › 外部连接器 › 添加外部连接器, address http://127.0.0.1:9090, Bearer
-// token "secret". Only the Go standard library is used.
+//   - external: run it yourself and connect the address,
+//
+//     go run ./examples/connectors/task-shelf --addr 127.0.0.1:9090 --token secret
+//
+// then 扩展中心 › 添加外部连接器 › 接入远程地址, http://127.0.0.1:9090, Bearer token "secret".
+// Only the Go standard library is used.
 package main
 
 import (
@@ -35,7 +42,10 @@ import (
 //go:embed ui
 var uiFiles embed.FS
 
-const version = "1.0.0"
+const version = "1.1.0"
+
+// managedProtocol is the launch protocol of connectors the panel runs itself.
+const managedProtocol = "workbench-managed-v1"
 
 // Item is one shelf entry.
 type Item struct {
@@ -103,7 +113,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func manifest() map[string]any {
 	return map[string]any{
-		"manifest_version": 1,
+		"manifest_version": 2,
 		"id":               "task-shelf",
 		"name":             "Task Shelf",
 		"version":          version,
@@ -122,8 +132,51 @@ func manifest() map[string]any {
 		"services":         []any{map[string]any{"kind": "systemd", "scope": "user", "ref": "task-shelf.service", "name": "Task Shelf"}},
 		"install": map[string]any{
 			"docs":    "https://github.com/tp-life/dashbord/blob/main/docs/connectors.md",
-			"methods": []any{map[string]any{"kind": "github_release", "repo": "tp-life/dashbord", "asset": "task-shelf_{os}_{arch}.tar.gz", "bin": "task-shelf", "args": []string{"--addr", "127.0.0.1:9090"}}},
+			"methods": []any{map[string]any{"kind": "github_release", "repo": "tp-life/dashbord", "asset": "task-shelf_{version}_{os}_{arch}.tar.gz", "bin": "task-shelf", "args": []string{"--addr", "127.0.0.1:9090"}}},
 		},
+		// Managed connector (workbench-managed-v1): the panel installs the package and runs it.
+		"runtime": map[string]any{
+			"protocol":             managedProtocol,
+			"repo":                 "tp-life/dashbord",
+			"asset":                "task-shelf_{version}_{os}_{arch}.tar.gz",
+			"bin":                  "task-shelf",
+			"transports":           []string{"unix", "tcp"},
+			"preferred_transport":  "unix",
+			"graceful_timeout_sec": 5,
+		},
+	}
+}
+
+// managedEnv is the panel's launch environment when it runs this program itself.
+type managedEnv struct {
+	transport, unix, addr, token, dataDir string
+	parent                                int
+}
+
+func readManagedEnv() *managedEnv {
+	if os.Getenv("WORKBENCH_PROTOCOL") != managedProtocol {
+		return nil
+	}
+	e := &managedEnv{
+		transport: os.Getenv("WORKBENCH_TRANSPORT"), unix: os.Getenv("WORKBENCH_LISTEN_UNIX"), addr: os.Getenv("WORKBENCH_LISTEN_ADDR"),
+		token: os.Getenv("WORKBENCH_AUTH_TOKEN"), dataDir: os.Getenv("WORKBENCH_DATA_DIR"),
+	}
+	fmt.Sscan(os.Getenv("WORKBENCH_PARENT_PID"), &e.parent)
+	return e
+}
+
+// watchParent exits when the panel that started us is gone (platforms without a parent-death
+// signal; on Linux the panel also sets one).
+func watchParent(parent int, stop func()) {
+	if parent <= 0 {
+		return
+	}
+	for range time.Tick(2 * time.Second) {
+		if os.Getppid() != parent {
+			log.Printf("面板进程 %d 已退出，Task Shelf 随之退出", parent)
+			stop()
+			return
+		}
 	}
 }
 
@@ -132,7 +185,23 @@ func main() {
 	token := flag.String("token", os.Getenv("TASK_SHELF_TOKEN"), "require this Bearer token (empty = no auth)")
 	data := flag.String("data", "", "data file (default ~/.task-shelf/items.json)")
 	uiDir := flag.String("ui-dir", "", "serve the UI from this directory instead of the embedded copy (development: edit and Dashbord's dev mode reloads it)")
+	printManifest := flag.Bool("print-manifest", false, "print the offline manifest (workbench-connector.json) and exit")
 	flag.Parse()
+	if *printManifest {
+		out := json.NewEncoder(os.Stdout)
+		out.SetIndent("", "  ")
+		_ = out.Encode(manifest())
+		return
+	}
+
+	managed := readManagedEnv()
+	if managed != nil {
+		// Launched by the panel: its token, its address, its data directory.
+		*token = managed.token
+		if *data == "" && managed.dataDir != "" {
+			*data = filepath.Join(managed.dataDir, "items.json")
+		}
+	}
 
 	path := *data
 	if path == "" {
@@ -296,15 +365,28 @@ func main() {
 	// process; open event streams end with the signal (their context derives from ctx).
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	srv := &http.Server{Addr: *addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	log.Printf("Task Shelf %s 监听 http://%s（数据文件 %s，认证 %v）", version, *addr, path, *token != "")
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	network, listen := "tcp", *addr
+	if managed != nil {
+		go watchParent(managed.parent, stop)
+		if managed.transport == "unix" && managed.unix != "" {
+			network, listen = "unix", managed.unix
+		} else if managed.addr != "" {
+			listen = managed.addr
+		}
+	}
+	ln, err := net.Listen(network, listen)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Task Shelf %s 监听 %s %s（数据文件 %s，认证 %v，托管 %v）", version, network, listen, path, *token != "", managed != nil)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 }

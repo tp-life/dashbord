@@ -1,0 +1,12 @@
+{
+  "source_id": "s1",
+  "object_key": "img/a.png",
+  "kind": "image",
+  "title": "a",
+  "filename": "a.png",
+  "mime_type": "image/png",
+  "size_bytes": 1024,
+  "sha256": "abc",
+  "width": 640,
+  "height": 480
+}

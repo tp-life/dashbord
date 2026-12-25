@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Gauge, Network, Share2, Shuffle, Zap } from 'lucide-react'
-import { useHostInfo } from '../../shell/features'
+import { useHostInfo } from './runtime'
 import { Btn, Card, Delay, srcLabel, Empty, PageTitle, Row, Toggle, type ActFn, type Overview } from './shared'
 
 /** Entry ports: main mixed port, auto-best port, one-to-one node ports and LAN sharing. */

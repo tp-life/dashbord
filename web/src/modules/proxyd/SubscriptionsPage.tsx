@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Check, Eye, Gauge, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react'
-import { formatBytes, formatTime } from '../../api'
-import { useShell } from '../../shell/context'
+import { formatBytes, formatTime } from './runtime'
+import { useShell } from './runtime'
 import { Btn, Card, Check as CheckBox, Empty, Field, Modal, ModalActions, OutlineBtn, PageTitle, Segmented, type ActFn, type Overview, type SubEntry } from './shared'
 
 const SUB_STATE: Record<SubEntry['state'], { label: string; cls: string }> = {

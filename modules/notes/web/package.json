@@ -1,0 +1,36 @@
+{
+  "name": "@workbench-modules/notes",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./NotesModule": "./src/NotesModule.tsx",
+    "./NotePage": "./src/NotePage.tsx",
+    "./BlockEditor": "./src/BlockEditor.tsx",
+    "./SettingsPane": "./src/SettingsPane.tsx",
+    "./QuickNote": "./src/QuickNote.tsx",
+    "./ProseHtml": "./src/ProseHtml.tsx",
+    "./api": "./src/api.ts",
+    "./attachments": "./src/attachments.tsx",
+    "./highlight": "./src/highlight.ts",
+    "./markdown": "./src/markdown.ts",
+    "./noteLink": "./src/noteLink.tsx",
+    "./rich": "./src/rich.tsx",
+    "./runtime": "./src/runtime.tsx",
+    "./theme": "./src/theme.ts",
+    "./setup": "./src/setup.tsx",
+    "./contract": "./src/contract.ts"
+  },
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "@workbench/ui": "workspace:*",
+    "@workbench-modules/schedule": "workspace:*",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

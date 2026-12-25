@@ -1,11 +1,8 @@
 import { useCallback, useState } from 'react'
 import { ArrowRight, Bot, CheckCircle2, Circle, CloudUpload, FolderGit2, KeyRound, Rocket, Server, X } from 'lucide-react'
 import { api } from '../api'
-import { usePolling } from '../hooks/usePolling'
-import { useShell } from '../shell/context'
-import { useFeatures } from '../shell/features'
-import { openDeployHost, useLiveEvent } from '../shell/live'
-import { Widget } from './HomeWidgets'
+import { Widget } from '@workbench/ui'
+import { usePolling, useFeatures, useLiveEvent, useShellChrome } from '@workbench/shell'
 
 /*
  * 「开始使用」清单 on the workbench (block id "getting-started").
@@ -40,7 +37,7 @@ const count = (p: Promise<unknown[]>) => p.then((l) => (Array.isArray(l) ? l.len
 
 /** Loads the facts behind the checklist; `steps` is null until the first load finished. */
 export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null; reload: () => Promise<void> } {
-  const { authStatus, setModule, openPanelSettings } = useShell()
+  const { authStatus, setModule, openPanelSettings } = useShellChrome()
   const { enabled } = useFeatures()
   const [facts, setFacts] = useState<Facts | null>(null)
   const projectsOn = enabled('projects')
@@ -76,7 +73,7 @@ export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null
       icon: Server,
       done: facts.hosts > 0,
       action: '添加机器',
-      run: () => openDeployHost({ kind: 'create', input: {} }),
+      run: () => void import('@workbench-modules/deploy/runtime').then((m) => m.openDeployHost({ kind: 'create', input: {} })),
     })
   }
   if (facts.projects !== null) {

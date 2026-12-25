@@ -13,12 +13,8 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { api } from '../api'
-import { useShell } from '../shell/context'
-import { openLink, useLiveEvent } from '../shell/live'
-import { useFeatures } from '../shell/features'
-import { Dialog, SettingRow, Switch } from '../ui/forms'
-import { Notice, Tag } from '../ui/kit'
-import { Widget } from './HomeWidgets'
+import { Dialog, SettingRow, Switch, Notice, Tag, Widget } from '@workbench/ui'
+import { openLink, useLiveEvent, useFeatures, useShellChrome } from '@workbench/shell'
 
 interface WeeklyMetric {
   label: string
@@ -90,7 +86,7 @@ const ALL_WEEKLY_MODULES = [
 ]
 
 export function WeeklyReviewWidget({ active }: { active: boolean }) {
-  const { notify, confirm } = useShell()
+  const { notify, confirm } = useShellChrome()
   const { enabled: featureEnabled } = useFeatures()
   const notesEnabled = featureEnabled('notes')
 

@@ -6,11 +6,16 @@
 - 完整示例：`examples/connectors/task-shelf`，一个书签架，只用 Go 标准库，带 Bearer 认证和 SSE 实时刷新。
 - iframe 模式示例：`examples/connectors/live-board`，一个留言板，嵌入它自己的页面，用 WebSocket 实时刷新（§7）。
 
+连接器有两种运行方式：
+
+- **外部型**：程序由你自己运行（docker compose、NAS、systemd 等），Dashbord 通过地址接入它；
+- **托管型**（`workbench-managed-v1`，§8）：程序打成一个包，在扩展中心从 GitHub Release 或本地压缩包安装，由 Dashbord 主进程负责启动、停止、崩溃重启和随面板退出。
+
 ```
 go run ./examples/connectors/task-shelf --addr 127.0.0.1:9090 --token secret
 ```
 
-接入：扩展中心 › 外部连接器 › 添加外部连接器，填地址 `http://127.0.0.1:9090`，认证方式选 Bearer，Token 填 `secret`。
+接入（外部型）：扩展中心 › 外部连接器 › 添加外部连接器 › 接入远程地址，填地址 `http://127.0.0.1:9090`，认证方式选 Bearer，Token 填 `secret`。托管型示例：`examples/connectors/task-shelf/pack.sh` 打包后，选「导入本地压缩包」上传 `dist/task-shelf_<版本>_<os>_<arch>.tar.gz`。
 
 > 与前端插件的区别：插件是装进 Dashbord 的一个 zip 包，数据存在 Dashbord（`ctx.storage` / 设置）。连接器的数据和配置都在它自己的程序里，Dashbord 只负责代理、注入界面和同步「登记」。
 >
@@ -89,7 +94,7 @@ export function activate(ctx) {
 
 ## 5. 安装与启动
 
-Dashbord **不托管外部程序的进程**：
+外部型连接器（本节）由 Dashbord 以外的进程管理器运行；要让 Dashbord 自己运行程序，用托管型（§8）。对外部型，Dashbord **不托管外部程序的进程**：
 
 - 停用或删除连接器，只会断开它与 Dashbord 的连接，不会停止或卸载程序。
 - 程序可以由用户自己管理（docker compose、NAS 等），也可以在本机绑定一个现成的 systemd、launchd、brew 或 docker 服务。绑定后，可以在面板里启动、停止或重启它。
@@ -141,3 +146,87 @@ Dashbord **不托管外部程序的进程**：
 ```
 go run ./examples/connectors/live-board --addr 127.0.0.1:9091 --token secret
 ```
+
+## 8. 托管型连接器（workbench-managed-v1）
+
+托管型连接器的程序由 Dashbord 主进程直接运行：安装、启动、崩溃重启、停止都在面板里完成，面板退出时程序一并退出。需要开启「在本机安装外部工具」能力（服务器模式下默认关闭）。
+
+### 8.1 包格式
+
+一个 `.tar.gz` 或 `.zip`，根目录（允许外面再包一层目录）是：
+
+```
+workbench-connector.json        离线清单：§2 的清单 + runtime 段（兼容旧名 dashbord-connector.json）
+bin/<os>_<arch>/<bin>           可执行文件；也可以是 bin/<os>-<arch>/<bin>、<bin> 或 bin/<bin>（Windows 加 .exe）
+ui/ …                           可选：界面资源仍由程序自己按 ui.base_path 提供
+```
+
+清单的 `runtime` 段：
+
+```json
+"runtime": {
+  "protocol": "workbench-managed-v1",
+  "repo": "owner/name",                          // 「从 GitHub 安装」与升级的来源，可选
+  "asset": "task-shelf_{version}_{os}_{arch}.tar.gz", // Release 附件模板：{os} {arch} {version} {tag}
+  "bin": "task-shelf",
+  "args": [],                                    // 额外参数，不经过 shell
+  "transports": ["unix", "tcp"],                 // 程序支持的监听方式，默认 ["tcp"]
+  "preferred_transport": "unix",
+  "graceful_timeout_sec": 10,                    // 收到 SIGTERM 后多久强制结束（1–120）
+  "ready_timeout_sec": 20                        // 启动后多久内必须就绪（1–300）
+}
+```
+
+安装时的检查：拒绝绝对路径、`..`、反斜杠、符号链接 / 硬链接 / 设备文件和重复条目（防 Zip Slip），单包最多 4096 个文件，解压后总大小有上限；必须找到当前平台的可执行文件。没有 `runtime` 段的包不能作为托管型安装。
+
+### 8.2 启动约定
+
+Dashbord 启动程序时**只传以下环境变量**（外加 PATH、HOME、LANG 等少量基础变量，面板自己的环境不会泄漏给程序）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `WORKBENCH_PROTOCOL` | `workbench-managed-v1`。程序据此判断自己是被托管启动的 |
+| `WORKBENCH_TRANSPORT` | `unix` 或 `tcp` |
+| `WORKBENCH_LISTEN_UNIX` | `unix` 时要监听的 Socket 路径（Dashbord 建好目录，就绪后把 Socket 权限收紧为 0600） |
+| `WORKBENCH_LISTEN_ADDR` | `tcp` 时要监听的 `127.0.0.1:<端口>` |
+| `WORKBENCH_AUTH_TOKEN` | 每次启动随机生成的令牌，只在内存中，不落盘、不同步。程序应要求所有请求带 `Authorization: Bearer <令牌>` |
+| `WORKBENCH_DATA_DIR` | 程序专属的数据目录 `<数据目录>/connectors-data/<id>/`，升级不会清空 |
+| `WORKBENCH_PARENT_PID` | 面板进程 PID。平台没有父进程退出信号时，程序可以据此自行退出 |
+| `WORKBENCH_CONNECTOR_ID` | 连接器在本机的 ID |
+
+- **就绪**：清单有 `health_path` 时，以它返回 < 500 为就绪；没有时以能连上监听地址为就绪。程序也可以在标准输出打印一行 `{"ready":true,"addr":"127.0.0.1:<端口>"}`，自己选端口（只接受回环地址）。超过 `ready_timeout_sec` 未就绪视为启动失败。
+- **停止**：先向整个进程组发 SIGTERM，`graceful_timeout_sec` 后仍未退出再 SIGKILL。Linux 上还设置了父进程退出信号，面板崩溃时程序也会收到 SIGTERM，不会留下孤儿进程。
+- **崩溃**：退出后按 1s、2s、5s、15s 退避重启；60 秒内崩溃 5 次即**熔断**，不再重启，并在活动流里提醒。在扩展中心点「启动」可以恢复。
+- **日志**：标准输出和标准错误写入 `<数据目录>/logs/connectors/<id>.log`，超过 5 MiB 轮转一次。扩展中心的「本机托管」区块实时显示最近的日志。
+
+浏览器始终只访问同源代理 `/api/x/<id>/…`。代理通过 Unix Socket 或回环端口转发给程序，并在服务端注入运行时令牌，浏览器拿不到令牌。
+
+### 8.3 安装、升级与卸载
+
+扩展中心 › 添加外部连接器 有三个入口：**从 GitHub 安装**、**导入本地压缩包**、**接入远程地址**（外部型）。
+
+1. 选择来源后，Dashbord 先把包下载或上传到暂存区并解压校验，**不会运行任何东西**。然后显示预览：清单、版本、来源与完整性校验、平台、监听方式、请求的权限（可逐项取消）和将要执行的步骤。
+2. 从 GitHub 安装时，必须能校验 sha256：摘要来源是 GitHub 附件摘要、`<附件>.sha256` 或 Release 里的 checksums 文件，三者都没有时拒绝安装。本地压缩包显示文件的 sha256 供核对。
+3. 确认后，包原子地移动到 `<数据目录>/tools/<id>/<版本>/`，连接器登记为托管型并直接受信任（地址由面板生成），然后启动。暂存超过 30 分钟未确认会自动清理。
+4. **升级**：在「本机托管」区块选择新版本或新压缩包。新版本未能在就绪超时内启动时，自动回滚到上一个版本并报告原因。本机保留当前和上一个版本。
+5. **卸载**：删除连接器时停止进程、删除程序文件；勾选「同时删除程序数据」时才会删除 `connectors-data/<id>/`（默认保留）。
+6. **停用**：在这台设备停用会停止进程，启用会再次启动。面板重启后，已启用的托管型连接器自动启动。
+
+### 8.4 多端同步
+
+托管型连接器的登记照常同步，另外带上安装来源（GitHub 仓库 / 本地压缩包）和已安装版本。程序文件、Socket / 端口、运行时令牌、PID、日志和数据目录都不同步。
+
+其他设备收到登记后显示**待在本机安装**：来源是 GitHub 时可以一键安装（同样先预览再确认），来源是本地压缩包时提示导入同一个包。一台设备升级不会让其他设备自动升级，它们在「本机托管」区块里看到新版本后自行选择。
+
+### 8.5 示例：task-shelf
+
+`examples/connectors/task-shelf` 同时支持两种方式：检测到 `WORKBENCH_PROTOCOL` 时按上面的约定监听、校验令牌、把数据写到 `WORKBENCH_DATA_DIR`，并在父进程消失时退出；否则按 `--addr` / `--token` 作为外部型运行。
+
+```
+examples/connectors/task-shelf/pack.sh                 # 本机平台
+ALL=1 examples/connectors/task-shelf/pack.sh           # linux/darwin × amd64/arm64
+```
+
+输出在 `dist/`：每个平台一个 `task-shelf_<版本>_<os>_<arch>.tar.gz`、一个包含全部平台的 zip、单独的 `workbench-connector.json` 和 `checksums.txt`。发布 GitHub Release 时，上传清单、各平台压缩包和 `checksums.txt` 即可支持「从 GitHub 安装」。`go run ./examples/connectors/task-shelf --print-manifest` 可以打印离线清单。
+
+`make e2e-managed` 用真实的面板和浏览器验证：导入、预览、安装、界面挂载、代理、崩溃熔断与恢复、停用、面板退出或崩溃后不留进程。

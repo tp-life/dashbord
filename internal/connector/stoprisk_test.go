@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"dashbord/internal/crypto"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
+
+	"github.com/tp-life/workbench/crypto"
 
 	"github.com/go-chi/chi/v5"
 )

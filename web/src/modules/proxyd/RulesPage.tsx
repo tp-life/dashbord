@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, Ban, Check, Eye, FileText, ListFilter, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
-import { useShell } from '../../shell/context'
+import { useShell } from './runtime'
 import { BASE, Btn, Card, Empty, ErrorBox, Modal, PageTitle, Segmented, Toggle, useProxydGet, type ActFn, type Overview } from './shared'
 
 const RULE_TYPES = ['DOMAIN-SUFFIX', 'DOMAIN', 'DOMAIN-KEYWORD', 'DOMAIN-REGEX', 'IP-CIDR', 'IP-CIDR6', 'GEOIP', 'GEOSITE', 'PROCESS-NAME', 'DST-PORT', 'SRC-IP-CIDR', 'NETWORK']

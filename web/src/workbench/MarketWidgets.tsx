@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ArrowDownWideNarrow, Bitcoin, Building2, CandlestickChart, Globe2, RefreshCw } from 'lucide-react'
-import { RowMenu, type MenuEntry } from '../ui/kit'
+import { RowMenu, type MenuEntry, Widget } from '@workbench/ui'
 import {
   BOARD_LABEL,
   collectGroups,
@@ -11,9 +11,8 @@ import {
   useStarred,
   type Board,
   type Quote,
-} from '../modules/market/api'
-import { IndexCell, QuoteRow, SessionBadge } from '../modules/market/parts'
-import { Widget } from './HomeWidgets'
+} from '@workbench-modules/market/api'
+import { IndexCell, QuoteRow, SessionBadge } from '@workbench-modules/market/parts'
 
 export type MarketSort = 'custom' | 'up' | 'down' | 'amount'
 const SORT_LABEL: Record<MarketSort, string> = { custom: '自定义顺序', up: '涨幅最大', down: '跌幅最大', amount: '成交额最高' }

@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/internal/crypto"
+	"github.com/tp-life/workbench/crypto"
+
 	"dashbord/internal/store"
+	hostmodel "dashbord/modules/hostkit/model"
+	modprojects "dashbord/modules/projects"
 )
 
 func TestStoreCRUDAndRebootDetection(t *testing.T) {
@@ -23,13 +26,13 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 	defer st.Close()
 
 	// Builtin init scripts seeded
-	scripts, err := st.ListInitScripts()
+	scripts, err := st.DeployStore().ListInitScripts()
 	if err != nil || len(scripts) < 5 {
 		t.Fatalf("expected >=5 builtin init scripts, got %d (err=%v)", len(scripts), err)
 	}
 
 	// Host CRUD + encrypted secret fallback
-	h, err := st.CreateHost(store.HostInput{
+	h, err := st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name:              "Ubuntu Prod 1",
 		Host:              "10.0.0.10",
 		Port:              22,
@@ -46,14 +49,14 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 	}
 
 	// Reboot detection when boot time changes
-	h, err = st.UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-20 08:00:00", "up 7 days", 12, 34, 45, store.InstalledTools{Caddy: true}, "online", "")
+	h, err = st.DeployStore().UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-20 08:00:00", "up 7 days", 12, 34, 45, hostmodel.InstalledTools{Caddy: true}, "online", "")
 	if err != nil {
 		t.Fatalf("probe 1: %v", err)
 	}
 	if h.RebootedRecently {
 		t.Fatalf("first probe should not flag reboot")
 	}
-	h, err = st.UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-27 21:00:00", "up 5 minutes", 10, 20, 45, store.InstalledTools{Caddy: true}, "online", "")
+	h, err = st.DeployStore().UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-27 21:00:00", "up 5 minutes", 10, 20, 45, hostmodel.InstalledTools{Caddy: true}, "online", "")
 	if err != nil {
 		t.Fatalf("probe 2: %v", err)
 	}
@@ -62,11 +65,11 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 	}
 
 	// Project + Deployment + Artifact
-	p, err := st.CreateProject(store.Project{
+	p, err := st.ProjectsStore().CreateProject(modprojects.Project{
 		Name:        "Order API",
 		ServiceType: "binary",
 		LocalDir:    "/tmp/order-api",
-		ArtifactMappings: []store.ArtifactMapping{
+		ArtifactMappings: []modprojects.ArtifactMapping{
 			{Source: "dist/server", Target: "server", Executable: true},
 		},
 	})
@@ -77,11 +80,11 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 		t.Fatalf("unexpected slug: %s", p.Slug)
 	}
 
-	d, err := st.CreateDeployment(store.Deployment{
+	d, err := st.DeployStore().CreateDeployment(hostmodel.Deployment{
 		ProjectID: p.ID,
 		HostID:    h.ID,
 		AutoStart: true,
-		EnvVars:   []store.EnvVar{{Key: "PORT", Value: "8080"}},
+		EnvVars:   []modprojects.EnvVar{{Key: "PORT", Value: "8080"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment: %v", err)
@@ -104,19 +107,19 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 	defer st.Close()
 
 	// Create 2-hop jump chain: bastion -> mid -> private
-	bastion, err := st.CreateHost(store.HostInput{
+	bastion, err := st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name: "Bastion", Host: "1.2.3.4", Port: 22, Username: "ubuntu", AuthType: "password", Password: "p1",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mid, err := st.CreateHost(store.HostInput{
+	mid, err := st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name: "MidJump", Host: "10.0.0.2", Port: 22, Username: "ubuntu", AuthType: "password", Password: "p2", JumpHostID: bastion.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	priv, err := st.CreateHost(store.HostInput{
+	priv, err := st.DeployStore().CreateHost(hostmodel.HostInput{
 		Name: "PrivateDB", Host: "10.0.1.9", Port: 22, Username: "ubuntu", AuthType: "password", Password: "p3", JumpHostID: mid.ID,
 	})
 	if err != nil {
@@ -127,27 +130,27 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 	}
 
 	// Cycle detection: bastion -> priv must fail
-	if _, err := st.UpdateHost(bastion.ID, store.HostInput{
+	if _, err := st.DeployStore().UpdateHost(bastion.ID, hostmodel.HostInput{
 		Name: "Bastion", Host: "1.2.3.4", Port: 22, Username: "ubuntu", AuthType: "password", JumpHostID: priv.ID,
 	}); err == nil {
 		t.Fatalf("expected cycle error when setting bastion jump_host_id to priv")
 	}
 
 	// Cannot delete host still used as jump host
-	if err := st.DeleteHost(mid.ID); err == nil {
+	if err := st.DeployStore().DeleteHost(mid.ID); err == nil {
 		t.Fatalf("expected error deleting jump host still referenced by PrivateDB")
 	}
 
 	// Project with DefaultEnvVars + DockerConfig + multiple instances on SAME host
-	proj, err := st.CreateProject(store.Project{
+	proj, err := st.ProjectsStore().CreateProject(modprojects.Project{
 		Name:        "Worker Service",
 		ServiceType: "docker",
 		LocalDir:    dir,
-		DefaultEnvVars: []store.EnvVar{
+		DefaultEnvVars: []modprojects.EnvVar{
 			{Key: "APP_ENV", Value: "prod"},
 			{Key: "PORT", Value: "8080"},
 		},
-		DefaultDockerConfig: store.DockerConfig{
+		DefaultDockerConfig: modprojects.DockerConfig{
 			DeployMode: "dockerfile",
 			Dockerfile: "Dockerfile",
 			Ports:      []string{"127.0.0.1:8080:8080"},
@@ -157,20 +160,20 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d1, err := st.CreateDeployment(store.Deployment{
+	d1, err := st.DeployStore().CreateDeployment(hostmodel.Deployment{
 		ProjectID:    proj.ID,
 		HostID:       priv.ID,
 		InstanceName: "node-1",
-		EnvVars:      []store.EnvVar{{Key: "PORT", Value: "8081"}},
+		EnvVars:      []modprojects.EnvVar{{Key: "PORT", Value: "8081"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment node-1: %v", err)
 	}
-	d2, err := st.CreateDeployment(store.Deployment{
+	d2, err := st.DeployStore().CreateDeployment(hostmodel.Deployment{
 		ProjectID:    proj.ID,
 		HostID:       priv.ID,
 		InstanceName: "node-2",
-		EnvVars:      []store.EnvVar{{Key: "PORT", Value: "8082"}},
+		EnvVars:      []modprojects.EnvVar{{Key: "PORT", Value: "8082"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment node-2 on same host should succeed: %v", err)
@@ -182,20 +185,20 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected docker inheritance: %+v", d1)
 	}
 
-	merged := store.MergeEnvVars(proj.DefaultEnvVars, d1.EnvVars)
+	merged := hostmodel.MergeEnvVars(proj.DefaultEnvVars, d1.EnvVars)
 	if len(merged) != 2 || merged[0].Key != "APP_ENV" || merged[0].Value != "prod" || merged[1].Key != "PORT" || merged[1].Value != "8081" {
 		t.Fatalf("unexpected merged env vars: %+v", merged)
 	}
 
 	// Verify sensitive env vars & caddy basic auth password are encrypted on disk in SQLite (never stored plaintext)
-	_, err = st.UpdateDeployment(d1.ID, store.Deployment{
+	_, err = st.DeployStore().UpdateDeployment(d1.ID, hostmodel.Deployment{
 		InstanceName: d1.InstanceName,
 		RemoteDir:    d1.RemoteDir,
 		ProcessMode:  d1.ProcessMode,
 		ServiceName:  d1.ServiceName,
-		EnvVars:      []store.EnvVar{{Key: "DB_PASSWORD", Value: "ultra-secret-db-pass-999"}},
-		ConfigFiles:  []store.ConfigFile{{Path: "secret.yaml", Content: "jwt_key: hidden-jwt-token-888"}},
-		CaddyConfig:  store.CaddyConfig{BasicAuthUser: "admin", BasicAuthPass: "plain-caddy-pass-777"},
+		EnvVars:      []modprojects.EnvVar{{Key: "DB_PASSWORD", Value: "ultra-secret-db-pass-999"}},
+		ConfigFiles:  []hostmodel.ConfigFile{{Path: "secret.yaml", Content: "jwt_key: hidden-jwt-token-888"}},
+		CaddyConfig:  hostmodel.CaddyConfig{BasicAuthUser: "admin", BasicAuthPass: "plain-caddy-pass-777"},
 	})
 	if err != nil {
 		t.Fatalf("UpdateDeployment with secrets: %v", err)
@@ -211,7 +214,7 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 			t.Fatalf("secret %q was stored in plaintext in SQLite file!", secret)
 		}
 	}
-	reloaded, err := st.GetDeployment(d1.ID)
+	reloaded, err := st.DeployStore().GetDeployment(d1.ID)
 	if err != nil || len(reloaded.EnvVars) != 1 || reloaded.EnvVars[0].Value != "ultra-secret-db-pass-999" {
 		t.Fatalf("expected decrypted env var on reload, got %+v (err=%v)", reloaded, err)
 	}
