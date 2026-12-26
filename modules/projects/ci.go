@@ -303,6 +303,9 @@ func (m *Module) githubStatus(ctx context.Context) githubStatus {
 		st.Error = err.Error()
 	} else {
 		st.User = u.Login
+		if _, effSrc, err := m.gh.auth.token(ctx); err == nil {
+			st.Source = effSrc
+		}
 	}
 	return st
 }
@@ -320,16 +323,20 @@ func (m *Module) handleGitHubSettings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if t := strings.TrimSpace(in.Token); t != "" {
+	t := strings.TrimSpace(in.Token)
+	if t != "" {
 		// Validate before saving so a typo does not replace a working token.
 		probe := newGitHubClient(&githubAuth{st: m.st, fixed: t})
 		probe.base = m.gh.base
+		if m.gh.http != nil {
+			probe.http = m.gh.http
+		}
 		if _, err := probe.user(r.Context()); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("Token 验证失败：%w", err))
 			return
 		}
 	}
-	if err := m.st.SaveGitHubSettings(GitHubSettings{Token: in.Token, PreferToken: in.PreferToken}, in.ClearToken); err != nil {
+	if err := m.st.SaveGitHubSettings(GitHubSettings{Token: t, PreferToken: in.PreferToken}, in.ClearToken); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}

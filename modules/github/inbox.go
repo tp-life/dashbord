@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -162,6 +163,10 @@ func (m *Module) RefreshInbox(ctx context.Context, force bool) *InboxSnapshot {
 	if snap.Items == nil {
 		snap.Items = []InboxItem{}
 	}
+	// Do not overwrite cached snapshot with transient context.Canceled failures (e.g. module Stop()).
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return prev
+	}
 	snap.recount()
 	m.saveInbox(snap)
 	return snap
@@ -218,7 +223,7 @@ func (m *Module) fetchNotifications(ctx context.Context) ([]InboxItem, int, erro
 	}
 	meta, err := m.GH.DoJSON(ctx, http.MethodGet, "/notifications?per_page=50", nil, headers, &raw)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, notificationPermission(err)
 	}
 	if meta.NotModified {
 		return prev, max(meta.PollInterval, cached.PollInterval), nil
@@ -522,6 +527,15 @@ func SummarizeReleaseNotes(ctx context.Context, aiSvc LLM, repo, tag, body strin
 		return "", err
 	}
 	return res.Text, nil
+}
+
+// notificationPermission clarifies GitHub's Fine-grained PAT limitation on /notifications.
+func notificationPermission(err error) error {
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusForbidden && !strings.Contains(strings.ToLower(ae.Message), "rate limit") {
+		return fmt.Errorf("当前 GitHub 凭据不能访问通知：细粒度令牌（Fine-grained PAT）不支持 GitHub Notifications API，请使用经典令牌（勾选 notifications 权限）或通过 gh auth login 登录（%s）", ae.Message)
+	}
+	return err
 }
 
 func truncateUTF8(s string, n int) string {

@@ -43,6 +43,7 @@ type githubAuth struct {
 	mu       sync.Mutex
 	cached   string
 	cachedAt time.Time
+	badGH    string // gh CLI token rejected with 401; skipped while a saved PAT exists
 }
 
 func newGitHubAuth(st *Store) *githubAuth {
@@ -67,37 +68,79 @@ func (a *githubAuth) token(ctx context.Context) (string, string, error) {
 	if a.fixed != "" {
 		return a.fixed, tokenSourcePAT, nil
 	}
-	cfg, err := a.st.GetGitHubSettings()
-	if err != nil {
-		return "", "", err
+	var cfg GitHubSettings
+	if a.st != nil {
+		var err error
+		cfg, err = a.st.GetGitHubSettings()
+		if err != nil {
+			return "", "", err
+		}
 	}
-	if cfg.PreferToken && cfg.Token != "" {
-		return cfg.Token, tokenSourcePAT, nil
+	pat := strings.TrimSpace(cfg.Token)
+	if cfg.PreferToken && pat != "" {
+		return pat, tokenSourcePAT, nil
 	}
 	a.mu.Lock()
-	if a.cached != "" && time.Since(a.cachedAt) < ghTokenTTL {
+	if a.cached != "" && time.Since(a.cachedAt) < ghTokenTTL && (a.cached != a.badGH || pat == "") {
 		t := a.cached
 		a.mu.Unlock()
 		return t, tokenSourceGH, nil
 	}
+	bad := a.badGH
 	a.mu.Unlock()
-	if t, err := a.ghToken(ctx); err == nil && t != "" {
-		a.mu.Lock()
-		a.cached, a.cachedAt = t, time.Now()
-		a.mu.Unlock()
-		return t, tokenSourceGH, nil
+	if a.ghToken != nil {
+		if t, err := a.ghToken(ctx); err == nil && t != "" {
+			if t == bad && pat != "" {
+				return pat, tokenSourcePAT, nil
+			}
+			a.mu.Lock()
+			if t != a.badGH {
+				a.badGH = ""
+			}
+			a.cached, a.cachedAt = t, time.Now()
+			a.mu.Unlock()
+			return t, tokenSourceGH, nil
+		}
 	}
-	if cfg.Token != "" {
-		return cfg.Token, tokenSourcePAT, nil
+	if pat != "" {
+		return pat, tokenSourcePAT, nil
 	}
 	return "", "", errNoGitHubAuth
 }
 
-// forget drops the cached gh token (after a 401).
+// forget drops the cached gh token.
 func (a *githubAuth) forget() {
 	a.mu.Lock()
 	a.cached = ""
+	a.cachedAt = time.Time{}
 	a.mu.Unlock()
+}
+
+// markGHUnauthorized remembers a gh CLI token that returned 401 so calls can fall back to a saved PAT.
+func (a *githubAuth) markGHUnauthorized(tok string) {
+	a.mu.Lock()
+	a.cached = ""
+	a.cachedAt = time.Time{}
+	if tok != "" {
+		a.badGH = tok
+	}
+	a.mu.Unlock()
+}
+
+// fallbackPAT returns the saved PAT if one is configured and differs from failedTok.
+func (a *githubAuth) fallbackPAT(failedTok string) (string, bool) {
+	if a.fixed != "" || a.st == nil {
+		return "", false
+	}
+	cfg, err := a.st.GetGitHubSettings()
+	if err != nil {
+		return "", false
+	}
+	pat := strings.TrimSpace(cfg.Token)
+	if pat == "" || pat == failedTok {
+		return "", false
+	}
+	return pat, true
 }
 
 // ---------------------------------------------------------------- client
@@ -116,12 +159,23 @@ func newGitHubClient(auth *githubAuth) *githubClient {
 type GitHubError struct {
 	Status  int
 	Message string
+	Source  string
 }
 
 func (e *GitHubError) Error() string {
 	switch e.Status {
 	case http.StatusUnauthorized:
-		return "GitHub 凭据无效或已过期"
+		srcLabel := ""
+		switch e.Source {
+		case tokenSourceGH:
+			srcLabel = "（当前使用 gh CLI，请执行 gh auth login 或在设置中填写 Token）"
+		case tokenSourcePAT:
+			srcLabel = "（当前使用 Personal Access Token）"
+		}
+		if e.Message != "" && !strings.EqualFold(e.Message, "Bad credentials") {
+			return fmt.Sprintf("GitHub 凭据无效或已过期%s：%s", srcLabel, e.Message)
+		}
+		return "GitHub 凭据无效或已过期" + srcLabel
 	case http.StatusForbidden:
 		if strings.Contains(strings.ToLower(e.Message), "rate limit") {
 			return "GitHub API 调用次数已达上限，请稍后再试"
@@ -148,45 +202,57 @@ func (c *githubClient) do(ctx context.Context, method, path string, body any, ou
 }
 
 func (c *githubClient) send(ctx context.Context, method, path string, body any) (*http.Response, error) {
-	tok, _, err := c.auth.token(ctx)
+	tok, src, err := c.auth.token(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var rd io.Reader
+	var rawBody []byte
 	if body != nil {
-		raw, err := json.Marshal(body)
+		rawBody, err = json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		rd = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", githubAPIVer)
-	req.Header.Set("User-Agent", "dashbord")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("连接 GitHub 失败：%w", err)
-	}
-	if resp.StatusCode >= 300 {
-		defer resp.Body.Close()
+	for attempt := 0; attempt < 2; attempt++ {
+		var rd io.Reader
+		if rawBody != nil {
+			rd = bytes.NewReader(rawBody)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", githubAPIVer)
+		req.Header.Set("User-Agent", "dashbord")
+		if rawBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("连接 GitHub 失败：%w", err)
+		}
+		if resp.StatusCode < 300 {
+			return resp, nil
+		}
 		var e struct {
 			Message string `json:"message"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&e)
-		if resp.StatusCode == http.StatusUnauthorized {
-			c.auth.forget()
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && src == tokenSourceGH {
+			c.auth.markGHUnauthorized(tok)
+			if attempt == 0 {
+				if pat, ok := c.auth.fallbackPAT(tok); ok {
+					tok, src = pat, tokenSourcePAT
+					continue
+				}
+			}
 		}
-		return nil, &GitHubError{Status: resp.StatusCode, Message: e.Message}
+		return nil, &GitHubError{Status: resp.StatusCode, Message: e.Message, Source: src}
 	}
-	return resp, nil
+	return nil, errNoGitHubAuth
 }
 
 // ---------------------------------------------------------------- API types

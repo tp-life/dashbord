@@ -181,6 +181,9 @@ func readProviderError(resp *http.Response, providerName string) error {
 	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
+		if msg != "" && !strings.EqualFold(msg, "Bad credentials") {
+			return fmt.Errorf("%s 凭据无效或已过期（401：%s）", providerName, msg)
+		}
 		return fmt.Errorf("%s 凭据无效或已过期（401）", providerName)
 	case http.StatusForbidden:
 		if strings.Contains(strings.ToLower(msg), "rate limit") {

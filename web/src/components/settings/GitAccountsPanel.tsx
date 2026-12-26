@@ -303,7 +303,7 @@ export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJum
           </div>
           <Field
             label="GitHub Personal Access Token"
-            hint="项目 CI / Release、开发 GitHub 动态与扩展中心插件安装共用。若本机已通过 gh auth login 登录，可留空直接使用 gh 凭据。"
+            hint="项目 CI / Release、GitHub 动态与扩展中心插件安装共用。Fine-grained PAT 可用于 Star（需 Starring 权限）和 CI（需 Actions / Contents 权限），但 GitHub 暂不支持用 Fine-grained PAT 访问通知（Notifications 需 Classic PAT 勾选 notifications 或使用 gh auth login）。"
           >
             <input
               type="password"
@@ -357,8 +357,16 @@ export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJum
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[13.5px] font-medium text-ink">{builtin.name}</span>
-                  <Pill tone={builtin.has_token ? 'ok' : 'warn'} dot>
-                    {builtin.has_token ? (builtin.auth_source === 'gh' ? 'gh CLI' : 'PAT 已配置') : '未登录'}
+                  <Pill tone={builtin.status_error ? 'error' : builtin.has_token ? 'ok' : 'warn'} dot>
+                    {builtin.has_token
+                      ? builtin.auth_source === 'gh'
+                        ? builtin.status_error
+                          ? 'gh CLI 异常'
+                          : 'gh CLI'
+                        : builtin.status_error
+                          ? 'PAT 异常'
+                          : 'PAT 已配置'
+                      : '未登录'}
                   </Pill>
                 </div>
                 <div className="mt-1 text-[12px] text-muted">
@@ -377,7 +385,7 @@ export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJum
                 onClick={() => {
                   setEditingBuiltin(true)
                   setError('')
-                  setBuiltinPrefer(Boolean(ghStatus?.prefer_token))
+                  setBuiltinPrefer(Boolean(ghStatus?.prefer_token || (ghStatus?.source === 'gh' && ghStatus?.error)))
                 }}
               >
                 <KeyRound className="h-3.5 w-3.5" /> 配置 Token

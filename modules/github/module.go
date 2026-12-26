@@ -42,6 +42,7 @@ type Module struct {
 	metaMu  sync.Mutex // read-modify-write of star metadata
 
 	stopMu sync.Mutex
+	modCtx context.Context // canceled by Stop(); nil when Start() was not called
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -100,7 +101,7 @@ func (m *Module) Start() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	m.cancel, m.done = cancel, done
+	m.modCtx, m.cancel, m.done = ctx, cancel, done
 	go func() {
 		defer close(done)
 		wait := 25 * time.Second
@@ -131,11 +132,42 @@ func (m *Module) Start() {
 func (m *Module) Stop() {
 	m.stopMu.Lock()
 	cancel, done := m.cancel, m.done
-	m.cancel, m.done = nil, nil
+	m.modCtx, m.cancel, m.done = nil, nil, nil
 	m.stopMu.Unlock()
 	if cancel != nil {
 		cancel()
 		<-done
+	}
+}
+
+// detachedSyncCtx returns a context decoupled from an incoming HTTP request's cancellation so
+// refreshing or leaving a page does not abort an in-flight multi-page GitHub sync, while still
+// canceling cleanly on module Stop().
+func (m *Module) detachedSyncCtx(reqCtx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	m.stopMu.Lock()
+	base := m.modCtx
+	m.stopMu.Unlock()
+	if base == nil {
+		base = context.WithoutCancel(reqCtx)
+	}
+	return context.WithTimeout(base, timeout)
+}
+
+// runDetached runs fn with a detached sync context and waits for either fn to complete or reqCtx
+// to be canceled. Returns true when fn finished before reqCtx ended.
+func (m *Module) runDetached(reqCtx context.Context, fn func(context.Context)) bool {
+	sctx, cancel := m.detachedSyncCtx(reqCtx, 3*time.Minute)
+	done := make(chan struct{})
+	go func() {
+		defer cancel()
+		defer close(done)
+		fn(sctx)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-reqCtx.Done():
+		return false
 	}
 }
 
@@ -199,15 +231,29 @@ func ok(w http.ResponseWriter) { httpx.WriteJSON(w, http.StatusOK, map[string]bo
 func (m *Module) handleInbox(w http.ResponseWriter, r *http.Request) {
 	snap := m.cachedInbox()
 	if snap.FetchedAt == 0 {
-		snap = m.RefreshInbox(r.Context(), false)
+		if !m.runDetached(r.Context(), func(ctx context.Context) {
+			snap = m.RefreshInbox(ctx, false)
+			if ctx.Err() == nil {
+				m.changed()
+			}
+		}) {
+			return
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, snap)
 }
 
 func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	_ = m.SyncStars(r.Context(), false)
-	snap := m.RefreshInbox(r.Context(), true)
-	m.changed()
+	var snap *InboxSnapshot
+	if !m.runDetached(r.Context(), func(ctx context.Context) {
+		_ = m.SyncStars(ctx, false)
+		snap = m.RefreshInbox(ctx, true)
+		if ctx.Err() == nil {
+			m.changed()
+		}
+	}) {
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, snap)
 }
 
@@ -218,7 +264,7 @@ func (m *Module) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := m.GH.DoJSON(r.Context(), http.MethodPatch, "/notifications/threads/"+id, nil, nil, nil); err != nil {
-		httpx.WriteErr(w, http.StatusBadGateway, err)
+		httpx.WriteErr(w, http.StatusBadGateway, notificationPermission(err))
 		return
 	}
 	m.markRead(id)
@@ -232,7 +278,7 @@ func (m *Module) handleReadAll(w http.ResponseWriter, r *http.Request) {
 		// Only what the user has seen: notifications that arrived after the last fetch stay unread.
 		body := map[string]any{"last_read_at": time.Unix(snap.FetchedAt, 0).UTC().Format(time.RFC3339), "read": true}
 		if _, err := m.GH.DoJSON(r.Context(), http.MethodPut, "/notifications", body, nil, nil); err != nil {
-			httpx.WriteErr(w, http.StatusBadGateway, err)
+			httpx.WriteErr(w, http.StatusBadGateway, notificationPermission(err))
 			return
 		}
 	}
@@ -316,14 +362,26 @@ func (m *Module) writeStars(w http.ResponseWriter) {
 
 func (m *Module) handleStars(w http.ResponseWriter, r *http.Request) {
 	if m.starsState().FullAt == 0 {
-		_ = m.SyncStars(r.Context(), true) // the error is part of the answer
+		if !m.runDetached(r.Context(), func(ctx context.Context) {
+			if err := m.syncStarsIfEmpty(ctx); err == nil {
+				m.changed()
+			}
+		}) {
+			return
+		}
 	}
 	m.writeStars(w)
 }
 
 func (m *Module) handleRefreshStars(w http.ResponseWriter, r *http.Request) {
-	_ = m.SyncStars(r.Context(), true)
-	m.changed()
+	if !m.runDetached(r.Context(), func(ctx context.Context) {
+		_ = m.SyncStars(ctx, true)
+		if ctx.Err() == nil {
+			m.changed()
+		}
+	}) {
+		return
+	}
 	m.writeStars(w)
 }
 

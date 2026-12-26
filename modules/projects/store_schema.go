@@ -256,10 +256,20 @@ func (s *Store) GetGitHubSettings() (GitHubSettings, error) {
 	if err := json.Unmarshal([]byte(plain), &out); err != nil {
 		return GitHubSettings{}, err
 	}
+	out.Token = strings.TrimSpace(out.Token)
 	return out, nil
 }
 
-func (s *Store) SaveGitHubSettings(g GitHubSettings, syncable ...bool) error {
+// SaveGitHubSettings stores the settings; an empty token keeps the saved one unless clearToken is set.
+func (s *Store) SaveGitHubSettings(g GitHubSettings, clearToken bool) error {
+	cur, err := s.GetGitHubSettings()
+	if err != nil {
+		return err
+	}
+	g.Token = strings.TrimSpace(g.Token)
+	if g.Token == "" && !clearToken {
+		g.Token = cur.Token
+	}
 	raw, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -267,13 +277,7 @@ func (s *Store) SaveGitHubSettings(g GitHubSettings, syncable ...bool) error {
 	if err := s.wb.SyncPutSealedSetting("github", string(raw)); err != nil {
 		return err
 	}
-	emit := true
-	if len(syncable) > 0 {
-		emit = syncable[0]
-	}
-	if emit {
-		s.RecordSyncChange(SyncModPreferences, "pref", "github", false)
-	}
+	s.RecordSyncChange(SyncModPreferences, "pref", "github", false)
 	return nil
 }
 

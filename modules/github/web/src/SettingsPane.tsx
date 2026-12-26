@@ -50,7 +50,7 @@ export function GitHubSettingsPane() {
   if (error) return <Notice tone="error">{error}</Notice>
   return (
     <div className="space-y-4">
-      <Card title="GitHub 凭据" description="与项目 CI、插件安装共用。使用细粒度令牌时，添加或取消 Star 需要 Starring 写权限。">
+      <Card title="GitHub 凭据" description="与项目 CI、插件安装共用。使用细粒度令牌（Fine-grained PAT）时，读写 Star 需 Starring 权限；通知（Notifications）需使用经典令牌（notifications）或 gh auth login。">
         <button type="button" onClick={() => openPanelSettings('git')} className="ui-btn">
           打开 GitHub 与 Git 账号设置
         </button>

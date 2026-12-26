@@ -15,6 +15,7 @@ const githubSettingsKey = "github"
 func (s *Store) GetGitHubSettings() (GitHubSettings, error) {
 	var out GitHubSettings
 	_, err := s.getEncryptedSetting(githubSettingsKey, &out)
+	out.Token = strings.TrimSpace(out.Token)
 	return out, err
 }
 

@@ -38,6 +38,9 @@ func (m *Module) starsState() starsState {
 	if c, err := m.Store.GetGitHubCache(cacheStars); err == nil {
 		_ = json.Unmarshal([]byte(c.PayloadJSON), &st)
 	}
+	if strings.Contains(st.Error, "context canceled") {
+		st.Error = ""
+	}
 	return st
 }
 
@@ -132,11 +135,31 @@ func (m *Module) fetchStarPage(ctx context.Context, page int) ([]GitHubStar, err
 func (m *Module) SyncStars(ctx context.Context, full bool) error {
 	m.starsMu.Lock()
 	defer m.starsMu.Unlock()
+	return m.syncStarsLocked(ctx, full)
+}
+
+// syncStarsIfEmpty performs an initial full sync only if another concurrent sync did not already
+// populate the cache while waiting on starsMu.
+func (m *Module) syncStarsIfEmpty(ctx context.Context) error {
+	m.starsMu.Lock()
+	defer m.starsMu.Unlock()
+	if m.starsState().FullAt > 0 {
+		return nil
+	}
+	return m.syncStarsLocked(ctx, true)
+}
+
+func (m *Module) syncStarsLocked(ctx context.Context, full bool) error {
 	st := m.starsState()
 	err := m.syncStars(ctx, full, &st)
-	st.Error = ""
 	if err != nil {
+		// Never persist a transient shutdown/request cancellation as a sticky cache error.
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
 		st.Error = err.Error()
+	} else {
+		st.Error = ""
 	}
 	m.saveStarsState(st)
 	return err
