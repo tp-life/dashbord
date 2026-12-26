@@ -47,8 +47,36 @@ type codelabMapPayload struct {
 	OneLiner  string `json:"one_liner"`
 	SummaryMD string `json:"summary_md"`
 	Mermaid   string `json:"mermaid"`
+	GuideJSON string `json:"guide_json,omitempty"`
 	Model     string `json:"model"`
 	CreatedAt int64  `json:"created_at"`
+}
+
+func toCodelabMapPayload(mp CodelabMap) codelabMapPayload {
+	return codelabMapPayload{
+		RepoID:    mp.RepoID,
+		Commit:    mp.Commit,
+		OneLiner:  mp.OneLiner,
+		SummaryMD: mp.SummaryMD,
+		Mermaid:   mp.Mermaid,
+		GuideJSON: marshalGuideJSON(mp.Guide),
+		Model:     mp.Model,
+		CreatedAt: mp.CreatedAt,
+	}
+}
+
+func fromCodelabMapPayload(id string, p codelabMapPayload) CodelabMap {
+	return CodelabMap{
+		ID:        id,
+		RepoID:    p.RepoID,
+		Commit:    p.Commit,
+		OneLiner:  p.OneLiner,
+		SummaryMD: p.SummaryMD,
+		Mermaid:   p.Mermaid,
+		Guide:     unmarshalGuideJSON(p.GuideJSON),
+		Model:     p.Model,
+		CreatedAt: p.CreatedAt,
+	}
 }
 
 type codelabRoutePayload struct {
@@ -93,6 +121,64 @@ type codelabFileReadPayload struct {
 	ReadAt int64  `json:"read_at"`
 }
 
+type codelabChatSessionPayload struct {
+	RepoID    string `json:"repo_id"`
+	Commit    string `json:"commit"`
+	Subdir    string `json:"subdir"`
+	Title     string `json:"title"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type codelabChatMessagePayload struct {
+	SessionID        string `json:"session_id"`
+	RepoID           string `json:"repo_id"`
+	Role             string `json:"role"`
+	Content          string `json:"content"`
+	ScopeJSON        string `json:"scope_json,omitempty"`
+	CitationsJSON    string `json:"citations_json,omitempty"`
+	TraceSummaryJSON string `json:"trace_summary_json,omitempty"`
+	CreatedAt        int64  `json:"created_at"`
+}
+
+func toCodelabChatSessionPayload(s CodelabChatSession) codelabChatSessionPayload {
+	return codelabChatSessionPayload{
+		RepoID: s.RepoID, Commit: s.Commit, Subdir: s.Subdir, Title: s.Title, CreatedAt: s.CreatedAt,
+	}
+}
+
+func fromCodelabChatSessionPayload(id string, p codelabChatSessionPayload) CodelabChatSession {
+	return CodelabChatSession{
+		ID: id, RepoID: p.RepoID, Commit: p.Commit, Subdir: p.Subdir, Title: p.Title, CreatedAt: p.CreatedAt,
+	}
+}
+
+func toCodelabChatMessagePayload(m CodelabChatMessage) codelabChatMessagePayload {
+	return codelabChatMessagePayload{
+		SessionID:        m.SessionID,
+		RepoID:           m.RepoID,
+		Role:             m.Role,
+		Content:          m.Content,
+		ScopeJSON:        marshalScopeJSON(m.Scope),
+		CitationsJSON:    marshalCitationsJSON(m.Citations),
+		TraceSummaryJSON: marshalTraceSummaryJSON(m.TraceSummary),
+		CreatedAt:        m.CreatedAt,
+	}
+}
+
+func fromCodelabChatMessagePayload(id string, p codelabChatMessagePayload) CodelabChatMessage {
+	return CodelabChatMessage{
+		ID:           id,
+		SessionID:    p.SessionID,
+		RepoID:       p.RepoID,
+		Role:         p.Role,
+		Content:      p.Content,
+		Scope:        unmarshalScopeJSON(p.ScopeJSON),
+		Citations:    unmarshalCitationsJSON(p.CitationsJSON),
+		TraceSummary: unmarshalTraceSummaryJSON(p.TraceSummaryJSON),
+		CreatedAt:    p.CreatedAt,
+	}
+}
+
 func toCodelabRepoPayload(r CodelabRepo) codelabRepoPayload {
 	return codelabRepoPayload{
 		RemoteURL: r.RemoteURL, DisplayName: r.DisplayName, Ref: r.Ref,
@@ -119,10 +205,7 @@ func (a *CodelabAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]sy
 	}
 	if maps, err := a.st.ListCodelabMaps(""); err == nil {
 		for _, mp := range maps {
-			out = append(out, makeRec("map", mp.ID, codelabMapPayload{
-				RepoID: mp.RepoID, Commit: mp.Commit, OneLiner: mp.OneLiner,
-				SummaryMD: mp.SummaryMD, Mermaid: mp.Mermaid, Model: mp.Model, CreatedAt: mp.CreatedAt,
-			}))
+			out = append(out, makeRec("map", mp.ID, toCodelabMapPayload(mp)))
 		}
 	}
 	if routes, err := a.st.ListCodelabRoutes(""); err == nil {
@@ -165,6 +248,16 @@ func (a *CodelabAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]sy
 			out = append(out, makeRec("quiz", q.ID, toCodelabQuizPayload(q)))
 		}
 	}
+	if sessions, err := a.st.ListCodelabChatSessions(""); err == nil {
+		for _, s := range sessions {
+			out = append(out, makeRec("chat_session", s.ID, toCodelabChatSessionPayload(s)))
+		}
+	}
+	if msgs, err := a.st.ListCodelabChatMessages(""); err == nil {
+		for _, m := range msgs {
+			out = append(out, makeRec("chat_message", m.ID, toCodelabChatMessagePayload(m)))
+		}
+	}
 	if cfg, err := a.st.GetCodelabSettings(); err == nil {
 		out = append(out, makeRec("settings", "codelab", cfg))
 	}
@@ -191,10 +284,7 @@ func (a *CodelabAdapter) ExportEntity(_ context.Context, entityType, entityID st
 		if err != nil {
 			return nil, err
 		}
-		rec := makeRec("map", mp.ID, codelabMapPayload{
-			RepoID: mp.RepoID, Commit: mp.Commit, OneLiner: mp.OneLiner,
-			SummaryMD: mp.SummaryMD, Mermaid: mp.Mermaid, Model: mp.Model, CreatedAt: mp.CreatedAt,
-		})
+		rec := makeRec("map", mp.ID, toCodelabMapPayload(*mp))
 		return &rec, nil
 	case "route":
 		rt, err := a.st.GetCodelabRoute(entityID)
@@ -266,6 +356,26 @@ func (a *CodelabAdapter) ExportEntity(_ context.Context, entityType, entityID st
 		}
 		rec := makeRec("quiz", q.ID, toCodelabQuizPayload(*q))
 		return &rec, nil
+	case "chat_session":
+		s, err := a.st.GetCodelabChatSession(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		rec := makeRec("chat_session", s.ID, toCodelabChatSessionPayload(*s))
+		return &rec, nil
+	case "chat_message":
+		m, err := a.st.GetCodelabChatMessage(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		rec := makeRec("chat_message", m.ID, toCodelabChatMessagePayload(*m))
+		return &rec, nil
 	case "settings":
 		cfg, err := a.st.GetCodelabSettings()
 		if err != nil {
@@ -328,10 +438,7 @@ func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 			}
 			if cur, err := a.st.GetCodelabMap(rec.EntityID); err == nil && cur != nil {
 				if cur.CreatedAt > p.CreatedAt {
-					curP := codelabMapPayload{
-						RepoID: cur.RepoID, Commit: cur.Commit, OneLiner: cur.OneLiner,
-						SummaryMD: cur.SummaryMD, Mermaid: cur.Mermaid, Model: cur.Model, CreatedAt: cur.CreatedAt,
-					}
+					curP := toCodelabMapPayload(*cur)
 					if h, _ := syncer.CanonicalHash(curP); h != rec.Hash {
 						return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 					}
@@ -348,19 +455,13 @@ func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 				if err != nil {
 					return false, "", nil, "", err
 				}
-				lp := codelabMapPayload{
-					RepoID: cur.RepoID, Commit: cur.Commit, OneLiner: cur.OneLiner,
-					SummaryMD: cur.SummaryMD, Mermaid: cur.Mermaid, Model: cur.Model, CreatedAt: cur.CreatedAt,
-				}
+				lp := toCodelabMapPayload(*cur)
 				raw, h := marshalAndHash(lp)
 				return true, h, raw, "架构地图 " + cur.Commit, nil
 			},
 			RemoteLabel: func() string { return "架构地图 " + p.Commit },
 			ApplyRemote: func() (bool, error) {
-				err := a.st.SyncUpsertCodelabMap(CodelabMap{
-					ID: rec.EntityID, RepoID: p.RepoID, Commit: p.Commit, OneLiner: p.OneLiner,
-					SummaryMD: p.SummaryMD, Mermaid: p.Mermaid, Model: p.Model, CreatedAt: p.CreatedAt,
-				})
+				err := a.st.SyncUpsertCodelabMap(fromCodelabMapPayload(rec.EntityID, p))
 				return err == nil, err
 			},
 			DeleteLocal: func() error { return a.st.SyncDeleteCodelabMap(rec.EntityID) },
@@ -537,6 +638,62 @@ func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 		}
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
+	case "chat_session":
+		var p codelabChatSessionPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
+			Module: SyncModCodelab, EntityType: "chat_session", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabChatSession(rec.EntityID)
+				if errors.Is(err, ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				raw, h := marshalAndHash(toCodelabChatSessionPayload(*cur))
+				return true, h, raw, firstNonEmpty(cur.Title, "领读会话"), nil
+			},
+			RemoteLabel: func() string { return firstNonEmpty(p.Title, "领读会话") },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabChatSession(fromCodelabChatSessionPayload(rec.EntityID, p))
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabChatSession(rec.EntityID) },
+		})
+
+	case "chat_message":
+		var p codelabChatMessagePayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
+			Module: SyncModCodelab, EntityType: "chat_message", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabChatMessage(rec.EntityID)
+				if errors.Is(err, ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				raw, h := marshalAndHash(toCodelabChatMessagePayload(*cur))
+				return true, h, raw, truncateRunes(cur.Content, 30), nil
+			},
+			RemoteLabel: func() string { return truncateRunes(p.Content, 30) },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabChatMessage(fromCodelabChatMessagePayload(rec.EntityID, p))
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabChatMessage(rec.EntityID) },
+		})
+
 	case "settings":
 		var cfg CodelabSettings
 		if !rec.Deleted {
@@ -594,10 +751,7 @@ func (a *CodelabAdapter) ApplyConflictPayload(_ context.Context, entityType, ent
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
-		if err := a.st.SyncUpsertCodelabMap(CodelabMap{
-			ID: entityID, RepoID: p.RepoID, Commit: p.Commit, OneLiner: p.OneLiner,
-			SummaryMD: p.SummaryMD, Mermaid: p.Mermaid, Model: p.Model, CreatedAt: p.CreatedAt,
-		}); err != nil {
+		if err := a.st.SyncUpsertCodelabMap(fromCodelabMapPayload(entityID, p)); err != nil {
 			return err
 		}
 		a.st.recordSyncChange("map", entityID, false)
@@ -686,6 +840,36 @@ func (a *CodelabAdapter) ApplyConflictPayload(_ context.Context, entityType, ent
 			return err
 		}
 		a.st.recordSyncChange("quiz", entityID, false)
+		return nil
+	case "chat_session":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabChatSession(entityID)
+			a.st.recordSyncChange("chat_session", entityID, true)
+			return nil
+		}
+		var p codelabChatSessionPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabChatSession(fromCodelabChatSessionPayload(entityID, p)); err != nil {
+			return err
+		}
+		a.st.recordSyncChange("chat_session", entityID, false)
+		return nil
+	case "chat_message":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabChatMessage(entityID)
+			a.st.recordSyncChange("chat_message", entityID, true)
+			return nil
+		}
+		var p codelabChatMessagePayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabChatMessage(fromCodelabChatMessagePayload(entityID, p)); err != nil {
+			return err
+		}
+		a.st.recordSyncChange("chat_message", entityID, false)
 		return nil
 	case "settings":
 		var cfg CodelabSettings

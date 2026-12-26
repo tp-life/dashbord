@@ -175,6 +175,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/repos/{id}/checkout", m.handleCheckoutRepo)
 		r.Post("/repos/{id}/analyze", m.handleAnalyzeRepo)
 		r.Get("/repos/{id}/analysis", m.handleGetAnalysis)
+		r.Get("/repos/{id}/profile", m.handleGetProfile)
 		r.Get("/repos/{id}/file", m.handleReadFile)
 		r.Get("/repos/{id}/tree", m.handleTree)
 		r.Get("/repos/{id}/search", m.handleSearch)
@@ -189,6 +190,12 @@ func (m *Module) Mount(r chi.Router) {
 		r.Put("/routes/{id}/steps/{idx}", m.handleToggleProgress)
 		r.Post("/repos/{id}/ask", m.handleAsk)
 		r.Delete("/qa/{id}", m.handleDeleteQA)
+		r.Get("/repos/{id}/chats", m.handleListChatSessions)
+		r.Post("/repos/{id}/chats", m.handleCreateChatSession)
+		r.Patch("/chats/{sessionId}", m.handleRenameChatSession)
+		r.Delete("/chats/{sessionId}", m.handleDeleteChatSession)
+		r.Get("/chats/{sessionId}/messages", m.handleListChatMessages)
+		r.Post("/chats/{sessionId}/messages", m.handleSendChatMessage)
 		r.Post("/repos/{id}/quiz", m.handleQuiz)
 		r.Post("/repos/{id}/export-note", m.handleExportNote)
 
@@ -694,6 +701,20 @@ func (m *Module) handleFindSymbol(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "defs": defs, "callers": callers, "callees": callees})
 }
 
+func (m *Module) handleGetProfile(w http.ResponseWriter, r *http.Request) {
+	rp := m.clonedRepo(w, r)
+	if rp == nil {
+		return
+	}
+	force := r.URL.Query().Get("refresh") == "1"
+	prof, err := m.getOrBuildProfile(rp, force)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, prof)
+}
+
 // ---------------------------------------------------------------- AI 导读
 
 func (m *Module) handleGenMap(w http.ResponseWriter, r *http.Request) {
@@ -701,70 +722,142 @@ func (m *Module) handleGenMap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
-	rp, err := m.Store.GetCodelabRepo(chi.URLParam(r, "id"))
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "仓库不存在"})
+	rp := m.clonedRepo(w, r)
+	if rp == nil {
 		return
 	}
-	analysis, err := m.getOrRunAnalysis(rp, false)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+	var sse *sseWriter
+	if wantsSSE(r) {
+		sse = newSSEWriter(w)
 	}
-	readme := ""
-	for _, name := range []string{"README.md", "readme.md"} {
-		if full, _, rErr := resolveSafeRepoPath(rp.LocalDir, name); rErr == nil {
-			if b, e := os.ReadFile(full); e == nil {
-				readme = truncateRunes(string(b), 2500)
-				break
-			}
+	fail := func(status int, msg string) {
+		if sse != nil {
+			sse.send("error", map[string]string{"error": msg})
+			return
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
+	}
+	emit := func(event string, data any) {
+		if sse != nil {
+			sse.send(event, data)
 		}
 	}
-	summaryCtx := formatAnalysisSummary(analysis)
-	prompt := fmt.Sprintf(`你正在为开源 Go 仓库「%s」生成架构地图（请严格输出 JSON）：
+
+	emit("status", map[string]any{"phase": "profiling", "message": "正在扫描仓库结构与入口文件..."})
+	prof, err := m.getOrBuildProfile(rp, false)
+	if err != nil {
+		fail(http.StatusBadRequest, err.Error())
+		return
+	}
+	var goRes *AnalysisResult
+	if prof.HasGoAnalysis {
+		goRes, _ = m.getOrRunAnalysis(rp, false)
+	}
+
+	exp, expErr := m.exploreRepo(
+		r.Context(), rp, prof, goRes,
+		"理解整个仓库的核心架构、关键模块划分、主入口与核心数据流，以便生成高质量的全局导览。",
+		defaultExploreBudget(2),
+		emit,
+	)
+	if expErr != nil && r.Context().Err() != nil {
+		return
+	}
+	exploredCtx := ""
+	var exploredFiles []string
+	if exp != nil {
+		exploredCtx = exp.Context
+		exploredFiles = exp.ExploredFiles
+	}
+
+	emit("status", map[string]any{"phase": "generating", "message": "正在整理全局架构总览与推荐阅读路线..."})
+	summaryCtx := formatProfileSummary(prof, goRes)
+	prompt := fmt.Sprintf(`你正在为开源仓库「%s」生成结构化全局导览（严格输出合法 JSON 对象，不要包含额外文字）：
 {
-  "one_liner": "一句话说明这个项目的核心价值与设计哲学",
+  "one_liner": "一句话说明这个项目的核心价值、定位与设计哲学",
+  "tech_stack": ["主要语言/框架/关键组件"],
+  "entry_files": [
+    {"path": "仓库内真实相对路径", "line": 1, "role": "该入口文件的职责"}
+  ],
+  "modules": [
+    {"name": "模块名称", "role": "模块职责与边界说明（1-2句）", "key_files": ["真实相对路径"], "suggested_goal": "深入阅读该模块时推荐的路线目标"}
+  ],
   "mermaid": "flowchart TD\n  ...",
-  "summary_md": "中文 Markdown：模块划分、核心数据结构与职责、关键数据流（标注真实包名与核心类型）"
+  "diagram_links": [
+    {"label": "架构图中出现的模块或节点名称", "path": "对应的真实相对路径", "line": 1}
+  ],
+  "recommended_routes": [
+    {"title": "推荐路线标题", "goal": "具体的阅读目标描述", "difficulty": "入门|进阶|深入", "est_min": 25}
+  ],
+  "summary_md": "中文 Markdown：核心架构分层、关键数据结构与主流程说明（标注真实文件路径与符号名）"
 }
 
-静态分析事实（严格以此为准，勿臆造不存在的包或类型）：
+要求：
+1. 所有 path / key_files 必须是仓库中真实存在的相对路径，严禁编造路径；
+2. modules 给出 3-6 个最核心模块，recommended_routes 给出 3-5 条由浅入深的阅读路线；
+3. mermaid 保持清晰简洁（6-12 个节点），diagram_links 把关键节点映射到真实源码文件。
+
+仓库画像与静态事实：
 %s
 
-README 摘要：
-%s`, rp.DisplayName, summaryCtx, readme)
+实际查阅到的源码片段：
+%s`, rp.DisplayName, summaryCtx, exploredCtx)
 
 	res, err := m.AI.Stream(r.Context(), ai.Request{
-		System:   "你是 Go 架构专家，严格输出合法 JSON。",
+		System:   "你是资深软件架构师与源码导读专家，严格依据仓库事实输出合法 JSON。",
 		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		fail(http.StatusBadGateway, err.Error())
 		return
 	}
 	var parsed struct {
-		OneLiner  string `json:"one_liner"`
-		Mermaid   string `json:"mermaid"`
-		SummaryMD string `json:"summary_md"`
+		OneLiner          string             `json:"one_liner"`
+		Mermaid           string             `json:"mermaid"`
+		SummaryMD         string             `json:"summary_md"`
+		TechStack         []string           `json:"tech_stack"`
+		EntryFiles        []GuideEntry       `json:"entry_files"`
+		Modules           []GuideModule      `json:"modules"`
+		DiagramLinks      []GuideDiagramLink `json:"diagram_links"`
+		RecommendedRoutes []GuideRoutePreset `json:"recommended_routes"`
 	}
 	raw := extractJSONObject(res.Text)
 	if json.Unmarshal([]byte(raw), &parsed) != nil {
 		parsed.SummaryMD = res.Text
 		parsed.OneLiner = rp.DisplayName + " 架构解析（AI 生成）"
 	}
+	guide := &CodelabGuide{
+		Subdir:            cleanSubdir(rp.Subdir),
+		TechStack:         parsed.TechStack,
+		EntryFiles:        parsed.EntryFiles,
+		Modules:           parsed.Modules,
+		DiagramLinks:      parsed.DiagramLinks,
+		RecommendedRoutes: parsed.RecommendedRoutes,
+		ExploredFiles:     exploredFiles,
+	}
+	if len(guide.TechStack) == 0 {
+		guide.TechStack = prof.TechStack
+	}
+	validateGuidePaths(guide, rp.LocalDir, rp.Subdir)
+
 	saved, err := m.Store.SaveCodelabMap(CodelabMap{
 		RepoID:    rp.ID,
 		Commit:    rp.Commit,
-		OneLiner:  parsed.OneLiner,
-		SummaryMD: parsed.SummaryMD,
-		Mermaid:   parsed.Mermaid,
+		OneLiner:  strings.TrimSpace(parsed.OneLiner),
+		SummaryMD: strings.TrimSpace(parsed.SummaryMD),
+		Mermaid:   strings.TrimSpace(parsed.Mermaid),
+		Guide:     guide,
 		Model:     res.Model,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		fail(http.StatusInternalServerError, err.Error())
 		return
 	}
 	m.emitChanged()
+	if sse != nil {
+		sse.send("done", saved)
+		return
+	}
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -773,54 +866,126 @@ func (m *Module) handleGenRoute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
-	rp, err := m.Store.GetCodelabRepo(chi.URLParam(r, "id"))
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "仓库不存在"})
+	rp := m.clonedRepo(w, r)
+	if rp == nil {
 		return
 	}
 	var body struct {
-		Goal string `json:"goal"`
+		Goal       string   `json:"goal"`
+		ModuleName string   `json:"module_name"`
+		FocusFiles []string `json:"focus_files"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Goal) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请填写阅读目标"})
 		return
 	}
-	analysis, err := m.getOrRunAnalysis(rp, false)
+	goal := strings.TrimSpace(body.Goal)
+
+	var sse *sseWriter
+	if wantsSSE(r) {
+		sse = newSSEWriter(w)
+	}
+	fail := func(status int, msg string) {
+		if sse != nil {
+			sse.send("error", map[string]string{"error": msg})
+			return
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
+	}
+	emit := func(event string, data any) {
+		if sse != nil {
+			sse.send(event, data)
+		}
+	}
+
+	emit("status", map[string]any{"phase": "profiling", "message": "正在分析仓库结构..."})
+	prof, err := m.getOrBuildProfile(rp, false)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		fail(http.StatusBadRequest, err.Error())
 		return
 	}
-	prompt := fmt.Sprintf(`为 Go 仓库「%s」制定一条 8-12 步的源码阅读路线，目标：%s。
-严格输出 JSON 数组，每步格式：
-{"file":"仓库内真实相对路径.go", "symbol":"核心类型或函数名", "line":1, "question":"带着这个问题读这一步", "est_min":10}
+	var goRes *AnalysisResult
+	if prof.HasGoAnalysis {
+		goRes, _ = m.getOrRunAnalysis(rp, false)
+	}
 
-静态分析提供的真实文件与核心类型：
-%s`, rp.DisplayName, body.Goal, formatAnalysisSummary(analysis))
+	focusHint := ""
+	if strings.TrimSpace(body.ModuleName) != "" {
+		focusHint += fmt.Sprintf("\n聚焦模块：%s", strings.TrimSpace(body.ModuleName))
+	}
+	if len(body.FocusFiles) > 0 {
+		focusHint += fmt.Sprintf("\n优先关注文件：%s", strings.Join(body.FocusFiles, ", "))
+	}
+
+	exp, expErr := m.exploreRepo(
+		r.Context(), rp, prof, goRes,
+		fmt.Sprintf("为阅读目标「%s」查阅最关键的源码实现与调用链，准备规划一条讲解式精读路线。%s", goal, focusHint),
+		defaultExploreBudget(3),
+		emit,
+	)
+	if expErr != nil && r.Context().Err() != nil {
+		return
+	}
+	exploredCtx := ""
+	if exp != nil {
+		exploredCtx = exp.Context
+	}
+
+	emit("status", map[string]any{"phase": "generating", "message": "正在生成讲解式导读路线..."})
+	prompt := fmt.Sprintf(`为开源仓库「%s」制定一条 6-10 步的**讲解式源码精读路线**，阅读目标：%s。%s
+
+严格输出 JSON 数组，每步格式：
+{
+  "title": "这一步的简短标题（6-16字）",
+  "file": "仓库内真实相对路径",
+  "symbol": "核心类型/函数/类/组件名（可选）",
+  "line": 1,
+  "end_line": 40,
+  "guide": "2-4 句精读讲解：这段代码做什么、核心机制是什么、为什么安排在这一步看",
+  "transition": "与上一步的关系（第1步可写为何从这里切入）",
+  "focus_points": ["具体看点1", "具体看点2"],
+  "question": "读完这一步的自检思考题（可选）",
+  "est_min": 8
+}
+
+要求：
+1. 只引用仓库中真实存在的文件路径与真实行号范围（line 到 end_line）；
+2. 步骤按真实执行/数据流或从接口到实现递进，让读者能像跟着资深工程师 CodeTour 一样顺畅读懂。
+
+仓库画像与静态事实：
+%s
+
+已查阅的真实源码片段：
+%s`, rp.DisplayName, goal, focusHint, formatProfileSummary(prof, goRes), exploredCtx)
 
 	res, err := m.AI.Stream(r.Context(), ai.Request{
-		System:   "你是 Go 源码导读教练，只引用静态分析中真实存在的文件路径，严格输出 JSON 数组。",
+		System:   "你是资深源码导读教练，只引用仓库中真实存在的文件路径与行号，严格输出 JSON 数组。",
 		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		fail(http.StatusBadGateway, err.Error())
 		return
 	}
-	steps := validRouteSteps(extractJSONArray[CodelabRouteStep](res.Text), analysis)
+	steps := validRouteSteps(extractJSONArray[CodelabRouteStep](res.Text), rp.LocalDir, rp.Subdir, goRes)
 	if len(steps) == 0 {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "AI 没有给出可用的路线（步骤为空，或引用的文件不存在），请重试或换个说法"})
+		fail(http.StatusBadGateway, "AI 没有给出可用的路线（步骤为空，或引用的文件不存在），请重试或换个说法")
 		return
 	}
 	saved, err := m.Store.SaveCodelabRoute(CodelabRoute{
 		RepoID: rp.ID,
 		Commit: rp.Commit,
-		Goal:   strings.TrimSpace(body.Goal),
+		Goal:   goal,
 		Steps:  steps,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		fail(http.StatusInternalServerError, err.Error())
 		return
 	}
 	m.emitChanged()
+	if sse != nil {
+		sse.send("done", saved)
+		return
+	}
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -946,14 +1111,41 @@ func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 	routes, _ := m.Store.ListCodelabRoutes(id)
 	marks, _ := m.Store.ListCodelabMarks(id, "")
 	qas, _ := m.Store.ListCodelabQA(id)
+	sessions, _ := m.Store.ListCodelabChatSessions(id)
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# 源码阅读笔记 · %s\n\n", rp.DisplayName))
 	sb.WriteString(fmt.Sprintf("- 仓库：%s\n- 版本：%s (`%s`)\n\n", rp.RemoteURL, rp.Ref, rp.Commit))
 	if len(maps) > 0 {
-		sb.WriteString("## 架构地图\n\n" + maps[0].OneLiner + "\n\n" + maps[0].SummaryMD + "\n\n")
-		if maps[0].Mermaid != "" {
-			sb.WriteString("```mermaid\n" + maps[0].Mermaid + "\n```\n\n")
+		mp := maps[0]
+		sb.WriteString("## 全局架构总览\n\n" + mp.OneLiner + "\n\n")
+		if mp.Guide != nil {
+			if len(mp.Guide.TechStack) > 0 {
+				sb.WriteString("- 技术栈：" + strings.Join(mp.Guide.TechStack, " · ") + "\n")
+			}
+			if len(mp.Guide.EntryFiles) > 0 {
+				sb.WriteString("\n### 关键入口\n\n")
+				for _, ef := range mp.Guide.EntryFiles {
+					sb.WriteString(fmt.Sprintf("- `%s:%d` — %s\n", ef.Path, max(ef.Line, 1), ef.Role))
+				}
+			}
+			if len(mp.Guide.Modules) > 0 {
+				sb.WriteString("\n### 核心模块\n\n")
+				for _, mod := range mp.Guide.Modules {
+					sb.WriteString(fmt.Sprintf("- **%s**：%s", mod.Name, mod.Role))
+					if len(mod.KeyFiles) > 0 {
+						sb.WriteString("（`" + strings.Join(mod.KeyFiles, "`, `") + "`）")
+					}
+					sb.WriteString("\n")
+				}
+			}
+			sb.WriteString("\n")
+		}
+		if mp.SummaryMD != "" {
+			sb.WriteString(mp.SummaryMD + "\n\n")
+		}
+		if mp.Mermaid != "" {
+			sb.WriteString("```mermaid\n" + mp.Mermaid + "\n```\n\n")
 		}
 	}
 	for _, rt := range routes {
@@ -968,7 +1160,26 @@ func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 			if _, ok := pMap[i]; ok {
 				chk = "x"
 			}
-			sb.WriteString(fmt.Sprintf("- [%s] `%s` (%s) — %s\n", chk, st.File, st.Symbol, st.Question))
+			loc := fmt.Sprintf("`%s:%d`", st.File, max(st.Line, 1))
+			if st.EndLine > st.Line {
+				loc = fmt.Sprintf("`%s:%d-%d`", st.File, st.Line, st.EndLine)
+			}
+			head := firstNonEmpty(st.Title, st.Symbol)
+			if head != "" {
+				sb.WriteString(fmt.Sprintf("- [%s] **%s** %s", chk, head, loc))
+			} else {
+				sb.WriteString(fmt.Sprintf("- [%s] %s", chk, loc))
+			}
+			if st.Question != "" {
+				sb.WriteString(" — " + st.Question)
+			}
+			sb.WriteString("\n")
+			if st.Guide != "" {
+				sb.WriteString("  - 讲解：" + st.Guide + "\n")
+			}
+			if len(st.FocusPoints) > 0 {
+				sb.WriteString("  - 看点：" + strings.Join(st.FocusPoints, "；") + "\n")
+			}
 			if p, ok := pMap[i]; ok && p.Notes != "" {
 				sb.WriteString("  - 心得：" + p.Notes + "\n")
 			}
@@ -986,8 +1197,25 @@ func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 		}
 		sb.WriteString("\n")
 	}
+	if len(sessions) > 0 {
+		sb.WriteString("## AI 领读对话\n\n")
+		for _, sess := range sessions {
+			msgs, _ := m.Store.ListCodelabChatMessages(sess.ID)
+			if len(msgs) == 0 {
+				continue
+			}
+			sb.WriteString(fmt.Sprintf("### %s\n\n", firstNonEmpty(sess.Title, "领读对话")))
+			for _, msg := range msgs {
+				if msg.Role == "user" {
+					sb.WriteString("**问**：" + msg.Content + "\n\n")
+				} else {
+					sb.WriteString(msg.Content + "\n\n")
+				}
+			}
+		}
+	}
 	if len(qas) > 0 {
-		sb.WriteString("## 源码问答记录\n\n")
+		sb.WriteString("## 历史单轮问答记录\n\n")
 		for _, q := range qas {
 			sb.WriteString(fmt.Sprintf("### %s (`%s:%d`)\n\n%s\n\n", q.Question, q.File, q.StartLine, q.Answer))
 		}

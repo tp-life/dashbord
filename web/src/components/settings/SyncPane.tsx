@@ -50,7 +50,7 @@ export const SYNC_MODULE_COPY: SyncModuleCopy[] = [
   { key: 'warnings', title: '自我警示', include: '警示内容、级别、场景绑定、再犯与解除记录及反思', exclude: '笔记引用索引（本机自动重建）' },
   { key: 'hot', title: '热点雷达', include: '数据源启用、排序与间隔，盯梢词/屏蔽词，默认视图与分类等设置', exclude: '热榜与历史、数据源抓取状态、AI 解读、简报与合并结果、已读状态' },
   { key: 'practice', title: '学习', include: '做题记录、代码草稿、参考答案、自建题单、模拟面试、知识卡片与复习记录、学习偏好（含推荐来源）', exclude: '内置题单与题库（随程序提供或可重新拉取）、每日一题与题面缓存、社区题解、本机运行结果与本机 Go 路径' },
-  { key: 'codelab', title: '源码阅读', include: '阅读仓库（远程地址与版本）、架构地图、阅读路线、进度与心得、代码笔记、问答、读后检验的题目与回答', exclude: '本机路径、克隆的代码与克隆进度、静态分析缓存、跳转索引、搜索结果、下载的 TypeScript 程序' },
+  { key: 'codelab', title: '源码阅读', include: '阅读仓库（远程地址与版本）、全局架构导览、讲解式导读路线、进度与心得、代码笔记、AI 领读会话与历史问答、读后检验的题目与回答', exclude: '本机路径、克隆的代码与克隆进度、静态分析与仓库画像缓存、AI 探索过程原文、跳转索引、搜索结果、下载的 TypeScript 程序' },
   { key: 'devtools', title: '开发', include: 'HTTP 与 WebSocket 请求、集合、文件夹、环境与变量（密钥与敏感变量受凭据开关控制）', exclude: '本机请求历史、未保存的标签页草稿与 WebSocket 消息记录' },
   { key: 'github', title: 'GitHub', include: 'Star 仓库的标签、备注与「关注新版本」，以及跟踪的仓库设置', exclude: 'Star 列表与动态缓存（各设备从 GitHub 拉取）、GitHub 令牌（随「全局偏好」同步）' },
 ]

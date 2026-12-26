@@ -6,6 +6,8 @@ const api = {
     rawApi<T>(`/api${p}`, { method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined }),
   put: <T = any,>(p: string, body?: unknown) =>
     rawApi<T>(`/api${p}`, { method: 'PUT', body: body !== undefined ? JSON.stringify(body) : undefined }),
+  patch: <T = any,>(p: string, body?: unknown) =>
+    rawApi<T>(`/api${p}`, { method: 'PATCH', body: body !== undefined ? JSON.stringify(body) : undefined }),
   del: <T = any,>(p: string) => rawApi<T>(`/api${p}`, { method: 'DELETE' }),
 };
 
@@ -57,6 +59,113 @@ export interface CodelabNextStep extends CodelabRouteStep {
   total: number;
 }
 
+export interface GuideEntry {
+  path: string;
+  line?: number;
+  role: string;
+}
+
+export interface GuideModule {
+  name: string;
+  role: string;
+  key_files?: string[];
+  suggested_goal?: string;
+}
+
+export interface GuideDiagramLink {
+  label: string;
+  path: string;
+  line?: number;
+}
+
+export interface GuideRoutePreset {
+  title: string;
+  goal: string;
+  difficulty?: string;
+  est_min?: number;
+}
+
+export interface CodelabGuide {
+  subdir?: string;
+  tech_stack?: string[];
+  entry_files?: GuideEntry[];
+  modules?: GuideModule[];
+  diagram_links?: GuideDiagramLink[];
+  recommended_routes?: GuideRoutePreset[];
+  explored_files?: string[];
+}
+
+export interface RepoProfile {
+  commit: string;
+  subdir: string;
+  total_files: number;
+  truncated?: boolean;
+  primary_language: string;
+  languages: { name: string; files: number; bytes: number }[];
+  tech_stack: string[];
+  top_dirs: { path: string; files: number; primary_lang?: string; sample_files?: string[] }[];
+  manifests: { path: string; snippet: string }[];
+  entry_candidates: { path: string; reason: string; line?: number }[];
+  readme_path?: string;
+  readme_excerpt?: string;
+  preset_goals: { title: string; goal: string; description?: string }[];
+  has_go_analysis: boolean;
+  analyzed_at: number;
+}
+
+export interface ExploreTrace {
+  action: string;
+  target: string;
+  summary: string;
+}
+
+export interface ExploreStatus {
+  phase: string;
+  round?: number;
+  message: string;
+}
+
+export interface ChatScope {
+  mode: 'repo' | 'file' | 'selection' | 'route_step';
+  file?: string;
+  start_line?: number;
+  end_line?: number;
+  symbol?: string;
+  route_id?: string;
+  route_goal?: string;
+  step_index?: number;
+  step_title?: string;
+}
+
+export interface ChatCitation {
+  path: string;
+  start_line: number;
+  end_line?: number;
+  label?: string;
+}
+
+export interface CodelabChatSession {
+  id: string;
+  repo_id: string;
+  commit: string;
+  subdir: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CodelabChatMessage {
+  id: string;
+  session_id: string;
+  repo_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  scope?: ChatScope;
+  citations?: ChatCitation[];
+  trace_summary?: ExploreTrace[];
+  created_at: number;
+}
+
 export interface CodelabMap {
   id: string;
   repo_id: string;
@@ -64,15 +173,21 @@ export interface CodelabMap {
   one_liner: string;
   summary_md: string;
   mermaid: string;
+  guide?: CodelabGuide;
   model: string;
   created_at: number;
 }
 
 export interface CodelabRouteStep {
+  title?: string;
   file: string;
   symbol?: string;
   line?: number;
-  question: string;
+  end_line?: number;
+  guide?: string;
+  transition?: string;
+  focus_points?: string[];
+  question?: string;
   est_min: number;
 }
 
@@ -222,6 +337,89 @@ export interface AnalysisResult {
   files: { path: string; pkg: string; loc: number }[];
 }
 
+async function postSSE<T>(
+  path: string,
+  body: unknown,
+  opts?: {
+    signal?: AbortSignal;
+    onStatus?: (s: ExploreStatus) => void;
+    onTrace?: (t: ExploreTrace) => void;
+    onDelta?: (text: string) => void;
+  },
+): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'text/event-stream',
+      'Content-Type': 'application/json',
+    },
+    body: body !== undefined ? JSON.stringify(body) : '{}',
+    signal: opts?.signal,
+  });
+  const ct = res.headers.get('content-type') || '';
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error) msg = errJson.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  if (!ct.includes('text/event-stream') || !res.body) {
+    return (await res.json()) as T;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let donePayload: T | undefined;
+  let streamError: string | null = null;
+
+  const dispatch = (rawEvent: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of rawEvent.split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n');
+    let parsed: any = rawData;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      // keep raw string
+    }
+    if (eventName === 'status') opts?.onStatus?.(parsed as ExploreStatus);
+    else if (eventName === 'trace') opts?.onTrace?.(parsed as ExploreTrace);
+    else if (eventName === 'delta') opts?.onDelta?.(typeof parsed?.text === 'string' ? parsed.text : String(parsed));
+    else if (eventName === 'done') donePayload = parsed as T;
+    else if (eventName === 'error') streamError = parsed?.error || String(parsed);
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (value) {
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let sep = buf.indexOf('\n\n');
+      while (sep >= 0) {
+        const chunk = buf.slice(0, sep).trim();
+        buf = buf.slice(sep + 2);
+        if (chunk) dispatch(chunk);
+        sep = buf.indexOf('\n\n');
+      }
+    }
+    if (done) break;
+  }
+  if (buf.trim()) dispatch(buf.trim());
+  if (streamError) throw new Error(streamError);
+  if (donePayload === undefined) throw new Error('流式响应提前结束');
+  return donePayload;
+}
+
 export const codelabApi = {
   recommended: () => api.get<{ items: RecommendedRepo[] }>('/codelab/recommended'),
   importableProjects: () => api.get<{ items: { id: string; name: string; repo_url: string; local_dir: string }[] }>('/codelab/projects-importable'),
@@ -242,6 +440,8 @@ export const codelabApi = {
     api.post<CodelabRepo>(`/codelab/repos/${encodeURIComponent(id)}/checkout`, { ref, subdir }),
   analyze: (id: string) => api.post<AnalysisResult>(`/codelab/repos/${encodeURIComponent(id)}/analyze`),
   getAnalysis: (id: string) => api.get<AnalysisResult & { analyzed?: boolean; error?: string }>(`/codelab/repos/${encodeURIComponent(id)}/analysis`),
+  profile: (id: string, refresh = false) =>
+    api.get<RepoProfile>(`/codelab/repos/${encodeURIComponent(id)}/profile${refresh ? '?refresh=1' : ''}`),
   readFile: (id: string, path: string) => api.get<{ path: string; content: string }>(`/codelab/repos/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`),
   findSymbol: (id: string, name: string) =>
     api.get<SymbolLookup>(`/codelab/repos/${encodeURIComponent(id)}/symbol?name=${encodeURIComponent(name)}`),
@@ -261,14 +461,46 @@ export const codelabApi = {
     api.get<{ tokens: { l: number; c: number; k: string }[] }>(`/codelab/repos/${encodeURIComponent(id)}/nav/tokens?path=${encodeURIComponent(path)}`),
 
   genMap: (id: string) => api.post<CodelabMap>(`/codelab/repos/${encodeURIComponent(id)}/map`),
+  genMapStream: (
+    id: string,
+    opts?: { signal?: AbortSignal; onStatus?: (s: ExploreStatus) => void; onTrace?: (t: ExploreTrace) => void },
+  ) => postSSE<CodelabMap>(`/codelab/repos/${encodeURIComponent(id)}/map`, {}, opts),
   genRoute: (id: string, goal: string) => api.post<CodelabRoute>(`/codelab/repos/${encodeURIComponent(id)}/routes`, { goal }),
+  genRouteStream: (
+    id: string,
+    body: { goal: string; module_name?: string; focus_files?: string[] },
+    opts?: { signal?: AbortSignal; onStatus?: (s: ExploreStatus) => void; onTrace?: (t: ExploreTrace) => void },
+  ) => postSSE<CodelabRoute>(`/codelab/repos/${encodeURIComponent(id)}/routes`, body, opts),
   deleteRoute: (routeId: string) => api.del(`/codelab/routes/${encodeURIComponent(routeId)}`),
   /** Leaving out `notes` keeps the ones already written. */
   toggleProgress: (routeId: string, idx: number, done: boolean, notes?: string) =>
     api.put(`/codelab/routes/${encodeURIComponent(routeId)}/steps/${idx}`, { done, notes }),
   ask: (id: string, body: { file: string; start_line: number; end_line: number; question: string }) =>
     api.post<CodelabQA>(`/codelab/repos/${encodeURIComponent(id)}/ask`, body),
-  quiz: (id: string, body: { file: string; question?: string; user_answer?: string }) =>
+  listChats: (id: string) => api.get<{ items: CodelabChatSession[] }>(`/codelab/repos/${encodeURIComponent(id)}/chats`),
+  createChat: (id: string, title?: string) =>
+    api.post<CodelabChatSession>(`/codelab/repos/${encodeURIComponent(id)}/chats`, { title }),
+  renameChat: (sessionId: string, title: string) =>
+    api.patch<CodelabChatSession>(`/codelab/chats/${encodeURIComponent(sessionId)}`, { title }),
+  deleteChat: (sessionId: string) => api.del(`/codelab/chats/${encodeURIComponent(sessionId)}`),
+  listChatMessages: (sessionId: string) =>
+    api.get<{ items: CodelabChatMessage[] }>(`/codelab/chats/${encodeURIComponent(sessionId)}/messages`),
+  sendChatMessageStream: (
+    sessionId: string,
+    body: { content: string; scope?: ChatScope },
+    opts?: {
+      signal?: AbortSignal;
+      onStatus?: (s: ExploreStatus) => void;
+      onTrace?: (t: ExploreTrace) => void;
+      onDelta?: (text: string) => void;
+    },
+  ) =>
+    postSSE<{ session: CodelabChatSession; user_message: CodelabChatMessage; assistant_message: CodelabChatMessage }>(
+      `/codelab/chats/${encodeURIComponent(sessionId)}/messages`,
+      body,
+      opts,
+    ),
+  quiz: (id: string, body: { file?: string; route_id?: string; question?: string; user_answer?: string }) =>
     api.post<CodelabQuiz>(`/codelab/repos/${encodeURIComponent(id)}/quiz`, body),
   deleteQA: (qaId: string) => api.del(`/codelab/qa/${encodeURIComponent(qaId)}`),
   exportNote: (id: string) => api.post<{ note_id: string }>(`/codelab/repos/${encodeURIComponent(id)}/export-note`),

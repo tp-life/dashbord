@@ -43,24 +43,67 @@ type CodelabRepoLocal struct {
 	ProjectID string `json:"project_id"`
 }
 
+// CodelabGuide holds the structured global overview attached to a CodelabMap.
+type CodelabGuide struct {
+	Subdir            string             `json:"subdir,omitempty"`
+	TechStack         []string           `json:"tech_stack,omitempty"`
+	EntryFiles        []GuideEntry       `json:"entry_files,omitempty"`
+	Modules           []GuideModule      `json:"modules,omitempty"`
+	DiagramLinks      []GuideDiagramLink `json:"diagram_links,omitempty"`
+	RecommendedRoutes []GuideRoutePreset `json:"recommended_routes,omitempty"`
+	ExploredFiles     []string           `json:"explored_files,omitempty"`
+}
+
+type GuideEntry struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+	Role string `json:"role"`
+}
+
+type GuideModule struct {
+	Name          string   `json:"name"`
+	Role          string   `json:"role"`
+	KeyFiles      []string `json:"key_files,omitempty"`
+	SuggestedGoal string   `json:"suggested_goal,omitempty"`
+}
+
+type GuideDiagramLink struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+	Line  int    `json:"line,omitempty"`
+}
+
+type GuideRoutePreset struct {
+	Title      string `json:"title"`
+	Goal       string `json:"goal"`
+	Difficulty string `json:"difficulty,omitempty"`
+	EstMin     int    `json:"est_min,omitempty"`
+}
+
 // CodelabMap stores an AI-generated architecture map keyed deterministically by (repo, commit).
 type CodelabMap struct {
-	ID        string `json:"id"`
-	RepoID    string `json:"repo_id"`
-	Commit    string `json:"commit"`
-	OneLiner  string `json:"one_liner"`
-	SummaryMD string `json:"summary_md"`
-	Mermaid   string `json:"mermaid"`
-	Model     string `json:"model"`
-	CreatedAt int64  `json:"created_at"`
+	ID        string        `json:"id"`
+	RepoID    string        `json:"repo_id"`
+	Commit    string        `json:"commit"`
+	OneLiner  string        `json:"one_liner"`
+	SummaryMD string        `json:"summary_md"`
+	Mermaid   string        `json:"mermaid"`
+	Guide     *CodelabGuide `json:"guide,omitempty"`
+	Model     string        `json:"model"`
+	CreatedAt int64         `json:"created_at"`
 }
 
 type CodelabRouteStep struct {
-	File     string `json:"file"`
-	Symbol   string `json:"symbol,omitempty"`
-	Line     int    `json:"line,omitempty"`
-	Question string `json:"question"`
-	EstMin   int    `json:"est_min"`
+	Title       string   `json:"title,omitempty"`
+	File        string   `json:"file"`
+	Symbol      string   `json:"symbol,omitempty"`
+	Line        int      `json:"line,omitempty"`
+	EndLine     int      `json:"end_line,omitempty"`
+	Guide       string   `json:"guide,omitempty"`
+	Transition  string   `json:"transition,omitempty"`
+	FocusPoints []string `json:"focus_points,omitempty"`
+	Question    string   `json:"question,omitempty"`
+	EstMin      int      `json:"est_min"`
 }
 
 // CodelabRoute is an AI-generated reading route for a goal (synced).
@@ -192,6 +235,8 @@ func (s *Store) DeleteCodelabRepo(id string) error {
 	reads, _ := s.ListCodelabFilesRead(id, "")
 	maps, _ := s.ListCodelabMaps(id)
 	quizzes, _ := s.ListCodelabQuizzes(id)
+	sessions, _ := s.ListCodelabChatSessions(id)
+	chatMsgs, _ := s.ListCodelabChatMessagesByRepo(id)
 	var progs []CodelabProgress // read before the delete removes them with their routes
 	for _, rt := range routes {
 		ps, _ := s.ListCodelabProgress(rt.ID)
@@ -223,6 +268,12 @@ func (s *Store) DeleteCodelabRepo(id string) error {
 	for _, q := range quizzes {
 		s.recordSyncChange("quiz", q.ID, true)
 	}
+	for _, sess := range sessions {
+		s.recordSyncChange("chat_session", sess.ID, true)
+	}
+	for _, cm := range chatMsgs {
+		s.recordSyncChange("chat_message", cm.ID, true)
+	}
 	return nil
 }
 
@@ -252,6 +303,8 @@ func (s *Store) SyncDeleteCodelabRepo(id string) error {
 	_, _ = s.db().Exec(`DELETE FROM codelab_marks WHERE repo_id=?`, id)
 	_, _ = s.db().Exec(`DELETE FROM codelab_qa WHERE repo_id=?`, id)
 	_, _ = s.db().Exec(`DELETE FROM codelab_quizzes WHERE repo_id=?`, id)
+	_, _ = s.db().Exec(`DELETE FROM codelab_chat_messages WHERE repo_id=?`, id)
+	_, _ = s.db().Exec(`DELETE FROM codelab_chat_sessions WHERE repo_id=?`, id)
 	_, _ = s.db().Exec(`DELETE FROM codelab_files_read WHERE repo_id=?`, id)
 	_, err := s.db().Exec(`DELETE FROM codelab_repos WHERE id=?`, id)
 	return err
@@ -334,15 +387,38 @@ func (s *Store) SaveCodelabMap(mp CodelabMap) (*CodelabMap, error) {
 	return &mp, nil
 }
 
+func marshalGuideJSON(g *CodelabGuide) string {
+	if g == nil {
+		return ""
+	}
+	b, err := json.Marshal(g)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func unmarshalGuideJSON(raw string) *CodelabGuide {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var g CodelabGuide
+	if json.Unmarshal([]byte(raw), &g) != nil {
+		return nil
+	}
+	return &g
+}
+
 func (s *Store) SyncUpsertCodelabMap(mp CodelabMap) error {
 	if mp.CreatedAt == 0 {
 		mp.CreatedAt = time.Now().UTC().Unix()
 	}
 	_, err := s.db().Exec(`
-		INSERT INTO codelab_maps (id, repo_id, commit_sha, one_liner, summary_md, mermaid, model, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET one_liner=excluded.one_liner, summary_md=excluded.summary_md, mermaid=excluded.mermaid, model=excluded.model, created_at=excluded.created_at
-	`, mp.ID, mp.RepoID, mp.Commit, mp.OneLiner, mp.SummaryMD, mp.Mermaid, mp.Model, mp.CreatedAt)
+		INSERT INTO codelab_maps (id, repo_id, commit_sha, one_liner, summary_md, mermaid, guide_json, model, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET one_liner=excluded.one_liner, summary_md=excluded.summary_md, mermaid=excluded.mermaid, guide_json=excluded.guide_json, model=excluded.model, created_at=excluded.created_at
+	`, mp.ID, mp.RepoID, mp.Commit, mp.OneLiner, mp.SummaryMD, mp.Mermaid, marshalGuideJSON(mp.Guide), mp.Model, mp.CreatedAt)
 	return err
 }
 
@@ -352,7 +428,7 @@ func (s *Store) SyncDeleteCodelabMap(id string) error {
 }
 
 func (s *Store) ListCodelabMaps(repoID string) ([]CodelabMap, error) {
-	q := `SELECT id, repo_id, commit_sha, one_liner, summary_md, mermaid, model, created_at FROM codelab_maps`
+	q := `SELECT id, repo_id, commit_sha, one_liner, summary_md, mermaid, guide_json, model, created_at FROM codelab_maps`
 	var args []any
 	if repoID != "" {
 		q += ` WHERE repo_id=?`
@@ -367,7 +443,9 @@ func (s *Store) ListCodelabMaps(repoID string) ([]CodelabMap, error) {
 	out := []CodelabMap{}
 	for rows.Next() {
 		var mp CodelabMap
-		if rows.Scan(&mp.ID, &mp.RepoID, &mp.Commit, &mp.OneLiner, &mp.SummaryMD, &mp.Mermaid, &mp.Model, &mp.CreatedAt) == nil {
+		var guideRaw string
+		if rows.Scan(&mp.ID, &mp.RepoID, &mp.Commit, &mp.OneLiner, &mp.SummaryMD, &mp.Mermaid, &guideRaw, &mp.Model, &mp.CreatedAt) == nil {
+			mp.Guide = unmarshalGuideJSON(guideRaw)
 			out = append(out, mp)
 		}
 	}
@@ -376,11 +454,13 @@ func (s *Store) ListCodelabMaps(repoID string) ([]CodelabMap, error) {
 
 func (s *Store) GetCodelabMap(id string) (*CodelabMap, error) {
 	var mp CodelabMap
-	err := s.db().QueryRow(`SELECT id, repo_id, commit_sha, one_liner, summary_md, mermaid, model, created_at FROM codelab_maps WHERE id=?`, id).
-		Scan(&mp.ID, &mp.RepoID, &mp.Commit, &mp.OneLiner, &mp.SummaryMD, &mp.Mermaid, &mp.Model, &mp.CreatedAt)
+	var guideRaw string
+	err := s.db().QueryRow(`SELECT id, repo_id, commit_sha, one_liner, summary_md, mermaid, guide_json, model, created_at FROM codelab_maps WHERE id=?`, id).
+		Scan(&mp.ID, &mp.RepoID, &mp.Commit, &mp.OneLiner, &mp.SummaryMD, &mp.Mermaid, &guideRaw, &mp.Model, &mp.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	mp.Guide = unmarshalGuideJSON(guideRaw)
 	return &mp, err
 }
 
@@ -837,13 +917,18 @@ func (s *Store) GetCodelabAnalysisCache(key string) ([]byte, int64, error) {
 	return data, at, err
 }
 
-// SaveCodelabAnalysisCache keeps one analysis per repository: key starts with "<repoID>|".
+// SaveCodelabAnalysisCache keeps one Go static analysis per repository: key starts with "<repoID>|v".
 func (s *Store) SaveCodelabAnalysisCache(key string, dataGz []byte) error {
+	repoID, _, _ := strings.Cut(key, "|")
+	return s.SaveCodelabCacheEntry(repoID, "v", key, dataGz)
+}
+
+// SaveCodelabCacheEntry keeps one cache entry per (repoID, kindPrefix) in cache.db.
+func (s *Store) SaveCodelabCacheEntry(repoID, kindPrefix, key string, dataGz []byte) error {
 	if s.cacheDB() == nil {
 		return nil
 	}
-	repoID, _, _ := strings.Cut(key, "|")
-	_, _ = s.cacheDB().Exec(`DELETE FROM codelab_analysis WHERE cache_key LIKE ? AND cache_key <> ?`, repoID+"|%", key)
+	_, _ = s.cacheDB().Exec(`DELETE FROM codelab_analysis WHERE cache_key LIKE ? AND cache_key <> ?`, repoID+"|"+kindPrefix+"%", key)
 	_, err := s.cacheDB().Exec(`
 		INSERT INTO codelab_analysis (cache_key, data_gz, analyzed_at) VALUES (?, ?, ?)
 		ON CONFLICT(cache_key) DO UPDATE SET data_gz=excluded.data_gz, analyzed_at=excluded.analyzed_at

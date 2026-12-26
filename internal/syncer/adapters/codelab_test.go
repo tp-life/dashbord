@@ -218,3 +218,232 @@ func TestCodelabSync_Quiz(t *testing.T) {
 		}
 	}
 }
+
+func TestCodelabSync_GuideAndNarratedRoute(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	a := newCodelabDevice(t, "mac-a", be)
+	b := newCodelabDevice(t, "linux-b", be)
+
+	repo, err := a.st.CodelabStore().SaveCodelabRepo(modcodelab.CodelabRepo{
+		RemoteURL:   "https://example.test/org/ts-app",
+		DisplayName: "org/ts-app",
+		Commit:      "sha-v2",
+		Subdir:      "packages/core",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, err := a.st.CodelabStore().SaveCodelabMap(modcodelab.CodelabMap{
+		RepoID:    repo.ID,
+		Commit:    "sha-v2",
+		OneLiner:  "Core TS runtime",
+		SummaryMD: "## Overview",
+		Mermaid:   "flowchart TD\n A --> B",
+		Guide: &modcodelab.CodelabGuide{
+			Subdir:    "packages/core",
+			TechStack: []string{"TypeScript", "Vite"},
+			EntryFiles: []modcodelab.GuideEntry{
+				{Path: "packages/core/src/index.ts", Line: 1, Role: "Entry"},
+			},
+			Modules: []modcodelab.GuideModule{
+				{Name: "Runtime", Role: "Schedules tasks", KeyFiles: []string{"packages/core/src/index.ts"}, SuggestedGoal: "Read runtime"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := a.st.CodelabStore().SaveCodelabRoute(modcodelab.CodelabRoute{
+		RepoID: repo.ID,
+		Commit: "sha-v2",
+		Goal:   "Read runtime",
+		Steps: []modcodelab.CodelabRouteStep{
+			{
+				Title:       "Bootstrap",
+				File:        "packages/core/src/index.ts",
+				Line:        1,
+				EndLine:     25,
+				Guide:       "Initializes scheduler",
+				Transition:  "Start here",
+				FocusPoints: []string{"Queue init", "Error hook"},
+				Question:    "Why lazy init?",
+				EstMin:      8,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.st.CodelabStore().SaveCodelabQuiz(modcodelab.CodelabQuiz{
+		RepoID: repo.ID,
+		Commit: "sha-v2",
+		File:   "route:" + rt.ID,
+		Items:  []modcodelab.CodelabQuizItem{{Question: "Explain bootstrap", KeyPoints: "Lazy init"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify guide_json, narrated steps, and route quiz arrived intact on device B.
+	gotMap, err := b.st.CodelabStore().GetCodelabMap(mp.ID)
+	if err != nil || gotMap.Guide == nil || len(gotMap.Guide.Modules) != 1 || gotMap.Guide.Modules[0].Name != "Runtime" {
+		t.Fatalf("device B map = %+v, err = %v", gotMap, err)
+	}
+	gotRoute, err := b.st.CodelabStore().GetCodelabRoute(rt.ID)
+	if err != nil || len(gotRoute.Steps) != 1 || gotRoute.Steps[0].Title != "Bootstrap" || gotRoute.Steps[0].EndLine != 25 {
+		t.Fatalf("device B route = %+v, err = %v", gotRoute, err)
+	}
+	gotQuiz, err := b.st.CodelabStore().GetCodelabQuiz(modcodelab.CodelabQuizID(repo.ID, "route:"+rt.ID))
+	if err != nil || len(gotQuiz.Items) != 1 {
+		t.Fatalf("device B route quiz = %+v, err = %v", gotQuiz, err)
+	}
+
+	// Zero-byte second sync (no re-emit loop).
+	for _, d := range []*testDevice{a, b} {
+		rep, err := d.eng.RunSync(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := rep.Modules[store.SyncModCodelab]; s.Pushed != 0 || s.Pulled != 0 {
+			t.Fatalf("second sync moved data: %+v", s)
+		}
+	}
+
+	// Snapshot round trip preserves guide_json.
+	ad := newCodelabAdapter(b.st)
+	snap, err := ad.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b.st.CodelabStore().SyncDeleteCodelabRepo(repo.ID)
+	if _, err := ad.RestoreSnapshot(ctx, snap, syncer.ApplyOpts{LocalDeviceID: "linux-b"}); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := b.st.CodelabStore().GetCodelabMap(mp.ID)
+	if err != nil || restored.Guide == nil || len(restored.Guide.EntryFiles) != 1 {
+		t.Fatalf("restored map = %+v, err = %v", restored, err)
+	}
+}
+
+func TestCodelabSync_ChatSessionsAndOfflineMerge(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	a := newCodelabDevice(t, "mac-a", be)
+	b := newCodelabDevice(t, "linux-b", be)
+
+	run := func(devs ...*testDevice) {
+		for _, d := range devs {
+			if _, err := d.eng.RunSync(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	repo, err := a.st.CodelabStore().SaveCodelabRepo(modcodelab.CodelabRepo{
+		RemoteURL:   "https://example.test/org/chat-repo",
+		DisplayName: "org/chat-repo",
+		Commit:      "sha1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := a.st.CodelabStore().SaveCodelabChatSession(modcodelab.CodelabChatSession{
+		RepoID: repo.ID,
+		Commit: "sha1",
+		Title:  "研究调度器",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.st.CodelabStore().AddCodelabChatMessage(modcodelab.CodelabChatMessage{
+		SessionID: sess.ID,
+		RepoID:    repo.ID,
+		Role:      "user",
+		Content:   "调度入口在哪里？",
+		Scope:     &modcodelab.ChatScope{Mode: "repo"},
+		CreatedAt: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run(a, b)
+
+	// Offline concurrent messages in the same session on A and B: both survive as a clean union.
+	if _, err := a.st.CodelabStore().AddCodelabChatMessage(modcodelab.CodelabChatMessage{
+		SessionID: sess.ID,
+		RepoID:    repo.ID,
+		Role:      "assistant",
+		Content:   "在 `src/sched.ts:10`",
+		Citations: []modcodelab.ChatCitation{{Path: "src/sched.ts", StartLine: 10, Label: "src/sched.ts:10"}},
+		TraceSummary: []modcodelab.ExploreTrace{
+			{Action: "read_file", Target: "src/sched.ts:1-40", Summary: "查看调度器"},
+		},
+		CreatedAt: 200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.st.CodelabStore().AddCodelabChatMessage(modcodelab.CodelabChatMessage{
+		SessionID: sess.ID,
+		RepoID:    repo.ID,
+		Role:      "user",
+		Content:   "那重试策略呢？",
+		Scope:     &modcodelab.ChatScope{Mode: "file", File: "src/sched.ts"},
+		CreatedAt: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run(a, b, a)
+
+	for _, d := range []*testDevice{a, b} {
+		msgs, err := d.st.CodelabStore().ListCodelabChatMessages(sess.ID)
+		if err != nil || len(msgs) != 3 {
+			t.Fatalf("device messages = %+v, err = %v", msgs, err)
+		}
+		if len(msgs[1].Citations) != 1 || len(msgs[1].TraceSummary) != 1 {
+			t.Fatalf("citations/traces lost: %+v", msgs[1])
+		}
+	}
+
+	// Zero-byte second sync (no re-emit loop).
+	for _, d := range []*testDevice{a, b} {
+		rep, err := d.eng.RunSync(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := rep.Modules[store.SyncModCodelab]; s.Pushed != 0 || s.Pulled != 0 {
+			t.Fatalf("second sync moved data: %+v", s)
+		}
+	}
+
+	// Snapshot round trip.
+	ad := newCodelabAdapter(a.st)
+	snap, err := ad.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.st.CodelabStore().SyncDeleteCodelabRepo(repo.ID)
+	if _, err := ad.RestoreSnapshot(ctx, snap, syncer.ApplyOpts{LocalDeviceID: "mac-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _ := a.st.CodelabStore().ListCodelabChatMessages(sess.ID); len(msgs) != 3 {
+		t.Fatalf("snapshot restore lost chat messages: %+v", msgs)
+	}
+
+	// Deleting the session cascades tombstones to its messages on the other device.
+	if err := a.st.CodelabStore().DeleteCodelabChatSession(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	run(a, b, a)
+	if msgs, _ := b.st.CodelabStore().ListCodelabChatMessages(sess.ID); len(msgs) != 0 {
+		t.Fatalf("chat messages survived session delete: %+v", msgs)
+	}
+	if sessions, _ := b.st.CodelabStore().ListCodelabChatSessions(repo.ID); len(sessions) != 0 {
+		t.Fatalf("chat session survived delete: %+v", sessions)
+	}
+}

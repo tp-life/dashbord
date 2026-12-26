@@ -69,7 +69,11 @@ func (s *Store) AssetsStore() *modassets.Store {
 	return modassets.NewStore(s.mustWorkbenchStore("AssetsStore"))
 }
 func (s *Store) CodelabStore() *modcodelab.Store {
-	return modcodelab.NewStore(s.mustWorkbenchStore("CodelabStore"))
+	wb := s.mustWorkbenchStore("CodelabStore")
+	if v, err := wb.ModuleSchemaVersion("codelab"); err == nil && v < 3 {
+		_ = wb.MigrateModule("codelab", modcodelab.Migrations())
+	}
+	return modcodelab.NewStore(wb)
 }
 func (s *Store) DevtoolsStore() *moddevtools.Store {
 	return moddevtools.NewStore(s.mustWorkbenchStore("DevtoolsStore"))

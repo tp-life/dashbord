@@ -98,5 +98,41 @@ CREATE TABLE IF NOT EXISTS codelab_analysis (
 );
 `,
 		},
+		{
+			Version: 2,
+			UpSQL: `
+ALTER TABLE codelab_maps ADD COLUMN guide_json TEXT NOT NULL DEFAULT '';
+`,
+		},
+		{
+			Version: 3,
+			UpSQL: `
+CREATE TABLE IF NOT EXISTS codelab_chat_sessions (
+	id         TEXT PRIMARY KEY,
+	repo_id    TEXT NOT NULL,
+	commit_sha TEXT NOT NULL DEFAULT '',
+	subdir     TEXT NOT NULL DEFAULT '',
+	title      TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_codelab_chat_sessions_repo
+	ON codelab_chat_sessions(repo_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS codelab_chat_messages (
+	id                 TEXT PRIMARY KEY,
+	session_id         TEXT NOT NULL,
+	repo_id            TEXT NOT NULL,
+	role               TEXT NOT NULL,
+	content            TEXT NOT NULL,
+	scope_json         TEXT NOT NULL DEFAULT '',
+	citations_json     TEXT NOT NULL DEFAULT '[]',
+	trace_summary_json TEXT NOT NULL DEFAULT '[]',
+	created_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_codelab_chat_messages_session
+	ON codelab_chat_messages(session_id, created_at ASC);
+`,
+		},
 	}
 }
