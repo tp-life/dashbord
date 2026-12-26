@@ -17,7 +17,8 @@ const PROVIDER_META: Record<GitProvider, { label: string; placeholder: string; t
   github: {
     label: 'GitHub',
     placeholder: 'https://github.com',
-    tokenHint: '支持 Fine-grained 或 Classic PAT（需要 repo 权限；私有库克隆时通过临时 GIT_ASKPASS 注入，不写入 .git/config）。',
+    tokenHint:
+      '支持 Classic PAT（私有库需勾选 repo 权限）或 Fine-grained PAT（需在 Repository access 中授权目标仓库，并开启 Contents / Actions / Pull requests / Issues 权限；私有库克隆时通过临时 GIT_ASKPASS 注入，不写入 .git/config）。',
   },
   gitlab: {
     label: 'GitLab',
@@ -303,7 +304,7 @@ export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJum
           </div>
           <Field
             label="GitHub Personal Access Token"
-            hint="项目 CI / Release、GitHub 动态与扩展中心插件安装共用。Fine-grained PAT 可用于 Star（需 Starring 权限）和 CI（需 Actions / Contents 权限），但 GitHub 暂不支持用 Fine-grained PAT 访问通知（Notifications 需 Classic PAT 勾选 notifications 或使用 gh auth login）。"
+            hint="项目 CI / 协作（PR & Issue）/ Release、GitHub 动态与扩展中心插件安装共用。Fine-grained PAT 需在 Repository access 中包含目标仓库，并按需开启 Starring（Star）、Actions / Contents（CI）、Pull requests / Issues（协作）；GitHub 暂不支持用 Fine-grained PAT 访问通知（Notifications 需 Classic PAT 勾选 notifications 或使用 gh auth login）。"
           >
             <input
               type="password"

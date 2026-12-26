@@ -12,7 +12,7 @@ import {
   RefreshCw,
   XCircle,
 } from 'lucide-react'
-import { useShell } from './runtime'
+import { useSettingsChanged, useShell } from './runtime'
 import { Card, EmptyState, Notice, Pill, Segmented, Tag } from './runtime'
 import {
   collabApi,
@@ -69,12 +69,15 @@ export function CollabTab({
       }
     } catch (e: any) {
       setErr(e.message)
+      if (sub === 'prs') setPrs([])
+      else setIssues([])
     }
   }, [project.id, sub, stateFilter])
 
   useEffect(() => {
     void load()
   }, [load])
+  useSettingsChanged('git', () => void load())
 
   const dirty = isDirty(status || project.git)
   const hasLocal = !!project.local_dir
@@ -218,7 +221,20 @@ export function CollabTab({
         </div>
       </div>
 
-      {err && <Notice tone="error">{err}</Notice>}
+      {err && (
+        <Notice
+          tone="error"
+          action={
+            caps?.provider ? (
+              <button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => openPanelSettings('git')}>
+                <KeyRound className="h-3 w-3" /> 配置凭据
+              </button>
+            ) : undefined
+          }
+        >
+          {err}
+        </Notice>
+      )}
 
       {sub === 'prs' ? (
         <Card title={prLabel} flush>

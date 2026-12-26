@@ -89,10 +89,33 @@ func (m *Module) pollAllCI(ctx context.Context) {
 	}
 }
 
+func (m *Module) githubClientFor(ctx context.Context, rr ResolvedRemote) (*githubClient, error) {
+	if rr.AccountID == "" || rr.AccountID == BuiltinGitHubAccountID || strings.TrimSpace(rr.Token) == "" {
+		return m.gh, nil
+	}
+	hc, err := m.providerHTTPClient(ctx, rr.ViaProxy)
+	if err != nil {
+		return nil, err
+	}
+	c := newGitHubClient(&githubAuth{st: m.st, fixed: rr.Token})
+	c.base = m.githubAPIBase(rr)
+	c.http = hc
+	return c, nil
+}
+
 // refreshCI fetches the latest runs of p, updates the cache and announces runs that finished
 // since the previous fetch.
 func (m *Module) refreshCI(ctx context.Context, p *Project) ([]WorkflowRun, error) {
-	runs, _, err := m.gh.runs(ctx, p.GithubRepo, RunFilter{PerPage: ciCachedRuns})
+	rr := m.resolveProjectRemote(ctx, p)
+	repo := p.GithubRepo
+	if repo == "" && rr.Provider == GitProviderGitHub {
+		repo = rr.RepoPath
+	}
+	gh, err := m.githubClientFor(ctx, rr)
+	if err != nil {
+		return nil, err
+	}
+	runs, _, err := gh.runs(ctx, repo, RunFilter{PerPage: ciCachedRuns})
 	m.ci.mu.Lock()
 	prev := m.ci.by[p.ID]
 	if err != nil {
@@ -349,7 +372,17 @@ func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	wfs, err := m.gh.workflows(r.Context(), p.GithubRepo)
+	rr := m.resolveProjectRemote(r.Context(), p)
+	gh, err := m.githubClientFor(r.Context(), rr)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	repo := p.GithubRepo
+	if repo == "" && rr.Provider == GitProviderGitHub {
+		repo = rr.RepoPath
+	}
+	wfs, err := gh.workflows(r.Context(), repo)
 	if err != nil {
 		ghHTTPErr(w, err)
 		return
@@ -408,7 +441,11 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "total": len(runs), "provider": rr.Provider, "ci_unavailable": unavail, "ci_reason": reason})
 		return
 	}
-	if p.GithubRepo == "" {
+	ghRepo := p.GithubRepo
+	if ghRepo == "" && rr.Provider == GitProviderGitHub {
+		ghRepo = rr.RepoPath
+	}
+	if ghRepo == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("没有在 git 远端里找到支持的 CI 仓库"))
 		return
 	}
@@ -423,7 +460,11 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 		runs, err = m.refreshCI(r.Context(), p) // unfiltered first page also refreshes the watcher
 		total = -1
 	} else {
-		runs, total, err = m.gh.runs(r.Context(), p.GithubRepo, f)
+		var gh *githubClient
+		gh, err = m.githubClientFor(r.Context(), rr)
+		if err == nil {
+			runs, total, err = gh.runs(r.Context(), ghRepo, f)
+		}
 	}
 	if err != nil {
 		ghHTTPErr(w, err)
@@ -520,11 +561,20 @@ func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, jobs)
 		return
 	}
-	if p.GithubRepo == "" {
+	ghRepo := p.GithubRepo
+	if ghRepo == "" && rr.Provider == GitProviderGitHub {
+		ghRepo = rr.RepoPath
+	}
+	if ghRepo == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
 		return
 	}
-	jobs, err := m.gh.jobs(r.Context(), p.GithubRepo, rid)
+	gh, err := m.githubClientFor(r.Context(), rr)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	jobs, err := gh.jobs(r.Context(), ghRepo, rid)
 	if err != nil {
 		ghHTTPErr(w, err)
 		return
@@ -553,11 +603,20 @@ func (m *Module) handleJobLog(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"log": text, "truncated": truncated})
 		return
 	}
-	if p.GithubRepo == "" {
+	ghRepo := p.GithubRepo
+	if ghRepo == "" && rr.Provider == GitProviderGitHub {
+		ghRepo = rr.RepoPath
+	}
+	if ghRepo == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
 		return
 	}
-	text, truncated, err := m.gh.jobLog(r.Context(), p.GithubRepo, jid)
+	gh, err := m.githubClientFor(r.Context(), rr)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	text, truncated, err := gh.jobLog(r.Context(), ghRepo, jid)
 	if err != nil {
 		ghHTTPErr(w, err)
 		return
@@ -590,17 +649,26 @@ func (m *Module) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	if p.GithubRepo == "" {
+	ghRepo := p.GithubRepo
+	if ghRepo == "" && rr.Provider == GitProviderGitHub {
+		ghRepo = rr.RepoPath
+	}
+	if ghRepo == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
+		return
+	}
+	gh, err := m.githubClientFor(r.Context(), rr)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
 	switch act {
 	case "rerun":
-		err = m.gh.rerun(r.Context(), p.GithubRepo, rid, false)
+		err = gh.rerun(r.Context(), ghRepo, rid, false)
 	case "rerun-failed":
-		err = m.gh.rerun(r.Context(), p.GithubRepo, rid, true)
+		err = gh.rerun(r.Context(), ghRepo, rid, true)
 	case "cancel":
-		err = m.gh.cancel(r.Context(), p.GithubRepo, rid)
+		err = gh.cancel(r.Context(), ghRepo, rid)
 	default:
 		writeErr(w, http.StatusNotFound, errors.New("不支持的操作"))
 		return
@@ -646,7 +714,11 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	if p.GithubRepo == "" {
+	ghRepo := p.GithubRepo
+	if ghRepo == "" && rr.Provider == GitProviderGitHub {
+		ghRepo = rr.RepoPath
+	}
+	if ghRepo == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
 		return
 	}
@@ -654,7 +726,12 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("请选择 workflow"))
 		return
 	}
-	if err := m.gh.dispatch(r.Context(), p.GithubRepo, in.Workflow, in.Ref, in.Inputs); err != nil {
+	gh, err := m.githubClientFor(r.Context(), rr)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if err := gh.dispatch(r.Context(), ghRepo, in.Workflow, in.Ref, in.Inputs); err != nil {
 		ghHTTPErr(w, err)
 		return
 	}

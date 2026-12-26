@@ -122,7 +122,7 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
   const providerLabel = local?.provider_label || (provider === 'github' ? 'GitHub' : '')
   const isGitHub = !provider || provider === 'github'
   const remoteRepoPath = local?.repo_path || repo
-  const authed = isGitHub ? !!status?.source : !!local?.authed
+  const authed = isGitHub ? !!(local?.authed || status?.source) : !!local?.authed
   useEffect(() => {
     if (!isGitHub || !repo || !authed) return setRemote(null)
     ciApi.workflows(project.id).then(

@@ -29,6 +29,7 @@ type ResolvedRemote struct {
 	AccountName string
 	Username    string
 	Token       string
+	TokenSource string // gh | token | ""
 	ViaProxy    bool
 	Authed      bool
 }
@@ -93,9 +94,59 @@ func hostFromURL(raw string) string {
 }
 
 func cleanRepoPath(p string) string {
-	p = strings.Trim(strings.TrimSpace(p), "/")
-	p = strings.TrimSuffix(p, ".git")
+	p = strings.TrimSpace(p)
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	p = strings.Trim(p, "/")
+	if len(p) > 4 && strings.EqualFold(p[len(p)-4:], ".git") {
+		p = p[:len(p)-4]
+	}
 	return strings.Trim(p, "/")
+}
+
+func isGitHubHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "github.com", "www.github.com", "ssh.github.com", "api.github.com":
+		return true
+	}
+	return false
+}
+
+func normalizeGitHubRepoPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if r := githubRepoFromURL(raw); r != "" {
+		return r
+	}
+	return ownerRepo(cleanRepoPath(raw))
+}
+
+func (m *Module) matchGitHubAccount(repoPath string) *GitAccount {
+	accts, err := m.st.ListGitAccounts()
+	if err != nil || len(accts) == 0 {
+		return nil
+	}
+	owner, _, _ := strings.Cut(repoPath, "/")
+	var fallback *GitAccount
+	for i := range accts {
+		a := &accts[i]
+		if a.Provider != GitProviderGitHub || strings.TrimSpace(a.Token) == "" {
+			continue
+		}
+		if githubAPIBase(a.BaseURL) != githubAPI {
+			continue
+		}
+		if owner != "" && a.Username != "" && strings.EqualFold(a.Username, owner) {
+			return a
+		}
+		if fallback == nil {
+			fallback = a
+		}
+	}
+	return fallback
 }
 
 // resolveProjectRemote resolves which platform (GitHub / GitLab / Gitea) a project belongs to and its auth.
@@ -113,12 +164,24 @@ func (m *Module) resolveProjectRemote(ctx context.Context, p *Project) ResolvedR
 			rr.AccountID = acct.ID
 			rr.AccountName = acct.Name
 			rr.Username = acct.Username
-			rr.Token = acct.Token
+			rr.Token = strings.TrimSpace(acct.Token)
 			rr.ViaProxy = acct.ViaProxy
-			rr.Authed = strings.TrimSpace(acct.Token) != ""
+			rr.Authed = rr.Token != ""
+			if rr.Authed {
+				rr.TokenSource = tokenSourcePAT
+			}
 			rr.RepoPath = cleanPath
 			if rr.RepoPath == "" && p.GithubRepo != "" {
-				rr.RepoPath = cleanRepoPath(p.GithubRepo)
+				if acct.Provider == GitProviderGitHub {
+					rr.RepoPath = normalizeGitHubRepoPath(p.GithubRepo)
+				} else {
+					rr.RepoPath = cleanRepoPath(p.GithubRepo)
+				}
+			}
+			if acct.Provider == GitProviderGitHub {
+				if norm := normalizeGitHubRepoPath(rr.RepoPath); norm != "" {
+					rr.RepoPath = norm
+				}
 			}
 			if rr.BaseURL != "" && rr.RepoPath != "" {
 				rr.WebURL = rr.BaseURL + "/" + rr.RepoPath
@@ -127,8 +190,8 @@ func (m *Module) resolveProjectRemote(ctx context.Context, p *Project) ResolvedR
 		}
 	}
 
-	// 2. Match repo_remote host against configured Git accounts (GitLab / Gitea / custom GitHub).
-	if remoteHostLower != "" && remoteHostLower != "github.com" {
+	// 2. Match repo_remote host against configured Git accounts (GitLab / Gitea / GitHub Enterprise).
+	if remoteHostLower != "" && !isGitHubHost(remoteHostLower) {
 		if accts, err := m.st.ListGitAccounts(); err == nil {
 			for _, acct := range accts {
 				if hostFromURL(acct.BaseURL) == remoteHostLower {
@@ -137,9 +200,12 @@ func (m *Module) resolveProjectRemote(ctx context.Context, p *Project) ResolvedR
 					rr.AccountID = acct.ID
 					rr.AccountName = acct.Name
 					rr.Username = acct.Username
-					rr.Token = acct.Token
+					rr.Token = strings.TrimSpace(acct.Token)
 					rr.ViaProxy = acct.ViaProxy
-					rr.Authed = strings.TrimSpace(acct.Token) != ""
+					rr.Authed = rr.Token != ""
+					if rr.Authed {
+						rr.TokenSource = tokenSourcePAT
+					}
 					rr.RepoPath = cleanPath
 					if rr.BaseURL != "" && rr.RepoPath != "" {
 						rr.WebURL = rr.BaseURL + "/" + rr.RepoPath
@@ -150,9 +216,9 @@ func (m *Module) resolveProjectRemote(ctx context.Context, p *Project) ResolvedR
 		}
 	}
 
-	// 3. GitHub (via p.GithubRepo or github.com remote).
-	ghRepo := cleanRepoPath(p.GithubRepo)
-	if ghRepo == "" && remoteHostLower == "github.com" && cleanPath != "" {
+	// 3. GitHub (via p.GithubRepo or github.com / www.github.com / ssh.github.com remote).
+	ghRepo := normalizeGitHubRepoPath(p.GithubRepo)
+	if ghRepo == "" && isGitHubHost(remoteHostLower) && cleanPath != "" {
 		ghRepo = ownerRepo(cleanPath)
 	}
 	if ghRepo != "" {
@@ -162,13 +228,86 @@ func (m *Module) resolveProjectRemote(ctx context.Context, p *Project) ResolvedR
 		rr.WebURL = "https://github.com/" + ghRepo
 		rr.AccountID = BuiltinGitHubAccountID
 		rr.AccountName = "GitHub"
-		if tok, _, err := m.gh.auth.token(ctx); err == nil && tok != "" {
+		if tok, src, err := m.gh.auth.token(ctx); err == nil && tok != "" {
 			rr.Token = tok
+			rr.TokenSource = src
 			rr.Authed = true
+		} else if p.GitAccountID != BuiltinGitHubAccountID {
+			// Fall back to a configured github.com account in git_accounts when builtin credentials are not set.
+			if acct := m.matchGitHubAccount(ghRepo); acct != nil {
+				rr.BaseURL = strings.TrimRight(acct.BaseURL, "/")
+				rr.AccountID = acct.ID
+				rr.AccountName = acct.Name
+				rr.Username = acct.Username
+				rr.Token = strings.TrimSpace(acct.Token)
+				rr.TokenSource = tokenSourcePAT
+				rr.ViaProxy = acct.ViaProxy
+				rr.Authed = rr.Token != ""
+			}
 		}
 		return rr
 	}
 	return rr
+}
+
+func hasGitHubScope(rawScopes, want string) bool {
+	for _, s := range strings.Split(rawScopes, ",") {
+		if strings.EqualFold(strings.TrimSpace(s), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatPlatformAPIError(rr ResolvedRemote, status int, hdr http.Header, msg string) error {
+	if rr.Provider != GitProviderGitHub {
+		return fmt.Errorf("%s API 错误 (%d): %s", providerLabel(rr.Provider), status, msg)
+	}
+	switch status {
+	case http.StatusUnauthorized:
+		srcLabel := ""
+		switch rr.TokenSource {
+		case tokenSourceGH:
+			srcLabel = "（当前使用 gh CLI，请执行 gh auth login 或在设置中填写 Token）"
+		case tokenSourcePAT:
+			srcLabel = "（当前使用 Personal Access Token）"
+		}
+		if msg != "" && !strings.EqualFold(msg, "Bad credentials") {
+			return fmt.Errorf("GitHub 凭据无效或已过期%s：%s", srcLabel, msg)
+		}
+		return errors.New("GitHub 凭据无效或已过期" + srcLabel)
+	case http.StatusForbidden:
+		if strings.Contains(strings.ToLower(msg), "rate limit") {
+			return errors.New("GitHub API 调用次数已达上限，请稍后再试")
+		}
+		if strings.HasPrefix(rr.Token, "github_pat_") || strings.Contains(strings.ToLower(msg), "resource not accessible") {
+			return fmt.Errorf("GitHub 权限不足（403）：当前 Fine-grained Token 缺少访问 %s 所需权限（需开启 Pull requests / Issues 权限，或改用勾选 repo 的 Classic Token）：%s", rr.RepoPath, msg)
+		}
+		return fmt.Errorf("GitHub 权限不足（403）：%s", msg)
+	case http.StatusNotFound:
+		repo := rr.RepoPath
+		if repo == "" {
+			repo = "(未知仓库)"
+		}
+		if !rr.Authed || strings.TrimSpace(rr.Token) == "" {
+			return fmt.Errorf("找不到 GitHub 仓库 %s 或无权访问（404）：当前未配置有效 GitHub 凭据，私有仓库请在「Git 平台账号」中配置 Token", repo)
+		}
+		if strings.HasPrefix(rr.Token, "github_pat_") {
+			return fmt.Errorf("找不到 GitHub 仓库 %s 或当前 Fine-grained Token 无权访问（404）：请确认该仓库已在 Token 的 Repository access 授权范围内，并勾选 Pull requests 与 Issues 权限", repo)
+		}
+		if vals, ok := hdr["X-Oauth-Scopes"]; ok {
+			rawScopes := strings.TrimSpace(strings.Join(vals, ","))
+			if !hasGitHubScope(rawScopes, "repo") {
+				scopeDesc := rawScopes
+				if scopeDesc == "" {
+					scopeDesc = "无"
+				}
+				return fmt.Errorf("找不到 GitHub 仓库 %s 或当前 Token 权限不足（404）：私有仓库需要 Classic Token 勾选 repo 权限（当前 scopes：%s）", repo, scopeDesc)
+			}
+		}
+		return fmt.Errorf("找不到 GitHub 仓库 %s 或当前凭据无权访问（404）：请确认仓库地址正确、Token 所属账号有访问权限（组织仓库需完成 SSO 授权）", repo)
+	}
+	return fmt.Errorf("GitHub API 错误 (%d): %s", status, msg)
 }
 
 func (m *Module) platformAPIRequest(ctx context.Context, rr ResolvedRemote, method, fullURL string, body any) ([]byte, int, error) {
@@ -176,74 +315,96 @@ func (m *Module) platformAPIRequest(ctx context.Context, rr ResolvedRemote, meth
 	if err != nil {
 		return nil, 0, err
 	}
-	var reader io.Reader
+	var rawBody []byte
 	if body != nil {
-		b, merr := json.Marshal(body)
-		if merr != nil {
-			return nil, 0, merr
-		}
-		reader = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
-	if err != nil {
-		return nil, 0, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("User-Agent", "dashbord")
-	switch rr.Provider {
-	case GitProviderGitHub:
-		req.Header.Set("Accept", "application/vnd.github+json")
-		if rr.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+rr.Token)
-		}
-	case GitProviderGitLab:
-		req.Header.Set("Accept", "application/json")
-		if rr.Token != "" {
-			req.Header.Set("PRIVATE-TOKEN", rr.Token)
-		}
-	case GitProviderGitea:
-		req.Header.Set("Accept", "application/json")
-		if rr.Token != "" {
-			req.Header.Set("Authorization", "token "+rr.Token)
+		rawBody, err = json.Marshal(body)
+		if err != nil {
+			return nil, 0, err
 		}
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode >= 400 {
-		msg := strings.TrimSpace(string(data))
-		var eobj struct {
-			Message string `json:"message"`
-			Error   string `json:"error"`
+	tok := rr.Token
+	src := rr.TokenSource
+	for attempt := 0; attempt < 2; attempt++ {
+		var reader io.Reader
+		if rawBody != nil {
+			reader = bytes.NewReader(rawBody)
 		}
-		if json.Unmarshal(data, &eobj) == nil {
-			if eobj.Message != "" {
-				msg = eobj.Message
-			} else if eobj.Error != "" {
-				msg = eobj.Error
+		req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
+		if err != nil {
+			return nil, 0, err
+		}
+		if rawBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("User-Agent", "dashbord")
+		switch rr.Provider {
+		case GitProviderGitHub:
+			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("X-GitHub-Api-Version", githubAPIVer)
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+		case GitProviderGitLab:
+			req.Header.Set("Accept", "application/json")
+			if tok != "" {
+				req.Header.Set("PRIVATE-TOKEN", tok)
+			}
+		case GitProviderGitea:
+			req.Header.Set("Accept", "application/json")
+			if tok != "" {
+				req.Header.Set("Authorization", "token "+tok)
 			}
 		}
-		if len(msg) > 260 {
-			msg = msg[:260] + "…"
+		resp, err := hc.Do(req)
+		if err != nil {
+			return nil, 0, err
 		}
-		return data, resp.StatusCode, fmt.Errorf("%s API 错误 (%d): %s", providerLabel(rr.Provider), resp.StatusCode, msg)
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		hdr := resp.Header.Clone()
+		status := resp.StatusCode
+		_ = resp.Body.Close()
+
+		if status >= 400 {
+			if attempt == 0 && rr.Provider == GitProviderGitHub && rr.AccountID == BuiltinGitHubAccountID && src == tokenSourceGH && m.gh != nil && m.gh.auth != nil {
+				if status == http.StatusUnauthorized {
+					m.gh.auth.markGHUnauthorized(tok)
+				}
+				if status == http.StatusUnauthorized || status == http.StatusNotFound {
+					if pat, ok := m.gh.auth.fallbackPAT(tok); ok {
+						tok, src = pat, tokenSourcePAT
+						rr.Token, rr.TokenSource, rr.Authed = tok, src, true
+						continue
+					}
+				}
+			}
+			msg := strings.TrimSpace(string(data))
+			var eobj struct {
+				Message string `json:"message"`
+				Error   string `json:"error"`
+			}
+			if json.Unmarshal(data, &eobj) == nil {
+				if eobj.Message != "" {
+					msg = eobj.Message
+				} else if eobj.Error != "" {
+					msg = eobj.Error
+				}
+			}
+			if len(msg) > 260 {
+				msg = msg[:260] + "…"
+			}
+			return data, status, formatPlatformAPIError(rr, status, hdr, msg)
+		}
+		return data, status, nil
 	}
-	return data, resp.StatusCode, nil
+	return nil, 0, errNoGitHubAuth
 }
 
 func (m *Module) githubAPIBase(rr ResolvedRemote) string {
-	if rr.AccountID == BuiltinGitHubAccountID && m.gh != nil && m.gh.base != "" {
+	base := githubAPIBase(rr.BaseURL)
+	if base == githubAPI && m.gh != nil && m.gh.base != "" {
 		return strings.TrimRight(m.gh.base, "/")
 	}
-	if rr.BaseURL == "" || strings.EqualFold(rr.BaseURL, "https://github.com") {
-		return "https://api.github.com"
-	}
-	return strings.TrimRight(rr.BaseURL, "/") + "/api/v3"
+	return base
 }
 
 // ---------------------------------------------------------------- unified Release
@@ -260,7 +421,11 @@ func (m *Module) createPlatformRelease(ctx context.Context, rr ResolvedRemote, t
 		if rr.AccountID == BuiltinGitHubAccountID && m.gh != nil {
 			return m.gh.createRelease(ctx, rr.RepoPath, tag, notes, draft, prerelease)
 		}
-		u := fmt.Sprintf("%s/repos/%s/releases", m.githubAPIBase(rr), rr.RepoPath)
+		rp, err := ghRepoPath(rr.RepoPath)
+		if err != nil {
+			return "", err
+		}
+		u := fmt.Sprintf("%s%s/releases", m.githubAPIBase(rr), rp)
 		data, _, err := m.platformAPIRequest(ctx, rr, http.MethodPost, u, map[string]any{
 			"tag_name": tag, "name": tag, "body": notes, "draft": draft, "prerelease": prerelease,
 		})
@@ -347,7 +512,11 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 	}
 	switch rr.Provider {
 	case GitProviderGitHub:
-		u := fmt.Sprintf("%s/repos/%s/pulls?state=%s&per_page=30", m.githubAPIBase(rr), rr.RepoPath, url.QueryEscape(state))
+		rp, err := ghRepoPath(rr.RepoPath)
+		if err != nil {
+			return nil, err
+		}
+		u := fmt.Sprintf("%s%s/pulls?state=%s&per_page=30", m.githubAPIBase(rr), rp, url.QueryEscape(state))
 		data, _, err := m.platformAPIRequest(ctx, rr, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -465,8 +634,12 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 func (m *Module) closePlatformPR(ctx context.Context, rr ResolvedRemote, num int) error {
 	switch rr.Provider {
 	case GitProviderGitHub:
-		u := fmt.Sprintf("%s/repos/%s/pulls/%d", m.githubAPIBase(rr), rr.RepoPath, num)
-		_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
+		rp, err := ghRepoPath(rr.RepoPath)
+		if err != nil {
+			return err
+		}
+		u := fmt.Sprintf("%s%s/pulls/%d", m.githubAPIBase(rr), rp, num)
+		_, _, err = m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
 		return err
 	case GitProviderGitLab:
 		u := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d", rr.BaseURL, url.PathEscape(rr.RepoPath), num)
@@ -486,7 +659,11 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 	}
 	switch rr.Provider {
 	case GitProviderGitHub:
-		u := fmt.Sprintf("%s/repos/%s/issues?state=%s&per_page=30", m.githubAPIBase(rr), rr.RepoPath, url.QueryEscape(state))
+		rp, err := ghRepoPath(rr.RepoPath)
+		if err != nil {
+			return nil, err
+		}
+		u := fmt.Sprintf("%s%s/issues?state=%s&per_page=30", m.githubAPIBase(rr), rp, url.QueryEscape(state))
 		data, _, err := m.platformAPIRequest(ctx, rr, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -604,8 +781,12 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 func (m *Module) closePlatformIssue(ctx context.Context, rr ResolvedRemote, num int) error {
 	switch rr.Provider {
 	case GitProviderGitHub:
-		u := fmt.Sprintf("%s/repos/%s/issues/%d", m.githubAPIBase(rr), rr.RepoPath, num)
-		_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
+		rp, err := ghRepoPath(rr.RepoPath)
+		if err != nil {
+			return err
+		}
+		u := fmt.Sprintf("%s%s/issues/%d", m.githubAPIBase(rr), rp, num)
+		_, _, err = m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
 		return err
 	case GitProviderGitLab:
 		u := fmt.Sprintf("%s/api/v4/projects/%s/issues/%d", rr.BaseURL, url.PathEscape(rr.RepoPath), num)
@@ -859,6 +1040,9 @@ func (m *Module) handleCollabPRs(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	if dir := expandHome(p.LocalDir); dir != "" {
+		m.syncRemote(r.Context(), p, dir)
+	}
 	rr := m.resolveProjectRemote(r.Context(), p)
 	if rr.Provider == "" || rr.RepoPath == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("该项目未关联 GitHub / GitLab / Gitea 远程仓库"))
@@ -969,6 +1153,9 @@ func (m *Module) handleCollabIssues(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		storeErr(w, err)
 		return
+	}
+	if dir := expandHome(p.LocalDir); dir != "" {
+		m.syncRemote(r.Context(), p, dir)
 	}
 	rr := m.resolveProjectRemote(r.Context(), p)
 	if rr.Provider == "" || rr.RepoPath == "" {
