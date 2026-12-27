@@ -19,10 +19,8 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 
-	deploycontract "dashbord/modules/deploy/contract"
 	"dashbord/modules/hostkit/cmdkit"
 	frpkit "dashbord/modules/hostkit/frp"
-	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 	localcontract "dashbord/modules/localsvc/contract"
@@ -200,21 +198,6 @@ func (m *Module) cachedServerProxies(serverID string) []ServerProxy {
 
 // ID implements module.Module.
 func (m *Module) ID() string { return "frp" }
-
-// Manifest implements module.Describer: routes + summary, UI is part of the 组网 module.
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "frp 内网穿透", Kind: module.KindSystem, Enabled: true, State: "ok",
-		Consumes: []module.ConsumedCapability{
-			{ID: hostcaps.EnsureCaddyV1, Optional: true},
-			{ID: hostcaps.UpsertWildcardDNSV1, Optional: true},
-			{ID: localcontract.RefStatusV1.ID, Optional: true},
-			{ID: localcontract.ControlRefV1.ID, Optional: true},
-			{ID: localcontract.RegisterV1.ID, Optional: true},
-			{ID: localcontract.UnregisterV1.ID, Optional: true},
-			{ID: deploycontract.HostLookupV1.ID, Optional: true},
-		},
-		Subscribes: []string{deploycontract.EventHostDeleted}}
-}
 
 // Close implements module.Module.
 func (m *Module) Close() error { return nil }

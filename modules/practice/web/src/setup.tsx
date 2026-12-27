@@ -4,6 +4,7 @@ import { lazyComponent } from '@workbench/ui'
 import type { NotesPagePayload, NotesSlashRunMeta } from '@workbench-modules/notes/contract'
 import type { HotItemPayload } from '@workbench-modules/hot/contract'
 import type { PracticeFrontendCapabilities as Caps } from './contract'
+import { practiceManifest } from './manifest'
 
 // Loaded when cards are first generated, not with the entry chunk.
 const GenerateCardsModal = lazyComponent(() => import('./GenerateCardsModal').then((m) => m.GenerateCardsModal))
@@ -30,7 +31,7 @@ export function setupPractice(ctx: WorkbenchModuleContext): CleanupFn {
     })
   type Gen = Caps['practice.generate_cards.v1']
   const cleanups: CleanupFn[] = [
-    ctx.slots.declareSlot({ id: 'practice.codelab.views', kind: 'panel', title: '源码视图', description: '学习 › 源码中由源码阅读模块提供的仓库、推荐与阅读视图' }),
+    ...(practiceManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
     ctx.capabilities.provide<Gen['req'], Gen['res']>('practice.generate_cards.v1', (req) =>
       new Promise((resolve) => {
         ctx.ui.openModal({

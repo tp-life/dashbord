@@ -8,93 +8,32 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/schedule/contract"
 )
 
-func scheduleCapabilitySpecs() []module.CapabilitySpec {
-	return []module.CapabilitySpec{
-		{
-			ID:              "schedule.occurrences.v1",
-			Title:           "查询时间区间日程展开项",
-			Description:     "展开指定起止时间内的日程、重复事件与待办（支持笔记日历视图与跨模块联动）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取指定时间区间的日程安排",
-		},
-		{
-			ID:              "schedule.next_occurrence.v1",
-			Title:           "查询单个日程的最近一次发生时间",
-			Description:     "按事件 ID 查询当前或下一次发生的日程摘要（用于笔记内嵌日程卡片渲染）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "按 ID 读取单条日程时间摘要",
-		},
-		{
-			ID:              "schedule.upcoming.v1",
-			Title:           "获取未来 N 天近期日程摘要",
-			Description:     "返回未来 1–30 天内未完成的近期日程列表（默认 7 天）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取近期日程安排摘要",
-		},
-		{
-			ID:              "schedule.create_event.v1",
-			Title:           "创建日程事件",
-			Description:     "新增单次或重复日程事件，自动执行过去日期防误写校验并通知日历与到点提醒刷新",
-			Effect:          "write",
-			Visibility:      "public",
-			PermissionLabel: "新建日历日程事件",
-		},
-		{
-			ID:              "schedule.list_todos.v1",
-			Title:           "查询 GTD 待办列表与智能视图统计",
-			Description:     "按智能视图（inbox / today / upcoming / overdue / all）、清单、项目、标签或关键词查询待办与统计计数",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取 GTD 待办列表与智能视图计数",
-		},
-		{
-			ID:              "schedule.create_todo.v1",
-			Title:           "创建 GTD 待办事项",
-			Description:     "写入待办事项（支持截止日期、优先级、清单、项目关联、重复周期与提醒），自动触发待办与日历刷新",
-			Effect:          "write",
-			Visibility:      "public",
-			PermissionLabel: "新建 GTD 待办事项",
-		},
-		{
-			ID:              "schedule.toggle_todo.v1",
-			Title:           "切换待办完成状态",
-			Description:     "完成或重新打开指定待办事项，自动处理重复待办下一周期的推进与回收",
-			Effect:          "write",
-			Visibility:      "public",
-			PermissionLabel: "勾选完成或重新打开待办事项",
-		},
-	}
-}
-
-// RegisterCapabilities publishes all 7 `schedule.*.v1` capabilities and declares optional upstream consumers on Broker.
+// RegisterCapabilities publishes all 7 `schedule.*.v1` capabilities (declared in manifest.go)
+// and declares optional upstream consumers on Broker.
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
-	specs := scheduleCapabilitySpecs()
-	for _, consumed := range m.Manifest().Consumes {
+	man := m.Manifest()
+	for _, consumed := range man.Consumes {
 		b.DeclareConsumer(m.ID(), consumed.ID)
 	}
 	for _, ep := range calendarPointSpecs() {
 		_ = b.RegisterExtensionPoint(m.ID(), ep)
 	}
 
-	_ = contract.OccurrencesV1.Provide(b, contract.ModuleID, specs[0], func(_ context.Context, _ broker.Caller, req contract.OccurrencesReq) ([]contract.Occurrence, error) {
+	_ = contract.OccurrencesV1.Provide(b, contract.ModuleID, man.MustCapability(contract.OccurrencesV1.ID), func(_ context.Context, _ broker.Caller, req contract.OccurrencesReq) ([]contract.Occurrence, error) {
 		if req.From.IsZero() || req.To.IsZero() || !req.To.After(req.From) {
 			return nil, errors.New("from/to 需为合法 RFC3339 时间且 to > from")
 		}
 		return m.exportScheduleItems(req.From, req.To)
 	})
 
-	_ = contract.NextOccurrenceV1.Provide(b, contract.ModuleID, specs[1], func(_ context.Context, _ broker.Caller, req contract.NextOccurrenceReq) (contract.NextOccurrence, error) {
+	_ = contract.NextOccurrenceV1.Provide(b, contract.ModuleID, man.MustCapability(contract.NextOccurrenceV1.ID), func(_ context.Context, _ broker.Caller, req contract.NextOccurrenceReq) (contract.NextOccurrence, error) {
 		id := strings.TrimSpace(req.ID)
 		if id == "" {
 			return contract.NextOccurrence{}, nil
@@ -108,7 +47,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"schedule",
-		specs[2],
+		man.MustCapability("schedule.upcoming.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				Days int `json:"days"`
@@ -134,7 +73,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"schedule",
-		specs[3],
+		man.MustCapability("schedule.create_event.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var in ScheduleEvent
 			if err := json.Unmarshal(raw, &in); err != nil {
@@ -154,7 +93,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"schedule",
-		specs[4],
+		man.MustCapability("schedule.list_todos.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				View          string `json:"view,omitempty"`
@@ -207,7 +146,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		},
 	)
 
-	_ = contract.CreateTodoV1.Provide(b, contract.ModuleID, specs[5], func(_ context.Context, _ broker.Caller, req contract.CreateTodoReq) (contract.Todo, error) {
+	_ = contract.CreateTodoV1.Provide(b, contract.ModuleID, man.MustCapability(contract.CreateTodoV1.ID), func(_ context.Context, _ broker.Caller, req contract.CreateTodoReq) (contract.Todo, error) {
 		t, err := m.st.CreateScheduleTodo(todoFromCreateReq(req))
 		if err != nil {
 			return contract.Todo{}, err
@@ -218,7 +157,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"schedule",
-		specs[6],
+		man.MustCapability("schedule.toggle_todo.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				ID   string `json:"id"`

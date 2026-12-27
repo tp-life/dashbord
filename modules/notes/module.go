@@ -24,16 +24,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-
-	assetscontract "dashbord/modules/assets/contract"
-	collectcontract "dashbord/modules/collect/contract"
-	deploycontract "dashbord/modules/deploy/contract"
-	"dashbord/modules/hostkit/hostcaps"
-	marketcontract "dashbord/modules/market/contract"
-	"dashbord/modules/notes/contract"
-	rsscontract "dashbord/modules/rss/contract"
-	schedulecontract "dashbord/modules/schedule/contract"
-	warningscontract "dashbord/modules/warnings/contract"
 )
 
 const publishTimeout = 45 * time.Second
@@ -107,46 +97,6 @@ func (m *Module) ID() string { return "notes" }
 func (m *Module) Close() error {
 	m.Stop()
 	return nil
-}
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ManifestVersion: 2,
-		ID:              m.ID(),
-		Title:           "笔记",
-		Description:     "树状 Markdown 知识库、双链图谱、Excalidraw/Mermaid 图表、每日闪记、端到端密码锁与历史修订",
-		Version:         "1.0.0",
-		Kind:            module.KindBuiltin,
-		Icon:            "FileText",
-		Group:           "knowledge",
-		Enabled:         true,
-		State:           "ok",
-		MobileReady:     true,
-		Page: &module.PageSpec{
-			Title: "笔记",
-			Icon:  "FileText",
-			Sub:   "知识库与每日闪记",
-			Group: "knowledge",
-		},
-		HomeBlocks: m.HomeBlocks(),
-		Consumes: []module.ConsumedCapability{
-			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
-			{ID: schedulecontract.OccurrencesV1.ID, Optional: true},
-			{ID: schedulecontract.NextOccurrenceV1.ID, Optional: true},
-			{ID: marketcontract.NoteSnapshotV1.ID, Optional: true},
-			{ID: warningscontract.GetSummaryV1.ID, Optional: true},
-			{ID: collectcontract.GetCardV1.ID, Optional: true},
-			{ID: assetscontract.UploadSourceV1.ID, Optional: true},
-			{ID: assetscontract.ResolveUploadV1.ID, Optional: true},
-			{ID: assetscontract.RegisterUploadV1.ID, Optional: true},
-			{ID: deploycontract.HostLookupV1.ID, Optional: true},
-			{ID: hostcaps.HostDialV1, Optional: true},
-		},
-		Emits: []module.EventSpec{
-			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "彻底删除、回收站清理或远端墓碑删除笔记后逐条发出（payload: note_id, from_sync）"},
-			{Type: contract.EventRefsChanged, Title: "笔记内嵌引用变化", Description: "未加锁笔记正文写入（本机或同步）后发出，供收藏 / 预警重建本机内嵌索引（payload: note_id, refs, from_sync）"},
-		},
-	}
 }
 
 func (m *Module) Mount(r chi.Router) {

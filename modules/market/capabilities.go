@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/market/contract"
 )
@@ -18,27 +17,16 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	m.contributeCalendar(b)
+	man := m.Manifest()
 
-	_ = contract.NoteSnapshotV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:           "获取标的实时报价与趋势快照",
-		Description:     "按市场代码与周期返回最新价格、涨跌幅与分时/K 线序列（供笔记嵌入卡片与分析扩展使用）",
-		Effect:          "read",
-		Visibility:      "public",
-		PermissionLabel: "查询股票与加密资产实时行情快照",
-	}, func(ctx context.Context, _ broker.Caller, req contract.SnapshotReq) (contract.Snapshot, error) {
-		return m.exportNoteSnapshot(ctx, strings.TrimSpace(req.Ref), strings.TrimSpace(req.Period))
-	})
+	_ = contract.NoteSnapshotV1.Provide(b, contract.ModuleID, man.MustCapability(contract.NoteSnapshotV1.ID),
+		func(ctx context.Context, _ broker.Caller, req contract.SnapshotReq) (contract.Snapshot, error) {
+			return m.exportNoteSnapshot(ctx, strings.TrimSpace(req.Ref), strings.TrimSpace(req.Period))
+		})
 
 	_ = b.Provide(
 		"market",
-		module.CapabilitySpec{
-			ID:              "market.watchlist.v1",
-			Title:           "读取自选标的观察列表",
-			Description:     "按市场板块（cn / hk / us / crypto 或全部）返回用户自选标的代码与排序列表",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取自选股票与加密资产列表",
-		},
+		man.MustCapability("market.watchlist.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				Board string `json:"board,omitempty"`

@@ -31,8 +31,6 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 
-	notescontract "dashbord/modules/notes/contract"
-	projectscontract "dashbord/modules/projects/contract"
 	"dashbord/modules/schedule/contract"
 )
 
@@ -129,58 +127,6 @@ func (*Module) HomeBlocks() []module.HomeBlockSpec {
 	return []module.HomeBlockSpec{
 		{ID: "today-focus", Title: "今日专注", Description: "聚焦今天最重要的 3~5 件事与即时行动推荐", FeatureID: "schedule", Priority: 40, DefaultSpan: 6},
 		{ID: "schedule", Title: "日程", Description: "今日日程、待办计数与近期安排摘要", FeatureID: "schedule", Priority: 60, DefaultSpan: 6},
-	}
-}
-
-// Manifest implements module.Describer with full Manifest v2 metadata, capabilities, slots, and soft upstream dependencies.
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ManifestVersion:  2,
-		ID:               m.ID(),
-		Title:            "日程",
-		Description:      "日历日程、重复规则与法定节假日调休、GTD 待办清单、远短期目标及今日聚焦规划",
-		Version:          "1.0.0",
-		Kind:             module.KindBuiltin,
-		Icon:             "calendar",
-		Group:            "productivity",
-		Enabled:          true,
-		State:            "ok",
-		MobileReady:      true,
-		ActivationEvents: []string{"onStartup"},
-		Emits:            []module.EventSpec{{Type: contract.EventReminder, Title: "日程提醒到期"}},
-		Subscribes:       []string{notescontract.EventPurged, projectscontract.EventDeleted},
-		Page: &module.PageSpec{
-			Title: "日程",
-			Icon:  "calendar",
-			Sub:   "今日 · 日历 · 待办 · 目标",
-			Group: "效率",
-		},
-		HomeBlocks:      m.HomeBlocks(),
-		Capabilities:    scheduleCapabilitySpecs(),
-		ExtensionPoints: calendarPointSpecs(),
-		Slots: []module.SlotSpec{
-			{ID: "schedule.toolbar.actions", Title: "日程工具栏扩展动作", Kind: "action", Description: "在日程与待办顶部工具栏注入快捷动作"},
-			{ID: "schedule.todo.item.actions", Title: "待办条目扩展菜单", Kind: "action", Description: "对单条 GTD 待办执行自定义操作"},
-		},
-		Consumes: []module.ConsumedCapability{
-			{ID: "projects.list.v1", Optional: true},
-			{ID: "projects.get.v1", Optional: true},
-			{ID: "projects.list_tasks.v1", Optional: true},
-			{ID: "projects.get_task.v1", Optional: true},
-			{ID: "projects.create_task.v1", Optional: true},
-			{ID: "projects.update_task.v1", Optional: true},
-			{ID: "notes.search.v1", Optional: true},
-			{ID: "notes.list.v1", Optional: true},
-			{ID: "notes.get_markdown.v1", Optional: true},
-			{ID: "notes.decrypt_lock.v1", Optional: true},
-			{ID: "notes.create.v1", Optional: true},
-			{ID: "ai.chat.v1", Optional: true},
-			{ID: "practice.due_summary.v1", Optional: true},
-			{ID: "practice.resolve_problems.v1", Optional: true},
-			{ID: "codelab.repos.v1", Optional: true},
-			{ID: "collect.search.v1", Optional: true},
-			{ID: "rss.list_articles.v1", Optional: true},
-		},
 	}
 }
 

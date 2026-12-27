@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/codelab/contract"
 	projectscontract "dashbord/modules/projects/contract"
@@ -14,13 +13,8 @@ import (
 
 // provideContracts publishes codelab.activity.v1 (completed route steps for practice's streak).
 func (m *Module) provideContracts(b *broker.Broker) {
-	_ = contract.ActivityV1.Provide(b, m.ID(), module.CapabilitySpec{
-		Title:           "源码导读步骤完成时间",
-		Description:     "返回已完成导读步骤的时间戳，供学习模块把读源码的日子计入打卡与热力图",
-		Effect:          "read",
-		Visibility:      "public",
-		PermissionLabel: "读取源码导读步骤的完成时间",
-	}, func(_ context.Context, _ broker.Caller, _ contract.ActivityReq) (contract.Activity, error) {
+	_ = contract.ActivityV1.Provide(b, m.ID(), m.Manifest().MustCapability(contract.ActivityV1.ID),
+		func(_ context.Context, _ broker.Caller, _ contract.ActivityReq) (contract.Activity, error) {
 		steps, err := m.Store.ListCodelabProgress("")
 		if err != nil {
 			return contract.Activity{}, err

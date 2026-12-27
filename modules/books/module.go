@@ -38,7 +38,6 @@ import (
 
 	collectcontract "dashbord/modules/collect/contract"
 	notescontract "dashbord/modules/notes/contract"
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // Module implements module.Module and module.Lifecycle.
@@ -103,18 +102,6 @@ func (m *Module) ID() string { return "books" }
 
 // FeatureID implements module.FeatureBinder: 书架 lives in 阅读 and follows the rss switch.
 func (m *Module) FeatureID() string { return "rss" }
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "书架", Description: "本地 EPUB/PDF 电子书阅读、多端进度与划线笔记", Kind: module.KindBuiltin, Enabled: true, State: "ok",
-		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true},
-			{ID: collectcontract.GetItemV1.ID, Optional: true},
-			{ID: collectcontract.LocalFileV1.ID, Optional: true},
-			{ID: rsscontract.GetChatV1.ID, Optional: true},
-			{ID: rsscontract.SaveChatV1.ID, Optional: true},
-			{ID: rsscontract.HTTPClientV1, Optional: true},
-		}}
-}
 
 func (m *Module) Close() error {
 	m.Stop()

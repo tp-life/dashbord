@@ -23,10 +23,6 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	bookscontract "dashbord/modules/books/contract"
-	collectcontract "dashbord/modules/collect/contract"
-	notescontract "dashbord/modules/notes/contract"
 )
 
 const (
@@ -93,19 +89,6 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 func (m *Module) SyncAdapter() syncer.Adapter { return NewRSSAdapter(m.st) }
 
 func (m *Module) ID() string { return "rss" }
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ID: m.ID(), Title: "阅读", Description: "RSS 订阅与乔木精选", Kind: module.KindBuiltin, Enabled: true, State: "ok",
-		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true},
-			{ID: collectcontract.GetItemV1.ID, Optional: true},
-			{ID: collectcontract.LocalFileV1.ID, Optional: true},
-			{ID: collectcontract.RSSSourcesV1.ID, Optional: true},
-			{ID: bookscontract.HighlightsV1.ID, Optional: true},
-		},
-	}
-}
 
 // settings returns the reader settings (cached briefly; refreshed on save).
 func (m *Module) settings() RSSSettings {

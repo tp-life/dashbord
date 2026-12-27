@@ -6,26 +6,20 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes devtools' API collection and request catalog capability
-// (`devtools.collections.v1`) while strictly stripping encrypted authentication secrets.
+// (`devtools.collections.v1`, declared in manifest.go) while strictly stripping encrypted
+// authentication secrets.
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	man := m.Manifest()
 
 	_ = b.Provide(
 		"devtools",
-		module.CapabilitySpec{
-			ID:              "devtools.collections.v1",
-			Title:           "查询接口调试集合与请求定义目录",
-			Description:     "读取已保存的 HTTP/SSE/WebSocket 调试集合与请求元数据（严格脱敏剔除 Auth Secret 与密文环境变量）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取接口调试集合与请求结构（不含密钥）",
-		},
+		man.MustCapability("devtools.collections.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				CollectionID    string `json:"collection_id,omitempty"`

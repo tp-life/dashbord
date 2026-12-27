@@ -57,23 +57,14 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 
-	b.RegisterSlot("collect", module.SlotSpec{
-		ID:          "collect.item.actions",
-		Title:       "收藏条目详情动作槽",
-		Kind:        "action",
-		Description: "在收藏详情与批量菜单中注入跨模块或自定义插件动作",
-	})
+	man := m.Manifest()
+	for _, sl := range collectSlots {
+		b.RegisterSlot("collect", sl)
+	}
 
 	_ = b.Provide(
 		"collect",
-		module.CapabilitySpec{
-			ID:              "collect.quick_save.v1",
-			Title:           "完整写入收藏与网页快照",
-			Description:     "支持链接/摘录/订阅文章幂等收藏、网页正文快照提取与图片本地化、格式化摘抄转 Markdown 及元数据补全",
-			Effect:          "write",
-			Visibility:      "public",
-			PermissionLabel: "向收藏夹保存链接、摘抄或网页快照",
-		},
+		man.MustCapability("collect.quick_save.v1"),
 		func(ctx context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var req CollectQuickSaveRequest
 			if err := json.Unmarshal(raw, &req); err != nil {
@@ -85,14 +76,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"collect",
-		module.CapabilitySpec{
-			ID:              "collect.lookup_sources.v1",
-			Title:           "查询收藏夹去重与已收藏状态",
-			Description:     "按跨模块确定性来源键、本地订阅文章 ID 或标准化 URL 批量查询已收藏条目 ID",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "查询链接或来源键是否已在收藏夹中",
-		},
+		man.MustCapability("collect.lookup_sources.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req CollectLookupRequest
 			if len(raw) > 0 {
@@ -104,27 +88,14 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		},
 	)
 
-	_ = contract.GetCardV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:           "读取收藏条目渲染卡片",
-		Description:     "按收藏 ID 返回标题、链接、备注与摘要供笔记静态发布或跨模块引用使用",
-		Effect:          "read",
-		Visibility:      "public",
-		PermissionLabel: "按 ID 读取单条收藏摘要信息",
-	}, func(_ context.Context, _ broker.Caller, req contract.GetCardReq) (contract.Card, error) {
+	_ = contract.GetCardV1.Provide(b, contract.ModuleID, man.MustCapability(contract.GetCardV1.ID), func(_ context.Context, _ broker.Caller, req contract.GetCardReq) (contract.Card, error) {
 		title, u, kind, note, content, src, ok := m.GetCollectForRender(strings.TrimSpace(req.ID))
 		return contract.Card{Title: title, URL: u, Kind: kind, Note: note, Content: content, Source: src, Found: ok}, nil
 	})
 
 	_ = b.Provide(
 		"collect",
-		module.CapabilitySpec{
-			ID:              "collect.search.v1",
-			Title:           "检索与筛选收藏夹条目",
-			Description:     "支持按关键词与语法（tag: / kind: / site: / source:）、置顶、归档、类型及标签分页查询收藏条目",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "检索与筛选收藏夹条目列表",
-		},
+		man.MustCapability("collect.search.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				Query       string `json:"query,omitempty"`
@@ -183,23 +154,12 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		},
 	)
 
-	_ = contract.LocalFileV1.Provide(b, m.ID(), module.CapabilitySpec{
-		Title:           "定位本机已缓存收藏媒体文件",
-		Description:     "供阅读、书架与素材中心按 SHA-256 寻址本机收藏音视频或文档文件（仅限编译期模块）",
-		Effect:          "read",
-		Visibility:      "compiled_only",
-		RequiredHostCap: "file_browser",
-	}, func(_ context.Context, _ broker.Caller, req contract.LocalFileReq) (contract.LocalFileRes, error) {
+	_ = contract.LocalFileV1.Provide(b, m.ID(), man.MustCapability(contract.LocalFileV1.ID), func(_ context.Context, _ broker.Caller, req contract.LocalFileReq) (contract.LocalFileRes, error) {
 		p, found := m.LocalFile(req.SHA)
 		return contract.LocalFileRes{Path: p, Found: found}, nil
 	})
 
-	_ = contract.RSSSourcesV1.Provide(b, m.ID(), module.CapabilitySpec{
-		Title:       "列出收藏的阅读文章来源（内部）",
-		Description: "供阅读清理过期文章时保留已收藏的文章：返回未删除收藏的 rss:<文章 ID> 来源",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, _ contract.RSSSourcesReq) (contract.RSSSourcesRes, error) {
+	_ = contract.RSSSourcesV1.Provide(b, m.ID(), man.MustCapability(contract.RSSSourcesV1.ID), func(_ context.Context, _ broker.Caller, _ contract.RSSSourcesReq) (contract.RSSSourcesRes, error) {
 		set, err := m.st.CollectedRSSSourcesChecked()
 		if err != nil {
 			return contract.RSSSourcesRes{}, err
@@ -212,12 +172,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return out, nil
 	})
 
-	_ = contract.GetItemV1.Provide(b, m.ID(), module.CapabilitySpec{
-		Title:       "读取单条收藏元信息（内部）",
-		Description: "供编译期同进程模块（阅读学媒体、书架与素材中心转存）按 ID 读取收藏的标题、链接、来源、元数据与文件信息（不含正文与快照）",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, req contract.GetItemReq) (contract.GetItemRes, error) {
+	_ = contract.GetItemV1.Provide(b, m.ID(), man.MustCapability(contract.GetItemV1.ID), func(_ context.Context, _ broker.Caller, req contract.GetItemReq) (contract.GetItemRes, error) {
 		it, err := m.st.GetCollectItem(strings.TrimSpace(req.ID))
 		if errors.Is(err, ErrNotFound) {
 			return contract.GetItemRes{}, nil

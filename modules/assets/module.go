@@ -23,9 +23,6 @@ import (
 	"sync"
 	"time"
 
-	collectcontract "dashbord/modules/collect/contract"
-	notescontract "dashbord/modules/notes/contract"
-	projectscontract "dashbord/modules/projects/contract"
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
@@ -111,25 +108,6 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 func (m *Module) SyncAdapter() syncer.Adapter { return NewAssetsAdapter(m.st) }
 
 func (m *Module) ID() string { return "assets" }
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ID:          m.ID(),
-		Title:       "素材中心",
-		Description: "多 OSS 与本机多媒体素材库：图片、视频、音频标签检索、预览与项目素材包",
-		Kind:        module.KindBuiltin,
-		Enabled:     true,
-		State:       "ok",
-		Consumes: []module.ConsumedCapability{
-			{ID: collectcontract.GetItemV1.ID, Optional: true},
-			{ID: collectcontract.LocalFileV1.ID, Optional: true},
-			{ID: notescontract.ScanContentV1.ID, Optional: true},
-			{ID: notescontract.MetaV1.ID, Optional: true},
-			{ID: notescontract.ListV1.ID, Optional: true},
-			{ID: projectscontract.LocalRefsV1.ID, Optional: true},
-		},
-	}
-}
 
 func (m *Module) Start() {
 	m.stopMu.Lock()

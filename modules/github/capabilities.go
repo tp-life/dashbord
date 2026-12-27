@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes GitHub's cached inbox summary and Star repository search
@@ -16,17 +15,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	m.provideLegacyRestore(b)
+	man := m.Manifest()
 
 	_ = b.Provide(
 		"github",
-		module.CapabilitySpec{
-			ID:              "github.inbox_summary.v1",
-			Title:           "读取 GitHub 动态收件箱快照",
-			Description:     "返回已缓存的未读通知、待 Review PR、关注仓库 Issue 与新版本发布动态（绝不暴露 GitHub Token）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取 GitHub 通知、PR 与版本动态摘要",
-		},
+		man.MustCapability("github.inbox_summary.v1"),
 		func(_ context.Context, _ broker.Caller, _ json.RawMessage) (any, error) {
 			return m.cachedInbox(), nil
 		},
@@ -34,14 +27,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"github",
-		module.CapabilitySpec{
-			ID:              "github.stars_search.v1",
-			Title:           "检索 GitHub Star 仓库与个人标签备注",
-			Description:     "按关键词、编程语言、自定义标签或关注更新状态筛选已缓存的 Star 仓库与个人批注",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "检索 GitHub Star 列表及自定义标签备注",
-		},
+		man.MustCapability("github.stars_search.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				Query       string `json:"query,omitempty"`

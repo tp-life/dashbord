@@ -25,10 +25,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-
-	"dashbord/modules/hostkit/hostcaps"
-	notescontract "dashbord/modules/notes/contract"
-	"dashbord/modules/projects/contract"
 )
 
 const (
@@ -115,35 +111,6 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 func (m *Module) SyncAdapter() syncer.Adapter    { return NewProjectsAdapter(m.st) }
 
 func (m *Module) ID() string { return "projects" }
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ManifestVersion: 2,
-		ID:              m.ID(),
-		Title:           "项目",
-		Description:     "本地 Git 代码仓库、GitHub/GitLab/Gitea 平台集成、脚本任务、里程碑与计划看板",
-		Version:         "1.0.0",
-		Kind:            module.KindBuiltin,
-		Icon:            "FolderGit2",
-		Group:           "dev",
-		Enabled:         true,
-		State:           "ok",
-		Emits: []module.EventSpec{
-			{Type: contract.EventDeleted, Title: "项目已删除", Description: "本机删除或远端墓碑删除项目后发出（payload: project_id, from_sync），部署 / 本机服务 / 日程据此清理或解除关联"},
-		},
-		Page: &module.PageSpec{
-			Title: "项目",
-			Icon:  "FolderGit2",
-			Sub:   "代码仓库、计划与脚本",
-			Group: "dev",
-		},
-		HomeBlocks: m.HomeBlocks(),
-		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.ListV1.ID, Optional: true},
-			{ID: hostcaps.DetectProjectV1, Optional: true},
-		},
-	}
-}
 
 // MountUngated exposes cross-module GitHub credentials and Git platform accounts outside the
 // "projects" feature gate so other modules (e.g. devtools, plugins, global panel settings) can

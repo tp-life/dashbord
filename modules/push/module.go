@@ -85,12 +85,6 @@ func (m *Module) Store() *Store { return m.st }
 func (m *Module) Migrations() []module.Migration { return Migrations() }
 func (m *Module) Close() error                   { return nil }
 
-// Manifest marks push as infrastructure: routes, no UI module of its own.
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "提醒推送", Kind: module.KindSystem, Enabled: true, State: "ok",
-		Subscribes: []string{EventTypeScheduleReminder, EventTypeMarketAlert}}
-}
-
 func (m *Module) Mount(r chi.Router) {
 	r.Get("/push/key", m.handleKey)
 	r.Post("/push/subscriptions", m.handleSubscribe)

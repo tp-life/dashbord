@@ -24,6 +24,12 @@ func main() {
 		fmt.Println(config.EffectiveAppID(), version)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--dump-module-meta" {
+		if err := dumpModuleMeta(); err != nil {
+			log.Fatalf("dump module meta: %v", err)
+		}
+		return
+	}
 
 	flags := flag.NewFlagSet(config.EffectiveAppID(), flag.ExitOnError)
 	parentPID := flags.Int("parent-pid", 0, "exit gracefully when this parent process goes away (set by the desktop shell)")

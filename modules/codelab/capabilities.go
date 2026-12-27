@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes codelab's source-reading repository & route progress capability
@@ -19,14 +18,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"codelab",
-		module.CapabilitySpec{
-			ID:              "codelab.repos.v1",
-			Title:           "查询源码导读仓库与路线进度",
-			Description:     "读取正在研读的开源仓库列表、导读路线数量及步骤完成进度（外部插件调用自动隐藏本机绝对路径）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取源码导读仓库与阅读进度摘要",
-		},
+		m.Manifest().MustCapability("codelab.repos.v1"),
 		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				Query string `json:"query,omitempty"`

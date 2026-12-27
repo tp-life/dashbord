@@ -204,6 +204,36 @@ for (const id of moduleIds) {
   }
 }
 
+// ---------------------------------------------------------------- 5. frontend manifests
+console.log('==> 5. Module frontend manifest declarations (web_declarations)...')
+for (const id of moduleIds) {
+  const setupPath = path.join(modulesRoot, id, 'web/src/setup.tsx')
+  const manifestPath = path.join(modulesRoot, id, 'web/src/manifest.ts')
+  if (fs.existsSync(setupPath) && !fs.existsSync(manifestPath)) {
+    fail(`modules/${id}/web/src/setup.tsx exists without modules/${id}/web/src/manifest.ts`)
+    continue
+  }
+  if (!fs.existsSync(manifestPath)) continue
+  const mSrc = fs.readFileSync(manifestPath, 'utf8')
+  const mRel = path.relative(repoRoot, manifestPath)
+  // manifest.ts must be pure metadata (only `import type` allowed, zero runtime/React/component imports).
+  for (const m of mSrc.matchAll(/^\s*import\s+(?!type\b)[^;\n]+/gm)) {
+    fail(`${mRel} has runtime import "${m[0].trim()}": manifest.ts must stay pure metadata (only import type allowed)`)
+  }
+  const declaredIds = new Set([...mSrc.matchAll(/id:\s*['"]([^'"]+)['"]/g)].map((m) => m[1]))
+  const webSrcDir = path.join(modulesRoot, id, 'web/src')
+  for (const fp of walkFiles(webSrcDir, (f) => /\.(ts|tsx)$/.test(f) && !f.endsWith('manifest.ts'))) {
+    const src = fs.readFileSync(fp, 'utf8')
+    const rel = path.relative(repoRoot, fp)
+    for (const m of src.matchAll(/\bcapabilities\.provide(?:<[^>]*>)?\(\s*['"]([^'"]+)['"]/g)) {
+      if (!declaredIds.has(m[1])) fail(`${rel} provides frontend capability "${m[1]}" without declaring it in ${mRel}`)
+    }
+    for (const m of src.matchAll(/\bslots\.declareSlot\(\s*\{[^}]*id:\s*['"]([^'"]+)['"]/g)) {
+      if (!declaredIds.has(m[1])) fail(`${rel} declares slot "${m[1]}" without declaring it in ${mRel}`)
+    }
+  }
+}
+
 // ---------------------------------------------------------------- baseline ratchet
 let stale = 0
 const pruned = {}

@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/books/contract"
 )
@@ -48,13 +47,7 @@ func (s *Store) ListHighlights(req contract.HighlightsReq) ([]contract.Highlight
 
 // provideHighlights publishes books.highlights.v1.
 func (m *Module) provideHighlights(b *broker.Broker) {
-	_ = contract.HighlightsV1.Provide(b, m.ID(), module.CapabilitySpec{
-		Title:           "列出书架划线",
-		Description:     "按颜色或关键词（划线原文、批注、书名）列出书中的划线，最新在前，供阅读的划线回顾使用",
-		Effect:          "read",
-		Visibility:      "public",
-		PermissionLabel: "读取书架中的划线与批注",
-	}, func(_ context.Context, _ broker.Caller, req contract.HighlightsReq) (contract.Highlights, error) {
+	_ = contract.HighlightsV1.Provide(b, m.ID(), m.Manifest().MustCapability(contract.HighlightsV1.ID), func(_ context.Context, _ broker.Caller, req contract.HighlightsReq) (contract.Highlights, error) {
 		list, err := m.st.ListHighlights(req)
 		if err != nil {
 			return contract.Highlights{}, err

@@ -2,6 +2,7 @@ import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
 import type { PracticeCodelabPayload } from '@workbench-modules/practice/contract'
 import type { CodelabFrontendCapabilities as Caps } from './contract'
+import { codelabManifest } from './manifest'
 
 /*
  * 源码's frontend registration: the capabilities other modules call (Star 管理 adds a repo, 学习 lists
@@ -40,7 +41,7 @@ export function setupCodelab(ctx: WorkbenchModuleContext): CleanupFn {
       render: ({ payload }) => render(payload),
     })
   const cleanups: CleanupFn[] = [
-    ctx.slots.declareSlot({ id: 'codelab.diagram.renderers', kind: 'panel', title: 'Mermaid 渲染', description: '源码架构地图等处的 Mermaid 图（由笔记等模块提供渲染器）' }),
+    ...(codelabManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
     provide('codelab.add_repo.v1', async ({ remote_url, auto_clone }) => {
       const { codelabApi } = await import('./api')
       const r = await codelabApi.addRepo({ remote_url, auto_clone })

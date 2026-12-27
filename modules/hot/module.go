@@ -25,8 +25,6 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
-	notescontract "dashbord/modules/notes/contract"
-	rsscontract "dashbord/modules/rss/contract"
 	schedulecontract "dashbord/modules/schedule/contract"
 )
 
@@ -95,25 +93,6 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 func (m *Module) SyncAdapter() syncer.Adapter    { return NewHotAdapter(m.st) }
 
 func (m *Module) ID() string { return "hot" }
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ManifestVersion: 2,
-		ID:              m.ID(),
-		Title:           "热点",
-		Description:     "多平台热榜、趋势与 AI 解读",
-		Version:         "1.0.0",
-		Kind:            module.KindBuiltin,
-		Enabled:         true,
-		State:           "ok",
-		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true},
-			{ID: schedulecontract.CreateTodoV1.ID, Optional: true},
-			{ID: rsscontract.ExtractPageV1.ID, Optional: true},
-			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
-		},
-	}
-}
 
 func (m *Module) changed(summary string) {
 	m.dropView()

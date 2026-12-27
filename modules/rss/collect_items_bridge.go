@@ -132,12 +132,8 @@ func (s *Store) StarredArticles() ([]contract.StarredArticle, error) {
 }
 
 // provideCollectBridge publishes the capabilities collect uses to save reader articles.
-func (m *Module) provideCollectBridge(b *broker.Broker) {
-	internal := func(title, desc, effect string) module.CapabilitySpec {
-		return module.CapabilitySpec{Title: title, Description: desc, Effect: effect, Visibility: "compiled_only"}
-	}
-	_ = contract.ArticleRefV1.Provide(b, m.ID(), internal("读取阅读文章收藏信息（内部）",
-		"供收藏按文章 ID 读取标题、来源订阅、跨设备自然 ID 与正文，用于收藏文章或摘抄", "read"),
+func (m *Module) provideCollectBridge(b *broker.Broker, man module.Manifest) {
+	_ = contract.ArticleRefV1.Provide(b, m.ID(), man.MustCapability(contract.ArticleRefV1.ID),
 		func(_ context.Context, _ broker.Caller, req contract.ArticleRefReq) (contract.ArticleRefRes, error) {
 			ref, err := m.st.ArticleRef(strings.TrimSpace(req.ID), req.IncludeBody)
 			if errors.Is(err, ErrNotFound) {
@@ -148,8 +144,7 @@ func (m *Module) provideCollectBridge(b *broker.Broker) {
 			}
 			return contract.ArticleRefRes{Found: true, Article: ref}, nil
 		})
-	_ = contract.FindArticleV1.Provide(b, m.ID(), internal("按跨设备自然 ID 查找本机文章（内部）",
-		"供收藏把「阅读」来源的收藏条目定位回本机文章", "read"),
+	_ = contract.FindArticleV1.Provide(b, m.ID(), man.MustCapability(contract.FindArticleV1.ID),
 		func(_ context.Context, _ broker.Caller, req contract.FindArticleReq) (contract.FindArticleRes, error) {
 			id, err := m.st.FindArticleBySyncID(strings.TrimSpace(req.SyncID), req.URL, req.Title)
 			if err != nil {
@@ -157,8 +152,7 @@ func (m *Module) provideCollectBridge(b *broker.Broker) {
 			}
 			return contract.FindArticleRes{Found: id != "", ID: id}, nil
 		})
-	_ = contract.StarredArticlesV1.Provide(b, m.ID(), internal("列出阅读星标文章（内部）",
-		"供收藏一次性把阅读星标文章及其星标快照迁入收藏", "read"),
+	_ = contract.StarredArticlesV1.Provide(b, m.ID(), man.MustCapability(contract.StarredArticlesV1.ID),
 		func(_ context.Context, _ broker.Caller, _ contract.StarredArticlesReq) (contract.StarredArticlesRes, error) {
 			list, err := m.st.StarredArticles()
 			if err != nil {
@@ -169,8 +163,7 @@ func (m *Module) provideCollectBridge(b *broker.Broker) {
 			}
 			return contract.StarredArticlesRes{Articles: list}, nil
 		})
-	_ = contract.ClearLaterV1.Provide(b, m.ID(), internal("移出稍后读（内部）",
-		"收藏「稍后读」文章后把它移出阅读的稍后读列表", "write"),
+	_ = contract.ClearLaterV1.Provide(b, m.ID(), man.MustCapability(contract.ClearLaterV1.ID),
 		func(_ context.Context, _ broker.Caller, req contract.ClearLaterReq) (contract.ClearLaterRes, error) {
 			no := false
 			if err := m.st.SetRSSArticleFlags(strings.TrimSpace(req.ID), nil, nil, &no); err != nil {

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes books' shelf query and chapter-grouped annotation Markdown export
@@ -17,18 +16,12 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	man := m.Manifest()
 	m.provideHighlights(b)
 
 	_ = b.Provide(
 		"books",
-		module.CapabilitySpec{
-			ID:              "books.list.v1",
-			Title:           "查询书架书籍与阅读时长",
-			Description:     "按阅读状态、关键词或标签检索书架电子书元数据、本机/云端文件状态与累计阅读秒数（隐藏本机绝对路径）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取书架书籍目录与阅读进度",
-		},
+		man.MustCapability("books.list.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				Status string `json:"status,omitempty"`
@@ -58,14 +51,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"books",
-		module.CapabilitySpec{
-			ID:              "books.export_annotations.v1",
-			Title:           "导出书籍划线与批注 Markdown",
-			Description:     "按书籍 ID 与可选高亮颜色过滤，导出按章节聚合的完整读书笔记 Markdown",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "按书籍 ID 导出划线高亮与读书批注",
-		},
+		man.MustCapability("books.export_annotations.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				BookID string   `json:"book_id"`

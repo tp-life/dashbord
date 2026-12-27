@@ -8,8 +8,6 @@ import (
 
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
-
-	projectscontract "dashbord/modules/projects/contract"
 )
 
 // RefStatus is the state of a service addressed by kind/scope/ref rather than by local service ID.
@@ -160,12 +158,6 @@ func pctTone(p float64) module.Tone {
 		return module.ToneWarn
 	}
 	return ""
-}
-
-// Manifest implements module.Describer.
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "本机服务", Description: "本机服务与进程管理", Kind: module.KindBuiltin, Enabled: true, State: "ok",
-		Subscribes: []string{projectscontract.EventDeleted}}
 }
 
 // stateClass folds transitional states so starting → running does not produce two events.

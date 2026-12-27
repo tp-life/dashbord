@@ -4,6 +4,7 @@ import { lazyComponent } from '@workbench/ui'
 import type { ArticleRefMode } from './ArticlePickerPanel'
 import { bindRSSContext } from './runtime'
 import type { RSSFrontendCapabilities as Caps } from './contract'
+import { rssManifest } from './manifest'
 
 // Loaded when a note's slash menu first opens it, not with the entry chunk.
 const ArticlePickerPanel = lazyComponent(() => import('./ArticlePickerPanel').then((m) => m.ArticlePickerPanel))
@@ -20,9 +21,7 @@ export function setupRSS(ctx: WorkbenchModuleContext): CleanupFn {
   const picker = (mode: ArticleRefMode) => (insertCtx: { insertMarkdown: (md: string) => void; openPopover: (render: (p: { rect: DOMRect | null; close: () => void }) => any) => void }) =>
     insertCtx.openPopover(({ close }) => <ArticlePickerPanel mode={mode} insertMarkdown={insertCtx.insertMarkdown} onClose={close} />)
   const cleanups: CleanupFn[] = [
-    ctx.slots.declareSlot({ id: 'rss.reader.actions', kind: 'panel', title: '阅读器按钮', description: '文章 / 视频阅读器工具栏里由其他模块提供的按钮（如收藏）' }),
-    ctx.slots.declareSlot({ id: 'rss.article.marks', kind: 'panel', title: '文章标记', description: '文章列表每篇文章后的小标记（如已收藏）' }),
-    ctx.slots.declareSlot({ id: 'rss.collected.list', kind: 'panel', title: '收藏列表', description: '阅读 › 收藏视图的列表栏；没有提供方时列出加星文章' }),
+    ...(rssManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
     provide('rss.open_article.v1', async ({ article_id }) => {
       const { openArticle } = await import('./api')
       openArticle(article_id)

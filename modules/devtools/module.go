@@ -60,18 +60,6 @@ func (m *Module) SyncAdapter() syncer.Adapter {
 	return a
 }
 
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ManifestVersion: 2,
-		ID:              m.ID(),
-		Title:           "开发",
-		Description:     "HTTP / SSE / WebSocket 接口调试工作台，支持集合、环境变量、Postman/OpenAPI 导入与多端加密同步",
-		Version:         "1.0.0",
-		Kind:            module.KindBuiltin,
-		Consumes:        []module.ConsumedCapability{{ID: githubcontract.RestoreLegacySettingsV1.ID, Optional: true}},
-	}
-}
-
 func (m *Module) emitChanged() {
 	if m.Events != nil {
 		m.Events.Publish(events.Event{

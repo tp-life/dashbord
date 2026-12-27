@@ -68,19 +68,6 @@ func (*Module) HomeBlocks() []module.HomeBlockSpec {
 	}
 }
 
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ManifestVersion: 2,
-		ID:              m.ID(),
-		Title:           "GitHub",
-		Description:     "Star 管理与 GitHub 动态",
-		Version:         "1.0.0",
-		Kind:            module.KindBuiltin,
-		Enabled:         true,
-		State:           "ok",
-	}
-}
-
 func (m *Module) changed() {
 	if m.Events != nil {
 		m.Events.Publish(events.Event{

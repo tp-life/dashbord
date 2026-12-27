@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 )
 
 // RegisterCapabilities publishes assets' read-only search and project collection capabilities
@@ -15,18 +14,12 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	man := m.Manifest()
 	m.provideUploads(b)
 
 	_ = b.Provide(
 		"assets",
-		module.CapabilitySpec{
-			ID:              "assets.search.v1",
-			Title:           "检索多媒体素材库",
-			Description:     "按关键词、媒体类型（image / video / audio / file）、存储源、标签或素材集检索活跃素材及预览地址（绝不返回对象存储密钥）",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "检索多媒体素材元数据与预览链接",
-		},
+		man.MustCapability("assets.search.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				Query        string   `json:"q,omitempty"`
@@ -79,14 +72,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"assets",
-		module.CapabilitySpec{
-			ID:              "assets.collections.v1",
-			Title:           "查询素材集与项目关联包",
-			Description:     "读取全部素材集或指定项目（project_id）绑定的多媒体素材包列表",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取素材集与项目素材包目录",
-		},
+		man.MustCapability("assets.collections.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				ProjectID string `json:"project_id,omitempty"`

@@ -20,16 +20,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 
+	man := m.Manifest()
+
 	_ = b.Provide(
 		"hot",
-		module.CapabilitySpec{
-			ID:              "hot.clusters.v1",
-			Title:           "查询多平台热点聚合榜",
-			Description:     "按分类（tech / general）、上升趋势、关键词命中或未读状态读取跨平台热点聚类列表",
-			Effect:          "read",
-			Visibility:      "public",
-			PermissionLabel: "读取多平台热点聚类与趋势排行",
-		},
+		man.MustCapability("hot.clusters.v1"),
 		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			var req struct {
 				Category string `json:"category,omitempty"`
@@ -83,14 +78,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 
 	_ = b.Provide(
 		"hot",
-		module.CapabilitySpec{
-			ID:              "hot.to_note.v1",
-			Title:           "将热点话题存为结构化笔记",
-			Description:     "按聚类 ID（自动补全已缓存的 AI 解读与社区讨论总结）或显式字段保存为结构化 Markdown 笔记",
-			Effect:          "write",
-			Visibility:      "public",
-			PermissionLabel: "将热点聚类及 AI 解读保存为笔记",
-		},
+		man.MustCapability("hot.to_note.v1"),
 		func(ctx context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
 			if m.Broker == nil {
 				return nil, module.ErrModuleDisabled

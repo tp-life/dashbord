@@ -1,7 +1,8 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { openLink } from '@workbench/shell'
 import { lazyComponent } from '@workbench/ui'
-import type { ProjectsFrontendCapabilities as Caps, ProjectsOverviewPayload, ProjectsSlotId } from './contract'
+import type { ProjectsFrontendCapabilities as Caps, ProjectsOverviewPayload } from './contract'
+import { projectsManifest } from './manifest'
 
 /*
  * 项目's frontend registration (Phase 3C/3D): the panel slots other modules fill (部署 / 本机 sidebar
@@ -9,14 +10,6 @@ import type { ProjectsFrontendCapabilities as Caps, ProjectsOverviewPayload, Pro
  * instead of importing projects (Star 管理 imports / clones / renders READMEs; 部署 opens a project
  * directory; 本机服务 lists its scripts; 日程 edits a task). Heavy pieces load on first use.
  */
-
-const SLOTS: { id: ProjectsSlotId; title: string; description: string }[] = [
-  { id: 'projects.nav.sections', title: '项目侧栏分区', description: '项目侧栏中由其他模块提供的页面分区（部署的概览 / 机器、本机等）' },
-  { id: 'projects.overview.sections', title: '概览页分区', description: '项目 › 概览页中的分区（项目自己的开发概览等）' },
-  { id: 'projects.detail.cards', title: '项目概览卡片', description: '项目概览右栏中由其他模块提供的卡片（日程的近期安排等）' },
-  { id: 'projects.detail.panels', title: '项目详情面板', description: '项目概览下方由其他模块提供的整行面板（素材等）' },
-  { id: 'projects.plan.sections', title: '项目计划附加区', description: '项目计划看板下方由其他模块提供的区块（关联的个人待办等）' },
-]
 
 const DevOverviewSection = lazyComponent(() => import('./DevOverviewSection').then((m) => m.DevOverviewSection))
 
@@ -32,7 +25,7 @@ export function setupProjects(ctx: WorkbenchModuleContext): CleanupFn {
   const provide = <K extends keyof Caps>(id: K, fn: (req: Caps[K]['req']) => Caps[K]['res'] | Promise<Caps[K]['res']>) =>
     ctx.capabilities.provide<Caps[K]['req'], Caps[K]['res']>(id, fn as any)
   const cleanups: CleanupFn[] = [
-    ...SLOTS.map((s) => ctx.slots.declareSlot({ ...s, kind: 'panel' })),
+    ...(projectsManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
     provide('projects.import_remote.v1', async (req) => {
       const { remoteApi } = await import('./api')
       return (await remoteApi.import(req as any)) as Caps['projects.import_remote.v1']['res']

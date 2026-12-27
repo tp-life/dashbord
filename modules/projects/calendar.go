@@ -45,12 +45,7 @@ func (m *Module) contributeCalendar(b *broker.Broker) {
 
 // provideLocalRefs publishes projects.local_refs.v1 (local checkouts for codelab imports).
 func (m *Module) provideLocalRefs(b *broker.Broker) {
-	_ = contract.LocalRefsV1.Provide(b, m.ID(), module.CapabilitySpec{
-		Title:       "列出项目本机目录（内部）",
-		Description: "供编译期同进程模块（如源码阅读导入本地项目）读取项目名称与本机工作目录；本机路径不出进程",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, req contract.LocalRefsReq) (contract.LocalRefs, error) {
+	_ = contract.LocalRefsV1.Provide(b, m.ID(), m.Manifest().MustCapability(contract.LocalRefsV1.ID), func(_ context.Context, _ broker.Caller, req contract.LocalRefsReq) (contract.LocalRefs, error) {
 		out := contract.LocalRefs{Projects: []contract.LocalRef{}}
 		if id := strings.TrimSpace(req.ID); id != "" {
 			p, err := m.st.GetProject(id)

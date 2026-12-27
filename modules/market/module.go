@@ -18,9 +18,6 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	notescontract "dashbord/modules/notes/contract"
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // Default lists shown while a board has no starred symbols.
@@ -86,29 +83,6 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 func (m *Module) SyncAdapter() syncer.Adapter    { return NewMarketAdapter(m.st) }
 
 func (m *Module) ID() string { return "market" }
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{
-		ManifestVersion: 2,
-		ID:              m.ID(),
-		Title:           "行情",
-		Description:     "A 股、港股、美股与加密货币行情",
-		Version:         "1.0.0",
-		Kind:            module.KindBuiltin,
-		Enabled:         true,
-		State:           "ok",
-		Emits: []module.EventSpec{
-			{Type: TypeMarketAlert, Title: "行情价格提醒触发"},
-		},
-		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true},
-			{ID: notescontract.AppendV1.ID, Optional: true},
-			{ID: notescontract.SearchV1.ID, Optional: true},
-			{ID: notescontract.MetaV1.ID, Optional: true},
-			{ID: rsscontract.ListArticlesV1.ID, Optional: true},
-		},
-	}
-}
 
 // Start starts the background cache pruning and price alert loops. Idempotent and restartable.
 func (m *Module) Start() {

@@ -12,20 +12,35 @@ import {
 } from '@workbench/shell'
 import { isDesktop } from './shell/desktop'
 import { setupNotes } from '@workbench-modules/notes/setup'
+import { notesManifest } from '@workbench-modules/notes/manifest'
 import { setupRSS } from '@workbench-modules/rss/setup'
+import { rssManifest } from '@workbench-modules/rss/manifest'
 import { setupCollect } from '@workbench-modules/collect/setup'
+import { collectManifest } from '@workbench-modules/collect/manifest'
 import { setupMarket } from '@workbench-modules/market/setup'
+import { marketManifest } from '@workbench-modules/market/manifest'
 import { setupWarnings } from '@workbench-modules/warnings/setup'
+import { warningsManifest } from '@workbench-modules/warnings/manifest'
 import { setupAssets } from '@workbench-modules/assets/setup'
+import { assetsManifest } from '@workbench-modules/assets/manifest'
 import { setupPractice } from '@workbench-modules/practice/setup'
+import { practiceManifest } from '@workbench-modules/practice/manifest'
 import { setupHot } from '@workbench-modules/hot/setup'
+import { hotManifest } from '@workbench-modules/hot/manifest'
 import { setupSchedule } from '@workbench-modules/schedule/setup'
+import { scheduleManifest } from '@workbench-modules/schedule/manifest'
 import { setupProjects } from '@workbench-modules/projects/setup'
+import { projectsManifest } from '@workbench-modules/projects/manifest'
 import { setupCodelab } from '@workbench-modules/codelab/setup'
+import { codelabManifest } from '@workbench-modules/codelab/manifest'
 import { setupGitHub } from '@workbench-modules/github/setup'
+import { githubManifest } from '@workbench-modules/github/manifest'
 import { setupDeploy } from '@workbench-modules/deploy/setup'
+import { deployManifest } from '@workbench-modules/deploy/manifest'
 import { setupLocal } from '@workbench-modules/localsvc/setup'
+import { localManifest } from '@workbench-modules/localsvc/manifest'
 import { setupFrp } from '@workbench-modules/frp/setup'
+import { frpManifest } from '@workbench-modules/frp/manifest'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -84,12 +99,29 @@ const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   local: setupLocal,
   frp: setupFrp,
 }
+const MANIFESTS: Record<string, WorkbenchModuleUI['manifest']> = {
+  notes: notesManifest,
+  rss: rssManifest,
+  collect: collectManifest,
+  market: marketManifest,
+  warnings: warningsManifest,
+  assets: assetsManifest,
+  practice: practiceManifest,
+  hot: hotManifest,
+  schedule: scheduleManifest,
+  projects: projectsManifest,
+  codelab: codelabManifest,
+  github: githubManifest,
+  deploy: deployManifest,
+  local: localManifest,
+  frp: frpManifest,
+}
 const MODULES: WorkbenchModuleUI[] = [
-  ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id] })),
+  ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id], manifest: MANIFESTS[id] })),
   // Modules without a page of their own that still contribute to other modules' slots.
   ...Object.keys(SETUPS)
     .filter((id) => !PAGES.some(([p]) => p === id))
-    .map((id): WorkbenchModuleUI => ({ id, title: id, setup: SETUPS[id] })),
+    .map((id): WorkbenchModuleUI => ({ id, title: id, setup: SETUPS[id], manifest: MANIFESTS[id] })),
 ]
 
 const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ default: m.DesktopBridge })))

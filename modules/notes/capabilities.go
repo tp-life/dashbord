@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
-	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/notes/contract"
 	rsscontract "dashbord/modules/rss/contract"
@@ -40,129 +39,81 @@ func contractNote(n *Note) contract.Note {
 	}
 }
 
-// RegisterCapabilities publishes notes' versioned capabilities (contract.CreateV1, AppendV1,
-// AppendDailyV1, SearchV1, ListV1, GetMarkdownV1) and the frontend slots notes owns onto b.
+// RegisterCapabilities publishes notes' versioned capabilities (declared in manifest.go) and the
+// frontend slots notes owns onto b.
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
+	man := m.Manifest()
 	for _, sl := range notesSlots {
 		b.RegisterSlot(contract.ModuleID, sl)
 	}
 
-	_ = contract.CreateV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:           "从 Markdown 或 HTML 新建笔记",
-		Description:     "将文章、摘录或外部摘要保存为新笔记（支持服务端 HTML 转 Markdown、父目录加密校验与多端幂等 ID）",
-		Effect:          "write",
-		Visibility:      "public",
-		PermissionLabel: "新建笔记（无法读取既有加密笔记）",
-	}, func(ctx context.Context, _ broker.Caller, req contract.CreateReq) (contract.Note, error) {
-		n, err := m.createNoteCapability(ctx, b, req)
-		if err != nil {
-			return contract.Note{}, err
-		}
-		return contractNote(n), nil
-	})
+	_ = contract.CreateV1.Provide(b, contract.ModuleID, man.MustCapability(contract.CreateV1.ID),
+		func(ctx context.Context, _ broker.Caller, req contract.CreateReq) (contract.Note, error) {
+			n, err := m.createNoteCapability(ctx, b, req)
+			if err != nil {
+				return contract.Note{}, err
+			}
+			return contractNote(n), nil
+		})
 
-	_ = contract.AppendV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:           "向既有笔记追加段落",
-		Description:     "向未加锁且上级目录未加密的目标笔记末尾安全追加 Markdown 或净化后的 HTML 段落（串行防并发覆盖，自动记录修订快照）",
-		Effect:          "write",
-		Visibility:      "public",
-		PermissionLabel: "向未加锁笔记末尾追加内容（不返回既有正文）",
-	}, func(ctx context.Context, _ broker.Caller, req contract.AppendReq) (contract.AppendRes, error) {
-		return m.appendNoteCapability(ctx, b, req)
-	})
+	_ = contract.AppendV1.Provide(b, contract.ModuleID, man.MustCapability(contract.AppendV1.ID),
+		func(ctx context.Context, _ broker.Caller, req contract.AppendReq) (contract.AppendRes, error) {
+			return m.appendNoteCapability(ctx, b, req)
+		})
 
-	_ = contract.AppendDailyV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:           "向每日笔记追加闪记或摘录",
-		Description:     "按闪记模板将摘抄（Markdown 或 HTML）、来源链接、时间戳与个人批注追加至指定日期的每日笔记，多端离线自动合并至同一篇笔记",
-		Effect:          "write",
-		Visibility:      "public",
-		PermissionLabel: "向每日笔记追加闪记或摘录（多端自动合并）",
-	}, func(ctx context.Context, _ broker.Caller, req contract.DailyAppendReq) (contract.DailyAppendRes, error) {
-		return m.appendDailyCapability(ctx, b, req)
-	})
+	_ = contract.AppendDailyV1.Provide(b, contract.ModuleID, man.MustCapability(contract.AppendDailyV1.ID),
+		func(ctx context.Context, _ broker.Caller, req contract.DailyAppendReq) (contract.DailyAppendRes, error) {
+			return m.appendDailyCapability(ctx, b, req)
+		})
 
-	_ = contract.SearchV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:           "按标题或标签检索笔记目录",
-		Description:     "按关键词、父页面或标签检索活跃笔记元信息（自动过滤回收站，加锁笔记不暴露标签且绝不返回任何笔记正文）",
-		Effect:          "read",
-		Visibility:      "public",
-		PermissionLabel: "按标题或标签搜索笔记列表（不含正文）",
-	}, func(_ context.Context, _ broker.Caller, req contract.SearchReq) (contract.SearchRes, error) {
-		return m.searchCapability(req)
-	})
+	_ = contract.SearchV1.Provide(b, contract.ModuleID, man.MustCapability(contract.SearchV1.ID),
+		func(_ context.Context, _ broker.Caller, req contract.SearchReq) (contract.SearchRes, error) {
+			return m.searchCapability(req)
+		})
 
-	_ = contract.ListV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:       "列出活跃笔记元信息（内部）",
-		Description: "供编译期同进程模块（如日程 AI 记忆、项目文档树）枚举活跃笔记元数据（含 ai_exclude 继承与加锁状态）；include_content 时附带未加锁且未排除 AI 的正文",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, req contract.ListReq) (contract.ListRes, error) {
-		return m.listCapability(req)
-	})
+	_ = contract.ListV1.Provide(b, contract.ModuleID, man.MustCapability(contract.ListV1.ID),
+		func(_ context.Context, _ broker.Caller, req contract.ListReq) (contract.ListRes, error) {
+			return m.listCapability(req)
+		})
 
-	_ = contract.GetMarkdownV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:       "获取单篇未加锁笔记正文（内部）",
-		Description: "供编译期同进程模块读取未加锁且未开启 AI 排除的笔记正文",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, req contract.GetMarkdownReq) (contract.MarkdownRes, error) {
-		return m.getMarkdownCapability(req)
-	})
+	_ = contract.GetMarkdownV1.Provide(b, contract.ModuleID, man.MustCapability(contract.GetMarkdownV1.ID),
+		func(_ context.Context, _ broker.Caller, req contract.GetMarkdownReq) (contract.MarkdownRes, error) {
+			return m.getMarkdownCapability(req)
+		})
 
-	_ = contract.MetaV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:       "按 ID 读取笔记元信息（内部）",
-		Description: "供编译期同进程模块（收藏、预警、行情）解析弱引用的笔记标题、是否存在与关联笔记列表；不含正文",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, req contract.MetaReq) (contract.MetaRes, error) {
-		list, err := m.st.NotesMeta(req.IDs, req.IncludeTrashed)
-		if err != nil {
-			return contract.MetaRes{}, err
-		}
-		out := contract.MetaRes{Notes: make([]contract.Note, 0, len(list))}
-		for i := range list {
-			out.Notes = append(out.Notes, contractNote(&list[i]))
-		}
-		return out, nil
-	})
+	_ = contract.MetaV1.Provide(b, contract.ModuleID, man.MustCapability(contract.MetaV1.ID),
+		func(_ context.Context, _ broker.Caller, req contract.MetaReq) (contract.MetaRes, error) {
+			list, err := m.st.NotesMeta(req.IDs, req.IncludeTrashed)
+			if err != nil {
+				return contract.MetaRes{}, err
+			}
+			out := contract.MetaRes{Notes: make([]contract.Note, 0, len(list))}
+			for i := range list {
+				out.Notes = append(out.Notes, contractNote(&list[i]))
+			}
+			return out, nil
+		})
 
-	_ = contract.ScanContentV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:       "扫描含指定标记的笔记正文（内部）",
-		Description: "供编译期同进程模块（如收藏）重建自己在笔记中的引用索引：返回正文包含标记的未加锁笔记",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, req contract.ScanContentReq) (contract.ScanContentRes, error) {
-		list, err := m.st.ScanNoteContent(req.Contains, req.IncludeTrashed)
-		if err != nil {
-			return contract.ScanContentRes{}, err
-		}
-		out := contract.ScanContentRes{Notes: make([]contract.NoteBody, 0, len(list))}
-		for _, n := range list {
-			out.Notes = append(out.Notes, contract.NoteBody{ID: n.ID, Content: n.Content})
-		}
-		return out, nil
-	})
+	_ = contract.ScanContentV1.Provide(b, contract.ModuleID, man.MustCapability(contract.ScanContentV1.ID),
+		func(_ context.Context, _ broker.Caller, req contract.ScanContentReq) (contract.ScanContentRes, error) {
+			list, err := m.st.ScanNoteContent(req.Contains, req.IncludeTrashed)
+			if err != nil {
+				return contract.ScanContentRes{}, err
+			}
+			out := contract.ScanContentRes{Notes: make([]contract.NoteBody, 0, len(list))}
+			for _, n := range list {
+				out.Notes = append(out.Notes, contract.NoteBody{ID: n.ID, Content: n.Content})
+			}
+			return out, nil
+		})
 
-	_ = contract.DecryptLockV1.Provide(b, contract.ModuleID, module.CapabilitySpec{
-		Title:       "用密码解密加锁笔记正文（内部）",
-		Description: "供编译期同进程模块（如日程 AI 记忆）用用户保存的通用解锁密码读取加锁笔记正文；密码错误时返回错误",
-		Effect:      "read",
-		Visibility:  "compiled_only",
-	}, func(_ context.Context, _ broker.Caller, req contract.DecryptLockReq) (contract.DecryptLockRes, error) {
-		return m.decryptLockCapability(req)
-	})
-}
-
-// notesSlots are the frontend extension slots notes owns (contributed to by other modules' web
-// setup; listed here so the capability topology shows them).
-var notesSlots = []module.SlotSpec{
-	{ID: contract.SlotToolbarActions, Title: "笔记编辑器工具栏操作", Kind: "action", Description: "在当前打开笔记的顶部操作栏注入跨模块或自定义插件动作"},
-	{ID: contract.SlotEditorSlash, Title: "笔记斜杠命令菜单", Kind: "slash-command", Description: "在 Markdown 编辑器输入 / 时注入动态引用块或结构化模板"},
-	{ID: contract.SlotContentBlock, Title: "笔记内嵌区块", Kind: "block", Description: "其他模块在笔记正文中渲染的引用块（文章、收藏、行情、预警等），模块关闭时原样保留"},
-	{ID: contract.SlotEditorSelection, Title: "笔记选区动作", Kind: "selection-action", Description: "选中正文后浮出的跨模块动作"},
+	_ = contract.DecryptLockV1.Provide(b, contract.ModuleID, man.MustCapability(contract.DecryptLockV1.ID),
+		func(_ context.Context, _ broker.Caller, req contract.DecryptLockReq) (contract.DecryptLockRes, error) {
+			return m.decryptLockCapability(req)
+		})
 }
 
 func (m *Module) searchCapability(req contract.SearchReq) (contract.SearchRes, error) {

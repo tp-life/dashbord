@@ -31,9 +31,6 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	notescontract "dashbord/modules/notes/contract"
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // CreatedNote is the note summary collect answers with after saving an item as a note.
@@ -116,25 +113,6 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 func (m *Module) SyncAdapter() syncer.Adapter { return NewCollectAdapter(m.st) }
 
 func (m *Module) ID() string { return "collect" }
-
-func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "收藏", Description: "链接、摘抄、视频、音频与文件收藏", Kind: module.KindBuiltin, Enabled: true, State: "ok",
-		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true},
-			{ID: notescontract.MetaV1.ID, Optional: true},
-			{ID: notescontract.ScanContentV1.ID, Optional: true},
-			{ID: rsscontract.ArticleRefV1.ID, Optional: true},
-			{ID: rsscontract.FindArticleV1.ID, Optional: true},
-			{ID: rsscontract.StarredArticlesV1.ID, Optional: true},
-			{ID: rsscontract.ClearLaterV1.ID, Optional: true},
-			{ID: rsscontract.ExtractPageV1.ID, Optional: true},
-			{ID: rsscontract.ExtractHTMLV1.ID, Optional: true},
-			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true},
-			{ID: rsscontract.SanitizeHTMLV1.ID, Optional: true},
-			{ID: rsscontract.HTTPClientV1, Optional: true},
-		},
-		Subscribes: []string{notescontract.EventPurged, notescontract.EventRefsChanged}}
-}
 
 func (m *Module) Close() error {
 	m.stopLinkCheck()
