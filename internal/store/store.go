@@ -431,25 +431,100 @@ func (s *Store) unmarshalProtectedJSONChecked(stored string, dest any) bool {
 	return json.Unmarshal([]byte(stored), dest) == nil
 }
 
+// normalizeEncryptedJSON repairs or upgrades a JSON column value to canonical single-layer
+// "enc:v1:<ciphertext>". It handles:
+//   - legacy plaintext JSON -> encrypts once with "enc:v1:"
+//   - legacy "enc:<ct>" written by modules/projects before it aligned on "enc:v1:" -> upgrades to "enc:v1:<ct>"
+//   - double-encrypted "enc:v1:<ct2>" wrapping "enc:<ct1>" (caused when a previous startup ran
+//     migrateEncryptSensitiveColumns over a legacy "enc:<ct1>" row) -> unwraps and re-encrypts once with "enc:v1:"
+func (s *Store) normalizeEncryptedJSON(stored string) (string, bool) {
+	cur := strings.TrimSpace(stored)
+	if cur == "" || s.cipher == nil {
+		return stored, false
+	}
+	const legacyPrefix = "enc:"
+
+	if strings.HasPrefix(cur, encPrefix) {
+		plain, err := s.cipher.Decrypt(strings.TrimPrefix(cur, encPrefix))
+		if err != nil {
+			return stored, false
+		}
+		trimmed := strings.TrimSpace(plain)
+		if !strings.HasPrefix(trimmed, legacyPrefix) {
+			return stored, false
+		}
+		cur = trimmed
+		for i := 0; i < 4; i++ {
+			var ct string
+			switch {
+			case strings.HasPrefix(cur, encPrefix):
+				ct = strings.TrimPrefix(cur, encPrefix)
+			case strings.HasPrefix(cur, legacyPrefix):
+				ct = strings.TrimPrefix(cur, legacyPrefix)
+			default:
+				if enc, err := s.cipher.Encrypt(cur); err == nil {
+					return encPrefix + enc, true
+				}
+				return stored, false
+			}
+			dec, err := s.cipher.Decrypt(ct)
+			if err != nil {
+				return stored, false
+			}
+			cur = strings.TrimSpace(dec)
+		}
+		if enc, err := s.cipher.Encrypt(cur); err == nil {
+			return encPrefix + enc, true
+		}
+		return stored, false
+	}
+
+	if strings.HasPrefix(cur, legacyPrefix) {
+		inner := strings.TrimPrefix(cur, legacyPrefix)
+		plain, err := s.cipher.Decrypt(inner)
+		if err != nil {
+			return stored, false
+		}
+		trimmed := strings.TrimSpace(plain)
+		if strings.HasPrefix(trimmed, legacyPrefix) {
+			if fixed, ok := s.normalizeEncryptedJSON(encPrefix + inner); ok {
+				return fixed, true
+			}
+		}
+		return encPrefix + inner, true
+	}
+
+	if enc, err := s.cipher.Encrypt(cur); err == nil {
+		return encPrefix + enc, true
+	}
+	return stored, false
+}
+
 func (s *Store) migrateEncryptSensitiveColumns() error {
-	// Upgrade projects_items.default_env_vars_json
-	pRows, err := s.db.Query(`SELECT id, default_env_vars_json FROM projects_items`)
+	if s.cipher == nil {
+		return nil
+	}
+	// Upgrade & repair projects_items.default_env_vars_json and scripts_json
+	pRows, err := s.db.Query(`SELECT id, default_env_vars_json, scripts_json FROM projects_items`)
 	if err != nil {
 		return err
 	}
-	type pItem struct{ id, env string }
+	type pItem struct{ id, env, scripts string }
 	var pUpdates []pItem
 	for pRows.Next() {
-		var id, env string
-		if pRows.Scan(&id, &env) == nil && env != "" && !strings.HasPrefix(env, encPrefix) {
-			if enc, err := s.cipher.Encrypt(env); err == nil {
-				pUpdates = append(pUpdates, pItem{id: id, env: encPrefix + enc})
-			}
+		var id, env, scripts string
+		if pRows.Scan(&id, &env, &scripts) != nil {
+			continue
+		}
+		nextEnv, envChanged := s.normalizeEncryptedJSON(env)
+		nextScripts, scriptsChanged := s.normalizeEncryptedJSON(scripts)
+		if envChanged || scriptsChanged {
+			pUpdates = append(pUpdates, pItem{id: id, env: nextEnv, scripts: nextScripts})
 		}
 	}
 	_ = pRows.Close()
 	for _, u := range pUpdates {
-		_, _ = s.db.Exec(`UPDATE projects_items SET default_env_vars_json=? WHERE id=?`, u.env, u.id)
+		_, _ = s.db.Exec(`UPDATE projects_items SET default_env_vars_json=?, scripts_json=? WHERE id=?`, u.env, u.scripts, u.id)
 	}
 
 	// Upgrade deployments.env_vars_json, config_files_json, caddy_config_json
@@ -464,27 +539,11 @@ func (s *Store) migrateEncryptSensitiveColumns() error {
 		if dRows.Scan(&id, &env, &cfg, &cad) != nil {
 			continue
 		}
-		changed := false
-		if env != "" && !strings.HasPrefix(env, encPrefix) {
-			if e, err := s.cipher.Encrypt(env); err == nil {
-				env = encPrefix + e
-				changed = true
-			}
-		}
-		if cfg != "" && !strings.HasPrefix(cfg, encPrefix) {
-			if e, err := s.cipher.Encrypt(cfg); err == nil {
-				cfg = encPrefix + e
-				changed = true
-			}
-		}
-		if cad != "" && !strings.HasPrefix(cad, encPrefix) {
-			if e, err := s.cipher.Encrypt(cad); err == nil {
-				cad = encPrefix + e
-				changed = true
-			}
-		}
-		if changed {
-			dUpdates = append(dUpdates, dItem{id: id, env: env, cfg: cfg, caddy: cad})
+		nextEnv, c1 := s.normalizeEncryptedJSON(env)
+		nextCfg, c2 := s.normalizeEncryptedJSON(cfg)
+		nextCad, c3 := s.normalizeEncryptedJSON(cad)
+		if c1 || c2 || c3 {
+			dUpdates = append(dUpdates, dItem{id: id, env: nextEnv, cfg: nextCfg, caddy: nextCad})
 		}
 	}
 	_ = dRows.Close()

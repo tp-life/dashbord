@@ -219,3 +219,145 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected decrypted env var on reload, got %+v (err=%v)", reloaded, err)
 	}
 }
+
+func TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+
+	st, err := store.Open(dbPath, cipher)
+	if err != nil {
+		t.Fatalf("store.Open 1: %v", err)
+	}
+
+	wantEnv := []modprojects.EnvVar{
+		{Key: "APP_ENV", Value: "prod"},
+		{Key: "JWT_SECRET", Value: "s3cr3t-value"},
+	}
+	wantScripts := []modprojects.ProjectScript{
+		{Name: "deploy", Command: "make deploy", Env: []modprojects.EnvVar{{Key: "DEPLOY_TOKEN", Value: "tok-1"}}},
+	}
+
+	p, err := st.ProjectsStore().CreateProject(modprojects.Project{
+		Name:           "My App",
+		ServiceType:    "binary",
+		DefaultEnvVars: wantEnv,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if _, err := st.ProjectsStore().SetProjectScripts(p.ID, wantScripts); err != nil {
+		t.Fatalf("SetProjectScripts: %v", err)
+	}
+	_ = st.Close()
+
+	// 1. Reopen multiple times (simulating recompiling/restarting dashbord): env vars must stay intact.
+	for i := 0; i < 2; i++ {
+		st, err = store.Open(dbPath, cipher)
+		if err != nil {
+			t.Fatalf("store.Open restart %d: %v", i+1, err)
+		}
+		got, err := st.ProjectsStore().GetProject(p.ID)
+		if err != nil {
+			t.Fatalf("GetProject restart %d: %v", i+1, err)
+		}
+		if len(got.DefaultEnvVars) != len(wantEnv) || got.DefaultEnvVars[0] != wantEnv[0] || got.DefaultEnvVars[1] != wantEnv[1] {
+			t.Fatalf("restart %d lost DefaultEnvVars: got=%+v want=%+v", i+1, got.DefaultEnvVars, wantEnv)
+		}
+		gotScripts, err := st.ProjectsStore().GetProjectScripts(p.ID)
+		if err != nil || len(gotScripts) != 1 || len(gotScripts[0].Env) != 1 || gotScripts[0].Env[0].Value != "tok-1" {
+			t.Fatalf("restart %d lost scripts env: got=%+v err=%v", i+1, gotScripts, err)
+		}
+		_ = st.Close()
+	}
+
+	// 2. Simulate pre-fix bug states in SQLite:
+	//    - pLegacy: "enc:<ct>" written by modules/projects before aligning on "enc:v1:"
+	//    - pDouble: "enc:v1:<ct2>" wrapping "enc:<ct1>" produced by migrateEncryptSensitiveColumns on a prior restart
+	st, err = store.Open(dbPath, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pLegacy, err := st.ProjectsStore().CreateProject(modprojects.Project{Name: "Legacy Prefix", ServiceType: "binary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pDouble, err := st.ProjectsStore().CreateProject(modprojects.Project{Name: "Double Encrypted", ServiceType: "binary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envCT, err := cipher.Encrypt(`[{"key":"FOO","value":"bar"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptsCT, err := cipher.Encrypt(`[{"name":"run","command":"./app","env":[{"key":"RUN_KEY","value":"run-val"}]}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doubleEnvCT, err := cipher.Encrypt("enc:" + envCT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doubleScriptsCT, err := cipher.Encrypt("enc:" + scriptsCT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ProjectsStore().DB().Exec(`UPDATE projects_items SET default_env_vars_json=?, scripts_json=? WHERE id=?`,
+		"enc:"+envCT, "enc:"+scriptsCT, pLegacy.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ProjectsStore().DB().Exec(`UPDATE projects_items SET default_env_vars_json=?, scripts_json=? WHERE id=?`,
+		"enc:v1:"+doubleEnvCT, "enc:v1:"+doubleScriptsCT, pDouble.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.ClearOutbox("projects")
+	_ = st.Close()
+
+	// Reopen: migrateEncryptSensitiveColumns must repair both rows in-place to single-layer "enc:v1:" without emitting outbox.
+	st, err = store.Open(dbPath, cipher)
+	if err != nil {
+		t.Fatalf("store.Open repair: %v", err)
+	}
+	defer st.Close()
+
+	for _, tc := range []struct {
+		label string
+		id    string
+	}{
+		{"legacy_enc_prefix", pLegacy.ID},
+		{"double_encrypted", pDouble.ID},
+	} {
+		got, err := st.ProjectsStore().GetProject(tc.id)
+		if err != nil {
+			t.Fatalf("%s GetProject: %v", tc.label, err)
+		}
+		if len(got.DefaultEnvVars) != 1 || got.DefaultEnvVars[0].Key != "FOO" || got.DefaultEnvVars[0].Value != "bar" {
+			t.Fatalf("%s failed to recover DefaultEnvVars: %+v", tc.label, got.DefaultEnvVars)
+		}
+		gotScripts, err := st.ProjectsStore().GetProjectScripts(tc.id)
+		if err != nil || len(gotScripts) != 1 || len(gotScripts[0].Env) != 1 || gotScripts[0].Env[0].Value != "run-val" {
+			t.Fatalf("%s failed to recover scripts: %+v (err=%v)", tc.label, gotScripts, err)
+		}
+		// Verify DB column is now canonical single-layer "enc:v1:" (decrypting once yields JSON directly).
+		var rawEnv, rawScripts string
+		if err := st.ProjectsStore().DB().QueryRow(`SELECT default_env_vars_json, scripts_json FROM projects_items WHERE id=?`, tc.id).Scan(&rawEnv, &rawScripts); err != nil {
+			t.Fatal(err)
+		}
+		for _, col := range []string{rawEnv, rawScripts} {
+			if !strings.HasPrefix(col, "enc:v1:") {
+				t.Fatalf("%s expected canonical enc:v1: prefix after repair, got %q", tc.label, col)
+			}
+			plain, err := cipher.Decrypt(strings.TrimPrefix(col, "enc:v1:"))
+			if err != nil || !strings.HasPrefix(plain, "[") {
+				t.Fatalf("%s expected single-layer encrypted JSON after repair, got plain=%q err=%v", tc.label, plain, err)
+			}
+		}
+	}
+
+	if pending, err := st.PendingOutboxCount("projects"); err != nil || pending != 0 {
+		t.Fatalf("encryption repair migration must not emit sync outbox entries, got pending=%d err=%v", pending, err)
+	}
+}

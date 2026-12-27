@@ -18,6 +18,7 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	hostmodel "dashbord/modules/hostkit/model"
+	"dashbord/modules/hostkit/sealjson"
 	"dashbord/modules/projects/contract"
 )
 
@@ -208,43 +209,54 @@ func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bo
 	}
 }
 
-const encPrefix = "enc:"
+const (
+	encPrefix       = sealjson.Prefix // "enc:v1:" — shared with internal/store and hostkit/sealjson
+	legacyEncPrefix = "enc:"          // pre-fix prefix mistakenly written after module extraction
+)
 
 func (s *Store) marshalEncryptedJSON(v any) (string, error) {
+	if s.wb != nil && s.wb.Cipher() != nil {
+		return sealjson.Marshal(s.wb.Cipher(), v)
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
-	}
-	if s.wb != nil && s.wb.Cipher() != nil {
-		enc, err := s.wb.Cipher().Encrypt(string(raw))
-		if err != nil {
-			return "", err
-		}
-		return encPrefix + enc, nil
 	}
 	return string(raw), nil
 }
 
 func (s *Store) unmarshalProtectedJSON(raw string, dst any) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	cur := strings.TrimSpace(raw)
+	if cur == "" {
 		return
 	}
-	if strings.HasPrefix(raw, encPrefix) {
-		if s.wb != nil && s.wb.Cipher() != nil {
-			if dec, err := s.wb.Cipher().Decrypt(strings.TrimPrefix(raw, encPrefix)); err == nil {
-				_ = json.Unmarshal([]byte(dec), dst)
+	if s.wb != nil && s.wb.Cipher() != nil {
+		// Unwrap up to 4 layers to recover canonical "enc:v1:<ct>", legacy "enc:<ct>", and
+		// rows double-encrypted by migrateEncryptSensitiveColumns ("enc:v1:<ct2>" -> "enc:<ct1>").
+		for i := 0; i < 4; i++ {
+			var cipherText string
+			switch {
+			case strings.HasPrefix(cur, encPrefix):
+				cipherText = strings.TrimPrefix(cur, encPrefix)
+			case strings.HasPrefix(cur, legacyEncPrefix):
+				cipherText = strings.TrimPrefix(cur, legacyEncPrefix)
+			default:
+				if i == 0 && !strings.HasPrefix(cur, "[") && !strings.HasPrefix(cur, "{") {
+					if dec, err := s.wb.Cipher().Decrypt(cur); err == nil {
+						cur = strings.TrimSpace(dec)
+					}
+				}
+				i = 4
+				continue
 			}
-		}
-		return
-	}
-	plain := raw
-	if s.wb != nil && s.wb.Cipher() != nil && !strings.HasPrefix(raw, "[") && !strings.HasPrefix(raw, "{") {
-		if dec, err := s.wb.Cipher().Decrypt(raw); err == nil {
-			plain = dec
+			dec, err := s.wb.Cipher().Decrypt(cipherText)
+			if err != nil {
+				return
+			}
+			cur = strings.TrimSpace(dec)
 		}
 	}
-	_ = json.Unmarshal([]byte(plain), dst)
+	_ = json.Unmarshal([]byte(cur), dst)
 }
 
 func (s *Store) GetGitHubSettings() (GitHubSettings, error) {
