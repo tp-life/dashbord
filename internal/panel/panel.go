@@ -116,7 +116,19 @@ func (a *Auth) IsAllowedHost(hostport string) bool {
 	return wbcore.IsAllowedHost(hostport, a.AllowedHosts)
 }
 
-// OriginGuard is the Host header and same-origin guard for every request.
+// clipPreflight 仅在剪藏预检时包装响应。允许的来源、令牌要求和其余响应头由内核维护。
+type clipPreflight struct{ http.ResponseWriter }
+
+// WriteHeader 在内核已批准扩展预检时追加幂等请求头。参数 status 为 HTTP 状态码，无返回值。
+// 只处理成功预检，拒绝响应保持原样。真正的 POST 仍须通过令牌和 collect:write 作用域检查。
+func (w clipPreflight) WriteHeader(status int) {
+	if status == http.StatusNoContent && w.Header().Get("Access-Control-Allow-Origin") != "" {
+		w.Header().Add("Access-Control-Allow-Headers", "Idempotency-Key")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// OriginGuard 包装下一层 HTTP 处理器 next，返回校验 Host 与来源的处理器。请求不合规时直接返回拒绝响应。
 func (a *Auth) OriginGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.IsAllowedHost(r.Host) {
@@ -132,10 +144,15 @@ func (a *Auth) OriginGuard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// The browser extension calls from its own origin with a scoped dbt_ token and no reliance on
-		// cookies (the core authenticates such requests by the token alone).
+		// 扩展无需获得“所有网站”权限即可向工作台请求剪藏。内核默认预检仅允许内容类型和令牌头，
+		// 此处限定到创建剪藏的预检，避免把离线重放所需的额外请求头扩展到其他接口。
 		if a.Tokens != nil {
-			if handled, ext := a.Tokens.ExtensionCORS(w, r); handled {
+			cors := w
+			if r.Method == http.MethodOptions && r.URL.Path == "/api/collect/items" &&
+				r.Header.Get("Access-Control-Request-Method") == http.MethodPost {
+				cors = clipPreflight{w}
+			}
+			if handled, ext := a.Tokens.ExtensionCORS(cors, r); handled {
 				return
 			} else if ext {
 				next.ServeHTTP(w, r)

@@ -301,6 +301,7 @@ func (s *Server) handleSFTPRead(w http.ResponseWriter, r *http.Request) {
 	}
 	if st.IsDir() {
 		writeErr(w, http.StatusBadRequest, errors.New("不能以文本方式打开目录"))
+		return
 	}
 	if st.Size() > sftpMaxReadBytes {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("文件过大（%.2f MB），在线文本查看/编辑上限为 2 MB，请使用下载", float64(st.Size())/(1024*1024)))

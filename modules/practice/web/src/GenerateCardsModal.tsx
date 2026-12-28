@@ -9,7 +9,7 @@ interface Props {
   onClose: () => void
   title: string
   text: string
-  sourceKind: 'note' | 'rss' | 'hot' | 'video' | 'codelab' | 'interview' | 'collect' | 'manual'
+  sourceKind: 'note' | 'rss' | 'hot' | 'video' | 'codelab' | 'interview' | 'collect' | 'book' | 'manual'
   sourceId?: string
   sourceUrl?: string
 }

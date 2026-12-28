@@ -54,7 +54,9 @@ func getSSHPoolEntry(hostID string) *pooledSSHConn {
 }
 
 func sshHostFingerprint(h *hostmodel.Host) string {
-	return fmt.Sprintf("%s:%d@%s:%s:%s", h.Host, h.Port, h.Username, h.AuthType, h.JumpHostID)
+	return fmt.Sprintf("%s:%d@%s:%s:%s:%v:%s:%s:%d",
+		h.Host, h.Port, h.Username, h.AuthType, h.JumpHostID,
+		h.ViaProxy, h.SSHKeyID, h.KeyPath, h.UpdatedAt.UnixNano())
 }
 
 // Executor runs a CLI tool's commands either on this machine or on a managed host over SSH.

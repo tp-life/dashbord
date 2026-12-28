@@ -7,7 +7,7 @@ import { articleTitle, feedTitle, type Article, type Feed } from './api'
 import { readingApi, type Rule } from './reading'
 
 const FIELD: Record<Rule['field'], string> = { title: '标题', author: '作者', content: '正文', any: '标题、作者或正文' }
-const ACTION: Record<Rule['action'], string> = { read: '标为已读（静音）', later: '加入稍后查看' }
+const ACTION: Record<Rule['action'], string> = { read: '标为已读（静音）', later: '加入稍后查看', notify: '发送推送通知' }
 const feedKey = (f: { kind: string; url: string }) => f.kind + '|' + f.url
 
 const blank = (feed?: Feed): Rule => ({

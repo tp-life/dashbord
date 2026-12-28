@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Editor, Range } from '@tiptap/core'
 import type { SuggestionMatch, Trigger } from '@tiptap/suggestion'
-import { FilePlus2, FileText, Lock } from 'lucide-react'
-import { useLiveEvent } from './runtime'
+import { ArrowDownLeft, ArrowUpRight, FilePlus2, FileText, Link2, Lock } from 'lucide-react'
+import { api, openLink, useLiveEvent, type UiLink } from './runtime'
 import { notesApi, noteTitle, type Note, type NoteBacklink } from './api'
 import type { SlashItem } from './slash'
 
@@ -117,35 +117,140 @@ export function noteLinkItems(query: string, opts: { noteId: () => string; notif
   return items
 }
 
-/** "引用本页": notes linking to this one. */
+interface CrossRefItem {
+  entity: { module: string; type: string; id: string }
+  relation: string
+  title: string
+  subtitle?: string
+  locked?: boolean
+  missing?: boolean
+  link: UiLink
+}
+
+interface CrossRefRes {
+  inbound?: CrossRefItem[]
+  outbound?: CrossRefItem[]
+}
+
+const CROSS_REL_LABEL: Record<string, string> = {
+  embed: '内嵌引用',
+  linked_note: '关联笔记',
+  derived_note: '衍生笔记',
+  belongs_project: '所属项目',
+  source: '知识溯源',
+}
+
+/** "引用本页": notes linking to this one + cross-module entities referencing/referenced by this note. */
 export function Backlinks({ noteId }: { noteId: string }) {
   const [list, setList] = useState<NoteBacklink[]>([])
+  const [crossIn, setCrossIn] = useState<CrossRefItem[]>([])
+  const [crossOut, setCrossOut] = useState<CrossRefItem[]>([])
   const load = useCallback(() => {
     let live = true
     notesApi.backlinks(noteId).then((l) => live && setList(l), () => {})
+    api<CrossRefRes>(`/api/refs?module=notes&type=note&id=${encodeURIComponent(noteId)}`).then(
+      (res) => {
+        if (!live) return
+        setCrossIn((res.inbound || []).filter((it) => it.entity.module !== 'notes'))
+        setCrossOut((res.outbound || []).filter((it) => it.entity.module !== 'notes'))
+      },
+      () => {},
+    )
     return () => {
       live = false
     }
   }, [noteId])
   useEffect(load, [load])
   useLiveEvent((m) => {
-    if (m.type === 'notes.changed' || m.type === 'reset') load()
+    if (
+      m.type === 'notes.changed' ||
+      m.type === 'projects.changed' ||
+      m.type === 'schedule.changed' ||
+      m.type === 'todos.changed' ||
+      m.type === 'practice.changed' ||
+      m.type === 'collect.changed' ||
+      m.type === 'market.changed' ||
+      m.type === 'reset'
+    ) {
+      load()
+    }
   })
-  if (!list.length) return null
+  const totalCross = crossIn.length + crossOut.length
+  if (!list.length && !totalCross) return null
   return (
-    <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line, var(--color-hairline))' }} aria-label="引用本页">
-      <div className="mb-2 text-[11px] font-medium tracking-wide opacity-60">引用本页 · {list.length}</div>
-      <div className="grid gap-1">
-        {list.map((b) => (
-          <a key={b.id} href={noteHref(b.id)} className="flex items-start gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-[var(--np-soft,var(--color-surface-strong))]">
-            {b.icon ? <span className="text-[15px] leading-5">{b.icon}</span> : <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted" />}
-            <span className="min-w-0">
-              <span className="block truncate">{noteTitle(b)}</span>
-              {b.context && <span className="line-clamp-2 block text-[12px] opacity-60">{b.context}</span>}
-            </span>
-          </a>
-        ))}
-      </div>
+    <section className="mt-10 space-y-4 border-t pt-4" style={{ borderColor: 'var(--np-line, var(--color-hairline))' }} aria-label="引用本页与跨模块关联">
+      {list.length > 0 && (
+        <div>
+          <div className="mb-2 text-[11px] font-medium tracking-wide opacity-60">引用本页的笔记 · {list.length}</div>
+          <div className="grid gap-1">
+            {list.map((b) => (
+              <a key={b.id} href={noteHref(b.id)} className="flex items-start gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-[var(--np-soft,var(--color-surface-strong))]">
+                {b.icon ? <span className="text-[15px] leading-5">{b.icon}</span> : <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted" />}
+                <span className="min-w-0">
+                  <span className="block truncate">{noteTitle(b)}</span>
+                  {b.context && <span className="line-clamp-2 block text-[12px] opacity-60">{b.context}</span>}
+                </span>
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+      {totalCross > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium tracking-wide opacity-60">
+            <Link2 className="h-3.5 w-3.5" />
+            <span>跨模块关联 · {totalCross}</span>
+          </div>
+          {crossIn.length > 0 && (
+            <div className="grid gap-1">
+              {crossIn.map((it) => (
+                <button
+                  key={`in:${it.entity.module}:${it.entity.type}:${it.entity.id}:${it.relation}`}
+                  type="button"
+                  disabled={it.missing}
+                  onClick={() => openLink(it.link)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-[var(--np-soft,var(--color-surface-strong))] disabled:opacity-55"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <ArrowDownLeft className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                    <span className="min-w-0">
+                      <span className="block truncate">{it.title}</span>
+                      {it.subtitle && <span className="block truncate text-[12px] opacity-60">{it.subtitle}</span>}
+                    </span>
+                  </span>
+                  <span className="shrink-0 rounded bg-canvas px-1.5 py-0.5 text-[11px] opacity-70">
+                    {CROSS_REL_LABEL[it.relation] || it.relation}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {crossOut.length > 0 && (
+            <div className="grid gap-1">
+              {crossOut.map((it) => (
+                <button
+                  key={`out:${it.entity.module}:${it.entity.type}:${it.entity.id}:${it.relation}`}
+                  type="button"
+                  disabled={it.missing}
+                  onClick={() => openLink(it.link)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-[var(--np-soft,var(--color-surface-strong))] disabled:opacity-55"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                    <span className="min-w-0">
+                      <span className="block truncate">{it.title}</span>
+                      {it.subtitle && <span className="block truncate text-[12px] opacity-60">{it.subtitle}</span>}
+                    </span>
+                  </span>
+                  <span className="shrink-0 rounded bg-canvas px-1.5 py-0.5 text-[11px] opacity-70">
+                    {CROSS_REL_LABEL[it.relation] || it.relation}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

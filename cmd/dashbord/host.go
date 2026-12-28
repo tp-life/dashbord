@@ -19,23 +19,31 @@ import (
 	wbsyncer "github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/apphost"
+	"dashbord/internal/automation"
 	"dashbord/internal/autostart"
+	"dashbord/internal/briefing"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
+	"dashbord/internal/copilot"
 	"dashbord/internal/events"
 	"dashbord/internal/features"
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
+	"dashbord/internal/mcp"
 	"dashbord/internal/pluginhost"
+	"dashbord/internal/refs"
+	"dashbord/internal/search"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	syncadapters "dashbord/internal/syncer/adapters"
+	"dashbord/internal/toolregistry"
 	"dashbord/internal/trending"
 	"dashbord/internal/weekly"
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/cmdkit"
 	"dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/push"
 )
 
 // hostServices groups the host-owned infrastructure assembled before registering feature modules:
@@ -101,6 +109,7 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 	h.proxydInteg.ConsoleAddr = panelConsoleAddr
 	h.tailscaleInteg = tailscale.New(st, h.localRunner)
 	h.tailscaleInteg.Bus = h.bus
+	h.tailscaleInteg.LocalAllowed = func() bool { return h.caps.Available(features.CapLocalServices) }
 	h.connectors = connector.NewManager(st, h.bus, h.proxydInteg, h.tailscaleInteg)
 	h.integSet = integrations.Set{Manager: h.connectors, Proxyd: h.proxydInteg, Tailscale: h.tailscaleInteg}
 	h.tailscaleInteg.ProxyResolver = h.integSet.ProxyResolver
@@ -153,7 +162,10 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	work := newHome(h.st, h.connectors, mods.homeBuiltins...)
 	trendingMod := trending.New()
-	weeklyMod := weekly.New(h.st, mods.homeBuiltins...)
+	weeklyReporters := append([]module.Module{}, mods.homeBuiltins...)
+	weeklyReporters = append(weeklyReporters, mods.books, mods.warnings)
+	weeklyMod := weekly.New(h.st, weeklyReporters...)
+	weeklyMod.Bus = h.bus
 	work.FeatureEnabled = func(id string) bool {
 		if id == "local" {
 			// 本机服务 block: hidden with its module, and on hosts where the capability is unavailable.
@@ -169,9 +181,49 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	h.hub.OnChange = work.Invalidate
 
 	allMods := append([]module.Module{h.featReg, h.capBroker}, mods.builtins...)
+
+	// F2: Unified cross-module search (GET /api/search + workbench.search.v1) and backlinks graph
+	// (GET /api/refs + workbench.backlinks.v1).
+	searchMod := search.New(search.DefaultProviders(h.st, nil)...)
+	searchMod.ModuleAllowed = func(id string) bool {
+		if id == "local" {
+			return h.featReg.Enabled("projects") && h.caps.Available(features.CapLocalServices)
+		}
+		if id == "books" {
+			return h.featReg.Enabled("rss")
+		}
+		if id == "network" || id == "frp" {
+			return true
+		}
+		return h.featReg.Enabled(id)
+	}
+	searchMod.RegisterCapabilities(h.capBroker)
+
+	refsMod := refs.New(h.st, h.bus)
+	refsMod.RegisterCapabilities(h.capBroker)
+
+	// F1: Flagship ToolRegistry (shared by MCP / Automation / Copilot) & MCP Server (/api/mcp).
+	toolReg := toolregistry.New(h.st, h.capBroker, searchMod.ModuleAllowed)
+	toolregistry.RegisterFlagshipTools(toolReg, h.st, h.capBroker)
+	mcpMod := mcp.New(h.st, toolReg, h.st.Tokens(), h.bus, h.cfg.IsServer(), version)
+
+	// F3 Phase 2: Lightweight personal automation engine (Trigger -> ToolRegistry AutoAction).
+	var pushPtr *push.Module
+	if pm, ok := mods.push.(*push.Module); ok {
+		pushPtr = pm
+	}
+	autoMod := automation.New(h.st, h.wbStore, toolReg, pushPtr, h.bus)
+
+	// F4: Audio Morning Briefing (TTS -> 3-track Media Center, local cache.db).
+	briefingMod := briefing.New(h.st, h.aiSvc, toolReg, h.capBroker, h.bus, h.cfg.DataDir)
+
+	// F5: Workbench-wide Personal Knowledge Copilot (bounded read-only exploration + write approval).
+	copilotMod := copilot.New(h.st, h.aiSvc, toolReg)
+
 	allMods = append(allMods,
 		h.tailscaleInteg.ControlPlaneModule(), h.aiSvc, h.connectors, work, weeklyMod, trendingMod, h.hub, h.syncMod,
 		h.pluginsMod, h.extConns, mods.push, autostart.New(h.localRunner, h.cfg.DataDir),
+		searchMod, refsMod, mcpMod, autoMod, briefingMod, copilotMod,
 	)
 
 	srv := apphost.New(h.st, allMods...)

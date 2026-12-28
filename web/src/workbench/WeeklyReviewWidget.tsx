@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { api } from '../api'
+import { MorningBriefingBar } from '../components/MorningBriefingBar'
 import { Dialog, SettingRow, Switch, Notice, Tag, Widget } from '@workbench/ui'
 import { openLink, useLiveEvent, useFeatures, useShellChrome } from '@workbench/shell'
 
@@ -78,6 +79,13 @@ const ALL_WEEKLY_MODULES = [
   { id: 'practice', label: '学习' },
   { id: 'codelab', label: '源码' },
   { id: 'rss', label: '阅读' },
+  { id: 'books', label: '书架' },
+  { id: 'projects', label: '项目' },
+  { id: 'collect', label: '收藏' },
+  { id: 'assets', label: '素材' },
+  { id: 'market', label: '行情' },
+  { id: 'github', label: 'GitHub' },
+  { id: 'deploy', label: '部署' },
   { id: 'hot', label: '热点' },
   { id: 'schedule', label: '日程待办' },
   { id: 'notes', label: '笔记' },
@@ -246,6 +254,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
         }
       >
         <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+          <MorningBriefingBar />
           {error && (
             <Notice tone="error" icon={AlertTriangle}>
               {error}

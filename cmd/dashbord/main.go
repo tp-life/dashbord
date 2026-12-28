@@ -14,6 +14,7 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 
 	"dashbord/internal/config"
+	"dashbord/internal/mcp"
 )
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
@@ -27,6 +28,19 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--dump-module-meta" {
 		if err := dumpModuleMeta(); err != nil {
 			log.Fatalf("dump module meta: %v", err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp-stdio" {
+		cfg, err := config.Load()
+		if err != nil {
+			log.Fatalf("load config: %v", err)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := mcp.RunStdioBridge(ctx, cfg.DataDir, os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "dashbord mcp-stdio: %v\n", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -76,6 +90,8 @@ func main() {
 	}
 	host.appRef.Store(app)
 	host.registerSync(app)
+	cleanupRuntime := mcp.WriteRuntimeInfo(cfg.DataDir, cfg.ListenAddr)
+	defer cleanupRuntime()
 	startConsoleProxy(ctx, srv, cfg.ListenAddr, host.proxydInteg, host.connectors)
 
 	// The App starts enabled lifecycles, resident Starters and the activity hub, then serves the

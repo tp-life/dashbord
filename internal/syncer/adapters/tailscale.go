@@ -202,7 +202,13 @@ func (a *TailscaleAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRec
 		if err := a.st.SyncUpsertTailscaleControlProfile(p, preserveKey); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		newHash := rec.Hash
+		if !opts.IncludeCredentials && rem.APIKey != "" {
+			if saved, err := a.findProfile(p.ID); err == nil && saved != nil {
+				_, newHash = syncer.MarshalAndHash(profileToPayload(*saved, syncer.ExportOpts{IncludeCredentials: false}))
+			}
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: newHash, NewHLC: rec.HLC, NotifyChange: true}, nil
 	case syncer.DecisionMerge:
 		remoteWins := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
 		merged := rem

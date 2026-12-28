@@ -310,6 +310,28 @@ func (s *Store) SyncDeleteCodelabRepo(id string) error {
 	return err
 }
 
+// SyncClearCodelabForRestore clears all synced codelab tables before snapshot restore while
+// preserving machine-local clone/project bindings in codelab_repo_local.
+func (s *Store) SyncClearCodelabForRestore() error {
+	for _, q := range []string{
+		`DELETE FROM codelab_progress`,
+		`DELETE FROM codelab_routes`,
+		`DELETE FROM codelab_maps`,
+		`DELETE FROM codelab_marks`,
+		`DELETE FROM codelab_qa`,
+		`DELETE FROM codelab_quizzes`,
+		`DELETE FROM codelab_chat_messages`,
+		`DELETE FROM codelab_chat_sessions`,
+		`DELETE FROM codelab_files_read`,
+		`DELETE FROM codelab_repos`,
+	} {
+		if _, err := s.db().Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) SaveCodelabRepoLocal(loc CodelabRepoLocal) error {
 	// Machine-local only: NEVER calls RecordSyncChange!
 	_, err := s.db().Exec(`
@@ -484,12 +506,26 @@ func (s *Store) SaveCodelabRoute(rt CodelabRoute) (*CodelabRoute, error) {
 
 func (s *Store) DeleteCodelabRoute(id string) error {
 	progs, _ := s.ListCodelabProgress(id)
+	// Also collect route-scoped quizzes (file = "route:<id>") so sync tombstones are emitted.
+	var quizIDs []string
+	if rows, err := s.db().Query(`SELECT id FROM codelab_quizzes WHERE file=?`, "route:"+id); err == nil {
+		for rows.Next() {
+			var qid string
+			if rows.Scan(&qid) == nil {
+				quizIDs = append(quizIDs, qid)
+			}
+		}
+		rows.Close()
+	}
 	if err := s.SyncDeleteCodelabRoute(id); err != nil {
 		return err
 	}
 	s.recordSyncChange("route", id, true)
 	for _, p := range progs {
 		s.recordSyncChange("progress", p.ID, true)
+	}
+	for _, qid := range quizIDs {
+		s.recordSyncChange("quiz", qid, true)
 	}
 	return nil
 }
@@ -516,6 +552,7 @@ func (s *Store) SyncUpsertCodelabRoute(rt CodelabRoute) error {
 
 func (s *Store) SyncDeleteCodelabRoute(id string) error {
 	_, _ = s.db().Exec(`DELETE FROM codelab_progress WHERE route_id=?`, id)
+	_, _ = s.db().Exec(`DELETE FROM codelab_quizzes WHERE file=?`, "route:"+id)
 	_, err := s.db().Exec(`DELETE FROM codelab_routes WHERE id=?`, id)
 	return err
 }

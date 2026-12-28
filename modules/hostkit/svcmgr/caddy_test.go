@@ -162,8 +162,12 @@ func TestDetectManualCaddyRelativeConfigResolvedByCwd(t *testing.T) {
 	f.writeBin("pgrep", "#!/bin/sh\necho 9001\n")
 
 	env := f.runProbe()
-	if env.Mode != "manual" || env.Config != cfg || env.Err != "" {
-		t.Fatalf("unexpected env: %+v", env)
+	wantCfg := cfg
+	if real, err := filepath.EvalSymlinks(cfg); err == nil {
+		wantCfg = real
+	}
+	if env.Mode != "manual" || (env.Config != cfg && env.Config != wantCfg) || env.Err != "" {
+		t.Fatalf("unexpected env: %+v (want config %s or %s)", env, cfg, wantCfg)
 	}
 }
 

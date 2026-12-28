@@ -97,6 +97,14 @@ const (
 	TypeTailscaleChanged   = "tailscale.changed"
 	TypeTailscaleAlert     = "tailscale.alert"
 
+	// F3: Actionable domain alert events for Push Center & Automation Engine.
+	TypeGitHubAlert       = "github.alert"
+	TypeRSSRuleMatched    = "rss.rule_matched"
+	TypeHotKeywordMatched = "hot.keyword_matched"
+	TypeDeployFailed      = "deploy.failed"
+	TypeWeeklyGenerated   = "weekly.generated"
+	TypePushDesktop       = "push.desktop"
+
 	// Frontend plugins & dynamic external connectors.
 	TypePluginNotify      = wbevents.TypePluginNotify
 	TypePluginActivity    = wbevents.TypePluginActivity

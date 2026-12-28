@@ -236,6 +236,17 @@ func (a *WarningsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 
 func (a *WarningsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	// Clear existing events & warnings so post-snapshot relapses/resolutions cannot corrupt replayed state.
+	if evs, err := a.st.ListAllWarningEventsForSync(); err == nil {
+		for _, ev := range evs {
+			_ = a.st.SyncDeleteWarningEvent(ev.ID)
+		}
+	}
+	if ws, err := a.st.ListAllWarningsForSync(); err == nil {
+		for _, w := range ws {
+			_ = a.st.SyncDeleteWarning(w.ID)
+		}
+	}
 	// Restore warnings first, then events so ReplayWarningState always runs with parent present.
 	for _, rec := range records {
 		if rec.Deleted || rec.EntityType != "warning" {

@@ -68,16 +68,22 @@ jobs:
       matrix:
         include:
           - os: macos-latest
+            updater: darwin
             make: build-desktop-macos-universal
             bundles: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           - os: ubuntu-22.04
+            updater: linux-x86_64
             make: build-desktop
             bundles: desktop/src-tauri/target/release/bundle/deb/*.deb desktop/src-tauri/target/release/bundle/rpm/*.rpm desktop/src-tauri/target/release/bundle/appimage/*.AppImage
           - os: ubuntu-22.04-arm
+            updater: linux-aarch64
             make: build-desktop
             bundles: desktop/src-tauri/target/release/bundle/deb/*.deb desktop/src-tauri/target/release/bundle/rpm/*.rpm desktop/src-tauri/target/release/bundle/appimage/*.AppImage
     runs-on: ${{ matrix.os }}
     env:
+      # 公钥是显式接入开关。普通安装包保持手动下载，私钥仅在稳定版的独立签名步骤提供。
+      DASHBORD_UPDATER_PUBKEY: ${{ vars.DASHBORD_UPDATER_PUBKEY }}
+      UPDATE_TARGET: ${{ matrix.updater }}
       VERSION: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
@@ -133,9 +139,61 @@ jobs:
       - name: Shell tests
         run: make test-desktop
 
+      - name: Sign stable desktop updates
+        if: env.DASHBORD_UPDATER_PUBKEY != '' && !contains(env.VERSION, '-')
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "尚未配置桌面更新签名密钥" >&2; exit 1; }
+          bash scripts/desktop-update-stage.sh "$VERSION" "$UPDATE_TARGET" "$RUNNER_TEMP/$UPDATE_TARGET"
+
+      - name: Verify signed updates with the embedded public key
+        if: env.DASHBORD_UPDATER_PUBKEY != '' && !contains(env.VERSION, '-')
+        run: |
+          export DASHBORD_UPDATE_MANIFEST="$RUNNER_TEMP/$UPDATE_TARGET/$UPDATE_TARGET.json"
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --test updates verify_release_files -- --ignored
+
+      - uses: actions/upload-artifact@v4
+        if: env.DASHBORD_UPDATER_PUBKEY != '' && !contains(env.VERSION, '-')
+        with:
+          name: ${{ matrix.updater }}
+          path: ${{ runner.temp }}/${{ matrix.updater }}/${{ matrix.updater }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+
       - name: Upload to release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l ${{ matrix.bundles }}
           gh release upload "$VERSION" ${{ matrix.bundles }} --clobber
+
+          if [[ "$UPDATE_TARGET" == darwin && -n "$DASHBORD_UPDATER_PUBKEY" && "$VERSION" != *-* ]]; then
+            gh release upload "$VERSION" "$RUNNER_TEMP/darwin/Dashbord.app.tar.gz" --clobber
+          fi
+
+  # 只在三个构建任务均完成上传后发布清单，避免某个平台先覆盖其他平台。
+  desktop-updates:
+    needs: desktop
+    if: vars.DASHBORD_UPDATER_PUBKEY != '' && !contains(github.event.inputs.tag || github.ref_name, '-')
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: updater-parts
+      - name: Publish complete update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/desktop-update-merge.mjs "$VERSION" updater-parts > latest.json
+          gh release upload "$VERSION" latest.json --clobber

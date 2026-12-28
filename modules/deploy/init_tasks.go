@@ -2,11 +2,13 @@ package deploy
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	"dashbord/modules/deploy/tasks"
+	"dashbord/modules/hostkit/model"
 )
 
 func (s *Server) handleListInitTasks(w http.ResponseWriter, r *http.Request) {
@@ -23,6 +25,12 @@ func (s *Server) handleStartInitTasks(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	for _, hid := range body.HostIDs {
+		if model.IsLocalHostID(hid) {
+			writeErr(w, http.StatusBadRequest, errors.New("本机虚拟主机不支持执行初始化脚本"))
+			return
+		}
 	}
 	created, err := s.InitTasks.Start(body.HostIDs, body.ScriptIDs, body.CustomScript)
 	if err != nil {

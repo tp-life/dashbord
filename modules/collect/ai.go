@@ -23,8 +23,9 @@ var ErrAINotConfigured = errors.New("AI 尚未配置")
 
 // chatImage is an inline base64-encoded image attached to a user turn (client JSON).
 type chatImage struct {
-	MediaType  string `json:"media_type"`
-	Base64Data string `json:"data"`
+	MediaType        string `json:"media_type"`
+	Base64Data       string `json:"data"`
+	LegacyBase64Data string `json:"base64_data,omitempty"` // compat with older browser extensions
 }
 
 // chatMessage is one chat turn as the client sends it.
@@ -164,13 +165,20 @@ func checkMessages(msgs []chatMessage) ([]chatMessage, error) {
 		if msg.Role == "assistant" && len(msg.Images) > 0 {
 			return nil, fmt.Errorf("%w: 只有提问可以附图", errBadRequest)
 		}
-		for _, img := range msg.Images {
+		for j := range msg.Images {
+			img := &msg.Images[j]
+			if img.Base64Data == "" && img.LegacyBase64Data != "" {
+				img.Base64Data = img.LegacyBase64Data
+			}
 			images++
 			if images > maxChatImages {
 				return nil, fmt.Errorf("%w: 一次对话最多附 %d 张图片", errBadRequest, maxChatImages)
 			}
 			if !allowedImageTypes[img.MediaType] {
 				return nil, fmt.Errorf("%w: 不支持的图片格式 %q", errBadRequest, img.MediaType)
+			}
+			if strings.TrimSpace(img.Base64Data) == "" {
+				return nil, fmt.Errorf("%w: 图片数据为空", errBadRequest)
 			}
 			if base64.StdEncoding.DecodedLen(len(img.Base64Data)) > maxImageBytes+3 {
 				return nil, fmt.Errorf("%w: 单张图片不能超过 2 MB", errBadRequest)

@@ -68,10 +68,14 @@ export function CloneProgressView({
 
       const startPoll = () => {
         if (pollTimer || closed) return
+        let inFlight = false
         const tick = async () => {
+          if (inFlight || closed) return
+          inFlight = true
           try {
             const reqSince = since
             const res = await remoteApi.cloneTask(tid, reqSince)
+            if (closed) return
             since = res.next
             if (res.output) {
               setLogs((prev) => ({
@@ -85,6 +89,8 @@ export function CloneProgressView({
             }
           } catch {
             // retry on next interval
+          } finally {
+            inFlight = false
           }
         }
         void tick()

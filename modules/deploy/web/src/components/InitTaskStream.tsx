@@ -13,6 +13,10 @@ const now = () => new Date().toTimeString().slice(0, 8)
  */
 export function useInitTaskStream(taskId: string, opts: { onDone?: () => void; onTasksChange?: () => void }) {
   const { onDone, onTasksChange } = opts
+  const onDoneRef = useRef(onDone)
+  const onTasksChangeRef = useRef(onTasksChange)
+  onDoneRef.current = onDone
+  onTasksChangeRef.current = onTasksChange
   const [logs, setLogs] = useState<InitLogEntry[]>([])
   const [running, setRunning] = useState(false)
   const [state, setState] = useState<InitStreamState>('idle')
@@ -20,6 +24,7 @@ export function useInitTaskStream(taskId: string, opts: { onDone?: () => void; o
   useEffect(() => {
     if (!taskId) return
     let cancelled = false
+    let terminal = false
     const ws = new WebSocket(wsUrl(`/api/init-tasks/${taskId}/ws`))
 
     ws.onmessage = (ev) => {
@@ -29,28 +34,50 @@ export function useInitTaskStream(taskId: string, opts: { onDone?: () => void; o
         if (msg.type === 'snapshot' && msg.task) {
           setLogs(msg.task.logs || [])
           setRunning(msg.task.status === 'running')
-          if (msg.task.status === 'success') setState('success')
-          else if (msg.task.status === 'error') setState('error')
-          else if (msg.task.status === 'cancelled') setState('cancelled')
+          if (msg.task.status === 'success') {
+            terminal = true
+            setState('success')
+          } else if (msg.task.status === 'error') {
+            terminal = true
+            setState('error')
+          } else if (msg.task.status === 'cancelled') {
+            terminal = true
+            setState('cancelled')
+          }
         } else if (msg.type === 'log' && msg.entry) {
           setLogs((prev) => [...prev, msg.entry])
         } else if (msg.type === 'done' || msg.type === 'error' || msg.type === 'cancelled') {
+          terminal = true
           if (msg.message) setLogs((prev) => [...prev, { timestamp: now(), message: msg.message }])
           setRunning(false)
           setState(msg.type === 'done' ? 'success' : msg.type)
-          onTasksChange?.()
-          if (msg.type === 'done') onDone?.()
+          onTasksChangeRef.current?.()
+          if (msg.type === 'done') onDoneRef.current?.()
         }
       } catch {
         // ignore malformed frames
       }
     }
 
+    const onDisconnect = () => {
+      if (cancelled || terminal) return
+      terminal = true
+      setRunning(false)
+      setState('error')
+      setLogs((prev) => [...prev, { timestamp: now(), message: '任务日志连接意外断开，请刷新确认状态' }])
+      onTasksChangeRef.current?.()
+    }
+    ws.onerror = onDisconnect
+    ws.onclose = onDisconnect
+
     return () => {
       cancelled = true
+      ws.onmessage = null
+      ws.onerror = null
+      ws.onclose = null
       ws.close()
     }
-  }, [taskId, onDone, onTasksChange])
+  }, [taskId])
 
   /** Reset local view before starting a new task. */
   const begin = () => {

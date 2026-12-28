@@ -12,9 +12,9 @@ func TestBuildSudoKeepsPasswordOffCommandStdin(t *testing.T) {
 		t.Skip("running as root: sudo is not used")
 	}
 	r := newExecRunner(func() string { return "pw" })
-	name, args, stdin := r.build(Cmd{Name: "cat", Sudo: true})
-	if name != "sudo" || stdin != "pw\n" {
-		t.Fatalf("got %s %v stdin=%q", name, args, stdin)
+	name, args, stdin, pw := r.build(Cmd{Name: "cat", Sudo: true}, false)
+	if name != "sudo" || stdin != "pw\n" || pw != "pw" {
+		t.Fatalf("got %s %v stdin=%q pw=%q", name, args, stdin, pw)
 	}
 	// Emulate sudo skipping the prompt (NOPASSWD / cached credentials): run what follows "--"
 	// with the password still on stdin. The command must not see it.
@@ -32,9 +32,15 @@ func TestBuildSudoKeepsPasswordOffCommandStdin(t *testing.T) {
 		t.Fatalf("password leaked into the command's stdin: %q", out)
 	}
 
-	// Commands with their own input still receive it after the password line.
-	_, args, stdin = r.build(Cmd{Name: "tee", Args: []string{"/x"}, Stdin: "data", Sudo: true})
+	// Commands with their own input still receive it after the password line when sudo needs a password.
+	_, args, stdin, _ = r.build(Cmd{Name: "tee", Args: []string{"/x"}, Stdin: "data", Sudo: true}, false)
 	if stdin != "pw\ndata" || args[len(args)-2] != "tee" {
 		t.Fatalf("got %v stdin=%q", args, stdin)
+	}
+
+	// When sudo is already passwordless (NOPASSWD / cached), never prepend the password to stdin.
+	_, args, stdin, pw = r.build(Cmd{Name: "tee", Args: []string{"/x"}, Stdin: "data", Sudo: true}, true)
+	if stdin != "data" || pw != "" || args[0] != "-n" {
+		t.Fatalf("passwordless sudo should use -n without password on stdin: args=%v stdin=%q pw=%q", args, stdin, pw)
 	}
 }

@@ -50,7 +50,10 @@ var hostMainTables = []string{
 }
 
 // hostCacheTables are cache.db tables no module migrates.
-var hostCacheTables = []string{"schedule_holidays"}
+var hostCacheTables = []string{
+	"automation_runs", "copilot_messages", "copilot_sessions",
+	"entity_refs", "entity_refs_meta", "mcp_audit_logs", "morning_briefings", "schedule_holidays",
+}
 
 // renamedTables are module tables the flagship keeps under another name through a store override
 // (rss.Store.ChatsTable): the 书架 / 阅读 chats share the host's per-device reading_chats.

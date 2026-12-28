@@ -13,6 +13,7 @@ mod sse;
 mod state;
 mod tray;
 mod updates;
+mod watchdog;
 mod window;
 
 use std::sync::atomic::Ordering;
@@ -51,6 +52,8 @@ pub(crate) fn start_backend(app: AppHandle) {
                 .and_then(|key| sidecar::start(Some(&key)).map_err(|e| e.to_string())),
         };
         match result {
+            // 等待启动时用户可能已退出。仅回收本次创建的子进程，附着模式不受影响。
+            Ok(mut b) if shared.is_quitting() => b.stop(),
             Ok(b) => {
                 let url = b.panel_url();
                 eprintln!("[desktop] 后端就绪：{}（{:?}）", url, b.mode);
@@ -63,10 +66,21 @@ pub(crate) fn start_backend(app: AppHandle) {
             }
             Err(e) => {
                 eprintln!("[desktop] {e}");
+                let log = sidecar::log_path().display().to_string();
                 shared.set_phase(Phase::Failed {
-                    message: e,
-                    log: sidecar::log_path().display().to_string(),
+                    message: e.clone(),
+                    log: log.clone(),
                 });
+                // If the main window is already showing the panel page (e.g. takeover failed),
+                // notify DesktopBridge so the error is surfaced instead of silently disappearing.
+                if shared.bridge_ready.load(Ordering::SeqCst) {
+                    if let Some(w) = app.get_webview_window(window::MAIN) {
+                        let detail = serde_json::json!({ "message": e, "log": log });
+                        let _ = w.eval(format!(
+                            "window.dispatchEvent(new CustomEvent('dashbord-desktop:takeover-failed', {{ detail: {detail} }}))"
+                        ));
+                    }
+                }
             }
         }
         shared.starting.store(false, Ordering::SeqCst);
@@ -130,6 +144,13 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            if let Some(key) = updates::PUBLIC_KEY.filter(|s| !s.trim().is_empty()) {
+                handle.plugin(
+                    tauri_plugin_updater::Builder::new()
+                        .pubkey(key.trim())
+                        .build(),
+                )?;
+            }
             let main = window::create_main(&handle, shared.clone())?;
             #[cfg(target_os = "linux")]
             filedrop::install(&main);
@@ -187,6 +208,7 @@ pub fn run() {
             }
 
             start_backend(handle.clone());
+            watchdog::spawn(handle.clone());
             sse::spawn(handle.clone());
             updates::spawn(handle.clone());
             shortcut::apply(&handle);

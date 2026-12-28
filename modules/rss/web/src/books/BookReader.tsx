@@ -169,18 +169,22 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
       if (document.visibilityState === 'visible' && Date.now() - a.last < 120_000) a.seconds += 15
       if (a.seconds >= 60) flushReading()
     }, 15_000)
-    const onHide = () => {
+    const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
         flushProgress()
         flushReading()
       }
     }
-    document.addEventListener('visibilitychange', onHide)
-    window.addEventListener('pagehide', onHide)
+    const onPageHide = () => {
+      flushProgress()
+      flushReading()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onPageHide)
     return () => {
       window.clearInterval(tick)
-      document.removeEventListener('visibilitychange', onHide)
-      window.removeEventListener('pagehide', onHide)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onPageHide)
       flushProgress()
       flushReading()
     }

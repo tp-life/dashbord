@@ -132,7 +132,7 @@ func TestRunSudoLargeScriptViaStagedFile(t *testing.T) {
 	for i := 0; i < 6000; i++ {
 		sb.WriteString("x_padding_variable_to_make_this_script_large=1234567890abcdefghij\n")
 	}
-	sb.WriteString("echo stdin-is:$(cat | wc -c)\necho done-ok\n")
+	sb.WriteString("echo stdin-is:$(cat | wc -c | tr -d ' ')\necho done-ok\n")
 	if sb.Len() < 300*1024 {
 		t.Fatalf("test script too small: %d", sb.Len())
 	}

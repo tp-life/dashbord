@@ -16,21 +16,31 @@ export function freePort() {
   })
 }
 
-/** Starts `bin` on a fresh data directory under `work`; children are collected for cleanup. */
-export async function startDashbord(bin, dir, children, env = {}) {
-  const port = await freePort()
+/**
+ * 在测试目录 dir 启动 bin 指定的工作台，children 数组收集子进程，env 对象附加环境变量。
+ * 可选 reusePort 为重启前使用的端口号，保证站点存储归属相同。返回地址和请求方法，启动异常时抛错。
+ */
+export async function startDashbord(bin, dir, children, env = {}, reusePort) {
+  const port = reusePort ?? await freePort()
   const p = spawn(bin, [], {
     env: { ...process.env, DASHBORD_DATA_DIR: dir, DASHBORD_ADDR: `127.0.0.1:${port}`, DASHBORD_PROXYD_CONSOLE_ADDR: 'off', ...env },
     stdio: 'ignore',
   })
   children.push(p)
   const base = `http://127.0.0.1:${port}`
-  for (let i = 0; i < 150; i++) {
+  // 重启复用同一地址时要确认新进程存活。启动失败或超过 15 秒后停止，不让后续写请求误发给别的服务。
+  const deadline = Date.now() + 15000
+  for (;;) {
+    if (p.exitCode !== null || p.signalCode !== null) throw new Error('工作台在就绪前已退出')
+    if (Date.now() >= deadline) throw new Error('工作台启动超时 ' + base)
     try {
-      if ((await fetch(base + '/')).ok) break
+      const response = await fetch(base + '/api/health', { signal: AbortSignal.timeout(1000) })
+      await response.body?.cancel()
+      if (response.ok && p.exitCode === null && p.signalCode === null) break
     } catch {
-      await sleep(100)
+      // 首次迁移时服务暂未监听，短暂等待后继续检查。
     }
+    await sleep(100)
   }
   const api = async (method, path, body, headers = {}) => {
     const init = { method, headers: { ...headers } }
@@ -98,6 +108,14 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
     await send('Page.navigate', { url }, sid)
     await sleep(wait)
     const t = {
+      /** 切换当前标签的网络状态。offline 为布尔值，返回异步完成信号，协议错误使测试失败。 */
+      async offline(offline) {
+        await send('Network.enable', {}, sid)
+        const response = await send('Network.emulateNetworkConditions', {
+          offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+        }, sid)
+        if (response.error) throw new Error(response.error.message)
+      },
       eval: async (expr) => {
         const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, sid)
         if (r.result?.exceptionDetails) return { __error: r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text }
@@ -137,5 +155,11 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
     }
     return t
   }
-  return { tab, errors, close: () => ws.close() }
+  /** 获取当前测试浏览器的调试目标。无参数，返回页面与扩展进程列表，协议失败时抛错。 */
+  async function targets() {
+    const response = await send('Target.getTargets')
+    if (response.error) throw new Error(response.error.message)
+    return response.result.targetInfos
+  }
+  return { tab, targets, errors, close: () => ws.close() }
 }

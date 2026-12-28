@@ -1,4 +1,4 @@
-.PHONY: plugin-sdk plugin-example e2e-plugins e2e-shell e2e-registry e2e-managed plan-check plan-check-e2e dev dev-api dev-web web build build-next run-next release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
+.PHONY: plugin-sdk plugin-example e2e-plugins e2e-shell e2e-capture e2e-registry e2e-managed plan-check plan-check-e2e dev dev-api dev-web web build build-next run-next release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -160,6 +160,10 @@ plugin-example:
 # Browser end-to-end check of the plugin system (two synced instances + headless Chrome).
 e2e-plugins: build plugin-example
 	node scripts/e2e-plugins.mjs --bin bin/dashbord --zip $(DIST)/pomodoro-player.zip
+
+# 使用独立浏览器配置和一次性工作台验证断网恢复，CHROME 需指向支持加载 MV3 的 Chromium。
+e2e-capture: build
+	node scripts/e2e-capture.mjs
 
 # Shell regression baseline (docs/plans/shell-convergence.md): routing, sidebar, ⌘K, home layout,
 # settings tabs, narrow/phone layouts, toast links, media resume and the localStorage key list.

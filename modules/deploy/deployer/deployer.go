@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,9 +37,13 @@ import (
 	"dashbord/modules/hostkit/svcmgr"
 )
 
+// Engine 编排部署与本地产物管理，使用项目级使用计数保护跨实例传输。
 type Engine struct {
-	Store        records.Records
-	ArtifactsDir string
+	archiveMu      sync.Mutex
+	activeProjects map[string]int
+	pendingPrune   map[string]bool // 只有归档成功的项目在最后一次释放时回收
+	Store          records.Records
+	ArtifactsDir   string
 	// BuildGuard, when set, must return nil before a local build runs (server profile: local builds
 	// execute commands on the server and need the deploy.build capability).
 	BuildGuard func() error
@@ -257,6 +262,14 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.
 ` + project.BuildCommand
 
 		cmd := exec.CommandContext(ctx, shell, "-c", wrappedCmd)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process != nil {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
+		}
 		if cmdWorkDir != "" {
 			cmd.Dir = cmdWorkDir
 		}
@@ -407,7 +420,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.
 		notes = "直接导入本机路径: " + overridePath
 	}
 
-	artifact, err := e.Store.CreateArtifact(model.Artifact{
+	artifact, err := e.archive(project, model.Artifact{
 		ID:         artID,
 		ProjectID:  project.ID,
 		Version:    version,
@@ -501,7 +514,7 @@ func (e *Engine) SaveUploadedArtifact(project *model.Project, filename string, r
 		notes = "手动上传: " + filename
 	}
 
-	return e.Store.CreateArtifact(model.Artifact{
+	return e.archive(project, model.Artifact{
 		ID:         artID,
 		ProjectID:  project.ID,
 		Version:    version,
@@ -536,6 +549,8 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	if err != nil {
 		return nil, err
 	}
+	// 同一项目可并发部署到多台主机，最后一个实例结束后再回收旧包。
+	defer e.retainProject(proj)()
 	host, err := e.Store.GetHost(dep.HostID)
 	if err != nil {
 		return nil, err

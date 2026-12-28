@@ -1,113 +1,120 @@
-import { Bookmark, CalendarDays, CheckSquare, FileText, Images } from 'lucide-react'
+import {
+  AlertTriangle,
+  Bookmark,
+  BookOpen,
+  CalendarDays,
+  CheckSquare,
+  Code2,
+  FileText,
+  Flame,
+  FolderKanban,
+  GitBranch,
+  Globe,
+  GraduationCap,
+  Images,
+  Network,
+  Rss,
+  Server,
+  Sparkles,
+  Terminal,
+  TrendingUp,
+  Wrench,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { api } from '../api'
-import { fmtDay, fmtTime } from '@workbench/ui/datetime'
-import { openLink } from '@workbench/shell'
+import { openLink, type UiLink } from '@workbench/shell'
 import type { ShellCommandSearch } from '@workbench/shell'
 
 /**
- * Lightweight ⌘K search providers used before a builtin module has been visited and mounted.
- * Keeping these decoupled from the module chunks avoids loading all 10 feature bundles at startup
- * just to populate global search. Once a module mounts, its own `useRegisterSearch` takes over.
+ * Unified ⌘K backend search provider (GET /api/search).
+ * Fans out concurrently in Go across all 18 enabled modules (with per-module timeout isolation),
+ * supporting @module aliases (e.g. @proj, @book, @gh, @warn) and #tag filters in one HTTP request.
  */
 
-interface NoteHit {
-  id: string
-  title?: string
-  excerpt?: string
+interface GlobalSearchHit {
+  entity: {
+    module: string
+    type: string
+    id: string
+  }
+  category: string
+  title: string
+  subtitle?: string
+  tags?: string[]
+  score: number
+  updated_at?: string
   locked?: boolean
+  link: UiLink
 }
 
-interface CollectHit {
-  id: string
-  kind: string
-  title?: string
-  url?: string
-  content?: string
-  note?: string
-  source_label?: string
+interface GlobalSearchResponse {
+  query: string
+  term: string
+  hits: GlobalSearchHit[]
+  timed_out_modules?: string[]
 }
 
-interface AssetHit {
-  id: string
-  kind: string
-  title?: string
-  filename?: string
-  source_name?: string
-  note?: string
+const MODULE_ICONS: Record<string, LucideIcon> = {
+  notes: FileText,
+  schedule: CalendarDays,
+  projects: FolderKanban,
+  rss: Rss,
+  books: BookOpen,
+  collect: Bookmark,
+  assets: Images,
+  codelab: Code2,
+  practice: GraduationCap,
+  github: GitBranch,
+  market: TrendingUp,
+  hot: Flame,
+  warnings: AlertTriangle,
+  deploy: Server,
+  frp: Globe,
+  devtools: Wrench,
+  local: Terminal,
+  network: Network,
+}
+
+function iconForHit(hit: GlobalSearchHit): LucideIcon {
+  if (hit.entity.module === 'schedule' && hit.entity.type === 'todo') return CheckSquare
+  return MODULE_ICONS[hit.entity.module] || FileText
 }
 
 export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
-  notes: async (query, signal) => {
-    const r = await api<{ notes: NoteHit[] }>(`/api/notes?q=${encodeURIComponent(query)}`, { signal })
-    return (r.notes || []).slice(0, 8).map((n) => ({
-      id: 'note.' + n.id,
-      category: '笔记',
-      title: n.title?.trim() || '无标题',
-      sub: n.locked ? '🔒 已加密' : n.excerpt,
-      icon: FileText,
-      module: 'notes',
-      run: () => {
-        window.location.hash = `#notes/${n.id}`
-      },
-    }))
-  },
-  rss: (query, signal) => import('@workbench-modules/rss/search').then((m) => m.searchReading(query, signal)),
-  schedule: async (query, signal) => {
-    const { scheduleApi } = await import('@workbench-modules/schedule/api')
-    const r = await scheduleApi.search(query, signal)
-    const when = (iso: string, allDay: boolean) => fmtDay(new Date(iso)) + (allDay ? '' : ' ' + fmtTime(new Date(iso)))
-    return [
-      ...r.events.slice(0, 5).map((o) => ({
-        id: 'schedule.event.' + o.id,
-        category: '日程',
-        title: o.title,
-        sub: [when(o.start, o.all_day), o.location].filter(Boolean).join(' · '),
-        icon: CalendarDays,
-        module: 'schedule',
-        run: () => openLink({ module: 'schedule', tab: 'agenda', ref: o.id }),
-      })),
-      ...r.todos.slice(0, 5).map((t) => ({
-        id: 'schedule.todo.' + t.id,
-        category: '待办',
-        title: t.title,
-        sub: [t.done ? '已完成' : '', t.due_at ? when(t.due_at, t.all_day) : '', ...t.tags.map((x) => '#' + x)].filter(Boolean).join(' · '),
-        icon: CheckSquare,
-        module: 'schedule',
-        run: () => openLink({ module: 'schedule', tab: 'todos', ref: 'todo:' + t.id }),
-      })),
-    ]
-  },
-  collect: async (query, signal) => {
+  global: async (query, signal) => {
     const q = query.trim()
     if (!q) return []
-    const r = await api<{ items: CollectHit[] }>(`/api/collect/items?q=${encodeURIComponent(q)}&limit=8`, { signal })
-    return (r.items || []).map((it) => ({
-      id: 'collect.' + it.id,
-      category: '收藏',
-      title: it.kind === 'text' ? (it.content || '').slice(0, 80) : it.title?.trim() || it.url || '未命名收藏',
-      sub: [it.source_label, it.note].filter(Boolean).join(' · '),
-      icon: Bookmark,
-      module: 'collect',
+    const r = await api<GlobalSearchResponse>(`/api/search?q=${encodeURIComponent(q)}&limit=36`, { signal })
+    const items = (r.hits || []).map((hit) => {
+      const tagStr = (hit.tags || []).slice(0, 3).map((t) => `#${t}`).join(' ')
+      const sub = [hit.subtitle, tagStr].filter(Boolean).join(' · ')
+      return {
+        id: `global.${hit.entity.module}.${hit.entity.type}.${hit.entity.id}`,
+        category: hit.category || hit.entity.module,
+        title: hit.title?.trim() || '未命名',
+        sub: hit.locked ? '🔒 已加密' : sub || undefined,
+        icon: iconForHit(hit),
+        module: hit.entity.module,
+        run: () => {
+          if (hit.entity.module === 'collect' && hit.entity.type === 'item') {
+            window.dispatchEvent(new CustomEvent<string>('dashbord:collect-edit', { detail: hit.entity.id }))
+            return
+          }
+          openLink(hit.link)
+        },
+      }
+    })
+    items.push({
+      id: `global.copilot.ask`,
+      category: '副驾驶',
+      title: `问全域知识副驾驶：「${q}」`,
+      sub: '跨 18 个模块只读检索并综合分析 (⌘J)',
+      icon: Sparkles,
+      module: 'copilot',
       run: () => {
-        window.dispatchEvent(new CustomEvent<string>('dashbord:collect-edit', { detail: it.id }))
+        window.dispatchEvent(new CustomEvent<string>('dashbord:copilot-ask', { detail: q }))
       },
-    }))
-  },
-  assets: async (query, signal) => {
-    const q = query.trim()
-    if (!q) return []
-    const r = await api<{ items: AssetHit[] }>(`/api/assets/items?q=${encodeURIComponent(q)}&limit=8`, { signal })
-    const kindLabel: Record<string, string> = { image: '图片', video: '视频', audio: '音频', file: '文件' }
-    return (r.items || []).map((it) => ({
-      id: 'asset.' + it.id,
-      category: '素材',
-      title: it.title?.trim() || it.filename || '未命名素材',
-      sub: [kindLabel[it.kind] || it.kind, it.source_name, it.note].filter(Boolean).join(' · '),
-      icon: Images,
-      module: 'assets',
-      run: () => {
-        window.location.hash = `#assets/item/${it.id}`
-      },
-    }))
+    })
+    return items
   },
 }

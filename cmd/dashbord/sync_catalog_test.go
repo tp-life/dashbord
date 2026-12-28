@@ -112,7 +112,7 @@ func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 		}
 		prefIDs = append(prefIDs, id)
 	}
-	if got, want := strings.Join(prefIDs, ","), "ssh_key,git_account,cloudflare,ai,github,notes_image_store,workbench_layout,sidebar_order,weekly_review,schedule_settings,planner_settings,ai_user_profile"; got != want {
+	if got, want := strings.Join(prefIDs, ","), "ssh_key,git_account,cloudflare,ai,github,notes_image_store,workbench_layout,sidebar_order,weekly_review,mcp_prefs,briefing_prefs,schedule_settings,planner_settings,ai_user_profile"; got != want {
 		t.Fatalf("preferences items:\n got %s\nwant %s", got, want)
 	}
 

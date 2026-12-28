@@ -1,6 +1,6 @@
 // Side panel: AI 伴读 on the open page (text, selection, pictures),
 // with one-click 摘抄 / 今日笔记 / 学习卡片; the page's highlights; and picking the page's images.
-// The conversation lives only here (never stored); it resets when the page changes.
+// 最近访问的页面仅在当前侧栏内存暂存文本会话，关闭即清空，不同步或备份。
 // 视频: record time points (with a frame) of the page's video, send it to 视频学习.
 import { ApiError, api, apiUpload, ensureInjected, getConfig, imageBlob, isWebURL, localStamp, olderVersion, openPanel, saveImageItem } from './lib.js'
 
@@ -16,6 +16,8 @@ let page = null // { title, url, site, content, selection } of tab
 let pageError = ''
 let thread = [] // [{ role, content, images, shown: { q, selection, thumbs } }]
 let threadURL = ''
+let pageVersion = 0
+const conversations = new Map()
 let attachments = [] // [{ media_type, base64_data, preview }]
 let selection = ''
 let busy = null // AbortController of the running answer
@@ -115,10 +117,14 @@ async function activeTab() {
   return t || null
 }
 
-/** Reads the active tab (title, text, selection). Needs access to it: granted by the click that
- * opened the panel (activeTab) or by 页内常驻功能. */
-async function loadPage({ keepThread = false } = {}) {
-  tab = await activeTab()
+/* 加载活动标签页，无参数，返回异步完成信号。较早的读取结果不允许覆盖新页，权限错误就地提示。 */
+async function loadPage() {
+  const version = ++pageVersion
+  const current = await activeTab()
+  if (version !== pageVersion) return
+  tab = current
+  show($('recall'), false)
+  if (tab?.url) switchConversation(tab.url)
   page = null
   pageError = ''
   $('page-title').textContent = (tab && tab.title) || '—'
@@ -129,11 +135,15 @@ async function loadPage({ keepThread = false } = {}) {
   } else {
     try {
       await ensureInjected(tab.id)
-      page = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:context' })
+      if (version !== pageVersion) return
+      const context = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:context' })
+      if (version !== pageVersion) return
+      page = context
       if (!page) throw new Error('页面没有响应')
       $('page-title').textContent = page.title || tab.title || ''
       $('page-site').textContent = page.site || ''
     } catch {
+      if (version !== pageVersion) return
       pageError = '没有读取这个页面的权限：在页面上点一下扩展图标或右键「问 AI（伴读侧边栏）」，再点 ↻；开启扩展设置里的「页内常驻功能」后切换标签页会自动读取。'
     }
   }
@@ -141,7 +151,7 @@ async function loadPage({ keepThread = false } = {}) {
   box.textContent = pageError
   show(box, !!pageError)
   const url = page ? page.url : (tab && tab.url) || ''
-  if (!keepThread && threadURL && url && url !== threadURL) resetThread('页面已切换，新的提问基于当前页面。')
+  switchConversation(url)
   if (page && page.selection && !selection) setSelection(page.selection)
   loadMarks()
   if (!$('tab-images').hidden) loadImages()
@@ -151,24 +161,61 @@ async function loadPage({ keepThread = false } = {}) {
   }
 }
 
-async function freshContext() {
+/** 读取页面快照。requireLive 为布尔值，提问时必须拿到新快照。返回页面或空值，切页或失去访问权限时停止外发。 */
+async function freshContext(requireLive = false) {
+  const version = pageVersion
   if (!tab) return null
   try {
     await ensureInjected(tab.id)
     const p = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:context' })
-    if (p) page = p
+    if (version !== pageVersion || (requireLive && !p?.url)) return null
+    if (p) { switchConversation(p.url); page = p }
   } catch {
-    /* keep what we had */
+    if (requireLive) return null
   }
-  return page
+  return version === pageVersion ? page : null
 }
 
 // ---------------------------------------------------------------- conversation
 
+/**
+ * 按完整地址 url（字符串）切换伴读历史，无返回值。仅保留最近十页各六轮文本及草稿，图片不跨页复用。
+ * 使用文本节点恢复提问，回答仍走已有的安全渲染器，缺失的历史按空会话处理。
+ */
+function switchConversation(url) {
+  if (url === threadURL) return
+  const draft = $('q').value
+  if (threadURL && (thread.length || draft)) {
+    conversations.set(threadURL, {
+      draft,
+      messages: thread.slice(-12).map(({ role, content }) => ({ role, content })),
+    })
+    if (conversations.size > 10) conversations.delete(conversations.keys().next().value)
+  }
+  resetThread()
+  setSelection('')
+  attachments = []
+  renderAttachments()
+  threadURL = url
+  const saved = conversations.get(url)
+  thread = saved?.messages || []
+  $('q').value = saved?.draft || ''
+  conversations.delete(url)
+  for (const msg of thread) {
+    show(emptyBox, false)
+    if (msg.role === 'user') $('thread').append(el('div', { class: 'msg user' }, el('div', { class: 'bubble' }, msg.content)))
+    else {
+      const md = el('div', { class: 'md' })
+      md.innerHTML = markdown(msg.content)
+      $('thread').append(el('div', { class: 'msg ai' }, md))
+    }
+  }
+}
+
+/** 清空当前会话，note 为可选提示文字。无返回值，取消中的请求由发送端负责收尾。 */
 function resetThread(note) {
   if (busy) busy.abort()
   thread = []
-  threadURL = ''
   const box = $('thread')
   box.replaceChildren(emptyBox)
   show(emptyBox, true)
@@ -223,18 +270,23 @@ async function compressImage(blob) {
     fr.onerror = () => reject(fr.error)
     fr.readAsDataURL(out)
   })
-  return { media_type: out.type, base64_data: String(dataURL).split(',')[1], preview: dataURL }
+  return { media_type: out.type, data: String(dataURL).split(',')[1], preview: dataURL }
 }
 
+/** 添加待发送图片。blobOrSrc 为图片 Blob 或网址，返回异步完成信号，切页后丢弃旧结果，读取错误在原页提示。 */
 async function attachImage(blobOrSrc) {
+  const owner = attachments
   if (attachments.length >= MAX_IMAGES) return toast(`一次最多附 ${MAX_IMAGES} 张图片`, true)
   try {
     const blob = typeof blobOrSrc === 'string' ? await imageBlob(tab && tab.id, blobOrSrc) : blobOrSrc
-    attachments.push(await compressImage(blob))
+    const image = await compressImage(blob)
+    // 切页、发送或清空会更换附件数组。即使切回同一网址，旧压缩任务也不能把图片插进新问题。
+    if (owner !== attachments || owner.length >= MAX_IMAGES) return
+    owner.push(image)
     renderAttachments()
     switchTab('chat')
   } catch (e) {
-    toast('附图失败：' + e.message, true)
+    if (owner === attachments) toast('附图失败：' + e.message, true)
   }
 }
 
@@ -242,18 +294,23 @@ function threadImages() {
   return thread.reduce((n, m) => n + (m.images ? m.images.length : 0), 0)
 }
 
+/** 发送用户问题 q（字符串），返回异步完成信号。读取失败、切页或请求异常时在侧栏提示。 */
 async function ask(q) {
   q = (q || '').trim()
   if (!q || busy) return
   if (!can('ai:companion')) return toast('令牌没有「AI 伴读」权限：在面板「接入令牌」里重新生成扩展令牌', true)
   if (threadImages() + attachments.length > MAX_IMAGES) return toast(`一次对话最多附 ${MAX_IMAGES} 张图片，点「新对话」后再附图`, true)
-  const p = await freshContext()
+  // SPA 地址可能先于浏览器的路由通知改变。问题属于按下发送键时的页面，不能与另一页的正文一起提交。
+  const requestedURL = threadURL
+  const p = await freshContext(true)
   if (!p) return toast(pageError || '读不到当前页面', true)
-  if (!threadURL) threadURL = p.url
+  if (requestedURL !== p.url) return toast('页面已切换，请确认当前页面后重新提问', true)
+  if (busy) return
+  switchConversation(p.url)
   show(emptyBox, false)
 
   const sel = selection
-  const imgs = attachments.map(({ media_type, base64_data }) => ({ media_type, base64_data }))
+  const imgs = attachments.map(({ media_type, data }) => ({ media_type, data }))
   const thumbs = attachments.map((a) => a.preview)
   // History keeps the selected passage inside the question so later turns still know about it.
   const content = sel ? `我选中了资料里的这段话：\n<selection>\n${sel}\n</selection>\n\n${q}` : q
@@ -279,6 +336,7 @@ async function ask(q) {
   renderAttachments()
 
   const msgs = [...thread.map(({ role, content, images }) => ({ role, content, ...(images && images.length ? { images } : {}) })), { role: 'user', content, ...(imgs.length ? { images: imgs } : {}) }]
+  const currentThread = thread
   busy = new AbortController()
   $('send').textContent = '停止'
   let text = ''
@@ -328,6 +386,7 @@ async function ask(q) {
     busy = null
     $('send').textContent = '发送'
   }
+  if (thread !== currentThread) return
   if (failed) answerBox.append(el('div', { class: 'err' }, failed))
   if (!text.trim()) {
     if (!failed) md.replaceChildren(el('span', { class: 'muted' }, '（已停止）'))
@@ -451,7 +510,9 @@ async function cardsBox(a, answerBox) {
 
 // ---------------------------------------------------------------- highlights on this page
 
+/** 读取当前 URL 的收藏与关联计数。无参数，返回异步完成信号，展示读取错误并忽略过期响应。 */
 async function loadMarks() {
+  const version = pageVersion
   const list = $('marks')
   const url = page ? page.url : tab && tab.url
   if (!url || !isWebURL(url)) {
@@ -462,8 +523,19 @@ async function loadMarks() {
   }
   let items = []
   try {
-    items = ((await api('/api/collect/lookup?url=' + encodeURIComponent(url), { cfg })).items || []).filter((it) => it.kind === 'text')
+    const result = await api('/api/collect/lookup?recall=1&url=' + encodeURIComponent(url), { cfg })
+    if (version !== pageVersion) return
+    const all = result.items || []
+    const recall = $('recall')
+    show(recall, all.length > 0)
+    if (all.length) {
+      const target = all.find(it => it.kind === 'link') || all[0]
+      recall.textContent = '本页有 ' + all.length + ' 条收藏' + (result.linked_notes ? ' · ' + result.linked_notes + ' 条笔记关联' : '') + ' · 查看收藏 ↗'
+      recall.onclick = () => openPanel(cfg, 'collect/item/' + encodeURIComponent(target.id))
+    }
+    items = all.filter(it => it.kind === 'text')
   } catch (e) {
+    if (version !== pageVersion) return
     list.replaceChildren(el('div', { class: 'muted' }, '读取划线失败：' + e.message))
     return
   }
@@ -898,10 +970,12 @@ function switchTab(name) {
   if (name === 'video') loadVideoMarks()
 }
 
+/** 读取右键菜单暂存的选区或图片。无参数，异步完成，跨标签页、跨网址或过期时不向当前输入框注入。 */
 async function takePending() {
   const { sidePending } = await chrome.storage.session.get('sidePending').catch(() => ({}))
   if (!sidePending || Date.now() - sidePending.at > 60_000) return
   await chrome.storage.session.remove('sidePending').catch(() => {})
+  if (sidePending.tabId !== tab?.id || !threadURL || sidePending.url !== threadURL) return
   if (sidePending.selection) setSelection(sidePending.selection)
   if (sidePending.image) attachImage(sidePending.image)
   $('q').focus()
@@ -945,7 +1019,7 @@ async function main() {
   }
   for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => switchTab(b.dataset.tab)
   for (const c of document.querySelectorAll('.chip')) c.onclick = () => ask(c.dataset.q)
-  $('refresh').onclick = () => loadPage({ keepThread: true })
+  $('refresh').onclick = () => loadPage()
   $('sel-clear').onclick = () => setSelection('')
   $('use-sel').onclick = async () => {
     const p = await freshContext()
@@ -998,7 +1072,7 @@ async function main() {
 
   chrome.tabs.onActivated.addListener(() => loadPage())
   chrome.tabs.onUpdated.addListener((id, ch) => {
-    if (tab && id === tab.id && ch.status === 'complete') loadPage()
+    if (tab && id === tab.id && (ch.url || ch.status === 'complete')) loadPage()
   })
   chrome.storage.session.onChanged.addListener((ch) => {
     if (ch.sidePending && ch.sidePending.newValue) takePending()

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowUpRight, BookText, ChevronDown, ChevronRight, FilePlus2, FileText, Link2, Loader2, Plus, Search, Unlink } from 'lucide-react'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
-import { openLink, useLiveEvent } from './runtime'
+import { api, openLink, useLiveEvent } from './runtime'
 import { Card } from './runtime'
 import { notesLink, type NoteHit } from './notesLink'
 import { projectsApi, relTime, type HubProject, type ProjectNoteTree } from './api'
@@ -18,6 +18,21 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
   const [picking, setPicking] = useState(false)
   const [allNotes, setAllNotes] = useState<NoteHit[]>([])
   const [noteQuery, setNoteQuery] = useState('')
+  const [crossRefs, setCrossRefs] = useState<Array<{ entity: { module: string; type: string; id: string }; relation: string; title: string; subtitle?: string; link: { module: string; tab?: string; ref?: string } }>>([])
+
+  useEffect(() => {
+    let live = true
+    api<{ inbound?: any[]; outbound?: any[] }>(`/api/refs?module=projects&type=project&id=${encodeURIComponent(project.id)}`)
+      .then((res) => {
+        if (!live) return
+        const all = [...(res.inbound || []), ...(res.outbound || [])].filter((x) => !(x.entity?.module === 'notes' && x.entity?.id === project.note_id))
+        setCrossRefs(all)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [project.id, project.note_id])
   const [creatingChild, setCreatingChild] = useState(false)
   const [childTitle, setChildTitle] = useState('')
   const [expanded, setExpanded] = useState(false)
@@ -304,6 +319,25 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
             )}
           </div>
         )
+      )}
+      {crossRefs.length > 0 && (
+        <div className="mt-3 border-t border-hairline-soft pt-3 space-y-1">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+            <Link2 className="h-3.5 w-3.5" />
+            <span>跨模块关联实体 · {crossRefs.length}</span>
+          </div>
+          {crossRefs.map((r) => (
+            <button
+              key={`${r.entity.module}:${r.entity.type}:${r.entity.id}:${r.relation}`}
+              type="button"
+              onClick={() => openLink(r.link)}
+              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[12.5px] text-body hover:bg-surface hover:text-ink"
+            >
+              <span className="truncate">{r.title}</span>
+              <span className="shrink-0 text-[11px] text-muted">{r.subtitle || r.entity.module}</span>
+            </button>
+          ))}
+        </div>
       )}
     </Card>
   )

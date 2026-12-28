@@ -7,7 +7,7 @@
 
 | 模块 | 标题 | 后端能力 | 前端能力 | 开放插槽 | 消费能力 | 宿主依赖 | 路由数 | 首页块 | 多端同步 | 详情 |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- | --- |
-| `assets` | 素材中心 | 5 | 2 | 0 | 6 | `ai` | 77 | 2 | `assets` | [README](../../modules/assets/README.md) |
+| `assets` | 素材中心 | 5 | 2 | 0 | 6 | `ai`, `net.private` | 77 | 2 | `assets` | [README](../../modules/assets/README.md) |
 | `books` | 书架 | 3 | 0 | 0 | 6 | `ai`, `blob_channel`, `net.private` | 26 | 1 | `books` | [README](../../modules/books/README.md) |
 | `codelab` | 源码阅读 | 2 | 2 | 1 | 3 | `ai`, `deploy.fs` | 40 | 1 | `codelab` | [README](../../modules/codelab/README.md) |
 | `collect` | 收藏 | 7 | 4 | 1 | 19 | `ai`, `blob_channel`, `net.private` | 49 | 2 | `collect` | [README](../../modules/collect/README.md) |
@@ -111,7 +111,7 @@ flowchart LR
 | `capability` | `deploy.fs` | deploy.fs | `codelab`（可选） |
 | `capability` | `exec` | 本机命令执行 | `local` |
 | `capability` | `frp.local` | frp.local | `frp`（可选） |
-| `capability` | `net.private` | 内网地址访问 | `books`（可选）, `collect`（可选）, `devtools`（可选）, `notes`（可选）, `rss`（可选） |
+| `capability` | `net.private` | 内网地址访问 | `assets`（可选）, `books`（可选）, `collect`（可选）, `devtools`（可选）, `notes`（可选）, `rss`（可选） |
 | `capability` | `practice.run` | practice.run | `practice`（可选） |
 | `service` | `ai` | AI 服务 | `assets`（可选）, `books`（可选）, `codelab`（可选）, `collect`（可选）, `github`（可选）, `hot`（可选）, `market`（可选）, `notes`（可选）, `practice`（可选）, `projects`（可选）, `rss`（可选）, `schedule`（可选） |
 | `service` | `ai.asr` | 语音转写（ASR） | `rss`（可选） |

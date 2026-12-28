@@ -531,6 +531,7 @@ func (m *Module) handleReview(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": it})
 }
 
+// handleLookup 处理收藏来源查询，参数为响应写入器和 HTTP 请求。无返回值，数据库错误以 HTTP 错误返回。
 func (m *Module) handleLookup(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if u := q.Get("url"); u != "" {
@@ -539,7 +540,17 @@ func (m *Module) handleLookup(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+		result := map[string]any{"items": items}
+		// 浏览器只需要知道当前链接有多少笔记关联，不向收藏令牌额外授予笔记读取权限。
+		if q.Get("recall") == "1" && len(items) > 0 {
+			count, err := m.st.CountLinkedNotesByURL(u)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			result["linked_notes"] = count
+		}
+		httpx.WriteJSON(w, http.StatusOK, result)
 		return
 	}
 	src := q.Get("source")

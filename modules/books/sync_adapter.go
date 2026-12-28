@@ -531,6 +531,44 @@ func (a *BooksAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 
 func (a *BooksAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keep := map[string]map[string]bool{
+		"book": {}, "annotation": {}, "progress": {}, "day": {},
+	}
+	for _, rec := range records {
+		if !rec.Deleted {
+			if m, ok := keep[rec.EntityType]; ok {
+				m[rec.EntityID] = true
+			}
+		}
+	}
+	if _, ids, err := a.st.ListBookAnnotationsForSync(); err == nil {
+		for _, id := range ids {
+			if !keep["annotation"][id] {
+				_ = a.st.SyncDeleteBookAnnotation(id)
+			}
+		}
+	}
+	if _, ids, err := a.st.ListBookProgressForSync(); err == nil {
+		for _, id := range ids {
+			if !keep["progress"][id] {
+				_ = a.st.SyncDeleteBookProgress(id)
+			}
+		}
+	}
+	if _, ids, err := a.st.ListBookReadingDaysForSync(); err == nil {
+		for _, id := range ids {
+			if !keep["day"][id] {
+				_ = a.st.SyncDeleteBookReadingDay(id)
+			}
+		}
+	}
+	if _, ids, err := a.st.ListBooksForSync(); err == nil {
+		for _, id := range ids {
+			if !keep["book"][id] {
+				_ = a.st.SyncDeleteBook(id)
+			}
+		}
+	}
 	for _, pass := range []string{"book", "annotation", "progress", "day"} {
 		for _, rec := range records {
 			if rec.Deleted || rec.EntityType != pass {

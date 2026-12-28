@@ -5,7 +5,7 @@
  */
 
 /** Where generated cards come from. */
-export type PracticeCardSource = 'note' | 'rss' | 'hot' | 'video' | 'codelab' | 'interview' | 'collect' | 'manual'
+export type PracticeCardSource = 'note' | 'rss' | 'hot' | 'video' | 'codelab' | 'interview' | 'collect' | 'book' | 'manual'
 
 export interface PracticeFrontendCapabilities {
   /** Opens 生成知识卡片 for a text (AI drafts the cards, the user picks and saves); resolves when it closes. */

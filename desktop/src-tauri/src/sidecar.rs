@@ -49,6 +49,13 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// 检查当前实例拥有的子进程。仅借用可变 self，返回是否已退出；查询错误或外部服务一律返回否。
+    pub fn exited(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+    }
+
     pub fn panel_url(&self) -> String {
         format!("http://{}/", self.addr)
     }

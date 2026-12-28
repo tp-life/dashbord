@@ -264,6 +264,7 @@ func dialWS(sc sendContext) (*websocket.Conn, *wsEvent, error) {
 		if resp == nil {
 			return nil, &wsEvent{MissingVars: res.Missing}, err
 		}
+		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		if resp.StatusCode != http.StatusSwitchingProtocols {
 			err = fmt.Errorf("服务器拒绝了握手：%s", resp.Status)

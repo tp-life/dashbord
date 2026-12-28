@@ -31,6 +31,8 @@ import { setupSchedule } from '@workbench-modules/schedule/setup'
 import { scheduleManifest } from '@workbench-modules/schedule/manifest'
 import { setupProjects } from '@workbench-modules/projects/setup'
 import { projectsManifest } from '@workbench-modules/projects/manifest'
+import { QuickCapture } from './components/QuickCapture'
+import { setupDevtools, devtoolsManifest } from '@workbench-modules/devtools/routeImport'
 import { setupCodelab } from '@workbench-modules/codelab/setup'
 import { codelabManifest } from '@workbench-modules/codelab/manifest'
 import { setupGitHub } from '@workbench-modules/github/setup'
@@ -44,6 +46,7 @@ import { frpManifest } from '@workbench-modules/frp/manifest'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
+import { CopilotDock } from './components/copilot/CopilotDock'
 import { shellBroker } from './shell/broker'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import { TerminalHost } from './shell/terminalHost'
@@ -94,6 +97,7 @@ const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   schedule: setupSchedule,
   projects: setupProjects,
   codelab: setupCodelab,
+  devtools: setupDevtools,
   github: setupGitHub,
   deploy: setupDeploy,
   local: setupLocal,
@@ -111,6 +115,7 @@ const MANIFESTS: Record<string, WorkbenchModuleUI['manifest']> = {
   schedule: scheduleManifest,
   projects: projectsManifest,
   codelab: codelabManifest,
+  devtools: devtoolsManifest,
   github: githubManifest,
   deploy: deployManifest,
   local: localManifest,
@@ -210,7 +215,7 @@ export const flagshipApp = createWorkbenchHost({
   moduleFeature: { books: 'rss' },
   extensions: true,
   providers: [ViewLaterProvider, WorkbenchScheduleHost],
-  overlays: [DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawerHost, MarketDetail],
+  overlays: [DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawerHost, MarketDetail, CopilotDock, QuickCapture],
   cornerDock: [TerminalHost, AudioFloatingDock, ListenDockHost],
   floating: [VideoFloatingDock],
   settings: flagshipSettings,

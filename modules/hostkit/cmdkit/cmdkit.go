@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -80,25 +81,36 @@ func (r *execRunner) LookPath(name string) bool {
 }
 
 // build returns the concrete argv and stdin, wrapping in sudo when needed.
-func (r *execRunner) build(c Cmd) (string, []string, string) {
+// passwordless reports whether `sudo -n true` already succeeds (NOPASSWD or cached credentials),
+// in which case we must not inject a password line into stdin.
+func (r *execRunner) build(c Cmd, passwordless bool) (string, []string, string, string) {
 	if !c.Sudo || os.Geteuid() == 0 {
-		return c.Name, c.Args, c.Stdin
+		return c.Name, c.Args, c.Stdin, ""
+	}
+	if passwordless {
+		return "sudo", append([]string{"-n", "--", c.Name}, c.Args...), c.Stdin, ""
 	}
 	pw := ""
 	if r.sudoPassword != nil {
 		pw = r.sudoPassword()
 	}
 	if pw == "" {
-		return "sudo", append([]string{"-n", "--", c.Name}, c.Args...), c.Stdin
+		return "sudo", append([]string{"-n", "--", c.Name}, c.Args...), c.Stdin, ""
 	}
 	// -S reads the password from the first stdin line; the remaining stdin goes to the command.
 	if c.Stdin == "" {
 		// sudo skips the prompt when no password is needed (NOPASSWD, cached credentials) and then
 		// leaves the password line on stdin for the command. Commands without input of their own
 		// (e.g. a downloaded install script) therefore get /dev/null, as remote sudo does in sshkit.
-		return "sudo", append([]string{"-S", "-p", "", "--", "/bin/sh", "-c", `exec "$0" "$@" </dev/null`, c.Name}, c.Args...), pw + "\n"
+		return "sudo", append([]string{"-S", "-p", "", "--", "/bin/sh", "-c", `exec "$0" "$@" </dev/null`, c.Name}, c.Args...), pw + "\n", pw
 	}
-	return "sudo", append([]string{"-S", "-p", "", "--", c.Name}, c.Args...), pw + "\n" + c.Stdin
+	return "sudo", append([]string{"-S", "-p", "", "--", c.Name}, c.Args...), pw + "\n" + c.Stdin, pw
+}
+
+func (r *execRunner) sudoPasswordless(ctx context.Context) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return exec.CommandContext(probeCtx, "sudo", "-n", "true").Run() == nil
 }
 
 func isSudoFailure(stderr string) bool {
@@ -111,7 +123,11 @@ func isSudoFailure(stderr string) bool {
 }
 
 func (r *execRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
-	name, args, stdin := r.build(c)
+	passwordless := false
+	if c.Sudo && os.Geteuid() != 0 && c.Stdin != "" && r.sudoPassword != nil && r.sudoPassword() != "" {
+		passwordless = r.sudoPasswordless(ctx)
+	}
+	name, args, stdin, pw := r.build(c, passwordless)
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
@@ -128,11 +144,17 @@ func (r *execRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	err := cmd.Run()
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
+		if pw != "" {
+			msg = strings.ReplaceAll(msg, pw, "***")
+		}
 		if c.Sudo && isSudoFailure(msg) {
 			return stdout.Bytes(), ErrSudoRequired
 		}
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
+			if pw != "" {
+				msg = strings.ReplaceAll(msg, pw, "***")
+			}
 		}
 		if len(msg) > 2000 {
 			msg = msg[:2000] + "…"
@@ -159,9 +181,21 @@ func (s *streamReader) Close() error {
 }
 
 func (r *execRunner) Stream(ctx context.Context, c Cmd) (io.ReadCloser, error) {
-	name, args, stdin := r.build(c)
+	passwordless := false
+	if c.Sudo && os.Geteuid() != 0 && c.Stdin != "" && r.sudoPassword != nil && r.sudoPassword() != "" {
+		passwordless = r.sudoPasswordless(ctx)
+	}
+	name, args, stdin, _ := r.build(c, passwordless)
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "SYSTEMD_COLORS=0", "SYSTEMD_PAGER=")
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)

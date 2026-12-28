@@ -47,6 +47,7 @@ var permLabels = []struct{ id, label string }{
 // reservedIDs are flagship module IDs plugins and connectors may not take.
 var reservedIDs = []string{
 	"projects", "deploy", "local", "schedule", "notes", "rss", "market", "proxyd", "tailscale", "frp",
+	"assets", "books", "codelab", "collect", "devtools", "github", "hot", "practice", "warnings", "push",
 }
 
 // NotesAPI is the part of the notes module plugins write through.

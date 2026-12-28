@@ -5,6 +5,8 @@ import './shell/hostConfig'
 import './shell/shellModules'
 import './shell/shellComponents'
 import './index.css'
+import { createRoot } from 'react-dom/client'
+import { QuickCapture } from './components/QuickCapture'
 import { flagshipApp } from './App'
 import { initPwa } from './shell/pwa'
 import { installLegacyRedirects } from '@workbench/shell'
@@ -13,7 +15,10 @@ import { installLegacyRedirects } from '@workbench/shell'
 installLegacyRedirects()
 initPwa()
 
-flagshipApp.mount('#root')
+// 独立捕获页不依赖工作台初始化请求，离线启动也能保存草稿。写入仍由后端鉴权。
+if (new URLSearchParams(location.search).get('capture') === '1') {
+  createRoot(document.getElementById('root')!).render(<QuickCapture standalone />)
+} else flagshipApp.mount('#root')
 
 // Installable app + offline shell (public/sw.js). Service workers need a secure context (HTTPS or
 // localhost) and are skipped in the Vite dev server so hot reload keeps working.

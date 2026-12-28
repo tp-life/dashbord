@@ -43,6 +43,16 @@
       </section>
 
       <section>
+        <h2>待发剪藏</h2>
+        <p class="muted">仅显示当前已保存的地址与令牌对应的记录。每五分钟自动尝试补发，切换连接后原记录仍保留在本机。</p>
+        <div class="actions left">
+          <button type="button" class="btn" id="retry-clips" disabled>立即重试</button>
+          <span id="pending-status" role="status" class="muted"></span>
+        </div>
+        <ul id="pending-clips"></ul>
+      </section>
+
+      <section>
         <h2>页内常驻功能</h2>
         <p class="muted">
           默认只在你点扩展图标、右键菜单或快捷键时才访问当前页面。开启后扩展会在每个网页上运行：选中文字时出现「划线 / 闪记」浮条、重新打开网页时标出之前的划线、连按三次快捷键。需要授予「读取和更改所有网站上的数据」权限；页面内容只发往你自己的 Dashbord。

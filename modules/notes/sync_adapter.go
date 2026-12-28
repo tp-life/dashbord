@@ -824,7 +824,14 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 				LocalPayload: localRaw, RemotePayload: rec.Payload,
 				LocalHLC: localHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
 			})
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf, NotifyChange: true}, nil
+			return syncer.ApplyResult{
+				Applied:      true,
+				NewHash:      rec.Hash,
+				NewHLC:       rec.HLC,
+				NewFieldHLCs: remoteNoteFields(rec, remote),
+				Conflict:     conf,
+				NotifyChange: true,
+			}, nil
 		}
 		conf := syncer.NewConflictRecord(syncer.ConflictBuildParams{
 			Module: SyncModNotes, EntityType: "note", EntityID: rec.EntityID,
@@ -832,7 +839,14 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			LocalPayload: localRaw, RemotePayload: rec.Payload,
 			LocalHLC: localHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
 		})
-		return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf}, nil
+		return syncer.ApplyResult{
+			Applied:      false,
+			NeedsPush:    true,
+			NewHash:      rec.Hash,
+			NewHLC:       rec.HLC,
+			NewFieldHLCs: remoteNoteFields(rec, remote),
+			Conflict:     conf,
+		}, nil
 	}
 
 	// True concurrent body edit!

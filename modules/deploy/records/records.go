@@ -17,6 +17,8 @@ type Records interface {
 	CreateProject(p model.Project) (*model.Project, error)
 	CreateRelease(r model.Release) (*model.Release, error)
 	CreateSSHKey(in model.SSHKeyInput) (*model.SSHKey, error)
+	// DeleteExpiredArtifact 原子复核候选产物 a 与保留数 keep，返回是否已移除及数据库错误。
+	DeleteExpiredArtifact(a model.Artifact, keep int) (bool, error)
 	DeleteArtifact(id string) (*model.Artifact, error)
 	DeleteDeployment(id string) error
 	DeleteFrpClient(id string) error

@@ -99,8 +99,8 @@ func (s *Store) MarkPushResult(endpoint string, sendErr error) error {
 		return err
 	}
 	msg := sendErr.Error()
-	if len(msg) > 300 {
-		msg = msg[:300]
+	if r := []rune(msg); len(r) > 300 {
+		msg = string(r[:300])
 	}
 	_, err := s.wb.DB().Exec(`UPDATE push_subscriptions SET last_error=? WHERE endpoint=?`, msg, endpoint)
 	return err

@@ -201,9 +201,25 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
             <CapabilityBusPanel />
           </Suspense>
         ) : section === 'plugins' ? (
+          <>
+          <details className="max-h-[32dvh] shrink-0 overflow-auto border-b border-hairline-soft bg-surface px-5 py-2 text-xs">
+            <summary className="cursor-pointer font-medium text-ink">官方精选 · 2 个随附插件</summary>
+            <p className="my-2 text-muted">下载安装包后，选择「安装插件」中的本地 ZIP，核对权限后确认安装。</p>
+            <div className="mb-1 grid gap-2 sm:grid-cols-2">
+              <a className="rounded-lg border border-hairline p-3 hover:border-primary" href="/featured/activity-heatmap.zip" download>
+                <strong>活动轨迹 · 下载 ZIP ↓</strong>
+                <p className="mt-1 text-muted">用热力图查看每日活跃时段。仅申请插件存储权限。</p>
+              </a>
+              <a className="rounded-lg border border-hairline p-3 hover:border-primary" href="/featured/pomodoro-player.zip" download>
+                <strong>番茄专注 · 下载 ZIP ↓</strong>
+                <p className="mt-1 text-muted">专注计时与日程联动。申请存储、通知、活动与日程写入权限。</p>
+              </a>
+            </div>
+          </details>
           <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
             <PluginsPanel focus={focus?.startsWith('plugin:') ? focus.slice(7) : undefined} />
           </Suspense>
+          </>
         ) : (
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline-soft p-2 md:w-56 md:flex-col md:items-stretch md:space-y-1 md:overflow-y-auto md:border-b-0 md:border-r md:p-2.5">

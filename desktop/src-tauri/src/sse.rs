@@ -158,7 +158,14 @@ fn bucket(a: &Activity, stream_type: &str) -> Option<&'static str> {
         a.kind.as_str()
     };
     match kind {
-        "schedule.reminder" | "market.alert" => Some("reminders"),
+        "schedule.reminder"
+        | "market.alert"
+        | "push.desktop"
+        | "rss.rule_matched"
+        | "github.alert"
+        | "hot.keyword_matched"
+        | "weekly.generated" => Some("reminders"),
+        "deploy.failed" => Some("errors"),
         "plugin.notify" => Some("plugins"),
         _ if a.severity == "error" => Some("errors"),
         _ => None,
@@ -293,6 +300,7 @@ fn time_from_rfc3339(s: &str) -> Result<std::time::SystemTime, ()> {
 }
 
 /// "schedule/agenda" style hash route for a link (the page's openLink does the rest).
+#[allow(dead_code)]
 pub fn route_of(l: &Link) -> String {
     let mut r = l.module.clone();
     if !l.tab.is_empty() {
@@ -303,7 +311,6 @@ pub fn route_of(l: &Link) -> String {
 }
 
 fn notify(app: AppHandle, title: &str, body: &str, link: Option<Link>, shared: &Shared) {
-    let route = link.as_ref().map(route_of);
     let mut n = notify_rust::Notification::new();
     n.summary(title).body(body).appname("Dashbord");
     #[cfg(target_os = "linux")]
@@ -321,7 +328,7 @@ fn notify(app: AppHandle, title: &str, body: &str, link: Option<Link>, shared: &
                                 Some(l) => {
                                     let s = app.state::<Arc<Shared>>();
                                     let v = serde_json::to_value(l).unwrap_or_default();
-                                    window::open_link(&app, &s, &v, &route_of(l));
+                                    window::open_link(&app, &s, &v);
                                 }
                                 None => window::show_main(&app),
                             }
@@ -331,21 +338,27 @@ fn notify(app: AppHandle, title: &str, body: &str, link: Option<Link>, shared: &
             }
             Err(e) => eprintln!("[desktop] notification: {e}"),
         }
-        let _ = (shared, route);
+        let _ = shared;
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // macOS notifications cannot report clicks here: clicking activates the app, and the route
-        // is opened when the window is shown next (RunEvent::Reopen / tray).
-        if let Some(r) = route {
-            if let Ok(mut p) = shared.pending_route.lock() {
-                *p = Some(r);
+        // macOS notifications cannot report clicks here: clicking activates the app, so keep the
+        // full link (including `ref`) briefly and expire it so unrelated later window activations
+        // are never hijacked by an old notification.
+        if let Some(ref l) = link {
+            if let Ok(v) = serde_json::to_value(l) {
+                if let Ok(mut p) = shared.pending_nav.lock() {
+                    *p = Some(crate::state::PendingNav {
+                        link: v,
+                        expires_at: Some(std::time::Instant::now() + Duration::from_secs(15)),
+                    });
+                }
             }
         }
         if let Err(e) = n.show() {
             eprintln!("[desktop] notification: {e}");
         }
-        let _ = (app, link);
+        let _ = app;
     }
 }
 

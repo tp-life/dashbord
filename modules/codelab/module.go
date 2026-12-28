@@ -1406,29 +1406,22 @@ func inferRepoDisplayName(remote string) string {
 	return s
 }
 
-func gitHeadCommit(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--short", "HEAD").Output()
+func runGitQuick(dir string, args ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	full := append([]string{"-C", dir}, args...)
+	out, err := exec.CommandContext(ctx, "git", full...).Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
 }
 
-func gitCurrentRef(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
+func gitHeadCommit(dir string) string { return runGitQuick(dir, "rev-parse", "--short", "HEAD") }
 
-func gitOriginURL(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "remote", "get-url", "origin").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
+func gitCurrentRef(dir string) string { return runGitQuick(dir, "rev-parse", "--abbrev-ref", "HEAD") }
+
+func gitOriginURL(dir string) string { return runGitQuick(dir, "remote", "get-url", "origin") }
 
 func formatAnalysisSummary(a *AnalysisResult) string {
 	var sb strings.Builder

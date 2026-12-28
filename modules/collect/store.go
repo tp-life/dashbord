@@ -2262,3 +2262,12 @@ func (s *Store) CollectedRSSSourcesChecked() (map[string]bool, error) {
 	}
 	return out, rows.Err()
 }
+
+// CountLinkedNotesByURL 统计未删除收藏的笔记弱引用。raw 为原始网页地址，返回不同笔记 ID 数和查询错误。
+// 单条只读查询使用 SQLite 语句快照，无需额外事务或锁。同步尚未拉取的笔记也只统计引用。
+func (s *Store) CountLinkedNotesByURL(raw string) (int, error) {
+	var n int
+	err := s.db().QueryRow(`SELECT COUNT(DISTINCT l.note_id) FROM collect_note_links l
+        JOIN collect_items i ON i.id=l.item_id WHERE i.url_norm=? AND i.deleted_at IS NULL`, NormalizeCollectURL(raw)).Scan(&n)
+	return n, err
+}

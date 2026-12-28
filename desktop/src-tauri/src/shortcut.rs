@@ -66,6 +66,17 @@ pub fn apply(app: &AppHandle) {
                 trigger(app);
             }
         });
+    // 主窗口的用户自定义组合键优先，捕手快捷键冲突时仍可通过托盘打开。
+    if let Err(e) = app
+        .global_shortcut()
+        .on_shortcut("CmdOrCtrl+Shift+I", |app, _, ev| {
+            if ev.state == ShortcutState::Pressed {
+                crate::window::open_tool(app, "tool-capture");
+            }
+        })
+    {
+        eprintln!("[desktop] 快速捕手快捷键不可用：{e}");
+    }
     set(match res {
         Ok(()) => ShortcutStatus {
             backend: "global-shortcut".into(),
@@ -89,7 +100,8 @@ fn unregister(app: &AppHandle) {
     }
 }
 
-/// "CmdOrCtrl+Shift+Space" → "CTRL+SHIFT+space" (XDG shortcut syntax, for the portal's hint).
+/// 将快捷键字符串 accel 转为门户建议格式，返回转换后的字符串，无法识别的按键保持原样。
+#[cfg(any(target_os = "linux", test))]
 pub fn to_xdg_trigger(accel: &str) -> String {
     accel
         .split('+')
@@ -195,6 +207,7 @@ mod portal {
                 let shortcuts = [
                     NewShortcut::new("toggle", "显示 / 隐藏 Dashbord")
                         .preferred_trigger(hint.as_str()),
+                    NewShortcut::new("capture", "快速捕手").preferred_trigger("CTRL+SHIFT+i"),
                     NewShortcut::new("command", "打开 Dashbord 命令面板"),
                 ];
                 gs.bind_shortcuts(&session, &shortcuts, None)
@@ -212,6 +225,7 @@ mod portal {
                     let app = app.clone();
                     match ev.shortcut_id() {
                         "toggle" => super::trigger(&app),
+                        "capture" => crate::window::open_tool(&app, "tool-capture"),
                         "command" => crate::window::open_palette(&app),
                         _ => {}
                     }

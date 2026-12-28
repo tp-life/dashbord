@@ -18,6 +18,7 @@ function sourceHash(c: PracticeCard): string {
   if (c.source_kind === 'rss' || c.source_kind === 'video') return `#rss/all/${id}`
   if (c.source_kind === 'collect') return `#collect/item/${id}`
   if (c.source_kind === 'codelab') return `#practice/repo:${c.source_id}`
+  if (c.source_kind === 'book') return `#books/${id}`
   return ''
 }
 

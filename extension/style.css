@@ -286,3 +286,21 @@ code {
 .scopes li.no {
   color: var(--muted);
 }
+
+/* 剪藏标题可能是长网址，允许换行以免挤出逐条丢弃按钮。 */
+#pending-clips {
+  list-style: none;
+  padding: 0;
+}
+#pending-clips li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+#pending-clips .btn {
+  flex-shrink: 0;
+}

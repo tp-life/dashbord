@@ -16,7 +16,21 @@ var capRules = []wbfeatures.CapRule{
 	// 本机服务: the whole module acts on this host (systemctl, journalctl, docker, sudo config edits).
 	capRule("", "/local/*", features.CapLocalServices),
 
-	// Projects: commands and file writes inside local checkouts.
+	// Projects: local scanning, cloning, git write ops, commands and external launchers.
+	capRule(http.MethodPost, "/projects-hub/scan", features.CapFileBrowser),
+	capRule(http.MethodPost, "/projects-hub/import-local", features.CapFileBrowser),
+	capRule(http.MethodPost, "/projects-hub/remote/import", features.CapFileBrowser),
+	capRule(http.MethodPost, "/projects-hub/{id}/clone", features.CapFileBrowser),
+	capRule(http.MethodPost, "/projects-hub/{id}/bind-local", features.CapFileBrowser),
+	capRule(http.MethodPost, "/projects-hub/{id}/open", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/{op}", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/stage", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/unstage", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/discard", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/commit", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/stash", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/branch", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/collab/prs/{number}/checkout", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/scripts/run", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/release", features.CapProjectScripts),
 	capRule(http.MethodPut, "/projects-hub/{id}/ci/local/{file}", features.CapProjectScripts),

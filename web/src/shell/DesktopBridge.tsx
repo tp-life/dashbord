@@ -29,6 +29,7 @@ export function DesktopBridge() {
   const { openPalette, notify } = useShellChrome()
   const [info, setInfo] = useState<DesktopInfo | null>(null)
   const [busy, setBusy] = useState(false)
+  const [takeoverError, setTakeoverError] = useState<string | null>(null)
   const desktop = isDesktop()
 
   useEffect(() => {
@@ -44,13 +45,20 @@ export function DesktopBridge() {
     window.addEventListener(DESKTOP_VISIBILITY_EVENT, onVisibility)
     const onFileDrop = (e: Event) =>
       void replayFileDrop((e as CustomEvent<DesktopFileDrop>).detail).catch((err: Error) => notify(`拖入文件失败：${err.message}`, true))
+    const onTakeoverFailed = (e: Event) => {
+      const msg = (e as CustomEvent<{ message?: string }>).detail?.message || '未知错误'
+      setTakeoverError(msg)
+      notify(`内置后端接管启动失败：${msg}`, true)
+    }
     window.addEventListener(DESKTOP_FILE_DROP_EVENT, onFileDrop)
+    window.addEventListener('dashbord-desktop:takeover-failed', onTakeoverFailed)
     void desktopBridgeReady().catch(() => {})
     return () => {
       window.removeEventListener(DESKTOP_COMMAND_EVENT, onCommand)
       window.removeEventListener(DESKTOP_OPEN_LINK_EVENT, onLink)
       window.removeEventListener(DESKTOP_VISIBILITY_EVENT, onVisibility)
       window.removeEventListener(DESKTOP_FILE_DROP_EVENT, onFileDrop)
+      window.removeEventListener('dashbord-desktop:takeover-failed', onTakeoverFailed)
       setDesktopHidden(false)
     }
   }, [desktop, openPalette, notify])
@@ -75,28 +83,35 @@ export function DesktopBridge() {
     }
   }, [desktop])
 
-  if (!desktop || !info) return null
-  const down = info.mode === 'attached' && !info.events.connected && info.events.down_secs >= TAKEOVER_AFTER
-  if (!down) return null
+  if (!desktop) return null
+  const down = !!info && info.mode === 'attached' && !info.events.connected && info.events.down_secs >= TAKEOVER_AFTER
+  if (!down && !takeoverError) return null
   return (
     <div className="fixed inset-x-0 top-0 z-[60] flex items-center justify-center gap-3 border-b border-tone-warn/30 bg-tone-warn-soft px-4 py-2 text-sm text-tone-warn">
-      <span>已附着的本机常驻服务（{info.addr}）已断开 {info.events.down_secs} 秒，正在重连…</span>
+      <span>
+        {takeoverError
+          ? `桌面端接管启动失败：${takeoverError}`
+          : `已附着的本机常驻服务（${info?.addr}）已断开 ${info?.events.down_secs} 秒，正在重连…`}
+      </span>
       <button
         className="ui-btn ui-btn-primary"
         disabled={busy}
         onClick={async () => {
           setBusy(true)
+          setTakeoverError(null)
           try {
             await takeOverBackend()
             notify('正在由桌面端启动内置后端…')
           } catch (e) {
-            notify(e instanceof Error ? e.message : String(e), true)
+            const msg = e instanceof Error ? e.message : String(e)
+            setTakeoverError(msg)
+            notify(msg, true)
           } finally {
             setBusy(false)
           }
         }}
       >
-        由桌面端接管启动
+        {takeoverError ? '重试接管' : '由桌面端接管启动'}
       </button>
     </div>
   )

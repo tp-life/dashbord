@@ -133,7 +133,14 @@ export function initPwa() {
       if (!params?.targetURL) return
       try {
         const u = new URL(params.targetURL, window.location.origin)
-        if (u.origin === window.location.origin && u.hash && u.hash !== window.location.hash) {
+        // 已运行的 PWA 会复用窗口，捕获快捷方式只有查询串，不能仅监听哈希变化。
+        if (u.origin !== window.location.origin) return
+        if (u.searchParams.get('capture') === '1') {
+          window.dispatchEvent(new Event('dashbord:capture'))
+          return
+        }
+        if (location.search.includes('capture=1') && u.hash) { location.assign(u.href); return }
+        if (u.hash && u.hash !== window.location.hash) {
           window.location.hash = u.hash
         }
       } catch {

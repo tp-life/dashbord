@@ -8,6 +8,7 @@ package store
 // issues its own, so a token leaked from one machine never opens another and revocation is local.
 
 import (
+	"regexp"
 	"sync"
 
 	"github.com/tp-life/workbench/apitokens"
@@ -52,7 +53,16 @@ const (
 	// ScopeBooksWrite: send an EPUB / PDF (by URL or upload) to the 书架 in 阅读. It never grants
 	// reading the shelf, annotations or book files.
 	ScopeBooksWrite = "books:write"
+	// ScopeMCPRead: read-only access to curated MCP tools and resources (/api/mcp).
+	ScopeMCPRead = "mcp:read"
+	// ScopeMCPWrite: controlled additive/state-change MCP write tools (no delete/privileged).
+	ScopeMCPWrite = "mcp:write"
 )
+
+var validMCPSubScopeRe = regexp.MustCompile(`^[a-z0-9_-]{2,24}:(read|write)$`)
+
+// ValidMCPSubScope validates per-module MCP scopes such as "notes:read" or "schedule:write".
+func ValidMCPSubScope(sub string) bool { return validMCPSubScopeRe.MatchString(sub) }
 
 // ExtensionScopes are the scopes the browser extension may hold.
 var ExtensionScopes = []string{ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite, ScopeBooksWrite}
@@ -64,6 +74,9 @@ func flagshipScopes() []apitokens.ScopeSpec {
 	}
 	return []apitokens.ScopeSpec{
 		{ID: "inbound:*", Title: "推送源（全部）", Valid: modrss.ValidPushSlug},
+		{ID: ScopeMCPRead, Title: "MCP 全局只读"},
+		{ID: ScopeMCPWrite, Title: "MCP 全局受控写"},
+		{ID: "mcp:*", Title: "MCP 按模块作用域", Valid: ValidMCPSubScope},
 		ext(ScopeCollectWrite, "收藏"),
 		ext(ScopeRSSSubscribe, "订阅与视频学习"),
 		ext(ScopeAICompanion, "AI 伴读"),

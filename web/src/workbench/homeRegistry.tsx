@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { Component, lazy, Suspense, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
 import {
   Bell,
@@ -51,11 +51,41 @@ const PracticeTodayWidget = lazy(() => import('@workbench-modules/practice/Pract
 const CodelabReadingWidget = lazy(() => import('@workbench-modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
 const GitHubInboxWidget = lazy(() => import('@workbench-modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
 
-function lazyRender(Comp: React.ComponentType<{ active: boolean }>) {
+class WidgetErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Isolated inside the widget card so the rest of the workbench stays usable.
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex flex-col items-start gap-2 rounded-lg border border-tone-error/30 bg-tone-error-soft/40 p-3 text-xs text-tone-error">
+          <div className="font-medium">该工作台组件加载异常</div>
+          <div className="line-clamp-2 opacity-80">{this.state.error.message || '未知渲染错误'}</div>
+          <button
+            type="button"
+            className="ui-btn ui-btn-sm"
+            onClick={() => this.setState({ error: null })}
+          >
+            重试
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+function lazyRender(Comp: ComponentType<{ active: boolean }>) {
   return ({ active }: HomeBlockRenderContext) => (
-    <Suspense fallback={null}>
-      <Comp active={active} />
-    </Suspense>
+    <WidgetErrorBoundary>
+      <Suspense fallback={null}>
+        <Comp active={active} />
+      </Suspense>
+    </WidgetErrorBoundary>
   )
 }
 

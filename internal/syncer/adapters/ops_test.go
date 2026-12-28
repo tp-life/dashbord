@@ -176,6 +176,12 @@ func TestProxydSubsetSyncPreviewApplyAndZeroPingPong(t *testing.T) {
 	mods := map[string]bool{store.SyncModProxyd: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
+	// Subscriptions & proxy nodes contain auth URLs / node secrets and require SyncCredentials=true.
+	for _, dev := range []*testDevice{devA, devB} {
+		cfg, _ := dev.st.GetSyncSettings()
+		cfg.SyncCredentials = true
+		_, _ = dev.st.SaveSyncSettings(cfg)
+	}
 
 	pxA := &mockProxyd{yamlText: `
 api-listen: 127.0.0.1:19091
@@ -296,6 +302,85 @@ rules:
 	}
 	if !strings.Contains(pxB.yamlText, "auto.example.com") {
 		t.Fatalf("expected auto-synced rule in B's YAML:\n%s", pxB.yamlText)
+	}
+}
+
+func TestProxydSync_RespectsIncludeCredentialsAndControlHostsDelete(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := map[string]bool{store.SyncModProxyd: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	// Explicitly keep SyncCredentials = false and auto apply mode to test filtering & convergence.
+	for _, dev := range []*testDevice{devA, devB} {
+		cfg, _ := dev.st.GetSyncSettings()
+		cfg.SyncCredentials = false
+		cfg.ApplyModes = map[string]string{store.SyncModProxyd: "auto"}
+		_, _ = dev.st.SaveSyncSettings(cfg)
+	}
+
+	pxA := &mockProxyd{yamlText: `
+subscriptions:
+  - name: sub-secret
+    url: https://sub.example.com/?token=supersecret
+proxies:
+  - name: secret-node
+    password: my-node-password
+rules:
+  - DOMAIN-SUFFIX,safe.example.com,PROXY
+tailscale_compat:
+  control_hosts:
+    - hs1.example.com
+    - hs2.example.com
+`}
+	pxB := &mockProxyd{yamlText: `
+subscriptions:
+  - name: local-sub
+    url: https://local.example.com/?token=keepme
+rules:
+  - MATCH,DIRECT
+tailscale_compat:
+  control_hosts:
+    - hs1.example.com
+    - hs2.example.com
+`}
+	devA.eng.Register(adapters.NewProxydAdapter(devA.st, pxA))
+	devB.eng.Register(adapters.NewProxydAdapter(devB.st, pxB))
+	ctx := context.Background()
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(pxB.yamlText, "supersecret") || strings.Contains(pxB.yamlText, "my-node-password") {
+		t.Fatalf("proxyd secrets leaked when SyncCredentials=false:\n%s", pxB.yamlText)
+	}
+	if !strings.Contains(pxB.yamlText, "keepme") || !strings.Contains(pxB.yamlText, "safe.example.com") {
+		t.Fatalf("expected B to keep local sub and receive safe rules:\n%s", pxB.yamlText)
+	}
+
+	// Delete hs2.example.com on A and ensure deletion propagates cleanly to B.
+	pxA.yamlText = strings.Replace(pxA.yamlText, "    - hs2.example.com\n", "", 1)
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(pxB.yamlText, "hs2.example.com") || !strings.Contains(pxB.yamlText, "hs1.example.com") {
+		t.Fatalf("expected hs2.example.com deleted and hs1 preserved on B:\n%s", pxB.yamlText)
+	}
+	// Second sync must upload 0 bytes.
+	be.ResetStats()
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after control_hosts delete convergence, got %d", be.UploadedBytes)
 	}
 }
 

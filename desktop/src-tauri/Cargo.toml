@@ -23,23 +23,28 @@ tauri-plugin-global-shortcut = "2"
 keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
 notify-rust = "4"
 rand = "0.8"
-futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = { version = "2", default-features = false, features = ["json"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 sha2 = "0.10"
 dirs = "5"
 url = "2"
+tauri-plugin-updater = "2"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "fs"] }
 command-fds = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-util = "0.3"
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 # Same versions as tauri's WebKitGTK backend (filedrop.rs hooks the webview's GTK drag signals).
 gtk = "0.19"
 webkit2gtk = "3.1"
+
+[dev-dependencies]
+# 更新器在模拟宿主内验证签名，不创建真实系统窗口或执行安装。
+tauri = { version = "2", features = ["test"] }
 
 [profile.release]
 codegen-units = 1

@@ -120,6 +120,8 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: "codelab.repos.v1", Optional: true, Degradation: "今日规划不参考源码阅读仓库"},
 			{ID: "collect.search.v1", Optional: true, Degradation: "今日规划不参考收藏夹条目"},
 			{ID: "rss.list_articles.v1", Optional: true, Degradation: "今日规划不参考未读/稍后读文章"},
+			{ID: "github.inbox_summary.v1", Optional: true, Degradation: "今日规划不参考 GitHub 待审 PR 与动态"},
+			{ID: "books.list.v1", Optional: true, Degradation: "今日规划不参考在读书籍进度"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭每日 AI 聚焦规划、自动拆解与个人日常画像生成"},

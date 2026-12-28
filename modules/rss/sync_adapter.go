@@ -646,6 +646,53 @@ func mergeRSSFlag(localVal bool, localHLC string, remoteVal bool, remoteHLC stri
 
 func (a *RSSAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keepFeeds := map[string]bool{}
+	keepPush := map[string]bool{}
+	keepAnns := map[string]bool{}
+	keepRules := map[string]bool{}
+	for _, rec := range records {
+		if rec.Deleted {
+			continue
+		}
+		switch rec.EntityType {
+		case "feed":
+			keepFeeds[rec.EntityID] = true
+		case "push_item":
+			keepPush[rec.EntityID] = true
+		case "annotation":
+			keepAnns[rec.EntityID] = true
+		case "rule":
+			keepRules[rec.EntityID] = true
+		}
+	}
+	if rules, err := a.st.ListRSSRules(); err == nil {
+		for _, ru := range rules {
+			if !keepRules[ru.ID] {
+				_ = a.st.SyncDeleteRSSRule(ru.ID)
+			}
+		}
+	}
+	if anns, err := a.st.ListRSSAnnotationsForSync(); err == nil {
+		for _, an := range anns {
+			if !keepAnns[an.ID] {
+				_ = a.st.SyncDeleteRSSAnnotation(an.ID)
+			}
+		}
+	}
+	if items, err := a.st.ListPushItemsForSync(); err == nil {
+		for _, it := range items {
+			if !keepPush[articleNaturalID(FeedKindPush, it.FeedURL, it.GUID)] {
+				_ = a.st.SyncDeletePushItem(it.FeedURL, it.GUID)
+			}
+		}
+	}
+	if feeds, err := a.st.ListRSSFeeds(); err == nil {
+		for _, f := range feeds {
+			if !keepFeeds[feedNaturalID(f.Kind, f.URL)] {
+				_ = a.st.SyncDeleteRSSFeedByNaturalKey(f.Kind, f.URL)
+			}
+		}
+	}
 	// Restore feeds and settings first so article states can attach to their feeds.
 	for _, rec := range records {
 		if rec.Deleted {

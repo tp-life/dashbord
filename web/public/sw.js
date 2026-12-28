@@ -4,7 +4,7 @@
  * writes are kept by the page itself (IndexedDB outbox) and sent when the connection returns.
  * It also shows Web Push notifications (schedule reminders) and opens the app when one is tapped.
  */
-const SHELL_CACHE = 'dashbord-shell-v2'
+const SHELL_CACHE = 'dashbord-shell-v3'
 const ASSET_CACHE = 'dashbord-assets-v1'
 const SHARE_CACHE = 'dashbord-share-v1'
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/favicon.svg']
@@ -14,6 +14,15 @@ self.addEventListener('install', (event) => {
     caches
       .open(SHELL_CACHE)
       .then((c) => c.addAll(SHELL_URLS))
+      // 首次访问在工作线程接管前已经加载了脚本。主动缓存构建入口及其预加载依赖，
+      // 避免用户只打开过一次工作台，断网后 PWA 快捷方式只有 HTML 没有表单。
+      .then(async () => {
+        const shell = await caches.open(SHELL_CACHE)
+        const html = await (await shell.match('/')).text()
+        const files = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:css|js))"/g)].map(match => match[1])
+        const assets = await caches.open(ASSET_CACHE)
+        await assets.addAll([...new Set(files)])
+      })
       .then(() => self.skipWaiting()),
   )
 })
@@ -72,7 +81,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   // Private, live data, streams, plugin packages and external connectors' UI / embedded pages:
   // network only (an embedded page opened in a tab must never be cached as the panel shell).
-  if (['/api/', '/plugins/', '/connectors-ui/', '/connectors-embed/'].some((p) => url.pathname.startsWith(p))) return
+  if (['/api/', '/featured/', '/plugins/', '/x/', '/connectors-ui/', '/connectors-embed/'].some((p) => url.pathname.startsWith(p))) return
 
   // Pages: network first so a new release shows up at once; the cached shell when offline.
   if (req.mode === 'navigate') {

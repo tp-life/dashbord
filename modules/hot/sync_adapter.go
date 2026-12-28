@@ -121,7 +121,13 @@ func (a *HotAdapter) ExportEntity(_ context.Context, entityType, entityID string
 		p := toHotSourcePayload(*s)
 		raw, _ := json.Marshal(p)
 		h, _ := syncer.CanonicalHash(p)
-		return &syncer.ChangeRecord{EntityType: "source", EntityID: s.ID, Hash: h, Payload: raw}, nil
+		return &syncer.ChangeRecord{
+			EntityType: "source",
+			EntityID:   s.ID,
+			Hash:       h,
+			FieldHLCs:  a.hotSourceFieldHLCs(s.ID, p),
+			Payload:    raw,
+		}, nil
 	case "keyword":
 		k, err := a.st.GetHotKeyword(entityID)
 		if errors.Is(err, ErrNotFound) {
@@ -332,6 +338,7 @@ func (a *HotAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 				case "options":
 					merged.Options = localP.Options
 				}
+				newFields["h:"+f] = locHashes[f]
 				if syncer.CompareHLC(locFHLC, newFields[f]) > 0 {
 					newFields[f] = locFHLC
 				}
@@ -424,6 +431,33 @@ func (a *HotAdapter) ApplyConflictPayload(_ context.Context, entityType, entityI
 
 func (a *HotAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keepSources := map[string]bool{}
+	keepKeywords := map[string]bool{}
+	for _, rec := range records {
+		if rec.Deleted {
+			continue
+		}
+		switch rec.EntityType {
+		case "source":
+			keepSources[rec.EntityID] = true
+		case "keyword":
+			keepKeywords[rec.EntityID] = true
+		}
+	}
+	if srcs, err := a.st.ListHotSources(); err == nil {
+		for _, s := range srcs {
+			if !keepSources[s.ID] {
+				_ = a.st.SyncDeleteHotSource(s.ID)
+			}
+		}
+	}
+	if kws, err := a.st.ListHotKeywords(); err == nil {
+		for _, k := range kws {
+			if !keepKeywords[k.ID] {
+				_ = a.st.SyncDeleteHotKeyword(k.ID)
+			}
+		}
+	}
 	for _, rec := range records {
 		if rec.Deleted {
 			continue

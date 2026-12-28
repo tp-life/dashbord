@@ -158,6 +158,9 @@ export function TerminalDialog({ title, command, onClose }: { title: string; com
     ro.observe(box.current)
     window.addEventListener('resize', scheduleFit)
     return () => {
+      ws.onopen = null
+      ws.onmessage = null
+      ws.onclose = null
       cancelAnimationFrame(rafId)
       window.clearTimeout(settleTimer)
       ro.disconnect()

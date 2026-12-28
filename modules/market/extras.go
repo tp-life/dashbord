@@ -31,6 +31,7 @@ func (m *Module) mountExtras(r chi.Router) {
 	r.Delete("/notes", m.handleUnlinkNote)
 	r.Get("/note-counts", m.handleNoteCounts)
 	r.Post("/ai", m.handleAI)
+	r.Post("/review", m.handleReview)
 	r.Get("/alerts", m.handleAlerts)
 	r.Post("/alerts", m.handleSaveAlert)
 	r.Put("/alerts/{id}", m.handleSaveAlert)
@@ -363,11 +364,6 @@ type aiCacheEntry struct {
 	at          time.Time
 }
 
-var (
-	aiMu    sync.Mutex
-	aiCache = map[string]aiCacheEntry{}
-)
-
 const aiTTL = 2 * time.Hour
 
 func (m *Module) getAICache(ref string) (aiCacheEntry, bool) {
@@ -376,9 +372,9 @@ func (m *Module) getAICache(ref string) (aiCacheEntry, bool) {
 			return aiCacheEntry{text: text, model: model, at: at}, true
 		}
 	}
-	aiMu.Lock()
-	c, ok := aiCache[ref]
-	aiMu.Unlock()
+	m.aiMu.Lock()
+	c, ok := m.aiCache[ref]
+	m.aiMu.Unlock()
 	return c, ok
 }
 
@@ -386,31 +382,34 @@ func (m *Module) saveAICache(ref string, c aiCacheEntry) {
 	if m.st != nil {
 		m.st.SaveAICache(ref, c.text, c.model, c.at)
 	}
-	aiMu.Lock()
-	if len(aiCache) > 200 {
+	m.aiMu.Lock()
+	if m.aiCache == nil {
+		m.aiCache = map[string]aiCacheEntry{}
+	}
+	if len(m.aiCache) > 200 {
 		cutoff := time.Now().Add(-aiTTL)
-		for k, v := range aiCache {
+		for k, v := range m.aiCache {
 			if v.at.Before(cutoff) {
-				delete(aiCache, k)
+				delete(m.aiCache, k)
 			}
 		}
 	}
-	aiCache[ref] = c
-	aiMu.Unlock()
+	m.aiCache[ref] = c
+	m.aiMu.Unlock()
 }
 
 func (m *Module) pruneAICache(maxAge time.Duration) {
 	if m.st != nil {
 		m.st.PruneAICache(maxAge)
 	}
-	aiMu.Lock()
+	m.aiMu.Lock()
 	now := time.Now()
-	for k, v := range aiCache {
+	for k, v := range m.aiCache {
 		if elapsedSince(v.at, now) > maxAge {
-			delete(aiCache, k)
+			delete(m.aiCache, k)
 		}
 	}
-	aiMu.Unlock()
+	m.aiMu.Unlock()
 }
 
 // POST /market/ai?ref=&force=1 — streams a short read of the instrument's day (SSE).
@@ -471,7 +470,7 @@ func (m *Module) aiMaterial(ctx context.Context, r Ref) (string, error) {
 	}
 
 	var (
-		wg      sync.WaitGroup
+		wg       sync.WaitGroup
 		klineRes KlineResult
 		klineErr error
 		flowVal  Flow
@@ -683,6 +682,10 @@ func (m *Module) handleSaveAlert(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.Ref, in.Name = old.Ref, old.Name
+		if ref, err := ParseRef(in.Ref); err == nil && in.Kind == AlertFunding && ref.Kind != kindPerp {
+			badRequest(w, errors.New("只有永续合约可以设置资金费率提醒"))
+			return
+		}
 	}
 	a, err := m.st.SaveMarketAlert(in)
 	if err != nil {

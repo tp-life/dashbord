@@ -42,6 +42,7 @@ var errPrivateEndpoint = errors.New("推送地址指向内网地址，已拦截"
 type Module struct {
 	subscribed bool
 	st         *Store
+	bus        *events.Bus
 	subject    string
 	client     *http.Client
 
@@ -91,6 +92,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/push/subscriptions/remove", m.handleUnsubscribe)
 	r.Post("/push/subscriptions/status", m.handleStatus)
 	r.Post("/push/test", m.handleTest)
+	m.mountExtended(r)
 }
 
 // vapid returns this instance's VAPID keys, creating them on first use.
@@ -220,8 +222,9 @@ func (m *Module) handleTest(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]int{"sent": sent})
 }
 
-// deliver sends msg to every subscription (or only the one at onlyEndpoint) and forgets the ones
-// the push service reports as gone.
+// deliver sends msg to every subscription (or only the one at onlyEndpoint) concurrently with
+// per-device timeouts so an unreachable subscription never starves healthy devices, and forgets
+// subscriptions the push service reports as gone.
 func (m *Module) deliver(ctx context.Context, msg webpush.Message, onlyEndpoint string, ttl time.Duration) (int, []error) {
 	keys, err := m.vapid()
 	if err != nil {
@@ -231,29 +234,72 @@ func (m *Module) deliver(ctx context.Context, msg webpush.Message, onlyEndpoint 
 	if err != nil {
 		return 0, []error{err}
 	}
-	sender := &webpush.Sender{Keys: keys, Subject: m.subject, Client: m.client}
-	sent := 0
-	var errs []error
+	msg.Title = trimRunes(msg.Title, 180)
+	msg.Body = trimRunes(msg.Body, 900)
+	if msg.Snooze != nil {
+		msg.Snooze.Title = trimRunes(msg.Snooze.Title, 180)
+	}
+
+	var targets []PushSubscription
 	for _, s := range subs {
 		if onlyEndpoint != "" && s.Endpoint != onlyEndpoint {
 			continue
 		}
-		var sub webpush.Subscription
-		sub.Endpoint, sub.Keys.P256dh, sub.Keys.Auth = s.Endpoint, s.P256dh, s.Auth
-		err := sender.Send(ctx, sub, msg, ttl)
-		if errors.Is(err, webpush.ErrGone) {
-			_ = m.st.DeletePushSubscription(s.Endpoint)
-			errs = append(errs, err)
-			continue
+		targets = append(targets, s)
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	sender := &webpush.Sender{Keys: keys, Subject: m.subject, Client: m.client}
+	type resItem struct {
+		sent bool
+		err  error
+	}
+	results := make([]resItem, len(targets))
+	var wg sync.WaitGroup
+	for i, s := range targets {
+		wg.Add(1)
+		go func(idx int, s PushSubscription) {
+			defer wg.Done()
+			var sub webpush.Subscription
+			sub.Endpoint, sub.Keys.P256dh, sub.Keys.Auth = s.Endpoint, s.P256dh, s.Auth
+			dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err := sender.Send(dctx, sub, msg, ttl)
+			cancel()
+			if errors.Is(err, webpush.ErrGone) {
+				_ = m.st.DeletePushSubscription(s.Endpoint)
+				results[idx] = resItem{err: err}
+				return
+			}
+			_ = m.st.MarkPushResult(s.Endpoint, err)
+			if err != nil {
+				results[idx] = resItem{err: fmt.Errorf("%s: %w", firstNonEmpty(s.Label, "设备"), err)}
+				return
+			}
+			results[idx] = resItem{sent: true}
+		}(i, s)
+	}
+	wg.Wait()
+
+	sent := 0
+	var errs []error
+	for _, r := range results {
+		if r.sent {
+			sent++
+		} else if r.err != nil {
+			errs = append(errs, r.err)
 		}
-		_ = m.st.MarkPushResult(s.Endpoint, err)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", firstNonEmpty(s.Label, "设备"), err))
-			continue
-		}
-		sent++
 	}
 	return sent, errs
+}
+
+func trimRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
 }
 
 func firstNonEmpty(a, b string) string {
@@ -309,12 +355,19 @@ func (m *Module) OnMarketAlert(ctx context.Context, ev events.Event) (string, er
 	return fmt.Sprintf("已推送到 %d 台设备", sent), nil
 }
 
-// subscribe delivers schedule reminders and market alerts published on bus (once).
+// subscribe delivers actionable alerts published on bus (once).
 func (m *Module) subscribe(bus *events.Bus) {
 	if bus == nil || m.subscribed {
 		return
 	}
 	m.subscribed = true
+	m.bus = bus
 	bus.Subscribe(EventTypeScheduleReminder, "webpush", m.OnReminder)
 	bus.Subscribe(EventTypeMarketAlert, "webpush", m.OnMarketAlert)
+	bus.Subscribe(EventTypeLocalServiceState, "push", m.onGenericAlert("critical", "/#local"))
+	bus.Subscribe(EventTypeGitHubAlert, "push", m.onGenericAlert("normal", "/#github"))
+	bus.Subscribe(EventTypeRSSRuleMatched, "push", m.onGenericAlert("normal", "/#rss"))
+	bus.Subscribe(EventTypeHotKeywordMatched, "push", m.onGenericAlert("normal", "/#hot"))
+	bus.Subscribe(EventTypeDeployFailed, "push", m.onGenericAlert("critical", "/#deploy"))
+	bus.Subscribe(EventTypeWeeklyGenerated, "push", m.onGenericAlert("low", "/#home"))
 }

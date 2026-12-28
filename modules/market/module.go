@@ -56,6 +56,9 @@ type Module struct {
 	net   *cryptoNet
 	cache *ttlCache
 
+	aiMu    sync.Mutex
+	aiCache map[string]aiCacheEntry
+
 	stopMu sync.Mutex
 	stop   chan struct{}
 	done   chan struct{}

@@ -36,6 +36,8 @@ type PlannerContext struct {
 	CodelabItems      []codelabSummary
 	CollectItems      []collectSummary
 	RSSItems          []rssSummary
+	GitHubSummary     string
+	ReadingBooks      []string
 	YesterdayUnfin    []DailyPlanItem
 
 	ValidGoalIDs        map[string]Goal
@@ -125,6 +127,10 @@ func (m *Module) isFeatureEnabled(id string) bool {
 		return m.hasBrokerCapability("collect.search.v1") || m.hasBrokerCapability("collect.list.v1")
 	case "rss":
 		return m.hasBrokerCapability("rss.list_articles.v1") || m.hasBrokerCapability("rss.list.v1")
+	case "github":
+		return m.hasBrokerCapability("github.inbox_summary.v1")
+	case "books":
+		return m.hasBrokerCapability("books.list.v1")
 	case "weekly_review":
 		return m.hasBrokerCapability("workspace.weekly_latest.v1") || m.hasBrokerCapability("weekly_review.latest.v1")
 	default:
@@ -485,6 +491,39 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				pctx.RSSItems = append(pctx.RSSItems, a)
 				pctx.ValidRSSIDs[a.ID] = true
 				pctx.ValidRSS[a.ID] = a
+			}
+		}
+	}
+	if eff.GitHub {
+		var ghResp struct {
+			UnreadCount int `json:"unread_count"`
+			ReviewPRs   []struct {
+				Repo  string `json:"repo"`
+				Title string `json:"title"`
+			} `json:"review_prs"`
+		}
+		if ok, err := m.callBroker(callCtx, "github.inbox_summary.v1", map[string]any{}, &ghResp); ok && err == nil {
+			if ghResp.UnreadCount > 0 || len(ghResp.ReviewPRs) > 0 {
+				pctx.GitHubSummary = fmt.Sprintf("GitHub 未读通知 %d 条，待审 PR %d 个", ghResp.UnreadCount, len(ghResp.ReviewPRs))
+				pctx.SourcesUsed = append(pctx.SourcesUsed, "github")
+			}
+		}
+	}
+	if eff.Books {
+		var bResp struct {
+			Books []struct {
+				Title  string `json:"title"`
+				Author string `json:"author"`
+			} `json:"books"`
+		}
+		if ok, err := m.callBroker(callCtx, "books.list.v1", map[string]any{"status": "reading", "limit": 5}, &bResp); ok && err == nil {
+			for _, bk := range bResp.Books {
+				if strings.TrimSpace(bk.Title) != "" {
+					pctx.ReadingBooks = append(pctx.ReadingBooks, bk.Title)
+				}
+			}
+			if len(pctx.ReadingBooks) > 0 {
+				pctx.SourcesUsed = append(pctx.SourcesUsed, "books")
 			}
 		}
 	}

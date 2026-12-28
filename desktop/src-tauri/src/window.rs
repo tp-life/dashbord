@@ -368,15 +368,18 @@ pub fn open_palette(app: &AppHandle) {
 }
 
 /// Opens an activity link ({module, tab, ref}) through the page's own openLink, which also selects
-/// the referenced entity. Falls back to the plain route while the panel is not loaded.
-pub fn open_link(app: &AppHandle, shared: &Shared, link: &serde_json::Value, route: &str) {
+/// the referenced entity. Queues the full link (preserving `ref`) while the panel is not loaded.
+pub fn open_link(app: &AppHandle, shared: &Shared, link: &serde_json::Value) {
     show_main(app);
     if !shared
         .bridge_ready
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        if let Ok(mut p) = shared.pending_route.lock() {
-            *p = Some(route.to_string());
+        if let Ok(mut p) = shared.pending_nav.lock() {
+            *p = Some(crate::state::PendingNav {
+                link: link.clone(),
+                expires_at: None,
+            });
         }
         return;
     }
@@ -388,31 +391,74 @@ pub fn open_link(app: &AppHandle, shared: &Shared, link: &serde_json::Value, rou
     }
 }
 
-/// Opens a route queued while the panel was not loaded yet (startup deep link, macOS notification).
+/// Opens a navigation queued while the panel was not loaded yet (startup deep link, recent macOS notification).
 pub fn flush_pending_route(app: &AppHandle, shared: &Shared) {
-    let route = shared.pending_route.lock().ok().and_then(|mut p| p.take());
-    if let Some(r) = route {
-        open_route(app, shared, &r);
+    let nav = shared.pending_nav.lock().ok().and_then(|mut p| p.take());
+    if let Some(n) = nav {
+        if let Some(exp) = n.expires_at {
+            if std::time::Instant::now() > exp {
+                return;
+            }
+        }
+        open_link(app, shared, &n.link);
     }
 }
 
 /// Shows the main window on a panel route ("schedule", "notes/…"), using the panel's hash router.
 pub fn open_route(app: &AppHandle, shared: &Shared, route: &str) {
-    show_main(app);
-    if !shared
-        .bridge_ready
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        if let Ok(mut p) = shared.pending_route.lock() {
-            *p = Some(route.to_string());
-        }
-        return;
-    }
     // "notes", "schedule/agenda", "settings/desktop" → the page's openLink, which also opens the
     // settings / connector panels that are not hash routes.
     let (module, tab) = route.split_once('/').unwrap_or((route, ""));
     let link = serde_json::json!({ "module": module, "tab": tab });
-    if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('dashbord-desktop:open-link', {{ detail: {link} }}))"));
-    }
+    open_link(app, shared, &link);
+}
+
+/// 按白名单打开独立工具窗。app 是桌面宿主，key 为托盘动作。无返回值，未就绪时显示主窗，创建异常写入日志。
+/// 工具窗复用面板会话，不注入主窗桥接，不授予额外的原生命令权限。终端需用户在主机列表显式选择。
+pub fn open_tool(app: &AppHandle, key: &str) {
+    let (label, title, path) = match key {
+        "tool-capture" => ("capture", "快速捕手", "/?capture=1"),
+        "tool-terminal" => ("terminal", "终端 · 选择主机", "/#deploy/hosts"),
+        "tool-notes" => ("notes", "笔记", "/#notes"),
+        "tool-market" => ("market", "行情", "/#market"),
+        _ => return,
+    };
+    let shared = app.state::<Arc<Shared>>().inner().clone();
+    let Some(base) = shared.panel_origin() else {
+        show_main(app);
+        return;
+    };
+    let Ok(url) = Url::parse(&format!("{base}{path}")) else {
+        return;
+    };
+    let app = app.clone();
+    // 避免在 WebView 回调内同步创建新窗口。重复调用只聚焦，保留用户正在编辑的内容。
+    std::thread::spawn(move || {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            return;
+        }
+        let capture = label == "capture";
+        let opener = app.clone();
+        let builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
+            .title(title)
+            .always_on_top(capture)
+            .disable_drag_drop_handler()
+            .center()
+            .on_navigation(move |url| origin(url) == base)
+            .on_new_window(move |url, _| {
+                route_new_window(&opener, &shared, url);
+                NewWindowResponse::Deny
+            });
+        let builder = if capture {
+            builder.inner_size(460., 350.).min_inner_size(340., 300.)
+        } else {
+            builder.inner_size(1180., 780.)
+        };
+        if let Err(err) = builder.build() {
+            eprintln!("[desktop] 创建{title}窗口失败：{err}");
+        }
+    });
 }

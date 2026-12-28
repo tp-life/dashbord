@@ -51,6 +51,7 @@ func assembleModules(h *hostServices) (*moduleBundle, error) {
 		Store:        deployRecs,
 		ArtifactsDir: cfg.ArtifactsDir,
 		BuildGuard:   func() error { return h.caps.Check(features.CapLocalBuild) },
+		LocalGuard:   func() error { return h.caps.Check(features.CapLocalServices) },
 	}
 	localMod, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(cfg.DataDir, "local"))
 	if err != nil {

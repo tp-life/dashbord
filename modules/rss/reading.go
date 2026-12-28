@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 
 	"github.com/go-chi/chi/v5"
@@ -355,15 +356,37 @@ func (m *Module) applyRules(feedID string, ids []string) {
 			}
 			return text
 		}
-		mute, later := false, false
+		mute, later, notify := false, false, false
+		var matchedRuleID string
 		for _, mt := range ms {
 			if mt.Matches(a, content) {
-				if mt.Rule.Action == RuleActionLater {
+				switch mt.Rule.Action {
+				case RuleActionLater:
 					later = true
-				} else {
+				case RuleActionNotify:
+					notify = true
+					matchedRuleID = mt.Rule.ID
+				default:
 					mute = true
 				}
 			}
+		}
+		if notify && m.Events != nil {
+			m.Events.Publish(events.Event{
+				Type:    "rss.rule_matched",
+				Source:  "rss",
+				Summary: firstNonEmpty(a.TitleZh, a.Title),
+				Detail:  f.Title,
+				Link:    &events.Link{Module: "rss", Ref: "article:" + a.ID},
+				Payload: map[string]any{
+					"rule_id":    matchedRuleID,
+					"feed_title": f.Title,
+					"article_id": a.ID,
+					"title":      firstNonEmpty(a.TitleZh, a.Title),
+					"url":        a.URL,
+					"dedup_key":  "rss:" + a.ID,
+				},
+			})
 		}
 		if !mute && !later {
 			continue

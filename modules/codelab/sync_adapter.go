@@ -887,10 +887,8 @@ func (a *CodelabAdapter) ApplyConflictPayload(_ context.Context, entityType, ent
 
 func (a *CodelabAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
-	if repos, err := a.st.ListCodelabRepos(); err == nil {
-		for _, r := range repos {
-			_ = a.st.SyncDeleteCodelabRepo(r.ID)
-		}
+	if err := a.st.SyncClearCodelabForRestore(); err != nil {
+		return res, err
 	}
 	for _, rec := range records {
 		if rec.Deleted {

@@ -235,6 +235,82 @@ CREATE TABLE IF NOT EXISTS collect_ai_cache (
 	updated_at    DATETIME NOT NULL,
 	PRIMARY KEY(item_id, kind)
 );
+CREATE TABLE IF NOT EXISTS entity_refs (
+	src_module  TEXT NOT NULL,
+	src_type    TEXT NOT NULL,
+	src_id      TEXT NOT NULL,
+	dst_module  TEXT NOT NULL,
+	dst_type    TEXT NOT NULL,
+	dst_id      TEXT NOT NULL,
+	relation    TEXT NOT NULL,
+	context     TEXT NOT NULL DEFAULT '',
+	updated_at  DATETIME NOT NULL,
+	PRIMARY KEY (src_module, src_type, src_id, dst_module, dst_type, dst_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_entity_refs_dst ON entity_refs(dst_module, dst_type, dst_id);
+CREATE INDEX IF NOT EXISTS idx_entity_refs_src ON entity_refs(src_module, src_type, src_id);
+CREATE TABLE IF NOT EXISTS entity_refs_meta (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_audit_logs (
+	id           TEXT PRIMARY KEY,
+	created_at   DATETIME NOT NULL,
+	channel      TEXT NOT NULL DEFAULT 'mcp',
+	token_hint   TEXT NOT NULL DEFAULT '',
+	tool_name    TEXT NOT NULL,
+	module_id    TEXT NOT NULL DEFAULT '',
+	risk         TEXT NOT NULL DEFAULT 'read',
+	args_summary TEXT NOT NULL DEFAULT '',
+	status       TEXT NOT NULL,
+	error_code   TEXT NOT NULL DEFAULT '',
+	duration_ms  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_audit_logs(created_at DESC);
+CREATE TABLE IF NOT EXISTS automation_runs (
+	id           TEXT PRIMARY KEY,
+	rule_id      TEXT NOT NULL,
+	rule_name    TEXT NOT NULL DEFAULT '',
+	event_type   TEXT NOT NULL,
+	dedup_key    TEXT NOT NULL,
+	depth        INTEGER NOT NULL DEFAULT 0,
+	status       TEXT NOT NULL,
+	actions_json TEXT NOT NULL DEFAULT '[]',
+	error_msg    TEXT NOT NULL DEFAULT '',
+	created_at   DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auto_runs_created ON automation_runs(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_runs_dedup ON automation_runs(rule_id, dedup_key);
+CREATE TABLE IF NOT EXISTS morning_briefings (
+	date_key      TEXT PRIMARY KEY,
+	script        TEXT NOT NULL,
+	sections_json TEXT NOT NULL,
+	audio_path    TEXT NOT NULL DEFAULT '',
+	audio_mime    TEXT NOT NULL DEFAULT '',
+	voice         TEXT NOT NULL DEFAULT '',
+	generated_at  DATETIME NOT NULL
+);
+CREATE TABLE IF NOT EXISTS copilot_sessions (
+	id             TEXT PRIMARY KEY,
+	title          TEXT NOT NULL DEFAULT '',
+	model_override TEXT NOT NULL DEFAULT '',
+	pinned         INTEGER NOT NULL DEFAULT 0,
+	created_at     DATETIME NOT NULL,
+	updated_at     DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_copilot_sessions_updated ON copilot_sessions(updated_at DESC);
+CREATE TABLE IF NOT EXISTS copilot_messages (
+	id             TEXT PRIMARY KEY,
+	session_id     TEXT NOT NULL REFERENCES copilot_sessions(id) ON DELETE CASCADE,
+	role           TEXT NOT NULL,
+	content        TEXT NOT NULL DEFAULT '',
+	context_json   TEXT NOT NULL DEFAULT '',
+	traces_json    TEXT NOT NULL DEFAULT '[]',
+	citations_json TEXT NOT NULL DEFAULT '[]',
+	actions_json   TEXT NOT NULL DEFAULT '[]',
+	created_at     DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_copilot_messages_session ON copilot_messages(session_id, created_at ASC);
 `
 	if err := renameCacheTables(db); err != nil {
 		_ = db.Close()

@@ -111,6 +111,9 @@ func (t *Integration) resolveHeadscaleClient(profileID string) (*headscale.Contr
 		}
 	}
 	if target != "" {
+		if strings.EqualFold(target, connector.TargetLocal) && t.LocalAllowed != nil && !t.LocalAllowed() {
+			return nil, prof, errors.New("当前服务器模式未开启本机执行能力，不允许在本机执行 headscale 命令")
+		}
 		if ex, err := connector.ResolveExecutor(target, t.st, t.local); err == nil {
 			cc.Exec = ex
 		}

@@ -1,5 +1,5 @@
 import { lazy } from 'react'
-import { GitBranch, Globe, KeyRound, Monitor } from 'lucide-react'
+import { Bell, Cpu, GitBranch, Globe, KeyRound, Monitor } from 'lucide-react'
 import type { SettingsCenterConfig } from '@workbench/shell'
 import { api } from '../api'
 import { MODULE_SETTINGS } from '../components/settings/modulePanes'
@@ -21,6 +21,8 @@ const GitPane = lazy(() => panes().then((m) => ({ default: m.GitPane })))
 const SSHKeysPane = lazy(() => panes().then((m) => ({ default: m.SSHKeysPane })))
 const CloudflarePane = lazy(() => panes().then((m) => ({ default: m.CloudflarePane })))
 const TokensPane = lazy(() => panes().then((m) => ({ default: m.TokensPane })))
+const MCPPane = lazy(() => panes().then((m) => ({ default: m.MCPPane })))
+const AutomationPushPane = lazy(() => panes().then((m) => ({ default: m.AutomationPushPane })))
 
 const GLOBAL_PREFS = '随「全局偏好与集成」同步'
 const always = () => true
@@ -102,6 +104,28 @@ export const flagshipSettings: SettingsCenterConfig = {
       description: '外部程序写入本面板：推送源（AI 每日要闻等）、浏览器扩展，以及本机签发的全部令牌。',
       syncBadge: { label: '令牌仅本机 · 推送源随「阅读」同步', tone: 'neutral' },
       Pane: TokensPane,
+    },
+    {
+      id: 'mcp',
+      group: '跨模块能力与凭据',
+      order: 60,
+      label: 'MCP 接入',
+      icon: Cpu,
+      title: 'MCP Server 与全域索引',
+      description: '将工作台精选能力与只读资源暴露给 Claude Code / Codex / Cursor，并管理跨模块引用索引。',
+      syncBadge: { label: '开关与日志仅本机 · 模块偏好随「全局偏好」同步', tone: 'info' },
+      Pane: MCPPane,
+    },
+    {
+      id: 'push-automation',
+      group: '跨模块能力与凭据',
+      order: 70,
+      label: '推送与自动化',
+      icon: Bell,
+      title: '多渠道推送与个人自动化引擎',
+      description: '配置 Web Push / 桌面通知 / 本机 Webhook 与免打扰时段，编排事件驱动的跨模块自动联动规则。',
+      syncBadge: { label: '通道与开关仅本机 · 规则 E2EE 同步', tone: 'info' },
+      Pane: AutomationPushPane,
     },
   ],
 }

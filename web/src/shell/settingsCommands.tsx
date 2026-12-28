@@ -11,6 +11,10 @@ export function useSettingsCommands(): ShellCommand[] {
   return useMemo<ShellCommand[]>(
     () => [
       {
+        id: 'quick-capture', category: '工作台', title: '快速捕手 · 闪记、待办、收藏', sub: '支持离线暂存与语音速记',
+        icon: Sparkles, module, run: () => { window.dispatchEvent(new Event('dashbord:capture')) },
+      },
+      {
         id: 'open-general-settings',
         category: '面板设置',
         title: '常规与本机设置（口令 / 开机自启 / sudo）',
@@ -83,6 +87,20 @@ export function useSettingsCommands(): ShellCommand[] {
         module,
         run: () => openPanelSettings('tokens'),
       },
+      ...(isDesktop()
+        ? [
+            {
+              id: 'open-desktop-settings',
+              category: '面板设置',
+              title: '桌面端设置（快捷键 / 托盘 / 钥匙串）',
+              sub: '全局快捷键、开机启动、托盘行为、主密钥钥匙串与版本更新',
+              keywords: ['desktop', 'tauri', 'shortcut', 'tray', 'keychain', '桌面端', '快捷键', '托盘', '更新'],
+              icon: Monitor,
+              module,
+              run: () => openPanelSettings('desktop'),
+            },
+          ]
+        : []),
       ...(!isDesktop() && !pwa.standalone && pwa.canInstall
         ? [
             {

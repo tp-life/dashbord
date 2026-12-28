@@ -193,6 +193,15 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 			emit(did, did, "error", "跳过无效的部署实例")
 			continue
 		}
+		if model.IsLocalHostID(dep.HostID) {
+			if guard := s.effectiveLocalGuard(); guard != nil {
+				if gerr := guard(); gerr != nil {
+					emit(did, dep.HostName, "error", gerr.Error())
+					emitStatus(did, "failed", gerr.Error())
+					continue
+				}
+			}
+		}
 		host, err := s.Store.GetHost(dep.HostID)
 		if err != nil {
 			emit(did, dep.HostName, "error", "找不到目标机器")

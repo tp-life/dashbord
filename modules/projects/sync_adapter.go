@@ -405,7 +405,9 @@ func (a *ProjectsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 	return syncer.ApplyResult{Applied: false}, nil
 }
 
-func (a *ProjectsAdapter) ResolveConflict(ctx context.Context, entityType, entityID string, deleted bool, payload json.RawMessage, opts syncer.ApplyOpts) error {
+var _ syncer.ConflictResolver = (*ProjectsAdapter)(nil)
+
+func (a *ProjectsAdapter) ApplyConflictPayload(ctx context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
 	switch entityType {
 	case "project":
 		if deleted {

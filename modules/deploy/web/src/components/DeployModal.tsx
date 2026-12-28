@@ -371,6 +371,7 @@ export function DeployModal({
 
         {/* Action Panel */}
         <div className="shrink-0 max-h-[52vh] overflow-y-auto border-b border-hairline-soft bg-canvas px-5 py-4">
+          {tab !== 'rollback' && <ConfigPreview key={deployment.id} id={deployment.id} />}
           {tab === 'build' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -770,4 +771,33 @@ export function DeployModal({
       )}
     </ModalShell>
   )
+}
+
+
+/** 只在用户请求时预演，参数 id 为部署实例编号。返回脱敏变更面板，连接失败时保留重试入口。 */
+function ConfigPreview({ id }: { id: string }) {
+  const [lines, setLines] = useState<string[]>([])
+  const [loading, setLoading] = useState(false)
+  /** 并发读取两类只读快照，无参数，返回异步完成信号。探测失败时明确提示未知状态。 */
+  async function preview() {
+    setLoading(true)
+    setLines([])
+    try {
+      const [config, shared] = await Promise.all([
+        api<{ env: string[] | null; site: string }>('/api/deployments/' + id + '/config-preview'),
+        api<{ items: SharedPathStatusItem[]; probe_error?: string }>('/api/deployments/' + id + '/shared-status'),
+      ])
+      const labels: Record<string, string> = { uninitialized: '待初始化', modified: '内容不同', synced: '一致', initialized_dir: '已初始化目录', remote_only: '仅目标存在' }
+      setLines(['.env · ' + (config.env?.join('  ') || '变量无变化'), 'Caddyfile · ' + config.site,
+        ...(shared.probe_error ? ['共享配置读取失败'] : shared.items.map(item => item.path + ' · ' + (labels[item.status] || '待核对')))])
+    } catch (err) { setLines([err instanceof Error ? err.message : '预演失败，请检查目标连接']) }
+    finally { setLoading(false) }
+  }
+  return <div className="mb-3 space-y-2 text-xs">
+    <button type="button" className="ui-btn ui-btn-sm" disabled={loading} onClick={preview}>{loading ? '正在读取目标…' : '预演配置变更'}</button>
+    {lines.length > 0 && <div className="space-y-1 rounded-lg border border-hairline bg-surface p-3">
+      <div className="text-muted">按已保存配置对比 · 不执行部署 · 敏感值已隐藏</div>
+      {lines.map(line => <div key={line} className="break-all font-mono">{line}</div>)}
+    </div>}
+  </div>
 }

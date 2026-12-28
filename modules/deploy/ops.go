@@ -354,12 +354,13 @@ func (s *Server) handleHostOpsSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
-	client, err := sshkit.DialContext(r.Context(), host, 12*time.Second)
+	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
+	defer release()
 
 	var out string
 	sudoUsed := false
@@ -408,12 +409,13 @@ func (s *Server) handleHostOpsService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
-	client, err := sshkit.DialContext(r.Context(), host, 12*time.Second)
+	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
+	defer release()
 
 	var cmd string
 	switch kind {
@@ -481,12 +483,13 @@ func (s *Server) handleHostOpsLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
-	client, err := sshkit.DialContext(r.Context(), host, 12*time.Second)
+	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
+	defer release()
 
 	var cmd string
 	switch kind {
@@ -557,12 +560,13 @@ func (s *Server) handleHostOpsAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
-	client, err := sshkit.DialContext(r.Context(), host, 15*time.Second)
+	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 15*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
+	defer release()
 
 	var cmd string
 	switch action {
@@ -717,12 +721,13 @@ func (s *Server) handleHostPushSSHKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
-	client, err := sshkit.DialContext(r.Context(), host, 12*time.Second)
+	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
+	defer release()
 
 	// Read current ~/.ssh/authorized_keys with fail-closed semantics: only treat a confirmed missing
 	// file as empty so transient/permission errors can never wipe or corrupt existing authorized keys.

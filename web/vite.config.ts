@@ -1,3 +1,4 @@
+import { featuredPlugins } from "./featuredPlugins";
 import { cpSync, createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative, resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
@@ -139,7 +140,7 @@ function resolveFromWebNodeModules(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [resolveFromWebNodeModules(), react(), tailwindcss(), pdfjsAssets(), excalidrawAssets(), mermaidWithoutElk()],
+  plugins: [featuredPlugins(), resolveFromWebNodeModules(), react(), tailwindcss(), pdfjsAssets(), excalidrawAssets(), mermaidWithoutElk()],
   resolve: {
     dedupe: ["react", "react-dom", "lucide-react"],
     alias: [

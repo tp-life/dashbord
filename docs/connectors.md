@@ -136,7 +136,7 @@ export function activate(ctx) {
 "contributes": { "page": { "title": "留言板", "icon": "radio" } }
 ```
 
-- 只提供一个页面。工作台组件、右侧面板和笔记引用需要 esm 模式；`permissions` 会被忽略，因为页面访问不到面板的宿主 API。
+- 只提供一个页面。工作台组件、右侧面板和笔记引用需要 esm 模式。普通 iframe 忽略宿主权限。显式启用 `ui.bridge` 后可通过第 9 节的受控桥接请求能力。
 - 页面经 `/connectors-embed/<id>/<令牌>/` 代理。令牌在每次打开页面时由面板签发，只能访问这个连接器的嵌入路径。闲置 4 小时或累计 24 小时后失效，Dashbord 重启后也会失效，点工具栏的「重新加载」即可。程序看到的请求和 API 代理一样：带着注入的凭据，没有浏览器的 Cookie。
 - **子路径**：页面不在根路径下，所以清单必须声明 `iframe_base_path_aware: true`，表示页面里的地址都是相对路径（`app.js`、`api/messages`、`new URL('api/ws', location.href)`），或者按每个请求带的 `X-Forwarded-Prefix` 头拼前缀。Dashbord 不改写 HTML，只把指回程序自己的重定向挪到前缀下。没有声明的程序，面板只提供「直接打开」它自己的地址。
 - **沙箱**：iframe 和每个响应头里的 `Content-Security-Policy: sandbox` 都不含 `allow-same-origin`，所以页面是不透明源（`origin` 为 `"null"`），访问不到面板的接口、登录状态和本地数据。代价是页面里 **Cookie、localStorage、IndexedDB 都不可用**，需要保存的状态请存在程序里。用工具栏的「新标签页」单独打开时也一样隔离。
@@ -230,3 +230,43 @@ ALL=1 examples/connectors/task-shelf/pack.sh           # linux/darwin × amd64/a
 输出在 `dist/`：每个平台一个 `task-shelf_<版本>_<os>_<arch>.tar.gz`、一个包含全部平台的 zip、单独的 `workbench-connector.json` 和 `checksums.txt`。发布 GitHub Release 时，上传清单、各平台压缩包和 `checksums.txt` 即可支持「从 GitHub 安装」。`go run ./examples/connectors/task-shelf --print-manifest` 可以打印离线清单。
 
 `make e2e-managed` 用真实的面板和浏览器验证：导入、预览、安装、界面挂载、代理、崩溃熔断与恢复、停用、面板退出或崩溃后不留进程。
+
+## 9. 通过 embed-sdk 接入宿主
+
+在已有连接器清单中加入以下字段。页面路径必须可在代理子目录中工作。只声明实际用到的权限。
+
+```json
+{
+  "manifest_version": 2,
+  "id": "live-board",
+  "name": "看板",
+  "version": "1.0.0",
+  "permissions": ["notify"],
+  "ui": {
+    "mode": "iframe",
+    "iframe_path": "/",
+    "iframe_base_path_aware": true,
+    "bridge": true
+  }
+}
+```
+
+嵌入页加载 `/sdk/dashbord-embed-sdk.js`。独立运行时也可随程序提供[同版脚本](../sdk/dashbord-embed-sdk.js)。按[类型声明](../sdk/dashbord-embed-sdk.d.ts)调用 `await window.DashbordEmbed.connect()`。
+
+- 桥接通过父窗口握手并使用每个 iframe 独立的通道标识。保留沙箱隔离。不要把面板令牌放入 URL，也不要向页面下发宿主 Cookie。
+- 检查 `bridge.embedded` 和 `bridge.grantedPermissions`。独立打开或握手超时时使用页面自己的交互。连接后默认同步主题，可通过 `getTheme()`、`getTokens()` 和 `onThemeChange` 读取变化。
+- `getRoute()`、`pushRoute(subRoute)` 和 `onRouteChange` 维护连接器内部路由。宿主交互包括 `ui.toast`、`ui.confirm`、`notify` 和 `capabilities.call`。权限不足时处理拒绝，销毁页面时调用 `destroy()`。
+
+## 10. Tier 3 外部数据同步
+
+独立数据库的连接器可在清单顶层声明 `"sync_path": "/dashbord-sync/v1"`。宿主访问连接器的实际服务地址并注入已有认证信息。外部程序无需持有同步存储桶的凭据或宿主主密钥。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /dashbord-sync/v1/export?include_credentials=0` | 返回 `{"items":[{"key":"cards/42","data":{"title":"发布检查"}}]}`。开关为 `1` 时可附加独立的 `secrets` 字符串映射。 |
+| `POST /dashbord-sync/v1/apply` | 接收单个 `key`、`deleted`、`hlc`、`secrets_redacted`，未删除时还会有 `data` 和可选 `secrets`。成功返回 2xx。重复请求应幂等，禁止将远端合入再次记为本地改动。 |
+| `POST /dashbord-sync/v1/restore` | 接收 `{"items":[{"key":"cards/42","data":{"title":"发布检查"},"secrets_redacted":true}]}`。用于快照或备份批量恢复。先校验整批，再在事务中处理父子数据，失败时回滚。 |
+
+`key` 须匹配 `^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]{0,191}$`。宿主根据连接器 ID 与稳定键派生同步 ID。导出上限为 16 MiB，请求超时为 15 秒。无法完整读取时返回错误，避免把故障解释为空集合。
+
+`secrets_redacted: true` 表示保留已有本机凭据。导出时排除路径覆盖、进程状态、临时缓存，并为集合指定稳定顺序。用两台设备验证双向修改、删除、离线冲突、重复同步零新增上传和恢复往返。健康检查沿用连接器自身的声明。

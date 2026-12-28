@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
 
@@ -43,6 +44,7 @@ type Module struct {
 	AI *ai.Service
 	// Broker reaches notes: reviews are saved through notes.create.v1 (nil keeps them local).
 	Broker *broker.Broker
+	Bus    *events.Bus
 	Now    func() time.Time
 	// FeatureEnabled reports whether a module ID is enabled on this device (nil = all enabled).
 	// The flagship passes the kernel workspace.Home.BlockEnabled so block→feature mapping stays in one place.
@@ -88,7 +90,10 @@ func (w *Module) HomeBlocks() []module.HomeBlockSpec {
 	return []module.HomeBlockSpec{{ID: BlockID, Title: "每周回顾", Priority: 50, DefaultSpan: 6, FeatureID: "-"}}
 }
 
-func (w *Module) Mount(r chi.Router) { w.mountWeekly(r) }
+func (w *Module) Mount(r chi.Router) {
+	w.mountWeekly(r)
+	w.mountRollup(r)
+}
 
 func (w *Module) blockEnabled(id string) bool {
 	return w.FeatureEnabled == nil || w.FeatureEnabled(id)
@@ -199,8 +204,10 @@ func (w *Module) CollectWeeklySections(ctx context.Context, from, to time.Time) 
 			sections = append(sections, module.WeeklySection{Module: c.id, Title: c.id, Error: err.Error()})
 			continue
 		}
+		seen[c.id] = true
 		sections = append(sections, sec)
 	}
+	sections = append(sections, w.collectExtendedSections(ctx, from, to, seen)...)
 	return sections
 }
 
@@ -714,6 +721,21 @@ func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force 
 	loc.Reports[isoWeek] = report
 	loc.LastReport = &report
 	_ = w.st.SaveWeeklyReviewLocal(loc)
+	if w.Bus != nil {
+		w.Bus.Publish(events.Event{
+			Type:    "weekly.generated",
+			Source:  "weekly",
+			Summary: "每周回顾已生成：" + isoWeek,
+			Detail:  report.Overview,
+			Link:    &events.Link{Module: "notes", Ref: report.NoteID},
+			Payload: map[string]any{
+				"week":      isoWeek,
+				"note_id":   report.NoteID,
+				"summary":   report.Overview,
+				"dedup_key": "weekly:" + isoWeek,
+			},
+		})
+	}
 	return &report, nil
 }
 

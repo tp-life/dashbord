@@ -22,6 +22,7 @@ var scopedRoutes = []apitokens.ScopeRoute{
 	{Method: http.MethodGet, Path: `^/api/collect/lookup$`, Scope: store.ScopeCollectWrite},
 	{Method: http.MethodGet, Path: `^/api/collect/tags$`, Scope: store.ScopeCollectWrite},
 	{Method: http.MethodPost, Path: `^/api/collect/blobs$`, Scope: store.ScopeCollectWrite},
+	{Method: http.MethodGet, Path: `^/api/collect/extension\.zip$`, Scope: store.ScopeCollectWrite},
 
 	// 阅读: subscribe to a feed found on a page.
 	{Method: http.MethodPost, Path: `^/api/rss/feeds$`, Scope: store.ScopeRSSSubscribe},
@@ -55,6 +56,12 @@ var scopedRoutes = []apitokens.ScopeRoute{
 	// 书架: send a book found in the browser (PDF tab / EPUB link). Shelf listings stay private.
 	{Method: http.MethodPost, Path: `^/api/books/import-url$`, Scope: store.ScopeBooksWrite},
 	{Method: http.MethodPost, Path: `^/api/books/import$`, Scope: store.ScopeBooksWrite},
+
+	// MCP Server (/api/mcp): accepts any valid dbt_ token here; internal/mcp strictly enforces
+	// mcp.enabled + mcp:read / mcp:write / mcp:<module>:read|write scopes per tool and resource.
+	{Method: http.MethodPost, Path: `^/api/mcp$`, Scope: "*"},
+	{Method: http.MethodGet, Path: `^/api/mcp$`, Scope: "*"},
+	{Method: http.MethodDelete, Path: `^/api/mcp$`, Scope: "*"},
 }
 
 // tokenSelfInfo adds extension_version to /api/token/self, so the extension can tell its user a

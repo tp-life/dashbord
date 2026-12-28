@@ -658,19 +658,42 @@ func (a *DevtoolsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 
 func (a *DevtoolsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keepCols := map[string]bool{}
+	keepEnvs := map[string]bool{}
+	keepVars := map[string]bool{}
+	for _, rec := range records {
+		if rec.Deleted {
+			continue
+		}
+		switch rec.EntityType {
+		case "collection":
+			keepCols[rec.EntityID] = true
+		case "env":
+			keepEnvs[rec.EntityID] = true
+		case "var":
+			keepVars[rec.EntityID] = true
+		}
+	}
+	// Only remove rows absent from the snapshot so existing rows keep local secrets when IncludeCredentials is false.
 	if cols, err := a.st.ListDevtoolsCollections(false); err == nil {
 		for _, c := range cols {
-			_ = a.st.SyncDeleteDevtoolsCollection(c.ID)
+			if !keepCols[c.ID] {
+				_ = a.st.SyncDeleteDevtoolsCollection(c.ID)
+			}
 		}
 	}
 	if envs, err := a.st.ListDevtoolsEnvs(); err == nil {
 		for _, e := range envs {
-			_ = a.st.SyncDeleteDevtoolsEnv(e.ID)
+			if !keepEnvs[e.ID] {
+				_ = a.st.SyncDeleteDevtoolsEnv(e.ID)
+			}
 		}
 	}
 	if vars, err := a.st.ListDevtoolsVars("", "", false); err == nil {
 		for _, v := range vars {
-			_ = a.st.SyncDeleteDevtoolsVar(v.ID)
+			if !keepVars[v.ID] {
+				_ = a.st.SyncDeleteDevtoolsVar(v.ID)
+			}
 		}
 	}
 	for _, rec := range records {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { KeyRound, Loader2, RefreshCw, Save, X } from 'lucide-react'
 import { api, wsUrl } from '../runtime'
 import { useFormGuard } from '../runtime'
@@ -57,6 +57,18 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
     }
   }
 
+  const wsRef = useRef<WebSocket | null>(null)
+  useEffect(() => () => {
+    const ws = wsRef.current
+    if (ws) {
+      ws.onclose = null
+      ws.onerror = null
+      ws.onmessage = null
+      ws.close()
+      wsRef.current = null
+    }
+  }, [])
+
   const saveAndSync = async () => {
     if (target.kind !== 'deployment') return
     setSyncing(true)
@@ -68,23 +80,33 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
       })
 
       await new Promise<void>((resolve, reject) => {
+        let settled = false
+        const finish = (err?: Error) => {
+          if (settled) return
+          settled = true
+          wsRef.current = null
+          if (err) reject(err)
+          else resolve()
+        }
         const ws = new WebSocket(wsUrl(`/api/deployments/${target.deployment.id}/ws/deploy`))
+        wsRef.current = ws
         ws.onopen = () => ws.send(JSON.stringify({ mode: 'deploy', action: 'config_sync' }))
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data)
             if (msg.type === 'done') {
               ws.close()
-              resolve()
+              finish()
             } else if (msg.type === 'error') {
               ws.close()
-              reject(new Error(msg.message || '同步环境变量失败'))
+              finish(new Error(msg.message || '同步环境变量失败'))
             }
           } catch {
             // ignore
           }
         }
-        ws.onerror = () => reject(new Error('WebSocket 连接中断'))
+        ws.onerror = () => finish(new Error('WebSocket 连接中断'))
+        ws.onclose = () => finish(new Error('WebSocket 连接意外关闭'))
       })
 
       onNotify('环境变量已保存并同步重启生效！')
@@ -112,7 +134,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
             <KeyRound className="h-4 w-4 shrink-0 text-tone-warn" />
             <span className="truncate font-semibold text-ink">{heading}</span>
           </div>
-          <button type="button" onClick={onClose} className="text-muted hover:text-ink" aria-label="关闭">
+          <button type="button" onClick={onClose} disabled={syncing || saving} className="text-muted hover:text-ink disabled:opacity-40" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>

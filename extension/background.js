@@ -1,6 +1,6 @@
 // Service worker: context menus, keyboard commands, the "already collected" badge, the API proxy
 // for content scripts and the registration of resident page scripts.
-import { PAGE_SCRIPTS, api, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, pageItem, saveImageItem } from './lib.js'
+import { saveClip, retryClips, duplicateClip, PAGE_SCRIPTS, api, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, pageItem, saveImageItem } from './lib.js'
 
 const MENU = {
   page: 'save-page',
@@ -53,14 +53,16 @@ async function notify(tabId, ok, text) {
   }
 }
 
+/** 为标签页 tabId 保存剪藏 body。返回收藏或空值，排队和错误均在原标签页反馈。 */
 async function save(tabId, body) {
   try {
-    const r = await api('/api/collect/items', { method: 'POST', body })
+    const r = await saveClip(body)
+    if (r.queued) return notify(tabId, true, '暂存于本机，连接恢复后自动剪藏')
     flash(tabId, true, r.existed ? '已在收藏中' : r.snapshot_error ? '已收藏，但正文保存失败' : '已收藏：' + (r.item.title || ''))
     lookupCache.clear()
     return r.item
   } catch (e) {
-    if (e.status === 409) flash(tabId, true, '这个链接已经收藏过')
+    if (duplicateClip(e)) flash(tabId, true, '这个链接已经收藏过')
     else flash(tabId, false, '收藏失败：' + e.message)
   }
 }
@@ -254,4 +256,12 @@ chrome.permissions.onRemoved.addListener(async (p) => {
     await chrome.storage.local.set({ alwaysOn: false })
     syncResidentScripts()
   }
+})
+
+// 定时器由浏览器唤醒，扩展后台休眠不影响补发。未配置连接时不创建网络请求。
+chrome.alarms.get('retry-clips').then(alarm => {
+  if (!alarm) chrome.alarms.create('retry-clips', { periodInMinutes: 5 })
+})
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === 'retry-clips') retryClips().then(() => lookupCache.clear()).catch(() => {})
 })

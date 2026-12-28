@@ -45,6 +45,13 @@ pub struct ShortcutStatus {
     pub error: Option<String>,
 }
 
+/// A navigation queued while the panel is not loaded yet or waiting on macOS notification activation.
+#[derive(Debug, Clone)]
+pub struct PendingNav {
+    pub link: serde_json::Value,
+    pub expires_at: Option<Instant>,
+}
+
 pub struct Shared {
     pub backend: Mutex<Option<Backend>>,
     pub phase: Mutex<Phase>,
@@ -53,9 +60,9 @@ pub struct Shared {
     pub events: Mutex<EventsState>,
     pub update: Mutex<Option<UpdateInfo>>,
     pub shortcut: Mutex<ShortcutStatus>,
-    /// A route to open once the panel is loaded or the window is next shown (deep link at startup,
+    /// A link to open once the panel is loaded or the window is next shown (deep link at startup,
     /// notification click on macOS).
-    pub pending_route: Mutex<Option<String>>,
+    pub pending_nav: Mutex<Option<PendingNav>>,
     /// A key ring operation (migrate / revert) is running.
     pub busy: AtomicBool,
     /// Whether the main window has keyboard focus, from WindowEvent::Focused (the window's own
@@ -79,7 +86,7 @@ impl Default for Shared {
             events: Mutex::new(EventsState::default()),
             update: Mutex::new(None),
             shortcut: Mutex::new(ShortcutStatus::default()),
-            pending_route: Mutex::new(None),
+            pending_nav: Mutex::new(None),
             busy: AtomicBool::new(false),
             main_focused: AtomicBool::new(false),
             bridge_ready: AtomicBool::new(false),
@@ -156,6 +163,23 @@ impl Shared {
 
     pub fn is_quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
+    }
+
+    /// 摘除意外退出的子进程，同时撤销旧面板地址。仅借用 self，返回是否需要恢复，锁异常时跳过。
+    /// 与正常关闭共用后端互斥锁，防止主动退出被误判为崩溃。
+    pub fn take_crashed_backend(&self) -> bool {
+        let Ok(mut slot) = self.backend.lock() else {
+            return false;
+        };
+        if !slot.as_mut().is_some_and(Backend::exited) {
+            return false;
+        }
+        slot.take();
+        if let Ok(mut origins) = self.origins.write() {
+            *origins = (None, None);
+        }
+        self.bridge_ready.store(false, Ordering::SeqCst);
+        true
     }
 
     /// Stops a managed backend (no-op when attached) and forgets it.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,6 +26,24 @@ import (
 
 	collectcontract "dashbord/modules/collect/contract"
 )
+
+var errPrivateAssetURL = errors.New("目标地址指向内网地址，已拦截")
+
+func (m *Module) publicOnly() bool { return m.PublicOnly != nil && m.PublicOnly() }
+
+func (m *Module) remoteHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if m.publicOnly() {
+		tr.DialContext = (&net.Dialer{
+			Timeout: 10 * time.Second,
+			Control: httpx.PublicOnlyControl(errPrivateAssetURL),
+		}).DialContext
+		tr.Proxy = nil
+	} else {
+		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	}
+	return &http.Client{Transport: tr, Timeout: 45 * time.Second}
+}
 
 type importFromCollectReq struct {
 	SourceID     string   `json:"source_id"`
@@ -156,7 +175,7 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		httpReq.Header.Set("User-Agent", "Dashbord-Assets/1.0")
-		resp, dErr := http.DefaultClient.Do(httpReq)
+		resp, dErr := m.remoteHTTPClient().Do(httpReq)
 		if dErr != nil {
 			_ = tmp.Close()
 			httpx.WriteErr(w, http.StatusBadGateway, fmt.Errorf("拉取收藏链接失败: %w", dErr))

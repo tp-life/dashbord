@@ -169,6 +169,8 @@ type PlannerSources struct {
 	Codelab        bool `json:"codelab"`
 	Collect        bool `json:"collect"`
 	RSS            bool `json:"rss"`
+	GitHub         bool `json:"github,omitempty"`
+	Books          bool `json:"books,omitempty"`
 }
 
 func DefaultPlannerSources() PlannerSources {
@@ -183,6 +185,8 @@ func DefaultPlannerSources() PlannerSources {
 		Codelab:        true,
 		Collect:        true,
 		RSS:            true,
+		GitHub:         true,
+		Books:          true,
 	}
 }
 

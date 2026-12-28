@@ -72,16 +72,22 @@ export function ChatGuidePanel({
     void loadSessions()
   }, [loadSessions, rev])
 
+  const streamingRef = useRef(false)
+  useEffect(() => {
+    streamingRef.current = streaming
+  }, [streaming])
+
   useEffect(() => {
     if (!activeId) {
       setMessages([])
       return
     }
+    if (streamingRef.current) return
     let stale = false
     codelabApi
       .listChatMessages(activeId)
       .then((res) => {
-        if (!stale) setMessages(res.items || [])
+        if (!stale && !streamingRef.current) setMessages(res.items || [])
       })
       .catch(() => {})
     return () => {
@@ -150,11 +156,14 @@ export function ChatGuidePanel({
     }
   }
 
-  const send = async (textOverride?: string) => {
+  const send = async (textOverride?: string, explicitScope?: ChatScope) => {
     const content = (textOverride ?? input).trim()
     if (!content || streaming) return
+    const scopeToUse = explicitScope ?? effectiveScope
     setInput('')
 
+    streamingRef.current = true
+    setStreaming(true)
     let sid = activeId
     if (!sid) {
       try {
@@ -163,6 +172,8 @@ export function ChatGuidePanel({
         setActiveId(sess.id)
         sid = sess.id
       } catch (e: unknown) {
+        streamingRef.current = false
+        setStreaming(false)
         notify(e instanceof Error ? e.message : '创建对话失败', true)
         return
       }
@@ -174,11 +185,10 @@ export function ChatGuidePanel({
       repo_id: repoId,
       role: 'user',
       content,
-      scope: effectiveScope,
+      scope: scopeToUse,
       created_at: Math.floor(Date.now() / 1000),
     }
     setMessages((prev) => [...prev, optimisticUser])
-    setStreaming(true)
     setStreamStatus({ phase: 'profiling', message: '准备理解仓库上下文…' })
     setStreamTraces([])
     setStreamText('')
@@ -190,7 +200,7 @@ export function ChatGuidePanel({
     try {
       const res = await codelabApi.sendChatMessageStream(
         sid,
-        { content, scope: effectiveScope },
+        { content, scope: scopeToUse },
         {
           signal: ac.signal,
           onStatus: setStreamStatus,
@@ -212,6 +222,7 @@ export function ChatGuidePanel({
         .catch(() => {})
     } finally {
       if (abortRef.current === ac) abortRef.current = null
+      streamingRef.current = false
       setStreaming(false)
       setStreamStatus(null)
       setStreamTraces([])
@@ -283,7 +294,7 @@ export function ChatGuidePanel({
                   type="button"
                   onClick={() => {
                     setUseWholeRepo(true)
-                    void send(q)
+                    void send(q, { mode: 'repo' })
                   }}
                   className="rounded-md border border-hairline-soft bg-surface px-2 py-1 text-[11px] text-ink transition hover:border-accent/50 hover:text-accent"
                 >

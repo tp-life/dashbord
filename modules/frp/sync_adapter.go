@@ -182,6 +182,11 @@ func (a *FrpAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 			if err != nil {
 				return syncer.ApplyResult{}, err
 			}
+			if !deleted && localExists {
+				// Server is still referenced by local frp_clients on this machine: keep it locally
+				// without marking sync_state Deleted=true so Step 2 won't resurrect it onto peers.
+				return syncer.ApplyResult{Applied: true, NewHash: localHash, NewHLC: rec.HLC, NotifyChange: false}, nil
+			}
 			return syncer.ApplyResult{Applied: true, NewHash: "", NewHLC: rec.HLC, NotifyChange: deleted}, nil
 		case syncer.DecisionKeepLocal:
 			return syncer.ApplyResult{Applied: true, NeedsPush: true, NewHash: "", NewHLC: dec.BestHLC}, nil
@@ -213,7 +218,13 @@ func (a *FrpAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 		if err := a.st.SyncUpsertFrpServer(srv); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		newHash := rec.Hash
+		if !opts.IncludeCredentials {
+			if saved, err := a.st.FindFrpServerBySyncID(rec.EntityID); err == nil && saved != nil {
+				_, newHash = syncer.MarshalAndHash(frpServerToPayload(saved, syncer.ExportOpts{IncludeCredentials: false}))
+			}
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: newHash, NewHLC: rec.HLC, NotifyChange: true}, nil
 	case syncer.DecisionMerge:
 		remoteWins := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
 		var conf *wbstore.SyncConflict

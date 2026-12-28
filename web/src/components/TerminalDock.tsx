@@ -230,18 +230,24 @@ function TerminalWindow({
       cancelAnimationFrame(rafId)
       rafId = requestAnimationFrame(syncSize)
     }
-    fitRef.current = scheduleFit
-    scheduleFit()
+    let disposed = false
+    const safeFit = () => {
+      if (!disposed) scheduleFit()
+    }
+    fitRef.current = safeFit
+    safeFit()
     // Re-fit after dialog entrance animation and webfont loading settle so bottom rows never clip.
-    const settleTimer = window.setTimeout(scheduleFit, 360)
-    document.fonts?.ready?.then(scheduleFit).catch(() => {})
+    const settleTimer = window.setTimeout(safeFit, 360)
+    document.fonts?.ready?.then(safeFit).catch(() => {})
 
     ws.onopen = () => {
+      if (disposed) return
       setStatus('connected')
       syncSize()
       if (cwd) ws.send(JSON.stringify({ type: 'input', data: `cd ${shQuote(cwd)}\n` }))
     }
     ws.onmessage = (ev) => {
+      if (disposed) return
       try {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'data') term.write(msg.data)
@@ -250,6 +256,7 @@ function TerminalWindow({
       }
     }
     ws.onclose = () => {
+      if (disposed) return
       setStatus('disconnected')
       term.writeln('\r\n\x1b[33m[连接已断开，点击右上角「重新连接」即可恢复会话]\x1b[0m')
     }
@@ -258,15 +265,19 @@ function TerminalWindow({
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }))
     })
 
-    const ro = new ResizeObserver(scheduleFit)
+    const ro = new ResizeObserver(safeFit)
     ro.observe(containerRef.current)
-    window.addEventListener('resize', scheduleFit)
+    window.addEventListener('resize', safeFit)
 
     return () => {
+      disposed = true
+      ws.onopen = null
+      ws.onmessage = null
+      ws.onclose = null
       cancelAnimationFrame(rafId)
       window.clearTimeout(settleTimer)
       ro.disconnect()
-      window.removeEventListener('resize', scheduleFit)
+      window.removeEventListener('resize', safeFit)
       disp.dispose()
       ws.close()
       term.dispose()

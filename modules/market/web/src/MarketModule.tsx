@@ -25,7 +25,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useEscape } from './runtime'
+import { api, useEscape } from './runtime'
 import { initialTab, readHash, writeHash } from './runtime'
 import { ShellLayout, SidebarNav, type NavItem } from './runtime'
 import { useRegisterCommands, useShell, type CommandItem } from './runtime'
@@ -224,6 +224,20 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
   const hasUngrouped = data?.starred && groups.length > 0 && (groupCounts.get(UNGROUPED) || 0) > 0
   const activeGroup = groupFilter && (groupFilter === UNGROUPED ? hasUngrouped : groups.includes(groupFilter)) ? groupFilter : ''
 
+  const [reviewing, setReviewing] = useState(false)
+  /** 根据当前分组生成笔记。无参数，返回异步完成信号，网络或模型异常由通知展示。 */
+  async function reviewGroup() {
+    if (reviewing) return
+    setReviewing(true)
+    try {
+      // 仅传分组标识，后端按自选列表重新抓取，避免排序与异动筛选影响复盘。
+      const group = activeGroup === UNGROUPED ? '' : activeGroup || undefined
+      const result = await api<{ note_id: string }>('/api/market/review', { method: 'POST', body: JSON.stringify({ board, group }) })
+      notify('复盘已存入笔记', { link: { module: 'notes', tab: result.note_id }, actionLabel: '打开笔记' })
+    } catch (error) { notify(error instanceof Error ? error.message : '生成复盘失败', true) }
+    finally { setReviewing(false) }
+  }
+
   const shown = useMemo(() => {
     let f = items
     if (activeGroup === UNGROUPED) f = f.filter((q) => !q.group)
@@ -339,7 +353,7 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
             {data && <span>{data.starred ? `收藏 ${items.length} 个` : '还没有收藏，下面是默认列表'}</span>}
           </>
         }
-        actions={upColor}
+        actions={<>{data?.starred && <button type="button" className="ui-btn ui-btn-sm" disabled={reviewing || data.stale} title="将当前分组报价交给已配置的 AI，生成复盘并存入笔记" onClick={reviewGroup}>{reviewing ? '正在生成…' : 'AI 复盘存笔记'}</button>}{upColor}</>}
       />
 
       <SymbolSearch board={board} starred={starred} defaultGroup={activeGroup && activeGroup !== UNGROUPED ? activeGroup : undefined} />

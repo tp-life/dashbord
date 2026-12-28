@@ -100,6 +100,8 @@ func newModule(st *Store, dataDir string, r Runner) (*Module, error) {
 		return nil, err
 	}
 	m.sup = sup
+	sup.col = m.col
+	sup.failed = m.reportProcessExit
 	for _, p := range []Provider{
 		newSystemdProvider(r),
 		newLaunchdProvider(r),
@@ -307,7 +309,8 @@ func (m *Module) sampleOneWithTable(ctx context.Context, svc *LocalService, getT
 	}
 	m.hist[svc.ID] = h[i:]
 	m.mu.Unlock()
-	if prev != nil {
+	// 受管进程退出由监督器即时通知，采样只补充其他服务类型及后续恢复状态。
+	if prev != nil && !(snap.Status.State == StateFailed && (svc.Kind == LocalKindProcess || svc.Kind == LocalKindAttach && svc.Spec.Command != "")) {
 		m.publishStateChange(svc, prev.Status.State, snap.Status)
 	}
 	return snap
@@ -383,4 +386,10 @@ func (m *Module) sudoInfo(ctx context.Context) map[string]any {
 		stored = ls.HasSudoPassword
 	}
 	return map[string]any{"root": root, "passwordless": passwordless, "stored_password": stored}
+}
+
+// reportProcessExit 发布两次采样之间也可能发生的短暂异常退出。
+// 参数 svc 为服务指针，message 为退出说明。无返回值，未配置事件总线时静默跳过。
+func (m *Module) reportProcessExit(svc *LocalService, message string) {
+	m.publishStateChange(svc, StateRunning, Status{State: StateFailed, Error: message})
 }

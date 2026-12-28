@@ -42,9 +42,17 @@ export function setupCodelab(ctx: WorkbenchModuleContext): CleanupFn {
     })
   const cleanups: CleanupFn[] = [
     ...(codelabManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
-    provide('codelab.add_repo.v1', async ({ remote_url, auto_clone }) => {
+    provide('codelab.add_repo.v1', async ({ remote_url, auto_clone, note }) => {
       const { codelabApi } = await import('./api')
       const r = await codelabApi.addRepo({ remote_url, auto_clone })
+      // 备注作为已有的源码批注同步。重复导入时核对内容，不覆盖已编辑的阅读笔记。
+      if (note?.trim()) {
+        const content = 'GitHub Star 备注\n' + note.trim()
+        const marks = r.existed ? (await codelabApi.getRepo(r.repo.id)).marks : []
+        if (!marks?.some(m => m.content === content)) {
+          await codelabApi.saveMark(r.repo.id, { file: 'README.md', line: 1, kind: 'note', content })
+        }
+      }
       return { existed: !!r.existed, repo_id: r.repo.id }
     }),
     provide('codelab.list_repos.v1', async () => {

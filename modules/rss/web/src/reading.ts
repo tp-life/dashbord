@@ -46,7 +46,7 @@ export interface Rule {
   field: 'title' | 'author' | 'content' | 'any'
   match: 'contains' | 'regex'
   pattern: string
-  action: 'read' | 'later'
+  action: 'read' | 'later' | 'notify'
 }
 
 export interface DigestRef {

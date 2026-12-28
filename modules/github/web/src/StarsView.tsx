@@ -453,7 +453,7 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
                       'codelab',
                       async () => {
                         type A = CodelabFrontendCapabilities['codelab.add_repo.v1']
-                        const r = await getGitHubContext()!.capabilities.call<A['req'], A['res']>('codelab.add_repo.v1', { remote_url: `${url}.git`, auto_clone: true })
+                        const r = await getGitHubContext()!.capabilities.call<A['req'], A['res']>('codelab.add_repo.v1', { remote_url: `${url}.git`, auto_clone: true, note })
                         notify(r.existed ? '源码阅读中已有这个仓库' : '已加入源码阅读，正在克隆')
                       },
                       '加入源码阅读失败',
@@ -461,7 +461,7 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
                   }
                   className="ui-btn"
                 >
-                  {busy === 'codelab' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BookMarked className="h-3.5 w-3.5" />} 加入源码阅读
+                  {busy === 'codelab' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BookMarked className="h-3.5 w-3.5" />} {note.trim() ? '带备注加入源码阅读' : '加入源码阅读'}
                 </button>
               )}
               {projectsOn && (

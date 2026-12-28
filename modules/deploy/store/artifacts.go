@@ -44,7 +44,7 @@ func (s *Store) ListArtifacts(projectID string) ([]Artifact, error) {
 	rows, err := s.db.Query(`
 		SELECT id, project_id, version, arch, source_type, file_path, size_bytes,
 			sha256, manifest_json, git_commit, notes, pinned, created_at
-		FROM artifacts WHERE project_id=? ORDER BY pinned DESC, created_at DESC
+		FROM artifacts WHERE project_id=? ORDER BY pinned DESC, created_at DESC, id DESC
 	`, projectID)
 	if err != nil {
 		return nil, err
@@ -105,3 +105,22 @@ func scanArtifact(sc scanner) (*Artifact, error) {
 }
 
 // ---------- Deployments ----------
+
+// DeleteExpiredArtifact 复核候选产物 a（Artifact）和保留数量 keep（int），返回是否删除及数据库错误。
+// 单条条件写入与用户钉选串行，无需跨文件系统持有事务。并发删除、同路径复用或部署占用时跳过。
+func (s *Store) DeleteExpiredArtifact(a Artifact, keep int) (bool, error) {
+	if keep <= 0 {
+		return false, nil
+	}
+	result, err := s.db.Exec(`DELETE FROM artifacts
+ WHERE id=? AND project_id=? AND file_path=? AND pinned=0
+ AND id IN (SELECT id FROM artifacts WHERE project_id=? AND pinned=0 ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET ?)
+ AND NOT EXISTS (SELECT 1 FROM artifacts WHERE file_path=? AND id<>?)
+ AND NOT EXISTS (SELECT 1 FROM releases WHERE artifact_id=? AND status='running')`,
+		a.ID, a.ProjectID, a.FilePath, a.ProjectID, keep, a.FilePath, a.ID, a.ID)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
+}

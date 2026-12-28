@@ -497,6 +497,33 @@ func (a *CollectAdapter) ApplyConflictPayload(_ context.Context, entityType, ent
 
 func (a *CollectAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keepTags := map[string]bool{}
+	keepItems := map[string]bool{}
+	for _, rec := range records {
+		if rec.Deleted {
+			continue
+		}
+		switch rec.EntityType {
+		case "tag":
+			keepTags[rec.EntityID] = true
+		case "item":
+			keepItems[rec.EntityID] = true
+		}
+	}
+	if _, ids, err := a.st.ListCollectItemsForSync(); err == nil {
+		for _, id := range ids {
+			if !keepItems[id] {
+				_ = a.st.SyncDeleteCollectItem(id)
+			}
+		}
+	}
+	if _, ids, err := a.st.ListCollectTagsForSync(); err == nil {
+		for _, id := range ids {
+			if !keepTags[id] {
+				_ = a.st.SyncDeleteCollectTag(id)
+			}
+		}
+	}
 	// Tags first so restored items find their tag rows.
 	for _, pass := range []string{"tag", "item"} {
 		for _, rec := range records {

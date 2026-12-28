@@ -115,6 +115,12 @@ func (s *Store) DBPath() string { return s.dbPath }
 
 func (s *Store) CacheDBPath() string { return s.cacheDBPath }
 
+// DB returns the main SQLite handle for host-owned read-only aggregators (search, backlinks).
+func (s *Store) DB() *sql.DB { return s.db }
+
+// CacheDB returns the local-only cache.db handle (never synced).
+func (s *Store) CacheDB() *sql.DB { return s.cacheDB }
+
 func (s *Store) Close() error {
 	var err1, err2 error
 	if s.cacheDB != nil {

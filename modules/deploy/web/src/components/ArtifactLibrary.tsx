@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderOpen, Hammer, Loader2, Pin, Trash2, Upload } from 'lucide-react'
 import { api, formatBytes, formatTime, wsUrl } from '../runtime'
 import type { ConfirmState } from '../runtime'
@@ -35,12 +35,31 @@ export function ArtifactLibrary({
     loadArtifacts()
   }, [loadArtifacts])
 
+  const buildWsRef = useRef<WebSocket | null>(null)
+  useEffect(() => () => {
+    const ws = buildWsRef.current
+    if (ws) {
+      ws.onclose = null
+      ws.onerror = null
+      ws.onmessage = null
+      ws.close()
+      buildWsRef.current = null
+    }
+  }, [p.id])
+
   const buildArchiveOnly = (_p: Project, arch: string, skipBuild = false) => {
+    if (buildWsRef.current) {
+      buildWsRef.current.onclose = null
+      buildWsRef.current.close()
+      buildWsRef.current = null
+    }
     setBuilding(true)
     setShowLog(true)
     setBuildLogFailed(false)
     setBuildLogs([skipBuild ? `开始直接打包 ${p.name} 本机目录入库（跳过构建）...` : `开始为 ${p.name} 执行本地构建并归档 (arch=${arch})...`])
+    let settled = false
     const ws = new WebSocket(wsUrl(`/api/projects/${p.id}/ws/build`))
+    buildWsRef.current = ws
     ws.onopen = () => ws.send(JSON.stringify({ arch, skip_build: skipBuild, notes: skipBuild ? '跳过构建直接打包入库' : '手动构建入库' }))
     ws.onmessage = (ev) => {
       try {
@@ -48,11 +67,17 @@ export function ArtifactLibrary({
         if (msg.type === 'log') {
           setBuildLogs((prev) => [...prev, `[${msg.stage}] ${msg.message}`])
         } else if (msg.type === 'done') {
+          settled = true
+          buildWsRef.current = null
+          ws.close()
           setBuildLogs((prev) => [...prev, `>>> 归档完成: ${msg.artifact?.version}`])
           setBuilding(false)
           loadArtifacts()
           onNotify(`${p.name} 新产物已入库`)
         } else if (msg.type === 'error') {
+          settled = true
+          buildWsRef.current = null
+          ws.close()
           setBuildLogs((prev) => [...prev, `[ERROR] ${msg.message}`])
           setBuilding(false)
           setBuildLogFailed(true)
@@ -63,6 +88,17 @@ export function ArtifactLibrary({
       }
     }
     ws.onerror = () => {
+      if (settled) return
+      settled = true
+      buildWsRef.current = null
+      setBuilding(false)
+      setBuildLogFailed(true)
+    }
+    ws.onclose = () => {
+      if (settled) return
+      settled = true
+      buildWsRef.current = null
+      setBuildLogs((prev) => [...prev, '[ERROR] 构建连接意外断开'])
       setBuilding(false)
       setBuildLogFailed(true)
     }

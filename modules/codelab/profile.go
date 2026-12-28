@@ -565,7 +565,8 @@ func (m *Module) getOrBuildProfile(rp *CodelabRepo, force bool) (*RepoProfile, e
 		return nil, fmt.Errorf("仓库尚未克隆到本机")
 	}
 	sd := cleanSubdir(rp.Subdir)
-	key := fmt.Sprintf("%s|profile|v1|%s|%s", rp.ID, rp.Commit, sd)
+	fp := sourceFingerprint(rp.LocalDir, sd)
+	key := fmt.Sprintf("%s|profile|v1|%s|%s|%s", rp.ID, rp.Commit, sd, fp)
 	if !force {
 		if gz, _, err := m.Store.GetCodelabAnalysisCache(key); err == nil {
 			if raw, err := gzipDecompress(gz); err == nil {

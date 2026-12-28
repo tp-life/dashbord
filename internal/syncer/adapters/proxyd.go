@@ -59,8 +59,30 @@ func NewProxydAdapter(st *store.Store, client ProxydClient) *ProxydAdapter {
 
 func (a *ProxydAdapter) Module() string { return store.SyncModProxyd }
 
+// proxydCredentialSections carry subscription auth URLs or node passwords/UUIDs/private keys and
+// are only exported/applied when opts.IncludeCredentials is true.
+var proxydCredentialSections = map[string]bool{
+	"subscriptions": true,
+	"proxies":       true,
+	"manual_nodes":  true,
+	"manual-nodes":  true,
+}
+
+func isProxydCredentialRecord(rec syncer.ChangeRecord) bool {
+	if rec.EntityType == "section_item" {
+		sec, _, ok := strings.Cut(rec.EntityID, ":")
+		return ok && proxydCredentialSections[sec]
+	}
+	if rec.EntityType == "section" {
+		return proxydCredentialSections[rec.EntityID]
+	}
+	return false
+}
+
 // extractProxyEntities parses proxyd YAML into canonical sub-collection ChangeRecords.
-func extractProxyEntities(yamlText string) ([]syncer.ChangeRecord, error) {
+// When includeCredentials is false, credential-bearing sections (subscriptions/proxies/manual_nodes)
+// are omitted so subscription tokens and node secrets are never uploaded.
+func extractProxyEntities(yamlText string, includeCredentials bool) ([]syncer.ChangeRecord, error) {
 	if strings.TrimSpace(yamlText) == "" {
 		return nil, nil
 	}
@@ -74,6 +96,9 @@ func extractProxyEntities(yamlText string) ([]syncer.ChangeRecord, error) {
 
 	var out []syncer.ChangeRecord
 	for _, key := range proxydProxyKeys {
+		if !includeCredentials && proxydCredentialSections[key] {
+			continue
+		}
 		val, ok := root[key]
 		if !ok || val == nil {
 			continue
@@ -255,14 +280,9 @@ func spliceProxySubset(localYAML string, records []syncer.ChangeRecord) (string,
 			var p struct {
 				ControlHosts []string `json:"control_hosts"`
 			}
-			if json.Unmarshal(rec.Payload, &p) == nil {
+			if rec.Deleted || json.Unmarshal(rec.Payload, &p) == nil {
 				mergedSet := map[string]bool{}
-				for _, h := range extractControlHosts(root) {
-					mergedSet[h] = true
-				}
-				if rec.Deleted {
-					mergedSet = map[string]bool{}
-				} else {
+				if !rec.Deleted {
 					for _, h := range p.ControlHosts {
 						if h = strings.TrimSpace(h); h != "" {
 							mergedSet[h] = true
@@ -312,7 +332,7 @@ func spliceProxySubset(localYAML string, records []syncer.ChangeRecord) (string,
 	return string(outBytes), nil
 }
 
-func (a *ProxydAdapter) ExportAll(ctx context.Context, _ syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+func (a *ProxydAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	if a.client == nil {
 		return nil, nil
 	}
@@ -320,7 +340,7 @@ func (a *ProxydAdapter) ExportAll(ctx context.Context, _ syncer.ExportOpts) ([]s
 	if err != nil {
 		return nil, err
 	}
-	return extractProxyEntities(yamlText)
+	return extractProxyEntities(yamlText, opts.IncludeCredentials)
 }
 
 func (a *ProxydAdapter) ExportEntity(ctx context.Context, entityType, entityID string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
@@ -345,6 +365,9 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 	if a.client == nil {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
+	if !opts.IncludeCredentials && isProxydCredentialRecord(rec) {
+		return syncer.ApplyResult{Applied: false}, nil
+	}
 	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
 	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
 		return syncer.ApplyResult{Applied: false}, nil
@@ -358,7 +381,7 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 	if err != nil {
 		return syncer.ApplyResult{}, err
 	}
-	localRecs, _ := extractProxyEntities(localYAML)
+	localRecs, _ := extractProxyEntities(localYAML, opts.IncludeCredentials)
 	for _, lr := range localRecs {
 		if lr.EntityType == rec.EntityType && lr.EntityID == rec.EntityID && lr.Hash == rec.Hash && !rec.Deleted {
 			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
@@ -417,6 +440,8 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 
 // PendingPreview returns the staged remote proxyd changes along with proxyd's live import/preview diff.
 func (a *ProxydAdapter) PendingPreview(ctx context.Context) (any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	c, err := a.st.GetSyncConflict(proxydPendingConflictID)
 	if errors.Is(err, store.ErrNotFound) || c == nil || c.Resolved {
 		return map[string]any{"pending": false}, nil
@@ -476,6 +501,8 @@ func (a *ProxydAdapter) ApplyPending(ctx context.Context, expectedDigest string)
 	if a.client == nil {
 		return nil, errors.New("proxyd 未连接")
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	c, err := a.st.GetSyncConflict(proxydPendingConflictID)
 	if err != nil || c == nil || c.Resolved {
 		return nil, errors.New("当前没有待应用的 proxyd 变更")
@@ -513,6 +540,8 @@ func (a *ProxydAdapter) ApplyPending(ctx context.Context, expectedDigest string)
 
 // DismissPending discards the staged proxyd changes without modifying local proxyd.
 func (a *ProxydAdapter) DismissPending(_ context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	_ = a.st.ResolveSyncConflict(proxydPendingConflictID)
 	return nil
 }
@@ -538,6 +567,16 @@ func (a *ProxydAdapter) RestoreSnapshot(ctx context.Context, records []syncer.Ch
 	if a.client == nil {
 		return syncer.RestoreResult{Warnings: []string{"proxyd 未连接，跳过恢复"}}, nil
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	filtered := make([]syncer.ChangeRecord, 0, len(records))
+	for _, rec := range records {
+		if !opts.IncludeCredentials && isProxydCredentialRecord(rec) {
+			continue
+		}
+		filtered = append(filtered, rec)
+	}
+	records = filtered
 	if opts.ApplyMode == "auto" {
 		localYAML, _, err := a.client.ExportConfigYAML(ctx)
 		if err != nil {

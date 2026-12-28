@@ -30,15 +30,16 @@ export class ApiError extends Error {
   }
 }
 
-/** Calls the Dashbord API with the extension's scoped token. */
-export async function api(path, { method = 'GET', body, cfg } = {}) {
+/** 请求面板接口。path 为站内路径，选项含方法、请求体、连接配置及可选幂等键。返回解析结果，失败抛出 ApiError。 */
+export async function api(path, { method = 'GET', body, cfg, requestId } = {}) {
   cfg = cfg || (await getConfig())
   if (!cfg.base || !cfg.token) throw new ApiError('还没有设置 Dashbord 地址和接入令牌', 0)
   let res
   try {
     res = await fetch(cfg.base + path, {
       method,
-      headers: { Authorization: 'Bearer ' + cfg.token, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      ...(requestId ? { signal: AbortSignal.timeout(20000), redirect: 'error' } : {}),
+      headers: { Authorization: 'Bearer ' + cfg.token, ...(requestId ? { 'Idempotency-Key': requestId } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
       credentials: 'omit',
     })
@@ -51,6 +52,9 @@ export async function api(path, { method = 'GET', body, cfg } = {}) {
   } catch {
     /* empty body */
   }
+  if (requestId && res.ok && !data?.item?.id) throw new ApiError('未收到收藏确认', 0)
+  if (res.status === 409 && data?.error === 'module_disabled' && data.module === 'collect')
+    throw new ApiError('请先在工作台启用「收藏」模块', res.status, data)
   if (!res.ok) throw new ApiError((data && data.error) || 'HTTP ' + res.status, res.status, data)
   return data
 }
@@ -226,6 +230,26 @@ export const FEATURE_SCOPES = [
   { scope: 'practice:write', label: '从伴读回答生成学习卡片' },
 ]
 
+/** Downloads the bundled extension zip with the configured API token so auth-protected panels work. */
+export async function downloadExtensionZip(cfg) {
+  const url = cfg.base + '/api/collect/extension.zip'
+  const headers = cfg.token ? { Authorization: 'Bearer ' + cfg.token } : {}
+  const res = await fetch(url, { headers, credentials: 'omit' })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const blob = await res.blob()
+  const objURL = URL.createObjectURL(blob)
+  try {
+    const a = document.createElement('a')
+    a.href = objURL
+    a.download = 'dashbord-extension.zip'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objURL), 10_000)
+  }
+}
+
 /** a < b for dotted versions. */
 export function olderVersion(a, b) {
   const pa = String(a || '0').split('.').map(Number)
@@ -312,4 +336,101 @@ export async function saveImageItem(tab, src, toAssets) {
     }
   }
   return { item: r.item, assetsError }
+}
+
+/**
+ * 根据地址和令牌生成待发命名空间。cfg 为连接配置，返回本机键前缀，未配置时抛错。
+ * 待发内容只留在扩展本地，不进入同步、备份。换服或更换令牌后禁止自动转发旧记录。
+ */
+async function clipPrefix(cfg) {
+  if (!cfg.base || !cfg.token) throw new Error('请先设置面板地址与令牌')
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cfg.base + '\n' + cfg.token))
+  return 'pending.clip.' + Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('') + '.'
+}
+
+/**
+ * 新建剪藏。body 为收藏请求，cfg 为当前连接，返回服务端结果或本机待发标记。
+ * 仅连接失败和服务异常允许暂存。单条独立写入防止并发覆盖，配额不足时保留表单并告知用户。
+ */
+export async function saveClip(body, cfg) {
+  cfg ||= await getConfig()
+  const prefix = await clipPrefix(cfg)
+  const requestId = crypto.randomUUID()
+  try {
+    return await api('/api/collect/items', { method: 'POST', body, cfg, requestId })
+  } catch (err) {
+    if (!(err instanceof ApiError) || (err.status && err.status < 500)) throw err
+    await chrome.storage.local.set({ [prefix + requestId]: { body, createdAt: Date.now() } })
+    return { queued: true }
+  }
+}
+
+/** 判断 err（接口异常）是否带有明确的重复链接记录。返回布尔值，不把模块停用或幂等冲突视为成功。 */
+export function duplicateClip(err) {
+  return err?.status === 409 && Array.isArray(err.data?.duplicates) && err.data.duplicates.length > 0
+}
+
+/** 根据异常 err 返回适合本机保存的固定原因。仅保存分类文案，防止把服务端原始响应或凭据留在队列中。 */
+function clipFailure(err) {
+  if (duplicateClip(err)) return '链接已存在，请核对原收藏和本次备注'
+  if (err.data?.error === 'module_disabled') return '请先启用收藏模块'
+  if (err.status === 401 || err.status === 403) return '请检查接入令牌和收藏权限'
+  return err.status ? '提交失败（HTTP ' + err.status + '）' : '尚未收到保存确认'
+}
+
+/** 获取连接 cfg 对应的本机记录，返回按采集时间排序的数组。配置缺失或存储不可用时拒绝。 */
+async function clipRows(cfg) {
+  const prefix = await clipPrefix(cfg)
+  const stored = await chrome.storage.local.get(null)
+  return Object.keys(stored).filter(key => key.startsWith(prefix))
+    .map(key => ({ key, requestId: key.slice(prefix.length), entry: stored[key] }))
+    .sort((a, b) => a.entry.createdAt - b.entry.createdAt)
+}
+
+/** 返回当前连接的待发摘要。无参数，未配置时返回空数组，存储失败时拒绝。不会将快照正文放入设置页。 */
+export async function pendingClips() {
+  const cfg = await getConfig()
+  if (!cfg.base || !cfg.token) return []
+  return (await clipRows(cfg)).map(({ key, entry }) => ({
+    key, createdAt: entry.createdAt, reason: entry.reason || '等待重试',
+    title: String(entry.body.title || entry.body.content || entry.body.url || '未命名剪藏').slice(0, 100),
+    note: String(entry.body.note || '').slice(0, 160),
+  }))
+}
+
+/** 丢弃用户确认的单条记录。key 为原存储键，异步返回完成信号。与重放互斥，切换连接后拒绝过期操作。 */
+export async function discardClip(key) {
+  return navigator.locks.request('dashbord-clip', async () => {
+    const prefix = await clipPrefix(await getConfig())
+    if (!key.startsWith(prefix)) throw new Error('连接已切换，请重新核对待发剪藏')
+    await chrome.storage.local.remove(key)
+  })
+}
+
+/**
+ * 仅补发当前连接的待发记录。无参数，返回剩余数量，连接或存储未配置时拒绝。
+ * 弹窗与后台定时任务共享浏览器互斥锁。单条内容冲突不阻塞后续记录，连接级失败终止本轮。
+ */
+export async function retryClips() {
+  return navigator.locks.request('dashbord-clip', async () => {
+    const cfg = await getConfig()
+    const rows = await clipRows(cfg)
+    let remaining = rows.length
+    for (const { key, entry, requestId } of rows) {
+      // 网络请求期间用户可能更换令牌，旧批次不能在连接已变更后继续投递。
+      const current = await getConfig()
+      if (current.base !== cfg.base || current.token !== cfg.token) break
+      try {
+        await api('/api/collect/items', { method: 'POST', body: entry.body, cfg, requestId })
+      } catch (err) {
+        const reason = clipFailure(err)
+        if (entry.reason !== reason) await chrome.storage.local.set({ [key]: { ...entry, reason } })
+        if (!err.status || [401, 403, 429].includes(err.status) || err.status >= 500 || err.data?.error === 'module_disabled') break
+        continue
+      }
+      await chrome.storage.local.remove(key)
+      remaining--
+    }
+    return remaining
+  })
 }

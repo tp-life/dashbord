@@ -74,6 +74,7 @@ func (m *Module) Manifest() module.Manifest {
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭图片与素材 AI 自动打标功能"},
+			{Kind: "capability", Name: "net.private", Optional: true, Degradation: "从收藏转存远程链接时拦截内网地址以防 SSRF"},
 		},
 	}
 }

@@ -100,9 +100,13 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
   const setLater = useCallback(
     async (articleId: string, later: boolean, opts?: { silent?: boolean; label?: string }) => {
       if (!articleId) return
+      let removed: Article | undefined
       setOptimistic((prev) => ({ ...prev, [articleId]: later }))
       if (!later) {
-        setItems((prev) => prev.filter((x) => x.id !== articleId))
+        setItems((prev) => {
+          removed = prev.find((x) => x.id === articleId)
+          return prev.filter((x) => x.id !== articleId)
+        })
       }
       try {
         const { rssApi } = await loadRssApi()
@@ -118,6 +122,10 @@ export function ViewLaterProvider({ children }: { children: ReactNode }) {
           delete next[articleId]
           return next
         })
+        if (!later && removed) {
+          const restored = removed
+          setItems((prev) => (prev.some((x) => x.id === restored.id) ? prev : [restored, ...prev]))
+        }
         notify(e instanceof Error ? `操作失败：${e.message}` : '操作失败', true)
       }
     },

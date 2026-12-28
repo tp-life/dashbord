@@ -485,3 +485,67 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 		t.Fatalf("ProjectsAdapter RestoreSnapshot must ignore legacy git_account, got %+v err=%v", snapP, err)
 	}
 }
+
+func TestPreferencesMCPPrefsSyncAndLocalIsolation(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := map[string]bool{store.SyncModPreferences: true}
+	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
+	devB := newPrefsTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	// Device A enables MCP locally (must NOT sync), logs an audit entry (must NOT sync),
+	// and configures disabled_modules (MUST sync via preferences).
+	if err := devA.st.SaveMCPLocalSettings(store.MCPLocalSettings{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	devA.st.RecordMCPAudit(store.MCPAuditEntry{ToolName: "workbench_search", Status: "ok", Risk: "read"})
+	if err := devA.st.SaveMCPPrefs(store.MCPPrefs{DisabledModules: []string{"market", "devtools", "market"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Device B receives normalized disabled_modules, but keeps mcp.enabled=false and 0 audit entries.
+	prefsB, err := devB.st.GetMCPPrefs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prefsB.DisabledModules) != 2 || prefsB.DisabledModules[0] != "devtools" || prefsB.DisabledModules[1] != "market" {
+		t.Fatalf("expected synced normalized disabled_modules [devtools market], got %v", prefsB.DisabledModules)
+	}
+	localB, _ := devB.st.GetMCPLocalSettings()
+	if localB.Enabled {
+		t.Fatal("mcp_local.enabled must NOT sync across devices")
+	}
+	auditB, _ := devB.st.ListMCPAudit(10)
+	if len(auditB) != 0 {
+		t.Fatalf("mcp_audit_logs must NOT sync across devices, got %d entries", len(auditB))
+	}
+
+	// Second sync uploads 0 bytes (anti-loop convergence).
+	be.ResetStats()
+	_, _ = devB.eng.RunSync(ctx, nil)
+	_, _ = devA.eng.RunSync(ctx, nil)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 uploaded bytes after convergence, got %d", be.UploadedBytes)
+	}
+
+	// Device backup & restore roundtrip onto Device C.
+	bk, err := devA.eng.CreateDeviceBackup(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newPrefsTestDevice(t, be, "Mac-C", mods)
+	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModPreferences}); err != nil {
+		t.Fatal(err)
+	}
+	prefsC, _ := devC.st.GetMCPPrefs()
+	if len(prefsC.DisabledModules) != 2 || prefsC.DisabledModules[0] != "devtools" {
+		t.Fatalf("expected restored mcp_prefs on C, got %v", prefsC.DisabledModules)
+	}
+}

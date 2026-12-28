@@ -297,6 +297,7 @@ func TestResidentStartersAreIdempotent(t *testing.T) {
 // (newHostServices -> assembleModules -> buildServer -> App -> registerSync -> Run) in both
 // desktop and server profiles, checking topology, /api/health module versions, feature toggles
 // (deploy ungated / books gated), and server-profile auth/capability restrictions.
+// TestFullHostAssemblyDesktopAndServerSmoke 通过完整宿主检验桌面和服务器行为。参数 t 为测试上下文，无返回值，组装或路由异常时报错。
 func TestFullHostAssemblyDesktopAndServerSmoke(t *testing.T) {
 	for _, profile := range []string{config.ProfileDesktop, config.ProfileServer} {
 		t.Run(profile, func(t *testing.T) {
@@ -380,6 +381,11 @@ func TestFullHostAssemblyDesktopAndServerSmoke(t *testing.T) {
 				if rec := doGet("/api/modules"); rec.Code != http.StatusOK {
 					t.Fatalf("desktop /api/modules = %d, want 200", rec.Code)
 				}
+				// 新装工作台默认关闭收藏，仅在临时宿主启用并验证真实路由。
+				if err := host.featReg.Set("collect", true); err != nil {
+					t.Fatal(err)
+				}
+				verifyCaptureReplay(t, h)
 				if err := host.featReg.Set("projects", false); err != nil {
 					t.Fatal(err)
 				}

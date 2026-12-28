@@ -8,10 +8,12 @@ import { CAP } from '../../shell/features'
 import { promptPwaInstall, usePwaInstall } from '../../shell/pwa'
 import { AISettingsForm } from '../../modules/ai/AISettingsForm'
 import { APITokensPanel } from './APITokensPanel'
+import { AutomationPushPanel } from './AutomationPushPanel'
 import { CloudflareSettingsPanel } from './CloudflareSettingsPanel'
 import { DesktopSettingsPanel } from './DesktopSettingsPanel'
 import { GitAccountsPanel } from './GitAccountsPanel'
 import { LocalSudoSection } from './LocalSudoSection'
+import { MCPSettingsPanel } from './MCPSettingsPanel'
 import { SSHKeysPanel } from './SSHKeysPanel'
 
 /*
@@ -191,5 +193,31 @@ export function CloudflarePane({ open }: SettingsPaneProps) {
 }
 
 export function TokensPane({ open }: SettingsPaneProps) {
-  return <APITokensPanel open={open} />
+  return <div className="space-y-4"><ExposureCheck /><APITokensPanel open={open} /></div>
+}
+
+export function MCPPane({ open }: SettingsPaneProps) {
+  return <MCPSettingsPanel open={open} />
+}
+
+export function AutomationPushPane({ open }: SettingsPaneProps) {
+  return <AutomationPushPanel open={open} />
+}
+
+
+/** 展示宿主实际生效的高权限能力。无参数，返回只读能力清单，不发探测请求或写入偏好。 */
+function ExposureCheck() {
+  return <details className="rounded-xl border border-hairline bg-surface p-3.5 text-sm">
+    <summary className="cursor-pointer font-medium">安全自检 · 服务器能力暴露范围</summary>
+    <p className="my-2 text-xs text-muted">按当前运行配置检查。已允许的操作仍受登录和令牌权限约束，此处不检测公网连通性。</p>
+    {Object.values(CAP).map(id => <CapabilityStatus key={id} id={id} />)}
+  </details>
+}
+
+/** 查询能力 id（字符串）的生效结果。返回状态行，禁用时附宿主给出的原因，无额外异常。 */
+function CapabilityStatus({ id }: { id: string }) {
+  const cap = useCapability(id)
+  return <div className="flex justify-between gap-3 border-t border-hairline-soft py-2 text-xs">
+    <code>{id}</code><span className={cap.available ? 'text-tone-warn' : 'text-muted'}>{cap.available ? '已允许' : cap.reason || '受限'}</span>
+  </div>
 }

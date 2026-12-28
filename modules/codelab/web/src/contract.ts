@@ -5,7 +5,7 @@
 
 export interface CodelabFrontendCapabilities {
   /** Adds a remote repository to 源码阅读 (cloned in the background when auto_clone). */
-  'codelab.add_repo.v1': { req: { remote_url: string; auto_clone?: boolean }; res: { existed: boolean; repo_id: string } }
+  'codelab.add_repo.v1': { req: { remote_url: string; auto_clone?: boolean; note?: string }; res: { existed: boolean; repo_id: string } }
   /** The repositories in 源码阅读 (reading progress and next step included). */
   'codelab.list_repos.v1': { req: Record<string, never>; res: { items: CodelabRepoSummary[] } }
 }

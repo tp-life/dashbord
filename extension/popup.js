@@ -1,4 +1,4 @@
-import { api, ApiError, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, localStamp, olderVersion, openPanel, pageItem, setConfig } from './lib.js'
+import { saveClip, retryClips, duplicateClip, api, ApiError, captureTab, downloadExtensionZip, ensureInjected, excerptItem, getConfig, isWebURL, localStamp, olderVersion, openPanel, pageItem, setConfig } from './lib.js'
 
 const $ = (id) => document.getElementById(id)
 const show = (el, on = true) => (el.hidden = !on)
@@ -169,11 +169,20 @@ async function submit(allowDup = false) {
     }
     if (existing && kind === 'page' && !allowDup) {
       await api('/api/collect/items/' + existing.id, { method: 'PATCH', body: { note, tags }, cfg })
+      let snapFailed = false
       if ($('snapshot').checked && !existing.has_snapshot) {
         const p = await captureTab(tab.id, true).catch(() => null)
-        await api(`/api/collect/items/${existing.id}/snapshot`, { method: 'POST', body: { page_html: (p && p.html) || '' }, cfg }).catch(() => {})
+        try {
+          await api(`/api/collect/items/${existing.id}/snapshot`, {
+            method: 'POST',
+            body: { page_html: (p && p.html) || '', extracted_html: (p && p.extracted_html) || '' },
+            cfg,
+          })
+        } catch {
+          snapFailed = true
+        }
       }
-      return done('已更新 ✓')
+      return done(snapFailed ? '已更新，但正文保存失败' : '已更新 ✓')
     }
     let body
     if (kind === 'text') {
@@ -185,11 +194,12 @@ async function submit(allowDup = false) {
       body = pageItem({ ...p, title: $('title').value.trim() || p.title }, { note, tags, snapshot })
     }
     if (allowDup) body.allow_dup = true
-    const r = await api('/api/collect/items', { method: 'POST', body, cfg })
+    const r = await saveClip(body, cfg)
+    if (r.queued) return done('已暂存本机，连接恢复后自动剪藏')
     done(r.existed ? '已在收藏中 ✓' : r.snapshot_error ? '已收藏，但正文保存失败' : '已收藏 ✓')
   } catch (e) {
     btn.disabled = false
-    if (e.status === 409) {
+    if (duplicateClip(e)) {
       setError('这个链接已经收藏过。')
       const again = document.createElement('a')
       again.href = '#'
@@ -227,8 +237,15 @@ async function checkToken() {
       const a = document.createElement('a')
       a.className = 'link'
       a.textContent = '下载新版'
-      a.href = cfg.base + '/api/collect/extension.zip'
-      a.target = '_blank'
+      a.href = '#'
+      a.onclick = async (ev) => {
+        ev.preventDefault()
+        try {
+          await downloadExtensionZip(cfg)
+        } catch (e) {
+          setError('下载新版扩展失败：' + e.message)
+        }
+      }
       box.append(a, '，解压覆盖原文件夹后在扩展页点「重新加载」。')
       show(box)
     }
@@ -334,6 +351,7 @@ async function main() {
   $('highlight').onclick = () => pageCommand('dbd:highlight')
   $('restore').onclick = () => pageCommand('dbd:restore')
   $('to-books').onclick = sendToBooks
+  retryClips().then(n => { if (n) setError('本机仍有 ' + n + ' 条待发剪藏，可在扩展设置里查看原因或重试。') }).catch(() => {})
   checkToken().then(async () => {
     if (scopes && !scopes.includes('books:write')) return
     if (await looksLikeBook(tab.url)) show($('to-books'))

@@ -157,12 +157,18 @@ func (m *Module) Start() {
 		return
 	}
 	stop, done := make(chan struct{}), make(chan struct{})
+	runCtx, runCancel := context.WithCancel(context.Background())
 	m.stop, m.done = stop, done
 	m.stopMu.Unlock()
+	go func() {
+		<-stop
+		runCancel()
+	}()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		wg.Wait()
+		runCancel()
 		close(done)
 	}()
 	go func() {
@@ -176,7 +182,7 @@ func (m *Module) Start() {
 			return
 		case <-time.After(5 * time.Second):
 		}
-		m.RefreshAll(context.Background())
+		m.RefreshAll(runCtx)
 		minutes := DefaultRepoRefreshMinutes
 		if m.st.hooks.RepoRefreshMinutes != nil {
 			minutes = m.st.hooks.RepoRefreshMinutes()
@@ -202,7 +208,7 @@ func (m *Module) Start() {
 			case min := <-m.refreshCh:
 				reset(min)
 			case <-tick:
-				m.RefreshAll(context.Background())
+				m.RefreshAll(runCtx)
 			}
 		}
 	}()

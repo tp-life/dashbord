@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
@@ -111,17 +112,19 @@ func (p rssPages) SanitizeHTML(fragment, pageURL string) string {
 	return res.HTML
 }
 
-// ClientFor returns 阅读's proxy-aware client for rawURL, falling back to http.DefaultClient.
+var fallbackCollectHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
+// ClientFor returns 阅读's proxy-aware client for rawURL, falling back to a bounded-timeout client.
 func (p rssPages) ClientFor(ctx context.Context, rawURL string) *http.Client {
 	if p.m.Broker == nil {
-		return http.DefaultClient
+		return fallbackCollectHTTPClient
 	}
 	res, err := p.m.Broker.CallLocal(ctx, broker.BuiltinCaller(p.m.ID()), rsscontract.HTTPClientV1, rawURL)
 	if err != nil {
-		return http.DefaultClient
+		return fallbackCollectHTTPClient
 	}
 	if c, ok := res.(*http.Client); ok && c != nil {
 		return c
 	}
-	return http.DefaultClient
+	return fallbackCollectHTTPClient
 }

@@ -8,6 +8,8 @@
 > 信任模型与 Obsidian 相同：插件与面板运行在同一页面，能做到你授权范围内的一切。只安装可信来源的插件。
 > 权限用来约束宿主 API（数据、网络、通知），不是浏览器级沙箱。
 
+在「扩展中心 → 前端插件 → 官方精选」下载活动轨迹或番茄专注的 ZIP，再通过本地 ZIP 安装并核对权限。构建会从同版本的示例目录打包这两个插件，不自动安装或授权。新版上下文接口见[第 9 节](#9-结构化数据与工作台服务)。
+
 ## 1. 包结构
 
 ```
@@ -52,6 +54,9 @@ my-plugin/
 | `todos:read` / `todos:write` | 读写待办 |
 | `notes:read` / `notes:write` | 搜索笔记（仅元数据）；新建笔记、向笔记追加内容（加密笔记返回 423） |
 | `ai:invoke` | 调用面板配置的 AI 模型 |
+| `collections` | 使用结构化集合 |
+| `media:main` / `media:ambient` | 控制主音轨或环境音轨 |
+| `cap:<完整能力 ID>` | 请求指定的后端能力，最终可用性由宿主决定 |
 
 用户可以随时收回单项权限；升级时新增的权限需要再次确认，已收回的权限保持收回。
 
@@ -136,3 +141,22 @@ ctx.registerNoteReference('session', {
 - 生成类型声明：`make plugin-sdk`（运行 `scripts/gen-plugin-sdk.sh`）。
 - 端到端检查：`make e2e-plugins`（`scripts/e2e-plugins.mjs`，两个同步实例 + 无头 Chrome，44 项，按方案章节标注）。
 - 方案追溯：`make plan-check`（每条方案要求 → 通过的测试）；`make plan-check-e2e` 同时跑浏览器套件。
+
+## 9. 结构化数据与工作台服务
+
+运行时入口是命名导出 `activate(ctx)`。以下方法以 [DashbordPluginContext 类型定义](../sdk/dashbord-plugin-sdk.d.ts) 为准。前端插件使用 `manifest_version: 1`，权限放入 `permissions`。给新安装的用户说明每个权限的用途，提供权限撤销和依赖模块停用时的处理方式。
+
+| 接口 | 用法与边界 |
+| --- | --- |
+| `ctx.db` | `ctx.db.collection("cards")` 返回插件自己的集合。使用 `get`、`put`、`patch`、`delete` 和 `query`，通过 `onChange` 监听本地或同步写入。独立字段更新用 `patch`，避免整条覆盖其他设备的编辑。 |
+| `ctx.blobs` | `put(data, { mime, sync })` 返回含 `sha256` 的元信息。将摘要保存到集合记录，用 `url(sha256)` 渲染或 `get(sha256)` 读取。可用 `has` 检查可用性。`delete` 清除本机副本。 |
+| `ctx.capabilities` | 先用 `isAvailable(id)` 判断提供方状态，再用 `call(id, input)` 调用。后端能力需有对应的 `cap:` 权限。运行时仍可能拒绝，不能调用 `compiled_only` 的笔记正文读取能力。提供自身能力时先声明 `provides.capabilities`，再用 `provide` 注册。 |
+| `ctx.slots` | `contributeAction` 和 `contributeCard` 的 `id`、`target` 必须与清单 `contributes.slots` 对应。卸载时调用返回的清理函数。 |
+| `ctx.media` | `playMain(track)`、`playAmbient(track)`、`playSfx(preset)` 分别对应主音轨、环境音、短提示音。播放状态属于本机。 |
+| `ctx.ui` | `confirm` 返回确认结果，`openDrawer` 返回关闭函数，`toast` 显示提示。跨模块跳转使用 `ctx.navigate({ module, tab, ref })`。 |
+
+### 数据与恢复
+
+1. 以稳定业务 ID 标识同一条记录。用 `idxStr1`、`idxNum1`、`searchText` 等参数建立查询依据。跨模块关联保存弱引用，目标尚未同步或已删除时允许保留 ID。
+2. 便携记录通过集合服务交给同步引擎。只在本机有效的数据用 `put` 的 `localOnly: true` 排除。敏感字段放入 `secrets`，遵循凭据同步开关。不要将凭据写入正文、索引、日志或搜索文本。
+3. 需要跨端读取的附件显式指定 `sync: true` 并验证 Blob 通道可用。恢复演练应同时验证记录、附件和关联目标。仅保存摘要无法恢复未上传的原文件。

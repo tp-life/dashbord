@@ -21,6 +21,9 @@ import {
   StickyNote,
   Trash2,
 } from 'lucide-react'
+import { useCapabilityAvailable } from '@workbench/shell'
+import { extractRoutes } from './httpRoutes'
+import { getCodelabContext } from './setup'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
 import { CodeEditor } from './runtime'
@@ -129,6 +132,35 @@ export function RepoReader({
 
   const [curFile, setCurFile] = useState('')
   const [fileContent, setFileContent] = useState('')
+  const canImport = useCapabilityAvailable('devtools.import_routes.v1')
+  const [importing, setImporting] = useState(false)
+  const endpoints = useMemo(() => canImport && /\.(?:go|[cm]?[jt]sx?)$/i.test(curFile) ? extractRoutes(fileContent) : [], [canImport, curFile, fileContent])
+  /** 确认当前文件的路由清单后创建集合。无参数和返回值，能力停用或保存失败时保留原文件。 */
+  function importEndpoints() {
+    const ctx = getCodelabContext()
+    if (!ctx || importing) return
+    const preview = endpoints.slice(0, 5).map(r => r.method + ' ' + r.path).join('\n')
+    confirm({
+      title: '新建调试集合',
+      description: '导入当前文件的 ' + endpoints.length + ' 个静态路径，不含上层路由前缀。请在开发模块配置 base_url。\n' + preview,
+      confirmLabel: '导入',
+      /** 用户确认后调用开发模块。无参数，返回异步完成信号，错误通过通知展示。 */
+      onConfirm: async () => {
+        setImporting(true)
+        try {
+          const { count } = await ctx.capabilities.call<{ title: string; routes: typeof endpoints }, { count: number }>(
+            'devtools.import_routes.v1',
+            { title: (repo?.display_name || '源码') + ' · ' + curFile, routes: endpoints },
+          )
+          notify('已导入 ' + count + ' 个请求', { link: { module: 'devtools' }, actionLabel: '打开开发' })
+        } catch (err) {
+          notify(err instanceof Error ? err.message : '导入失败', true)
+        } finally {
+          setImporting(false)
+        }
+      },
+    })
+  }
   const curFileRef = useRef('')
   /** Lines the next question is about; null = the whole file. */
   const [range, setRange] = useState<{ from: number; to: number } | null>(null)
@@ -195,6 +227,7 @@ export function RepoReader({
       if (path !== curFileRef.current) setTokens(null)
       curFileRef.current = path
       saveLastFile(repoId, path)
+      setFileContent('')
       setCurFile(path)
       setRange(line ? { from: line, to: Math.max(line, opts?.endLine || line) } : null)
       setSymbolInfo(null)
@@ -766,6 +799,7 @@ export function RepoReader({
             <span className="mr-auto truncate font-mono text-[12px] text-ink" title={curFile}>
               {curFile || '请选择左侧文件'}
             </span>
+            {endpoints.length > 0 && <button type="button" disabled={importing} className="ui-btn ui-btn-sm h-6" onClick={importEndpoints}>导入接口 · {endpoints.length}</button>}
             {isMarkdown && (
               <button type="button" onClick={() => setRendered((v) => !v)} className="ui-btn ui-btn-sm ml-auto h-6 px-2 text-[11px]">
                 {showRendered ? '看源文' : '看排版'}

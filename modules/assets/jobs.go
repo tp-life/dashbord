@@ -265,7 +265,8 @@ func (m *Module) cancelJob(id string) (AssetJob, error) {
 // ---------- Job Launchers ----------
 
 func (m *Module) startScanJob(src AssetSource, prefix string) (AssetJob, error) {
-	if m.isSourceScanning(src.ID) {
+	release, ok := m.acquireSourceScan(src.ID)
+	if !ok {
 		return AssetJob{}, scanFail(http.StatusConflict, "该存储源正在扫描中，请等待当前扫描完成")
 	}
 	title := "扫描存储源「" + src.Name + "」"
@@ -273,7 +274,8 @@ func (m *Module) startScanJob(src AssetSource, prefix string) (AssetJob, error) 
 	snap := rec.job
 
 	go func() {
-		sum, err := m.scanSource(ctx, src, prefix)
+		defer release()
+		sum, err := m.scanSourceLocked(ctx, src, prefix)
 		if errors.Is(err, context.Canceled) {
 			m.finishJob(rec, "cancelled", "扫描已取消", "", sum)
 			return

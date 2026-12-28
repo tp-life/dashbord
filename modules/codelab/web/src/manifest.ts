@@ -18,6 +18,7 @@ export const codelabManifest: ModuleFrontendManifest = {
     { id: 'codelab.reader', target: 'practice.codelab.views', kind: 'panel', title: '源码阅读' },
   ],
   consumes: [
+    { id: 'devtools.import_routes.v1', optional: true, layer: 'frontend', degradation: '隐藏导入 HTTP 路由入口' },
     { id: 'practice.generate_cards.v1', optional: true, layer: 'frontend', degradation: '隐藏从源码导读内容生成知识卡片入口' },
   ],
 }

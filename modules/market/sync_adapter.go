@@ -350,6 +350,43 @@ func (a *MarketAdapter) ApplyConflictPayload(_ context.Context, entityType, enti
 
 func (a *MarketAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keepWatch := map[string]bool{}
+	keepLinks := map[string]bool{}
+	keepAlerts := map[string]bool{}
+	for _, rec := range records {
+		if rec.Deleted {
+			continue
+		}
+		switch rec.EntityType {
+		case "watch":
+			keepWatch[rec.EntityID] = true
+		case "note_link":
+			keepLinks[rec.EntityID] = true
+		case "alert":
+			keepAlerts[rec.EntityID] = true
+		}
+	}
+	if alerts, err := a.st.ListMarketAlerts(""); err == nil {
+		for _, al := range alerts {
+			if !keepAlerts[al.ID] {
+				_ = a.st.SyncDeleteMarketAlert(al.ID)
+			}
+		}
+	}
+	if links, err := a.st.ListAllMarketNoteLinks(); err == nil {
+		for _, l := range links {
+			if !keepLinks[l.Ref+"|"+l.NoteID] {
+				_ = a.st.SyncDeleteMarketNoteLink(l.Ref, l.NoteID)
+			}
+		}
+	}
+	if watches, err := a.st.ListMarketWatch(""); err == nil {
+		for _, w := range watches {
+			if !keepWatch[w.Ref] {
+				_ = a.st.SyncDeleteMarketWatch(w.Ref)
+			}
+		}
+	}
 	for _, rec := range records {
 		if rec.Deleted {
 			continue

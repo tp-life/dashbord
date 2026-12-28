@@ -124,7 +124,8 @@ func (s *Server) handleGetHostComponents(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	client, err := sshkit.DialContext(r.Context(), host, 12*time.Second)
+	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"host_id":    host.ID,
@@ -135,7 +136,7 @@ func (s *Server) handleGetHostComponents(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	defer client.Close()
+	defer release()
 
 	comps, probeErr := probeComponentsLive(client, s.Store, host)
 	resp := map[string]any{
@@ -287,12 +288,13 @@ func (s *Server) handleControlHostComponent(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	client, err := sshkit.DialContext(r.Context(), host, 15*time.Second)
+	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 15*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
+	defer release()
 
 	darwin := frp.IsDarwinHost(client)
 	script, err := buildComponentControlScript(name, action, darwin)

@@ -55,6 +55,7 @@
   },
   "mainBinaryName": "dashbord-desktop",
   "plugins": {
+    "updater": { "pubkey": "", "requireSignedVersion": true },
     "deep-link": {
       "desktop": {
         "schemes": [

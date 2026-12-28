@@ -46,6 +46,7 @@ export const CARD_SOURCE_LABEL: Record<string, string> = {
   hot: '热点',
   collect: '收藏',
   codelab: '源码',
+  book: '书架',
   interview: '模拟面试',
 }
 

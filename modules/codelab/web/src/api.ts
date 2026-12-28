@@ -362,6 +362,9 @@ async function postSSE<T>(
     let msg = `请求失败 (${res.status})`;
     try {
       const errJson = await res.json();
+      if (res.status === 401 && errJson?.auth_required) {
+        window.dispatchEvent(new CustomEvent('dashbord:auth-lost'));
+      }
       if (errJson?.error) msg = errJson.error;
     } catch {
       // ignore
@@ -412,7 +415,10 @@ async function postSSE<T>(
         sep = buf.indexOf('\n\n');
       }
     }
-    if (done) break;
+    if (done) {
+      buf += decoder.decode().replace(/\r\n/g, '\n');
+      break;
+    }
   }
   if (buf.trim()) dispatch(buf.trim());
   if (streamError) throw new Error(streamError);

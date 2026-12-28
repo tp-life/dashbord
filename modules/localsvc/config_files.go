@@ -41,6 +41,18 @@ type configManager struct {
 	r Runner
 }
 
+func canonicalPathKey(path string) string {
+	path = filepath.Clean(expandHome(path))
+	if real, err := filepath.EvalSymlinks(path); err == nil && real != "" {
+		return filepath.Clean(real)
+	}
+	// If the file doesn't exist yet, resolve symlinks on its parent directory (e.g. /var -> /private/var on macOS).
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil && dir != "" {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return path
+}
+
 // allowedConfigFiles lists every file the service may edit: the provider's definition files, files
 // detected from the service's processes / launch command, and user-registered paths. Files really in use
 // come first.
@@ -52,10 +64,11 @@ func allowedConfigFiles(ctx context.Context, p Provider, svc *LocalService, dete
 		if path == "." || !filepath.IsAbs(path) {
 			return nil
 		}
-		if i, ok := index[path]; ok {
+		key := canonicalPathKey(path)
+		if i, ok := index[key]; ok {
 			return &out[i]
 		}
-		index[path] = len(out)
+		index[key] = len(out)
 		out = append(out, ConfigFile{Path: path, Source: source})
 		return &out[len(out)-1]
 	}
@@ -134,8 +147,9 @@ func (m *configManager) statAll(ctx context.Context, files []ConfigFile) []Confi
 
 func findAllowed(files []ConfigFile, path string) (*ConfigFile, error) {
 	path = filepath.Clean(expandHome(path))
+	key := canonicalPathKey(path)
 	for i := range files {
-		if files[i].Path == path {
+		if files[i].Path == path || canonicalPathKey(files[i].Path) == key {
 			return &files[i], nil
 		}
 	}
@@ -231,7 +245,6 @@ func (m *configManager) write(ctx context.Context, cf *ConfigFile, content, expe
 		return err
 	}
 	tmp.Close()
-	_ = os.Chmod(tmp.Name(), 0o644)
 	if backup != "" {
 		if _, err := m.r.Run(ctx, Cmd{Name: "cp", Args: []string{"-p", "--", cf.Path, backup}, Sudo: true}); err != nil {
 			return fmt.Errorf("创建备份失败: %w", err)
@@ -243,7 +256,11 @@ func (m *configManager) write(ctx context.Context, cf *ConfigFile, content, expe
 	// The directory may be unreadable to us (e.g. /root/...): list the backups through sudo too.
 	var matches []string
 	if b, err := m.r.Run(ctx, Cmd{Name: "find", Args: []string{filepath.Dir(cf.Path), "-maxdepth", "1", "-name", filepath.Base(cf.Path) + ".dashbord.bak.*"}, Sudo: true}); err == nil {
-		matches = strings.Fields(string(b))
+		for _, line := range strings.Split(string(b), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				matches = append(matches, line)
+			}
+		}
 	}
 	pruneBackups(cf.Path, matches, func(p string) {
 		_, _ = m.r.Run(ctx, Cmd{Name: "rm", Args: []string{"-f", "--", p}, Sudo: true})

@@ -111,6 +111,10 @@ func (m *Module) scanSource(ctx context.Context, src AssetSource, prefix string)
 		return scanSummary{}, scanFail(http.StatusConflict, "该存储源正在扫描中，请等待当前扫描完成")
 	}
 	defer release()
+	return m.scanSourceLocked(ctx, src, prefix)
+}
+
+func (m *Module) scanSourceLocked(ctx context.Context, src AssetSource, prefix string) (scanSummary, error) {
 	prefix = strings.TrimLeft(strings.TrimSpace(prefix), "/")
 	index, err := m.st.ListAssetScanIndex(src.ID)
 	if err != nil {

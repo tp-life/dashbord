@@ -30,16 +30,17 @@ type RSSRule struct {
 }
 
 const (
-	RuleActionRead  = "read"
-	RuleActionLater = "later"
-	maxRSSRules     = 200
+	RuleActionRead   = "read"
+	RuleActionLater  = "later"
+	RuleActionNotify = "notify"
+	maxRSSRules      = 200
 )
 
 func normalizeRSSRule(r *RSSRule) error {
 	r.Scope = pick(r.Scope, []string{"all", "folder", "feed"})
 	r.Field = pick(r.Field, []string{"title", "author", "content", "any"})
 	r.Match = pick(r.Match, []string{"contains", "regex"})
-	r.Action = pick(r.Action, []string{RuleActionRead, RuleActionLater})
+	r.Action = pick(r.Action, []string{RuleActionRead, RuleActionLater, RuleActionNotify})
 	r.Pattern = strings.TrimSpace(r.Pattern)
 	if r.Scope != "folder" {
 		r.Folder = ""

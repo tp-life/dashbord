@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -49,6 +50,9 @@ type Integration struct {
 	ProxyResolver func(context.Context) (string, error)
 	// Bus publishes live-only tailscale.changed events and persistent tailscale.alert notices.
 	Bus *events.Bus
+	// LocalAllowed reports whether executing CLI binaries on this host is permitted (false in
+	// server mode without DASHBORD_ALLOW_EXEC=1). nil means allowed.
+	LocalAllowed func() bool
 
 	mu  sync.RWMutex
 	cfg connector.Config
@@ -181,14 +185,22 @@ func (t *Integration) cliFor(cfg connector.Config) (*cli, error) {
 		return nil, err
 	}
 	bin := cfg.Get(spec, "binary")
-	if !binRe.MatchString(bin) {
+	if !binRe.MatchString(bin) || !isAllowedTailscaleBinary(bin) {
 		return nil, fmt.Errorf("命令路径不合法: %s", bin)
 	}
 	_, remote := ex.(connector.SSHExecutor)
 	if !remote {
+		if t.LocalAllowed != nil && !t.LocalAllowed() {
+			return nil, errors.New("当前服务器模式未开启本机执行能力，不允许在本机执行 tailscale 命令（请改为远程 SSH 主机）")
+		}
 		bin = t.resolveLocalBinary(bin)
 	}
 	return &cli{exec: ex, bin: bin, sudo: cfg.Get(spec, "privilege") == privSudo, remote: remote, observe: t.observe}, nil
+}
+
+func isAllowedTailscaleBinary(bin string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(bin)))
+	return base == "tailscale" || base == "tailscale.exe"
 }
 
 func (c *cli) read(ctx context.Context, args ...string) ([]byte, error) {

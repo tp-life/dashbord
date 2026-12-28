@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
@@ -102,18 +103,20 @@ func (c rssChats) SaveReadingChat(subject string, turns []ChatTurn) error {
 	return err
 }
 
+var fallbackBookHTTPClient = &http.Client{Timeout: 60 * time.Second}
+
 // rssClient returns 阅读's proxy-aware HTTP client for rawURL (rss.http_client.v1), falling back
-// to http.DefaultClient (never nil).
+// to a bounded-timeout client (never nil).
 func (m *Module) rssClient(ctx context.Context, rawURL string) *http.Client {
 	if m.Broker == nil {
-		return http.DefaultClient
+		return fallbackBookHTTPClient
 	}
 	res, err := m.Broker.CallLocal(ctx, broker.BuiltinCaller(m.ID()), rsscontract.HTTPClientV1, rawURL)
 	if err != nil {
-		return http.DefaultClient
+		return fallbackBookHTTPClient
 	}
 	if c, ok := res.(*http.Client); ok && c != nil {
 		return c
 	}
-	return http.DefaultClient
+	return fallbackBookHTTPClient
 }

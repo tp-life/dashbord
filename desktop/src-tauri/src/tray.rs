@@ -72,6 +72,10 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
         .build(app)?;
     let mut menu = MenuBuilder::new(app)
         .text("toggle", "显示 / 隐藏 Dashbord")
+        .text("tool-capture", "快速捕手")
+        .text("tool-terminal", "独立终端 · 选择主机")
+        .text("tool-notes", "独立笔记窗口")
+        .text("tool-market", "独立行情窗口")
         .separator();
     for (id, label, _) in ROUTES {
         menu = menu.text(id, label);
@@ -97,6 +101,9 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
             let id = event.id().as_ref();
             match id {
                 "toggle" => window::toggle_main(app),
+                "tool-capture" | "tool-notes" | "tool-market" | "tool-terminal" => {
+                    window::open_tool(app, id)
+                }
                 "browser" => {
                     if let Some(o) = menu_shared.panel_origin() {
                         let _ = app.opener().open_url(format!("{o}/"), None::<&str>);
@@ -113,7 +120,11 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
                 }
                 "update" => {
                     if let Some(u) = menu_shared.update.lock().ok().and_then(|u| u.clone()) {
-                        let _ = app.opener().open_url(u.url, None::<&str>);
+                        if crate::updates::PUBLIC_KEY.is_some_and(|s| !s.trim().is_empty()) {
+                            crate::updates::install(app.clone(), u.version);
+                        } else {
+                            let _ = app.opener().open_url(u.url, None::<&str>);
+                        }
                     }
                 }
                 "autostart" => {

@@ -219,8 +219,16 @@
   function selectionHTML(range) {
     const box = document.createElement('div')
     box.append(range.cloneContents())
-    for (const n of box.querySelectorAll('[href]')) n.setAttribute('href', new URL(n.getAttribute('href'), location.href).href)
-    for (const n of box.querySelectorAll('img')) n.setAttribute('src', new URL(n.currentSrc || n.getAttribute('data-src') || n.getAttribute('src') || '', location.href).href)
+    const safeAbs = (v) => {
+      if (!v) return ''
+      try {
+        return new URL(v, location.href).href
+      } catch {
+        return v
+      }
+    }
+    for (const n of box.querySelectorAll('[href]')) n.setAttribute('href', safeAbs(n.getAttribute('href')))
+    for (const n of box.querySelectorAll('img')) n.setAttribute('src', safeAbs(n.currentSrc || n.getAttribute('data-src') || n.getAttribute('src') || ''))
     for (const n of box.querySelectorAll('script,style,noscript,button,svg,mark[data-dashbord-hl]')) {
       if (n.tagName === 'MARK') n.replaceWith(...n.childNodes)
       else n.remove()
@@ -271,7 +279,11 @@
   }
 
   let restoreObserver = null
+  let routeVersion = 0
+  /** 根据当前 URL 恢复划线。quiet 控制是否提示，返回匹配条数，读取失败或路由已切换时返回零。 */
   async function restoreHighlights({ quiet = true } = {}) {
+    const version = routeVersion
+    const url = location.href
     let items
     try {
       items = (await api('/api/collect/lookup?url=' + encodeURIComponent(location.href))).items || []
@@ -279,11 +291,12 @@
       if (!quiet) toast('读取划线失败：' + e.message, true)
       return 0
     }
+    if (version !== routeVersion || location.href !== url) return 0
     const pending = items.filter((it) => it.kind === 'text' && it.meta && it.meta.highlight && it.meta.highlight.exact)
     for (const it of pending) highlights.set(it.id, it)
     const todo = pending.filter((it) => !document.querySelector(`mark[data-dashbord-hl="${CSS.escape(it.id)}"]`))
     const apply = () => {
-      if (!todo.length) return
+      if (version !== routeVersion || location.href !== url || !todo.length) return
       const index = buildIndex(document.body)
       for (let i = todo.length - 1; i >= 0; i--) {
         const r = locate(index, todo[i].meta.highlight)
@@ -297,7 +310,7 @@
     // Pages that render late (SPAs): retry while the DOM changes, for at most 8 seconds.
     if (todo.length && !restoreObserver) {
       let t = 0
-      restoreObserver = new MutationObserver(() => {
+      const observer = new MutationObserver(() => {
         clearTimeout(t)
         t = setTimeout(() => {
           apply()
@@ -305,10 +318,12 @@
         }, 400)
       })
       const stop = () => {
-        restoreObserver && restoreObserver.disconnect()
-        restoreObserver = null
+        clearTimeout(t)
+        observer.disconnect()
+        if (restoreObserver === observer) restoreObserver = null
       }
-      restoreObserver.observe(document.body, { childList: true, subtree: true })
+      restoreObserver = observer
+      observer.observe(document.body, { childList: true, subtree: true })
       setTimeout(stop, 8000)
     }
     if (!quiet) toast(pending.length ? `本页有 ${pending.length} 处划线${todo.length ? `，${todo.length} 处没能在页面中找到` : ''}` : '本页还没有划线')
@@ -720,6 +735,25 @@
     cfg.tripleKeys = { reader: 'a', clip: 'q', highlight: 'h', flashNote: 'i', ...(c.tripleKeys || {}) }
     // Resident mode restores saved highlights on load; on-demand injection does it when asked.
     if (cfg.alwaysOn && cfg.restoreHighlights && !hostDisabled()) {
+      let lastURL = location.href
+      let timer
+      /** 仅响应实际地址变化。无参数及返回值，取消旧页观察并等待新页渲染，恢复失败静默处理。 */
+      function routeChanged() {
+        if (lastURL === location.href) return
+        lastURL = location.href
+        routeVersion++
+        clearTimeout(timer)
+        restoreObserver?.disconnect()
+        restoreObserver = null
+        for (const id of highlights.keys()) unwrap(id)
+        highlights.clear()
+        timer = setTimeout(() => {
+          if (cfg.alwaysOn && cfg.restoreHighlights && !hostDisabled()) restoreHighlights()
+        }, 300)
+      }
+      // 扩展隔离环境无法覆盖网页自身的 history，旧版浏览器用轻量地址比较兜底。
+      if (window.navigation) window.navigation.addEventListener('currententrychange', routeChanged)
+      else setInterval(routeChanged, 1000)
       if (document.readyState === 'complete') restoreHighlights()
       else window.addEventListener('load', () => restoreHighlights(), { once: true })
     }

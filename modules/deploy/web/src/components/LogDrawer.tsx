@@ -44,11 +44,12 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
     pausedRef.current = paused
   }, [paused])
 
+  const deploymentId = deployment?.id
   useEffect(() => {
-    if (!deployment) return
+    if (!deploymentId) return
     setLines([])
     setStatus('connecting')
-    const ws = new WebSocket(wsUrl(`/api/deployments/${deployment.id}/ws/logs`))
+    const ws = new WebSocket(wsUrl(`/api/deployments/${deploymentId}/ws/logs`))
     ws.onopen = () => setStatus('streaming')
     ws.onmessage = (ev) => {
       try {
@@ -63,8 +64,11 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
       }
     }
     ws.onclose = () => setStatus('closed')
-    return () => ws.close()
-  }, [deployment])
+    return () => {
+      ws.onclose = null
+      ws.close()
+    }
+  }, [deploymentId])
 
   useEffect(() => {
     if (!pausedRef.current) {

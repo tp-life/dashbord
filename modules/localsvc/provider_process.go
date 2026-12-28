@@ -29,13 +29,18 @@ const (
 // define a start command). Children run in their own process group and write straight into a log file,
 // so they survive a dashbord restart and are re-adopted via pidfiles.
 type supervisor struct {
+	col    *collector
+	failed func(*LocalService, string)
 	runDir string
 	logDir string
 	r      Runner
 	lookup func(id string) (*LocalService, error)
 
-	mu    sync.Mutex
-	procs map[string]*superProc
+	mu       sync.Mutex
+	procs    map[string]*superProc
+	starting map[string]bool
+	stopCh   chan struct{}
+	stopped  bool
 }
 
 type superProc struct {
@@ -62,11 +67,13 @@ type pidFile struct {
 
 func newSupervisor(dataDir string, r Runner, lookup func(string) (*LocalService, error)) (*supervisor, error) {
 	s := &supervisor{
-		runDir: filepath.Join(dataDir, "run"),
-		logDir: filepath.Join(dataDir, "logs"),
-		r:      r,
-		lookup: lookup,
-		procs:  map[string]*superProc{},
+		runDir:   filepath.Join(dataDir, "run"),
+		logDir:   filepath.Join(dataDir, "logs"),
+		r:        r,
+		lookup:   lookup,
+		procs:    map[string]*superProc{},
+		starting: map[string]bool{},
+		stopCh:   make(chan struct{}),
 	}
 	for _, d := range []string{s.runDir, s.logDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -127,10 +134,17 @@ func (s *supervisor) Adopt(services []LocalService) {
 func (s *supervisor) watchAdopted(id string, sp *superProc) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
-	for range t.C {
-		if ct, ok := processCreated(sp.pid); !ok || ct != sp.created {
-			s.onExit(id, sp, nil, errors.New("接管的进程已退出（退出码未知）"))
+	for {
+		select {
+		case <-s.stopCh:
 			return
+		case <-sp.done:
+			return
+		case <-t.C:
+			if ct, ok := processCreated(sp.pid); !ok || ct != sp.created {
+				s.onExit(id, sp, nil, errors.New("接管的进程已退出（退出码未知）"))
+				return
+			}
 		}
 	}
 }
@@ -166,14 +180,35 @@ func buildEnv(vars []EnvVar) []string {
 	return env
 }
 
-// Start spawns the service's command.
+// Start 为 svc（*LocalService）启动受管进程。返回重复启动、配置、端口或进程启动错误。
 func (s *supervisor) Start(svc *LocalService) error {
-	if s.running(svc.ID) != nil {
-		return errors.New("进程已在运行中")
+	s.mu.Lock()
+	if s.starting[svc.ID] {
+		s.mu.Unlock()
+		return errors.New("进程正在启动中")
 	}
+	if sp := s.procs[svc.ID]; sp != nil && sp.pid != 0 {
+		select {
+		case <-sp.done:
+		default:
+			s.mu.Unlock()
+			return errors.New("进程已在运行中")
+		}
+	}
+	s.starting[svc.ID] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.starting, svc.ID)
+		s.mu.Unlock()
+	}()
 	command := strings.TrimSpace(svc.Spec.Command)
 	if command == "" {
 		return errors.New("未配置启动命令")
+	}
+	// 通过启动互斥后再探测，避免把自身已启动的进程报告为端口冲突。
+	if err := s.checkServicePorts(svc); err != nil {
+		return err
 	}
 	var cmd *exec.Cmd
 	if len(svc.Spec.Args) == 0 {
@@ -237,7 +272,15 @@ func (s *supervisor) Start(svc *LocalService) error {
 	return nil
 }
 
+// onExit 处理服务 id 的进程 sp 退出，code 为可空退出码，err 为等待错误。
+// 无返回值，主动停止不告警，异常退出在释放进程锁后通知，避免订阅者回查状态造成死锁。
 func (s *supervisor) onExit(id string, sp *superProc, code *int, err error) {
+	var failure *LocalService
+	defer func() {
+		if failure != nil && s.failed != nil {
+			s.failed(failure, sp.lastErr)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	select {
@@ -267,6 +310,9 @@ func (s *supervisor) onExit(id string, sp *superProc, code *int, err error) {
 		return
 	}
 	failed := code == nil || *code != 0
+	if failed {
+		failure = svc
+	}
 	policy := svc.Spec.Restart
 	if policy == "always" || (policy == "on-failure" && failed) {
 		if time.Since(sp.started) > stableUptime {
@@ -382,10 +428,14 @@ func (s *supervisor) Forget(id string) {
 	_ = os.Remove(s.pidPath(id))
 }
 
-// Shutdown cancels pending restarts. Running children are intentionally left alive for re-adoption.
+// Shutdown cancels pending restarts and adopted-process watchers. Running children are intentionally left alive for re-adoption.
 func (s *supervisor) Shutdown() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.stopped {
+		s.stopped = true
+		close(s.stopCh)
+	}
 	for _, sp := range s.procs {
 		if sp.timer != nil {
 			sp.timer.Stop()

@@ -3,7 +3,10 @@ package assets
 import "github.com/tp-life/workbench/host"
 
 // capLocalServices is the host capability gating local-volume sources (this host's filesystem).
-const capLocalServices = "local.services"
+const (
+	capLocalServices = "local.services"
+	capPrivateNet    = "net.private"
+)
 
 var _ host.Registrar = (*Module)(nil)
 
@@ -17,6 +20,7 @@ func (m *Module) Register(h host.Context) error {
 	}
 	if caps := h.Capabilities(); caps != nil {
 		m.LocalAllowed = func() bool { return caps.Available(capLocalServices) }
+		m.PublicOnly = func() bool { return !caps.Available(capPrivateNet) }
 	}
 	m.Broker = h.Broker()
 	m.RegisterCapabilities(h.Broker())

@@ -49,6 +49,8 @@ const (
 	prefOrderLayout     = workbench.PrefOrderLayout // 70
 	prefOrderSidebar    = 80
 	prefOrderWeekly     = 90
+	prefOrderMCP        = 95
+	prefOrderBriefing   = 96
 )
 
 func sshKeyToPayload(k store.SSHKey, includeCreds bool) sshKeyPayload {
@@ -208,6 +210,36 @@ func PreferenceSpecs(st *store.Store) []syncer.PrefEntitySpec {
 					return err
 				}
 				return st.SyncSaveWeeklyReviewSettings(wr)
+			}),
+		singleton(st, "mcp_prefs", "MCP 模块暴露偏好", "mcp_prefs", prefOrderMCP,
+			func(syncer.ExportOpts) (any, error) {
+				p, err := st.GetMCPPrefs()
+				if err != nil {
+					return nil, err
+				}
+				return p, nil
+			},
+			func(raw json.RawMessage, _ syncer.ApplyOpts) error {
+				var p store.MCPPrefs
+				if err := unmarshalInto(raw, &p); err != nil {
+					return err
+				}
+				return st.SyncSaveMCPPrefs(p)
+			}),
+		singleton(st, "briefing_prefs", "晨间简报内容与音色偏好", "briefing_prefs", prefOrderBriefing,
+			func(syncer.ExportOpts) (any, error) {
+				p, err := st.GetBriefingPrefs()
+				if err != nil {
+					return nil, err
+				}
+				return p, nil
+			},
+			func(raw json.RawMessage, _ syncer.ApplyOpts) error {
+				var p store.BriefingPrefs
+				if err := unmarshalInto(raw, &p); err != nil {
+					return err
+				}
+				return st.SyncSaveBriefingPrefs(p)
 			}),
 	}
 }

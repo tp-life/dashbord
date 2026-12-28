@@ -18,7 +18,11 @@ macOS 包为 ad-hoc 签名、未公证：首次打开请在 Finder 中右键 →
 `xattr -dr com.apple.quarantine /Applications/Dashbord.app`。
 
 已经在用命令行版 `dashbord`（含 launchd / systemd 常驻服务）不需要迁移：桌面端会自动附着到同一数据目录的运行中服务。
-新版本由桌面端每天检查一次（设置 → 桌面端可关闭），有新版本时托盘菜单出现「发现新版本…前往下载」。
+桌面端每天检查一次新版本，可在「设置 → 桌面端」关闭。托盘提示新版本时，普通构建打开发布页，内置更新公钥的构建会请求确认，验证签名后才安装。
+
+## 快速捕手和独立窗口
+
+开启全局快捷键后，按 macOS 的 `⌘⇧I` 或 Linux 的 `Ctrl+Shift+I` 打开快速捕手。可写闪记、添加待办或收藏网址。快捷键冲突或系统未授权时，从托盘打开。托盘还提供独立的笔记、行情和终端窗口。终端先打开主机选择页，由你指定连接目标。
 
 ## 开发
 
@@ -47,11 +51,42 @@ DASHBORD_DESKTOP_BACKEND=$PWD/src-tauri/binaries/dashbord-backend-<triple> \
 2. 否则探测 `DASHBORD_ADDR` → 上次托管用的端口（`desktop.json`）→ `127.0.0.1:9527`：同一数据目录的实例则附着，被别的程序占用则换端口；
 3. 都没有就以 `--parent-pid` 拉起内置后端（日志在 `~/.dashbord/logs/desktop-sidecar.log`），桌面壳退出或崩溃时它会自行退出。
 
+托管后端意外退出后，桌面端依次等待 1、2、4 秒尝试恢复，一分钟内最多重启三次。超过上限会提示检查日志。
+
 附着模式下桌面端退出不会停止外部服务；外部服务中断超过 30 秒时页面顶部提供「由桌面端接管启动」。
 
 托管模式下主密钥（钥匙串模式）与事件流令牌经继承的管道（fd 3 / fd 4）传给后端，不出现在命令行或环境变量里。
 附着模式下桌面端用 `POST /api/auth/events-token`（仅回环、非服务器模式）换取只读事件流令牌；
 面板设了访问口令时，由页面登录后把令牌交给桌面端。
+
+## 可选的签名更新
+
+默认从托盘打开发布页手动下载。已有安装若未内置更新公钥，需要手动安装首个带公钥的版本。此后用户在托盘确认更新，客户端会核对确认的版本、下载包签名和签名中的版本，全部一致才会安装。更新包签名与 macOS 应用签名及公证分别处理。
+
+### 启用 GitHub Actions 签名发布
+
+在仓库的 Actions 配置中先设置两个 Secret，再添加公钥变量。请将私钥和密码保存在密钥管理系统中，避免写进仓库、命令行或日志。
+
+| 类型 | 名称 | 内容 |
+| --- | --- | --- |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY` | Tauri 更新签名私钥文件的内容 |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 私钥密码，无密码时留空 |
+| Variable | `DASHBORD_UPDATER_PUBKEY` | 配对的公钥文件内容，保留原始 Base64 文本。留空即关闭签名发布 |
+
+[发布工作流](../.github/workflows/release.yml)在稳定版标签（如 `v1.2.3`）构建时嵌入公钥，只有签名步骤读取私钥。macOS 使用通用的 `Dashbord.app.tar.gz`，Linux 的 x86_64 和 aarch64 各提供 AppImage、deb、rpm。每个任务用 Tauri 更新器验签，三个任务都上传成功后再合并 8 个目标并上传 `latest.json`。带连字符的预发布标签跳过签名与清单上传。
+
+若签名或合并失败，基础发布页可能已经生成。检查三个任务的日志后重新运行失败的任务，核对 [latest.json](https://github.com/tp-life/dashbord/releases/latest/download/latest.json) 的版本和下载地址。手动签名时同样需要带上版本，例如 `pnpm tauri signer sign --app-version 1.2.3 /path/to/Dashbord.app.tar.gz`，其中版本号不带 `v`。
+
+### 本地验证
+
+在仓库根目录执行以下命令。演练使用一次性密钥和模拟安装包，覆盖签名、验签、清单合并、错误版本及缺少平台的情况。它不会安装或发布任何更新。
+
+```sh
+make desktop-backend
+(cd desktop && pnpm install --frozen-lockfile)
+cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --test updates
+bash scripts/test-desktop-updates.sh
+```
 
 ## 命令行与深链
 

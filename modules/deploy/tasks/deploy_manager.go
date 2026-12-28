@@ -130,8 +130,31 @@ func (t *deployTask) publish(started bool) {
 	}
 	t.mu.Lock()
 	info := t.trayLocked()
+	status := t.status
+	title := t.title
+	projID := t.projectID
+	projName := t.projectName
+	errMsg := t.errMsg
+	taskID := t.id
 	t.mu.Unlock()
 	t.bus.Publish(events.TaskEvent(info, started))
+	if !started && status == "failed" {
+		t.bus.Publish(events.Event{
+			Type:     "deploy.failed",
+			Source:   "deploy",
+			Severity: events.SeverityError,
+			Summary:  "部署失败：" + title,
+			Detail:   errMsg,
+			Link:     &events.Link{Module: "deploy", Tab: "deployments"},
+			Payload: map[string]any{
+				"task_id":      taskID,
+				"project_id":   projID,
+				"project_name": projName,
+				"error":        errMsg,
+				"dedup_key":    "deploy:fail:" + taskID,
+			},
+		})
+	}
 }
 
 func (t *deployTask) snapshotLocked(includeLogs bool) DeployTaskSnapshot {

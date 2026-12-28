@@ -57,6 +57,7 @@ type Module struct {
 	// collect.local_file.v1); without one, collected files are read from DataDir/collect/blobs.
 	Broker       *broker.Broker
 	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
+	PublicOnly   func() bool // true in server mode where outbound fetches must refuse private addresses
 
 	ffmpegPath  string
 	ffprobePath string

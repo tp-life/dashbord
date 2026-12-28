@@ -122,3 +122,33 @@ func TestScopedTokens(t *testing.T) {
 		t.Fatalf("self = %+v", self)
 	}
 }
+
+// TestExtensionClipPreflight 通过真实宿主核对离线剪藏预检的边界。
+// 参数 t 为测试上下文，无返回值。新增请求头未被允许、扩散到其他接口或允许携带 Cookie 时测试失败。
+func TestExtensionClipPreflight(t *testing.T) {
+	h := apphost.New(openStore(t), collectProbe{}).Router()
+	const origin = "chrome-extension://abcdefghijklmnop"
+	for _, tc := range []struct {
+		path, method string
+		allow        bool
+	}{
+		{"/api/collect/items", "POST", true},
+		{"/api/collect/items", "GET", false},
+		{"/api/collect/lookup", "POST", false},
+		{"/api/api-tokens", "POST", false},
+	} {
+		req := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:9527"+tc.path, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", tc.method)
+		req.Header.Set("Access-Control-Request-Headers", "authorization,content-type,idempotency-key")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		headers := rec.Header()
+		allowed := strings.ToLower(strings.Join(headers.Values("Access-Control-Allow-Headers"), ","))
+		if rec.Code != 204 || headers.Get("Access-Control-Allow-Origin") != origin ||
+			headers.Get("Access-Control-Allow-Credentials") != "" || !strings.Contains(allowed, "authorization") ||
+			strings.Contains(allowed, "idempotency-key") != tc.allow {
+			t.Errorf("%s %s 预检结果不符 %d %v", tc.method, tc.path, rec.Code, headers)
+		}
+	}
+}
