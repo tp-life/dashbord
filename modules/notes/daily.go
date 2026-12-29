@@ -20,14 +20,16 @@ import (
 // FlashNote is one flash note to append; every field is optional except that something must be
 // said (quote, note or markdown).
 type FlashNote struct {
-	Date     string `json:"date"`     // YYYY-MM-DD in the client's time zone; default: server today
-	Time     string `json:"time"`     // HH:MM in the client's time zone; default: server now
-	Title    string `json:"title"`    // source page / video title
-	URL      string `json:"url"`      // source URL (may carry a video time)
-	Site     string `json:"site"`     // site name or host
-	Quote    string `json:"quote"`    // selected text / frame image as Markdown, rendered as a quote
-	Note     string `json:"note"`     // the user's own thought
-	Markdown string `json:"markdown"` // raw Markdown appended as is (instead of the template)
+	CaptureID string `json:"capture_id,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Date      string `json:"date"`     // YYYY-MM-DD in the client's time zone; default: server today
+	Time      string `json:"time"`     // HH:MM in the client's time zone; default: server now
+	Title     string `json:"title"`    // source page / video title
+	URL       string `json:"url"`      // source URL (may carry a video time)
+	Site      string `json:"site"`     // site name or host
+	Quote     string `json:"quote"`    // selected text / frame image as Markdown, rendered as a quote
+	Note      string `json:"note"`     // the user's own thought
+	Markdown  string `json:"markdown"` // raw Markdown appended as is (instead of the template)
 }
 
 var hhmmRe = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
@@ -141,17 +143,33 @@ func (m *Module) EnsureDailyNote(date string) (*Note, error) {
 	return m.CreateFromMarkdownWithID(id, parent, date, "", false, "每日笔记")
 }
 
-// AppendFlashNote renders f with the configured template and appends it to the day's note.
+// AppendFlashNote 接收可空解锁请求及原始闪记指针，返回写入页面或错误。所有每日追加都复用捕获事务。
+// 先对客户端原始字段取摘要，防止跨日重放、模板修改或服务端默认时间变化造成幂等误判。
 func (m *Module) AppendFlashNote(r *http.Request, f *FlashNote) (*Note, error) {
+	if f.CaptureID == "" && r != nil {
+		f.CaptureID = r.Header.Get("Idempotency-Key")
+	}
+	hash := captureFingerprint(*f)
 	if err := f.normalize(time.Now()); err != nil {
 		return nil, err
 	}
-	n, err := m.EnsureDailyNote(f.Date)
+	cfg, err := m.st.GetNotesSettings()
 	if err != nil {
 		return nil, err
 	}
-	cfg, _ := m.st.GetNotesSettings()
-	return m.Append(r, n.ID, RenderFlashNote(cfg.ClipTemplateOr(), *f))
+	source := f.Source
+	if source == "" {
+		source = "catcher"
+		if f.URL != "" {
+			source = "browser"
+		}
+	}
+	c, err := m.capture(r, CaptureReq{CaptureID: f.CaptureID, Mode: "flash", CapturedDate: f.Date, Source: source, SourceTitle: f.Title, SourceURL: f.URL, Content: RenderFlashNote(cfg.ClipTemplateOr(), *f)}, hash)
+	if err != nil {
+		return nil, err
+	}
+	f.Date = c.CapturedDate
+	return m.st.GetNote(c.NoteID)
 }
 
 type dailyView struct {

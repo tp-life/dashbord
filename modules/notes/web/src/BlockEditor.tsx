@@ -1,3 +1,6 @@
+import { AnchorBlock } from './anchorNode'
+import { ReferenceBlock } from './LiveReference'
+import { captureSelection } from './captureClient'
 /** 笔记块编辑器，负责正文、选区操作与编辑会话内的写作辅助。 */
 import { useWritingEditor } from './writingEditor'
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type MutableRefObject } from 'react'
@@ -16,7 +19,7 @@ import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { uploadAttachment, uploadImage } from './api'
 import { isAudioFile, isImageFile, pickFiles } from './attachments'
-import { AudioBlock, FileBlock, VoiceRecorderPanel } from './attachmentNodes'
+import { AudioBlock, FileBlock, ManagedImageView, VoiceRecorderPanel } from './attachmentNodes'
 import { CodeBlockView } from './CodeBlockView'
 import { lowlight } from './highlight'
 import type { Range } from '@tiptap/core'
@@ -64,7 +67,7 @@ import {
   PAST_DAY_MSG,
 } from './rich'
 import { ColorButton, EditorToolbar, QuickColorStrip, ShortcutsPanel } from './Toolbar'
-import { findNoteLinkMatch, followNoteLink, loadNoteIndex, noteLinkItems, refreshNoteIndex } from './noteLink'
+import { findNoteLinkMatch, followNoteLink, noteLinkItems } from './noteLink'
 import { hostOpenModal, selectionActionsFor, useSlotActions, useSlotBlocks, useSlotSlashItems } from './runtime'
 import type { NotesEditorMeta, NotesSelectionPayload, NotesSlashRunMeta } from './contract'
 import type { ActionSlotContribution, BlockSlotContribution, CommandInsertContext, SlashSlotContribution } from '@workbench/sdk'
@@ -183,6 +186,7 @@ function FormatBar({
       text: e.state.selection.empty ? '' : e.state.doc.textBetween(e.state.selection.from, e.state.selection.to, '\n').trim(),
     }),
   })
+  const { notify:notifyCapture }=useShell()
   const selectionPayload: NotesSelectionPayload = { ...selectionMeta, text: st?.text || '' }
   const selectionActions = useSlotActions<NotesSelectionPayload>('notes.editor.selection', selectionPayload)
   const applyLink = () => {
@@ -301,6 +305,11 @@ function FormatBar({
               <CalendarPlus className="h-3.5 w-3.5 text-primary" />
             </MenuBtn>
           )}
+          {!selectionMeta.locked && selectionPayload.text && (
+            <MenuBtn label="加入收件箱，提取、移动、追加或引用" onClick={() => void captureSelection(selectionMeta.noteId,selectionPayload.text,notifyCapture)}>
+              <span className="text-xs text-primary">整理</span>
+            </MenuBtn>
+          )}
           {selectionActions.map((a) => {
             const Icon = selectionActionIcon(a.icon)
             return (
@@ -309,6 +318,11 @@ function FormatBar({
               </MenuBtn>
             )
           })}
+          {!selectionMeta.locked && selectionPayload.text && (
+            <MenuBtn label="询问选区" onClick={() => window.dispatchEvent(new CustomEvent('notes:ask-selection', { detail: { id: selectionMeta.noteId, text: selectionPayload.text } }))}>
+              <span className="text-xs font-medium text-primary">AI</span>
+            </MenuBtn>
+          )}
           {onAiDiagram && (
             <MenuBtn label="AI 生成图表" onClick={onAiDiagram}>
               <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -660,15 +674,14 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
   useEffect(() => {
     if (scheduleOn) void loadUpcomingEvents()
   }, [scheduleOn])
-  useEffect(() => {
-    void loadNoteIndex()
-  }, [])
+  // 两个窗格可能同时编辑。标题补全请求归当前实例所有，保证一侧取消不会打断另一侧。
+  const linkRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => linkRequest.current?.abort(), [])
   useLiveEvent((m) => {
     if (m.type === 'schedule.changed' && scheduleLinked()) {
       invalidateUpcomingEvents()
       void loadUpcomingEvents(true)
     }
-    if (m.type === 'notes.changed') refreshNoteIndex()
   })
 
   /** Uploads dropped/pasted/picked files (images, audio, or general attachments) and inserts them. */
@@ -677,7 +690,7 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
     for (const f of files) {
       setUploading((n) => n + 1)
       if (isImageFile(f)) {
-        uploadImage(f)
+        uploadImage(f, noteIdRef.current)
           .then((url) => {
             const { schema, tr } = view.state
             const node = schema.nodes.image.create({
@@ -691,7 +704,7 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
           .finally(() => setUploading((n) => n - 1))
       } else {
         const hint = isAudioFile(f) ? 'audio' : 'file'
-        uploadAttachment(f, { filename: f.name, kind: hint })
+        uploadAttachment(f, { noteId: noteIdRef.current, filename: f.name, kind: hint })
           .then((att) => {
             const { schema, tr } = view.state
             const node =
@@ -793,7 +806,11 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
         TableRow,
         TableHeader,
         TableCell,
-        Image,
+        // 加密页使用独立图片视图：认证后的 Blob 只参与展示，正文和复制粘贴仍保留真实文件地址。
+        locked ? Image.extend({
+          /** 无参数，返回渲染图片的节点视图。读取失败由视图显示提示。 */
+          addNodeView() { return ReactNodeViewRenderer(ManagedImageView) },
+        }) : Image,
         AudioBlock,
         FileBlock,
         DiagramBlock,
@@ -801,6 +818,8 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
         BgColor,
         DateChip.configure({ noteId: () => noteIdRef.current }),
         EventChip,
+        AnchorBlock,
+        ReferenceBlock,
         PluginBlock,
         PluginChip,
         ...slotBlockExtensions(slotBlocksRef.current, () => slotMetaRef.current),
@@ -846,7 +865,7 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
           findMatch: findNoteLinkMatch,
           onState: setLinkMenu,
           onKey: (e: KeyboardEvent) => linkKeyHandler.current?.(e) ?? false,
-          items: (q: string) => noteLinkItems(q, { noteId: () => noteIdRef.current, notify: (msg, err) => notifyRef.current(msg, err) }),
+          items: (q: string) => noteLinkItems(q, { request: linkRequest, noteId: () => noteIdRef.current, notify: (msg, err) => notifyRef.current(msg, err) }),
         }),
         SlashCommand.configure({
           char: '/',
@@ -1089,7 +1108,7 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
         if (!(e.target as HTMLElement).closest('.ProseMirror')) return
         const payload: NotesSelectionPayload = { ...slotMeta, text: editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, '\n').trim() }
         const actions = selectionActionsFor(payload)
-        if (!actions.length) return
+        if (!actions.length && locked) return
         e.preventDefault()
         setCtxMenu({ x: e.clientX, y: e.clientY, payload, actions })
       }}
@@ -1100,6 +1119,7 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
           y={ctxMenu.y}
           onClose={() => setCtxMenu(null)}
           items={[
+            ...(!locked ? [{label:'加入收件箱并整理',icon:Copy,run:()=>void captureSelection(noteId,ctxMenu.payload.text,notify)}] : []),
             ...ctxMenu.actions.map((a) => ({
               label: a.label,
               icon: selectionActionIcon(a.icon),
@@ -1133,7 +1153,10 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
           shortcutsOpen: !!shortcutsRect,
         }}
       />
-      <BlockHandle editor={editor} containerRef={containerRef} />
+      <BlockHandle editor={editor} containerRef={containerRef}
+        onCapture={locked?undefined:(text)=>void captureSelection(noteId,text,notify)}
+        onSchedule={scheduleOn?()=>openEventFromSelection.current():undefined}
+      />
       <EditorContent editor={editor} />
       <FormatBar
         editor={editor}
@@ -1176,7 +1199,7 @@ export default function BlockEditor({ paragraphFocus = false, typewriter = false
           }}
         />
       )}
-      {picker?.kind === 'voice' && editor && <VoiceRecorderPanel rect={picker.rect} editor={editor} onClose={() => setPicker(null)} />}
+      {picker?.kind === 'voice' && editor && <VoiceRecorderPanel noteId={noteId} rect={picker.rect} editor={editor} onClose={() => setPicker(null)} />}
       {picker?.kind === 'plugin' && editor && <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} />}
       {picker?.kind === 'slot' && (
         <SlotPopover rect={picker.rect} onClose={() => setPicker(null)}>

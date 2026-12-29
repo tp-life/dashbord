@@ -494,7 +494,7 @@ func (s *Store) SyncUpsertNoteDiagram(d NoteDiagram) error {
 			return err
 		}
 	}
-	_, err := s.db.Exec(`
+	_, err := s.remoteExec(`
 INSERT INTO notes_diagrams (id, note_id, title, kind, scene_gz, preview_svg, width, height, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
@@ -521,7 +521,7 @@ ON CONFLICT(id) DO UPDATE SET
 
 // SyncDeleteNoteDiagram deletes a diagram row from remote tombstone without re-emitting a sync change.
 func (s *Store) SyncDeleteNoteDiagram(id string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_diagrams WHERE id=?`, id)
+	_, err := s.remoteExec(`DELETE FROM notes_diagrams WHERE id=?`, id)
 	return err
 }
 
@@ -536,7 +536,7 @@ func (s *Store) UsedNoteDiagramIDs() (map[string]bool, error) {
 			}
 		}
 	}
-	for _, table := range []string{"notes", "notes_revisions", "notes_sealed_assets"} {
+	for _, table := range []string{"notes_pages", "notes_revisions", "notes_sealed_assets"} {
 		if err := s.scanTable(table, add); err != nil {
 			return nil, err
 		}

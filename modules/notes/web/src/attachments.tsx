@@ -1,3 +1,5 @@
+/** 附件链接、音频卡片和录音上传均保留页面所属范围。 */
+import { useProtectedMedia } from './protectedAttachments'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
@@ -37,7 +39,7 @@ import {
 const AUDIO_EXT_RE = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|amr|wma)$/i
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i
 const PREVIEWABLE_EXT_RE = /\.(pdf|txt|md|csv|json|ya?ml|png|jpe?g|gif|webp|mp4|mov|webm)$/i
-const SAFE_LOCAL_URL_RE = /^(?:\/api\/notes\/assets\/|assets\/)[a-f0-9]{24}\.[a-z0-9]{1,10}$/
+const SAFE_LOCAL_URL_RE = /^(?:\/api\/notes\/assets\/|assets\/)(?:prot_)?[a-f0-9]{24}\.[a-z0-9]{1,10}$/
 const SAFE_DATA_URL_RE = /^data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=]+$/
 
 export function isSafeAttachUrl(raw: string): boolean {
@@ -182,6 +184,7 @@ function canPreviewInline(name: string, mime: string): boolean {
 
 // ---------------------------------------------------------------- Audio block UI & TipTap node
 
+/** 按 src（string）和音频属性生成播放卡片，编辑回调均可选。返回播放器，认证、解码或下载失败显示提示。 */
 export function AudioBlockCard({
   src,
   name,
@@ -206,6 +209,7 @@ export function AudioBlockCard({
   const [metaDur, setMetaDur] = useState(duration || 0)
   const [loadErr, setLoadErr] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const media = useProtectedMedia(src)
 
   useEffect(() => {
     setDraft(name)
@@ -310,11 +314,11 @@ export function AudioBlockCard({
         </div>
       </div>
 
-      {loadErr ? (
+      {loadErr || media.failed ? (
         <div className="flex items-center gap-2 rounded-lg border border-dashed border-hairline bg-surface px-3 py-2 text-[12px] text-muted">
           <AlertCircle className="h-4 w-4 shrink-0 text-tone-warn" />
           <span>
-            无法加载音频文件{src.startsWith('/api/notes/assets/') ? '（仅保存在原设备本机；如需多端播放请在笔记设置中配置对象存储）' : '，请检查网络或文件地址'}
+            无法加载音频文件{src.startsWith('/api/notes/assets/') ? '，请检查解锁状态或重新下载原件' : '，请检查网络或文件地址'}
           </span>
         </div>
       ) : (
@@ -322,7 +326,7 @@ export function AudioBlockCard({
           ref={audioRef}
           controls
           preload="metadata"
-          src={src}
+          src={media.url}
           className="block h-9 w-full"
           onLoadedMetadata={(e) => {
             const d = e.currentTarget.duration
@@ -384,7 +388,7 @@ export function FileBlockCard({
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
           {ext && <span className="rounded bg-surface px-1.5 py-px font-mono text-[10.5px] text-body">{ext}</span>}
           {sizeLabel && <span className="font-mono tabular-nums">{sizeLabel}</span>}
-          {src.startsWith('/api/notes/assets/') && <span className="text-muted-soft">· 本机保存</span>}
+          {src.startsWith('/api/notes/assets/') && <span className="text-muted-soft">· 笔记附件</span>}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -451,11 +455,14 @@ export interface VoiceRecordResult {
   duration: number
 }
 
+/** 录制并上传语音。noteId 是可选所属页，autoStart 控制自动开始，回调报告上传或取消。返回录音控件，权限与上传错误就地显示。 */
 export function VoiceRecorderBox({
+  noteId,
   autoStart = false,
   onUploaded,
   onCancel,
 }: {
+  noteId?: string
   autoStart?: boolean
   onUploaded: (res: VoiceRecordResult) => void
   onCancel?: () => void
@@ -535,7 +542,7 @@ export function VoiceRecorderBox({
       try {
         const cleanTitle = (displayTitle || defaultVoiceName()).trim()
         const fileName = cleanTitle.toLowerCase().endsWith('.' + audioExt) ? cleanTitle : `${cleanTitle}.${audioExt}`
-        const att = await uploadAttachment(audioBlob, { filename: fileName, kind: 'audio' })
+        const att = await uploadAttachment(audioBlob, { noteId, filename: fileName, kind: 'audio' })
         // Keep clean title without forced extension if user left default title
         onUploaded({ attachment: { ...att, name: cleanTitle }, duration: durationSec })
       } catch (e: any) {
@@ -694,7 +701,7 @@ export function VoiceRecorderBox({
     setStage('uploading')
     setError('')
     try {
-      const att = await uploadAttachment(file, { filename: file.name, kind: 'audio' })
+      const att = await uploadAttachment(file, { noteId, filename: file.name, kind: 'audio' })
       onUploaded({ attachment: att, duration: 0 })
     } catch (e: any) {
       setError('音频上传失败：' + (e?.message || '请稍后重试'))

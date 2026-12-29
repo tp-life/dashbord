@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/search"
@@ -74,7 +75,10 @@ func TestNotesPhase0ForAISearchHidesExcludedAndLockedMetadata(t *testing.T) {
 		t.Fatalf("lock note: %v", err)
 	}
 
-	eng := search.New(search.DefaultProviders(dev.st, nil)...)
+	// 与宿主组合根相同，全文检索仅通过已授权的版本化能力获取笔记，禁止直接读取笔记仓储。
+	b := broker.New(func(string) bool { return true }, nil)
+	mod.RegisterCapabilities(b)
+	eng := search.New(search.DefaultProviders(dev.st, nil, b)...)
 	res := eng.Search(ctx, search.SearchQuery{Term: "预算", Modules: []string{"notes"}, ForAI: true, Limit: 20})
 	if len(res.Hits) != 1 || res.Hits[0].Entity.ID != visible.ID {
 		t.Fatalf("ForAI search must only return visible note %s, got %+v (excluded=%s locked=%s)", visible.ID, res.Hits, exclChild.ID, lockedNote.ID)

@@ -1,12 +1,14 @@
 package notes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -47,6 +49,7 @@ type BackupAssetBlob struct {
 
 // BackupManifest 记录一次笔记备份涵盖的类别、版本及缺失项说明。
 type BackupManifest struct {
+	RecordsDigest      string          `json:"records_sha256,omitempty"`
 	FormatVersion      int             `json:"format_version"`
 	Purpose            BackupPurpose   `json:"purpose"`
 	ExportedAt         time.Time       `json:"exported_at"`
@@ -74,7 +77,7 @@ func (a *NotesAdapter) ExportBackup(ctx context.Context, opts BackupExportOpts) 
 	if opts.Purpose == "" {
 		return BackupBundle{}, errors.New("必须显式指定备份用途 Purpose")
 	}
-	recs, err := a.ExportAll(ctx, syncer.ExportOpts{
+	recs, err := a.exportLive(syncer.ExportOpts{
 		IncludeCredentials: opts.IncludeCredentials,
 		DeviceID:           opts.DeviceID,
 		DeviceName:         opts.DeviceName,
@@ -129,7 +132,11 @@ func (a *NotesAdapter) ExportBackup(ctx context.Context, opts BackupExportOpts) 
 				Reason:   "未提供本地附件目录 AssetsDir，无法打包本地附件原件",
 			})
 		} else {
-			attList, _ := a.st.ListAllAttachmentsForSync()
+			attList, err := a.st.ListAllAttachmentsForSync()
+			if err != nil {
+				return BackupBundle{}, err
+			}
+			expected := map[string]NoteAttachment{}
 			scopeByFile := map[string]string{}
 			seenExt := map[string]bool{}
 			for _, att := range attList {
@@ -137,15 +144,53 @@ func (a *NotesAdapter) ExportBackup(ctx context.Context, opts BackupExportOpts) 
 					seenExt[att.ExternalURL] = true
 					externalLinks = append(externalLinks, att.ExternalURL)
 				}
-				if att.Filename != "" {
-					scopeByFile[filepath.Base(att.Filename)] = att.ProtectionScope
+				if att.Filename != "" && att.ExternalURL == "" {
+					if filepath.Base(att.Filename) != att.Filename {
+						return BackupBundle{}, errors.New("附件清单含非法文件名")
+					}
+					if att.ProtectionScope == "plain" {
+						allowed, err := a.st.maySharePlainAsset(att.Filename)
+						if err != nil {
+							return BackupBundle{}, err
+						}
+						if !allowed {
+							continue
+						}
+					}
+					expected[att.Filename] = att
+					scopeByFile[att.Filename] = att.ProtectionScope
 				}
 			}
 			entries, rerr := os.ReadDir(opts.AssetsDir)
+			if rerr != nil && !os.IsNotExist(rerr) {
+				return BackupBundle{}, rerr
+			}
 			if rerr == nil {
 				for _, ent := range entries {
-					if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+					if !ent.Type().IsRegular() || strings.HasPrefix(ent.Name(), ".") {
 						continue
+					}
+					if err := ctx.Err(); err != nil {
+						return BackupBundle{}, err
+					}
+					meta, registered := expected[ent.Name()]
+					// 兼容只有内容地址、尚未登记的旧原件。其他文件和不明密文禁止进入便携包。
+					if !registered && protectedAssetNameRe.MatchString(ent.Name()) {
+						missing = append(missing, BackupMissing{Category: "attachment", Reason: "未登记保护范围，已跳过 " + ent.Name()})
+						continue
+					}
+					if !registered && !assetNameRe.MatchString(ent.Name()) {
+						continue
+					}
+					if scopeByFile[ent.Name()] == "" || scopeByFile[ent.Name()] == "plain" {
+						allowed, err := a.st.maySharePlainAsset(ent.Name())
+						if err != nil {
+							return BackupBundle{}, err
+						}
+						if !allowed {
+							delete(expected, ent.Name())
+							continue
+						}
 					}
 					data, ferr := os.ReadFile(filepath.Join(opts.AssetsDir, ent.Name()))
 					if ferr != nil {
@@ -155,9 +200,16 @@ func (a *NotesAdapter) ExportBackup(ctx context.Context, opts BackupExportOpts) 
 						})
 						continue
 					}
+					if registered && (meta.SHA256 != "" && meta.SHA256 != SHA256Hex(data) || meta.SizeBytes > 0 && meta.SizeBytes != int64(len(data))) {
+						return BackupBundle{}, fmt.Errorf("本机附件 %s 与登记摘要或长度不符", ent.Name())
+					}
+					delete(expected, ent.Name())
 					scope := scopeByFile[ent.Name()]
 					if scope == "" {
 						scope = "plain"
+					}
+					if (scope != "plain") != bytes.HasPrefix(data, []byte(protectedAssetMagic)) {
+						return BackupBundle{}, fmt.Errorf("附件 %s 保护范围与实际内容不符", ent.Name())
 					}
 					assets = append(assets, BackupAssetBlob{
 						Filename:        ent.Name(),
@@ -167,6 +219,15 @@ func (a *NotesAdapter) ExportBackup(ctx context.Context, opts BackupExportOpts) 
 						Data:            data,
 					})
 				}
+			}
+			// 逐项列出尚未下载的原件，按文件名排序避免相同备份因遍历顺序而产生不同摘要。
+			var absent []string
+			for name := range expected {
+				absent = append(absent, name)
+			}
+			sort.Strings(absent)
+			for _, name := range absent {
+				missing = append(missing, BackupMissing{Category: "attachment_blob", Reason: "本机缺少原件 " + name})
 			}
 			covered = append(covered, "attachment_blob")
 			if len(externalLinks) > 0 {
@@ -178,8 +239,14 @@ func (a *NotesAdapter) ExportBackup(ctx context.Context, opts BackupExportOpts) 
 		}
 	}
 
+	// 对整组实体做规范化摘要。可检测结构仍合法的改写、缺行、乱序和清单截断，文件内容另按原件摘要逐一校验。
+	digest, err := syncer.CanonicalHash(recs)
+	if err != nil {
+		return BackupBundle{}, err
+	}
 	return BackupBundle{
 		Manifest: BackupManifest{
+			RecordsDigest:      digest,
 			FormatVersion:      NotesSyncProtocolVersion,
 			Purpose:            opts.Purpose,
 			ExportedAt:         time.Now().UTC().Truncate(time.Second),
@@ -211,6 +278,12 @@ func (a *NotesAdapter) RestoreBackupWithAssets(ctx context.Context, bundle Backu
 	if bundle.Manifest.FormatVersion > NotesSyncProtocolVersion {
 		return syncer.RestoreResult{}, errors.New("备份清单版本高于当前客户端支持版本，已中止恢复以保护原库")
 	}
+	if bundle.Manifest.RecordsDigest != "" {
+		digest, err := syncer.CanonicalHash(bundle.Records)
+		if err != nil || digest != bundle.Manifest.RecordsDigest {
+			return syncer.RestoreResult{}, errors.New("知识库记录摘要不符，已取消恢复")
+		}
+	}
 	for _, rec := range bundle.Records {
 		if rec.Deleted {
 			continue
@@ -221,6 +294,11 @@ func (a *NotesAdapter) RestoreBackupWithAssets(ctx context.Context, bundle Backu
 	}
 	// 先校验全部附件原件的 SHA-256 与长度，任一失败立即中止恢复以保护原库。
 	for _, blob := range bundle.Assets {
+		if protectedAssetNameRe.MatchString(blob.Filename) || strings.HasPrefix(blob.ProtectionScope, "protected:") {
+			if !protectedAssetNameRe.MatchString(blob.Filename) || !strings.HasPrefix(blob.ProtectionScope, "protected:") || !bytes.HasPrefix(blob.Data, []byte(protectedAssetMagic)) {
+				return syncer.RestoreResult{}, fmt.Errorf("附件 %s 不符合受保护原件格式", blob.Filename)
+			}
+		}
 		if int64(len(blob.Data)) != blob.SizeBytes {
 			return syncer.RestoreResult{}, fmt.Errorf("附件 %s 长度校验失败，已中止恢复", blob.Filename)
 		}
@@ -228,12 +306,5 @@ func (a *NotesAdapter) RestoreBackupWithAssets(ctx context.Context, bundle Backu
 			return syncer.RestoreResult{}, fmt.Errorf("附件 %s SHA-256 校验失败，已中止恢复", blob.Filename)
 		}
 	}
-	if len(bundle.Assets) > 0 && strings.TrimSpace(opts.AssetsDir) != "" {
-		for _, blob := range bundle.Assets {
-			if _, err := WriteAttachmentAtomically(opts.AssetsDir, blob.Filename, blob.Data, blob.SHA256); err != nil {
-				return syncer.RestoreResult{}, fmt.Errorf("恢复附件 %s 失败: %w", blob.Filename, err)
-			}
-		}
-	}
-	return a.RestoreSnapshot(ctx, bundle.Records, opts.ApplyOpts)
+	return a.restoreFiles(ctx, bundle, opts)
 }

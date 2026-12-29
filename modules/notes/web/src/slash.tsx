@@ -553,7 +553,8 @@ export const SlashCommand = Extension.create<{
   allowSpaces: boolean
   trackRecent: boolean
   findMatch?: (config: Trigger) => SuggestionMatch
-  items: (query: string) => SlashItem[]
+  /** 普通斜杠命令同步返回数组，笔记链接按用户输入异步查找，避免提前加载全库。 */
+  items: (query: string) => SlashItem[] | Promise<SlashItem[]>
   onState: (s: SlashState | null) => void
   /** Called with keys pressed while the menu is open (a function, not a ref: options are deep-merged copies). */
   onKey: (e: KeyboardEvent) => boolean

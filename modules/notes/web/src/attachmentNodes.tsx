@@ -1,3 +1,5 @@
+/** 富文本节点只保存稳定的受管 URL，不能将临时对象地址写入 Markdown。 */
+import { useProtectedMedia } from './protectedAttachments'
 import { Node, type Editor, type Range } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import type { UploadedAttachment } from './api'
@@ -9,6 +11,12 @@ import { Floating } from './rich'
  * needs the cards and Markdown helpers (quick note on the home page, mobile capture) does not pull
  * the whole editor into the entry bundle: import this file from the block editor only.
  */
+
+/** 用节点属性（NodeViewProps）构造图片视图。展示失败时使用替代文字，序列化仍由原生 Image 扩展处理。 */
+export function ManagedImageView({ node }: NodeViewProps) {
+  const media = useProtectedMedia(String(node.attrs.src || ''))
+  return <NodeViewWrapper as="span" contentEditable={false}><img src={media.url} alt={media.failed ? '图片不可用，请重新解锁或下载' : node.attrs.alt || ''} title={node.attrs.title || undefined} width={node.attrs.width || undefined} height={node.attrs.height || undefined} /></NodeViewWrapper>
+}
 
 function AudioBlockView({ node, updateAttributes, deleteNode, editor }: NodeViewProps) {
   const src = String(node.attrs.src || '')
@@ -234,12 +242,14 @@ export function insertFileBlock(editor: Editor, att: UploadedAttachment, range?:
     .run()
 }
 
-/** Floating voice recorder popover anchored at the editor caret or toolbar button. */
+/** 接收 noteId（string，所属页面）、rect（DOMRect，锚点）、编辑器与关闭回调。返回录音浮层，录音失败由内部控件提示。 */
 export function VoiceRecorderPanel({
+  noteId,
   rect,
   editor,
   onClose,
 }: {
+  noteId?: string
   rect: DOMRect
   editor: Editor
   onClose: () => void
@@ -247,6 +257,7 @@ export function VoiceRecorderPanel({
   return (
     <Floating rect={rect} onClose={onClose} width={340}>
       <VoiceRecorderBox
+        noteId={noteId}
         onCancel={onClose}
         onUploaded={({ attachment, duration }) => {
           insertAudioBlock(editor, attachment, duration)

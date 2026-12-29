@@ -1,3 +1,4 @@
+// 受管附件元信息、本地文件校验与管理接口。
 package notes
 
 import (
@@ -6,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,7 +67,28 @@ func SHA256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// WriteAttachmentAtomically 将附件内容先写入临时文件并核验长度与 SHA-256，校验通过后原子替换目标文件。
+// verifyAttachmentFile 从 path（string，文件路径）定长读取并与 size（int64）和 digest（string，完整摘要）比较。
+// 返回文件、类型、长度或摘要错误。流式核验不重复分配整个录音或视频的内存。
+func verifyAttachmentFile(path string, size int64, digest string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return errors.New("附件落盘长度核验失败")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, size+1))
+	if err != nil || n != size || hex.EncodeToString(h.Sum(nil)) != digest {
+		return errors.New("附件落盘摘要核验失败")
+	}
+	return nil
+}
+
+// WriteAttachmentAtomically 将 data（[]byte）写入 dir 下的 filename（均为 string），expectedSHA256（string，可空）为期望摘要。
+// 返回已验证的摘要和错误，文件范围内先写后换，同名冲突控制由调用者负责。
 // 若写入中断或校验和不匹配，立即删除临时文件，绝不生成损坏的假文件。
 func WriteAttachmentAtomically(dir, filename string, data []byte, expectedSHA256 string) (string, error) {
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(filename) == "" {
@@ -79,19 +102,18 @@ func WriteAttachmentAtomically(dir, filename string, data []byte, expectedSHA256
 	if expectedSHA256 != "" && !strings.EqualFold(actualSHA, strings.TrimSpace(expectedSHA256)) {
 		return "", fmt.Errorf("附件校验和不匹配: expected=%s actual=%s", expectedSHA256, actualSHA)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	tmpPath := filepath.Join(dir, fmt.Sprintf(".%s.%s.tmp", base, uuid.NewString()[:8]))
-	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
 	// 落盘后二次读回核验大小，防止磁盘写满或截断。
-	info, err := os.Stat(tmpPath)
-	if err != nil || info.Size() != int64(len(data)) {
+	if err := verifyAttachmentFile(tmpPath, int64(len(data)), actualSHA); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", errors.New("附件落盘长度核验失败")
+		return "", err
 	}
 	finalPath := filepath.Join(dir, base)
 	if err := os.Rename(tmpPath, finalPath); err != nil {
@@ -193,7 +215,8 @@ func (s *Store) SetAttachmentOfflinePinned(id string, pinned bool) error {
 	return nil
 }
 
-// SyncUpsertAttachment 写入远端同步或整机恢复的附件元信息，保留本机 offline_pinned / blob_synced，严禁调用 RecordSyncChange。
+// SyncUpsertAttachment 写入远端附件 a（NoteAttachment），返回数据库错误。
+// 原子保留固定选项，仅相同摘要及范围可沿用原件回执，避免新版本漏传。远端写入不触发本机投递。
 func (s *Store) SyncUpsertAttachment(a NoteAttachment) error {
 	if a.Kind == "" {
 		a.Kind = "file"
@@ -201,55 +224,26 @@ func (s *Store) SyncUpsertAttachment(a NoteAttachment) error {
 	if a.ProtectionScope == "" {
 		a.ProtectionScope = "plain"
 	}
-	_, err := s.db.Exec(`
+	_, err := s.remoteExec(`
 		INSERT INTO notes_attachments (id, note_id, filename, original_name, kind, mime_type, size_bytes, sha256, protection_scope, external_url, offline_pinned, blob_synced, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			note_id=excluded.note_id, filename=excluded.filename, original_name=excluded.original_name,
 			kind=excluded.kind, mime_type=excluded.mime_type, size_bytes=excluded.size_bytes,
 			sha256=excluded.sha256, protection_scope=excluded.protection_scope, external_url=excluded.external_url,
-			updated_at=excluded.updated_at`,
+			blob_synced=CASE WHEN sha256=excluded.sha256 AND protection_scope=excluded.protection_scope THEN blob_synced ELSE 0 END,
+ updated_at=excluded.updated_at`,
 		a.ID, a.NoteID, a.Filename, a.OriginalName, a.Kind, a.MimeType, a.SizeBytes, a.SHA256, a.ProtectionScope, a.ExternalURL, a.CreatedAt.UTC(), a.UpdatedAt.UTC(),
 	)
 	return err
 }
 
 func (s *Store) SyncDeleteAttachment(id string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_attachments WHERE id=?`, id)
+	_, err := s.remoteExec(`DELETE FROM notes_attachments WHERE id=?`, id)
 	if isMissingTableErr(err) {
 		return nil
 	}
 	return err
-}
-
-// IsolateProtectedAttachment 为受保护笔记创建独立的受保护附件副本：
-// 普通笔记继续使用原 plainFilename（绝不破坏普通副本），受保护笔记获得独立文件名与 protection_scope。
-func (s *Store) IsolateProtectedAttachment(assetsDir, noteID, plainFilename string) (*NoteAttachment, error) {
-	noteID = strings.TrimSpace(noteID)
-	plainFilename = filepath.Base(strings.TrimSpace(plainFilename))
-	if noteID == "" || plainFilename == "" || plainFilename == "." {
-		return nil, errors.New("缺少 note_id 或文件名")
-	}
-	srcPath := filepath.Join(assetsDir, plainFilename)
-	data, err := os.ReadFile(srcPath)
-	if err != nil {
-		return nil, fmt.Errorf("读取源附件失败: %w", err)
-	}
-	ext := filepath.Ext(plainFilename)
-	protFilename := fmt.Sprintf("prot_%s_%s%s", strings.ReplaceAll(noteID, "-", "")[:min(8, len(noteID))], uuid.NewString()[:8], ext)
-	sha, err := WriteAttachmentAtomically(assetsDir, protFilename, data, "")
-	if err != nil {
-		return nil, err
-	}
-	return s.RegisterAttachment(NoteAttachment{
-		NoteID:          noteID,
-		Filename:        protFilename,
-		OriginalName:    plainFilename,
-		Kind:            guessAttachmentKind(ext),
-		SizeBytes:       int64(len(data)),
-		SHA256:          sha,
-		ProtectionScope: ProtectedScopeForNote(noteID),
-	})
 }
 
 func guessAttachmentKind(ext string) string {
@@ -278,17 +272,44 @@ func (s *Store) AuditAttachments(assetsDir, kindFilter string) (AttachmentAuditR
 	}
 	noteTitles := map[string]string{}
 	noteLocked := map[string]bool{}
-	if notes, nerr := s.ListNotes(""); nerr == nil {
-		for _, n := range notes {
-			noteTitles[n.ID] = n.Title
-			noteLocked[n.ID] = n.Locked
+	// 只读取附件所属页的公开元数据，包含回收站中的保护范围。单次只读查询无需写锁。
+	// 在逐文件校验前归还游标，避免单连接环境下嵌套读取造成等待。
+	rows, err := s.db.Query(`SELECT n.id,n.title,n.lock_iter>0 FROM notes_pages n WHERE n.id IN
+ (SELECT DISTINCT note_id FROM notes_attachments WHERE note_id!='')`)
+	if err != nil {
+		return AttachmentAuditReport{}, err
+	}
+	for rows.Next() {
+		var id, title string
+		var locked bool
+		if err := rows.Scan(&id, &title, &locked); err != nil {
+			rows.Close()
+			return AttachmentAuditReport{}, err
 		}
+		noteTitles[id], noteLocked[id] = title, locked
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return AttachmentAuditReport{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return AttachmentAuditReport{}, err
 	}
 
 	seenExt := map[string]bool{}
 	for _, a := range list {
 		if kindFilter != "" && kindFilter != "all" && a.Kind != kindFilter {
 			continue
+		}
+		// 已转成密文且无其他普通引用的旧文件只保留拒绝访问所需的登记，不应提示下载。
+		if a.ProtectionScope == "plain" && a.Filename != "" && noteLocked[a.NoteID] {
+			allowed, err := s.maySharePlainAsset(a.Filename)
+			if err != nil {
+				return AttachmentAuditReport{}, err
+			}
+			if !allowed {
+				continue
+			}
 		}
 		a.NoteTitle = noteTitles[a.NoteID]
 		if a.ExternalURL != "" {
@@ -297,7 +318,7 @@ func (s *Store) AuditAttachments(assetsDir, kindFilter string) (AttachmentAuditR
 				rep.ExternalLinks = append(rep.ExternalLinks, a.ExternalURL)
 			}
 		} else if a.Filename != "" && assetsDir != "" {
-			if info, serr := os.Stat(filepath.Join(assetsDir, filepath.Base(a.Filename))); serr == nil && !info.IsDir() {
+			if info, serr := os.Lstat(filepath.Join(assetsDir, filepath.Base(a.Filename))); serr == nil && info.Mode().IsRegular() && a.Filename == filepath.Base(a.Filename) {
 				a.LocalPresent = true
 				rep.TotalLocalBytes += info.Size()
 				if !a.BlobSynced {
@@ -329,6 +350,8 @@ func (m *Module) handleManageAttachments(w http.ResponseWriter, r *http.Request)
 	httpx.WriteJSON(w, http.StatusOK, rep)
 }
 
+// handlePinAttachment 按 r（HTTP 请求）切换本机固定，向 w 写入结果，无返回值。
+// 下载失败时保留用户意图，后台会重试。与释放共用互斥锁，避免已固定文件被删除。
 func (m *Module) handlePinAttachment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var in struct {
@@ -338,7 +361,10 @@ func (m *Module) handlePinAttachment(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := m.st.SetAttachmentOfflinePinned(id, in.Pinned); err != nil {
+	assetMu.Lock()
+	err := m.st.SetAttachmentOfflinePinned(id, in.Pinned)
+	assetMu.Unlock()
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, err)
 			return
@@ -347,21 +373,4 @@ func (m *Module) handlePinAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "pinned": in.Pinned})
-}
-
-func (m *Module) handleIsolateAttachment(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		NoteID   string `json:"note_id"`
-		Filename string `json:"filename"`
-	}
-	if err := decode(w, r, &in); err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	att, err := m.st.IsolateProtectedAttachment(m.assetsDir, in.NoteID, in.Filename)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, att)
 }

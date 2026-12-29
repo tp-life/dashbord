@@ -30,10 +30,24 @@ export class ApiError extends Error {
   }
 }
 
+// 同一扩展页面内仅保存未获确认的闪记，标签关闭时释放，不落本机磁盘也不额外同步。
+// 用户重试且正文未变时复用首次采集日期和身份，避免越过午夜后写入错误日期或重复生成段落。
+const pendingFlash = new Map()
+
+/** 接收包含日期、来源和正文的对象，返回未确认请求及索引。随机源不可用时抛错，不发送无身份请求。 */
+function prepareFlash(body) {
+  const { date, time, ...input } = body
+  const key = JSON.stringify(input)
+  if (!pendingFlash.has(key)) pendingFlash.set(key, { ...input, date, time, source: 'browser', capture_id: body.capture_id || crypto.randomUUID() })
+  return { key, body: pendingFlash.get(key) }
+}
+
 /** 请求面板接口。path 为站内路径，选项含方法、请求体、连接配置及可选幂等键。返回解析结果，失败抛出 ApiError。 */
 export async function api(path, { method = 'GET', body, cfg, requestId } = {}) {
   cfg = cfg || (await getConfig())
   if (!cfg.base || !cfg.token) throw new ApiError('还没有设置 Dashbord 地址和接入令牌', 0)
+  const flash = path === '/api/notes/daily/append' && method === 'POST' && body ? prepareFlash(body) : null
+  if (flash) body = flash.body
   let res
   try {
     res = await fetch(cfg.base + path, {
@@ -51,6 +65,11 @@ export async function api(path, { method = 'GET', body, cfg, requestId } = {}) {
     data = await res.json()
   } catch {
     /* empty body */
+  }
+  // 只在业务层明确确认后清除，以兼容响应丢失或代理将请求重定向到登录页面的情况。
+  if (flash && res.ok) {
+    if (!data?.note_id) throw new ApiError('未收到闪记确认', 0)
+    pendingFlash.delete(flash.key)
   }
   if (requestId && res.ok && !data?.item?.id) throw new ApiError('未收到收藏确认', 0)
   if (res.status === 409 && data?.error === 'module_disabled' && data.module === 'collect')

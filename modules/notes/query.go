@@ -1,7 +1,9 @@
 package notes
 
 import (
+	"container/heap"
 	"context"
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"sort"
@@ -15,6 +17,9 @@ import (
 
 // NoteQueryReq 是统一笔记检索请求（供侧栏快搜、独立面板与全局工作台搜索共用）。
 type NoteQueryReq struct {
+	allIDs       bool     // 仅供替换预览读取候选 ID，不参与 JSON 协议。
+	NoteID       string   `json:"note_id,omitempty"`
+	TitleFilter  string   `json:"title_filter,omitempty"`
 	Query        string   `json:"query"`
 	Tags         []string `json:"tags,omitempty"`
 	FolderID     string   `json:"folder_id,omitempty"`
@@ -32,6 +37,8 @@ type NoteMatchLocation struct {
 	ParagraphIndex int    `json:"paragraph_index"`
 	Snippet        string `json:"snippet"`
 	Offset         int    `json:"offset"`
+	Needle         string `json:"needle,omitempty"`
+	AnchorID       string `json:"anchor_id,omitempty"`
 	Length         int    `json:"length"`
 }
 
@@ -187,7 +194,7 @@ func ParseNoteQuery(raw string, loc *time.Location) ParsedNoteQuery {
 		case strings.HasPrefix(lower, "before:"):
 			v := strings.TrimSpace(tok[7:])
 			if t, err := time.ParseInLocation("2006-01-02", v, loc); err == nil {
-				u := t.Add(24*time.Hour - time.Nanosecond).UTC()
+				u := t.AddDate(0, 0, 1).Add(-time.Nanosecond).UTC()
 				pq.Before = &u
 			} else {
 				pq.Errors = append(pq.Errors, "无效的 before 日期格式（需 YYYY-MM-DD）："+v)
@@ -211,6 +218,45 @@ func (s *Store) ProbeFTS5() bool {
 	return false
 }
 
+// rankedSearchHit 仅在本次请求有效。正文与匹配统计来自同一条权限查询，避免分页取摘要时再次读取已改变的正文。
+type rankedSearchHit struct {
+	hit  NoteQueryHit
+	body string
+}
+
+// searchWindow 按最弱命中在堆顶维护前 offset+limit 项。高频词命中全库时，首页只保留当前页所需的正文。
+type searchWindow []rankedSearchHit
+
+// Len 返回窗口中的实际候选数，无参数，不会失败。
+func (w searchWindow) Len() int { return len(w) }
+
+// Less 判断有效索引 i、j 对应的候选是否应先淘汰。按分值、更新时间、稳定 ID 比较，越界表示内部错误。
+func (w searchWindow) Less(i, j int) bool {
+	a, b := w[i].hit, w[j].hit
+	if a.Score != b.Score {
+		return a.Score < b.Score
+	}
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.Before(b.UpdatedAt)
+	}
+	return a.ID > b.ID
+}
+
+// Swap 交换有效索引 i、j 对应的候选，不返回值，越界表示内部错误。
+func (w searchWindow) Swap(i, j int) { w[i], w[j] = w[j], w[i] }
+
+// Push 接收堆传入的 rankedSearchHit 值并追加，无返回值。类型错误表示内部调用约定被破坏。
+func (w *searchWindow) Push(value any) { *w = append(*w, value.(rankedSearchHit)) }
+
+// Pop 取出非空堆尾项，清除其正文引用后返回。仅由堆操作调用，空堆表示内部错误。
+func (w *searchWindow) Pop() any {
+	last := len(*w) - 1
+	removed := (*w)[last]
+	(*w)[last] = rankedSearchHit{}
+	*w = (*w)[:last]
+	return removed
+}
+
 // QueryNotes 执行统一全文与过滤检索：
 // - 支持标题、标签、正文分担多关键词命中；
 // - 原文二次核验，遵守锁定与 AI 排除继承权限；
@@ -227,6 +273,11 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 	}
 
 	pq := ParseNoteQuery(req.Query, time.Local)
+	// 链接补全直接按标题字面量查询，无需对检索运算符做转义。
+	literalTitle := strings.ToLower(strings.TrimSpace(req.TitleFilter))
+	if literalTitle != "" {
+		pq.TitleTerms = append(pq.TitleTerms, literalTitle)
+	}
 	for _, tg := range req.Tags {
 		if t := strings.TrimSpace(tg); t != "" {
 			pq.Tags = append(pq.Tags, t)
@@ -250,18 +301,25 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 	}
 	if req.Before != "" {
 		if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(req.Before), time.Local); err == nil {
-			u := t.Add(24*time.Hour - time.Nanosecond).UTC()
+			u := t.AddDate(0, 0, 1).Add(-time.Nanosecond).UTC()
 			pq.Before = &u
 		} else {
 			pq.Errors = append(pq.Errors, "无效的 before 日期："+req.Before)
 		}
 	}
 
-	protMap, err := s.EffectiveProtectionMap()
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return NoteQueryRes{}, err
 	}
-
+	// 索引只是候选加速。取消时立即返回；缺少扩展或缓存损坏时仍允许使用原文查询。
+	var candidates string
+	var indexed bool
+	if !req.IncludeTrash && req.NoteID == "" {
+		candidates, indexed, _ = s.searchCandidates(ctx, pq, false)
+		if err := ctx.Err(); err != nil {
+			return NoteQueryRes{}, err
+		}
+	}
 	where := `deleted_at IS NULL`
 	if req.IncludeTrash {
 		where = `1=1`
@@ -276,80 +334,67 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		args = append(args, *pq.Before)
 	}
 
-	// 预先读取目录父子关系用于路径构建与 in: 子树过滤。
-	type treeMeta struct {
-		parentID string
-		title    string
+	if req.NoteID != "" {
+		where += " AND id=?"
+		args = append(args, req.NoteID)
 	}
-	tree := map[string]treeMeta{}
-	rowsMeta, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(parent_id, ''), title FROM notes_pages WHERE `+where)
-	if err != nil {
-		return NoteQueryRes{}, err
+	if indexed {
+		// 空回收站时 deleted_at 的等值索引会误导未运行 ANALYZE 的 SQLite。
+		// 一元加号保持 IS NULL 语义，排除这条低选择性索引，让计划按候选主键回表。
+		where = strings.Replace(where, "deleted_at IS NULL", "+deleted_at IS NULL", 1)
+		where += " AND id IN (SELECT value FROM json_each(?))"
+		args = append(args, candidates)
 	}
-	for rowsMeta.Next() {
-		var id, pid, title string
-		if rowsMeta.Scan(&id, &pid, &title) == nil {
-			tree[id] = treeMeta{parentID: pid, title: title}
-		}
+	// 单条 SQL 中同时读取祖先保护和正文，避免并发加锁后沿用旧权限。递归采用 UNION，
+	// 环形目录也会终止。仅有显式目录筛选时计算子树，日期条件不限制父节点。
+	prefix := `WITH RECURSIVE locked(id) AS (
+   SELECT id FROM notes_pages WHERE lock_iter>0 UNION SELECT n.id FROM notes_pages n JOIN locked p ON n.parent_id=p.id),
+   trashed(id) AS (SELECT id FROM notes_pages WHERE deleted_at IS NOT NULL UNION SELECT n.id FROM notes_pages n JOIN trashed p ON n.parent_id=p.id),
+   excluded(id) AS (SELECT id FROM notes_pages WHERE ai_exclude<>0 UNION SELECT n.id FROM notes_pages n JOIN excluded p ON n.parent_id=p.id)`
+	if !req.IncludeTrash || req.ForAI {
+		where += " AND id NOT IN (SELECT id FROM trashed)"
 	}
-	_ = rowsMeta.Close()
-
-	// 计算 in: 允许的目录及后代 ID 集合。
-	var allowedFolderIDs map[string]bool
+	if req.ForAI {
+		// 同步可能先收到子页。只有在 64 层内确实找到根节点时才向模型暴露元数据，
+		// 防止孤儿、目录环或异常深度绕过上级权限。关联子查询只追溯候选页，不枚举整库。
+		where += ` AND id NOT IN (SELECT id FROM excluded) AND id NOT IN (SELECT id FROM locked)
+        AND EXISTS (WITH RECURSIVE lineage(parent,depth) AS (
+         SELECT notes_pages.parent_id,0 UNION ALL
+         SELECT p.parent_id,lineage.depth+1 FROM notes_pages p JOIN lineage ON p.id=lineage.parent WHERE lineage.depth<64)
+         SELECT 1 FROM lineage WHERE parent IS NULL OR parent='')`
+	}
 	if len(pq.InFolders) > 0 {
-		allowedFolderIDs = map[string]bool{}
-		childrenOf := map[string][]string{}
-		for id, m := range tree {
-			if m.parentID != "" {
-				childrenOf[m.parentID] = append(childrenOf[m.parentID], id)
+		var roots []string
+		for _, folder := range pq.InFolders {
+			rows, err := s.db.QueryContext(ctx, `SELECT id FROM notes_pages WHERE deleted_at IS NULL AND (id=? OR trim(title)=? COLLATE NOCASE) ORDER BY id=? DESC LIMIT 2`, folder, folder, folder)
+			if err != nil {
+				return NoteQueryRes{}, err
 			}
-		}
-		markSubtree := func(rootID string) {
-			stack := []string{rootID}
-			for len(stack) > 0 {
-				cur := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				if allowedFolderIDs[cur] {
-					continue
+			var ids []string
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return NoteQueryRes{}, err
 				}
-				allowedFolderIDs[cur] = true
-				stack = append(stack, childrenOf[cur]...)
+				ids = append(ids, id)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return NoteQueryRes{}, err
+			}
+			if len(ids) > 1 && ids[0] != folder {
+				pq.Errors = append(pq.Errors, "目录重名，请从筛选器选择完整路径："+folder)
+				continue
+			}
+			if len(ids) > 0 {
+				roots = append(roots, ids[0])
 			}
 		}
-		for _, target := range pq.InFolders {
-			tLower := strings.ToLower(target)
-			for id, m := range tree {
-				if id == target || strings.ToLower(strings.TrimSpace(m.title)) == tLower {
-					markSubtree(id)
-				}
-			}
-		}
-	}
-
-	buildPath := func(id string) []string {
-		var rev []string
-		cur := tree[id].parentID
-		seen := map[string]bool{id: true}
-		for depth := 0; cur != "" && depth < 32; depth++ {
-			if seen[cur] {
-				break
-			}
-			seen[cur] = true
-			if m, ok := tree[cur]; ok {
-				t := strings.TrimSpace(m.title)
-				if t == "" {
-					t = "无标题"
-				}
-				rev = append(rev, t)
-				cur = m.parentID
-			} else {
-				break
-			}
-		}
-		for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-			rev[i], rev[j] = rev[j], rev[i]
-		}
-		return rev
+		data, _ := json.Marshal(roots)
+		prefix += `, scope(id) AS (SELECT value FROM json_each(?) UNION SELECT n.id FROM notes_pages n JOIN scope p ON n.parent_id=p.id)`
+		args = append([]any{string(data)}, args...)
+		where += " AND id IN (SELECT id FROM scope)"
 	}
 
 	// 需要检查正文或未跑 v2 迁移时查询 content，否则走轻量投影列。
@@ -359,26 +404,8 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		cols = noteCols
 	}
 
-	// SQLite 初筛：把最长的必须词或短语推入 LIKE 减少扫描行（大小写不敏感由后续 Go 二次核验保证）。
-	sqlWhere := where
-	sqlArgs := append([]any{}, args...)
-	if len(pq.Phrases) > 0 {
-		sqlWhere += ` AND (title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\')`
-		lp := likeArg(pq.Phrases[0])
-		sqlArgs = append(sqlArgs, lp, lp)
-	} else if len(pq.Terms) > 0 {
-		longest := pq.Terms[0]
-		for _, t := range pq.Terms[1:] {
-			if len(t) > len(longest) {
-				longest = t
-			}
-		}
-		sqlWhere += ` AND (title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\' OR tags_json LIKE ? ESCAPE '\')`
-		lp := likeArg(longest)
-		sqlArgs = append(sqlArgs, lp, lp, lp)
-	}
-
-	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM notes_pages WHERE `+sqlWhere, sqlArgs...)
+	cols = strings.Replace(cols, "lock_iter > 0", "id IN (SELECT id FROM locked)", 1)
+	rows, err := s.db.QueryContext(ctx, prefix+` SELECT `+cols+` FROM notes_pages WHERE `+where, args...)
 	if err != nil {
 		return NoteQueryRes{}, err
 	}
@@ -386,6 +413,10 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 
 	var hits []NoteQueryHit
 	totalMatches := 0
+	needles := append(append([]string{}, pq.Phrases...), pq.Terms...)
+	// 首轮只计算排序统计。对当前结果页再提取上下文，大量高频词命中时不为未显示页创建预览。
+	var window searchWindow
+	totalNotes := 0
 
 	for rows.Next() {
 		if ctx.Err() != nil {
@@ -400,16 +431,7 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		if err != nil {
 			return NoteQueryRes{}, err
 		}
-		prot := protMap[n.ID]
-		effLocked := n.Locked || prot.EffectiveLocked
-		effAIExcl := n.AIExclude || prot.EffectiveAIExclude
-		if req.ForAI && (effLocked || effAIExcl || prot.Trashed) {
-			continue
-		}
-		if allowedFolderIDs != nil && !allowedFolderIDs[n.ID] {
-			continue
-		}
-
+		effLocked := n.Locked
 		var visibleTags []string
 		if !effLocked {
 			visibleTags = n.Tags
@@ -442,7 +464,6 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		titleLower := strings.ToLower(n.Title)
 		bodyLower := strings.ToLower(body)
 		tagsLower := strings.ToLower(strings.Join(visibleTags, " "))
-		combinedLower := titleLower + "\n" + tagsLower + "\n" + bodyLower
 
 		// 标题限定词检查
 		okTitle := true
@@ -459,7 +480,7 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		// 排除词检查
 		excluded := false
 		for _, ex := range pq.Excludes {
-			if strings.Contains(combinedLower, strings.ToLower(ex)) {
+			if term := strings.ToLower(ex); strings.Contains(titleLower, term) || strings.Contains(tagsLower, term) || strings.Contains(bodyLower, term) {
 				excluded = true
 				break
 			}
@@ -501,10 +522,15 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 			continue
 		}
 
-		// 计算段落定位与匹配次数
-		needles := append(append([]string{}, pq.Phrases...), pq.Terms...)
-		matches := locateNoteMatches(body, needles, 5)
-		matchCount := len(matches)
+		totalNotes++
+		if req.allIDs {
+			hits = append(hits, NoteQueryHit{ID: n.ID})
+			continue
+		}
+		matchCount := 0
+		for _, needle := range needles {
+			matchCount += strings.Count(bodyLower, strings.ToLower(needle))
+		}
 		if matchCount == 0 && (titleHits > 0 || len(pq.Phrases) > 0 || len(pq.TitleTerms) > 0) {
 			matchCount = 1
 		}
@@ -512,7 +538,10 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		// 评分：标题精确命中 > 短语命中 > 标题词覆盖 > 正文命中数
 		score := 10
 		rawLower := strings.ToLower(strings.TrimSpace(req.Query))
-		if rawLower != "" && titleLower == rawLower {
+		if literalTitle != "" && strings.HasPrefix(titleLower, literalTitle) {
+			score += 100
+		}
+		if rawLower != "" && titleLower == rawLower || literalTitle != "" && titleLower == literalTitle {
 			score += 1000
 		}
 		for _, ph := range pq.Phrases {
@@ -531,19 +560,12 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		snippet := n.Excerpt
 		if effLocked {
 			snippet = ""
-		} else if len(matches) > 0 {
-			snippet = matches[0].Snippet
-		} else if len(needles) > 0 {
-			snippet = NoteSearchSnippet(body, needles[0])
-		} else if snippet == "" && body != "" {
-			snippet = NoteExcerpt(body)
 		}
-
 		totalMatches += matchCount
-		hits = append(hits, NoteQueryHit{
-			ID:         n.ID,
-			ParentID:   n.ParentID,
-			Path:       buildPath(n.ID),
+		candidate := NoteQueryHit{
+			ID:       n.ID,
+			ParentID: n.ParentID,
+
 			Title:      n.Title,
 			Icon:       n.Icon,
 			Tags:       visibleTags,
@@ -551,36 +573,69 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 			Pinned:     n.Pinned,
 			Snippet:    snippet,
 			MatchCount: matchCount,
-			Matches:    matches,
-			Score:      score,
-			UpdatedAt:  n.UpdatedAt,
-		})
+
+			Score:     score,
+			UpdatedAt: n.UpdatedAt,
+		}
+		// 不直接相加不可信 offset 与 limit，防止整型溢出使越界页意外命中。
+		heap.Push(&window, rankedSearchHit{hit: candidate, body: body})
+		if len(window)-req.Offset > req.Limit {
+			heap.Pop(&window)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return NoteQueryRes{}, err
 	}
 
-	// 确定性排序：Score DESC -> UpdatedAt DESC -> ID ASC
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Score != hits[j].Score {
-			return hits[i].Score > hits[j].Score
-		}
-		if !hits[i].UpdatedAt.Equal(hits[j].UpdatedAt) {
-			return hits[i].UpdatedAt.After(hits[j].UpdatedAt)
-		}
-		return hits[i].ID < hits[j].ID
-	})
-
-	totalNotes := len(hits)
-	start := req.Offset
-	if start > totalNotes {
-		start = totalNotes
-	}
-	end := start + req.Limit
-	if end > totalNotes {
+	// 仅排序保留下来的窗口，后续摘要只需处理屏幕上这一页的正文。
+	sort.Sort(sort.Reverse(window))
+	start := min(req.Offset, totalNotes)
+	end := len(window)
+	pageHits := make([]NoteQueryHit, 0, max(0, end-start))
+	if req.allIDs {
+		pageHits = hits
 		end = totalNotes
+	} else if start < end {
+		for _, entry := range window[start:end] {
+			pageHits = append(pageHits, entry.hit)
+		}
+		// 只对本页命中项沿父链回溯，不让十万篇库中的无关项进入 Go 堆。
+		ids := make([]string, len(pageHits))
+		byID := map[string]int{}
+		for i, h := range pageHits {
+			if body := window[start+i].body; body != "" {
+				matches, _ := locateNoteMatches(body, needles, 32)
+				pageHits[i].Matches = matches
+				if len(matches) > 0 {
+					pageHits[i].Snippet = matches[0].Snippet
+				} else {
+					pageHits[i].Snippet = NoteExcerpt(body)
+				}
+			}
+			ids[i] = h.ID
+			byID[h.ID] = i
+		}
+		data, _ := json.Marshal(ids)
+		paths, err := s.db.QueryContext(ctx, `WITH RECURSIVE path(root,id,depth) AS (
+   SELECT id,parent_id,1 FROM notes_pages WHERE id IN (SELECT value FROM json_each(?))
+   UNION ALL SELECT path.root,n.parent_id,path.depth+1 FROM notes_pages n JOIN path ON path.id=n.id WHERE path.depth<64)
+   SELECT path.root,COALESCE(NULLIF(trim(n.title),''),'无标题') FROM path JOIN notes_pages n ON n.id=path.id ORDER BY depth DESC`, string(data))
+		if err != nil {
+			return NoteQueryRes{}, err
+		}
+		defer paths.Close()
+		for paths.Next() {
+			var id, title string
+			if err := paths.Scan(&id, &title); err != nil {
+				return NoteQueryRes{}, err
+			}
+			i := byID[id]
+			pageHits[i].Path = append(pageHits[i].Path, title)
+		}
+		if err := paths.Err(); err != nil {
+			return NoteQueryRes{}, err
+		}
 	}
-	pageHits := hits[start:end]
 	if pageHits == nil {
 		pageHits = []NoteQueryHit{}
 	}
@@ -596,11 +651,12 @@ func (s *Store) QueryNotes(ctx context.Context, req NoteQueryReq) (NoteQueryRes,
 		TotalMatches: totalMatches,
 		HasMore:      hasMore,
 		NextOffset:   nextOffset,
-		FTSAvailable: s.ProbeFTS5(),
+		FTSAvailable: indexed,
 		ParseErrors:  pq.Errors,
 	}, nil
 }
 
+// matchesHasKinds 根据可见正文 body、锁状态 locked 和条件 kinds 判定是否全部满足。返回布尔值，无错误。
 func matchesHasKinds(body string, locked bool, kinds []string) bool {
 	for _, k := range kinds {
 		switch k {
@@ -633,44 +689,65 @@ func matchesHasKinds(body string, locked bool, kinds []string) bool {
 	return true
 }
 
-func locateNoteMatches(body string, needles []string, maxMatches int) []NoteMatchLocation {
+// locateNoteMatches 按正文顺序返回临时段落位置及总命中数。body 是原始 Markdown，
+// needles 为查询词，maxMatches 限制预览体积，不截断统计。无匹配时返回空切片和零，无错误。
+// 与持久锚点共用代码围栏分段规则。偏移按 Unicode 字符计算，避免中文按字节切断。
+func locateNoteMatches(body string, needles []string, maxMatches int) ([]NoteMatchLocation, int) {
 	if body == "" || len(needles) == 0 {
-		return nil
+		return nil, 0
 	}
-	paras := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n\n")
 	var out []NoteMatchLocation
-	for idx, p := range paras {
-		plain := plainMarkdown(p)
-		if plain == "" {
+	count := 0
+	// 复用段落锚点解析的空行边界。围栏内部空行不是段落，锚点注释不计入可见段落。
+	startByte, idx := 0, 0
+	spans := ParseAnchors(body)
+	boundaries := append(anchorLines(body), anchorLine{start: len(body), after: len(body)})
+	for _, line := range boundaries {
+		blockStart := startByte
+		block := strings.TrimRight(body[startByte:line.start], "\r\n")
+		startByte = line.after
+		if block == "" {
 			continue
 		}
-		pLower := strings.ToLower(plain)
+		anchor := ""
+		for _, span := range spans {
+			if blockStart >= span.start && blockStart < span.end {
+				anchor = span.AnchorID
+				break
+			}
+		}
+		plain := strings.ToLower(block)
 		for _, needle := range needles {
-			nl := strings.ToLower(strings.TrimSpace(needle))
+			nl := strings.ToLower(needle)
 			if nl == "" {
 				continue
 			}
-			pos := strings.Index(pLower, nl)
-			if pos < 0 {
-				continue
+			count += strings.Count(plain, nl)
+			for at := 0; len(out) < maxMatches; {
+				pos := strings.Index(plain[at:], nl)
+				if pos < 0 {
+					break
+				}
+				pos += at
+				start := utf8.RuneCountInString(plain[:pos])
+				length := utf8.RuneCountInString(nl)
+				text := []rune(block)
+				snippet := string(text[max(0, start-42):min(len(text), start+length+64)])
+				out = append(out, NoteMatchLocation{ParagraphIndex: idx, Snippet: snippet, Offset: start, Length: length, Needle: needle, AnchorID: anchor})
+				at = pos + len(nl)
 			}
-			out = append(out, NoteMatchLocation{
-				ParagraphIndex: idx,
-				Snippet:        NoteSearchSnippet(plain, needle),
-				Offset:         pos,
-				Length:         len(needle),
-			})
-			break
 		}
-		if len(out) >= maxMatches {
-			break
-		}
+		idx++
 	}
-	return out
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].ParagraphIndex < out[j].ParagraphIndex || out[i].ParagraphIndex == out[j].ParagraphIndex && out[i].Offset < out[j].Offset
+	})
+	return out, count
 }
 
 // ---------------------------------------------------------------- HTTP handlers (Phase 2)
 
+// handleTreePage 从请求 r 读取分页参数，向 w 写入元数据或数据库错误，无返回值。
 func (m *Module) handleTreePage(w http.ResponseWriter, r *http.Request) {
 	parentID := r.URL.Query().Get("parent_id")
 	if parentID == "" && r.URL.Query().Get("all") == "1" {
@@ -678,7 +755,12 @@ func (m *Module) handleTreePage(w http.ResponseWriter, r *http.Request) {
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	page, err := m.st.ListNotesPaged(parentID, offset, limit)
+	q := r.URL.Query()
+	if q.Get("facets") == "1" {
+		m.handleNoteFacets(w, r)
+		return
+	}
+	page, err := m.st.listNotePage(r.Context(), parentID, offset, limit, q.Get("sort"), q.Get("tag"), q.Get("ids"))
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -686,6 +768,7 @@ func (m *Module) handleTreePage(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
+// handleQueryNotes 解析请求 r 并向 w 写入统一结果或请求、存储错误，无返回值。
 func (m *Module) handleQueryNotes(w http.ResponseWriter, r *http.Request) {
 	var req NoteQueryReq
 	if r.Method == http.MethodPost {
@@ -711,4 +794,34 @@ func (m *Module) handleQueryNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// handleNoteFacets 获取全库可见标签的计数，供分页侧栏异步加载。r 控制取消，w 输出 JSON 或数据库失败，无返回值。
+// 聚合独立于首屏目录，避免标签统计阻塞首屏。锁定或已删除节点的子树不能通过计数泄露标签。
+func (m *Module) handleNoteFacets(w http.ResponseWriter, r *http.Request) {
+	rows, err := m.st.db.QueryContext(r.Context(), `WITH RECURSIVE hidden(id) AS (
+ SELECT id FROM notes_pages WHERE lock_iter>0 OR deleted_at IS NOT NULL
+ UNION SELECT n.id FROM notes_pages n JOIN hidden p ON n.parent_id=p.id)
+ SELECT t.value,COUNT(*) FROM notes_pages n,json_each(CASE WHEN json_valid(n.tags_json) THEN n.tags_json ELSE '[]' END) t
+ WHERE n.id NOT IN (SELECT id FROM hidden) GROUP BY t.value COLLATE NOCASE ORDER BY COUNT(*) DESC,t.value`)
+	if err != nil {
+		httpx.WriteErr(w, 500, err)
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var tag string
+		var n int
+		if err := rows.Scan(&tag, &n); err != nil {
+			httpx.WriteErr(w, 500, err)
+			return
+		}
+		out = append(out, map[string]any{"tag": tag, "count": n})
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteErr(w, 500, err)
+		return
+	}
+	httpx.WriteJSON(w, 200, out)
 }

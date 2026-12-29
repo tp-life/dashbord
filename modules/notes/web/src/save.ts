@@ -178,17 +178,18 @@ export async function saveNote(id: string, patch: NotePatch, base: SaveBase | un
   }
 }
 
-/** For pages being left, where nobody can be asked: merges non-overlapping edits or appended text, otherwise keeps the replaced version in the history. */
+/** 离页时以 id（string）和 patch（NotePatch）对照 base（可选基线）及 sent（在途文本）提交。
+ * 返回确认的 Note。发现重叠或再次发生冲突时抛错，交由本机草稿保留，不自动覆盖对方的内容。 */
 export async function saveNoteAndLeave(id: string, patch: NotePatch, base: SaveBase | undefined, sent: (string | undefined)[]): Promise<Note> {
   const r = await saveNote(id, patch, base, sent)
   if (r.kind === 'saved') return r.note
   if (r.kind === 'append' && patch.content !== undefined) {
     const merged = { ...patch, content: appendTail(patch.content, r.tail) }
-    return notesApi.update(id, { ...merged, base_updated_at: r.server.updated_at, on_conflict: 'snapshot' })
+    return notesApi.update(id, { ...merged, base_updated_at: r.server.updated_at })
   }
   if (r.kind === 'merged') {
     const merged = { ...patch, content: r.content }
-    return notesApi.update(id, { ...merged, base_updated_at: r.server.updated_at, on_conflict: 'snapshot' })
+    return notesApi.update(id, { ...merged, base_updated_at: r.server.updated_at })
   }
-  return notesApi.update(id, { ...patch, base_updated_at: base?.updated_at, on_conflict: 'snapshot' })
+  throw new Error('检测到其他版本，请重新打开笔记处理冲突')
 }

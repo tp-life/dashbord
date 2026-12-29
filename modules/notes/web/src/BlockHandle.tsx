@@ -33,7 +33,7 @@ interface HoveredBlock {
  * - Dragging the grip handle reorders top-level blocks with a drop indicator line.
  * - Clicking the grip handle opens a quick block-transform & action menu.
  */
-export function BlockHandle({ editor, containerRef }: { editor: Editor; containerRef: React.RefObject<HTMLDivElement | null> }) {
+export function BlockHandle({ editor, containerRef, onCapture, onSchedule }: { editor: Editor; containerRef: React.RefObject<HTMLDivElement | null>; onCapture?:(text:string)=>void; onSchedule?:()=>void }) {
   const [hovered, setHovered] = useState<HoveredBlock | null>(null)
   const [menu, setMenu] = useState<{ rect: DOMRect; block: HoveredBlock } | null>(null)
   const [dropLineTop, setDropLineTop] = useState<number | null>(null)
@@ -247,6 +247,16 @@ export function BlockHandle({ editor, containerRef }: { editor: Editor; containe
           </div>
           <div className="my-1.5 border-t border-hairline-soft" />
           <div className="flex flex-col">
+            {onCapture && <button type="button" className="ui-btn ui-btn-sm ui-btn-ghost" onClick={()=>runOnBlock(()=>{
+              const node=editor.state.doc.child(menu.block.index)
+              onCapture(node.textBetween(0,node.content.size,'\n'))
+            })}>加入收件箱并整理</button>}
+            {onSchedule && <button type="button" className="ui-btn ui-btn-sm ui-btn-ghost" onClick={()=>runOnBlock(()=>{
+              const start=menu.block.pos+1
+              const end=menu.block.pos+menu.block.nodeSize-1
+              editor.chain().focus().setTextSelection({from:start,to:end}).run()
+              onSchedule()
+            })}>转为日程</button>}
             <button
               type="button"
               className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px] hover:bg-surface-strong"

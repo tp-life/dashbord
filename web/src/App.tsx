@@ -1,3 +1,4 @@
+import { handleNotesAuth } from '@workbench-modules/notes/OfflineNotebook'
 import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { lazyComponent, LazyMount } from '@workbench/ui'
@@ -225,6 +226,7 @@ export const flagshipApp = createWorkbenchHost({
   searches: FALLBACK_SEARCHES,
   moduleLabels: { deploy: '部署', local: '本机' },
   onAuthStatus: (st) => {
+    handleNotesAuth(Boolean(st?.authenticated || st?.auth_required === false))
     if (st?.app_name && st.app_name !== 'Dashbord') document.title = `${st.app_name} — 模块化宿主架构预览`
   },
   setupHint: (

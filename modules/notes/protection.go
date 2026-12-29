@@ -89,6 +89,10 @@ func (s *Store) EffectiveProtectionMap() (map[string]NoteProtection, error) {
 			}
 			cur = anc.parentID
 		}
+		// 同步暂缺祖先、异常深度或循环引用时无法证明上级允许，按排除处理。
+		if cur != "" {
+			p.AncestorAIExclude = true
+		}
 		p.EffectiveLocked = p.SelfLocked || p.AncestorLocked
 		p.EffectiveAIExclude = p.SelfAIExclude || p.AncestorAIExclude
 		out[id] = p
@@ -141,6 +145,10 @@ func (s *Store) NoteProtection(id string) (NoteProtection, error) {
 			p.Trashed = true
 		}
 		cur = nextParent
+	}
+	// 同步暂缺祖先、异常深度或循环引用时无法证明上级允许，按排除处理。
+	if cur != "" {
+		p.AncestorAIExclude = true
 	}
 	p.EffectiveLocked = p.SelfLocked || p.AncestorLocked
 	p.EffectiveAIExclude = p.SelfAIExclude || p.AncestorAIExclude

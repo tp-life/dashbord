@@ -4,7 +4,8 @@ import { CornerDownLeft, ImagePlus, Loader2, Maximize2, Mic, Paperclip, PenLine,
 import { useShell } from './runtime'
 import { Dialog } from './runtime'
 import { FullscreenComposer } from './runtime'
-import { notesApi, uploadAttachment, uploadImage } from './api'
+import { uploadAttachment, uploadImage } from './api'
+import { prepareCapture, sendCapture } from './captureClient'
 import { audioBlockMarkdown, fileBlockMarkdown, isAudioFile, isImageFile, VoiceRecorderBox } from './attachments'
 import { isLikelyNetworkError, loadQuickNoteDraft, reconcileQuickNoteAfterSubmit, saveQuickNoteDraft } from './draftStore'
 
@@ -101,19 +102,26 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
     }
   }
 
+  // 没有收到服务端或本机回执时保留同一份请求，重试不会生成第二篇笔记。
+  const submitting = useRef<{ text: string; input: ReturnType<typeof prepareCapture> } | null>(null)
+  /** 无参数，提交当前草稿快照并返回完成信号。失败由通知显示，保留未确认输入供重试。 */
   const submit = async () => {
     const snapshot = textRef.current
     if (!snapshot.trim() || busy || uploading) return
     setBusy(true)
     try {
       const { title, content } = splitCapture(snapshot)
-      await notesApi.create({ title, content, icon: '📝' })
-      notify(`已记下：${title}`)
+      if (submitting.current?.text !== snapshot) {
+        submitting.current = { text: snapshot, input: prepareCapture({ mode: 'quick_note', source: compact ? 'home' : 'quick_note', title, content }) }
+      }
+      const item = await sendCapture(submitting.current.input)
+      submitting.current = null
+      notify(item ? `已记下并加入收件箱：${title}` : '已暂存本机，等待联网后加入收件箱')
       // 仅移除本次已确认提交的快照 A；若用户在请求期间继续输入了 B，完整保留 B。
       const remaining = reconcileQuickNoteAfterSubmit(textRef.current, snapshot)
       setText(remaining)
       if (!remaining.trim()) setFullscreen(false)
-      onCreated?.()
+      if (item) onCreated?.()
     } catch (e: any) {
       if (isLikelyNetworkError(e)) {
         notify('当前离线，输入已暂存本机，联网后可重试保存', true)

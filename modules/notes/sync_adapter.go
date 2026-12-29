@@ -1,3 +1,4 @@
+// 笔记模块的多端同步适配器，负责实体导出、远端合并、冲突处理和快照恢复。
 package notes
 
 import (
@@ -19,7 +20,9 @@ import (
 // URLs sync via notes.content), notes_publish_targets, and notes_revisions (per-device revision history)
 // are explicitly excluded.
 type NotesAdapter struct {
-	st *Store
+	importBaseline string // 仅本次手动恢复使用的短生命周期适配器持有，实时同步不设置。
+	st             *Store
+	assetsDir      string
 	// OnNotePurged is optionally invoked when a remote tombstone permanently deletes a note
 	// (e.g. warnings.DetachNote). Must NOT emit sync changes for other modules to avoid loops.
 	OnNotePurged func(noteID string)
@@ -267,6 +270,8 @@ func splitNotePrefEntityID(entityID string) (string, string) {
 }
 
 type noteCapturePayload struct {
+	// 原请求指纹随收件箱条目和完整备份往返，跨端重放可识别误用的同一捕获 ID。
+	RequestHash  string    `json:"request_hash,omitempty"`
 	NoteID       string    `json:"note_id"`
 	AnchorID     string    `json:"anchor_id,omitempty"`
 	CapturedDate string    `json:"captured_date,omitempty"`
@@ -280,6 +285,7 @@ type noteCapturePayload struct {
 
 func toNoteCapturePayload(c CaptureItem) noteCapturePayload {
 	return noteCapturePayload{
+		RequestHash:  c.RequestHash,
 		NoteID:       c.NoteID,
 		AnchorID:     c.AnchorID,
 		CapturedDate: c.CapturedDate,
@@ -294,6 +300,7 @@ func toNoteCapturePayload(c CaptureItem) noteCapturePayload {
 
 func fromNoteCapturePayload(id string, p noteCapturePayload, updatedAt time.Time) CaptureItem {
 	return CaptureItem{
+		RequestHash:  p.RequestHash,
 		ID:           id,
 		NoteID:       p.NoteID,
 		AnchorID:     p.AnchorID,
@@ -559,13 +566,27 @@ func noteBodyHash(p notePayload) string {
 	return h
 }
 
-func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+// ExportAll 根据 ctx（context.Context，是否已准备归档）与 opts（导出选项）返回记录或读取错误。
+// 正常同步绝不隐式携带关闭的修订和原件，归档专用记录仅在宿主显式要求的请求中返回。
+func (a *NotesAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+	if recs, ok := ctx.Value(archiveKey{a}).([]syncer.ChangeRecord); ok {
+		return recs, nil
+	}
+	return a.exportLive(opts)
+}
+
+// exportLive 使用 opts（导出选项）读取普通同步记录，返回记录和查询错误，不写入 Outbox。
+func (a *NotesAdapter) exportLive(opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	rows, err := a.st.ListAllNotesForSync()
 	if err != nil {
 		return nil, err
 	}
 	states := map[string]wbstore.SyncState{}
-	if list, err := a.st.ListSyncStates(SyncModNotes); err == nil {
+	list, err := a.st.ListSyncStates(SyncModNotes)
+	if err != nil {
+		return nil, err
+	}
+	{
 		for _, st := range list {
 			if st.EntityType == "note" {
 				states[st.EntityID] = st
@@ -601,7 +622,10 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 		})
 	}
 	ns, err := a.st.GetNotesSettings()
-	if err == nil {
+	if err != nil {
+		return nil, err
+	}
+	{
 		tp := typographyPayload(ns)
 		raw, _ := json.Marshal(tp)
 		h, _ := syncer.CanonicalHash(tp)
@@ -612,7 +636,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			Payload:    raw,
 		})
 	}
-	if digests, err := a.st.ListNoteDigests(0); err == nil {
+	digests, err := a.st.ListNoteDigests(0)
+	if err != nil {
+		return nil, err
+	}
+	{
 		for _, d := range digests {
 			// Guard locked note summaries behind sync_credentials so devices without unlock credentials
 			// never receive plaintext AI extractions of password-locked notes (AGENTS.md §1.2-4).
@@ -630,7 +658,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			})
 		}
 	}
-	if diagrams, err := a.st.ListAllNoteDiagrams(true); err == nil {
+	diagrams, err := a.st.ListAllNoteDiagrams(true)
+	if err != nil {
+		return nil, err
+	}
+	{
 		for _, d := range diagrams {
 			dp := toNoteDiagramPayload(d)
 			raw, err := json.Marshal(dp)
@@ -650,8 +682,12 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 		}
 	}
 	// 历史修订实时同步默认关闭；开启后才纳入常规 ExportAll，关闭时不导出也不发墓碑。
-	if ns, serr := a.st.GetNotesSettings(); serr == nil && ns.SyncRevisions {
-		if revs, rerr := a.st.ListAllNoteRevisionsForSync(); rerr == nil {
+	if ns.SyncRevisions {
+		revs, rerr := a.st.ListAllNoteRevisionsForSync()
+		if rerr != nil {
+			return nil, rerr
+		}
+		{
 			for _, rev := range revs {
 				rp := toNoteRevisionPayload(rev)
 				raw, err := json.Marshal(rp)
@@ -672,7 +708,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 		}
 	}
 	// Phase 3：便携偏好、智能视图与分端阅读进度接入 notes 同步模块。
-	if prefs, perr := a.st.ListAllNotePrefs(); perr == nil {
+	prefs, perr := a.st.ListAllNotePrefs()
+	if perr != nil {
+		return nil, perr
+	}
+	{
 		for _, pf := range prefs {
 			pp := toNotePrefPayload(pf)
 			raw, err := json.Marshal(pp)
@@ -691,7 +731,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			})
 		}
 	}
-	if views, verr := a.st.ListSavedViews(); verr == nil {
+	views, verr := a.st.ListSavedViews()
+	if verr != nil {
+		return nil, verr
+	}
+	{
 		for _, v := range views {
 			vp := toNoteSavedViewPayload(v)
 			raw, err := json.Marshal(vp)
@@ -710,7 +754,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			})
 		}
 	}
-	if readings, rerr := a.st.ListAllReadingForSync(); rerr == nil {
+	readings, rerr := a.st.ListAllReadingForSync()
+	if rerr != nil {
+		return nil, rerr
+	}
+	{
 		for _, r := range readings {
 			rp := toNoteReadingPayload(r)
 			raw, err := json.Marshal(rp)
@@ -730,7 +778,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 		}
 	}
 	// Phase 4：统一收件箱条目与确定性整理动作接入 notes 同步模块。
-	if caps, cerr := a.st.ListAllCapturesForSync(); cerr == nil {
+	caps, cerr := a.st.ListAllCapturesForSync()
+	if cerr != nil {
+		return nil, cerr
+	}
+	{
 		for _, c := range caps {
 			cp := toNoteCapturePayload(c)
 			raw, err := json.Marshal(cp)
@@ -749,7 +801,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			})
 		}
 	}
-	if acts, aerr := a.st.ListAllCaptureActionsForSync(); aerr == nil {
+	acts, aerr := a.st.ListAllCaptureActionsForSync()
+	if aerr != nil {
+		return nil, aerr
+	}
+	{
 		for _, act := range acts {
 			ap := toNoteCaptureActionPayload(act)
 			raw, err := json.Marshal(ap)
@@ -769,7 +825,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 		}
 	}
 	// Phase 5：附件便携元信息（不含本机 offline_pinned / blob_synced 状态）。
-	if atts, aerr := a.st.ListAllAttachmentsForSync(); aerr == nil {
+	atts, aerr := a.st.ListAllAttachmentsForSync()
+	if aerr != nil {
+		return nil, aerr
+	}
+	{
 		for _, att := range atts {
 			ap := toNoteAttachmentPayload(att)
 			raw, err := json.Marshal(ap)
@@ -1893,7 +1953,9 @@ func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 	return nil
 }
 
-func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
+// applySnapshotRows 根据 records（快照实体）与 opts（恢复选项）还原页面和子实体。
+// 返回统计和错误。调用方为本模块数据提供事务，外部能力在提交后单独处理。
+func (a *NotesAdapter) applySnapshotRows(records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
 	type parsedNote struct {
 		id string
@@ -1928,7 +1990,12 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if rec.Deleted {
 			continue
 		}
+		// 页面集合决定稍后哪些本机数据会被删除。跳过一个高版本页面会把它误判为
+		// 快照之后才创建的页面，导致回收批次被拆散，因此需要在任何写入前拒绝恢复。
 		if !isKnownNotesEntityType(rec.EntityType) || unsupportedPayloadVersion(rec.Payload) {
+			if rec.EntityType == "note" {
+				return res, fmt.Errorf("快照中笔记 %s 的版本过高，已中止恢复", rec.EntityID)
+			}
 			res.Skipped++
 			continue
 		}
@@ -1977,12 +2044,12 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			validActiveRecords++
 		case "note":
 			hasNoteRecords = true
-			var p notePayload
-			if err := json.Unmarshal(rec.Payload, &p); err != nil {
-				res.Skipped++
-				continue
+			// 使用指针识别 JSON null，避免把空载荷当作空白笔记覆盖原文。
+			var p *notePayload
+			if err := json.Unmarshal(rec.Payload, &p); err != nil || p == nil || rec.EntityID == "" {
+				return res, fmt.Errorf("快照中笔记 %q 的数据无效，已中止恢复", rec.EntityID)
 			}
-			pn := parsedNote{id: rec.EntityID, p: p}
+			pn := parsedNote{id: rec.EntityID, p: *p}
 			notesList = append(notesList, pn)
 			notesByID[rec.EntityID] = pn
 			keepNotes[rec.EntityID] = true
@@ -2013,7 +2080,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 	}
 
 	for _, tp := range settingsRecs {
-		_ = a.st.SyncSaveNotesTypography(tp.store())
+		if err := a.st.SyncSaveNotesTypography(tp.store()); err != nil {
+			return res, err
+		}
 		res.Restored++
 	}
 
@@ -2048,7 +2117,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 					if a.OnNotePurged != nil {
 						a.OnNotePurged(existing[i].ID)
 					}
-					_ = a.st.SyncDeleteNote(existing[i].ID)
+					if err := a.st.SyncDeleteNote(existing[i].ID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}
@@ -2084,7 +2155,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if existingDigests, err := a.st.ListNoteDigests(0); err == nil {
 			for _, d := range existingDigests {
 				if !keepDigests[d.NoteID] {
-					_ = a.st.SyncDeleteNoteDigest(d.NoteID)
+					if err := a.st.SyncDeleteNoteDigest(d.NoteID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}
@@ -2107,7 +2180,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if existingDiagrams, err := a.st.ListAllNoteDiagrams(true); err == nil {
 			for _, d := range existingDiagrams {
 				if !keepDiagrams[d.ID] {
-					_ = a.st.SyncDeleteNoteDiagram(d.ID)
+					if err := a.st.SyncDeleteNoteDiagram(d.ID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}
@@ -2161,7 +2236,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if existingViews, err := a.st.ListSavedViews(); err == nil {
 			for _, v := range existingViews {
 				if !keepViews[v.ID] {
-					_ = a.st.SyncDeleteSavedView(v.ID)
+					if err := a.st.SyncDeleteSavedView(v.ID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}
@@ -2185,7 +2262,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if existingReadings, err := a.st.ListAllReadingForSync(); err == nil {
 			for _, r := range existingReadings {
 				if !keepReadings[r.EntityID] {
-					_ = a.st.SyncDeleteReading(r.EntityID)
+					if err := a.st.SyncDeleteReading(r.EntityID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}
@@ -2209,7 +2288,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if existingCaps, err := a.st.ListAllCapturesForSync(); err == nil {
 			for _, c := range existingCaps {
 				if !keepCaptures[c.ID] {
-					_ = a.st.SyncDeleteCapture(c.ID)
+					if err := a.st.SyncDeleteCapture(c.ID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}
@@ -2233,7 +2314,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if existingActs, err := a.st.ListAllCaptureActionsForSync(); err == nil {
 			for _, act := range existingActs {
 				if !keepActions[act.ID] {
-					_ = a.st.SyncDeleteCaptureAction(act.ID)
+					if err := a.st.SyncDeleteCaptureAction(act.ID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}
@@ -2257,7 +2340,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if existingAtts, err := a.st.ListAllAttachmentsForSync(); err == nil {
 			for _, att := range existingAtts {
 				if !keepAttachments[att.ID] {
-					_ = a.st.SyncDeleteAttachment(att.ID)
+					if err := a.st.SyncDeleteAttachment(att.ID); err != nil {
+						return res, err
+					}
 				}
 			}
 		}

@@ -1,3 +1,4 @@
+/** 笔记回收站按操作批次展示和恢复，同一次回收可以包含多篇不同目录的笔记。 */
 import { useEffect, useState } from 'react'
 import { FileText, Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
@@ -5,12 +6,14 @@ import { Dialog } from './runtime'
 import { EmptyState, Pill, Tag } from './runtime'
 import { formatLocalDateTime, openNote, trashApi, type TrashBatch } from './api'
 
+/** 用 onClose、onChanged（无参回调）关闭弹窗和通知刷新。返回回收站元素，请求错误通过通知展示。 */
 export function TrashDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
   const { notify, confirm } = useShell()
 
   const [batches, setBatches] = useState<TrashBatch[] | null>(null)
   const [busy, setBusy] = useState<string>('')
 
+  /** 无参加载回收批次，无返回值。加载失败时提示并清空旧列表，避免继续操作过期数据。 */
   const load = () => {
     trashApi
       .list()
@@ -26,6 +29,7 @@ export function TrashDialog({ onClose, onChanged }: { onClose: () => void; onCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /** 恢复 b（TrashBatch，回收批次）并刷新列表，返回 Promise<void>。失败时通知用户且保留原列表。 */
   const restore = async (b: TrashBatch) => {
     setBusy(b.batch_id)
     try {
@@ -40,10 +44,11 @@ export function TrashDialog({ onClose, onChanged }: { onClose: () => void; onCha
     }
   }
 
+  /** 确认后清除 b（TrashBatch，整个回收批次）。无返回值，请求失败保留列表并提示。 */
   const purge = (b: TrashBatch) => {
     confirm({
       title: `彻底删除「${b.title || '无标题'}」？`,
-      description: `彻底删除后将无法在回收站中恢复，并会清除关联的日程链接（本机历史版本仍会保留 7 天）。${b.count > 1 ? `包含 ${b.count} 篇子页面。` : ''}`,
+      description: `彻底删除后将无法在回收站中恢复，并会清除关联的日程链接（本机历史版本仍会保留 7 天）。${b.count > 1 ? `本批次共 ${b.count} 篇，将全部删除。` : ''}`,
       confirmLabel: '彻底删除',
       danger: true,
       onConfirm: async () => {
@@ -62,6 +67,7 @@ export function TrashDialog({ onClose, onChanged }: { onClose: () => void; onCha
     })
   }
 
+  /** 无参请求清空全部回收批次，无返回值。取消确认不发请求，清空失败时保留原列表并通知。 */
   const emptyAll = () => {
     confirm({
       title: '清空回收站？',
@@ -129,9 +135,10 @@ export function TrashDialog({ onClose, onChanged }: { onClose: () => void; onCha
                   >
                     {b.title || '无标题'}
                   </button>
-                  {b.count > 1 && <Tag>含 {b.count - 1} 个子页面</Tag>}
+                  {b.count > 1 && <Tag>整批 {b.count} 篇</Tag>}
                   {b.modified_after_delete && <Pill tone="warn">删除后有修改</Pill>}
                 </div>
+                {b.count > 1 && <div className="mt-1 truncate text-xs text-muted">同批还有 {b.notes.filter((n) => n.id !== b.root_note_id).slice(0, 3).map((n) => n.title || '无标题').join('、')}{b.count > 4 ? ' 等' : ''}</div>}
                 <div className="mt-1 text-[12px] text-muted">
                   删除于 {formatLocalDateTime(b.deleted_at)}
                   {b.device ? ` · ${b.device}` : ''} · 剩余 {b.days_left} 天

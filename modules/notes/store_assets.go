@@ -18,7 +18,7 @@ import (
 // stored in this database.
 
 // NoteAssetNameRe matches the name of a stored attachment anywhere in a text.
-var NoteAssetNameRe = regexp.MustCompile(`[a-f0-9]{24}\.[a-z0-9]{1,10}`)
+var NoteAssetNameRe = regexp.MustCompile(`(?:prot_)?[a-f0-9]{24}\.[a-z0-9]{1,10}`)
 
 func (s *Store) migrateNoteAssets() error {
 	// hash identifies a ciphertext (note or revision); names are the attachments its text mentions.
@@ -128,41 +128,39 @@ func (s *Store) PruneSealedAssets() error {
 	return nil
 }
 
-// UsedNoteAssets returns every attachment name mentioned anywhere in the database: all text and
-// binary columns of all tables (other modules embed note attachments too), compressed values
-// included, plus what is recorded for encrypted notes.
+// UsedNoteAssets 无参收集正文、回收站、修订、画板和已登记密文的附件引用。
+// 返回文件名集合或读取错误。清理只读取笔记自有表，清单本身不是正文引用。固定和待上传文件额外保留。
 func (s *Store) UsedNoteAssets() (map[string]bool, error) {
-	rows, err := s.db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'`)
+	used := map[string]bool{}
+	// 收集 b（字节切片）中的受管文件名，写入当前扫描集合，无返回值。
+	add := func(b []byte) {
+		for _, name := range NoteAssetNameRe.FindAllString(string(b), -1) {
+			used[name] = true
+		}
+	}
+	for _, table := range []string{"notes_pages", "notes_revisions", "notes_diagrams", "notes_sealed_assets"} {
+		if err := s.scanTable(table, add); err != nil {
+			return nil, err
+		}
+	}
+	list, err := s.ListAllAttachmentsForSync()
 	if err != nil {
 		return nil, err
 	}
-	var tables []string
-	for rows.Next() {
-		var t string
-		if err := rows.Scan(&t); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		tables = append(tables, t)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	ns, err := s.GetNotesSettings()
+	if err != nil {
 		return nil, err
 	}
-	used := map[string]bool{}
-	add := func(b []byte) {
-		for _, m := range NoteAssetNameRe.FindAll(b, -1) {
-			used[string(m)] = true
-		}
-	}
-	for _, t := range tables {
-		if err := s.scanTable(t, add); err != nil {
-			return nil, err
+	for _, a := range list {
+		if a.OfflinePinned || ns.SyncAttachments && !a.BlobSynced {
+			used[a.Filename] = true
 		}
 	}
 	return used, nil
 }
 
+// scanTable 只扫描调用方指定的笔记自有表 table（string），把文本和解压内容交给 add 回调。
+// 返回查询错误；并发新上传由清理前的时间复查保护，不占用长写事务。
 func (s *Store) scanTable(table string, add func([]byte)) error {
 	rows, err := s.db.Query(`SELECT * FROM "` + strings.ReplaceAll(table, `"`, `""`) + `"`)
 	if err != nil {

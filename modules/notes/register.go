@@ -23,6 +23,12 @@ var _ host.Registrar = (*Module)(nil)
 // injected its own bridge.
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
+	m.blobOpen = h.BlobChannel
+	// 工作台由单一所有者使用。以宿主设备的稳定标识区分同域名下的不同数据目录，
+	// 只返回笔记域派生标识，避免把设备名称、密码或会话材料发送给浏览器。
+	if id, _ := h.DeviceInfo(); id != "" {
+		m.offlineWorkspace = SyncDeterministicUUID5("notes-offline-workspace", id)
+	}
 	if bus := h.Bus(); bus != nil && m.st.publish == nil {
 		m.st.SetPublisher(bus.Publish)
 	}
@@ -45,6 +51,9 @@ func (m *Module) Register(h host.Context) error {
 		m.PublicOnly = func() bool { return !caps.Available(capPrivateNet) }
 	}
 	b := h.Broker()
+	if b != nil {
+		m.workbench = brokerEvidenceSearch{b}
+	}
 	if m.Calendar == nil {
 		m.Calendar = brokerCalendar{b}
 	}

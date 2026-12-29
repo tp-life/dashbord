@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,22 +16,26 @@ import (
 
 // CaptureItem 表示收件箱中的一条待整理或已整理记录（不存第二份原文，仅指向页面或段落锚点）。
 type CaptureItem struct {
-	ID           string          `json:"id"`
-	NoteID       string          `json:"note_id"`
-	AnchorID     string          `json:"anchor_id,omitempty"`
-	CapturedDate string          `json:"captured_date,omitempty"`
-	Source       string          `json:"source"`
-	SourceURL    string          `json:"source_url,omitempty"`
-	SourceTitle  string          `json:"source_title,omitempty"`
-	Status       string          `json:"status"` // pending | done | archived
-	ReopenEpoch  int64           `json:"reopen_epoch"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
+	RequestHash  string    `json:"-"`
+	ID           string    `json:"id"`
+	NoteID       string    `json:"note_id"`
+	AnchorID     string    `json:"anchor_id,omitempty"`
+	CapturedDate string    `json:"captured_date,omitempty"`
+	Source       string    `json:"source"`
+	SourceURL    string    `json:"source_url,omitempty"`
+	SourceTitle  string    `json:"source_title,omitempty"`
+	Status       string    `json:"status"` // pending | done | archived
+	ReopenEpoch  int64     `json:"reopen_epoch"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 	// 以下字段由查询时动态投影，不落库也不入同步载荷。
-	NoteTitle string          `json:"note_title,omitempty"`
-	Snippet   string          `json:"snippet,omitempty"`
-	Locked    bool            `json:"locked,omitempty"`
-	Actions   []CaptureAction `json:"actions,omitempty"`
+	SourceUpdatedAt *time.Time      `json:"source_updated_at,omitempty"`
+	ReferenceStatus string          `json:"reference_status,omitempty"`
+	AIExcluded      bool            `json:"ai_excluded,omitempty"`
+	NoteTitle       string          `json:"note_title,omitempty"`
+	Snippet         string          `json:"snippet,omitempty"`
+	Locked          bool            `json:"locked,omitempty"`
+	Actions         []CaptureAction `json:"actions,omitempty"`
 }
 
 // CaptureAction 记录一次针对收件箱条目的整理动作与产物关联（确定性 ID 支持离线收敛）。
@@ -50,14 +54,16 @@ type CaptureAction struct {
 
 // CaptureReq 描述统一捕获输入（闪记、快速笔记或手动加入收件箱）。
 type CaptureReq struct {
-	CaptureID    string `json:"capture_id,omitempty"`
-	Mode         string `json:"mode,omitempty"` // flash | quick_note | manual
-	CapturedDate string `json:"captured_date,omitempty"`
-	Source       string `json:"source,omitempty"`
-	SourceURL    string `json:"source_url,omitempty"`
-	SourceTitle  string `json:"source_title,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Content      string `json:"content,omitempty"`
+	Selection       string     `json:"selection,omitempty"`
+	SourceUpdatedAt *time.Time `json:"source_updated_at,omitempty"`
+	CaptureID       string     `json:"capture_id,omitempty"`
+	Mode            string     `json:"mode,omitempty"` // flash | quick_note | manual
+	CapturedDate    string     `json:"captured_date,omitempty"`
+	Source          string     `json:"source,omitempty"`
+	SourceURL       string     `json:"source_url,omitempty"`
+	SourceTitle     string     `json:"source_title,omitempty"`
+	Title           string     `json:"title,omitempty"`
+	Content         string     `json:"content,omitempty"`
 	// 手动加入收件箱时指定已有笔记或锚点。
 	NoteID   string `json:"note_id,omitempty"`
 	AnchorID string `json:"anchor_id,omitempty"`
@@ -65,39 +71,47 @@ type CaptureReq struct {
 
 // OrganizeReq 描述对收件箱条目执行整理动作的请求。
 type OrganizeReq struct {
-	ActionKind   string `json:"action_kind"` // extract | move | append | done | archive | reopen
-	TargetNoteID string `json:"target_note_id,omitempty"`
-	TargetTitle  string `json:"target_title,omitempty"`
-	ParentID     string `json:"parent_id,omitempty"`
+	Tags            []string   `json:"tags,omitempty"`
+	SourceUpdatedAt *time.Time `json:"source_updated_at,omitempty"`
+	TargetUpdatedAt *time.Time `json:"target_updated_at,omitempty"`
+	ReopenEpoch     *int64     `json:"reopen_epoch,omitempty"`
+	ActionKind      string     `json:"action_kind"` // extract | move | append | done | archive | reopen
+	TargetNoteID    string     `json:"target_note_id,omitempty"`
+	TargetTitle     string     `json:"target_title,omitempty"`
+	ParentID        string     `json:"parent_id,omitempty"`
 	// Append 时可选：仅追加默认保持 pending，传 Complete=true 则“追加并完成整理”。
 	Complete bool `json:"complete,omitempty"`
 }
 
 // OrganizeRes 返回整理动作结果与可选新建/更新的目标笔记 ID。
 type OrganizeRes struct {
-	Capture      CaptureItem   `json:"capture"`
-	Action       CaptureAction `json:"action"`
-	TargetNoteID string        `json:"target_note_id,omitempty"`
+	Versions     map[string]time.Time `json:"versions,omitempty"`
+	Capture      CaptureItem          `json:"capture"`
+	Action       CaptureAction        `json:"action"`
+	TargetNoteID string               `json:"target_note_id,omitempty"`
 }
 
 // ResolvedReference 描述按锚点或页面解析出的实时引用状态（逐跳核权、防循环）。
 type ResolvedReference struct {
-	Status         string `json:"status"` // ok | locked | deleted | missing | cycle | pending_sync
-	NoteID         string `json:"note_id,omitempty"`
-	NoteTitle      string `json:"note_title,omitempty"`
-	AnchorID       string `json:"anchor_id,omitempty"`
-	ParagraphIndex int    `json:"paragraph_index,omitempty"`
-	Content        string `json:"content,omitempty"`
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+	AIExcluded     bool       `json:"ai_excluded,omitempty"`
+	Status         string     `json:"status"` // ok | locked | deleted | missing | cycle | pending_sync
+	NoteID         string     `json:"note_id,omitempty"`
+	NoteTitle      string     `json:"note_title,omitempty"`
+	AnchorID       string     `json:"anchor_id,omitempty"`
+	ParagraphIndex int        `json:"paragraph_index,omitempty"`
+	Content        string     `json:"content,omitempty"`
 }
 
-// ---------------------------------------------------------------- Store methods for captures & actions
+// 收件箱条目与整理动作的本地仓储。
 
+// GetCapture 接收字符串标识，返回条目或不存在、查询错误。单条读取无需额外锁。
 func (s *Store) GetCapture(id string) (*CaptureItem, error) {
 	var c CaptureItem
 	err := s.db.QueryRow(`
-		SELECT id, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at
+		SELECT id, request_hash, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at
 		FROM notes_captures WHERE id=?`, id).
-		Scan(&c.ID, &c.NoteID, &c.AnchorID, &c.CapturedDate, &c.Source, &c.SourceURL, &c.SourceTitle, &c.Status, &c.ReopenEpoch, &c.CreatedAt, &c.UpdatedAt)
+		Scan(&c.ID, &c.RequestHash, &c.NoteID, &c.AnchorID, &c.CapturedDate, &c.Source, &c.SourceURL, &c.SourceTitle, &c.Status, &c.ReopenEpoch, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) || isMissingTableErr(err) {
 		return nil, ErrNotFound
 	}
@@ -109,9 +123,10 @@ func (s *Store) GetCapture(id string) (*CaptureItem, error) {
 	return &c, nil
 }
 
+// ListAllCapturesForSync 无参数，按稳定顺序返回同步条目或查询错误。只读，不包含预览。
 func (s *Store) ListAllCapturesForSync() ([]CaptureItem, error) {
 	rows, err := s.db.Query(`
-		SELECT id, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at
+		SELECT id, request_hash, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at
 		FROM notes_captures ORDER BY created_at ASC, id ASC`)
 	if isMissingTableErr(err) {
 		return nil, nil
@@ -123,7 +138,7 @@ func (s *Store) ListAllCapturesForSync() ([]CaptureItem, error) {
 	var out []CaptureItem
 	for rows.Next() {
 		var c CaptureItem
-		if err := rows.Scan(&c.ID, &c.NoteID, &c.AnchorID, &c.CapturedDate, &c.Source, &c.SourceURL, &c.SourceTitle, &c.Status, &c.ReopenEpoch, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.RequestHash, &c.NoteID, &c.AnchorID, &c.CapturedDate, &c.Source, &c.SourceURL, &c.SourceTitle, &c.Status, &c.ReopenEpoch, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = c.CreatedAt.UTC()
@@ -133,7 +148,13 @@ func (s *Store) ListAllCapturesForSync() ([]CaptureItem, error) {
 	return out, rows.Err()
 }
 
+// ListCaptures 接收状态、来源字符串与整数上限，返回关联预览列表及查询错误。独立只读，无需写锁。
 func (s *Store) ListCaptures(statusFilter, sourceFilter string, limit int) ([]CaptureItem, error) {
+	return s.listCaptures(statusFilter, sourceFilter, "", limit, 0)
+}
+
+// listCaptures 接收状态、来源和采集日期字符串及整数分页参数，先筛选再翻页，返回可见条目或数据库错误。
+func (s *Store) listCaptures(statusFilter, sourceFilter, date string, limit, offset int) ([]CaptureItem, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -147,10 +168,14 @@ func (s *Store) ListCaptures(statusFilter, sourceFilter string, limit int) ([]Ca
 		where += ` AND source=?`
 		args = append(args, sourceFilter)
 	}
-	args = append(args, limit)
+	if date != "" {
+		where += " AND captured_date=?"
+		args = append(args, date)
+	}
+	args = append(args, limit, offset)
 	rows, err := s.db.Query(`
-		SELECT id, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at
-		FROM notes_captures WHERE `+where+` ORDER BY captured_date DESC, created_at DESC LIMIT ?`, args...)
+		SELECT id, request_hash, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at
+		FROM notes_captures WHERE `+where+` ORDER BY captured_date DESC, created_at DESC, id DESC LIMIT ? OFFSET ?`, args...)
 	if isMissingTableErr(err) {
 		return []CaptureItem{}, nil
 	}
@@ -161,7 +186,7 @@ func (s *Store) ListCaptures(statusFilter, sourceFilter string, limit int) ([]Ca
 	out := []CaptureItem{}
 	for rows.Next() {
 		var c CaptureItem
-		if err := rows.Scan(&c.ID, &c.NoteID, &c.AnchorID, &c.CapturedDate, &c.Source, &c.SourceURL, &c.SourceTitle, &c.Status, &c.ReopenEpoch, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.RequestHash, &c.NoteID, &c.AnchorID, &c.CapturedDate, &c.Source, &c.SourceURL, &c.SourceTitle, &c.Status, &c.ReopenEpoch, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -178,20 +203,16 @@ func (s *Store) ListCaptures(statusFilter, sourceFilter string, limit int) ([]Ca
 	// 先关闭主结果集再查询关联笔记与动作，避免 SQLite 单连接池下嵌套查询死锁。
 	for i := range out {
 		c := &out[i]
-		if n, nerr := s.GetNote(c.NoteID); nerr == nil && n != nil {
-			c.NoteTitle = n.Title
-			c.Locked = n.Locked
-			if !n.Locked {
-				if c.AnchorID != "" {
-					if sp, ok := ExtractAnchoredBlock(n.Content, c.AnchorID); ok {
-						c.Snippet = truncateRunes(plainMarkdown(sp.Text), 160)
-					}
-				}
-				if c.Snippet == "" {
-					c.Snippet = NoteExcerpt(n.Content)
-				}
-			}
+		// 仅解析明确指向的内容，锚点被删时绝不回退到每日笔记内其他闪记。
+		ref := s.ResolveReference(context.Background(), c.AnchorID, c.NoteID, nil)
+		c.ReferenceStatus = ref.Status
+		if ref.Status != "ok" {
+			c.Locked = ref.Status == "locked"
+			c.SourceTitle, c.SourceURL = "", ""
+			continue
 		}
+		c.NoteID, c.NoteTitle, c.SourceUpdatedAt, c.AIExcluded = ref.NoteID, ref.NoteTitle, ref.UpdatedAt, ref.AIExcluded
+		c.Snippet = truncateRunes(plainMarkdown(StripAnchors(ref.Content)), 160)
 		if acts, aerr := s.ListCaptureActions(c.ID); aerr == nil {
 			c.Actions = acts
 		}
@@ -199,6 +220,7 @@ func (s *Store) ListCaptures(statusFilter, sourceFilter string, limit int) ([]Ca
 	return out, nil
 }
 
+// InsertCapture 接收条目值，返回已保存条目或唯一键错误。在调用者事务中记录同步变更。
 func (s *Store) InsertCapture(c CaptureItem) (*CaptureItem, error) {
 	now := time.Now().UTC()
 	if c.ID == "" {
@@ -215,9 +237,9 @@ func (s *Store) InsertCapture(c CaptureItem) (*CaptureItem, error) {
 	}
 	c.UpdatedAt = now
 	_, err := s.db.Exec(`
-		INSERT INTO notes_captures (id, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.NoteID, c.AnchorID, c.CapturedDate, c.Source, c.SourceURL, c.SourceTitle, c.Status, c.ReopenEpoch, c.CreatedAt, c.UpdatedAt,
+		INSERT INTO notes_captures (id, request_hash, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.RequestHash, c.NoteID, c.AnchorID, c.CapturedDate, c.Source, c.SourceURL, c.SourceTitle, c.Status, c.ReopenEpoch, c.CreatedAt, c.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -226,6 +248,7 @@ func (s *Store) InsertCapture(c CaptureItem) (*CaptureItem, error) {
 	return &c, nil
 }
 
+// UpdateCaptureStatus 接收条目标识、状态和整数代次，返回更新条目或写入错误，调用者持有捕获事务。
 func (s *Store) UpdateCaptureStatus(id, status string, reopenEpoch int64) (*CaptureItem, error) {
 	cur, err := s.GetCapture(id)
 	if err != nil {
@@ -253,26 +276,29 @@ func (s *Store) SyncUpsertCapture(c CaptureItem) error {
 			c.Status = cur.Status
 		}
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO notes_captures (id, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.remoteExec(`
+		INSERT INTO notes_captures (id, request_hash, note_id, anchor_id, captured_date, source, source_url, source_title, status, reopen_epoch, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			request_hash=COALESCE(NULLIF(excluded.request_hash, ''), notes_captures.request_hash),
 			note_id=excluded.note_id, anchor_id=excluded.anchor_id, captured_date=excluded.captured_date,
 			source=excluded.source, source_url=excluded.source_url, source_title=excluded.source_title,
 			status=excluded.status, reopen_epoch=excluded.reopen_epoch, updated_at=excluded.updated_at`,
-		c.ID, c.NoteID, c.AnchorID, c.CapturedDate, c.Source, c.SourceURL, c.SourceTitle, c.Status, c.ReopenEpoch, c.CreatedAt.UTC(), c.UpdatedAt.UTC(),
+		c.ID, c.RequestHash, c.NoteID, c.AnchorID, c.CapturedDate, c.Source, c.SourceURL, c.SourceTitle, c.Status, c.ReopenEpoch, c.CreatedAt.UTC(), c.UpdatedAt.UTC(),
 	)
 	return err
 }
 
+// SyncDeleteCapture 按字符串标识应用远端删除，返回写入错误。单条语句原子执行且不回发。
 func (s *Store) SyncDeleteCapture(id string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_captures WHERE id=?`, id)
+	_, err := s.remoteExec(`DELETE FROM notes_captures WHERE id=?`, id)
 	if isMissingTableErr(err) {
 		return nil
 	}
 	return err
 }
 
+// ListCaptureActions 按条目标识字符串读取动作，返回结果与查询错误，无需额外锁。
 func (s *Store) ListCaptureActions(captureID string) ([]CaptureAction, error) {
 	rows, err := s.db.Query(`
 		SELECT id, capture_id, reopen_epoch, action_kind, target_note_id, target_anchor_id, result_summary, undone, created_at, updated_at
@@ -299,6 +325,7 @@ func (s *Store) ListCaptureActions(captureID string) ([]CaptureAction, error) {
 	return out, rows.Err()
 }
 
+// ListAllCaptureActionsForSync 无参数，返回全部动作或查询错误，只读不加写锁。
 func (s *Store) ListAllCaptureActionsForSync() ([]CaptureAction, error) {
 	rows, err := s.db.Query(`
 		SELECT id, capture_id, reopen_epoch, action_kind, target_note_id, target_anchor_id, result_summary, undone, created_at, updated_at
@@ -325,6 +352,7 @@ func (s *Store) ListAllCaptureActionsForSync() ([]CaptureAction, error) {
 	return out, rows.Err()
 }
 
+// GetCaptureActionForSync 按字符串标识查询动作，返回动作或不存在、查询错误。重放时复用外层事务。
 func (s *Store) GetCaptureActionForSync(id string) (*CaptureAction, error) {
 	var a CaptureAction
 	var undone int
@@ -344,6 +372,7 @@ func (s *Store) GetCaptureActionForSync(id string) (*CaptureAction, error) {
 	return &a, nil
 }
 
+// SaveCaptureAction 接收整理动作值，按确定性键保存，返回动作或写入错误，与正文共用外层事务。
 func (s *Store) SaveCaptureAction(a CaptureAction) (*CaptureAction, error) {
 	now := time.Now().UTC()
 	if a.CreatedAt.IsZero() {
@@ -367,7 +396,7 @@ func (s *Store) SaveCaptureAction(a CaptureAction) (*CaptureAction, error) {
 
 // SyncUpsertCaptureAction 严禁调用 RecordSyncChange。
 func (s *Store) SyncUpsertCaptureAction(a CaptureAction) error {
-	_, err := s.db.Exec(`
+	_, err := s.remoteExec(`
 		INSERT INTO notes_actions (id, capture_id, reopen_epoch, action_kind, target_note_id, target_anchor_id, result_summary, undone, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -379,424 +408,23 @@ func (s *Store) SyncUpsertCaptureAction(a CaptureAction) error {
 	return err
 }
 
+// SyncDeleteCaptureAction 按标识字符串移除远端动作，返回写入错误，单语句原子且不回发。
 func (s *Store) SyncDeleteCaptureAction(id string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_actions WHERE id=?`, id)
+	_, err := s.remoteExec(`DELETE FROM notes_actions WHERE id=?`, id)
 	if isMissingTableErr(err) {
 		return nil
 	}
 	return err
 }
 
-// ---------------------------------------------------------------- Use cases: Capture / Organize / ResolveReference
+// 收件箱 HTTP 入口。
 
-// Capture 创建可重放的闪记、快速笔记或手动收件箱条目：
-// - 相同 capture_id 重复发送幂等返回原条目；
-// - 闪记模式按 captured_date 写入当日每日笔记并附加受控段落锚点，同日多条闪记可独立整理。
-func (m *Module) Capture(req CaptureReq) (*CaptureItem, error) {
-	capID := strings.TrimSpace(req.CaptureID)
-	if capID == "" {
-		capID = uuid.NewString()
-	}
-	if existing, err := m.st.GetCapture(capID); err == nil && existing != nil {
-		return existing, nil
-	}
-
-	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode == "" {
-		mode = "flash"
-	}
-	dateStr := strings.TrimSpace(req.CapturedDate)
-	if dateStr == "" {
-		dateStr = time.Now().Format("2006-01-02")
-	}
-	source := strings.TrimSpace(req.Source)
-	if source == "" {
-		source = mode
-	}
-
-	switch mode {
-	case "manual":
-		noteID := strings.TrimSpace(req.NoteID)
-		if noteID == "" {
-			return nil, errors.New("手动加入收件箱必须提供 note_id")
-		}
-		if _, err := m.st.GetNote(noteID); err != nil {
-			return nil, err
-		}
-		return m.st.InsertCapture(CaptureItem{
-			ID:           capID,
-			NoteID:       noteID,
-			AnchorID:     strings.TrimSpace(req.AnchorID),
-			CapturedDate: dateStr,
-			Source:       "manual",
-			SourceURL:    strings.TrimSpace(req.SourceURL),
-			SourceTitle:  strings.TrimSpace(req.SourceTitle),
-			Status:       "pending",
-		})
-	case "quick_note":
-		title := strings.TrimSpace(req.Title)
-		if title == "" {
-			title = "快速笔记"
-		}
-		created, err := m.st.CreateNote(Note{
-			Title:   title,
-			Icon:    "📝",
-			Content: req.Content,
-		})
-		if err != nil {
-			return nil, err
-		}
-		item, err := m.st.InsertCapture(CaptureItem{
-			ID:           capID,
-			NoteID:       created.ID,
-			CapturedDate: dateStr,
-			Source:       source,
-			SourceURL:    strings.TrimSpace(req.SourceURL),
-			SourceTitle:  title,
-			Status:       "pending",
-		})
-		if err != nil {
-			return nil, err
-		}
-		m.changed(created.ID)
-		return item, nil
-	default: // flash -> 追加到采集当天的每日笔记，附带受控段落锚点
-		body := strings.TrimSpace(req.Content)
-		if body == "" {
-			return nil, errors.New("闪记内容不能为空")
-		}
-		anchorID := SyncDeterministicUUID5("note-capture-anchor", capID)
-		anchorID = "anc_" + strings.ReplaceAll(anchorID, "-", "")[:16]
-		marked := FormatAnchorMarker(anchorID) + "\n" + body
-		f := FlashNote{
-			Date:     dateStr,
-			Title:    strings.TrimSpace(req.SourceTitle),
-			URL:      strings.TrimSpace(req.SourceURL),
-			Markdown: marked,
-		}
-		dailyNote, err := m.AppendFlashNote(nil, &f)
-		if err != nil {
-			return nil, err
-		}
-		item, err := m.st.InsertCapture(CaptureItem{
-			ID:           capID,
-			NoteID:       dailyNote.ID,
-			AnchorID:     anchorID,
-			CapturedDate: dateStr,
-			Source:       source,
-			SourceURL:    strings.TrimSpace(req.SourceURL),
-			SourceTitle:  strings.TrimSpace(req.SourceTitle),
-			Status:       "pending",
-		})
-		if err != nil {
-			return nil, err
-		}
-		m.changed(dailyNote.ID)
-		return item, nil
-	}
-}
-
-// OrganizeCapture 对收件箱条目执行提取、移动、追加、完成、归档或重新入箱操作。
-func (m *Module) OrganizeCapture(captureID string, req OrganizeReq) (*OrganizeRes, error) {
-	capItem, err := m.st.GetCapture(captureID)
-	if err != nil {
-		return nil, err
-	}
-	kind := strings.ToLower(strings.TrimSpace(req.ActionKind))
-	if kind == "" {
-		return nil, errors.New("缺少 action_kind")
-	}
-
-	// reopen：撤销整理并推进 reopen_epoch，保留既有产物与来源。
-	if kind == "reopen" {
-		nextEpoch := capItem.ReopenEpoch + 1
-		updated, err := m.st.UpdateCaptureStatus(capItem.ID, "pending", nextEpoch)
-		if err != nil {
-			return nil, err
-		}
-		actID := CaptureActionEntityID(capItem.ID, nextEpoch, "reopen", "")
-		act, err := m.st.SaveCaptureAction(CaptureAction{
-			ID:            actID,
-			CaptureID:     capItem.ID,
-			ReopenEpoch:   nextEpoch,
-			ActionKind:    "reopen",
-			ResultSummary: "重新放入收件箱",
-		})
-		if err != nil {
-			return nil, err
-		}
-		m.changed(capItem.NoteID)
-		return &OrganizeRes{Capture: *updated, Action: *act}, nil
-	}
-
-	if kind == "done" || kind == "archive" {
-		status := "done"
-		summary := "标记为已整理"
-		if kind == "archive" {
-			status = "archived"
-			summary = "已归档"
-		}
-		updated, err := m.st.UpdateCaptureStatus(capItem.ID, status, capItem.ReopenEpoch)
-		if err != nil {
-			return nil, err
-		}
-		actID := CaptureActionEntityID(capItem.ID, capItem.ReopenEpoch, kind, "")
-		act, err := m.st.SaveCaptureAction(CaptureAction{
-			ID:            actID,
-			CaptureID:     capItem.ID,
-			ReopenEpoch:   capItem.ReopenEpoch,
-			ActionKind:    kind,
-			ResultSummary: summary,
-		})
-		if err != nil {
-			return nil, err
-		}
-		m.changed(capItem.NoteID)
-		return &OrganizeRes{Capture: *updated, Action: *act}, nil
-	}
-
-	// 以下动作（extract / move / append）需要读取来源笔记正文并校验保护边界。
-	srcNote, err := m.st.GetNote(capItem.NoteID)
-	if err != nil {
-		return nil, err
-	}
-	srcProt, _ := m.st.NoteProtection(srcNote.ID)
-	if srcProt.EffectiveLocked {
-		return nil, errors.New("受保护（已加锁）来源禁止直接向未加密目标提取或移动")
-	}
-
-	excerptText := srcNote.Content
-	if capItem.AnchorID != "" {
-		sp, ok := ExtractAnchoredBlock(srcNote.Content, capItem.AnchorID)
-		if !ok {
-			return nil, errors.New("未找到对应的闪记段落锚点，可能已被手动删除")
-		}
-		excerptText = sp.Text
-	}
-	cleanText := StripAnchors(excerptText)
-
-	switch kind {
-	case "extract":
-		// 默认提取保留原文；目标页面 ID 确定性派生，确保双端同目标提取收敛为同一篇。
-		targetTitle := strings.TrimSpace(req.TargetTitle)
-		if targetTitle == "" {
-			targetTitle = capItem.SourceTitle
-		}
-		if targetTitle == "" {
-			targetTitle = "整理自收件箱"
-		}
-		intent := strings.TrimSpace(req.ParentID) + "|" + targetTitle
-		targetID := DeterministicExtractNoteID(capItem.ID, capItem.ReopenEpoch, intent)
-		newAnchor := NewAnchorID()
-		sourceRef := fmt.Sprintf("> 出处：[[%s]]", srcNote.ID)
-		targetBody := fmt.Sprintf("%s\n\n%s\n%s\n", sourceRef, FormatAnchorMarker(newAnchor), cleanText)
-
-		if _, gerr := m.st.GetNote(targetID); gerr != nil {
-			// 使用确定性 ID 建篇（继承来源 AI 排除策略）。
-			created, cerr := m.st.CreateNoteWithID(Note{
-				ID:        targetID,
-				ParentID:  strings.TrimSpace(req.ParentID),
-				Title:     targetTitle,
-				Content:   targetBody,
-				AIExclude: srcProt.EffectiveAIExclude,
-			})
-			if cerr != nil {
-				return nil, cerr
-			}
-			targetID = created.ID
-		}
-		updated, err := m.st.UpdateCaptureStatus(capItem.ID, "done", capItem.ReopenEpoch)
-		if err != nil {
-			return nil, err
-		}
-		actID := CaptureActionEntityID(capItem.ID, capItem.ReopenEpoch, "extract", targetID)
-		act, err := m.st.SaveCaptureAction(CaptureAction{
-			ID:             actID,
-			CaptureID:      capItem.ID,
-			ReopenEpoch:    capItem.ReopenEpoch,
-			ActionKind:     "extract",
-			TargetNoteID:   targetID,
-			TargetAnchorID: newAnchor,
-			ResultSummary:  "已提取为新笔记：" + targetTitle,
-		})
-		if err != nil {
-			return nil, err
-		}
-		m.changed(targetID)
-		return &OrganizeRes{Capture: *updated, Action: *act, TargetNoteID: targetID}, nil
-
-	case "move":
-		// 显式移动：新篇保留原段落锚点（跨篇移动保留身份），原位替换为指向新篇的链接。
-		targetTitle := strings.TrimSpace(req.TargetTitle)
-		if targetTitle == "" {
-			targetTitle = "移动自收件箱"
-		}
-		keepAnchor := capItem.AnchorID
-		if keepAnchor == "" {
-			keepAnchor = NewAnchorID()
-		}
-		targetBody := fmt.Sprintf("%s\n%s\n", FormatAnchorMarker(keepAnchor), cleanText)
-		created, cerr := m.st.CreateNote(Note{
-			ParentID:  strings.TrimSpace(req.ParentID),
-			Title:     targetTitle,
-			Content:   targetBody,
-			AIExclude: srcProt.EffectiveAIExclude,
-		})
-		if cerr != nil {
-			return nil, cerr
-		}
-		if capItem.AnchorID != "" {
-			if replaced, ok := ReplaceAnchoredBlock(srcNote.Content, capItem.AnchorID, fmt.Sprintf("> 已移动至 [[%s|%s]]", created.ID, targetTitle)); ok {
-				_, _, _ = m.st.SaveNoteRevision(srcNote.ID, srcNote.Title, srcNote.Icon, srcNote.Content, nil, "external", "移动段落前快照")
-				_, _ = m.st.UpdateNote(srcNote.ID, NotePatch{Content: &replaced})
-			}
-		}
-		updated, err := m.st.UpdateCaptureStatus(capItem.ID, "done", capItem.ReopenEpoch)
-		if err != nil {
-			return nil, err
-		}
-		actID := CaptureActionEntityID(capItem.ID, capItem.ReopenEpoch, "move", created.ID)
-		act, err := m.st.SaveCaptureAction(CaptureAction{
-			ID:             actID,
-			CaptureID:      capItem.ID,
-			ReopenEpoch:    capItem.ReopenEpoch,
-			ActionKind:     "move",
-			TargetNoteID:   created.ID,
-			TargetAnchorID: keepAnchor,
-			ResultSummary:  "已移动至新笔记：" + targetTitle,
-		})
-		if err != nil {
-			return nil, err
-		}
-		m.changed(srcNote.ID)
-		m.changed(created.ID)
-		return &OrganizeRes{Capture: *updated, Action: *act, TargetNoteID: created.ID}, nil
-
-	case "append":
-		targetID := strings.TrimSpace(req.TargetNoteID)
-		if targetID == "" {
-			return nil, errors.New("追加操作必须指定 target_note_id")
-		}
-		targetProt, perr := m.st.NoteProtection(targetID)
-		if perr != nil {
-			return nil, errors.New("目标笔记不存在")
-		}
-		if targetProt.EffectiveLocked {
-			return nil, errors.New("目标笔记已加锁，无法直接追加")
-		}
-		if srcProt.EffectiveAIExclude && !targetProt.EffectiveAIExclude {
-			return nil, errors.New("来源已开启 AI 排除，不能直接追加到未排除的普通笔记")
-		}
-		appendBlock := fmt.Sprintf("> 出处：[[%s]]\n\n%s", srcNote.ID, cleanText)
-		if _, err := m.Append(nil, targetID, appendBlock); err != nil {
-			return nil, err
-		}
-		nextStatus := capItem.Status
-		if req.Complete {
-			nextStatus = "done"
-		}
-		updated, err := m.st.UpdateCaptureStatus(capItem.ID, nextStatus, capItem.ReopenEpoch)
-		if err != nil {
-			return nil, err
-		}
-		actID := CaptureActionEntityID(capItem.ID, capItem.ReopenEpoch, "append", targetID)
-		act, err := m.st.SaveCaptureAction(CaptureAction{
-			ID:            actID,
-			CaptureID:     capItem.ID,
-			ReopenEpoch:   capItem.ReopenEpoch,
-			ActionKind:    "append",
-			TargetNoteID:  targetID,
-			ResultSummary: "已追加到目标笔记",
-		})
-		if err != nil {
-			return nil, err
-		}
-		m.changed(targetID)
-		return &OrganizeRes{Capture: *updated, Action: *act, TargetNoteID: targetID}, nil
-
-	default:
-		return nil, errors.New("不支持的整理动作：" + kind)
-	}
-}
-
-// ResolveReference 按稳定锚点（或页面 ID）解析实时引用：
-// - 跨篇移动后自动按锚点全库定位最新页面；
-// - 遵循来源锁定、回收站、删除、循环检测规则，绝不泄露加密或隐藏内容。
-func (s *Store) ResolveReference(_ context.Context, anchorID, hintNoteID string, visited []string) ResolvedReference {
-	anchorID = strings.TrimSpace(anchorID)
-	hintNoteID = strings.TrimSpace(hintNoteID)
-	for _, v := range visited {
-		if (anchorID != "" && v == anchorID) || (hintNoteID != "" && v == hintNoteID) {
-			return ResolvedReference{Status: "cycle", NoteID: hintNoteID, AnchorID: anchorID}
-		}
-	}
-	if len(visited) >= 6 {
-		return ResolvedReference{Status: "cycle", NoteID: hintNoteID, AnchorID: anchorID}
-	}
-
-	// 1. 优先检查提示页面
-	if hintNoteID != "" {
-		if n, err := s.GetNote(hintNoteID); err == nil && n != nil {
-			if n.DeletedAt != nil {
-				return ResolvedReference{Status: "deleted", NoteID: n.ID, AnchorID: anchorID}
-			}
-			if prot, _ := s.NoteProtection(n.ID); prot.EffectiveLocked {
-				return ResolvedReference{Status: "locked", NoteID: n.ID, AnchorID: anchorID}
-			}
-			if anchorID == "" {
-				return ResolvedReference{Status: "ok", NoteID: n.ID, NoteTitle: n.Title, Content: n.Content}
-			}
-			if sp, ok := ExtractAnchoredBlock(n.Content, anchorID); ok {
-				return ResolvedReference{
-					Status:         "ok",
-					NoteID:         n.ID,
-					NoteTitle:      n.Title,
-					AnchorID:       anchorID,
-					ParagraphIndex: sp.ParagraphIndex,
-					Content:        sp.Text,
-				}
-			}
-		}
-	}
-
-	// 2. 若提示页面不含该锚点（例如跨篇移动后），全库按锚点标记重新定位。
-	if anchorID != "" {
-		marker := FormatAnchorMarker(anchorID)
-		matches, err := s.ScanNoteContent(marker, true)
-		if err == nil {
-			for _, m := range matches {
-				n, gerr := s.GetNote(m.ID)
-				if gerr != nil {
-					continue
-				}
-				if n.DeletedAt != nil {
-					return ResolvedReference{Status: "deleted", NoteID: n.ID, AnchorID: anchorID}
-				}
-				if prot, _ := s.NoteProtection(n.ID); prot.EffectiveLocked {
-					return ResolvedReference{Status: "locked", NoteID: n.ID, AnchorID: anchorID}
-				}
-				if sp, ok := ExtractAnchoredBlock(n.Content, anchorID); ok {
-					return ResolvedReference{
-						Status:         "ok",
-						NoteID:         n.ID,
-						NoteTitle:      n.Title,
-						AnchorID:       anchorID,
-						ParagraphIndex: sp.ParagraphIndex,
-						Content:        sp.Text,
-					}
-				}
-			}
-		}
-	}
-	return ResolvedReference{Status: "missing", NoteID: hintNoteID, AnchorID: anchorID}
-}
-
-// ---------------------------------------------------------------- HTTP handlers (Phase 4)
-
+// handleListCaptures 接收响应写入器和查询请求，输出分页 JSON，读取失败返回服务器错误。
 func (m *Module) handleListCaptures(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	source := r.URL.Query().Get("source")
-	list, err := m.st.ListCaptures(status, source, 100)
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	list, err := m.st.listCaptures(status, source, r.URL.Query().Get("date"), 100, max(0, offset))
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -804,13 +432,17 @@ func (m *Module) handleListCaptures(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": list})
 }
 
+// handleCreateCapture 接收响应写入器与捕获请求，返回条目 JSON，参数或事务失败返回错误响应。
 func (m *Module) handleCreateCapture(w http.ResponseWriter, r *http.Request) {
 	var req CaptureReq
 	if err := decode(w, r, &req); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	item, err := m.Capture(req)
+	if req.CaptureID == "" {
+		req.CaptureID = r.Header.Get("Idempotency-Key")
+	}
+	item, err := m.capture(r, req, "")
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -818,6 +450,7 @@ func (m *Module) handleCreateCapture(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
+// handleOrganizeCapture 接收响应写入器及整理请求，输出动作 JSON，条目失效或校验失败返回错误响应。
 func (m *Module) handleOrganizeCapture(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req OrganizeReq
@@ -837,6 +470,7 @@ func (m *Module) handleOrganizeCapture(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
+// handleResolveReference 接收响应写入器及定位请求，输出一跳解析结果，失效或受限仅返回状态。
 func (m *Module) handleResolveReference(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var visited []string

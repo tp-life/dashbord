@@ -1,7 +1,9 @@
 package notes
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -21,13 +23,15 @@ type Note struct {
 	Pinned    bool   `json:"pinned"`
 	SortOrder int    `json:"sort_order"`
 	AIExclude bool   `json:"ai_exclude"`
-	// Tags stay in plain text (like the title) when the note is locked.
+	// 标签保持公开，标题和图标可以随正文保护。
 	Tags []string `json:"tags"`
 	// Locked notes keep their content sealed with a key derived from the note's own password
 	// (see NoteLock); Content is then empty unless the caller unlocked it.
 	Locked bool `json:"locked"`
 	// Unlocked is set in responses whose Content of a locked note was decrypted for the caller.
 	Unlocked bool `json:"unlocked,omitempty"`
+	// 仅用于授权响应。持久化开关由密文版本决定，不能信任请求体声明。
+	HideMetadata bool `json:"hide_metadata,omitempty"`
 	// Excerpt is a plain-text preview of Content, filled by ListNotes (which omits Content).
 	Excerpt       string     `json:"excerpt,omitempty"`
 	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
@@ -288,6 +292,12 @@ func (s *Store) SetNoteLock(id string, l NoteLock) error {
 // SetNoteLocks atomically seals one or more notes (e.g. a parent note and its descendants) in a
 // single transaction, erasing plaintext content and checkpointing WAL afterwards.
 func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
+	return s.setNoteLocksWithAssets(locks, nil)
+}
+
+// setNoteLocksWithAssets 在单一事务中保存 locks（map[string]NoteLock，按页面标识索引的目标状态）及 plan（*attachmentMigration，可选的附件和历史变换）。
+// 返回校验或存储错误；任一页面、文件元信息或修订写入失败时整批回滚，并发变动由迁移版本核验拒绝。
+func (s *Store) setNoteLocksWithAssets(locks map[string]NoteLock, plan *attachmentMigration) error {
 	if len(locks) == 0 {
 		return nil
 	}
@@ -302,6 +312,9 @@ func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := plan.write(tx); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	for id, l := range locks {
 		aad := l.AADID
@@ -344,6 +357,12 @@ func (s *Store) ClearNoteLock(id, content string) error {
 
 // ClearNoteLocks atomically removes passwords from one or more notes and restores their plaintext.
 func (s *Store) ClearNoteLocks(plains map[string]string) error {
+	return s.clearNoteLocksWithAssets(plains, nil)
+}
+
+// clearNoteLocksWithAssets 在单一事务中保存 plains（map[string]string，按页面标识索引的目标状态）及 plan（*attachmentMigration，可选的附件和历史变换）。
+// 返回校验或存储错误；任一页面、文件元信息或修订写入失败时整批回滚，并发变动由迁移版本核验拒绝。
+func (s *Store) clearNoteLocksWithAssets(plains map[string]string, plan *attachmentMigration) error {
 	if len(plains) == 0 {
 		return nil
 	}
@@ -358,6 +377,9 @@ func (s *Store) ClearNoteLocks(plains map[string]string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := plan.write(tx); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	for id, content := range plains {
 		var res sql.Result
@@ -393,10 +415,13 @@ func (s *Store) CreateLockedNote(n Note, l NoteLock) (*Note, error) {
 	if l.Iter <= 0 || len(l.Salt) == 0 || len(l.Sealed) == 0 {
 		return nil, errors.New("invalid note lock")
 	}
-	if len(l.Sealed) > maxNoteContent+64 {
+	if len(l.Sealed) > maxNoteContent+2048 {
 		return nil, errors.New("笔记内容过大（上限 4 MB）")
 	}
 	n.Content = ""
+	if metadataSealed(l.Sealed) {
+		n.Title, n.Icon = hiddenNoteTitle, ""
+	}
 	if err := validateNote(&n); err != nil {
 		return nil, err
 	}
@@ -518,15 +543,23 @@ func (s *Store) ListNotes(q string) ([]Note, error) {
 
 // NoteTreePage 描述目录按需分页结果。
 type NoteTreePage struct {
-	Items      []Note `json:"items"`
-	Total      int    `json:"total"`
-	NextCursor string `json:"next_cursor,omitempty"`
-	HasMore    bool   `json:"has_more"`
+	ChildCounts map[string]int `json:"child_counts,omitempty"`
+	Items       []Note         `json:"items"`
+	Total       int            `json:"total"`
+	NextCursor  string         `json:"next_cursor,omitempty"`
+	HasMore     bool           `json:"has_more"`
 }
 
 // ListNotesPaged 分页读取指定父目录（parentID="" 表示根层，parentID="*" 表示全库）的活跃笔记元数据。
 // 仅查询 noteMetaCols 投影列，不触碰正文。
 func (s *Store) ListNotesPaged(parentID string, offset, limit int) (NoteTreePage, error) {
+	return s.listNotePage(context.Background(), parentID, offset, limit, "", "", "")
+}
+
+// listNotePage 按 parentID、排序 sortKey、标签 tag 或目标 ids 加载目录。offset、limit 为整数分页，ctx 支持取消。
+// 返回元数据页和数据库错误。各次读取不持写锁；实时更新触发前端失效并按 ID 去重，允许计数短暂滞后。
+func (s *Store) listNotePage(ctx context.Context, parentID string, offset, limit int, sortKey, tag, ids string) (NoteTreePage, error) {
+
 	if limit <= 0 {
 		limit = 100
 	}
@@ -547,8 +580,29 @@ func (s *Store) ListNotesPaged(parentID string, offset, limit int) (NoteTreePage
 		where += ` AND parent_id = ?`
 		args = append(args, parentID)
 	}
+	if ids != "" {
+		// 深链和恢复页签仅解析目标及祖先。UNION 防止同步产生的目录环造成无限递归。
+		raw, _ := json.Marshal(strings.Split(ids, ","))
+		where = `+deleted_at IS NULL AND id IN (WITH RECURSIVE path(id) AS (SELECT value FROM json_each(?) UNION SELECT n.parent_id FROM notes_pages n JOIN path ON path.id=n.id WHERE n.parent_id IS NOT NULL) SELECT id FROM path)`
+		args = []any{string(raw)}
+	}
+	if tag != "" {
+		where += ` AND lock_iter=0 AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(tags_json) THEN tags_json ELSE '[]' END) WHERE value=? COLLATE NOCASE)`
+		args = append(args, tag)
+	}
 	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM notes_pages WHERE `+where, args...).Scan(&total); err != nil {
+	counts, err := s.db.QueryContext(ctx, `SELECT COUNT(*) FROM notes_pages WHERE `+where, args...)
+	if err != nil {
+		return NoteTreePage{}, err
+	}
+	if counts.Next() {
+		err = counts.Scan(&total)
+	}
+	counts.Close()
+	if err == nil {
+		err = counts.Err()
+	}
+	if err != nil {
 		return NoteTreePage{}, err
 	}
 	qArgs := append(append([]any{}, args...), limit, offset)
@@ -557,8 +611,17 @@ func (s *Store) ListNotesPaged(parentID string, offset, limit int) (NoteTreePage
 	if useMeta {
 		selectCols = noteMetaCols
 	}
-	rows, err := s.db.Query(
-		`SELECT `+selectCols+` FROM notes_pages WHERE `+where+` ORDER BY pinned DESC, sort_order ASC, updated_at DESC, id ASC LIMIT ? OFFSET ?`,
+	order := "sort_order ASC,updated_at DESC"
+	switch sortKey {
+	case "updated_desc":
+		order = "updated_at DESC"
+	case "created_asc":
+		order = "created_at ASC"
+	case "created_desc":
+		order = "created_at DESC"
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+selectCols+` FROM notes_pages WHERE `+where+` ORDER BY pinned DESC, `+order+`, id ASC LIMIT ? OFFSET ?`,
 		qArgs...,
 	)
 	if err != nil {
@@ -587,6 +650,31 @@ func (s *Store) ListNotesPaged(parentID string, offset, limit int) (NoteTreePage
 	if err := rows.Err(); err != nil {
 		return NoteTreePage{}, err
 	}
+	// 只为本页节点批量查询子项数，禁止逐条查询或预取所有后代。
+	childCounts := map[string]int{}
+	if parentID != "*" || ids != "" {
+		keys := make([]string, len(items))
+		for i, n := range items {
+			keys[i] = n.ID
+		}
+		raw, _ := json.Marshal(keys)
+		children, err := s.db.QueryContext(ctx, `SELECT parent_id,COUNT(*) FROM notes_pages WHERE deleted_at IS NULL AND parent_id IN (SELECT value FROM json_each(?)) GROUP BY parent_id`, string(raw))
+		if err != nil {
+			return NoteTreePage{}, err
+		}
+		defer children.Close()
+		for children.Next() {
+			var id string
+			var n int
+			if err := children.Scan(&id, &n); err != nil {
+				return NoteTreePage{}, err
+			}
+			childCounts[id] = n
+		}
+		if err := children.Err(); err != nil {
+			return NoteTreePage{}, err
+		}
+	}
 	nextOffset := offset + len(items)
 	hasMore := nextOffset < total
 	nextCursor := ""
@@ -594,10 +682,11 @@ func (s *Store) ListNotesPaged(parentID string, offset, limit int) (NoteTreePage
 		nextCursor = fmt.Sprintf("%d", nextOffset)
 	}
 	return NoteTreePage{
-		Items:      items,
-		Total:      total,
-		NextCursor: nextCursor,
-		HasMore:    hasMore,
+		ChildCounts: childCounts,
+		Items:       items,
+		Total:       total,
+		NextCursor:  nextCursor,
+		HasMore:     hasMore,
 	}, nil
 }
 
@@ -705,6 +794,19 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 目录批处理不能通过写公开列重命名隐藏页。授权编辑已将标题和图标写入密文。
+	if n.Locked && (p.Title != nil || p.Icon != nil) {
+		l, e := s.GetNoteLock(id)
+		if e != nil {
+			return nil, e
+		}
+		if l != nil && metadataSealed(l.Sealed) {
+			if !metadataSealed(p.Sealed) {
+				return nil, errLocked
+			}
+			p.Title, p.Icon = nil, nil
+		}
+	}
 	changed := false
 	if p.Title != nil {
 		if *p.Title != n.Title {
@@ -732,7 +834,7 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 		if !n.Locked {
 			return nil, errors.New("笔记没有设置密码")
 		}
-		if len(p.Sealed) > maxNoteContent+64 {
+		if len(p.Sealed) > maxNoteContent+2048 {
 			return nil, errors.New("笔记内容过大（上限 4 MB）")
 		}
 		changed = true
@@ -998,6 +1100,10 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 	lockAAD := r.LockAAD
 	if r.LockIter > 0 && len(r.LockSalt) > 0 && len(r.LockData) > 0 {
 		saltArg, dataArg = r.LockSalt, r.LockData
+		// 旧客户端或同步冲突可能附带旧值，隐藏密文的公开列一律使用占位符。
+		if metadataSealed(r.LockData) {
+			r.Title, r.Icon = hiddenNoteTitle, ""
+		}
 		r.Content = ""
 		if lockAAD == r.ID {
 			lockAAD = ""
@@ -1016,7 +1122,7 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 	}
 	var err error
 	if s.hasExcerptColumn() {
-		_, err = s.db.Exec(`
+		_, err = s.remoteExec(`
 		INSERT INTO notes_pages (id, parent_id, title, icon, content, excerpt, pinned, sort_order, ai_exclude, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, tags_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -1027,7 +1133,7 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			updated_at=excluded.updated_at
 	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, excerpt, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, marshalNoteTags(r.Tags), r.CreatedAt.UTC(), r.UpdatedAt.UTC())
 	} else {
-		_, err = s.db.Exec(`
+		_, err = s.remoteExec(`
 		INSERT INTO notes_pages (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, tags_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -1061,7 +1167,7 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 
 // SyncDeleteNote removes a note from sync without emitting to sync_outbox.
 func (s *Store) SyncDeleteNote(id string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_pages WHERE id=?`, id)
+	_, err := s.remoteExec(`DELETE FROM notes_pages WHERE id=?`, id)
 	if err == nil {
 		s.purgeDigests([]string{id}, true)
 		s.notifyNotesPurged([]string{id}, false)

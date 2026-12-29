@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { prepareCapture } from './captureClient'
+import { useEffect, useRef, useState } from 'react'
 import { CalendarDays, FilePlus2, FileText, Loader2, Lock, Search } from 'lucide-react'
 import { useShell } from './runtime'
-import { isLockedError, notesApi, unlockToken, type Note } from './api'
+import { capturesApi, isLockedError, notesApi, unlockToken, type Note } from './api'
 
 /** Remembers the note picked last (key kept from when this dialog lived in 阅读). */
 const LAST_KEY = 'dashbord_rss_last_note'
@@ -58,13 +59,15 @@ export function NotePickAppend({ markdown, newTitle, onDone }: { markdown: strin
     }
   }
 
+  // 显式选择今日闪记才进入收件箱，普通指定目标追加原样保留。失败重试使用原日期和捕获身份。
+  const dailyInput = useRef<ReturnType<typeof prepareCapture>|null>(null)
+  /** 无参数，将待追加 Markdown 作为每日闪记提交，返回完成信号。失败保留弹窗并提示。 */
   const daily = async () => {
     setBusy('daily')
     try {
-      const d = new Date()
-      const p = (n: number) => String(n).padStart(2, '0')
-      const r = await notesApi.openDaily(`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`)
-      done(await notesApi.append(r.note_id, markdown))
+      if(dailyInput.current?.content!==markdown)dailyInput.current=prepareCapture({mode:'flash',content:markdown})
+      const item=await capturesApi.create(dailyInput.current)
+      done({id:item.note_id,title:item.captured_date||'今日笔记'})
     } catch (e) {
       notify(isLockedError(e) ? '今日笔记已加密：请先在笔记里解锁后再引用' : (e as Error).message, true)
       setBusy('')

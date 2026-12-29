@@ -67,7 +67,10 @@ export function LockScreen({ note, onUnlocked }: { note: Note; onUnlocked: (n: N
 
 export type LockDialogMode = 'set' | 'change' | 'remove'
 
-/** Set, change or remove a note's password. */
+/**
+ * 输入 note（Note）、mode（LockDialogMode）、descendantCount（可选数字）及关闭和成功回调。
+ * 返回设置、修改、移除密码的弹窗，提交失败保留输入并在弹窗展示错误。隐藏开关不会另存至浏览器。
+ */
 export function LockDialog({
   note,
   mode,
@@ -85,6 +88,7 @@ export function LockDialog({
   const [cur, setCur] = useState('')
   const [pw, setPw] = useState('')
   const [pw2, setPw2] = useState('')
+  const [hideMetadata, setHideMetadata] = useState(!!note.hide_metadata)
   const [ack, setAck] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -92,12 +96,13 @@ export function LockDialog({
   const mismatch = needNew && pw2 !== '' && pw !== pw2
   const ready = (mode === 'set' || cur) && (!needNew || (pw.length >= 4 && pw === pw2)) && (mode !== 'set' || ack)
 
+  /** 无参数提交本次选择，返回 Promise<void>。阻止重复操作，服务端错误仅在本弹窗中展示。 */
   const submit = async () => {
     if (!ready || busy) return
     setBusy(true)
     setErr('')
     try {
-      const n = mode === 'set' ? await lockApi.lock(note.id, pw) : mode === 'change' ? await lockApi.change(note.id, cur, pw) : await lockApi.remove(note.id, cur)
+      const n = mode === 'set' ? await lockApi.lock(note.id, pw, hideMetadata) : mode === 'change' ? await lockApi.change(note.id, cur, pw, hideMetadata === !!note.hide_metadata ? undefined : hideMetadata) : await lockApi.remove(note.id, cur)
       onDone(n)
       notify(
         mode === 'set'
@@ -119,8 +124,8 @@ export function LockDialog({
   const description =
     mode === 'remove'
       ? descendantCount > 0
-        ? '移除后正文恢复为明文保存，可被搜索（使用相同密码的子页面也会同步移除密码）。'
-        : '移除后正文恢复为明文保存，可被搜索。'
+        ? '移除后正文、历史与本地附件恢复为明文保存，可被搜索（使用相同密码的子页面也会同步移除密码）。'
+        : '移除后正文、历史与本地附件恢复为明文保存，可被搜索。'
       : mode === 'change'
         ? descendantCount > 0
           ? `修改「${noteTitle(note)}」的密码（使用相同密码的子页面也会同步更新）。`
@@ -168,6 +173,11 @@ export function LockDialog({
             {mismatch && <div className="text-[12px] text-tone-error">两次输入的密码不一致</div>}
           </>
         )}
+        {mode === 'change' && (
+          <label className="flex items-center gap-1.5 text-[12px] text-ink">
+            <input type="checkbox" checked={hideMetadata} onChange={(e) => setHideMetadata(e.target.checked)} /> 隐藏标题和图标（切换时同时更新同密码子页面及历史版本）
+          </label>
+        )}
         {mode === 'set' && (
           <div className="space-y-2 rounded-md border border-tone-warn/30 bg-tone-warn/5 px-3 py-2.5 text-[12px] leading-relaxed text-body">
             <div className="flex items-start gap-2">
@@ -176,12 +186,15 @@ export function LockDialog({
                 <b className="text-ink">忘记密码将无法找回内容。</b>面板不保存密码，也没有其他钥匙能解开它。
                 <ul className="mt-1 list-disc pl-4 text-muted">
                   <li>所有子页面会同步加密；之后新建的子页面也会自动继承加密。</li>
-                  <li>标题、图标和页面层级仍以明文显示；正文不再参与搜索。</li>
-                  <li>已插入的图片不加密（发布为加密网页时会一起加密嵌入）。</li>
-                  <li>以前发布到远程机器的明文文件不会被删除。</li>
+                  <li>页面层级和标签仍可见。正文不再参与搜索。</li>
+                  <li>本机图片、录音和文件随正文及历史版本加密。普通页面共用的原件仍可访问。</li>
+                  <li>外链原件、已发布文件及旧备份可能仍可读，不会自动删除。</li>
                 </ul>
               </div>
             </div>
+            <label className="flex items-center gap-1.5 pl-5.5 text-ink">
+              <input type="checkbox" checked={hideMetadata} onChange={(e) => setHideMetadata(e.target.checked)} /> 同时隐藏标题和图标（含子页面及历史版本）
+            </label>
             <label className="flex items-center gap-1.5 pl-5.5 text-ink">
               <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} /> 我已记住密码，明白忘记后无法恢复
             </label>

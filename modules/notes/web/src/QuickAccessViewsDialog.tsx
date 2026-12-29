@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Clock, EyeOff, FileText, Flame, FolderKanban, Loader2, Plus, Trash2, X } from 'lucide-react'
-import { Dialog, Segmented, useShell } from './runtime'
+import { forgetReading } from './useReadingPosition'
+import { Dialog, Segmented, useLiveEvent, useShell } from './runtime'
 import { readingApi, viewsApi, type Note, type QuickAccessResponse, type SavedView } from './api'
 
 /**
@@ -8,10 +9,12 @@ import { readingApi, viewsApi, type Note, type QuickAccessResponse, type SavedVi
  */
 export function QuickAccessViewsDialog({
   open,
+  notes,
   onClose,
   onOpenNote,
 }: {
   open: boolean
+  notes: Note[]
   onClose: () => void
   onOpenNote: (noteId: string) => void
 }) {
@@ -25,6 +28,9 @@ export function QuickAccessViewsDialog({
   const [loading, setLoading] = useState(false)
   const [newName, setNewName] = useState('')
   const [newQuery, setNewQuery] = useState('')
+  const [folder, setFolder] = useState('')
+  const [editing, setEditing] = useState<SavedView | null>(null)
+  const [revision, setRevision] = useState(0)
 
   const loadQuick = useCallback(async () => {
     setLoading(true)
@@ -53,19 +59,29 @@ export function QuickAccessViewsDialog({
     void loadViews()
   }, [open, loadQuick, loadViews])
 
+  useLiveEvent(message => {
+    if (!open || (message.type!=='notes.changed' && message.type!=='reset')) return
+    void loadQuick()
+    void loadViews()
+    setRevision(value => value+1)
+  })
+
   useEffect(() => {
     if (!open || tab !== 'views' || !activeViewId) return
+    let disposed = false
     setViewNotes(null)
     viewsApi
       .evalNotes(activeViewId)
-      .then(setViewNotes)
-      .catch(() => setViewNotes([]))
-  }, [open, tab, activeViewId])
+      .then(notes => { if (!disposed) setViewNotes(notes) })
+      .catch(() => { if (!disposed) setViewNotes([]) })
+    return () => { disposed = true }
+  }, [open, tab, activeViewId, revision])
 
   const toggleTracking = async () => {
     if (!qa) return
     try {
       const r = await readingApi.setTracking(!qa.tracking_enabled)
+      if (!r.enabled) forgetReading()
       setQa({ ...qa, tracking_enabled: r.enabled })
       notify(r.enabled ? '已开启阅读访问记录' : '已关闭阅读访问记录')
     } catch (e: any) {
@@ -76,6 +92,7 @@ export function QuickAccessViewsDialog({
   const clearHistory = async () => {
     try {
       await readingApi.clearHistory()
+      forgetReading()
       notify('已清空最近访问与常用记录（同步至其他设备）')
       await loadQuick()
     } catch (e: any) {
@@ -86,6 +103,7 @@ export function QuickAccessViewsDialog({
   const removeItem = async (noteId: string) => {
     try {
       await readingApi.removeHistoryItem(noteId)
+      forgetReading(noteId)
       await loadQuick()
     } catch (e: any) {
       notify('移除失败：' + e.message, true)
@@ -96,9 +114,12 @@ export function QuickAccessViewsDialog({
     e.preventDefault()
     if (!newName.trim()) return
     try {
-      const saved = await viewsApi.save({ name: newName.trim(), query: newQuery.trim(), icon: '🔎' })
+      const saved = await viewsApi.save({ ...editing, name: newName.trim(), query: newQuery.trim(), folder_id: folder, icon: editing?.icon || '🔎' })
       setNewName('')
       setNewQuery('')
+      setEditing(null)
+      setFolder('')
+      setRevision(value => value+1)
       await loadViews()
       setActiveViewId(saved.id)
       notify(`已保存智能视图：${saved.name}`)
@@ -150,11 +171,21 @@ export function QuickAccessViewsDialog({
             </div>
           ) : (
             <div className="grid max-h-[55vh] grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2">
+              {!!qa?.continue_reading?.length && <section className="rounded-lg border border-hairline-soft p-2.5 sm:col-span-2">
+                <h3 className="mb-2 text-[12.5px] font-medium">继续阅读</h3>
+                <div className="grid gap-1 sm:grid-cols-2">
+                  {qa.continue_reading.map(item => <button key={item.note_id} type="button" className="flex min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] hover:bg-surface-strong"
+                    onClick={() => { onOpenNote(item.note_id); onClose() }}>
+                    <span className="flex-1 truncate">{item.title || '无标题'}</span>
+                    <span className="shrink-0 text-[11px] text-muted">{item.client_label} · {Math.round(item.scroll_ratio * 100)}%</span>
+                  </button>)}
+                </div>
+              </section>}
               <div className="rounded-lg border border-hairline-soft bg-surface/40 p-2.5">
                 <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
                   <Clock className="h-3.5 w-3.5 text-muted" /> 最近访问（最多 20 篇）
                 </div>
-                {!qa?.recent.length ? (
+                {!qa?.recent?.length ? (
                   <div className="py-8 text-center text-[12px] text-muted-soft">暂无最近访问记录</div>
                 ) : (
                   qa.recent.map((it) => (
@@ -177,7 +208,7 @@ export function QuickAccessViewsDialog({
                         type="button"
                         aria-label="移除"
                         onClick={() => void removeItem(it.note_id)}
-                        className="ui-icon-btn h-6 w-6 opacity-0 group-hover:opacity-100"
+                        className="ui-icon-btn h-6 w-6 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -190,7 +221,7 @@ export function QuickAccessViewsDialog({
                 <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
                   <Flame className="h-3.5 w-3.5 text-muted" /> 常用笔记（最多 8 篇）
                 </div>
-                {!qa?.frequent.length ? (
+                {!qa?.frequent?.length ? (
                   <div className="py-8 text-center text-[12px] text-muted-soft">暂无常用记录</div>
                 ) : (
                   qa.frequent.map((it) => (
@@ -231,8 +262,12 @@ export function QuickAccessViewsDialog({
                 placeholder="查询条件（如 tag:技术 after:2026-12-01）"
                 className="ui-input min-w-[200px] flex-[2]"
               />
+              <select aria-label="视图目录" value={folder} onChange={event => setFolder(event.target.value)} className="ui-input max-w-[175px]">
+                <option value="">全部目录</option>
+                {notes.map(note => <option key={note.id} value={note.id}>{note.title || '无标题'}</option>)}
+              </select>
               <button type="submit" disabled={!newName.trim()} className="ui-btn ui-btn-primary ui-btn-sm">
-                <Plus className="h-3.5 w-3.5" /> 保存视图
+                <Plus className="h-3.5 w-3.5" /> {editing ? '更新视图' : '保存视图'}
               </button>
             </form>
 
@@ -267,11 +302,17 @@ export function QuickAccessViewsDialog({
                           <FolderKanban className="h-3.5 w-3.5 shrink-0 text-muted" />
                           <span className="truncate">{v.name}</span>
                         </button>
+                        <button type="button" aria-label="编辑视图" className="text-[11px] text-muted" onClick={() => {
+                          setEditing(v)
+                          setNewName(v.name)
+                          setNewQuery(v.query)
+                          setFolder(v.folder_id || '')
+                        }}>编辑</button>
                         <button
                           type="button"
                           aria-label="删除视图"
                           onClick={() => void deleteView(v.id)}
-                          className="ui-icon-btn h-6 w-6 opacity-0 group-hover:opacity-100"
+                          className="ui-icon-btn h-6 w-6 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
                         >
                           <Trash2 className="h-3 w-3 text-tone-error" />
                         </button>

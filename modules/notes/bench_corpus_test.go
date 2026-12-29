@@ -23,6 +23,12 @@ func seedBenchmarkCorpus(tb testing.TB, n int, seed int64) *Store {
 	}
 	tb.Cleanup(func() { _ = wb.Close() })
 	for _, mig := range Migrations() {
+		// 与正式宿主一致，单库基准也安装派生索引；建库不计入热查询时间。
+		if mig.CacheUpSQL != "" {
+			if _, err := wb.CacheDB().Exec(mig.CacheUpSQL); err != nil {
+				tb.Fatalf("migrate cache v%d: %v", mig.Version, err)
+			}
+		}
 		if mig.UpSQL != "" {
 			if _, err := wb.DB().Exec(mig.UpSQL); err != nil {
 				tb.Fatalf("migrate v%d sql: %v", mig.Version, err)

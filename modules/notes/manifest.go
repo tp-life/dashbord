@@ -12,6 +12,13 @@ import (
 // capability is declared once and reported identically by GET /api/modules and Broker.
 var notesCapabilitySpecs = []module.CapabilitySpec{
 	{
+		ID:          "notes.query.v1",
+		Title:       "工作台全文检索笔记",
+		Description: "仅供内置聚合搜索调用，返回经继承权限复核的可见摘要、命中位置及分页信息",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	},
+	{
 		ID:              contract.CreateV1.ID,
 		Title:           "从 Markdown 或 HTML 新建笔记",
 		Description:     "将文章、摘录或外部摘要保存为新笔记（支持服务端 HTML 转 Markdown、父目录加密校验与多端幂等 ID）",
@@ -112,6 +119,7 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities: notesCapabilitySpecs,
 		Slots:        notesSlots,
 		Consumes: []module.ConsumedCapability{
+			{ID: searchCapabilityID, Optional: true, Degradation: "工作台证据不可用，请明确改选笔记范围"},
 			{ID: capRSSHTMLToMarkdownV1, Optional: true, Degradation: "新建笔记传入 HTML 时降级为纯文本保留"},
 			{ID: capScheduleOccurrencesV1, Optional: true, Degradation: "笔记内嵌日程卡片不渲染日程列表"},
 			{ID: capScheduleNextOccurrenceV1, Optional: true, Degradation: "笔记内嵌日程卡片不显示下次触发时间"},

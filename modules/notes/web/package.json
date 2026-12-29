@@ -7,6 +7,7 @@
   "types": "./src/index.tsx",
   "exports": {
     ".": "./src/index.tsx",
+    "./OfflineNotebook": "./src/OfflineNotebook.tsx",
     "./NotesModule": "./src/NotesModule.tsx",
     "./NotePage": "./src/NotePage.tsx",
     "./BlockEditor": "./src/BlockEditor.tsx",

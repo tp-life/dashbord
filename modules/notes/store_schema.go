@@ -137,10 +137,12 @@ type DiagramLLM interface {
 
 // Store encapsulates all SQLite persistence for the standalone notes module on top of wbstore.Store.
 type Store struct {
-	wb      *wbstore.Store
-	db      *sql.DB
-	hooks   StoreHooks
-	publish func(events.Event)
+	// 仅本地捕获事务的临时仓储持有，记录待提交的通知，不参与任何同步载荷。
+	captureTx *captureTransaction
+	wb        *wbstore.Store
+	db        noteDatabase
+	hooks     StoreHooks
+	publish   func(events.Event)
 }
 
 // NewStore wraps a Workbench kernel store for the notes module.
@@ -187,7 +189,7 @@ func (s *Store) SetPublisher(fn func(events.Event)) {
 func (s *Store) Workbench() *wbstore.Store { return s.wb }
 
 // DB returns the underlying SQLite handle.
-func (s *Store) DB() *sql.DB { return s.db }
+func (s *Store) DB() *sql.DB { return s.wb.DB() }
 
 // SyncEntityID 统一规范化 notes 模块的同步实体键，确保本地写钩子、ExportAll、ExportEntity
 // 与 sync_state 始终使用完全一致的 EntityID。
@@ -239,10 +241,19 @@ func NotePrefEntityID(key, platform string) string {
 
 // RecordSyncChangeErr 将变更写入宿主同步 Outbox 并返回错误，便于关键写入路径处理投递失败。
 func (s *Store) RecordSyncChangeErr(module, entityType, entityID string, deleted bool) error {
+	// 宿主 Outbox 使用独立连接，必须在 SQLite 事务释放写锁后再调用，失败回滚时不发送。
+	if s.captureTx != nil {
+		s.captureTx.changes[captureChange{module, entityType, entityID, deleted}] = true
+		return nil
+	}
 	if s.wb == nil {
 		return nil
 	}
-	return s.wb.RecordSyncChange(module, entityType, SyncEntityID(entityType, entityID), deleted)
+	id := SyncEntityID(entityType, entityID)
+	if module == SyncModNotes {
+		return s.deliverChange(entityType, id, deleted, false)
+	}
+	return s.wb.RecordSyncChange(module, entityType, id, deleted)
 }
 
 func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) {
@@ -629,6 +640,13 @@ CREATE INDEX IF NOT EXISTS idx_notes_attachments_filename ON notes_attachments(f
 CREATE INDEX IF NOT EXISTS idx_notes_attachments_sha ON notes_attachments(sha256);
 `,
 		},
+		searchMigration(),
+		{
+			Version: 7,
+			// 旧条目没有原始请求，空摘要仅兼容旧记录，不从可能已编辑的正文倒推。
+			UpFunc: migrateCaptureHash,
+		},
+		deliveryMigration(),
 	}
 }
 

@@ -1,3 +1,4 @@
+// 笔记密码及解锁会话管理，统一编排页面、修订和附件的保护变更。
 package notes
 
 import (
@@ -76,7 +77,8 @@ func seal(key, plain, aad []byte) ([]byte, error) {
 	return g.Seal(nonce, nonce, plain, aad), nil
 }
 
-func unseal(key, sealed, aad []byte) ([]byte, error) {
+// unsealRaw 接收 key、sealed、aad（[]byte，密钥、密文、认证数据），返回已认证原文或密钥及格式错误。
+func unsealRaw(key, sealed, aad []byte) ([]byte, error) {
 	g, err := newGCM(key)
 	if err != nil {
 		return nil, err
@@ -361,7 +363,7 @@ func (m *Module) noteContent(r *http.Request, n *Note) (string, []byte, error) {
 	if l == nil {
 		return "", nil, errors.New("笔记已不再加密，请刷新")
 	}
-	plain, err := unseal(key, l.Sealed, lockAAD(n.ID, l))
+	plain, err := openPage(key, l.Sealed, lockAAD(n.ID, l), n)
 	if err != nil {
 		// Password changed elsewhere: the old session can no longer read the note.
 		return "", nil, errLocked
@@ -428,11 +430,15 @@ type unlockedNote struct {
 	NoteIDs []string `json:"note_ids,omitempty"`
 }
 
-// POST /notes/{id}/lock {password} — set a password on an unlocked note and all unlocked descendants.
+// handleLock 从 r（*http.Request）接收口令，加锁整棵页面树并隔离本地附件，通过 w（http.ResponseWriter）返回结果。
+// 无返回值，密码、文件或事务失败直接报错。与正文保存串行，避免版本迁移覆盖并发编辑。
 func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	id := chi.URLParam(r, "id")
 	var in struct {
-		Password string `json:"password"`
+		HideMetadata bool   `json:"hide_metadata"`
+		Password     string `json:"password"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -484,16 +490,19 @@ func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 		sessionKeys[nid] = key
 		unlockedIDs = append(unlockedIDs, nid)
 	}
-	if err := m.st.SetNoteLocks(locks); err != nil {
+	if err := m.commitProtection(locks, plainsByID, nil, sessionKeys, in.HideMetadata); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	for nid, k := range sessionKeys {
-		m.sealPlainRevisions(nid, k)
 		m.sealPlainDiagrams(nid, plainsByID[nid], k, rootLock.Salt, rootLock.Iter)
 		m.indexSealedNote(nid, k)
 	}
-	n.Locked, n.Unlocked = true, true
+	n.Locked, n.Unlocked, n.HideMetadata = true, true, in.HideMetadata
+	n.Content = plainsByID[id]
+	if current, e := m.st.GetNote(id); e == nil {
+		n.UpdatedAt = current.UpdatedAt
+	}
 	tok := m.unlock.openMany(sessionKeys, id)
 	m.changed(id)
 	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: tok, Note: n, NoteIDs: unlockedIDs})
@@ -519,12 +528,12 @@ func (m *Module) checkPassword(id, password string) (*Note, string, []byte, *Not
 	if err != nil {
 		return nil, "", nil, nil, err
 	}
-	plainBytes, err := unseal(key, l.Sealed, lockAAD(id, l))
+	plainBytes, err := openPage(key, l.Sealed, lockAAD(id, l), n)
 	var plain string
 	if err != nil {
 		if recovered, ok := m.recoverLegacyLockAAD(id, key, l); ok {
 			plain = recovered
-			err = nil
+			_, err = openPage(key, l.Sealed, lockAAD(id, l), n)
 		}
 	} else {
 		plain = string(plainBytes)
@@ -537,8 +546,11 @@ func (m *Module) checkPassword(id, password string) (*Note, string, []byte, *Not
 	return n, plain, key, l, nil
 }
 
-// POST /notes/{id}/unlock {password}
+// handleUnlock 从 r（*http.Request）接收口令，验证密码、为旧版明文子页补齐保护，通过 w（http.ResponseWriter）返回结果。
+// 无返回值，密码、文件或事务失败直接报错。与正文保存串行，避免版本迁移覆盖并发编辑。
 func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	id := chi.URLParam(r, "id")
 	var in struct {
 		Password string `json:"password"`
@@ -591,12 +603,11 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(toSeal) > 0 {
-		if err := m.st.SetNoteLocks(toSeal); err != nil {
+		if err := m.commitProtection(toSeal, toSealPlains, nil, sessionKeys, metadataSealed(rootLock.Sealed)); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
 		}
 		for nid := range toSeal {
-			m.sealPlainRevisions(nid, key)
 			m.sealPlainDiagrams(nid, toSealPlains[nid], key, rootLock.Salt, rootLock.Iter)
 		}
 		m.changed(id)
@@ -607,12 +618,16 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.openMany(sessionKeys, id), Note: n, NoteIDs: unlockedIDs})
 }
 
-// POST /notes/{id}/password {password, new_password}
+// handleChangePassword 从 r（*http.Request）接收口令，为同密码后代的正文、历史和附件轮换密钥，通过 w（http.ResponseWriter）返回结果。
+// 无返回值，密码、文件或事务失败直接报错。与正文保存串行，避免版本迁移覆盖并发编辑。
 func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	id := chi.URLParam(r, "id")
 	var in struct {
-		Password    string `json:"password"`
-		NewPassword string `json:"new_password"`
+		Password     string `json:"password"`
+		NewPassword  string `json:"new_password"`
+		HideMetadata *bool  `json:"hide_metadata"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -690,22 +705,34 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			dropIDs = append(dropIDs, nid)
 		}
 	}
-	if err := m.st.SetNoteLocks(locks); err != nil {
+	// 老客户端省略开关时逐页沿用原策略，只有用户显式切换才改变同密码后代。
+	var option []bool
+	if in.HideMetadata != nil {
+		option = append(option, *in.HideMetadata)
+		n.HideMetadata = *in.HideMetadata
+	}
+	if err := m.commitProtection(locks, plainsByID, oldKeys, sessionKeys, option...); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	for nid := range locks {
-		m.reencryptRevisions(nid, oldKeys[nid], newKey)
 		m.reencryptDiagrams(nid, plainsByID[nid], oldKeys[nid], newKey, newRootLock.Salt, newRootLock.Iter)
 		m.indexSealedNote(nid, newKey)
 	}
 	m.unlock.dropNotes(dropIDs)
+	n.Content = plainsByID[id]
+	if current, e := m.st.GetNote(id); e == nil {
+		n.UpdatedAt = current.UpdatedAt
+	}
 	m.changed(id)
 	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.openMany(sessionKeys, id), Note: n, NoteIDs: unlockedIDs})
 }
 
-// POST /notes/{id}/lock/remove {password} — store the note (and descendants sharing the password) in plain text again.
+// handleRemoveLock 从 r（*http.Request）接收口令，原子恢复同密码后代的正文、历史和附件，通过 w（http.ResponseWriter）返回结果。
+// 无返回值，密码、文件或事务失败直接报错。与正文保存串行，避免版本迁移覆盖并发编辑。
 func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	id := chi.URLParam(r, "id")
 	var in struct {
 		Password string `json:"password"`
@@ -772,16 +799,19 @@ func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 			dropIDs = append(dropIDs, nid)
 		}
 	}
-	if err := m.st.ClearNoteLocks(plains); err != nil {
+	if err := m.commitProtection(nil, plains, oldKeys, nil); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	for nid, okKey := range oldKeys {
-		m.unsealRevisions(nid, okKey)
 		m.unsealDiagrams(nid, plains[nid], okKey)
 	}
 	m.unlock.dropNotes(dropIDs)
-	n.Locked, n.Unlocked = false, false
+	n.Locked, n.Unlocked, n.HideMetadata = false, false, false
+	n.Content = plains[id]
+	if current, e := m.st.GetNote(id); e == nil {
+		n.UpdatedAt = current.UpdatedAt
+	}
 	m.changed(id)
 	httpx.WriteJSON(w, http.StatusOK, n)
 }
@@ -818,63 +848,4 @@ func (m *Module) handleTouch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (m *Module) sealPlainRevisions(noteID string, key []byte) {
-	if len(key) == 0 {
-		return
-	}
-	_ = m.st.TransformNoteRevisions(noteID, func(plain string, sealed []byte) (string, []byte, bool, error) {
-		if len(sealed) > 0 {
-			return "", nil, false, nil
-		}
-		ciph, err := seal(key, []byte(plain), noteAAD(noteID))
-		if err != nil {
-			return "", nil, false, err
-		}
-		return "", ciph, true, nil
-	})
-}
-
-func (m *Module) reencryptRevisions(noteID string, oldKey, newKey []byte) {
-	if len(newKey) == 0 {
-		return
-	}
-	_ = m.st.TransformNoteRevisions(noteID, func(plain string, sealed []byte) (string, []byte, bool, error) {
-		if len(sealed) == 0 {
-			ciph, err := seal(newKey, []byte(plain), noteAAD(noteID))
-			if err != nil {
-				return "", nil, false, err
-			}
-			return "", ciph, true, nil
-		}
-		if len(oldKey) == 0 {
-			return "", nil, false, nil
-		}
-		dec, err := unseal(oldKey, sealed, noteAAD(noteID))
-		if err != nil {
-			return "", nil, false, nil
-		}
-		ciph, err := seal(newKey, dec, noteAAD(noteID))
-		if err != nil {
-			return "", nil, false, err
-		}
-		return "", ciph, true, nil
-	})
-}
-
-func (m *Module) unsealRevisions(noteID string, oldKey []byte) {
-	if len(oldKey) == 0 {
-		return
-	}
-	_ = m.st.TransformNoteRevisions(noteID, func(plain string, sealed []byte) (string, []byte, bool, error) {
-		if len(sealed) == 0 {
-			return "", nil, false, nil
-		}
-		dec, err := unseal(oldKey, sealed, noteAAD(noteID))
-		if err != nil {
-			return "", nil, false, nil
-		}
-		return string(dec), nil, true, nil
-	})
 }

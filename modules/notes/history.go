@@ -1,6 +1,7 @@
 package notes
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -11,12 +12,12 @@ import (
 	"github.com/tp-life/workbench/httpx"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 const maintenanceInterval = 6 * time.Hour
 
-// Start starts the background maintenance loop (30-day trash auto-purge + revision retention pruning).
-// Implements module.Lifecycle; idempotent and safe to restart.
+// Start 无参启动维护和原件传输，无返回值。单实例幂等，传输错误不阻塞正文写入，停止时主动取消。
 func (m *Module) Start() {
 	m.stopMu.Lock()
 	if m.stop != nil {
@@ -26,22 +27,48 @@ func (m *Module) Start() {
 	stop, done := make(chan struct{}), make(chan struct{})
 	m.stop, m.done = stop, done
 	m.stopMu.Unlock()
+	if err := m.st.retryDelivery(); err != nil {
+		log.Printf("[notes] 补投同步变更失败: %v", err)
+	}
 	go func() {
 		defer close(done)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// 停止信号必须可中断等待中的网络请求，避免宿主关停时等待完整的超时周期。
+		go func() {
+			select {
+			case <-stop:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		blobs := time.NewTicker(time.Minute)
+		defer blobs.Stop()
 		first := time.NewTimer(30 * time.Second)
 		defer first.Stop()
+		// 使用现有维护协程预热，Start 不等待建索引。Stop 取消上述共享上下文后再等待 done，
+		// 保证索引事务已提交或回滚，关闭数据库后不会残留访问它的协程。
+		if err := m.st.warmSearchIndex(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("[notes] 检索预热失败，后续查询将重试: %v", err)
+		}
 		select {
 		case <-stop:
 			return
 		case <-first.C:
 		}
 		m.runMaintenance()
+		m.reconcileBlobs(ctx)
 		t := time.NewTicker(maintenanceInterval)
 		defer t.Stop()
 		for {
 			select {
 			case <-stop:
 				return
+			case <-blobs.C:
+				if err := m.st.retryDelivery(); err != nil {
+					log.Printf("[notes] 补投同步变更失败: %v", err)
+				}
+				m.reconcileBlobs(ctx)
 			case <-t.C:
 				m.runMaintenance()
 			}
@@ -239,14 +266,18 @@ func (m *Module) handleGetRevision(w http.ResponseWriter, r *http.Request) {
 	}
 	// If locked note is unlocked in this session, decrypt the revision using the active unlock key.
 	if rev.Locked && len(sealed) > 0 && len(noteKey) > 0 {
-		if plain, derr := unseal(noteKey, sealed, noteAAD(id)); derr == nil {
+		if plain, derr := openRevisionPage(noteKey, sealed, id, rev); derr == nil {
 			rev.Content = string(plain)
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, rev)
 }
 
+// handleCreateRevision 从 r（*http.Request）解析当前页及修订，向 w（http.ResponseWriter）返回结果。
+// 无返回值，读写失败立即响应。与密码迁移串行，避免快照落入已失效的密钥范围。
 func (m *Module) handleCreateRevision(w http.ResponseWriter, r *http.Request) {
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	id := chi.URLParam(r, "id")
 	var in struct {
 		Label string `json:"label"`
@@ -280,12 +311,35 @@ func (m *Module) handleCreateRevision(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, rev)
 }
 
+// handleRestoreRevision 从 r（*http.Request）解析当前页及修订，向 w（http.ResponseWriter）返回结果。
+// 无返回值，读写失败立即响应。与密码迁移串行，避免快照落入已失效的密钥范围。
 func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
+	// 老客户端只发空请求体，保持完整恢复兼容。逐段预览属于用户组装的正文编辑，必须指定所见基线。
+	var request struct {
+		BaseUpdatedAt *time.Time `json:"base_updated_at"`
+		Content       *string    `json:"content"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(w, r, &request); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if request.Content != nil && request.BaseUpdatedAt == nil {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("逐段恢复需要当前版本"))
+		return
+	}
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	id := chi.URLParam(r, "id")
 	rid := chi.URLParam(r, "rid")
 	cur, err := m.st.GetNote(id)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusNotFound, err)
+		return
+	}
+	if request.BaseUpdatedAt != nil && !sameVersion(cur.UpdatedAt, *request.BaseUpdatedAt) {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("笔记已更新，请在最新版本上重新核对恢复范围"))
 		return
 	}
 	if cur.DeletedAt != nil {
@@ -307,45 +361,59 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p := NotePatch{Title: &rev.Title, Icon: &rev.Icon}
-	var decryptedPlain string
-	if cur.Locked {
-		if len(sealed) == 0 {
-			// Restoring a plaintext revision into a currently locked note: seal with active unlock key.
-			ciph, serr := seal(curKey, []byte(rev.Content), noteAAD(id))
-			if serr != nil {
-				httpx.WriteErr(w, http.StatusInternalServerError, serr)
-				return
-			}
-			p.Sealed = ciph
-			decryptedPlain = rev.Content
-		} else {
-			// Must verify the revision ciphertext is decryptable with the current key before writing
-			// it back into notes.lock_data (otherwise a revision from an old password/salt would brick the note).
-			pl, derr := unseal(curKey, sealed, noteAAD(id))
-			if derr != nil {
-				httpx.WriteErr(w, http.StatusBadRequest, errors.New("该历史版本由旧密码加密且无法用当前密码解密，为防止损坏笔记已拒绝恢复"))
-				return
-			}
-			p.Sealed = sealed
-			decryptedPlain = string(pl)
-		}
-	} else {
-		if len(sealed) > 0 {
+	// 恢复前核验原修订的解锁权限。旧密码下的密文或已解除保护的页面，不允许通过局部恢复绕过鉴权。
+	decryptedPlain := rev.Content
+	if len(sealed) > 0 {
+		if !cur.Locked {
 			httpx.WriteErr(w, http.StatusBadRequest, errors.New("该历史版本为加密版本，当前笔记未加密"))
 			return
 		}
-		content := rev.Content
-		p.Content = &content
+		plain, err := openRevisionPage(curKey, sealed, id, rev)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("该历史版本由旧密码加密且无法用当前密码解密，为防止损坏笔记已拒绝恢复"))
+			return
+		}
+		decryptedPlain = string(plain)
 	}
-
-	// Save current state as a "restore" revision before restoring, so restore itself is undoable.
+	p := NotePatch{}
+	if request.Content != nil {
+		// 逐段恢复只改变正文，不能用旧标题或旧图标替换现有元数据。
+		decryptedPlain = *request.Content
+		rev.Title, rev.Icon = cur.Title, cur.Icon
+	} else {
+		p.Title, p.Icon = &rev.Title, &rev.Icon
+	}
 	if cur.Locked {
-		if l, lerr := m.st.GetNoteLock(id); lerr == nil && l != nil {
-			_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, "", l.Sealed, "restore", "恢复版本前自动备份")
+		decryptedPlain, err = m.protectIncoming(id, id, decryptedPlain, curKey)
+		if err != nil {
+			writeLockErr(w, err)
+			return
+		}
+		if cur.HideMetadata {
+			p.Title, p.Icon = nil, nil
+		}
+		p.Sealed, err = sealPage(curKey, id, decryptedPlain, rev.Title, rev.Icon, cur.HideMetadata)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
 		}
 	} else {
-		_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, cur.Content, nil, "restore", "恢复版本前自动备份")
+		p.Content = &decryptedPlain
+	}
+
+	// appendMu 已覆盖版本检查、快照和更新。快照先持久化，失败时拒绝写入，更新失败也只会多一份可恢复版本。
+	content, previous := cur.Content, []byte(nil)
+	if cur.Locked {
+		lock, err := m.st.GetNoteLock(id)
+		if err != nil || lock == nil || len(lock.Sealed) == 0 {
+			httpx.WriteErr(w, http.StatusInternalServerError, errors.New("无法备份原密文，未执行恢复"))
+			return
+		}
+		content, previous = "", lock.Sealed
+	}
+	if _, _, err := m.st.SaveNoteRevision(id, cur.Title, cur.Icon, content, previous, "restore", "恢复版本前自动备份"); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
 	}
 
 	updated, err := m.st.UpdateNote(id, p)
@@ -354,15 +422,23 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cur.Locked {
+		if cur.HideMetadata {
+			updated.Title, updated.Icon, updated.HideMetadata = rev.Title, rev.Icon, true
+		}
 		updated.Content, updated.Unlocked = decryptedPlain, true
 		m.recordSealedAssets(p.Sealed, decryptedPlain)
+	} else {
+		m.st.notifyContentChanged(id, updated.Content, false)
 	}
 	m.changed(id)
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
-// POST /notes/{id}/revisions/{rid}/restore-new — 将指定历史版本恢复为一篇独立新笔记（不覆盖当前笔记）。
+// handleRestoreRevisionAsNew 读取 r（*http.Request）的历史版本和会话，向 w（http.ResponseWriter）返回独立的新页。
+// 无返回值，鉴权、附件重绑定或存储失败时拒绝创建页面，不覆盖原笔记。
 func (m *Module) handleRestoreRevisionAsNew(w http.ResponseWriter, r *http.Request) {
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	id := chi.URLParam(r, "id")
 	rid := chi.URLParam(r, "rid")
 	cur, err := m.st.GetNote(id)
@@ -390,7 +466,7 @@ func (m *Module) handleRestoreRevisionAsNew(w http.ResponseWriter, r *http.Reque
 			httpx.WriteErr(w, http.StatusLocked, errLocked)
 			return
 		}
-		p, derr := unseal(curKey, sealed, noteAAD(id))
+		p, derr := openRevisionPage(curKey, sealed, id, rev)
 		if derr != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, errors.New("该历史版本无法用当前密码解密"))
 			return
@@ -412,28 +488,30 @@ func (m *Module) handleRestoreRevisionAsNew(w http.ResponseWriter, r *http.Reque
 			httpx.WriteErr(w, http.StatusInternalServerError, errors.New("读取加密参数失败"))
 			return
 		}
-		created, err := m.st.CreateNote(Note{
-			ParentID:  cur.ParentID,
-			Title:     newTitle,
-			Icon:      rev.Icon,
-			Content:   "",
-			AIExclude: cur.AIExclude,
-		})
+		newID := uuid.NewString()
+		// 新页面不能借原页面的会话直接读取旧附件。先生成绑定新页面的副本，再原子插入已加锁页面。
+		plain, err = m.protectIncoming(id, newID, plain, curKey)
+		if err != nil {
+			writeLockErr(w, err)
+			return
+		}
+		clone := Note{ID: newID, ParentID: cur.ParentID, Title: newTitle, Icon: rev.Icon, AIExclude: cur.AIExclude}
+		newLock, err := sealInheritedPage(&clone, plain, l, curKey)
+		if err != nil {
+			writeLockErr(w, err)
+			return
+		}
+		created, err := m.st.CreateLockedNote(clone, newLock)
 		if err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		newLock, serr := sealWithKey(created.ID, curKey, l.Salt, l.Iter, plain)
-		if serr != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, serr)
-			return
-		}
-		if err := m.st.SetNoteLock(created.ID, newLock); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, err)
-			return
-		}
+		m.recordSealedAssets(newLock.Sealed, plain)
 		m.unlock.addNote(r.Header.Get(unlockHeader), created.ID, curKey)
 		created.Locked, created.Unlocked, created.Content = true, true, plain
+		if clone.HideMetadata {
+			created.Title, created.Icon, created.HideMetadata = clone.Title, clone.Icon, true
+		}
 		m.changed(created.ID)
 		httpx.WriteJSON(w, http.StatusOK, created)
 		return

@@ -1,3 +1,5 @@
+/** 预览中的受保护图片由页面会话读取，不向浏览器暴露认证信息。 */
+import { useProtectedPreview } from './protectedAttachments'
 import { memo, useLayoutEffect, useRef, useState, type MouseEventHandler, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { MermaidFigure } from './diagram/MermaidFigure'
@@ -22,6 +24,9 @@ export function ProseHtml({
   onClick?: MouseEventHandler<HTMLDivElement>
 }) {
   const ref = useRef<HTMLDivElement | null>(null)
+  useProtectedPreview(ref, html)
+  // 防止浏览器在鉴权前发出裸请求。只替换图片自身严格匹配的属性，绝不修改正文中的代码文字。
+  const displayHtml = html.replace(/(<img\b[^>]*?\s)src="(\/api\/notes\/assets\/prot_[a-f0-9]{24}\.[a-z0-9]{1,10})"/gi, '$1data-protected-src="$2"')
   const [hosts, setHosts] = useState<{ el: HTMLElement; code: string }[]>([])
 
   useLayoutEffect(() => {
@@ -39,7 +44,7 @@ export function ProseHtml({
 
   return (
     <div onClick={onClick}>
-      <RawHtml html={html} className={className} innerRef={ref} />
+      <RawHtml html={displayHtml} className={className} innerRef={ref} />
       {hosts.map((h, i) => createPortal(<MermaidFigure code={h.code} noteTheme={noteTheme} />, h.el, String(i)))}
     </div>
   )

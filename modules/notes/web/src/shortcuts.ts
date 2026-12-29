@@ -1,3 +1,4 @@
+import { copyAnchorID } from './anchorNode'
 import { IS_MAC, MOD_LABEL } from './runtime'
 import { Extension, InputRule, type Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
@@ -120,7 +121,9 @@ export function duplicateCurrentBlock(editor: Editor): boolean {
   if (!target) return false
   const { pos, node } = target
   const insertAt = pos + node.nodeSize
-  const copy = node.type.create(node.attrs, node.content, node.marks)
+  // 移动复用原节点；复制独立分配身份，避免实时引用因重复标记无法解析。
+  const attrs=node.type.name==='noteAnchor'?{...node.attrs,anchor:copyAnchorID()}:node.attrs
+  const copy = node.type.create(attrs, node.content, node.marks)
   const tr = editor.state.tr.insert(insertAt, copy)
   tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(insertAt + 1, tr.doc.content.size))))
   editor.view.dispatch(tr.scrollIntoView())
@@ -187,10 +190,7 @@ export const NoteShortcuts = Extension.create<NoteShortcutsOptions>({
       },
       'Mod-k': () => this.options.openLink(true),
       'Mod-Shift-k': () => this.options.openLink(false),
-      'Mod-/': () => {
-        this.options.toggleCheatsheet()
-        return true
-      },
+      // 速查键由工作区按平台映射分发，避免重新绑定后旧键仍触发编辑器弹层。
     }
   },
 

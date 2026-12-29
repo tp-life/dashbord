@@ -14,7 +14,7 @@ import (
 // notes.content, which syncs; every device derives its own copy. The text of password-protected notes
 // is never indexed, so links made inside them are not listed anywhere.
 
-var noteLinkRe = regexp.MustCompile(`\[((?:[^\[\]\\]|\\.)*)\]\(<?#notes/([A-Za-z0-9_-]{8,64})>?(?:\s+"[^"]*")?\)`)
+var noteLinkRe = regexp.MustCompile(`\[((?:[^\[\]\\]|\\.)*)\]\(<?#notes/([A-Za-z0-9_-]{8,64})(?:\?anchor=[A-Za-z0-9_-]{8,64})?>?(?:\s+"[^"]*")?\)`)
 
 // NoteBacklink is a note linking to another one.
 type NoteBacklink struct {

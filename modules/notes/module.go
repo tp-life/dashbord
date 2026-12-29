@@ -34,7 +34,11 @@ type Module struct {
 	st *Store
 	// assetsDir holds images uploaded with the local image store.
 	assetsDir string
-	Events    *events.Bus
+	blobOpen  func(context.Context, string) (*syncer.SealedBlobStore, error)
+	blobSlot  chan struct{}
+	// 只标识当前工作区，不保存口令，也不作为登录凭证。
+	offlineWorkspace string
+	Events           *events.Bus
 	// Calendar lets rendered notes show schedule data (set in host; may be nil).
 	Calendar CalendarSource
 	// Market lets rendered notes show market quote & chart snapshots (set in host; may be nil).
@@ -45,6 +49,9 @@ type Module struct {
 	Collect CollectSource
 	// AI powers in-editor diagram generation (set in host; may be nil).
 	AI DiagramLLM
+	// 工作台查询只能走已登记的宿主能力。授权与撤销凭据仅在本机进程内存存活，不参与同步或备份。
+	workbench evidenceSearch
+	grants    aiGrants
 	// ObjectStoreFactory creates an S3/OSS client for remote image/attachment uploads (optional).
 	ObjectStoreFactory func(cfg ObjectStoreConfig) (ObjectStoreClient, error)
 	// AssetSourceBridge connects uploads to an optional host asset center (optional).
@@ -59,9 +66,10 @@ type Module struct {
 	PublicOnly func() bool
 	unlock     *unlockSessions
 
-	stopMu sync.Mutex
-	stop   chan struct{}
-	done   chan struct{}
+	importMu sync.Mutex
+	stopMu   sync.Mutex
+	stop     chan struct{}
+	done     chan struct{}
 }
 
 func New(wb *wbstore.Store, assetsDir string) *Module {
@@ -73,6 +81,7 @@ func NewWithStore(st *Store, assetsDir string) *Module {
 	return &Module{
 		st:        st,
 		assetsDir: assetsDir,
+		blobSlot:  make(chan struct{}, 1),
 		unlock:    newUnlockSessions(),
 	}
 }
@@ -85,7 +94,7 @@ func (m *Module) Migrations() []module.Migration { return Migrations() }
 
 // SyncAdapter implements syncer.Provider so Workbench kernels and Dashbord can register notes sync directly.
 func (m *Module) SyncAdapter() syncer.Adapter {
-	return NewNotesAdapter(m.st)
+	return NewNotesAdapter(m.st).WithAssetsDir(m.assetsDir)
 }
 
 // SetHooks configures optional cross-module store hooks.
@@ -101,13 +110,16 @@ func (m *Module) Close() error {
 
 // Mount 在 r（chi.Router，宿主提供的路由器）注册笔记公开接口。无返回值，路由冲突由路由器报告。
 func (m *Module) Mount(r chi.Router) {
+	r.Get("/notes/settings/shortcuts", m.handleEditorShortcuts)
+	r.Put("/notes/settings/shortcuts", m.handleEditorShortcuts)
+	r.Post("/notes/{id}/draft-key", m.handleDraftKey)
 	r.Get("/notes/settings/focus", m.handleFocusSettings)
 	r.Put("/notes/settings/focus", m.handleSaveFocusSetting)
 	r.Get("/notes/settings", m.handleGetSettings)
 	r.Put("/notes/settings", m.handleSaveSettings)
 	r.Post("/notes/settings/test-store", m.handleTestStore)
 	r.Post("/notes/assets", m.handleUpload)
-	r.Post("/notes/files", m.handleUploadFile)
+	r.With(m.requireOfflineWorkspace).Post("/notes/files", m.handleUploadFile)
 	r.Get("/notes/assets/{name}", m.handleAsset)
 	r.Get("/notes/assets-cleanup", m.handleCleanupScan)
 	r.Post("/notes/assets-cleanup", m.handleCleanup)
@@ -125,9 +137,13 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/notes/diagrams/{did}", m.handleUpdateDiagram)
 	r.Delete("/notes/diagrams/{did}", m.handleDeleteDiagram)
 	r.Get("/notes", m.handleList)
+	r.Get("/notes/offline/identity", m.handleOfflineIdentity)
+	r.With(m.requireOfflineWorkspace).Post("/notes/offline/create", m.handleOfflineCreate)
 	r.Get("/notes/tree-page", m.handleTreePage)
 	r.Get("/notes/query", m.handleQueryNotes)
 	r.Post("/notes/query", m.handleQueryNotes)
+	r.Post("/notes/query/rebuild", m.handleRebuildSearch)
+	r.Post("/notes/batch", m.handleManageNotes)
 	r.Post("/notes/replace/preview", m.handleBatchReplacePreview)
 	r.Post("/notes/replace/apply", m.handleBatchReplaceApply)
 	r.Post("/notes/replace/undo", m.handleBatchReplaceUndo)
@@ -141,18 +157,26 @@ func (m *Module) Mount(r chi.Router) {
 	r.Delete("/notes/views/{id}", m.handleDeleteView)
 	r.Get("/notes/views/{id}/notes", m.handleEvalView)
 	r.Get("/notes/captures", m.handleListCaptures)
-	r.Post("/notes/captures", m.handleCreateCapture)
-	r.Post("/notes/captures/{id}/organize", m.handleOrganizeCapture)
+	r.With(m.requireOfflineWorkspace).Post("/notes/captures", m.handleCreateCapture)
+	r.With(m.requireOfflineWorkspace).Post("/notes/captures/{id}/organize", m.handleOrganizeCapture)
 	r.Get("/notes/references/resolve", m.handleResolveReference)
+	r.Get("/notes/attachments/estimate", m.handleBlobEstimate)
+	r.Get("/notes/attachments/{id}/references", m.handleAssetReferences)
 	r.Get("/notes/attachments/manage", m.handleManageAttachments)
 	r.Post("/notes/attachments/{id}/pin", m.handlePinAttachment)
+	r.Post("/notes/attachments/{id}/transfer/{action}", m.handleAttachmentTransfer)
 	r.Post("/notes/attachments/isolate", m.handleIsolateAttachment)
+	r.Get("/notes/export/before-import", m.handleImportGuard)
 	r.Get("/notes/export/kb-package", m.handleExportKBPackage)
 	r.Post("/notes/import/kb-package/preview", m.handlePreviewKBPackage)
 	r.Post("/notes/import/kb-package/apply", m.handleImportKBPackage)
 	r.Get("/notes/export/standard-md", m.handleExportStandardMarkdown)
 	r.Post("/notes/ai/evidence", m.handleAIEvidence)
 	r.Post("/notes/ai/ask", m.handleAIAsk)
+	r.Post("/notes/ai/verify", m.handleAIVerify)
+	r.Post("/notes/ai/revoke", m.handleAIRevoke)
+	r.Post("/notes/ai/undo", m.handleAIUndo)
+	r.Post("/notes/ai/write-preview", m.handleAIWritePreview)
 	r.Post("/notes/ai/apply", m.handleAIApply)
 	r.Post("/notes/{id}/visit", m.handleRecordVisit)
 	r.Get("/notes/{id}/progress", m.handleGetProgress)
@@ -164,7 +188,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/notes/revisions/stats", m.handleRevisionStats)
 	r.Delete("/notes/revisions", m.handleClearRevisions)
 	r.Get("/notes/{id}", m.handleGet)
-	r.Put("/notes/{id}", m.handleUpdate)
+	r.With(m.requireOfflineWorkspace).Put("/notes/{id}", m.handleUpdate)
 	r.Delete("/notes/{id}", m.handleDelete)
 	r.Post("/notes/{id}/move", m.handleMove)
 	r.Get("/notes/{id}/revisions", m.handleListRevisions)
@@ -270,13 +294,26 @@ func titleOr(t string) string {
 }
 
 func (m *Module) changed(id string) {
+	// 收件箱与正文同一事务，提交前不允许其他窗口按半成品状态刷新。
+	if m.st != nil && m.st.captureTx != nil {
+		m.st.captureTx.changed[id] = true
+		return
+	}
 	m.Events.Publish(events.Event{Type: TypeNotesChanged, Source: m.ID(), Summary: id})
 }
 
 // ---------------------------------------------------------------- CRUD
 
+// decode 将 r（HTTP 请求）中的 JSON 解码至 v（目标结构指针），w 用于限制请求体。
+// 返回格式或长度错误。正文按解码后的 UTF-8 字节数校验，单字节控制字符在 JSON 中最多扩展为六字节，
+// 给页标题和请求版本另留空间，防止恰好 4 MiB 的合法 Markdown 因转义在业务校验前被截断。
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(v); err != nil {
+	limit := int64(8 << 20)
+	switch v.(type) {
+	case *Note, *noteUpdate:
+		limit = 6*maxNoteContent + (1 << 20)
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v); err != nil {
 		return fmt.Errorf("请求格式错误: %w", err)
 	}
 	return nil
@@ -314,12 +351,16 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	}{Note: n, LargeChange: largeChange})
 }
 
+// handleCreate 从 r（*http.Request）取得新页面及父页会话，通过 w（http.ResponseWriter）返回新页。
+// 无返回值，未解锁、密文构造或写入失败时拒绝创建，避免明文中间状态。
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var in Note
 	if err := decode(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// 只有继承已授权父页密钥时才允许标记为隐藏，不能把客户端自报的布尔值当作密文凭证。
+	in.HideMetadata = false
 	if in.ParentID != "" {
 		anc, err := m.st.FindLockedAncestor(in.ParentID)
 		if err != nil {
@@ -337,9 +378,14 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 				writeLockErr(w, err)
 				return
 			}
-			plainContent := in.Content
 			in.ID = uuid.NewString()
-			l, err := sealWithKey(in.ID, key, ancLock.Salt, ancLock.Iter, plainContent)
+			// 新页拥有独立的附件认证范围，复制父页内容时应重新加密，不能复用父页的密文地址。
+			plainContent, err := m.protectIncoming(anc.ID, in.ID, in.Content, key)
+			if err != nil {
+				writeLockErr(w, err)
+				return
+			}
+			l, err := sealInheritedPage(&in, plainContent, ancLock, key)
 			if err != nil {
 				httpx.WriteErr(w, http.StatusInternalServerError, err)
 				return
@@ -352,6 +398,9 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 			m.unlock.addNote(tok, n.ID, key)
 			m.recordSealedAssets(l.Sealed, plainContent)
 			n.Content, n.Unlocked = plainContent, true
+			if in.HideMetadata {
+				n.Title, n.Icon, n.HideMetadata = in.Title, in.Icon, true
+			}
 			m.changed(n.ID)
 			httpx.WriteJSON(w, http.StatusOK, n)
 			return
@@ -375,6 +424,8 @@ type noteUpdate struct {
 	NotePatch
 	BaseUpdatedAt *time.Time `json:"base_updated_at"`
 	OnConflict    string     `json:"on_conflict"`
+	// 仅允许覆盖用户已经看到的版本。比较与正文更新共用 appendMu，避免在确认期间第三次修改被静默覆盖。
+	SeenUpdatedAt *time.Time `json:"seen_updated_at"`
 }
 
 const onConflictSnapshot = "snapshot"
@@ -385,6 +436,8 @@ func sameVersion(a, b time.Time) bool {
 	return a.Truncate(time.Millisecond).Equal(b.Truncate(time.Millisecond))
 }
 
+// handleUpdate 从 r（*http.Request）读取补丁并向 w（http.ResponseWriter）写回授权视图。
+// 无返回值，版本冲突、缺失解锁会话及写入失败时返回相应错误，不将受保护字段写入公开列。
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	var in noteUpdate
 	if err := decode(w, r, &in); err != nil {
@@ -393,11 +446,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	p := in.NotePatch
 	id := chi.URLParam(r, "id")
-	if p.Content != nil {
-		// Version check, snapshot and write must not interleave with an append (扩展闪记, quotes).
-		appendMu.Lock()
-		defer appendMu.Unlock()
-	}
+	// 所有更新最终都会回写标题列，标签或置顶也可能覆盖并发加锁后的占位符，因此与锁迁移及追加串行。
+	appendMu.Lock()
+	defer appendMu.Unlock()
 	var cur *Note
 	conflictRev := ""
 	if in.BaseUpdatedAt != nil {
@@ -407,7 +458,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stale := !sameVersion(cur.UpdatedAt, *in.BaseUpdatedAt)
-		if stale && in.OnConflict != onConflictSnapshot {
+		if (in.SeenUpdatedAt != nil && !sameVersion(cur.UpdatedAt, *in.SeenUpdatedAt)) || (stale && in.OnConflict != onConflictSnapshot) {
 			httpx.WriteJSON(w, http.StatusConflict, map[string]any{
 				"error":      "笔记已在其他地方被修改",
 				"code":       "note_conflict",
@@ -415,7 +466,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if stale && p.Content != nil && cur.DeletedAt == nil {
+		if stale && (p.Content != nil || p.Title != nil || p.Icon != nil) && cur.DeletedAt == nil {
 			if conflictRev, err = m.snapshotConflict(cur); err != nil {
 				// Without a copy of the newer version, overwriting would lose it for good.
 				httpx.WriteErr(w, http.StatusInternalServerError, fmt.Errorf("保存冲突版本失败，未覆盖: %w", err))
@@ -440,16 +491,49 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var plain *string
-	if p.Content != nil && cur.Locked {
+	// 修改隐藏标题或图标也需要解锁。旧版公开标题仍可单独修改，兼容目录重命名。
+	hiddenEdit := false
+	if cur != nil && cur.Locked && (p.Title != nil || p.Icon != nil) {
+		l, err := m.st.GetNoteLock(id)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		hiddenEdit = l != nil && metadataSealed(l.Sealed)
+	}
+	if cur != nil && cur.Locked && (p.Content != nil || hiddenEdit || r.Header.Get(unlockHeader) != "") {
 		// Content of a locked note is sealed with the unlock session's key before storing.
 		curPlain, key, err := m.noteContent(r, cur)
 		if err != nil {
 			writeLockErr(w, err)
 			return
 		}
-		if *p.Content != curPlain {
+		if p.Content == nil {
+			p.Content = &curPlain
+		}
+		if *p.Content != curPlain || hiddenEdit {
+			// 源码模式可能粘贴普通页的本机地址，服务端再次核查范围，避免绕过受保护上传路径。
+			*p.Content, err = m.protectIncoming(id, id, *p.Content, key)
+			if err != nil {
+				writeLockErr(w, err)
+				return
+			}
 			m.snapshotBeforeEdit(cur)
-			p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id))
+			// 密文和公开列切勿同时写入真实标题。失败时沿用原有密文和历史版本。
+			if cur.HideMetadata {
+				if p.Title != nil {
+					cur.Title = *p.Title
+				}
+				if p.Icon != nil {
+					cur.Icon = strings.TrimSpace(*p.Icon)
+				}
+				if err := validateNote(cur); err != nil {
+					httpx.WriteErr(w, http.StatusBadRequest, err)
+					return
+				}
+				p.Title, p.Icon = nil, nil
+			}
+			p.Sealed, err = sealPage(key, id, *p.Content, cur.Title, cur.Icon, cur.HideMetadata)
 			m.recordSealedAssets(p.Sealed, *p.Content)
 			if err != nil {
 				httpx.WriteErr(w, http.StatusInternalServerError, err)
@@ -478,6 +562,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if plain != nil {
 		n.Content, n.Unlocked = *plain, true
+		if cur.HideMetadata {
+			n.Title, n.Icon, n.HideMetadata = cur.Title, cur.Icon, true
+		}
 	}
 	if !n.Locked {
 		m.st.notifyContentChanged(n.ID, n.Content, false)
@@ -488,6 +575,32 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		// ConflictRevisionID is the history entry holding the version this update replaced.
 		ConflictRevisionID string `json:"conflict_revision_id,omitempty"`
 	}{n, conflictRev})
+}
+
+// handleManageNotes 从 r（*http.Request）读取一次已确认的批量管理命令，向 w（http.ResponseWriter）写入结果。
+// 无返回值。格式错误返回 400，版本或范围变化返回 409，实际写入后仅发布一次刷新事件。
+func (m *Module) handleManageNotes(w http.ResponseWriter, r *http.Request) {
+	var in NoteBatch
+	if err := decode(w, r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	// 与正文追加和目录加锁保持串行，避免在它们读取旧元数据后插入一轮批量写入。
+	appendMu.Lock()
+	result, err := m.st.ManageNotes(r.Context(), in, m.localDeviceName())
+	appendMu.Unlock()
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errBatchStale) {
+			status = http.StatusConflict
+		}
+		httpx.WriteErr(w, status, err)
+		return
+	}
+	if result.Changed > 0 {
+		m.changed("")
+	}
+	httpx.WriteJSON(w, http.StatusOK, result)
 }
 
 func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -742,6 +855,16 @@ func (m *Module) publishWithMermaid(ctx context.Context, n *Note, key []byte, id
 		if err != nil {
 			return nil, fmt.Errorf("笔记引用的附件 %s 不存在", name)
 		}
+		// 受保护附件只能随加密网页发布。先验证所属页面及密钥，明文仅驻留内存并最终封进网页密文。
+		if protectedAssetNameRe.MatchString(name) {
+			if len(key) == 0 {
+				return nil, errLocked
+			}
+			b, err = openProtectedAsset(n.ID, name, key, b)
+			if err != nil {
+				return nil, err
+			}
+		}
 		assets[name] = b
 	}
 	if key != nil {
@@ -775,7 +898,12 @@ func (m *Module) publishWithMermaid(ctx context.Context, n *Note, key []byte, id
 			if lerr != nil || l == nil {
 				return nil, errLocked
 			}
-			html, err = RenderSealedPage(n.Title, n.Icon, content, n.UpdatedAt, opt, key, l.Salt, l.Iter)
+			// 单文件网页的标题栏和页眉是公开 HTML，隐藏页面只发布固定占位符。
+			title, icon := n.Title, n.Icon
+			if n.HideMetadata {
+				title, icon = hiddenNoteTitle, ""
+			}
+			html, err = RenderSealedPage(title, icon, content, n.UpdatedAt, opt, key, l.Salt, l.Iter)
 		} else {
 			html, err = RenderPage(n.Title, n.Icon, content, n.UpdatedAt, opt)
 		}

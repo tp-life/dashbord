@@ -156,6 +156,8 @@ type AppendRes struct {
 
 // DailyAppendReq is AppendDailyV1's request.
 type DailyAppendReq struct {
+	// 首次投递前生成，补发时复用同一标识和采集时间。
+	CaptureID string `json:"capture_id,omitempty"`
 	Date      string `json:"date,omitempty"`
 	Time      string `json:"time,omitempty"`
 	Title     string `json:"title,omitempty"`

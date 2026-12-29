@@ -68,6 +68,17 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			return m.appendDailyCapability(ctx, b, req)
 		})
 
+	// 聚合器使用专门的授权协议，避免扩大原有公开元数据能力的读取范围。
+	// 请求和返回均由本模块定义，调用者通过 JSON 适配，不导入业务类型。
+	query := broker.Cap[NoteQueryReq, NoteQueryRes]("notes.query.v1")
+	_ = query.Provide(b, contract.ModuleID, man.MustCapability(query.ID),
+		func(ctx context.Context, caller broker.Caller, req NoteQueryReq) (NoteQueryRes, error) {
+			if caller.ID != "search" || !caller.Internal {
+				return NoteQueryRes{}, errors.New("仅工作台检索可调用全文能力")
+			}
+			req.IncludeTrash = false
+			return m.st.QueryNotes(ctx, req)
+		})
 	_ = contract.SearchV1.Provide(b, contract.ModuleID, man.MustCapability(contract.SearchV1.ID),
 		func(_ context.Context, _ broker.Caller, req contract.SearchReq) (contract.SearchRes, error) {
 			return m.searchCapability(req)
@@ -341,14 +352,15 @@ func (m *Module) appendDailyCapability(ctx context.Context, b *broker.Broker, re
 		quote = convertHTMLViaBroker(ctx, b, req.QuoteHTML, req.URL)
 	}
 	f := FlashNote{
-		Date:     req.Date,
-		Time:     req.Time,
-		Title:    req.Title,
-		URL:      req.URL,
-		Site:     req.Site,
-		Quote:    quote,
-		Note:     req.Note,
-		Markdown: req.Markdown,
+		CaptureID: req.CaptureID,
+		Date:      req.Date,
+		Time:      req.Time,
+		Title:     req.Title,
+		URL:       req.URL,
+		Site:      req.Site,
+		Quote:     quote,
+		Note:      req.Note,
+		Markdown:  req.Markdown,
 	}
 	n, err := m.AppendFlashNote(nil, &f)
 	if errors.Is(err, errLocked) {

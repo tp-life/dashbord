@@ -1,3 +1,4 @@
+// 旗舰宿主装配同步模块、独立归档及刷新通知。
 package syncer
 
 import (
@@ -19,6 +20,10 @@ import (
 // Engine is the kernel sync engine plus flagship hooks.
 type Engine struct {
 	*wbsyncer.Engine
+	st       *store.Store
+	archives map[string]archivePreparer
+	stop     context.CancelFunc
+	done     chan struct{}
 
 	mu      sync.RWMutex
 	refresh map[string][]wbsyncer.RefreshEvent // declared by business modules (RegisterModule)
@@ -44,15 +49,16 @@ var hostModules = map[string]wbsyncer.ModuleMeta{
 	store.SyncModConnectors:  {Title: "外部连接器登记"},
 }
 
-// New creates the flagship sync engine over st (settings in their legacy typed shape).
+// New 使用 st（*store.Store，宿主存储）和 dataDir（string，数据目录）创建并返回同步引擎，无额外错误。
 func New(st *store.Store, dataDir string) *Engine {
-	e := &Engine{Engine: wbsyncer.New(st.SyncTables, flagshipSettings{st}, dataDir), refresh: map[string][]wbsyncer.RefreshEvent{}}
+	e := &Engine{st: st, archives: map[string]archivePreparer{}, Engine: wbsyncer.New(st.SyncTables, flagshipSettings{st}, dataDir), refresh: map[string][]wbsyncer.RefreshEvent{}}
 	for i, id := range store.AllSyncModules {
 		if m, ok := hostModules[id]; ok {
 			m.ID, m.Order = id, i
 			e.SetModuleMeta(m)
 		}
 	}
+	e.UseDatasetBackend(nil)
 	e.Notify = e.notify
 	return e
 }
@@ -82,9 +88,9 @@ func displayOrder(id string) int {
 	return len(store.AllSyncModules)
 }
 
-// Mount registers /api/sync/* plus the legacy proxyd preview routes the settings UI calls.
+// Mount 向 r（chi.Router）注册同步及归档路由，无返回值，路由冲突由宿主启动检查报告。
 func (e *Engine) Mount(r chi.Router) {
-	e.Engine.Mount(r)
+	e.Engine.Mount(r.With(e.archiveRoute))
 	e.MountPendingRoutes(r, "/sync/proxyd", store.SyncModProxyd)
 }
 

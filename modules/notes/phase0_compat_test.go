@@ -14,6 +14,7 @@ import (
 	"github.com/tp-life/workbench/syncer"
 )
 
+// openPhase0TestModule 用 t（测试上下文）创建隔离工作区，返回模块与仓储，建库失败中止测试。
 func openPhase0TestModule(t *testing.T) (*Module, *Store) {
 	t.Helper()
 	dir := t.TempDir()
@@ -22,10 +23,9 @@ func openPhase0TestModule(t *testing.T) (*Module, *Store) {
 		t.Fatalf("open wb store: %v", err)
 	}
 	t.Cleanup(func() { _ = wb.Close() })
-	for _, mig := range Migrations() {
-		if _, err := wb.DB().Exec(mig.UpSQL); err != nil {
-			t.Fatalf("apply migration v%d: %v", mig.Version, err)
-		}
+	// 和生产注册共用迁移执行器，同时覆盖 SQL、函数迁移和同库缓存投影。
+	if err := wb.MigrateModule(SyncModNotes, Migrations()); err != nil {
+		t.Fatalf("迁移笔记测试库: %v", err)
 	}
 	st := NewStore(wb)
 	mod := NewWithStore(st, filepath.Join(dir, "assets"))
@@ -211,5 +211,43 @@ func TestPhase0ProtectionInheritanceAndAIDiagramGuard(t *testing.T) {
 	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/notes/diagrams/ai-generate", bytes.NewReader(body2)))
 	if rec2.Code != http.StatusForbidden || llm.called {
 		t.Fatalf("expected 403 and zero LLM calls for ancestor-locked note, got %d called=%v", rec2.Code, llm.called)
+	}
+}
+
+// TestNotesContentLimitRoundTrip 用 t（测试上下文）经过实际创建、编辑路由检查正文边界，无返回值。
+// 转义后的请求超过旧的八兆上限。按解码后的字节计量，越界写入不能改变原有版本或部分落库。
+func TestNotesContentLimitRoundTrip(t *testing.T) {
+	m, st := openPhase0TestModule(t)
+	r := chi.NewRouter()
+	m.Mount(r)
+	// send 接收 verb（请求方法）、path（模块路径）和 content（正文），返回测试响应。序列化错误中止用例。
+	send := func(verb, path, content string) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(map[string]string{"title": "正文边界", "content": content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, httptest.NewRequest(verb, path, bytes.NewReader(raw)))
+		return res
+	}
+	body := string(bytes.Repeat([]byte("a\n\\\""), maxNoteContent/4))
+	if len(body) != maxNoteContent {
+		t.Fatal("边界样本大小不符")
+	}
+	created := send(http.MethodPost, "/notes", body)
+	var n Note
+	if created.Code != 200 || json.Unmarshal(created.Body.Bytes(), &n) != nil || n.Content != body {
+		t.Fatalf("边界创建失败 %d", created.Code)
+	}
+	escaped := string(bytes.Repeat([]byte("\\"), maxNoteContent))
+	updated := send(http.MethodPut, "/notes/"+n.ID, escaped)
+	if updated.Code != 200 {
+		t.Fatalf("转义正文失败 %d", updated.Code)
+	}
+	if rejected := send(http.MethodPut, "/notes/"+n.ID, escaped+"x"); rejected.Code != 400 {
+		t.Fatalf("超限正文未被拒绝 %d", rejected.Code)
+	}
+	if got, err := st.GetNote(n.ID); err != nil || got.Content != escaped {
+		t.Fatal("超限提交影响原版本", err)
 	}
 }

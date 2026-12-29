@@ -4,10 +4,9 @@ import wbsyncer "github.com/tp-life/workbench/syncer"
 
 var _ wbsyncer.MetaProvider = (*Module)(nil)
 
-// SyncMeta implements syncer.MetaProvider: the sync settings catalog entry (the host sets ID and
-// display order).
+// SyncMeta 无参返回同步目录元信息，声明可选的加密附件通道，无读写错误。
 func (m *Module) SyncMeta() wbsyncer.ModuleMeta {
-	return wbsyncer.ModuleMeta{Title: "笔记", DefaultEnabled: true}
+	return wbsyncer.ModuleMeta{Title: "笔记", DefaultEnabled: true, BlobChannel: true}
 }
 
 // SyncRefreshEvents implements syncer.MetaProvider: published after remote changes were merged so

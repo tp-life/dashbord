@@ -184,7 +184,7 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 
 	// F2: Unified cross-module search (GET /api/search + workbench.search.v1) and backlinks graph
 	// (GET /api/refs + workbench.backlinks.v1).
-	searchMod := search.New(search.DefaultProviders(h.st, nil)...)
+	searchMod := search.New(search.DefaultProviders(h.st, nil, h.capBroker)...)
 	searchMod.ModuleAllowed = func(id string) bool {
 		if id == "local" {
 			return h.featReg.Enabled("projects") && h.caps.Available(features.CapLocalServices)

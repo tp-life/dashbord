@@ -105,6 +105,9 @@ try {
   await check('document.querySelector(".note-writing .ProseMirror")===second && !!editor.closest("[inert]")')
   // 在对照栏触发候选菜单，第一次 Esc 只关闭菜单，正文仍可输入。
   await t.eval('second.focus();getSelection().collapse(second.querySelector("p").firstChild,0)')
+  // 等待浏览器向 ProseMirror 派发选择变更。远程注入文本不会像真实按键一样自然跨过这一帧。
+  await check('document.activeElement===second && getSelection().anchorNode===second.querySelector("p").firstChild && getSelection().anchorOffset===0')
+  await t.eval('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
   await t.type('/')
   await check('!!document.querySelector("[role=listbox][aria-label=插入块]")')
   await t.key('Escape')
@@ -122,6 +125,10 @@ try {
   await t.close()
   const phone = await chrome.tab(url, {width:375,height:730})
   assert.equal(await phone.until('!!document.querySelector("[data-enter-writing]")'),true)
+  // 手机已有笔记默认阅读。先明确进入编辑，再验证专注模式保留可写正文和输入法。
+  assert.equal(await phone.until('document.querySelector(".note-title")?.readOnly'),true)
+  await phone.eval('document.querySelector("[role=tablist][aria-label=编辑模式] [role=tab]:first-child").click()')
+  assert.equal(await phone.until('!!document.querySelector(".ProseMirror")'),true)
   await phone.eval('document.querySelector("[data-enter-writing]").click()')
   assert.equal(await phone.until('document.querySelector(".note-writing")?.scrollWidth<=375 && document.querySelector("[data-exit-writing]").getBoundingClientRect().right<=375'),true)
   await phone.eval('document.querySelector(".note-writing .ProseMirror").focus()')

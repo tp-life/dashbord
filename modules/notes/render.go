@@ -89,6 +89,8 @@ var noteAnchorRe = regexp.MustCompile(`(?s)<a href="#notes/[^"]*"[^>]*>(.*?)</a>
 // RenderBody converts Markdown to an HTML fragment, filling calendar blocks, event chips,
 // market snapshots, diagrams and pre-rendered Mermaid SVGs from opt.
 func RenderBody(content string, opt PageOptions) (string, error) {
+	// 普通发布无交互授权上下文，禁止解析或外发实时引用与段落私有标识。
+	content = publicReferenceText(StripAnchors(content))
 	if len(opt.MermaidSVGs) > 0 {
 		content = replaceMermaidFencesWithSlots(content, opt.MermaidSVGs)
 	}

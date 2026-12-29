@@ -65,3 +65,11 @@
 @media (max-width: 639px) {
   .note-writing .writing-reveal { display: none; }
 }
+
+/* 双栏各有自己的可滚动视口，窄屏通过切换可见性保留两个编辑器和各自的输入位置。 */
+.notes-split { display: grid; grid-template-columns: minmax(0, 1fr); }
+.notes-split > .notes-pane { max-height: calc(100dvh - 12rem); overflow: auto; overscroll-behavior: contain; }
+.notes-split > .notes-pane:has(.note-writing) { overflow: visible; }
+@media(min-width: 1024px) {
+  .notes-split { grid-template-columns: minmax(0, var(--primary-width,50%)) 9px minmax(0,1fr); }
+}

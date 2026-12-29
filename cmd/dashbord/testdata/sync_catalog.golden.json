@@ -179,7 +179,7 @@
     "priority": 0,
     "default_enabled": true,
     "per_machine": false,
-    "blob_channel": false,
+    "blob_channel": true,
     "refresh": [
       {
         "type": "notes.changed",

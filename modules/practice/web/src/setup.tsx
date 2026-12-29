@@ -47,12 +47,14 @@ export function setupPractice(ctx: WorkbenchModuleContext): CleanupFn {
     ...(practiceManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
     ctx.capabilities.provide<Gen['req'], Gen['res']>('practice.generate_cards.v1', (req) =>
       new Promise((resolve) => {
+        // 用户关闭弹窗不代表已保存。只有写入方确认全部成功，才向调用者报告完成。
+        let saved = false
         ctx.ui.openModal({
           title: '生成知识卡片',
           chromeless: true,
-          onClose: () => resolve({}),
+          onClose: () => resolve({ saved }),
           render: ({ close }) => (
-            <GenerateCardsModal open onClose={close} title={req.title} text={req.text} sourceKind={req.source_kind} sourceId={req.source_id} sourceUrl={req.source_url} />
+            <GenerateCardsModal open onClose={close} onSaved={() => {saved=true}} title={req.title} text={req.text} sourceKind={req.source_kind} sourceId={req.source_id} sourceUrl={req.source_url} />
           ),
         })
       }),

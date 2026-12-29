@@ -59,6 +59,7 @@ func (m *Module) Manifest() module.Manifest {
 		Enabled:         true,
 		State:           "ok",
 		Capabilities:    []module.CapabilitySpec{searchCapabilitySpec},
+		Consumes:        []module.ConsumedCapability{{ID: "notes.query.v1", Optional: true, Degradation: "笔记未启用时仅展示其他模块结果"}},
 	}
 }
 

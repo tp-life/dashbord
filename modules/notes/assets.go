@@ -1,3 +1,4 @@
+// 本机附件及外部存储适配、上传下载与安全响应。
 package notes
 
 import (
@@ -35,14 +36,13 @@ const (
 	maxAttachmentBytes = 100 << 20
 )
 
-// Local assets (images, files, audio/voice) are stored as <sha256 prefix>.<ext> and served from this path.
-// Machine-local files in notes-assets/ are explicitly excluded from multi-device sync (AGENTS.md §1.1-3);
-// when S3 / Asset Source OSS is configured, uploaded assets are stored remotely and synced via URLs in notes.content.
+// 普通文件按内容摘要去重。受保护文件的摘要使用随机加密后的字节，防止跨保护范围推断明文。
+// 元信息随 notes 同步，原件走用户启用的 Blob 通道。普通外部存储只登记链接，不主动回源。
 const localAssetPrefix = "/api/notes/assets/"
 
 var (
-	assetNameRe  = regexp.MustCompile(`^[a-f0-9]{24}\.[a-z0-9]{1,10}$`)
-	localAssetRe = regexp.MustCompile(regexp.QuoteMeta(localAssetPrefix) + `([a-f0-9]{24}\.[a-z0-9]{1,10})`)
+	assetNameRe  = regexp.MustCompile(`^(?:prot_)?[a-f0-9]{24}\.[a-z0-9]{1,10}$`)
+	localAssetRe = regexp.MustCompile(regexp.QuoteMeta(localAssetPrefix) + `((?:prot_)?[a-f0-9]{24}\.[a-z0-9]{1,10})`)
 	prefixSafeRe = regexp.MustCompile(`[^A-Za-z0-9/_.\-{}]+`)
 	extSafeRe    = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
 )
@@ -335,8 +335,9 @@ func (m *Module) resolveAssetSourceKey(src *AssetSourceInfo, customPrefix, name 
 	return strings.TrimLeft(expandPrefix(tpl, time.Now())+name, "/"), nil
 }
 
-// storeImage saves an image with the configured backend and returns the URL to embed.
-func (m *Module) storeImage(ctx context.Context, data []byte) (string, error) {
+// storeImage 接收 ctx（context.Context，请求生命周期）、data（[]byte，图片）、scope（uploadDestination，页面范围）。
+// 返回正文可引用的地址。图像、会话或存储校验失败会返回错误，受保护页及离线队列不经过外部存储。
+func (m *Module) storeImage(ctx context.Context, data []byte, scope uploadDestination) (string, error) {
 	ext, err := sniffImage(data)
 	if err != nil {
 		return "", err
@@ -346,7 +347,7 @@ func (m *Module) storeImage(ctx context.Context, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if ns.ImageStore.Type == ImageStoreAssetSource {
+	if !scope.local && ns.ImageStore.Type == ImageStoreAssetSource {
 		if m.AssetSourceBridge == nil {
 			return "", errors.New("当前宿主未启用素材中心存储源")
 		}
@@ -387,7 +388,7 @@ func (m *Module) storeImage(ctx context.Context, data []byte) (string, error) {
 		}
 		return c.PublicURL(key), nil
 	}
-	if ns.ImageStore.Type == ImageStoreS3 {
+	if !scope.local && ns.ImageStore.Type == ImageStoreS3 {
 		c, err := m.s3Client(ns.ImageStore)
 		if err != nil {
 			return "", fmt.Errorf("图床配置不完整: %w", err)
@@ -398,18 +399,15 @@ func (m *Module) storeImage(ctx context.Context, data []byte) (string, error) {
 		}
 		return c.PublicURL(key), nil
 	}
-	if err := os.MkdirAll(m.assetsDir, 0o700); err != nil {
+	a, err := m.saveLocalAsset(scope.id, "."+ext, name, data, scope.key)
+	if err != nil {
 		return "", err
 	}
-	p := filepath.Join(m.assetsDir, name)
-	if !touchAsset(p) {
-		if err := os.WriteFile(p, data, 0o600); err != nil {
-			return "", err
-		}
-	}
-	return localAssetPrefix + name, nil
+	return localAssetPrefix + a.Filename, nil
 }
 
+// handleUpload 从 r（*http.Request）读取图片，向 w（http.ResponseWriter）返回受管地址，无返回值。
+// 请求超限、会话失效或存储异常均向调用者报错。
 func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxImageBytes+1<<20)
 	f, _, err := r.FormFile("file")
@@ -427,7 +425,12 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("图片不能超过 20 MB"))
 		return
 	}
-	url, err := m.storeImage(r.Context(), data)
+	scope, err := m.uploadDestination(r)
+	if err != nil {
+		writeLockErr(w, err)
+		return
+	}
+	url, err := m.storeImage(r.Context(), data, scope)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -438,6 +441,12 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 // storeAttachment saves an uploaded file or audio/voice recording using the configured note storage
 // backend (local / asset_source OSS / standalone S3) and returns the metadata to embed in Markdown.
 func (m *Module) storeAttachment(ctx context.Context, data []byte, origName, partCT, kindHint string) (UploadedAttachment, error) {
+	return m.storeAttachmentInScope(ctx, data, origName, partCT, kindHint, uploadDestination{})
+}
+
+// storeAttachmentInScope 接收 ctx（context.Context）、data（[]byte，原件）、origName、partCT、kindHint（string，文件属性）
+// 和 scope（uploadDestination，目标页及密钥），返回可嵌入正文的元信息。拒绝空文件，原样返回上传或登记错误。
+func (m *Module) storeAttachmentInScope(ctx context.Context, data []byte, origName, partCT, kindHint string, scope uploadDestination) (UploadedAttachment, error) {
 	if len(data) == 0 {
 		return UploadedAttachment{}, errors.New("上传的文件为空")
 	}
@@ -458,7 +467,11 @@ func (m *Module) storeAttachment(ctx context.Context, data []byte, origName, par
 	}
 
 	var outURL string
-	switch ns.ImageStore.Type {
+	backend := ns.ImageStore.Type
+	if scope.local {
+		backend = ""
+	}
+	switch backend {
 	case ImageStoreAssetSource:
 		if m.AssetSourceBridge == nil {
 			return UploadedAttachment{}, errors.New("当前宿主未启用素材中心存储源")
@@ -523,34 +536,12 @@ func (m *Module) storeAttachment(ctx context.Context, data []byte, origName, par
 		outURL = c.PublicURL(key)
 
 	default:
-		if err := os.MkdirAll(m.assetsDir, 0o700); err != nil {
+		a, err := m.saveLocalAsset(scope.id, "."+ext, displayName, data, scope.key)
+		if err != nil {
 			return UploadedAttachment{}, err
 		}
-		p := filepath.Join(m.assetsDir, storedName)
-		if !touchAsset(p) {
-			tmp, err := os.CreateTemp(m.assetsDir, ".upload-*")
-			if err != nil {
-				return UploadedAttachment{}, err
-			}
-			tmpPath := tmp.Name()
-			if _, wErr := tmp.Write(data); wErr != nil {
-				_ = tmp.Close()
-				_ = os.Remove(tmpPath)
-				return UploadedAttachment{}, wErr
-			}
-			if cErr := tmp.Close(); cErr != nil {
-				_ = os.Remove(tmpPath)
-				return UploadedAttachment{}, cErr
-			}
-			_ = os.Chmod(tmpPath, 0o600)
-			if rErr := os.Rename(tmpPath, p); rErr != nil {
-				_ = os.Remove(tmpPath)
-				return UploadedAttachment{}, rErr
-			}
-		}
-		outURL = localAssetPrefix + storedName
+		outURL = localAssetPrefix + a.Filename
 	}
-
 	return UploadedAttachment{
 		URL:  outURL,
 		Name: displayName,
@@ -560,10 +551,12 @@ func (m *Module) storeAttachment(ctx context.Context, data []byte, origName, par
 	}, nil
 }
 
-// handleUploadFile handles general file and audio/voice uploads (up to 100 MB) for notes.
+// handleUploadFile 从 r（*http.Request）读取文件或录音，向 w（http.ResponseWriter）返回登记结果，无返回值。
+// 超限、无会话和存储失败均通过错误响应报告。
 func (m *Module) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentBytes+(2<<20))
-	if err := r.ParseMultipartForm(16 << 20); err != nil {
+	// 限制整个请求后将文件部分保留在内存，防止 Go 在认证与加密之前把大文件明文写到系统临时目录。
+	if err := r.ParseMultipartForm(maxAttachmentBytes + (2 << 20)); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("读取上传文件失败（单个文件不超过 100 MB）: %w", err))
 		return
 	}
@@ -594,7 +587,12 @@ func (m *Module) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		partCT = hdr.Header.Get("Content-Type")
 	}
 	kindHint := strings.TrimSpace(strings.ToLower(r.FormValue("kind")))
-	att, err := m.storeAttachment(r.Context(), data, origName, partCT, kindHint)
+	scope, err := m.uploadDestination(r)
+	if err != nil {
+		writeLockErr(w, err)
+		return
+	}
+	att, err := m.storeAttachmentInScope(r.Context(), data, origName, partCT, kindHint, scope)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -602,13 +600,27 @@ func (m *Module) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, att)
 }
 
+// handleAsset 校验 r（*http.Request）中的文件名，向 w（http.ResponseWriter）写入成功响应或错误，无返回值。
+// 加密文件必须先认证才能下载和读取，普通文件缺失时尝试按需恢复。
 func (m *Module) handleAsset(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	if !assetNameRe.MatchString(name) {
 		http.NotFound(w, r)
 		return
 	}
+	if protectedAssetNameRe.MatchString(name) {
+		m.serveProtectedAsset(w, r, name)
+		return
+	}
+	// 旧明文在清理保护期内可能仍存在。只有普通笔记确实共享时才允许直接读取。
+	if allowed, err := m.st.maySharePlainAsset(name); err != nil || !allowed {
+		http.NotFound(w, r)
+		return
+	}
 	f, err := m.openAsset(name)
+	if os.IsNotExist(err) && m.fetchMissingAsset(r.Context(), name) == nil {
+		f, err = m.openAsset(name)
+	}
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -625,7 +637,7 @@ func (m *Module) handleAsset(w http.ResponseWriter, r *http.Request) {
 	unsafeInline := isUnsafeInlineType(ct, ext)
 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	// Uploaded files other than safe raster images are sandboxed so untrusted content can never script this origin.
 	if imageExt[baseMIME(ct)] == "" {
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")

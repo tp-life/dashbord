@@ -7,6 +7,8 @@ import { Dialog, Notice, Tag } from '@workbench/ui'
 interface Props {
   open: boolean
   onClose: () => void
+  /** 仅全部选中卡片持久化成功后通知。取消、失败和仅生成候选时不确认。 */
+  onSaved?: () => void
   title: string
   text: string
   sourceKind: 'note' | 'rss' | 'hot' | 'video' | 'codelab' | 'interview' | 'collect' | 'book' | 'manual'
@@ -20,7 +22,8 @@ const KIND_LABEL: Record<string, string> = {
   concept: '概念',
 }
 
-export function GenerateCardsModal({ open, onClose, title, text, sourceKind, sourceId, sourceUrl }: Props) {
+/** 接收弹窗参数与可选成功回调，返回卡片编辑界面。模型及保存失败在弹窗中反馈，调用方不会收到误确认。 */
+export function GenerateCardsModal({ open, onClose, onSaved, title, text, sourceKind, sourceId, sourceUrl }: Props) {
   const { notify } = useShellChrome()
   const [decks, setDecks] = useState<PracticeDeck[]>([])
   const [deckId, setDeckId] = useState('default')
@@ -75,6 +78,7 @@ export function GenerateCardsModal({ open, onClose, title, text, sourceKind, sou
         })
       }
       setDoneCount(picked.length)
+      onSaved?.()
       notify(`已加入 ${picked.length} 张知识卡片到复习队列`)
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : '保存失败')

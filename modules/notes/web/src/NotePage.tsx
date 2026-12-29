@@ -1,3 +1,4 @@
+import { AssetNoteContext, LegacyAttachmentNotice, useProtectedDownloads } from './protectedAttachments'
 /** 笔记详情页负责加载、解锁、编辑和预览，同一渲染流程供列表和搜索等入口复用。 */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, FileArchive, Waypoints, Eye, EyeOff, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
@@ -13,14 +14,19 @@ import { AudioBlockCard, audioBlockMarkdown, FileBlockCard, fileBlockMarkdown, i
 import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
+import { LiveReference } from './LiveReference'
+import { followNoteLink } from './noteLink'
 import { ProseHtml } from './ProseHtml'
 import { parseDiagramAttrs } from './diagram/DiagramBlock'
 import { DiagramFigure } from './diagram/DiagramFigure'
-import { appendTail, applyHunkChoices, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type MergeHunk, type SaveBase } from './save'
-import { clearNoteDraft, isLikelyNetworkError, loadNoteDraft, saveNoteDraft } from './draftStore'
-import { getReadingClientId, getReadingClientLabel } from './readingClient'
+import { appendTail, isConflictError, applyHunkChoices, threeWayMergeParagraphs, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type MergeHunk, type SaveBase } from './save'
+import { getDraftKey, openDraft } from './protectedDraft'
+import { countPendingNoteDrafts, clearPlainDraft, clearNoteDraft, isLikelyNetworkError, loadNoteDraft, saveNoteDraft } from './draftStore'
+import { MobileEditorBar } from './MobileEditorBar'
+import { jumpToProgress, useReadingPosition } from './useReadingPosition'
 import { computeWordStats } from './workspaceStore'
-import { readingApi, type ReadingProgress } from './api'
+import type { ReadingProgress } from './api'
+import { hasSearchLocation, useSearchLocation } from './searchLocation'
 import { TagEditor, useTagCounts } from './tags'
 import { Backlinks } from './noteLink'
 import { GraphDialog } from './GraphView'
@@ -100,6 +106,7 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
     const html = renderMarkdown(md)
     const out: (
       | { kind: 'html'; html: string }
+      | { kind: 'reference'; id:string; anchor:string }
       | { kind: 'plugin'; target: string; ref: string; snapshot: string }
       | { kind: 'slot'; c: BlockSlotContribution; raw: [string, string][] }
       | { kind: 'unowned'; raw: [string, string][] }
@@ -113,6 +120,13 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
     while ((m = BLOCK_DIV_RE.exec(html))) {
       if (m.index > last) out.push({ kind: 'html', html: html.slice(last, m.index) })
       const attrs = m[1]
+      // 实时引用与插件快照分开处理，预览不复制源文，实时变化由组件核权订阅。
+      const reference=/\bdata-note-ref="([A-Za-z0-9_-]{8,64})"/.exec(attrs)
+      if(reference){
+        out.push({kind:'reference',id:reference[1],anchor:/\bdata-anchor="([A-Za-z0-9_-]{8,64})"/.exec(attrs)?.[1]||''})
+        last=m.index+m[0].length
+        continue
+      }
       const diagram = /\bdata-diagram=/.test(attrs) ? parseDiagramAttrs(attrs) : null
       if (diagram) {
         out.push({ kind: 'diagram', attrs: diagram })
@@ -151,6 +165,7 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
     const a = (e.target as HTMLElement).closest('a')
     if (!a || a.hasAttribute('download')) return
     const href = a.getAttribute('href') || ''
+    if (href.includes('?anchor=') && followNoteLink(href)) {e.preventDefault();return}
     if (!href.startsWith('#')) {
       e.preventDefault()
       window.open(href, '_blank', 'noopener')
@@ -170,6 +185,8 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
           <AudioBlockCard key={i} {...p.attrs} />
         ) : p.kind === 'file' ? (
           <FileBlockCard key={i} {...p.attrs} />
+        ) : p.kind === 'reference' ? (
+          <LiveReference key={i} noteId={p.id} anchorId={p.anchor} visited={[noteId]} />
         ) : p.kind === 'plugin' ? (
           <SnapshotCard key={i} target={p.target} refId={p.ref} snapshot={decodeSnapshot(p.snapshot)} />
         ) : p.kind === 'slot' ? (
@@ -235,8 +252,15 @@ export interface NotePageProps {
   onMove: (n: Note) => void
   /** 双栏同篇镜像模式：强制只读，绝不允许同一工作区出现两个可写实例。 */
   forceReadOnly?: boolean
+  /** 从布局恢复的对照栏等到首次真实操作时才累计访问。 */
+  deferVisit?: boolean
   /** 当内容被用户编辑时通知外层（用于将临时标签页自动转为固定标签页）。 */
   onDirtyEdit?: () => void
+}
+
+/** 对 n（Note，之前已解锁的笔记）返回遮蔽后的只读信息。纯函数无异常，失锁时不再显示受保护的标题与图标。 */
+function concealLockedPage(n: Note): Note {
+  return { ...n, locked: true, unlocked: false, content: '', title: n.hide_metadata ? '已加密笔记' : n.title, icon: n.hide_metadata ? '' : n.icon }
 }
 
 /**
@@ -245,7 +269,7 @@ export interface NotePageProps {
  * @returns {JSX.Element} 加载占位、错误提示、解锁表单或笔记详情。
  * @throws 加载失败在页内提示，保存失败由保存流程处理，不向调用方抛出请求错误。
  */
-export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, onMove, forceReadOnly, onDirtyEdit }: NotePageProps) {
+export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, onMove, forceReadOnly, onDirtyEdit, deferVisit }: NotePageProps) {
   const { notify, confirm } = useShell()
   const { settings, open: openSettings } = useNoteSettings()
   const [graphOpen, setGraphOpen] = useState(false)
@@ -255,8 +279,16 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [loadErr, setLoadErr] = useState('')
   const [content, setContent] = useState('')
   const [title, setTitle] = useState('')
-  const [mode, setModeState] = useState<Mode>(() => (forceReadOnly ? 'preview' : readMode()))
+  const [mode, setModeState] = useState<Mode>(() => {
+    if (forceReadOnly || hasSearchLocation(id)) return 'preview'
+    const existing = all.find(item => item.id === id)
+    if (existing && !existing.title && !existing.excerpt && !existing.locked) return 'edit'
+    return matchMedia('(max-width: 640px)').matches ? 'preview' : readMode()
+  })
   const writing = useWritingSession(!!note && note.id === id && !loadErr && !forceReadOnly && !note.deleted_at && (!note.locked || !!note.unlocked))
+  const assetNoteId = note?.id === id && note.locked && note.unlocked ? id : ''
+  useProtectedDownloads(writing.root, assetNoteId)
+  useSearchLocation(note, writing.root, notify)
   const focusMode = writing.active
   const writingOptions = useWritingOptions(focusMode)
   const { options } = writingOptions
@@ -272,6 +304,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [iconOpen, setIconOpen] = useState(false)
   const [lockDialog, setLockDialog] = useState<LockDialogMode | null>(null)
   const [sourceVoiceOpen, setSourceVoiceOpen] = useState(false)
+  const [sourcePreview, setSourcePreview] = useState(false)
   const frameRef = useRef<HTMLDivElement | null>(null)
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const sourceAreaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -300,7 +333,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const conflictRef = useRef<Note | null>(null)
   const editSeq = useRef(0)
   const noteLockedRef = useRef(false)
-  const lastVisitedId = useRef('')
+  const draftKey = useRef<CryptoKey | undefined>(undefined)
+  const submitted = useRef<NotePatch>({})
   const [otherProgress, setOtherProgress] = useState<ReadingProgress | null>(null)
   const setConflict = useCallback((n: Note | null, hunks: MergeHunk[] = []) => {
     conflictRef.current = n
@@ -325,7 +359,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   // The more menu also offers what other modules contribute (notes.page.menu, e.g. 生成知识卡片).
   const pagePayload: NotesPagePayload = {
     noteId: note?.id || '',
-    title: title || (note ? noteTitle(note) : ''),
+    title: note?.hide_metadata ? '已加密笔记' : title || (note ? noteTitle(note) : ''),
     locked: !!note?.locked,
     getMarkdown: () => contentRef.current,
     getSelectionText: () => window.getSelection()?.toString().trim() || '',
@@ -342,7 +376,10 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const idRef = useRef(id)
   idRef.current = id
 
+  /** 使用 n（Note，服务器确认版本）推进基线与锁状态，无返回值，不写持久存储。 */
   const rememberSaved = useCallback((n: Note) => {
+    noteLockedRef.current = !!n.locked
+    if (!n.locked || !n.unlocked) draftKey.current = undefined
     savedFields.current = {
       id: n.id,
       title: n.title,
@@ -368,9 +405,10 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     clearTimeout(timer.current)
     if (saving.current) await saving.current
     const patch = pending.current
-    if (!Object.keys(patch).length || conflictRef.current) return
+    if (!Object.keys(patch).length || conflictRef.current || (noteLockedRef.current && !unlockHeaders(idRef.current)['X-Note-Unlock'])) return
     pending.current = {}
     const noteId = pendingFor.current
+    submitted.current = patch
     const sentSeq = editSeq.current
     setSave('saving')
     const run = (async () => {
@@ -378,11 +416,19 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         const prevSent = lastSent.current
         if (patch.content !== undefined) lastSent.current = patch.content
         const r = await trackWrite(noteId, saveNote(noteId, patch, base.current, [prevSent]))
+        submitted.current = {}
         if (r.kind !== 'saved') {
           pending.current = { ...patch, ...pending.current }
           pendingFor.current = noteId
+          // 冲突回应只针对当时提交的内容。用户已继续输入时，以最新补丁重新比对，避免合并结果抹掉新输入。
+          if (alive.current && sentSeq !== editSeq.current) {
+            clearTimeout(timer.current)
+            timer.current = setTimeout(() => void flush(), 80)
+            return
+          }
           if (!alive.current) {
-            // The page was left while this request was running: nobody to ask any more.
+            // 旧请求在卸载后才返回时，整份新补丁已由清理阶段接管，避免旧序号覆盖新内容。
+            if (editSeq.current !== sentSeq) return
             const rest = pending.current
             pending.current = {}
             const saved = await trackWrite(noteId, saveNoteAndLeave(noteId, rest, base.current, [prevSent]))
@@ -418,10 +464,17 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           return
         }
         const n = r.note
-        if (idRef.current === noteId) {
-          rememberSaved(n)
-          setNote((cur) => (cur ? { ...cur, ...n } : n))
+        if (alive.current && idRef.current === noteId) {
+          // 异步回执可能晚于空闲锁定，禁止重新显示已经遮蔽的正文。
+          const hidden = n.locked && !draftKey.current && !unlockHeaders(noteId)['X-Note-Unlock']
+          rememberSaved(hidden ? concealLockedPage(n) : n)
+          setNote((cur) => cur?.locked && !cur.unlocked ? cur : (cur ? { ...cur, ...n } : n))
           const hasNewer = editSeq.current !== sentSeq || Object.keys(pending.current).length > 0
+          // 后端可能把来自普通页的本机附件地址改写为独立密文，确认期间无新增输入时同步更新编辑器。
+          if (!hidden && !hasNewer && n.locked && patch.content !== undefined && n.content !== patch.content) {
+            setContent(n.content)
+            setEpoch((v) => v + 1)
+          }
           if (hasNewer) {
             // 在途请求期间产生了更新序号：推进基线后继续保留未确认草稿并自动补交。
             setSave('pending')
@@ -431,20 +484,25 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             clearNoteDraft(noteId)
             setSave('saved')
           }
-        } else {
+        } else if (editSeq.current === sentSeq) {
           clearNoteDraft(noteId)
         }
         onSaved(n)
       } catch (e: any) {
+        submitted.current = {}
+        if (!alive.current) return
         if (idRef.current === noteId) {
           pendingFor.current = noteId
           pending.current = { ...patch, ...pending.current }
         }
         if (isLockedError(e) && idRef.current === noteId) {
           // 失锁后立即清理可能存在的明文草稿并遮蔽正文，解锁后校验基线继续保存。
-          clearNoteDraft(noteId)
+          clearPlainDraft(noteId)
+          draftKey.current = undefined
+          noteLockedRef.current = true
           setSave('pending')
-          setNote((cur) => (cur ? { ...cur, unlocked: false } : cur))
+          setContent('')
+          setNote((cur) => (cur ? concealLockedPage(cur) : cur))
           notify('笔记已重新锁定，解锁后会继续保存未保存的修改', true)
           return
         }
@@ -458,12 +516,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               baseContent: base.current?.content,
               updatedAt: Date.now(),
             },
-            { locked: noteLockedRef.current },
+            { locked: noteLockedRef.current, key: draftKey.current },
           )
-          if (isLikelyNetworkError(e) && persisted.persisted) {
+          const seq = editSeq.current
+          const durable = persisted.persisted || await persisted.completion
+          if (seq !== editSeq.current || !alive.current) return
+          if (isLikelyNetworkError(e) && durable) {
             setSave('offline_draft')
             notify('当前离线，修改已暂存本机，联网后将自动重试')
-          } else if (!persisted.persisted && !noteLockedRef.current) {
+          } else if (!durable) {
             setSave('memory_only')
             notify('笔记保存失败且本机存储不可用，请勿关闭页面：' + e.message, true)
           } else {
@@ -496,7 +557,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       const nextPending: NotePatch = { ...pending.current, ...p }
       // Strip fields that match the last saved server baseline so opening or undoing back
       // to unchanged text never fires a no-op PUT or bumps updated_at.
-      if (savedFields.current.id === idRef.current) {
+      // 提交中即使撤回到旧基线也可能是有意的新编辑，必须保留到服务器确认。
+      if (!saving.current && savedFields.current.id === idRef.current) {
         const s = savedFields.current
         if (nextPending.title !== undefined && nextPending.title === s.title) delete nextPending.title
         if (nextPending.content !== undefined && nextPending.content === s.content) delete nextPending.content
@@ -516,42 +578,56 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         {
           noteId: idRef.current,
           seq: editSeq.current,
-          patch: nextPending,
+          patch: { ...submitted.current, ...nextPending },
           baseUpdatedAt: base.current?.updated_at,
           baseContent: base.current?.content,
           updatedAt: Date.now(),
         },
-        { locked: noteLockedRef.current },
+        { locked: noteLockedRef.current, key: draftKey.current },
       )
-      if (conflictRef.current) return // kept in `pending` until the user picks a version
-      setSave(!persisted.persisted && !noteLockedRef.current ? 'memory_only' : 'pending')
+      if (conflictRef.current) {
+        // 用户在合并对话框出现后仍可继续输入；基于实时补丁重新计算冲突，不能用旧分段覆盖最新文字。
+        const remote = conflictRef.current
+        if (nextPending.content !== undefined && base.current) {
+          const updated = threeWayMergeParagraphs(base.current.content,nextPending.content,remote.content)
+          setConflict(remote, updated.hunks)
+        }
+        return
+      }
+      const seq = editSeq.current
+      setSave(persisted.persisted || persisted.completion ? 'pending' : 'memory_only')
+      void persisted.completion?.then(ok => {
+        if (!ok && alive.current && seq === editSeq.current && Object.keys(pending.current).length) setSave('memory_only')
+      })
       clearTimeout(timer.current)
       timer.current = setTimeout(() => void flush(), delay)
     },
-    [flush, notify, onSaved],
+    [flush, notify, onSaved, forceReadOnly, onDirtyEdit, setConflict],
   )
   queueRef.current = queue
 
   /**
-   * Ends a conflict. Either way the page's text is written first (the server keeps the version it
-   * replaces in the history); 采用对方的 then restores that version, leaving ours in the history.
+   * 按 pick（本机、对方或逐段选择）与 mergedContent（可选合并正文）提交冲突处理。
+   * 返回 Promise<void>。当前版本再次变化时重开合并面板，保留尚未提交的输入。
    */
   const resolveConflict = useCallback(
     async (pick: 'mine' | 'theirs' | 'merged', mergedContent?: string) => {
       const noteId = idRef.current
       if (!conflictRef.current) return
       setResolving(true)
+      const original = pending.current
       const patch = pick === 'merged' && mergedContent !== undefined ? { ...pending.current, content: mergedContent } : pending.current
       pending.current = {}
       try {
-        const mine = await notesApi.update(noteId, { ...patch, base_updated_at: base.current?.updated_at, on_conflict: 'snapshot' })
-        const n = pick === 'theirs' && mine.conflict_revision_id ? await revisionsApi.restore(noteId, mine.conflict_revision_id) : mine
+        const mine = await notesApi.update(noteId, { ...patch, base_updated_at: base.current?.updated_at, seen_updated_at: conflictRef.current.updated_at, on_conflict: 'snapshot' })
+        const n = pick === 'theirs' && mine.conflict_revision_id ? await revisionsApi.restore(noteId, mine.conflict_revision_id,mine.updated_at) : mine
         if (idRef.current !== noteId) return
         rememberSaved(n)
-        clearNoteDraft(noteId)
+        const newer = Object.keys(pending.current).length > 0
+        if (!newer) clearNoteDraft(noteId)
         setConflict(null)
         setNote((cur) => (cur ? { ...cur, ...n } : n))
-        if (pick === 'theirs' || pick === 'merged') {
+        if (!newer && (pick === 'theirs' || pick === 'merged')) {
           pending.current = {}
           setTitle(n.title)
           setContent(n.content)
@@ -568,8 +644,20 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         )
         void flush()
       } catch (e: any) {
-        pending.current = { ...patch, ...pending.current }
-        if (isLockedError(e)) setNote((cur) => (cur ? { ...cur, unlocked: false } : cur))
+        pending.current = { ...original, ...pending.current }
+        if (isConflictError(e)) {
+          setConflict(null)
+          notify('对方再次更新了笔记，请重新确认合并内容', true)
+          void flush()
+          return
+        }
+        if (isLockedError(e)) {
+          clearPlainDraft(noteId)
+          draftKey.current = undefined
+          noteLockedRef.current = true
+          setContent('')
+          setNote((cur) => (cur ? concealLockedPage(cur) : cur))
+        }
         notify('处理冲突失败：' + e.message, true)
       } finally {
         setResolving(false)
@@ -578,34 +666,65 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     [flush, notify, onSaved, rememberSaved, setConflict],
   )
 
-  /** A locked note was unlocked: show it, keeping edits that could not be saved meanwhile. */
-  const applyUnlocked = useCallback(
-    (n: Note) => {
-      const pend = pendingFor.current === n.id ? pending.current : {}
-      // Unsaved edits stay based on the version they were made on, so changes made meanwhile are noticed.
-      if (!Object.keys(pend).length || !base.current) rememberSaved(n)
-      setNote({ ...n, unlocked: true })
-      if (pend.content === undefined) {
-        setContent(n.content)
-        setEpoch((e) => e + 1)
+  /** 装载 n（Note，刚解锁或重新打开的页面），返回 Promise<void>。密文不可用时提示用户，禁止降级明文。 */
+  const applyUnlocked = useCallback(async (n: Note) => {
+    noteLockedRef.current = true
+    clearPlainDraft(n.id)
+    const pend = pendingFor.current === n.id ? pending.current : {}
+    let recovered = null
+    try {
+      const key = await getDraftKey(n.id)
+      if (!alive.current || n.id !== idRef.current) return
+      draftKey.current = key
+      if (!Object.keys(pend).length && !forceReadOnly) recovered = await openDraft(n.id, key)
+    } catch (error) {
+      if (!alive.current || n.id !== idRef.current) return
+      if (isLockedError(error)) {
+        setNote(concealLockedPage(n))
+        return
       }
-      if (pend.title === undefined) setTitle(n.title)
-      if (Object.keys(pend).length) void flush()
-    },
-    [flush, rememberSaved],
-  )
+      notify('本机加密草稿不可用，请检查安全连接、密码和站点存储。', true)
+    }
+    if (!alive.current || n.id !== idRef.current) return
+    if (!Object.keys(pend).length || !base.current) rememberSaved({ ...n, unlocked: true })
+    const patch = recovered?.patch ?? pend
+    if (recovered) {
+      if (recovered.baseUpdatedAt && recovered.baseContent !== undefined) {
+        base.current = { updated_at: recovered.baseUpdatedAt, content: recovered.baseContent }
+      }
+      editSeq.current = Math.max(editSeq.current, recovered.seq)
+      notify('已恢复本机加密草稿，正在核对远端版本')
+    }
+    pending.current = patch
+    pendingFor.current = n.id
+    setNote({ ...n, unlocked: true })
+    setContent(patch.content ?? n.content)
+    setTitle(patch.title ?? n.title)
+    setEpoch(value => value + 1)
+    if (Object.keys(patch).length) void flush()
+  }, [flush, forceReadOnly, notify, rememberSaved])
 
-  /** Locks the page now (idle timeout or the lock button): pending edits are saved first. */
+  /** 主动或空闲锁定，无参数，返回 Promise<void>。即使断网也立即遮蔽正文，并保留待确认的加密草稿。 */
   const lockNow = useCallback(async () => {
     const noteId = idRef.current
-    if (conflictRef.current) await resolveConflict('mine')
-    await flush()
-    await lockApi.relock(noteId).catch(() => {})
-    if (idRef.current !== noteId || Object.keys(pending.current).length) return
-    setNote((cur) => (cur ? { ...cur, unlocked: false, content: '' } : cur))
+    clearTimeout(timer.current)
+    setNote(cur => cur ? concealLockedPage(cur) : cur)
+    setTitle('')
     setContent('')
-    setEpoch((e) => e + 1)
-  }, [flush, resolveConflict])
+    setEpoch(value => value + 1)
+    // 不能替用户决定冲突结果。锁定后取消自动提交，下一次成功解锁再依据原基线比较。
+    draftKey.current = undefined
+    await lockApi.relock(noteId).catch(() => {})
+  }, [])
+  /** 切换密码前提交当前输入，mode（LockDialogMode）指定操作。无返回值，冲突或断网时保留草稿和原密码。 */
+  const requestLockChange = async (mode: LockDialogMode) => {
+    await flush()
+    if (Object.keys(pending.current).length || conflictRef.current) {
+      notify('请先保存待提交的修改并处理冲突，再更改密码', true)
+      return
+    }
+    setLockDialog(mode)
+  }
   useIdleLock(!!note?.locked && !!note?.unlocked, id, () => void lockNow())
 
   // Load the page; wait for any in-flight save (including quick switch-back to the same note) first.
@@ -619,13 +738,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         return notesApi.get(id)
       })
       .then(
-        (n) => {
+        async (n) => {
           if (cancelled || !n) return
-          noteLockedRef.current = !!n.locked
+          if (n.locked && n.unlocked) return applyUnlocked(n)
+          if (n.locked) clearPlainDraft(n.id)
+          // 大稿可能异步落盘，在读取结束前不挂载可写编辑器，避免迟到的恢复覆盖新的键入。
+          const draft = !n.locked && !forceReadOnly && !n.deleted_at ? await loadNoteDraft(n.id) : null
+          if (cancelled) return
           rememberSaved(n)
           setNote(n)
-          // 非加锁笔记若存在本机未确认草稿（如断网切页或重启），优先恢复并标为待补交。
-          const draft = !n.locked ? loadNoteDraft(n.id) : null
           if (draft && Object.keys(draft.patch).length > 0) {
             if (draft.baseUpdatedAt !== undefined && draft.baseContent !== undefined) {
               base.current = { updated_at: draft.baseUpdatedAt, content: draft.baseContent }
@@ -636,6 +757,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             setTitle(draft.patch.title !== undefined ? draft.patch.title : n.title)
             setContent(draft.patch.content !== undefined ? draft.patch.content : n.content)
             setSave('offline_draft')
+            if (modeRef.current === 'preview') setModeState('edit')
             setEpoch((e) => e + 1)
             notify('已恢复本机未提交草稿，联网后可自动或手动补交')
             if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -649,15 +771,17 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           setSave('saved')
           setEpoch((e) => e + 1)
         },
-        (e) => !cancelled && setLoadErr(e.message),
-      )
+      ).catch((e) => { if (!cancelled) setLoadErr(e.message) })
     return () => {
       cancelled = true
       // Send the previous page's edits now, addressed to that page, tracked in saving.current so a
       // quick switch back waits for the write to commit before reading.
       clearTimeout(timer.current)
-      const patch = pending.current
+      const patch = Object.keys(pending.current).length ? { ...submitted.current, ...pending.current } : {}
       const forId = pendingFor.current
+      const key = draftKey.current
+      draftKey.current = undefined
+      if (conflictRef.current || (noteLockedRef.current && !key)) return
       pending.current = {}
       if (Object.keys(patch).length) {
         const after = saving.current || Promise.resolve()
@@ -682,7 +806,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                     baseContent: prevBase?.content,
                     updatedAt: Date.now(),
                   },
-                  { locked: noteLockedRef.current },
+                  { locked: noteLockedRef.current, key },
                 )
                 notify('笔记保存失败，修改已暂存本机：' + e.message, true)
               },
@@ -701,10 +825,17 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   // and prompt the browser to wait so large notes are never silently dropped.
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (!Object.keys(pending.current).length) return
+      if (!Object.keys(pending.current).length) {
+        if (saving.current) e.preventDefault()
+        return
+      }
       if (pending.current.content !== undefined) lastSent.current = pending.current.content
-      // Nobody can be asked while the page closes: a newer version goes to the history.
-      const body = JSON.stringify({ ...pending.current, base_updated_at: base.current?.updated_at, on_conflict: 'snapshot' })
+      // 未解决的冲突只保留本机草稿，不替用户选择覆盖。并发版本由服务端基线保护。
+      if (conflictRef.current || saving.current || (noteLockedRef.current && !draftKey.current)) {
+        e.preventDefault()
+        return
+      }
+      const body = JSON.stringify({ ...pending.current, base_updated_at: base.current?.updated_at })
       const fitsKeepalive = new Blob([body]).size <= 60 * 1024
       void fetch(`/api/notes/${pendingFor.current}`, {
         method: 'PUT',
@@ -722,11 +853,13 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   useLiveEvent((m) => {
     if (m.type !== 'notes.changed') return
     // With unsaved edits, the next save notices the change and merges or asks.
-    if (Object.keys(pending.current).length || saving.current) return
+    if (Object.keys(pending.current).length || saving.current || !note) return
     const reqId = idRef.current
     notesApi.get(reqId).then(
       (n) => {
-        if (reqId !== idRef.current || n.id !== idRef.current || n.updated_at === lastSaved.current || Object.keys(pending.current).length) return
+        if (reqId !== idRef.current || n.id !== idRef.current || n.updated_at === lastSaved.current || Object.keys(pending.current).length || saving.current) return
+        if (n.locked && n.unlocked && !draftKey.current) return void applyUnlocked(n)
+        if (n.locked) clearPlainDraft(n.id)
         rememberSaved(n)
         setNote(n)
         setContent(n.content)
@@ -760,37 +893,22 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const wordCount = useMemo(() => content.replace(/\s+/g, '').length, [content])
   const wordStats = useMemo(() => computeWordStats(content), [content])
 
-  /*
-   * 首次渲染时正文尚未返回，解锁也会触发重新渲染。所有状态都要按相同顺序调用
-   * Hook，只在副作用内部判断是否可读，避免为未打开的笔记记录访问或读取进度。
-   * 同一篇只记一次访问，阅读记录不改变笔记的 updated_at。
-   */
+  // 只读镜像使用主栏的记录，避免重复计数。加锁和回收站页面都不登记访问。
+  const readable = !!note && note.id === id && !loadErr && !note.deleted_at && (!note.locked || !!note.unlocked)
+  useReadingPosition(id, readable && !forceReadOnly, mode, sheetRef, setOtherProgress, deferVisit)
   useEffect(() => {
-    if (loadErr || !note || note.id !== id || note.deleted_at || (note.locked && !note.unlocked)) return
-    if (lastVisitedId.current === note.id) return
-    lastVisitedId.current = note.id
-    const clientId = getReadingClientId()
-    const clientLabel = getReadingClientLabel()
-    void readingApi
-      .getProgress(note.id, clientId)
-      .then((view) => {
-        const other = view.others?.[0] || null
-        if (other && other.scroll_ratio > 0.05 && (!view.self || other.last_visited_at > view.self.last_visited_at)) {
-          setOtherProgress(other)
-        } else {
-          setOtherProgress(null)
-        }
-      })
-      .catch(() => {})
-    void readingApi
-      .recordVisit(note.id, { client_id: clientId, client_label: clientLabel, count_visit: true })
-      .catch(() => {})
-  }, [id, loadErr, note?.id, note?.deleted_at, note?.locked, note?.unlocked])
+    const root = writing.root.current
+    if (!root || !readable || forceReadOnly) return
+    /** 无参数，无返回值。仅处理本窗格命令，冲突未解决时保留双方，网络错误由保存流程反馈。 */
+    const saveNow = () => { void flush() }
+    root.addEventListener('notes:save',saveNow)
+    return () => root.removeEventListener('notes:save',saveNow)
+  },[readable,forceReadOnly,flush,writing.root])
 
   // 联网恢复时自动重试本机未提交草稿。
   useEffect(() => {
     const onOnline = () => {
-      if (Object.keys(pending.current).length && !conflictRef.current) {
+      if (Object.keys(pending.current).length && !conflictRef.current && (!noteLockedRef.current || draftKey.current)) {
         void flush()
       }
     }
@@ -824,7 +942,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     save === 'saving'
       ? '保存中…'
       : save === 'offline_draft'
-        ? '已暂存本机，等待联网'
+        ? '已暂存本机，等待联网（' + countPendingNoteDrafts() + ' 篇待提交）'
         : save === 'memory_only'
           ? '仅存于内存（未落盘）'
           : save === 'pending'
@@ -891,8 +1009,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   }
 
   return (
+    <AssetNoteContext.Provider value={assetNoteId}>
     <div
       ref={writing.root}
+      data-note-pane={id}
+      data-memory-only={save === 'memory_only' ? '' : undefined}
+      data-read-only={!!forceReadOnly || isTrashed || mode === 'preview'}
       className={focusMode ? 'note-writing note-sheet' : 'pb-[calc(2.5rem+env(safe-area-inset-bottom))]'}
       data-theme={focusMode ? settings.theme : undefined}
       style={focusMode ? writingStyle(options) : undefined}
@@ -976,13 +1098,13 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </button>
           ))}
         </div>
-        {!isTrashed && (
+        {!isTrashed && mode !== 'preview' && (
           <SlotActionBar
             slot="notes.toolbar.actions"
-            payload={{ noteId: note.id, title, locked: note.locked }}
+            payload={{ noteId: note.id, title: note.hide_metadata ? '已加密笔记' : title, locked: note.locked }}
           />
         )}
-        {!isTrashed && <button
+        {!isTrashed && mode !== 'preview' && <button
           type="button"
           className="ui-icon-btn"
           aria-label={note.pinned ? '取消置顶' : '置顶'}
@@ -1003,6 +1125,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           <Send className="h-3.5 w-3.5" /> 发布
         </button>
         <RowMenu
+          label="笔记操作"
           items={[
             {
               label: '新建子页面',
@@ -1044,10 +1167,10 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             },
             ...(note.locked
               ? [
-                  { label: '修改密码', icon: KeyRound, separator: true, onClick: () => setLockDialog('change') },
-                  { label: '移除密码', icon: LockOpen, onClick: () => setLockDialog('remove') },
+                  { label: '修改密码', icon: KeyRound, separator: true, onClick: () => void requestLockChange('change') },
+                  { label: '移除密码', icon: LockOpen, onClick: () => void requestLockChange('remove') },
                 ]
-              : [{ label: '设置密码（加密）', icon: Lock, separator: true, onClick: () => void flush().then(() => setLockDialog('set')) }]),
+              : [{ label: '设置密码（加密）', icon: Lock, separator: true, onClick: () => void requestLockChange('set') }]),
             {
               label: note.ai_exclude ? '允许 AI 规划读取（及子页面）' : '对 AI 隐藏（不参与规划记忆）',
               icon: note.ai_exclude ? Eye : EyeOff,
@@ -1138,8 +1261,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 <button
                   type="button"
                   onClick={() => {
-                    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
-                    window.scrollTo({ top: Math.round(maxScroll * otherProgress.scroll_ratio), behavior: 'smooth' })
+                    jumpToProgress(sheetRef.current, otherProgress)
                     setOtherProgress(null)
                   }}
                   className="ui-btn ui-btn-primary ui-btn-sm"
@@ -1246,7 +1368,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                   type="button"
                   onClick={async () => {
                     try {
-                      const updated = await revisionsApi.restore(note.id, note.large_change!.revision_id)
+                      const updated = await revisionsApi.restore(note.id, note.large_change!.revision_id, note.updated_at)
                       rememberSaved(updated)
                       setNote(updated)
                       setTitle(updated.title)
@@ -1280,10 +1402,18 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         data-theme={settings.theme}
         className={focusMode ? 'writing-paper' : `note-sheet mx-auto rounded-xl border px-4 py-5 shadow-xs sm:px-12 sm:py-10 ${mode === 'source' ? 'max-w-none' : settings.width === 'wide' ? 'max-w-[1120px]' : 'max-w-[860px]'}`}
       >
+        {assetNoteId && !isTrashed && !forceReadOnly && (
+          <LegacyAttachmentNotice key={assetNoteId} note={note} saved={save === 'saved'} onDone={(fresh) => {
+            // 迁移过程中可能换页或继续输入；只接收当前页结果，复用解锁路径保护正在编辑的草稿。
+            if (idRef.current !== fresh.id || !alive.current) return
+            applyUnlocked(fresh)
+            onSaved(fresh)
+          }} />
+        )}
         {/* 保持标题与正文在同一组件位置，切换专注只收起辅助操作。 */}
         <div className={!focusMode && mode === 'source' ? 'mx-auto max-w-[820px]' : ''}>
           <div className={focusMode ? 'hidden' : 'group relative mb-2'}>
-            {isTrashed ? (
+            {isTrashed || mode === 'preview' ? (
               note.icon && <span className="p-1 text-[38px] leading-none sm:text-[44px]">{note.icon}</span>
             ) : note.icon ? (
               <button type="button" className="rounded-md p-1 text-[38px] leading-none hover:bg-[var(--np-soft)] sm:text-[44px]" onClick={() => setIconOpen((v) => !v)} aria-label="更换图标">
@@ -1317,7 +1447,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           </div>
           <AutoTextarea
             value={title}
-            readOnly={isTrashed || (focusMode && mode === 'preview')}
+            readOnly={isTrashed || mode === 'preview'}
             placeholder="无标题"
             onChange={(v) => {
               setTitle(v)
@@ -1330,7 +1460,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             tags={note.tags || []}
             known={tagCounts}
             locked={note.locked}
-            readOnly={isTrashed}
+            readOnly={isTrashed || mode === 'preview'}
             onChange={(tags) => {
               setNote({ ...note, tags })
               queue({ tags }, 0)
@@ -1365,10 +1495,23 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             />
           </Suspense>
         )}
+        {!isTrashed && mode === 'source' && !focusMode && (
+          <button type="button" className="ui-btn ui-btn-sm mb-2 lg:hidden" aria-pressed={sourcePreview} onClick={() => setSourcePreview(value => !value)}>
+            {sourcePreview ? '返回 Markdown 源码' : '预览 Markdown'}
+          </button>
+        )}
         {!isTrashed && mode === 'source' && (
           <div className={focusMode ? '' : 'grid min-h-[60vh] gap-4 lg:grid-cols-2'}>
-            <div className="flex flex-col gap-2">
+            <div className={sourcePreview && !focusMode ? 'hidden flex-col gap-2 lg:flex' : 'flex flex-col gap-2'}>
               <div className={focusMode ? 'hidden' : 'flex flex-wrap items-center gap-1.5'}>
+                {!note.locked && !note.ai_exclude && (
+                  <button type="button" className="ui-btn ui-btn-sm" onClick={() => {
+                    // 源码模式用原始偏移取选区，不能从浏览器全局选择复制其他页面或工具栏的文字。
+                    const area = sourceAreaRef.current
+                    const text = area?.value.slice(area.selectionStart, area.selectionEnd) || ''
+                    window.dispatchEvent(new CustomEvent('notes:ask-selection', { detail: { id: note.id, text } }))
+                  }}>询问 AI</button>
+                )}
                 <button
                   type="button"
                   className="ui-btn ui-btn-sm"
@@ -1387,8 +1530,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                       Promise.all(
                         files.map((f) =>
                           isImageFile(f)
-                            ? uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
-                            : uploadAttachment(f, { filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
+                            ? uploadImage(f, note.id).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
+                            : uploadAttachment(f, { noteId: note.id, filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
                                 att.kind === 'image'
                                   ? `![${att.name.replace(/\.[^.]+$/, '')}](${att.url})`
                                   : att.kind === 'audio'
@@ -1436,8 +1579,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                   Promise.all(
                     files.map((f) =>
                       isImageFile(f)
-                        ? uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
-                        : uploadAttachment(f, { filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
+                        ? uploadImage(f, note.id).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
+                        : uploadAttachment(f, { noteId: note.id, filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
                             att.kind === 'image'
                               ? `![${att.name.replace(/\.[^.]+$/, '')}](${att.url})`
                               : att.kind === 'audio'
@@ -1471,8 +1614,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                   Promise.all(
                     files.map((f) =>
                       isImageFile(f)
-                        ? uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
-                        : uploadAttachment(f, { filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
+                        ? uploadImage(f, note.id).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
+                        : uploadAttachment(f, { noteId: note.id, filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
                             att.kind === 'image'
                               ? `![${att.name.replace(/\.[^.]+$/, '')}](${att.url})`
                               : att.kind === 'audio'
@@ -1496,13 +1639,19 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 aria-label="Markdown 源码"
               />
             </div>
-            {!focusMode && <div className="note-preview-card overflow-auto px-6 py-5">
+            {!focusMode && <div className={`note-preview-card overflow-auto px-6 py-5 ${sourcePreview ? '' : 'hidden lg:block'}`}>
               <div className="mb-3 text-[11px] opacity-50">实时预览</div>
               <Preview md={content} noteId={note.id} noteTheme={settings.theme} />
             </div>}
           </div>
         )}
-        {!isTrashed && mode === 'preview' && <Preview md={content} noteId={note.id} noteTheme={settings.theme} />}
+        {!isTrashed && mode === 'preview' && (
+          <div onDoubleClick={event => {
+            if (!forceReadOnly && !(event.target as HTMLElement).closest('button,a,input,textarea')) setMode('edit')
+          }}>
+            <Preview md={content} noteId={note.id} noteTheme={settings.theme} />
+          </div>
+        )}
 
         {!focusMode && children.length > 0 && (
           <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line)' }}>
@@ -1522,6 +1671,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       </div>
       </div>
 
+      {!isTrashed && mode !== 'preview' && !forceReadOnly && <MobileEditorBar sheet={sheetRef} id={id} status={saveLabel} allowAI={!note.locked && !note.ai_exclude} />}
       {graphOpen && <GraphDialog notes={all} center={note.id} onClose={() => setGraphOpen(false)} />}
       {lockDialog && (
         <LockDialog
@@ -1530,7 +1680,14 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           descendantCount={descendantCount}
           onClose={() => setLockDialog(null)}
           onDone={(n) => {
-            setNote((cur) => (cur ? { ...cur, locked: n.locked, unlocked: n.locked, updated_at: n.updated_at } : cur))
+            noteLockedRef.current = !!n.locked
+            if (n.locked) void applyUnlocked(n)
+            else {
+              rememberSaved(n)
+              setNote(n)
+              setContent(n.content)
+              setEpoch(value => value + 1)
+            }
             onSaved(n)
           }}
         />
@@ -1554,7 +1711,13 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           currentContent={content}
           initialRevId={typeof historyOpen === 'string' ? historyOpen : undefined}
           onClose={() => setHistoryOpen(false)}
+          allowRestore={!forceReadOnly && save==='saved' && !conflict && !isTrashed}
           onRestored={(updated) => {
+            if (updated.id !== id) {
+              // 恢复为新页后原编辑器仍属于原 id，禁止将副本文本错误写回原页。
+              openNote(updated.id)
+              return
+            }
             rememberSaved(updated)
             setNote(updated)
             setTitle(updated.title)
@@ -1566,6 +1729,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       )}
       <Dialog open={sourceVoiceOpen} title="录制语音" onClose={() => setSourceVoiceOpen(false)}>
         <VoiceRecorderBox
+          noteId={note.id}
           onCancel={() => setSourceVoiceOpen(false)}
           onUploaded={({ attachment, duration }) => {
             const snippet = audioBlockMarkdown({ src: attachment.url, name: attachment.name, size: attachment.size, duration })
@@ -1633,5 +1797,6 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         </Field>
       </Dialog>
     </div>
+    </AssetNoteContext.Provider>
   )
 }

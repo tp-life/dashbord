@@ -62,7 +62,7 @@ var (
 	mermaidSlotRe   = regexp.MustCompile(`^<div data-mermaid-svg="([a-f0-9]{64})"></div>\s*$`)
 	attachDivRe     = regexp.MustCompile(`^<div((?:\s+data-(?:audio|file|name|size|duration|mime)="[^"<>]*")+)\s*></div>\s*$`)
 	attachAttrRe    = regexp.MustCompile(`\s+data-(audio|file|name|size|duration|mime)="([^"<>]*)"`)
-	safeLocalRelRe  = regexp.MustCompile(`^(?:/api/notes/assets/|assets/)[a-f0-9]{24}\.[a-z0-9]{1,10}$`)
+	safeLocalRelRe  = regexp.MustCompile(`^(?:/api/notes/assets/|assets/)(?:prot_)?[a-f0-9]{24}\.[a-z0-9]{1,10}$`)
 	safeDataURIRe   = regexp.MustCompile(`^data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=]+$`)
 	eventOutRe      = regexp.MustCompile(`<span data-event="([A-Za-z0-9_-]{1,64})">(.*?)</span>`)
 )

@@ -8,7 +8,7 @@ import type { BlockSlotContribution } from '@workbench/sdk'
  */
 
 /** notes' own block types (diagram, audio, file, plugin references): parsed by their own nodes, never as a slot block. */
-export const BUILTIN_BLOCK_ATTRS = ['data-diagram', 'data-audio', 'data-file', 'data-plugin-block']
+export const BUILTIN_BLOCK_ATTRS = ['data-diagram', 'data-audio', 'data-file', 'data-plugin-block', 'data-note-ref']
 
 /** Raw attributes of a block element, in document order. */
 export type RawAttrs = [string, string][]

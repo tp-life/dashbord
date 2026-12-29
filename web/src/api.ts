@@ -16,6 +16,8 @@ export type ApiError = Error & { status?: number; timeout?: boolean; /** Machine
 
 export async function api<T>(path: string, init?: ApiInit): Promise<T> {
   const { timeoutMs: rawTimeout, ...reqInit } = init || {}
+  // 点击登出后立即通知各模块关闭本机身份，即使服务已断开也不继续显示本机副本。
+  if (path === '/api/auth/logout') window.dispatchEvent(new Event('dashbord:logout'))
   const method = (reqInit.method || 'GET').toUpperCase()
   const timeoutMs = rawTimeout ?? (method === 'GET' ? DEFAULT_GET_TIMEOUT_MS : 0)
 

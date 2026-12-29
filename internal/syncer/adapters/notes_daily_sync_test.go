@@ -21,6 +21,9 @@ func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
+	// 每日追加现已与收件箱同事务写入，按真实工作台启动流程对两端执行模块迁移。
+	applyNotesMigrationsToV3(t, devA.st)
+	applyNotesMigrationsToV3(t, devB.st)
 	ctx := context.Background()
 	nmA := notes.NewWithStore(devA.st.NotesStore(), filepath.Join(t.TempDir(), "notesA"))
 	nmB := notes.NewWithStore(devB.st.NotesStore(), filepath.Join(t.TempDir(), "notesB"))

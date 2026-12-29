@@ -86,9 +86,11 @@ type QuickAccessResponse struct {
 
 // NoteProgressView 返回某篇笔记的本端进度与他端最新进度，供编辑器提示是否跳转。
 type NoteProgressView struct {
-	Self   *ReadingProgress `json:"self,omitempty"`
-	Latest *ReadingProgress `json:"latest,omitempty"`
-	Others []ReadingProgress `json:"others,omitempty"`
+	TrackingEnabled bool              `json:"tracking_enabled"`
+	ClearEpoch      int64             `json:"clear_epoch"`
+	Self            *ReadingProgress  `json:"self,omitempty"`
+	Latest          *ReadingProgress  `json:"latest,omitempty"`
+	Others          []ReadingProgress `json:"others,omitempty"`
 }
 
 func isMissingTableErr(err error) bool {
@@ -147,7 +149,7 @@ func (s *Store) SyncUpsertNotePref(p NotePref) error {
 			return nil
 		}
 	}
-	_, err := s.db.Exec(`
+	_, err := s.remoteExec(`
 		INSERT INTO notes_prefs (key, platform, value_json, updated_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(key, platform) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
@@ -238,7 +240,7 @@ func (s *Store) RecordReadingVisit(noteID string, in RecordVisitInput) (*Reading
 		return nil, nil
 	}
 	curEpoch := s.ReadingClearEpoch()
-	if in.ClearEpoch > 0 && in.ClearEpoch < curEpoch {
+	if in.ClearEpoch != curEpoch {
 		// 拦截旧离线代次事件，防止已清空的历史记录复活。
 		return nil, nil
 	}
@@ -268,53 +270,29 @@ func (s *Store) RecordReadingVisit(noteID string, in RecordVisitInput) (*Reading
 		para = 0
 	}
 
-	var cur ReadingProgress
-	err := s.db.QueryRow(`
-		SELECT entity_id, note_id, client_id, client_label, paragraph_index, scroll_ratio, anchor_id, visit_count, last_visited_at, clear_epoch, updated_at
-		FROM notes_reading WHERE entity_id=?`, entityID).
-		Scan(&cur.EntityID, &cur.NoteID, &cur.ClientID, &cur.ClientLabel, &cur.ParagraphIndex, &cur.ScrollRatio, &cur.AnchorID, &cur.VisitCount, &cur.LastVisitedAt, &cur.ClearEpoch, &cur.UpdatedAt)
-
-	visitCount := 0
-	if err == nil && cur.ClearEpoch == curEpoch {
-		visitCount = cur.VisitCount
-	}
-	if in.CountVisit {
-		visitCount++
-	} else if visitCount == 0 {
-		visitCount = 1
-	}
-
-	label := strings.TrimSpace(in.ClientLabel)
-	if label == "" {
-		label = cur.ClientLabel
-	}
 	next := ReadingProgress{
-		EntityID:       entityID,
-		NoteID:         noteID,
-		ClientID:       clientID,
-		ClientLabel:    label,
-		ParagraphIndex: para,
-		ScrollRatio:    ratio,
-		AnchorID:       strings.TrimSpace(in.AnchorID),
-		VisitCount:     visitCount,
-		LastVisitedAt:  now,
-		ClearEpoch:     curEpoch,
-		UpdatedAt:      now,
+		EntityID: entityID, NoteID: noteID, ClientID: clientID, ClientLabel: strings.TrimSpace(in.ClientLabel),
+		ParagraphIndex: para, ScrollRatio: ratio, AnchorID: strings.TrimSpace(in.AnchorID), LastVisitedAt: now, ClearEpoch: curEpoch, UpdatedAt: now,
 	}
-	_, err = s.db.Exec(`
-		INSERT INTO notes_reading (entity_id, note_id, client_id, client_label, paragraph_index, scroll_ratio, anchor_id, visit_count, last_visited_at, clear_epoch, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(entity_id) DO UPDATE SET
-			client_label=excluded.client_label,
-			paragraph_index=excluded.paragraph_index,
-			scroll_ratio=excluded.scroll_ratio,
-			anchor_id=excluded.anchor_id,
-			visit_count=excluded.visit_count,
-			last_visited_at=excluded.last_visited_at,
-			clear_epoch=excluded.clear_epoch,
-			updated_at=excluded.updated_at`,
-		next.EntityID, next.NoteID, next.ClientID, next.ClientLabel, next.ParagraphIndex, next.ScrollRatio, next.AnchorID, next.VisitCount, next.LastVisitedAt, next.ClearEpoch, next.UpdatedAt,
-	)
+	// 读写之间可能并发清空或关闭访问统计。最终写入语句重新核对代次和隐私开关，
+	// 仅允许真实打开事件创建记录，滚动回调不能复活单条已移除记录。原子自增防止多窗口丢计数。
+	err := s.db.QueryRow(`
+ INSERT INTO notes_reading (entity_id,note_id,client_id,client_label,paragraph_index,scroll_ratio,anchor_id,visit_count,last_visited_at,clear_epoch,updated_at)
+ SELECT ?,?,?,?,?,?,?,1,?,?,?
+ WHERE COALESCE((SELECT CAST(value_json AS INTEGER) FROM notes_prefs WHERE key=? AND platform='all'),0)=?
+ AND COALESCE((SELECT value_json FROM notes_prefs WHERE key=? AND platform='all'),'true')='true'
+ AND (? OR EXISTS(SELECT 1 FROM notes_reading WHERE entity_id=? AND clear_epoch=?))
+ ON CONFLICT(entity_id) DO UPDATE SET
+  client_label=COALESCE(NULLIF(excluded.client_label,''),notes_reading.client_label),
+  paragraph_index=excluded.paragraph_index,scroll_ratio=excluded.scroll_ratio,anchor_id=excluded.anchor_id,
+  visit_count=CASE WHEN notes_reading.clear_epoch=excluded.clear_epoch THEN notes_reading.visit_count+? ELSE 1 END,
+  last_visited_at=excluded.last_visited_at,clear_epoch=excluded.clear_epoch,updated_at=excluded.updated_at
+ RETURNING visit_count,client_label`,
+		entityID, noteID, clientID, next.ClientLabel, para, ratio, next.AnchorID, now, curEpoch, now,
+		prefKeyReadingClearEpoch, curEpoch, prefKeyReadingTracking, in.CountVisit, entityID, curEpoch, in.CountVisit).Scan(&next.VisitCount, &next.ClientLabel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -325,9 +303,11 @@ func (s *Store) RecordReadingVisit(noteID string, in RecordVisitInput) (*Reading
 // GetNoteProgress 返回一篇笔记的本端与其他端阅读进度（忽略旧清除代次）。
 func (s *Store) GetNoteProgress(noteID, selfClientID string) (NoteProgressView, error) {
 	curEpoch := s.ReadingClearEpoch()
+	// 先完成偏好读取再打开游标，单连接 SQLite 不能在遍历期间复用同一条连接。
+	view := NoteProgressView{ClearEpoch: curEpoch, TrackingEnabled: s.ReadingTrackingEnabled()}
 	rows, err := s.db.Query(`
-		SELECT entity_id, note_id, client_id, client_label, paragraph_index, scroll_ratio, anchor_id, visit_count, last_visited_at, clear_epoch, updated_at
-		FROM notes_reading WHERE note_id=? AND clear_epoch >= ? ORDER BY last_visited_at DESC`, noteID, curEpoch)
+  SELECT entity_id, note_id, client_id, client_label, paragraph_index, scroll_ratio, anchor_id, visit_count, last_visited_at, clear_epoch, updated_at
+  FROM notes_reading WHERE note_id=? AND clear_epoch >= ? ORDER BY last_visited_at DESC`, noteID, curEpoch)
 	if isMissingTableErr(err) {
 		return NoteProgressView{}, nil
 	}
@@ -335,7 +315,6 @@ func (s *Store) GetNoteProgress(noteID, selfClientID string) (NoteProgressView, 
 		return NoteProgressView{}, err
 	}
 	defer rows.Close()
-	var view NoteProgressView
 	for rows.Next() {
 		var r ReadingProgress
 		if err := rows.Scan(&r.EntityID, &r.NoteID, &r.ClientID, &r.ClientLabel, &r.ParagraphIndex, &r.ScrollRatio, &r.AnchorID, &r.VisitCount, &r.LastVisitedAt, &r.ClearEpoch, &r.UpdatedAt); err != nil {
@@ -357,56 +336,65 @@ func (s *Store) GetNoteProgress(noteID, selfClientID string) (NoteProgressView, 
 	return view, rows.Err()
 }
 
-// ClearReadingHistory 清空本机访问记录并推进全局 clear_epoch（同步至各端，旧离线事件不得复活）。
+// ClearReadingHistory 无参数，在同一事务内清空记录并推进防回放代次，返回新代次及数据库错误。
 func (s *Store) ClearReadingHistory() (int64, error) {
-	nextEpoch := s.ReadingClearEpoch() + 1
-	rows, err := s.db.Query(`SELECT entity_id FROM notes_reading`)
-	var ids []string
-	if err == nil {
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
-			}
-		}
-		_ = rows.Close()
-	}
-	if _, err := s.db.Exec(`DELETE FROM notes_reading`); err != nil && !isMissingTableErr(err) {
-		return 0, err
-	}
-	for _, id := range ids {
-		s.RecordSyncChange(SyncModNotes, "reading", id, true)
-	}
-	if err := s.SetNotePref(prefKeyReadingClearEpoch, "all", strconv.FormatInt(nextEpoch, 10)); err != nil {
-		return 0, err
-	}
-	return nextEpoch, nil
+	return s.removeVisits("")
 }
 
-// RemoveNoteFromReadingHistory 从最近/常用记录中移除指定笔记的阅读记录。
+// RemoveNoteFromReadingHistory 根据 noteID（string，页面标识）移除所有客户端记录，返回数据库或输入错误。
 func (s *Store) RemoveNoteFromReadingHistory(noteID string) error {
-	rows, err := s.db.Query(`SELECT entity_id FROM notes_reading WHERE note_id=?`, noteID)
-	if isMissingTableErr(err) {
-		return nil
+	if strings.TrimSpace(noteID) == "" {
+		return errors.New("缺少页面标识")
 	}
+	_, err := s.removeVisits(noteID)
+	return err
+}
+
+// removeVisits 删除 noteID（string，为空表示全部）对应的访问实体，返回全量清理的新代次或零及数据库错误。
+// SQLite 写事务内生成墓碑清单，防止枚举与删除间插入新记录。提交前禁止用宿主独立连接发出同步通知。
+func (s *Store) removeVisits(noteID string) (int64, error) {
+	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
+	}
+	defer tx.Rollback()
+	var next int64
+	if noteID == "" {
+		err = tx.QueryRow(`INSERT INTO notes_prefs (key,platform,value_json,updated_at) VALUES (?,'all','1',?)
+   ON CONFLICT(key,platform) DO UPDATE SET value_json=CAST(CAST(value_json AS INTEGER)+1 AS TEXT),updated_at=excluded.updated_at RETURNING value_json`, prefKeyReadingClearEpoch, time.Now().UTC()).Scan(&next)
+		if err != nil {
+			return 0, err
+		}
+	}
+	rows, err := tx.Query(`DELETE FROM notes_reading WHERE ?='' OR note_id=? RETURNING entity_id`, noteID, noteID)
+	if err != nil {
+		return 0, err
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
 		}
+		ids = append(ids, id)
 	}
-	_ = rows.Close()
-	if _, err := s.db.Exec(`DELETE FROM notes_reading WHERE note_id=?`, noteID); err != nil {
-		return err
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if noteID == "" {
+		s.RecordSyncChange(SyncModNotes, "note_pref", NotePrefEntityID(prefKeyReadingClearEpoch, "all"), false)
 	}
 	for _, id := range ids {
 		s.RecordSyncChange(SyncModNotes, "reading", id, true)
 	}
-	return nil
+	return next, nil
 }
 
 // GetQuickAccess 计算继续阅读、最近访问（20 篇）与常用（8 篇）。
@@ -474,7 +462,7 @@ func (s *Store) GetQuickAccess(recentLimit, frequentLimit int) (QuickAccessRespo
 	}
 
 	// 最近访问：按最新访问时间倒序
-	recent := append([]QuickAccessItem(nil), all...)
+	recent := append([]QuickAccessItem{}, all...)
 	sort.Slice(recent, func(i, j int) bool {
 		if !recent[i].LastVisitedAt.Equal(recent[j].LastVisitedAt) {
 			return recent[i].LastVisitedAt.After(recent[j].LastVisitedAt)
@@ -495,7 +483,7 @@ func (s *Store) GetQuickAccess(recentLimit, frequentLimit int) (QuickAccessRespo
 	}
 
 	// 常用：按总访问次数降序，同次数按最近访问时间降序
-	freq := append([]QuickAccessItem(nil), all...)
+	freq := append([]QuickAccessItem{}, all...)
 	sort.Slice(freq, func(i, j int) bool {
 		if freq[i].VisitCount != freq[j].VisitCount {
 			return freq[i].VisitCount > freq[j].VisitCount
@@ -578,7 +566,7 @@ func (s *Store) SyncUpsertReading(r ReadingProgress) error {
 			}
 		}
 	}
-	_, err := s.db.Exec(`
+	_, err := s.remoteExec(`
 		INSERT INTO notes_reading (entity_id, note_id, client_id, client_label, paragraph_index, scroll_ratio, anchor_id, visit_count, last_visited_at, clear_epoch, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(entity_id) DO UPDATE SET
@@ -598,7 +586,7 @@ func (s *Store) SyncUpsertReading(r ReadingProgress) error {
 }
 
 func (s *Store) SyncDeleteReading(entityID string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_reading WHERE entity_id=?`, entityID)
+	_, err := s.remoteExec(`DELETE FROM notes_reading WHERE entity_id=?`, entityID)
 	if isMissingTableErr(err) {
 		return nil
 	}
@@ -720,7 +708,7 @@ func (s *Store) SyncUpsertSavedView(v SavedView) error {
 	if v.SortBy == "" {
 		v.SortBy = "updated_desc"
 	}
-	_, err := s.db.Exec(`
+	_, err := s.remoteExec(`
 		INSERT INTO notes_views (id, name, icon, query, folder_id, tags_json, sort_by, sort_order, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -733,7 +721,7 @@ func (s *Store) SyncUpsertSavedView(v SavedView) error {
 }
 
 func (s *Store) SyncDeleteSavedView(id string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_views WHERE id=?`, id)
+	_, err := s.remoteExec(`DELETE FROM notes_views WHERE id=?`, id)
 	if isMissingTableErr(err) {
 		return nil
 	}
@@ -906,6 +894,7 @@ func (m *Module) handleClearReadingHistory(w http.ResponseWriter, _ *http.Reques
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	m.changed("reading-clear")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "clear_epoch": epoch})
 }
 
@@ -915,6 +904,7 @@ func (m *Module) handleRemoveReadingItem(w http.ResponseWriter, r *http.Request)
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	m.changed("reading-remove")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -930,6 +920,7 @@ func (m *Module) handleSetReadingTracking(w http.ResponseWriter, r *http.Request
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	m.changed("reading-tracking")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"enabled": in.Enabled})
 }
 
@@ -945,6 +936,7 @@ func (m *Module) handleListViews(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+// handleSaveView 根据 r（*http.Request）保存视图，经 w（http.ResponseWriter）返回结果。无返回值，参数错误响应 400。
 func (m *Module) handleSaveView(w http.ResponseWriter, r *http.Request) {
 	var in SavedView
 	if err := decode(w, r, &in); err != nil {
@@ -959,9 +951,13 @@ func (m *Module) handleSaveView(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if m.Events != nil {
+		m.changed("view")
+	}
 	httpx.WriteJSON(w, http.StatusOK, saved)
 }
 
+// handleDeleteView 根据 r（*http.Request）删除视图，经 w（http.ResponseWriter）报告结果。无返回值，不存在时响应 404。
 func (m *Module) handleDeleteView(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if err := m.st.DeleteSavedView(id); err != nil {
@@ -971,6 +967,9 @@ func (m *Module) handleDeleteView(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if m.Events != nil {
+		m.changed("view")
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

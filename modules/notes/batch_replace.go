@@ -196,13 +196,14 @@ func (s *Store) PreviewBatchReplace(ctx context.Context, req BatchReplaceReq) (B
 	if len(req.NoteIDs) > 0 {
 		candidateIDs = req.NoteIDs
 	} else {
-		qRes, err := s.QueryNotes(ctx, NoteQueryReq{
-			Query:    req.Query,
-			FolderID: req.FolderID,
-			Limit:    200,
-		})
+		// 使用一次全量候选 ID 查询，不能悄悄将可替换范围缩小到第一页 200 篇。
+		// 不向 HTTP 接口暴露内部取全部 ID 的开关，搜索响应仍有固定分页上限。
+		qRes, err := s.QueryNotes(ctx, NoteQueryReq{Query: req.Query, FolderID: req.FolderID, allIDs: true})
 		if err != nil {
 			return BatchReplacePreviewRes{}, err
+		}
+		if len(qRes.ParseErrors) > 0 {
+			return BatchReplacePreviewRes{}, errors.New(strings.Join(qRes.ParseErrors, "；"))
 		}
 		for _, h := range qRes.Hits {
 			candidateIDs = append(candidateIDs, h.ID)
@@ -212,6 +213,9 @@ func (s *Store) PreviewBatchReplace(ctx context.Context, req BatchReplaceReq) (B
 	out := BatchReplacePreviewRes{Items: []BatchReplacePreviewItem{}}
 	seen := map[string]bool{}
 	for _, id := range candidateIDs {
+		if err := ctx.Err(); err != nil {
+			return BatchReplacePreviewRes{}, err
+		}
 		if id == "" || seen[id] {
 			continue
 		}
@@ -220,11 +224,15 @@ func (s *Store) PreviewBatchReplace(ctx context.Context, req BatchReplaceReq) (B
 		if err != nil {
 			continue
 		}
-		if n.DeletedAt != nil {
+		prot, err := s.NoteProtection(n.ID)
+		if err != nil {
+			return BatchReplacePreviewRes{}, err
+		}
+		if n.DeletedAt != nil || prot.Trashed {
 			out.Skipped = append(out.Skipped, BatchReplaceSkip{NoteID: n.ID, Title: n.Title, Reason: "在回收站中"})
 			continue
 		}
-		if n.Locked {
+		if n.Locked || prot.EffectiveLocked {
 			out.Skipped = append(out.Skipped, BatchReplaceSkip{NoteID: n.ID, Title: n.Title, Reason: "加密笔记已跳过"})
 			continue
 		}
@@ -245,8 +253,62 @@ func (s *Store) PreviewBatchReplace(ctx context.Context, req BatchReplaceReq) (B
 	return out, nil
 }
 
-// ApplyBatchReplace 逐篇校验版本并执行批量替换；修改前保留修订快照，冲突项不覆盖并逐项报告。
-func (s *Store) ApplyBatchReplace(_ context.Context, req BatchReplaceApplyReq) (BatchReplaceApplyRes, error) {
+// changeReplacePage 在一个页面事务中校验权限、精确版本并写入修订和正文。
+// ctx 控制取消，expected 是预览或替换后版本，id、label 为页面和修订说明，transform 计算新内容与数量。
+// 返回撤销依据、替换数和存储错误。事务提交后再投递同步，其他设备无法在核对后抢先修改同一行而被覆盖。
+func (s *Store) changeReplacePage(ctx context.Context, id string, expected time.Time, label string, transform func(*Store, *Note) (string, int, error)) (replaceBatchEntry, int, error) {
+	var entry replaceBatchEntry
+	var count int
+	err := (&Module{st: s}).withCaptureTransaction(func(m *Module) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cur, err := m.st.GetNote(id)
+		if err != nil {
+			return err
+		}
+		entry.Title = cur.Title
+		prot, err := m.st.NoteProtection(id)
+		if err != nil {
+			return err
+		}
+		if prot.Trashed {
+			return errors.New("笔记已在回收站中")
+		}
+		if prot.EffectiveLocked {
+			return errors.New("加密笔记已跳过")
+		}
+		if expected.IsZero() || !cur.UpdatedAt.Equal(expected) {
+			return errors.New("版本已变更，已跳过以防覆盖")
+		}
+		after, n, err := transform(m.st, cur)
+		if err != nil {
+			return err
+		}
+		if n == 0 || after == cur.Content {
+			return nil
+		}
+		// 显式修订不可被相同散列的历史自动快照去重，否则撤销可能指向错误版本。
+		rev, _, err := m.st.SaveNoteRevision(id, cur.Title, cur.Icon, cur.Content, nil, "manual", label)
+		if err != nil {
+			return err
+		}
+		if rev == nil {
+			return errors.New("无法保存替换前快照")
+		}
+		updated, err := m.st.UpdateNote(id, NotePatch{Content: &after})
+		if err != nil {
+			return err
+		}
+		count = n
+		entry = replaceBatchEntry{NoteID: id, Title: cur.Title, RevisionID: rev.ID, AfterUpdatedAt: updated.UpdatedAt.UTC()}
+		return nil
+	})
+	return entry, count, err
+}
+
+// ApplyBatchReplace 按 req 提供的基线逐篇执行替换，ctx 控制取消。返回批次及每篇失败原因，表达式无效时返回错误。
+func (s *Store) ApplyBatchReplace(ctx context.Context, req BatchReplaceApplyReq) (BatchReplaceApplyRes, error) {
 	re, err := compileReplaceMatcher(req.Find, req.CaseSensitive, req.WholeWord, req.UseRegex)
 	if err != nil {
 		return BatchReplaceApplyRes{}, err
@@ -254,54 +316,22 @@ func (s *Store) ApplyBatchReplace(_ context.Context, req BatchReplaceApplyReq) (
 	batchID := uuid.NewString()
 	res := BatchReplaceApplyRes{BatchID: batchID, AppliedIDs: []string{}}
 	var entries []replaceBatchEntry
-
-	for _, t := range req.Targets {
-		cur, err := s.GetNote(t.NoteID)
-		if err != nil {
-			res.Failed = append(res.Failed, BatchReplaceSkip{NoteID: t.NoteID, Reason: "笔记不存在"})
-			continue
-		}
-		if cur.DeletedAt != nil {
-			res.Failed = append(res.Failed, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "笔记已在回收站中"})
-			continue
-		}
-		if cur.Locked {
-			res.Failed = append(res.Failed, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "加密笔记已跳过"})
-			continue
-		}
-		if !t.BaseUpdatedAt.IsZero() && !cur.UpdatedAt.UTC().Truncate(time.Millisecond).Equal(t.BaseUpdatedAt.UTC().Truncate(time.Millisecond)) {
-			res.Failed = append(res.Failed, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "版本已变更，已跳过以防覆盖"})
-			continue
-		}
-		after, count := replaceProtectedMarkdown(cur.Content, re, req.Replace, !req.UseRegex)
-		if count == 0 || after == cur.Content {
-			continue
-		}
-		rev, _, rerr := s.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, cur.Content, nil, "external", "批量替换前快照 · "+batchID[:8])
-		if rerr != nil {
-			res.Failed = append(res.Failed, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "保存修订快照失败：" + rerr.Error()})
-			continue
-		}
-		revID := ""
-		if rev != nil {
-			revID = rev.ID
-		} else if list, lerr := s.ListNoteRevisions(cur.ID); lerr == nil && len(list) > 0 {
-			revID = list[0].ID
-		}
-		updated, uerr := s.UpdateNote(cur.ID, NotePatch{Content: &after})
-		if uerr != nil {
-			res.Failed = append(res.Failed, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "写入失败：" + uerr.Error()})
-			continue
-		}
-		res.AppliedCount++
-		res.TotalReplaced += count
-		res.AppliedIDs = append(res.AppliedIDs, cur.ID)
-		entries = append(entries, replaceBatchEntry{
-			NoteID:         cur.ID,
-			Title:          cur.Title,
-			RevisionID:     revID,
-			AfterUpdatedAt: updated.UpdatedAt.UTC(),
+	for _, target := range req.Targets {
+		entry, n, err := s.changeReplacePage(ctx, target.NoteID, target.BaseUpdatedAt, "批量替换前快照 · "+batchID[:8], func(_ *Store, cur *Note) (string, int, error) {
+			after, count := replaceProtectedMarkdown(cur.Content, re, req.Replace, !req.UseRegex)
+			return after, count, nil
 		})
+		if err != nil {
+			res.Failed = append(res.Failed, BatchReplaceSkip{NoteID: target.NoteID, Title: entry.Title, Reason: err.Error()})
+			continue
+		}
+		if n == 0 {
+			continue
+		}
+		entries = append(entries, entry)
+		res.AppliedIDs = append(res.AppliedIDs, target.NoteID)
+		res.AppliedCount++
+		res.TotalReplaced += n
 	}
 	if len(entries) > 0 {
 		globalReplaceBatches.put(batchID, entries)
@@ -309,39 +339,27 @@ func (s *Store) ApplyBatchReplace(_ context.Context, req BatchReplaceApplyReq) (
 	return res, nil
 }
 
-// UndoBatchReplace 整批撤销指定批次的替换：仅自动恢复仍停留在批次结果版本的页面，后续被修改的页面跳过并提示。
-func (s *Store) UndoBatchReplace(_ context.Context, batchID string) (BatchReplaceUndoRes, error) {
+// UndoBatchReplace 按 batchID 恢复仍停留在替换后版本的页面，ctx 控制取消。
+// 返回恢复和跳过清单，批次已失效时返回错误。恢复同样生成快照，避免撤销后失去修改历史。
+func (s *Store) UndoBatchReplace(ctx context.Context, batchID string) (BatchReplaceUndoRes, error) {
 	entries, ok := globalReplaceBatches.get(batchID)
 	if !ok {
 		return BatchReplaceUndoRes{}, errors.New("未找到可撤销的替换批次记录")
 	}
 	res := BatchReplaceUndoRes{BatchID: batchID, RestoredIDs: []string{}}
-	for _, e := range entries {
-		cur, err := s.GetNote(e.NoteID)
+	for _, entry := range entries {
+		_, _, err := s.changeReplacePage(ctx, entry.NoteID, entry.AfterUpdatedAt, "撤销批量替换前备份", func(tx *Store, cur *Note) (string, int, error) {
+			rev, _, err := tx.GetNoteRevision(cur.ID, entry.RevisionID)
+			if err != nil {
+				return "", 0, err
+			}
+			return rev.Content, 1, nil
+		})
 		if err != nil {
-			res.Skipped = append(res.Skipped, BatchReplaceSkip{NoteID: e.NoteID, Title: e.Title, Reason: "笔记已不存在"})
+			res.Skipped = append(res.Skipped, BatchReplaceSkip{NoteID: entry.NoteID, Title: entry.Title, Reason: err.Error()})
 			continue
 		}
-		if cur.Locked {
-			res.Skipped = append(res.Skipped, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "笔记已加锁，需解锁后手动恢复"})
-			continue
-		}
-		if !cur.UpdatedAt.UTC().Truncate(time.Millisecond).Equal(e.AfterUpdatedAt.UTC().Truncate(time.Millisecond)) {
-			res.Skipped = append(res.Skipped, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "该笔记在替换后已被修改，已跳过自动回退"})
-			continue
-		}
-		rev, _, err := s.GetNoteRevision(e.NoteID, e.RevisionID)
-		if err != nil {
-			res.Skipped = append(res.Skipped, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "缺少替换前快照"})
-			continue
-		}
-		_, _, _ = s.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, cur.Content, nil, "restore", "撤销批量替换前备份")
-		content := rev.Content
-		if _, err := s.UpdateNote(cur.ID, NotePatch{Content: &content}); err != nil {
-			res.Skipped = append(res.Skipped, BatchReplaceSkip{NoteID: cur.ID, Title: cur.Title, Reason: "恢复失败：" + err.Error()})
-			continue
-		}
-		res.RestoredIDs = append(res.RestoredIDs, cur.ID)
+		res.RestoredIDs = append(res.RestoredIDs, entry.NoteID)
 	}
 	return res, nil
 }

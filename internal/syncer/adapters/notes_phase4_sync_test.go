@@ -49,7 +49,7 @@ func TestNotesPhase4CapturesAndActionsMultiDeviceSync(t *testing.T) {
 
 	// 验证 B 同步收到收件箱条目与整理动作及产物笔记。
 	capB, err := devB.st.NotesStore().GetCapture(cap1.ID)
-	if err != nil || capB.Status != "done" || capB.AnchorID != cap1.AnchorID {
+	if err != nil || capB.Status != "done" || capB.AnchorID != cap1.AnchorID || capB.RequestHash == "" || capB.RequestHash != cap1.RequestHash {
 		t.Fatalf("expected capture synced on B, got %+v err=%v", capB, err)
 	}
 	actsB, _ := devB.st.NotesStore().ListCaptureActions(cap1.ID)
@@ -79,7 +79,7 @@ func TestNotesPhase4CapturesAndActionsMultiDeviceSync(t *testing.T) {
 	if _, err := newNotesAdapter(devC.st).RestoreBackup(ctx, bundle, syncer.ApplyOpts{}); err != nil {
 		t.Fatalf("RestoreBackup to C: %v", err)
 	}
-	if capC, err := devC.st.NotesStore().GetCapture(cap1.ID); err != nil || capC.Status != "done" {
+	if capC, err := devC.st.NotesStore().GetCapture(cap1.ID); err != nil || capC.Status != "done" || capC.RequestHash != cap1.RequestHash {
 		t.Fatalf("expected capture restored on C, got %+v err=%v", capC, err)
 	}
 	if actsC, _ := devC.st.NotesStore().ListCaptureActions(cap1.ID); len(actsC) != 1 {

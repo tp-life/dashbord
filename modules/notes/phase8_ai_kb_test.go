@@ -1,3 +1,4 @@
+// 知识库问答的本地模型记录替身与授权、出处及修订回归。
 package notes
 
 import (
@@ -13,7 +14,10 @@ type recordingLLM struct {
 	replyAnswer string
 }
 
+// Configured 无参数，返回本地模型已配置，绝不发起网络请求。
 func (r *recordingLLM) Configured() bool { return true }
+
+// Complete 接收请求上下文及系统与用户提示字符串，记录原文并返回合成答案、模型名和空错误。
 func (r *recordingLLM) Complete(_ context.Context, sys, user string) (string, string, error) {
 	r.calls++
 	r.lastSystem = sys
@@ -64,7 +68,12 @@ func TestPhase8AIPrivacyAuthorizationAndUndo(t *testing.T) {
 	}
 
 	// 3. 授权全库问答：检查发送给 recordingLLM 的完整 Prompt 绝不含任何未授权标题、标签或正文！
+	preview, err := mod.previewEvidence(ctx, AIEvidenceReq{Scope: AIScopeKB, Question: "预算"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ans, err := mod.AskKnowledgeBase(ctx, AIAskReq{
+		PreviewID:     preview.PreviewID,
 		AIEvidenceReq: AIEvidenceReq{Scope: AIScopeKB, Question: "预算"},
 		Authorized:    true,
 	})
@@ -95,13 +104,19 @@ func TestPhase8AIPrivacyAuthorizationAndUndo(t *testing.T) {
 
 	// 5. 接受 AI 写入建议（追加到公开笔记）：写入前留修订快照，且可通过修订恢复撤销。
 	origBody := pub.Content
-	applied, err := mod.ApplyAISuggestion(AIApplySuggestionReq{
+	write := AIApplySuggestionReq{
 		Mode:          "append",
 		TargetNoteID:  pub.ID,
 		Content:       ans.Answer,
+		Proof:         aiAnswerProof{Request: AIEvidenceReq{Scope: AIScopeKB, Question: "预算"}, Answer: ans.Answer, Receipt: ans.Receipt},
 		BaseUpdatedAt: pub.UpdatedAt,
-		SourceNoteIDs: []string{pub.ID},
-	})
+	}
+	plan, err := mod.previewAIWrite(ctx, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write.WriteID = plan.WriteID
+	applied, err := mod.ApplyAISuggestion(write)
 	if err != nil || applied.RevisionID == "" {
 		t.Fatalf("ApplyAISuggestion append failed: %+v err=%v", applied, err)
 	}

@@ -7,7 +7,8 @@ import (
 	"strings"
 
 	"dashbord/internal/store"
-	modnotes "dashbord/modules/notes"
+	"github.com/tp-life/workbench/broker"
+	"time"
 )
 
 // NetworkPeer describes a Tailscale/network peer provided by the host integration.
@@ -26,19 +27,23 @@ type funcProvider struct {
 	fn      func(ctx context.Context, q SearchQuery) ([]SearchHit, error)
 }
 
-func (p funcProvider) ModuleID() string                                        { return p.id }
-func (p funcProvider) Aliases() []string                                       { return p.aliases }
+func (p funcProvider) ModuleID() string  { return p.id }
+func (p funcProvider) Aliases() []string { return p.aliases }
 func (p funcProvider) Search(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
 	return p.fn(ctx, q)
 }
 
 // DefaultProviders builds all 18 module search providers backed by the flagship store and optional
 // network peer lister.
-func DefaultProviders(st *store.Store, listNetworkPeers func(ctx context.Context) []NetworkPeer) []Provider {
+func DefaultProviders(st *store.Store, listNetworkPeers func(ctx context.Context) []NetworkPeer, brokers ...*broker.Broker) []Provider {
+	var b *broker.Broker
+	if len(brokers) > 0 {
+		b = brokers[0]
+	}
 	db := st.DB()
 	cacheDB := st.CacheDB()
 	return []Provider{
-		notesProvider(st),
+		notesProvider(b),
 		scheduleProvider(db),
 		projectsProvider(db),
 		rssProvider(db),
@@ -116,19 +121,39 @@ func splitCSV(raw string) []string {
 	return out
 }
 
-func notesProvider(st *store.Store) Provider {
+// notesProvider 根据宿主的能力代理 b 返回笔记查询适配器。缺少代理时返回空结果，调用或解码错误交由聚合器隔离。
+// 消费方只定义所需字段，协议通过 JSON 传递，禁止访问笔记私有仓储或引用提供方的 Go 类型。
+func notesProvider(b *broker.Broker) Provider {
 	return funcProvider{
 		id: "notes", aliases: []string{"note"},
 		fn: func(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
-			ns := st.NotesStore()
-			lim := perModLimit(q)
-			res, err := ns.QueryNotes(ctx, modnotes.NoteQueryReq{
-				Query: q.Term,
-				Tags:  q.Tags,
-				ForAI: q.ForAI,
-				Limit: lim,
-			})
+			if b == nil {
+				return nil, nil
+			}
+			request, err := json.Marshal(map[string]any{"query": q.Term, "tags": q.Tags, "for_ai": q.ForAI, "limit": perModLimit(q)})
 			if err != nil {
+				return nil, err
+			}
+			value, err := b.Call(ctx, broker.BuiltinCaller("search"), "notes.query.v1", request)
+			if err != nil {
+				return nil, err
+			}
+			data, err := json.Marshal(value)
+			if err != nil {
+				return nil, err
+			}
+			var res struct {
+				Hits []struct {
+					ID        string    `json:"id"`
+					Title     string    `json:"title"`
+					Snippet   string    `json:"snippet"`
+					Tags      []string  `json:"tags"`
+					Locked    bool      `json:"locked"`
+					Score     int       `json:"score"`
+					UpdatedAt time.Time `json:"updated_at"`
+				} `json:"hits"`
+			}
+			if err := json.Unmarshal(data, &res); err != nil {
 				return nil, err
 			}
 			out := make([]SearchHit, 0, len(res.Hits))

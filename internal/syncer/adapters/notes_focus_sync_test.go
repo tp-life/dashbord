@@ -12,7 +12,7 @@ import (
 )
 
 // TestNotesFocusSync 以 t（*testing.T，测试上下文）模拟两台设备及空白恢复设备。
-// 无返回值，任一同步、校验或恢复失败均终止测试。偏好仅含数值，无跨模块引用，重置写回默认值。
+// 无返回值，任一同步、校验或恢复失败均终止测试。偏好由数值与按平台隔离的快捷键映射组成，无跨模块引用，重置写回默认值。
 func TestNotesFocusSync(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()
@@ -39,9 +39,25 @@ func TestNotesFocusSync(t *testing.T) {
 			}
 		}
 	}
+	// 同一平台映射必须作为整体写入，不同平台需要独立收敛。Linux 显式恢复默认并覆盖上次的自定义值。
+	const mac = `{"create":"Mod+Alt+N","find":"Mod+F","help":"Mod+/","replace":"Mod+Alt+F","save":"Mod+Alt+S","search":"Mod+Shift+F","today":"Mod+Alt+D"}`
+	const windows = `{"create":"Mod+Alt+N","find":"Mod+F","help":"Mod+/","replace":"Mod+Alt+F","save":"Mod+Alt+W","search":"Mod+Shift+F","today":"Mod+Alt+D"}`
+	// 对 d（*testDevice）按平台 platform 写入映射 value（均为 string）。单行写入无需额外事务，失败终止，无返回值。
+	setKeys := func(d *testDevice, platform, value string) {
+		t.Helper()
+		if err := d.st.NotesStore().SetNotePref("editor.shortcuts", platform, value); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// 对 d（*testDevice）读回各独立字段，单线程只读无需事务。无返回值，缺项或值不一致终止。
 	check := func(d *testDevice) {
 		t.Helper()
+		for platform, want := range map[string]string{"windows": windows, "mac": mac, "linux": "{}"} {
+			row, err := d.st.NotesStore().GetNotePref("editor.shortcuts", platform)
+			if err != nil || row == nil || row.ValueJSON != want {
+				t.Fatalf("平台 %s 按键应为 %s，实际 %+v，错误 %v", platform, want, row, err)
+			}
+		}
 		for k, want := range map[string]string{"width": "840", "size": "20", "paragraph": "0"} {
 			row, err := d.st.NotesStore().GetNotePref("focus."+k, "all")
 			if err != nil || row.ValueJSON != want {
@@ -49,9 +65,13 @@ func TestNotesFocusSync(t *testing.T) {
 			}
 		}
 	}
+	setKeys(a, "mac", mac)
+	setKeys(a, "linux", mac)
 	set(a, "paragraph", "1")
 	set(a, "size", "16")
 	run(a, b)
+	setKeys(a, "windows", windows)
+	setKeys(b, "linux", "{}")
 	set(a, "width", "840")
 	set(b, "size", "20")
 	set(b, "paragraph", "0")

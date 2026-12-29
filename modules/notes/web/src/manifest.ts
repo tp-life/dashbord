@@ -30,6 +30,7 @@ export const notesManifest: ModuleFrontendManifest = {
     { id: 'notes.mermaid', target: 'codelab.diagram.renderers', kind: 'panel', title: 'Mermaid 图' },
   ],
   consumes: [
+    { id: 'practice.generate_cards.v1', optional: true, layer: 'frontend', degradation: '收件箱不显示生成知识卡片入口' },
     { id: 'assets.list_sources.v1', optional: true, layer: 'frontend', degradation: '设置页隐藏素材中心图床选择项' },
     { id: 'schedule.get_event.v1', optional: true, layer: 'frontend', degradation: '内嵌日程引用不显示事件详情' },
     { id: 'schedule.upcoming.v1', optional: true, layer: 'frontend', degradation: '内嵌日程选择器不可用' },

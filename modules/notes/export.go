@@ -195,7 +195,7 @@ func (m *Module) writeExport(out io.Writer, pages []exportPage, locked []string,
 	assets, missing := map[string]bool{}, []string{}
 	diagramIDs := map[string]bool{}
 	for _, p := range pages {
-		body := MapNoteLinks(p.note.Content, func(id string) string {
+		body := MapNoteLinks(publicReferenceText(StripAnchors(p.note.Content)), func(id string) string {
 			if f := files[id]; f != "" {
 				return relLink(p.dir, f)
 			}

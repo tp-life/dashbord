@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertTriangle, CloudOff, Download, HardDrive, Loader2, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { Dialog, Notice, Segmented, useShell } from './runtime'
 import { packageApi, type KBPackagePreview, type Note } from './api'
@@ -7,14 +7,19 @@ import {
   flushOfflineOps,
   listOfflineOps,
   loadOfflinePolicy,
-  saveOfflinePolicy,
+  offlineCatalog,
+  offlineCoverage,
+  type OfflineOp,
   warmOfflineCache,
   type OfflinePolicy,
   type OfflinePolicyMode,
 } from './offlineStore'
+import { queueChanged } from './offlineQueue'
+import { verifyOfflineScope } from './offlineIdentity'
 
 /**
- * 离线缓存策略、待交队列与双格式迁移包弹窗（Phase 7）。
+ * 离线缓存策略、待交队列与双格式迁移包弹窗。open 控制显示，notes 为已加载目录，onClose / onMutated 用于关闭和刷新。
+ * 返回弹窗视图，网络、配额和文件错误通过工作台提示。
  */
 export function OfflinePackageDialog({
   open,
@@ -30,42 +35,78 @@ export function OfflinePackageDialog({
   const { notify } = useShell()
   const [tab, setTab] = useState<'offline' | 'package'>('offline')
   const [policy, setPolicy] = useState<OfflinePolicy>(() => loadOfflinePolicy())
-  const [ops, setOps] = useState(() => listOfflineOps())
+  const [ops, setOps] = useState<OfflineOp[]>([])
+  const [catalog, setCatalog] = useState<Note[]>(notes)
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    /** 刷新离线回执，无参数无返回值。异步任务在弹窗关闭后不再改写视图。 */
+    const refresh = () => {
+      void listOfflineOps().then(rows => { if (live) setOps(rows) }, e => notify(e.message, true))
+    }
+    refresh()
+    void offlineCoverage().then(p => { if (live) setPolicy(p) }, e => notify(e.message, true))
+    void verifyOfflineScope().then(offlineCatalog).then(rows => { if (live) setCatalog(rows) }).catch(() => {})
+    window.addEventListener(queueChanged, refresh)
+    return () => { live = false; window.removeEventListener(queueChanged, refresh) }
+  }, [open,notify])
   const [busy, setBusy] = useState(false)
   const [stripMarkers, setStripMarkers] = useState(true)
   const [importBundle, setImportBundle] = useState<unknown>(null)
   const [preview, setPreview] = useState<KBPackagePreview | null>(null)
 
+  /** mode 为用户选择的范围，返回空值。待预热成功再发布新策略，以免失败时误报覆盖。 */
   const setMode = (mode: OfflinePolicyMode) => {
     const next = { ...policy, mode }
     setPolicy(next)
-    saveOfflinePolicy(next)
   }
 
-  const doWarm = async () => {
+  /** 清除可重建的页面，无参数，返回操作完成信号；存储故障仅提示，不删除队列。 */
+  const clearCache = async () => {
     setBusy(true)
     try {
-      const next = await warmOfflineCache(notes, policy)
-      setPolicy(next)
-      notify(`已完成离线缓存：${next.cachedCount} 篇普通笔记（加密笔记已自动排除）`)
+      setPolicy(await clearRebuildableOfflineCache())
+      notify('已清理可重建缓存，未交操作及依赖页保留')
+    } catch (e: any) {
+      notify(e.message, true)
     } finally {
       setBusy(false)
     }
   }
 
+  /** 按已选范围准备离线副本，无参数，返回完成信号；失败时保留上次完整成功时间。 */
+  const doWarm = async () => {
+    setBusy(true)
+    try {
+      const next = await warmOfflineCache(policy)
+      setPolicy(next)
+      notify(`已完成离线缓存：${next.cachedCount} 篇普通笔记（加密笔记已自动排除）`)
+    } catch (e: any) {
+      notify('准备离线缓存失败：' + e.message, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 手工补交当前工作区操作，无参数，返回完成信号。身份及传输错误通过通知反馈。 */
   const doFlush = async () => {
     setBusy(true)
     try {
       const r = await flushOfflineOps()
-      setOps(listOfflineOps())
+      setOps(await listOfflineOps())
       notify(`离线补交完成：成功 ${r.succeeded} 项，剩余 ${r.remaining} 项`)
       if (r.succeeded > 0) onMutated?.()
+    } catch (e: any) {
+      notify(e.message, true)
     } finally {
       setBusy(false)
     }
   }
 
+  /** 从用户选择的 file（文件）读取清单并请求预检。返回完成信号，错误清空之前的预览。 */
   const onSelectPackage = async (file: File) => {
+    setPreview(null)
+    setImportBundle(null)
     setBusy(true)
     try {
       const text = await file.text()
@@ -82,18 +123,19 @@ export function OfflinePackageDialog({
     }
   }
 
+  /** 仅应用通过预检的当前包。无参数，返回完成信号，失败保留当前选择便于核对。 */
   const doImport = async () => {
-    if (!importBundle || !preview?.valid) return
+    if (!importBundle || !preview?.valid || !preview.review_token) return
     setBusy(true)
     try {
-      const r = await packageApi.importKBPackage(importBundle)
-      notify(`已导入知识库包：恢复 ${r.restored} 条记录`)
+      const r = await packageApi.importKBPackage(importBundle, preview.review_token)
+      notify(`已恢复 ${r.restored} 条记录${r.warnings?.length ? ' · ' + r.warnings.join(' · ') : ''}`, !!r.warnings?.length)
       setImportBundle(null)
       setPreview(null)
       onMutated?.()
       onClose()
     } catch (e: any) {
-      notify('导入失败（原库已保护）：' + e.message, true)
+      notify('导入失败：' + e.message, true)
     } finally {
       setBusy(false)
     }
@@ -128,10 +170,26 @@ export function OfflinePackageDialog({
                   ]}
                 />
               </div>
+              {policy.mode === 'folders' && (
+                <fieldset className="my-2 max-h-40 overflow-auto text-xs">
+                  <legend>勾选目录或页面，包含全部下级页面</legend>
+                  {catalog.filter(n => !n.locked && !n.deleted_at).map(n => (
+                    <label key={n.id} className="flex cursor-pointer items-center gap-2 py-1">
+                      <input type="checkbox" checked={policy.folderIds.includes(n.id)} onChange={e => {
+                        const folderIds = e.target.checked ? [...policy.folderIds,n.id] : policy.folderIds.filter(id => id !== n.id)
+                        setPolicy({ ...policy, folderIds })
+                      }} />
+                      {n.icon} {n.title || '无标题'}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
               <div className="text-[12px] text-muted">
                 当前已缓存 <strong className="text-ink">{policy.cachedCount}</strong> 篇（{(policy.cachedBytes / 1024).toFixed(1)} KB）
                 {policy.lastSyncedAt > 0 && ` · 更新于 ${new Date(policy.lastSyncedAt).toLocaleString()}`}
-                。受保护/加密笔记绝不明文落盘。
+                · 上次范围 {policy.targetCount} 篇 · 附件缺口 {policy.missingAssets} 个
+                <p>只保存普通页。清除浏览器站点数据会同时丢失未补交的内容，请先联网补交。</p>
+                {policy.lastSyncedAt > 0 && <p>{policy.shellReady ? '已核验离线启动资源' : '启动资源未就绪，请确认已使用 HTTPS 或 localhost 打开正式构建，再刷新更新缓存。'}</p>}
               </div>
               <div className="mt-2.5 flex items-center gap-2">
                 <button type="button" disabled={busy} onClick={() => void doWarm()} className="ui-btn ui-btn-primary ui-btn-sm">
@@ -140,14 +198,13 @@ export function OfflinePackageDialog({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPolicy(clearRebuildableOfflineCache())
-                    notify('已清理可重建离线缓存（未提交草稿与队列保留）')
-                  }}
+                  disabled={busy}
+                  onClick={() => void clearCache()}
                   className="ui-btn ui-btn-ghost ui-btn-sm"
                 >
                   <Trash2 className="h-3.5 w-3.5" /> 清理可重建缓存
                 </button>
+                <a href="/?notes-offline=1#notes" className="ui-btn ui-btn-sm">进入离线笔记</a>
               </div>
             </div>
 
@@ -224,6 +281,7 @@ export function OfflinePackageDialog({
                   />
                 </label>
               </div>
+              <div className="mb-2 text-xs text-muted">覆盖非空知识库前自动保留一份本机加密副本。<a className="underline" href="/api/notes/export/before-import" download>下载上次导入前的副本</a></div>
               {preview && (
                 <div className="space-y-2 rounded-md border border-hairline-soft bg-canvas p-2.5 text-[12px]">
                   <div className="text-ink">

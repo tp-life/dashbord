@@ -1,3 +1,4 @@
+// 笔记回收站与版本历史。回收按批次保留目录，彻底删除前保留可恢复的本机修订。
 package notes
 
 import (
@@ -38,13 +39,8 @@ type TrashBatch struct {
 	Notes               []Note    `json:"notes"`
 }
 
-// NoteRevision is the metadata of one local-only revision snapshot.
-//
-// Multi-device sync policy (AGENTS.md 1.1-3 — explicitly excluded):
-// Revisions live exclusively in local SQLite (`notes_revisions`) and never emit to sync_outbox
-// or enter module snapshots / full-device backups, because per-note revision history can grow
-// to hundreds of snapshots and cross-device protection is already handled by pre-sync snapshots,
-// conflict copies, and daily module sync snapshots.
+// NoteRevision 是单篇修订的元数据。修订默认留在本机并纳入整机备份。
+// 开启笔记历史同步后，新增修订按自身 ID 写入 notes 的同步队列，导入修订不重复发出变更。
 type NoteRevision struct {
 	ID        string    `json:"id"`
 	NoteID    string    `json:"note_id"`
@@ -225,11 +221,18 @@ func (s *Store) RestoreTrashBatch(batchID string) (int, error) {
 		return 0, ErrNotFound
 	}
 	now := time.Now().UTC()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
+	// 每日闪记恢复同日笔记时沿用外部事务，恢复与追加一起失败或生效。
+	// 独立恢复仍由此方法独占事务并负责释放，禁止在外部事务内嵌套 Begin。
+	tx := s.db
+	var local *sql.Tx
+	if s.captureTx == nil {
+		local, err = s.db.Begin()
+		if err != nil {
+			return 0, err
+		}
+		defer local.Rollback()
+		tx = restoreDB{local}
 	}
-	defer tx.Rollback()
 	for _, it := range items {
 		newParent := it.parent
 		if newParent != "" && !inBatch[newParent] {
@@ -246,8 +249,10 @@ func (s *Store) RestoreTrashBatch(batchID string) (int, error) {
 			return 0, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
+	if local != nil {
+		if err := local.Commit(); err != nil {
+			return 0, err
+		}
 	}
 	for _, it := range items {
 		s.RecordSyncChange(SyncModNotes, "note", it.id, false)
@@ -284,38 +289,31 @@ func (s *Store) PurgeNote(id string) (int, []string, error) {
 	return s.purgeNoteIDs(ids)
 }
 
-// PurgeTrashBatch permanently deletes every note in trash_batch (or single note matching batchID).
+// PurgeTrashBatch 彻底清理 batchID（string，回收批次号或旧版单篇标识）对应的笔记。
+// 返回删除数量、页面标识与错误。查询失败或批次不存在时不删除，实际删除由 purgeNoteIDs 在事务内完成。
 func (s *Store) PurgeTrashBatch(batchID string) (int, []string, error) {
+	// 批次中可能包含多棵树。只使用明确属于本批次的行，重新展开后代会误删先前独立回收的子页面。
 	rows, err := s.db.Query(`SELECT id FROM notes_pages WHERE deleted_at IS NOT NULL AND (trash_batch=? OR (trash_batch='' AND id=?))`, batchID, batchID)
 	if err != nil {
 		return 0, nil, err
 	}
-	var rootIDs []string
+	var ids []string
 	for rows.Next() {
-		var nid string
-		if err := rows.Scan(&nid); err == nil {
-			rootIDs = append(rootIDs, nid)
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, nil, err
 		}
+		ids = append(ids, id)
 	}
 	_ = rows.Close()
-	if len(rootIDs) == 0 {
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	if len(ids) == 0 {
 		return 0, nil, ErrNotFound
 	}
-	allSet := map[string]bool{}
-	var all []string
-	for _, rid := range rootIDs {
-		sub, err := s.noteSubtree(rid)
-		if err != nil {
-			continue
-		}
-		for _, nid := range sub {
-			if !allSet[nid] {
-				allSet[nid] = true
-				all = append(all, nid)
-			}
-		}
-	}
-	return s.purgeNoteIDs(all)
+	return s.purgeNoteIDsInBatch(ids, batchID)
 }
 
 // EmptyTrash permanently deletes all trashed notes.
@@ -367,11 +365,19 @@ func (s *Store) PurgeExpiredTrash(now time.Time) (int, []string, error) {
 	return s.purgeNoteIDs(expired)
 }
 
+// purgeNoteIDs 按 ids（[]string，已确定的清理范围）永久删除页面，返回数量、标识与事务错误。
+// 通用清理由调用方决定范围，指定批次的清理另在写事务内核对批次归属。
 func (s *Store) purgeNoteIDs(ids []string) (int, []string, error) {
+	return s.purgeNoteIDsInBatch(ids, "")
+}
+
+// purgeNoteIDsInBatch 删除 ids（[]string）内页面，batchID（string）非空时要求仍属于该回收批次。
+// 返回实际删除数、页面标识和错误。事务内任一页面已恢复、子页面分离失败或并发写入冲突均整批回滚。
+func (s *Store) purgeNoteIDsInBatch(ids []string, batchID string) (int, []string, error) {
 	if len(ids) == 0 {
 		return 0, nil, nil
 	}
-	// Save a local pre-purge snapshot before permanent deletion (retained 7 days for local recovery).
+	// 沿用原有的删除前保护，在开启写事务前保存本机修订，避免占用同一数据库连接。
 	for _, nid := range ids {
 		if r, err := s.GetNoteForSync(nid); err == nil {
 			_, _, _ = s.SaveNoteRevision(r.ID, r.Title, r.Icon, r.Content, r.LockData, "restore", "彻底删除前自动备份")
@@ -382,25 +388,45 @@ func (s *Store) purgeNoteIDs(ids []string) (int, []string, error) {
 		return 0, nil, err
 	}
 	defer tx.Rollback()
-	// Detach any children outside the purge set before deleting so ON DELETE CASCADE never silently wipes them.
+	// 回收列表与最终删除之间可能发生撤销或远端恢复。先在同一快照内核对所有成员，
+	// 再分离批次之外的子页面，防止外键级联删除用户未确认的内容。
 	purgeSet := map[string]bool{}
 	for _, nid := range ids {
+		if batchID != "" {
+			var belongs bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM notes_pages WHERE id=? AND deleted_at IS NOT NULL AND (trash_batch=? OR (trash_batch='' AND id=?)))`, nid, batchID, batchID).Scan(&belongs); err != nil {
+				return 0, nil, err
+			}
+			if !belongs {
+				return 0, nil, errors.New("回收批次已变化，请刷新后重试")
+			}
+		}
 		purgeSet[nid] = true
 	}
+	var detached []string
 	for _, nid := range ids {
-		crows, err := tx.Query(`SELECT id FROM notes_pages WHERE parent_id=?`, nid)
-		if err == nil {
-			var detach []string
-			for crows.Next() {
-				var cid string
-				if crows.Scan(&cid) == nil && !purgeSet[cid] {
-					detach = append(detach, cid)
-				}
+		rows, err := tx.Query(`SELECT id FROM notes_pages WHERE parent_id=?`, nid)
+		if err != nil {
+			return 0, nil, err
+		}
+		for rows.Next() {
+			var cid string
+			if err := rows.Scan(&cid); err != nil {
+				_ = rows.Close()
+				return 0, nil, err
 			}
-			_ = crows.Close()
-			for _, cid := range detach {
-				_, _ = tx.Exec(`UPDATE notes_pages SET parent_id=NULL WHERE id=?`, cid)
+			if !purgeSet[cid] {
+				detached = append(detached, cid)
 			}
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, nil, err
+		}
+	}
+	for _, cid := range detached {
+		if _, err := tx.Exec(`UPDATE notes_pages SET parent_id=NULL WHERE id=?`, cid); err != nil {
+			return 0, nil, err
 		}
 	}
 	for _, nid := range ids {
@@ -410,6 +436,10 @@ func (s *Store) purgeNoteIDs(ids []string) (int, []string, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, nil, err
+	}
+	// 分离属于目录变更，不发送删除墓碑。保留原时间可避免延长其他批次的回收期限。
+	for _, cid := range detached {
+		s.RecordSyncChange(SyncModNotes, "note", cid, false)
 	}
 	for _, nid := range ids {
 		s.RecordSyncChange(SyncModNotes, "note", nid, true)
@@ -459,15 +489,20 @@ func gunzipBytes(b []byte) (string, error) {
 	return string(out), err
 }
 
-// SaveNoteRevision stores a local-only revision snapshot. Returns (rev, created, err);
-// created is false if the latest revision already has the identical content hash (for non-manual snapshots).
-// NEVER emits to sync_outbox.
+// SaveNoteRevision 使用 noteID、title、icon、content（字符串，页面标识与内容）和 sealed（可选密文）创建当前快照。
+// kind 与 label（字符串）记录来源和名称。返回修订、是否新增与错误，重复的非手工快照无需再次写入。
 func (s *Store) SaveNoteRevision(noteID, title, icon, content string, sealed []byte, kind, label string) (*NoteRevision, bool, error) {
 	return s.SaveNoteRevisionAt(noteID, title, icon, content, sealed, kind, label, time.Now().UTC())
 }
 
-// SaveNoteRevisionAt stores a local-only revision at timestamp at (useful for tests).
+// SaveNoteRevisionAt 接收与 SaveNoteRevision 相同的字符串与密文参数，以及 at（time.Time，快照时间）。
+// 返回新增修订、是否新增与压缩或数据库错误。写入为单行插入，串行编辑命令在上层持锁；
+// 其他调用者同时插入相同版本时，内容去重仅尽力而为，不会覆盖已有快照。
 func (s *Store) SaveNoteRevisionAt(noteID, title, icon, content string, sealed []byte, kind, label string, at time.Time) (*NoteRevision, bool, error) {
+	// 授权调用可能持有解密标题。快照只存可公开占位符，真实值已在对应历史密文中。
+	if metadataSealed(sealed) {
+		title, icon = hiddenNoteTitle, ""
+	}
 	if noteID == "" {
 		return nil, false, errors.New("missing note_id")
 	}
@@ -596,6 +631,9 @@ func (s *Store) SyncUpsertNoteRevision(r NoteRevisionSyncRow) error {
 	size := r.Size
 	if len(r.Sealed) > 0 {
 		sealedArg = r.Sealed
+		if metadataSealed(r.Sealed) {
+			r.Title, r.Icon = hiddenNoteTitle, ""
+		}
 		if size == 0 {
 			size = len(r.Sealed)
 		}
@@ -617,7 +655,7 @@ func (s *Store) SyncUpsertNoteRevision(r NoteRevisionSyncRow) error {
 	if kind == "" {
 		kind = "session"
 	}
-	_, err := s.db.Exec(`
+	_, err := s.remoteExec(`
 		INSERT INTO notes_revisions (id, note_id, title, icon, content_gz, sealed, hash, kind, label, size, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -638,7 +676,7 @@ func (s *Store) SyncUpsertNoteRevision(r NoteRevisionSyncRow) error {
 
 // SyncDeleteNoteRevision 删除一条远端同步墓碑对应的修订记录；严禁调用 RecordSyncChange。
 func (s *Store) SyncDeleteNoteRevision(revID string) error {
-	_, err := s.db.Exec(`DELETE FROM notes_revisions WHERE id=?`, revID)
+	_, err := s.remoteExec(`DELETE FROM notes_revisions WHERE id=?`, revID)
 	return err
 }
 

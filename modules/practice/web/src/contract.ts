@@ -11,7 +11,8 @@ export interface PracticeFrontendCapabilities {
   /** Opens 生成知识卡片 for a text (AI drafts the cards, the user picks and saves); resolves when it closes. */
   'practice.generate_cards.v1': {
     req: { title: string; text: string; source_kind: PracticeCardSource; source_id?: string; source_url?: string }
-    res: Record<string, never>
+    /** 旧提供方可能无字段。只有显式为真才表示用户已确认并完成保存。 */
+    res: { saved?: boolean }
   }
 }
 

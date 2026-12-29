@@ -3,7 +3,8 @@ import type { Editor, Range } from '@tiptap/core'
 import type { SuggestionMatch, Trigger } from '@tiptap/suggestion'
 import { ArrowDownLeft, ArrowUpRight, FilePlus2, FileText, Link2, Lock } from 'lucide-react'
 import { api, openLink, useLiveEvent, type UiLink } from './runtime'
-import { notesApi, noteTitle, type Note, type NoteBacklink } from './api'
+import { openSearchLocation } from './searchLocation'
+import { capturesApi, notesApi, noteTitle, queryApi, type Note, type NoteBacklink } from './api'
 import type { SlashItem } from './slash'
 
 /*
@@ -16,31 +17,19 @@ export const noteHref = (id: string) => `#notes/${id}`
 
 /** Follows a "#notes/<id>" link inside the current shell. */
 export function followNoteLink(href: string): boolean {
+  // 来源链接以页面作为提示，按当前锚点重新定位，避免跨篇移动后跳错到旧的每日页。
+  const source=/^#notes\/([A-Za-z0-9_-]{8,64})\?anchor=([A-Za-z0-9_-]{8,64})$/.exec(href)
+  if(source){
+    void capturesApi.resolveReference(source[2],source[1]).then(ref=>{
+      if(ref.status==='ok'&&ref.note_id)openSearchLocation(ref.note_id,{anchor_id:ref.anchor_id,paragraph_index:ref.paragraph_index||0,snippet:ref.content?.slice(0,80)||''})
+      else window.location.hash=noteHref(source[1])
+    },()=>{window.location.hash=noteHref(source[1])})
+    return true
+  }
   const m = /^#notes\/([A-Za-z0-9_-]{8,64})$/.exec(href)
   if (!m) return false
   window.location.hash = noteHref(m[1])
   return true
-}
-
-let noteCache: Note[] = []
-let cachedAt = 0
-
-export async function loadNoteIndex(force = false): Promise<void> {
-  if (!force && Date.now() - cachedAt < 60_000) return
-  cachedAt = Date.now()
-  try {
-    noteCache = await notesApi.list()
-  } catch {
-    cachedAt = 0
-  }
-}
-
-let refreshTimer: ReturnType<typeof setTimeout> | undefined
-
-/** Reloads the list once changes settle (every autosave announces one). */
-export function refreshNoteIndex() {
-  clearTimeout(refreshTimer)
-  refreshTimer = setTimeout(() => void loadNoteIndex(true), 1500)
 }
 
 /** Matches "[[query" or "【【query" up to the caret. */
@@ -68,31 +57,44 @@ function insertNoteLink(editor: Editor, range: Range, n: Pick<Note, 'id' | 'titl
     .run()
 }
 
-export function noteLinkItems(query: string, opts: { noteId: () => string; notify: (msg: string, err?: boolean) => void }): SlashItem[] {
-  const q = query.trim().toLowerCase()
+/**
+ * 用户输入双括号后才查询标题，避免每次打开编辑器和自动保存都下载完整目录。
+ * query 为字面量，opts 提供当前页、错误通知和当前编辑器独占的取消句柄。
+ * 返回最多八个可插入链接及新建命令。过期请求与断网均关闭候选，不擅自创建重复标题。
+ */
+export async function noteLinkItems(query: string, opts: { noteId: () => string; notify: (msg: string, err?: boolean) => void; request: { current: AbortController | null } }): Promise<SlashItem[]> {
+  const q = query.trim()
   const self = opts.noteId()
-  const byId = new Map(noteCache.map((n) => [n.id, n]))
-  const rank = (n: Note) => {
-    const t = noteTitle(n).toLowerCase()
-    return t === q ? 0 : t.startsWith(q) ? 1 : 2
+  opts.request.current?.abort()
+  const request = new AbortController()
+  opts.request.current = request
+  let hits: (Pick<Note, 'id' | 'title' | 'updated_at'> & { icon?: string; locked?: boolean; hint?: string })[]
+  try {
+    // 空关键词只需最近笔记。显式标题条件不解释 #、空格、引号等检索语法。
+    if (!q) {
+      const recent = await queryApi.treePage({ all: '1', limit: '9', sort: 'updated_desc' }, request.signal)
+      hits = recent.items.map(n => ({ ...n, hint: n.excerpt }))
+    } else {
+      const matches = await queryApi.search({ query: '', title_filter: q, limit: 9 }, request.signal)
+      hits = matches.hits.map(n => ({ ...n, hint: n.path?.length ? '在「' + n.path.at(-1) + '」下' : n.snippet }))
+    }
+    if (request.signal.aborted || opts.noteId() !== self) return []
+    hits = hits.filter(n => n.id !== self).slice(0, 8)
+  } catch {
+    return []
   }
-  const hits = noteCache
-    .filter((n) => n.id !== self && (!q || noteTitle(n).toLowerCase().includes(q)))
-    .sort((a, b) => (q ? rank(a) - rank(b) : 0) || b.updated_at.localeCompare(a.updated_at))
-    .slice(0, 8)
   const items: SlashItem[] = hits.map((n) => {
-    const parent = byId.get(n.parent_id)
     return {
       id: 'note-' + n.id,
       title: (n.icon ? n.icon + ' ' : '') + noteTitle(n),
-      hint: parent ? `在「${noteTitle(parent)}」下` : n.locked ? '已加密' : n.excerpt || '空白页面',
+      hint: n.locked ? '已加密' : n.hint || '空白页面',
       icon: n.locked ? Lock : FileText,
       keywords: '',
       run: (e, r) => insertNoteLink(e, r, n),
     }
   })
   const title = query.trim()
-  if (title && self && !hits.some((n) => noteTitle(n).toLowerCase() === q)) {
+  if (title && self && !hits.some((n) => noteTitle(n).toLowerCase() === q.toLowerCase())) {
     items.push({
       id: 'note-new',
       title: `新建子页面「${title}」`,
@@ -104,7 +106,6 @@ export function noteLinkItems(query: string, opts: { noteId: () => string; notif
         const at = r.from
         notesApi.create({ title, parent_id: self }).then(
           (n) => {
-            void loadNoteIndex(true)
             if (e.isDestroyed) return opts.notify(`已新建「${title}」，但页面已切换，没有插入链接`, true)
             const pos = Math.min(at, e.state.doc.content.size)
             insertNoteLink(e, { from: pos, to: pos }, n)

@@ -121,7 +121,7 @@ func (m *Module) handleAIDiagramGenerate(w http.ResponseWriter, r *http.Request)
 
 	// 统一校验自身与祖先继承的锁定、AI 排除及回收站状态，防止任何隐藏上下文进入 AI 绘图。
 	if noteID := strings.TrimSpace(in.NoteID); noteID != "" {
-		if prot, err := m.st.NoteProtection(noteID); err == nil && !prot.AllowedForAI() {
+		if prot, err := m.st.NoteProtection(noteID); err != nil || !prot.AllowedForAI() {
 			httpx.WriteErr(w, http.StatusForbidden, errors.New("当前笔记已加锁、在回收站或已开启「AI 排除」（含上级继承），禁止发送给 AI 绘图"))
 			return
 		}

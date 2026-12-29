@@ -18,8 +18,8 @@ var appendMu sync.Mutex
 // maxAppend caps one appended block (a whole article converted to Markdown fits easily).
 const maxAppend = 2 << 20
 
-// Append adds Markdown to the end of a note (separated by a blank line). Locked notes need the
-// caller's unlock session (r carries its header); r may be nil for unlocked notes.
+// Append 接收 r（*http.Request，普通笔记可空）、id 和 md（string，目标笔记与追加正文）。
+// 返回追加后的笔记或会话、附件、存储错误。读改写持有 appendMu，避免丢失并发追加。
 func (m *Module) Append(r *http.Request, id, md string) (*Note, error) {
 	md = strings.TrimSpace(md)
 	if md == "" {
@@ -28,8 +28,11 @@ func (m *Module) Append(r *http.Request, id, md string) (*Note, error) {
 	if len(md) > maxAppend {
 		return nil, errors.New("追加的内容太长")
 	}
-	appendMu.Lock()
-	defer appendMu.Unlock()
+	// 收件箱事务在读取来源和创建每日页面之前已经持有同一把互斥锁，不能重入。
+	if m.st.captureTx == nil {
+		appendMu.Lock()
+		defer appendMu.Unlock()
+	}
 	cur, err := m.st.GetNote(id)
 	if err != nil {
 		return nil, err
@@ -48,6 +51,13 @@ func (m *Module) Append(r *http.Request, id, md string) (*Note, error) {
 			return nil, err
 		}
 	}
+	// 只处理本次追加部分，既有旧附件必须在预览确认后统一迁移历史引用。
+	if cur.Locked {
+		md, err = m.protectIncoming(id, id, md, key)
+		if err != nil {
+			return nil, err
+		}
+	}
 	content = strings.TrimRight(content, "\n")
 	if content != "" {
 		content += "\n\n"
@@ -55,7 +65,7 @@ func (m *Module) Append(r *http.Request, id, md string) (*Note, error) {
 	content += md + "\n"
 	p := NotePatch{Content: &content}
 	if cur.Locked {
-		p.Sealed, err = seal(key, []byte(content), noteAAD(id))
+		p.Sealed, err = sealPage(key, id, content, cur.Title, cur.Icon, cur.HideMetadata)
 		m.recordSealedAssets(p.Sealed, content)
 		if err != nil {
 			return nil, err
@@ -68,6 +78,9 @@ func (m *Module) Append(r *http.Request, id, md string) (*Note, error) {
 	}
 	if cur.Locked {
 		n.Content, n.Unlocked = content, true
+		if cur.HideMetadata {
+			n.Title, n.Icon, n.HideMetadata = cur.Title, cur.Icon, true
+		}
 	}
 	m.changed(n.ID)
 	return n, nil

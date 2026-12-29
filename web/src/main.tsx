@@ -6,6 +6,8 @@ import './shell/shellModules'
 import './shell/shellComponents'
 import './index.css'
 import { createRoot } from 'react-dom/client'
+// 离线编辑器随入口一起预加载，断网冷启动无需再加载工作区的延迟组件。
+import { OfflineNotebook, shouldOpenOfflineNotebook } from '@workbench-modules/notes/OfflineNotebook'
 import { QuickCapture } from './components/QuickCapture'
 import { flagshipApp } from './App'
 import { initPwa } from './shell/pwa'
@@ -18,7 +20,13 @@ initPwa()
 // 独立捕获页不依赖工作台初始化请求，离线启动也能保存草稿。写入仍由后端鉴权。
 if (new URLSearchParams(location.search).get('capture') === '1') {
   createRoot(document.getElementById('root')!).render(<QuickCapture standalone />)
-} else flagshipApp.mount('#root')
+} else {
+  // 只在已准备离线副本的笔记地址上探测服务，其他工作区照常挂载。
+  void shouldOpenOfflineNotebook().then(offline => {
+    if (offline) createRoot(document.getElementById('root')!).render(<OfflineNotebook />)
+    else flagshipApp.mount('#root')
+  })
+}
 
 // Installable app + offline shell (public/sw.js). Service workers need a secure context (HTTPS or
 // localhost) and are skipped in the Vite dev server so hot reload keeps working.

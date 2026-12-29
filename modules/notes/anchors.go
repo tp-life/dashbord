@@ -1,162 +1,230 @@
+// 段落身份属于笔记正文。解析结果只在读取时生成，不写入额外同步实体。
 package notes
 
 import (
-	"fmt"
+	"errors"
 	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
 )
 
-// 受控段落锚点格式：<!-- notes-anchor:v1:<anchor_id> -->
-// 仅在独立段落边界生效，代码围栏（``` / ~~~）内的同形文本绝不被识别为锚点。
-var controlledAnchorRe = regexp.MustCompile(`<!--\s*notes-anchor:v1:([A-Za-z0-9_-]{8,64})\s*-->`)
+// 仅接收独占一行、顶层缩进不超过三格的标记。行内示例、列表内代码与缩进代码均不生效。
+var noteRefID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+var controlledAnchorRe = regexp.MustCompile(`^ {0,3}<!--[ \t]*notes-(anchor|end):v1:([A-Za-z0-9_-]{8,64})[ \t]*-->[ \t]*$`)
+var fenceLine = regexp.MustCompile("^(?: {0,3})(\x60{3,}|~{3,})(.*)$")
 
-// AnchorSpan 描述解析出的一处受控段落锚点及其正文片段。
+// AnchorSpan 描述锚定的内容和完整标记的字节区间，原位替换不应改变其他段落的空白或换行符。
 type AnchorSpan struct {
 	AnchorID       string
 	ParagraphIndex int
 	Text           string
+	start, end     int
 }
 
-// NewAnchorID 生成全库唯一的稳定段落锚点标识。
+// NewAnchorID 无参数，返回新段落的随机字符串标识。随机源异常由 UUID 库报告。
 func NewAnchorID() string {
 	return "anc_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 }
 
-// FormatAnchorMarker 序列化受控锚点 HTML 注释标记。
+// FormatAnchorMarker 将字符串标识转成受控开始标记，调用方须提供合法标识，无错误返回。
 func FormatAnchorMarker(anchorID string) string {
-	return fmt.Sprintf("<!-- notes-anchor:v1:%s -->", strings.TrimSpace(anchorID))
+	return "<!-- notes-anchor:v1:" + strings.TrimSpace(anchorID) + " -->"
 }
 
-// splitBlocksOutsideFences 将 Markdown 切分为顶层段落块，同时保持代码围栏（``` / ~~~）完整不被错误拆开。
-func splitBlocksOutsideFences(md string) []string {
-	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
-	var blocks []string
-	var cur []string
-	inFence := false
-	fenceChar := byte(0)
+// anchoredBody 接收锚点和正文字符串，返回完整 Markdown。配对结束标记保留模板中的空行和多个段落。
+func anchoredBody(id, text string) string {
+	return FormatAnchorMarker(id) + "\n\n" + strings.Trim(text, "\r\n") + "\n\n<!-- notes-end:v1:" + id + " -->"
+}
 
-	flush := func() {
-		if len(cur) > 0 {
-			blocks = append(blocks, strings.Join(cur, "\n"))
-			cur = nil
+// anchorLine 仅记录有意义的分隔行，避免按全文字符数为普通正文分配位置数组。
+type anchorLine struct {
+	kind, id                 string
+	start, end, after, index int
+}
+
+// anchorLines 逐行读取 Markdown 字符串，返回代码围栏外的锚点和空行。非法标记保留为正文，不抛错。
+func anchorLines(md string) []anchorLine {
+	var lines []anchorLine
+	var fence string
+	index, blank := 0, true
+	for start := 0; start < len(md); {
+		line, _, _ := strings.Cut(md[start:], "\n")
+		after := min(start+len(line)+1, len(md))
+		line = strings.TrimSuffix(line, "\r")
+		pos := anchorLine{start: start, end: start + len(line), after: after, index: index}
+		start = after
+		// 更短的同形围栏不能提前关闭四反引号代码示例，否则示例中的标记会被当成真实身份。
+		match := fenceLine.FindStringSubmatch(line)
+		if fence != "" {
+			if match != nil && strings.HasPrefix(match[1], fence) && strings.TrimSpace(match[2]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if match != nil {
+			fence = match[1]
+		}
+		if strings.TrimSpace(line) == "" {
+			if !blank {
+				index++
+			}
+			blank = true
+			lines = append(lines, pos)
+			continue
+		}
+		blank = false
+		if m := controlledAnchorRe.FindStringSubmatch(line); m != nil {
+			pos.kind, pos.id = m[1], m[2]
+			lines = append(lines, pos)
 		}
 	}
-
-	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if !inFence {
-			if strings.HasPrefix(trim, "```") {
-				inFence = true
-				fenceChar = '`'
-				cur = append(cur, line)
-				continue
-			}
-			if strings.HasPrefix(trim, "~~~") {
-				inFence = true
-				fenceChar = '~'
-				cur = append(cur, line)
-				continue
-			}
-			if trim == "" {
-				flush()
-				continue
-			}
-			cur = append(cur, line)
-		} else {
-			cur = append(cur, line)
-			if (fenceChar == '`' && strings.HasPrefix(trim, "```")) ||
-				(fenceChar == '~' && strings.HasPrefix(trim, "~~~")) {
-				inFence = false
-				fenceChar = 0
-			}
-		}
-	}
-	flush()
-	return blocks
+	return lines
 }
 
-func isCodeFenceBlock(block string) bool {
-	trim := strings.TrimSpace(block)
-	return strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~")
-}
-
-// ParseAnchors 解析 Markdown 中所有有效的受控段落锚点，忽略代码围栏内的同形文本。
+// ParseAnchors 接收 Markdown 字符串，返回全部真实锚点。兼容历史单标记段落，损坏的配对不跨过下一锚点。
 func ParseAnchors(md string) []AnchorSpan {
-	blocks := splitBlocksOutsideFences(md)
+	if !strings.Contains(md, "notes-anchor:v1:") {
+		return nil
+	}
+	lines := anchorLines(md)
 	var out []AnchorSpan
-	for idx, blk := range blocks {
-		if isCodeFenceBlock(blk) {
+	for i, l := range lines {
+		if l.kind != "anchor" {
 			continue
 		}
-		m := controlledAnchorRe.FindStringSubmatch(blk)
-		if len(m) < 2 {
-			continue
+		end, contentEnd := len(md), len(md)
+		for _, next := range lines[i+1:] {
+			if next.kind == "end" && next.id == l.id {
+				end, contentEnd = next.end, next.start
+				break
+			}
+			if next.kind != "" || (contentEnd == len(md) && next.start > l.after) {
+				contentEnd = min(contentEnd, next.start)
+				end = len(strings.TrimRight(md[:contentEnd], "\r\n"))
+			}
+			if next.kind != "" {
+				break
+			}
 		}
-		clean := strings.TrimSpace(controlledAnchorRe.ReplaceAllString(blk, ""))
-		out = append(out, AnchorSpan{
-			AnchorID:       m[1],
-			ParagraphIndex: idx,
-			Text:           clean,
-		})
+		text := strings.Trim(md[l.after:contentEnd], "\r\n")
+		if strings.TrimSpace(text) != "" {
+			out = append(out, AnchorSpan{AnchorID: l.id, ParagraphIndex: l.index, Text: text, start: l.start, end: end})
+		}
 	}
 	return out
 }
 
-// ExtractAnchoredBlock 按 anchorID 提取对应段落正文（不含锚点注释本身）。
+// ExtractAnchoredBlock 按两个字符串参数读取唯一段落。不存在或重复时返回空值和 false，禁止猜测。
 func ExtractAnchoredBlock(md, anchorID string) (AnchorSpan, bool) {
-	anchorID = strings.TrimSpace(anchorID)
-	if anchorID == "" {
-		return AnchorSpan{}, false
-	}
+	var found AnchorSpan
 	for _, sp := range ParseAnchors(md) {
 		if sp.AnchorID == anchorID {
-			return sp, true
+			if found.AnchorID != "" {
+				return AnchorSpan{}, false
+			}
+			found = sp
 		}
 	}
-	return AnchorSpan{}, false
+	return found, found.AnchorID != ""
 }
 
-// ReplaceAnchoredBlock 将 Markdown 中指定锚点所在段落替换为 replacement，返回新正文与是否命中。
+// ReplaceAnchoredBlock 接收正文、锚点及替换文本字符串。返回精确拼接结果，无法唯一匹配时原样返回并标记失败。
 func ReplaceAnchoredBlock(md, anchorID, replacement string) (string, bool) {
-	anchorID = strings.TrimSpace(anchorID)
-	if anchorID == "" {
+	sp, ok := ExtractAnchoredBlock(md, anchorID)
+	if !ok {
 		return md, false
 	}
-	blocks := splitBlocksOutsideFences(md)
-	found := false
-	for i, blk := range blocks {
-		if isCodeFenceBlock(blk) {
+	return md[:sp.start] + replacement + md[sp.end:], true
+}
+
+// StripAnchors 接收 Markdown 字符串，删除真实标记行而保留代码示例与普通段落原貌，无错误返回。
+func StripAnchors(md string) string {
+	if !strings.Contains(md, "notes-anchor:v1:") && !strings.Contains(md, "notes-end:v1:") {
+		return md
+	}
+	var out strings.Builder
+	last := 0
+	for _, l := range anchorLines(md) {
+		if l.kind == "" {
 			continue
 		}
-		m := controlledAnchorRe.FindStringSubmatch(blk)
-		if len(m) >= 2 && m[1] == anchorID {
-			blocks[i] = strings.TrimSpace(replacement)
-			found = true
+		out.WriteString(md[last:l.start])
+		last = l.after
+	}
+	out.WriteString(md[last:])
+	return out.String()
+}
+
+// markSelection 接收原始 Markdown、用户选区和新标识字符串，返回正文、实际锚点和错误。
+// 按完整独立段落扩展选区以保留原始 Markdown 语法。多处命中或与已有范围交叉时，要求用户重新选择。
+func markSelection(md, selection, id string) (string, string, error) {
+	selection = strings.TrimSpace(selection)
+	if selection == "" || strings.Count(md, selection) != 1 {
+		return "", "", errors.New("选区已变化或存在相同段落，请重新选择")
+	}
+	start := strings.Index(md, selection)
+	end := start + len(selection)
+	for _, sp := range ParseAnchors(md) {
+		if start >= sp.start && end <= sp.end {
+			return md, sp.AnchorID, nil
+		}
+		if start < sp.end && end > sp.start {
+			return "", "", errors.New("请只选择一个已标记段落")
+		}
+	}
+	left, right := 0, len(md)
+	for _, line := range anchorLines(md) {
+		if line.after <= start {
+			left = line.after
+		}
+		if line.start >= end {
+			right = line.start
 			break
 		}
 	}
-	if !found {
-		return md, false
+	// 仅将完整段落加上身份，避免将单词边界误当作 Markdown 分段并破坏列表或围栏。
+	body := strings.TrimRight(md[left:right], "\r\n")
+	if body == "" {
+		return "", "", errors.New("所选段落为空")
 	}
-	var kept []string
-	for _, b := range blocks {
-		if strings.TrimSpace(b) != "" {
-			kept = append(kept, b)
-		}
-	}
-	return strings.Join(kept, "\n\n") + "\n", true
+	return md[:left] + anchoredBody(id, body) + md[left+len(body):], id, nil
 }
 
-// StripAnchors 移除正文中的所有受控锚点注释（用于普通导出或复制生成独立副本）。
-func StripAnchors(md string) string {
-	blocks := splitBlocksOutsideFences(md)
-	for i, blk := range blocks {
-		if isCodeFenceBlock(blk) {
-			continue
-		}
-		blocks[i] = strings.TrimSpace(controlledAnchorRe.ReplaceAllString(blk, ""))
+// referenceMarkerRe 只接受版本约定的独立块。正文、标签属性或代码中的同形文本不能触发解析或替换。
+var referenceMarkerRe = regexp.MustCompile(`^ {0,3}<div data-note-ref="([A-Za-z0-9_-]{8,64})" data-anchor="([A-Za-z0-9_-]{8,64}|)"></div>[ \t]*$`)
+
+// rewriteReferences 按页面或锚点 ID 替换 Markdown 中的引用，返回正文和匹配数。
+// 两个标识均为空时用于普通导出，隐藏所有内部标识；静态化调用方必须检查唯一性后再写入。
+func rewriteReferences(md, noteID, anchorID, replacement string) (string, int) {
+	if !strings.Contains(md, "data-note-ref=") {
+		return md, 0
 	}
-	return strings.Join(blocks, "\n\n")
+	var out strings.Builder
+	fence, count := "", 0
+	for _, line := range strings.SplitAfter(md, "\n") {
+		body := strings.TrimRight(line, "\r\n")
+		ticks := fenceLine.FindStringSubmatch(body)
+		if fence != "" {
+			if ticks != nil && strings.HasPrefix(ticks[1], fence) && strings.TrimSpace(ticks[2]) == "" {
+				fence = ""
+			}
+		} else if ticks != nil {
+			fence = ticks[1]
+		} else if marker := referenceMarkerRe.FindStringSubmatch(body); marker != nil {
+			// 跨篇移动时提示页面可能过期，锚点身份优先于提示 ID。
+			if (anchorID != "" && marker[2] == anchorID) || (anchorID == "" && (noteID == "" || (marker[1] == noteID && marker[2] == ""))) {
+				line = replacement + line[len(body):]
+				count++
+			}
+		}
+		out.WriteString(line)
+	}
+	return out.String(), count
+}
+
+// publicReferenceText 接收导出或发布的 Markdown 字符串，返回无私有标识、无源文的说明，代码示例保持原貌。
+func publicReferenceText(md string) string {
+	body, _ := rewriteReferences(md, "", "", "> 实时引用（请在笔记中查看来源）")
+	return body
 }

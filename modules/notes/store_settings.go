@@ -72,6 +72,10 @@ func DefaultNotesSettings() NotesSettings {
 
 // GetNotesSettings returns the saved settings merged over the defaults.
 func (s *Store) GetNotesSettings() (NotesSettings, error) {
+	// 捕获事务使用开启前读取的只读设置快照，避免单连接池再次借出同一 SQLite 连接。
+	if s.captureTx != nil {
+		return s.captureTx.settings, nil
+	}
 	out := DefaultNotesSettings()
 	plain, ok, err := s.wb.GetSealedSetting(notesSettingsKey)
 	if err != nil || !ok || plain == "" {

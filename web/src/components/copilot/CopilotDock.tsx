@@ -304,6 +304,16 @@ export function CopilotDock() {
         </div>
       </div>
 
+      {/* 宿主仅发布版本化事件，当前笔记负责检索、授权与写入；不转交副驾驶的历史或隐式扩大范围。 */}
+      {pageCtx?.module === 'notes' && (
+        <button type="button" className="ui-btn mx-3 my-2 justify-center" disabled={streaming} onClick={() => {
+          window.dispatchEvent(new CustomEvent('notes:ask.v1', { detail: { id: pageCtx.id, question: input.trim() } }))
+          setOpen(false)
+        }}>
+          <Sparkles className="h-3.5 w-3.5 text-primary" /> 选择笔记范围并预览资料
+        </button>
+      )}
+
       {/* Session switcher */}
       {sessions.length > 1 && (
         <div className="flex gap-1 overflow-x-auto border-b border-hairline-soft px-2.5 py-1.5">
