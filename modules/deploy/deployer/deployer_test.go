@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"dashbord/modules/deploy/records"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 
 	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/deploytest"
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/deploy/model"
 )
 
 func TestPackCrossFolderMappingsAndDeltaTarball(t *testing.T) {
@@ -35,7 +36,7 @@ func TestPackCrossFolderMappingsAndDeltaTarball(t *testing.T) {
 	fullTar := filepath.Join(outDir, "full.tar.gz")
 	manifest, count, err := deployer.PackMappingsToTarGz(
 		dirA,
-		[]model.ArtifactMapping{
+		[]deploymodel.ArtifactMapping{
 			{Source: "dist/server", Target: "server", Executable: true},
 			{Source: dirB, Target: "public"},
 		},
@@ -83,7 +84,7 @@ func TestPackManifestTracksContentModTimeAndMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m1, _, err := deployer.PackMappingsToTarGz(dir, []model.ArtifactMapping{{Source: ".", Target: "."}}, nil, filepath.Join(outDir, "v1.tar.gz"))
+	m1, _, err := deployer.PackMappingsToTarGz(dir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, nil, filepath.Join(outDir, "v1.tar.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestPackManifestTracksContentModTimeAndMode(t *testing.T) {
 	if err := os.Chtimes(logFile, t2, t2); err != nil {
 		t.Fatal(err)
 	}
-	m2, _, err := deployer.PackMappingsToTarGz(dir, []model.ArtifactMapping{{Source: ".", Target: "."}}, nil, filepath.Join(outDir, "v2.tar.gz"))
+	m2, _, err := deployer.PackMappingsToTarGz(dir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, nil, filepath.Join(outDir, "v2.tar.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestPackManifestTracksContentModTimeAndMode(t *testing.T) {
 	if err := os.Chtimes(logFile, t2, t2); err != nil {
 		t.Fatal(err)
 	}
-	m3, _, err := deployer.PackMappingsToTarGz(dir, []model.ArtifactMapping{{Source: ".", Target: "."}}, nil, filepath.Join(outDir, "v3.tar.gz"))
+	m3, _, err := deployer.PackMappingsToTarGz(dir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, nil, filepath.Join(outDir, "v3.tar.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,7 @@ func TestPackManifestTracksContentModTimeAndMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	v4Tar := filepath.Join(outDir, "v4.tar.gz")
-	m4, _, err := deployer.PackMappingsToTarGz(dir, []model.ArtifactMapping{{Source: ".", Target: "."}}, nil, v4Tar)
+	m4, _, err := deployer.PackMappingsToTarGz(dir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, nil, v4Tar)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestPackIgnoresNestedFoldersSymlinksAndLastWriteWins(t *testing.T) {
 	tarPath := filepath.Join(t.TempDir(), "pkg.tar.gz")
 	manifest, count, err := deployer.PackMappingsToTarGz(
 		symlinkRoot,
-		[]model.ArtifactMapping{
+		[]deploymodel.ArtifactMapping{
 			{Source: ".", Target: "."},
 			{Source: overrideFile, Target: "app.py"},
 		},
@@ -206,15 +207,14 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 	if err := os.WriteFile(binPath, []byte("\x7fELFfake-binary-bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	binProj, err := st.CreateProject(model.Project{
+	binProj, err := st.CreateProject(records.Project{
 		Name:             "My API Binary",
 		Slug:             "my-api-bin",
 		ServiceType:      "binary",
 		LocalDir:         binPath,
 		BuildCommand:     "",
-		ArtifactMappings: []model.ArtifactMapping{{Source: ".", Target: "myapi", Executable: true}},
+		ArtifactMappings: []deploymodel.ArtifactMapping{{Source: ".", Target: "myapi", Executable: true}},
 		DefaultExecStart: "./myapi",
-		Kind:             model.ProjectKindDeploy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -237,13 +237,12 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 	}
 
 	// 2. Single file with empty ArtifactMappings falls back to packing the file directly
-	binProj2, err := st.CreateProject(model.Project{
+	binProj2, err := st.CreateProject(records.Project{
 		Name:             "Fallback Binary",
 		Slug:             "fallback-bin",
 		ServiceType:      "binary",
 		LocalDir:         binPath,
-		ArtifactMappings: []model.ArtifactMapping{},
-		Kind:             model.ProjectKindDeploy,
+		ArtifactMappings: []deploymodel.ArtifactMapping{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -268,16 +267,15 @@ func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(distDir, "chunks", "a.js"), []byte("export const x = 1"), 0o644)
 	_ = os.WriteFile(filepath.Join(distDir, "node_modules", "mini", "index.js"), []byte("module.exports = 1"), 0o644)
 
-	distProj, err := st.CreateProject(model.Project{
+	distProj, err := st.CreateProject(records.Project{
 		Name:             "Order Svc Dist",
 		Slug:             "order-svc-dist",
 		ServiceType:      "script",
 		LocalDir:         distDir,
 		BuildCommand:     "",
-		ArtifactMappings: []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}},
+		ArtifactMappings: []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}},
 		IgnorePatterns:   []string{},
 		DefaultExecStart: "node index.js",
-		Kind:             model.ProjectKindDeploy,
 	})
 	if err != nil {
 		t.Fatal(err)

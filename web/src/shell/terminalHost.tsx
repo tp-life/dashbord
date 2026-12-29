@@ -1,14 +1,16 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { openTerminalEvent, type OpenTerminalRequest } from '@workbench/shell'
+import { useFeatures, openTerminalEvent, type OpenTerminalRequest } from '@workbench/shell'
 import type { TermSession } from '../components/TerminalDock'
 
 const TerminalDock = lazy(() => import('../components/TerminalDock'))
+const RemoteSessionCenter = lazy(() => import('@workbench-modules/remoteaccess/SessionCenter').then((m) => ({ default: m.SessionCenter })))
 
 /**
  * SSH terminals of the panel (useShell().openTerminal): sessions survive module and tab switches and
  * minimize to chips in the corner dock. The shell forwards open requests as a window event.
  */
 export function TerminalHost() {
+  const { enabled } = useFeatures()
   const [terms, setTerms] = useState<TermSession[]>([])
   const [activeTerm, setActiveTerm] = useState<string | null>(null)
   const termCmdSeqRef = useRef(1)
@@ -38,10 +40,12 @@ export function TerminalHost() {
     setActiveTerm((k) => (k === key ? null : k))
   }, [])
   const minimizeTerminal = useCallback(() => setActiveTerm(null), [])
-  if (terms.length === 0) return null
   return (
     <Suspense fallback={null}>
-      <TerminalDock sessions={terms} activeKey={activeTerm} onActivate={setActiveTerm} onMinimize={minimizeTerminal} onClose={closeTerminal} inlineChips />
+      {enabled('network') && enabled('remote_access') && <RemoteSessionCenter />}
+      {terms.length > 0 && (
+        <TerminalDock sessions={terms} activeKey={activeTerm} onActivate={setActiveTerm} onMinimize={minimizeTerminal} onClose={closeTerminal} inlineChips />
+      )}
     </Suspense>
   )
 }

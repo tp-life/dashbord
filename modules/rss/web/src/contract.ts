@@ -1,8 +1,4 @@
-/*
- * 阅读's frontend contract: capabilities other modules (收藏) call instead of importing rss, and the
- * slots 收藏 contributes to. Types only (`import type … from '@workbench-modules/rss/contract'`);
- * `.v1` payloads only ever gain optional fields.
- */
+/** 阅读模块的文章能力和阅读器插槽。仅供本模块内部使用，消费方按版本独立定义消息，v1 只增加可选字段。 */
 
 export interface RSSFrontendCapabilities {
   /** Opens an article (or a study video / episode) in the reader. */

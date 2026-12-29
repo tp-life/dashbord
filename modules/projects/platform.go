@@ -1,3 +1,4 @@
+// 项目协作平台的接口适配和仓库身份解析。
 package projects
 
 import (
@@ -15,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"dashbord/modules/projects/domain/repository"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -149,7 +152,8 @@ func (m *Module) matchGitHubAccount(repoPath string) *GitAccount {
 	return fallback
 }
 
-// resolveProjectRemote resolves which platform (GitHub / GitLab / Gitea) a project belongs to and its auth.
+// resolveProjectRemote 接收请求上下文和项目指针，返回平台及授权信息。
+// 显式账号不存在、无权访问或已删除时返回空结果，避免改用其他身份访问同一仓库。
 func (m *Module) resolveProjectRemote(ctx context.Context, p *Project) ResolvedRemote {
 	var rr ResolvedRemote
 	remoteHost, remotePath, _ := splitRemoteURL(p.RepoRemote)
@@ -188,6 +192,8 @@ func (m *Module) resolveProjectRemote(ctx context.Context, p *Project) ResolvedR
 			}
 			return rr
 		}
+		// 偏好和项目可以独立同步，先到达的账号墓碑不能使悬空引用退化成自动匹配的账号。
+		return ResolvedRemote{}
 	}
 
 	// 2. Match repo_remote host against configured Git accounts (GitLab / Gitea / GitHub Enterprise).
@@ -310,10 +316,22 @@ func formatPlatformAPIError(rr ResolvedRemote, status int, hdr http.Header, msg 
 	return fmt.Errorf("GitHub API 错误 (%d): %s", status, msg)
 }
 
+// platformAPIRequest 用 ctx（context.Context）和 rr（ResolvedRemote）调用 method、fullURL（string）与 body（any）指定的接口。
+// 返回响应字节、状态码和传输或平台错误。一般查询保留原有凭据回退策略。
 func (m *Module) platformAPIRequest(ctx context.Context, rr ResolvedRemote, method, fullURL string, body any) ([]byte, int, error) {
+	return m.platformRequest(ctx, rr, method, fullURL, body, false)
+}
+
+// platformRequest 接受 ctx（context.Context）、rr（ResolvedRemote）、method、fullURL（string）、body（any）和 fixed（bool）。
+// 返回响应字节、状态码和请求错误。发布时固定账号和目标，避免重定向、凭据切换导致重复外发或核对错误的草稿。
+func (m *Module) platformRequest(ctx context.Context, rr ResolvedRemote, method, fullURL string, body any, fixed bool) ([]byte, int, error) {
 	hc, err := m.providerHTTPClient(ctx, rr.ViaProxy)
 	if err != nil {
 		return nil, 0, err
+	}
+	if fixed {
+		// 请求及其历史（*http.Request、[]*http.Request）仅用于客户端回调签名；返回原响应供调用方拒绝重定向。
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	var rawBody []byte
 	if body != nil {
@@ -365,7 +383,7 @@ func (m *Module) platformAPIRequest(ctx context.Context, rr ResolvedRemote, meth
 		_ = resp.Body.Close()
 
 		if status >= 400 {
-			if attempt == 0 && rr.Provider == GitProviderGitHub && rr.AccountID == BuiltinGitHubAccountID && src == tokenSourceGH && m.gh != nil && m.gh.auth != nil {
+			if !fixed && attempt == 0 && rr.Provider == GitProviderGitHub && rr.AccountID == BuiltinGitHubAccountID && src == tokenSourceGH && m.gh != nil && m.gh.auth != nil {
 				if status == http.StatusUnauthorized {
 					m.gh.auth.markGHUnauthorized(tok)
 				}
@@ -407,79 +425,12 @@ func (m *Module) githubAPIBase(rr ResolvedRemote) string {
 	return base
 }
 
-// ---------------------------------------------------------------- unified Release
-
-func (m *Module) createPlatformRelease(ctx context.Context, rr ResolvedRemote, tag, notes string, draft, prerelease bool) (string, error) {
-	if rr.Provider == "" || rr.RepoPath == "" {
-		return "", errors.New("未识别到远程仓库平台")
-	}
-	if !rr.Authed {
-		return "", fmt.Errorf("未配置 %s 访问凭据", providerLabel(rr.Provider))
-	}
-	switch rr.Provider {
-	case GitProviderGitHub:
-		if rr.AccountID == BuiltinGitHubAccountID && m.gh != nil {
-			return m.gh.createRelease(ctx, rr.RepoPath, tag, notes, draft, prerelease)
-		}
-		rp, err := ghRepoPath(rr.RepoPath)
-		if err != nil {
-			return "", err
-		}
-		u := fmt.Sprintf("%s%s/releases", m.githubAPIBase(rr), rp)
-		data, _, err := m.platformAPIRequest(ctx, rr, http.MethodPost, u, map[string]any{
-			"tag_name": tag, "name": tag, "body": notes, "draft": draft, "prerelease": prerelease,
-		})
-		if err != nil {
-			return "", err
-		}
-		var out struct {
-			HTMLURL string `json:"html_url"`
-		}
-		_ = json.Unmarshal(data, &out)
-		return out.HTMLURL, nil
-
-	case GitProviderGitLab:
-		u := fmt.Sprintf("%s/api/v4/projects/%s/releases", rr.BaseURL, url.PathEscape(rr.RepoPath))
-		data, _, err := m.platformAPIRequest(ctx, rr, http.MethodPost, u, map[string]any{
-			"tag_name": tag, "name": tag, "description": notes,
-		})
-		if err != nil {
-			return "", err
-		}
-		var out struct {
-			Links struct {
-				Self string `json:"self"`
-			} `json:"_links"`
-		}
-		_ = json.Unmarshal(data, &out)
-		if out.Links.Self != "" {
-			return out.Links.Self, nil
-		}
-		return rr.WebURL + "/-/releases/" + url.PathEscape(tag), nil
-
-	case GitProviderGitea:
-		u := fmt.Sprintf("%s/api/v1/repos/%s/releases", rr.BaseURL, rr.RepoPath)
-		data, _, err := m.platformAPIRequest(ctx, rr, http.MethodPost, u, map[string]any{
-			"tag_name": tag, "name": tag, "body": notes, "draft": draft, "prerelease": prerelease,
-		})
-		if err != nil {
-			return "", err
-		}
-		var out struct {
-			HTMLURL string `json:"html_url"`
-		}
-		_ = json.Unmarshal(data, &out)
-		return out.HTMLURL, nil
-
-	default:
-		return "", fmt.Errorf("不支持的平台：%s", rr.Provider)
-	}
-}
-
 // ---------------------------------------------------------------- unified Collab (PR/MR & Issues)
 
-// RemotePR is a normalized Pull Request / Merge Request across GitHub, GitLab, and Gitea.
+// RemotePR 统一三个平台的合并请求，在列表中固定提交与所属仓库。
 type RemotePR struct {
+	HeadSHA      string    `json:"head_sha"`
+	SourceKey    string    `json:"source_key"`
 	Number       int       `json:"number"`
 	Title        string    `json:"title"`
 	State        string    `json:"state"` // open | closed | merged
@@ -492,8 +443,11 @@ type RemotePR struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
-// RemoteIssue is a normalized Issue across GitHub, GitLab, and Gitea.
+// RemoteIssue 仅将派生的任务键发送给界面，避免大整数议题 ID 在浏览器中损失精度。
 type RemoteIssue struct {
+	ID        int64     `json:"-"`
+	ImportID  string    `json:"import_id,omitempty"`
+	Candidate int       `json:"candidate,omitempty"`
 	Number    int       `json:"number"`
 	Title     string    `json:"title"`
 	Body      string    `json:"body,omitempty"`
@@ -506,6 +460,8 @@ type RemoteIssue struct {
 	Imported  bool      `json:"imported,omitempty"`
 }
 
+// listPlatformPRs 按 ctx（context.Context）、rr（ResolvedRemote）及 state（string）查询合并请求。
+// 返回 []RemotePR 或平台与解析错误。缺少提交的行仍可查看，检出时拒绝缺失版本。
 func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state string) ([]RemotePR, error) {
 	if state == "" {
 		state = "open"
@@ -522,17 +478,17 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			return nil, err
 		}
 		var raw []struct {
-			Number    int                    `json:"number"`
-			Title     string                 `json:"title"`
-			State     string                 `json:"state"`
-			Draft     bool                   `json:"draft"`
-			HTMLURL   string                 `json:"html_url"`
-			Comments  int                    `json:"comments"`
-			MergedAt  *string                `json:"merged_at"`
-			Head      struct{ Ref string }   `json:"head"`
-			Base      struct{ Ref string }   `json:"base"`
-			User      struct{ Login string } `json:"user"`
-			UpdatedAt time.Time              `json:"updated_at"`
+			Number    int                       `json:"number"`
+			Title     string                    `json:"title"`
+			State     string                    `json:"state"`
+			Draft     bool                      `json:"draft"`
+			HTMLURL   string                    `json:"html_url"`
+			Comments  int                       `json:"comments"`
+			MergedAt  *string                   `json:"merged_at"`
+			Head      struct{ Ref, SHA string } `json:"head"`
+			Base      struct{ Ref string }      `json:"base"`
+			User      struct{ Login string }    `json:"user"`
+			UpdatedAt time.Time                 `json:"updated_at"`
 		}
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return nil, err
@@ -545,8 +501,8 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			}
 			out = append(out, RemotePR{
 				Number: r.Number, Title: r.Title, State: st, Draft: r.Draft,
-				SourceBranch: r.Head.Ref, TargetBranch: r.Base.Ref,
-				Author: r.User.Login, Comments: r.Comments, WebURL: r.HTMLURL, UpdatedAt: r.UpdatedAt,
+				HeadSHA: r.Head.SHA, SourceBranch: r.Head.Ref, TargetBranch: r.Base.Ref,
+				Author: r.User.Login, Comments: r.Comments, WebURL: collabWebURL(r.HTMLURL), UpdatedAt: r.UpdatedAt,
 			})
 		}
 		return out, nil
@@ -564,6 +520,7 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			return nil, err
 		}
 		var raw []struct {
+			SHA          string                    `json:"sha"`
 			IID          int                       `json:"iid"`
 			Title        string                    `json:"title"`
 			State        string                    `json:"state"`
@@ -586,8 +543,8 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			}
 			out = append(out, RemotePR{
 				Number: r.IID, Title: r.Title, State: st, Draft: r.Draft,
-				SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch,
-				Author: r.Author.Username, Comments: r.UserNotes, WebURL: r.WebURL, UpdatedAt: r.UpdatedAt,
+				HeadSHA: r.SHA, SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch,
+				Author: r.Author.Username, Comments: r.UserNotes, WebURL: collabWebURL(r.WebURL), UpdatedAt: r.UpdatedAt,
 			})
 		}
 		return out, nil
@@ -599,17 +556,17 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			return nil, err
 		}
 		var raw []struct {
-			Number    int                    `json:"number"`
-			Title     string                 `json:"title"`
-			State     string                 `json:"state"`
-			Draft     bool                   `json:"draft"`
-			Merged    bool                   `json:"merged"`
-			HTMLURL   string                 `json:"html_url"`
-			Comments  int                    `json:"comments"`
-			Head      struct{ Ref string }   `json:"head"`
-			Base      struct{ Ref string }   `json:"base"`
-			User      struct{ Login string } `json:"user"`
-			UpdatedAt time.Time              `json:"updated_at"`
+			Number    int                       `json:"number"`
+			Title     string                    `json:"title"`
+			State     string                    `json:"state"`
+			Draft     bool                      `json:"draft"`
+			Merged    bool                      `json:"merged"`
+			HTMLURL   string                    `json:"html_url"`
+			Comments  int                       `json:"comments"`
+			Head      struct{ Ref, SHA string } `json:"head"`
+			Base      struct{ Ref string }      `json:"base"`
+			User      struct{ Login string }    `json:"user"`
+			UpdatedAt time.Time                 `json:"updated_at"`
 		}
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return nil, err
@@ -622,8 +579,8 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			}
 			out = append(out, RemotePR{
 				Number: r.Number, Title: r.Title, State: st, Draft: r.Draft,
-				SourceBranch: r.Head.Ref, TargetBranch: r.Base.Ref,
-				Author: r.User.Login, Comments: r.Comments, WebURL: r.HTMLURL, UpdatedAt: r.UpdatedAt,
+				HeadSHA: r.Head.SHA, SourceBranch: r.Head.Ref, TargetBranch: r.Base.Ref,
+				Author: r.User.Login, Comments: r.Comments, WebURL: collabWebURL(r.HTMLURL), UpdatedAt: r.UpdatedAt,
 			})
 		}
 		return out, nil
@@ -653,6 +610,8 @@ func (m *Module) closePlatformPR(ctx context.Context, rr ResolvedRemote, num int
 	return errors.New("未识别到支持的远端平台")
 }
 
+// listPlatformIssues 根据 ctx（context.Context）、rr（ResolvedRemote）与 state（string）读取远端议题。
+// 返回 []RemoteIssue 或请求与解析错误。全局 ID 用于导入，显示编号仅用于平台内寻址。
 func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, state string) ([]RemoteIssue, error) {
 	if state == "" {
 		state = "open"
@@ -669,6 +628,7 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 			return nil, err
 		}
 		var raw []struct {
+			ID          int64                   `json:"id"`
 			Number      int                     `json:"number"`
 			Title       string                  `json:"title"`
 			Body        string                  `json:"body"`
@@ -693,8 +653,9 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 				labels = append(labels, l.Name)
 			}
 			out = append(out, RemoteIssue{
+				ID:     r.ID,
 				Number: r.Number, Title: r.Title, Body: r.Body, State: r.State,
-				Labels: labels, Author: r.User.Login, Comments: r.Comments, WebURL: r.HTMLURL, UpdatedAt: r.UpdatedAt,
+				Labels: labels, Author: r.User.Login, Comments: r.Comments, WebURL: collabWebURL(r.HTMLURL), UpdatedAt: r.UpdatedAt,
 			})
 		}
 		return out, nil
@@ -712,6 +673,7 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 			return nil, err
 		}
 		var raw []struct {
+			ID          int64                     `json:"id"`
 			IID         int                       `json:"iid"`
 			Title       string                    `json:"title"`
 			Description string                    `json:"description"`
@@ -736,8 +698,9 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 				labels = []string{}
 			}
 			out = append(out, RemoteIssue{
+				ID:     r.ID,
 				Number: r.IID, Title: r.Title, Body: r.Description, State: st,
-				Labels: labels, Author: r.Author.Username, Comments: r.UserNotes, WebURL: r.WebURL, UpdatedAt: r.UpdatedAt,
+				Labels: labels, Author: r.Author.Username, Comments: r.UserNotes, WebURL: collabWebURL(r.WebURL), UpdatedAt: r.UpdatedAt,
 			})
 		}
 		return out, nil
@@ -749,6 +712,7 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 			return nil, err
 		}
 		var raw []struct {
+			ID        int64                   `json:"id"`
 			Number    int                     `json:"number"`
 			Title     string                  `json:"title"`
 			Body      string                  `json:"body"`
@@ -769,8 +733,9 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 				labels = append(labels, l.Name)
 			}
 			out = append(out, RemoteIssue{
+				ID:     r.ID,
 				Number: r.Number, Title: r.Title, Body: r.Body, State: r.State,
-				Labels: labels, Author: r.User.Login, Comments: r.Comments, WebURL: r.HTMLURL, UpdatedAt: r.UpdatedAt,
+				Labels: labels, Author: r.User.Login, Comments: r.Comments, WebURL: collabWebURL(r.HTMLURL), UpdatedAt: r.UpdatedAt,
 			})
 		}
 		return out, nil
@@ -1011,14 +976,17 @@ func localGitLabWorkflow(dir string) []LocalWorkflow {
 
 // ---------------------------------------------------------------- HTTP endpoints
 
+// mountPlatform 将协作接口注册到 r（chi.Router），无返回值。旧写入口单独返回升级提示，避免混用协议。
 func (m *Module) mountPlatform(r chi.Router) {
 	r.Get("/projects-hub/{id}/remote/capabilities", m.handleRemoteCapabilities)
 	r.Get("/projects-hub/{id}/collab/prs", m.handleCollabPRs)
-	r.Post("/projects-hub/{id}/collab/prs/{number}/checkout", m.handleCollabCheckoutPR)
+	r.Post("/projects-hub/{id}/collab/prs/{number}/checkout", rejectLegacyCollab)
+	r.Post("/projects-hub/{id}/collab/prs/{number}/checkout/v2", m.handleCollabCheckoutPR)
 	r.Post("/projects-hub/{id}/collab/prs/{number}/close", m.handleCollabClosePR)
 	r.Get("/projects-hub/{id}/collab/issues", m.handleCollabIssues)
 	r.Post("/projects-hub/{id}/collab/issues/{number}/close", m.handleCollabCloseIssue)
-	r.Post("/projects-hub/{id}/collab/issues/{number}/import-task", m.handleCollabImportIssue)
+	r.Post("/projects-hub/{id}/collab/issues/{number}/import-task", rejectLegacyCollab)
+	r.Post("/projects-hub/{id}/collab/issues/{number}/import-task/v2", m.handleCollabImportIssue)
 }
 
 func (m *Module) handleRemoteCapabilities(w http.ResponseWriter, r *http.Request) {
@@ -1034,6 +1002,8 @@ func (m *Module) handleRemoteCapabilities(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, rr.Capabilities())
 }
 
+// handleCollabPRs 从 r（*http.Request）解析项目并向 w（http.ResponseWriter）返回列表及来源。
+// 无返回值。项目无效或平台访问失败时返回对应错误，来源摘要不包含账号凭据。
 func (m *Module) handleCollabPRs(w http.ResponseWriter, r *http.Request) {
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -1053,76 +1023,11 @@ func (m *Module) handleCollabPRs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	key := repository.ReviewSource(p.ID, rr.Provider, rr.BaseURL, rr.RepoPath, p.RepoRemote)
+	for i := range prs {
+		prs[i].SourceKey = key
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"provider": rr.Provider, "provider_label": providerLabel(rr.Provider), "prs": prs})
-}
-
-func (m *Module) handleCollabCheckoutPR(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
-	num, err := strconv.Atoi(chi.URLParam(r, "number"))
-	if err != nil || num <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("无效的 PR/MR 编号"))
-		return
-	}
-	var in struct {
-		AutoStash bool `json:"auto_stash"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&in)
-
-	rr := m.resolveProjectRemote(r.Context(), p)
-	if rr.Provider == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("未识别到远端平台"))
-		return
-	}
-	release, ok := m.acquireProjectOp(w, p, "checkout-pr")
-	if !ok {
-		return
-	}
-	defer release()
-
-	stashed := false
-	if in.AutoStash {
-		if st, serr := gitStatus(r.Context(), dir); serr == nil && st.Dirty() {
-			if _, serr = runGit(r.Context(), dir, "stash", "push", "-u", "-m", fmt.Sprintf("dashbord auto-stash before checkout #%d", num)); serr != nil {
-				gitHTTPErr(w, serr)
-				return
-			}
-			stashed = true
-		}
-	}
-
-	remoteName := "origin"
-	if info, ierr := gitRepoInfo(r.Context(), dir); ierr == nil && info.RemoteName != "" {
-		remoteName = info.RemoteName
-	}
-	localBranch := fmt.Sprintf("pr-%d", num)
-	refSpec := fmt.Sprintf("pull/%d/head:%s", num, localBranch)
-	if rr.Provider == GitProviderGitLab {
-		localBranch = fmt.Sprintf("mr-%d", num)
-		refSpec = fmt.Sprintf("merge-requests/%d/head:%s", num, localBranch)
-	}
-
-	var execCfg *gitExecConfig
-	if p.GitAccountID != "" {
-		execCfg, _ = m.prepareGitExec(r.Context(), p.RepoRemote, p.GitAccountID, "", rr.ViaProxy)
-		if execCfg != nil {
-			defer execCfg.cleanup()
-		}
-	}
-	// Fetch the PR/MR ref (update existing local PR branch with +refspec) and switch to it.
-	if _, fetchErr := runGitWithExec(r.Context(), dir, execCfg, "fetch", remoteName, "+"+refSpec); fetchErr != nil {
-		gitHTTPErr(w, fetchErr)
-		return
-	}
-	if _, err := runGit(r.Context(), dir, "switch", localBranch); err != nil {
-		gitHTTPErr(w, err)
-		return
-	}
-	st, _ := m.refreshStatusResponse(r.Context(), p, dir)
-	m.changed(fmt.Sprintf("已检出 #%d 到分支 %s", num, localBranch))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "branch": localBranch, "stashed": stashed, "status": st, "project": p})
 }
 
 func (m *Module) handleCollabClosePR(w http.ResponseWriter, r *http.Request) {
@@ -1148,6 +1053,8 @@ func (m *Module) handleCollabClosePR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleCollabIssues 解析 r（*http.Request），向 w（http.ResponseWriter）返回议题及已绑定状态。
+// 无返回值。来源无法确认时仍允许查看，数据库故障必须明确报告。
 func (m *Module) handleCollabIssues(w http.ResponseWriter, r *http.Request) {
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -1167,19 +1074,9 @@ func (m *Module) handleCollabIssues(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	// Mark issues already imported into local plan tasks (matched by web_url).
-	if tasks, terr := m.st.ListTasks(TaskFilter{ProjectID: p.ID}); terr == nil {
-		for i := range issues {
-			if issues[i].WebURL == "" {
-				continue
-			}
-			for _, t := range tasks {
-				if strings.Contains(t.Description, issues[i].WebURL) {
-					issues[i].Imported = true
-					break
-				}
-			}
-		}
+	if err := m.markImportedIssues(r.Context(), p.ID, rr, issues); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"provider": rr.Provider, "provider_label": providerLabel(rr.Provider), "issues": issues})
 }
@@ -1205,67 +1102,6 @@ func (m *Module) handleCollabCloseIssue(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (m *Module) handleCollabImportIssue(w http.ResponseWriter, r *http.Request) {
-	p, err := m.st.GetProject(chi.URLParam(r, "id"))
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	num, err := strconv.Atoi(chi.URLParam(r, "number"))
-	if err != nil || num <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("无效的 Issue 编号"))
-		return
-	}
-	var in struct {
-		Title  string `json:"title"`
-		Body   string `json:"body"`
-		WebURL string `json:"web_url"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("Issue 标题不能为空"))
-		return
-	}
-	// Avoid duplicate import by web_url.
-	if in.WebURL != "" {
-		if existing, terr := m.st.ListTasks(TaskFilter{ProjectID: p.ID}); terr == nil {
-			for _, t := range existing {
-				if strings.Contains(t.Description, in.WebURL) {
-					writeJSON(w, http.StatusOK, map[string]any{"task": t, "existed": true})
-					return
-				}
-			}
-		}
-	}
-	var desc strings.Builder
-	if in.WebURL != "" {
-		fmt.Fprintf(&desc, "来源 Issue #%d：%s\n", num, in.WebURL)
-	}
-	if body := strings.TrimSpace(in.Body); body != "" {
-		if desc.Len() > 0 {
-			desc.WriteString("\n")
-		}
-		desc.WriteString(truncUTF8(body, 2000))
-	}
-	created, err := m.st.CreateTask(Task{
-		ProjectID:     p.ID,
-		Title:         title,
-		Description:   desc.String(),
-		Status:        TaskTodo,
-		AllDay:        true,
-		RemindMinutes: NoReminder,
-	})
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	m.changed(fmt.Sprintf("从远端 Issue #%d 导入了任务 #%d", num, created.Number))
-	writeJSON(w, http.StatusOK, map[string]any{"task": created, "existed": false})
 }
 
 func runGitWithExec(ctx context.Context, dir string, execCfg *gitExecConfig, args ...string) (string, error) {

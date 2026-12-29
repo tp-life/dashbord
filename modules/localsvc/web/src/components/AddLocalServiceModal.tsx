@@ -102,6 +102,7 @@ interface Props {
   onSaved: (snap: LocalSnapshot, created: boolean) => void;
 }
 
+/** 接收 Props 类型弹窗参数，返回新增或编辑表单。保存失败保留表单和原始版本，等待用户关闭或重新加载。 */
 export function AddLocalServiceModal({
   open,
   prefill,
@@ -149,6 +150,7 @@ export function AddLocalServiceModal({
     setForm(m === "discover" ? null : emptyForm(m));
   };
 
+  /** 无参数，提交表单打开时的服务版本，返回完成状态。冲突或目标失效时保留输入并显示错误。 */
   const save = async () => {
     if (!form) return;
     setSaving(true);
@@ -166,7 +168,9 @@ export function AddLocalServiceModal({
         .filter(Boolean),
       spec: form.spec,
       env_vars: form.env_vars.filter((kv) => kv.key.trim()),
-      // Keep the link to the project it was started from (项目 › 本机运行).
+      // 编辑保留原排序和版本，避免旧表单重建已解除的关联。创建时由服务端独立核对新目标。
+      sort_order: edit?.sort_order ?? 0,
+      updated_at: edit?.updated_at,
       project_id: edit?.project_id || "",
     };
     try {

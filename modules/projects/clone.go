@@ -1,3 +1,4 @@
+// 项目模块的仓库克隆及远端引用导入。
 package projects
 
 import (
@@ -21,6 +22,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"dashbord/modules/projects/domain/repository"
 )
 
 const (
@@ -267,6 +270,8 @@ func (m *Module) stopAllClones() {
 
 // ---------------------------------------------------------------- URL & path safety
 
+// validateCloneURL 校验 raw（string，待执行的克隆地址），返回可交给 Git 的地址与 error。
+// 无效地址的解析错误可能包含完整输入，故只返回原因。文件协议仅供本机克隆使用。
 func validateCloneURL(raw string) (string, error) {
 	u := strings.TrimSpace(raw)
 	if u == "" {
@@ -290,7 +295,7 @@ func validateCloneURL(raw string) (string, error) {
 		strings.HasPrefix(lower, "file://"):
 		parsed, err := url.Parse(u)
 		if err != nil {
-			return "", fmt.Errorf("仓库地址格式无效：%w", err)
+			return "", errors.New("仓库地址格式无效")
 		}
 		if parsed.Scheme != "file" {
 			host := parsed.Hostname()
@@ -300,6 +305,9 @@ func validateCloneURL(raw string) (string, error) {
 			if strings.HasPrefix(host, "-") {
 				return "", errors.New("无效的主机名：不能以 - 开头")
 			}
+		}
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			return "", errors.New("仓库地址不能包含密码，请改用本机凭据")
 		}
 		if (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.User != nil {
 			return "", errors.New("请勿在仓库 URL 中嵌入明文用户名/密码，请选用「Git 平台账号」或本机凭据鉴权")
@@ -348,19 +356,6 @@ func isSSHGitURL(u string) bool {
 	}
 	c := strings.Index(u, ":")
 	return c > 0 && !strings.Contains(u[:c], "/")
-}
-
-// scrubURLCredentials removes embedded user:pass@ from HTTP(S) URLs so secrets are never persisted.
-func scrubURLCredentials(raw string) string {
-	if !isHTTPGitURL(raw) {
-		return strings.TrimSpace(raw)
-	}
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.User == nil {
-		return strings.TrimSpace(raw)
-	}
-	u.User = nil
-	return u.String()
 }
 
 // repoNameFromURL infers a clean default repository name from a Git URL.
@@ -694,10 +689,16 @@ type cloneStartParams struct {
 	Description       string
 }
 
+// startCloneTask 在 ctx（context.Context）下按 p（cloneStartParams）启动克隆。
+// 返回 *CloneTask，地址、权限、目录冲突或进程启动失败时返回 error。相同目录只允许一个任务。
 func (m *Module) startCloneTask(ctx context.Context, p cloneStartParams) (*CloneTask, error) {
 	cleanURL, err := validateCloneURL(p.RepoURL)
 	if err != nil {
 		return nil, err
+	}
+	// Git 可能把带签名的输入原样写入错误输出或 .git/config，执行前拒绝，避免悄悄改变请求目标。
+	if strings.ContainsAny(cleanURL, "?#") {
+		return nil, errors.New("请移除仓库地址中的查询参数和片段，改用 Git 平台账号鉴权")
 	}
 	name := strings.TrimSpace(p.Name)
 	if name == "" {
@@ -726,7 +727,16 @@ func (m *Module) startCloneTask(ctx context.Context, p cloneStartParams) (*Clone
 	if err != nil {
 		return nil, err
 	}
-	if err := m.clones.reserve(targetDir, p.ExistingProjectID); err != nil {
+	// 绑定已有项目时在回收提交锁内复核归属，登记成功后由克隆管理器记录占用，网络操作不持锁。
+	m.opMu.Lock()
+	var reserveErr error
+	if p.ExistingProjectID != "" && !m.st.projectVisible(p.ExistingProjectID) {
+		reserveErr = errBatchChanged
+	} else {
+		reserveErr = m.clones.reserve(targetDir, p.ExistingProjectID)
+	}
+	m.opMu.Unlock()
+	if err := reserveErr; err != nil {
 		execCfg.cleanup()
 		return nil, err
 	}
@@ -737,7 +747,7 @@ func (m *Module) startCloneTask(ctx context.Context, p cloneStartParams) (*Clone
 			ID:           uuid.NewString(),
 			ProjectID:    p.ExistingProjectID,
 			Name:         name,
-			RepoURL:      scrubURLCredentials(cleanURL),
+			RepoURL:      repository.PortableRemote(cleanURL),
 			TargetDir:    targetDir,
 			Branch:       branch,
 			Depth:        p.Depth,
@@ -776,10 +786,11 @@ func (m *Module) startCloneTask(ctx context.Context, p cloneStartParams) (*Clone
 	cmd := exec.Command("git", args...)
 	cmd.Env = execCfg.env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stdout = task
-	cmd.Stderr = task
+	diagnostics := &cloneDiagnostics{task: task}
+	cmd.Stdout = diagnostics
+	cmd.Stderr = diagnostics
 
-	fmt.Fprintf(task, "$ git clone --progress %s %s\n", scrubURLCredentials(cleanURL), targetDir)
+	fmt.Fprintf(task, "$ git clone --progress %s %s\n", repository.PortableRemote(cleanURL), targetDir)
 	if err := cmd.Start(); err != nil {
 		m.clones.release(targetDir, p.ExistingProjectID)
 		execCfg.cleanup()
@@ -819,6 +830,7 @@ func (m *Module) startCloneTask(ctx context.Context, p cloneStartParams) (*Clone
 		defer cancel()
 
 		waitErr := cmd.Wait()
+		diagnostics.flush()
 		task.mu.Lock()
 		stopped := task.stopped
 		task.mu.Unlock()
@@ -886,14 +898,16 @@ func (m *Module) startCloneTask(ctx context.Context, p cloneStartParams) (*Clone
 	return task, nil
 }
 
+// finalizeClonedProject 按 ctx（context.Context）、p（cloneStartParams）和 targetDir（string，本地路径）登记项目。
+// 返回 *Project，绑定或持久化出错时返回 error。克隆过程不占用数据库事务，登记时重新读取实际远端。
 func (m *Module) finalizeClonedProject(ctx context.Context, p cloneStartParams, targetDir string) (*Project, error) {
 	info, _ := gitRepoInfo(ctx, targetDir)
-	repoRemote := scrubURLCredentials(p.RepoURL)
-	ghRepo := strings.TrimSpace(p.GithubRepo)
+	repoRemote := repository.PortableRemote(p.RepoURL)
+	ghRepo := repository.GitHubSlug(p.GithubRepo)
 	defBranch := strings.TrimSpace(p.Branch)
 	if info != nil {
 		if info.Remote != "" {
-			repoRemote = scrubURLCredentials(info.Remote)
+			repoRemote = info.Remote
 		}
 		if info.GithubRepo != "" && ghRepo == "" {
 			ghRepo = info.GithubRepo
@@ -1020,6 +1034,8 @@ type remoteImportCloneError struct {
 	Error   string `json:"error"`
 }
 
+// handleRemoteImport 从 r（*http.Request）读取导入列表，向 w（http.ResponseWriter）写入逐项结果。
+// 无返回值，请求错误或单项克隆失败分别通过 HTTP 状态及脱敏结果报告。
 func (m *Module) handleRemoteImport(w http.ResponseWriter, r *http.Request) {
 	var in remoteImportRequest
 	if !decode(w, r, &in) {
@@ -1083,7 +1099,7 @@ func (m *Module) handleRemoteImport(w http.ResponseWriter, r *http.Request) {
 			Description:  item.Description,
 		})
 		if err != nil {
-			errs = append(errs, remoteImportCloneError{Name: name, RepoURL: scrubURLCredentials(item.RepoURL), Error: err.Error()})
+			errs = append(errs, remoteImportCloneError{Name: name, RepoURL: repository.PortableRemote(item.RepoURL), Error: err.Error()})
 			continue
 		}
 		tasks = append(tasks, task.snapshot())
@@ -1095,17 +1111,24 @@ func (m *Module) handleRemoteImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"mode": "clone", "tasks": tasks, "errors": errs})
 }
 
+// importReferenceOne 在 ctx（context.Context）中按 item（remoteImportItem）及 existing（[]Project）匹配项目。
+// 返回 remoteImportRefResult，校验或写入失败由 Error 字段报告。文件路径不能作为跨端引用单独导入。
+// 沿用已有独立创建和元数据写入流程，数据库唯一约束裁决并发创建的同名项目。
 func (m *Module) importReferenceOne(ctx context.Context, item remoteImportItem, existing []Project) remoteImportRefResult {
-	res := remoteImportRefResult{RepoURL: scrubURLCredentials(item.RepoURL)}
+	res := remoteImportRefResult{RepoURL: repository.PortableRemote(item.RepoURL)}
 	cleanURL, err := validateCloneURL(item.RepoURL)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-	cleanURL = scrubURLCredentials(cleanURL)
+	cleanURL = repository.PortableRemote(cleanURL)
+	if cleanURL == "" {
+		res.Error = "无法保存为远端引用，请使用本地导入或克隆"
+		return res
+	}
 	res.RepoURL = cleanURL
 
-	ghRepo := strings.Trim(strings.TrimSpace(item.GithubRepo), "/")
+	ghRepo := repository.GitHubSlug(item.GithubRepo)
 	if ghRepo == "" {
 		ghRepo = resolveGitHubRepo(ctx, cleanURL)
 	}

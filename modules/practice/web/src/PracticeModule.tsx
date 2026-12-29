@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { BarChart3, BookOpen, Flame, FolderGit2, Layers, ListChecks, MessageSquare, Plus, RotateCcw, Settings, Sparkles } from 'lucide-react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { BarChart3, BookOpen, Flame, FolderGit2, Layers, ListChecks, MessageSquare, Plus, RotateCcw, Settings, Sparkles, Target } from 'lucide-react'
 import { ShellLayout, SidebarNav, type NavItem } from './runtime'
 import { readHash, writeHash } from './runtime'
 import { useRegisterCommands, type CommandItem } from './runtime'
@@ -11,12 +11,14 @@ import { ProblemSolver } from './ProblemSolver'
 import { TodayView, ProblemsView, ListsView } from './ProblemsViews'
 import { CardsView, ReviewView } from './CardsViews'
 import { InterviewView } from './InterviewView'
+import { GoalsView } from './GoalsView'
 import { StatsView } from './StatsViews'
 
 // Codelab views are injected via ./runtime so practice stays decoupled from codelab.
 
 export type Tab =
   | 'today'
+  | 'goals'
   | 'review'
   | 'problems'
   | 'lists'
@@ -36,6 +38,7 @@ type SolveMode = 'daily' | 'list' | 'review' | 'free'
  */
 const NAV: (NavItem<Tab> & { feature?: 'practice' | 'codelab' })[] = [
   { id: 'today', label: '今日计划', icon: Flame, section: '今日', feature: 'practice' },
+  { id: 'goals', label: '学习目标', icon: Target, section: '今日', feature: 'practice' },
   { id: 'review', label: '复习队列', icon: RotateCcw, section: '今日', feature: 'practice' },
   { id: 'problems', label: '题库', icon: BookOpen, section: '刷题', feature: 'practice' },
   { id: 'lists', label: '题单', icon: ListChecks, section: '刷题', feature: 'practice' },
@@ -65,6 +68,7 @@ function parseView(raw: string): View | null {
 
 const viewHash = (v: View): string => (v.problem ? `problem:${v.problem.slug}` : v.repo ? `repo:${v.repo.id}` : v.tab)
 
+/** PracticeModule 接收活跃状态 active（boolean），返回已开启功能的学习页面。未知页签回退到首个可用入口。 */
 export function PracticeModule({ active }: { active: boolean }) {
   const { enabled } = useFeatures()
   const practiceOn = enabled('practice')
@@ -175,7 +179,7 @@ export function PracticeModule({ active }: { active: boolean }) {
       nav={sidebar}
     >
       {view.problem ? (
-        <ProblemSolver slug={view.problem.slug} mode={view.problem.mode} onBack={closeEntry} onSolved={reload} />
+        <ProblemSolver key={view.problem.slug} slug={view.problem.slug} mode={view.problem.mode} onBack={closeEntry} onSolved={reload} />
       ) : (
         <Suspense fallback={<div className="ui-skeleton m-6 h-40 rounded-xl" />}>
           {view.repo ? (
@@ -183,6 +187,7 @@ export function PracticeModule({ active }: { active: boolean }) {
           ) : (
             <>
               {view.tab === 'today' && <TodayView rev={rev} onOpen={openProblem} onOpenRepo={openRepo} onGoTab={setTab} />}
+              {view.tab === 'goals' && <GoalsView rev={rev} onReload={reload} />}
               {view.tab === 'problems' && <ProblemsView rev={rev} onOpen={openProblem} />}
               {view.tab === 'lists' && <ListsView rev={rev} onOpen={(s) => openProblem(s, 'list')} />}
               {view.tab === 'cards' && <CardsView rev={rev} onReload={reload} />}

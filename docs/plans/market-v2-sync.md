@@ -19,7 +19,7 @@
 
 ## 多组升级与稳定身份
 
-[现有适配器](../../modules/market/sync_adapter.go)已有 `watch`、`note_link`、`alert`、`settings` 四类实体。原 `ref` 只对应一个自选记录。不得通过复制记录来表达多重归属。
+现有适配器（基线 `sync_adapter.go`）已有 `watch`、`note_link`、`alert`、`settings` 四类实体。原 `ref` 只对应一个自选记录。不得通过复制记录来表达多重归属。
 
 | 实体 | 规范 EntityID | 更新原则 |
 |---|---|---|

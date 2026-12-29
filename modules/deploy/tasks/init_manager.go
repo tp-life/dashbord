@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tp-life/workbench/events"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/deploy/records"
 	"dashbord/modules/hostkit/model"
@@ -52,7 +53,7 @@ type InitTaskEvent struct {
 
 // InitRunner executes initialization scripts for a single host.
 // Can be overridden in unit tests.
-type InitRunner func(ctx context.Context, host *model.Host, scripts []model.InitScript, customScript string, emit func(msg string)) error
+type InitRunner func(ctx context.Context, host *deploymodel.Host, scripts []deploymodel.InitScript, customScript string, emit func(msg string)) error
 
 type initTask struct {
 	mu          sync.Mutex
@@ -202,8 +203,12 @@ func (t *initTask) broadcastLocked(ev InitTaskEvent) {
 // InitManager runs host initialization tasks in detached background goroutines
 // so browser tab switches or WebSocket disconnects never interrupt remote execution.
 type InitManager struct {
-	store  records.Records
-	runner InitRunner
+	// 启动时注入，任务运行期间不更换。缺席时只刷新通用状态。
+	ProbeComponents monitor.ComponentProbe
+	// 串行化检查和登记，避免两个入口同时看到主机空闲。执行和外部连接不持有这把锁。
+	submitMu sync.Mutex
+	store    records.Records
+	runner   InitRunner
 	// Events receives task lifecycle events for the task tray; nil disables them.
 	Events *events.Bus
 
@@ -227,7 +232,8 @@ func (m *InitManager) SetRunner(r InitRunner) {
 	m.runner = r
 }
 
-// Start creates and launches detached background initialization tasks for one or more hosts.
+// Start 接收 hostIDs、scriptIDs（标识列表）以及 customScript（脚本文本），返回任务快照列表或校验、排队错误。
+// 先完成全部目标的校验和忙碌检查，避免批量提交只执行了一部分。
 func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([]InitTaskSnapshot, error) {
 	if len(hostIDs) == 0 {
 		return nil, errors.New("请至少选择一台目标机器")
@@ -237,7 +243,7 @@ func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([
 		return nil, errors.New("请至少选择一个初始化脚本或填写自定义脚本")
 	}
 
-	var scripts []model.InitScript
+	var scripts []deploymodel.InitScript
 	var scriptNames []string
 	for _, sid := range scriptIDs {
 		sc, err := m.store.GetInitScript(sid)
@@ -254,7 +260,7 @@ func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([
 		scriptNames = append(scriptNames, "自定义脚本")
 	}
 
-	var hosts []*model.Host
+	var hosts []*deploymodel.Host
 	seenHost := map[string]bool{}
 	for _, hid := range hostIDs {
 		if seenHost[hid] {
@@ -276,11 +282,16 @@ func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([
 	m.mu.RLock()
 	runner := m.runner
 	m.mu.RUnlock()
-	scCopy := append([]model.InitScript(nil), scripts...)
-	job := func(ctx context.Context, host *model.Host, emit func(string)) error {
+	scCopy := append([]deploymodel.InitScript(nil), scripts...)
+	job := func(ctx context.Context, host *deploymodel.Host, emit func(string)) error {
 		return runner(ctx, host, scCopy, customTrim, emit)
 	}
 
+	m.submitMu.Lock()
+	defer m.submitMu.Unlock()
+	if err := m.requireIdle(seenHost); err != nil {
+		return nil, err
+	}
 	out := make([]InitTaskSnapshot, 0, len(hosts))
 	for _, host := range hosts {
 		out = append(out, m.launch(host, scriptIDs, scriptNames, job, ">>> 全部初始化项执行完成"))
@@ -289,10 +300,26 @@ func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([
 }
 
 // InitJob is an arbitrary unit of remote work run as a background init task.
-type InitJob func(ctx context.Context, host *model.Host, emit func(msg string)) error
+type InitJob func(ctx context.Context, host *deploymodel.Host, emit func(msg string)) error
 
-// StartJob launches a single detached background task on one host that runs job instead of
-// stored init scripts. It shares listing, log streaming and cancellation with regular init tasks.
+// requireIdle 在提交锁内检查 ids（主机标识集合），任一目标正在执行时返回冲突错误，否则返回 nil。
+// 任务状态由各自互斥锁保护，持有任务列表读锁只遍历内存，不等待远端执行。
+func (m *InitManager) requireIdle(ids map[string]bool) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, t := range m.tasks {
+		t.mu.Lock()
+		busy := ids[t.hostID] && t.status == "running"
+		t.mu.Unlock()
+		if busy {
+			return errors.New("该机器已有运行中的初始化任务，请等待完成或先中止")
+		}
+	}
+	return nil
+}
+
+// StartJob 以 hostID、name（主机标识与任务名）登记 job（任务回调），返回初始快照或校验、忙碌错误。
+// 主机读取在提交锁外执行，避免慢查询阻塞其他主机。
 func (m *InitManager) StartJob(hostID, name string, job InitJob) (*InitTaskSnapshot, error) {
 	if job == nil {
 		return nil, errors.New("任务内容为空")
@@ -301,22 +328,18 @@ func (m *InitManager) StartJob(hostID, name string, job InitJob) (*InitTaskSnaps
 	if err != nil {
 		return nil, fmt.Errorf("未找到目标机器 %s: %w", hostID, err)
 	}
-	m.mu.RLock()
-	for _, t := range m.tasks {
-		t.mu.Lock()
-		busy := t.hostID == host.ID && t.status == "running"
-		t.mu.Unlock()
-		if busy {
-			m.mu.RUnlock()
-			return nil, errors.New("该机器已有运行中的初始化任务，请等待完成或先中止")
-		}
+	m.submitMu.Lock()
+	defer m.submitMu.Unlock()
+	if err := m.requireIdle(map[string]bool{host.ID: true}); err != nil {
+		return nil, err
 	}
-	m.mu.RUnlock()
 	snap := m.launch(host, nil, []string{name}, job, ">>> "+name+" 执行完成")
 	return &snap, nil
 }
 
-func (m *InitManager) launch(host *model.Host, scriptIDs, names []string, job InitJob, successNotice string) InitTaskSnapshot {
+// launch 在提交锁内按 host（主机）、scriptIDs、names（脚本标识和名称列表）、job（回调）、successNotice（成功提示）登记任务。
+// 返回初始快照，后台执行错误记入终态。先登记再启动，避免另一提交者错过正在运行的任务。
+func (m *InitManager) launch(host *deploymodel.Host, scriptIDs, names []string, job InitJob, successNotice string) InitTaskSnapshot {
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &initTask{
 		id:          uuid.NewString(),
@@ -362,9 +385,9 @@ func (m *InitManager) launch(host *model.Host, scriptIDs, names []string, job In
 	return snap
 }
 
-func (m *InitManager) defaultRunner(ctx context.Context, host *model.Host, scripts []model.InitScript, customScript string, emit func(msg string)) error {
+func (m *InitManager) defaultRunner(ctx context.Context, host *deploymodel.Host, scripts []deploymodel.InitScript, customScript string, emit func(msg string)) error {
 	emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", host.Name, host.Username, host.Host))
-	client, err := sshkit.DialContext(ctx, host, 15*time.Second)
+	client, err := sshkit.DialContext(ctx, host.Connection(), 15*time.Second)
 	if err != nil {
 		return err
 	}
@@ -395,7 +418,7 @@ func (m *InitManager) defaultRunner(ctx context.Context, host *model.Host, scrip
 	}
 
 	emit("初始化完成，正在重新探测目标机器组件状态...")
-	_, _ = monitor.ProbeHost(ctx, m.store, host.ID)
+	_, _ = monitor.ProbeHost(ctx, m.store, host.ID, m.ProbeComponents)
 	return nil
 }
 
@@ -534,7 +557,7 @@ func (m *InitManager) pruneFinishedLocked() {
 	}
 }
 
-func hostOSLabel(h *model.Host) string {
+func hostOSLabel(h *deploymodel.Host) string {
 	switch {
 	case h.OSInfo != "":
 		return h.OSInfo

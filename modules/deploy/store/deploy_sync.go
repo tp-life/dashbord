@@ -1,3 +1,4 @@
+// 部署实例的便携存储投影与远端合入。运行态、本机服务和本机部署不属于多端数据。
 package deploystore
 
 import (
@@ -10,9 +11,7 @@ import (
 	"dashbord/modules/hostkit/sealjson"
 )
 
-// DeploymentSyncRow holds portable deployment configuration and last deployed release metadata.
-// Machine-local fields (local_service_id, runtime_status, last_status_msg) and __local__ deployments
-// are strictly excluded. EnvVars, ConfigFiles, and CaddyConfig.BasicAuthPass are gated by sync_credentials.
+// DeploymentSyncRow 仅携带配置与最近发布元数据。构建参数、环境变量、配置文件和认证信息受凭据开关控制。
 type DeploymentSyncRow struct {
 	ID                 string           `json:"id"`
 	ProjectID          string           `json:"project_id"`
@@ -50,6 +49,7 @@ const deploymentSyncCols = `id, project_id, host_id, instance_name, remote_dir, 
 	health_check_type, health_check_target, health_check_timeout,
 	caddy_enabled, caddy_config_json, current_release, last_deployed_at, created_at`
 
+// scanDeploymentSyncRow 接受游标 sc（scanner），返回规范化实例。缺失、解密或解析失败均需报告，防止空配置覆盖已有凭据。
 func (s *Store) scanDeploymentSyncRow(sc scanner) (*DeploymentSyncRow, error) {
 	var r DeploymentSyncRow
 	var autoStart, caddyEnabled int
@@ -75,12 +75,12 @@ func (s *Store) scanDeploymentSyncRow(sc scanner) (*DeploymentSyncRow, error) {
 		t := lastDeployed.Time.UTC()
 		r.LastDeployedAt = &t
 	}
-	sealjson.Unmarshal(s.cipher, envJSON, &r.EnvVars)
-	sealjson.Unmarshal(s.cipher, cfgJSON, &r.ConfigFiles)
-	_ = json.Unmarshal([]byte(sharedDirsJSON), &r.SharedDirs)
-	_ = json.Unmarshal([]byte(sharedPathsJSON), &r.SharedPaths)
-	_ = json.Unmarshal([]byte(dockerJSON), &r.DockerConfig)
-	sealjson.Unmarshal(s.cipher, caddyJSON, &r.CaddyConfig)
+	if !sealjson.ReadLegacy(s.cipher, envJSON, &r.EnvVars) || !sealjson.ReadLegacy(s.cipher, cfgJSON, &r.ConfigFiles) || !sealjson.ReadLegacy(s.cipher, caddyJSON, &r.CaddyConfig) {
+		return nil, errors.New("无法读取部署凭据，已停止同步")
+	}
+	if json.Unmarshal([]byte(sharedDirsJSON), &r.SharedDirs) != nil || json.Unmarshal([]byte(sharedPathsJSON), &r.SharedPaths) != nil || json.Unmarshal([]byte(dockerJSON), &r.DockerConfig) != nil {
+		return nil, errors.New("无法解析部署配置，已停止同步")
+	}
 	if r.EnvVars == nil {
 		r.EnvVars = []EnvVar{}
 	}
@@ -99,9 +99,20 @@ func (s *Store) scanDeploymentSyncRow(sc scanner) (*DeploymentSyncRow, error) {
 	return &r, nil
 }
 
-// ListDeploymentsForSync returns every non-local deployment instance with portable fields.
+// ListDeploymentsForSync 无参数，单次只读查询返回远端实例配置及查询或解码错误，遍历结束即释放连接。
 func (s *Store) ListDeploymentsForSync() ([]DeploymentSyncRow, error) {
-	rows, err := s.db.Query(`SELECT ` + deploymentSyncCols + ` FROM deployments WHERE host_id <> '__local__' ORDER BY created_at ASC, id ASC`)
+	return s.deploymentRowsForSync(s.db)
+}
+
+// deploymentRows 只暴露列表读取，允许恢复时使用同一个 SQLite 事务检查本机版本。
+type deploymentRows interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+// deploymentRowsForSync 接收 db（连接池或当前写事务），返回全部远端实例或查询、解码错误。
+// 只读便携字段，本机实例不参与比较，也不会因本机运行状态变化而中止恢复。
+func (s *Store) deploymentRowsForSync(db deploymentRows) ([]DeploymentSyncRow, error) {
+	rows, err := db.Query(`SELECT ` + deploymentSyncCols + ` FROM deployments WHERE trim(host_id) <> '__local__' ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +128,7 @@ func (s *Store) ListDeploymentsForSync() ([]DeploymentSyncRow, error) {
 	return out, rows.Err()
 }
 
-// GetDeploymentForSync returns one non-local deployment's portable sync row.
+// GetDeploymentForSync 按 id（string）只读查询一条记录，无额外锁。返回可同步实例，缺失、本机实例及解码失败均返回错误。
 func (s *Store) GetDeploymentForSync(id string) (*DeploymentSyncRow, error) {
 	r, err := s.scanDeploymentSyncRow(s.db.QueryRow(`SELECT `+deploymentSyncCols+` FROM deployments WHERE id=?`, id))
 	if err != nil {
@@ -129,23 +140,37 @@ func (s *Store) GetDeploymentForSync(id string) (*DeploymentSyncRow, error) {
 	return r, nil
 }
 
-// SyncUpsertDeployment inserts or updates a remote deployment instance from sync/restore without emitting to outbox.
-// - __local__ deployments are strictly ignored.
-// - Returns ErrNotFound if the parent project does not exist locally yet.
-// - Local runtime fields (local_service_id, runtime_status, last_status_msg) are never overwritten (new rows start unknown).
-// - When includeSecrets is false, existing local env_vars, config_files, and caddy_config.basic_auth_pass are preserved.
+// SyncUpsertDeployment 接受 r（DeploymentSyncRow，远端配置）和 includeSecrets（bool，凭据权限）。
+// 返回读取、加密或写入错误。远端弱引用允许项目稍后出现，保留其稳定 ID，不触发本机服务和出站。
+// 查询旧凭据和写入共用事务，防止并发编辑的本机值被旧快照覆盖。
 func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) error {
-	if IsLocalHostID(r.HostID) {
-		return nil
-	}
-	if _, err := s.getProject(r.ProjectID); err != nil {
-		if errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	if err := s.upsertDeployment(tx, r, includeSecrets); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
-	existing, _ := s.GetDeploymentForSync(r.ID)
+// upsertDeployment 在 tx（*sql.Tx）中合入 r（DeploymentSyncRow），includeSecrets（bool）决定是否接受远端凭据。
+// 返回缺失标识、冲突或数据库错误。必须检查原行归属，避免远端构造相同标识覆盖本机进程配置。
+func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets bool) error {
+	if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.HostID) == "" || IsLocalHostID(r.HostID) {
+		return errors.New("无效的远端部署目标")
+	}
+	if strings.TrimSpace(r.ProjectID) == "" {
+		return errors.New("部署记录缺少项目标识")
+	}
+	existing, err := s.scanDeploymentSyncRow(tx.QueryRow("SELECT "+deploymentSyncCols+" FROM deployments WHERE id=?", r.ID))
+	if existing != nil && IsLocalHostID(existing.HostID) {
+		return errors.New("部署标识与本机实例冲突")
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 
 	if r.HealthCheckType == "" {
 		r.HealthCheckType = "none"
@@ -168,10 +193,12 @@ func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) e
 	caddyCfg := r.CaddyConfig
 	if !includeSecrets {
 		if existing != nil {
+			r.DockerConfig.BuildArgs = existing.DockerConfig.BuildArgs
 			envVars = existing.EnvVars
 			configFiles = existing.ConfigFiles
 			caddyCfg.BasicAuthPass = existing.CaddyConfig.BasicAuthPass
 		} else {
+			r.DockerConfig.BuildArgs = []EnvVar{}
 			envVars = []EnvVar{}
 			configFiles = []ConfigFile{}
 			caddyCfg.BasicAuthPass = ""
@@ -212,7 +239,7 @@ func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) e
 		lastDeployed = r.LastDeployedAt.UTC()
 	}
 
-	_, err = s.db.Exec(`
+	_, err = tx.Exec(`
 		INSERT INTO deployments (
 			id, project_id, host_id, instance_name, remote_dir, process_mode, service_name, exec_start,
 			run_user, auto_start, env_vars_json, config_files_json, shared_dirs_json, shared_paths_json, docker_config_json,
@@ -245,8 +272,8 @@ func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) e
 	return err
 }
 
-// SyncDeleteDeployment deletes a deployment instance from sync without emitting to outbox.
+// SyncDeleteDeployment 按 id（string）应用墓碑，返回数据库错误。单条条件删除不触碰本机实例，无需额外锁或出站。
 func (s *Store) SyncDeleteDeployment(id string) error {
-	_, err := s.db.Exec(`DELETE FROM deployments WHERE id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM deployments WHERE id=? AND trim(host_id)<>?`, id, LocalHostID)
 	return err
 }

@@ -1,7 +1,6 @@
 import { Sparkles } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { HotItemPayload } from '@workbench-modules/hot/contract'
 
 interface NotesSlashRunMeta {
   noteId: string
@@ -104,3 +103,6 @@ export function setupPractice(ctx: WorkbenchModuleContext): CleanupFn {
     practiceCtx = null
   }
 }
+
+/** 热点操作只接收用户当前打开的条目和选定制卡文本。 */
+type HotItemPayload = { clusterId: string; title: string; url: string; text: string }

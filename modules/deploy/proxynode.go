@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/events"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/proxynode"
@@ -75,9 +76,9 @@ func (s *Server) handleInstallProxyNode(w http.ResponseWriter, r *http.Request) 
 	}
 	addToProxyd := body.AddToProxyd
 
-	job := func(ctx context.Context, h *model.Host, emit func(string)) error {
+	job := func(ctx context.Context, h *deploymodel.Host, emit func(string)) error {
 		emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", h.Name, h.Username, h.Host))
-		client, err := sshkit.DialContext(ctx, h, 15*time.Second)
+		client, err := sshkit.DialContext(ctx, h.Connection(), 15*time.Second)
 		if err != nil {
 			return err
 		}
@@ -94,7 +95,7 @@ func (s *Server) handleInstallProxyNode(w http.ResponseWriter, r *http.Request) 
 		if _, err := client.RunSudoStream(ctx, proxynode.RenderInstallScript(opts, config), emit); err != nil {
 			return fmt.Errorf("安装节点失败: %w", err)
 		}
-		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
+		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID, s.probeFRP)
 		link := proxynode.ShareLink(opts, creds, server)
 		emit("========================================")
 		emit("[节点] 分享链接（包含凭据，请妥善保管）:")

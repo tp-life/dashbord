@@ -14,6 +14,7 @@ export interface ProjectBasics {
   slug: string
   description: string
   local_dir: string
+  updated_at?: string
 }
 
 export interface ProjectDeployPanelExtras {

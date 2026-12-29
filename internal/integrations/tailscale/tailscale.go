@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
+
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
 	"dashbord/internal/store"
@@ -38,8 +40,11 @@ const (
 
 // Integration implements connector.Integration.
 type Integration struct {
-	st    *store.Store
-	local cmdkit.Runner
+	// 宿主在启动时注入可选能力总线。组网查询不依赖部署模块存在。
+	HostBroker *broker.Broker
+	commands   connector.CommandPool
+	st         *store.Store
+	local      cmdkit.Runner
 	// GOOS / statFile override OS detection and file probing (tests).
 	GOOS     string
 	statFile func(string) bool
@@ -163,7 +168,8 @@ func (t *Integration) config() connector.Config {
 	return t.cfg
 }
 
-func (t *Integration) Close() error { return nil }
+// Close 无参数，回收当前宿主借用的远端连接，返回底层关闭错误。
+func (t *Integration) Close() error { return t.commands.Close() }
 
 // cli is one resolved invocation context.
 type cli struct {
@@ -180,7 +186,7 @@ var binRe = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 func (t *Integration) cliFor(cfg connector.Config) (*cli, error) {
 	spec := t.Spec()
 	target := cfg.Get(spec, "target")
-	ex, err := connector.ResolveExecutor(target, t.st, t.local)
+	ex, err := t.commands.ResolveExecutor(target, t.HostBroker, t.local)
 	if err != nil {
 		return nil, err
 	}
@@ -501,6 +507,19 @@ func splitList(s string) []string {
 	return out
 }
 
+// Enabled 报告当前 Tailscale 连接器是否已启用。
+func (t *Integration) Enabled() bool {
+	return t.config().Enabled
+}
+
+// CurrentStatus 返回带 2.5s 单飞缓存的 Tailscale 当前节点状态视图，供宿主装配远程访问与全局搜索使用。
+func (t *Integration) CurrentStatus(ctx context.Context) (*Status, error) {
+	if !t.Enabled() {
+		return nil, nil
+	}
+	return t.collect(ctx)
+}
+
 // collect builds the full UI status with a 2.5s singleflight/TTL cache so multi-tab polling
 // and background health checks do not hammer remote SSH targets.
 func (t *Integration) collect(ctx context.Context) (*Status, error) {
@@ -620,11 +639,7 @@ func (t *Integration) collectUncached(ctx context.Context, cfg connector.Config)
 		out.Peers = append(out.Peers, toPeer(p))
 	}
 	sortPeers(out.Peers)
-	if t.st != nil {
-		if hosts, err := t.st.DeployStore().ListHosts(); err == nil {
-			linkHosts(hosts, out.Self, out.Peers)
-		}
-	}
+	linkHosts(t.linkedHosts(ctx), out.Self, out.Peers)
 	if id, ok := strings.CutPrefix(cfg.Get(t.Spec(), "target"), "host:"); ok && c.remote {
 		out.TargetHostID = id
 	}

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"dashbord/modules/hostkit/model"
+	deploymodel "dashbord/modules/deploy/model"
 )
 
 func TestParseKV(t *testing.T) {
@@ -41,14 +41,14 @@ func TestParseFloatClamps(t *testing.T) {
 
 func TestParseTools(t *testing.T) {
 	got := parseTools("1,0,1,1,0,1,0,1")
-	want := model.InstalledTools{Caddy: true, Node: true, Python: true, Rsync: true, Tailscale: true}
+	want := deploymodel.InstalledTools{Caddy: true, Node: true, Python: true, Rsync: true, Tailscale: true}
 	if got != want {
 		t.Fatalf("parseTools full: got %+v want %+v", got, want)
 	}
-	if short := parseTools("1"); short != (model.InstalledTools{Caddy: true}) {
+	if short := parseTools("1"); short != (deploymodel.InstalledTools{Caddy: true}) {
 		t.Fatalf("parseTools short input: got %+v", short)
 	}
-	if none := parseTools(""); none != (model.InstalledTools{}) {
+	if none := parseTools(""); none != (deploymodel.InstalledTools{}) {
 		t.Fatalf("parseTools empty: got %+v", none)
 	}
 }

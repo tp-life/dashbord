@@ -9,27 +9,27 @@ import (
 	"sort"
 	"strings"
 
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/deploy/model"
 )
 
 type DetectedProject struct {
-	Name                string                  `json:"name"`
-	Slug                string                  `json:"slug"`
-	ServiceType         string                  `json:"service_type"` // binary | frontend | script | docker
-	Framework           string                  `json:"framework"`    // Human readable hint e.g. "Go (cmd/coinoption)"
-	BuildCommand        string                  `json:"build_command"`
-	ArtifactMappings    []model.ArtifactMapping `json:"artifact_mappings"`
-	DefaultExecStart    string                  `json:"default_exec_start"`
-	PostExtractCmd      string                  `json:"post_extract_cmd"`
-	DefaultRemoteDir    string                  `json:"default_remote_dir"`
-	DefaultDockerConfig model.DockerConfig      `json:"default_docker_config"`
-	HasDockerfile       bool                    `json:"has_dockerfile"`
-	HasComposeFile      string                  `json:"has_compose_file"`
-	IsGitRepo           bool                    `json:"is_git_repo"`
-	IsFile              bool                    `json:"is_file"`
-	SuggestCaddy        bool                    `json:"suggest_caddy"`
-	SuggestPort         string                  `json:"suggest_port"`
-	Notes               string                  `json:"notes"`
+	Name                string                        `json:"name"`
+	Slug                string                        `json:"slug"`
+	ServiceType         string                        `json:"service_type"` // binary | frontend | script | docker
+	Framework           string                        `json:"framework"`    // Human readable hint e.g. "Go (cmd/coinoption)"
+	BuildCommand        string                        `json:"build_command"`
+	ArtifactMappings    []deploymodel.ArtifactMapping `json:"artifact_mappings"`
+	DefaultExecStart    string                        `json:"default_exec_start"`
+	PostExtractCmd      string                        `json:"post_extract_cmd"`
+	DefaultRemoteDir    string                        `json:"default_remote_dir"`
+	DefaultDockerConfig deploymodel.DockerConfig      `json:"default_docker_config"`
+	HasDockerfile       bool                          `json:"has_dockerfile"`
+	HasComposeFile      string                        `json:"has_compose_file"`
+	IsGitRepo           bool                          `json:"is_git_repo"`
+	IsFile              bool                          `json:"is_file"`
+	SuggestCaddy        bool                          `json:"suggest_caddy"`
+	SuggestPort         string                        `json:"suggest_port"`
+	Notes               string                        `json:"notes"`
 }
 
 func (s *Server) handleDetectProject(w http.ResponseWriter, r *http.Request) {
@@ -93,14 +93,14 @@ func detectSingleFile(filePath string) DetectedProject {
 		Slug:             slug,
 		IsFile:           true,
 		DefaultRemoteDir: "/opt/dashbord/apps/" + slug,
-		DefaultDockerConfig: model.DockerConfig{
+		DefaultDockerConfig: deploymodel.DockerConfig{
 			DeployMode:    "dockerfile",
 			Dockerfile:    "Dockerfile",
 			ComposeFile:   "docker-compose.yml",
 			RestartPolicy: "unless-stopped",
 			Ports:         []string{},
 			Volumes:       []string{},
-			BuildArgs:     []model.EnvVar{},
+			BuildArgs:     []deploymodel.EnvVar{},
 		},
 	}
 
@@ -109,7 +109,7 @@ func detectSingleFile(filePath string) DetectedProject {
 		res.ServiceType = "script"
 		res.Framework = "单文件 Node.js 脚本"
 		// Portable relative mapping: Source "." resolves to project.LocalDir when LocalDir is a single file.
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: base, Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: base, Executable: false}}
 		res.DefaultExecStart = "node " + base
 		res.SuggestCaddy = true
 		res.SuggestPort = "3000"
@@ -117,7 +117,7 @@ func detectSingleFile(filePath string) DetectedProject {
 	case ".py":
 		res.ServiceType = "script"
 		res.Framework = "单文件 Python 脚本"
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: base, Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: base, Executable: false}}
 		res.DefaultExecStart = "python3 " + base
 		res.SuggestCaddy = true
 		res.SuggestPort = "8000"
@@ -125,13 +125,13 @@ func detectSingleFile(filePath string) DetectedProject {
 	case ".sh":
 		res.ServiceType = "script"
 		res.Framework = "单文件 Shell 脚本"
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: base, Executable: true}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: base, Executable: true}}
 		res.DefaultExecStart = "sh " + base
 		res.Notes = "检测到单个 Shell 脚本，无需 Git 与构建，直接上传运行"
 	default:
 		res.ServiceType = "binary"
 		res.Framework = "单文件 / 预编译二进制"
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: base, Executable: true}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: base, Executable: true}}
 		res.DefaultExecStart = "./" + base
 		res.SuggestCaddy = true
 		res.SuggestPort = "8080"
@@ -173,17 +173,17 @@ func DetectLocalProject(dir string) DetectedProject {
 		ServiceType:      "script",
 		Framework:        "通用目录（免构建直接同步）",
 		BuildCommand:     "",
-		ArtifactMappings: []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}},
+		ArtifactMappings: []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}},
 		DefaultRemoteDir: "/opt/dashbord/apps/" + slug,
 		IsGitRepo:        gitErr == nil,
-		DefaultDockerConfig: model.DockerConfig{
+		DefaultDockerConfig: deploymodel.DockerConfig{
 			DeployMode:    "dockerfile",
 			Dockerfile:    "Dockerfile",
 			ComposeFile:   "docker-compose.yml",
 			RestartPolicy: "unless-stopped",
 			Ports:         []string{},
 			Volumes:       []string{},
-			BuildArgs:     []model.EnvVar{},
+			BuildArgs:     []deploymodel.EnvVar{},
 		},
 	}
 
@@ -254,7 +254,7 @@ func DetectLocalProject(dir string) DetectedProject {
 		res.ServiceType = "binary"
 		res.Framework = framework
 		res.BuildCommand = "CGO_ENABLED=0 GOOS=${TARGET_OS} GOARCH=${TARGET_ARCH} go build -trimpath -ldflags \"-s -w\" -o bin/" + binName + " " + pkgTarget
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: "bin/" + binName, Target: binName, Executable: true}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: "bin/" + binName, Target: binName, Executable: true}}
 		res.DefaultExecStart = execStart
 		res.SuggestCaddy = true
 		res.SuggestPort = "8080"
@@ -294,7 +294,7 @@ func DetectLocalProject(dir string) DetectedProject {
 			res.ServiceType = "frontend"
 			res.Framework = "前端静态站点 (" + pm + ")"
 			res.BuildCommand = runBuild
-			res.ArtifactMappings = []model.ArtifactMapping{{Source: outDir, Target: ".", Executable: false}}
+			res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: outDir, Target: ".", Executable: false}}
 			res.DefaultExecStart = ""
 			res.SuggestCaddy = true
 			res.SuggestPort = "8080"
@@ -308,7 +308,7 @@ func DetectLocalProject(dir string) DetectedProject {
 		if pkg.Scripts["build"] != "" {
 			res.BuildCommand = runBuild
 		}
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
 		if len(pkg.Dependencies) > 0 {
 			if pm == "pnpm" {
 				res.PostExtractCmd = "pnpm install --prod --frozen-lockfile || pnpm install --prod"
@@ -345,7 +345,7 @@ func DetectLocalProject(dir string) DetectedProject {
 			}
 		}
 		res.ServiceType = "script"
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
 		if fileExists(filepath.Join(dir, "uv.lock")) || fileExists(filepath.Join(dir, "pyproject.toml")) {
 			res.Framework = "Python 项目 (uv / pyproject.toml)"
 			res.PostExtractCmd = "uv sync --frozen || uv sync"
@@ -366,7 +366,7 @@ func DetectLocalProject(dir string) DetectedProject {
 		res.ServiceType = "frontend"
 		res.Framework = "已构建的静态站点目录 (index.html)"
 		res.BuildCommand = ""
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
 		res.SuggestCaddy = true
 		res.SuggestPort = "8080"
 		res.Notes = "检测到根目录已有 index.html，无需 Git 与构建，直接上传静态资源"
@@ -378,7 +378,7 @@ func DetectLocalProject(dir string) DetectedProject {
 		res.ServiceType = "script"
 		res.Framework = "已编译 Node.js 目录 (" + entry + ")"
 		res.BuildCommand = ""
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
 		res.DefaultExecStart = "node " + entry
 		res.PostExtractCmd = ""
 		res.SuggestCaddy = true
@@ -392,7 +392,7 @@ func DetectLocalProject(dir string) DetectedProject {
 		res.ServiceType = "docker"
 		res.Framework = "Docker Compose (" + res.HasComposeFile + ")"
 		res.BuildCommand = ""
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
 		res.DefaultDockerConfig.DeployMode = "compose"
 		res.DefaultDockerConfig.ComposeFile = res.HasComposeFile
 		res.SuggestCaddy = true
@@ -404,7 +404,7 @@ func DetectLocalProject(dir string) DetectedProject {
 		res.ServiceType = "docker"
 		res.Framework = "Docker 项目 (Dockerfile)"
 		res.BuildCommand = ""
-		res.ArtifactMappings = []model.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
 		res.DefaultDockerConfig.DeployMode = "dockerfile"
 		res.DefaultDockerConfig.Dockerfile = "Dockerfile"
 		res.DefaultDockerConfig.Ports = []string{"127.0.0.1:8080:8080"}
@@ -419,7 +419,7 @@ func DetectLocalProject(dir string) DetectedProject {
 		res.ServiceType = "binary"
 		res.Framework = "预编译二进制目录 (" + binName + ")"
 		res.BuildCommand = ""
-		res.ArtifactMappings = []model.ArtifactMapping{
+		res.ArtifactMappings = []deploymodel.ArtifactMapping{
 			{Source: ".", Target: ".", Executable: false},
 			{Source: binName, Target: binName, Executable: true},
 		}

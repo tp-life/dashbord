@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+/** 项目命令浏览、启动、输出与草稿编辑。 */
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, Download, Eye, EyeOff, KeyRound, Loader2, MonitorPlay, Pencil, Pin, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
 import { CAP, useCapability } from './runtime'
-import { useLiveEvent } from './runtime'
+import { useProjectScripts } from './useProjectScripts'
 import { copyText, COPY_FAILED } from './runtime'
 import { Dialog } from './runtime'
 import { Card, EmptyState, Notice, Tag } from './runtime'
@@ -24,49 +25,37 @@ const SOURCE_LABEL: Record<string, string> = {
 
 const runState = (s: ScriptRun['status']) => (s === 'error' ? 'failure' : s)
 
-/** Runs the project's Makefile / package.json / justfile / Go targets and custom commands. */
-export function ScriptsTab({
-  project,
-  focusRun,
-  onRunLocal,
-}: {
+type ScriptsProps = {
   project: HubProject
   focusRun?: string | null
-  /** 作为本机服务运行 (supervised, in 本机服务). */
+  /** 传入名称、命令和子目录，由宿主打开本机服务编辑器，无返回值。 */
   onRunLocal?: (script: { name: string; command: string; dir: string }) => void
-}) {
+}
+
+/** 以 props（项目与运行定位参数）渲染命令页，无异常。切换项目销毁旧草稿和运行选择。 */
+export function ScriptsTab(props: ScriptsProps) {
+  return <ProjectCommands key={props.project.id} {...props} />
+}
+
+/** 根据项目、运行标识和本机服务入口渲染命令及运行记录。请求失败在页面提示，保留打开的草稿。 */
+function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
   const { notify } = useShell()
-  // Scripts execute in the checkout on the machine Dashbord runs on (off on a server panel by default).
+  // 命令实际在宿主上执行，入口由宿主能力开关控制。
   const scriptCap = useCapability(CAP.projectScripts)
-  const [scripts, setScripts] = useState<Script[] | null>(null)
-  const [custom, setCustom] = useState<CustomScript[]>([])
-  const [runs, setRuns] = useState<ScriptRun[]>([])
-  const [err, setErr] = useState('')
+  const { data, err, load } = useProjectScripts(project.id, 'editor')
+  const scripts = data?.scripts
+  const runs = data?.runs ?? []
   const [selected, setSelected] = useState<string | null>(focusRun ?? null)
   const [editing, setEditing] = useState(false)
   const [starting, setStarting] = useState('')
 
-  const load = useCallback(async () => {
-    try {
-      const r = await scriptsApi.list(project.id)
-      setScripts(r.scripts)
-      setCustom(r.custom)
-      setRuns(r.runs)
-      setErr('')
-      setSelected((cur) => cur ?? r.runs[0]?.id ?? null)
-    } catch (e: any) {
-      setErr(e.message)
-    }
-  }, [project.id])
-  useEffect(() => {
-    load()
-  }, [load])
+  // 初始展示最近一次运行，后续同步刷新时保持用户手动选择的记录。
   useEffect(() => {
     if (focusRun) setSelected(focusRun)
   }, [focusRun])
-  useLiveEvent((m) => {
-    if (m.task?.kind === 'script' && m.task.module === 'projects') load()
-  })
+  useEffect(() => {
+    if (data) setSelected(cur => cur ?? data.runs[0]?.id ?? null)
+  }, [data])
 
   const lastRun = useMemo(() => {
     const out: Record<string, ScriptRun> = {}
@@ -88,40 +77,42 @@ export function ScriptsTab({
     return g
   }, [scripts])
 
+  /** 接收 s（可运行命令），异步选中新运行，无返回值。失败提示后读回当前命令，不自动重试执行。 */
   const start = async (s: Script) => {
     setStarting(s.id)
     try {
-      const r = await scriptsApi.run(project.id, s.id)
-      setRuns((cur) => [r, ...cur])
+      const r = await scriptsApi.run(project.id, s, data?.custom_version)
       setSelected(r.id)
     } catch (e: any) {
       notify(e.message, true)
     } finally {
       setStarting('')
+      void load()
     }
   }
   const stop = (id: string) => scriptsApi.stop(id).catch((e) => notify(e.message, true))
 
-  if (err) return <Notice tone="error">{err}</Notice>
-  if (!scripts) return <div className="text-[13px] text-muted">识别项目命令…</div>
+  if (err && !editing) return <Notice tone="error">{err} <button type="button" className="ui-btn" onClick={load}>重新读取</button></Notice>
+  if (!data || !scripts) return <div className="text-[13px] text-muted">识别项目命令…</div>
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(280px,380px)_1fr]">
       <Card
         flush
         title="命令"
-        description="从 Makefile、package.json、justfile、go.mod、Cargo.toml 识别"
+        description={project.local_dir ? '从 Makefile、package.json、justfile、go.mod、Cargo.toml 识别' : '可编辑同步的自定义命令。绑定本机目录后才能识别文件和运行。'}
         actions={
           <>
             <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={load} title="重新识别">
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
-            <button type="button" className="ui-btn h-8" onClick={() => setEditing(true)}>
+            <button type="button" className="ui-btn h-8" disabled={!data.custom_version} title={data.custom_version ? undefined : '请升级服务端后编辑'} onClick={() => setEditing(true)}>
               <Pencil className="h-3.5 w-3.5" /> 自定义
             </button>
           </>
         }
       >
+        {data.custom_warning && <Notice tone="error">{data.custom_warning}。已暂停相关命令，请打开「自定义」修改。</Notice>}
         {groups.length === 0 ? (
           <div className="p-5">
             <EmptyState
@@ -129,7 +120,7 @@ export function ScriptsTab({
               title="没有识别到命令"
               description="可以添加自定义命令，例如 ./scripts/build.sh"
               action={
-                <button type="button" className="ui-btn ui-btn-primary" onClick={() => setEditing(true)}>
+                <button type="button" className="ui-btn ui-btn-primary" disabled={!data.custom_version} title={data.custom_version ? undefined : '请升级服务端后编辑'} onClick={() => setEditing(true)}>
                   <Plus className="h-3.5 w-3.5" /> 添加命令
                 </button>
               }
@@ -157,7 +148,7 @@ export function ScriptsTab({
                         {s.command}
                       </span>
                     </button>
-                    {onRunLocal && (
+                    {project.local_dir && onRunLocal && (
                       <button
                         type="button"
                         className={`ui-btn ui-btn-ghost h-7 px-2 text-[12px] ${s.long ? '' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100'}`}
@@ -175,8 +166,8 @@ export function ScriptsTab({
                       <button
                         type="button"
                         className="ui-btn h-7 px-2 text-[12px]"
-                        disabled={starting === s.id || !scriptCap.available}
-                        title={scriptCap.available ? undefined : `在此主机不可用：${scriptCap.reason || ''}`}
+                        disabled={!project.local_dir || starting === s.id || !scriptCap.available}
+                        title={!project.local_dir ? '请先绑定本机目录' : scriptCap.available ? undefined : `在此主机不可用：${scriptCap.reason || ''}`}
                         onClick={() => start(s)}
                       >
                         {starting === s.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} 运行
@@ -219,7 +210,8 @@ export function ScriptsTab({
       {editing && (
         <CustomDialog
           projectId={project.id}
-          initial={custom}
+          initial={data.custom}
+          version={data.custom_version ?? ''}
           onClose={() => setEditing(false)}
           onSaved={() => {
             setEditing(false)
@@ -287,7 +279,7 @@ function RunOutput({ projectId, runId, onStop, onFinished }: { projectId: string
         {run.status === 'error' && (
           <AIDiagnoseTrigger
             projectId={projectId}
-            payload={{ source: 'script', run_id: run.id, title: run.name, command: run.command, log_tail: text }}
+            payload={{ source: 'script', run_id: run.id }}
             onStart={(u, b) => void diag.start(u, b)}
             busy={diag.busy}
           />
@@ -344,22 +336,32 @@ function RunOutput({ projectId, runId, onStop, onFinished }: { projectId: string
   )
 }
 
-function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: string; initial: CustomScript[]; onClose: () => void; onSaved: () => void }) {
+/**
+ * 接收项目标识、命令列表、版本和关闭、保存回调，返回编辑弹窗。失败原样保留草稿。
+ * 打开时冻结版本，事件刷新只能提示有更新，不能将未核对的旧输入绑定到更新后的版本。
+ */
+function CustomDialog({ projectId, initial, version, onClose, onSaved }: { projectId: string; initial: CustomScript[]; version: string; onClose: () => void; onSaved: () => void }) {
+  const [baseline] = useState(version)
+  const stale = baseline !== version
   const [list, setList] = useState<CustomScript[]>(initial.length ? initial.map((s) => ({ ...s, env: s.env ? s.env.map((e) => ({ ...e })) : [] })) : [{ name: '', command: '', dir: '', pinned: false, env: [] }])
   const [openEnv, setOpenEnv] = useState<Record<number, boolean>>({})
   const [showVals, setShowVals] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const set = (i: number, patch: Partial<CustomScript>) => setList(list.map((s, j) => (j === i ? { ...s, ...patch } : s)))
+  /** 无参提交返回 Promise<void>。保留已有标识，新增项由服务端分配，版本冲突时提示重新核对。 */
   const save = async () => {
+    if (busy || stale) return
     setBusy(true)
     setErr('')
     try {
       await scriptsApi.saveCustom(
         projectId,
+        baseline,
         list
-          .filter((s) => s.name.trim() || s.command.trim())
+          .filter((s) => s.id || s.name.trim() || s.command.trim())
           .map((s) => ({
+            id: s.id,
             name: s.name.trim(),
             command: s.command.trim(),
             dir: (s.dir || '').trim() || undefined,
@@ -377,7 +379,7 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
   return (
     <Dialog
       title="自定义命令"
-      description="在项目目录（或指定子目录）用 bash -lc 执行。命令环境变量加密存储，多端同步受「同步凭据」开关保护。"
+      description="在项目目录或子目录执行。请把凭据填入加密环境变量，在命令中用 $API_TOKEN 等变量引用。只有变量值受「同步凭据」开关保护。"
       onClose={onClose}
       wide="xl"
       footer={
@@ -388,18 +390,19 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
           <button type="button" className="ui-btn" onClick={onClose}>
             取消
           </button>
-          <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={save}>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={busy || stale} onClick={save}>
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}保存
           </button>
         </>
       }
     >
       <div className="space-y-3">
+        {stale && <Notice tone="error">命令或本机目录已更新。当前草稿已保留，请复制需要的修改，关闭后重新打开核对。</Notice>}
         {list.map((s, i) => {
           const envs = s.env || []
           const envOpen = !!openEnv[i] || envs.length > 0
           return (
-            <div key={i} className="space-y-2 rounded-lg border border-hairline-soft bg-surface/50 p-3">
+            <div key={s.id ?? i} className="space-y-2 rounded-lg border border-hairline-soft bg-surface/50 p-3">
               <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                 <input className="ui-input min-w-[120px] flex-1 sm:w-36 sm:flex-none" placeholder="名称，如 deploy" value={s.name} onChange={(e) => set(i, { name: e.target.value })} />
                 <input className="ui-input min-w-[160px] flex-1 font-mono text-[12.5px]" placeholder="命令，如 ./scripts/deploy.sh" value={s.command} onChange={(e) => set(i, { command: e.target.value })} />
@@ -424,7 +427,12 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
                   <KeyRound className="h-3.5 w-3.5" />
                   {envs.length > 0 && <span className="font-mono text-[11px]">{envs.length}</span>}
                 </button>
-                <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={() => setList(list.filter((_, j) => j !== i))} title="删除">
+                <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={() => {
+                  // 行删除后下标会复用，所有变量恢复遮罩，避免将下一条命令的值意外显示出来。
+                  setShowVals({})
+                  setOpenEnv({})
+                  setList(list.filter((_, j) => j !== i))
+                }} title="删除">
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -468,7 +476,10 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
                         <button
                           type="button"
                           className="ui-btn ui-btn-ghost h-7 px-1.5"
-                          onClick={() => set(i, { env: envs.filter((_, j) => j !== ei) })}
+                          onClick={() => {
+                            setShowVals({})
+                            set(i, { env: envs.filter((_, j) => j !== ei) })
+                          }}
                           title="删除变量"
                         >
                           <Trash2 className="h-3.5 w-3.5" />

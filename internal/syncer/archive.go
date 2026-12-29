@@ -1,4 +1,4 @@
-// 宿主给支持独立归档的适配器传递请求级用途。沿用内核的加密、配额、历史清单和恢复互斥。
+// 宿主给支持独立归档的适配器传递请求级用途。沿用内核的加密、配额和历史清单，带持久回执的恢复由宿主协调。
 package syncer
 
 import (
@@ -22,15 +22,21 @@ type archivePreparer interface {
 func (e *Engine) Register(ad wb.Adapter) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.registered[ad.Module()] = ad
 	if p, ok := ad.(archivePreparer); ok {
 		e.archives[ad.Module()] = p
+		// 仅装配支持版本化数据集的适配器。端口捕获模块标识，注册期间不会访问网络。
+		if c, ok := ad.(datasetPeerConsumer); ok {
+			ch := peerChannel{e, ad.Module()}
+			c.BindDatasetPeersV2(ch.publish, ch.inspect, ch.idle)
+		}
 	} else {
 		delete(e.archives, ad.Module())
 	}
 	e.Engine.Register(ad)
 }
 
-// archiveContext 将 ctx（context.Context）绑定到 purpose（string，整机备份或恢复前保护）。
+// archiveContext 将 ctx（context.Context）绑定到 purpose（string，整机备份用途）。
 // 返回仅供这次归档使用的上下文。预检失败直接中止，避免内核按旧策略跳过导出失败的模块。
 func (e *Engine) archiveContext(ctx context.Context, purpose string) (context.Context, error) {
 	cfg, err := e.st.GetSyncSettings()
@@ -82,7 +88,13 @@ func (e *Engine) CreateDeviceBackup(ctx context.Context, force bool) (map[string
 // RestoreDeviceBackup 从 key（string，远端路径）恢复 modules（[]string，用户选中模块）。
 // ctx（context.Context）控制取消，返回逐模块统计或预检、恢复错误。
 func (e *Engine) RestoreDeviceBackup(ctx context.Context, key string, modules []string) (map[string]wb.RestoreResult, error) {
-	ctx, err := e.archiveContext(ctx, "pre_restore_guard")
+	// 混合选择共享一份已解封的来源及一个本机保护副本。不能拆成多次下载，避免同名对象被替换。
+	for _, id := range modules {
+		if e.participant(id) != nil {
+			return e.restoreRemote(ctx, restoreInput{Key: key, Modules: modules})
+		}
+	}
+	ctx, err := e.restoreContext(ctx, key, modules)
 	if err != nil {
 		return nil, err
 	}
@@ -92,26 +104,25 @@ func (e *Engine) RestoreDeviceBackup(ctx context.Context, key string, modules []
 // archiveRoute 给 next（http.Handler，内核路由）提供归档上下文，返回中间件。预检失败返回错误并停止写入。
 func (e *Engine) archiveRoute(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := e.BackendOverride.(*datasetBackend); ok && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync/test") {
-			e.testUnsaved(w, r)
-			return
-		}
-		purpose := ""
+		// 宿主可在同步路由前加前缀。统一处理尾部斜线，避免路由器规范化后绕过恢复保护。
 		if r.Method == http.MethodPost {
+			path := strings.TrimRight(r.URL.Path, "/")
+			_, versioned := e.BackendOverride.(*datasetBackend)
 			switch {
-			case strings.HasSuffix(r.URL.Path, "/sync/backups"):
-				purpose = "full_backup"
-			case strings.HasSuffix(r.URL.Path, "/sync/backups/restore"), strings.HasSuffix(r.URL.Path, "/sync/snapshots/restore"):
-				purpose = "pre_restore_guard"
-			}
-		}
-		if purpose != "" {
-			ctx, err := e.archiveContext(r.Context(), purpose)
-			if err != nil {
-				httpx.WriteErr(w, http.StatusBadRequest, err)
+			case versioned && strings.HasSuffix(path, "/sync/test"):
+				e.testUnsaved(w, r)
 				return
+			case strings.HasSuffix(path, "/sync/backups/restore"), strings.HasSuffix(path, "/sync/snapshots/restore"):
+				e.handleGuardedRestore(w, r, strings.HasSuffix(path, "/sync/backups/restore"))
+				return
+			case strings.HasSuffix(path, "/sync/backups"):
+				ctx, err := e.archiveContext(r.Context(), "full_backup")
+				if err != nil {
+					httpx.WriteErr(w, http.StatusBadRequest, err)
+					return
+				}
+				r = r.WithContext(ctx)
 			}
-			r = r.WithContext(context.WithValue(ctx, restoreIntent{}, purpose == "pre_restore_guard"))
 		}
 		next.ServeHTTP(w, r)
 	})

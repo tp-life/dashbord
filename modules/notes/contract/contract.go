@@ -1,7 +1,5 @@
-// Package contract is the notes module's public protocol: capability IDs with their request and
-// response types, the events it emits and the frontend slots it owns. It is a leaf package (standard
-// library and workbench/broker only) so any module can import it without importing notes itself
-// (docs/plans/service-registry-architecture.md §0). `.v1` types only ever gain optional fields.
+// 包 contract 仅供笔记模块声明版本化消息和能力。外部消费者按协议独立声明本地消息。
+// v1 兼容扩展仅增加可选字段，旧请求继续使用原语义。
 package contract
 
 import (
@@ -180,14 +178,18 @@ type DailyAppendRes struct {
 
 // SearchReq is SearchV1's request (all filters optional).
 type SearchReq struct {
-	Query    string `json:"query,omitempty"`
-	ParentID string `json:"parent_id,omitempty"`
-	Tag      string `json:"tag,omitempty"`
+	// LinkableOnly 仅按标题查找可关联的目录项，要求完整祖先链且无锁定或回收节点。
+	LinkableOnly bool   `json:"linkable_only,omitempty"`
+	Query        string `json:"query,omitempty"`
+	ParentID     string `json:"parent_id,omitempty"`
+	Tag          string `json:"tag,omitempty"`
 }
 
 // SearchRes is SearchV1's response (at most 50 notes).
 type SearchRes struct {
-	Notes []SearchItem `json:"notes"`
+	// LinkableOnly 确认已执行过滤，旧提供者不回显时，消费者不能把普通搜索结果当成已授权目标。
+	LinkableOnly bool         `json:"linkable_only,omitempty"`
+	Notes        []SearchItem `json:"notes"`
 }
 
 // SearchItem is one SearchV1 hit. Tags are left out for locked notes.

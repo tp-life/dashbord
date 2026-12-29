@@ -28,13 +28,15 @@ import (
 
 	"github.com/google/uuid"
 
+	"dashbord/modules/deploy/caddy"
+	"dashbord/modules/deploy/domain/delivery"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/deploy/records"
 	deploystore "dashbord/modules/deploy/store"
-	"dashbord/modules/hostkit/caddy"
+	"dashbord/modules/deploy/svcmgr"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	"dashbord/modules/hostkit/svcmgr"
 )
 
 // Engine 编排部署与本地产物管理，使用项目级使用计数保护跨实例传输。
@@ -50,19 +52,13 @@ type Engine struct {
 	// LocalGuard, when set, must return nil before any __local__ deployment runs (server profile:
 	// local deployments execute commands/processes on the server and need the local.services capability).
 	LocalGuard func() error
-	// ProcessCtrl manages process_mode="process" instances on __local__ via localsvc; falls back to
-	// monitor.GetLocalProcessController() when nil.
+	// ProcessCtrl 仅由当前宿主提供，未注册时禁止控制或移除受托进程。
 	ProcessCtrl monitor.LocalProcessController
+	// ApplyCaddy 为可选的代理适配器，默认使用宿主提供的 Caddy 工具。错误必须进入恢复流程。
+	ApplyCaddy func(sshkit.Target, *deploymodel.Deployment, func(string)) error
 
 	busyMu sync.Mutex
 	busy   map[string]bool // deployment IDs with a deploy/rollback in progress
-}
-
-func (e *Engine) processCtrl() monitor.LocalProcessController {
-	if e.ProcessCtrl != nil {
-		return e.ProcessCtrl
-	}
-	return monitor.GetLocalProcessController()
 }
 
 func runDirScript(client sshkit.Target, depDir, script string) (string, error) {
@@ -194,14 +190,14 @@ type BuildOptions struct {
 // BuildAndArchive executes the project's local build command (unless skipped or empty), collects files according to
 // ArtifactMappings (supporting cross-folder paths & ignore rules), builds a versioned .tar.gz with
 // .manifest.json inside ~/.dashbord/artifacts/<project_id>/, and registers it in SQLite.
-func (e *Engine) BuildAndArchive(ctx context.Context, project *model.Project, targetArch, notes string, onLog func(stage, msg string)) (*model.Artifact, error) {
+func (e *Engine) BuildAndArchive(ctx context.Context, project *records.Project, targetArch, notes string, onLog func(stage, msg string)) (*deploymodel.Artifact, error) {
 	return e.BuildAndArchiveWithOptions(ctx, project, BuildOptions{
 		TargetArch: targetArch,
 		Notes:      notes,
 	}, onLog)
 }
 
-func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.Project, opts BuildOptions, onLog func(stage, msg string)) (*model.Artifact, error) {
+func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *records.Project, opts BuildOptions, onLog func(stage, msg string)) (*deploymodel.Artifact, error) {
 	logf := func(stage, format string, args ...any) {
 		if onLog != nil {
 			onLog(stage, fmt.Sprintf(format, args...))
@@ -334,7 +330,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.
 	artID := uuid.NewString()
 	archivePath := filepath.Join(projArtDir, fmt.Sprintf("%s-%s.tar.gz", version, artID[:8]))
 
-	var mappings []model.ArtifactMapping
+	var mappings []deploymodel.ArtifactMapping
 	packWorkDir := workDir
 	if overridePath != "" {
 		st, err := os.Stat(overridePath)
@@ -347,16 +343,16 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.
 			target = filepath.Base(overridePath)
 			execFlag = project.ServiceType == "binary" || st.Mode().Perm()&0o111 != 0
 		}
-		mappings = []model.ArtifactMapping{{Source: overridePath, Target: target, Executable: execFlag}}
+		mappings = []deploymodel.ArtifactMapping{{Source: overridePath, Target: target, Executable: execFlag}}
 		packWorkDir = ""
 	} else if workDirIsFile {
 		base := filepath.Base(workDir)
 		defaultExec := project.ServiceType == "binary" || (workDirInfo != nil && workDirInfo.Mode().Perm()&0o111 != 0)
 		if len(project.ArtifactMappings) == 0 {
-			mappings = []model.ArtifactMapping{{Source: workDir, Target: base, Executable: defaultExec}}
+			mappings = []deploymodel.ArtifactMapping{{Source: workDir, Target: base, Executable: defaultExec}}
 			packWorkDir = ""
 		} else {
-			mappings = make([]model.ArtifactMapping, 0, len(project.ArtifactMappings))
+			mappings = make([]deploymodel.ArtifactMapping, 0, len(project.ArtifactMappings))
 			for _, m := range project.ArtifactMappings {
 				src := strings.TrimSpace(m.Source)
 				tgt := strings.TrimSpace(m.Target)
@@ -376,7 +372,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.
 	} else {
 		mappings = project.ArtifactMappings
 		if len(mappings) == 0 && workDir != "" {
-			mappings = []model.ArtifactMapping{{Source: ".", Target: "."}}
+			mappings = []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}
 		}
 	}
 	if len(mappings) == 0 {
@@ -420,7 +416,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.
 		notes = "直接导入本机路径: " + overridePath
 	}
 
-	artifact, err := e.archive(project, model.Artifact{
+	artifact, err := e.archive(project, deploymodel.Artifact{
 		ID:         artID,
 		ProjectID:  project.ID,
 		Version:    version,
@@ -446,7 +442,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *model.
 }
 
 // SaveUploadedArtifact normalizes a user-uploaded file (.tar.gz / .zip / single binary) into the local artifact repo.
-func (e *Engine) SaveUploadedArtifact(project *model.Project, filename string, r io.Reader, arch, notes string) (*model.Artifact, error) {
+func (e *Engine) SaveUploadedArtifact(project *records.Project, filename string, r io.Reader, arch, notes string) (*deploymodel.Artifact, error) {
 	tmpDir, err := os.MkdirTemp("", "dashbord-upload-*")
 	if err != nil {
 		return nil, err
@@ -498,7 +494,7 @@ func (e *Engine) SaveUploadedArtifact(project *model.Project, filename string, r
 	artID := uuid.NewString()
 	archivePath := filepath.Join(projArtDir, fmt.Sprintf("%s-%s.tar.gz", version, artID[:8]))
 
-	manifest, _, err := PackMappingsToTarGz(extractDir, []model.ArtifactMapping{{Source: ".", Target: "."}}, nil, archivePath)
+	manifest, _, err := PackMappingsToTarGz(extractDir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, nil, archivePath)
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +510,7 @@ func (e *Engine) SaveUploadedArtifact(project *model.Project, filename string, r
 		notes = "手动上传: " + filename
 	}
 
-	return e.archive(project, model.Artifact{
+	return e.archive(project, deploymodel.Artifact{
 		ID:         artID,
 		ProjectID:  project.ID,
 		Version:    version,
@@ -528,9 +524,27 @@ func (e *Engine) SaveUploadedArtifact(project *model.Project, filename string, r
 	})
 }
 
-// Deploy executes the full atomic deployment pipeline (build or select artifact -> incremental delta transfer ->
-// release activation -> config isolation -> process/systemd/docker/legacy/Caddy -> health check -> prune old releases).
-func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOptions, onLog func(stage, msg string)) (*model.Release, error) {
+// checkActivation 接收 ctx（请求上下文）和 dep（部署记录），在构建、切换或写配置前检查本机权限及服务关联。
+// 非本机目标不需要本机执行权。缺失、禁用或关联失效返回错误，保留正在运行的版本。
+func (e *Engine) checkActivation(ctx context.Context, dep *deploymodel.Deployment) error {
+	if model.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
+		if err := e.LocalGuard(); err != nil {
+			return err
+		}
+	}
+	if dep.ProcessMode != "process" {
+		return nil
+	}
+	if e.ProcessCtrl == nil {
+		return errors.New("本机服务管理组件未启用")
+	}
+	return e.ProcessCtrl.CheckProcess(ctx, dep)
+}
+
+// Deploy 用 ctx（context.Context）、deploymentID（实例标识）、opts（DeployOptions）执行一次交付。
+// onLog（可选阶段日志回调）仅在终态持久化后收到 done。返回发布流水及准备、执行、恢复或记录错误。
+// 同一执行器按实例串行，选包后先固化实际身份。数据库事务不跨越远端调用。
+func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOptions, onLog func(stage, msg string)) (*deploymodel.Release, error) {
 	unlock, err := e.lockDeployment(deploymentID)
 	if err != nil {
 		return nil, err
@@ -540,10 +554,8 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	if err != nil {
 		return nil, err
 	}
-	if model.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
-		if err := e.LocalGuard(); err != nil {
-			return nil, err
-		}
+	if err := e.checkActivation(ctx, dep); err != nil {
+		return nil, err
 	}
 	proj, err := e.Store.GetProject(dep.ProjectID)
 	if err != nil {
@@ -561,9 +573,13 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	if action == "" {
 		action = "deploy"
 	}
+	if action != "deploy" && action != "config_sync" {
+		return nil, errors.New("未知的部署操作")
+	}
 
 	var logBuf strings.Builder
 	var logMu sync.Mutex
+	// emit 接受阶段、格式字符串和可变参数，无返回值。构建的标准输出与错误流可能并发，写日志时串行。
 	emit := func(stage, format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		line := fmt.Sprintf("[%s] [%s] %s", time.Now().Format("15:04:05"), stage, msg)
@@ -576,22 +592,24 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		}
 	}
 
-	relVersion := time.Now().Format("20060102-150405")
-	rel, err := e.Store.CreateRelease(model.Release{
-		DeploymentID: dep.ID,
-		ArtifactID:   opts.ArtifactID,
-		Version:      relVersion,
-		Action:       action,
-		Status:       "running",
-	})
+	// 构建完成之前没有可引用的产物或目录，不能把请求中的候选 ID 和当前时间写成实际目标。
+	rel, err := e.Store.CreateRelease(deploymodel.Release{DeploymentID: dep.ID, Action: action, Status: "running"})
 	if err != nil {
 		return nil, err
 	}
-
-	finishFail := func(err error) (*model.Release, error) {
-		emit("error", "部署失败: %v", err)
-		_ = e.Store.FinishRelease(rel.ID, "failed", logBuf.String())
-		return rel, err
+	stage := "artifact"
+	uncertain := false
+	restored := ""
+	// finishFail 接受原始错误，返回发布流水和合并错误。已恢复时仍保留原发布的失败结论。
+	finishFail := func(cause error) (*deploymodel.Release, error) {
+		emit(stage, "部署失败: %v", cause)
+		status, runtime := delivery.Failure(dep.CurrentRelease, restored, uncertain)
+		if status == "unverified" {
+			emit("verify", "%s", runtime.Message)
+			cause = fmt.Errorf("部署结果待核实: %w", cause)
+		}
+		rel.Status, rel.LogOutput = status, logBuf.String()
+		return e.finishAttempt(*rel, dep, runtime, cause)
 	}
 
 	var client sshkit.Target
@@ -601,6 +619,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		}
 	}()
 
+	// connectTarget 无参数，返回目标连接和连接错误。探测与正式传输共用相同的主机绑定。
 	connectTarget := func() (sshkit.Target, error) {
 		if model.IsLocalHostID(dep.HostID) {
 			emit("local", "准备部署到本机目标 (%s -> %s, 托管模式: %s)...", host.OSInfo, depDir, dep.ProcessMode)
@@ -613,11 +632,11 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		} else {
 			emit("ssh", "正在连接目标机器 %s (%s@%s:%d)...", host.Name, host.Username, host.Host, host.Port)
 		}
-		return sshkit.ConnectTarget(ctx, host, 15*time.Second)
+		return sshkit.ConnectTarget(ctx, host.Connection(), 15*time.Second)
 	}
 
-	// Step 1: Resolve artifact (unless config_sync only, legacy, or docker pure-image mode)
-	var artifact *model.Artifact
+	// 纯配置、存量服务和直接使用镜像时不选用本机产物。
+	var artifact *deploymodel.Artifact
 	effectiveRules := deploystore.EffectiveSharedPaths(proj, dep)
 	isDockerImageOnly := dep.ProcessMode == "docker" && (dep.DockerConfig.DeployMode == "image" || (dep.DockerConfig.DeployMode == "" && strings.TrimSpace(dep.DockerConfig.Image) != "" && strings.TrimSpace(proj.LocalDir) == ""))
 	if action != "config_sync" && dep.ProcessMode != "legacy" && !isDockerImageOnly {
@@ -626,11 +645,12 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			if err != nil {
 				return finishFail(fmt.Errorf("找不到指定的本地产物包: %w", err))
 			}
-			relVersion = uniqueReleaseName(artifact.Version)
+
 			emit("artifact", "选用本地产物库版本: %s (%s)", artifact.Version, formatBytes(artifact.SizeBytes))
 		} else {
 			var extraIgnores []string
 			if len(effectiveRules) > 0 {
+				stage = "probe"
 				probeClient, pErr := connectTarget()
 				if pErr != nil {
 					return finishFail(pErr)
@@ -639,13 +659,14 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 				extraIgnores = ComputePrePackExtraIgnores(effectiveRules, targetState, opts)
 				hasBuildCmd := !opts.SkipBuild && strings.TrimSpace(opts.OverridePath) == "" && strings.TrimSpace(proj.BuildCommand) != ""
 				if hasBuildCmd && !probeClient.IsLocal() {
-					// Close before a potentially multi-minute local build so strict NATs never drop an idle SSH socket.
+					// 长时间构建可能让空闲连接失效，正式传输前重新连接。
 					_ = probeClient.Close()
 				} else {
 					client = probeClient
 				}
 			}
 
+			stage = "build"
 			artifact, err = e.BuildAndArchiveWithOptions(ctx, proj, BuildOptions{
 				TargetArch:   host.TargetPlatform(),
 				Notes:        opts.Notes,
@@ -658,18 +679,33 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			if err != nil {
 				return finishFail(err)
 			}
-			relVersion = uniqueReleaseName(artifact.Version)
-			rel.ArtifactID = artifact.ID
 		}
 	} else if isDockerImageOnly {
 		if img := strings.TrimSpace(dep.DockerConfig.Image); img != "" {
 			emit("docker", "Docker 镜像部署模式，跳过本地构建与文件上传，目标镜像: %s", img)
 		}
-	} else if dep.CurrentRelease != "" {
-		relVersion = dep.CurrentRelease
 	}
+	// 纯配置和存量服务没有新目录，沿用上次确认版本，首次未发布时保持空值。
+	relVersion := dep.CurrentRelease
+	resolved := *rel
+	if artifact != nil {
+		stage = "artifact"
+		if err := verifyPackage(artifact, proj.ID, host.TargetPlatform()); err != nil {
+			return finishFail(err)
+		}
+		relVersion = uniqueReleaseName(artifact.Version)
+		resolved.ArtifactID = artifact.ID
+	}
+	resolved.Version = relVersion
+	stage = "record"
+	resolved.LogOutput = logBuf.String() + "[verify] 已登记目标，执行中断时请核对实际状态\n"
+	if err := e.Store.BindRelease(resolved); err != nil {
+		return finishFail(err)
+	}
+	*rel = resolved
+	stage = "connect"
 
-	// Step 2: Connect target if not already connected during pre-build probe
+	// 构建前已探测并保留的连接可以复用。
 	if client == nil {
 		client, err = connectTarget()
 		if err != nil {
@@ -677,20 +713,31 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		}
 	}
 
-	// Step 3: File transfer + release extraction (SSH stream upload + incremental reuse when enabled)
+	// 纯配置可能在另一台设备发布后执行。应用共享文件前先核对上次记录的实际目录，避免改到其他版本。
+	if action == "config_sync" && dep.ProcessMode != "legacy" && !isDockerImageOnly && relVersion != "" {
+		stage = "verify"
+		if err := verifyCurrent(client, depDir, relVersion); err != nil {
+			uncertain = true
+			return finishFail(err)
+		}
+	}
+	stage = "transfer"
+	// 包体已核验并登记，此后即使传输中断仍可从流水定位目标目录。
 	if artifact != nil {
 		if err := e.transferAndExtract(ctx, client, dep, proj, artifact, relVersion, opts.Incremental, emit); err != nil {
 			return finishFail(err)
 		}
 	} else {
-		// Ensure shared dir exists for config sync / docker image mode
+		// 无本机包时也需要共享配置目录。
 		_, err := runDirScript(client, depDir, fmt.Sprintf("mkdir -p %s/shared %s/releases", sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir)))
 		if err != nil {
 			return finishFail(err)
 		}
 	}
 
-	// Step 4: Sync merged service-default + per-instance shared/.env, seed_once/protected_config paths, and inline config files
+	stage = "config"
+	uncertain = true
+	// 从写共享配置开始，即便 current 暂未切换，也不能推断运行中的旧版本没有受影响。
 	if err := e.syncSharedConfigs(client, proj, dep, relVersion, artifact != nil, SharedSyncOptions{
 		OverrideConfigs: opts.OverrideConfigs,
 		ReinitPaths:     opts.ReinitPaths,
@@ -698,7 +745,8 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		return finishFail(err)
 	}
 
-	// Step 5: Optional post-extract hook (e.g. uv sync / npm ci)
+	stage = "hook"
+	// 钩子可能有外部副作用，失败后保留证据，不自动重跑。
 	if artifact != nil && strings.TrimSpace(proj.PostExtractCmd) != "" {
 		releaseDir := path.Join(depDir, "releases", relVersion)
 		emit("hook", "执行部署后钩子命令...")
@@ -708,8 +756,9 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		}
 	}
 
-	// Step 6: Atomic current symlink switch + ownership
-	prevRelease := "" // release `current` pointed to before this deploy (target for auto-rollback)
+	stage = "switch"
+	// 记录切换前真正指向的目录，恢复时再与本机上次确认的版本交叉核对。
+	prevRelease := ""
 	if artifact != nil {
 		releaseDir := path.Join(depDir, "releases", relVersion)
 		currentLink := path.Join(depDir, "current")
@@ -746,23 +795,47 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		prevRelease = parsePrevRelease(out, path.Join(depDir, "releases"), relVersion)
 	}
 
-	// Step 7: Process activation (process / systemd / docker / legacy / static)
-	if err := e.activateProcess(ctx, client, proj, dep, relVersion, action == "config_sync", emit); err != nil {
-		return finishFail(err)
+	// recoverSwitch 接受切换后的错误。仅当本次链接仍在、旧版本可信时尝试一次恢复。
+	// 返回原发布的失败流水和错误，恢复失败时保留两个版本及分阶段证据。
+	recoverSwitch := func(cause error) (*deploymodel.Release, error) {
+		emit(stage, "新版本未通过: %v", cause)
+		if prevRelease != "" && prevRelease != dep.CurrentRelease {
+			emit("rollback", "切换前目录与上次确认版本不同，暂停自动回滚")
+		} else if prevRelease != "" {
+			rbErr := verifyCurrent(client, depDir, relVersion)
+			if rbErr == nil {
+				rbErr = e.autoRollback(ctx, client, proj, dep, relVersion, prevRelease, emit)
+			}
+			if rbErr != nil {
+				emit("rollback", "恢复版本 %s 失败: %v", prevRelease, rbErr)
+				cause = errors.Join(cause, fmt.Errorf("自动回滚失败: %w", rbErr))
+			} else {
+				// 旧代码重新运行不代表共享配置或外部代理已恢复。缺少配置快照时不得声称完整恢复。
+				if len(effectiveRules) == 0 && len(dep.ConfigFiles) == 0 && len(dep.EnvVars) == 0 && len(proj.DefaultEnvVars) == 0 && !dep.CaddyEnabled && strings.TrimSpace(proj.PostExtractCmd) == "" {
+					restored = prevRelease
+				}
+				cause = fmt.Errorf("代码已切回 %s: %w", prevRelease, cause)
+			}
+		}
+		return finishFail(cause)
 	}
-
-	// Step 8: Caddy config apply if enabled
+	stage = "activate"
+	// 切换后进程和代理都可能在写入部分状态后失败，统一进入受限恢复。
+	if err := e.activateProcess(ctx, client, proj, dep, relVersion, action == "config_sync", emit); err != nil {
+		return recoverSwitch(err)
+	}
+	stage = "caddy"
 	if dep.CaddyEnabled {
-		if err := caddy.Apply(client, dep, func(msg string) { emit("caddy", "%s", msg) }); err != nil {
-			return finishFail(err)
+		if err := e.applyProxy(client, dep, emit); err != nil {
+			return recoverSwitch(err)
 		}
 	}
-
-	// Step 9: Post-deploy Health Check
+	stage = "health"
+	// 只对已完成激活的目标探活，失败时保留诊断并尝试有限恢复。
 	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
-		// Fetch tail of logs to help diagnose startup crash immediately
+		// 只读最近的服务日志，防止大日志阻塞回退。
 		if dep.ProcessMode == "process" {
-			if ctrl := e.processCtrl(); ctrl != nil {
+			if ctrl := e.ProcessCtrl; ctrl != nil {
 				if rc, lErr := ctrl.ProcessLogs(ctx, dep, false, 25); lErr == nil && rc != nil {
 					raw, _ := io.ReadAll(io.LimitReader(rc, 16*1024))
 					_ = rc.Close()
@@ -772,7 +845,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 				}
 			}
 		} else if dep.ProcessMode == "systemd" {
-			if jOut, _ := client.RunSudo(svcmgr.LogsCmd(host, dep.ServiceName, 25, false)); strings.TrimSpace(jOut) != "" {
+			if jOut, _ := client.RunSudo(svcmgr.LogsCmd(client.Host(), dep.ServiceName, 25, false)); strings.TrimSpace(jOut) != "" {
 				emit("health", "--- 最近服务启动日志 ---\n%s", strings.TrimSpace(jOut))
 			}
 		} else if dep.ProcessMode == "docker" {
@@ -787,19 +860,26 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 				emit("health", "--- 最近容器启动日志 ---\n%s", strings.TrimSpace(dOut))
 			}
 		}
-		if prevRelease != "" {
-			if rbErr := e.autoRollback(ctx, client, proj, dep, prevRelease, emit); rbErr != nil {
-				emit("rollback", "自动回滚到 %s 失败: %v", prevRelease, rbErr)
-			} else {
-				_ = e.Store.UpdateDeploymentRuntime(dep.ID, prevRelease, "running", fmt.Sprintf("新版本 %s 健康检查未通过，已自动回滚至 %s", relVersion, prevRelease), false)
-				return finishFail(fmt.Errorf("健康检查未通过，已自动回滚至 %s: %w", prevRelease, err))
-			}
+		return recoverSwitch(err)
+	}
+	if artifact != nil {
+		stage = "verify"
+		if err := verifyCurrent(client, depDir, relVersion); err != nil {
+			return finishFail(err)
 		}
-		_ = e.Store.UpdateDeploymentRuntime(dep.ID, relVersion, "failed", "健康检查未通过: "+err.Error(), true)
-		return finishFail(err)
+	}
+	// 在历史清理和成功通知之前提交，记录失败时保留旧目录供人工恢复。
+	rel.Status, rel.LogOutput = "success", logBuf.String()
+	msg := "部署完成"
+	if relVersion != "" {
+		msg += "，当前版本 " + relVersion
+	}
+	saved, err := e.finishAttempt(*rel, dep, &delivery.Runtime{Version: relVersion, Status: "running", Message: msg, Deployed: true}, nil)
+	if err != nil {
+		return saved, err
 	}
 
-	// Step 10: Prune old releases beyond KeepReleases (never removing the active release)
+	// 仅在确认提交成功后按保留数清理，排除本次生效目录。
 	if artifact != nil && proj.KeepReleases > 0 {
 		pruneScript := fmt.Sprintf(`cd %s/releases 2>/dev/null || exit 0
 ls -1dt */ 2>/dev/null | tail -n +%d | while IFS= read -r old_dir; do
@@ -812,19 +892,12 @@ done
 		_, _ = runDirScript(client, depDir, pruneScript)
 	}
 
-	// Refresh status
-	_, _ = monitor.CheckDeploymentWithController(ctx, e.Store, client, e.processCtrl(), dep)
-	_ = e.Store.UpdateDeploymentRuntime(dep.ID, relVersion, "running", "部署成功 ("+relVersion+")", true)
-	emit("done", "部署完成！当前生效版本：%s", relVersion)
-	_ = e.Store.FinishRelease(rel.ID, "success", logBuf.String())
-	rel.Status = "success"
-	rel.Version = relVersion
-	rel.LogOutput = logBuf.String()
-	return rel, nil
+	emit("done", "%s", msg)
+	return saved, nil
 }
 
-// parsePrevRelease extracts the previous release name from the switch script output. It returns ""
-// when there was no previous release, it lived outside <remote_dir>/releases, or it equals the new one.
+// parsePrevRelease 从 out（切换输出）中提取 releasesDir 下的上一版本，三个参数均为 string。
+// 返回可恢复的目录名。缺失、目录越界或与 newRelease 相同时返回空串，无异常。
 func parsePrevRelease(out, releasesDir, newRelease string) string {
 	for _, line := range strings.Split(out, "\n") {
 		v, ok := strings.CutPrefix(strings.TrimSpace(line), "__DASHBORD_PREV__=")
@@ -844,38 +917,67 @@ func parsePrevRelease(out, releasesDir, newRelease string) string {
 	return ""
 }
 
-// autoRollback points `current` back at prevRelease and restarts the process after a failed health check.
-func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *model.Project, dep *model.Deployment, prevRelease string, emit func(stage, format string, args ...any)) error {
-	emit("rollback", "新版本健康检查未通过，正在自动回滚到上一个版本 %s...", prevRelease)
+// autoRollback 通过 ctx（context.Context）、client（sshkit.Target）和 proj、dep（项目与实例指针）恢复代码。
+// attempted、prevRelease 分别为本次与上一目录名（string），emit 回调记录阶段日志。
+// 返回文件保留、共享路径、指向、进程或二次探活错误，失败后不再递归尝试。
+func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *records.Project, dep *deploymodel.Deployment, attempted, prevRelease string, emit func(stage, format string, args ...any)) error {
+	emit("rollback", "新版本未通过，正在自动回滚到上一个版本 %s...", prevRelease)
 	depDir := dep.EffectiveRemoteDir()
 	targetDir := path.Join(depDir, "releases", prevRelease)
 	currentLink := path.Join(depDir, "current")
+	// 先确认旧目录仍存在，避免共享路径初始化把已清理版本重新建成空目录。
+	if _, err := runDirScript(client, depDir, fmt.Sprintf("[ -d %s ] && [ ! -L %s ]", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir))); err != nil {
+		return fmt.Errorf("上一版本目录不可用: %w", err)
+	}
 	curManifest := readTargetManifest(client, depDir, path.Join(currentLink, ".manifest.json"))
 	targetManifest := readTargetManifest(client, depDir, path.Join(targetDir, ".manifest.json"))
-	_ = e.preserveRuntimeFiles(ctx, client, proj, dep, curManifest, targetManifest, targetDir, emit)
-	_ = e.syncSharedPaths(client, proj, dep, prevRelease, true, SharedSyncOptions{}, nil)
+	if err := e.preserveRuntimeFiles(ctx, client, proj, dep, curManifest, targetManifest, targetDir, emit); err != nil {
+		return fmt.Errorf("保留运行文件失败: %w", err)
+	}
+	if err := e.syncSharedPaths(client, proj, dep, prevRelease, true, SharedSyncOptions{}, emit); err != nil {
+		return fmt.Errorf("恢复共享路径失败: %w", err)
+	}
 
-	script := fmt.Sprintf("set -e\n[ -d %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
+	// 准备共享路径期间可能已有人切换版本，执行切换的脚本再次校验来源，缩短竞态窗口。
+	script := fmt.Sprintf("set -e\n[ -d %s ]\n[ \"$(readlink %s)\" = %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink), sshkit.ShellQuote(path.Join(depDir, "releases", attempted)), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
 	if out, err := runDirScript(client, depDir, script); err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(out))
 	}
 	if err := e.activateProcess(ctx, client, proj, dep, prevRelease, false, emit); err != nil {
 		return err
 	}
-	if dep.CaddyEnabled {
-		if err := caddy.Apply(client, dep, func(msg string) { emit("caddy", "%s", msg) }); err != nil {
-			return err
-		}
-	}
+	// Caddy 适配器自行处理应用失败后的还原。这里没有历史代理配置，不能再次下发失败的新配置。
 	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
 		return fmt.Errorf("回滚后的版本健康检查也未通过: %w", err)
 	}
-	emit("rollback", "已自动回滚到 %s，服务恢复运行", prevRelease)
+	// 没有探活配置时，静态站点可以验证链接，本机进程还需控制器确认。
+	// 仅启动命令退出成功不能证明后台服务已就绪，其余模式保留待核实。
+	if (dep.HealthCheckType != "http" && dep.HealthCheckType != "tcp") || strings.TrimSpace(dep.HealthCheckTarget) == "" {
+		switch dep.ProcessMode {
+		case "static":
+		case "process":
+			ctrl := e.ProcessCtrl
+			if ctrl == nil {
+				return errors.New("缺少回滚后的进程状态")
+			}
+			status, _ := ctrl.ProcessStatus(ctx, dep)
+			if status != "running" {
+				return errors.New("回滚后的进程未确认运行")
+			}
+		default:
+			return errors.New("已切回旧代码，缺少回滚后的健康检查")
+		}
+	}
+	if err := verifyCurrent(client, depDir, prevRelease); err != nil {
+		return err
+	}
+	emit("rollback", "代码指向已恢复至 %s，已执行配置的检查", prevRelease)
 	return nil
 }
 
-// Rollback switches current symlink to a previous release directory on the target host in ~1 second.
-func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion string, onLog func(stage, msg string)) (*model.Release, error) {
+// Rollback 在 ctx（context.Context）内切回 deploymentID 的 targetVersion（均为 string）。
+// onLog 为可选日志回调。返回回执和校验、恢复或记录错误，不对无法核实的切换自动重试。
+func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion string, onLog func(stage, msg string)) (*deploymodel.Release, error) {
 	targetVersion = strings.TrimSpace(targetVersion)
 	if targetVersion == "" || targetVersion == "." || targetVersion == ".." || strings.ContainsAny(targetVersion, "/\\") {
 		return nil, fmt.Errorf("无效的回滚目标版本: %q", targetVersion)
@@ -889,12 +991,13 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 	if err != nil {
 		return nil, err
 	}
-	if model.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
-		if err := e.LocalGuard(); err != nil {
-			return nil, err
-		}
+	if err := e.checkActivation(ctx, dep); err != nil {
+		return nil, err
 	}
-	proj, _ := e.Store.GetProject(dep.ProjectID)
+	proj, err := e.Store.GetProject(dep.ProjectID)
+	if err != nil {
+		return nil, err
+	}
 	host, err := e.Store.GetHost(dep.HostID)
 	if err != nil {
 		return nil, err
@@ -902,6 +1005,7 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 	depDir := dep.EffectiveRemoteDir()
 
 	var logBuf strings.Builder
+	// emit 接受阶段、格式字符串及格式参数，无返回值。保留手工回滚的现场证据。
 	emit := func(stage, format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		logBuf.WriteString(fmt.Sprintf("[%s] [%s] %s\n", time.Now().Format("15:04:05"), stage, msg))
@@ -910,7 +1014,7 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 		}
 	}
 
-	rel, err := e.Store.CreateRelease(model.Release{
+	rel, err := e.Store.CreateRelease(deploymodel.Release{
 		DeploymentID: dep.ID,
 		Version:      targetVersion,
 		Action:       "rollback",
@@ -919,10 +1023,16 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 	if err != nil {
 		return nil, err
 	}
-	fail := func(err error) (*model.Release, error) {
-		emit("error", "回滚失败: %v", err)
-		_ = e.Store.FinishRelease(rel.ID, "failed", logBuf.String())
-		return rel, err
+	uncertain := false
+	// fail 接受原始错误并返回失败回执与合并错误。改动共享文件后不再假定旧状态保持完好。
+	fail := func(cause error) (*deploymodel.Release, error) {
+		status, runtime := delivery.Failure(dep.CurrentRelease, "", uncertain)
+		if uncertain {
+			cause = fmt.Errorf("结果待核实: %w", cause)
+		}
+		emit("error", "回滚失败: %v", cause)
+		rel.Status, rel.LogOutput = status, logBuf.String()
+		return e.finishAttempt(*rel, dep, runtime, cause)
 	}
 
 	if model.IsLocalHostID(dep.HostID) {
@@ -930,7 +1040,7 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 	} else {
 		emit("ssh", "连接目标机 %s 执行版本回滚 -> %s...", host.Name, targetVersion)
 	}
-	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 12*time.Second)
 	if err != nil {
 		return fail(err)
 	}
@@ -950,6 +1060,7 @@ fi
 
 	curManifest := readTargetManifest(client, depDir, path.Join(currentLink, ".manifest.json"))
 	targetManifest := readTargetManifest(client, depDir, path.Join(targetDir, ".manifest.json"))
+	uncertain = true
 	if err := e.preserveRuntimeFiles(ctx, client, proj, dep, curManifest, targetManifest, targetDir, emit); err != nil {
 		return fail(err)
 	}
@@ -968,12 +1079,16 @@ fi
 		return fail(err)
 	}
 
-	_ = e.Store.UpdateDeploymentRuntime(dep.ID, targetVersion, "running", "已回滚至 "+targetVersion, true)
+	if err := verifyCurrent(client, depDir, targetVersion); err != nil {
+		return fail(err)
+	}
+	rel.Status, rel.LogOutput = "success", logBuf.String()
+	saved, err := e.finishAttempt(*rel, dep, &delivery.Runtime{Version: targetVersion, Status: "running", Message: "已回滚至 " + targetVersion, Deployed: true}, nil)
+	if err != nil {
+		return saved, err
+	}
 	emit("done", "回滚成功！当前版本：%s", targetVersion)
-	_ = e.Store.FinishRelease(rel.ID, "success", logBuf.String())
-	rel.Status = "success"
-	rel.LogOutput = logBuf.String()
-	return rel, nil
+	return saved, nil
 }
 
 // ListRemoteReleases returns the versions still present in target <remote_dir>/releases/.
@@ -991,7 +1106,7 @@ func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([
 	if err != nil {
 		return nil, err
 	}
-	client, err := sshkit.ConnectTarget(ctx, host, 10*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -1014,9 +1129,9 @@ func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([
 func (e *Engine) transferAndExtract(
 	ctx context.Context,
 	client sshkit.Target,
-	dep *model.Deployment,
-	proj *model.Project,
-	artifact *model.Artifact,
+	dep *deploymodel.Deployment,
+	proj *records.Project,
+	artifact *deploymodel.Artifact,
 	version string,
 	incremental bool,
 	emit func(stage, format string, args ...any),
@@ -1209,10 +1324,10 @@ func copyFileLocal(src, dst string) error {
 	return closeErr
 }
 
-func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *model.Project, dep *model.Deployment, relVersion string, hasReleaseDir bool, syncOpts SharedSyncOptions, emit func(stage, format string, args ...any)) error {
+func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *records.Project, dep *deploymodel.Deployment, relVersion string, hasReleaseDir bool, syncOpts SharedSyncOptions, emit func(stage, format string, args ...any)) error {
 	depDir := dep.EffectiveRemoteDir()
 	// Merge service-level default env vars with per-instance overrides
-	mergedEnv := model.MergeEnvVars(proj.DefaultEnvVars, dep.EnvVars)
+	mergedEnv := deploymodel.MergeEnvVars(proj.DefaultEnvVars, dep.EnvVars)
 	var envBuf strings.Builder
 	envBuf.WriteString("# Managed by Dashbord (service defaults + instance overrides)\n")
 	for _, kv := range mergedEnv {
@@ -1276,7 +1391,7 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *model.Project, de
 }
 
 // BuildDockerRunCmd constructs the `docker run -d ...` shell command for image/dockerfile deployments.
-func BuildDockerRunCmd(dep *model.Deployment, imageRef string) string {
+func BuildDockerRunCmd(dep *deploymodel.Deployment, imageRef string) string {
 	dc := dep.DockerConfig
 	cname := dep.EffectiveContainerName()
 	restart := strings.TrimSpace(dc.RestartPolicy)
@@ -1323,17 +1438,19 @@ func BuildDockerRunCmd(dep *model.Deployment, imageRef string) string {
 	return strings.Join(parts, " ")
 }
 
-func (e *Engine) activateProcess(ctx context.Context, client sshkit.Target, proj *model.Project, dep *model.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
+// activateProcess 按 ctx（发布上下文）、client（目标连接）、proj（项目配置）与 dep（实例）激活目标。
+// relVersion 为版本字符串，configSyncOnly 表示仅同步配置，emit 为日志回调。命令、能力或启动失败时返回错误。
+func (e *Engine) activateProcess(ctx context.Context, client sshkit.Target, proj *records.Project, dep *deploymodel.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
 	switch dep.ProcessMode {
 	case "process":
-		ctrl := e.processCtrl()
+		ctrl := e.ProcessCtrl
 		if ctrl == nil {
 			return errors.New("本机服务管理组件未启用，无法启动本机托管进程")
 		}
 		emit("process", "正在通过本机服务托管启动进程: %s...", strings.TrimSpace(dep.ExecStart))
-		var ref *model.ProjectRef
+		var ref *deploymodel.ProjectRef
 		if proj != nil {
-			ref = &model.ProjectRef{ID: proj.ID, Name: proj.Name, DefaultEnvVars: proj.DefaultEnvVars}
+			ref = &deploymodel.ProjectRef{ID: proj.ID, Name: proj.Name, DefaultEnvVars: proj.DefaultEnvVars}
 		}
 		svcID, err := ctrl.DeployProcess(ctx, ref, dep)
 		if err != nil {
@@ -1366,7 +1483,7 @@ func (e *Engine) activateProcess(ctx context.Context, client sshkit.Target, proj
 	return nil
 }
 
-func (e *Engine) activateDocker(ctx context.Context, client sshkit.Target, dep *model.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
+func (e *Engine) activateDocker(ctx context.Context, client sshkit.Target, dep *deploymodel.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
 	dc := dep.DockerConfig
 	cname := dep.EffectiveContainerName()
 	deployMode := strings.TrimSpace(dc.DeployMode)
@@ -1537,7 +1654,7 @@ func parseTCPTarget(raw string) (host string, port int, err error) {
 	return h, portNum, nil
 }
 
-func (e *Engine) runHealthCheck(ctx context.Context, client sshkit.Target, dep *model.Deployment, emit func(stage, format string, args ...any)) error {
+func (e *Engine) runHealthCheck(ctx context.Context, client sshkit.Target, dep *deploymodel.Deployment, emit func(stage, format string, args ...any)) error {
 	if dep.HealthCheckType == "" || dep.HealthCheckType == "none" || strings.TrimSpace(dep.HealthCheckTarget) == "" {
 		return nil
 	}
@@ -1642,9 +1759,9 @@ type CleanupOptions struct {
 	CleanupFiles   bool `json:"cleanup_files"`
 }
 
-// CleanupRemoteResources stops/removes supervised processes, systemd units, Docker containers/compose stacks,
-// Caddy snippets, and optionally the target app directory when unbinding a deployment.
-func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *model.Deployment, opts CleanupOptions) ([]string, error) {
+// CleanupRemoteResources 接收 ctx（请求上下文）、dep（实例）与 opts（清理选项），返回已执行步骤及首个清理错误。
+// 先处理服务，再处理站点和运行目录，避免停止失败后仍然删除文件。
+func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *deploymodel.Deployment, opts CleanupOptions) ([]string, error) {
 	if !opts.CleanupService && !opts.CleanupCaddy && !opts.CleanupFiles {
 		return nil, nil
 	}
@@ -1657,7 +1774,7 @@ func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *model.Deployme
 	if err != nil {
 		return nil, err
 	}
-	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 12*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("连接机器 %s 清理资源失败: %w", host.Name, err)
 	}
@@ -1668,7 +1785,11 @@ func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *model.Deployme
 	if opts.CleanupService {
 		switch dep.ProcessMode {
 		case "process":
-			if ctrl := e.processCtrl(); ctrl != nil {
+			// 无法确认已有服务已停止时保留运行目录，避免破坏仍然活跃的进程。
+			if e.ProcessCtrl == nil && dep.LocalServiceID != "" {
+				return logs, errors.New("本机服务管理组件未启用，无法清理托管进程")
+			}
+			if ctrl := e.ProcessCtrl; ctrl != nil {
 				if err := ctrl.RemoveProcess(ctx, dep); err != nil {
 					return logs, err
 				}
@@ -1679,7 +1800,7 @@ func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *model.Deployme
 				if err := svcmgr.Remove(client, dep); err != nil {
 					return logs, err
 				}
-				logs = append(logs, "已停止并卸载 "+svcmgr.Kind(host)+" 服务: "+dep.ServiceName)
+				logs = append(logs, "已停止并卸载 "+svcmgr.Kind(client.Host())+" 服务: "+dep.ServiceName)
 			}
 		case "docker":
 			cname := dep.EffectiveContainerName()
@@ -1738,12 +1859,12 @@ type packedFileEntry struct {
 	forceExec bool
 }
 
-func PackMappingsToTarGz(workDir string, mappings []model.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, error) {
+func PackMappingsToTarGz(workDir string, mappings []deploymodel.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, error) {
 	manifest, count, _, err := packMappingsToTarGz(workDir, mappings, ignores, outPath)
 	return manifest, count, err
 }
 
-func packMappingsToTarGz(workDir string, mappings []model.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, int, error) {
+func packMappingsToTarGz(workDir string, mappings []deploymodel.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, int, error) {
 	entries := make([]packedFileEntry, 0)
 	indexByDest := make(map[string]int)
 	ignoredCount := 0

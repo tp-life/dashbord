@@ -80,7 +80,7 @@ func (w *Module) Close() error {
 
 var weeklyCapabilitySpecs = []module.CapabilitySpec{
 	{
-		ID:          "workspace.weekly_latest.v1",
+		ID:          "weekly.latest.v1",
 		Title:       "读取最近一期周报的下周行动建议",
 		Description: "返回最近一份每周回顾的周次、关联笔记 ID 及结构化下周行动建议（供日程今日规划等模块通过 Broker 消费，A14 整改）",
 		Effect:      "read",
@@ -88,7 +88,7 @@ var weeklyCapabilitySpecs = []module.CapabilitySpec{
 	},
 }
 
-// WeeklyLatestReq / WeeklyLatestRes 是 workspace.weekly_latest.v1 的输入输出结构。
+// WeeklyLatestReq / WeeklyLatestRes 是 weekly.latest.v1 的输入输出结构。
 type WeeklyLatestReq struct{}
 
 type WeeklyLatestRes struct {
@@ -98,6 +98,7 @@ type WeeklyLatestRes struct {
 	NextSteps []string `json:"next_steps,omitempty"`
 }
 
+// Manifest 无参数，返回周报提供的读取能力，不访问存储或触发注册，无异常。
 func (w *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ID:           w.ID(),
@@ -106,17 +107,18 @@ func (w *Module) Manifest() module.Manifest {
 		Enabled:      true,
 		State:        "ok",
 		Capabilities: weeklyCapabilitySpecs,
-		Consumes:     []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}},
+		Consumes:     []module.ConsumedCapability{{ID: "market-v2.activity.v1", Optional: true, Degradation: "省略预警统计"}, {ID: notescontract.CreateV1.ID, Optional: true}},
 	}
 }
 
-// RegisterCapabilities 向宿主 Broker 注册 workspace.weekly_latest.v1 能力（A14）。
+// RegisterCapabilities 接受宿主能力总线并注册 weekly.latest.v1。无返回值，未装配总线时跳过。
+// 周报能力使用提供方自己的命名空间，避免拓扑校验阻止宿主装配。
 func (w *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 	man := w.Manifest()
-	latest := broker.Cap[WeeklyLatestReq, WeeklyLatestRes]("workspace.weekly_latest.v1")
+	latest := broker.Cap[WeeklyLatestReq, WeeklyLatestRes]("weekly.latest.v1")
 	_ = latest.Provide(b, w.ID(), man.MustCapability(latest.ID),
 		func(_ context.Context, _ broker.Caller, _ WeeklyLatestReq) (WeeklyLatestRes, error) {
 			return w.latestWeeklyCapability(), nil

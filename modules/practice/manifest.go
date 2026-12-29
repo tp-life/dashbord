@@ -3,7 +3,6 @@ package practice
 import (
 	"github.com/tp-life/workbench/module"
 
-	codelabcontract "dashbord/modules/codelab/contract"
 	"dashbord/modules/practice/contract"
 )
 
@@ -61,7 +60,7 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities:    practiceCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将题解、知识卡或面试复盘保存为笔记"},
-			{ID: codelabcontract.ActivityV1.ID, Optional: true, Degradation: "学习打卡与热力图不计入源码阅读完成步骤"},
+			{ID: sourceActivity.ID, Optional: true, Degradation: "学习打卡与热力图不计入源码阅读完成步骤"},
 		},
 		ContributesExtensions: []module.ExtensionContribution{
 			{PointID: extScheduleCalendarItemsV1, Description: "向日程日历贡献今日学习计划与待复习题目", Optional: true},

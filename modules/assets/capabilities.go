@@ -8,13 +8,13 @@ import (
 	"github.com/tp-life/workbench/broker"
 )
 
-// RegisterCapabilities publishes assets' read-only search and project collection capabilities
-// (`assets.search.v1`, `assets.collections.v1`) onto CapabilityBroker without exposing OSS credentials.
+// RegisterCapabilities 接收 b（*broker.Broker），按清单登记素材查询和上传能力。无返回值，未装配总线时跳过。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 	man := m.Manifest()
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(referenceLookupV1), nil, m.lookupReferences)
 	m.provideUploads(b)
 
 	_ = b.Provide(

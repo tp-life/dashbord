@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -73,13 +74,29 @@ func (s *Store) GetLocalFeatures() (map[string]bool, error) {
 	if !ok || out == nil {
 		return map[string]bool{}, nil
 	}
+	// 历史开关仅存在本机。忽略退役项，不能因为旧设备曾启用行情而绕过外部连接器的安装流程。
+	delete(out, "market")
 	return out, nil
 }
 
-// SaveLocalFeatures persists per-device feature switch overrides without recording sync changes.
+// SaveLocalFeatures 保存本机开关 overrides（map[string]bool），不参与同步和备份。
+// 返回读取旧配置或写入新配置的错误，成功返回 nil。
 func (s *Store) SaveLocalFeatures(overrides map[string]bool) error {
 	if overrides == nil {
 		overrides = map[string]bool{}
+	}
+	// 内核保存的是当前目录的完整快照，已下线的开关不会出现在其中。保留旧设备对账本的
+	// 显式停用，避免切换其他模块后在下次启动时恢复访问。旧值已无在线写入口，因此并发
+	// 保存都沿用同一限制，不需要额外事务或锁。复制后再补值，避免修改调用方的快照。
+	if _, supplied := overrides["portfolio"]; !supplied {
+		saved, err := s.GetLocalFeatures()
+		if err != nil {
+			return err
+		}
+		if enabled, exists := saved["portfolio"]; exists && !enabled {
+			overrides = maps.Clone(overrides)
+			overrides["portfolio"] = false
+		}
 	}
 	return s.SaveAppSettingJSON(FeaturesLocalKey, overrides)
 }

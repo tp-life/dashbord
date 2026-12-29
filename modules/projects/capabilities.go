@@ -1,3 +1,4 @@
+// 项目公开能力只返回与调用目的相关的数据。本机仓库目录由专用的受限能力管理。
 package projects
 
 import (
@@ -8,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/hostkit/safetext"
 	"github.com/tp-life/workbench/broker"
 )
 
+// ProjectSummaryItem 是公开项目列表的最小状态视图。
 type ProjectSummaryItem struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
@@ -21,9 +24,18 @@ type ProjectSummaryItem struct {
 	Archived   bool   `json:"archived"`
 }
 
-// RegisterCapabilities publishes projects' full-fidelity versioned capabilities
-// (`projects.list.v1`, `projects.get.v1`, `projects.list_tasks.v1`, `projects.create_task.v1`)
-// and extension slot (`projects.detail.actions`) onto CapabilityBroker.
+// publicTask 接受任务值（Task），返回适用于外部调用者的副本，无异常。
+// 提交记录带有作者和原始提交说明，任务工具不需要这些信息，不能序列化它们。
+func publicTask(t Task) Task {
+	t.Title = safetext.Clean(t.Title)
+	t.Description = safetext.Clean(t.Description)
+	t.Commits = nil
+	t.ClosedByCommit = ""
+	return t
+}
+
+// RegisterCapabilities 接受能力总线指针，注册查询与写入处理器，无返回值。未装配总线时跳过。
+// 每个处理器接收上下文、经过权限检查的调用者与 JSON 入参，返回业务结果或解码、校验、存储错误。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
@@ -31,6 +43,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	man := m.Manifest()
 	m.contributeCalendar(b)
 	m.provideLocalRefs(b)
+	_ = m.st.ProvideDeploymentReader(b)
+	_ = b.Provide("projects", man.MustCapability("projects.references.v1"), m.projectReferences)
+	_ = b.Provide("projects", man.MustCapability("projects.search.v1"), m.searchProjects)
 
 	for _, sl := range projectsSlots {
 		b.RegisterSlot("projects", sl)
@@ -39,7 +54,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.list.v1"),
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				Query           string `json:"query"`
 				IncludeArchived bool   `json:"include_archived"`
@@ -57,6 +72,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				if p.Archived && !in.IncludeArchived {
 					continue
 				}
+				// 在匹配之前过滤，否则反复查询可推断被隐藏的片段。
+				if !caller.Internal {
+					p.Name = safetext.Clean(p.Name)
+					p.GithubRepo = safetext.Clean(p.GithubRepo)
+				}
 				if q != "" && !strings.Contains(strings.ToLower(p.Name), q) && !strings.Contains(strings.ToLower(p.GithubRepo), q) {
 					continue
 				}
@@ -73,6 +93,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 						item.Branch = p.Git.Branch
 					}
 					item.Dirty = p.Git.Dirty()
+				}
+				if !caller.Internal {
+					item.Branch = safetext.Clean(item.Branch)
 				}
 				out = append(out, item)
 			}
@@ -118,28 +141,42 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				ahead = p.Git.Ahead
 				behind = p.Git.Behind
 			}
+			// 存储层返回本次查询独有的对象，处理只影响本次响应，不回写或触发同步。
+			if !caller.Internal {
+				p.Name = safetext.Clean(p.Name)
+				p.Description = safetext.Clean(p.Description)
+				p.GithubRepo = safetext.Clean(p.GithubRepo)
+				branch = safetext.Clean(branch)
+				for i, tag := range p.Tags {
+					p.Tags[i] = safetext.Clean(tag)
+				}
+				for i := range ms {
+					ms[i].Title = safetext.Clean(ms[i].Title)
+					ms[i].Description = safetext.Clean(ms[i].Description)
+				}
+			}
 			out := map[string]any{
-				"id":              p.ID,
-				"name":            p.Name,
-				"description":     p.Description,
-				"kind":            p.Kind,
-				"github_repo":     p.GithubRepo,
-				"branch":          branch,
-				"dirty":           dirty,
-				"ahead":           ahead,
-				"behind":          behind,
-				"archived":        p.Archived,
-				"pinned":          p.Pinned,
-				"tags":            p.Tags,
-				"links":           p.Links,
-				"note_id":         p.NoteID,
+				"id":          p.ID,
+				"name":        p.Name,
+				"description": p.Description,
+				"kind":        p.Kind,
+				"github_repo": p.GithubRepo,
+				"branch":      branch,
+				"dirty":       dirty,
+				"ahead":       ahead,
+				"behind":      behind,
+				"archived":    p.Archived,
+				"pinned":      p.Pinned,
+				"tags":        p.Tags,
+
 				"milestones":      ms,
 				"milestone_count": len(ms),
 				"open_tasks":      openCount,
 				"done_tasks":      doneCount,
 			}
 			if caller.Internal {
-				out["local_dir"] = p.LocalDir
+				out["links"] = p.Links
+				out["note_id"] = p.NoteID
 			}
 			return out, nil
 		},
@@ -148,7 +185,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.list_tasks.v1"),
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				ProjectID       string `json:"project_id,omitempty"`
 				Status          string `json:"status,omitempty"`
@@ -185,6 +222,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			archived := map[string]bool{}
 			if ps, err := m.st.ListProjects(); err == nil {
 				for _, p := range ps {
+					if !caller.Internal {
+						p.Name = safetext.Clean(p.Name)
+					}
 					pNames[p.ID] = p.Name
 					archived[p.ID] = p.Archived
 				}
@@ -192,6 +232,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			mNames := map[string]string{}
 			if ms, err := m.st.ListMilestones(f.ProjectID); err == nil {
 				for _, mi := range ms {
+					if !caller.Internal {
+						mi.Title = safetext.Clean(mi.Title)
+					}
 					mNames[mi.ID] = mi.Title
 				}
 			}
@@ -222,6 +265,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 						continue
 					}
 				}
+				if !caller.Internal {
+					t = publicTask(t)
+				}
 				if kw != "" {
 					if !strings.Contains(strings.ToLower(t.Title), kw) &&
 						!strings.Contains(strings.ToLower(t.Description), kw) {
@@ -241,7 +287,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.get_task.v1"),
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				ID string `json:"id"`
 			}
@@ -270,6 +316,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 					}
 				}
 			}
+			if !caller.Internal {
+				*t = publicTask(*t)
+				projName = safetext.Clean(projName)
+				msTitle = safetext.Clean(msTitle)
+			}
 			return AggregatedTask{
 				Task:           *t,
 				ProjectName:    projName,
@@ -281,7 +332,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.ProvideWithLocal(
 		"projects",
 		man.MustCapability("projects.create_task.v1"),
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in Task
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return nil, err
@@ -295,9 +346,12 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				return nil, err
 			}
 			m.planChanged(fmt.Sprintf("新建任务 #%d", t.Number))
+			if !caller.Internal {
+				*t = publicTask(*t)
+			}
 			return t, nil
 		},
-		func(_ context.Context, _ broker.Caller, arg any) (any, error) {
+		func(_ context.Context, caller broker.Caller, arg any) (any, error) {
 			in, ok := arg.(Task)
 			if !ok {
 				return nil, errors.New("invalid Task")
@@ -311,6 +365,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				return nil, err
 			}
 			m.planChanged(fmt.Sprintf("新建任务 #%d", t.Number))
+			if !caller.Internal {
+				*t = publicTask(*t)
+			}
 			return t, nil
 		},
 	)
@@ -318,7 +375,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.update_task.v1"),
-		func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var rawKeys map[string]json.RawMessage
 			if err := json.Unmarshal(raw, &rawKeys); err != nil {
 				return nil, err
@@ -376,6 +433,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 				return nil, err
 			}
 			m.planChanged(fmt.Sprintf("更新任务 #%d", updated.Number))
+			if !caller.Internal {
+				*updated = publicTask(*updated)
+			}
 			return updated, nil
 		},
 	)

@@ -1,6 +1,7 @@
 package deploystore
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -15,10 +16,21 @@ import (
 	"dashbord/modules/hostkit/sealjson"
 )
 
+// CreateDeployment 接收 d（实例配置），返回新实例或校验、存储错误。单条插入由数据库保证原子性。
 func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
+	// 外部请求不能借用已存在的本机服务标识。仅允许登记成功后经条件更新写入。
+	if d.LocalServiceID != "" {
+		return nil, errors.New("不允许指定本机服务标识")
+	}
+	// 创建登记覆盖项目解析到实例入库的整个窗口，避免清理预检看见空集合后留下失效引用。
+	finishBinding := s.trackBinding(d.ProjectID)
+	defer finishBinding()
 	proj, err := s.getProject(d.ProjectID)
 	if err != nil {
 		return nil, fmt.Errorf("project lookup: %w", err)
+	}
+	if proj == nil || proj.Recycled {
+		return nil, errors.New("项目不可用或已回收，请恢复项目后再创建部署实例")
 	}
 	host, err := s.GetHost(d.HostID)
 	if err != nil {
@@ -46,7 +58,7 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 			d.RemoteDir = proj.DefaultRemoteDir
 		}
 	} else if isLocal && proj.DefaultRemoteDir == remoteDefault && (trimmedDir == remoteDefault || trimmedDir == remoteDefaultInst) {
-		// Automatically map untouched remote-server default (/opt/dashbord/apps/<slug>) to rootless ~/.dashbord/apps/<slug> on local target.
+		// 本机目标沿用远端默认目录时，改用当前用户可写的应用目录，避免要求管理员权限。
 		d.RemoteDir = DefaultLocalAppDir(proj.Slug, instSlug)
 	}
 	if d.ProcessMode == "" {
@@ -225,19 +237,34 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	return s.GetDeployment(id)
 }
 
-// SetDeploymentLocalServiceID links a local process-mode deployment with its supervised LocalService row.
-func (s *Store) SetDeploymentLocalServiceID(id, localServiceID string) error {
-	_, err := s.db.Exec(`UPDATE deployments SET local_service_id=?, updated_at=? WHERE id=?`,
-		strings.TrimSpace(localServiceID), time.Now().UTC(), id)
-	return err
+// BindLocalService 用 id、previous、next（三个字符串）对本机进程绑定作条件更新。
+// 单条语句比较旧值，避免并发发布覆盖他人绑定，不持事务跨越能力调用。设备专属标识不写同步队列。
+// 返回存储错误，或在实例已删除、目标改变、绑定已更新时返回冲突。
+func (s *Store) BindLocalService(id, previous, next string) error {
+	result, err := s.db.Exec(`UPDATE deployments SET local_service_id=?, updated_at=? WHERE id=? AND host_id=? AND process_mode='process' AND local_service_id=?`, next, time.Now().UTC(), id, LocalHostID, previous)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("本机服务关联已变更，请刷新部署实例")
+	}
+	return nil
 }
 
-// SetDeploymentAutoStart updates the auto_start flag on a deployment record.
+// SetDeploymentAutoStart 按 id（实例标识）和 autoStart（布尔值）更新自启配置，写入失败时返回错误。
+// 单条更新同时返回同步归属，避免并发删除导致先读后写误报成功，无需额外事务或锁。
+// 只有远端实例参与同步，本机进程规格与部署意图只在当前设备生效。
 func (s *Store) SetDeploymentAutoStart(id string, autoStart bool) error {
 	var hostID string
-	_ = s.db.QueryRow(`SELECT host_id FROM deployments WHERE id=?`, id).Scan(&hostID)
-	_, err := s.db.Exec(`UPDATE deployments SET auto_start=?, updated_at=? WHERE id=?`,
-		boolToInt(autoStart), time.Now().UTC(), id)
+	err := s.db.QueryRow(`UPDATE deployments SET auto_start=?,updated_at=? WHERE id=? RETURNING host_id`,
+		boolToInt(autoStart), time.Now().UTC(), id).Scan(&hostID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err == nil && hostID != "" && !IsLocalHostID(hostID) {
 		s.recordSyncChange(SyncModProjects, "deployment", id, false)
 	}
@@ -272,40 +299,6 @@ func (s *Store) UpdateDeploymentRuntime(id, currentRelease, status, statusMsg st
 	return err
 }
 
-// PurgeProjectDeployments drops a deleted project's deployments and build artifacts
-// (projects.deleted). Remote deployments sync inside the projects module: their tombstones are
-// recorded only for a deletion made on this device; for a remote tombstone (fromSync) each device
-// purges its own copy.
-func (s *Store) PurgeProjectDeployments(projectID string, fromSync bool) error {
-	if projectID == "" {
-		return nil
-	}
-	var depIDs []string
-	if !fromSync {
-		rows, err := s.db.Query(`SELECT id FROM deployments WHERE project_id=? AND host_id<>?`, projectID, LocalHostID)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				depIDs = append(depIDs, id)
-			}
-		}
-		_ = rows.Close()
-	}
-	if _, err := s.db.Exec(`DELETE FROM deployments WHERE project_id=?`, projectID); err != nil {
-		return err
-	}
-	if _, err := s.db.Exec(`DELETE FROM artifacts WHERE project_id=?`, projectID); err != nil {
-		return err
-	}
-	for _, id := range depIDs {
-		s.recordSyncChange(SyncModProjects, "deployment", id, true)
-	}
-	return nil
-}
-
 func (s *Store) DeleteDeployment(id string) error {
 	var hostID string
 	_ = s.db.QueryRow(`SELECT host_id FROM deployments WHERE id=?`, id).Scan(&hostID)
@@ -337,19 +330,23 @@ const deploymentSelectSQL = `
 	LEFT JOIN hosts h ON h.id = d.host_id
 `
 
+// GetDeployment 根据 id（string，实例标识）返回 *Deployment 和查询错误。
+// 单次只读查询后再解析项目，无需写锁。无法核实目标时返回 ErrNotFound，禁止以占位名称控制服务。
 func (s *Store) GetDeployment(id string) (*Deployment, error) {
 	row := s.db.QueryRow(deploymentSelectSQL+` WHERE d.id=?`, id)
 	d, err := s.scanDeployment(row)
 	if err != nil {
 		return nil, err
 	}
-	// Deployments of a project that no longer exists are hidden (the former projects JOIN).
+	// 执行入口仍须解析出真实项目。列表可以降级展示，控制、发布和配置写入不能猜测目标。
 	if !s.fillProject(d, map[string]*Project{}) {
 		return nil, ErrNotFound
 	}
 	return d, nil
 }
 
+// ListDeployments 按 projectID 和 hostID（string，空值表示不限）返回 []Deployment 和查询错误。
+// 主库单连接，先关闭游标再解析可选项目。只读快照无需写锁，解析失败仍保留运维线索。
 func (s *Store) ListDeployments(projectID, hostID string) ([]Deployment, error) {
 	query := deploymentSelectSQL
 	var args []any
@@ -387,16 +384,19 @@ func (s *Store) ListDeployments(projectID, hostID string) ([]Deployment, error) 
 	}
 	_ = rows.Close()
 	cache := map[string]*Project{}
-	out := make([]Deployment, 0, len(all))
 	for i := range all {
-		if s.fillProject(&all[i], cache) {
-			out = append(out, all[i])
+		if !s.fillProject(&all[i], cache) {
+			// 不从私有项目表补信息，也不伪造可执行的项目标识。名称只取部署自己保存的字段。
+			all[i].ProjectName = "项目不可用 · " + cmp.Or(all[i].ServiceName, all[i].ID)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].ProjectName < out[j].ProjectName })
-	return out, nil
+	// 比较两个下标（int）的展示名称，返回是否排在前方，无异常。保留同名实例在查询中的次序。
+	sort.SliceStable(all, func(i, j int) bool { return all[i].ProjectName < all[j].ProjectName })
+	return all, nil
 }
 
+// scanDeployment 从 sc（scanner，单行或游标）解码部署，返回实例、未找到或配置读取错误。
+// 只使用当前查询快照，不另取连接或加锁。解密失败必须阻断执行和编辑，避免空凭据覆盖原值。
 func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 	var d Deployment
 	var envJSON, cfgJSON, sharedDirsJSON, sharedPathsJSON, dockerJSON, caddyJSON string
@@ -433,12 +433,14 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 		t := lastDeployed.Time
 		d.LastDeployedAt = &t
 	}
-	sealjson.Unmarshal(s.cipher, envJSON, &d.EnvVars)
-	sealjson.Unmarshal(s.cipher, cfgJSON, &d.ConfigFiles)
+	if !sealjson.ReadLegacy(s.cipher, envJSON, &d.EnvVars) ||
+		!sealjson.ReadLegacy(s.cipher, cfgJSON, &d.ConfigFiles) ||
+		!sealjson.ReadLegacy(s.cipher, caddyJSON, &d.CaddyConfig) {
+		return nil, errors.New("无法读取部署凭据，已停止操作")
+	}
 	_ = json.Unmarshal([]byte(sharedDirsJSON), &d.SharedDirs)
 	_ = json.Unmarshal([]byte(sharedPathsJSON), &d.SharedPaths)
 	_ = json.Unmarshal([]byte(dockerJSON), &d.DockerConfig)
-	sealjson.Unmarshal(s.cipher, caddyJSON, &d.CaddyConfig)
 	if d.EnvVars == nil {
 		d.EnvVars = []EnvVar{}
 	}
@@ -471,6 +473,8 @@ func normalizeDockerConfig(dc *DockerConfig) {
 
 // ---------- Releases ----------
 
+// CreateRelease 以 r（Release）登记一次执行意图，返回带标识和开始时间的记录或插入错误。
+// 单条插入由主键保证唯一，无需额外锁。尚未解析的产物与目录保持空值，执行流水仅留本机。
 func (s *Store) CreateRelease(r Release) (*Release, error) {
 	if r.ID == "" {
 		r.ID = uuid.NewString()
@@ -486,12 +490,6 @@ func (s *Store) CreateRelease(r Release) (*Release, error) {
 		return nil, err
 	}
 	return &r, nil
-}
-
-func (s *Store) FinishRelease(id, status, logOutput string) error {
-	now := time.Now().UTC()
-	_, err := s.db.Exec(`UPDATE releases SET status=?, log_output=?, finished_at=? WHERE id=?`, status, logOutput, now, id)
-	return err
 }
 
 func (s *Store) ListReleases(deploymentID string, limit int) ([]Release, error) {

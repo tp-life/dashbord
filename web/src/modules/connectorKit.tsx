@@ -21,9 +21,25 @@ export function useModuleTab<T extends string>(module: string, valid: readonly T
     },
     [module],
   )
+  // 监听外部深链跳转（如首页、⌘K、会话中心或浏览器前进后退），无论模块首次还是二次激活均同步到 hash 指定的子页。
   useEffect(() => {
-    if (active) writeHash(module, tab)
-  }, [active, module, tab])
+    const syncFromHash = () => {
+      const h = readHash()
+      if (h.module === module && valid.includes(h.tab as T)) {
+        setTabState((cur) => (cur === (h.tab as T) ? cur : (h.tab as T)))
+      }
+    }
+    if (active) {
+      const h = readHash()
+      if (h.module === module && valid.includes(h.tab as T)) {
+        setTabState((cur) => (cur === (h.tab as T) ? cur : (h.tab as T)))
+      } else {
+        writeHash(module, tab)
+      }
+    }
+    window.addEventListener('hashchange', syncFromHash)
+    return () => window.removeEventListener('hashchange', syncFromHash)
+  }, [active, module, valid, tab])
   return [tab, setTab] as const
 }
 

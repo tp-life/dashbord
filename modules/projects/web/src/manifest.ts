@@ -7,6 +7,8 @@ import type { ModuleFrontendManifest } from '@workbench/sdk'
 export const projectsManifest: ModuleFrontendManifest = {
   id: 'projects',
   provides: [
+    { id: 'projects.list_deployment_configs.v1', title: '读取部署模板', description: '仅向部署模块提供已启用服务的配置和版本' },
+    { id: 'projects.save_deployment_config.v1', title: '保存部署模板', description: '仅允许部署模块创建服务或按原版本提交项目部署配置' },
     { id: 'projects.import_remote.v1', title: '导入远端 Git 仓库为项目', description: '将 GitHub/GitLab/Gitea 远端仓库登记为受管项目' },
     { id: 'projects.open_clone_dialog.v1', title: '打开克隆项目弹窗', description: '弹出本地克隆仓库对话框并跟踪进度' },
     { id: 'projects.render_readme.v1', title: '渲染仓库 README HTML', description: '将远端仓库 README 渲染为可展示的 HTML 片段' },
@@ -17,13 +19,10 @@ export const projectsManifest: ModuleFrontendManifest = {
   ],
   slots: [
     { id: 'projects.nav.sections', kind: 'panel', title: '项目侧栏分区', description: '项目侧栏中由其他模块提供的页面分区（部署的概览 / 机器、本机等）' },
-    { id: 'projects.overview.sections', kind: 'panel', title: '概览页分区', description: '项目 › 概览页中的分区（项目自己的开发概览等）' },
+    { id: 'projects.overview.sections', kind: 'panel', title: '概览页分区', description: '研发概览的可选扩展分区' },
     { id: 'projects.detail.cards', kind: 'panel', title: '项目概览卡片', description: '项目概览右栏中由其他模块提供的卡片（日程的近期安排等）' },
     { id: 'projects.detail.panels', kind: 'panel', title: '项目详情面板', description: '项目概览下方由其他模块提供的整行面板（素材等）' },
     { id: 'projects.plan.sections', kind: 'panel', title: '项目计划附加区', description: '项目计划看板下方由其他模块提供的区块（关联的个人待办等）' },
-  ],
-  contributes: [
-    { id: 'projects.dev-overview', target: 'projects.overview.sections', kind: 'panel', title: '开发概览' },
   ],
   consumes: [
     { id: 'notes.create.v1', optional: true, layer: 'backend', degradation: '禁用在项目详情页一键新建关联笔记' },

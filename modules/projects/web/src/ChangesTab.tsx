@@ -1,3 +1,5 @@
+import { AIReviewButton, type AIApproval } from './AIReview'
+/** 项目工作区变更、暂存与提交操作。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
@@ -39,6 +41,11 @@ const KIND_MARK: Record<FileChange['kind'], { m: string; cls: string }> = {
   conflict: { m: '!', cls: 'text-tone-error' },
 }
 
+/**
+ * 展示项目工作区与提交编辑器。
+ * @param props 包含 HubProject 项目、GitStatus 或空状态以及刷新、状态更新和版本变更回调。
+ * @returns 变更面板的 React 元素，Git 操作失败时在面板中提示。
+ */
 export function ChangesTab({
   project,
   status,
@@ -179,7 +186,8 @@ export function ChangesTab({
     }
   }
 
-  const generateAI = async () => {
+  /** 接收本次差异授权，返回 Promise<void>。只有确认后才清空草稿，模型失败时提示原因。 */
+  const generateAI = async (approval: AIApproval) => {
     aiAbort.current?.abort()
     const ctrl = new AbortController()
     aiAbort.current = ctrl
@@ -189,7 +197,7 @@ export function ChangesTab({
     try {
       await streamSSE(
         projectAiApi.commitMessageUrl(project.id),
-        { style: aiStyle, lang: aiLang },
+        { style: aiStyle, lang: aiLang, ...approval },
         (delta) => {
           acc += delta
           setMsg(acc)
@@ -421,16 +429,18 @@ export function ChangesTab({
                       <option value="plain:zh">简洁 · 中文</option>
                       <option value="plain:en">Plain · EN</option>
                     </select>
-                    <button
+                    <AIReviewButton
                       type="button"
                       className="ui-btn h-7 px-2 text-[12px]"
                       disabled={aiBusy || busy}
-                      onClick={() => void generateAI()}
-                      title="基于暂存区或工作区 diff 自动生成 Commit Message"
+                      url={projectAiApi.commitMessageUrl(project.id)}
+                      input={{ style: aiStyle, lang: aiLang }}
+                      onSend={generateAI}
+                      title="预览改动范围并选择是否发送差异"
                     >
                       {aiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
                       AI 生成
-                    </button>
+                    </AIReviewButton>
                   </div>
                 ) : undefined
               }
@@ -438,7 +448,7 @@ export function ChangesTab({
               <div className="space-y-2.5">
                 <textarea
                   className="ui-textarea min-h-[84px] font-mono text-[12.5px] leading-relaxed"
-                  placeholder="输入提交说明（写 #编号 自动关联任务，fixes #编号 自动完成任务）"
+                  placeholder="输入提交说明（用 task:12 关联任务，完成状态需手动更新）"
                   value={msg}
                   onChange={(e) => setMsg(e.target.value)}
                 />

@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react'
 import type { WorkbenchModuleContext } from '@workbench/sdk'
 import { shellApi, useCapabilityAvailable, useShellChrome, type ShellApiInit } from '@workbench/shell'
-import type { AssetsFrontendCapabilities as Assets } from '@workbench-modules/assets/contract'
-import type { PracticeFrontendCapabilities } from '@workbench-modules/practice/contract'
-import type { RSSFrontendCapabilities as RSS } from '@workbench-modules/rss/contract'
 
-type GenerateCards = PracticeFrontendCapabilities['practice.generate_cards.v1']
+/** 本地制卡请求限定当前入口可提供的来源，旧版回执缺少保存标记时不能认定已保存。 */
+type GenerateCards = {
+  req: { title: string; text: string; source_kind: 'collect'; source_id?: string; source_url?: string }
+  res: { saved?: boolean }
+}
 interface PickAndAppendReq {
   markdown: string
   new_title?: string
@@ -168,4 +169,15 @@ export function appendToNote(markdown: string, newTitle: string, title: string, 
     // The note picker waits for the user.
     { timeoutMs: 24 * 60 * 60 * 1000 },
   )
+}
+
+/** 收藏页使用的阅读和素材消息。仅传递公开标识，不取得提供者的私有记录。 */
+type RSS = {
+  'rss.open_article.v1': { req: { article_id: string } }
+  'rss.study_collect_item.v1': { req: { collect_item_id: string }; res: { article_id: string } }
+  'rss.open_collect_book.v1': { req: { collect_item_id: string }; res: { book_id: string } }
+  'rss.reader_prefs.v1': { req: Record<string, never>; res: { font_size: number; width: 'normal' | 'wide' } }
+}
+type Assets = {
+  'assets.save_from_collect.v1': { req: { collect_item_id: string; title: string }; res: { saved: { id: string; title: string } | null } }
 }

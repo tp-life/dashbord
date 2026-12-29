@@ -1,0 +1,14 @@
+{
+  "name": "@workbench-modules/portfolio",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "peerDependencies": {
+    "@workbench/sdk": "workspace:*",
+    "@workbench/shell": "workspace:*",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0"
+  }
+}

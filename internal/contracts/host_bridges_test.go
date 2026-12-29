@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench"
 	"github.com/tp-life/workbench/features"
 	"github.com/tp-life/workbench/module"
@@ -17,7 +18,6 @@ import (
 	"dashbord/modules/collect"
 	"dashbord/modules/devtools"
 	"dashbord/modules/github"
-	"dashbord/modules/market"
 	"dashbord/modules/notes"
 	"dashbord/modules/push"
 	"dashbord/modules/rss"
@@ -42,7 +42,7 @@ type bridgesEnv struct {
 func newBridgesEnv(t *testing.T) bridgesEnv {
 	t.Helper()
 	feats := []features.Feature{}
-	for _, id := range []string{"notes", "rss", "schedule", "collect", "assets", "market", "github"} {
+	for _, id := range []string{"notes", "rss", "schedule", "collect", "assets", "github"} {
 		feats = append(feats, features.Feature{ID: id, Title: id, DefaultEnabled: true})
 	}
 	app, h := moduletest.NewHost(t, "notes", workbench.WithFeatures(feats...))
@@ -51,7 +51,7 @@ func newBridgesEnv(t *testing.T) bridgesEnv {
 		app: app, nm: notes.New(wb, dir), sm: schedule.New(wb, nil, nil), wm: warnings.New(wb),
 		bm: books.New(wb, dir), cm: collect.New(wb, dir), dm: devtools.New(wb), gm: github.New(wb),
 	}
-	mods := []module.Module{e.nm, rss.New(wb), e.sm, e.wm, e.bm, e.cm, assets.New(wb, dir), market.New(wb, nil),
+	mods := []module.Module{e.nm, rss.New(wb), e.sm, e.wm, e.bm, e.cm, assets.New(wb, dir), marketEventSource{},
 		e.dm, e.gm, push.New(wb, nil, "mailto:test@localhost")}
 	if err := app.Register(mods...); err != nil {
 		t.Fatalf("register: %v", err)
@@ -144,4 +144,21 @@ func TestDevtoolsLegacyGitHubRestore(t *testing.T) {
 	if len(cfg.WatchedRepos) != 1 || cfg.WatchedRepos[0] != "tp/x" || !cfg.WatchStarReleases {
 		t.Fatalf("github settings = %+v", cfg)
 	}
+}
+
+// marketEventSource 仅在宿主拓扑测试中代替受托管的外部进程，不提供内置报价或启动网络请求。
+type marketEventSource struct{}
+
+// ID 无参数，返回宿主事件适配器的稳定标识，无错误。
+func (marketEventSource) ID() string { return "market-v2" }
+
+// Mount 接收宿主路由，不挂载旧接口，无返回值或错误。
+func (marketEventSource) Mount(chi.Router) {}
+
+// Close 无参数，无常驻资源，返回空错误。
+func (marketEventSource) Close() error { return nil }
+
+// Manifest 无参数，返回测试用的提醒事件声明，不产生外部错误。
+func (marketEventSource) Manifest() module.Manifest {
+	return module.Manifest{ManifestVersion: 2, ID: "market-v2", Kind: module.KindConnector, Title: "外部行情", Enabled: true, Emits: []module.EventSpec{{Type: "market.alert", Title: "行情提醒"}}}
 }

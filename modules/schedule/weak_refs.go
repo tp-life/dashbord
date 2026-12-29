@@ -1,3 +1,4 @@
+// 日程拥有日历与待办，收到资源所有者的删除通知后只解除自己的关联。
 package schedule
 
 import (
@@ -18,7 +19,7 @@ type notePurgedEvent struct {
 // Events and todos reference notes and projects weakly (no foreign keys across modules). When one
 // of those is permanently deleted, its owner publishes an event and schedule unlinks its own rows.
 
-// subscribeWeakRefs installs the notes.purged / notes.digests_changed / projects.deleted handlers.
+// subscribeWeakRefs 在 bus（*events.Bus）上注册弱引用监听，无返回值，缺少总线时跳过。
 func (m *Module) subscribeWeakRefs(bus *events.Bus) {
 	eventx.Subscribe(bus, eventNotesPurged, m.ID(), func(_ context.Context, p notePurgedEvent) (string, error) {
 		return "", m.st.DetachNote(p.NoteID, !p.FromSync)
@@ -26,7 +27,8 @@ func (m *Module) subscribeWeakRefs(bus *events.Bus) {
 	eventx.Subscribe(bus, eventNotesDigestsChanged, m.ID(), func(_ context.Context, _ notesDigestsChangedEvent) (string, error) {
 		return "", m.st.MarkAIUserProfileNeedsRebuild()
 	})
-	eventx.Subscribe(bus, eventProjectsDeleted, m.ID(), func(_ context.Context, p projectDeletedEvent) (string, error) {
+	// 接收上下文与 p（projectDeletedEvent），返回解绑错误。同步墓碑不再为日程生成重复出站。
+	eventx.SubscribeFrom(bus, eventProjectsDeleted, m.ID(), "projects", func(_ context.Context, p projectDeletedEvent) (string, error) {
 		return "", m.st.DetachProject(p.ProjectID, !p.FromSync)
 	})
 }

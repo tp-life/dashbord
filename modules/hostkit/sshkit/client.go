@@ -280,8 +280,14 @@ func (c *Client) Close() error {
 	return firstErr
 }
 
+// Host 无参数，返回当前目标的独立只读投影，未初始化时返回 nil，无错误。
+// 会话可能交给其他受信模块。连接凭据、密钥路径、跳板链和写入主机指纹的回调只能由建连及提权逻辑使用。
 func (c *Client) Host() *model.Host {
-	return c.host
+	h := c.host
+	if h == nil {
+		return nil
+	}
+	return &model.Host{ID: h.ID, Name: h.Name, Host: h.Host, Port: h.Port, Username: h.Username, HostKeyFP: h.HostKeyFP, OSInfo: h.OSInfo, OSFamily: h.OSFamily, Arch: h.Arch}
 }
 
 func (c *Client) IsLocal() bool {
@@ -314,16 +320,33 @@ func (c *Client) Run(cmd string) (string, error) {
 	return string(out), err
 }
 
-// RunPOSIXScript feeds a POSIX sh script over stdin to `sh -s`, so it runs the same whatever the login
-// shell is (bash, dash, zsh on macOS, fish...). It returns combined output.
+// RunPOSIXScript 接收 script（脚本文本），返回合并输出及建连或命令错误。沿用调用方管理连接的行为。
 func (c *Client) RunPOSIXScript(script string) (string, error) {
+	return c.RunPOSIXScriptContext(context.Background(), script)
+}
+
+// RunPOSIXScriptContext 接收 ctx（执行上下文）和 script（脚本文本），返回合并输出或取消、会话及命令错误。
+// 同一 SSH 连接可能复用于其他检查，取消时只关闭本次会话。关闭操作只执行一次，不与回收路径重复发送。
+func (c *Client) RunPOSIXScriptContext(ctx context.Context, script string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	sess, err := c.client.NewSession()
 	if err != nil {
 		return "", err
 	}
-	defer sess.Close()
+	// 使用关闭会话中断等待，命令返回后撤销回调，避免长期持有父上下文。
+	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
+	defer func() {
+		if stop() {
+			_ = sess.Close()
+		}
+	}()
 	sess.Stdin = strings.NewReader(script)
 	out, err := sess.CombinedOutput("sh -s")
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	return string(out), err
 }
 

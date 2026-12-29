@@ -1,0 +1,335 @@
+// 发布续办测试仅使用一次性 Git 仓库和模拟平台，禁止向真实远端写入。
+package projects
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dashbord/modules/projects/domain/release"
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/syncer"
+)
+
+// TestReleaseResume 用 t（*testing.T）模拟第一次推送断网，再以同一请求续办。
+// 无返回值。检查附注对象身份及远端最终提交，发现覆盖、漏推或虚报成功时终止。
+func TestReleaseResume(t *testing.T) {
+	dir := newFixtureRepo(t)
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "demo", LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	fixtureGit(t, dir, "remote", "add", "origin", origin)
+	path := p.ID + "/release"
+	var plan ReleasePlan
+	if w := taskRequest(t, st, http.MethodGet, path, nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil {
+		t.Fatal(w.Body.String())
+	}
+	in := map[string]any{"version": "v1.2.3", "push": true, "notes": "发布说明", "head_sha": plan.HeadSHA, "sha": plan.HeadSHA, "target": plan.Target, "source_key": plan.Source}
+	if w := taskRequest(t, st, http.MethodPost, path, in); w.Code != 410 {
+		t.Fatal("旧客户端仍可执行发布")
+	}
+	path += "/v2"
+	if w := taskRequest(t, st, http.MethodPost, path, in); w.Code != 200 || !strings.Contains(w.Body.String(), "无法查询远端标签") || !strings.Contains(w.Body.String(), `"ok":false`) {
+		t.Fatal(w.Body.String())
+	}
+	tag := fixtureGit(t, dir, "rev-parse", "refs/tags/v1.2.3")
+	fixtureGit(t, dir, "clone", "--bare", "--no-tags", dir, origin)
+	w := taskRequest(t, st, http.MethodPost, path, in)
+	var got struct{ OK bool }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.OK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if fixtureGit(t, dir, "rev-parse", "refs/tags/v1.2.3") != tag {
+		t.Fatal("重建了本地标签")
+	}
+	if sha, err := remoteReleaseTag(t.Context(), dir, "origin", "refs/tags/v1.2.3", nil); err != nil || sha != plan.HeadSHA {
+		t.Fatal(sha, err)
+	}
+	if w := taskRequest(t, st, "GET", p.ID+"/release", nil); json.Unmarshal(w.Body.Bytes(), &plan) != nil || len(plan.History) != 1 || plan.History[0].Notes != "发布说明" {
+		t.Fatal(w.Body.String())
+	}
+}
+
+// TestReleaseConflict 用 t（*testing.T）验证同名异提交、陈旧预览和本机推送地址切换。
+// 无返回值。任意路径误移动标签、发布了另一提交或暴露私有地址时失败。
+func TestReleaseConflict(t *testing.T) {
+	dir := newFixtureRepo(t)
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "冲突", LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fixtureGit(t, dir, "rev-parse", "HEAD")
+	fixtureGit(t, dir, "tag", "-a", "v2.0.0", "-m", "旧标签")
+	fixtureGit(t, dir, "tag", "-a", "v2.1.0", "-m", "远端旧标签")
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	fixtureGit(t, dir, "clone", "--bare", dir, origin)
+	fixtureGit(t, dir, "tag", "-d", "v2.1.0")
+	fixtureGit(t, dir, "remote", "add", "origin", origin)
+	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "新提交")
+	path := p.ID + "/release"
+	var plan ReleasePlan
+	w := taskRequest(t, st, http.MethodGet, path, nil)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || strings.Contains(w.Body.String(), origin) {
+		t.Fatal(w.Body.String())
+	}
+	in := releaseRequest{Source: plan.Source, Head: plan.HeadSHA, Plan: release.Plan{Version: "v2.0.0", SHA: plan.HeadSHA, Target: plan.Target, Push: true}}
+	// 按 detail（string）核对拒绝原因，无返回值，成功或错误范围不符都会使测试失败。
+	reject := func(detail string) {
+		t.Helper()
+		w := taskRequest(t, st, http.MethodPost, path+"/v2", in)
+		var got releaseResult
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.OK || !strings.Contains(got.Error, detail) {
+			t.Fatal(w.Body.String())
+		}
+	}
+	reject("本地标签")
+	if fixtureGit(t, dir, "rev-parse", "v2.0.0^{commit}") != old {
+		t.Fatal("误移本地标签")
+	}
+	in.Version = "v2.1.0"
+	reject("远端标签")
+	if sha, err := remoteReleaseTag(t.Context(), dir, "origin", "refs/tags/v2.1.0", nil); err != nil || sha != old {
+		t.Fatal("误移远端标签", sha, err)
+	}
+	in.Version = "v2.2.0"
+	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "预览后变更")
+	reject("HEAD")
+	in.Head = fixtureGit(t, dir, "rev-parse", "HEAD")
+	fixtureGit(t, dir, "remote", "set-url", "--push", "origin", filepath.Join(t.TempDir(), "private"))
+	reject("目标")
+	if fixtureGit(t, dir, "tag", "--list", "v2.2.0") != "" {
+		t.Fatal("陈旧目标不应建标签")
+	}
+}
+
+// TestReleaseLostResponse 通过 t（*testing.T）模拟平台已写入但响应和首次查询丢失，覆盖应用重建后的续办。
+// 无返回值。真实只读 Git 服务提供附注标签，平台替身验证发布只调用一次，无法确认时禁止重发。
+func TestReleaseLostResponse(t *testing.T) {
+	dir := newFixtureRepo(t)
+	fixtureGit(t, dir, "tag", "-a", "v3.0.0-beta.1", "-m", "已有标签")
+	fixtureGit(t, dir, "update-server-info")
+	server := httptest.NewServer(http.StripPrefix("/team/demo.git", http.FileServer(http.Dir(filepath.Join(dir, ".git")))))
+	defer server.Close()
+	st, p := collabFixture(t, dir, server.URL)
+	if _, err := st.UpdateGitAccount(p.GitAccountID, GitAccountInput{Name: "模拟平台", Provider: GitProviderGitea, BaseURL: server.URL, Token: "fake-token"}); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, dir, "remote", "add", "origin", p.RepoRemote)
+	path := p.ID + "/release"
+	var plan ReleasePlan
+	w := taskRequest(t, st, http.MethodGet, path, nil)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || !plan.CanRelease {
+		t.Fatal(w.Body.String())
+	}
+	in := releaseRequest{Source: plan.Source, Head: plan.HeadSHA, Plan: release.Plan{Version: "v3.0.0-beta.1", SHA: plan.HeadSHA, Target: plan.Target, Push: true, Create: true, Draft: true, Prerelease: true, Notes: "原始说明"}}
+	var posts int
+	var visible, offline bool
+	// 输入 r（*http.Request），返回模拟响应和传输错误。草稿只能从列表看到，按标签查询始终返回 404。
+	transport := rtFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" {
+			posts++
+			var payload map[string]any
+			if json.NewDecoder(r.Body).Decode(&payload) != nil || payload["target_commitish"] != plan.HeadSHA || payload["draft"] != true {
+				t.Fatal(payload)
+			}
+			offline = true
+			return nil, errors.New("模拟响应丢失 fake-token")
+		}
+		if offline {
+			return nil, errors.New("模拟查询断网")
+		}
+		if strings.Contains(r.URL.Path, "/releases/tags/") {
+			return jsonResp(404, nil), nil
+		}
+		if visible {
+			return jsonResp(200, []any{map[string]any{"tag_name": in.Version, "name": in.Version, "body": "原始说明", "draft": true, "prerelease": true, "html_url": server.URL + "/v?secret=fake-token"}}), nil
+		}
+		return jsonResp(200, []any{}), nil
+	})
+	// 无参数，每次请求重建模块，返回 releaseResult。执行环境出错、回显凭据或响应解码失败即终止。
+	submit := func() releaseResult {
+		t.Helper()
+		m := NewWithStore(st)
+		m.testTransport = transport
+		r := chi.NewRouter()
+		m.Mount(r)
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", "/projects-hub/"+path+"/v2", bytes.NewReader(raw)))
+		var result releaseResult
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || strings.Contains(w.Body.String(), "fake-token") {
+			t.Fatal(w.Body.String())
+		}
+		return result
+	}
+	if got := submit(); got.OK || len(got.Steps) != 2 || posts != 1 || !strings.Contains(got.Error, "待核实") {
+		t.Fatal(got, posts)
+	}
+	offline = false
+	if got := submit(); got.OK || posts != 1 || !strings.Contains(got.Error, "待核实") {
+		t.Fatal(got, posts)
+	}
+	visible = true
+	for range 2 {
+		if got := submit(); !got.OK || len(got.Steps) != 3 || posts != 1 || got.URL != server.URL+"/v" {
+			t.Fatal(got, posts)
+		}
+	}
+	in.Notes = "另一份计划"
+	if got := submit(); got.OK || posts != 1 {
+		t.Fatal(got, posts)
+	}
+}
+
+// TestReleasePlatformEvidence 通过 t（*testing.T）检查三种平台已有版本的提交及说明，不发起真实外部调用。
+// 无返回值。未拒绝异提交、同名不同说明或错误发布状态时失败。
+func TestReleasePlatformEvidence(t *testing.T) {
+	p := release.Plan{Version: "v1.0.0", SHA: strings.Repeat("a", 40), Notes: "说明", Push: true, Create: true}
+	for _, provider := range []string{GitProviderGitHub, GitProviderGitea, GitProviderGitLab} {
+		rr := ResolvedRemote{Provider: provider, WebURL: "https://example.invalid/team/demo"}
+		v := platformVersion{Tag: p.Version, Name: p.Version, Body: p.Notes, Description: p.Notes, Draft: new(bool), Prerelease: new(bool)}
+		v.Commit.ID = p.SHA
+		if _, err := v.verify(rr, p); err != nil {
+			t.Fatal(provider, err)
+		}
+		v.Commit.ID = strings.Repeat("b", 40)
+		*v.Draft = true
+		if _, err := v.verify(rr, p); err == nil {
+			t.Fatal(provider, "误认异提交或草稿")
+		}
+		v.Commit.ID = p.SHA
+		*v.Draft = false
+		v.Body, v.Description = "其它", "其它"
+		if _, err := v.verify(rr, p); err == nil {
+			t.Fatal(provider, "误认另一版本说明")
+		}
+	}
+}
+
+// TestReleasePlanMigration 用 t（*testing.T）验证旧库升级、同步登记失败后续办和执行回执条件写入。
+// 无返回值。旧项目丢失、异常后漏登记、同一请求重复出站、竞争请求皆占用成功或损坏快照被接受时失败。
+func TestReleasePlanMigration(t *testing.T) {
+	migrations := (&Module{}).Migrations()
+	wb, st := openProjectsAt(t, migrations[:2])
+	old, err := st.CreateProject(Project{Name: "旧项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wb.MigrateModule("projects", migrations); err != nil {
+		t.Fatal(err)
+	}
+	if err := wb.ClearOutbox(SyncModProjects); err != nil {
+		t.Fatal(err)
+	}
+	p := release.Plan{ProjectID: old.ID, Version: "v1.0.0", Target: strings.Repeat("a", 64), SHA: strings.Repeat("b", 40)}
+	// 对同一个独立测试库模拟内核连接不可用，避免修改内核出站表，也不触发实际的后台同步。
+	disconnected := &Store{db: st.db}
+	if _, err := disconnected.saveReleasePlan(p); err == nil {
+		t.Fatal("错误报告计划登记成功")
+	}
+	if created, err := st.saveReleasePlan(p); !created || err != nil {
+		t.Fatal("未补登记计划", err)
+	}
+	if created, err := st.saveReleasePlan(p); created || err != nil {
+		t.Fatal("重复登记计划", err)
+	}
+	entries, err := wb.ListSyncOutbox(SyncModProjects)
+	if err != nil || len(entries) != 1 || entries[0].EntityID != p.ID() {
+		t.Fatal("计划身份与出站不符", err)
+	}
+	initial := releaseReceipt{PlanID: p.ID(), Local: true, Remote: true}
+	if err := st.recordReleaseReceipt("k", releaseReceipt{}, initial); err != nil {
+		t.Fatal(err)
+	}
+	pending := initial
+	pending.Platform = "pending"
+	if err := st.recordReleaseReceipt("k", initial, pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.recordReleaseReceipt("k", initial, pending); err == nil {
+		t.Fatal("过期回执能再次外发")
+	}
+	records, err := NewProjectsAdapter(st).ExportAll(t.Context(), syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other := openTestProjectsStore(t)
+	for i, rec := range records {
+		if rec.EntityType == "release_plan" {
+			records[i].EntityID = "不同的计划"
+		}
+	}
+	if _, err := NewProjectsAdapter(other).RestoreSnapshot(t.Context(), records, syncer.ApplyOpts{}); err == nil {
+		t.Fatal("损坏的计划未被拒绝")
+	}
+	if _, err := other.GetProject(old.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("恢复失败仍提交了父项目", err)
+	}
+}
+
+// TestReleasePushAckLost 使用 t（*testing.T）在真实 Git 已写入临时裸仓库后注入客户端失败。
+// 无返回值。远端已完成时应通过查询确认，进程重新执行相同计划不得触发第二次推送。
+func TestReleasePushAckLost(t *testing.T) {
+	dir := newFixtureRepo(t)
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	fixtureGit(t, dir, "clone", "--bare", dir, origin)
+	fixtureGit(t, dir, "remote", "add", "origin", origin)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	record := filepath.Join(bin, "pushes")
+	// 替身先委托真实命令，只有写入完成后才丢弃回执。环境变量按测试隔离，结束时自动复原。
+	const wrapper = `#!/bin/sh
+case " $* " in
+ *" push "*)
+   "$REAL_GIT" "$@" >/dev/null 2>&1 || exit 1
+   echo lost >> "$PUSH_RECORD"
+   exit 1
+   ;;
+ *) exec "$REAL_GIT" "$@" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("PUSH_RECORD", record)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "回执丢失", LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := p.ID + "/release"
+	var plan ReleasePlan
+	if w := taskRequest(t, st, http.MethodGet, path, nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil {
+		t.Fatal(w.Body.String())
+	}
+	in := releaseRequest{Source: plan.Source, Head: plan.HeadSHA, Plan: release.Plan{Version: "v2.0.1", SHA: plan.HeadSHA, Target: plan.Target, Push: true}}
+	for range 2 {
+		w := taskRequest(t, st, http.MethodPost, path+"/v2", in)
+		var res releaseResult
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil || !res.OK || len(res.Steps) != 2 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	if data, err := os.ReadFile(record); err != nil || string(data) != "lost\n" {
+		t.Fatal("推送次数不符", string(data), err)
+	}
+}

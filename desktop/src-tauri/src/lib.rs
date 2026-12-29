@@ -215,7 +215,7 @@ pub fn run() {
             args::run(&handle, first_actions.clone());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(desktop_context())
         .expect("build tauri app");
 
     app.run(|app, event| match event {
@@ -236,3 +236,12 @@ pub fn run() {
         _ => {}
     });
 }
+
+/// 无参数，返回桌面端编译期上下文。集中生成一次以免独立验收程序重复嵌入 macOS 属性清单，配置错误在编译时报告。
+pub fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+/// 仅供独立原生验收程序使用，不向生产窗口公开调试入口。
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub use tray::verify_market_window;

@@ -1,24 +1,28 @@
 import { useEffect, useRef } from 'react'
 import { useCapabilityAvailable } from '@workbench/shell'
-import type { DeployFrontendCapabilities } from '@workbench-modules/deploy/contract'
 import { Tag } from './runtime'
 import { getProjectsContext } from './setup'
 
-/*
- * What projects shows of 部署 without importing it (Phase 3D): machine links, the server-side folder
- * picker and the new-service editor go through deploy's capabilities; without 部署 a machine is plain
- * text and paths are typed in.
+/** 项目侧只消费三种部署消息。宿主缺少部署模块时保留机器名称、手动输入路径等基础功能。 */
+interface DeploymentActions {
+  'deploy.show_host.v1': { req: { host_id: string; name: string }; res: Record<string, never> }
+  'deploy.pick_path.v1': { req: { initial_path?: string; allow_file?: boolean; title?: string }; res: { path: string | null } }
+  'deploy.open_service_editor.v1': { req: { mode: 'create' }; res: { project_id: string | null } }
+}
+
+type C<K extends keyof DeploymentActions> = DeploymentActions[K]
+
+/**
+ * 接收版本化能力名与对应请求，返回该操作的异步响应。缺失、停用、超时或拒绝时返回失败。
+ * 选择文件和创建服务都需等待用户操作，使用与宿主对话框一致的长超时，不自动重试。
  */
-
-type C<K extends keyof DeployFrontendCapabilities> = DeployFrontendCapabilities[K]
-
-function call<K extends keyof DeployFrontendCapabilities>(id: K, req: C<K>['req']): Promise<C<K>['res']> {
+function call<K extends keyof DeploymentActions>(id: K, req: C<K>['req']): Promise<C<K>['res']> {
   const ctx = getProjectsContext()
   if (!ctx) return Promise.reject(new Error('部署未开启'))
   return ctx.capabilities.call<C<K>['req'], C<K>['res']>(id, req, { timeoutMs: 24 * 3600_000 })
 }
 
-/** A machine name that opens it in 项目 · 机器 (deploy.show_host.v1). */
+/** 接收可选机器标识、名称和样式，返回链接或文本。能力不可用时保持只读，点击失败不重复跳转。 */
 export function HostLink({ hostId, name, className }: { hostId?: string; name?: string; className?: string }) {
   const linked = useCapabilityAvailable('deploy.show_host.v1')
   if (!hostId || !name) return <span className={className}>{name || '（机器已删除）'}</span>
@@ -38,10 +42,7 @@ export function HostLink({ hostId, name, className }: { hostId?: string; name?: 
   )
 }
 
-/**
- * The folder picker for when the desktop's native one is not there (chooseDirectory's fallback): opens
- * deploy's picker (deploy.pick_path.v1) while `open`; closes without a path when 部署 is off.
- */
+/** 接收打开标志、可选路径与选择规则、关闭与选择回调，返回空节点。取消或调用失败只关闭，忽略卸载后的结果。 */
 export function FolderPickerModal({ open, initialPath, allowFile, title, onClose, onSelect }: { open: boolean; initialPath?: string; allowFile?: boolean; title?: string; onClose: () => void; onSelect: (path: string) => void }) {
   const cb = useRef({ onClose, onSelect })
   cb.current = { onClose, onSelect }
@@ -64,7 +65,7 @@ export function FolderPickerModal({ open, initialPath, allowFile, title, onClose
   return null
 }
 
-/** Opens 部署's editor for a new service; the created project's id (null when cancelled or 部署 is off). */
+/** 无参数，异步返回新服务的项目 ID。取消、停用或拒绝时返回空值。 */
 export function createService(): Promise<string | null> {
   return call('deploy.open_service_editor.v1', { mode: 'create' }).then(
     (r) => r.project_id,
@@ -74,7 +75,7 @@ export function createService(): Promise<string | null> {
 
 const SERVICE_TYPES: Record<string, string> = { binary: '二进制', frontend: '前端静态', script: 'Python / Node', docker: 'Docker', legacy: '存量纳管' }
 
-/** The service type of a deploy project (二进制, Docker…). */
+/** 接收可选的服务类型字符串，返回标签，未知类型保留原值，无异常。 */
 export function ServiceTypeBadge({ type }: { type?: string }) {
   return <Tag>{SERVICE_TYPES[type || ''] || type || '部署'}</Tag>
 }

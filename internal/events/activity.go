@@ -2,20 +2,15 @@ package events
 
 import (
 	wbactivity "github.com/tp-life/workbench/activity"
-
-	deploycontract "dashbord/modules/deploy/contract"
-	notescontract "dashbord/modules/notes/contract"
-	projectscontract "dashbord/modules/projects/contract"
 )
 
-// Persisted is the flagship activity-feed policy for the kernel hub (activity.Hub.Persist):
-// *.changed refreshes and task start/progress are live-only, routine sync ticks too; connector
-// health flips are recorded only when they are real transitions.
+// Persisted 接收 ev（Event），返回是否将消息写入活动流，无错误。
+// 模块间的失效事件仅用于通知订阅者，宿主按公开名称排除，不依赖提供者的类型。
 func Persisted(ev Event) bool {
 	switch ev.Type {
 	case TypeTaskStarted, TypeTaskProgress, TypeConnectorDetail, TypeScheduleChanged, TypeNotesChanged, TypeRSSChanged, TypeProjectsChanged, TypeMarketChanged, TypeHostsChanged, TypePreferencesChanged,
 		TypeFeaturesChanged, TypeWarningsChanged, TypeHotChanged, TypePracticeChanged, TypeCodelabChanged, TypeDevtoolsChanged, TypeGitHubChanged, TypePluginsChanged, TypePluginsKVChanged, TypeModuleDataChanged, TypeTodosChanged, TypeHolidaysChanged, TypeConnectorsChanged, TypeBooksChanged, TypeFrpChanged, TypeTailscaleChanged, TypeCollectChanged, TypeAssetsChanged,
-		notescontract.EventPurged, notescontract.EventRefsChanged, projectscontract.EventDeleted, deploycontract.EventHostDeleted: // module-to-module notices, not user activity
+		"notes.purged", "notes.refs_changed", "projects.deleted", "deploy.host_deleted":
 		return false
 	case TypeSyncStatus:
 		// Routine sync ticks are live-only; warnings (quota >= 80%) and errors go to the activity feed.

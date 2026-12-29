@@ -126,6 +126,11 @@ func (s *Server) syncPanel() *panel.Auth {
 	a.AllowedHosts, a.Profile, a.RequireAuth, a.TrustedProxies = s.AllowedHosts, s.Profile, s.RequireAuth, s.TrustedProxies
 	a.AppID, a.AppName, a.EventsToken = s.AppID, s.AppName, s.EventsToken
 	a.OnPanelSettings = s.notifyPanelSettings
+	a.OnAuthRotated = func() {
+		if s.Bus != nil {
+			s.Bus.Publish(events.Event{Type: events.TypePanelAuthRotated, Source: "panel", Summary: "面板登录态已轮换"})
+		}
+	}
 	return a
 }
 

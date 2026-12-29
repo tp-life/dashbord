@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/internal/connector"
 	"dashbord/modules/hostkit/cmdkit"
 )
 
@@ -58,7 +57,7 @@ func (t *Integration) CreatePreauthKey(ctx context.Context, user string) (string
 	if !headscaleUserRe.MatchString(user) {
 		return "", errors.New("请填写 Headscale 用户名（字母、数字以及 . _ @ + -）")
 	}
-	ex, err := connector.ResolveExecutor(info.HeadscaleHost, t.st, t.local)
+	ex, err := t.commands.ResolveExecutor(info.HeadscaleHost, t.HostBroker, t.local)
 	if err != nil {
 		return "", err
 	}

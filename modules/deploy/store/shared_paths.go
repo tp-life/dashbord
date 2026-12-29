@@ -1,6 +1,6 @@
 package deploystore
 
-import "dashbord/modules/hostkit/model"
+import "dashbord/modules/deploy/model"
 
 // EffectiveSharedPaths merges project-level default SharedPaths, legacy Deployment.SharedDirs, and
 // instance-level Deployment.SharedPaths (instance overrides project on matching path).
@@ -11,7 +11,7 @@ func EffectiveSharedPaths(proj *Project, dep *Deployment) []SharedPathRule {
 	}
 	if dep != nil {
 		for _, d := range dep.SharedDirs {
-			combined = append(combined, SharedPathRule{Path: d, Mode: model.SharedModeSeedOnce})
+			combined = append(combined, SharedPathRule{Path: d, Mode: deploymodel.SharedModeSeedOnce})
 		}
 		combined = append(combined, dep.SharedPaths...)
 	}

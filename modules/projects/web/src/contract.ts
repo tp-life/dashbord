@@ -1,9 +1,4 @@
-/*
- * 项目's frontend contract (docs/plans/service-registry-architecture.md Phase 3C/3D): the slots other
- * modules contribute panels to, and the capabilities they call instead of importing projects' code.
- * Types only: other modules import it with `import type … from '@workbench-modules/projects/contract'`.
- * `.v1` payloads only ever gain optional fields.
- */
+/** 模块内部使用的前端协议。外部消费方按公开能力或插槽定义本地消息，旧版消息只追加可选字段。 */
 
 import type { ComponentType, ReactNode } from 'react'
 
@@ -141,7 +136,8 @@ export interface ProjectsNavPayload {
   selected: string
   /** The selection is a project. */
   projectSelected: boolean
-  projects: ProjectRecord[]
+  /** 列表只投影标识和显示名称，单项目运行入口单独接收选中目录。 */
+  projects: { id: string; name: string }[]
   /**
    * Opens a page key of the section. `jump: false` for moves between the section's own pages, which
    * do not set a 返回 target.

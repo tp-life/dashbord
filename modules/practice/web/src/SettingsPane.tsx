@@ -6,11 +6,14 @@ import { Field, SettingRow, Switch } from './runtime'
 import { Card } from './runtime'
 import { practiceApi, type PracticeList, type PracticeSettings } from './api'
 
-/** 设置中心 › 学习. Preferences sync with the 学习 module; the Go path is per device. */
+/** PracticeSettingsPane 无参数，返回学习偏好和本机授权表单。读取失败时禁止以默认值覆盖原设置。 */
 export function PracticeSettingsPane() {
   const { notify } = useShell()
+  const [loadError, setLoadError] = useState('')
   const [cfg, setCfg] = useState<PracticeSettings | null>(null)
   const [goPath, setGoPath] = useState('')
+  const [privacy, setPrivacy] = useState({ interview_sync: false, interview_backup: false })
+  const [pending, setPending] = useState(0)
   const [resolvedGo, setResolvedGo] = useState('')
   const [goErr, setGoErr] = useState('')
   const [saving, setSaving] = useState(false)
@@ -25,19 +28,23 @@ export function PracticeSettingsPane() {
       .getSettings()
       .then((r) => {
         setCfg(r.settings)
+        setPending(r.pending_sync)
+        setPrivacy({ interview_sync: !!r.local?.interview_sync, interview_backup: !!r.local?.interview_backup })
         setGoPath(r.local?.go_binary_path || '')
         setResolvedGo(r.resolved_go || '')
         setGoErr(r.go_status_err || '')
       })
-      .catch(() => {})
+      .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : '无法读取学习设置'))
   }, [])
 
+  /** save 无参数，异步保存偏好和本机授权。失败时保留表单并显示错误。 */
   const save = async () => {
     if (!cfg) return
     setSaving(true)
     try {
-      await practiceApi.saveSettings({ settings: cfg, local: { go_binary_path: goPath } })
-      notify('已保存学习设置')
+      const result = await practiceApi.saveSettings({ settings: cfg, local: { go_binary_path: goPath, ...privacy } })
+      setPending(result.pending_sync)
+      notify(result.pending_sync ? '已保存到本机，等待同步登记' : '已保存学习设置')
       emitSettingsChanged(moduleSettingsTab('practice'))
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : '保存失败', true)
@@ -48,7 +55,7 @@ export function PracticeSettingsPane() {
 
   return (
     <div className="space-y-4">
-      {!cfg ? (
+      {loadError ? <p role="alert" className="text-tone-error">{loadError}</p> : !cfg ? (
         <div className="space-y-4">
           <div className="ui-skeleton h-56 rounded-xl" />
           <div className="ui-skeleton h-32 rounded-xl" />
@@ -68,7 +75,7 @@ export function PracticeSettingsPane() {
                   className="ui-input"
                 />
               </Field>
-              <Field label="推荐来源" hint="每日一题始终优先用力扣官方题，取不到时用题单里下一道没做过的题。">
+              <Field label="推荐来源" hint="每天仅练一题且开启到期复习时优先复习。没有到期题时推荐每日题或题单中的下一题。">
                 <select value={cfg.recommend_source || ''} onChange={(e) => setCfg({ ...cfg, recommend_source: e.target.value })} className="ui-select">
                   <option value="">薄弱题型</option>
                   {cfg.recommend_source && !lists.some((l) => l.id === cfg.recommend_source) && <option value={cfg.recommend_source}>本机没有的题单（按薄弱题型处理）</option>}
@@ -124,6 +131,16 @@ export function PracticeSettingsPane() {
                 />
               </SettingRow>
             </div>
+          </Card>
+
+          <Card title="隐私与数据授权" description="关闭学习同步后，普通学习记录仍会进入整机备份。面试授权只在本机生效，关闭后不会移除历史副本。">
+            {pending > 0 && <p className="text-sm text-tone-warn">有 {pending} 项修改已保存在本机，正在等待同步登记。</p>}
+            <SettingRow title="允许同步模拟面试" description="还需开启学习同步。包含面试对话、报告、衍生卡片和复习记录。">
+              <Switch label="允许同步模拟面试" checked={privacy.interview_sync} onChange={v => setPrivacy({ ...privacy, interview_sync: v })} />
+            </SettingRow>
+            <SettingRow title="备份包含模拟面试" description="允许将面试对话、报告、衍生卡片和复习记录写入后续模块恢复时间点和整机备份。">
+              <Switch label="备份包含模拟面试" checked={privacy.interview_backup} onChange={v => setPrivacy({ ...privacy, interview_backup: v })} />
+            </SettingRow>
           </Card>
 
           <Card title="本机 Go 工具链" description="仅在本机生效，不参与多端同步">

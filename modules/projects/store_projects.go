@@ -1,3 +1,4 @@
+// 项目模块的项目记录访问与账号管理。
 package projects
 
 import (
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"dashbord/modules/projects/domain/repository"
 )
 
 const projectCols = `id, name, slug, service_type, description, local_dir, build_command,
@@ -16,9 +19,20 @@ const projectCols = `id, name, slug, service_type, description, local_dir, build
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at,
 			kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json`
 
+// CreateProject 接收项目草稿 p（Project），返回持久化记录或加密、唯一约束、同步登记错误。
+// 单行插入由唯一约束裁决并发同名项目，提交后再登记同步，避免在单连接上重复获取写锁。
 func (s *Store) CreateProject(p Project) (*Project, error) {
+	if err := s.beginProjectWrite(); err != nil {
+		return nil, err
+	}
+	defer s.endProjectWrite()
 	now := time.Now().UTC()
 	p.ID = uuid.NewString()
+	// 纯中文等名称无法提取 ASCII 短名。以本次创建的稳定标识替代秒级时间戳，
+	// 避免批量导入时同秒撞名。可用的手填短名仍由数据库唯一约束裁决，不能静默改名。
+	if strings.TrimSpace(p.Slug) == "" && strings.Trim(nonSlugChars.ReplaceAllString(strings.ToLower(p.Name), "-"), "-") == "" {
+		p.Slug = "app-" + p.ID
+	}
 	p.Slug = normalizeSlug(p.Slug, p.Name)
 	if p.ServiceType == "" {
 		p.ServiceType = "binary"
@@ -66,104 +80,123 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModProjects, "project", p.ID, false)
-	return s.GetProject(p.ID)
+	if err := s.RecordSyncChange(SyncModProjects, "project", p.ID, false); err != nil {
+		return nil, errors.New("项目已创建但同步登记失败，请刷新列表，勿重复创建")
+	}
+	// 新建使用本次生成的唯一标识读取原行，兼容旧库升级夹具。普通读取必须经过可见视图。
+	return s.scanProject(s.db.QueryRow("SELECT "+projectCols+" FROM projects_items WHERE id=?", p.ID))
 }
 
+// deploymentWrite 限定写入来源。只有新版表单可在保存时启用部署，旧协议物理上只写名称与说明。
+type deploymentWrite uint8
+
+const (
+	internalConfig deploymentWrite = iota
+	enableDeployment
+	legacyText
+)
+
+// UpdateProject 保留内部调用的编辑语义。id（string）指定项目，p（Project）提供配置和可选的旧版本。
+// 返回已提交项目或查询、版本冲突、写入、同步登记错误，不更改项目类型及工作区元数据。
 func (s *Store) UpdateProject(id string, p Project) (*Project, error) {
-	if _, err := s.GetProject(id); err != nil {
+	return s.saveDeploymentConfig(id, p, internalConfig)
+}
+
+// saveDeploymentConfig 接收 id（string）、表单快照 p（Project），以及写入范围 mode（deploymentWrite）。
+// 返回已提交快照或存储、冲突错误。启用和配置只写一次，避免请求中断时留下半启用项目。
+func (s *Store) saveDeploymentConfig(id string, p Project, mode deploymentWrite) (*Project, error) {
+	if err := s.beginProjectWrite(); err != nil {
 		return nil, err
 	}
-	p.Slug = normalizeSlug(p.Slug, p.Name)
-	if p.KeepReleases <= 0 {
-		p.KeepReleases = 5
-	}
-	if p.ArtifactMappings == nil {
-		p.ArtifactMappings = []ArtifactMapping{}
-	}
-	if p.IgnorePatterns == nil {
-		p.IgnorePatterns = []string{}
-	}
-	p.SharedPaths = NormalizeSharedPaths(p.SharedPaths)
-	if p.DefaultEnvVars == nil {
-		p.DefaultEnvVars = []EnvVar{}
-	}
-	normalizeDockerConfig(&p.DefaultDockerConfig)
-
-	mappingsJSON, _ := json.Marshal(p.ArtifactMappings)
-	ignoresJSON, _ := json.Marshal(p.IgnorePatterns)
-	sharedPathsJSON, _ := json.Marshal(p.SharedPaths)
-	envEnc, err := s.marshalEncryptedJSON(p.DefaultEnvVars)
+	defer s.endProjectWrite()
+	// 历史库的时间戳文本格式不同，按时间值比较。读版本、写入和读取回执使用同一事务。
+	// 并发事务抢先提交时 SQLite 会拒绝过时读快照升级写锁，不能用同一份表单重试。
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	dockerJSON, _ := json.Marshal(p.DefaultDockerConfig)
+	defer tx.Rollback()
+	var version time.Time
+	var kind string
+	err = tx.QueryRow("SELECT updated_at,kind FROM projects_live_items WHERE id=?", id).Scan(&version, &kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !p.UpdatedAt.IsZero() && !version.Equal(p.UpdatedAt) {
+		return nil, errDeploymentChanged
+	}
+	if mode == enableDeployment {
+		kind = ProjectKindDeploy
+	}
 	now := time.Now().UTC()
+	if now.Equal(version) {
+		now = now.Add(time.Nanosecond)
+	}
+	var saved *Project
+	if mode == legacyText {
+		// 即使读取器只认识旧嵌套结构，也不允许将侧读的内容重新序列化后写回配置列。
+		saved, err = s.scanProject(tx.QueryRow("UPDATE projects_items SET name=?,description=?,updated_at=? WHERE id=? RETURNING "+projectCols, strings.TrimSpace(p.Name), p.Description, now, id))
+	} else {
+		p.Slug = normalizeSlug(p.Slug, p.Name)
+		if p.KeepReleases <= 0 {
+			p.KeepReleases = 5
+		}
+		if p.ArtifactMappings == nil {
+			p.ArtifactMappings = []ArtifactMapping{}
+		}
+		if p.IgnorePatterns == nil {
+			p.IgnorePatterns = []string{}
+		}
+		p.SharedPaths = NormalizeSharedPaths(p.SharedPaths)
+		if p.DefaultEnvVars == nil {
+			p.DefaultEnvVars = []EnvVar{}
+		}
+		normalizeDockerConfig(&p.DefaultDockerConfig)
 
-	_, err = s.db.Exec(`
-		UPDATE projects_items SET
-			name=?, slug=?, service_type=?, description=?, local_dir=?, build_command=?,
-			artifact_mappings_json=?, ignore_patterns_json=?, shared_paths_json=?, default_remote_dir=?, default_exec_start=?,
-			post_extract_cmd=?, keep_releases=?, default_env_vars_json=?, default_docker_config_json=?, updated_at=?
-		WHERE id=?
-	`, strings.TrimSpace(p.Name), p.Slug, p.ServiceType, p.Description,
-		strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON),
-		strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
-		envEnc, string(dockerJSON), now, id)
+		mappingsJSON, _ := json.Marshal(p.ArtifactMappings)
+		ignoresJSON, _ := json.Marshal(p.IgnorePatterns)
+		sharedPathsJSON, _ := json.Marshal(p.SharedPaths)
+		var envEnc string
+		envEnc, err = s.marshalEncryptedJSON(p.DefaultEnvVars)
+		if err != nil {
+			return nil, err
+		}
+		dockerJSON, _ := json.Marshal(p.DefaultDockerConfig)
+		saved, err = s.scanProject(tx.QueryRow(`
+  UPDATE projects_items SET
+   name=?, slug=?, service_type=?, description=?, local_dir=?, build_command=?,
+   artifact_mappings_json=?, ignore_patterns_json=?, shared_paths_json=?, default_remote_dir=?, default_exec_start=?,
+   post_extract_cmd=?, keep_releases=?, default_env_vars_json=?, default_docker_config_json=?, updated_at=?, kind=?
+  WHERE id=? RETURNING `+projectCols, strings.TrimSpace(p.Name), p.Slug, p.ServiceType, p.Description,
+			strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON),
+			strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
+			envEnc, string(dockerJSON), now, kind, id))
+	}
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModProjects, "project", id, false)
-	return s.GetProject(id)
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	// 登记使用原项目稳定标识。失败时明确说明业务写入已提交，避免重复操作。
+	if err := s.RecordSyncChange(SyncModProjects, "project", id, false); err != nil {
+		return nil, errors.New("项目已保存但同步登记失败，请刷新后核对")
+	}
+	return saved, nil
 }
 
-func (s *Store) DeleteProject(id string) error {
-	var milestoneIDs, taskIDs []string
-	if rows, err := s.db.Query(`SELECT id FROM projects_milestones WHERE project_id=?`, id); err == nil {
-		for rows.Next() {
-			var mid string
-			if rows.Scan(&mid) == nil {
-				milestoneIDs = append(milestoneIDs, mid)
-			}
-		}
-		_ = rows.Close()
-	}
-	if rows, err := s.db.Query(`SELECT id FROM projects_tasks WHERE project_id=?`, id); err == nil {
-		for rows.Next() {
-			var tid string
-			if rows.Scan(&tid) == nil {
-				taskIDs = append(taskIDs, tid)
-			}
-		}
-		_ = rows.Close()
-	}
-
-	res, err := s.db.Exec(`DELETE FROM projects_items WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	s.notifyDeleted(id, false)
-	s.RecordSyncChange(SyncModProjects, "project", id, true)
-	for _, mid := range milestoneIDs {
-		s.RecordSyncChange(SyncModProjects, "milestone", mid, true)
-	}
-	for _, tid := range taskIDs {
-		s.RecordSyncChange(SyncModProjects, "task", tid, true)
-	}
-	return nil
-}
-
+// GetProject 按 id（string）返回项目快照。单行只读查询无需事务，缺失或扫描失败返回错误。
 func (s *Store) GetProject(id string) (*Project, error) {
-	row := s.db.QueryRow(`SELECT `+projectCols+` FROM projects_items WHERE id=?`, id)
+	row := s.db.QueryRow(`SELECT `+projectCols+` FROM projects_live_items WHERE id=?`, id)
 	return s.scanProject(row)
 }
 
+// ListProjects 无参数，返回可见项目列表及读取错误。只读视图不含回收项，完整同步走独立原表查询。
 func (s *Store) ListProjects() ([]Project, error) {
-	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects_items ORDER BY created_at DESC`)
+	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects_live_items ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +213,8 @@ func (s *Store) ListProjects() ([]Project, error) {
 	return out, rows.Err()
 }
 
+// scanProject 从 sc（scanner，单行或游标）装配 *Project，找不到记录或扫描失败返回 error。
+// 旧记录只在读出时脱敏，不在读事务内回写或触发同步，避免与用户编辑竞争。
 func (s *Store) scanProject(sc scanner) (*Project, error) {
 	var p Project
 	var mappingsJSON, ignoresJSON, sharedPathsJSON, envJSON, dockerJSON, tagsJSON, linksJSON, gitJSON string
@@ -195,11 +230,18 @@ func (s *Store) scanProject(sc scanner) (*Project, error) {
 		}
 		return nil, err
 	}
+	p.RepoRemote = repository.PortableRemote(p.RepoRemote)
+	p.GithubRepo = repository.GitHubSlug(p.GithubRepo)
 	_ = json.Unmarshal([]byte(mappingsJSON), &p.ArtifactMappings)
 	_ = json.Unmarshal([]byte(ignoresJSON), &p.IgnorePatterns)
 	_ = json.Unmarshal([]byte(sharedPathsJSON), &p.SharedPaths)
-	s.unmarshalProtectedJSON(envJSON, &p.DefaultEnvVars)
-	_ = json.Unmarshal([]byte(dockerJSON), &p.DefaultDockerConfig)
+	// 读取失败时不能以零值覆盖本机环境变量和构建参数，也不能继续生成空的远端快照。
+	if err := s.unmarshalProtectedJSON(envJSON, &p.DefaultEnvVars); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(dockerJSON), &p.DefaultDockerConfig); err != nil {
+		return nil, err
+	}
 	_ = json.Unmarshal([]byte(tagsJSON), &p.Tags)
 	if p.Tags == nil {
 		p.Tags = []string{}
@@ -358,19 +400,13 @@ func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, er
 	return s.GetGitAccount(id)
 }
 
+// DeleteGitAccount 接收 id（账号标识），返回删除、解绑或同步登记错误。
+// 宿主账号通过版本化通知解绑。独立版的账号与项目同属本模块，可在一个事务内完成。
 func (s *Store) DeleteGitAccount(id string) error {
 	if s.hooks.GitAccounts != nil {
 		return s.hooks.GitAccounts.DeleteGitAccount(id)
 	}
-	res, err := s.db.Exec(`DELETE FROM projects_git_accounts WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	_, _ = s.db.Exec(`UPDATE projects_items SET git_account_id='' WHERE git_account_id=?`, id)
-	return nil
+	return s.unlinkAccount(id, "", time.Time{}, true)
 }
 
 func (s *Store) scanGitAccount(r rowScanner) (*GitAccount, error) {

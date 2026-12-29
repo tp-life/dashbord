@@ -232,22 +232,27 @@ func startFile(rp *CodelabRepo) string {
 	return ""
 }
 
+// handleImportableProjects 根据请求 r（*http.Request）向 w（http.ResponseWriter）返回可选本机项目，无返回值。
+// 不可用时仅停用此入口，远端地址导入仍可使用。列表不主动对每个工作目录执行 Git。
 func (m *Module) handleImportableProjects(w http.ResponseWriter, r *http.Request) {
 	if !m.localAllowed() {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 		return
 	}
-	projs := m.localProjects("")
-	type item struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		RepoURL  string `json:"repo_url"`
-		LocalDir string `json:"local_dir"`
+	projs, err := m.localProjects(r.Context(), "")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "unavailable": true})
+		return
 	}
-	out := []item{}
+	// 选择器不消费目录和远端地址。即使旧提供者返回了额外字段，也只将名称和标识提供给页面。
+	type item struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	out := make([]item, 0, len(projs))
 	for _, p := range projs {
-		if strings.TrimSpace(p.LocalDir) != "" {
-			out = append(out, item{ID: p.ID, Name: p.Name, RepoURL: gitOriginURL(p.LocalDir), LocalDir: p.LocalDir})
+		if p.ID != "" {
+			out = append(out, item{ID: p.ID, Name: p.Name})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
@@ -380,6 +385,8 @@ func (m *Module) handleListRepos(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+// handleAddRepo 接收 r（*http.Request）中的本机项目或远端地址，向 w（http.ResponseWriter）返回仓库，无返回值。
+// 标识失效、权限不足和请求冲突在读取目录或触发写入前返回错误；同一仓库沿用已存进度。
 func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RemoteURL   string `json:"remote_url"`
@@ -395,19 +402,28 @@ func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Optional: import from existing project
+	// 项目标识是唯一选择依据，严禁能力缺失时回退到请求中另外指定的路径或仓库地址。
 	if body.ProjectID != "" {
-		if refs := m.localProjects(body.ProjectID); len(refs) > 0 {
-			proj := refs[0]
-			if body.LocalDir == "" {
-				body.LocalDir = proj.LocalDir
-			}
-			if body.RemoteURL == "" && body.LocalDir != "" {
-				body.RemoteURL = gitOriginURL(body.LocalDir)
-			}
-			if body.DisplayName == "" {
-				body.DisplayName = proj.Name
-			}
+		if !m.localAllowed() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前不允许访问本机项目"})
+			return
+		}
+		if strings.TrimSpace(body.ProjectID) == "" || strings.TrimSpace(body.ProjectID) != body.ProjectID || body.LocalDir != "" || body.RemoteURL != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择一个本机项目，不能同时指定其他目录或仓库"})
+			return
+		}
+		refs, err := m.localProjects(r.Context(), body.ProjectID)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "项目目录暂不可用，请刷新后重试"})
+			return
+		}
+		if len(refs) == 0 || strings.TrimSpace(refs[0].LocalDir) == "" || !dirExists(refs[0].LocalDir) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "项目或本机检出目录已失效"})
+			return
+		}
+		body.LocalDir = refs[0].LocalDir
+		if body.DisplayName == "" {
+			body.DisplayName = refs[0].Name
 		}
 	}
 	if body.RemoteURL == "" && body.LocalDir == "" {
@@ -433,7 +449,7 @@ func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.RemoteURL == "" && body.LocalDir != "" {
-		body.RemoteURL = gitOriginURL(body.LocalDir)
+		body.RemoteURL = checkoutOrigin(body.LocalDir)
 		if body.RemoteURL == "" {
 			body.RemoteURL = "local://" + filepath.Base(body.LocalDir)
 		}

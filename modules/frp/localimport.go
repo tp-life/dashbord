@@ -21,8 +21,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
+	frpkit "dashbord/modules/frp/kit"
 	"dashbord/modules/hostkit/cmdkit"
-	frpkit "dashbord/modules/hostkit/frp"
 )
 
 // An frpc the user already runs on this machine: detect it, import its config (tunnels become

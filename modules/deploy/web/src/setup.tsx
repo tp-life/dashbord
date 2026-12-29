@@ -1,23 +1,20 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { ProjectsNavPayload } from '@workbench-modules/projects/contract'
+import type { ProjectsNavPayload } from './projectPorts'
 import type { DeployFrontendCapabilities as Caps } from './contract'
 
-/*
- * 部署's frontend registration (Phase 3D): its pages (概览, 部署实例, 机器, 初始化脚本, DNS) and each
- * project's 部署 tab are a section of 项目's sidebar (projects.nav.sections), and 项目 reaches its
- * pickers and editors through capabilities. The deploy code loads with the projects page.
- */
+/** 部署通过宿主插槽贡献导航。项目模块未安装时仅注册本模块的公开能力。 */
 
 const DeployNavSection = lazyComponent(() => import('./NavSection').then((m) => m.DeployNavSection))
 
 let deployCtx: WorkbenchModuleContext | null = null
 
-/** deploy's module context (null outside a v2 shell). */
+/** 无参数，返回当前宿主上下文，尚未装配时返回空值，无异常。 */
 export function getDeployContext(): WorkbenchModuleContext | null {
   return deployCtx
 }
 
+/** 接收宿主上下文，返回卸载贡献和能力的清理函数，注册异常交由宿主处理。 */
 export function setupDeploy(ctx: WorkbenchModuleContext): CleanupFn {
   deployCtx = ctx
   const provide = <K extends keyof Caps>(id: K, fn: (req: Caps[K]['req']) => Promise<Caps[K]['res']>) =>

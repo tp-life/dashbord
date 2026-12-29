@@ -18,7 +18,7 @@ import (
 
 	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/deploytest"
-	"dashbord/modules/hostkit/model"
+	deploymodel "dashbord/modules/deploy/model"
 )
 
 func TestSFTPPathAndDeleteProtection(t *testing.T) {
@@ -190,7 +190,7 @@ func TestWorkbenchHTTPEndpointsAndGuards(t *testing.T) {
 		return rec
 	}
 
-	host, err := st.CreateHost(model.HostInput{Name: "node1", Host: "10.0.0.9", Port: 22, Username: "root", AuthType: "password", Password: "pw"})
+	host, err := st.CreateHost(deploymodel.HostInput{Name: "node1", Host: "10.0.0.9", Port: 22, Username: "root", AuthType: "password", Password: "pw"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestWorkbenchHTTPEndpointsAndGuards(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT host-actions: %d %s", rec.Code, rec.Body.String())
 	}
-	var settings model.HostActionsSettings
+	var settings deploymodel.HostActionsSettings
 	if err := json.Unmarshal(rec.Body.Bytes(), &settings); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestWorkbenchHTTPEndpointsAndGuards(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH quick script: %d %s", rec.Code, rec.Body.String())
 	}
-	var patched model.InitScript
+	var patched deploymodel.InitScript
 	_ = json.Unmarshal(rec.Body.Bytes(), &patched)
 	if !patched.PinnedToHostMenu || patched.ExecMode != "terminal" {
 		t.Fatalf("unexpected patched script: %+v", patched)

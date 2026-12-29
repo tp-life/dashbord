@@ -1,3 +1,4 @@
+// 本机服务通过自身能力管理受托进程，通过宿主事件解除已经失效的项目引用。
 package localsvc
 
 import (
@@ -10,32 +11,42 @@ import (
 
 	"dashbord/modules/hostkit/eventx"
 	"dashbord/modules/localsvc/contract"
-	projectscontract "dashbord/modules/projects/contract"
 )
 
 var _ host.Registrar = (*Module)(nil)
 
-// Register implements host.Registrar: 本机服务 takes the event bus from the host (unless the host
-// set one already) and publishes the capabilities sibling modules use to run their own units
-// (frp's local frpc).
+// projectDeletedEvent 沿用项目删除事件的稳定名称，消费者只读取解绑需要的标识。
+const projectDeletedEvent = "projects.deleted"
+
+// projectDeleted 是本机服务对删除事件的本地投影。服务属于设备，不产生跨端出站。
+type projectDeleted struct {
+	ProjectID string `json:"project_id"`
+}
+
+// Register 接收 h（host.Context），注册本机服务与项目解绑事件，成功返回 nil，缺少事件总线时不订阅。
 func (m *Module) Register(h host.Context) error {
 	if m.Events == nil {
 		m.Events = h.Bus()
 	}
-	eventx.Subscribe(h.Bus(), projectscontract.EventDeleted, m.ID(), func(_ context.Context, p projectscontract.DeletedEvent) (string, error) {
+	// 回调接收运行上下文和 p（projectDeleted），仅清理关联，不删除本机服务。返回空回执及数据库错误。
+	eventx.SubscribeFrom(h.Bus(), projectDeletedEvent, m.ID(), "projects", func(_ context.Context, p projectDeleted) (string, error) {
 		return "", m.st.UnlinkProject(p.ProjectID)
 	})
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }
 
-// RegisterCapabilities publishes local.ref_status / control_ref / register / unregister
-// (declared in manifest.go).
+// RegisterCapabilities 将服务能力注册到 b（宿主总线），无返回值。缺少总线时不注册。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
+	m.projectBus = b
 	if b == nil {
 		return
 	}
 	man := m.Manifest()
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(referenceLookupV1), nil, m.lookupReferences)
+	// 只提供原生处理器，避免 HTTP 调用者通过 JSON 接口获取进程控制或日志。
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(projectImpactV1), nil, m.handleProjectImpact)
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(deploymentProcessV1), nil, m.handleDeploymentProcess)
 	_ = contract.RefStatusV1.Provide(b, m.ID(), man.MustCapability(contract.RefStatusV1.ID),
 		func(ctx context.Context, _ broker.Caller, r contract.ServiceRef) (contract.RefStatus, error) {
 			return contractStatus(m.StatusOfRef(ctx, r.Kind, r.Scope, r.Ref)), nil

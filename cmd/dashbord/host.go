@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"sync/atomic"
@@ -30,6 +32,7 @@ import (
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
+	"dashbord/internal/localmodels"
 	"dashbord/internal/mcp"
 	"dashbord/internal/pluginhost"
 	"dashbord/internal/refs"
@@ -43,6 +46,7 @@ import (
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/cmdkit"
 	"dashbord/modules/hostkit/sshkit"
+	"dashbord/modules/hostkit/syncledger"
 	"dashbord/modules/push"
 )
 
@@ -67,11 +71,13 @@ type hostServices struct {
 	connectors     *connector.Manager
 	integSet       integrations.Set
 	aiSvc          *ai.Service
+	localModels    *localmodels.Module
 	syncMod        *syncer.Engine
 	modData        *wbmoduledata.Service
 	pluginsMod     *plugins.Module
 	pluginHost     *pluginhost.Host
 	extConns       *wbconnectors.Module
+	marketReads    *externalReads
 	hub            *wbactivity.Hub
 }
 
@@ -95,12 +101,20 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 
 	// Capability broker: a provider answers while its own switch and any FeatureBinder parent are on
 	// (App.ModuleEnabled once the App is built); privileged calls need exec permission.
+	// 输入模块标识 id，返回当前是否允许调用。外部程序按本机信任和开关判定，读取失败返回 false。
 	h.capBroker = wbbroker.New(func(id string) bool {
+		// 存档导出与外部读协议共用本机信任检查，未安装时两者都不能调用。
+		if id == "market" || (h.marketReads != nil && id == h.marketReads.ID()) {
+			return h.marketReads != nil && h.marketReads.enabled()
+		}
 		if app := h.appRef.Load(); app != nil {
 			return app.ModuleEnabled(id)
 		}
 		return h.featReg.Enabled(id)
 	}, func() bool { return !cfg.IsServer() || cfg.AllowExec }, h.caps.Check)
+
+	// 先装配能力总线，后续部署读取才会随功能开关和模块注册状态实时失效。
+	st.SetModuleBroker(h.capBroker)
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
 	h.localRunner = cmdkit.NewExecRunner(st.LocalServicesStore().LocalSudoPassword)
@@ -108,6 +122,7 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 	h.proxydInteg.Local = h.localRunner
 	h.proxydInteg.ConsoleAddr = panelConsoleAddr
 	h.tailscaleInteg = tailscale.New(st, h.localRunner)
+	h.tailscaleInteg.HostBroker = h.capBroker
 	h.tailscaleInteg.Bus = h.bus
 	h.tailscaleInteg.LocalAllowed = func() bool { return h.caps.Available(features.CapLocalServices) }
 	h.connectors = connector.NewManager(st, h.bus, h.proxydInteg, h.tailscaleInteg)
@@ -121,8 +136,21 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 	aianthropic.Register(h.aiSvc) // Claude via the official SDK (separate kernel sub-module)
 	h.aiSvc.ProxyResolver = h.integSet.ProxyResolver
 
+	// 托管模型与独立进程绑定本机，只有用户选择的默认音色随偏好同步。
+	h.localModels = localmodels.New(st, cfg.DataDir, h.bus)
+	h.localModels.Manager().ProxyResolver = h.integSet.ProxyResolver
+	// 权限回调无参数，返回是否允许及拒绝原因，所有推理入口共用同一检查。
+	h.localModels.Manager().CanInstallCheck = func() (bool, string) {
+		if err := h.caps.Check(features.CapLocalInstall); err != nil {
+			return false, err.Error()
+		}
+		return true, ""
+	}
+
 	// Multi-device sync engine: its bucket also carries 收藏 / 书架 / module_data blob channels.
 	h.syncMod = syncer.New(st, cfg.DataDir)
+	// 条件上传沿用私有对象存储的代理来源，适配器只拿解析函数，不依赖具体代理实现。
+	h.syncMod.ProxyResolver = h.integSet.ProxyResolver
 	h.syncMod.Events = h.bus
 
 	// Structured records + blobs (ctx.collection / ctx.blobs / plugin ctx.db) travel on module_data.
@@ -148,6 +176,11 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 	h.extConns.Gen = &wbconnectors.ServiceGen{Runner: cmdRunner{h.localRunner}, Euid: -1, Uid: -1}
 	h.extConns.LocalServicesAllowed = func() bool { return h.caps.Available(features.CapLocalServices) }
 	h.extConns.Releases = h.pluginsMod
+	h.marketReads = marketConnectorReads(h.extConns)
+	// 旧版迁移是宿主授予外部连接器的一次只读导出，不装配旧模块、业务路由或同步适配器。
+	if err := h.marketReads.registerArchiveExport(h.capBroker, st.ExportLegacyWatchArchive); err != nil {
+		return nil, err
+	}
 	h.extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
 	h.extConns.DataDir = cfg.DataDir // managed connectors: run/ (sockets), logs/connectors/, connectors-data/
 	h.extConns.InstallAllowed = func() bool { return h.caps.Available(features.CapLocalInstall) }
@@ -166,7 +199,11 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	weeklyReporters = append(weeklyReporters, mods.books, mods.warnings)
 	weeklyMod := weekly.New(h.st, weeklyReporters...)
 	weeklyMod.Bus = h.bus
+	// 输入功能标识 id，返回本机是否展示对应摘要和组件。读取失败按未安装处理。
 	work.FeatureEnabled = func(id string) bool {
+		if id == "market" {
+			return h.marketReads.enabled()
+		}
 		if id == "local" {
 			// 本机服务 block: hidden with its module, and on hosts where the capability is unavailable.
 			return h.featReg.Enabled("projects") && h.caps.Available(features.CapLocalServices)
@@ -179,13 +216,23 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	work.DynamicBlocks = func() []string { return append(h.pluginsMod.VisibleWidgets(), h.extConns.VisibleWidgets()...) }
 	work.DynamicPages = func() []string { return append(h.pluginsMod.VisiblePages(), h.extConns.VisiblePages()...) }
 	h.hub.OnChange = work.Invalidate
+	// 输入总线事件 ev，安装、停用或卸载后立即丢弃旧首页摘要。无返回值，不改写布局或同步数据。
+	h.bus.Tap(func(ev events.Event) {
+		if ev.Type == events.TypeConnectorsChanged {
+			work.Invalidate()
+		}
+	})
 
 	allMods := append([]module.Module{h.featReg, h.capBroker}, mods.builtins...)
 
 	// F2: Unified cross-module search (GET /api/search + workbench.search.v1) and backlinks graph
 	// (GET /api/refs + workbench.backlinks.v1).
-	searchMod := search.New(search.DefaultProviders(h.st, nil, h.capBroker)...)
+	searchMod := search.New(search.DefaultProviders(h.st, buildSearchNetworkPeers(h, mods.remoteAccess), h.capBroker)...)
+	// 输入搜索提供者 id，返回本机可用性。未安装行情时不创建搜索分组或发出查询。
 	searchMod.ModuleAllowed = func(id string) bool {
+		if id == "market" {
+			return work.BlockEnabled(id)
+		}
 		if id == "local" {
 			return h.featReg.Enabled("projects") && h.caps.Available(features.CapLocalServices)
 		}
@@ -209,21 +256,38 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	mcpMod := mcp.New(h.st, toolReg, h.st.Tokens(), h.bus, h.cfg.IsServer(), version)
 
 	// F3 Phase 2: Lightweight personal automation engine (Trigger -> ToolRegistry AutoAction).
-	var pushPtr *push.Module
+	var notify automation.NotifyV1
 	if pm, ok := mods.push.(*push.Module); ok {
-		pushPtr = pm
+		pm.ReportV1 = h.marketReads.reportV1
+		// 输入上下文和通知请求，只做协议字段映射并在调用时检查模块授权。返回投递摘要，模块关闭时拒绝转发。
+		notify = func(ctx context.Context, v automation.NotificationV1) (string, error) {
+			if !searchMod.ModuleAllowed("push") {
+				return "", errors.New("推送模块已停用")
+			}
+			return pm.Notify(ctx, push.NotifyMessage{Source: v.Source, Priority: v.Priority, Title: v.Title, Body: v.Body, URL: v.URL, Tag: v.Tag})
+		}
 	}
-	autoMod := automation.New(h.st, h.wbStore, toolReg, pushPtr, h.bus)
+	autoMod := automation.New(h.st, h.wbStore, toolReg, notify, h.bus)
+	autoMod.ReportV1 = h.marketReads.reportV1
 
 	// F4: Audio Morning Briefing (TTS -> 3-track Media Center, local cache.db).
 	briefingMod := briefing.New(h.st, h.aiSvc, toolReg, h.capBroker, h.bus, h.cfg.DataDir)
+	// 接收请求上下文、正文和云端音色，返回音频、是否已由本地接管和合成错误。
+	// 云端音色与本机音色标识不兼容，使用当前设备解析的本地偏好。
+	briefingMod.LocalSpeak = func(ctx context.Context, text, _ string) ([]byte, bool, error) {
+		if h.localModels == nil || !h.localModels.Manager().TTSEnabled() {
+			return nil, false, nil
+		}
+		b, err := h.localModels.Manager().Speak(ctx, text, "", "high")
+		return b, true, err
+	}
 
 	// F5: Workbench-wide Personal Knowledge Copilot (bounded read-only exploration + write approval).
 	copilotMod := copilot.New(h.st, h.aiSvc, toolReg)
 
 	allMods = append(allMods,
-		h.tailscaleInteg.ControlPlaneModule(), h.aiSvc, h.connectors, work, weeklyMod, trendingMod, h.hub, h.syncMod,
-		h.pluginsMod, h.extConns, mods.push, autostart.New(h.localRunner, h.cfg.DataDir),
+		h.tailscaleInteg.ControlPlaneModule(), h.aiSvc, h.localModels, h.connectors, work, weeklyMod, trendingMod, h.hub, h.syncMod,
+		h.pluginsMod, h.extConns, h.marketReads, mods.push, autostart.New(h.localRunner, h.cfg.DataDir),
 		searchMod, refsMod, mcpMod, autoMod, briefingMod, copilotMod,
 	)
 
@@ -254,12 +318,23 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	return srv
 }
 
-// registerSync attaches the business sync adapters collected by App.Register and the host's own adapters.
+// registerSync 接收 app（已完成迁移与注册的工作台），装配同步适配器，无返回值。
+// 订阅已就绪且同步引擎尚未启动。账号恢复失败时仅暂停有关的数据通道，其他模块和本机页面仍可使用。
 func (h *hostServices) registerSync(app *workbench.App) {
+	recoveryErr := h.st.RecoverGitAccountChanges()
 	for _, sm := range app.SyncModules() {
+		// 删除通知可能已提交项目解绑却未登记出站。仅替换实际装配的通道，裁剪版不增加缺席的模块。
+		if recoveryErr != nil && sm.Adapter.Module() == store.SyncModProjects {
+			sm.Adapter = syncledger.Paused(store.SyncModProjects)
+		}
 		h.syncMod.RegisterModule(sm.Adapter, sm.Meta, sm.Refresh)
 	}
 	registerHostSync(h.syncMod, h.st, h.wbStore, h.proxydInteg, h.tailscaleInteg, h.extConns, app.PrefSpecs())
+	if recoveryErr != nil {
+		// 内核按模块名替换适配器，保留设置页元数据。日志不输出账号、待办或密钥内容。
+		h.syncMod.Register(syncledger.Paused(store.SyncModPreferences))
+		log.Print("Git 账号待办恢复失败，本次启动暂停偏好和项目同步，请检查数据库后重启")
+	}
 }
 
 // registerHostSync registers the sync modules the host itself owns: machines and scripts, the

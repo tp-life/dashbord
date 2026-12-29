@@ -114,7 +114,7 @@ func (t *Integration) resolveHeadscaleClient(profileID string) (*headscale.Contr
 		if strings.EqualFold(target, connector.TargetLocal) && t.LocalAllowed != nil && !t.LocalAllowed() {
 			return nil, prof, errors.New("当前服务器模式未开启本机执行能力，不允许在本机执行 headscale 命令")
 		}
-		if ex, err := connector.ResolveExecutor(target, t.st, t.local); err == nil {
+		if ex, err := t.commands.ResolveExecutor(target, t.HostBroker, t.local); err == nil {
 			cc.Exec = ex
 		}
 	}
@@ -470,4 +470,45 @@ func (t *Integration) handleHSSetPolicy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// CurrentHeadscaleNodes 在当前激活控制面属于已登记的 Headscale 服务时，返回该控制面注册节点列表。
+// 仅匹配与 activeControlURL 相同的控制面，避免把其他控制面的节点混入当前组网视图；
+// 查询设置短超时（2.5 秒），控制面不可达时安全降级返回 nil。
+func (t *Integration) CurrentHeadscaleNodes(ctx context.Context, activeControlURL string) []headscale.Node {
+	if t.st == nil {
+		return nil
+	}
+	norm := func(u string) string {
+		return strings.TrimRight(strings.ToLower(strings.TrimSpace(u)), "/")
+	}
+	want := norm(activeControlURL)
+	if want == "" || strings.Contains(want, "controlplane.tailscale.com") {
+		return nil
+	}
+	profiles, err := t.st.ListTailscaleControlProfiles()
+	if err != nil {
+		return nil
+	}
+	var matchID string
+	for _, p := range profiles {
+		if norm(p.ServerURL) == want {
+			matchID = p.ID
+			break
+		}
+	}
+	if matchID == "" {
+		return nil
+	}
+	cc, _, err := t.resolveHeadscaleClient(matchID)
+	if err != nil || cc == nil {
+		return nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	nodes, err := cc.ListNodes(qCtx)
+	if err != nil {
+		return nil
+	}
+	return nodes
 }

@@ -1,9 +1,4 @@
-/*
- * 收藏's frontend contract: the capabilities other modules (阅读 / 书架) call instead of importing
- * collect. Types only (`import type … from '@workbench-modules/collect/contract'`); `.v1` payloads
- * only ever gain optional fields. What 收藏 shows inside the reader comes in through 阅读's slots
- * (see @workbench-modules/rss/contract).
- */
+/** 收藏模块的条目能力和收藏回执。仅供本模块内部使用，消费方按版本独立定义消息，v1 只增加可选字段。 */
 
 export interface CollectFrontendCapabilities {
   /** Opens a 收藏 item's detail (tags, note, snapshot). */

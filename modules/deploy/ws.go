@@ -18,10 +18,12 @@ import (
 	"github.com/tp-life/workbench/events"
 
 	"dashbord/modules/deploy/deployer"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/deploy/svcmgr"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	"dashbord/modules/hostkit/svcmgr"
+	hostsvc "dashbord/modules/hostkit/svcmgr"
 	"dashbord/modules/hostkit/wsx"
 )
 
@@ -181,8 +183,8 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type targetItem struct {
-		dep   *model.Deployment
-		host  *model.Host
+		dep   *deploymodel.Deployment
+		host  *deploymodel.Host
 		label string
 		arch  string
 	}
@@ -461,8 +463,8 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Supervised local process mode streams directly from localsvc's rotated log file without SSH or sudo.
-	if dep.ProcessMode == "process" && strings.TrimSpace(dep.LegacyLogPath) == "" {
+	// 自定义日志路径也由本机服务处理，禁止在能力停用时绕过授权直接读取。
+	if dep.ProcessMode == "process" {
 		ctrl := s.processCtrl()
 		if ctrl == nil {
 			_ = out.SendJSON(map[string]any{"type": "error", "message": "本机服务管理组件未启用"})
@@ -492,7 +494,7 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 12*time.Second)
 	if err != nil {
 		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
 		return
@@ -523,11 +525,11 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if dep.ProcessMode == "static" && dep.CaddyEnabled {
 		var src string
-		cmd, src = svcmgr.CaddyLogsCmd(host)
+		cmd, src = hostsvc.CaddyLogsCmd(client.Host())
 		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 Caddy 日志 (" + src + ")"})
 	} else {
-		cmd = svcmgr.LogsCmd(host, dep.ServiceName, 200, true)
-		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 " + svcmgr.Kind(host) + " 日志: " + dep.ServiceName})
+		cmd = svcmgr.LogsCmd(client.Host(), dep.ServiceName, 200, true)
+		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 " + svcmgr.Kind(client.Host()) + " 日志: " + dep.ServiceName})
 	}
 
 	emitLine := func(line string) {
@@ -588,14 +590,14 @@ func (s *Server) handleWSInitHost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", host.Name, host.Username, host.Host))
-	client, err := sshkit.DialContext(ctx, host, 15*time.Second)
+	client, err := sshkit.DialContext(ctx, host.Connection(), 15*time.Second)
 	if err != nil {
 		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
 		return
 	}
 	defer client.Close()
 
-	scripts := make([]*model.InitScript, 0, len(req.ScriptIDs))
+	scripts := make([]*deploymodel.InitScript, 0, len(req.ScriptIDs))
 	for _, sid := range req.ScriptIDs {
 		sc, err := s.Store.GetInitScript(sid)
 		if err != nil {
@@ -630,12 +632,12 @@ func (s *Server) handleWSInitHost(w http.ResponseWriter, r *http.Request) {
 
 	// Re-probe host to update installed tools badges immediately!
 	emit("初始化完成，正在重新探测目标机器组件状态...")
-	res, _ := monitor.ProbeHost(ctx, s.Store, host.ID)
+	res, _ := monitor.ProbeHost(ctx, s.Store, host.ID, s.probeFRP)
 	_ = out.SendJSON(map[string]any{"type": "done", "message": "全部初始化项执行完成", "probe": res})
 }
 
 // handleWebSSH bridges xterm.js over WebSocket directly to an SSH PTY with 1-click root sudo elevation.
-func hostOSLabel(h *model.Host) string {
+func hostOSLabel(h *deploymodel.Host) string {
 	if h.OSInfo != "" {
 		return h.OSInfo
 	}
@@ -663,7 +665,7 @@ func (s *Server) handleWebSSH(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 	out := &wsWriter{Conn: conn}
 
-	client, err := sshkit.Dial(host)
+	client, err := sshkit.Dial(host.Connection())
 	if err != nil {
 		_ = out.SendJSON(map[string]any{"type": "data", "data": "\r\n\x1b[31mSSH 连接失败: " + err.Error() + "\x1b[0m\r\n"})
 		return

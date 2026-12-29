@@ -1,11 +1,4 @@
-// Package automation implements the lightweight personal automation engine (F3 Phase 2):
-// Trigger(EventType + Filter) -> Action(ToolRegistry AutoAction / push_notify + Template).
-//
-// Sync policy (AGENTS.md §1):
-//   - Rules: stored in Tier 2 module_records (module_id="automation", collection="rules", LocalOnly=false),
-//     automatically E2EE synced across devices via workbench's RecordsAdapter.
-//   - Local engine switch & paused rule IDs: stored in app_settings["automation_local"] (excluded from sync).
-//   - Execution history & dedup log: stored in cache.db automation_runs (excluded from sync).
+// 个人自动化只消费事件与安全动作协议。规则含失败策略跟随已有加密记录同步，本机开关、回执和执行日志均不参与跨端合并。
 package automation
 
 import (
@@ -17,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"text/template"
@@ -31,7 +26,6 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 	"dashbord/internal/toolregistry"
-	"dashbord/modules/push"
 )
 
 const (
@@ -63,8 +57,9 @@ type ActionSpec struct {
 	ArgsTemplate map[string]any `json:"args_template"`
 }
 
-// Rule is a user-defined automation rule synced via module_records.
+// Rule 是现有加密同步规则。旧记录缺少失败开关时保持失败后继续，避免改变既有执行语义。
 type Rule struct {
+	StopOnFailure  bool         `json:"stop_on_failure,omitempty"`
 	ID             string       `json:"id"`
 	Name           string       `json:"name"`
 	Enabled        bool         `json:"enabled"`
@@ -95,27 +90,37 @@ type RunRecord struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Module is the host-owned automation engine module.
-type Module struct {
-	st      *store.Store
-	wb      *wbstore.Store
-	reg     *toolregistry.Registry
-	pushMod *push.Module
-	bus     *events.Bus
+// NotificationV1 是本地通知请求，不暴露推送模块实现或通道配置。
+type NotificationV1 struct{ Source, Priority, Title, Body, URL, Tag string }
 
-	mu        sync.Mutex
-	lastRun   map[string]time.Time
-	hourRuns  map[string][]time.Time
-	cancel    context.CancelFunc
+// NotifyV1 输入调用上下文与版本化请求，返回投递摘要或能力错误。适配器由宿主注册。
+type NotifyV1 func(context.Context, NotificationV1) (string, error)
+
+// Module 持有本机执行状态，同一工作流事件在运行中最多有一个执行者。
+type Module struct {
+	// ReportV1 仅在组合根创建时注入。参数为事件标识和各脱敏动作终态，不转发地址、密钥、错误详情或工具输入。
+	ReportV1 func(string, map[string]string)
+	st       *store.Store
+	wb       *wbstore.Store
+	reg      *toolregistry.Registry
+	notify   NotifyV1
+	running  sync.Map
+	bus      *events.Bus
+
+	mu         sync.Mutex
+	lastRun    map[string]time.Time
+	hourRuns   map[string][]time.Time
+	cancel     context.CancelFunc
 	subscribed bool
 }
 
-func New(st *store.Store, wb *wbstore.Store, reg *toolregistry.Registry, pushMod *push.Module, bus *events.Bus) *Module {
+// New 输入本机存储、同步记录仓、工具目录、可选通知端口和事件总线，返回未启动的引擎，不执行外部操作。
+func New(st *store.Store, wb *wbstore.Store, reg *toolregistry.Registry, notify NotifyV1, bus *events.Bus) *Module {
 	return &Module{
 		st:       st,
 		wb:       wb,
 		reg:      reg,
-		pushMod:  pushMod,
+		notify:   notify,
 		bus:      bus,
 		lastRun:  map[string]time.Time{},
 		hourRuns: map[string][]time.Time{},
@@ -170,14 +175,19 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/automation/rules/{id}", m.handleUpdateRule)
 	r.Delete("/automation/rules/{id}", m.handleDeleteRule)
 	r.Post("/automation/rules/{id}/test", m.handleTestRule)
+	r.Post("/automation/preview", m.handlePreview)
 	r.Get("/automation/runs", m.handleListRuns)
 	r.Delete("/automation/runs", m.handleClearRuns)
 }
 
+// GetLocalSettings 无参数，返回本机执行权限。首次使用沿用默认开关，读取异常时拒绝执行，避免故障绕过暂停。
 func (m *Module) GetLocalSettings() LocalSettings {
 	out := LocalSettings{EngineEnabled: true, PausedRuleIDs: []string{}}
 	ok, err := m.st.GetAppSettingJSON(localSettingKey, &out)
-	if err != nil || !ok {
+	if err != nil {
+		return LocalSettings{}
+	}
+	if !ok {
 		return LocalSettings{EngineEnabled: true, PausedRuleIDs: []string{}}
 	}
 	if out.PausedRuleIDs == nil {
@@ -265,6 +275,24 @@ func (m *Module) DeleteRule(id string) error {
 	return err
 }
 
+// authorized 输入已匹配的规则快照，返回执行前的本机授权。两次只读查询不跨工具调用持锁，以免动作自身修改规则时死锁。
+// 记录消失、解析失败、时间或内容变化均终止旧计划，即使相邻编辑恰好发生在同一时间精度内。
+func (m *Module) authorized(rule Rule) bool {
+	rec, err := m.wb.GetModuleRecord(recordModuleID, recordCollectionRules, rule.ID, false)
+	if err != nil || rec == nil {
+		return false
+	}
+	var current Rule
+	if json.Unmarshal(rec.Data, &current) != nil {
+		return false
+	}
+	current.ID = rec.ID
+	current.UpdatedAt = rec.UpdatedAt
+	local := m.GetLocalSettings()
+	return current.Enabled && reflect.DeepEqual(rule, current) && local.EngineEnabled && !slices.Contains(local.PausedRuleIDs, rule.ID)
+}
+
+// isAllowedAction 输入工具标识，返回当前目录是否显式允许自动执行，无外部错误。
 func (m *Module) isAllowedAction(toolName string) bool {
 	if toolName == "push_notify" {
 		return true
@@ -276,13 +304,19 @@ func (m *Module) isAllowedAction(toolName string) bool {
 	return ok && spec.AutoAction
 }
 
-// HandleEvent evaluates all matching rules against ev with recursion, dedup and rate-limit guards.
+// HandleEvent 输入执行上下文和事件，无返回值。暂停、限频和动作错误通过本机回执说明，不把回执再次发布给工作流。
 func (m *Module) HandleEvent(ctx context.Context, ev events.Event) {
-	if ev.Type == "" || strings.HasSuffix(ev.Type, ".changed") || ev.Type == push.EventTypePushDesktop {
+	if ctx.Err() != nil || ev.Type == "" || strings.HasSuffix(ev.Type, ".changed") || ev.Type == "push.desktop" {
 		return
+	}
+	fields, depth := flattenEvent(ev)
+	results := map[string]string{}
+	if id := fields["event_id"]; len(id) == 32 && m.ReportV1 != nil && (ev.Type == "market.alert" || ev.Type == "market.source.v1") {
+		defer m.ReportV1(id, results)
 	}
 	local := m.GetLocalSettings()
 	if !local.EngineEnabled {
+		results["automation"] = "paused"
 		return
 	}
 	paused := map[string]bool{}
@@ -291,25 +325,36 @@ func (m *Module) HandleEvent(ctx context.Context, ev events.Event) {
 	}
 
 	rules, err := m.ListRules()
-	if err != nil || len(rules) == 0 {
+	if err != nil {
+		results["automation"] = "failed"
 		return
 	}
-	fields, depth := flattenEvent(ev)
+	matched := false
 	for _, rule := range rules {
-		if !rule.Enabled || paused[rule.ID] {
-			continue
-		}
 		if rule.Trigger.EventType != ev.Type {
 			continue
 		}
 		if !matchesFilters(fields, rule.Trigger.Filters) {
 			continue
 		}
-		m.executeRule(ctx, rule, ev, fields, depth)
+		matched = true
+		key := "automation/" + hashHex(rule.ID)[:12]
+		if !rule.Enabled || paused[rule.ID] {
+			results[key] = "paused"
+			continue
+		}
+		m.executeRule(ctx, rule, ev, fields, depth, results)
+	}
+	if !matched {
+		results["automation"] = "unmatched"
 	}
 }
 
-func (m *Module) executeRule(ctx context.Context, rule Rule, ev events.Event, fields map[string]string, depth int) {
+// executeRule 输入执行上下文、规则、事件、字段、递归深度和动作状态集合，无返回值。失败写入运行记录，未知外部结果不自动重试。
+func (m *Module) executeRule(ctx context.Context, rule Rule, ev events.Event, fields map[string]string, depth int, outcomes map[string]string) {
+	// 输入动作结果集合，仅收集固定枚举。并发重复或历史命中不产生第二份外部动作。
+	key := "automation/" + hashHex(rule.ID)[:12]
+
 	dedupRaw := fields["dedup_key"]
 	if dedupRaw == "" {
 		dedupRaw = fmt.Sprintf("%s|%s|%s", ev.Type, ev.Summary, ev.Detail)
@@ -317,25 +362,29 @@ func (m *Module) executeRule(ctx context.Context, rule Rule, ev events.Event, fi
 	dedupKey := hashHex(rule.ID + "|" + dedupRaw)
 
 	if depth >= MaxRecursionDepth {
+		outcomes[key] = "denied"
 		m.recordRun(RunRecord{
 			RuleID: rule.ID, RuleName: rule.Name, EventType: ev.Type, DedupKey: dedupKey + ":" + uuid.NewString()[:8],
 			Depth: depth, Status: "blocked_recursion", ErrorMsg: fmt.Sprintf("recursion depth %d >= %d", depth, MaxRecursionDepth),
 		})
 		return
 	}
+	// 在检查本机执行日志之前先占用本事件，避免两个并发重投一起通过去重检查。运行结束后释放，不跨外部调用持锁。
+	if _, busy := m.running.LoadOrStore(dedupKey, true); busy {
+		return
+	}
+	defer m.running.Delete(dedupKey)
+	if m.hasDedup(rule.ID, dedupKey) {
+		return
+	}
 	if !m.allowRate(rule) {
+		outcomes[key] = "limited"
 		m.recordRun(RunRecord{
 			RuleID: rule.ID, RuleName: rule.Name, EventType: ev.Type, DedupKey: dedupKey + ":" + uuid.NewString()[:8],
 			Depth: depth, Status: "rate_limited", ErrorMsg: "rule cooldown or hourly limit reached",
 		})
 		return
 	}
-	if m.hasDedup(rule.ID, dedupKey) {
-		return
-	}
-
-	// Deterministic UUIDv5 ensures two synced devices reacting to the same event converge cleanly.
-	detID := DeterministicID(rule.ID, dedupRaw)
 
 	type actResult struct {
 		Tool   string `json:"tool"`
@@ -347,6 +396,20 @@ func (m *Module) executeRule(ctx context.Context, rule Rule, ev events.Event, fi
 	var lastErr string
 
 	for i, act := range rule.Actions {
+		// 已产生外部副作用的前序步骤不能回滚。停止策略只跳过后续动作，仍逐项记录，避免用户误以为全部执行。
+		if rule.StopOnFailure && errCount > 0 {
+			results = append(results, actResult{Tool: act.Tool, Status: "skipped"})
+			continue
+		}
+		// 上一步可能等待了十秒，期间用户或同步端可撤回授权。撤销不受普通失败继续策略影响。
+		if ctx.Err() != nil || !m.authorized(rule) {
+			errCount++
+			lastErr = "执行已取消、规则变更或本机授权已撤销"
+			for _, remaining := range rule.Actions[i:] {
+				results = append(results, actResult{Tool: remaining.Tool, Status: "denied", Error: lastErr})
+			}
+			break
+		}
 		if !m.isAllowedAction(act.Tool) {
 			errCount++
 			lastErr = "disallowed action: " + act.Tool
@@ -366,11 +429,20 @@ func (m *Module) executeRule(ctx context.Context, rule Rule, ev events.Event, fi
 				rendered["id"] = DeterministicID(rule.ID, fmt.Sprintf("%s:%d", dedupRaw, i))
 			}
 		}
+		// 行情源已经通过统一推送处理同一事件。自动化不得再次以其他来源绕过静音，其他授权动作仍独立执行。
+		if act.Tool == "push_notify" && (ev.Type == "market.alert" || ev.Type == "market.source.v1") && fields["event_id"] != "" {
+			results = append(results, actResult{Tool: act.Tool, Status: "shared_delivery"})
+			continue
+		}
+		// 动作位置参与幂等身份，避免同一流程的两次独立写入共用一个工具键。十秒到期后只记录错误。
+		detID := DeterministicID(rule.ID, fmt.Sprintf("%s:%d:%s", dedupRaw, i, act.Tool))
 		actCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var callErr error
 		if act.Tool == "push_notify" {
-			if m.pushMod != nil {
-				_, callErr = m.pushMod.Notify(actCtx, push.NotifyMessage{
+			if m.notify == nil {
+				callErr = errors.New("通知能力不可用")
+			} else {
+				_, callErr = m.notify(actCtx, NotificationV1{Tag: detID,
 					Source:   "automation",
 					Priority: strVal(rendered["priority"], "normal"),
 					Title:    strVal(rendered["title"], rule.Name),
@@ -389,17 +461,31 @@ func (m *Module) executeRule(ctx context.Context, rule Rule, ev events.Event, fi
 		if callErr != nil {
 			errCount++
 			lastErr = callErr.Error()
-			results = append(results, actResult{Tool: act.Tool, Status: "error", Error: lastErr})
+			state := "error"
+			if errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, context.Canceled) {
+				state = "unknown"
+			}
+			results = append(results, actResult{Tool: act.Tool, Status: state, Error: lastErr})
 		} else {
 			results = append(results, actResult{Tool: act.Tool, Status: "ok"})
 		}
 	}
 
 	status := "ok"
-	if errCount == len(rule.Actions) {
+	// 停止后未执行的步骤不应计为成功。只有实际成功或复用推送后出现失败才是部分成功。
+	if errCount > 0 && !slices.ContainsFunc(results, func(r actResult) bool { return r.Status == "ok" || r.Status == "shared_delivery" }) {
 		status = "error"
 	} else if errCount > 0 {
 		status = "partial_error"
+	}
+	for i, result := range results {
+		state := result.Status
+		if state == "error" {
+			state = "failed"
+		} else if state == "shared_delivery" {
+			state = "shared"
+		}
+		outcomes[fmt.Sprintf("%s/%d", key, i+1)] = state
 	}
 	actJSON, _ := json.Marshal(results)
 	m.recordRun(RunRecord{
@@ -419,10 +505,17 @@ func DeterministicID(ruleID, eventDedupKey string) string {
 	return uuid.NewSHA1(automationNamespaceUUID, []byte(ruleID+"|"+eventDedupKey)).String()
 }
 
+// allowRate 输入工作流，返回是否取得一次执行额度。锁内同时完成冷却与计数检查，避免并发事件分别通过。
+// 首次触发从本机审计库恢复仍在窗口内的执行记录。单次只读查询无需写事务，读取失败时暂缓执行。
 func (m *Module) allowRate(rule Rule) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now()
+	if _, loaded := m.hourRuns[rule.ID]; !loaded && (rule.Trigger.EventType == "market.alert" || rule.Trigger.EventType == "market.source.v1") {
+		if !m.restoreRate(rule.ID, now) {
+			return false
+		}
+	}
 	if rule.CooldownSec > 0 {
 		if last, ok := m.lastRun[rule.ID]; ok && now.Sub(last) < time.Duration(rule.CooldownSec)*time.Second {
 			return false
@@ -445,6 +538,44 @@ func (m *Module) allowRate(rule Rule) bool {
 	}
 	m.hourRuns[rule.ID] = append(recent, now)
 	m.lastRun[rule.ID] = now
+	return true
+}
+
+// restoreRate 输入规则 ID 和时钟，返回本机最近执行是否成功载入。调用方持锁，同一进程只在首次触发读取。
+// 仅扫描真正尝试执行的记录，限频或递归阻断不应延长原有冷却。先收集再整体替换，避免半次读取留下错误额度。
+func (m *Module) restoreRate(id string, now time.Time) bool {
+	db := m.st.CacheDB()
+	if db == nil {
+		return false
+	}
+	rows, err := db.Query(`SELECT created_at FROM automation_runs WHERE rule_id=? AND status IN ('ok','partial_error','error') ORDER BY created_at DESC LIMIT ?`, id, HardMaxRunsPerHour)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	var recent []time.Time
+	var last time.Time
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			return false
+		}
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return false
+		}
+		if at.After(last) {
+			last = at
+		}
+		if now.Sub(at) < time.Hour {
+			recent = append(recent, at)
+		}
+	}
+	if rows.Err() != nil {
+		return false
+	}
+	m.hourRuns[id] = recent
+	m.lastRun[id] = last
 	return true
 }
 
@@ -585,6 +716,7 @@ func (m *Module) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleTestRule 输入 HTTP 响应和请求，仅渲染动作参数与当前权限，不写入、不投递；读取失败返回错误状态。
 func (m *Module) handleTestRule(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var sample map[string]string
@@ -599,17 +731,7 @@ func (m *Module) handleTestRule(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, rule := range rules {
 		if rule.ID == id {
-			matched := matchesFilters(sample, rule.Trigger.Filters)
-			previews := make([]map[string]any, 0, len(rule.Actions))
-			for _, act := range rule.Actions {
-				rendered, rerr := renderArgsMap(act.ArgsTemplate, sample)
-				item := map[string]any{"tool": act.Tool, "args": rendered}
-				if rerr != nil {
-					item["error"] = rerr.Error()
-				}
-				previews = append(previews, item)
-			}
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{"matched": matched, "actions": previews})
+			httpx.WriteJSON(w, http.StatusOK, m.preview(rule, sample))
 			return
 		}
 	}
@@ -680,6 +802,9 @@ func matchesFilters(fields map[string]string, filters []FilterRule) bool {
 			if !strings.HasPrefix(strings.ToLower(got), strings.ToLower(f.Value)) {
 				return false
 			}
+		default:
+			// 未识别的过滤运算不能当作无条件匹配，尤其是从新版本同步到旧设备的规则。
+			return false
 		}
 	}
 	return true
@@ -744,4 +869,34 @@ func strVal(v any, fallback string) string {
 		return s
 	}
 	return fallback
+}
+
+// preview 输入草稿和事件样本，返回过滤结果、渲染参数与当前动作授权。只调用渲染器和目录，不占用限频额度，不执行任何工具。
+func (m *Module) preview(rule Rule, sample map[string]string) map[string]any {
+	previews := make([]map[string]any, 0, len(rule.Actions))
+	for _, act := range rule.Actions {
+		rendered, err := renderArgsMap(act.ArgsTemplate, sample)
+		item := map[string]any{"tool": act.Tool, "args": rendered, "allowed": m.isAllowedAction(act.Tool)}
+		if act.Tool == "push_notify" && (rule.Trigger.EventType == "market.alert" || rule.Trigger.EventType == "market.source.v1") {
+			item["delivery"] = "复用行情通知，遵循本机来源开关与免打扰"
+		}
+		if err != nil {
+			item["error"] = err.Error()
+		}
+		previews = append(previews, item)
+	}
+	return map[string]any{"matched": matchesFilters(sample, rule.Trigger.Filters), "actions": previews}
+}
+
+// handlePreview 接受 HTTP 响应和未保存规则的模拟请求，无返回值。限制请求大小并拒绝空动作；不读取标的私有配置。
+func (m *Module) handlePreview(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Rule   Rule
+		Sample map[string]string
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&input) != nil || len(input.Rule.Actions) == 0 || input.Sample == nil {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请提供动作与事件样本"))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, m.preview(input.Rule, input.Sample))
 }

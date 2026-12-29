@@ -1,21 +1,19 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { ProjectsNavPayload } from '@workbench-modules/projects/contract'
+import type { ProjectsNavPayload } from './projectPorts'
 
-/*
- * 本机服务's frontend registration (Phase 3D): the 本机 pages and a project's 本机运行 are a section of
- * 项目's sidebar (projects.nav.sections); project scripts come from projects.list_scripts.v1.
- */
+/** 本机服务向可选的项目侧栏贡献页面，模块缺席时不会加载本机运行面板。 */
 
 const LocalNavSection = lazyComponent(() => import('./NavSection').then((m) => m.LocalNavSection))
 
 let localCtx: WorkbenchModuleContext | null = null
 
-/** localsvc's module context (null outside a v2 shell). */
+/** 无参数，返回已绑定宿主或空值，卸载后不保留旧权限，无异常。 */
 export function getLocalContext(): WorkbenchModuleContext | null {
   return localCtx
 }
 
+/** 接收宿主上下文 ctx（WorkbenchModuleContext），返回卸载函数，注册失败交由宿主隔离。 */
 export function setupLocal(ctx: WorkbenchModuleContext): CleanupFn {
   localCtx = ctx
   const off = ctx.slots.contributePanel<ProjectsNavPayload>({

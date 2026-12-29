@@ -1,3 +1,4 @@
+// 本机 frpc 的安装、配置与进程控制。配置路径只在本机使用，不写入便携协议。
 package frp
 
 import (
@@ -17,9 +18,8 @@ import (
 	"strings"
 	"time"
 
+	frpkit "dashbord/modules/frp/kit"
 	"dashbord/modules/hostkit/cmdkit"
-	frpkit "dashbord/modules/hostkit/frp"
-	localcontract "dashbord/modules/localsvc/contract"
 )
 
 // The local frpc runs as a user-level service: no root needed (plan B — a separate process,
@@ -48,11 +48,12 @@ func (m *Module) localLabelOf(c *FrpClient) string {
 	return localLabel
 }
 
+// localRefOf 按 c（*FrpClient，可空）确定系统类型、作用域和服务标识，均为字符串，无错误。
 func (m *Module) localRefOf(c *FrpClient) (kind, scope, ref string) {
 	if m.goos == "darwin" {
-		return localcontract.KindLaunchd, "user", m.localLabelOf(c)
+		return localLaunchd, "user", m.localLabelOf(c)
 	}
-	return localcontract.KindSystemd, "user", m.localUnitOf(c)
+	return localSystemd, "user", m.localUnitOf(c)
 }
 
 func (m *Module) configPathOf(c *FrpClient) string {
@@ -401,15 +402,16 @@ func (m *Module) localClientStatus(ctx context.Context, c *FrpClient) (string, [
 	return state, flattenStatus(raw), nil
 }
 
+// localState 将 s（string，本机服务状态）转换为 FRP 展示状态，无法识别时返回未知，无错误。
 func localState(s string) string {
 	switch s {
-	case localcontract.StateRunning, localcontract.StateStarting:
+	case stateRunning, "starting":
 		return stateRunning
-	case localcontract.StateStopped, localcontract.StateStopping:
+	case stateStopped, "stopping":
 		return stateStopped
-	case localcontract.StateFailed:
+	case stateFailed:
 		return stateFailed
-	case localcontract.StateNotFound:
+	case "not-found":
 		return stateNotInstalled
 	}
 	return stateUnknown
@@ -518,17 +520,18 @@ func (m *Module) ensureLocalServiceListed() {
 	m.ensureLocalServiceListedFor(nil)
 }
 
+// ensureLocalServiceListedFor 接收 c（*FrpClient，可空），尽力登记本机单元，无返回值，缺少能力不影响既有进程。
 func (m *Module) ensureLocalServiceListedFor(c *FrpClient) {
 	kind, scope, ref := m.localRefOf(c)
 	name := "frpc"
 	if c != nil && c.InstanceKey != "" {
 		name = "frpc (" + c.Name + ")"
 	}
-	reg := localcontract.Registration{
-		ServiceRef: localcontract.ServiceRef{Kind: kind, Scope: scope, Ref: ref}, Name: name, GroupName: "frp",
+	reg := UnitRegistration{
+		ServiceRef: ServiceRef{Kind: kind, Scope: scope, Ref: ref}, Name: name, GroupName: "frp",
 		ConfigPaths: []string{m.configPathOf(c)}, Notes: "frp 客户端，由 Dashbord「组网 · FRP」管理；隧道请在那里编辑",
 	}
-	if kind == localcontract.KindLaunchd {
+	if kind == localLaunchd {
 		reg.LogPath = m.logPathOf(c)
 	}
 	_ = m.local.EnsureListed(context.Background(), reg)
@@ -637,6 +640,7 @@ func (m *Module) uninstallLocal(ctx context.Context) error {
 	return m.uninstallLocalFor(ctx, nil)
 }
 
+// uninstallLocalFor 按 ctx（context.Context）和 c（*FrpClient，可空）卸载单元，返回平台或文件错误，撤销展示记录失败不重试。
 func (m *Module) uninstallLocalFor(ctx context.Context, c *FrpClient) error {
 	if m.goos == "darwin" {
 		label := m.localLabelOf(c)
@@ -658,6 +662,6 @@ func (m *Module) uninstallLocalFor(ctx context.Context, c *FrpClient) error {
 		}
 	}
 	kind, scope, ref := m.localRefOf(c)
-	_ = m.local.Unlist(context.Background(), localcontract.ServiceRef{Kind: kind, Scope: scope, Ref: ref})
+	_ = m.local.Unlist(context.Background(), ServiceRef{Kind: kind, Scope: scope, Ref: ref})
 	return nil
 }

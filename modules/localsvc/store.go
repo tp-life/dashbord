@@ -1,6 +1,8 @@
+// 本机服务仓储仅管理当前设备的配置及弱引用，不参与跨设备同步。
 package localsvc
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -176,13 +178,14 @@ func normalizeLocalService(in *LocalService) error {
 	return nil
 }
 
-// UnlinkProject clears a deleted project from the local services linked to it (projects.deleted).
-// Local services are machine-local, so nothing is recorded for sync.
+// UnlinkProject 接收 projectID（string，已永久移除的项目标识），返回条件解绑的数据库错误。
+// 仅修改仍指向原项目的记录，并使已打开的旧表单失效。单条更新原子提交，重复事件无副作用。
+// 解绑不改变运行配置或启停进程，本机数据不产生跨端同步记录。
 func (s *Store) UnlinkProject(projectID string) error {
 	if projectID == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, projectID)
+	_, err := s.db.Exec(`UPDATE local_services SET project_id='',updated_at=? WHERE project_id=?`, time.Now().UTC(), projectID)
 	return err
 }
 
@@ -270,13 +273,41 @@ func (s *Store) CreateLocalService(in LocalService) (*LocalService, error) {
 	return s.GetLocalService(id)
 }
 
-// UpdateLocalService replaces editable fields. Kind / ref / scope identify the managed object and are immutable.
+// serviceVersion 只保留目标身份、弱引用和版本。原始时间文本用于兼容旧库中等价但格式不同的时间值。
+type serviceVersion struct {
+	kind, ref, scope, project, raw string
+	updated                        time.Time
+}
+
+// serviceVersion 按 ctx（context.Context）和 id（string，服务标识）读取当前版本或查询错误。
+// 单条只读语句不解密环境变量，不持锁等待跨模块查询。后续写入必须携带完整原始版本。
+func (s *Store) serviceVersion(ctx context.Context, id string) (serviceVersion, error) {
+	var v serviceVersion
+	err := s.db.QueryRowContext(ctx, `SELECT kind,ref,scope,project_id,updated_at,CAST(updated_at AS TEXT)
+		FROM local_services WHERE id=?`, id).Scan(&v.kind, &v.ref, &v.scope, &v.project, &v.updated, &v.raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	return v, err
+}
+
+// UpdateLocalService 按 id（string）和 in（LocalService，内部更新意图）返回最新服务或版本、编码和存储错误。
+// 部署控制等内部调用会回传之前读到的时间。缺少时间的兼容调用仍要在落盘时核对当前读取的版本。
 func (s *Store) UpdateLocalService(id string, in LocalService) (*LocalService, error) {
-	cur, err := s.GetLocalService(id)
+	base, err := s.serviceVersion(context.Background(), id)
 	if err != nil {
 		return nil, err
 	}
-	in.Kind, in.Ref, in.Scope = cur.Kind, cur.Ref, cur.Scope
+	return s.updateServiceVersion(id, in, base)
+}
+
+// updateServiceVersion 按 id（string）、in（LocalService）和 base（serviceVersion，授权前快照）执行条件写入。
+// 返回最新服务或校验、编码、并发及存储错误。单条更新核对版本与原项目，避免解绑事件在等待期间被旧编辑撤销。
+func (s *Store) updateServiceVersion(id string, in LocalService, base serviceVersion) (*LocalService, error) {
+	if !in.UpdatedAt.IsZero() && !in.UpdatedAt.Equal(base.updated) {
+		return nil, errServiceChanged
+	}
+	in.Kind, in.Ref, in.Scope = base.kind, base.ref, base.scope
 	if err := normalizeLocalService(&in); err != nil {
 		return nil, err
 	}
@@ -284,14 +315,22 @@ func (s *Store) UpdateLocalService(id string, in LocalService) (*LocalService, e
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.db.Exec(`UPDATE local_services SET name=?, group_name=?, spec_json=?, env_enc=?, config_paths_json=?, notes=?, project_id=?, sort_order=?, updated_at=? WHERE id=?`,
-		in.Name, in.GroupName, spec, env, cfg, in.Notes, in.ProjectID, in.SortOrder, time.Now().UTC(), id)
+	result, err := s.db.Exec(`UPDATE local_services SET name=?, group_name=?, spec_json=?, env_enc=?, config_paths_json=?, notes=?, project_id=?, sort_order=?, updated_at=?
+		WHERE id=? AND project_id=? AND CAST(updated_at AS TEXT)=?`,
+		in.Name, in.GroupName, spec, env, cfg, in.Notes, in.ProjectID, in.SortOrder, time.Now().UTC(), id, base.project, base.raw)
 	if err != nil {
 		return nil, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, errServiceChanged
 	}
 	return s.GetLocalService(id)
 }
 
+// DeleteLocalService 按 id（string）移除一条本机配置，返回存储错误或 ErrNotFound。
+// 单语句删除无需额外写锁。项目解绑不会进入这个入口。
 func (s *Store) DeleteLocalService(id string) error {
 	res, err := s.db.Exec(`DELETE FROM local_services WHERE id=?`, id)
 	if err != nil {

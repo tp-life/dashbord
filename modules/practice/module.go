@@ -66,12 +66,15 @@ type Module struct {
 	DataDir string
 	Now     func() time.Time
 
-	catalogMu sync.Mutex
-	catalog   CatalogSyncStatus
-	dailyMu   sync.Mutex
-	dailyTry  time.Time          // last attempt to fetch the problem of the day
-	stop      context.CancelFunc // ends background work on Close
-	ctx       context.Context
+	DraftOwner func(*http.Request) string
+	runMu      sync.Mutex
+	proofs     map[string]runProof
+	catalogMu  sync.Mutex
+	catalog    CatalogSyncStatus
+	dailyMu    sync.Mutex
+	dailyTry   time.Time          // last attempt to fetch the problem of the day
+	stop       context.CancelFunc // ends background work on Close
+	ctx        context.Context
 }
 
 // New creates the practice module backed by the host kernel's *wbstore.Store.
@@ -89,6 +92,7 @@ func NewWithStore(st *Store, dataDir string) *Module {
 	}
 	m.ctx, m.stop = context.WithCancel(context.Background())
 	m.seedBuiltins()
+	go st.retryPending(m.ctx)
 	return m
 }
 
@@ -242,6 +246,8 @@ func (m *Module) Mount(r chi.Router) {
 	r.Route("/practice", func(r chi.Router) {
 		// Today & Overview
 		r.Get("/today", m.handleToday)
+		r.Get("/goals", m.handleGoals)
+		r.Post("/goals", m.handleGoals)
 		r.Get("/stats", m.handleStats)
 		r.Get("/settings", m.handleGetSettings)
 		r.Put("/settings", m.handlePutSettings)
@@ -565,7 +571,10 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 			daily = off.Slug
 		}
 	}
-	if daily != "" {
+	// 只有一个名额且用户开启到期复习时，先为最早到期的题目保留位置。
+	// 不改写已有排期，关闭复习后仍沿用每日题及题单回退。
+	reserveReview := cfg.IncludeReview && cfg.DailyCount == 1
+	if daily != "" && !reserveReview && !skip[daily] {
 		addItem(daily, "daily", 0)
 	}
 
@@ -592,6 +601,10 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		if len(dues) > 0 {
 			addItem(dues[0].slug, "review", dues[0].overdue)
 		}
+	}
+
+	if reserveReview && len(items) == 0 && daily != "" && !skip[daily] {
+		addItem(daily, "daily", 0)
 	}
 
 	// Remaining slots, when a list was chosen as the source: work through it in its own order.
@@ -890,9 +903,23 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m.buildTodayPlan(m.now()))
 }
 
+// handleGetSettings 接收响应写入器 w 与 HTTP 请求 r，读取本机授权及同步登记状态。无返回值，输入及存储错误通过响应反馈。
 func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	cfg, _ := m.Store.GetPracticeSettings()
-	local, _ := m.Store.GetPracticeLocalSettings()
+	cfg, err := m.Store.GetPracticeSettings()
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	local, err := m.Store.GetPracticeLocalSettings()
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	var pending int
+	if err = m.Store.db().QueryRow("SELECT count(*) FROM practice_pending").Scan(&pending); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
 	goPath, goErr := ResolveGoBinary(local.GoBinaryPath)
 	goErrStr := ""
 	if goErr != nil {
@@ -903,6 +930,7 @@ func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"local":         local,
 		"resolved_go":   goPath,
 		"go_status_err": goErrStr,
+		"pending_sync":  pending,
 	})
 }
 
@@ -1135,10 +1163,21 @@ func (m *Module) loadProblemContent(ctx context.Context, slug string) (*Practice
 	return prob, cached, samples
 }
 
+// handleGetProblem 接收响应写入器 w 与 HTTP 请求 r，加载题面以及当前身份可用的草稿和版本。无返回值，输入及存储错误通过响应反馈。
 func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	prob, cached, samples := m.loadProblemContent(r.Context(), slug)
-	draft, _ := m.Store.GetPracticeDraft(slug)
+	w.Header().Set("Cache-Control", "private, no-store")
+	draft, err := m.Store.GetPracticeDraft(slug)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		writeJSON(w, 500, map[string]string{"error": "草稿读取失败，已停止加载编辑器"})
+		return
+	}
+	access, err := m.accessFor(r)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "无法读取本机草稿密钥，请检查工作区"})
+		return
+	}
 	answer, _ := m.Store.GetPracticeAnswer(slug)
 	flags, _ := m.Store.GetPracticeProblemFlags(slug)
 	attempts, _ := m.Store.ListPracticeAttempts(slug)
@@ -1160,7 +1199,7 @@ func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 		template = cached.CodeTemplate
 	}
 	draftCode := template
-	if draft != nil && strings.TrimSpace(draft.Code) != "" {
+	if draft != nil {
 		draftCode = draft.Code
 	}
 
@@ -1169,6 +1208,8 @@ func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 		"html":               htmlBody,
 		"code_template":      template,
 		"draft_code":         draftCode,
+		"draft_version":      draftVersion(draft),
+		"draft_access":       access,
 		"samples":            samples,
 		"attempts":           attempts,
 		"schedule":           ReplaySM2(evs),
@@ -1180,20 +1221,42 @@ func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleSaveDraft 接收 HTTP 响应与已授权请求，返回当前版本或身份、冲突、存储错误。旧客户端仍可提交无版本的在线编辑。
 func (m *Module) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
-	slug := chi.URLParam(r, "slug")
 	var body struct {
-		Code string `json:"code"`
+		Code    string `json:"code"`
+		Version string `json:"version"`
+		Scope   string `json:"scope"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := m.Store.SavePracticeDraft(slug, body.Code); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if body.Scope != "" || body.Version != "" {
+		access, err := m.accessFor(r)
+		if err != nil || access != nil && body.Scope != access.Scope || access == nil && body.Scope != "" {
+			writeJSON(w, 403, map[string]string{"error": "草稿身份已变化，请重新打开题目"})
+			return
+		}
+	}
+	slug := chi.URLParam(r, "slug")
+	version, err := m.Store.saveVersion(r.Context(), slug, body.Code, body.Version)
+	if errors.Is(err, errDraftChanged) {
+		other, e := m.Store.GetPracticeDraft(slug)
+		if e == nil || errors.Is(e, ErrNotFound) {
+			code := ""
+			if other != nil {
+				code = other.Code
+			}
+			writeJSON(w, 200, map[string]any{"conflict": true, "code": code, "version": draftVersion(other)})
+			return
+		}
+	}
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "version": version})
 }
 
 func (m *Module) handleSaveFlags(w http.ResponseWriter, r *http.Request) {
@@ -1212,6 +1275,7 @@ func (m *Module) handleSaveFlags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+// handleRunProblem 接收响应写入器 w 与 HTTP 请求 r，执行当前代码并为实际通过的用例生成短期凭据。无返回值，输入及存储错误通过响应反馈。
 func (m *Module) handleRunProblem(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	var body struct {
@@ -1278,7 +1342,13 @@ func (m *Module) handleRunProblem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if raw, err := json.Marshal(res); err == nil {
+	if res.CompileOK && res.PassedAll && res.TotalCount > 0 {
+		res.RunID = m.issueRun(runDigest(slug, body.Code, body.CustomCases, unordered))
+	}
+	// 缓存只用于结果展示，不持久化短期运行凭据。
+	cachedResult := *res
+	cachedResult.RunID = ""
+	if raw, err := json.Marshal(cachedResult); err == nil {
 		_ = m.Store.SavePracticeRunCache(slug, string(raw))
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1312,17 +1382,20 @@ func (m *Module) handleCheckGo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": len(diags) == 0, "diagnostics": diags})
 }
 
+// handleCreateAttempt 接收响应写入器 w 与 HTTP 请求 r，按本机验证结果保存作答，自评不能替代用例结果。无返回值，输入及存储错误通过响应反馈。
 func (m *Module) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	var body struct {
-		Mode       string `json:"mode"`
-		Grade      string `json:"grade"`
-		HintsUsed  int    `json:"hints_used"`
-		UsedAnswer bool   `json:"used_answer"`
-		Passed     bool   `json:"passed"`
-		Code       string `json:"code"`
-		DurationS  int    `json:"duration_s"`
-		Notes      string `json:"notes"`
+		Mode        string     `json:"mode"`
+		Grade       string     `json:"grade"`
+		HintsUsed   int        `json:"hints_used"`
+		UsedAnswer  bool       `json:"used_answer"`
+		Passed      bool       `json:"passed"`
+		RunID       string     `json:"run_id"`
+		CustomCases []TestCase `json:"custom_cases"`
+		Code        string     `json:"code"`
+		DurationS   int        `json:"duration_s"`
+		Notes       string     `json:"notes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1336,7 +1409,7 @@ func (m *Module) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 		Grade:      grade,
 		HintsUsed:  body.HintsUsed,
 		UsedAnswer: body.UsedAnswer,
-		Passed:     body.Passed,
+		Passed:     body.Passed && m.validRun(body.RunID, slug, body.Code, body.CustomCases),
 		Code:       body.Code,
 		DurationS:  body.DurationS,
 		Notes:      body.Notes,

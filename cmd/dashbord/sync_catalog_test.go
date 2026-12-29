@@ -33,10 +33,11 @@ import (
 	"dashbord/modules/hostkit/cmdkit"
 	"dashbord/modules/hot"
 	"dashbord/modules/localsvc"
-	"dashbord/modules/market"
 	"dashbord/modules/notes"
+	"dashbord/modules/portfolio"
 	"dashbord/modules/practice"
 	"dashbord/modules/projects"
+	"dashbord/modules/remoteaccess"
 	"dashbord/modules/rss"
 	"dashbord/modules/schedule"
 	"dashbord/modules/warnings"
@@ -81,12 +82,13 @@ func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 		warnings.NewWithStore(st.WarningsStore()), projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(st.DeployRecords(), nil), localMod, schedule.New(wb, nil, nil),
 		notes.NewWithStore(st.NotesStore(), filepath.Join(dir, "notes-assets")), rss.NewWithStore(st.RSSStore()),
-		market.NewWithStore(st.MarketStore(), nil), hot.NewWithStore(st.HotStore()),
+		hot.NewWithStore(st.HotStore()),
 		practice.NewWithStore(st.PracticeStore(), dir), codelab.NewWithStore(st.CodelabStore(), dir),
 		devtools.NewWithStore(st.DevtoolsStore()), githubmod.NewWithStore(st.GitHubStore()),
 		collectmod.NewWithStore(st.CollectStore(), dir), assetsmod.NewWithStore(st.AssetsStore(), dir),
 		booksmod.NewWithStore(st.BooksStore(), dir),
-		frpmod.NewWithStore(st.FrpStore(), runner, nil, st.DeployRecords(), dir),
+		frpmod.NewWithStore(st.FrpStore(), runner, nil, dir),
+		remoteaccess.New(wb, dir, runner), portfolio.New(wb),
 	}
 	capBroker := wbbroker.New(featReg.Enabled, func() bool { return true })
 	srv := apphost.New(st, append([]module.Module{featReg, capBroker}, builtins...)...)
@@ -112,7 +114,7 @@ func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 		}
 		prefIDs = append(prefIDs, id)
 	}
-	if got, want := strings.Join(prefIDs, ","), "ssh_key,git_account,cloudflare,ai,github,notes_image_store,workbench_layout,sidebar_order,weekly_review,mcp_prefs,briefing_prefs,schedule_settings,planner_settings,ai_user_profile"; got != want {
+	if got, want := strings.Join(prefIDs, ","), "ssh_key,git_account,cloudflare,ai,github,notes_image_store,workbench_layout,sidebar_order,weekly_review,mcp_prefs,briefing_prefs,neutts_voice,schedule_settings,planner_settings,ai_user_profile,remote_access_prefs"; got != want {
 		t.Fatalf("preferences items:\n got %s\nwant %s", got, want)
 	}
 

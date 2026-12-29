@@ -1,15 +1,7 @@
 import { dispatchToModule, hostKey, openLink, shellApi, type ShellApiInit } from '@workbench/shell'
 import type { DeployHostRequest } from './hostTypes'
-import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
-import { getDeployContext } from './setup'
 
-/*
- * The 部署 (deploy) module's view of the shell (module contract v2, docs/plans/shell-convergence.md
- * C4): shell services come from @workbench/shell / @workbench/ui under the names the module's code
- * uses. The module owns its deep-link events (open a host, open a project); marking a project
- * deployable goes through 项目's projects.mark_deployable.v1.
- */
-
+/** 部署页面使用宿主提供的导航和交互控件。项目类型由项目所有者在保存配置时一并更新。 */
 export * from './hostTypes'
 export { getCaddyFileKey, getCaddyLiveUrl, isPrivateIP } from './caddy'
 export {
@@ -89,12 +81,4 @@ export function openDeployHost(req: DeployHostRequest) {
 export function openDeployProject(req: { projectId: string; tab?: 'projects' | 'deployments'; deploymentId?: string }) {
   openLink({ module: 'deploy', tab: req.tab || 'projects' })
   dispatchToModule('deploy', deployProjectEvent(), req)
-}
-
-/** Marks a 项目 project as deployable when 部署 starts tracking it (projects.mark_deployable.v1; a no-op without 项目). */
-export async function markProjectDeployable(projectId: string): Promise<void> {
-  const ctx = getDeployContext()
-  if (!ctx) return
-  type Mark = ProjectsFrontendCapabilities['projects.mark_deployable.v1']
-  await ctx.capabilities.call<Mark['req'], Mark['res']>('projects.mark_deployable.v1', { project_id: projectId }).catch(() => undefined)
 }

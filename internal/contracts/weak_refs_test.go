@@ -1,7 +1,9 @@
 package contracts_test
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench"
 	"github.com/tp-life/workbench/crypto"
+	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/features"
 	"github.com/tp-life/workbench/module"
 	"github.com/tp-life/workbench/moduletest"
@@ -19,11 +22,10 @@ import (
 	collectmod "dashbord/modules/collect"
 	"dashbord/modules/deploy"
 	"dashbord/modules/deploy/deployer"
+	deploymodel "dashbord/modules/deploy/model"
 	frpmod "dashbord/modules/frp"
 	"dashbord/modules/hostkit/cmdkit"
-	"dashbord/modules/hostkit/model"
 	"dashbord/modules/localsvc"
-	"dashbord/modules/market"
 	"dashbord/modules/notes"
 	"dashbord/modules/projects"
 	"dashbord/modules/rss"
@@ -36,13 +38,13 @@ import (
 // modules clean up their own tables, and reads of another module's records go through its
 // capabilities. The modules are wired as cmd/dashbord does, over one flagship database.
 type weakRefsEnv struct {
-	app   *workbench.App
-	st    *store.Store
-	notes *notes.Module
-	sched *schedule.Module
-	coll  *collectmod.Module
-	mkt   *market.Module
-	r     chi.Router
+	deploy *deploy.Server
+	app    *workbench.App
+	st     *store.Store
+	notes  *notes.Module
+	sched  *schedule.Module
+	coll   *collectmod.Module
+	r      chi.Router
 }
 
 func newWeakRefsEnv(t *testing.T) weakRefsEnv {
@@ -61,13 +63,16 @@ func newWeakRefsEnv(t *testing.T) weakRefsEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 此测试宿主关闭了模块自动迁移，必须在串行装配时补齐项目模块的版本计划表，才能核对所有子项墓碑。
+	if err := wb.MigrateModule("projects", (&projects.Module{}).Migrations()); err != nil {
+		t.Fatal(err)
+	}
 	app, _ := moduletest.NewHost(t, "weakrefs", workbench.WithExistingStore(wb), workbench.WithHostSchema(), workbench.WithFeatures(
 		features.Feature{ID: "notes", Title: "笔记", DefaultEnabled: true},
 		features.Feature{ID: "schedule", Title: "日程", DefaultEnabled: true},
 		features.Feature{ID: "projects", Title: "项目", DefaultEnabled: true},
 		features.Feature{ID: "collect", Title: "收藏", DefaultEnabled: true},
 		features.Feature{ID: "rss", Title: "阅读", DefaultEnabled: true},
-		features.Feature{ID: "market", Title: "行情", DefaultEnabled: true},
 	))
 	st.SetPublisher(app.Bus().Publish)
 
@@ -77,17 +82,17 @@ func newWeakRefsEnv(t *testing.T) weakRefsEnv {
 	}
 	recs := st.DeployRecords()
 	e := weakRefsEnv{
-		app: app, st: st,
+		deploy: deploy.NewServer(recs, &deployer.Engine{Store: recs}),
+		app:    app, st: st,
 		notes: notes.NewWithStore(st.NotesStore(), filepath.Join(dir, "notes-assets")),
 		sched: schedule.New(wb, nil, nil),
 		coll:  collectmod.NewWithStore(st.CollectStore(), dir),
-		mkt:   market.NewWithStore(st.MarketStore(), nil),
 		r:     chi.NewRouter(),
 	}
 	mods := []module.Module{
-		e.notes, e.sched, e.coll, e.mkt, warnings.NewWithStore(st.WarningsStore()), rss.NewWithStore(st.RSSStore()),
-		projects.NewWithStore(st.ProjectsStore()), local, deploy.NewServer(recs, &deployer.Engine{Store: recs}),
-		frpmod.NewWithStore(st.FrpStore(), cmdkit.NewExecRunner(nil), nil, recs, dir),
+		e.notes, e.sched, e.coll, warnings.NewWithStore(st.WarningsStore()), rss.NewWithStore(st.RSSStore()),
+		projects.NewWithStore(st.ProjectsStore()), local, e.deploy,
+		frpmod.NewWithStore(st.FrpStore(), cmdkit.NewExecRunner(nil), nil, dir),
 	}
 	if err := app.Register(mods...); err != nil {
 		t.Fatalf("register: %v", err)
@@ -267,6 +272,8 @@ func jsonString(s string) string {
 	return string(b)
 }
 
+// TestWeakRefsProjectDelete 通过 t（*testing.T）验证项目删除后各所有者的处理，无返回值。
+// 部署、产物丢失，出现额外墓碑或原有弱引用未解除均视为失败。
 func TestWeakRefsProjectDelete(t *testing.T) {
 	e := newWeakRefsEnv(t)
 	ps, ss, ls := e.st.ProjectsStore(), e.st.ScheduleStore(), e.st.LocalServicesStore()
@@ -276,15 +283,15 @@ func TestWeakRefsProjectDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := recs.CreateHost(model.HostInput{Name: "prod", Host: "10.0.0.9", Port: 22, Username: "root", AuthType: "password", Password: "x"})
+	h, err := recs.CreateHost(deploymodel.HostInput{Name: "prod", Host: "10.0.0.9", Port: 22, Username: "root", AuthType: "password", Password: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err := recs.CreateDeployment(model.Deployment{ProjectID: p.ID, HostID: h.ID, InstanceName: "prod", RemoteDir: "/srv/web", ProcessMode: "systemd", ServiceName: "web"})
+	dep, err := recs.CreateDeployment(deploymodel.Deployment{ProjectID: p.ID, HostID: h.ID, InstanceName: "prod", RemoteDir: "/srv/web", ProcessMode: "systemd", ServiceName: "web"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recs.CreateArtifact(model.Artifact{ProjectID: p.ID, Version: "v1", SourceType: "upload", FilePath: "web.tgz"}); err != nil {
+	if _, err := recs.CreateArtifact(deploymodel.Artifact{ProjectID: p.ID, Version: "v1", SourceType: "upload", FilePath: "web.tgz"}); err != nil {
 		t.Fatal(err)
 	}
 	svc, err := ls.CreateLocalService(localsvc.LocalService{Name: "web · dev", Kind: localsvc.LocalKindProcess, ProjectID: p.ID, Spec: localsvc.LocalServiceSpec{Command: "sleep 1"}})
@@ -298,15 +305,32 @@ func TestWeakRefsProjectDelete(t *testing.T) {
 	e.settle()
 	e.clearOutbox(t)
 
+	// 同名通知可能来自其他订阅者。先等待所有处理完成，再确认本机和便携数据都没有被错误解绑。
+	e.app.Bus().Publish(events.Event{Type: "projects.deleted", Source: "other", Payload: map[string]string{"project_id": p.ID}})
+	e.settle()
+	if got, err := ls.GetLocalService(svc.ID); err != nil || got.ProjectID != p.ID {
+		t.Fatalf("其他来源解绑了本机服务 %v", err)
+	}
+	if got, err := ss.GetScheduleTodo(td.ID); err != nil || got.ProjectID != p.ID || e.outbox(t, "schedule", "todo", td.ID, false) != 0 {
+		t.Fatalf("其他来源修改了待办 %v", err)
+	}
+
+	if resp := e.do(t, http.MethodDelete, "/api/projects/"+p.ID, ""); resp.Code != http.StatusGone {
+		t.Fatalf("部署启用时旧版删除仍可用 %d", resp.Code)
+	}
 	if err := ps.DeleteProject(p.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.settle()
-	if e.count(t, `SELECT COUNT(*) FROM deployments WHERE project_id=?`, p.ID) != 0 || e.count(t, `SELECT COUNT(*) FROM artifacts WHERE project_id=?`, p.ID) != 0 {
-		t.Fatal("deployments / artifacts kept")
+	// 项目生命周期不授权部署所有者清理资源。即使回放旧事件，仍需保留实例和产物。
+	if list, err := recs.ListDeployments(p.ID, ""); err != nil || len(list) != 1 || list[0].ID != dep.ID {
+		t.Fatalf("项目移除后无法定位部署实例 %v", err)
 	}
-	if e.outbox(t, "projects", "deployment", dep.ID, true) != 1 {
-		t.Fatal("deployment tombstone not recorded")
+	if arts, err := recs.ListArtifacts(p.ID); err != nil || len(arts) != 1 {
+		t.Fatalf("项目移除后产物丢失 %v", err)
+	}
+	if e.outbox(t, "projects", "deployment", dep.ID, true) != 0 {
+		t.Fatal("项目事件产生了部署墓碑")
 	}
 	if got, _ := ls.GetLocalService(svc.ID); got == nil || got.ProjectID != "" {
 		t.Fatalf("local service still linked: %+v", got)
@@ -321,7 +345,7 @@ func TestWeakRefsProjectDelete(t *testing.T) {
 	// A remote tombstone cleans up the same way without recording anything.
 	p2, _ := ps.CreateProject(projects.Project{Name: "api", Slug: "api", Kind: projects.ProjectKindCode})
 	td2, _ := ss.CreateScheduleTodo(schedule.ScheduleTodo{Title: "接口", ProjectID: p2.ID, AllDay: true})
-	dep2, err := recs.CreateDeployment(model.Deployment{ProjectID: p2.ID, HostID: h.ID, InstanceName: "api", RemoteDir: "/srv/api", ProcessMode: "systemd", ServiceName: "api"})
+	dep2, err := recs.CreateDeployment(deploymodel.Deployment{ProjectID: p2.ID, HostID: h.ID, InstanceName: "api", RemoteDir: "/srv/api", ProcessMode: "systemd", ServiceName: "api"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,29 +358,50 @@ func TestWeakRefsProjectDelete(t *testing.T) {
 	if got, _ := ss.GetScheduleTodo(td2.ID); got.ProjectID != "" {
 		t.Fatalf("todo still linked after remote delete: %+v", got)
 	}
-	if e.count(t, `SELECT COUNT(*) FROM deployments WHERE id=?`, dep2.ID) != 0 {
-		t.Fatal("deployment kept after remote delete")
+	if list, err := recs.ListDeployments(p2.ID, ""); err != nil || len(list) != 1 || list[0].ID != dep2.ID {
+		t.Fatal("远端项目墓碑导致部署实例丢失", err)
+	}
+	// 在原 ID 恢复后投递一条过期删除通知，部署所有者不能据此删除刚恢复关联的实例。
+	if _, err := ps.SyncUpsertProject(projects.ProjectSyncRow{ID: p2.ID, Name: p2.Name, Slug: p2.Slug, Kind: p2.Kind}, false); err != nil {
+		t.Fatal(err)
+	}
+	e.app.Bus().Publish(events.Event{Type: "projects.deleted", Source: "projects", Payload: map[string]any{"project_id": p2.ID, "from_sync": true}})
+	e.settle()
+	if restored, err := recs.GetDeployment(dep2.ID); err != nil || restored.ProjectID != p2.ID {
+		t.Fatal("晚到事件不应删除已恢复的实例", err)
 	}
 	if n := e.count(t, `SELECT COUNT(*) FROM sync_outbox WHERE module IN ('schedule','projects')`); n != 0 {
 		t.Fatalf("remote delete re-emitted %d sync changes", n)
 	}
 }
 
+// TestWeakRefsHostDelete 接收 t（*testing.T），验证 FRP 只响应主机所有者的删除消息，无返回值，误删或漏删即失败。
+// TestWeakRefsHostDelete 接收 t（测试上下文），无返回值。伪造删除、数据残留或同步墓碑不一致时失败。
 func TestWeakRefsHostDelete(t *testing.T) {
 	e := newWeakRefsEnv(t)
 	recs := e.st.DeployRecords()
-	h, err := recs.CreateHost(model.HostInput{Name: "edge", Host: "10.0.0.7", Port: 22, Username: "root", AuthType: "password", Password: "x"})
+	h, err := recs.CreateHost(deploymodel.HostInput{Name: "edge", Host: "10.0.0.7", Port: 22, Username: "root", AuthType: "password", Password: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recs.UpsertFrpServer(&model.FrpServer{HostID: h.ID, Addr: "10.0.0.7", BindPort: 7000}); err != nil {
+	if err := e.st.FrpStore().UpsertFrpServer(&frpmod.FrpServer{HostID: h.ID, Addr: "10.0.0.7", BindPort: 7000}); err != nil {
 		t.Fatal(err)
 	}
+	e.app.Bus().Publish(events.Event{Type: "deploy.host_deleted", Source: "other", Payload: map[string]string{"host_id": h.ID}})
+	e.settle()
+	if _, err := e.st.FrpStore().GetFrpServerByHost(h.ID); err != nil {
+		t.Fatalf("其他来源移除了穿透配置 %v", err)
+	}
+	e.clearOutbox(t)
 	if err := recs.DeleteHost(h.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.settle()
-	if e.count(t, `SELECT COUNT(*) FROM frp_servers WHERE host_id=?`, h.ID) != 0 {
+	key := frpmod.FrpServerSyncEntityID(&frpmod.FrpServer{HostID: h.ID})
+	if e.outbox(t, "frp", "frp_server", key, true) != 1 {
+		t.Fatal("缺少受管服务端自然键墓碑")
+	}
+	if _, err := e.st.FrpStore().GetFrpServerByHost(h.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("frp server of the deleted host kept")
 	}
 }
@@ -368,21 +413,14 @@ func TestWeakRefsNoteLookups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ms := e.mkt.Store()
-	if err := ms.LinkMarketNote("cn:sh600519", n.ID); err != nil {
-		t.Fatal(err)
+	// 无参数，核对旧路径不可达，无返回值。只有外部引用协议和笔记授权都可用时才解析关联。
+	checkRetired := func() {
+		rec := e.do(t, http.MethodGet, "/api/market/notes?ref=cn:sh600519", "")
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), n.ID) {
+			t.Fatalf("旧行情读路由泄露关联 %d %s", rec.Code, rec.Body.String())
+		}
 	}
-	rec := e.do(t, http.MethodGet, "/api/market/notes?ref=cn:sh600519", "")
-	var linked struct {
-		Notes []notes.Note `json:"notes"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &linked)
-	if rec.Code != http.StatusOK || len(linked.Notes) != 1 || linked.Notes[0].Title != "茅台" || linked.Notes[0].Excerpt == "" || linked.Notes[0].Content != "" {
-		t.Fatalf("linked notes: %d %s", rec.Code, rec.Body.String())
-	}
-	if counts, _ := ms.MarketNoteCounts(); counts["cn:sh600519"] != 1 {
-		t.Fatalf("counts = %v", counts)
-	}
+	checkRetired()
 
 	// Collect blobs referenced only from a note stay referenced; with notes off the answer is
 	// unknown and nothing may be collected.
@@ -404,21 +442,16 @@ func TestWeakRefsNoteLookups(t *testing.T) {
 	if !cs.CollectBlobReferenced(strings.Repeat("ef", 32)) {
 		t.Fatal("an unknown answer must keep blobs")
 	}
-	rec = e.do(t, http.MethodGet, "/api/market/notes?ref=cn:sh600519", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"notes":[]`) {
-		t.Fatalf("linked notes with notes off: %d %s", rec.Code, rec.Body.String())
-	}
+	checkRetired()
 	if err := e.app.Features().Set("notes", true); err != nil {
 		t.Fatal(err)
 	}
 
-	// Deleting the note drops it from the instrument's list.
+	// 删除笔记也不能重新开放退役的读路由。
 	if _, err := ns.DeleteNote(n.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.settle()
-	rec = e.do(t, http.MethodGet, "/api/market/notes?ref=cn:sh600519", "")
-	if !strings.Contains(rec.Body.String(), `"notes":[]`) {
-		t.Fatalf("deleted note still listed: %s", rec.Body.String())
-	}
+	checkRetired()
+
 }

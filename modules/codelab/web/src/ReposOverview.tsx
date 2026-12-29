@@ -1,3 +1,4 @@
+/** 源码阅读仓库列表。本机项目是可选来源，远端导入不依赖其可用性。 */
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Code2, Download, FolderGit2, GitBranch, Loader2, Plus, Settings, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
@@ -5,6 +6,7 @@ import { Dialog, Field } from './runtime'
 import { EmptyState, MeterBar, Notice, Page, PageHeader, Pill, Tag } from './runtime'
 import { codelabApi, type CodelabRepo } from './api'
 
+/** 接收 rev（数字版本）、addOpen（对话框状态）和导航、刷新回调，返回仓库页面，导入错误在表单内展示。 */
 export function ReposOverview({
   rev,
   addOpen,
@@ -24,7 +26,8 @@ export function ReposOverview({
 }) {
   const { notify, confirm } = useShell()
   const [repos, setRepos] = useState<CodelabRepo[] | null>(null)
-  const [projects, setProjects] = useState<{ id: string; name: string; repo_url: string; local_dir: string }[]>([])
+  const [projects, setProjects] = useState<{ id: string; name: string }[]>([])
+  const [unavailable, setUnavailable] = useState(false)
   const [remoteUrl, setRemoteUrl] = useState('')
   const [refInput, setRefInput] = useState('')
   const [subdirInput, setSubdirInput] = useState('')
@@ -36,11 +39,24 @@ export function ReposOverview({
       .listRepos()
       .then((r) => setRepos(r.items || []))
       .catch(() => setRepos([]))
-    codelabApi
-      .importableProjects()
-      .then((r) => setProjects(r.items || []))
-      .catch(() => {})
   }, [rev])
+
+  // 每次打开时重新确认能力，关闭后丢弃结果。失败时清空旧选项，避免误导用户继续导入已失效的目录。
+  useEffect(() => {
+    setProjects([])
+    setUnavailable(false)
+    if (!addOpen) return
+    let active = true
+    codelabApi.importableProjects().then(
+      (r) => {
+        if (!active) return
+        setUnavailable(!!r.unavailable)
+        setProjects(r.unavailable ? [] : r.items || [])
+      },
+      () => { if (active) setUnavailable(true) },
+    )
+    return () => { active = false }
+  }, [rev, addOpen])
 
   const addByURL = async () => {
     if (!remoteUrl.trim()) return
@@ -249,6 +265,7 @@ export function ReposOverview({
             {err}
           </Notice>
         )}
+        {unavailable && <p className="text-xs text-muted">暂时无法读取本机项目，仍可通过仓库地址导入。</p>}
         {projects.length > 0 && (
           <div className="space-y-2 border-t border-hairline-soft pt-3">
             <div className="text-[12px] font-medium text-muted">或直接从本地项目导入（免克隆）：</div>

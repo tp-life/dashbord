@@ -26,7 +26,6 @@ import (
 	"dashbord/internal/search"
 	"dashbord/internal/store"
 	"dashbord/internal/toolregistry"
-	notescontract "dashbord/modules/notes/contract"
 )
 
 type SectionLink struct {
@@ -59,6 +58,9 @@ type Module struct {
 	broker   *broker.Broker
 	bus      *events.Bus
 	cacheDir string
+	// LocalSpeak 接收上下文、简报正文及音色，返回音频、本机是否接管和合成错误。
+	// 选择本地引擎后，即使合成失败也只保留文字，避免把简报内容交给云端。
+	LocalSpeak func(ctx context.Context, text, voice string) ([]byte, bool, error)
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -77,9 +79,11 @@ func New(st *store.Store, aiSvc *wbai.Service, reg *toolregistry.Registry, b *br
 
 func (m *Module) ID() string { return "briefing" }
 
+// Manifest 无参数，返回简报使用的可选协议声明。未启用提供者时跳过对应段落，无错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
+		Consumes:        []module.ConsumedCapability{{ID: "market-v2.briefing.v1", Optional: true, Degradation: "不播报行情计数"}, {ID: "notes.append_daily.v1", Optional: true, Degradation: "不能记录到每日笔记"}, {ID: "market-v2.watchlist.v1", Optional: true, Degradation: "省略自选统计"}},
 		ID:              m.ID(),
 		Title:           "有声晨间简报",
 		Description:     "每日聚合日程/闪卡/警示/行情/GitHub/热点并合成 3 分钟音频直推三轨媒体中心",
@@ -171,7 +175,7 @@ func (m *Module) GetCached(dateKey string) (*Briefing, error) {
 	return &b, nil
 }
 
-// Generate builds today's briefing script + optional TTS audio and caches both locally.
+// Generate 输入请求上下文、自然日与强制重建开关，返回本机简报或生成错误。仅在已选择行情段时查询获授权的当日计数。
 func (m *Module) Generate(ctx context.Context, dateKey string, force bool) (*Briefing, error) {
 	if dateKey == "" {
 		dateKey = time.Now().Format("2006-01-02")
@@ -189,6 +193,13 @@ func (m *Module) Generate(ctx context.Context, dateKey string, force bool) (*Bri
 
 	sections := m.collectSections(ctx, enabled)
 	script := m.composeScript(ctx, dateKey, sections)
+	// 统计数字直接拼入口播，模型无法改写计数。提供者不可用时沿用原有简报，不发送标的、持仓和自选理由。
+	if enabled["market"] && m.broker != nil {
+		if summary := m.marketCounts(ctx, dateKey); summary != "" {
+			sections = append(sections, Section{Key: "market_breadth", Title: "行情晨报", Summary: summary})
+			script = summary + "\n" + script
+		}
+	}
 
 	// Cap script to 1400 runes so single-clip TTS (<1500 runes limit) always succeeds.
 	if runes := []rune(script); len(runes) > 1400 {
@@ -196,8 +207,17 @@ func (m *Module) Generate(ctx context.Context, dateKey string, force bool) (*Bri
 	}
 
 	var audioFile, audioMime string
-	if m.aiSvc != nil && m.aiSvc.Configured() && strings.TrimSpace(script) != "" {
-		if audioBytes, err := m.aiSvc.Speak(ctx, wbai.SpeechRequest{Text: script, Voice: prefs.Voice}); err == nil && len(audioBytes) > 0 {
+	if strings.TrimSpace(script) != "" {
+		var audioBytes []byte
+		var speakErr error
+		var handled bool
+		if m.LocalSpeak != nil {
+			audioBytes, handled, speakErr = m.LocalSpeak(ctx, script, prefs.Voice)
+		}
+		if !handled && speakErr == nil && m.aiSvc != nil && m.aiSvc.TTSConfigured() {
+			audioBytes, speakErr = m.aiSvc.Speak(ctx, wbai.SpeechRequest{Text: script, Voice: prefs.Voice})
+		}
+		if speakErr == nil && len(audioBytes) > 0 {
 			_ = os.MkdirAll(m.cacheDir, 0o700)
 			ext, mime := detectAudioFormat(audioBytes)
 			audioFile = dateKey + ext
@@ -283,9 +303,13 @@ func (m *Module) collectSections(ctx context.Context, enabled map[string]bool) [
 			}
 		}
 	}
-	if enabled["market"] && db != nil {
-		var watchCount int
-		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM market_watchlist`).Scan(&watchCount)
+	// 只统计当前授权提供者的自选，连接器不可用时跳过，避免读取过时的本机存档。
+	if enabled["market"] && m.broker != nil {
+		type listing struct {
+			Items []struct{} `json:"items"`
+		}
+		res, _ := broker.Invoke[struct{}, listing](ctx, m.broker, m.ID(), "market-v2.watchlist.v1", struct{}{})
+		watchCount := len(res.Items)
 		if watchCount > 0 {
 			sections = append(sections, Section{
 				Key:     "market",
@@ -393,6 +417,7 @@ func (m *Module) handleAudio(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, fullPath)
 }
 
+// handleToDailyNote 输入会话写入器与用户请求，将已预览的口播稿传给笔记公开能力。未生成、拒绝授权或保存失败时通过 HTTP 返回错误。
 func (m *Module) handleToDailyNote(w http.ResponseWriter, r *http.Request) {
 	dateKey := strings.TrimSpace(chi.URLParam(r, "date"))
 	b, _ := m.GetCached(dateKey)
@@ -404,11 +429,7 @@ func (m *Module) handleToDailyNote(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("能力总线未就绪"))
 		return
 	}
-	res, err := notescontract.AppendDailyV1.Invoke(r.Context(), m.broker, m.ID(), notescontract.DailyAppendReq{
-		Date:     dateKey,
-		Title:    "晨间简报 · " + dateKey,
-		Markdown: b.Script,
-	})
+	res, err := broker.Invoke[map[string]string, dailyReceipt](r.Context(), m.broker, m.ID(), "notes.append_daily.v1", map[string]string{"date": dateKey, "title": "晨间简报 · " + dateKey, "markdown": b.Script})
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -447,4 +468,23 @@ func (m *Module) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.handleGetSettings(w, r)
+}
+
+// dailyReceipt 是简报消费方的最小写入回执。按公开字段反序列化，避免依赖笔记业务类型。
+type dailyReceipt struct {
+	Date        string `json:"date"`
+	Exists      bool   `json:"exists"`
+	NoteID      string `json:"note_id,omitempty"`
+	Title       string `json:"title,omitempty"`
+	FolderTitle string `json:"folder_title,omitempty"`
+}
+
+// marketCounts 输入上下文与报告日期，返回只含可核对数字的口播语句。总数越界、撤销授权、无证据或调用失败均跳过。
+func (m *Module) marketCounts(ctx context.Context, date string) string {
+	type counts struct{ Total, Valid, Up, Down int }
+	v, err := broker.Invoke[map[string]string, counts](ctx, m.broker, m.ID(), "market-v2.briefing.v1", map[string]string{"date": date})
+	if err != nil || v.Valid < 1 || v.Total > 200 || v.Valid > v.Total || min(v.Up, v.Down) < 0 || max(v.Up, v.Down) > v.Valid || v.Up+v.Down > v.Valid {
+		return ""
+	}
+	return fmt.Sprintf("本次行情晨报覆盖 %d 项中的 %d 项，其中上涨 %d 项，下跌 %d 项。", v.Total, v.Valid, v.Up, v.Down)
 }

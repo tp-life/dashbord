@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,10 +10,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/deploy/records"
-	"dashbord/modules/hostkit/frp"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/proxynode"
 	"dashbord/modules/hostkit/sshkit"
@@ -28,15 +30,14 @@ type ComponentItem struct {
 	ServiceName string `json:"service_name"`
 	ConfigPath  string `json:"config_path"`
 	Supported   bool   `json:"supported"`
-	model.ComponentStatus
+	deploymodel.ComponentStatus
 }
 
-func buildComponentItems(host *model.Host, c model.HostComponents) []ComponentItem {
+// buildComponentItems 接收 ctx（请求上下文）、host（目标主机）及 c（巡检状态），返回面板条目。
+// 穿透模块不可用时保留已采集的运行状态，不推断服务名、配置路径或提供控制操作。
+func (s *Server) buildComponentItems(ctx context.Context, host *deploymodel.Host, c deploymodel.HostComponents) []ComponentItem {
 	darwin := host != nil && host.IsDarwin()
-	frpcSvc, frpcCfg := "frpc.service", frp.FrpcConfig
-	if darwin {
-		frpcSvc = frp.LaunchdLabel("frpc")
-	}
+	meta, metaErr := s.frpComponent(ctx, nil, map[string]any{"op": "describe", "darwin": darwin})
 	return []ComponentItem{
 		{
 			Name:            "tailscale",
@@ -64,8 +65,8 @@ func buildComponentItems(host *model.Host, c model.HostComponents) []ComponentIt
 			Description:     "内网穿透服务端，接收内网 frpc 隧道转发",
 			Connector:       "tailscale",
 			ServiceName:     "frps.service",
-			ConfigPath:      frp.FrpsConfig,
-			Supported:       !darwin,
+			ConfigPath:      meta.ServerConfig,
+			Supported:       metaErr == nil && !darwin,
 			ComponentStatus: c.Frps,
 		},
 		{
@@ -73,9 +74,9 @@ func buildComponentItems(host *model.Host, c model.HostComponents) []ComponentIt
 			Label:           "frpc 客户端",
 			Description:     "内网穿透客户端，将本机服务暴露至公网 frps",
 			Connector:       "tailscale",
-			ServiceName:     frpcSvc,
-			ConfigPath:      frpcCfg,
-			Supported:       true,
+			ServiceName:     meta.ClientService,
+			ConfigPath:      meta.ClientConfig,
+			Supported:       metaErr == nil,
 			ComponentStatus: c.Frpc,
 		},
 		{
@@ -91,22 +92,25 @@ func buildComponentItems(host *model.Host, c model.HostComponents) []ComponentIt
 	}
 }
 
-func probeComponentsLive(client *sshkit.Client, st records.Records, host *model.Host) (model.HostComponents, error) {
+// probeComponentsLive 接收 ctx（请求上下文）、client（连接）、st（部署仓储）、host（主机），返回巡检结果及执行或保存错误。单次更新主机缓存，不持有跨网络事务。
+func (s *Server) probeComponentsLive(ctx context.Context, client *sshkit.Client, st records.Records, host *deploymodel.Host) (deploymodel.HostComponents, error) {
 	out, err := client.RunPOSIXScript(monitor.HostProbeScript())
 	if err != nil {
 		return host.Components, err
 	}
 	kv, _, comps := monitor.ParseProbeOutput(out)
-	if err := st.SetHostComponents(host.ID, comps); err != nil {
+	comps, complete := monitor.RefreshComponents(ctx, client, comps, host.Components, s.probeFRP)
+	saved, err := st.SaveHostProbeComponents(host.ID, comps, complete)
+	if err != nil {
 		return comps, err
 	}
 	if ips := monitor.ParseIPs(kv["TS_IPS"]); strings.Join(ips, " ") != strings.Join(host.TailscaleIPs, " ") {
 		_ = st.SetHostTailscaleIPs(host.ID, ips)
 	}
-	return comps, nil
+	return saved, nil
 }
 
-// GET /api/hosts/{id}/components
+// handleGetHostComponents 接收 w（响应）和 r（请求），无返回值。读取失败返回错误，连接不可用时返回上次巡检结果。
 func (s *Server) handleGetHostComponents(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
 	host, err := s.Store.GetHost(hostID)
@@ -119,31 +123,31 @@ func (s *Server) handleGetHostComponents(w http.ResponseWriter, r *http.Request)
 			"host_id":    host.ID,
 			"live":       false,
 			"components": host.Components,
-			"items":      buildComponentItems(host, host.Components),
+			"items":      s.buildComponentItems(r.Context(), host, host.Components),
 		})
 		return
 	}
 
 	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
-	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host.Connection(), 12*time.Second)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"host_id":    host.ID,
 			"live":       false,
 			"error":      err.Error(),
 			"components": host.Components,
-			"items":      buildComponentItems(host, host.Components),
+			"items":      s.buildComponentItems(r.Context(), host, host.Components),
 		})
 		return
 	}
 	defer release()
 
-	comps, probeErr := probeComponentsLive(client, s.Store, host)
+	comps, probeErr := s.probeComponentsLive(r.Context(), client, s.Store, host)
 	resp := map[string]any{
 		"host_id":    host.ID,
 		"live":       probeErr == nil,
 		"components": comps,
-		"items":      buildComponentItems(host, comps),
+		"items":      s.buildComponentItems(r.Context(), host, comps),
 	}
 	if probeErr != nil {
 		resp["error"] = probeErr.Error()
@@ -151,6 +155,7 @@ func (s *Server) handleGetHostComponents(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// buildComponentControlScript 接收 name、action（组件名、动作）及 darwin（平台），返回部署自有组件脚本，不支持的操作返回错误。
 func buildComponentControlScript(name, action string, darwin bool) (string, error) {
 	switch action {
 	case "start", "stop", "restart", "uninstall":
@@ -185,21 +190,6 @@ echo "Headscale 已卸载（原配置已保留为 /etc/headscale/config.yaml.rem
 `, nil
 		}
 		return fmt.Sprintf("systemctl %s headscale", action), nil
-
-	case "frps":
-		if darwin {
-			return "", errors.New("macOS 暂不支持 frps")
-		}
-		if action == "uninstall" {
-			return frp.RenderUninstallScript("frps", false), nil
-		}
-		return fmt.Sprintf("systemctl %s frps", action), nil
-
-	case "frpc":
-		if action == "uninstall" {
-			return frp.RenderUninstallScript("frpc", darwin), nil
-		}
-		return frp.ClientControlScript(action, darwin)
 
 	case "proxynode":
 		if darwin {
@@ -263,7 +253,8 @@ echo "Tailscale 已登出并卸载"
 	return "", fmt.Errorf("未知组件: %s", name)
 }
 
-// POST /api/hosts/{id}/components/{name}/control
+// handleControlHostComponent 接收 w（HTTP 响应）与 r（请求），无返回值。鉴权、确认和执行失败通过 HTTP 报告。
+// 在获取 SSH 连接之前先判断可选提供者的状态，执行时由总线再次校验，停用时不运行任何后备脚本。
 func (s *Server) handleControlHostComponent(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
 	name := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "name")))
@@ -277,6 +268,11 @@ func (s *Server) handleControlHostComponent(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	action := strings.ToLower(strings.TrimSpace(body.Action))
+	isFrp := name == "frps" || name == "frpc"
+	if isFrp && !broker.Available(s.bus, frpComponentV1) {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("穿透组件未启用"))
+		return
+	}
 	if action == "uninstall" && !body.Confirm {
 		writeErr(w, http.StatusBadRequest, errors.New("卸载组件需要明确确认 (confirm=true)"))
 		return
@@ -289,51 +285,43 @@ func (s *Server) handleControlHostComponent(w http.ResponseWriter, r *http.Reque
 	}
 
 	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
-	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 15*time.Second)
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host.Connection(), 15*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	defer release()
 
-	darwin := frp.IsDarwinHost(client)
-	script, err := buildComponentControlScript(name, action, darwin)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-
-	out, runErr := client.RunSudo(script)
-	if runErr != nil {
-		msg := strings.TrimSpace(out)
-		if msg == "" {
-			msg = runErr.Error()
+	var out string
+	if isFrp {
+		result, err := s.frpComponent(r.Context(), client, map[string]any{"op": "control", "name": name, "action": action, "confirm": body.Confirm})
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
 		}
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("执行组件 %s %s 失败: %s", name, action, msg))
-		return
-	}
-
-	// Clean up related DB records on uninstall when appropriate.
-	if action == "uninstall" {
-		switch name {
-		case "frps":
-			if srv, err := s.Store.GetFrpServerByHost(host.ID); err == nil && srv != nil {
-				if cnt, _ := s.Store.CountFrpClients(srv.ID); cnt == 0 {
-					_ = s.Store.DeleteFrpServer(srv.ID)
-				}
+		out = result.Output
+	} else {
+		script, err := buildComponentControlScript(name, action, sshkit.IsDarwinHost(client))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		out, err = client.RunSudo(script)
+		if err != nil {
+			msg := strings.TrimSpace(out)
+			if msg == "" {
+				msg = err.Error()
 			}
-		case "frpc":
-			if cli, err := s.Store.GetFrpClientByHost(host.ID); err == nil && cli != nil {
-				_ = s.Store.DeleteFrpClient(cli.ID)
-			}
-		case "tailscale":
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("执行组件 %s %s 失败: %s", name, action, msg))
+			return
+		}
+		if action == "uninstall" && name == "tailscale" {
 			_ = s.Store.SetHostTailscaleIPs(host.ID, nil)
 		}
 	}
-
-	// Wait briefly for systemd/launchd to settle, then re-probe components.
+	// 平台服务状态切换存在短暂延迟，等候后再向面板返回巡检结果。
 	time.Sleep(400 * time.Millisecond)
-	comps, _ := probeComponentsLive(client, s.Store, host)
+	comps, _ := s.probeComponentsLive(r.Context(), client, s.Store, host)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
@@ -341,7 +329,7 @@ func (s *Server) handleControlHostComponent(w http.ResponseWriter, r *http.Reque
 		"action":     action,
 		"output":     strings.TrimSpace(out),
 		"components": comps,
-		"items":      buildComponentItems(host, comps),
+		"items":      s.buildComponentItems(r.Context(), host, comps),
 	})
 }
 
@@ -362,7 +350,7 @@ func (s *Server) handleSaveHostActionsSettings(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, errors.New("请求格式错误"))
 		return
 	}
-	var in model.HostActionsPrefs
+	var in deploymodel.HostActionsPrefs
 	if nested, ok := raw["prefs"]; ok {
 		if err := json.Unmarshal(nested, &in); err != nil {
 			writeErr(w, http.StatusBadRequest, errors.New("无效的快捷操作配置"))

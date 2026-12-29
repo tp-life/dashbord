@@ -186,6 +186,7 @@ export function useLocalController({ visible, navigate, projectName, openProject
     [confirm, notify, refresh],
   )
 
+  /** 接收 svc（LocalSnapshot，列表快照）和 on（布尔开关），返回完成状态。版本过期时提示刷新，不重放旧配置。 */
   const setAutostart = useCallback(
     async (svc: LocalSnapshot, on: boolean) => {
       try {
@@ -199,6 +200,8 @@ export function useLocalController({ visible, navigate, projectName, openProject
           config_paths: svc.config_paths,
           env_vars: svc.env_vars,
           project_id: svc.project_id || '',
+          sort_order: svc.sort_order,
+          updated_at: svc.updated_at,
           spec: { ...svc.spec, autostart: on },
         })
         upsertSnapshot({ ...snap, status: svc.status, usage: svc.usage })
@@ -352,6 +355,7 @@ export function useLocalController({ visible, navigate, projectName, openProject
       {projectRun && (
         <Suspense fallback={null}>
           <ProjectRunModal
+            key={projectRun.project.id}
             project={projectRun.project}
             script={projectRun.script}
             onClose={() => setProjectRun(null)}

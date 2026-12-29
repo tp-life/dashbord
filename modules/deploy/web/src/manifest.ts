@@ -37,7 +37,8 @@ export const deployManifest: ModuleFrontendManifest = {
     },
   ],
   consumes: [
-    { id: 'projects.mark_deployable.v1', optional: true, layer: 'frontend', degradation: '新建部署后不自动标记项目为可部署' },
+    { id: 'projects.list_deployment_configs.v1', optional: true, layer: 'frontend', degradation: '保留实例和主机信息，提示项目配置不可用' },
+    { id: 'projects.save_deployment_config.v1', optional: true, layer: 'frontend', degradation: '无法创建或修改服务配置，保留当前草稿' },
     { id: 'projects.open_local.v1', optional: true, layer: 'frontend', degradation: '无法从本机部署实例一键打开终端目录' },
   ],
 }

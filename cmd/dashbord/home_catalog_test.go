@@ -15,7 +15,6 @@ import (
 	githubmod "dashbord/modules/github"
 	"dashbord/modules/hot"
 	"dashbord/modules/localsvc"
-	"dashbord/modules/market"
 	"dashbord/modules/notes"
 	"dashbord/modules/practice"
 	"dashbord/modules/projects"
@@ -39,7 +38,6 @@ var (
 		(*notes.Module)(nil),
 		(*rss.Module)(nil),
 		(*booksmod.Module)(nil),
-		(*market.Module)(nil),
 		(*hot.Module)(nil),
 		(*practice.Module)(nil),
 		(*codelab.Module)(nil),

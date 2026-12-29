@@ -1,3 +1,4 @@
+// 项目命令发现、执行与本机运行记录。自定义命令由项目保存，运行状态只在当前进程有效。
 package projects
 
 import (
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"dashbord/modules/projects/domain/script"
 	"github.com/tp-life/workbench/events"
 
 	"github.com/go-chi/chi/v5"
@@ -22,14 +24,14 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Script is a runnable command of a project: detected from its build files, or user-defined.
+// Script 表示从项目文件识别或由用户保存的可执行命令。运行入口只接收标识，环境变量不进入运行记录。
 type Script struct {
-	ID      string `json:"id"`     // make:build · npm:web:dev · just:test · go:test · custom:<name>
+	ID      string `json:"id"`     // make:build · npm:web:dev · just:test · go:test · custom-id:<uuid>
 	Source  string `json:"source"` // make | npm | pnpm | yarn | bun | just | go | cargo | custom
 	Name    string `json:"name"`
-	Dir     string `json:"dir"`     // repository-relative working directory
-	Command string `json:"command"` // shell command line
-	// Long reports a script that probably keeps running (dev server, watcher) until stopped.
+	Dir     string `json:"dir"`     // 相对工作目录
+	Command string `json:"command"` // 命令正文
+	// 标注可能长期运行的开发服务器、文件监听器等。
 	Long   bool `json:"long"`
 	Pinned bool `json:"pinned,omitempty"`
 	HasEnv bool `json:"has_env,omitempty"`
@@ -44,8 +46,8 @@ const (
 
 var longScript = regexp.MustCompile(`(?i)^(dev|serve|start|watch|preview)([:_-].*)?$|[:_-](dev|watch|serve)$`)
 
-// detectScripts lists the scripts of the project in dir plus its custom commands.
-func detectScripts(dir string, custom []ProjectScript) []Script {
+// detectScripts 接收 dir（项目根目录），返回自动识别的目标列表，无错误。缺少构建文件时跳过对应来源。
+func detectScripts(dir string) []Script {
 	var out []Script
 	for _, mk := range []string{"GNUmakefile", "Makefile", "makefile"} {
 		if names := makeTargets(filepath.Join(dir, mk)); len(names) > 0 {
@@ -86,23 +88,6 @@ func detectScripts(dir string, custom []ProjectScript) []Script {
 		for _, c := range []string{"build", "test", "run"} {
 			out = append(out, Script{ID: "cargo:" + c, Source: "cargo", Name: c, Dir: ".", Command: "cargo " + c, Long: c == "run"})
 		}
-	}
-	for _, c := range custom {
-		scDir := c.Dir
-		if scDir == "" {
-			scDir = "."
-		}
-		out = append(out, Script{
-			ID:      "custom:" + c.Name,
-			Source:  "custom",
-			Name:    c.Name,
-			Dir:     scDir,
-			Command: c.Command,
-			Long:    longScript.MatchString(c.Name),
-			Pinned:  c.Pinned,
-			HasEnv:  len(c.Env) > 0,
-			env:     c.Env,
-		})
 	}
 	return out
 }
@@ -265,18 +250,9 @@ func (m *Module) pruneRuns(projectID string) {
 	m.runs.list[projectID] = kept
 }
 
-// startScript runs sc in the project directory through a login bash (so PATH from the profile
-// applies) in its own process group, so stopping it also stops its children.
+// startScript 接收 p（项目快照）、dir（工作目录）及 sc（脚本），返回独立进程组的运行记录或启动错误。
+// 使用登录环境解析命令，停止时可同时终止子进程。与回收提交共享启动锁，任务入册后立即释放。
 func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, error) {
-	m.runs.mu.Lock()
-	for _, r := range m.runs.list[p.ID] {
-		if r.ScriptID == sc.ID && r.snapshot().Status == "running" {
-			m.runs.mu.Unlock()
-			return nil, fmt.Errorf("%s 已经在运行", sc.Name)
-		}
-	}
-	m.runs.mu.Unlock()
-
 	baseDir := dir
 	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
 		baseDir = filepath.Dir(dir)
@@ -312,7 +288,26 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 	}, cancel: cancel, done: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = run, run
 	fmt.Fprintf(run, "$ %s\n", sc.Command)
+	m.opMu.Lock()
+	if !m.st.projectVisible(p.ID) {
+		m.opMu.Unlock()
+		cancel()
+		return nil, errBatchChanged
+	}
+	// 两个入口可能同时点击。检查和登记共享启动锁，防止两个请求在对方登记之前都通过检查。
+	m.runs.mu.Lock()
+	for _, r := range m.runs.list[p.ID] {
+		if r.ScriptID == sc.ID && r.snapshot().Status == "running" {
+			m.runs.mu.Unlock()
+			m.opMu.Unlock()
+			cancel()
+			return nil, fmt.Errorf("%s 已经在运行", sc.Name)
+		}
+	}
+	m.runs.mu.Unlock()
+
 	if err := cmd.Start(); err != nil {
+		m.opMu.Unlock()
 		cancel()
 		return nil, err
 	}
@@ -322,6 +317,7 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 	m.runs.list[p.ID] = append([]*ScriptRun{run}, m.runs.list[p.ID]...)
 	m.pruneRuns(p.ID)
 	m.runs.mu.Unlock()
+	m.opMu.Unlock()
 
 	task := events.Task{
 		ID: run.ID, Kind: "script", Module: "projects", Title: p.Name + " · " + sc.Name, Status: "running",
@@ -329,7 +325,8 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 	}
 	m.publish(events.TaskEvent(task, true))
 
-	go func() { // stop: SIGTERM to the group, SIGKILL if it lingers
+	// 无参停止协程不返回结果。进程组收到终止信号后有五秒收尾，已退出时忽略信号错误。
+	go func() {
 		select {
 		case <-ctx.Done():
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
@@ -341,6 +338,7 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		case <-run.done:
 		}
 	}()
+	// 无参回收协程不返回结果。等待失败转为运行状态，先在锁内完成记录，再通知界面。
 	go func() {
 		err := cmd.Wait()
 		fin := time.Now().UTC()
@@ -370,7 +368,7 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		m.pruneRuns(p.ID)
 		m.runs.mu.Unlock()
 		if fresh, err := m.st.GetProject(p.ID); err == nil {
-			m.Refresh(context.Background(), fresh) // builds may touch the work tree
+			m.Refresh(context.Background(), fresh) // 构建可能改变工作区
 		}
 	}()
 	return run, nil
@@ -416,6 +414,7 @@ func (m *Module) stopAllScripts() {
 
 // ---------------------------------------------------------------- HTTP
 
+// mountScripts 接收 r（模块路由），挂载命令管理接口，无返回值，重复路由由路由器处理。
 func (m *Module) mountScripts(r chi.Router) {
 	r.Get("/projects-hub/{id}/scripts", m.handleScripts)
 	r.Put("/projects-hub/{id}/scripts/custom", m.handleCustomScripts)
@@ -424,58 +423,110 @@ func (m *Module) mountScripts(r chi.Router) {
 	r.Post("/projects-hub/script-runs/{rid}/stop", m.handleStopScript)
 }
 
-func (m *Module) scriptsOf(p *Project, dir string) ([]Script, []ProjectScript, error) {
-	custom, err := m.st.GetProjectScripts(p.ID)
+// scriptsOf 接收 p（项目快照）和 dir（展开后的本机路径），返回可运行列表、编辑副本、确认版本和读取错误。
+// 单文件项目没有目录级构建目标，但和目录项目共用自定义命令标识，避免改名后绕过运行中检查。
+func (m *Module) scriptsOf(p *Project, dir string) ([]Script, []ProjectScript, string, error) {
+	custom, binding, err := m.st.readScripts(m.st.db, p.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
-		out := make([]Script, 0, len(custom))
-		for _, c := range custom {
-			scDir := c.Dir
-			if scDir == "" {
-				scDir = "."
-			}
-			out = append(out, Script{
-				ID:      "custom:" + c.Name,
-				Source:  "custom",
-				Name:    c.Name,
-				Dir:     scDir,
-				Command: c.Command,
-				Long:    longScript.MatchString(c.Name),
-				Pinned:  c.Pinned,
-				HasEnv:  len(c.Env) > 0,
-				env:     c.Env,
-			})
+	if binding != p.LocalDir {
+		return nil, nil, "", errScriptChanged
+	}
+	version, err := scriptRevision(p.ID, binding, custom)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	out := []Script{}
+	// 同步带来的项目可能尚未绑定目录。空字符串传给路径拼接会读取宿主工作目录，必须跳过所有文件探测。
+	if dir != "" {
+		if fi, err := os.Stat(dir); err != nil || fi.IsDir() {
+			out = append(out, detectScripts(dir)...)
 		}
-		return out, custom, nil
 	}
-	return detectScripts(dir, custom), custom, nil
+	for _, c := range custom {
+		// 历史问题项只保留在编辑副本中，避免传给运行建议、任务输出和概览卡。
+		if script.HasInlineCredential(c.Command) {
+			continue
+		}
+		scDir := c.Dir
+		if scDir == "" {
+			scDir = "."
+		}
+		out = append(out, Script{
+			ID:      "custom-id:" + c.ID,
+			Source:  "custom",
+			Name:    c.Name,
+			Dir:     scDir,
+			Command: c.Command,
+			Long:    longScript.MatchString(c.Name),
+			Pinned:  c.Pinned,
+			HasEnv:  len(c.Env) > 0,
+			env:     c.Env,
+		})
+	}
+	return out, custom, version, nil
 }
 
+// handleScripts 接收 w（响应）和 r（查询请求），返回同一快照的命令与确认版本，无 Go 返回值，读取失败写入错误响应。
 func (m *Module) handleScripts(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
-	scripts, custom, err := m.scriptsOf(p, dir)
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts, "custom": custom, "runs": m.projectRuns(p.ID), "run_targets": detectRunTargets(dir)})
-}
-
-func (m *Module) handleCustomScripts(w http.ResponseWriter, r *http.Request) {
-	p, _, ok := m.project(w, r)
-	if !ok {
+	dir := expandHome(p.LocalDir)
+	if dir == "" && r.URL.Query().Get("view") != "editor" {
+		writeErr(w, http.StatusBadRequest, errors.New("项目没有设置本地目录"))
 		return
 	}
-	var in []ProjectScript
+	scripts, custom, version, err := m.scriptsOf(p, dir)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	// 置顶卡和运行建议只读已投影的命令，不下发环境变量。运行建议也不需要本机确认值及执行记录。
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Query().Get("view") == "suggestions" {
+		writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts, "custom": []ProjectScript{}, "runs": []RunInfo{}, "run_targets": detectRunTargets(dir)})
+		return
+	}
+	if r.URL.Query().Get("view") == "overview" {
+		writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts, "custom": []ProjectScript{}, "custom_version": version, "runs": m.projectRuns(p.ID)})
+		return
+	}
+	var targets []RunSuggestion
+	if dir != "" {
+		targets = detectRunTargets(dir)
+	}
+	warning := ""
+	if err := checkScriptCommands(custom); err != nil {
+		warning = err.Error()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts, "custom": custom, "custom_version": version, "runs": m.projectRuns(p.ID), "run_targets": targets, "custom_warning": warning})
+}
+
+// handleCustomScripts 接收 w（响应）和 r（带版本的完整草稿），无 Go 返回值。
+// 请求体使用对象，旧端的裸数组不能误删已有身份，新界面提交给旧宿主也会在解码时失败。
+func (m *Module) handleCustomScripts(w http.ResponseWriter, r *http.Request) {
+	// 编辑便携命令不依赖本机路径。事务会检查项目可见性和版本，执行入口仍严格要求目录。
+	id := chi.URLParam(r, "id")
+	var in struct {
+		Version string          `json:"custom_version"`
+		Scripts []ProjectScript `json:"scripts"`
+	}
 	if !decode(w, r, &in) {
 		return
 	}
-	out, err := m.st.SetProjectScripts(p.ID, in)
+	if in.Version == "" {
+		writeErr(w, http.StatusPreconditionRequired, errScriptChanged)
+		return
+	}
+	out, err := m.st.saveProjectScripts(id, in.Scripts, in.Version)
+	if errors.Is(err, errScriptChanged) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if errors.Is(err, ErrNotFound) {
 		storeErr(w, err)
 		return
@@ -484,9 +535,13 @@ func (m *Module) handleCustomScripts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	m.changed("项目脚本已更新")
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleRunScript 接收 w（响应）和 r（命令标识与预览版本），无 Go 返回值。
+// 只执行刚刚核对的服务端快照，版本过期、命令不存在或启动失败时写入错误响应。
 func (m *Module) handleRunScript(w http.ResponseWriter, r *http.Request) {
 	p, dir, ok := m.project(w, r)
 	if !ok {
@@ -494,18 +549,23 @@ func (m *Module) handleRunScript(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		ScriptID string `json:"script_id"`
+		Version  string `json:"custom_version"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	scripts, _, err := m.scriptsOf(p, dir)
+	scripts, _, version, err := m.scriptsOf(p, dir)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	// Only scripts the server itself detected (or the user saved) can run.
+	// 自定义命令改名后仍用原标识。启动前必须再次核对版本，避免旧按钮执行后来替换的命令。
 	for _, sc := range scripts {
 		if sc.ID == in.ScriptID {
+			if sc.Source == "custom" && in.Version != version {
+				writeErr(w, http.StatusConflict, errScriptChanged)
+				return
+			}
 			run, err := m.startScript(p, dir, sc)
 			if err != nil {
 				writeErr(w, http.StatusConflict, err)

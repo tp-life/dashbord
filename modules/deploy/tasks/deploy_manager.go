@@ -13,6 +13,7 @@ import (
 	"github.com/tp-life/workbench/events"
 
 	"dashbord/modules/deploy/deployer"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
 	"dashbord/modules/hostkit/model"
 )
@@ -403,8 +404,8 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 	}
 
 	type targetItem struct {
-		dep   *model.Deployment
-		host  *model.Host
+		dep   *deploymodel.Deployment
+		host  *deploymodel.Host
 		label string
 		arch  string
 	}

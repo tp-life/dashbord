@@ -1,0 +1,104 @@
+/* 资产页面独立滚动，长标的与金额保留在表格内。仅使用宿主颜色及局部强调色。 */
+.pf-root {
+  height: 100%;
+  overflow: auto;
+  padding: clamp(12px, 3vw, 36px);
+  font-size: 14px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.pf-root :is(header, nav, form, .pf-row) {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 12px 0;
+}
+.pf-root header {
+  justify-content: space-between;
+}
+.pf-root h2,
+.pf-root strong {
+  font-size: 24px;
+  font-weight: 650;
+}
+.pf-root h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 16px 0 10px;
+}
+.pf-root :is(p, figcaption) {
+  opacity: 0.76;
+  margin: 8px 0;
+}
+.pf-root :is(section, details, figure) {
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 14px;
+  padding: 16px;
+  margin: 12px 0;
+  min-width: 0;
+}
+.pf-root :is(button, input, select, textarea) {
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  max-width: 100%;
+}
+.pf-root button,
+.pf-root summary {
+  cursor: pointer;
+}
+.pf-root button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pf-root :is(button[aria-pressed='true'], form button, .pf-preview button:first-of-type) {
+  background: #08685c;
+  color: white;
+}
+.pf-root form {
+  align-items: flex-end;
+}
+.pf-root form label,
+.pf-root .pf-row label {
+  display: grid;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 13px;
+}
+.pf-root pre,
+.pf-root .pf-scroll {
+  overflow: auto;
+  max-height: 55vh;
+}
+.pf-root table {
+  white-space: nowrap;
+  width: 100%;
+  text-align: left;
+}
+.pf-root :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.pf-root figure {
+  display: inline-block;
+  width: min(100%, 520px);
+  color: #109882;
+}
+.pf-root [role='status'] {
+  padding: 10px;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+}
+@media (max-width: 560px) {
+  .pf-root form label {
+    width: 100%;
+  }
+  .pf-root section {
+    padding: 10px;
+  }
+  .pf-root nav {
+    gap: 6px;
+  }
+}

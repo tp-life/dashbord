@@ -32,7 +32,7 @@
 | `notes.scan_content.v1` | `notes` | `backend` | 是 | 素材使用追踪不扫描笔记正文引用 |
 | `notes.meta.v1` | `notes` | `backend` | 是 | 素材使用追踪不解析引用笔记的标题 |
 | `notes.list.v1` | `notes` | `backend` | 是 | 素材使用追踪不枚举活跃笔记 |
-| `projects.local_refs.v1` | `projects` | `backend` | 是 | 素材使用追踪不扫描本地项目仓库引用 |
+| `projects.names.v1` | `projects` | `backend` | 是 | 素材使用追踪仅显示关联标识，不显示项目名称 |
 
 ### 挂载的前端槽位贡献（Contributes）
 | 目标插槽 | 贡献 ID | 类型 | 标题 |
@@ -47,7 +47,7 @@
 | `capability` | `net.private` | 内网地址访问 | 是 | 从收藏转存远程链接时拦截内网地址以防 SSRF |
 
 ## 模块能力面（自动采集）
-- **HTTP 路由**：`/api/assets/*`（共 77 条）
+- **HTTP 路由**：`/api/assets/*`（共 78 条）
 - **首页块（HomeBlocks）**：`assets-recent`, `assets-overview`
 - **主库数据表**：`asset_collection_items`, `asset_collections`, `asset_ignored_keys`, `asset_item_tags`, `asset_local_bindings`, `asset_local_status`, `asset_markers`, `asset_saved_filters`, `asset_sources`, `asset_tag_groups`, `asset_tags`, `assets`
 - **缓存库数据表**：`asset_image_hashes`, `asset_media_cache`

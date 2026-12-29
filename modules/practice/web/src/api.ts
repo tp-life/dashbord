@@ -72,6 +72,7 @@ export interface PracticeAnswer {
 }
 
 export interface RunResult {
+  run_id?: string;
   supported: boolean;
   unsupported_reason?: string;
   compile_ok: boolean;
@@ -225,9 +226,9 @@ export interface CatalogSyncStatus {
 export const practiceApi = {
   today: () => api.get<TodayPlan>('/practice/today'),
   stats: () => api.get<PracticeStats>('/practice/stats'),
-  getSettings: () => api.get<{ settings: PracticeSettings; local: { go_binary_path: string }; resolved_go: string; go_status_err: string }>('/practice/settings'),
-  saveSettings: (body: { settings?: PracticeSettings; local?: { go_binary_path: string } }) =>
-    api.put('/practice/settings', body),
+  getSettings: () => api.get<{ settings: PracticeSettings; pending_sync: number; local: { go_binary_path: string; interview_sync: boolean; interview_backup: boolean }; resolved_go: string; go_status_err: string }>('/practice/settings'),
+  saveSettings: (body: { settings?: PracticeSettings; local?: { go_binary_path: string; interview_sync: boolean; interview_backup: boolean } }) =>
+    api.put<{ pending_sync: number }>('/practice/settings', body),
 
   listProblems: (params?: { q?: string; difficulty?: string; tag?: string; status?: ProblemStatus; show_paid?: boolean }) => {
     const qs = new URLSearchParams();
@@ -248,6 +249,8 @@ export const practiceApi = {
       html: string;
       code_template: string;
       draft_code: string;
+      draft_version: string;
+      draft_access?: { scope: string; key: string };
       samples: TestCase[];
       attempts: PracticeAttempt[];
       schedule: ScheduleState;
@@ -257,7 +260,9 @@ export const practiceApi = {
       run_supported: boolean;
       unsupported_reason?: string;
     }>(`/practice/problems/${encodeURIComponent(slug)}`),
-  saveDraft: (slug: string, code: string) => api.put(`/practice/problems/${encodeURIComponent(slug)}/draft`, { code }),
+  /** 以题目、代码、原版本和工作区标识提交，返回保存回执或并发版本，网络错误由调用方处理。 */
+  saveDraft: (slug: string, code: string, version: string, scope: string) =>
+    api.put<{ version: string; conflict?: boolean; code?: string }>(`/practice/problems/${encodeURIComponent(slug)}/draft`, { code, version, scope }),
   saveFlags: (slug: string, flags: Partial<PracticeProblemFlags>) =>
     api.put<PracticeProblemFlags>(`/practice/problems/${encodeURIComponent(slug)}/flags`, flags),
   runProblem: (slug: string, code: string, custom_cases: TestCase[] = []) =>

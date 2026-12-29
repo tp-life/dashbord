@@ -189,8 +189,7 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 	mods := map[string]bool{store.SyncModNotes: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(newNotesAdapter(devA.st))
-	devB.eng.Register(newNotesAdapter(devB.st))
+	// 复用模拟设备已注册的笔记适配器，避免重复装配丢失独立附件目录和恢复前的完整性校验。
 	ctx := context.Background()
 
 	n1, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "日常思考", Content: "本周想多写 Rust 和锻炼"})
@@ -378,8 +377,7 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	mods := map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Linux-B", mods)
-	devA.eng.Register(newNotesAdapter(devA.st))
-	devB.eng.Register(newNotesAdapter(devB.st))
+	// 复用模拟设备已注册的笔记适配器，避免重复装配丢失独立附件目录和恢复前的完整性校验。
 	devA.eng.Register(newTestScheduleAdapter(t, devA.st))
 	devB.eng.Register(newTestScheduleAdapter(t, devB.st))
 

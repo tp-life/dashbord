@@ -1,5 +1,5 @@
 import { handleNotesAuth } from '@workbench-modules/notes/OfflineNotebook'
-import { lazy, Suspense, useEffect, type ComponentType } from 'react'
+import { lazy, Suspense, type ComponentType } from 'react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
 import { lazyComponent, LazyMount } from '@workbench/ui'
 import {
@@ -9,8 +9,8 @@ import {
   VideoFloatingDock,
   type ConnectorsCenterProps,
   useFeatures,
-  notifyModuleMounted,
 } from '@workbench/shell'
+import { useMarketConnector } from './shell/useMarketConnector'
 import { isDesktop } from './shell/desktop'
 import { setupNotes } from '@workbench-modules/notes/setup'
 import { notesManifest } from '@workbench-modules/notes/manifest'
@@ -18,8 +18,6 @@ import { setupRSS } from '@workbench-modules/rss/setup'
 import { rssManifest } from '@workbench-modules/rss/manifest'
 import { setupCollect } from '@workbench-modules/collect/setup'
 import { collectManifest } from '@workbench-modules/collect/manifest'
-import { setupMarket } from '@workbench-modules/market/setup'
-import { marketManifest } from '@workbench-modules/market/manifest'
 import { setupWarnings } from '@workbench-modules/warnings/setup'
 import { warningsManifest } from '@workbench-modules/warnings/manifest'
 import { setupAssets } from '@workbench-modules/assets/setup'
@@ -44,6 +42,8 @@ import { setupLocal } from '@workbench-modules/localsvc/setup'
 import { localManifest } from '@workbench-modules/localsvc/manifest'
 import { setupFrp } from '@workbench-modules/frp/setup'
 import { frpManifest } from '@workbench-modules/frp/manifest'
+import { setupRemoteAccess } from '@workbench-modules/remoteaccess/setup'
+import { remoteAccessManifest } from '@workbench-modules/remoteaccess/manifest'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
 import { FALLBACK_SEARCHES } from './shell/globalSearch'
@@ -94,13 +94,12 @@ const PAGE_COMPANIONS: Record<string, (() => Promise<unknown>)[]> = {
  */
 const PAGES: [string, () => Promise<Page>][] = [
   ['projects', () => import('@workbench-modules/projects/ProjectsModule').then((m) => m.ProjectsModule)],
-  ['network', () => import('./modules/tailscale/TailscaleModule').then((m) => m.TailscaleModule)],
+  ['network', () => import('./shell/NetworkPage').then((m) => m.NetworkPage)],
   ['schedule', () => import('@workbench-modules/schedule/ScheduleModule').then((m) => m.ScheduleModule)],
   ['notes', () => import('@workbench-modules/notes/NotesModule').then((m) => m.NotesModule)],
   ['collect', () => import('@workbench-modules/collect/CollectModule').then((m) => m.CollectModule)],
   ['assets', () => import('@workbench-modules/assets/AssetsModule').then((m) => m.AssetsModule)],
   ['rss', () => import('@workbench-modules/rss/RSSModule').then((m) => m.RSSModule)],
-  ['market', () => import('@workbench-modules/market/MarketModule').then((m) => m.MarketModule)],
   ['hot', () => import('@workbench-modules/hot/HotModule').then((m) => m.HotModule)],
   ['practice', () => import('@workbench-modules/practice/PracticeModule').then((m) => m.PracticeModule)],
   ['github', () => import('@workbench-modules/github/GitHubModule').then((m) => m.GitHubModule)],
@@ -115,7 +114,6 @@ const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   notes: setupNotes,
   rss: setupRSS,
   collect: setupCollect,
-  market: setupMarket,
   warnings: setupWarnings,
   assets: setupAssets,
   practice: setupPractice,
@@ -128,12 +126,12 @@ const SETUPS: Record<string, WorkbenchModuleUI['setup']> = {
   deploy: setupDeploy,
   local: setupLocal,
   frp: setupFrp,
+  remote_access: setupRemoteAccess,
 }
 const MANIFESTS: Record<string, WorkbenchModuleUI['manifest']> = {
   notes: notesManifest,
   rss: rssManifest,
   collect: collectManifest,
-  market: marketManifest,
   warnings: warningsManifest,
   assets: assetsManifest,
   practice: practiceManifest,
@@ -146,6 +144,7 @@ const MANIFESTS: Record<string, WorkbenchModuleUI['manifest']> = {
   deploy: deployManifest,
   local: localManifest,
   frp: frpManifest,
+  remote_access: remoteAccessManifest,
 }
 const MODULES: WorkbenchModuleUI[] = [
   ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(id, load, PAGE_COMPANIONS[id]), setup: SETUPS[id], manifest: MANIFESTS[id] })),
@@ -158,17 +157,7 @@ const MODULES: WorkbenchModuleUI[] = [
 const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ default: m.DesktopBridge })))
 const ScheduleReminders = lazy(() => import('@workbench-modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
 const CollectHost = lazy(() => import('@workbench-modules/collect/Host').then((m) => ({ default: m.CollectHost })))
-const MarketAlerts = lazy(() => import('@workbench-modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
-// The market detail drawer is mounted at shell level: once it is, market refs (openLink) dispatch to it
-// without waiting for the 行情 page itself.
-const MarketDetailHost = lazy(() =>
-  import('@workbench-modules/market/Host').then((m) => ({
-    default: function MarketDetailMounted() {
-      useEffect(() => notifyModuleMounted('market'), [])
-      return <m.MarketDetailHost />
-    },
-  })),
-)
+const MarketAlerts = lazy(() => import('./shell/ExternalMarket').then((m) => ({ default: m.MarketAlerts })))
 const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal as ComponentType<ConnectorsCenterProps> })))
 const TrackCollectButton = lazyComponent(() => import('@workbench-modules/collect/Button').then((m) => m.TrackCollectButton))
 const PanelOpenWarningsModal = lazyComponent(() => import('@workbench-modules/warnings/WarningsUI').then((m) => m.PanelOpenWarningsModal))
@@ -203,21 +192,17 @@ function DesktopHost() {
   )
 }
 
-/** Background hosts of enabled modules (reminders, alerts). */
+/** 无参数，按本机状态挂载后台订阅，返回宿主节点。外部页面未就绪时不订阅其通知，无外部错误。 */
 function ModuleHosts() {
+  const market = useMarketConnector()
   const { enabled } = useFeatures()
   return (
     <Suspense fallback={null}>
       {enabled('schedule') && <ScheduleReminders />}
-      {enabled('market') && <MarketAlerts />}
+      {market && <MarketAlerts />}
       {enabled('collect') && <CollectHost />}
     </Suspense>
   )
-}
-
-function MarketDetail() {
-  const { enabled } = useFeatures()
-  return <Suspense fallback={null}>{enabled('market') && <MarketDetailHost />}</Suspense>
 }
 
 // The kernel's audio and video docks: 稍后看 (reader) and 收藏 on article tracks. The later list
@@ -241,7 +226,7 @@ export const flagshipApp = createWorkbenchHost({
   moduleFeature: { books: 'rss' },
   extensions: true,
   providers: [ViewLaterProvider, WorkbenchScheduleHost],
-  overlays: [ModulePreloader, DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawerHost, MarketDetail, CopilotDock, QuickCapture],
+  overlays: [ModulePreloader, DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawerHost, CopilotDock, QuickCapture],
   cornerDock: [TerminalHost, AudioFloatingDock, ListenDockHost],
   floating: [VideoFloatingDock],
   settings: flagshipSettings,

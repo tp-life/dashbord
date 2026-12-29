@@ -10,12 +10,14 @@ package deploystore
 import (
 	"database/sql"
 	"errors"
+	"sync"
 
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/events"
 	wbstore "github.com/tp-life/workbench/store"
 
 	"dashbord/modules/deploy/contract"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/hostkit/model"
 )
 
@@ -38,8 +40,16 @@ type ManagedKey struct {
 // Hooks connect the store to records it does not own. All of them are called with no query
 // open: the flagship database has a single connection.
 type Hooks struct {
+	// ManagedKeyMu 由宿主在同库各入口之间共享。只协调本机绑定与删除，不同步、不写入备份。
+	ManagedKeyMu *sync.Mutex
+	// ManagedKeyExists 按 id（string）核对密钥是否存在，返回存在性或查询错误，不返回私钥。
+	ManagedKeyExists func(id string)(bool,error)
+	// DeleteManagedKey 按 id（string）删除已经核对过主机引用的密钥，返回密钥库事务或出站登记错误。
+	DeleteManagedKey func(id string)error
 	// GetProject resolves a deployment's project (modules/projects). Required for deployments.
 	GetProject func(id string) (*Project, error)
+	// ProjectSummary 接受项目标识（string），返回展示字段和查询错误，避免列表加载发布凭据。
+	ProjectSummary func(id string) (*Project, error)
 	// ManagedKey resolves a vault key by id; nil or ok=false leaves managed-key hosts without one.
 	ManagedKey func(id string) (key ManagedKey, ok bool)
 	// LocalSudoPassword returns the sudo password stored for this machine (local services settings).
@@ -59,8 +69,10 @@ type Store struct {
 	hooks  Hooks
 }
 
-// NewStore binds the deploy store to the kernel store.
+// NewStore 接收 wb（内核存储）和 hooks（宿主端口），返回部署仓储。装配时不访问数据库，无错误。
 func NewStore(wb *wbstore.Store, hooks Hooks) *Store {
+	// 独立装配没有共享宿主时，同一仓储内仍须保护主机绑定和删除的先后顺序。
+	if hooks.ManagedKeyMu==nil{hooks.ManagedKeyMu=&sync.Mutex{}}
 	return &Store{wb: wb, db: wb.DB(), cipher: wb.Cipher(), hooks: hooks}
 }
 
@@ -76,7 +88,7 @@ func (s *Store) localHost() *Host {
 	if s.hooks.LocalSudoPassword != nil {
 		sudo = s.hooks.LocalSudoPassword()
 	}
-	return model.LocalHost(sudo)
+	return deploymodel.LocalHost(sudo)
 }
 
 // LocalHost returns the built-in deploy target for this machine.
@@ -124,12 +136,17 @@ func (s *Store) resolveManagedKey(h *Host) {
 	}
 }
 
-// fillProject sets a deployment's project fields; false when the project no longer exists.
+// fillProject 按 d（*Deployment）关联标识补充展示字段，cache（map[string]*Project）仅在一次查询内使用。
+// 返回是否解析成功，查询失败保留实例。只在独立测试宿主未提供摘要端口时使用旧读取函数。
 func (s *Store) fillProject(d *Deployment, cache map[string]*Project) bool {
 	p, ok := cache[d.ProjectID]
 	if !ok {
 		var err error
-		p, err = s.getProject(d.ProjectID)
+		if s.hooks.ProjectSummary != nil {
+			p, err = s.hooks.ProjectSummary(d.ProjectID)
+		} else {
+			p, err = s.getProject(d.ProjectID)
+		}
 		if err != nil {
 			p = nil
 		}

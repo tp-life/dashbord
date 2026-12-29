@@ -62,6 +62,9 @@
 | `notes.list.v1` | `notes` | `backend` | 是 | 今日规划 AI 记忆不读取笔记目录 |
 | `notes.get_markdown.v1` | `notes` | `backend` | 是 | 今日规划 AI 记忆不读取笔记正文 |
 | `notes.decrypt_lock.v1` | `notes` | `backend` | 是 | 今日规划 AI 记忆跳过加锁笔记 |
+| `notes.list_digests.v1` | `notes` | `backend` | 是 | 笔记摘要能力未启用时回退到空摘要 |
+| `notes.upsert_digest.v1` | `notes` | `backend` | 是 | 笔记摘要写入能力未启用时跳过跨模块写入 |
+| `notes.delete_digests.v1` | `notes` | `backend` | 是 | 笔记摘要删除能力未启用时跳过跨模块清理 |
 | `notes.create.v1` | `notes` | `backend` | 是 | 禁用从日程快速新建关联笔记 |
 | `ai.chat.v1` | `ai` | `backend` | 是 | 今日规划降级为直接调用宿主 AI 服务 |
 | `practice.due_summary.v1` | `practice` | `backend` | 是 | 今日规划不汇总待复习题目与记忆卡片 |
@@ -69,6 +72,10 @@
 | `codelab.repos.v1` | `codelab` | `backend` | 是 | 今日规划不参考源码阅读仓库 |
 | `collect.search.v1` | `collect` | `backend` | 是 | 今日规划不参考收藏夹条目 |
 | `rss.list_articles.v1` | `rss` | `backend` | 是 | 今日规划不参考未读/稍后读文章 |
+| `github.inbox_summary.v1` | `github` | `backend` | 是 | 今日规划不参考 GitHub 待审 PR 与动态 |
+| `books.list.v1` | `books` | `backend` | 是 | 今日规划不参考在读书籍进度 |
+| `weekly.latest.v1` | `weekly` | `backend` | 是 | 今日规划降级到旧版周报能力 |
+| `workspace.weekly_latest.v1` | `workspace` | `backend` | 是 | 旧宿主缺少周报时不参考下周建议 |
 | `notes.search.v1` | `notes` | `backend` | 是 | 日程关联笔记选择器不可用 |
 | `notes.list.v1` | `notes` | `backend` | 是 | 日程关联笔记列表不可用 |
 | `notes.create.v1` | `notes` | `backend` | 是 | 禁用从日程直接新建关联笔记 |
@@ -82,6 +89,7 @@
 
 ### 订阅的事件（Subscribes）
 - `notes.purged`
+- `notes.digests_changed`
 - `projects.deleted`
 
 ### 挂载的前端槽位贡献（Contributes）
@@ -101,8 +109,8 @@
 | `service` | `ai` | AI 服务 | 是 | 关闭每日 AI 聚焦规划、自动拆解与个人日常画像生成 |
 
 ## 模块能力面（自动采集）
-- **HTTP 路由**：`/api/schedule/*`（共 51 条）
+- **HTTP 路由**：`/api/schedule/*`（共 89 条）
 - **首页块（HomeBlocks）**：`today-focus`, `schedule`
-- **主库数据表**：`schedule_daily_plans`, `schedule_events`, `schedule_goals`, `schedule_kv`, `schedule_note_digests`, `schedule_snoozes`, `schedule_todo_lists`, `schedule_todo_subtasks`, `schedule_todos`
-- **缓存库数据表**：无
+- **主库数据表**：`schedule_daily_plans`, `schedule_events`, `schedule_global_snoozes`, `schedule_goals`, `schedule_kv`, `schedule_note_digests`, `schedule_snoozes`, `schedule_time_blocks`, `schedule_todo_lists`, `schedule_todo_subtasks`, `schedule_todos`
+- **缓存库数据表**：`schedule_holidays`, `schedule_search_cache`
 <!-- END GENERATED:MODULE_MANIFEST -->

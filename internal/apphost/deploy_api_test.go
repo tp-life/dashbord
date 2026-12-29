@@ -16,6 +16,7 @@ import (
 	"dashbord/internal/store"
 	"dashbord/modules/deploy"
 	"dashbord/modules/deploy/deployer"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/hostkit/model"
 	projects "dashbord/modules/projects"
 )
@@ -34,7 +35,7 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 
 	recs := st.DeployRecords()
 	eng := &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")}
-	router := apphost.New(st, deploy.NewServer(recs, eng)).Router()
+	router := apphost.New(st, projects.NewWithStore(st.ProjectsStore()), deploy.NewServer(recs, eng)).Router()
 
 	doReq := func(method, target, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -66,7 +67,7 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "top-secret-password") {
 		t.Fatalf("raw password leaked in API response: %s", rec.Body.String())
 	}
-	var createdHost model.Host
+	var createdHost deploymodel.Host
 	if err := json.Unmarshal(rec.Body.Bytes(), &createdHost); err != nil || !createdHost.HasPassword {
 		t.Fatalf("expected has_password=true, got %+v", createdHost)
 	}
@@ -90,7 +91,7 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/deployments: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var createdDep model.Deployment
+	var createdDep deploymodel.Deployment
 	_ = json.Unmarshal(rec.Body.Bytes(), &createdDep)
 
 	caddyReq := `{"caddy_config":{"mode":"port","listen_addr":":9000","serve_static":true,"spa_fallback":true,"upstreams":[{"path":"/api/*","target":"127.0.0.1:8080","strip_prefix":true}]}}`
@@ -157,7 +158,7 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/deployments/batch: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var batchCreated []model.Deployment
+	var batchCreated []deploymodel.Deployment
 	if err := json.Unmarshal(rec.Body.Bytes(), &batchCreated); err != nil || len(batchCreated) != 2 {
 		t.Fatalf("expected 2 batch deployments, got %d (%s)", len(batchCreated), rec.Body.String())
 	}
@@ -181,7 +182,7 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create private host: %d %s", rec.Code, rec.Body.String())
 	}
-	var privHost model.Host
+	var privHost deploymodel.Host
 	_ = json.Unmarshal(rec.Body.Bytes(), &privHost)
 
 	dnsPrivate := `{"domain":"inner.tping.life","host_id":"` + privHost.ID + `"}`
@@ -281,6 +282,7 @@ func TestHostHeaderGuardBlocksDNSRebinding(t *testing.T) {
 	}
 }
 
+// TestUploadArtifactFileBeforeFields 接收 t（*testing.T）验证文件先到时的上传流程。无返回值，建库、上传或校验失败即报错。
 func TestUploadArtifactFileBeforeFields(t *testing.T) {
 	dir := t.TempDir()
 	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -292,6 +294,14 @@ func TestUploadArtifactFileBeforeFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	// 临时宿主没有运行模块注册。串行执行所有者的版本迁移，每个版本的事务由内核管理。
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wb.MigrateModule("projects", (&projects.Module{}).Migrations()); err != nil {
+		t.Fatal(err)
+	}
 	recs := st.DeployRecords()
 	router := apphost.New(st, deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")})).Router()
 
@@ -317,7 +327,7 @@ func TestUploadArtifactFileBeforeFields(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
 	}
-	var art model.Artifact
+	var art deploymodel.Artifact
 	if err := json.Unmarshal(rec.Body.Bytes(), &art); err != nil {
 		t.Fatal(err)
 	}

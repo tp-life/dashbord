@@ -26,7 +26,7 @@ import (
 	"dashbord/modules/practice"
 	practicecontract "dashbord/modules/practice/contract"
 	"dashbord/modules/projects"
-	projectscontract "dashbord/modules/projects/contract"
+
 	"dashbord/modules/rss"
 	rsscontract "dashbord/modules/rss/contract"
 	"dashbord/modules/schedule"
@@ -81,7 +81,7 @@ func newHubEnv(t *testing.T) hubEnv {
 func TestScheduleHubRegistersWithoutDanglingTopology(t *testing.T) {
 	e := newHubEnv(t)
 	for _, id := range []string{
-		practicecontract.DueSummaryV1.ID, practicecontract.ResolveProblemsV1.ID, codelabcontract.ActivityV1.ID, projectscontract.LocalRefsV1.ID,
+		practicecontract.DueSummaryV1.ID, practicecontract.ResolveProblemsV1.ID, codelabcontract.ActivityV1.ID, "projects.local_refs.v1", "projects.names.v1",
 		notescontract.DecryptLockV1.ID, bookscontract.HighlightsV1.ID, collectcontract.GetItemV1.ID,
 		rsscontract.ArticleRefV1.ID, rsscontract.FindArticleV1.ID, rsscontract.StarredArticlesV1.ID, rsscontract.ClearLaterV1.ID,
 	} {
@@ -192,7 +192,8 @@ func TestPracticeDueSummaryFollowsFeature(t *testing.T) {
 	}
 }
 
-// The project note tree reads notes through notes.list.v1 and degrades to "missing" with notes off.
+// TestProjectNoteTreeThroughNotesList 接收 t（*testing.T）验证子树授权与停用后的恢复，无返回值。
+// 能力停用必须标为暂不可用且隐藏节点。只有提供方确认目标消失才能报告缺失，重新启用后引用应保留。
 func TestProjectNoteTreeThroughNotesList(t *testing.T) {
 	e := newHubEnv(t)
 	root, err := e.nm.Store().CreateNote(notes.Note{Title: "项目笔记"})
@@ -232,22 +233,34 @@ func TestProjectNoteTreeThroughNotesList(t *testing.T) {
 	if err := e.app.Features().Set("notes", false); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := tree(); status != "missing" {
-		t.Fatalf("notes disabled: status = %s", status)
+	if status, children := tree(); status != "unavailable" || len(children) != 0 {
+		t.Fatalf("停用后状态或节点异常 %s %d", status, len(children))
+	}
+	if err := e.app.Features().Set("notes", true); err != nil {
+		t.Fatal(err)
+	}
+	if status, children := tree(); status != "linked" || len(children) != 1 || children[0].ID != child.ID {
+		t.Fatal("重新启用后引用丢失", status)
 	}
 }
 
-// codelab finds importable projects through projects.local_refs.v1 (local paths included) and
-// practice counts codelab progress through codelab.activity.v1.
+// TestCodelabAndPracticeLookups 用 t（*testing.T）装配真实模块。无返回值，目录不可读、错误放行或活动统计不符时失败。
 func TestCodelabAndPracticeLookups(t *testing.T) {
 	e := newHubEnv(t)
-	p, err := e.pm.Store().CreateProject(projects.Project{Name: "仓库", LocalDir: "~/code/repo"})
+	dir := t.TempDir()
+	p, err := e.pm.Store().CreateProject(projects.Project{Name: "仓库", LocalDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	refs, err := projectscontract.LocalRefsV1.Invoke(context.Background(), e.app.Broker(), "codelab", projectscontract.LocalRefsReq{ID: p.ID})
-	if err != nil || len(refs.Projects) != 1 || refs.Projects[0].LocalDir != "~/code/repo" {
-		t.Fatalf("local refs = %+v %v", refs, err)
+	// 同时验证按 ID 的原始协议与消费者路由，防止只测提供者自己的结构定义。
+	req, _ := json.Marshal(map[string]string{"id": p.ID})
+	reply, err := e.app.Broker().CallLocal(t.Context(), broker.BuiltinCaller("codelab"), "projects.local_refs.v1", json.RawMessage(req))
+	raw, ok := reply.([]byte)
+	var refs struct {
+		Projects []codelab.ProjectRef `json:"projects"`
+	}
+	if err != nil || !ok || json.Unmarshal(raw, &refs) != nil || len(refs.Projects) != 1 || refs.Projects[0].ID != p.ID || refs.Projects[0].LocalDir != dir {
+		t.Fatalf("本机项目引用不匹配 %v", err)
 	}
 	act, err := codelabcontract.ActivityV1.Invoke(context.Background(), e.app.Broker(), "practice", codelabcontract.ActivityReq{})
 	if err != nil || len(act.DoneAt) != 0 {

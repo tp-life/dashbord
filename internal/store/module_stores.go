@@ -2,18 +2,17 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	wbstore "github.com/tp-life/workbench/store"
-	wbsyncer "github.com/tp-life/workbench/syncer"
 
 	modassets "dashbord/modules/assets"
 	modbooks "dashbord/modules/books"
 	modcodelab "dashbord/modules/codelab"
 	modcollect "dashbord/modules/collect"
+	deploymodel "dashbord/modules/deploy/model"
 	deployrecords "dashbord/modules/deploy/records"
 	deploystore "dashbord/modules/deploy/store"
 	moddevtools "dashbord/modules/devtools"
@@ -22,7 +21,7 @@ import (
 	hostmodel "dashbord/modules/hostkit/model"
 	modhot "dashbord/modules/hot"
 	modlocal "dashbord/modules/localsvc"
-	modmarket "dashbord/modules/market"
+
 	modnotes "dashbord/modules/notes"
 	modpractice "dashbord/modules/practice"
 	modprojects "dashbord/modules/projects"
@@ -38,6 +37,15 @@ import (
 // stays here is host-owned data (git accounts, SSH keys, GitHub / panel settings, reading chats),
 // the sync wire-compatibility bridges (remote deployments inside "projects", note digests inside
 // "notes") and the deployrecords.Records composition.
+
+// repairLegacyModuleConfigs 无参数，在旧库引导完成后将连接和密钥交给各模块的升级入口。
+// 在开放访问前串行调用，各所有者独立提交可重入的修复事务。返回首个失败，下一次打开时重试。
+func (s *Store) repairLegacyModuleConfigs() error {
+	if err := modprojects.RepairLegacyConfig(s.db, s.cipher); err != nil {
+		return err
+	}
+	return deploystore.RepairLegacyConfig(s.db, s.cipher)
+}
 
 // SetPublisher installs the event sink handed to every module store (normally the bus's Publish).
 // Stores created before the call publish through it as well.
@@ -105,15 +113,48 @@ func (s *Store) CollectStore() *modcollect.Store {
 	return modcollect.NewStore(s.mustWorkbenchStore("CollectStore"))
 }
 
+// deploymentReader 无参数，返回部署侧项目读取端口。装配总线后始终使用原总线，缺少提供方不回退。
+// 独立存储环境没有应用注册流程，只注册同一只读处理器。读取开关异常时拒绝访问，不绕过权限。
+func (s *Store) deploymentReader() deployrecords.ProjectReader {
+	s.pubMu.RLock()
+	b := s.moduleBroker
+	s.pubMu.RUnlock()
+	if b == nil {
+		// 独立宿主按设备设置判断功能开关。每次调用单独读取，避免切换功能后沿用旧的授权。
+		b = broker.New(func(id string) bool {
+			flags, err := s.GetLocalFeatures()
+			enabled, explicit := flags[id]
+			return err == nil && (!explicit || enabled)
+		}, nil)
+		if err := s.ProjectsStore().ProvideDeploymentReader(b); err != nil {
+			return deployrecords.ProjectReader{}
+		}
+	}
+	return deployrecords.NewProjectReader(b)
+}
+
+// SetModuleBroker 在装配模块前绑定宿主总线 b（*broker.Broker），无返回值及错误。
+// 读写指针由 pubMu 保护，调用能力时不持锁，避免与事件发布互锁。
+func (s *Store) SetModuleBroker(b *broker.Broker) {
+	s.pubMu.Lock()
+	defer s.pubMu.Unlock()
+	s.moduleBroker = b
+}
+
+// DeployStore 无参数，返回部署仓储。内核初始化失败保留原有行为，项目缺失延迟至读取时处理。
 func (s *Store) DeployStore() *deploystore.Store {
+	return s.deployStoreWithReader(s.deploymentReader())
+}
+
+// deployStoreWithReader 按 reader（deployrecords.ProjectReader）装配部署仓储，返回仓储指针。
+// 只注入只读查询，不向部署传递项目仓储或写入权限。内核未初始化沿用宿主错误。
+func (s *Store) deployStoreWithReader(reader deployrecords.ProjectReader) *deploystore.Store {
 	return deploystore.NewStore(s.mustWorkbenchStore("DeployStore"), deploystore.Hooks{
-		GetProject: func(id string) (*modprojects.Project, error) {
-			p, err := s.ProjectsStore().GetProject(id)
-			if errors.Is(err, modprojects.ErrNotFound) {
-				return nil, ErrNotFound
-			}
-			return p, err
-		},
+        ManagedKeyMu:&s.managedKeyMu,
+        ManagedKeyExists:s.managedKeyExists,
+        DeleteManagedKey:s.deleteManagedKey,
+		GetProject:        reader.GetProject,
+		ProjectSummary:    reader.Summary,
 		LocalSudoPassword: s.LocalServicesStore().LocalSudoPassword,
 		Publish:           s.publish,
 		ManagedKey: func(id string) (deploystore.ManagedKey, bool) {
@@ -126,40 +167,39 @@ func (s *Store) DeployStore() *deploystore.Store {
 	})
 }
 
-type (
-	deployStoreEmbedded   = deploystore.Store
-	projectsStoreEmbedded = modprojects.Store
-	frpStoreEmbedded      = modfrp.Store
-)
+type deployStoreEmbedded = deploystore.Store
 
+// deployHostServices 限制组合对象的宿主权限。禁止通过嵌入整个宿主 Store 重新取得项目私有仓储。
+type deployHostServices interface {
+	CreateSSHKey(hostmodel.SSHKeyInput) (*hostmodel.SSHKey, error)
+	GetSSHKey(string) (*hostmodel.SSHKey, error)
+	ListSSHKeys() ([]hostmodel.SSHKey, error)
+	UpdateSSHKey(string, hostmodel.SSHKeyInput) (*hostmodel.SSHKey, error)
+	GetCloudflareConfig() (*hostmodel.CloudflareConfig, error)
+	SaveCloudflareConfig(hostmodel.CloudflareConfigInput) (*hostmodel.CloudflareConfig, error)
+	GetHostActionsSettings() (*deploymodel.HostActionsSettings, error)
+}
+
+// deployRecordsBridge 仅装配部署运行时所需服务和只读项目端口。
 type deployRecordsBridge struct {
-	*Store
+	deployHostServices
 	*deployStoreEmbedded
-	*projectsStoreEmbedded
-	*frpStoreEmbedded
-}
-
-func (b deployRecordsBridge) GetSSHKey(id string) (*hostmodel.SSHKey, error) {
-	return b.Store.GetSSHKey(id)
-}
-
-func (b deployRecordsBridge) LocalHost() *hostmodel.Host {
-	return b.Store.LocalHost()
+	deployrecords.ProjectReader
 }
 
 // LocalHost synthesizes a transient Host descriptor representing the machine running this Dashbord
 // process. It is never persisted in the `hosts` table and never emitted to multi-device sync.
-func (s *Store) LocalHost() *hostmodel.Host {
+func (s *Store) LocalHost() *deploymodel.Host {
 	var sudoPass string
 	if s != nil {
 		sudoPass = s.LocalServicesStore().LocalSudoPassword()
 	}
-	return hostmodel.LocalHost(sudoPass)
+	return deploymodel.LocalHost(sudoPass)
 }
 
 // GetHostActionsSettings returns host quick-action prefs along with current connector enabled states
 // and effective visibility (satisfies deploy/records.Records).
-func (s *Store) GetHostActionsSettings() (*hostmodel.HostActionsSettings, error) {
+func (s *Store) GetHostActionsSettings() (*deploymodel.HostActionsSettings, error) {
 	prefs, err := s.DeployStore().GetHostActionsPrefs()
 	if err != nil {
 		return nil, err
@@ -170,45 +210,26 @@ func (s *Store) GetHostActionsSettings() (*hostmodel.HostActionsSettings, error)
 			connStates[id] = c.Enabled
 		}
 	}
-	return &hostmodel.HostActionsSettings{
+	return &deploymodel.HostActionsSettings{
 		Prefs:               prefs,
 		ConnectorStates:     connStates,
-		EffectiveExtensions: hostmodel.ResolveHostExtensionVisibility(prefs, connStates),
+		EffectiveExtensions: deploymodel.ResolveHostExtensionVisibility(prefs, connStates),
 	}, nil
 }
 
-func (b deployRecordsBridge) ProjectRef(projectID string) (*hostmodel.ProjectRef, error) {
-	p, err := b.projectsStoreEmbedded.GetProject(projectID)
-	if err != nil {
-		if errors.Is(err, modprojects.ErrNotFound) {
-			return nil, ErrNotFound
-		}
-		return nil, err
-	}
-	return &hostmodel.ProjectRef{ID: p.ID, Name: p.Name, DefaultEnvVars: p.DefaultEnvVars}, nil
-}
-
-// DeployRecordsBridge exposes deployrecords.Records, localsvc.DeploymentLinks, and frp.Hosts.
+// DeployRecordsBridge 仅向部署装配所需存储。穿透与本机服务通过各自的宿主能力协作。
 type DeployRecordsBridge = deployRecordsBridge
 
 var _ deployrecords.Records = (*deployRecordsBridge)(nil)
 
-// DeployRecords composes the persistence port required by modules/deploy, localsvc, and frp.
+// DeployRecords 无参数，装配部署和主机运行端口，返回本次宿主的桥接对象，初始化错误由宿主报告。
 func (s *Store) DeployRecords() deployRecordsBridge {
-	ds := s.DeployStore()
-	fs := s.FrpStore()
-	// deploy owns the hosts: frp records seen through deploy show their host's name.
-	fs.HostName = func(hostID string) string {
-		if h, err := ds.GetHost(hostID); err == nil {
-			return h.Name
-		}
-		return ""
-	}
+	reader := s.deploymentReader()
+	ds := s.deployStoreWithReader(reader)
 	return deployRecordsBridge{
-		Store:                 s,
-		deployStoreEmbedded:   ds,
-		projectsStoreEmbedded: s.ProjectsStore(),
-		frpStoreEmbedded:      fs,
+		deployHostServices:  s,
+		deployStoreEmbedded: ds,
+		ProjectReader:       reader,
 	}
 }
 
@@ -228,14 +249,6 @@ func (s *Store) GitHubStore() *modgithub.Store {
 		},
 	})
 	return gs
-}
-
-func (s *Store) MarketStore() *modmarket.Store {
-	wb := s.mustWorkbenchStore("MarketStore")
-	if v, err := wb.ModuleSchemaVersion("market"); err == nil && v < 2 {
-		_ = wb.MigrateModule("market", modmarket.Migrations())
-	}
-	return modmarket.NewStore(wb)
 }
 
 func (s *Store) RSSStore() *modrss.Store {
@@ -309,6 +322,14 @@ func (b flagshipGitAccountBridge) ListGitAccounts() ([]modprojects.GitAccount, e
 	return out, nil
 }
 
+// GitAccountExistsV1 按 ctx（请求上下文）和 id（string，账号标识）返回存在标记及查询错误。
+// 仅查询宿主自己的主键，不读取令牌或 SSH 配置。单条语句无需写锁，结果不作为执行授权。
+func (b flagshipGitAccountBridge) GitAccountExistsV1(ctx context.Context, id string) (bool, error) {
+	var found bool
+	err := b.st.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM git_accounts WHERE id=?)", id).Scan(&found)
+	return found, err
+}
+
 func (b flagshipGitAccountBridge) GetGitAccount(id string) (*modprojects.GitAccount, error) {
 	a, err := b.st.GetGitAccount(id)
 	if err != nil {
@@ -350,245 +371,14 @@ func (b flagshipGitAccountBridge) DeleteGitAccount(id string) error {
 	return err
 }
 
-// flagshipDeploymentSyncBridge bridges legacy `entityType="deployment"` sync records inside
-// SyncModProjects so Dashbord preserves 100% R2 wire compatibility while keeping modules/projects
-// completely decoupled from the deploy module.
-type flagshipDeploymentSyncBridge struct{ st *Store }
-
-type deploymentSyncPayload struct {
-	ProjectID          string                       `json:"project_id"`
-	HostID             string                       `json:"host_id"`
-	InstanceName       string                       `json:"instance_name"`
-	RemoteDir          string                       `json:"remote_dir"`
-	ProcessMode        string                       `json:"process_mode"`
-	ServiceName        string                       `json:"service_name"`
-	ExecStart          string                       `json:"exec_start"`
-	RunUser            string                       `json:"run_user"`
-	AutoStart          bool                         `json:"auto_start"`
-	SharedDirs         []string                     `json:"shared_dirs"`
-	SharedPaths        []modprojects.SharedPathRule `json:"shared_paths,omitempty"`
-	DockerConfig       modprojects.DockerConfig     `json:"docker_config"`
-	LegacyCheckCmd     string                       `json:"legacy_check_cmd"`
-	LegacyStartCmd     string                       `json:"legacy_start_cmd"`
-	LegacyStopCmd      string                       `json:"legacy_stop_cmd"`
-	LegacyLogPath      string                       `json:"legacy_log_path"`
-	HealthCheckType    string                       `json:"health_check_type"`
-	HealthCheckTarget  string                       `json:"health_check_target"`
-	HealthCheckTimeout int                          `json:"health_check_timeout"`
-	CaddyEnabled       bool                         `json:"caddy_enabled"`
-	CaddyConfig        hostmodel.CaddyConfig        `json:"caddy_config"`
-	CurrentRelease     string                       `json:"current_release"`
-	LastDeployedAt     *time.Time                   `json:"last_deployed_at,omitempty"`
-	EnvVars            []modprojects.EnvVar         `json:"env_vars,omitempty"`
-	ConfigFiles        []hostmodel.ConfigFile       `json:"config_files,omitempty"`
-	HasSecrets         bool                         `json:"has_secrets,omitempty"`
-	CreatedAt          time.Time                    `json:"created_at"`
-}
-
-func toDeploymentSyncPayload(r deploystore.DeploymentSyncRow, includeCreds bool) deploymentSyncPayload {
-	sharedDirs := r.SharedDirs
-	if sharedDirs == nil {
-		sharedDirs = []string{}
-	}
-	caddy := r.CaddyConfig
-	if !includeCreds {
-		caddy.BasicAuthPass = ""
-	}
-	p := deploymentSyncPayload{
-		ProjectID:          r.ProjectID,
-		HostID:             r.HostID,
-		InstanceName:       r.InstanceName,
-		RemoteDir:          r.RemoteDir,
-		ProcessMode:        r.ProcessMode,
-		ServiceName:        r.ServiceName,
-		ExecStart:          r.ExecStart,
-		RunUser:            r.RunUser,
-		AutoStart:          r.AutoStart,
-		SharedDirs:         sharedDirs,
-		SharedPaths:        hostmodel.NormalizeSharedPaths(r.SharedPaths),
-		DockerConfig:       r.DockerConfig,
-		LegacyCheckCmd:     r.LegacyCheckCmd,
-		LegacyStartCmd:     r.LegacyStartCmd,
-		LegacyStopCmd:      r.LegacyStopCmd,
-		LegacyLogPath:      r.LegacyLogPath,
-		HealthCheckType:    r.HealthCheckType,
-		HealthCheckTarget:  r.HealthCheckTarget,
-		HealthCheckTimeout: r.HealthCheckTimeout,
-		CaddyEnabled:       r.CaddyEnabled,
-		CaddyConfig:        caddy,
-		CurrentRelease:     r.CurrentRelease,
-		LastDeployedAt:     wbsyncer.TruncTimePtr(r.LastDeployedAt),
-		CreatedAt:          r.CreatedAt.UTC().Truncate(time.Second),
-	}
-	if len(p.SharedPaths) == 0 {
-		p.SharedPaths = nil
-	}
-	if includeCreds {
-		p.EnvVars = r.EnvVars
-		p.ConfigFiles = r.ConfigFiles
-		p.HasSecrets = true
-	}
-	return p
-}
-
-func fromDeploymentSyncPayload(id string, p deploymentSyncPayload) deploystore.DeploymentSyncRow {
-	return deploystore.DeploymentSyncRow{
-		ID:                 id,
-		ProjectID:          p.ProjectID,
-		HostID:             p.HostID,
-		InstanceName:       p.InstanceName,
-		RemoteDir:          p.RemoteDir,
-		ProcessMode:        p.ProcessMode,
-		ServiceName:        p.ServiceName,
-		ExecStart:          p.ExecStart,
-		RunUser:            p.RunUser,
-		AutoStart:          p.AutoStart,
-		EnvVars:            p.EnvVars,
-		ConfigFiles:        p.ConfigFiles,
-		SharedDirs:         p.SharedDirs,
-		SharedPaths:        p.SharedPaths,
-		DockerConfig:       p.DockerConfig,
-		LegacyCheckCmd:     p.LegacyCheckCmd,
-		LegacyStartCmd:     p.LegacyStartCmd,
-		LegacyStopCmd:      p.LegacyStopCmd,
-		LegacyLogPath:      p.LegacyLogPath,
-		HealthCheckType:    p.HealthCheckType,
-		HealthCheckTarget:  p.HealthCheckTarget,
-		HealthCheckTimeout: p.HealthCheckTimeout,
-		CaddyEnabled:       p.CaddyEnabled,
-		CaddyConfig:        p.CaddyConfig,
-		CurrentRelease:     p.CurrentRelease,
-		LastDeployedAt:     p.LastDeployedAt,
-		CreatedAt:          p.CreatedAt,
-	}
-}
-
-func (b flagshipDeploymentSyncBridge) ExportAll(_ context.Context, opts wbsyncer.ExportOpts) ([]wbsyncer.ChangeRecord, error) {
-	deps, err := b.st.DeployStore().ListDeploymentsForSync()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]wbsyncer.ChangeRecord, 0, len(deps))
-	for _, dep := range deps {
-		p := toDeploymentSyncPayload(dep, opts.IncludeCredentials)
-		raw, _ := json.Marshal(p)
-		h, _ := wbsyncer.CanonicalHash(p)
-		out = append(out, wbsyncer.ChangeRecord{
-			EntityType: "deployment",
-			EntityID:   dep.ID,
-			Hash:       h,
-			Payload:    raw,
-		})
-	}
-	return out, nil
-}
-
-func (b flagshipDeploymentSyncBridge) ExportEntity(_ context.Context, entityID string, opts wbsyncer.ExportOpts) (*wbsyncer.ChangeRecord, error) {
-	dep, err := b.st.DeployStore().GetDeploymentForSync(entityID)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	p := toDeploymentSyncPayload(*dep, opts.IncludeCredentials)
-	raw, _ := json.Marshal(p)
-	h, _ := wbsyncer.CanonicalHash(p)
-	return &wbsyncer.ChangeRecord{
-		EntityType: "deployment",
-		EntityID:   dep.ID,
-		Hash:       h,
-		Payload:    raw,
-	}, nil
-}
-
-func (b flagshipDeploymentSyncBridge) ApplyRemote(_ context.Context, rec wbsyncer.ChangeRecord, base *wbstore.SyncState, opts wbsyncer.ApplyOpts) (wbsyncer.ApplyResult, error) {
-	var p deploymentSyncPayload
-	if !rec.Deleted {
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return wbsyncer.ApplyResult{}, err
-		}
-		if hostmodel.IsLocalHostID(p.HostID) {
-			return wbsyncer.ApplyResult{Applied: false}, nil
-		}
-	}
-	return wbsyncer.ApplyStandardLWW(wbsyncer.LWWEntitySpec{
-		Module: SyncModProjects, EntityType: "deployment", Rec: rec, Base: base, Opts: opts,
-		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-			dep, err := b.st.DeployStore().GetDeploymentForSync(rec.EntityID)
-			if errors.Is(err, ErrNotFound) {
-				return false, "", nil, "", nil
-			}
-			if err != nil {
-				return false, "", nil, "", err
-			}
-			lp := toDeploymentSyncPayload(*dep, opts.IncludeCredentials)
-			raw, h := wbsyncer.MarshalAndHash(lp)
-			label := lp.ServiceName
-			if label == "" {
-				label = lp.InstanceName
-			}
-			return true, h, raw, label, nil
-		},
-		RemoteLabel: func() string {
-			if p.ServiceName != "" {
-				return p.ServiceName
-			}
-			return p.InstanceName
-		},
-		ApplyRemote: func() (bool, error) {
-			if _, err := b.st.ProjectsStore().GetProject(p.ProjectID); err != nil {
-				return false, nil
-			}
-			err := b.st.DeployStore().SyncUpsertDeployment(fromDeploymentSyncPayload(rec.EntityID, p), opts.IncludeCredentials && p.HasSecrets)
-			return err == nil, err
-		},
-		DeleteLocal:        func() error { return b.st.DeployStore().SyncDeleteDeployment(rec.EntityID) },
-		DeferWhenUnapplied: true,
-	})
-}
-
-func (b flagshipDeploymentSyncBridge) ResolveConflict(_ context.Context, entityID string, deleted bool, payload json.RawMessage, opts wbsyncer.ApplyOpts) error {
-	if deleted {
-		if err := b.st.DeployStore().SyncDeleteDeployment(entityID); err != nil {
-			return err
-		}
-		b.st.RecordSyncChange(SyncModProjects, "deployment", entityID, true)
-		return nil
-	}
-	var p deploymentSyncPayload
-	if err := json.Unmarshal(payload, &p); err != nil {
-		return err
-	}
-	if hostmodel.IsLocalHostID(p.HostID) {
-		return nil
-	}
-	if err := b.st.DeployStore().SyncUpsertDeployment(fromDeploymentSyncPayload(entityID, p), opts.IncludeCredentials && p.HasSecrets); err != nil {
-		return err
-	}
-	b.st.RecordSyncChange(SyncModProjects, "deployment", entityID, false)
-	return nil
-}
-
-func (b flagshipDeploymentSyncBridge) RestoreSnapshot(_ context.Context, recs []wbsyncer.ChangeRecord, opts wbsyncer.ApplyOpts) (int, error) {
-	restored := 0
-	for _, rec := range recs {
-		if rec.Deleted {
-			continue
-		}
-		var p deploymentSyncPayload
-		if json.Unmarshal(rec.Payload, &p) != nil || hostmodel.IsLocalHostID(p.HostID) {
-			continue
-		}
-		if b.st.DeployStore().SyncUpsertDeployment(fromDeploymentSyncPayload(rec.EntityID, p), opts.IncludeCredentials && p.HasSecrets) == nil {
-			restored++
-		}
-	}
-	return restored, nil
-}
-
+// ProjectsStoreHooks 无参数，返回项目仓储的宿主端口，内核未就绪时沿用宿主错误。
+// 绑定项目同步分区和部署模块的版本化记录协议，不读取项目或部署私表，不在宿主转换业务载荷。
 func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 	return modprojects.StoreHooks{
+		// 接收 ctx（查询上下文）和 summaries（是否读取列表摘要），返回项目分区完整索引或查询错误。
+		OpenConflictsV1: func(ctx context.Context, summaries bool) ([]wbstore.SyncConflict, error) {
+			return s.openSyncConflictIndex(ctx, SyncModProjects, summaries)
+		},
 		GitAccounts: flagshipGitAccountBridge{st: s},
 		GetSSHKey: func(id string) (*modprojects.SSHKeyMaterial, error) {
 			k, err := s.GetSSHKey(id)
@@ -599,7 +389,7 @@ func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 				ID: k.ID, Name: k.Name, PrivateKey: k.PrivateKey, Passphrase: k.Passphrase,
 			}, nil
 		},
-		DeploymentSync: flagshipDeploymentSyncBridge{st: s},
+		DeploymentSync: deploystore.NewDeploymentSyncV1(s.mustWorkbenchStore("ProjectsStoreHooks")),
 		RepoRefreshMinutes: func() int {
 			if ps, err := s.GetPanelSettings(false); err == nil {
 				return ps.RepoRefreshMinutes
@@ -609,9 +399,16 @@ func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 	}
 }
 
+// ProjectsStore 无参数，装配并返回项目仓储。内核存储未就绪时沿用宿主初始化错误。
+// 同一主库可有多个仓储实例，只保留一个删除事件订阅，避免反复构造适配器后重复清理。
 func (s *Store) ProjectsStore() *modprojects.Store {
 	ps := modprojects.NewStore(s.mustWorkbenchStore("ProjectsStore"))
 	ps.SetHooks(s.ProjectsStoreHooks())
 	ps.SetPublisher(s.publish)
+	s.pubMu.Lock()
+	if s.gitAccountRemovedV2 == nil {
+		s.gitAccountRemovedV2 = ps.GitAccountRemovedV2
+	}
+	s.pubMu.Unlock()
 	return ps
 }

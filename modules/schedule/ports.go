@@ -15,6 +15,7 @@ const (
 	capNotesListDigestsV1     = "notes.list_digests.v1"
 	capNotesUpsertDigestV1    = "notes.upsert_digest.v1"
 	capNotesDeleteDigestsV1   = "notes.delete_digests.v1"
+	capWeeklyLatest           = "weekly.latest.v1"
 	capWorkspaceWeeklyLatest  = "workspace.weekly_latest.v1"
 	capPracticeDueSummaryV1   = "practice.due_summary.v1"
 	capPracticeResolveProbsV1 = "practice.resolve_problems.v1"

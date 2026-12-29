@@ -1,0 +1,183 @@
+// 兼容旧同步记录，分离来源证明与实际合入。证明在凭据投影前核对，冲突候选只使用已按本机授权过滤的正文。
+package projects
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"maps"
+	"strings"
+
+	"dashbord/modules/projects/domain/changes"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
+)
+
+// decodePortable 接收 raw（原始消息）和 dst（项目所有者的便携记录或清理基线指针），返回兼容性或格式错误。
+// 旧消息允许省略可选字段。出现未知字段时必须停在原游标，不能在下一次导出或恢复后丢失嵌套内容。
+// 提示不包含解析器给出的字段名和原始值，避免带出未授权内容。
+func decodePortable(raw json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || dec.Decode(dst) != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		return errors.New("项目记录格式无效或包含未知字段，请升级后再同步或恢复")
+	}
+	return nil
+}
+
+// legacyPatch 仅保留来源是否显式提供可编辑文本。空映射代表没有可自动接受的字段，nil 表示正常协议。
+type legacyPatch map[string]bool
+
+// legacyInput 以 rec（原始远端记录）、base（可选本机账本）识别无版本或沿用旧摘要的消息。
+// 返回候选文本字段及解码错误。全新记录允许建立第一份基线，已经采用字段协议的实体不能退回整条覆盖。
+func legacyInput(rec syncer.ChangeRecord, base *wbstore.SyncState) (legacyPatch, error) {
+	if err := checkLedgerVersion(rec.EntityType, base); err != nil {
+		return nil, err
+	}
+	// 重新接入时账本可能为空，但本机项目已分组。先在脱敏前识别旧格式，事务读到当前项目后再决定是否需要保护。
+	if rec.Deleted || (base == nil && rec.EntityType != "project") || (base != nil && base.Deleted) || len(changes.Groups(rec.EntityType)) == 0 {
+		return nil, nil
+	}
+	// 旧内核可能沿用上次字段元数据。必须绑定当前原文，包括发送端的凭据范围，不能只识别版本号。
+	declared := rec.FieldHLCs["record"]
+	if declared != "" && declared == rec.Hash && rec.FieldHLCs["v"] == projectFieldVersion {
+		hash, err := syncer.CanonicalHash(rec.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if hash == declared {
+			view, err := splitFields(rec)
+			if err != nil {
+				return nil, err
+			}
+			if matchesFields(rec, view) {
+				return nil, nil
+			}
+		}
+	}
+	var source map[string]json.RawMessage
+	if json.Unmarshal(rec.Payload, &source) != nil || source == nil {
+		return nil, errors.New("旧版同步正文格式无效")
+	}
+	fields := legacyPatch{}
+	for _, group := range changes.Groups(rec.EntityType) {
+		if !group.Editable() {
+			continue
+		}
+		raw := source[group.Name]
+		var value string
+		if len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && json.Unmarshal(raw, &value) == nil {
+			fields[group.Name] = group.Name == "description" || strings.TrimSpace(value) != ""
+		}
+	}
+	return fields, nil
+}
+
+// matchesFields 接收 rec（来源记录）和 view（同一记录拆出的字段），返回全部组摘要是否匹配，无错误。
+// 只证明来源按当前格式编码，编辑先后仍由账本和因果前序决定。
+func matchesFields(rec syncer.ChangeRecord, view fieldView) bool {
+	if !validFields(rec.FieldHLCs, rec.EntityType, rec.Hash, view.mode) {
+		return false
+	}
+	for key, hash := range view.hashes {
+		if rec.FieldHLCs["h:"+key] != hash {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeLegacy 接收输入字段范围、两端已过滤的记录、远端投影、现有字段账本、同步选项、标题和回执指针。
+// 返回保留当前身份及受保护字段的正文，或编码、归属错误。不修改原消息和账本，在调用方业务事务内执行。
+// 缺失字段只在完整候选中反映差异，不能直接清空现有数据；两份候选都包含已确认无冲突的文本更新。
+func (patch legacyPatch) mergeLegacy(local, remote syncer.ChangeRecord, right fieldView, base *wbstore.SyncState, opts syncer.ApplyOpts, label string, res *syncer.ApplyResult) (json.RawMessage, error) {
+	left, err := splitFields(local)
+	if err != nil {
+		return nil, err
+	}
+	if string(left.values["project_id"]) != string(right.values["project_id"]) {
+		return nil, errors.New("旧端记录的项目归属发生变化，请核对来源")
+	}
+	// 首次升级时账本可能还没有分组摘要。只有当前整条记录等于原基线时才能把它当成比较依据。
+	// 本机只有正文而无账本时不能虚构共同祖先。允许生成争议候选，但禁止自动接受旧名称或清空原组。
+	if base == nil {
+		base = &wbstore.SyncState{}
+	}
+	sameParent := base.BaseHLC != "" && remote.BaseHLC == base.BaseHLC
+	hasGroups := validFields(base.FieldHLCs, local.EntityType, base.BaseHash, left.mode)
+	sameParent = sameParent && (hasGroups || local.Hash == base.BaseHash)
+	merged := maps.Clone(left.values)
+	var pending []string
+	var disputed []changes.Group
+	for _, group := range changes.Groups(local.EntityType) {
+		key := group.Name
+		// 旧客户端尚不认识组引用，缺省字段不能解除本机后设的归属。新客户端显式解绑由成员字段时钟证明。
+		if key == "membership" && right.values["group_id"] == nil {
+			continue
+		}
+		if left.hashes[key] == right.hashes[key] {
+			continue
+		}
+		// 未提供的文本字段没有编辑语义，不能在冲突中心伪造成一次清空操作。
+		if group.Editable() && !patch[key] {
+			continue
+		}
+		before := base.FieldHLCs["h:"+key]
+		if !hasGroups {
+			before = left.hashes[key]
+		}
+		if sameParent && right.hashes[key] == before {
+			continue
+		}
+		if group.LegacyText(patch[key], sameParent, left.hashes[key] == before) {
+			copyGroup(merged, right.values, group)
+			continue
+		}
+		disputed = append(disputed, group)
+		pending = append(pending, fieldTitles[key])
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return nil, err
+	}
+	res.Conflict = nil
+	if len(disputed) > 0 {
+		// 不把两种授权范围下的凭据混成一份候选。整条对照仍允许从设置入口明确选择。
+		kind := "field_conflict"
+		other := remote.Payload
+		if left.mode == right.mode {
+			candidate := maps.Clone(merged)
+			for _, group := range disputed {
+				copyGroup(candidate, right.values, group)
+			}
+			other, err = json.Marshal(candidate)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			kind = "edit_conflict"
+			// 两端凭据范围不同只能整条核对。历史消息缺省组标识时，整条候选也必须保留当前归属。
+			if local.EntityType == "project" && right.values["group_id"] == nil && left.values["group_id"] != nil {
+				candidate := maps.Clone(right.values)
+				candidate["group_id"] = left.values["group_id"]
+				other, err = json.Marshal(candidate)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		res.Conflict = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+			Module: SyncModProjects, EntityType: local.EntityType, EntityID: local.EntityID, Kind: kind, Winner: "local", Label: label,
+			LocalPayload: raw, RemotePayload: other, LocalHLC: syncer.EffectiveLocalHLC(base, opts.LocalDeviceID), RemoteHLC: remote.HLC, RemoteDeviceName: remote.DeviceName,
+		})
+		res.Conflict.Summary = "来源设备缺少有效字段版本，已保留本机值。请升级后核对" + strings.Join(pending, "、")
+	}
+	return raw, nil
+}
+
+// outdatedRemoval 接收 rec（旧删除消息）和 base（本机基线），返回是否缺少当前对象的直接删除依据，无异常。
+// 新版永久清理先走独立删除基线。历史墓碑没有字段摘要，升级后至少要能定位到相同前序，离线编辑仍由内核保护。
+func outdatedRemoval(rec syncer.ChangeRecord, base *wbstore.SyncState) bool {
+	return rec.Deleted && base != nil && !base.Deleted && base.FieldHLCs["v"] == projectFieldVersion && (rec.BaseHLC == "" || rec.BaseHLC != base.BaseHLC)
+}

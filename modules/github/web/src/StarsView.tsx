@@ -4,10 +4,12 @@ import { useSettingsChanged, useShell } from './runtime'
 import { Dialog, Drawer, Field, SettingRow, Switch } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, SearchField, Tag, Toolbar } from './runtime'
 import { Markdown, useCapabilityAvailable } from '@workbench/shell'
-import type { CodelabFrontendCapabilities } from '@workbench-modules/codelab/contract'
-import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
 import { getGitHubContext } from './setup'
 import { ago, compact, errText, githubApi, type Release, type Star, type StarList, type StarMeta, type StarsResult } from './api'
+
+/** 星标仓库只消费项目登记回执里的身份和克隆状态，其他字段透传给项目自己的克隆对话框。 */
+type ImportedProject = { id: string; name?: string; local_dir?: string }
+type ImportResult = { results?: { project?: ImportedProject; error?: string }[]; errors?: { error?: string }[] }
 
 const PAGE = 100
 const YEAR = 365 * 86400
@@ -395,7 +397,9 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
   const url = `https://github.com/${row.full_name}`
   // 源码 / 项目 through their capabilities (the buttons hide when those modules are off).
   const codelabOn = useCapabilityAvailable('codelab.add_repo.v1')
-  const projectsOn = useCapabilityAvailable('projects.import_remote.v1')
+  const importOn = useCapabilityAvailable('projects.import_remote.v1')
+  const cloneOn = useCapabilityAvailable('projects.open_clone_dialog.v1')
+  const projectsOn = importOn && cloneOn
   const readmeOn = useCapabilityAvailable('projects.render_readme.v1')
   const [html, setHtml] = useState('')
   useEffect(() => {
@@ -414,9 +418,9 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
         alive = false
       }
     }
-    type R = ProjectsFrontendCapabilities['projects.render_readme.v1']
+    const request = { repo: { id: '', github_repo: row.full_name, repo_remote: url, default_branch: row.default_branch }, readme: raw }
     getGitHubContext()
-      ?.capabilities.call<R['req'], R['res']>('projects.render_readme.v1', { repo: { id: '', github_repo: row.full_name, repo_remote: url, default_branch: row.default_branch }, readme: raw })
+      ?.capabilities.call<typeof request, { html: string }>('projects.render_readme.v1', request)
       .then(
         (r) => alive && setHtml(r.html),
         () => void renderPlain(),
@@ -456,8 +460,8 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
                     act(
                       'codelab',
                       async () => {
-                        type A = CodelabFrontendCapabilities['codelab.add_repo.v1']
-                        const r = await getGitHubContext()!.capabilities.call<A['req'], A['res']>('codelab.add_repo.v1', { remote_url: `${url}.git`, auto_clone: true, note })
+                        const request = { remote_url: `${url}.git`, auto_clone: true, note }
+                        const r = await getGitHubContext()!.capabilities.call<typeof request, { existed: boolean }>('codelab.add_repo.v1', request)
                         notify(r.existed ? '源码阅读中已有这个仓库' : '已加入源码阅读，正在克隆')
                       },
                       '加入源码阅读失败',
@@ -476,21 +480,21 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
                     act(
                       'clone',
                       async () => {
-                        // Registers the repository as a project first; cloning then binds its folder.
-                        type I = ProjectsFrontendCapabilities['projects.import_remote.v1']
-                        const ctx = getGitHubContext()!
-                        const r = await ctx.capabilities.call<I['req'], I['res']>('projects.import_remote.v1', {
+                        // 先登记项目，再由项目自己的对话框绑定本机目录。调用期间仍可能发生停用。
+                        const ctx = getGitHubContext()
+                        if (!ctx) throw new Error('项目能力暂不可用')
+                        const request = {
                           mode: 'reference',
                           items: [{ name: row.full_name.split('/')[1], repo_url: `${url}.git`, github_repo: row.full_name, default_branch: row.default_branch, description: row.description }],
-                        })
+                        }
+                        const r = await ctx.capabilities.call<typeof request, ImportResult>('projects.import_remote.v1', request)
                         const res = r.results?.[0]
                         if (!res?.project) throw new Error(res?.error || r.errors?.[0]?.error || '登记项目失败')
-                        const project = res.project as { name?: string; local_dir?: string } & NonNullable<typeof res.project>
+                        const project = res.project
                         if (project.local_dir) notify(`「${project.name}」已克隆到 ${project.local_dir}`)
                         else {
-                          // 项目's own clone dialog (projects.open_clone_dialog.v1).
-                          type O = ProjectsFrontendCapabilities['projects.open_clone_dialog.v1']
-                          const done = await ctx.capabilities.call<O['req'], O['res']>('projects.open_clone_dialog.v1', { project }, { timeoutMs: 24 * 3600_000 })
+                          // 对话框等待用户操作，沿用长超时，不重复创建项目。
+                          const done = await ctx.capabilities.call<{ project: ImportedProject }, { cloned: boolean }>('projects.open_clone_dialog.v1', { project }, { timeoutMs: 24 * 3600_000 })
                           if (done.cloned) notify(`已克隆「${project.name}」`)
                         }
                       },

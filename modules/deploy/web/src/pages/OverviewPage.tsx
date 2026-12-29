@@ -4,8 +4,6 @@ import { useShell } from '../runtime'
 import { openDeployHost, useLive } from '../runtime'
 import { AlertsBar } from '../runtime'
 import { useModuleLabel } from '../runtime'
-import { SlotPanels } from '@workbench/shell'
-import type { ProjectsOverviewPayload } from '@workbench-modules/projects/contract'
 import {
   Activity,
   AlertTriangle,
@@ -49,6 +47,10 @@ type ModuleSummaries = {
   summaries: { module_id: string; metrics: { key: string; value: unknown; [key: string]: unknown }[]; [key: string]: any }[]
 }
 
+/**
+ * 展示部署概览。参数 Props 包含当前巡检结果及宿主导航回调，返回 JSX.Element。
+ * 读取失败由宿主提示。项目失联时仍显示实例和状态，不能从不存在的项目推断操作目标。
+ */
 export function OverviewPage({
   data,
   onRefresh,
@@ -64,7 +66,6 @@ export function OverviewPage({
   onOpenProjects,
   onOpenPage,
 }: Props) {
-  const overviewPayload: ProjectsOverviewPayload = { openProject: onOpenProject, openProjects: onOpenProjects }
   const { authStatus, refreshAuth } = useShell()
   const { summary } = useLive() as { summary: ModuleSummaries | null }
   const label = useModuleLabel()
@@ -72,8 +73,6 @@ export function OverviewPage({
   const projMetric = (key: string) => Number(summary?.summaries.find((x) => x.module_id === 'projects')?.metrics.find((m) => m.key === key)?.value || 0)
   const [inspecting, setInspecting] = useState(false)
   const [savingAutoInspect, setSavingAutoInspect] = useState(false)
-  const [recovering, setRecovering] = useState(false)
-
   const updateAutoInspect = async (minutes: number) => {
     setSavingAutoInspect(true)
     try {
@@ -103,24 +102,6 @@ export function OverviewPage({
       onNotify(e.message, true)
     } finally {
       setInspecting(false)
-    }
-  }
-
-  const recoverAll = async (hostId?: string) => {
-    setRecovering(true)
-    try {
-      const res = await api<{ results: { project_name: string; host_name: string; success: boolean; message: string }[] }>(
-        '/api/recover-stopped',
-        { method: 'POST', body: JSON.stringify({ host_id: hostId || '' }) },
-      )
-      const okCount = res.results.filter((r) => r.success).length
-      const failCount = res.results.length - okCount
-      onNotify(`恢复完成：成功拉起 ${okCount} 个服务${failCount > 0 ? `，失败 ${failCount} 个` : ''}`, failCount > 0)
-      onRefresh()
-    } catch (e: any) {
-      onNotify(e.message, true)
-    } finally {
-      setRecovering(false)
     }
   }
 
@@ -192,8 +173,8 @@ export function OverviewPage({
   return (
     <Page>
       <PageHeader
-        title="概览"
-        description="项目与部署中需要处理的事项，以及各台机器和上面服务的运行状态；发现异常可一键拉起。"
+        title="部署概览"
+        description="巡检机器和服务状态，确认异常原因后可单独启动实例。"
         actions={
           <>
             <label
@@ -219,12 +200,6 @@ export function OverviewPage({
               {inspecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               全量巡检
             </button>
-            {stopped > 0 && (
-              <button disabled={recovering} onClick={() => recoverAll()} className="ui-btn ui-btn-primary ui-btn-lg">
-                {recovering ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
-                恢复异常服务 · {stopped}
-              </button>
-            )}
           </>
         }
       />
@@ -261,20 +236,16 @@ export function OverviewPage({
           icon={AlertTriangle}
           value={stopped}
           tone={stopped > 0 ? 'error' : 'neutral'}
-          hint={stopped > 0 ? '可一键拉起恢复' : '全部健康运行'}
+          hint={stopped > 0 ? '请逐个核实运行意图' : '全部健康运行'}
         />
       </StatGrid>
 
       <AlertsBar summaries={summaries} label={label} />
 
-      {/* Sections other modules add to 概览 (projects.overview.sections: 项目's 开发概览). */}
-      <SlotPanels<ProjectsOverviewPayload> slot="projects.overview.sections" payload={overviewPayload} />
-
       <h2 className="pt-2 text-[15px] font-semibold text-ink">机器与实例</h2>
 
       {(depsByHost.get('__local__')?.length || 0) > 0 && (() => {
         const localDeps = depsByHost.get('__local__') || []
-        const stoppedOnLocal = localDeps.filter((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed').length
         return (
           <section className="ui-card flex flex-col overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
@@ -292,11 +263,6 @@ export function OverviewPage({
                 <span className="font-mono text-[12px] text-muted">127.0.0.1</span>
               </div>
               <div className="flex items-center gap-1.5">
-                {stoppedOnLocal > 0 && (
-                  <button onClick={() => recoverAll('__local__')} className="ui-btn h-7 px-2.5 text-[12px]">
-                    <Play className="h-3 w-3" /> 拉起 {stoppedOnLocal}
-                  </button>
-                )}
                 <button type="button" onClick={() => onOpenHost('__local__')} className="ui-btn h-7 px-2.5 text-[12px]">
                   前往本机服务
                 </button>
@@ -314,8 +280,9 @@ export function OverviewPage({
                           <button
                             type="button"
                             className="truncate text-[13px] font-medium text-ink hover:text-primary hover:underline"
+                            disabled={!d.project_slug}
                             onClick={() => onOpenProject(d.project_id)}
-                            title="打开项目的部署页"
+                            title={d.project_slug ? '打开项目的部署页' : '项目不可用，已保留实例记录'}
                           >
                             {d.project_name}
                           </button>
@@ -342,19 +309,25 @@ export function OverviewPage({
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
-                          <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
-                            <Play className="h-3 w-3" /> 拉起
-                          </button>
+                        {!d.project_slug ? (
+                          <Tag>仅查看 · 请核实项目关联</Tag>
+                        ) : (
+                          <>
+                            {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
+                              <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
+                                <Play className="h-3 w-3" /> 拉起
+                              </button>
+                            )}
+                            {d.process_mode !== 'legacy' && (
+                              <button onClick={() => onOpenDeploy(d, true)} className="ui-btn h-7 px-2.5 text-[12px]">
+                                <Zap className="h-3 w-3" /> 发版
+                              </button>
+                            )}
+                            <button onClick={() => onOpenLogs(d)} className="ui-icon-btn h-7 w-7" title="实时日志" aria-label="实时日志">
+                              <ScrollText className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         )}
-                        {d.process_mode !== 'legacy' && (
-                          <button onClick={() => onOpenDeploy(d, true)} className="ui-btn h-7 px-2.5 text-[12px]">
-                            <Zap className="h-3 w-3" /> 发版
-                          </button>
-                        )}
-                        <button onClick={() => onOpenLogs(d)} className="ui-icon-btn h-7 w-7" title="实时日志" aria-label="实时日志">
-                          <ScrollText className="h-3.5 w-3.5" />
-                        </button>
                       </div>
                     </li>
                   )
@@ -410,7 +383,6 @@ export function OverviewPage({
             <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
               {filteredHosts.map((h) => {
                 const hostDeps = depsByHost.get(h.id) || []
-                const stoppedOnHost = hostDeps.filter((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed').length
                 const isOnline = h.status === 'online'
                 const tone = isOnline ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
                 return (
@@ -443,11 +415,6 @@ export function OverviewPage({
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          {stoppedOnHost > 0 && (
-                            <button onClick={() => recoverAll(h.id)} className="ui-btn h-7 px-2.5 text-[12px]">
-                              <Play className="h-3 w-3" /> 拉起 {stoppedOnHost}
-                            </button>
-                          )}
                           <button onClick={() => onOpenTerminal(h)} className="ui-icon-btn" title="Web 终端" aria-label="Web 终端">
                             <Terminal className="h-4 w-4" />
                           </button>
@@ -498,8 +465,9 @@ export function OverviewPage({
                                     <button
                                       type="button"
                                       className="truncate text-[13px] font-medium text-ink hover:text-primary hover:underline"
+                                      disabled={!d.project_slug}
                                       onClick={() => onOpenProject(d.project_id)}
-                                      title="打开项目的部署页"
+                                      title={d.project_slug ? '打开项目的部署页' : '项目不可用，已保留实例记录'}
                                     >
                                       {d.project_name}
                                     </button>
@@ -526,38 +494,44 @@ export function OverviewPage({
                                   )}
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1">
-                                  {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
-                                    <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
-                                      <Play className="h-3 w-3" /> 拉起
-                                    </button>
+                                  {!d.project_slug ? (
+                                    <Tag>仅查看 · 请核实项目关联</Tag>
+                                  ) : (
+                                    <>
+                                      {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
+                                        <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
+                                          <Play className="h-3 w-3" /> 拉起
+                                        </button>
+                                      )}
+                                      {d.process_mode !== 'legacy' && (
+                                        <button
+                                          onClick={() => onOpenDeploy(d, true)}
+                                          className="ui-btn h-7 px-2.5 text-[12px]"
+                                          title="不经二次确认，直接构建并全量重新上传发版"
+                                        >
+                                          <Zap className="h-3 w-3" /> 发版
+                                        </button>
+                                      )}
+                                      <button onClick={() => onOpenLogs(d)} className="ui-icon-btn h-7 w-7" title="实时日志" aria-label="实时日志">
+                                        <ScrollText className="h-3.5 w-3.5" />
+                                      </button>
+                                      <RowMenu
+                                        size="sm"
+                                        items={[
+                                          { label: '部署控制台', icon: Rocket, onClick: () => onOpenDeploy(d, false) },
+                                          { label: d.caddy_enabled ? 'Caddy 配置（已启用）' : 'Caddy 配置', icon: Globe, onClick: () => onOpenCaddy(d) },
+                                          {
+                                            label: '重启服务',
+                                            icon: RotateCw,
+                                            hidden: d.process_mode === 'static',
+                                            disabled: busyDepId === d.id,
+                                            onClick: () => controlDep(d, 'restart'),
+                                            separator: true,
+                                          },
+                                        ]}
+                                      />
+                                    </>
                                   )}
-                                  {d.process_mode !== 'legacy' && (
-                                    <button
-                                      onClick={() => onOpenDeploy(d, true)}
-                                      className="ui-btn h-7 px-2.5 text-[12px]"
-                                      title="不经二次确认，直接构建并全量重新上传发版"
-                                    >
-                                      <Zap className="h-3 w-3" /> 发版
-                                    </button>
-                                  )}
-                                  <button onClick={() => onOpenLogs(d)} className="ui-icon-btn h-7 w-7" title="实时日志" aria-label="实时日志">
-                                    <ScrollText className="h-3.5 w-3.5" />
-                                  </button>
-                                  <RowMenu
-                                    size="sm"
-                                    items={[
-                                      { label: '部署控制台', icon: Rocket, onClick: () => onOpenDeploy(d, false) },
-                                      { label: d.caddy_enabled ? 'Caddy 配置（已启用）' : 'Caddy 配置', icon: Globe, onClick: () => onOpenCaddy(d) },
-                                      {
-                                        label: '重启服务',
-                                        icon: RotateCw,
-                                        hidden: d.process_mode === 'static',
-                                        disabled: busyDepId === d.id,
-                                        onClick: () => controlDep(d, 'restart'),
-                                        separator: true,
-                                      },
-                                    ]}
-                                  />
                                 </div>
                               </li>
                             )

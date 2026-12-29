@@ -77,6 +77,23 @@ pub fn apply(app: &AppHandle) {
     {
         eprintln!("[desktop] 快速捕手快捷键不可用：{e}");
     }
+    // 本机未安装或已停用时不占用系统组合键。重新装配前已统一注销旧快捷键。
+    if shared
+        .market_ready
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        // 速览快捷键按下时优先恢复穿透，注册冲突仍保留托盘入口；回调不返回结果。
+        if let Err(e) = app
+            .global_shortcut()
+            .on_shortcut("CmdOrCtrl+Shift+M", |app, _, ev| {
+                if ev.state == ShortcutState::Pressed {
+                    crate::tray::market_window(app, "tool-float");
+                }
+            })
+        {
+            eprintln!("[desktop] 行情速览快捷键不可用：{e}");
+        }
+    }
     set(match res {
         Ok(()) => ShortcutStatus {
             backend: "global-shortcut".into(),

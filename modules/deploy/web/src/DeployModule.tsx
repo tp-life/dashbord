@@ -1,3 +1,4 @@
+import { listProjectConfigs } from './projectConfig'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Box, Cloud, Globe, KeyRound, Layers, LayoutDashboard, Loader2, RefreshCw, ScrollText, Server, Terminal, Wrench, Zap } from 'lucide-react'
 import { api } from './runtime'
@@ -7,7 +8,7 @@ import { useHostInfo } from './runtime'
 import { deployHostEvent, deployProjectEvent, openRefEvent, openTaskEvent, openLink, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from './runtime'
 import { isLocalHost, type CloudflareConfig, type Deployment, type DeployTask, type Host, type InitTask, type OverviewData, type Project } from './runtime'
 import { copyText } from './runtime'
-import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
+import type { ProjectActions } from './projectPorts'
 import { getDeployContext } from './setup'
 import type { FrpInstallMode } from './components/FrpInstallModal'
 import type { ProjectBasics, ProjectDeployPanelExtras } from './components/ProjectDeployPanel'
@@ -55,9 +56,8 @@ export interface DeployController {
 }
 
 /**
- * Remote deploy (machines, services, instances, inspection). Merged into the 项目 module: the
- * module owns the sidebar and the URL; this hook keeps the deploy state, live updates and ⌘K
- * commands, and navigates through navigate(tab).
+ * 接收部署页签导航和按标识打开项目的回调，返回维护实例、巡检、弹窗和实时状态的控制器。
+ * 所有导航通过宿主传入的端口发起，外部能力不可用时保留本地操作或提示用户。
  */
 export function useDeployController(
   navigate: (tab: DeployTab) => void,
@@ -166,9 +166,12 @@ export function useDeployController(
 
   const refreshAll = useCallback(async () => {
     try {
-      const [ov, projs] = await Promise.all([api<OverviewData>('/api/overview'), api<Project[]>('/api/projects')])
-      setOverview(ov)
-      setProjects(projs)
+      // 主机和部署流水独立于项目配置。提供方不可用时清空旧的配置快照，禁止继续编辑失效的引用。
+      const [ov, configs] = await Promise.allSettled([api<OverviewData>('/api/overview'), listProjectConfigs()])
+      setProjects(configs.status === 'fulfilled' ? configs.value : [])
+      if (ov.status === 'rejected') throw ov.reason
+      setOverview(ov.value)
+      if (configs.status === 'rejected') throw configs.reason
     } catch (e: any) {
       if (String(e.message).includes('口令')) {
         refreshAuthRef.current()
@@ -335,8 +338,8 @@ export function useDeployController(
   const openDeployTerminal = useCallback(
     (d: Deployment) => {
       if (isLocalHost(d.host_id)) {
-        // 项目 opens the directory with its terminal opener (projects.open_local.v1).
-        type Open = ProjectsFrontendCapabilities['projects.open_local.v1']
+        // 只向项目能力发送目标目录和项目 ID，不读取对方的终端配置。
+        type Open = ProjectActions['projects.open_local.v1']
         const ctx = getDeployContext()
         const opened: Promise<Open['res']> =
           d.project_id && ctx
@@ -403,7 +406,7 @@ export function useDeployController(
         id: 'nav-overview',
         module: 'projects',
         category: '页面跳转',
-        title: '前往：项目概览（巡检与恢复）',
+        title: '前往：部署概览（巡检与恢复）',
         icon: LayoutDashboard,
         run: go('overview'),
       },
@@ -514,7 +517,7 @@ export function useDeployController(
   const navItems: NavItem<DeployTab>[] = [
     {
       id: 'overview',
-      label: '概览',
+      label: '部署概览',
       icon: LayoutDashboard,
       badge: overview?.stopped_deps || 0,
       alert: true,

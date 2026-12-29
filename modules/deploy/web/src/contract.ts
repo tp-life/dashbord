@@ -1,8 +1,4 @@
-/*
- * 部署's frontend contract (Phase 3D): capabilities other modules (项目) call instead of importing
- * deploy's code. Types only (`import type … from '@workbench-modules/deploy/contract'`); `.v1` only
- * gains optional fields.
- */
+/** 模块内部使用的前端协议。外部消费方按公开能力或插槽定义本地消息，旧版消息只追加可选字段。 */
 
 export interface DeployFrontendCapabilities {
   /**

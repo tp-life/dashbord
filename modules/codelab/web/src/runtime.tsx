@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import { shellApi, useShellChrome, useSlotPanels, type ShellApiInit } from '@workbench/shell'
-import type { PracticeFrontendCapabilities } from '@workbench-modules/practice/contract'
 import type { CodelabDiagramPayload } from './contract'
 
 /*
@@ -83,7 +82,11 @@ export function MermaidFigure(props: CodelabDiagramPayload) {
   return <pre className="ui-card overflow-x-auto p-3 font-mono text-[12px] text-muted">{props.code}</pre>
 }
 
-type GenerateCards = PracticeFrontendCapabilities['practice.generate_cards.v1']
+/** 本地制卡请求限定当前入口可提供的来源，旧版回执缺少保存标记时不能认定已保存。 */
+type GenerateCards = {
+  req: { title: string; text: string; source_kind: 'codelab'; source_id?: string; source_url?: string }
+  res: { saved?: boolean }
+}
 
 /** 生成卡片 through 学习's practice.generate_cards.v1 (its dialog); onClose runs when it closes. */
 export function GenerateCardsModal({ open, onClose, title, text, sourceKind, sourceId, sourceUrl }: {

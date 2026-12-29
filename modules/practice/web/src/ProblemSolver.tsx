@@ -1,3 +1,4 @@
+import { useSolutionDraft } from './solutionDraft'
 import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -42,6 +43,7 @@ interface Props {
   onSolved?: () => void
 }
 
+/** ProblemSolver 接收题目标识、练习模式和导航回调，返回解题工作区。加载、保存与运行错误在当前页面提示。 */
 export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) {
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
@@ -89,7 +91,12 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const [reviewing, setReviewing] = useState(false)
   const [reviewErr, setReviewErr] = useState('')
 
-  const draftTimer = useRef<number | null>(null)
+  // 通知回调可能随宿主重绘而变化。仅切题重新读稿，避免后台通知使正在输入的代码回退。
+  const notifyRef = useRef(notify)
+  notifyRef.current = notify
+  const draft = useSolutionDraft(slug, setCode)
+  const revision = useRef(0)
+  const runSequence = useRef(0)
 
   useEffect(() => {
     setLoading(true)
@@ -107,11 +114,12 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     let stale = false
     practiceApi
       .getProblem(slug)
-      .then((res) => {
+      .then(async (res) => {
         if (stale) return
         setProblem(res.problem)
         setHtml(res.html || '')
-        setCode(res.draft_code || res.code_template || '')
+        await draft.initialize(res.draft_code ?? res.code_template ?? '', res.draft_version, res.draft_access)
+        if (stale) return
         setTemplate(res.code_template || '')
         setSamples(res.samples || [])
         setAttempts(res.attempts || [])
@@ -121,7 +129,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         setUnsupportedReason(res.unsupported_reason || '')
       })
       .catch((e: unknown) => {
-        if (!stale) notify(e instanceof Error ? e.message : '题目加载失败', true)
+        if (!stale) notifyRef.current(e instanceof Error ? e.message : '题目加载失败', true)
       })
       .finally(() => {
         if (!stale) setLoading(false)
@@ -129,7 +137,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     return () => {
       stale = true
     }
-  }, [slug, notify])
+  }, [slug])
 
   useEffect(() => {
     // Time spent in another tab or app does not count.
@@ -137,12 +145,25 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     return () => window.clearInterval(t)
   }, [slug])
 
-  const handleCodeChange = (next: string) => {
-    setCode(next)
-    if (draftTimer.current) window.clearTimeout(draftTimer.current)
-    draftTimer.current = window.setTimeout(() => {
-      practiceApi.saveDraft(slug, next).catch(() => {})
-    }, 800)
+  /** invalidate 无参数，无返回值。代码、比较方式或用例变化后立即撤销页面上的通过凭据，迟到的运行响应也失效。 */
+  function invalidate() {
+    revision.current++
+    runSequence.current++
+    setRunning(false)
+    setRunResult(null)
+    setRunErr('')
+  }
+
+  /** handleCodeChange 接收新代码字符串，撤销旧成绩并持久保护草稿，保存失败由状态栏提示。 */
+  function handleCodeChange(next: string) {
+    invalidate()
+    draft.edit(next)
+  }
+
+  /** changeCases 接收用例数组的更新函数，无返回值。即使用户将用例改回原值也要重新运行。 */
+  function changeCases(update: (prev: TestCase[]) => TestCase[]) {
+    invalidate()
+    setCustomCases(update)
   }
 
   const replaceCode = (next: string, title: string) => {
@@ -181,7 +202,10 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       },
     })
 
+  /** handleRun 无参数，异步运行当前输入。仅接受最后一次请求的响应，失败不沿用先前通过的凭据。 */
   const handleRun = async () => {
+    const request = ++runSequence.current
+    setRunResult(null)
     setRunning(true)
     setRunErr('')
     try {
@@ -190,18 +214,20 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         code,
         customCases.filter((c) => c.input.trim()),
       )
-      setRunResult(res)
+      if (request === runSequence.current) setRunResult(res)
     } catch (e: unknown) {
-      setRunErr(e instanceof Error ? e.message : '运行失败')
+      if (request === runSequence.current) setRunErr(e instanceof Error ? e.message : '运行失败')
     } finally {
-      setRunning(false)
+      if (request === runSequence.current) setRunning(false)
     }
   }
 
+  /** handleFormat 无参数，异步格式化当前代码。响应到达时已继续编辑则丢弃旧文本，失败通过通知展示。 */
   const handleFormat = async () => {
+    const expected = revision.current
     try {
       const res = await practiceApi.formatGo(slug, code)
-      handleCodeChange(res.code)
+      if (expected === revision.current) handleCodeChange(res.code)
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : '格式化失败', true)
     }
@@ -220,8 +246,9 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     }
   }
 
-  const doRevealAnswer = async (regenerate: boolean, alreadySolved: boolean) => {
-    if (!alreadySolved) setUsedAnswer(true)
+  /** doRevealAnswer 接收重新生成标记，异步展示答案。每次进入解题均独立记录辅助情况，失败显示通知。 */
+  const doRevealAnswer = async (regenerate: boolean) => {
+    setUsedAnswer(true)
     setShowAnswer(true)
     if (!answer || regenerate) {
       setAnswerLoading(true)
@@ -243,18 +270,17 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   }
 
   const revealAnswer = (regenerate = false) => {
-    const alreadySolved = attempts.some((a) => a.passed || a.grade === 'good' || a.grade === 'easy')
-    if (!showAnswer && !alreadySolved) {
+    if (!showAnswer && !usedAnswer) {
       confirm({
         title: '查看参考答案？',
-        description: '未完成本题前查看参考答案，本次自评将自动锁定为「没做出，或看了答案」。',
+        description: '查看后，本次自评将自动锁定为「没做出，或看了答案」。',
         confirmLabel: '查看答案',
         danger: false,
-        onConfirm: () => doRevealAnswer(regenerate, alreadySolved),
+        onConfirm: () => doRevealAnswer(regenerate),
       })
       return
     }
-    void doRevealAnswer(regenerate, alreadySolved)
+    void doRevealAnswer(regenerate)
   }
 
   const handleAsk = async () => {
@@ -274,6 +300,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   }
 
   const toggleFlag = async (patch: Partial<PracticeProblemFlags>) => {
+    if (patch.unordered_cmp !== undefined) invalidate()
     const before = flags
     const next = { ...flags, ...patch, slug }
     setFlags(next)
@@ -292,6 +319,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     setEvalOpen(true)
   }
 
+  /** submitAttempt 无参数，异步提交自评和当前输入对应的运行凭据。校验失败保留自评，写入失败不关闭表单。 */
   const submitAttempt = async () => {
     setSubmitting(true)
     try {
@@ -300,7 +328,9 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         grade,
         hints_used: hintsUsed,
         used_answer: usedAnswer,
-        passed: Boolean(runResult?.passed_all),
+        passed: Boolean(runResult?.passed_all && runResult.run_id),
+        run_id: runResult?.run_id,
+        custom_cases: customCases.filter(c => c.input.trim()),
         code,
         duration_s: elapsed,
         notes,
@@ -308,7 +338,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       setLastSavedAttempt(saved)
       setAttempts((prev) => [...prev, saved])
       setEvalOpen(false)
-      notify('已保存本次做题记录')
+      notify(runResult?.passed_all && !saved.passed ? '已保存自评，运行凭据已失效，请重新运行验证' : '已保存本次做题记录')
       onSolved?.()
       if (wantReview && code.trim()) void requestReview(saved.id)
     } catch (e: unknown) {
@@ -359,6 +389,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       </div>
     )
   }
+
+  if (!problem) return <Notice tone="error">题目或草稿未能加载，已暂停编辑。<button className="underline" onClick={onBack}>返回</button></Notice>
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-page">
@@ -632,6 +664,24 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             </Notice>
           )}
 
+          {draft.warning && <Notice tone="warn">{draft.warning}</Notice>}
+          {draft.status && <div className="flex flex-wrap items-center gap-2 text-xs text-muted" role="status">
+            {draft.status}
+            {!draft.remote && <button type="button" className="underline" onClick={() => void draft.flush()}>立即保存</button>}
+          </div>}
+          {draft.remote && <Card title="服务端草稿" description="编辑器中保留了本机版本。请核对后再选择。">
+            <pre className="max-h-44 overflow-auto whitespace-pre-wrap text-xs">{draft.remote.code || '（空代码）'}</pre>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button className="ui-btn" onClick={() => { invalidate(); draft.choose(code, draft.remote!.version) }}>使用编辑器版本</button>
+              <button className="ui-btn" onClick={() => { invalidate(); draft.choose(draft.remote!.code, draft.remote!.version) }}>使用服务端版本</button>
+            </div>
+          </Card>}
+          {draft.copies.map(copy => <details key={copy.name} className="text-xs text-muted">
+            <summary className="cursor-pointer">本机副本 · {new Date(copy.at).toLocaleString()}</summary>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap">{copy.code}</pre>
+            <button className="ui-btn ui-btn-sm" onClick={() => replaceCode(copy.code, '载入这个本机副本？')}>载入副本</button>
+            <button className="ui-btn ui-btn-sm" onClick={() => draft.remove(copy)}>移除副本</button>
+          </details>)}
           <CodeEditor
             value={code}
             onChange={handleCodeChange}
@@ -658,7 +708,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
               )}
               <button
                 type="button"
-                onClick={() => setCustomCases((prev) => [...prev, { name: `自定义 ${prev.length + 1}`, input: '', expected: '' }])}
+                onClick={() => changeCases((prev) => [...prev, { name: `自定义 ${prev.length + 1}`, input: '', expected: '' }])}
                 className="ui-btn"
               >
                 <Plus className="h-3.5 w-3.5" /> 自定义用例
@@ -678,21 +728,21 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
                     <textarea
                       rows={2}
                       value={cc.input}
-                      onChange={(e) => setCustomCases((prev) => prev.map((x, i) => (i === idx ? { ...x, input: e.target.value } : x)))}
+                      onChange={(e) => changeCases((prev) => prev.map((x, i) => (i === idx ? { ...x, input: e.target.value } : x)))}
                       placeholder="输入（一行一个 JSON 参数）"
                       className="ui-textarea font-mono text-[12px] sm:col-span-6"
                     />
                     <div className="flex items-center gap-2 sm:col-span-6">
                       <input
                         value={cc.expected}
-                        onChange={(e) => setCustomCases((prev) => prev.map((x, i) => (i === idx ? { ...x, expected: e.target.value } : x)))}
+                        onChange={(e) => changeCases((prev) => prev.map((x, i) => (i === idx ? { ...x, expected: e.target.value } : x)))}
                         placeholder="期望输出（可选）"
                         className="ui-input ui-input-sm min-w-0 flex-1 font-mono text-[12px]"
                       />
                       <button
                         type="button"
                         aria-label="删除用例"
-                        onClick={() => setCustomCases((prev) => prev.filter((_, i) => i !== idx))}
+                        onClick={() => changeCases((prev) => prev.filter((_, i) => i !== idx))}
                         className="ui-icon-btn shrink-0 hover:text-tone-error"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

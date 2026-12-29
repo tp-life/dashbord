@@ -51,6 +51,7 @@ const (
 	prefOrderWeekly     = 90
 	prefOrderMCP        = 95
 	prefOrderBriefing   = 96
+	prefOrderVoice      = 97
 )
 
 func sshKeyToPayload(k store.SSHKey, includeCreds bool) sshKeyPayload {
@@ -240,6 +241,18 @@ func PreferenceSpecs(st *store.Store) []syncer.PrefEntitySpec {
 					return err
 				}
 				return st.SyncSaveBriefingPrefs(p)
+			}),
+		// 单例只导出音色标识。导入、快照和整机恢复共用无回环的写入路径。
+		singleton(st, store.LocalVoiceKey, "本地听书默认音色", store.LocalVoiceKey, prefOrderVoice,
+			// 参数为导出选项，无凭据字段。返回音色或读取错误。
+			func(syncer.ExportOpts) (any, error) { return st.GetLocalVoice() },
+			// raw 为远端原始 JSON，合入选项不影响音色。返回解析、校验或保存错误。
+			func(raw json.RawMessage, _ syncer.ApplyOpts) error {
+				var voice string
+				if err := json.Unmarshal(raw, &voice); err != nil {
+					return err
+				}
+				return st.SyncSaveLocalVoice(voice)
 			}),
 	}
 }

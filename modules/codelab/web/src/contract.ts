@@ -1,7 +1,4 @@
-/*
- * 源码's frontend contract (Phase 3C): capabilities other modules call instead of importing codelab.
- * Types only (`import type … from '@workbench-modules/codelab/contract'`); `.v1` only gains optional fields.
- */
+/** 源码模块的仓库能力和视图协议。仅供本模块内部使用，消费方按版本独立定义消息，v1 只增加可选字段。 */
 
 export interface CodelabFrontendCapabilities {
   /** Adds a remote repository to 源码阅读 (cloned in the background when auto_clone). */

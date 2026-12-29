@@ -10,7 +10,6 @@ import (
 	wbevents "github.com/tp-life/workbench/events"
 
 	hostmodel "dashbord/modules/hostkit/model"
-	"dashbord/modules/localsvc"
 )
 
 // Core event bus types and constructors (re-exported from pkg/workbench/events).
@@ -32,7 +31,6 @@ var (
 type (
 	HeadscaleInstalled = hostmodel.HeadscaleInstalled
 	NodeDeployed       = hostmodel.NodeDeployed
-	ServiceState       = localsvc.ServiceState
 )
 
 // Core event type constants re-exported from pkg/workbench/events.
@@ -66,7 +64,7 @@ const (
 	// TypeConnectorDetail is published when an integration's state changes in a way its health
 	// state does not show (e.g. Tailscale NeedsLogin -> Running). Live-only. Source is the ID.
 	TypeConnectorDetail = "connector.detail"
-	TypeServiceState    = localsvc.TypeServiceState
+	TypeServiceState    = "local.service.state"
 
 	// Schedule & notebook. *.changed are live-only (other tabs and the workbench refresh);
 	// reminders and publish results go to the activity feed.
@@ -75,27 +73,31 @@ const (
 	TypeNotesChanged     = "notes.changed"
 	// TypeTodosChanged accompanies schedule.changed for todo writes, so plugins holding only
 	// todos:read can follow todos without schedule events (live-only, never in the activity feed).
-	TypeTodosChanged       = "todos.changed"
-	TypeNotePublished      = "notes.published"
-	TypeProjectsChanged    = "projects.changed"
-	TypeRSSChanged         = "rss.changed"
-	TypeMarketChanged      = "market.changed"
-	TypeMarketAlert        = "market.alert"
-	TypeHostsChanged       = "hosts.changed"
-	TypePreferencesChanged = "preferences.changed"
-	TypeHolidaysChanged    = "holidays.changed"
-	TypeWarningsChanged    = "warnings.changed"
-	TypeHotChanged         = "hot.changed"
-	TypePracticeChanged    = "practice.changed"
-	TypeCodelabChanged     = "codelab.changed"
-	TypeDevtoolsChanged    = "devtools.changed"
-	TypeGitHubChanged      = "github.changed"
-	TypeCollectChanged     = "collect.changed"
-	TypeAssetsChanged      = "assets.changed"
-	TypeBooksChanged       = "books.changed"
-	TypeFrpChanged         = "frp.changed"
-	TypeTailscaleChanged   = "tailscale.changed"
-	TypeTailscaleAlert     = "tailscale.alert"
+	TypeTodosChanged                = "todos.changed"
+	TypeNotePublished               = "notes.published"
+	TypeProjectsChanged             = "projects.changed"
+	TypeRSSChanged                  = "rss.changed"
+	TypeMarketChanged               = "market.changed"
+	TypeMarketAlert                 = "market.alert"
+	TypeHostsChanged                = "hosts.changed"
+	TypePreferencesChanged          = "preferences.changed"
+	TypeHolidaysChanged             = "holidays.changed"
+	TypeWarningsChanged             = "warnings.changed"
+	TypeHotChanged                  = "hot.changed"
+	TypePracticeChanged             = "practice.changed"
+	TypeCodelabChanged              = "codelab.changed"
+	TypeDevtoolsChanged             = "devtools.changed"
+	TypeGitHubChanged               = "github.changed"
+	TypeCollectChanged              = "collect.changed"
+	TypeAssetsChanged               = "assets.changed"
+	TypeBooksChanged                = "books.changed"
+	TypeFrpChanged                  = "frp.changed"
+	TypeTailscaleChanged            = "tailscale.changed"
+	TypeTailscaleAlert              = "tailscale.alert"
+	TypeRemoteAccessChanged         = "remote-access.changed"
+	TypeRemoteAccessSessionChanged  = "remote-access.session_changed"
+	TypeRemoteAccessTransferChanged = "remote-access.transfer_changed"
+	TypePanelAuthRotated            = "panel.auth_rotated"
 
 	// F3: Actionable domain alert events for Push Center & Automation Engine.
 	TypeGitHubAlert       = "github.alert"

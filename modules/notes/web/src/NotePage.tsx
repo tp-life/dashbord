@@ -39,7 +39,8 @@ import { copyText } from './runtime'
 import { decodeSnapshot, refreshPluginSnapshots, SnapshotCard, useSlotActions, useSlotBlocks } from '@workbench/shell'
 import type { BlockSlotContribution } from '@workbench/sdk'
 import { ownerOf, parseAttrString } from './blockHtml'
-import { BlockPlaceholder, ContributedBlock, placeholderText } from './blockView'
+import { ContributedBlock } from './blockView'
+import { PreservedReference } from './PreservedReference'
 import type { NotesPagePayload } from './contract'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
@@ -100,6 +101,7 @@ function readMode(): Mode {
 /** An embedded block in rendered note HTML: an empty div with a data attribute (notes' own or contributed). */
 const BLOCK_DIV_RE = /<div\b([^>]*\bdata-[\w-]+="[^"]*"[^>]*)>\s*<\/div>/g
 
+/** 输入正文 md、笔记标识 noteId 和主题 noteTheme，返回只读预览。缺失的插槽交给保留区块视图处理。 */
 function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTheme?: string }) {
   const contributed = useSlotBlocks('notes.content.block')
   const parts = useMemo(() => {
@@ -194,7 +196,7 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
             <ContributedBlock c={p.c} raw={p.raw} editable={false} meta={{ noteId }} />
           </Suspense>
         ) : (
-          <BlockPlaceholder key={i} text={placeholderText(p.raw)} />
+          <PreservedReference key={i} raw={p.raw} />
         ),
       )}
     </div>

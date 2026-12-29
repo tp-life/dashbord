@@ -1,231 +1,177 @@
+// 本机服务拥有受托进程的存储和生命周期。调用方只可操作其项目下已经登记的进程。
 package localsvc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
-// DeployProcess creates or updates the LocalService (kind="process") backing a local deployment,
-// links its ID onto dep, and restarts the supervised process in <remote_dir>/current.
-func (m *Module) DeployProcess(ctx context.Context, proj *ProjectRef, dep *Deployment) (string, error) {
-	if dep == nil {
-		return "", errors.New("部署实例不能为空")
+// handleDeploymentProcess 接收 ctx（调用上下文）、caller（宿主身份）和 arg（JSON 原文）。
+// 返回 JSON 回执或由调用方关闭的日志流。权限、格式、关联失效及进程操作错误直接返回。
+func (m *Module) handleDeploymentProcess(ctx context.Context, caller broker.Caller, arg any) (any, error) {
+	if !caller.Internal || caller.Kind != module.KindBuiltin || caller.ID != "deploy" {
+		return nil, broker.ErrCapabilityDenied
 	}
-	execStart := strings.TrimSpace(dep.ExecStart)
-	if execStart == "" {
-		return "", errors.New("本机托管进程模式必须填写启动命令 (exec_start)")
+	raw, ok := arg.(json.RawMessage)
+	var q deploymentRequest
+	if !ok || json.Unmarshal(raw, &q) != nil || strings.TrimSpace(q.ProjectID) == "" {
+		return nil, errors.New("本机托管请求无效")
 	}
-	depDir := dep.EffectiveRemoteDir()
-	workDir := filepath.Join(depDir, "current")
-	if st, err := os.Stat(workDir); err != nil || !st.IsDir() {
-		return "", fmt.Errorf("本地部署运行目录不存在: %s", workDir)
-	}
-
-	var defaultEnv []EnvVar
-	projName := dep.ProjectName
-	projID := dep.ProjectID
-	if proj != nil {
-		defaultEnv = proj.DefaultEnvVars
-		if proj.Name != "" {
-			projName = proj.Name
-		}
-		if proj.ID != "" {
-			projID = proj.ID
-		}
-	}
-	mergedEnv := MergeEnvVars(defaultEnv, dep.EnvVars)
-
-	svcName := strings.TrimSpace(projName)
-	if svcName == "" {
-		svcName = dep.ServiceName
-	}
-	if strings.TrimSpace(dep.InstanceName) != "" {
-		svcName = fmt.Sprintf("%s (%s)", svcName, strings.TrimSpace(dep.InstanceName))
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	restartPolicy := "on-failure"
-	if dep.AutoStart {
-		restartPolicy = "always"
-	}
-
-	cfgPaths := make([]string, 0, 1+len(dep.ConfigFiles))
-	envFile := filepath.Join(depDir, "shared", ".env")
-	if strings.HasPrefix(envFile, "/") {
-		cfgPaths = append(cfgPaths, envFile)
-	}
-	for _, cf := range dep.ConfigFiles {
-		rel := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(cf.Path)), "/")
-		if rel == "" || rel == "." {
-			continue
-		}
-		full := filepath.Join(depDir, "shared", filepath.FromSlash(rel))
-		if strings.HasPrefix(full, "/") {
-			cfgPaths = append(cfgPaths, full)
-		}
-	}
-
-	spec := LocalServiceSpec{
-		Command:   execStart,
-		Cwd:       workDir,
-		Restart:   restartPolicy,
-		AutoStart: dep.AutoStart,
-	}
-	if strings.TrimSpace(dep.LegacyLogPath) != "" {
-		spec.LogPath = dep.LegacyLogPath
-	}
-	notes := "由项目本地部署托管 (" + dep.ServiceName + ")"
-
+	// 只有首次登记允许没有服务标识。关联失效时不能用同名进程替代，删除和停止允许幂等重放。
 	var svc *LocalService
-	if id := strings.TrimSpace(dep.LocalServiceID); id != "" {
-		if existing, err := m.st.GetLocalService(id); err == nil && existing.Kind == LocalKindProcess {
-			in := *existing
-			in.Name = svcName
-			if in.GroupName == "" || in.GroupName == "默认分组" {
-				in.GroupName = "本地部署"
-			}
-			in.ProjectID = projID
-			in.Spec = spec
-			in.EnvVars = mergedEnv
-			in.ConfigPaths = cfgPaths
-			if strings.TrimSpace(in.Notes) == "" {
-				in.Notes = notes
-			}
-			updated, uErr := m.st.UpdateLocalService(existing.ID, in)
-			if uErr != nil {
-				return "", uErr
-			}
-			svc = updated
+	if q.ServiceID != "" {
+		existing, err := m.st.GetLocalService(q.ServiceID)
+		if errors.Is(err, ErrNotFound) && (q.Op == "remove" || q.Op == "stop") {
+			return json.Marshal(deploymentReply{ID: q.ServiceID})
 		}
-	}
-
-	if svc == nil {
-		created, err := m.st.CreateLocalService(LocalService{
-			Name:        svcName,
-			GroupName:   "本地部署",
-			Kind:        LocalKindProcess,
-			ProjectID:   projID,
-			Spec:        spec,
-			EnvVars:     mergedEnv,
-			ConfigPaths: cfgPaths,
-			Notes:       notes,
-		})
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		svc = created
+		if existing.Kind != LocalKindProcess || existing.ProjectID != q.ProjectID {
+			return nil, broker.ErrCapabilityDenied
+		}
+		svc = existing
+	} else if q.Op != "prepare" {
+		return nil, errors.New("缺少进程标识")
 	}
 
-	if dep.LocalServiceID != svc.ID {
-		if err := m.setDeploymentLocalServiceID(dep.ID, svc.ID); err != nil {
-			return "", err
+	reply := deploymentReply{ID: q.ServiceID}
+	var err error
+	switch q.Op {
+	case "check":
+		// 已在入口完成读取和归属检查，预检不可触发进程采样或写入。
+		return json.Marshal(reply)
+	case "prepare":
+		reply.ID, err = m.prepareDeployment(q, svc)
+	case "activate":
+		err = m.activateDeployment(ctx, svc, q.AutoStart)
+	case "status":
+		reply.Status, reply.Message = m.deploymentStatus(ctx, svc)
+	case "remove":
+		err = m.removeDeployment(ctx, svc.ID)
+	case "enable", "disable":
+		_, err = m.setProcessAutoStart(svc, q.Op == "enable")
+		m.kick()
+	case "logs", "start", "stop", "restart":
+		p, ok := m.provider(LocalKindProcess)
+		if !ok {
+			return nil, ErrUnsupported
 		}
-		dep.LocalServiceID = svc.ID
+		// 流的生命周期由请求上下文控制，不能在返回前关闭读取端。
+		if q.Op == "logs" {
+			return p.Logs(ctx, svc, q.Follow, q.Lines)
+		}
+		err = p.Control(ctx, svc, q.Op)
+		m.kick()
+	default:
+		return nil, errors.New("不支持的本机托管操作")
 	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(reply)
+}
 
-	_ = m.sup.Stop(ctx, svc.ID)
+// prepareDeployment 以 q（进程请求）和 existing（可空的本地记录）创建或更新配置，返回标识或目录、存储错误。
+// 新服务在调用方确认绑定前禁止自动启动。这里仅写本模块单条记录，不跨模块持锁。
+func (m *Module) prepareDeployment(q deploymentRequest, existing *LocalService) (string, error) {
+	if st, err := os.Stat(q.Cwd); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("本地部署运行目录不存在: %s", q.Cwd)
+	}
+	in := LocalService{Kind: LocalKindProcess, ProjectID: q.ProjectID}
+	if existing != nil {
+		in = *existing
+	}
+	in.Name = q.Name
+	if in.GroupName == "" || in.GroupName == "默认分组" {
+		in.GroupName = "本地部署"
+	}
+	if strings.TrimSpace(in.Notes) == "" {
+		in.Notes = q.Notes
+	}
+	in.Spec = LocalServiceSpec{Command: strings.TrimSpace(q.Command), Cwd: q.Cwd, LogPath: q.LogPath, Restart: "on-failure"}
+	if existing != nil && existing.Spec.AutoStart {
+		in.Spec.AutoStart = true
+		in.Spec.Restart = "always"
+	}
+	in.EnvVars = q.EnvVars
+	in.ConfigPaths = q.ConfigPaths
+	var saved *LocalService
+	var err error
+	if existing == nil {
+		saved, err = m.st.CreateLocalService(in)
+	} else {
+		saved, err = m.st.UpdateLocalService(existing.ID, in)
+	}
+	if err != nil {
+		return "", err
+	}
+	return saved.ID, nil
+}
+
+// setProcessAutoStart 按 on（布尔值）同时设置 svc（本机记录）的自启和重启策略。
+// 单次更新避免两个字段分开落盘，返回最新服务或写入错误，不持锁等待进程。
+func (m *Module) setProcessAutoStart(svc *LocalService, on bool) (*LocalService, error) {
+	in := *svc
+	in.Spec.AutoStart = on
+	in.Spec.Restart = "on-failure"
+	if on {
+		in.Spec.Restart = "always"
+	}
+	if svc.Spec.AutoStart == on && svc.Spec.Restart == in.Spec.Restart {
+		return svc, nil
+	}
+	return m.st.UpdateLocalService(svc.ID, in)
+}
+
+// activateDeployment 在 ctx（调用上下文）内按 auto（自启标志）重启 svc（已关联进程）。
+// 返回停止、写入、启动或取消错误。停止失败时保留原进程，避免并发启动两个副本。
+func (m *Module) activateDeployment(ctx context.Context, svc *LocalService, auto bool) error {
+	if err := m.sup.Stop(ctx, svc.ID); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	svc, err := m.setProcessAutoStart(svc, auto)
+	if err != nil {
+		return err
+	}
 	if err := m.sup.Start(svc); err != nil {
-		return svc.ID, fmt.Errorf("启动本机托管进程失败: %w", err)
+		return fmt.Errorf("启动本机托管进程失败: %w", err)
 	}
-	time.Sleep(150 * time.Millisecond)
+	// 给立即退出的进程一个短暂观察窗口，长时间健康检查仍由发布流程负责。
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(150 * time.Millisecond):
+	}
 	snap := m.sampleOne(ctx, svc, nil)
 	m.kick()
 	if snap != nil && snap.Status.State == StateFailed {
-		errMsg := snap.Status.Error
-		if errMsg == "" {
-			errMsg = "进程启动后立即异常退出"
-		}
-		return svc.ID, fmt.Errorf("本机托管进程启动失败: %s", errMsg)
+		return fmt.Errorf("本机托管进程启动后异常退出: %s", snap.Status.Error)
 	}
-	return svc.ID, nil
-}
-
-// ControlProcess executes start | stop | restart | enable | disable on a deployment's supervised process.
-func (m *Module) ControlProcess(ctx context.Context, dep *Deployment, action string) error {
-	if dep == nil {
-		return errors.New("部署实例不能为空")
-	}
-	switch action {
-	case "start", "stop", "restart", "enable", "disable":
-	default:
-		return fmt.Errorf("本机托管进程不支持操作: %s", action)
-	}
-
-	var svc *LocalService
-	if id := strings.TrimSpace(dep.LocalServiceID); id != "" {
-		s, err := m.st.GetLocalService(id)
-		if err == nil {
-			svc = s
-		} else if !errors.Is(err, ErrNotFound) {
-			return err
-		}
-	}
-
-	if svc == nil {
-		switch action {
-		case "stop":
-			return nil
-		case "enable", "disable":
-			return m.setDeploymentAutoStart(dep.ID, action == "enable")
-		case "start", "restart":
-			workDir := filepath.Join(dep.EffectiveRemoteDir(), "current")
-			if st, err := os.Stat(workDir); err == nil && st.IsDir() {
-				proj := m.projectRef(dep.ProjectID)
-				_, dErr := m.DeployProcess(ctx, proj, dep)
-				return dErr
-			}
-			return errors.New("该本地部署实例尚未发布产物，请先点击「发布」")
-		}
-	}
-
-	if action == "enable" || action == "disable" {
-		auto := action == "enable"
-		in := *svc
-		in.Spec.AutoStart = auto
-		if auto {
-			in.Spec.Restart = "always"
-		} else {
-			in.Spec.Restart = "on-failure"
-		}
-		updated, err := m.st.UpdateLocalService(svc.ID, in)
-		if err != nil {
-			return err
-		}
-		_ = m.setDeploymentAutoStart(dep.ID, auto)
-		m.sampleOne(ctx, updated, nil)
-		m.kick()
-		return nil
-	}
-
-	p, ok := m.provider(LocalKindProcess)
-	if !ok {
-		return ErrUnsupported
-	}
-	if err := p.Control(ctx, svc, action); err != nil {
-		return err
-	}
-	time.Sleep(200 * time.Millisecond)
-	m.sampleOne(ctx, svc, nil)
-	m.kick()
 	return nil
 }
 
-// ProcessStatus reports the runtime status ("running" | "stopped" | "failed") and summary of dep's supervised process.
-func (m *Module) ProcessStatus(ctx context.Context, dep *Deployment) (string, string) {
-	if dep == nil || strings.TrimSpace(dep.LocalServiceID) == "" {
-		return "stopped", "尚未部署本机托管进程"
-	}
-	svc, err := m.st.GetLocalService(dep.LocalServiceID)
-	if err != nil {
-		return "stopped", "本机托管进程未创建或已移除"
-	}
+// deploymentStatus 在 ctx（采样上下文）内检查 svc（已验证的进程），返回状态和说明，采样缺失时报告未知。
+func (m *Module) deploymentStatus(ctx context.Context, svc *LocalService) (string, string) {
 	snap := m.sampleOne(ctx, svc, nil)
+	if snap == nil {
+		return "unknown", "本机服务暂无采样"
+	}
 	autoTxt := "关闭"
 	if svc.Spec.AutoStart {
 		autoTxt = "开启"
@@ -255,16 +201,12 @@ func (m *Module) ProcessStatus(ctx context.Context, dep *Deployment) (string, st
 	}
 }
 
-// RemoveProcess stops and deletes the LocalService linked with dep.
-func (m *Module) RemoveProcess(ctx context.Context, dep *Deployment) error {
-	if dep == nil {
-		return nil
+// removeDeployment 按 id（已验证服务标识）在 ctx（调用上下文）内停止并删除进程。
+// 先停止再单条删除，不持数据库锁等待进程。并发删除视为成功，其余错误阻止调用方继续清理。
+func (m *Module) removeDeployment(ctx context.Context, id string) error {
+	if err := m.sup.Stop(ctx, id); err != nil {
+		return err
 	}
-	id := strings.TrimSpace(dep.LocalServiceID)
-	if id == "" {
-		return nil
-	}
-	_ = m.sup.Stop(ctx, id)
 	if err := m.st.DeleteLocalService(id); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
@@ -275,44 +217,5 @@ func (m *Module) RemoveProcess(ctx context.Context, dep *Deployment) error {
 	delete(m.snaps, id)
 	delete(m.hist, id)
 	m.mu.Unlock()
-	_ = m.setDeploymentLocalServiceID(dep.ID, "")
 	return nil
-}
-
-// ProcessLogs opens a reader for the last n lines (and optional live tail) of dep's supervised process log.
-func (m *Module) ProcessLogs(ctx context.Context, dep *Deployment, follow bool, n int) (io.ReadCloser, error) {
-	if dep == nil || strings.TrimSpace(dep.LocalServiceID) == "" {
-		return nil, errors.New("该本地部署实例尚未生成本机托管进程日志，请先执行一次发布")
-	}
-	svc, err := m.st.GetLocalService(dep.LocalServiceID)
-	if err != nil {
-		return nil, fmt.Errorf("未找到关联的本机服务记录: %w", err)
-	}
-	p, ok := m.provider(LocalKindProcess)
-	if !ok {
-		return nil, ErrUnsupported
-	}
-	return p.Logs(ctx, svc, follow, n)
-}
-
-func (m *Module) setDeploymentLocalServiceID(depID, svcID string) error {
-	if m.Deployments == nil {
-		return nil
-	}
-	return m.Deployments.SetDeploymentLocalServiceID(depID, svcID)
-}
-
-func (m *Module) setDeploymentAutoStart(depID string, on bool) error {
-	if m.Deployments == nil {
-		return nil
-	}
-	return m.Deployments.SetDeploymentAutoStart(depID, on)
-}
-
-func (m *Module) projectRef(projectID string) *ProjectRef {
-	if m.Deployments == nil || projectID == "" {
-		return nil
-	}
-	p, _ := m.Deployments.ProjectRef(projectID)
-	return p
 }

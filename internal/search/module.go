@@ -1,3 +1,4 @@
+// 全域检索按可见模块和请求权限聚合结果，单一来源失败不阻塞其他来源。
 package search
 
 import (
@@ -48,6 +49,7 @@ var searchCapabilitySpec = module.CapabilitySpec{
 	PermissionLabel: "跨模块检索工作台条目（不含加密笔记正文）",
 }
 
+// Manifest 无参数，返回检索能力及各数据来源的可选依赖，不访问存储或触发注册，无异常。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -59,7 +61,12 @@ func (m *Module) Manifest() module.Manifest {
 		Enabled:         true,
 		State:           "ok",
 		Capabilities:    []module.CapabilitySpec{searchCapabilitySpec},
-		Consumes:        []module.ConsumedCapability{{ID: "notes.query.v1", Optional: true, Degradation: "笔记未启用时仅展示其他模块结果"}},
+		Consumes: []module.ConsumedCapability{
+			{ID: "deploy.search.v1", Optional: true, Degradation: "部署不可用时省略主机与实例"},
+			{ID: "market-v2.watchlist.v1", Optional: true, Degradation: "省略自选结果"},
+			{ID: "projects.search.v1", Optional: true, Degradation: "项目未启用时仅展示其他模块结果"},
+			{ID: "notes.query.v1", Optional: true, Degradation: "笔记未启用时仅展示其他模块结果"},
+		},
 	}
 }
 
@@ -108,7 +115,7 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-// Search fans out concurrently to all eligible providers with per-provider timeout isolation.
+// Search 接收查询上下文和检索条件，返回授权范围内的聚合结果。各来源独立超时，失败时保留其他来源。
 func (m *Module) Search(ctx context.Context, q SearchQuery) SearchResponse {
 	res := SearchResponse{
 		Query:   q.Raw,
@@ -141,7 +148,7 @@ func (m *Module) Search(ctx context.Context, q SearchQuery) SearchResponse {
 		if len(modFilter) > 0 && !modFilter[id] {
 			continue
 		}
-		if m.ModuleAllowed != nil && !m.ModuleAllowed(id) {
+		if !ModuleVisible(ctx, id) || m.ModuleAllowed != nil && !m.ModuleAllowed(id) {
 			continue
 		}
 		wg.Add(1)

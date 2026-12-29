@@ -50,6 +50,7 @@ func TestNotesModuleFrameworkConformance(t *testing.T) {
 			"notes.append_daily.v1",
 			"notes.search.v1",
 			"notes.list.v1",
+			"notes.subtree.v1",
 			"notes.get_markdown.v1",
 		},
 	})

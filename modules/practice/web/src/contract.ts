@@ -1,8 +1,4 @@
-/*
- * 学习's frontend contract: the capability other modules call for 生成卡片, and the slot 源码 renders
- * its views into (学习 and 源码 share one entry). Types only (`import type … from
- * '@workbench-modules/practice/contract'`); `.v1` payloads only ever gain optional fields.
- */
+/** 学习模块的制卡能力和源码视图插槽。仅供本模块内部使用，消费方按版本独立定义消息，v1 只增加可选字段。 */
 
 /** Where generated cards come from. */
 export type PracticeCardSource = 'note' | 'rss' | 'hot' | 'video' | 'codelab' | 'interview' | 'collect' | 'book' | 'manual'

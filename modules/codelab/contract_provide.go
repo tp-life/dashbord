@@ -1,44 +1,27 @@
+// 源码阅读对外发布练习进度。项目目录属于可选输入，由本模块的独立端口读取。
 package codelab
 
 import (
 	"context"
-	"strings"
-	"time"
 
 	"github.com/tp-life/workbench/broker"
 
 	"dashbord/modules/codelab/contract"
-	projectscontract "dashbord/modules/projects/contract"
 )
 
-// provideContracts publishes codelab.activity.v1 (completed route steps for practice's streak).
+// provideContracts 在 b（*broker.Broker）上发布学习活动，无返回值，声明缺失由宿主注册检查报告。
 func (m *Module) provideContracts(b *broker.Broker) {
 	_ = contract.ActivityV1.Provide(b, m.ID(), m.Manifest().MustCapability(contract.ActivityV1.ID),
+		// 接收上下文、调用者与空查询参数，返回完成时间列表及只读查询错误，无需写锁。
 		func(_ context.Context, _ broker.Caller, _ contract.ActivityReq) (contract.Activity, error) {
-		steps, err := m.Store.ListCodelabProgress("")
-		if err != nil {
-			return contract.Activity{}, err
-		}
-		out := contract.Activity{DoneAt: make([]int64, len(steps))}
-		for i, p := range steps {
-			out.DoneAt[i] = p.DoneAt
-		}
-		return out, nil
-	})
-}
-
-// localProjects lists projects with their local checkout (projects.local_refs.v1; id narrows it
-// to one). Empty when projects is unavailable.
-func (m *Module) localProjects(id string) []ProjectRef {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	res, err := projectscontract.LocalRefsV1.Invoke(ctx, m.Broker, m.ID(), projectscontract.LocalRefsReq{ID: strings.TrimSpace(id)})
-	if err != nil {
-		return nil
-	}
-	out := make([]ProjectRef, len(res.Projects))
-	for i, p := range res.Projects {
-		out[i] = ProjectRef{ID: p.ID, Name: p.Name, LocalDir: p.LocalDir}
-	}
-	return out
+			steps, err := m.Store.ListCodelabProgress("")
+			if err != nil {
+				return contract.Activity{}, err
+			}
+			out := contract.Activity{DoneAt: make([]int64, len(steps))}
+			for i, p := range steps {
+				out.DoneAt[i] = p.DoneAt
+			}
+			return out, nil
+		})
 }

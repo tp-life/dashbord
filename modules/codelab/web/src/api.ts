@@ -428,7 +428,8 @@ async function postSSE<T>(
 
 export const codelabApi = {
   recommended: () => api.get<{ items: RecommendedRepo[] }>('/codelab/recommended'),
-  importableProjects: () => api.get<{ items: { id: string; name: string; repo_url: string; local_dir: string }[] }>('/codelab/projects-importable'),
+  /** 无参数，返回可导入的项目和能力状态，网络异常交由对话框降级。 */
+  importableProjects: () => api.get<{ items: { id: string; name: string }[]; unavailable?: boolean }>('/codelab/projects-importable'),
   getSettings: () => api.get<{ settings: { call_graph_depth: number; auto_gen_map: boolean }; local: { clone_root: string }; effective_clone_dir: string }>('/codelab/settings'),
   saveSettings: (body: { settings?: { call_graph_depth: number; auto_gen_map: boolean }; local?: { clone_root: string } }) => api.put('/codelab/settings', body),
 

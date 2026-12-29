@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"dashbord/modules/hostkit/model"
+	deploymodel "dashbord/modules/deploy/model"
 )
 
 // HostActionsPrefsKey is the app_settings key of the host quick-action preferences (extension
@@ -13,23 +13,23 @@ import (
 const HostActionsPrefsKey = "host_actions_prefs"
 
 // GetHostActionsPrefs returns the saved preferences merged with defaults.
-func (s *Store) GetHostActionsPrefs() (model.HostActionsPrefs, error) {
+func (s *Store) GetHostActionsPrefs() (deploymodel.HostActionsPrefs, error) {
 	// Values from the pre-module flagship store ("enc:v1:" + ciphertext) are rewritten into the
 	// kernel sealed-setting format by the host when the database opens.
 	plain, found, err := s.wb.GetSealedSetting(HostActionsPrefsKey)
 	if err != nil {
-		return model.DefaultHostActionsPrefs(), err
+		return deploymodel.DefaultHostActionsPrefs(), err
 	}
 	if !found || strings.TrimSpace(plain) == "" {
-		return model.DefaultHostActionsPrefs(), nil
+		return deploymodel.DefaultHostActionsPrefs(), nil
 	}
-	var parsed model.HostActionsPrefs
+	var parsed deploymodel.HostActionsPrefs
 	_ = json.Unmarshal([]byte(plain), &parsed)
-	return model.NormalizeHostActionsPrefs(parsed), nil
+	return deploymodel.NormalizeHostActionsPrefs(parsed), nil
 }
 
 // SaveHostActionsPrefs validates and persists the preferences and records the change for sync.
-func (s *Store) SaveHostActionsPrefs(in model.HostActionsPrefs) (model.HostActionsPrefs, error) {
+func (s *Store) SaveHostActionsPrefs(in deploymodel.HostActionsPrefs) (deploymodel.HostActionsPrefs, error) {
 	norm, err := s.putHostActionsPrefs(in)
 	if err != nil {
 		return norm, err
@@ -39,13 +39,13 @@ func (s *Store) SaveHostActionsPrefs(in model.HostActionsPrefs) (model.HostActio
 }
 
 // SyncSaveHostActionsPrefs persists preferences from sync/restore without emitting to the outbox.
-func (s *Store) SyncSaveHostActionsPrefs(in model.HostActionsPrefs) error {
+func (s *Store) SyncSaveHostActionsPrefs(in deploymodel.HostActionsPrefs) error {
 	_, err := s.putHostActionsPrefs(in)
 	return err
 }
 
-func (s *Store) putHostActionsPrefs(in model.HostActionsPrefs) (model.HostActionsPrefs, error) {
-	norm := model.NormalizeHostActionsPrefs(in)
+func (s *Store) putHostActionsPrefs(in deploymodel.HostActionsPrefs) (deploymodel.HostActionsPrefs, error) {
+	norm := deploymodel.NormalizeHostActionsPrefs(in)
 	raw, err := json.Marshal(norm)
 	if err != nil {
 		return norm, err

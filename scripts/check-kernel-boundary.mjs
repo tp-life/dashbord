@@ -1,25 +1,7 @@
 #!/usr/bin/env node
-// Module isolation gate for Dashbord's business modules (`modules/*`), one root go.mod
-// (docs/plans/service-registry-architecture.md §0 guardrails, Phase 0.5):
-//
-//  1. The kernel is physically decoupled (no pkg/workbench, no packages/ in this repo) and there is a
-//     single root go.mod (no modules/*/go.mod).
-//  2. Go package imports (go list, tests included):
-//     - modules/<A> never imports dashbord/internal/*, dashbord/cmd/* or any other host package;
-//     - modules/<A> imports another module only through its leaf contract package
-//       (dashbord/modules/<B>/contract); dashbord/modules/hostkit is the one shared library;
-//     - hostkit imports no business module;
-//     - a contract package imports only the standard library and github.com/tp-life/workbench/broker,
-//       and declares no interfaces and no methods other than Validate.
-//  3. Module SQL touches only the module's own tables (its "<id>_" prefix or its declared legacy
-//     table names), never another module's or the host's tables.
-//  4. Module frontends (modules/<A>/web/src) never reach into web/src/* or escape their own folder,
-//     and import another module only as `import type … from '@workbench-modules/<B>/contract'`.
-//
-// Pre-existing violations are listed in scripts/module-boundary-baseline.json. The baseline may only
-// shrink: a new violation fails, and so does a baseline entry that no longer occurs (run with
-// --prune-baseline to drop those entries). Sections that reached zero are locked: Go imports and
-// table access (Phase 2D) and frontend cross-module imports (Phase 3D) can never be baselined again.
+// 业务模块边界检查涵盖内核拆分、Go 源文件与测试依赖、数据归属、前端与声明。
+// 已整改的模块在两端禁止契约及类型导入。其余旧契约待逐项移除，不能作为新增依赖的依据。
+// 历史基线只允许缩减，不能恢复已经清空的检查项。
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -33,8 +15,8 @@ const pruneBaseline = process.argv.includes('--prune-baseline')
 
 const SHARED_LIBS = new Set(['hostkit'])
 const CONTRACT_ALLOWED_IMPORTS = new Set(['github.com/tp-life/workbench/broker'])
-// Modules under strict zero-cross-module-import enforcement (even /contract and import type are forbidden).
-const STRICT_ZERO_CROSS_MODULE = new Set(['notes'])
+// 双向拦截已解除的契约和类型依赖。其余模块的遗留引用只作为后续整改范围，不能新增。
+const STRICT_ZERO_CROSS_MODULE = new Set(['notes', 'projects', 'deploy', 'frp', 'localsvc', 'market'])
 
 // Table names a module owns besides "<id>_*" and "<id>" (tables that predate the prefix rule).
 const LEGACY_TABLES = {
@@ -97,6 +79,15 @@ for (const id of moduleIds) {
   }
 }
 
+// 共享库可被任何业务模块引入，因此单看依赖方向无法阻止部署模型再次迁回共享库。
+// 同时检查普通声明与分组类型声明中的结构体和别名，不放行测试目录里的共享实现。
+const ownerTypes = /^(?:type\s+|[ \t]+)(HostInput|HostComponents|ComponentStatus|HostActionsPrefs|HostActionsSettings|InstalledTools|Deployment|Release|ProjectRef|InitScript|EnvVar|CaddyConfig|DockerConfig|Artifact|ArtifactMapping|DetectedProject|SharedPathRule|FrpServer|FrpClient|FrpProxy)\s+(?:struct\b|=)/gm
+for (const file of walkFiles(path.join(modulesRoot, 'hostkit'), (name) => name.endsWith('.go'))) {
+  for (const match of fs.readFileSync(file, 'utf8').matchAll(ownerTypes)) {
+    fail(`${path.relative(repoRoot, file)} 不能在通用主机库声明业务类型 ${match[1]}`)
+  }
+}
+
 // ---------------------------------------------------------------- 2. Go imports
 console.log('==> 2. Go package import boundaries (go list)...')
 const listed = execFileSync('go', ['list', '-e', '-f', '{{.ImportPath}}\t{{.Dir}}\t{{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}', './modules/...'], {
@@ -105,6 +96,24 @@ const listed = execFileSync('go', ['list', '-e', '-f', '{{.ImportPath}}\t{{.Dir}
   encoding: 'utf8',
   maxBuffer: 64 << 20,
 })
+// 直接导入检查之外，用测试编译图确认行情两端均无业务包转导。包括测试专用包和合成测试入口。
+// 共享库只能依赖非业务基础设施，因此也不能引用行情。
+const dependencyLines = execFileSync('go', ['list','-test','-f','{{.ImportPath}}\t{{join .Deps " "}}','./modules/...'],{
+  cwd:repoRoot,env:{...process.env,GOWORK:'off',GOFLAGS:''},encoding:'utf8',maxBuffer:64<<20,
+})
+/** 输入 Go 编译包名，返回所属模块字符串。测试编译器添加的后缀不改变归属；基础库返回空。 */
+function ownerOfImport(pkg) {
+  return pkg.match(/^dashbord\/modules\/([a-z0-9_-]+?)(?:_test|\.test)?(?:\s|\/|$)/)?.[1]||''
+}
+for(const line of dependencyLines.split('\n')){
+  const [pkg,items='']=line.split('\t'),from=ownerOfImport(pkg)
+  if(!from)continue
+  for(const item of items.split(' ')){
+    const to=ownerOfImport(item)
+    if(!to||to===from||SHARED_LIBS.has(to))continue
+    if(from==='market'||to==='market')fail(pkg+' 的传递依赖越界 '+item)
+  }
+}
 const isStd = (imp) => !imp.split('/')[0].includes('.') && !imp.startsWith('dashbord/')
 for (const line of listed.trim().split('\n')) {
   if (!line) continue
@@ -180,22 +189,28 @@ for (const id of moduleIds) {
 console.log('==> 4. Module frontend import boundaries...')
 for (const id of moduleIds) {
   const webSrcDir = path.join(modulesRoot, id, 'web/src')
-  if (!fs.existsSync(webSrcDir)) continue
   const resolvedWebSrc = path.resolve(webSrcDir)
-  for (const fp of walkFiles(webSrcDir, (f) => /\.(ts|tsx)$/.test(f))) {
+  // 测试和构建脚本允许复用通用工具，但不得借相对路径或动态加载引入其他业务模块。
+  const moduleDir = path.join(modulesRoot, id)
+  for (const fp of walkFiles(moduleDir, (f) => /\.[cm]?[jt]sx?$/.test(f))) {
+    const inSource = fp.startsWith(resolvedWebSrc + path.sep)
     const src = fs.readFileSync(fp, 'utf8')
     const rel = path.relative(repoRoot, fp)
     const statements = [
       ...[...src.matchAll(/^\s*(import|export)\s+(type\s+)?[^;'"]*?from\s+['"]([^'"]+)['"]/gm)].map((m) => ({ spec: m[3], typeOnly: Boolean(m[2]) })),
       ...[...src.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)].map((m) => ({ spec: m[1], typeOnly: false })),
-      ...[...src.matchAll(/import\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => ({ spec: m[1], typeOnly: false })),
+      ...[...src.matchAll(/\b(?:import|require)\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/g)].map((m) => ({ spec: m[1], typeOnly: false })),
     ]
     for (const { spec, typeOnly } of statements) {
-      if (spec.includes('web/src/')) {
+      if (inSource && spec.includes('web/src/')) {
         fail(`${rel} references monolith web/src/* via "${spec}"`)
       } else if (spec.startsWith('.')) {
         const target = path.resolve(path.dirname(fp), spec)
-        if (target !== resolvedWebSrc && !target.startsWith(resolvedWebSrc + path.sep)) {
+        const owner = path.relative(modulesRoot, target).split(path.sep)[0]
+        if (!inSource && owner !== id && moduleIds.includes(owner)) {
+          fail(`${rel} imports another module through "${spec}"`)
+        }
+        if (inSource && target !== resolvedWebSrc && !target.startsWith(resolvedWebSrc + path.sep)) {
           fail(`${rel} has cross-boundary relative import "${spec}" escaping modules/${id}/web/src`)
         }
       } else if (spec.startsWith('@workbench-modules/')) {
@@ -209,7 +224,7 @@ for (const id of moduleIds) {
         violation('web_imports', `${rel} -> ${spec}`, `${rel} imports ${spec}: other modules are reached through ctx.capabilities / slots (type-only imports of @workbench-modules/${modB}/contract are allowed)`)
       }
     }
-    if (id !== 'projects' && src.includes('/api/projects-hub')) {
+    if (inSource && id !== 'projects' && src.includes('/api/projects-hub')) {
       fail(`${rel} hardcodes monolith endpoint /api/projects-hub instead of CapabilityBroker`)
     }
   }
@@ -217,12 +232,17 @@ for (const id of moduleIds) {
   if (fs.existsSync(pkgJsonPath)) {
     const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'))
     for (const sec of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
-      for (const dep of Object.keys(pkgJson[sec] || {})) {
-        const m = dep.match(/^@workbench-modules\/([^/]+)$/)
-        if (!m || m[1] === id) continue
-        const modB = m[1]
-        if (STRICT_ZERO_CROSS_MODULE.has(id) || STRICT_ZERO_CROSS_MODULE.has(modB)) {
-          fail(`modules/${id}/web/package.json (${sec}) depends on ${dep}: strict zero cross-module dependencies enforced for "${STRICT_ZERO_CROSS_MODULE.has(id) ? id : modB}"`)
+      for (const [dep, version] of Object.entries(pkgJson[sec] || {})) {
+        // 依赖名可通过 npm 别名或工作区路径改写，校验实际目标，不能只看键名。
+        const named = dep.match(/^@workbench-modules\/([^/]+)$/)?.[1]
+        const alias = version.match(/^(?:npm|workspace):@workbench-modules\/([^@/]+)/)?.[1]
+        const local = version.match(/^(?:(?:file|link|workspace|portal):)?(\.{1,2}\/.*)$/)?.[1]
+        const folder = local && path.relative(modulesRoot, path.resolve(path.dirname(pkgJsonPath), local)).split(path.sep)[0]
+        for (const modB of new Set([named, alias, moduleIds.includes(folder) && folder])) {
+          if (!modB || modB === id) continue
+          if (STRICT_ZERO_CROSS_MODULE.has(id) || STRICT_ZERO_CROSS_MODULE.has(modB)) {
+            fail(`modules/${id}/web/package.json (${sec}) depends on ${dep}: strict zero cross-module dependencies enforced for "${STRICT_ZERO_CROSS_MODULE.has(id) ? id : modB}"`)
+          }
         }
       }
     }

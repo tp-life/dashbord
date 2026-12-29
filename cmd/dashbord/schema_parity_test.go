@@ -24,7 +24,6 @@ import (
 	"dashbord/modules/hostkit/cmdkit"
 	"dashbord/modules/hot"
 	"dashbord/modules/localsvc"
-	"dashbord/modules/market"
 	"dashbord/modules/notes"
 	"dashbord/modules/practice"
 	"dashbord/modules/projects"
@@ -41,6 +40,8 @@ import (
 
 // hostMainTables are dashbord.db tables no module migrates: the host's and the kernel's own.
 var hostMainTables = []string{
+	// 冻结的 schema 29 仍保有退役模块的三个存档表，只用于授权导出，不再登记运行模块。
+	"market_watchlist", "market_note_links", "market_alerts",
 	"_module_schema_versions", "activity", "activity_events", "api_tokens", "app_settings", "connectors",
 	"dynamic_connector_local", "dynamic_connectors", "git_accounts", "idempotency_keys", "module_blobs",
 	"module_records", "module_records_fts", "module_records_fts_config", "module_records_fts_content",
@@ -74,12 +75,12 @@ func flagshipMigrators(t *testing.T, st *store.Store) map[string][]module.Migrat
 		warnings.NewWithStore(st.WarningsStore()), projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(st.DeployRecords(), nil), localMod, schedule.New(wb, nil, nil),
 		notes.NewWithStore(notes.NewStore(wb), filepath.Join(dir, "notes-assets")), rss.NewWithStore(st.RSSStore()),
-		market.New(wb, nil), hot.NewWithStore(st.HotStore()),
+		hot.NewWithStore(st.HotStore()),
 		practice.NewWithStore(st.PracticeStore(), dir), codelab.New(wb, dir),
 		devtools.NewWithStore(st.DevtoolsStore()), githubmod.NewWithStore(st.GitHubStore()),
 		collectmod.NewWithStore(st.CollectStore(), dir), assetsmod.NewWithStore(st.AssetsStore(), dir),
 		booksmod.NewWithStore(st.BooksStore(), dir),
-		frpmod.NewWithStore(st.FrpStore(), cmdkit.NewExecRunner(nil), nil, st.DeployRecords(), dir),
+		frpmod.NewWithStore(st.FrpStore(), cmdkit.NewExecRunner(nil), nil, dir),
 		push.New(wb, nil, ""),
 	}
 	out := map[string][]module.Migration{}

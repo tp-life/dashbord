@@ -16,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	deploymodel "dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/records"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -65,7 +68,7 @@ func cleanSharedRelPath(raw string) (string, error) {
 
 // resolveLocalProjectPath locates where a deployment-relative path lives inside the local project directory
 // or explicit ArtifactMappings so pre-deploy diffing and manual seed/push actions match packMappingsToTarGz.
-func resolveLocalProjectPath(proj *model.Project, relPath string) (absPath string, exists bool, isDir bool) {
+func resolveLocalProjectPath(proj *records.Project, relPath string) (absPath string, exists bool, isDir bool) {
 	if proj == nil {
 		return "", false, false
 	}
@@ -162,16 +165,16 @@ func localFileSHA256AndSize(absPath string, maxBytes int64) (string, int64, erro
 	return hex.EncodeToString(h.Sum(nil)), sz, nil
 }
 
-func (s *Server) acquireDeploymentTarget(ctx context.Context, host *model.Host) (sshkit.Target, func(), error) {
+func (s *Server) acquireDeploymentTarget(ctx context.Context, host *deploymodel.Host) (sshkit.Target, func(), error) {
 	if host == nil {
 		return nil, nil, errors.New("未找到目标机器")
 	}
 	if !model.IsLocalHostID(host.ID) {
-		if client, _, _, release, err := s.ensureSFTPPool().Acquire(ctx, host); err == nil {
+		if client, _, _, release, err := s.ensureSFTPPool().Acquire(ctx, host.Connection()); err == nil {
 			return client, release, nil
 		}
 	}
-	target, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
+	target, err := sshkit.ConnectTarget(ctx, host.Connection(), 12*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -185,7 +188,7 @@ func runDepTargetScript(target sshkit.Target, depDir, script string) (string, er
 	return target.RunSudo(script)
 }
 
-func discoverSharedPathSuggestions(proj *model.Project, existing []model.SharedPathRule) []model.SharedPathRule {
+func discoverSharedPathSuggestions(proj *records.Project, existing []deploymodel.SharedPathRule) []deploymodel.SharedPathRule {
 	if proj == nil {
 		return nil
 	}
@@ -203,20 +206,20 @@ func discoverSharedPathSuggestions(proj *model.Project, existing []model.SharedP
 		configured[r.Path] = true
 	}
 
-	var out []model.SharedPathRule
+	var out []deploymodel.SharedPathRule
 	addSuggestion := func(relPath, mode string) {
 		relPath = strings.Trim(filepath.ToSlash(relPath), "/")
 		if relPath == "" || configured[relPath] {
 			return
 		}
 		configured[relPath] = true
-		out = append(out, model.SharedPathRule{Path: relPath, Mode: mode})
+		out = append(out, deploymodel.SharedPathRule{Path: relPath, Mode: mode})
 	}
 
 	seedCandidates := []string{"uploads", "public/uploads", "data", "storage", "media", "runtime", "var"}
 	for _, cand := range seedCandidates {
 		if info, err := os.Stat(filepath.Join(workDir, filepath.FromSlash(cand))); err == nil && info.IsDir() {
-			addSuggestion(cand, model.SharedModeSeedOnce)
+			addSuggestion(cand, deploymodel.SharedModeSeedOnce)
 		}
 	}
 
@@ -269,16 +272,16 @@ func discoverSharedPathSuggestions(proj *model.Project, existing []model.SharedP
 			}
 			low := strings.ToLower(name)
 			if strings.HasSuffix(low, ".db") || strings.HasSuffix(low, ".sqlite") || strings.HasSuffix(low, ".sqlite3") {
-				addSuggestion(rel, model.SharedModeSeedOnce)
+				addSuggestion(rel, deploymodel.SharedModeSeedOnce)
 			} else {
-				addSuggestion(rel, model.SharedModeProtectedConfig)
+				addSuggestion(rel, deploymodel.SharedModeProtectedConfig)
 			}
 		}
 	}
 
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Mode != out[j].Mode {
-			return out[i].Mode == model.SharedModeProtectedConfig
+			return out[i].Mode == deploymodel.SharedModeProtectedConfig
 		}
 		return out[i].Path < out[j].Path
 	})
@@ -306,11 +309,11 @@ func (s *Server) handleDeploymentSharedStatus(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	var projRules []model.SharedPathRule
+	var projRules []deploymodel.SharedPathRule
 	if proj != nil {
-		projRules = model.NormalizeSharedPaths(proj.SharedPaths)
+		projRules = deploymodel.NormalizeSharedPaths(proj.SharedPaths)
 	}
-	depRules := model.NormalizeSharedPaths(append(append([]model.SharedPathRule(nil), dep.SharedPaths...), dirsAsRules(dep.SharedDirs)...))
+	depRules := deploymodel.NormalizeSharedPaths(append(append([]deploymodel.SharedPathRule(nil), dep.SharedPaths...), dirsAsRules(dep.SharedDirs)...))
 	effective := deploystore.EffectiveSharedPaths(proj, dep)
 
 	projSet := make(map[string]bool, len(projRules))
@@ -395,11 +398,11 @@ func (s *Server) handleDeploymentSharedStatus(w http.ResponseWriter, r *http.Req
 	})
 }
 
-func dirsAsRules(dirs []string) []model.SharedPathRule {
-	norm := model.NormalizeSharedDirs(dirs)
-	out := make([]model.SharedPathRule, 0, len(norm))
+func dirsAsRules(dirs []string) []deploymodel.SharedPathRule {
+	norm := deploymodel.NormalizeSharedDirs(dirs)
+	out := make([]deploymodel.SharedPathRule, 0, len(norm))
 	for _, d := range norm {
-		out = append(out, model.SharedPathRule{Path: d, Mode: model.SharedModeSeedOnce})
+		out = append(out, deploymodel.SharedPathRule{Path: d, Mode: deploymodel.SharedModeSeedOnce})
 	}
 	return out
 }
@@ -477,7 +480,7 @@ func (s *Server) handleDeploymentSharedDiff(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	mode := model.GuessSharedPathMode(relPath)
+	mode := deploymodel.GuessSharedPathMode(relPath)
 	for _, sr := range deploystore.EffectiveSharedPaths(proj, dep) {
 		if sr.Path == relPath {
 			mode = sr.Mode
@@ -760,7 +763,7 @@ fi
 		if proj != nil {
 			ignores = proj.IgnorePatterns
 		}
-		_, fileCount, err := deployer.PackMappingsToTarGz("", []model.ArtifactMapping{{Source: localAbs, Target: targetMap}}, ignores, tmpTarPath)
+		_, fileCount, err := deployer.PackMappingsToTarGz("", []deploymodel.ArtifactMapping{{Source: localAbs, Target: targetMap}}, ignores, tmpTarPath)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("打包本地路径 %s 失败: %w", relPath, err))
 			return

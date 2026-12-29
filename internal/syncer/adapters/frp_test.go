@@ -1,3 +1,4 @@
+// 以独立设备验证穿透目录的同步、凭据策略和备份恢复。
 package adapters_test
 
 import (
@@ -8,9 +9,11 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/store"
-	hostmodel "dashbord/modules/hostkit/model"
+	frpmod "dashbord/modules/frp"
 )
 
+// TestFrpServerDirectorySyncAndClientExclusion 使用 t（测试上下文）验证服务端同步与本机隔离，无返回值。
+// 各设备使用独立临时库和内存后端，凭据泄漏、冲突未收敛、恢复缺项或回环上传都使测试失败。
 func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := map[string]bool{store.SyncModFrp: true}
@@ -19,8 +22,8 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	devA.eng.Register(newFrpAdapter(devA.st))
 	devB.eng.Register(newFrpAdapter(devB.st))
 
-	// 1. Default sync_credentials = false: servers sync without Token/DashboardPass.
-	srvManaged := &hostmodel.FrpServer{
+	// 默认关闭凭据，服务端目录不应导出令牌和管理密码。
+	srvManaged := &frpmod.FrpServer{
 		HostID:        "weak-host-1", // weak cross-module ref (host does not exist on B)
 		Addr:          "frp.example.com",
 		BindPort:      7000,
@@ -39,8 +42,8 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	if err := devA.st.FrpStore().UpsertFrpServer(srvManaged); err != nil {
 		t.Fatal(err)
 	}
-	srvExt := &hostmodel.FrpServer{
-		HostID:   hostmodel.NewExternalFrpHostID(),
+	srvExt := &frpmod.FrpServer{
+		HostID:   frpmod.NewExternalFrpHostID(),
 		Addr:     "ext.example.com",
 		BindPort: 7001,
 		Token:    "ext-token",
@@ -49,8 +52,8 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create local frpc client and tunnels on A — MUST NEVER sync to B.
-	cliA := &hostmodel.FrpClient{
+	// 客户端与隧道仅运行在设备甲，若传播到设备乙将争用端口。
+	cliA := &frpmod.FrpClient{
 		ServerID:  srvManaged.ID,
 		HostID:    "",
 		Name:      "mac-a",
@@ -61,7 +64,7 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	if err := devA.st.FrpStore().UpsertFrpClient(cliA); err != nil {
 		t.Fatal(err)
 	}
-	if err := devA.st.FrpStore().SaveFrpProxy(&hostmodel.FrpProxy{
+	if err := devA.st.FrpStore().SaveFrpProxy(&frpmod.FrpProxy{
 		ClientID: cliA.ID, Name: "ssh", Type: "tcp", LocalIP: "127.0.0.1", LocalPort: 22, RemotePort: 6022, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -75,7 +78,7 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify B received both servers (including weak host ref) with secrets stripped, and ZERO clients/proxies.
+	// 核对设备乙收到两个服务端并保留主机弱引用，凭据和本地隧道均不应出现。
 	serversB, err := devB.st.FrpStore().ListFrpServers()
 	if err != nil {
 		t.Fatal(err)
@@ -93,13 +96,13 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatalf("managed server with weak host ref missing on B: %v", err)
 	}
 	if gotManagedB.Token != "" || gotManagedB.DashboardPass != "" {
-		t.Fatalf("credentials leaked when sync_credentials=false: token=%q pass=%q", gotManagedB.Token, gotManagedB.DashboardPass)
+		t.Fatal("credentials leaked when sync_credentials=false: check failed")
 	}
 	if gotManagedB.AllowPorts != "6000-7000,8000" {
 		t.Fatalf("unexpected AllowPorts on B: %q", gotManagedB.AllowPorts)
 	}
 
-	// 2. Verify 0-byte upload after convergence (no ping-pong).
+	// 两端收敛后再次同步，防止远端合入重新写入出站队列。
 	be.UploadedBytes = 0
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
@@ -111,7 +114,7 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatalf("expected 0 uploaded bytes after convergence, got %d", be.UploadedBytes)
 	}
 
-	// 3. Enable sync_credentials on both -> secrets now sync cleanly.
+	// 双方都允许同步凭据后才传输令牌和管理密码。
 	for _, dev := range []*testDevice{devA, devB} {
 		cfg, _ := dev.st.GetSyncSettings()
 		cfg.SyncCredentials = true
@@ -125,10 +128,10 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 	}
 	gotManagedB, _ = devB.st.FrpStore().GetFrpServerByHost("weak-host-1")
 	if gotManagedB.Token != "super-secret-token" || gotManagedB.DashboardPass != "super-secret-pass" {
-		t.Fatalf("credentials did not sync when sync_credentials=true: token=%q pass=%q", gotManagedB.Token, gotManagedB.DashboardPass)
+		t.Fatal("credentials did not sync when sync_credentials=true: check failed")
 	}
 
-	// 4. Offline concurrent conflict: A updates and pushes earlier, B is offline and updates later -> B wins LWW and pushes back to A.
+	// 设备甲先推送，设备乙在离线期间稍后修改，按逻辑时钟保留乙的值并回传。
 	srvManaged.AllowPorts = "6000-6500"
 	if err := devA.st.FrpStore().UpsertFrpServer(srvManaged); err != nil {
 		t.Fatal(err)
@@ -154,7 +157,7 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatalf("conflict did not converge to newer HLC: A=%q B=%q", finalA.AllowPorts, finalB.AllowPorts)
 	}
 
-	// 5. Delete external server on A -> propagates to B; then backup & restore on fresh device C.
+	// 删除外部服务端后，设备乙应按归一化地址与端口识别墓碑。
 	if err := devA.st.FrpStore().DeleteFrpServer(srvExt.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +168,7 @@ func TestFrpServerDirectorySyncAndClientExclusion(t *testing.T) {
 		t.Fatalf("expected deletion to propagate to B (1 server left), got %d", len(serversB))
 	}
 
-	// Backup from A and restore onto brand new device C.
+	// 使用整机备份把穿透模块恢复到没有任何主机记录的第三台设备。
 	backupInfo, err := devA.eng.CreateDeviceBackup(ctx, true)
 	if err != nil {
 		t.Fatalf("CreateDeviceBackup: %v", err)

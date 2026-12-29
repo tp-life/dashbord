@@ -1,0 +1,184 @@
+// 部署主机的静态档案、巡检快照和编辑输入。连接基础库只接收执行时创建的独立参数。
+package deploymodel
+
+import (
+	"time"
+
+	"dashbord/modules/hostkit/model"
+)
+
+// InstalledTools 记录最近一次主机巡检的工具清单，仅作本机展示，不进入同步载荷。
+type InstalledTools struct {
+	Caddy  bool `json:"caddy"`
+	Docker bool `json:"docker"`
+	Node   bool `json:"node"`
+	Python bool `json:"python"`
+	UV     bool `json:"uv"`
+	Rsync  bool `json:"rsync"`
+	Nginx  bool `json:"nginx"`
+	// 安装状态独立于是否已加入网络。
+	Tailscale bool `json:"tailscale"`
+}
+
+// ComponentStatus 是组件的运行快照，不携带完整配置和凭据。
+type ComponentStatus struct {
+	Installed bool   `json:"installed"`
+	Running   bool   `json:"running"`
+	Managed   bool   `json:"managed,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+}
+
+// HostComponents 仅保存最近一次可用的组件状态，缺席的提供者不能把历史结果清空。
+type HostComponents struct {
+	Tailscale ComponentStatus `json:"tailscale"`
+	Headscale ComponentStatus `json:"headscale"`
+	Frps      ComponentStatus `json:"frps"`
+	Frpc      ComponentStatus `json:"frpc"`
+	ProxyNode ComponentStatus `json:"proxynode"`
+}
+
+// Host 是部署主机档案。静态配置由 hosts 适配器导出，连接凭据、路径覆盖及巡检结果各自遵循同步策略。
+type Host struct {
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	GroupName         string         `json:"group_name"`
+	Host              string         `json:"host"`
+	Port              int            `json:"port"`
+	Username          string         `json:"username"`
+	AuthType          string         `json:"auth_type"`
+	KeyPath           string         `json:"key_path"`
+	SSHKeyID          string         `json:"ssh_key_id"`
+	SSHKeyName        string         `json:"ssh_key_name,omitempty"`
+	LocalKeyPath      string         `json:"local_key_path,omitempty"`
+	KeyFileMissing    bool           `json:"key_file_missing,omitempty"`
+	UseSSHPassForSudo bool           `json:"use_ssh_pass_for_sudo"`
+	JumpHostID        string         `json:"jump_host_id"`
+	JumpHostName      string         `json:"jump_host_name,omitempty"`
+	ViaProxy          bool           `json:"via_proxy"`
+	HostKeyFP         string         `json:"host_key_fp"`
+	HasPassword       bool           `json:"has_password"`
+	HasKeyContent     bool           `json:"has_key_content"`
+	HasSudoPassword   bool           `json:"has_sudo_password"`
+	OSInfo            string         `json:"os_info"`
+	OSFamily          string         `json:"os_family"`
+	Arch              string         `json:"arch"`
+	LastBootTime      string         `json:"last_boot_time"`
+	PreviousBootTime  string         `json:"previous_boot_time"`
+	RebootedRecently  bool           `json:"rebooted_recently"`
+	UptimeText        string         `json:"uptime_text"`
+	CPUUsage          float64        `json:"cpu_usage"`
+	MemUsage          float64        `json:"mem_usage"`
+	DiskUsage         float64        `json:"disk_usage"`
+	InstalledTools    InstalledTools `json:"installed_tools"`
+	Components        HostComponents `json:"components"`
+	TailscaleIPs      []string       `json:"tailscale_ips"`
+	Status            string         `json:"status"`
+	LastError         string         `json:"last_error"`
+	LastCheckedAt     *time.Time     `json:"last_checked_at"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+
+	Password             string                `json:"-"`
+	KeyContent           string                `json:"-"`
+	ManagedKeyPassphrase string                `json:"-"`
+	SudoPassword         string                `json:"-"`
+	JumpChain            []*Host               `json:"-"`
+	SaveHostKeyFP        func(fp string) error `json:"-"`
+}
+
+// HostInput 保留既有表单字段。空密码表示保留旧值，显式清除必须由独立标记表达。
+type HostInput struct {
+	Name         string `json:"name"`
+	GroupName    string `json:"group_name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Username     string `json:"username"`
+	AuthType     string `json:"auth_type"`
+	Password     string `json:"password"`
+	KeyPath      string `json:"key_path"`
+	SSHKeyID     string `json:"ssh_key_id"`
+	LocalKeyPath string `json:"local_key_path"`
+	KeyContent   string `json:"key_content"`
+	SudoPassword string `json:"sudo_password"`
+
+	ClearPassword     bool   `json:"clear_password,omitempty"`
+	ClearSudoPassword bool   `json:"clear_sudo_password,omitempty"`
+	UseSSHPassForSudo bool   `json:"use_ssh_pass_for_sudo"`
+	JumpHostID        string `json:"jump_host_id"`
+	ViaProxy          bool   `json:"via_proxy"`
+}
+
+// IsDarwin 无参数，返回目标是否为苹果系统。空主机或未探测时返回否，无错误。
+func (h *Host) IsDarwin() bool { return h != nil && h.OSFamily == model.OSDarwin }
+
+// TargetOS 无参数，返回构建使用的操作系统，兼容未探测的 Linux 主机，无错误。
+func (h *Host) TargetOS() string {
+	if h.IsDarwin() {
+		return "darwin"
+	}
+	return "linux"
+}
+
+// TargetPlatform 无参数，返回兼容旧产物的目标平台键，架构未知时按通用库默认值处理，无错误。
+func (h *Host) TargetPlatform() string {
+	arch := h.Arch
+	if arch == "" {
+		arch = "amd64"
+	}
+	return model.JoinPlatform(h.TargetOS(), arch)
+}
+
+// LocalHost 以 sudoPass（设备提权密码）构造仅存内存的本机档案，不写数据库或同步队列，无错误。
+func LocalHost(sudoPass string) *Host {
+	t := model.LocalHost(sudoPass)
+	return &Host{ID: t.ID, Name: t.Name, GroupName: "本机", Host: t.Host, Username: t.Username, OSInfo: t.OSInfo, OSFamily: t.OSFamily, Arch: t.Arch, Status: "online", SudoPassword: sudoPass, HasSudoPassword: sudoPass != ""}
+}
+
+// endpoint 无参数，返回单跳 SSH 参数。空引用保持为空，不复制运行状态、菜单和探测结果，不产生错误。
+func (h *Host) endpoint() *model.Host {
+	if h == nil {
+		return nil
+	}
+	return &model.Host{
+		ID:                   h.ID,
+		Name:                 h.Name,
+		Host:                 h.Host,
+		Port:                 h.Port,
+		Username:             h.Username,
+		AuthType:             h.AuthType,
+		KeyPath:              h.KeyPath,
+		SSHKeyID:             h.SSHKeyID,
+		LocalKeyPath:         h.LocalKeyPath,
+		UseSSHPassForSudo:    h.UseSSHPassForSudo,
+		JumpHostID:           h.JumpHostID,
+		ViaProxy:             h.ViaProxy,
+		HostKeyFP:            h.HostKeyFP,
+		OSInfo:               h.OSInfo,
+		OSFamily:             h.OSFamily,
+		Arch:                 h.Arch,
+		UpdatedAt:            h.UpdatedAt,
+		Password:             h.Password,
+		KeyContent:           h.KeyContent,
+		ManagedKeyPassphrase: h.ManagedKeyPassphrase,
+		SudoPassword:         h.SudoPassword,
+		SaveHostKeyFP:        h.SaveHostKeyFP,
+	}
+}
+
+// EffectiveSudoPassword 无参数，返回当前目标可用的提权密码，未设置时返回空串，无错误。
+// 直接复用拨号端的选择规则，不解析跳板，确保巡检提示与实际提权方式一致。
+func (h *Host) EffectiveSudoPassword() string { return h.endpoint().EffectiveSudoPassword() }
+
+// Connection 无参数，返回当前档案的独立拨号快照，空档案返回 nil，无错误。
+// 仓储已按最外层到目标排列跳板。仅复制一层，防止重复展开嵌套链或让连接池的指纹更新污染正在展示的档案。
+func (h *Host) Connection() *model.Host {
+	target := h.endpoint()
+	if target == nil {
+		return nil
+	}
+	for _, hop := range h.JumpChain {
+		target.JumpChain = append(target.JumpChain, hop.endpoint())
+	}
+	return target
+}

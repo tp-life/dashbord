@@ -48,7 +48,7 @@ func TestLocalServiceCRUD(t *testing.T) {
 
 	proc, err := st.LocalServicesStore().CreateLocalService(modlocal.LocalService{Kind: "process", Name: "web",
 		Spec:    modlocal.LocalServiceSpec{Command: "python3", Args: []string{"-m", "http.server"}, Restart: "on-failure"},
-		EnvVars: []modprojects.EnvVar{{Key: "TOKEN", Value: "s3cret"}}})
+		EnvVars: []modlocal.EnvVar{{Key: "TOKEN", Value: "s3cret"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

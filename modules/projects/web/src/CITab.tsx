@@ -626,7 +626,7 @@ function LogDialog({ projectId, job, onClose }: { projectId: string; job: Job; o
           {data && (
             <AIDiagnoseTrigger
               projectId={projectId}
-              payload={{ source: 'ci', job_id: job.id, title: job.name, log_tail: data.log }}
+              payload={{ source: 'ci', job_id: job.id }}
               onStart={(u, b) => void diag.start(u, b)}
               busy={diag.busy}
             />

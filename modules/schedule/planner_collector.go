@@ -108,6 +108,7 @@ type rssSummary struct {
 	Later bool   `json:"later"`
 }
 
+// isFeatureEnabled 接收功能标识，返回当前宿主是否可提供该来源，缺失时对可选来源降级，无异常。
 func (m *Module) isFeatureEnabled(id string) bool {
 	if m.FeatureEnabled != nil {
 		return m.FeatureEnabled(id)
@@ -132,7 +133,7 @@ func (m *Module) isFeatureEnabled(id string) bool {
 	case "books":
 		return m.hasBrokerCapability("books.list.v1")
 	case "weekly_review":
-		return m.hasBrokerCapability("workspace.weekly_latest.v1") || m.hasBrokerCapability("weekly_review.latest.v1")
+		return m.hasBrokerCapability(capWeeklyLatest) || m.hasBrokerCapability(capWorkspaceWeeklyLatest)
 	default:
 		return true
 	}
@@ -201,6 +202,8 @@ func (m *Module) EffectiveSources(base PlannerSources, override *PlannerSources)
 	return s
 }
 
+// CollectPlannerContext 接收当前时刻、计划日期、设置及可选来源覆盖，返回当日规划上下文。
+// 各可选来源独立降级，授权失败不允许切换到旧协议重试。
 func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg PlannerSettings, override *PlannerSources) *PlannerContext {
 	loc := m.Loc
 	if loc == nil {
@@ -602,7 +605,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		}
 	}
 
-	// 8. Weekly review next steps via workspace.weekly_latest.v1 (A14)
+	// 仅旧宿主未注册新版能力时兼容原标识。若新版已停用或拒绝，禁止尝试旧能力绕过授权。
 	if eff.WeeklyReview {
 		var wResp struct {
 			Week      string   `json:"week,omitempty"`
@@ -610,7 +613,13 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 			Overview  string   `json:"overview,omitempty"`
 			NextSteps []string `json:"next_steps,omitempty"`
 		}
-		if ok, err := m.callBroker(callCtx, capWorkspaceWeeklyLatest, map[string]any{}, &wResp); ok && err == nil {
+		weeklyID := capWeeklyLatest
+		if m.Broker != nil {
+			if _, _, _, exists := m.Broker.LookupCapability(weeklyID); !exists {
+				weeklyID = capWorkspaceWeeklyLatest
+			}
+		}
+		if ok, err := m.callBroker(callCtx, weeklyID, map[string]any{}, &wResp); ok && err == nil {
 			pctx.WeeklyNoteID = strings.TrimSpace(wResp.NoteID)
 			for _, step := range wResp.NextSteps {
 				step = strings.TrimSpace(step)

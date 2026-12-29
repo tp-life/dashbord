@@ -1,3 +1,4 @@
+import { useMarketConnector } from './useMarketConnector'
 import { useEffect, useRef, useState } from 'react'
 import { openLink, type UiLink, startPolling, setDesktopHidden, useShellChrome } from '@workbench/shell'
 import {
@@ -33,6 +34,7 @@ export function DesktopBridge() {
   const [busy, setBusy] = useState(false)
   const [takeoverError, setTakeoverError] = useState<string | null>(null)
   const desktop = isDesktop()
+  const marketReady = !!useMarketConnector()
 
   useEffect(() => {
     if (!desktop) return
@@ -54,7 +56,6 @@ export function DesktopBridge() {
     }
     window.addEventListener(DESKTOP_FILE_DROP_EVENT, onFileDrop)
     window.addEventListener('dashbord-desktop:takeover-failed', onTakeoverFailed)
-    void desktopBridgeReady().catch(() => {})
     return () => {
       window.removeEventListener(DESKTOP_COMMAND_EVENT, onCommand)
       window.removeEventListener(DESKTOP_OPEN_LINK_EVENT, onLink)
@@ -64,6 +65,11 @@ export function DesktopBridge() {
       setDesktopHidden(false)
     }
   }, [desktop, notify])
+
+  /** 无参数，在监听就绪或外部页面装卸时更新桌面入口。旧版壳和重启中的后台可能拒绝调用，页面仍可正常使用。 */
+  useEffect(() => {
+    if (desktop) void desktopBridgeReady(marketReady).catch(() => {})
+  }, [desktop, marketReady])
 
   useEffect(() => {
     if (!desktop) return

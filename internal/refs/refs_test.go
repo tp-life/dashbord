@@ -1,7 +1,9 @@
+// 反向引用回归测试使用临时存储和版本化消息样本核对可见范围。
 package refs
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"dashbord/internal/store"
 )
 
+// openTestStore 接收测试上下文，返回隔离的存储，密钥或建库失败时终止用例。
 func openTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	dir := t.TempDir()
@@ -27,24 +30,13 @@ func openTestStore(t *testing.T) *store.Store {
 	return st
 }
 
+// TestRebuildAndBidirectionalQuery 接收测试上下文，验证重建与双向解析，无返回值，查询异常或结果不符时失败。
 func TestRebuildAndBidirectionalQuery(t *testing.T) {
 	st := openTestStore(t)
 	db := st.DB()
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// Seed a note, a project linked to that note, a todo linked to that project, and a practice card sourced from a book.
-	if _, err := db.Exec(`INSERT INTO notes_pages (id, parent_id, title, content, created_at, updated_at)
-		VALUES ('n1', NULL, '架构总览', '正文', ?, ?)`, now, now); err != nil {
-		t.Fatalf("insert note: %v", err)
-	}
-	if _, err := db.Exec(`INSERT INTO projects_items (id, name, slug, service_type, note_id, created_at, updated_at)
-		VALUES ('p1', 'Dashbord v4', 'dashbord', 'go', 'n1', ?, ?)`, now, now); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
-	if _, err := db.Exec(`INSERT INTO schedule_todos (id, list_id, title, project_id, note_id, created_at, updated_at)
-		VALUES ('t1', '', '实现反向引用', 'p1', 'n1', ?, ?)`, now, now); err != nil {
-		t.Fatalf("insert todo: %v", err)
-	}
+	// 项目、日程及笔记通过独立消息样本解析，不向其他模块插入关联测试数据。
 	if _, err := db.Exec(`INSERT INTO books (id, file_sha256, format, file_name, size, title, author, status, added_at, updated_at)
 		VALUES ('b1', 'sha1', 'epub', 'book.epub', 10, 'Designing Data-Intensive Apps', 'Martin', 'reading', ?, ?)`, now, now); err != nil {
 		t.Fatalf("insert book: %v", err)
@@ -55,6 +47,27 @@ func TestRebuildAndBidirectionalQuery(t *testing.T) {
 	}
 
 	idx := NewIndex(st)
+	// 使用能力名（string）返回静态 JSON，未知能力令用例失败。测试覆盖真实索引与两个方向的元数据解析。
+	idx.read = func(_ context.Context, id string) (json.RawMessage, error) {
+		switch id {
+		case "market-v2.references.v1":
+			return json.RawMessage(`{"links":[]}`), nil
+		case "projects.references.v1":
+			return json.RawMessage(`[{"id":"p1","name":"Dashbord v4","note_id":"n1"}]`), nil
+		case "notes.list.v1":
+			return json.RawMessage(`{"notes":[{"id":"n1","title":"架构总览","locked":false,"ai_exclude":false}]}`), nil
+		default:
+			t.Fatalf("未知能力 %s", id)
+			return nil, nil
+		}
+	}
+	// 接收上下文、能力名和根对象，只给已关联的项目和笔记返回待办摘要。其他来源模拟未安装。
+	idx.lookup = func(_ context.Context, capability string, target search.EntityRef) (json.RawMessage, error) {
+		if capability == "schedule.references.v1" && (target.ID == "n1" || target.ID == "p1") {
+			return json.RawMessage(`[{"kind":"todo","id":"t1","title":"实现反向引用","project_id":"p1","note_id":"n1"}]`), nil
+		}
+		return nil, context.Canceled
+	}
 	if !idx.NeedsRebuild(context.Background()) {
 		t.Fatalf("expected NeedsRebuild=true before first build")
 	}
@@ -62,8 +75,8 @@ func TestRebuildAndBidirectionalQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RebuildAll: %v", err)
 	}
-	if count < 4 {
-		t.Fatalf("expected at least 4 edges, got %d", count)
+	if count != 1 {
+		t.Fatalf("只应持久化练习卡片的引用，实际为 %d", count)
 	}
 	if idx.NeedsRebuild(context.Background()) {
 		t.Fatalf("expected NeedsRebuild=false after build")
@@ -113,5 +126,135 @@ func TestRebuildAndBidirectionalQuery(t *testing.T) {
 	wRelAfter, _ := idx.QueryRelated(context.Background(), search.EntityRef{Module: "warnings", Type: "warning", ID: "w99"})
 	if len(wRelAfter.Inbound) != 0 {
 		t.Fatalf("expected edges purged after DeleteEntity, got %+v", wRelAfter.Inbound)
+	}
+}
+
+// TestProjectNoteAuthorization 接收测试上下文，验证缺字段或受保护的笔记不能进入工具结果。
+// 无返回值，错误放行或丢失明确允许的笔记时失败。
+func TestProjectNoteAuthorization(t *testing.T) {
+	idx := &Index{}
+	// 返回 notes.list.v1 的局部协议样本，无外部调用或错误。
+	idx.read = func(context.Context, string) (json.RawMessage, error) {
+		return json.RawMessage(`{"notes":[
+			{"id":"missing-lock","ai_exclude":false},
+			{"id":"missing-exclusion","locked":false},
+			{"id":"locked","locked":true,"ai_exclude":false},
+			{"id":"excluded","locked":false,"ai_exclude":true},
+			{"id":"allowed","locked":false,"ai_exclude":false}
+		]}`), nil
+	}
+	if got := idx.notes(t.Context(), true); len(got) != 1 || got["allowed"].ID != "allowed" {
+		t.Fatalf("工具授权结果异常 %v", got)
+	}
+}
+
+// TestExternalMarketLinks 接收测试上下文，验证双向弱引用、笔记失效与提供者停用。断言失败终止测试，无返回值。
+func TestExternalMarketLinks(t *testing.T) {
+	idx := NewIndex(openTestStore(t))
+	live, visible := true, true
+	// 接受查询上下文与能力编号，按当前授权返回协议样本或取消错误。模拟不同步的提供者状态。
+	idx.read = func(_ context.Context, id string) (json.RawMessage, error) {
+		switch id {
+		case "projects.references.v1":
+			return json.RawMessage(`[]`), nil
+		case "market-v2.references.v1":
+			if !live {
+				return nil, context.Canceled
+			}
+			return json.RawMessage(`{"links":[{"ref":"cn:sh600519","note_id":"n1"}]}`), nil
+		case "notes.list.v1":
+			if visible {
+				return json.RawMessage(`{"notes":[{"id":"n1","title":"观察记录","locked":false,"ai_exclude":false}]}`), nil
+			}
+			return json.RawMessage(`{"notes":[]}`), nil
+		default:
+			t.Fatalf("未知能力 %s", id)
+			return nil, nil
+		}
+	}
+	// 输入期望的关系数，分别核对两个方向及已授权标题。解析出错或失效关联残留时终止测试。
+	check := func(want int) {
+		t.Helper()
+		a, err := idx.QueryRelated(t.Context(), search.EntityRef{Module: "market", Type: "symbol", ID: "cn:sh600519"})
+		if err != nil || len(a.Outbound) != want || want == 1 && a.Outbound[0].Title != "观察记录" {
+			t.Fatalf("标的关联 %+v %v", a, err)
+		}
+		b, err := idx.QueryRelated(t.Context(), search.EntityRef{Module: "notes", Type: "note", ID: "n1"})
+		if err != nil || len(b.Inbound) != want || want == 1 && b.Inbound[0].Entity.ID != "cn:sh600519" {
+			t.Fatalf("笔记关联 %+v %v", b, err)
+		}
+	}
+	check(1)
+	visible = false
+	check(0)
+	visible, live = true, false
+	check(0)
+}
+
+// TestLiveProjectLinks 接收 t（*testing.T），模拟旧缓存、不同所有者授权及解绑，无返回值。
+// 如果未经核对的旧关系可见、拒绝一个来源导致全部结果丢失或失效后仍展示标题，则测试失败。
+func TestLiveProjectLinks(t *testing.T) {
+	st := openTestStore(t)
+	idx := NewIndex(st)
+	// 仅造本机索引样本，不读写任何业务表。单条写入在隔离的测试库完成，无并发或额外事务。
+	_, err := st.CacheDB().ExecContext(t.Context(), `INSERT INTO entity_refs
+        (src_module,src_type,src_id,dst_module,dst_type,dst_id,relation,context,updated_at)
+        VALUES ('deploy','deployment','old','projects','project','p','belongs_project','过期数据','2026-01-01')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := search.EntityRef{Module: "projects", Type: "project", ID: "p"}
+	instance := search.EntityRef{Module: "deploy", Type: "deployment", ID: "d"}
+	enabled := true
+	// 接收上下文与能力名（string），返回当前项目的最小 JSON 样本。未声明能力模拟缺席。
+	idx.read = func(_ context.Context, id string) (json.RawMessage, error) {
+		if id == "projects.references.v1" {
+			return json.RawMessage(`[{"id":"p","name":"项目甲"}]`), nil
+		}
+		return nil, context.Canceled
+	}
+	// 输入上下文、能力名（string）及目标（search.EntityRef）。故意让素材返回另一项目，部署模拟停用。
+	// 返回协议样本或取消错误，不访问真实所有者。未授权来源甚至不应收到查询。
+	idx.lookup = func(ctx context.Context, id string, target search.EntityRef) (json.RawMessage, error) {
+		switch id {
+		case "deploy.references.v1":
+			if !search.ModuleVisible(ctx, "deploy") {
+				t.Fatal("向未授权来源发送了查询")
+			}
+			if enabled && (target == project || target == instance) {
+				return json.RawMessage(`[{"id":"d","title":"部署甲","project_id":"p","service_id":"s"}]`), nil
+			}
+		case "assets.references.v1":
+			return json.RawMessage(`[{"id":"a","title":"其他素材","project_id":"other"}]`), nil
+		case "local.references.v1":
+			if target == project || target.ID == "s" {
+				return json.RawMessage(`[{"id":"s","title":"服务甲","project_id":"p"}]`), nil
+			}
+		}
+		return nil, context.Canceled
+	}
+	// 核对项目视角只接收本项目关系，反向视角的名称分别由项目和本机服务验证。
+	a, err := idx.QueryRelated(t.Context(), project)
+	if err != nil || len(a.Inbound) != 2 || a.Inbound[0].Entity != instance || a.Inbound[1].Title != "服务甲" {
+		t.Fatalf("项目关联 %+v %v", a, err)
+	}
+	b, err := idx.QueryRelated(t.Context(), instance)
+	if err != nil || len(b.Outbound) != 2 || b.Outbound[0].Title != "项目甲" || b.Outbound[1].Title != "服务甲" {
+		t.Fatalf("部署关联 %+v %v", b, err)
+	}
+	// 可见性函数接收 string 模块标识，只拒绝部署，返回 bool，无错误。
+	limited := search.WithVisibility(t.Context(), func(id string) bool { return id != "deploy" })
+	a, err = idx.queryRelated(limited, project, true)
+	if err != nil || len(a.Inbound) != 1 || a.Inbound[0].Entity.Module != "local" {
+		t.Fatalf("撤回授权 %+v %v", a, err)
+	}
+	enabled = false
+	a, err = idx.QueryRelated(t.Context(), project)
+	if err != nil || len(a.Inbound) != 1 || a.Inbound[0].Entity.Module != "local" {
+		t.Fatalf("停用来源 %+v %v", a, err)
+	}
+	b, err = idx.QueryRelated(t.Context(), instance)
+	if err != nil || len(b.Outbound)+len(b.Inbound) != 0 {
+		t.Fatalf("失效根对象 %+v %v", b, err)
 	}
 }

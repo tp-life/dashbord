@@ -1,18 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+/** 项目概览中的置顶命令入口，不读取编辑器内的环境变量。 */
+import { useMemo, useState } from 'react'
 import { Loader2, Pin, Play, Square, Terminal } from 'lucide-react'
 import { useShell } from './runtime'
 import { CAP, useCapability } from './runtime'
-import { useLiveEvent } from './runtime'
+import { useProjectScripts } from './useProjectScripts'
 import { Card } from './runtime'
 import { StateIcon } from './CITab'
 import { scriptsApi, type HubProject, type Script, type ScriptRun } from './api'
 
 const runState = (s: ScriptRun['status']) => (s === 'error' ? 'failure' : s)
 
-/**
- * Displays custom commands pinned to the project overview (`pinned: true`) for 1-click execution.
- * Renders nothing when no pinned commands exist.
- */
+/** 按 project（项目）与 onOpenRun（定位回调）展示置顶项。无目录、无命令或读取失败时返回空，启动错误由通知展示。 */
 export function PinnedScriptsCard({
   project,
   onOpenRun,
@@ -22,28 +20,10 @@ export function PinnedScriptsCard({
 }) {
   const { notify } = useShell()
   const scriptCap = useCapability(CAP.projectScripts)
-  const [scripts, setScripts] = useState<Script[]>([])
-  const [runs, setRuns] = useState<ScriptRun[]>([])
+  const { data, err, load } = useProjectScripts(project.id, 'overview', !!project.local_dir)
+  const scripts = data?.scripts.filter(s => s.pinned) ?? []
+  const runs = data?.runs ?? []
   const [starting, setStarting] = useState('')
-
-  const load = useCallback(async () => {
-    if (!project.local_dir) return
-    try {
-      const r = await scriptsApi.list(project.id)
-      setScripts(r.scripts.filter((s) => s.pinned))
-      setRuns(r.runs)
-    } catch {
-      setScripts([])
-    }
-  }, [project.id, project.local_dir])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  useLiveEvent((m) => {
-    if (m.task?.kind === 'script' && m.task.module === 'projects') void load()
-  })
 
   const lastRun = useMemo(() => {
     const out: Record<string, ScriptRun> = {}
@@ -51,19 +31,20 @@ export function PinnedScriptsCard({
     return out
   }, [runs])
 
-  if (!project.local_dir || scripts.length === 0) return null
+  if (err || !project.local_dir || scripts.length === 0) return null
 
+  /** 接收 s（置顶命令），异步打开运行记录，无返回值。失败刷新版本，禁止自动重新执行。 */
   const start = async (s: Script) => {
     setStarting(s.id)
     try {
-      const r = await scriptsApi.run(project.id, s.id)
+      const r = await scriptsApi.run(project.id, s, data?.custom_version)
       notify(`已启动命令：${s.name}`)
-      void load()
       onOpenRun(r.id)
     } catch (e: any) {
       notify(e.message, true)
     } finally {
       setStarting('')
+      void load()
     }
   }
 

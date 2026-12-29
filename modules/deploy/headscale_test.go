@@ -2,12 +2,9 @@ package deploy
 
 import (
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 
-	"dashbord/modules/hostkit/model"
+	deploymodel "dashbord/modules/deploy/model"
 )
 
 func TestPickDNSTarget(t *testing.T) {
@@ -27,7 +24,7 @@ func TestPickDNSTarget(t *testing.T) {
 		{"detect failure", "192.168.1.2", "", "", failing, true},
 	}
 	for _, c := range cases {
-		got, _, err := pickDNSTarget(&model.Host{Host: c.addr}, c.override, c.detect)
+		got, _, err := pickDNSTarget(&deploymodel.Host{Host: c.addr}, c.override, c.detect)
 		if (err != nil) != c.wantErr || got != c.want {
 			t.Errorf("%s: got %q err=%v", c.name, got, err)
 		}
@@ -39,19 +36,5 @@ func TestIsPublicIP(t *testing.T) {
 		if isPublicIP(ip) != want {
 			t.Errorf("isPublicIP(%s) != %v", ip, want)
 		}
-	}
-}
-
-func TestDetectPublicIPScriptSyntax(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash not available")
-	}
-	p := filepath.Join(t.TempDir(), "detect.sh")
-	if err := os.WriteFile(p, []byte(detectPublicIPScript), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command(bash, "-n", p).CombinedOutput(); err != nil {
-		t.Fatalf("bash -n: %v\n%s", err, out)
 	}
 }

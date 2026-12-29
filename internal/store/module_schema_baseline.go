@@ -23,7 +23,6 @@ var BuiltinLegacyModuleIDs = []string{
 	"notes",
 	"rss",
 	"books",
-	"market",
 	"hot",
 	"practice",
 	"codelab",

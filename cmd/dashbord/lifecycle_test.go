@@ -305,6 +305,12 @@ func TestFullHostAssemblyDesktopAndServerSmoke(t *testing.T) {
 			if err := st.SyncLegacyModuleSchemaBaseline(); err != nil {
 				t.Fatal(err)
 			}
+			// 模拟旧设备曾关闭账本。写入临时库时宿主尚未启动，没有并发写入，无需额外锁。
+			if profile == config.ProfileDesktop {
+				if err := st.SaveLocalFeatures(map[string]bool{"portfolio": false}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			dir := t.TempDir()
 			cfg := &config.Config{
 				ListenAddr:   "127.0.0.1:0",
@@ -381,9 +387,30 @@ func TestFullHostAssemblyDesktopAndServerSmoke(t *testing.T) {
 				if rec := doGet("/api/modules"); rec.Code != http.StatusOK {
 					t.Fatalf("desktop /api/modules = %d, want 200", rec.Code)
 				}
+				// 无连接器时只允许系统协议代理存在。误注册为连接器会让壳层生成常驻图标。
+				if _, ok := app.Manifest("market"); ok {
+					t.Fatal("仍然装配了内置行情")
+				}
+				if m, ok := app.Manifest("market-v2"); !ok || m.Kind != module.KindSystem {
+					t.Fatal("外部行情代理不得注册为页面")
+				}
+				if rec := doGet("/api/features"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"id":"market`) || strings.Contains(rec.Body.String(), `"id":"portfolio"`) {
+					t.Fatalf("功能启用列表异常 %d %s", rec.Code, rec.Body.String())
+				}
+				if rec := doGet("/api/portfolio"); rec.Code != http.StatusForbidden {
+					t.Fatalf("移除开关后，旧设备停用的账本仍应拒绝访问，实际返回 %d", rec.Code)
+				}
+				if rec := doGet("/api/market/watchlist"); rec.Code != http.StatusNotFound {
+					t.Fatalf("旧行情接口仍可访问 %d", rec.Code)
+				}
 				// 新装工作台默认关闭收藏，仅在临时宿主启用并验证真实路由。
 				if err := host.featReg.Set("collect", true); err != nil {
 					t.Fatal(err)
+				}
+				// 切换其他模块会重写整份开关快照，重启后仍须保留账本的停用状态。
+				flags, err := st.GetLocalFeatures()
+				if enabled, exists := flags["portfolio"]; err != nil || !exists || enabled {
+					t.Fatalf("保存其他开关后丢失账本停用状态 %v，错误 %v", flags, err)
 				}
 				verifyCaptureReplay(t, h)
 				if err := host.featReg.Set("projects", false); err != nil {
@@ -391,6 +418,25 @@ func TestFullHostAssemblyDesktopAndServerSmoke(t *testing.T) {
 				}
 				if rec := doGet("/api/hosts"); rec.Code != http.StatusOK {
 					t.Fatalf("desktop /api/hosts with projects off = %d, want 200", rec.Code)
+				}
+				// 宿主真实路由必须同时遵守两个开关，关闭部署不妨碍临时终端和桌面使用。
+				for _, step := range []struct {
+					feature string
+					enabled bool
+					want    int
+				}{
+					{"remote_access", true, 200}, {"remote_access", false, 409}, {"network", false, 409},
+					{"remote_access", true, 409}, {"network", true, 200},
+				} {
+					if err := host.featReg.Set(step.feature, step.enabled); err != nil {
+						t.Fatal(err)
+					}
+					if rec := doGet("/api/remote-access/sessions"); rec.Code != step.want {
+						t.Fatalf("功能 %s=%v 时远程访问返回 %d，希望 %d", step.feature, step.enabled, rec.Code, step.want)
+					}
+					if step.feature == "remote_access" && !step.enabled && !host.featReg.Enabled("network") {
+						t.Fatal("独立关闭不应停用组网")
+					}
 				}
 				if err := host.featReg.Set("projects", true); err != nil {
 					t.Fatal(err)

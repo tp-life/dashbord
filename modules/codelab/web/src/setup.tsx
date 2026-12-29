@@ -1,6 +1,5 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { PracticeCodelabPayload } from '@workbench-modules/practice/contract'
 import type { CodelabFrontendCapabilities as Caps } from './contract'
 import { codelabManifest } from './manifest'
 
@@ -69,3 +68,9 @@ export function setupCodelab(ctx: WorkbenchModuleContext): CleanupFn {
     codelabCtx = null
   }
 }
+
+/** 源码视图通过宿主插槽获得导航参数，宿主不提供学习模块的内部状态。 */
+type PracticeCodelabPayload =
+  | { view: 'repos'; rev: number; addOpen: boolean; onOpenAdd: () => void; onCloseAdd: () => void; onOpen: (id: string) => void; onOpenSettings: () => void; onReload: () => void }
+  | { view: 'recommended'; onAdded: (repo: { id: string; cloned?: boolean }) => void }
+  | { view: 'reader'; repoId: string; start?: { file: string; line?: number }; rev: number; onBack: () => void; onReload: () => void }

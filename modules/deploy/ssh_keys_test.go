@@ -18,6 +18,7 @@ import (
 
 	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/deploytest"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/hostkit/model"
 )
 
@@ -83,7 +84,7 @@ func TestSSHKeysCRUDAndSecretRedaction(t *testing.T) {
 	}
 
 	// Bind a host to this managed key -> deleting the key while in use must be rejected!
-	h, err := st.CreateHost(model.HostInput{
+	h, err := st.CreateHost(deploymodel.HostInput{
 		Name: "Web-1", Host: "10.0.0.9", Port: 22, Username: "ubuntu",
 		AuthType: "managed_key", SSHKeyID: created.ID,
 	})

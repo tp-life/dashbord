@@ -8,7 +8,6 @@ import { collectMeta } from '@workbench-modules/collect/meta'
 import { assetsMeta } from '@workbench-modules/assets/meta'
 import { rssMeta } from '@workbench-modules/rss/meta'
 import { githubMeta } from '@workbench-modules/github/meta'
-import { marketMeta } from '@workbench-modules/market/meta'
 import { hotMeta } from '@workbench-modules/hot/meta'
 import { practiceMeta } from '@workbench-modules/practice/meta'
 import { codelabMeta } from '@workbench-modules/codelab/meta'
@@ -67,7 +66,6 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
   builtin(assetsMeta, false),
   builtin(rssMeta, true),
   builtin(githubMeta, false),
-  builtin(marketMeta, true),
   builtin(hotMeta, false),
   builtin(practiceMeta, false),
   builtin(codelabMeta, false),

@@ -17,11 +17,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
-	frpkit "dashbord/modules/hostkit/frp"
+	frpkit "dashbord/modules/frp/kit"
 )
 
-// Mount implements module.Module.
+// Mount 接收 r（宿主路由器），挂载穿透接口，保留历史安装地址。无返回值，重复路径由宿主检测。
 func (m *Module) Mount(r chi.Router) {
+	r.Post("/hosts/{id}/frps", m.handleInstallFrps)
+	r.Post("/hosts/{id}/frpc", m.handleInstallFrpc)
+	r.Post("/frps/preview", m.handlePreviewFrps)
 	r.Get("/frp/overview", m.handleOverview)
 	r.Get("/frp/servers/{id}/live", m.handleServerLive)
 	r.Get("/frp/servers/{id}/token", m.handleServerToken)
@@ -484,10 +487,14 @@ func (m *Module) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	changed := addr != srv.Addr
-	hostMissing := !srv.External
-	if hostMissing {
-		if _, err := m.hosts.GetHost(srv.HostID); err == nil {
-			hostMissing = false
+	// 仅明确缺失的主机可作为悬空引用修复。提供方停用、拒绝访问或超时都不能改变受管配置。
+	hostMissing := false
+	if !srv.External {
+		_, lookupErr := m.hostTarget(r.Context(), srv.HostID, false)
+		hostMissing = errors.Is(lookupErr, errTargetMissing)
+		if lookupErr != nil && !hostMissing {
+			writeTargetError(w, lookupErr)
+			return
 		}
 	}
 	if srv.External || hostMissing {

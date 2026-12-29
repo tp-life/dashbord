@@ -116,8 +116,7 @@ func PlatformMatches(platforms, family string) bool {
 	return false
 }
 
-// LocalHost synthesizes a transient Host descriptor representing the machine running this process. It
-// is never persisted in the hosts table and never emitted to multi-device sync.
+// LocalHost 接收 sudoPass（本机提权密码），返回临时执行目标，不读写持久化主机记录，用户名探测失败时使用默认值。
 func LocalHost(sudoPass string) *Host {
 	fam := OSLinux
 	if runtime.GOOS == "darwin" {
@@ -129,17 +128,16 @@ func LocalHost(sudoPass string) *Host {
 		osInfo = strings.TrimSpace(hn) + " (" + osInfo + ")"
 	}
 	return &Host{
-		ID:              LocalHostID,
-		Name:            "本机",
-		GroupName:       "本机",
-		Host:            "127.0.0.1",
-		Port:            0,
-		Username:        currentOSUsername(),
-		OSFamily:        fam,
-		OSInfo:          osInfo,
-		Arch:            arch,
-		Status:          "online",
-		SudoPassword:    sudoPass,
-		HasSudoPassword: sudoPass != "",
+		ID:   LocalHostID,
+		Name: "本机",
+
+		Host:     "127.0.0.1",
+		Port:     0,
+		Username: currentOSUsername(),
+		OSFamily: fam,
+		OSInfo:   osInfo,
+		Arch:     arch,
+
+		SudoPassword: sudoPass,
 	}
 }

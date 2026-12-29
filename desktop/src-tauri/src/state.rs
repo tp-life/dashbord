@@ -71,6 +71,8 @@ pub struct Shared {
     /// The loaded page's DesktopBridge listens for our events; cleared whenever the main window
     /// starts loading a page, so routes are queued instead of dispatched into a loading page.
     pub bridge_ready: AtomicBool,
+    /// 仅记录主窗口当前可挂载的外部页面，不参与权限判定、持久化、同步或备份。
+    pub market_ready: AtomicBool,
     /// Files of the last native file drop, readable by the page once each (filedrop.rs).
     pub dropped: Mutex<Vec<std::path::PathBuf>>,
     origins: RwLock<(Option<String>, Option<String>)>,
@@ -90,6 +92,7 @@ impl Default for Shared {
             busy: AtomicBool::new(false),
             main_focused: AtomicBool::new(false),
             bridge_ready: AtomicBool::new(false),
+            market_ready: AtomicBool::new(false),
             dropped: Mutex::new(Vec::new()),
             origins: RwLock::new((None, None)),
         }

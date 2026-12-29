@@ -1,3 +1,4 @@
+// 项目模块的本机 Git 命令适配和仓库信息读取。
 package projects
 
 import (
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"dashbord/modules/projects/domain/repository"
 )
 
 // git runs the local git CLI. Everything is read-only except fetch / pull --ff-only / push.
@@ -32,12 +35,13 @@ type gitError struct {
 	err    error
 }
 
+// Error 无参数，返回清理了仓库地址的 string。诊断为空时回退到进程错误，不产生新错误。
 func (e *gitError) Error() string {
 	msg := strings.TrimSpace(e.stderr)
 	if msg == "" {
 		msg = e.err.Error()
 	}
-	return "git " + e.args[0] + ": " + msg
+	return "git " + e.args[0] + ": " + gitDiagnostic(msg)
 }
 
 func gitEnv() []string {
@@ -597,9 +601,9 @@ type RepoInfo struct {
 	DefaultBranch string `json:"default_branch"`
 }
 
-// gitRepoInfo reads the repository root, its remote and default branch from git config.
-// The remote is the one the current branch tracks, then origin, then any other; a GitHub remote
-// is preferred, so a fork with "upstream" elsewhere still finds its own GitHub repository.
+// gitRepoInfo 在 ctx（context.Context）控制下读取 dir（string，本机工作区）的仓库信息。
+// 返回 *RepoInfo，根目录无法读取时返回 error。优先 GitHub，其次按上游、origin、其他远端选择。
+// 地址替换可能注入认证信息，必须先净化再推导仓库标识，避免污染另一个可同步字段。
 func gitRepoInfo(ctx context.Context, dir string) (*RepoInfo, error) {
 	out, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -626,8 +630,8 @@ func gitRepoInfo(ctx context.Context, dir string) (*RepoInfo, error) {
 		if err != nil {
 			continue
 		}
-		url := strings.TrimSpace(string(u))
-		gh := resolveGitHubRepo(ctx, url)
+		url := repository.PortableRemote(string(u))
+		gh := repository.GitHubSlug(resolveGitHubRepo(ctx, url))
 		if info.RemoteName == "" || (info.GithubRepo == "" && gh != "") {
 			info.Remote, info.RemoteName, info.GithubRepo = url, name, gh
 		}
@@ -735,6 +739,9 @@ func gitRemoteOp(ctx context.Context, dir, op string) (string, error) {
 	return gitRemoteOpWithExec(ctx, dir, op, nil)
 }
 
+// gitRemoteOpWithExec 在 ctx（context.Context）约束下对 dir（string，工作区）执行 op（string，远端操作）。
+// execCfg（*gitExecConfig）可选，提供认证及代理。返回清理后的输出 string 与校验、超时或 Git 执行错误。
+// 远端写入不自动重试，超时后需由用户核实远端状态，避免重复推送。
 func gitRemoteOpWithExec(ctx context.Context, dir, op string, execCfg *gitExecConfig) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
@@ -773,7 +780,7 @@ func gitRemoteOpWithExec(ctx context.Context, dir, op string, execCfg *gitExecCo
 		cmd.Env = gitEnv()
 	}
 	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	text := gitDiagnostic(strings.TrimSpace(string(out)))
 	if execCfg != nil {
 		for _, sec := range execCfg.secrets {
 			if sec != "" {

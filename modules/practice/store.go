@@ -159,6 +159,9 @@ type PracticeSettings struct {
 // PracticeLocalSettings stores machine-local paths (explicitly excluded from sync).
 type PracticeLocalSettings struct {
 	GoBinaryPath string `json:"go_binary_path"`
+	// 授权限当前设备，不能由其他设备通过同步代为开启。
+	InterviewBackup bool `json:"interview_backup"`
+	InterviewSync   bool `json:"interview_sync"`
 }
 
 // PracticeContentCache stores cached problem statement & starter code in cache.db.
@@ -183,14 +186,13 @@ func DefaultPracticeSettings() PracticeSettings {
 	}
 }
 
-
 // ---------------------------------------------------------------- Problems catalog (local cache in dashbord.db, NOT synced)
 
 func (s *Store) UpsertPracticeProblems(list []PracticeProblem) error {
 	if len(list) == 0 {
 		return nil
 	}
-	tx, err := s.db().Begin()
+	tx, err := s.wb.DB().Begin()
 	if err != nil {
 		return err
 	}
@@ -223,6 +225,7 @@ func (s *Store) UpsertPracticeProblems(list []PracticeProblem) error {
 	return tx.Commit()
 }
 
+// ListPracticeProblems 无参数。返回题库条目列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeProblems() ([]PracticeProblem, error) {
 	rows, err := s.db().Query(`SELECT slug, frontend_id, title, title_cn, difficulty, tags, paid_only, meta FROM practice_problems ORDER BY CAST(frontend_id AS INTEGER)=0, CAST(frontend_id AS INTEGER), CAST(REPLACE(frontend_id, 'LCR ', '') AS INTEGER), slug`) // numbered problems first, then LCR ones
 	if err != nil {
@@ -247,6 +250,7 @@ func (s *Store) ListPracticeProblems() ([]PracticeProblem, error) {
 	return out, rows.Err()
 }
 
+// GetPracticeProblem 按 slug string 读取题库条目，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeProblem(slug string) (*PracticeProblem, error) {
 	var p PracticeProblem
 	var tagsStr string
@@ -269,47 +273,57 @@ func (s *Store) GetPracticeProblem(slug string) (*PracticeProblem, error) {
 
 // ---------------------------------------------------------------- Attempts (synced)
 
+// CreatePracticeAttempt 接收 a PracticeAttempt（待保存的业务数据），追加作答记录。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) CreatePracticeAttempt(a PracticeAttempt) (*PracticeAttempt, error) {
-	if a.Slug == "" {
-		return nil, errors.New("slug 不能为空")
-	}
-	if a.ID == "" {
-		a.ID = uuid.NewString()
-	}
-	now := time.Now().UTC()
-	if a.FinishedAt.IsZero() {
-		a.FinishedAt = now
-	}
-	if a.StartedAt.IsZero() {
-		a.StartedAt = a.FinishedAt.Add(-time.Duration(a.DurationS) * time.Second)
-	}
-	if a.Mode == "" {
-		a.Mode = "free"
-	}
-	if err := s.SyncUpsertPracticeAttempt(a); err != nil {
-		return nil, err
-	}
-	s.recordSyncChange("attempt", a.ID, false)
-	return &a, nil
+	return localWrite(s, func(s *Store) (*PracticeAttempt, error) {
+		if a.Slug == "" {
+			return nil, errors.New("slug 不能为空")
+		}
+		if a.ID == "" {
+			a.ID = uuid.NewString()
+		}
+		now := time.Now().UTC()
+		if a.FinishedAt.IsZero() {
+			a.FinishedAt = now
+		}
+		if a.StartedAt.IsZero() {
+			a.StartedAt = a.FinishedAt.Add(-time.Duration(a.DurationS) * time.Second)
+		}
+		if a.Mode == "" {
+			a.Mode = "free"
+		}
+		if err := s.SyncUpsertPracticeAttempt(a); err != nil {
+			return nil, err
+		}
+		s.recordSyncChange("attempt", a.ID, false)
+		return &a, nil
+	})
 }
 
 // SetPracticeAttemptReview stores the AI review written after the attempt itself was saved.
+// SetPracticeAttemptReview 接收 id（string，作答标识）和 review（string，点评正文），补充已保存作答的点评。返回校验、存储或事务错误。
 func (s *Store) SetPracticeAttemptReview(id, review string) error {
-	if _, err := s.db().Exec(`UPDATE practice_attempts SET ai_review=? WHERE id=?`, review, id); err != nil {
-		return err
-	}
-	s.recordSyncChange("attempt", id, false)
-	return nil
+	return s.write(func(s *Store) error {
+		if _, err := s.db().Exec(`UPDATE practice_attempts SET ai_review=? WHERE id=?`, review, id); err != nil {
+			return err
+		}
+		s.recordSyncChange("attempt", id, false)
+		return nil
+	})
 }
 
+// DeletePracticeAttempt 接收 id（string，记录标识），撤销作答。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeAttempt(id string) error {
-	if err := s.SyncDeletePracticeAttempt(id); err != nil {
-		return err
-	}
-	s.recordSyncChange("attempt", id, true)
-	return nil
+	return s.write(func(s *Store) error {
+		if err := s.SyncDeletePracticeAttempt(id); err != nil {
+			return err
+		}
+		s.recordSyncChange("attempt", id, true)
+		return nil
+	})
 }
 
+// SyncUpsertPracticeAttempt 接收 a PracticeAttempt，按稳定标识写入作答记录。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeAttempt(a PracticeAttempt) error {
 	ua, pa, del := 0, 0, 0
 	if a.UsedAnswer {
@@ -332,11 +346,13 @@ func (s *Store) SyncUpsertPracticeAttempt(a PracticeAttempt) error {
 	return err
 }
 
+// SyncDeletePracticeAttempt 接收 id string，删除对应作答记录。单条语句无需额外加锁。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeAttempt(id string) error {
 	_, err := s.db().Exec(`DELETE FROM practice_attempts WHERE id=?`, id)
 	return err
 }
 
+// ListPracticeAttempts 接收题目标识 slug（string），为空时列出全部题目记录。返回作答记录列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeAttempts(slug string) ([]PracticeAttempt, error) {
 	q := `SELECT id, slug, mode, started_at, finished_at, grade, hints_used, used_answer, passed, code, duration_s, notes, ai_review, deleted FROM practice_attempts WHERE deleted=0`
 	var args []any
@@ -363,6 +379,7 @@ func (s *Store) ListPracticeAttempts(slug string) ([]PracticeAttempt, error) {
 	return out, rows.Err()
 }
 
+// GetPracticeAttempt 按 id string 读取作答记录，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeAttempt(id string) (*PracticeAttempt, error) {
 	var a PracticeAttempt
 	var ua, pa, del int
@@ -380,15 +397,19 @@ func (s *Store) GetPracticeAttempt(id string) (*PracticeAttempt, error) {
 
 // ---------------------------------------------------------------- Drafts, Answers, Flags (synced, keyed by slug)
 
+// SavePracticeDraft 接收 slug（string，题目标识）和 code（string，完整代码），按题目标识保存代码草稿。返回校验、存储或事务错误。
 func (s *Store) SavePracticeDraft(slug, code string) error {
-	d := PracticeDraft{Slug: slug, Code: code, UpdatedAt: time.Now().UTC().Unix()}
-	if err := s.SyncUpsertPracticeDraft(d); err != nil {
-		return err
-	}
-	s.recordSyncChange("draft", slug, false)
-	return nil
+	return s.write(func(s *Store) error {
+		d := PracticeDraft{Slug: slug, Code: code, UpdatedAt: time.Now().UTC().Unix()}
+		if err := s.SyncUpsertPracticeDraft(d); err != nil {
+			return err
+		}
+		s.recordSyncChange("draft", slug, false)
+		return nil
+	})
 }
 
+// SyncUpsertPracticeDraft 接收 d PracticeDraft，按稳定标识写入代码草稿。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeDraft(d PracticeDraft) error {
 	if d.UpdatedAt == 0 {
 		d.UpdatedAt = time.Now().UTC().Unix()
@@ -397,11 +418,13 @@ func (s *Store) SyncUpsertPracticeDraft(d PracticeDraft) error {
 	return err
 }
 
+// SyncDeletePracticeDraft 接收 slug string，删除对应代码草稿。单条语句无需额外加锁。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeDraft(slug string) error {
 	_, err := s.db().Exec(`DELETE FROM practice_drafts WHERE slug=?`, slug)
 	return err
 }
 
+// GetPracticeDraft 按 slug string 读取代码草稿，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeDraft(slug string) (*PracticeDraft, error) {
 	var d PracticeDraft
 	err := s.db().QueryRow(`SELECT slug, code, updated_at FROM practice_drafts WHERE slug=?`, slug).Scan(&d.Slug, &d.Code, &d.UpdatedAt)
@@ -411,6 +434,7 @@ func (s *Store) GetPracticeDraft(slug string) (*PracticeDraft, error) {
 	return &d, err
 }
 
+// ListPracticeDrafts 无参数。返回代码草稿列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeDrafts() ([]PracticeDraft, error) {
 	rows, err := s.db().Query(`SELECT slug, code, updated_at FROM practice_drafts ORDER BY slug ASC`)
 	if err != nil {
@@ -420,24 +444,29 @@ func (s *Store) ListPracticeDrafts() ([]PracticeDraft, error) {
 	out := []PracticeDraft{}
 	for rows.Next() {
 		var d PracticeDraft
-		if rows.Scan(&d.Slug, &d.Code, &d.UpdatedAt) == nil {
-			out = append(out, d)
+		if err := rows.Scan(&d.Slug, &d.Code, &d.UpdatedAt); err != nil {
+			return nil, err
 		}
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }
 
+// SavePracticeAnswer 接收 a PracticeAnswer（待保存的业务数据），保存参考答案。返回校验、存储或事务错误。
 func (s *Store) SavePracticeAnswer(a PracticeAnswer) error {
-	if a.CreatedAt == 0 {
-		a.CreatedAt = time.Now().UTC().Unix()
-	}
-	if err := s.SyncUpsertPracticeAnswer(a); err != nil {
-		return err
-	}
-	s.recordSyncChange("answer", a.Slug, false)
-	return nil
+	return s.write(func(s *Store) error {
+		if a.CreatedAt == 0 {
+			a.CreatedAt = time.Now().UTC().Unix()
+		}
+		if err := s.SyncUpsertPracticeAnswer(a); err != nil {
+			return err
+		}
+		s.recordSyncChange("answer", a.Slug, false)
+		return nil
+	})
 }
 
+// SyncUpsertPracticeAnswer 接收 a PracticeAnswer，按稳定标识写入参考答案。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeAnswer(a PracticeAnswer) error {
 	v := 0
 	if a.Verified {
@@ -454,11 +483,13 @@ func (s *Store) SyncUpsertPracticeAnswer(a PracticeAnswer) error {
 	return err
 }
 
+// SyncDeletePracticeAnswer 接收 slug string，删除对应参考答案。单条语句无需额外加锁。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeAnswer(slug string) error {
 	_, err := s.db().Exec(`DELETE FROM practice_answers WHERE slug=?`, slug)
 	return err
 }
 
+// GetPracticeAnswer 按 slug string 读取参考答案，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeAnswer(slug string) (*PracticeAnswer, error) {
 	var a PracticeAnswer
 	var v int
@@ -471,6 +502,7 @@ func (s *Store) GetPracticeAnswer(slug string) (*PracticeAnswer, error) {
 	return &a, err
 }
 
+// ListPracticeAnswers 无参数。返回参考答案列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeAnswers() ([]PracticeAnswer, error) {
 	rows, err := s.db().Query(`SELECT slug, approach_md, code, verified, verify_note, model, created_at FROM practice_answers ORDER BY slug ASC`)
 	if err != nil {
@@ -481,23 +513,28 @@ func (s *Store) ListPracticeAnswers() ([]PracticeAnswer, error) {
 	for rows.Next() {
 		var a PracticeAnswer
 		var v int
-		if rows.Scan(&a.Slug, &a.ApproachMD, &a.Code, &v, &a.VerifyNote, &a.Model, &a.CreatedAt) == nil {
-			a.Verified = v != 0
-			out = append(out, a)
+		if err := rows.Scan(&a.Slug, &a.ApproachMD, &a.Code, &v, &a.VerifyNote, &a.Model, &a.CreatedAt); err != nil {
+			return nil, err
 		}
+		a.Verified = v != 0
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }
 
+// SavePracticeProblemFlags 接收 f PracticeProblemFlags（待保存的业务数据），更新题目标记。返回校验、存储或事务错误。
 func (s *Store) SavePracticeProblemFlags(f PracticeProblemFlags) error {
-	f.UpdatedAt = time.Now().UTC().Unix()
-	if err := s.SyncUpsertPracticeProblemFlags(f); err != nil {
-		return err
-	}
-	s.recordSyncChange("flag", f.Slug, false)
-	return nil
+	return s.write(func(s *Store) error {
+		f.UpdatedAt = time.Now().UTC().Unix()
+		if err := s.SyncUpsertPracticeProblemFlags(f); err != nil {
+			return err
+		}
+		s.recordSyncChange("flag", f.Slug, false)
+		return nil
+	})
 }
 
+// SyncUpsertPracticeProblemFlags 接收 f PracticeProblemFlags，按稳定标识写入题目状态。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeProblemFlags(f PracticeProblemFlags) error {
 	su, ma, uc := 0, 0, 0
 	if f.Suspended {
@@ -520,11 +557,13 @@ func (s *Store) SyncUpsertPracticeProblemFlags(f PracticeProblemFlags) error {
 	return err
 }
 
+// SyncDeletePracticeProblemFlags 接收 slug string，删除对应题目状态。单条语句无需额外加锁。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeProblemFlags(slug string) error {
 	_, err := s.db().Exec(`DELETE FROM practice_problem_flags WHERE slug=?`, slug)
 	return err
 }
 
+// GetPracticeProblemFlags 按 slug string 读取题目状态，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeProblemFlags(slug string) (*PracticeProblemFlags, error) {
 	var f PracticeProblemFlags
 	var su, ma, uc int
@@ -537,6 +576,7 @@ func (s *Store) GetPracticeProblemFlags(slug string) (*PracticeProblemFlags, err
 	return &f, err
 }
 
+// ListPracticeProblemFlags 无参数。返回题目状态列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeProblemFlags() ([]PracticeProblemFlags, error) {
 	rows, err := s.db().Query(`SELECT slug, suspended, mastered, unordered_cmp, updated_at FROM practice_problem_flags ORDER BY slug ASC`)
 	if err != nil {
@@ -547,45 +587,53 @@ func (s *Store) ListPracticeProblemFlags() ([]PracticeProblemFlags, error) {
 	for rows.Next() {
 		var f PracticeProblemFlags
 		var su, ma, uc int
-		if rows.Scan(&f.Slug, &su, &ma, &uc, &f.UpdatedAt) == nil {
-			f.Suspended, f.Mastered, f.UnorderedCmp = su != 0, ma != 0, uc != 0
-			out = append(out, f)
+		if err := rows.Scan(&f.Slug, &su, &ma, &uc, &f.UpdatedAt); err != nil {
+			return nil, err
 		}
+		f.Suspended, f.Mastered, f.UnorderedCmp = su != 0, ma != 0, uc != 0
+		out = append(out, f)
 	}
 	return out, rows.Err()
 }
 
 // ---------------------------------------------------------------- Custom Lists (synced only when kind == "custom")
 
+// SavePracticeList 接收 l PracticeList（待保存的业务数据），保存题单，仅登记自建题单。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) SavePracticeList(l PracticeList) (*PracticeList, error) {
-	l.Name = strings.TrimSpace(l.Name)
-	if l.Name == "" {
-		return nil, errors.New("题单名称不能为空")
-	}
-	if l.ID == "" {
-		l.ID = uuid.NewString()
-	}
-	if l.Kind == "" {
-		l.Kind = "custom"
-	}
-	l.UpdatedAt = time.Now().UTC().Unix()
-	if err := s.SyncUpsertPracticeList(l); err != nil {
-		return nil, err
-	}
-	if l.Kind == "custom" {
-		s.recordSyncChange("list", l.ID, false)
-	}
-	return &l, nil
+	return localWrite(s, func(s *Store) (*PracticeList, error) {
+		l.Name = strings.TrimSpace(l.Name)
+		if l.Name == "" {
+			return nil, errors.New("题单名称不能为空")
+		}
+		if l.ID == "" {
+			l.ID = uuid.NewString()
+		}
+		if l.Kind == "" {
+			l.Kind = "custom"
+		}
+		l.UpdatedAt = time.Now().UTC().Unix()
+		if err := s.SyncUpsertPracticeList(l); err != nil {
+			return nil, err
+		}
+		if l.Kind == "custom" {
+			s.recordSyncChange("list", l.ID, false)
+		}
+		return &l, nil
+	})
 }
 
+// DeletePracticeList 接收 id（string，记录标识），删除自建题单。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeList(id string) error {
-	if err := s.SyncDeletePracticeList(id); err != nil {
-		return err
-	}
-	s.recordSyncChange("list", id, true)
-	return nil
+	return s.write(func(s *Store) error {
+		if err := s.SyncDeletePracticeList(id); err != nil {
+			return err
+		}
+		s.recordSyncChange("list", id, true)
+		return nil
+	})
 }
 
+// SyncUpsertPracticeList 接收 l PracticeList，按稳定标识写入题单。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeList(l PracticeList) error {
 	if l.Slugs == nil {
 		l.Slugs = []string{}
@@ -601,11 +649,13 @@ func (s *Store) SyncUpsertPracticeList(l PracticeList) error {
 	return err
 }
 
+// SyncDeletePracticeList 接收 id string，删除对应题单。单条语句无需额外加锁。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeList(id string) error {
 	_, err := s.db().Exec(`DELETE FROM practice_lists WHERE id=?`, id)
 	return err
 }
 
+// ListPracticeLists 接收筛选标记 customOnly（bool），同步时只读自建题单。返回题单列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeLists(customOnly bool) ([]PracticeList, error) {
 	q := `SELECT id, name, kind, slugs, updated_at FROM practice_lists`
 	if customOnly {
@@ -621,17 +671,22 @@ func (s *Store) ListPracticeLists(customOnly bool) ([]PracticeList, error) {
 	for rows.Next() {
 		var l PracticeList
 		var raw string
-		if rows.Scan(&l.ID, &l.Name, &l.Kind, &raw, &l.UpdatedAt) == nil {
-			_ = json.Unmarshal([]byte(raw), &l.Slugs)
-			if l.Slugs == nil {
-				l.Slugs = []string{}
-			}
-			out = append(out, l)
+		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &raw, &l.UpdatedAt); err != nil {
+			return nil, err
 		}
+		if err := json.Unmarshal([]byte(raw), &l.Slugs); err != nil {
+			return nil, err
+		}
+		if l.Slugs == nil {
+			l.Slugs = []string{}
+		}
+		out = append(out, l)
 	}
 	return out, rows.Err()
 }
 
+// GetPracticeList 接收题单标识 id，返回题单及按序题号。单条查询无需锁，缺失、读取及解码错误分别上报。
+// GetPracticeList 按 id string 读取题单，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeList(id string) (*PracticeList, error) {
 	var l PracticeList
 	var raw string
@@ -639,7 +694,12 @@ func (s *Store) GetPracticeList(id string) (*PracticeList, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	_ = json.Unmarshal([]byte(raw), &l.Slugs)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(raw), &l.Slugs); err != nil {
+		return nil, err
+	}
 	if l.Slugs == nil {
 		l.Slugs = []string{}
 	}
@@ -648,36 +708,46 @@ func (s *Store) GetPracticeList(id string) (*PracticeList, error) {
 
 // ---------------------------------------------------------------- Interviews & Messages (synced)
 
+// SavePracticeInterview 接收 iv PracticeInterview（待保存的业务数据），保存面试进度。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) SavePracticeInterview(iv PracticeInterview) (*PracticeInterview, error) {
-	if iv.ID == "" {
-		iv.ID = uuid.NewString()
-	}
-	if iv.StartedAt.IsZero() {
-		iv.StartedAt = time.Now().UTC()
-	}
-	if iv.Status == "" {
-		iv.Status = "active"
-	}
-	iv.UpdatedAt = time.Now().UTC().Unix()
-	if err := s.SyncUpsertPracticeInterview(iv); err != nil {
-		return nil, err
-	}
-	s.recordSyncChange("interview", iv.ID, false)
-	return &iv, nil
+	return localWrite(s, func(s *Store) (*PracticeInterview, error) {
+		if iv.ID == "" {
+			iv.ID = uuid.NewString()
+		}
+		if iv.StartedAt.IsZero() {
+			iv.StartedAt = time.Now().UTC()
+		}
+		if iv.Status == "" {
+			iv.Status = "active"
+		}
+		iv.UpdatedAt = time.Now().UTC().Unix()
+		if err := s.SyncUpsertPracticeInterview(iv); err != nil {
+			return nil, err
+		}
+		s.recordSyncChange("interview", iv.ID, false)
+		return &iv, nil
+	})
 }
 
+// DeletePracticeInterview 接收 id（string，记录标识），删除面试及其消息。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeInterview(id string) error {
-	msgs, _ := s.ListInterviewMessages(id)
-	if err := s.SyncDeletePracticeInterview(id); err != nil {
-		return err
-	}
-	s.recordSyncChange("interview", id, true)
-	for _, m := range msgs {
-		s.recordSyncChange("interview_msg", m.ID, true)
-	}
-	return nil
+	return s.write(func(s *Store) error {
+		msgs, err := s.ListInterviewMessages(id)
+		if err != nil {
+			return err
+		}
+		if err := s.SyncDeletePracticeInterview(id); err != nil {
+			return err
+		}
+		s.recordSyncChange("interview", id, true)
+		for _, m := range msgs {
+			s.recordSyncChange("interview_msg", m.ID, true)
+		}
+		return nil
+	})
 }
 
+// SyncUpsertPracticeInterview 接收 iv PracticeInterview，按稳定标识写入面试。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeInterview(iv PracticeInterview) error {
 	if iv.WeakTags == nil {
 		iv.WeakTags = []string{}
@@ -704,12 +774,16 @@ func (s *Store) SyncUpsertPracticeInterview(iv PracticeInterview) error {
 	return err
 }
 
+// SyncDeletePracticeInterview 接收 id string，删除对应面试。同时移除所属消息，由调用方的事务保障原子性。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeInterview(id string) error {
-	_, _ = s.db().Exec(`DELETE FROM practice_interview_messages WHERE interview_id=?`, id)
+	if _, err := s.db().Exec(`DELETE FROM practice_interview_messages WHERE interview_id=?`, id); err != nil {
+		return err
+	}
 	_, err := s.db().Exec(`DELETE FROM practice_interviews WHERE id=?`, id)
 	return err
 }
 
+// ListPracticeInterviews 无参数。返回面试列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeInterviews() ([]PracticeInterview, error) {
 	rows, err := s.db().Query(`SELECT id, kind, topic, status, stage, started_at, finished_at, report, scores_json, weak_tags, updated_at FROM practice_interviews ORDER BY started_at DESC`)
 	if err != nil {
@@ -721,18 +795,23 @@ func (s *Store) ListPracticeInterviews() ([]PracticeInterview, error) {
 		var iv PracticeInterview
 		var fin sql.NullTime
 		var wt string
-		if rows.Scan(&iv.ID, &iv.Kind, &iv.Topic, &iv.Status, &iv.Stage, &iv.StartedAt, &fin, &iv.Report, &iv.ScoresJSON, &wt, &iv.UpdatedAt) == nil {
-			if fin.Valid {
-				t := fin.Time.UTC()
-				iv.FinishedAt = &t
-			}
-			_ = json.Unmarshal([]byte(wt), &iv.WeakTags)
-			out = append(out, iv)
+		if err := rows.Scan(&iv.ID, &iv.Kind, &iv.Topic, &iv.Status, &iv.Stage, &iv.StartedAt, &fin, &iv.Report, &iv.ScoresJSON, &wt, &iv.UpdatedAt); err != nil {
+			return nil, err
 		}
+		if fin.Valid {
+			t := fin.Time.UTC()
+			iv.FinishedAt = &t
+		}
+		if err := json.Unmarshal([]byte(wt), &iv.WeakTags); err != nil {
+			return nil, err
+		}
+		out = append(out, iv)
 	}
 	return out, rows.Err()
 }
 
+// GetPracticeInterview 接收面试标识 id，返回面试和消息或完整的读取错误。快照内两次读取复用同一事务。
+// GetPracticeInterview 按 id string 读取面试，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeInterview(id string) (*PracticeInterview, error) {
 	var iv PracticeInterview
 	var fin sql.NullTime
@@ -749,25 +828,34 @@ func (s *Store) GetPracticeInterview(id string) (*PracticeInterview, error) {
 		t := fin.Time.UTC()
 		iv.FinishedAt = &t
 	}
-	_ = json.Unmarshal([]byte(wt), &iv.WeakTags)
-	iv.Messages, _ = s.ListInterviewMessages(id)
+	if err := json.Unmarshal([]byte(wt), &iv.WeakTags); err != nil {
+		return nil, err
+	}
+	iv.Messages, err = s.ListInterviewMessages(id)
+	if err != nil {
+		return nil, err
+	}
 	return &iv, nil
 }
 
+// AddInterviewMessage 接收 m InterviewMessage（待保存的业务数据），追加单条面试消息。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) AddInterviewMessage(m InterviewMessage) (*InterviewMessage, error) {
-	if m.ID == "" {
-		m.ID = uuid.NewString()
-	}
-	if m.CreatedAt.IsZero() {
-		m.CreatedAt = time.Now().UTC()
-	}
-	if err := s.SyncUpsertInterviewMessage(m); err != nil {
-		return nil, err
-	}
-	s.recordSyncChange("interview_msg", m.ID, false)
-	return &m, nil
+	return localWrite(s, func(s *Store) (*InterviewMessage, error) {
+		if m.ID == "" {
+			m.ID = uuid.NewString()
+		}
+		if m.CreatedAt.IsZero() {
+			m.CreatedAt = time.Now().UTC()
+		}
+		if err := s.SyncUpsertInterviewMessage(m); err != nil {
+			return nil, err
+		}
+		s.recordSyncChange("interview_msg", m.ID, false)
+		return &m, nil
+	})
 }
 
+// SyncUpsertInterviewMessage 接收 m InterviewMessage，按稳定标识写入面试消息。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertInterviewMessage(m InterviewMessage) error {
 	_, err := s.db().Exec(`
 		INSERT INTO practice_interview_messages (id, interview_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)
@@ -776,11 +864,13 @@ func (s *Store) SyncUpsertInterviewMessage(m InterviewMessage) error {
 	return err
 }
 
+// SyncDeleteInterviewMessage 接收 id string，删除对应面试消息。单条语句无需额外加锁。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeleteInterviewMessage(id string) error {
 	_, err := s.db().Exec(`DELETE FROM practice_interview_messages WHERE id=?`, id)
 	return err
 }
 
+// ListInterviewMessages 接收面试标识 interviewID（string），空值读取所有面试消息。返回面试消息列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListInterviewMessages(interviewID string) ([]InterviewMessage, error) {
 	q := `SELECT id, interview_id, role, content, created_at FROM practice_interview_messages`
 	var args []any
@@ -797,13 +887,15 @@ func (s *Store) ListInterviewMessages(interviewID string) ([]InterviewMessage, e
 	out := []InterviewMessage{}
 	for rows.Next() {
 		var m InterviewMessage
-		if rows.Scan(&m.ID, &m.InterviewID, &m.Role, &m.Content, &m.CreatedAt) == nil {
-			out = append(out, m)
+		if err := rows.Scan(&m.ID, &m.InterviewID, &m.Role, &m.Content, &m.CreatedAt); err != nil {
+			return nil, err
 		}
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
+// GetInterviewMessage 按 id string 读取面试消息，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetInterviewMessage(id string) (*InterviewMessage, error) {
 	var m InterviewMessage
 	err := s.db().QueryRow(`SELECT id, interview_id, role, content, created_at FROM practice_interview_messages WHERE id=?`, id).
@@ -816,38 +908,47 @@ func (s *Store) GetInterviewMessage(id string) (*InterviewMessage, error) {
 
 // ---------------------------------------------------------------- Decks, Cards, Card Reviews (synced)
 
+// SavePracticeDeck 接收 d PracticeDeck（待保存的业务数据），保存牌组。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) SavePracticeDeck(d PracticeDeck) (*PracticeDeck, error) {
-	d.Name = strings.TrimSpace(d.Name)
-	if d.Name == "" {
-		return nil, errors.New("牌组名称不能为空")
-	}
-	if d.ID == "" {
-		d.ID = uuid.NewString()
-	}
-	d.UpdatedAt = time.Now().UTC().Unix()
-	if err := s.SyncUpsertPracticeDeck(d); err != nil {
-		return nil, err
-	}
-	s.recordSyncChange("deck", d.ID, false)
-	return &d, nil
+	return localWrite(s, func(s *Store) (*PracticeDeck, error) {
+		d.Name = strings.TrimSpace(d.Name)
+		if d.Name == "" {
+			return nil, errors.New("牌组名称不能为空")
+		}
+		if d.ID == "" {
+			d.ID = uuid.NewString()
+		}
+		d.UpdatedAt = time.Now().UTC().Unix()
+		if err := s.SyncUpsertPracticeDeck(d); err != nil {
+			return nil, err
+		}
+		s.recordSyncChange("deck", d.ID, false)
+		return &d, nil
+	})
 }
 
-// DeletePracticeDeck removes deck id and reassigns its cards to the "default" deck (never deleting cards!).
+// DeletePracticeDeck 接收 id（string，记录标识），移除非默认牌组并迁回卡片。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeDeck(id string) error {
-	if id == DefaultPracticeDeckID {
-		return errors.New("不能删除默认牌组")
-	}
-	cards, _ := s.ListPracticeCards(id, "")
-	if err := s.SyncDeletePracticeDeck(id); err != nil {
-		return err
-	}
-	s.recordSyncChange("deck", id, true)
-	for _, c := range cards {
-		s.recordSyncChange("card", c.ID, false)
-	}
-	return nil
+	return s.write(func(s *Store) error {
+		if id == DefaultPracticeDeckID {
+			return errors.New("不能删除默认牌组")
+		}
+		cards, err := s.ListPracticeCards(id, "")
+		if err != nil {
+			return err
+		}
+		if err := s.SyncDeletePracticeDeck(id); err != nil {
+			return err
+		}
+		s.recordSyncChange("deck", id, true)
+		for _, c := range cards {
+			s.recordSyncChange("card", c.ID, false)
+		}
+		return nil
+	})
 }
 
+// SyncUpsertPracticeDeck 接收 d PracticeDeck，按稳定标识写入牌组。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeDeck(d PracticeDeck) error {
 	su := 0
 	if d.Suspended {
@@ -863,12 +964,16 @@ func (s *Store) SyncUpsertPracticeDeck(d PracticeDeck) error {
 	return err
 }
 
+// SyncDeletePracticeDeck 接收 id string，删除对应牌组。先将卡片迁回默认牌组，由调用方的事务保障原子性。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeDeck(id string) error {
-	_, _ = s.db().Exec(`UPDATE practice_cards SET deck_id='default', updated_at=? WHERE deck_id=?`, time.Now().UTC().Unix(), id)
+	if _, err := s.db().Exec(`UPDATE practice_cards SET deck_id='default', updated_at=? WHERE deck_id=?`, time.Now().UTC().Unix(), id); err != nil {
+		return err
+	}
 	_, err := s.db().Exec(`DELETE FROM practice_decks WHERE id=?`, id)
 	return err
 }
 
+// ListPracticeDecks 无参数。返回牌组列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeDecks() ([]PracticeDeck, error) {
 	rows, err := s.db().Query(`SELECT id, name, suspended, sort, updated_at FROM practice_decks ORDER BY sort ASC, name ASC`)
 	if err != nil {
@@ -879,14 +984,16 @@ func (s *Store) ListPracticeDecks() ([]PracticeDeck, error) {
 	for rows.Next() {
 		var d PracticeDeck
 		var su int
-		if rows.Scan(&d.ID, &d.Name, &su, &d.Sort, &d.UpdatedAt) == nil {
-			d.Suspended = su != 0
-			out = append(out, d)
+		if err := rows.Scan(&d.ID, &d.Name, &su, &d.Sort, &d.UpdatedAt); err != nil {
+			return nil, err
 		}
+		d.Suspended = su != 0
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }
 
+// GetPracticeDeck 按 id string 读取牌组，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeDeck(id string) (*PracticeDeck, error) {
 	var d PracticeDeck
 	var su int
@@ -899,69 +1006,80 @@ func (s *Store) GetPracticeDeck(id string) (*PracticeDeck, error) {
 	return &d, err
 }
 
+// SavePracticeCard 接收 c PracticeCard（待保存的业务数据），保存卡片并维护逐字段版本。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) SavePracticeCard(c PracticeCard) (*PracticeCard, error) {
-	c.Front = strings.TrimSpace(c.Front)
-	if c.Front == "" {
-		return nil, errors.New("卡片正面不能为空")
-	}
-	if c.ID == "" {
-		c.ID = uuid.NewString()
-	}
-	if c.DeckID == "" {
-		c.DeckID = DefaultPracticeDeckID
-	}
-	if c.Kind != "cloze" && c.Kind != "concept" {
-		c.Kind = "qa"
-	}
-	if c.Status == "" {
-		c.Status = "active"
-	}
-	if c.SourceKind == "" {
-		c.SourceKind = "manual"
-	}
-	now := time.Now().UTC().Unix()
-	nowNano := time.Now().UTC().UnixMicro()
-	if c.CreatedAt == 0 {
-		c.CreatedAt = now
-	}
-	c.UpdatedAt = now
-	// Maintain per-field timestamps for deterministic 3-way field-level sync merge.
-	fts := map[string]int64{}
-	if prev, err := s.GetPracticeCard(c.ID); err == nil && prev != nil {
-		for k, v := range prev.FieldTS {
-			fts[k] = v
+	return localWrite(s, func(s *Store) (*PracticeCard, error) {
+		c.Front = strings.TrimSpace(c.Front)
+		if c.Front == "" {
+			return nil, errors.New("卡片正面不能为空")
 		}
-		if prev.DeckID != c.DeckID {
-			fts["deck_id"] = maxInt64(fts["deck_id"]+1, nowNano)
+		if c.ID == "" {
+			c.ID = uuid.NewString()
 		}
-		if prev.Kind != c.Kind {
-			fts["kind"] = maxInt64(fts["kind"]+1, nowNano)
+		if c.DeckID == "" {
+			c.DeckID = DefaultPracticeDeckID
 		}
-		if prev.Front != c.Front {
-			fts["front"] = maxInt64(fts["front"]+1, nowNano)
+		if c.Kind != "cloze" && c.Kind != "concept" {
+			c.Kind = "qa"
 		}
-		if prev.Back != c.Back {
-			fts["back"] = maxInt64(fts["back"]+1, nowNano)
+		if c.Status == "" {
+			c.Status = "active"
 		}
-		if prev.Status != c.Status {
-			fts["status"] = maxInt64(fts["status"]+1, nowNano)
+		if c.SourceKind == "" {
+			c.SourceKind = "manual"
 		}
-		prevTags, _ := json.Marshal(prev.Tags)
-		newTags, _ := json.Marshal(c.Tags)
-		if string(prevTags) != string(newTags) {
-			fts["tags"] = maxInt64(fts["tags"]+1, nowNano)
+		now := time.Now().UTC().Unix()
+		nowNano := time.Now().UTC().UnixMicro()
+		if c.CreatedAt == 0 {
+			c.CreatedAt = now
 		}
-	} else {
-		for _, k := range []string{"deck_id", "kind", "front", "back", "status", "tags"} {
-			fts[k] = nowNano
+		c.UpdatedAt = now
+		// 只推进实际变动字段的时钟，避免另一台设备对无关字段的修改被覆盖。
+		fts := map[string]int64{}
+		prev, err := s.GetPracticeCard(c.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
 		}
-	}
-	c.FieldTS = fts
-	if err := s.SyncUpsertPracticeCard(c); err != nil {
-		return nil, err
-	}
-	s.recordSyncChange("card", c.ID, false)
-	return &c, nil
+		if prev != nil {
+			// 编辑器可能只提交正反面。不能把缺失的来源当作解除面试授权限制的指令。
+			if prev.SourceKind == "interview" {
+				c.SourceKind, c.SourceID, c.SourceURL = prev.SourceKind, prev.SourceID, prev.SourceURL
+			}
+			for k, v := range prev.FieldTS {
+				fts[k] = v
+			}
+			if prev.DeckID != c.DeckID {
+				fts["deck_id"] = maxInt64(fts["deck_id"]+1, nowNano)
+			}
+			if prev.Kind != c.Kind {
+				fts["kind"] = maxInt64(fts["kind"]+1, nowNano)
+			}
+			if prev.Front != c.Front {
+				fts["front"] = maxInt64(fts["front"]+1, nowNano)
+			}
+			if prev.Back != c.Back {
+				fts["back"] = maxInt64(fts["back"]+1, nowNano)
+			}
+			if prev.Status != c.Status {
+				fts["status"] = maxInt64(fts["status"]+1, nowNano)
+			}
+			prevTags, _ := json.Marshal(prev.Tags)
+			newTags, _ := json.Marshal(c.Tags)
+			if string(prevTags) != string(newTags) {
+				fts["tags"] = maxInt64(fts["tags"]+1, nowNano)
+			}
+		} else {
+			for _, k := range []string{"deck_id", "kind", "front", "back", "status", "tags"} {
+				fts[k] = nowNano
+			}
+		}
+		c.FieldTS = fts
+		if err := s.SyncUpsertPracticeCard(c); err != nil {
+			return nil, err
+		}
+		s.recordSyncChange("card", c.ID, false)
+		return &c, nil
+	})
 }
 
 func maxInt64(a, b int64) int64 {
@@ -971,18 +1089,25 @@ func maxInt64(a, b int64) int64 {
 	return b
 }
 
+// DeletePracticeCard 接收 id（string，记录标识），移除卡片及其评分。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeCard(id string) error {
-	revs, _ := s.ListPracticeCardReviews(id)
-	if err := s.SyncDeletePracticeCard(id); err != nil {
-		return err
-	}
-	s.recordSyncChange("card", id, true)
-	for _, r := range revs {
-		s.recordSyncChange("card_review", r.ID, true)
-	}
-	return nil
+	return s.write(func(s *Store) error {
+		revs, err := s.ListPracticeCardReviews(id)
+		if err != nil {
+			return err
+		}
+		if err := s.SyncDeletePracticeCard(id); err != nil {
+			return err
+		}
+		s.recordSyncChange("card", id, true)
+		for _, r := range revs {
+			s.recordSyncChange("card_review", r.ID, true)
+		}
+		return nil
+	})
 }
 
+// SyncUpsertPracticeCard 接收 c PracticeCard，按稳定标识写入知识卡片。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeCard(c PracticeCard) error {
 	if c.Tags == nil {
 		c.Tags = []string{}
@@ -1013,12 +1138,16 @@ func (s *Store) SyncUpsertPracticeCard(c PracticeCard) error {
 	return err
 }
 
+// SyncDeletePracticeCard 接收 id string，删除对应知识卡片。同时移除所属评分，由调用方的事务保障原子性。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeCard(id string) error {
-	_, _ = s.db().Exec(`DELETE FROM practice_card_reviews WHERE card_id=?`, id)
+	if _, err := s.db().Exec(`DELETE FROM practice_card_reviews WHERE card_id=?`, id); err != nil {
+		return err
+	}
 	_, err := s.db().Exec(`DELETE FROM practice_cards WHERE id=?`, id)
 	return err
 }
 
+// ListPracticeCards 接收牌组和状态（string），空值不限制该条件。返回知识卡片列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeCards(deckID, status string) ([]PracticeCard, error) {
 	q := `SELECT id, deck_id, kind, front, back, tags, source_kind, source_id, source_url, status, field_ts, created_at, updated_at FROM practice_cards WHERE 1=1`
 	var args []any
@@ -1040,18 +1169,24 @@ func (s *Store) ListPracticeCards(deckID, status string) ([]PracticeCard, error)
 	for rows.Next() {
 		var c PracticeCard
 		var tagsStr, ftsStr string
-		if rows.Scan(&c.ID, &c.DeckID, &c.Kind, &c.Front, &c.Back, &tagsStr, &c.SourceKind, &c.SourceID, &c.SourceURL, &c.Status, &ftsStr, &c.CreatedAt, &c.UpdatedAt) == nil {
-			_ = json.Unmarshal([]byte(tagsStr), &c.Tags)
-			if c.Tags == nil {
-				c.Tags = []string{}
-			}
-			_ = json.Unmarshal([]byte(ftsStr), &c.FieldTS)
-			out = append(out, c)
+		if err := rows.Scan(&c.ID, &c.DeckID, &c.Kind, &c.Front, &c.Back, &tagsStr, &c.SourceKind, &c.SourceID, &c.SourceURL, &c.Status, &ftsStr, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
 		}
+		if err := json.Unmarshal([]byte(tagsStr), &c.Tags); err != nil {
+			return nil, err
+		}
+		if c.Tags == nil {
+			c.Tags = []string{}
+		}
+		if err := json.Unmarshal([]byte(ftsStr), &c.FieldTS); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
+// GetPracticeCard 按 id string 读取知识卡片，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeCard(id string) (*PracticeCard, error) {
 	var c PracticeCard
 	var tagsStr, ftsStr string
@@ -1063,31 +1198,39 @@ func (s *Store) GetPracticeCard(id string) (*PracticeCard, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = json.Unmarshal([]byte(tagsStr), &c.Tags)
+	if err := json.Unmarshal([]byte(tagsStr), &c.Tags); err != nil {
+		return nil, err
+	}
 	if c.Tags == nil {
 		c.Tags = []string{}
 	}
-	_ = json.Unmarshal([]byte(ftsStr), &c.FieldTS)
+	if err := json.Unmarshal([]byte(ftsStr), &c.FieldTS); err != nil {
+		return nil, err
+	}
 	return &c, nil
 }
 
+// AddPracticeCardReview 接收 r PracticeCardReview（待保存的业务数据），追加独立的复习事件。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) AddPracticeCardReview(r PracticeCardReview) (*PracticeCardReview, error) {
-	if r.CardID == "" {
-		return nil, errors.New("card_id 不能为空")
-	}
-	if r.ID == "" {
-		r.ID = uuid.NewString()
-	}
-	if r.ReviewedAt.IsZero() {
-		r.ReviewedAt = time.Now().UTC()
-	}
-	if err := s.SyncUpsertPracticeCardReview(r); err != nil {
-		return nil, err
-	}
-	s.recordSyncChange("card_review", r.ID, false)
-	return &r, nil
+	return localWrite(s, func(s *Store) (*PracticeCardReview, error) {
+		if r.CardID == "" {
+			return nil, errors.New("card_id 不能为空")
+		}
+		if r.ID == "" {
+			r.ID = uuid.NewString()
+		}
+		if r.ReviewedAt.IsZero() {
+			r.ReviewedAt = time.Now().UTC()
+		}
+		if err := s.SyncUpsertPracticeCardReview(r); err != nil {
+			return nil, err
+		}
+		s.recordSyncChange("card_review", r.ID, false)
+		return &r, nil
+	})
 }
 
+// SyncUpsertPracticeCardReview 接收 r PracticeCardReview，按稳定标识写入复习评分。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeCardReview(r PracticeCardReview) error {
 	_, err := s.db().Exec(`
 		INSERT INTO practice_card_reviews (id, card_id, cloze, grade, reviewed_at) VALUES (?, ?, ?, ?, ?)
@@ -1096,23 +1239,28 @@ func (s *Store) SyncUpsertPracticeCardReview(r PracticeCardReview) error {
 	return err
 }
 
+// SyncDeletePracticeCardReview 接收 id string，删除对应复习评分。单条语句无需额外加锁。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeCardReview(id string) error {
 	_, err := s.db().Exec(`DELETE FROM practice_card_reviews WHERE id=?`, id)
 	return err
 }
 
 // DeletePracticeCardReview takes back one grade.
+// DeletePracticeCardReview 接收 id（string，记录标识），撤销一次复习评分。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeCardReview(id string) error {
-	if _, err := s.GetPracticeCardReview(id); err != nil {
-		return err
-	}
-	if err := s.SyncDeletePracticeCardReview(id); err != nil {
-		return err
-	}
-	s.recordSyncChange("card_review", id, true)
-	return nil
+	return s.write(func(s *Store) error {
+		if _, err := s.GetPracticeCardReview(id); err != nil {
+			return err
+		}
+		if err := s.SyncDeletePracticeCardReview(id); err != nil {
+			return err
+		}
+		s.recordSyncChange("card_review", id, true)
+		return nil
+	})
 }
 
+// ListPracticeCardReviews 接收卡片标识 cardID（string），空值不过滤卡片。返回复习评分列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeCardReviews(cardID string) ([]PracticeCardReview, error) {
 	q := `SELECT id, card_id, cloze, grade, reviewed_at FROM practice_card_reviews`
 	var args []any
@@ -1129,13 +1277,15 @@ func (s *Store) ListPracticeCardReviews(cardID string) ([]PracticeCardReview, er
 	out := []PracticeCardReview{}
 	for rows.Next() {
 		var r PracticeCardReview
-		if rows.Scan(&r.ID, &r.CardID, &r.Cloze, &r.Grade, &r.ReviewedAt) == nil {
-			out = append(out, r)
+		if err := rows.Scan(&r.ID, &r.CardID, &r.Cloze, &r.Grade, &r.ReviewedAt); err != nil {
+			return nil, err
 		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
+// GetPracticeCardReview 按 id string 读取复习评分，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeCardReview(id string) (*PracticeCardReview, error) {
 	var r PracticeCardReview
 	err := s.db().QueryRow(`SELECT id, card_id, cloze, grade, reviewed_at FROM practice_card_reviews WHERE id=?`, id).
@@ -1148,9 +1298,10 @@ func (s *Store) GetPracticeCardReview(id string) (*PracticeCardReview, error) {
 
 // ---------------------------------------------------------------- Settings (synced & local)
 
+// GetPracticeSettings 无参数，优先读取模块偏好并兼容旧设置。返回规范化偏好或读取、解密错误。
 func (s *Store) GetPracticeSettings() (PracticeSettings, error) {
 	cfg := DefaultPracticeSettings()
-	ok, err := s.getSettingJSON(practiceSettingsKey, &cfg)
+	ok, err := s.readPreferences(&cfg)
 	if err != nil || !ok {
 		return DefaultPracticeSettings(), err
 	}
@@ -1169,14 +1320,18 @@ func (s *Store) GetPracticeSettings() (PracticeSettings, error) {
 	return cfg, nil
 }
 
+// SavePracticeSettings 接收 cfg PracticeSettings（待保存的业务数据），保存可携带的学习偏好。返回校验、存储或事务错误。
 func (s *Store) SavePracticeSettings(cfg PracticeSettings) error {
-	if err := s.SyncSavePracticeSettings(cfg); err != nil {
-		return err
-	}
-	s.recordSyncChange("settings", "practice", false)
-	return nil
+	return s.write(func(s *Store) error {
+		if err := s.SyncSavePracticeSettings(cfg); err != nil {
+			return err
+		}
+		s.recordSyncChange("settings", "practice", false)
+		return nil
+	})
 }
 
+// SyncSavePracticeSettings 接收偏好 cfg（PracticeSettings），规范化旧值后写入当前事务，返回加密或存储错误，不登记回传。
 func (s *Store) SyncSavePracticeSettings(cfg PracticeSettings) error {
 	if cfg.DailyCount < 1 || cfg.DailyCount > 5 {
 		cfg.DailyCount = 2
@@ -1193,17 +1348,19 @@ func (s *Store) SyncSavePracticeSettings(cfg PracticeSettings) error {
 	if cfg.RunTimeoutSec <= 0 || cfg.RunTimeoutSec > 30 {
 		cfg.RunTimeoutSec = 2
 	}
-	return s.saveSettingJSON(practiceSettingsKey, cfg)
+	return s.storePreferences(cfg)
 }
 
+// GetPracticeLocalSettings 无参数，读取本机路径与授权，返回配置或读取错误。未配置时采用关闭敏感权限的零值。
 func (s *Store) GetPracticeLocalSettings() (PracticeLocalSettings, error) {
 	var cfg PracticeLocalSettings
 	_, err := s.getSettingJSON(practiceLocalSettingsKey, &cfg)
 	return cfg, err
 }
 
+// SavePracticeLocalSettings 接收本机配置 cfg（PracticeLocalSettings），单项写入内核设置，返回编码或存储错误，不登记同步。
 func (s *Store) SavePracticeLocalSettings(cfg PracticeLocalSettings) error {
-	// Strictly machine-local (Go binary path); NEVER calls RecordSyncChange.
+	// 远端不能替设备指定可执行程序或授予自己的面试读取权限，本机设置不登记到出站队列。
 	cfg.GoBinaryPath = strings.TrimSpace(cfg.GoBinaryPath)
 	return s.saveSettingJSON(practiceLocalSettingsKey, cfg)
 }

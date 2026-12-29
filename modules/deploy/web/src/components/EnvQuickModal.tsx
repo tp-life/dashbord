@@ -1,3 +1,4 @@
+import { updateProjectConfig } from '../projectConfig'
 import { useEffect, useRef, useState } from 'react'
 import { KeyRound, Loader2, RefreshCw, Save, X } from 'lucide-react'
 import { api, wsUrl } from '../runtime'
@@ -36,10 +37,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
     try {
       const cleaned = envVars.filter((kv) => kv.key.trim() !== '')
       if (target.kind === 'project') {
-        await api(`/api/projects/${target.project.id}`, {
-          method: 'PUT',
-          body: JSON.stringify({ ...target.project, default_env_vars: cleaned }),
-        })
+        await updateProjectConfig({ ...target.project, default_env_vars: cleaned })
         onNotify(`已保存服务「${target.project.name}」默认环境变量（${cleaned.length} 项）`)
       } else {
         await api(`/api/deployments/${target.deployment.id}`, {

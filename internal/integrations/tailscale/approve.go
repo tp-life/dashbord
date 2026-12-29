@@ -45,7 +45,7 @@ func (t *Integration) handleApprove(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("请选择 Headscale 所在的机器"))
 		return
 	}
-	ex, err := connector.ResolveExecutor(in.Target, t.st, t.local)
+	ex, err := t.commands.ResolveExecutor(in.Target, t.HostBroker, t.local)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return

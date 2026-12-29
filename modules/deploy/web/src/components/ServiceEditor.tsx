@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { FolderOpen, Loader2, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { api } from '../runtime'
-import { markProjectDeployable } from '../runtime'
+import { createProjectConfig, updateProjectConfig } from '../projectConfig'
 import { EnvVarsEditor } from '../runtime'
 import { useFormGuard } from '../runtime'
 import type { ArtifactMapping, DockerConfig, Project } from '../runtime'
@@ -92,7 +92,7 @@ export function ServiceEditorModal({
   const [form, setForm] = useState<Partial<Project>>(() => {
     if (mode === 'edit' && project) return { ...project }
     const init = emptyProject()
-    if (mode === 'enable' && project) return { ...init, name: project.name || '', slug: project.slug || '', description: project.description || '', local_dir: project.local_dir || '' }
+    if (mode === 'enable' && project) return { ...init, id: project.id, updated_at: project.updated_at, name: project.name || '', slug: project.slug || '', description: project.description || '', local_dir: project.local_dir || '' }
     return init
   })
   const [saving, setSaving] = useState(false)
@@ -165,17 +165,9 @@ export function ServiceEditorModal({
         ignore_patterns: (form.ignore_patterns || []).map((s) => s.trim()).filter(Boolean),
         shared_paths: normalizeSharedPaths(form.shared_paths || []),
       }
-      let saved: Project
-      if (mode === 'create') {
-        saved = await api<Project>('/api/projects', { method: 'POST', body: JSON.stringify(payload) })
-        onNotify('已创建服务')
-      } else {
-        saved = await api<Project>(`/api/projects/${project!.id}`, { method: 'PUT', body: JSON.stringify(payload) })
-        if (mode === 'enable') {
-          await markProjectDeployable(project!.id!)
-          onNotify('已启用部署')
-        } else onNotify('部署配置已更新')
-      }
+      // 表单打开时冻结版本。后台刷新只更新外层页面，不能替旧表单续签新版本。
+      const saved = mode === 'create' ? await createProjectConfig(payload) : await updateProjectConfig(payload)
+      onNotify(mode === 'create' ? '已创建服务' : mode === 'enable' ? '已启用部署' : '部署配置已更新')
       onSaved(saved)
     } catch (err: any) {
       onNotify(err.message, true)

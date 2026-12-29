@@ -1,3 +1,4 @@
+// 周期回顾优先使用所有者注册的统计贡献，保留尚未迁移的历史统计入口。
 package weekly
 
 import (
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 )
@@ -75,9 +77,8 @@ func (w *Module) handleRollup(wtr http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// collectExtendedSections gathers the 7 additional F4 domains (projects, collect, books, assets,
-// market, github, deploy) across any [from, to) window so weekly, monthly and quarterly rollups
-// share the exact same full-workspace coverage.
+// collectExtendedSections 接受查询上下文、时间范围及已处理模块集合，返回其余统计项。
+// 项目和部署通过内核 WeeklyReporter 独立贡献，未装配或停用时不查询其数据；其他旧查询失败沿用零值。
 func (w *Module) collectExtendedSections(ctx context.Context, from, to time.Time, seen map[string]bool) []module.WeeklySection {
 	db := w.st.DB()
 	if db == nil {
@@ -87,23 +88,13 @@ func (w *Module) collectExtendedSections(ctx context.Context, from, to time.Time
 	toS := to.UTC().Format(time.RFC3339)
 	var out []module.WeeklySection
 
+	// countSQL 接收 q（固定 SQL 字符串）与 args（绑定参数），返回旧来源的计数。单条只读查询无需事务，失败沿用零值。
 	countSQL := func(q string, args ...any) int {
 		var n int
 		_ = db.QueryRowContext(ctx, q, args...).Scan(&n)
 		return n
 	}
 
-	if !seen["projects"] && w.blockEnabled("projects") {
-		done := countSQL(`SELECT COUNT(*) FROM projects_tasks WHERE status='done' AND done_at >= ? AND done_at < ?`, fromS, toS)
-		created := countSQL(`SELECT COUNT(*) FROM projects_tasks WHERE created_at >= ? AND created_at < ?`, fromS, toS)
-		out = append(out, module.WeeklySection{
-			Module: "projects", Title: "项目与任务",
-			Metrics: []module.WeeklyMetric{
-				{Label: "完成任务", Current: done, NoPrevious: true},
-				{Label: "新建任务", Current: created, NoPrevious: true},
-			},
-		})
-	}
 	if !seen["collect"] && w.blockEnabled("collect") {
 		added := countSQL(`SELECT COUNT(*) FROM collect_items WHERE created_at >= ? AND created_at < ?`, fromS, toS)
 		out = append(out, module.WeeklySection{
@@ -130,24 +121,22 @@ func (w *Module) collectExtendedSections(ctx context.Context, from, to time.Time
 		})
 	}
 	if !seen["market"] && w.blockEnabled("market") {
-		alerts := countSQL(`SELECT COUNT(*) FROM market_alerts WHERE triggered_at >= ? AND triggered_at < ?`, fromS, toS)
-		out = append(out, module.WeeklySection{
-			Module: "market", Title: "行情",
-			Metrics: []module.WeeklyMetric{{Label: "触发价格预警", Current: alerts, NoPrevious: true}},
-		})
+		// 仅查询当前设备区间内的流水数量。缺失时省略，不能把查询失败表述为零次。
+		if w.Broker != nil {
+			type activity struct {
+				Count int `json:"count"`
+			}
+			res, err := broker.Invoke[map[string]time.Time, activity](ctx, w.Broker, w.ID(), "market-v2.activity.v1", map[string]time.Time{"from": from, "to": to})
+			if err == nil {
+				out = append(out, module.WeeklySection{Module: "market", Title: "行情", Metrics: []module.WeeklyMetric{{Label: "本机预警记录", Current: res.Count, NoPrevious: true}}})
+			}
+		}
 	}
 	if !seen["github"] && w.blockEnabled("github") {
 		noted := countSQL(`SELECT COUNT(*) FROM github_star_meta WHERE updated_at >= ? AND updated_at < ?`, fromS, toS)
 		out = append(out, module.WeeklySection{
 			Module: "github", Title: "GitHub",
 			Metrics: []module.WeeklyMetric{{Label: "整理 Star 批注", Current: noted, NoPrevious: true}},
-		})
-	}
-	if !seen["deploy"] && w.blockEnabled("deploy") {
-		deploys := countSQL(`SELECT COUNT(*) FROM deployments WHERE last_deployed_at >= ? AND last_deployed_at < ?`, fromS, toS)
-		out = append(out, module.WeeklySection{
-			Module: "deploy", Title: "部署",
-			Metrics: []module.WeeklyMetric{{Label: "活跃部署更新", Current: deploys, NoPrevious: true}},
 		})
 	}
 	return out

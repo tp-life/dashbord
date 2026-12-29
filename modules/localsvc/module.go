@@ -1,3 +1,4 @@
+// 本机服务负责设备上的进程、采样与可选项目关联。
 package localsvc
 
 import (
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
@@ -21,15 +23,17 @@ const (
 	idleSampleRate = 30 * time.Second
 )
 
-// Module is the "本机服务" (local services) feature module.
+// Module 持有本机服务仓储和采样缓存，跨模块核对通过宿主总线完成。
 type Module struct {
-	st        *Store
-	r         Runner
-	col       *collector
-	sup       *supervisor
-	cfg       *configManager
-	providers map[string]Provider
-	order     []string
+	// 仅在模块注册阶段注入，服务运行期间只读。缺席时仍允许编辑未变更的引用。
+	projectBus *broker.Broker
+	st         *Store
+	r          Runner
+	col        *collector
+	sup        *supervisor
+	cfg        *configManager
+	providers  map[string]Provider
+	order      []string
 
 	mu       sync.RWMutex
 	snaps    map[string]*Snapshot
@@ -45,8 +49,6 @@ type Module struct {
 
 	// Events receives service state changes (activity feed); nil disables them.
 	Events *events.Bus
-	// Deployments links local process deployments to their supervised service (deploy module); may be nil.
-	Deployments DeploymentLinks
 
 	// building holds the ids of services being rebuilt (one build at a time per service).
 	building sync.Map

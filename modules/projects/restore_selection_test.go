@@ -1,0 +1,67 @@
+// 局部恢复只使用项目自有迁移和端口。外部记录仅模拟不透明信封，不依赖部署模块的私有数据结构。
+package projects
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"dashbord/modules/projects/domain/recovery"
+	"github.com/tp-life/workbench/syncer"
+)
+
+// TestSelectiveRestoreHistory 接收 t（*testing.T）创建项目与回收任务。无返回值。
+// 缺少部署所有者却允许整模块提交、局部选择扩大范围、覆盖回收批次或泄露正文时失败。
+func TestSelectiveRestoreHistory(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "应用"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "旧标题", Description: "隐藏正文"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewProjectsAdapter(st)
+	ctx := a.WithRestorePolicyV1(t.Context(), false)
+	source, err := a.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	external, err := encodeProjectRecord("deployment", "external", map[string]string{"opaque": "外部记录"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source = append(source, external)
+	// 模拟本机已经回收同一任务。使用所有者的正常版本校验路径，避免自行构造生命周期字段。
+	if err := st.changeRecycle(ctx, "task", task.ID, removalVersion{project: p.ID, updated: task.UpdatedAt}, ""); err != nil {
+		t.Fatal(err)
+	}
+	current, err := a.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := a.PreviewRestoreV1(ctx, source, current, false)
+	var full recovery.Report
+	if err != nil || json.Unmarshal(data, &full) != nil || len(full.Blockers) == 0 {
+		t.Fatal("部署所有者缺席时不能恢复整模块", err)
+	}
+	page, err := a.RestoreOptionsV1(ctx, source, "旧标题", 0, 1)
+	var options struct{ Items []restoreOption }
+	if err != nil || json.Unmarshal(page, &options) != nil || len(options.Items) != 1 || strings.Contains(string(page), "隐藏正文") || strings.Contains(string(page), "外部记录") {
+		t.Fatal("候选范围或脱敏有误", err)
+	}
+	selected, _, err := a.SelectRestoreV1(ctx, source, current, options.Items[0].Ref)
+	if err != nil || len(selected) != 1 || selected[0].EntityID != task.ID {
+		t.Fatal("局部选择未限定到任务", err)
+	}
+	var payload projectTaskPayload
+	if json.Unmarshal(selected[0].Payload, &payload) != nil || payload.Lifecycle == nil || payload.Lifecycle.RecycledAt == nil {
+		t.Fatal("局部恢复撤销了新的回收操作")
+	}
+	data, err = a.PreviewRestoreV1(ctx, selected, current, false)
+	var partial recovery.Report
+	if err != nil || json.Unmarshal(data, &partial) != nil || len(partial.Blockers) != 0 {
+		t.Fatal("缺席的外部所有者不应阻塞独立任务", err)
+	}
+}

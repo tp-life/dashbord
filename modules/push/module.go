@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -23,15 +24,14 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 
-	marketcontract "dashbord/modules/market/contract"
 	"dashbord/modules/push/webpush"
 )
 
 // EventTypeScheduleReminder is the schedule module's reminder event (modules/schedule).
 const EventTypeScheduleReminder = "schedule.reminder"
 
-// EventTypeMarketAlert is the market module's price alert event (modules/market).
-const EventTypeMarketAlert = marketcontract.EventAlert
+// EventTypeMarketAlert 是外部行情经宿主投递的价格预警事件。
+const EventTypeMarketAlert = "market.alert"
 
 // ReminderTTL: a reminder older than this is no longer useful, so the push service may drop it.
 const ReminderTTL = time.Hour
@@ -39,6 +39,8 @@ const ReminderTTL = time.Hour
 var errPrivateEndpoint = errors.New("推送地址指向内网地址，已拦截")
 
 type Module struct {
+	// ReportV1 仅在组合根创建时注入。参数为事件标识和各脱敏动作终态，不转发地址、密钥、错误详情或工具输入。
+	ReportV1   func(string, map[string]string)
 	subscribed bool
 	st         *Store
 	bus        *events.Bus
@@ -332,26 +334,22 @@ func (m *Module) OnReminder(ctx context.Context, ev events.Event) (string, error
 	return fmt.Sprintf("已推送到 %d 台设备", sent), nil
 }
 
-// OnMarketAlert pushes a triggered market price alert to subscribed browsers.
+// OnMarketAlert 接受投递上下文 ctx 与行情事实 ev，返回统一通道路由回执或错误。
+// 不提前检查浏览器订阅，避免仅启用桌面或 Webhook 的设备漏报。使用事件身份区分同一标的多次穿越。
 func (m *Module) OnMarketAlert(ctx context.Context, ev events.Event) (string, error) {
-	subs, err := m.st.ListPushSubscriptions()
-	if err != nil || len(subs) == 0 {
-		return "", err
-	}
-	msg := webpush.Message{Title: ev.Summary, Body: ev.Detail, URL: "/#market/alerts", Tag: "market"}
+	dest, tag := "/#market-v2/alerts", "market"
 	if ev.Link != nil && ev.Link.Ref != "" {
-		msg.Tag = "market:" + ev.Link.Ref
+		dest = "/#market-v2/detail-" + url.PathEscape(ev.Link.Ref)
+		tag += ":" + ev.Link.Ref
+	}
+	if data, ok := ev.Payload.(map[string]any); ok {
+		if id, ok := data["event_id"].(string); ok && len(id) == 32 {
+			tag = "market:" + id
+		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	sent, errs := m.deliver(cctx, msg, "", ReminderTTL)
-	if len(errs) > 0 {
-		log.Printf("[push] 行情提醒推送失败: %v", errs[0])
-		if sent == 0 {
-			return "", errs[0]
-		}
-	}
-	return fmt.Sprintf("已推送到 %d 台设备", sent), nil
+	return m.Notify(cctx, NotifyMessage{Source: EventTypeMarketAlert, Title: ev.Summary, Body: ev.Detail, URL: dest, Tag: tag, Link: ev.Link, Priority: "normal"})
 }
 
 // subscribe delivers actionable alerts published on bus (once).
@@ -363,6 +361,8 @@ func (m *Module) subscribe(bus *events.Bus) {
 	m.bus = bus
 	bus.Subscribe(EventTypeScheduleReminder, "webpush", m.OnReminder)
 	bus.Subscribe(EventTypeMarketAlert, "webpush", m.OnMarketAlert)
+	// 来源事件复用行情来源开关与免打扰，避免原有监控在网络抖动时绕过用户偏好。
+	bus.Subscribe("market.source.v1", "webpush", m.OnMarketAlert)
 	bus.Subscribe(EventTypeLocalServiceState, "push", m.onGenericAlert("critical", "/#local"))
 	bus.Subscribe(EventTypeGitHubAlert, "push", m.onGenericAlert("normal", "/#github"))
 	bus.Subscribe(EventTypeRSSRuleMatched, "push", m.onGenericAlert("normal", "/#rss"))

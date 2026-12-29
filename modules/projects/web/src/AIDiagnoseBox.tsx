@@ -1,3 +1,4 @@
+import { AIReviewButton } from './AIReview'
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Sparkles, X } from 'lucide-react'
 import { streamSSE } from './runtime'
@@ -15,6 +16,7 @@ export function useAIReady(): boolean {
   return ready
 }
 
+/** 用项目 ID、作业标识、启动回调和忙碌标记返回诊断入口。预览失败时不会传送客户端日志。 */
 export function AIDiagnoseTrigger({
   projectId,
   payload,
@@ -22,23 +24,25 @@ export function AIDiagnoseTrigger({
   busy,
 }: {
   projectId: string
-  payload: { source: 'ci' | 'script'; run_id?: string; job_id?: number; title?: string; command?: string; log_tail?: string }
+  payload: { source: 'ci' | 'script'; run_id?: string; job_id?: number }
   onStart: (url: string, body: unknown) => void
   busy: boolean
 }) {
   const ready = useAIReady()
   if (!ready) return null
   return (
-    <button
+    <AIReviewButton
       type="button"
       className="ui-btn h-7 px-2 text-[12px]"
       disabled={busy}
-      onClick={() => onStart(projectAiApi.diagnoseUrl(projectId), payload)}
+      url={projectAiApi.diagnoseUrl(projectId)}
+      input={payload}
+      onSend={(approval) => onStart(projectAiApi.diagnoseUrl(projectId), { ...payload, ...approval })}
       title="用 AI 分析失败日志并给出排查与修复建议"
     >
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
       AI 诊断
-    </button>
+    </AIReviewButton>
   )
 }
 

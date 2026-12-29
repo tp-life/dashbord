@@ -47,13 +47,15 @@ function codelabTabKey(tab: string): string {
 /** The main-shell address for a legacy one, or null when `hash` needs no rewrite. */
 function rewriteLegacyHash(hash: string): string | null {
   const raw = hash.replace(/^#\/?/, '')
+  // 旧行情书签只重写到动态页面，不登记内置模块。未安装时由壳层按未知页面处理。
+  if (raw === 'market' || raw.startsWith('market/')) return '#market-v2' + raw.slice('market'.length)
   if (raw !== 'm' && !raw.startsWith('m/')) return null
   const [, section = '', a = '', b = ''] = raw.split('/')
   if (section === 'notes') return a ? `#notes/${a}` : '#notes'
   if (section === 'agenda') return '#schedule'
   if (section === 'read') {
     if (a === 'a' && b) return `#rss/all/${b}`
-    if (a === 'market') return '#market'
+    if (a === 'market') return '#market-v2'
     return '#rss'
   }
   // "#m" was the phone shell's quick-capture page.

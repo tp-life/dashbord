@@ -13,21 +13,25 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 
+	"dashbord/modules/deploy/caddy"
 	"dashbord/modules/deploy/deployer"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/deploy/records"
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/deploy/tasks"
-	"dashbord/modules/hostkit/caddy"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 )
 
 type Server struct {
+	// 仅用于调用当前宿主注册的可选组件，不保留其他模块仓储。
+	bus         *broker.Broker
 	Store       records.Records
 	Deployer    *deployer.Engine
 	InitTasks   *tasks.InitManager
@@ -84,11 +88,12 @@ func (s *Server) effectiveLocalGuard() func() error {
 	return nil
 }
 
+// processCtrl 无参数，返回当前引擎的进程端口。没有引擎或未注册时返回 nil，无错误。
 func (s *Server) processCtrl() monitor.LocalProcessController {
 	if s.Deployer != nil && s.Deployer.ProcessCtrl != nil {
 		return s.Deployer.ProcessCtrl
 	}
-	return monitor.GetLocalProcessController()
+	return nil
 }
 
 // HTTPErrorBody is implemented by host errors that carry their own HTTP response (the flagship's
@@ -212,7 +217,7 @@ func (s *Server) reloadAutoInspect(minutes int) {
 				return
 			case <-ticker.C:
 				runCtx, runCancel := context.WithTimeout(ctx, 45*time.Second)
-				_, _ = monitor.InspectAll(runCtx, s.Store)
+				_, _ = monitor.InspectAllWithProbes(runCtx, s.Store, s.processCtrl(), s.probeFRP)
 				runCancel()
 			}
 		}
@@ -249,9 +254,6 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/hosts/{id}/proxy-node", s.handleInstallProxyNode)
 		r.Post("/hosts/{id}/tailnet-join", s.handleTailnetJoin)
 		r.Post("/proxy-node/preview", s.handlePreviewProxyNode)
-		r.Post("/hosts/{id}/frps", s.handleInstallFrps)
-		r.Post("/hosts/{id}/frpc", s.handleInstallFrpc)
-		r.Post("/frps/preview", s.handlePreviewFrps)
 
 		// Host Workbench: Components, Quick Actions Settings, Ops Snapshot & Actions, SFTP
 		r.Get("/hosts/{id}/components", s.handleGetHostComponents)
@@ -273,10 +275,6 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/hosts/{id}/sftp/delete", s.audited("删除远端文件", s.handleSFTPDelete))
 
 		// Projects & Local Artifact Hub
-		r.Get("/projects", s.handleListProjects)
-		r.Post("/projects", s.handleCreateProject)
-		r.Put("/projects/{id}", s.handleUpdateProject)
-		r.Delete("/projects/{id}", s.handleDeleteProject)
 		r.Get("/projects/{id}/artifacts", s.handleListArtifacts)
 		r.Post("/projects/{id}/artifacts/upload", s.handleUploadArtifact)
 		r.Post("/projects/{id}/artifacts/import-local", s.handleImportLocalArtifact)
@@ -363,7 +361,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	projects, err := s.Store.ListDeployProjects()
+	projectCount, err := s.Store.CountDeployProjects()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -392,7 +390,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hosts":          hosts,
 		"deployments":    deps,
-		"projects_count": len(projects),
+		"projects_count": projectCount,
 		"hosts_count":    len(hosts),
 		"online_hosts":   onlineHosts,
 		"rebooted_hosts": rebootedHosts,
@@ -402,7 +400,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInspectAll(w http.ResponseWriter, r *http.Request) {
-	summary, err := monitor.InspectAll(r.Context(), s.Store)
+	summary, err := monitor.InspectAllWithProbes(r.Context(), s.Store, s.processCtrl(), s.probeFRP)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -410,20 +408,10 @@ func (s *Server) handleInspectAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, summary)
 }
 
-func (s *Server) handleRecoverStopped(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		HostID string `json:"host_id"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if !s.checkLocalHostAllowed(w, body.HostID) {
-		return
-	}
-	items, err := monitor.RecoverStoppedServices(r.Context(), s.Store, body.HostID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": items})
+// handleRecoverStopped 对旧客户端批量恢复请求（*http.Request）通过 w（http.ResponseWriter）返回 409。
+// 无返回值。旧协议只有主机筛选，无法证明实例期望运行、维护和故障状态，禁止据此发起控制。
+func (s *Server) handleRecoverStopped(w http.ResponseWriter, _ *http.Request) {
+	writeErr(w, http.StatusConflict, errors.New("批量恢复缺少运行意图和维护状态，已暂停。请先巡检，再逐个确认需要启动的实例"))
 }
 
 // ---------- Hosts ----------
@@ -438,7 +426,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
-	var in model.HostInput
+	var in deploymodel.HostInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -457,7 +445,7 @@ func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var in model.HostInput
+	var in deploymodel.HostInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -483,7 +471,7 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProbeHost(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	res, err := monitor.ProbeHost(r.Context(), s.Store, id)
+	res, err := monitor.ProbeHost(r.Context(), s.Store, id, s.probeFRP)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -511,57 +499,6 @@ func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- Projects & Artifacts ----------
-
-func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.Store.ListDeployProjects()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, projects)
-}
-
-func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
-	var in model.Project
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if in.Name == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("服务名称不能为空"))
-		return
-	}
-	p, err := s.Store.CreateProject(in)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, p)
-}
-
-func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	var in model.Project
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	p, err := s.Store.UpdateProject(id, in)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, p)
-}
-
-func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if err := s.Store.DeleteProject(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
-}
 
 func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
@@ -737,7 +674,7 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) {
-	var in model.Deployment
+	var in deploymodel.Deployment
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -757,7 +694,7 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		}
 		if existingList, lErr := s.Store.ListDeployments(in.ProjectID, in.HostID); lErr == nil && len(existingList) > 0 {
 			instName := strings.TrimSpace(in.InstanceName)
-			instSlug := model.SanitizeIdentifier(instName)
+			instSlug := deploymodel.SanitizeIdentifier(instName)
 			effDir := strings.TrimSpace(in.RemoteDir)
 			if effDir == "" {
 				if instSlug != "" {
@@ -800,12 +737,12 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ProjectID       string             `json:"project_id"`
-		HostIDs         []string           `json:"host_ids"`
-		ReplicasPerHost int                `json:"replicas_per_host"`
-		InstancePrefix  string             `json:"instance_prefix"`
-		Template        model.Deployment   `json:"template"`
-		Instances       []model.Deployment `json:"instances"`
+		ProjectID       string                   `json:"project_id"`
+		HostIDs         []string                 `json:"host_ids"`
+		ReplicasPerHost int                      `json:"replicas_per_host"`
+		InstancePrefix  string                   `json:"instance_prefix"`
+		Template        deploymodel.Deployment   `json:"template"`
+		Instances       []deploymodel.Deployment `json:"instances"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -823,7 +760,7 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	created := make([]model.Deployment, 0)
+	created := make([]deploymodel.Deployment, 0)
 	// All-or-nothing: if any instance fails validation or creation, remove the ones already created.
 	rollbackCreated := func() {
 		for _, d := range created {
@@ -931,7 +868,7 @@ func (s *Server) handleUpdateDeployment(w http.ResponseWriter, r *http.Request) 
 	if !s.checkLocalHostAllowed(w, existing.HostID) {
 		return
 	}
-	var in model.Deployment
+	var in deploymodel.Deployment
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -1070,7 +1007,7 @@ func (s *Server) handleCaddyPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		CaddyConfig model.CaddyConfig `json:"caddy_config"`
+		CaddyConfig deploymodel.CaddyConfig `json:"caddy_config"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
 		dep.CaddyConfig = body.CaddyConfig
@@ -1091,8 +1028,8 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		CaddyEnabled *bool             `json:"caddy_enabled"`
-		CaddyConfig  model.CaddyConfig `json:"caddy_config"`
+		CaddyEnabled *bool                   `json:"caddy_enabled"`
+		CaddyConfig  deploymodel.CaddyConfig `json:"caddy_config"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1114,7 +1051,7 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	client, err := sshkit.ConnectTarget(r.Context(), host, 12*time.Second)
+	client, err := sshkit.ConnectTarget(r.Context(), host.Connection(), 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -1160,7 +1097,7 @@ func (s *Server) handleListInitScripts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateInitScript(w http.ResponseWriter, r *http.Request) {
-	var in model.InitScript
+	var in deploymodel.InitScript
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -1176,7 +1113,7 @@ func (s *Server) handleCreateInitScript(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleUpdateInitScript(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var in model.InitScript
+	var in deploymodel.InitScript
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

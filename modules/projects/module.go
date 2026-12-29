@@ -1,6 +1,4 @@
-// Package projects is the "项目" module: local repositories managed as projects (git status, log,
-// diffs, fetch / pull / push). A project is the same entity the remote-deploy module deploys; code-only
-// projects (kind=code) have no deploy configuration yet.
+// Package projects 管理项目、仓库与研发计划。项目独占自身资料与关联标识，外部能力由宿主按协议装配。
 package projects
 
 import (
@@ -25,6 +23,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"dashbord/modules/hostkit/syncledger"
 )
 
 const (
@@ -39,16 +39,16 @@ type Detector func(dir string) (serviceType, buildCommand string)
 
 // LocalDetectInfo holds full deployment metadata inferred from a local directory or single file.
 type LocalDetectInfo struct {
-	Name                string
-	Slug                string
-	ServiceType         string
-	Framework           string
-	BuildCommand        string
-	ArtifactMappings    []ArtifactMapping
-	DefaultExecStart    string
-	PostExtractCmd      string
-	DefaultRemoteDir    string
-	DefaultDockerConfig DockerConfig
+	Name                string            `json:"name"`
+	Slug                string            `json:"slug"`
+	ServiceType         string            `json:"service_type"`
+	Framework           string            `json:"framework"`
+	BuildCommand        string            `json:"build_command"`
+	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
+	DefaultExecStart    string            `json:"default_exec_start"`
+	PostExtractCmd      string            `json:"post_extract_cmd"`
+	DefaultRemoteDir    string            `json:"default_remote_dir"`
+	DefaultDockerConfig DockerConfig      `json:"default_docker_config"`
 }
 
 // PathDetector inspects any local directory or file (Git or non-Git) and returns deployment defaults.
@@ -57,9 +57,14 @@ type PathDetector func(path string) (LocalDetectInfo, error)
 // Module implements module.Module, module.Migrator, module.Summarizer, module.HomeContributor,
 // module.UngatedMounter, and syncer.Provider.
 type Module struct {
-	st     *Store
-	Events *events.Bus
-	AI     LLMStreamer
+	// 仅在注册阶段写入，之后只读。项目待办异常不应阻塞整个工作台启动。
+	// DraftOwner 由宿主从已鉴权请求中解析稳定的库内用户标识。未提供时只允许普通在线表单。
+	DraftOwner func(*http.Request) string
+	syncPaused bool
+	st         *Store
+	Events     *events.Bus
+	AI         LLMStreamer
+	aiReviews  aiReviews
 	// Broker reaches sibling modules (notes for the linked note tree); nil leaves them out.
 	Broker     *broker.Broker
 	Detect     Detector
@@ -105,10 +110,16 @@ func NewWithStore(st *Store) *Module {
 	}
 }
 
-func (m *Module) Store() *Store                  { return m.st }
-func (m *Module) SetHooks(h StoreHooks)          { m.st.SetHooks(h) }
-func (m *Module) Migrations() []module.Migration { return Migrations() }
-func (m *Module) SyncAdapter() syncer.Adapter    { return NewProjectsAdapter(m.st) }
+func (m *Module) Store() *Store         { return m.st }
+func (m *Module) SetHooks(h StoreHooks) { m.st.SetHooks(h) }
+
+// SyncAdapter 无参数，返回项目同步适配器。注册恢复未完成时保留模块可见性，各同步操作显式返回暂停错误。
+func (m *Module) SyncAdapter() syncer.Adapter {
+	if m.syncPaused {
+		return syncledger.Paused(SyncModProjects)
+	}
+	return &registeredProjectsAdapter{owner: m, ProjectsAdapter: NewProjectsAdapter(m.st)}
+}
 
 func (m *Module) ID() string { return "projects" }
 
@@ -121,13 +132,37 @@ func (m *Module) MountUngated(r chi.Router) {
 	m.mountGitAccounts(r)
 }
 
+// Mount 将项目接口注册到受功能开关保护的 r（chi.Router），无返回值。重复路由由宿主检查。
+// 旧版移除路径归项目所有，部署模块缺席时也应给旧客户端明确的归档提示。
 func (m *Module) Mount(r chi.Router) {
+	// 旧地址保持可用，操作由项目所有者执行。公开的发布配置协议只传配置子集，写入必须匹配版本。
+	r.Get("/projects", m.handleListProjects)
+	r.Post("/projects", m.handleCreateProject)
+	r.Put("/projects/{id}", m.handleUpdateProject)
+	r.Delete("/projects/{id}", rejectLegacyRemoval)
+	r.Get("/projects-hub/deployment/v1", m.handleDeploymentList)
+	r.Post("/projects-hub/deployment/v1", m.handleDeploymentCreate)
+	r.Put("/projects-hub/deployment/v1/{id}", m.handleDeploymentUpdate)
 	r.Get("/projects-hub", m.handleList)
+	r.Get("/projects-hub/groups", m.handleGroups)
+	r.Post("/projects-hub/groups", m.handleGroupChange)
+	r.Get("/projects-hub/groups/{groupID}/cleanup", m.handleCleanupPreview)
+	r.Post("/projects-hub/groups/{groupID}/cleanup", m.handleCleanupPlan)
+	r.Get("/projects-hub/recycled-projects", m.handleRecycledProjects)
+	r.Get("/projects-hub/field-conflicts", m.handleFieldReviews)
+	r.Get("/projects-hub/field-conflicts/{conflict}", m.handleFieldReview)
+	r.Post("/projects-hub/field-conflicts/{conflict}", m.handleFieldReview)
+	r.Get("/projects-hub/{id}/recycle/preview", m.handleProjectImpact)
+	r.Get("/projects-hub/{id}/recycle/cleanup", m.handleCleanupPreview)
+	r.Post("/projects-hub/{id}/recycle/cleanup", m.handleCleanupPlan)
+	r.Post("/projects-hub/{id}/recycle/project", m.handleProjectBatch)
 	r.Post("/projects-hub/scan", m.handleScan)
 	r.Post("/projects-hub/import", m.handleImport)
 	r.Post("/projects-hub/import-local", m.handleImportLocal)
 	r.Post("/projects-hub/refresh", m.handleRefreshAll)
-	r.Post("/projects-hub/batch", m.handleBatch)
+	// 旧服务端不认识预览字段，会把没有 ids 的拉取视为全量执行。新旧协议必须分路由。
+	r.Post("/projects-hub/batch", rejectLegacyBatch)
+	r.Post("/projects-hub/batch/v2", m.handleBatch)
 	r.Put("/projects-hub/{id}/meta", m.handleMeta)
 	r.Get("/projects-hub/{id}/note-tree", m.handleNoteTree)
 	r.Post("/projects-hub/{id}/refresh", m.handleRefresh)
@@ -865,13 +900,40 @@ func baseName(dir string) string {
 	return dir
 }
 
+// handleMeta 接收 w（响应）和 r（兼容在线资料请求），无返回值。缺少草稿支持的浏览器也必须核对新引用。
+// 旧表单可能回传未改动的悬空标识，去掉这些字段以免错误重置绑定时间，目标解析失败时不写入其余字段。
 func (m *Module) handleMeta(w http.ResponseWriter, r *http.Request) {
 	var in ProjectMeta
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	p, err := m.st.UpdateProjectMeta(chi.URLParam(r, "id"), in)
+	id := chi.URLParam(r, "id")
+	if in.NoteID != nil || in.GitAccountID != nil {
+		// 原关联由项目单行查询提供。查询结束后再访问能力，避免持有数据库锁或连接等待其他所有者。
+		current, err := m.st.profileSnapshot(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				storeErr(w, ErrNotFound)
+			} else {
+				writeErr(w, http.StatusInternalServerError, errors.New("无法读取项目关联"))
+			}
+			return
+		}
+		in.NoteID = changedReference(in.NoteID, current.NoteID)
+		in.GitAccountID = changedReference(in.GitAccountID, current.GitAccountID)
+		if err = m.checkProfileReferences(r.Context(), in.NoteID, in.GitAccountID); err != nil {
+			if errors.Is(err, errDraftNoteDenied) {
+				writeErr(w, http.StatusForbidden, err)
+			} else if errors.Is(err, errDraftNoteUnavailable) || errors.Is(err, errDraftAccountUnavailable) {
+				writeErr(w, http.StatusServiceUnavailable, err)
+			} else {
+				writeErr(w, http.StatusConflict, err)
+			}
+			return
+		}
+	}
+	p, err := m.st.UpdateProjectMeta(id, in)
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, ErrNotFound) {
@@ -1009,6 +1071,8 @@ func (m *Module) handleRefs(w http.ResponseWriter, r *http.Request) {
 
 var opLabel = map[string]string{"fetch": "拉取远端（fetch）", "pull": "更新（pull --ff-only）", "push": "推送（push）"}
 
+// handleRemoteOp 接收 w（响应）和 r（指定项目与 Git 动作的请求），无返回值。非法动作、忙碌或已回收时拒绝启动。
+// 操作登记后可独立于浏览器继续运行，退出时释放占用，避免回收预检误判任务已结束。
 func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 	op := chi.URLParam(r, "op")
 	label, known := opLabel[op]
@@ -1020,26 +1084,18 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	m.opMu.Lock()
-	if cur := m.busy[p.ID]; cur != "" {
-		m.opMu.Unlock()
-		writeErr(w, http.StatusConflict, fmt.Errorf("%s 正在执行 %s", p.Name, cur))
+	release, ok := m.acquireProjectOp(w, p, op)
+	if !ok {
 		return
 	}
-	m.busy[p.ID] = op
-	m.opMu.Unlock()
-	defer func() {
-		m.opMu.Lock()
-		delete(m.busy, p.ID)
-		m.opMu.Unlock()
-	}()
+	defer release()
 
 	task := events.Task{
 		ID: uuid.NewString(), Kind: "git", Module: "projects", Title: p.Name + " · " + label,
 		Status: "running", Link: &events.Link{Module: "projects", Tab: p.ID}, StartedAt: time.Now().UTC(),
 	}
 	m.publish(events.TaskEvent(task, true))
-	// Remote operations outlive a closed browser tab; reuse linked Git account credentials if present.
+	// 浏览器关闭后远端任务仍可继续，凭据只从本机已关联的账号解析。
 	opCtx := context.WithoutCancel(r.Context())
 	var execCfg *gitExecConfig
 	var out string

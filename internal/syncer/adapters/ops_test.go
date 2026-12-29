@@ -20,9 +20,9 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer/adapters"
+	deploymodel "dashbord/modules/deploy/model"
 	deploystore "dashbord/modules/deploy/store"
-	hostmodel "dashbord/modules/hostkit/model"
-	modmarket "dashbord/modules/market"
+
 	modnotes "dashbord/modules/notes"
 	modschedule "dashbord/modules/schedule"
 )
@@ -106,7 +106,7 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	}
 
 	// Host 1 & 2 share the managed SSH key; Host 3 uses local key_file under $HOME.
-	h1, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
+	h1, err := devA.st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "Prod-1", Host: "10.0.0.1", Port: 22, Username: "ubuntu",
 		AuthType: "managed_key", SSHKeyID: sk.ID,
 	})
@@ -114,10 +114,10 @@ func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Populate runtime probe metrics on A -> MUST NOT sync to B!
-	_, _ = devA.st.DeployStore().UpdateHostProbe(h1.ID, "Ubuntu 24.04", "amd64", "2026-12-01", "up 5d", 77.5, 66.2, 40.0, hostmodel.InstalledTools{Docker: true}, "online", "")
+	_, _ = devA.st.DeployStore().UpdateHostProbe(h1.ID, "Ubuntu 24.04", "amd64", "2026-12-01", "up 5d", 77.5, 66.2, 40.0, deploymodel.InstalledTools{Docker: true}, "online", "")
 
 	home, _ := os.UserHomeDir()
-	h3, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
+	h3, err := devA.st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "LocalKeyHost", Host: "10.0.0.3", Port: 22, Username: "root",
 		AuthType: "key_file", KeyPath: filepath.Join(home, ".ssh", "nonexistent_test_id"),
 	})
@@ -429,7 +429,7 @@ func TestTailscalePortableSyncPreservesLocalCLI(t *testing.T) {
 
 func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	allMods := map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true, store.SyncModMarket: true, store.SyncModHosts: true}
+	allMods := map[string]bool{store.SyncModNotes: true, store.SyncModSchedule: true, store.SyncModHosts: true}
 	devA := newTestDevice(t, be, "Mac-A", allMods)
 	devA.eng.Register(deploystore.NewHostsAdapter(devA.st.DeployStore()))
 	cfgA, _ := devA.st.GetSyncSettings()
@@ -440,8 +440,7 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	n1, _ := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "重要笔记", Content: "不可丢失的正文"})
 	start := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	_, _ = devA.st.ScheduleStore().CreateScheduleEvent(modschedule.ScheduleEvent{Title: "重要日程", StartAt: start, EndAt: start.Add(time.Hour)})
-	_, _ = devA.st.MarketStore().AddMarketWatch(modmarket.MarketWatch{Ref: "us:NVDA", Board: modmarket.MarketBoardUS, Name: "NVIDIA"})
-	_, _ = devA.st.DeployStore().CreateHost(hostmodel.HostInput{Name: "DB-1", Host: "10.1.1.1", Port: 22, Username: "root", AuthType: "password", Password: "db-secret"})
+	_, _ = devA.st.DeployStore().CreateHost(deploymodel.HostInput{Name: "DB-1", Host: "10.1.1.1", Port: 22, Username: "root", AuthType: "password", Password: "db-secret"})
 
 	// Sync to produce initial module snapshots.
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -458,7 +457,7 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 		t.Fatalf("expected unchanged backup to be skipped, got err=%v res=%+v", err, bk2)
 	}
 
-	// Brand new empty Device C selectively restores ONLY ["notes", "market", "hosts"] (NOT schedule).
+	// 空设备只选择笔记和主机，不恢复日程。
 	devC := newTestDevice(t, be, "New-Mac-C", allMods)
 	devC.eng.Register(deploystore.NewHostsAdapter(devC.st.DeployStore()))
 	cfgC, _ := devC.st.GetSyncSettings()
@@ -469,15 +468,12 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("ListDeviceBackups: err=%v list=%+v", err, backups)
 	}
-	if _, err := devC.eng.RestoreDeviceBackup(ctx, backups[0].Key, []string{store.SyncModNotes, store.SyncModMarket, store.SyncModHosts}); err != nil {
+	if _, err := devC.eng.RestoreDeviceBackup(ctx, backups[0].Key, []string{store.SyncModNotes, store.SyncModHosts}); err != nil {
 		t.Fatal(err)
 	}
 
 	if gotNote, err := devC.st.NotesStore().GetNote(n1.ID); err != nil || gotNote.Content != "不可丢失的正文" {
 		t.Fatalf("notes not restored: err=%v note=%+v", err, gotNote)
-	}
-	if watches, _ := devC.st.MarketStore().ListMarketWatch(""); len(watches) != 1 || watches[0].Ref != "us:NVDA" {
-		t.Fatalf("market not restored: %+v", watches)
 	}
 	if hosts, _ := devC.st.DeployStore().ListHosts(); len(hosts) != 1 || hosts[0].Password != "db-secret" {
 		t.Fatalf("hosts+credentials not restored: %+v", hosts)
@@ -525,7 +521,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	devB.eng.Events = busB
 
 	// A creates a custom quick-command script, pins a builtin script, and customizes host_actions_prefs.
-	custom, err := devA.st.DeployStore().SaveInitScript(hostmodel.InitScript{
+	custom, err := devA.st.DeployStore().SaveInitScript(deploymodel.InitScript{
 		Name:             "查看磁盘与内存",
 		Description:      "快捷运维检查",
 		Script:           "df -h && free -m",
@@ -541,7 +537,7 @@ func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
 	if _, err := devA.st.DeployStore().UpdateInitScriptQuickMeta("builtin-docker", true, "terminal", &order1); err != nil {
 		t.Fatal(err)
 	}
-	prefs := hostmodel.DefaultHostActionsPrefs()
+	prefs := deploymodel.DefaultHostActionsPrefs()
 	prefs.Extensions["frps"] = "show"
 	prefs.Extensions["proxynode"] = "hide"
 	prefs.ExtensionOrder = []string{"frps", "frpc", "tailscale", "headscale", "proxynode"}
@@ -636,7 +632,7 @@ func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	devB.eng.Register(deploystore.NewHostsAdapter(devB.st.DeployStore()))
 	ctx := context.Background()
 
-	h, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
+	h, err := devA.st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "Edge-1", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password", Password: "p1",
 	})
 	if err != nil {
@@ -650,7 +646,7 @@ func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	}
 
 	// A edits earlier and pushes.
-	if _, err := devA.st.DeployStore().UpdateHost(h.ID, hostmodel.HostInput{
+	if _, err := devA.st.DeployStore().UpdateHost(h.ID, deploymodel.HostInput{
 		Name: "Edge-1-Older-A", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password",
 	}); err != nil {
 		t.Fatal(err)
@@ -661,7 +657,7 @@ func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 
 	// Wait so B's offline edit is strictly newer in wall clock than A's pushed HLC.
 	time.Sleep(25 * time.Millisecond)
-	if _, err := devB.st.DeployStore().UpdateHost(h.ID, hostmodel.HostInput{
+	if _, err := devB.st.DeployStore().UpdateHost(h.ID, deploymodel.HostInput{
 		Name: "Edge-1-Newer-B", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password",
 	}); err != nil {
 		t.Fatal(err)

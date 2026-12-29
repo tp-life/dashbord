@@ -9,14 +9,14 @@ import (
 
 	"github.com/tp-life/workbench/crypto"
 
-	hostmodel "dashbord/modules/hostkit/model"
+	deploymodel "dashbord/modules/deploy/model"
 )
 
 func TestResolveHostExtensionVisibility(t *testing.T) {
-	prefs := hostmodel.DefaultHostActionsPrefs()
+	prefs := deploymodel.DefaultHostActionsPrefs()
 
 	// Both connectors disabled -> connector-gated extensions hidden; builtin FRP extensions stay visible.
-	vis := hostmodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": false, "proxyd": false})
+	vis := deploymodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": false, "proxyd": false})
 	for _, k := range []string{"tailscale", "headscale", "proxynode"} {
 		if vis[k] {
 			t.Fatalf("expected %s hidden when connectors disabled, got true", k)
@@ -29,7 +29,7 @@ func TestResolveHostExtensionVisibility(t *testing.T) {
 	}
 
 	// Enable tailscale only -> tailscale/headscale/frps/frpc visible, proxynode hidden
-	vis = hostmodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
+	vis = deploymodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
 	for _, k := range []string{"tailscale", "headscale", "frps", "frpc"} {
 		if !vis[k] {
 			t.Fatalf("expected %s visible when tailscale connector enabled", k)
@@ -42,7 +42,7 @@ func TestResolveHostExtensionVisibility(t *testing.T) {
 	// Manual overrides take precedence over connector state
 	prefs.Extensions["proxynode"] = "show"
 	prefs.Extensions["headscale"] = "hide"
-	vis = hostmodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
+	vis = deploymodel.ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": true, "proxyd": false})
 	if !vis["proxynode"] {
 		t.Fatalf("expected proxynode=show override to force visible")
 	}
@@ -85,7 +85,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	}
 
 	// Save manual override + custom order + explicit empty PinnedBuiltin
-	saved, err := st.DeployStore().SaveHostActionsPrefs(hostmodel.HostActionsPrefs{
+	saved, err := st.DeployStore().SaveHostActionsPrefs(deploymodel.HostActionsPrefs{
 		Extensions: map[string]string{
 			"tailscale": "show",
 			"proxynode": "hide",
@@ -96,7 +96,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.ExtensionOrder[0] != "proxynode" || saved.ExtensionOrder[1] != "frps" || len(saved.ExtensionOrder) != len(hostmodel.HostExtensionKeys) {
+	if saved.ExtensionOrder[0] != "proxynode" || saved.ExtensionOrder[1] != "frps" || len(saved.ExtensionOrder) != len(deploymodel.HostExtensionKeys) {
 		t.Fatalf("unexpected normalized order: %v", saved.ExtensionOrder)
 	}
 	if len(saved.PinnedBuiltin) != 0 {
@@ -113,15 +113,15 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 
 	// Host components persistence
 	ds := st.DeployStore()
-	h, err := ds.CreateHost(hostmodel.HostInput{Name: "srv", Host: "10.0.0.2", Port: 22, Username: "root", AuthType: "password", Password: "p"})
+	h, err := ds.CreateHost(deploymodel.HostInput{Name: "srv", Host: "10.0.0.2", Port: 22, Username: "root", AuthType: "password", Password: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantComps := hostmodel.HostComponents{
-		Headscale: hostmodel.ComponentStatus{Installed: true, Running: true, Managed: true, Version: "0.23.0", Summary: "https://hs.local"},
-		Frps:      hostmodel.ComponentStatus{Installed: true, Running: false, Managed: true, Summary: ":7000"},
+	wantComps := deploymodel.HostComponents{
+		Headscale: deploymodel.ComponentStatus{Installed: true, Running: true, Managed: true, Version: "0.23.0", Summary: "https://hs.local"},
+		Frps:      deploymodel.ComponentStatus{Installed: true, Running: false, Managed: true, Summary: ":7000"},
 	}
-	if err := ds.SetHostComponents(h.ID, wantComps); err != nil {
+	if _, err := ds.SaveHostProbeComponents(h.ID, wantComps, true); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := ds.GetHost(h.ID)
@@ -132,8 +132,19 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 		t.Fatalf("components mismatch: got %+v want %+v", reloaded.Components, wantComps)
 	}
 
-	// InitScript pinning + exec_mode + sort_order
-	sc, err := ds.SaveInitScript(hostmodel.InitScript{
+	// 模拟失败巡检晚于成功巡检写入。仓储应使用数据库中的穿透状态，同时允许其他组件更新。
+	partial := deploymodel.HostComponents{ProxyNode: deploymodel.ComponentStatus{Installed: true}}
+	storedComponents, err := ds.SaveHostProbeComponents(h.ID, partial, false)
+	if err != nil || storedComponents.Frps != wantComps.Frps || storedComponents.ProxyNode != partial.ProxyNode || storedComponents.Headscale.Installed {
+		t.Fatalf("降级写入覆盖了穿透状态或漏掉通用状态: %+v %v", storedComponents, err)
+	}
+	storedComponents, err = ds.SaveHostProbeComponents(h.ID, partial, true)
+	if err != nil || storedComponents.Frps.Installed {
+		t.Fatalf("有效的卸载结果未清空历史状态: %+v %v", storedComponents, err)
+	}
+
+	// 初始化脚本的固定、执行模式和顺序。
+	sc, err := ds.SaveInitScript(deploymodel.InitScript{
 		Name:             "查看磁盘",
 		Description:      "df -h",
 		Script:           "df -h",
@@ -163,10 +174,10 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 // decrypting the bare ciphertext).
 func TestHostActionsPrefsStorageCompat(t *testing.T) {
 	st := openStoreForConnectorTest(t)
-	want := hostmodel.HostActionsPrefs{Extensions: map[string]string{"proxynode": "show"}, PinnedBuiltin: []string{}}
+	want := deploymodel.HostActionsPrefs{Extensions: map[string]string{"proxynode": "show"}, PinnedBuiltin: []string{}}
 
 	// Old flagship write -> new read.
-	enc, err := st.marshalEncryptedJSON(hostmodel.NormalizeHostActionsPrefs(want))
+	enc, err := st.marshalEncryptedJSON(deploymodel.NormalizeHostActionsPrefs(want))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +212,7 @@ func TestHostActionsPrefsStorageCompat(t *testing.T) {
 	if err := st.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key='host_actions_prefs'`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	var old hostmodel.HostActionsPrefs
+	var old deploymodel.HostActionsPrefs
 	if !st.unmarshalProtectedJSONChecked(stored, &old) {
 		plain, err := st.cipher.Decrypt(stored)
 		if err != nil {

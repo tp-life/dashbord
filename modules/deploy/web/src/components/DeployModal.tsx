@@ -1,3 +1,4 @@
+import { updateProjectConfig } from '../projectConfig'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -257,10 +258,7 @@ export function DeployModal({
     setSavingIgnores(true)
     setIgnoreHint('')
     try {
-      await api<Project>(`/api/projects/${project.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ ...project, ignore_patterns: next }),
-      })
+      await updateProjectConfig({ ...project, ignore_patterns: next })
       setIgnoreHint('已保存，下次发版生效')
       onProjectUpdated?.()
     } catch (e: any) {

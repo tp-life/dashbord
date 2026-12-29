@@ -393,13 +393,14 @@ export interface Deployment {
   updated_at: string
 }
 
+/** 本机发布流水。待核实表示目标可能已变更，需要结合实际指向和日志判断，不能直接重发。 */
 export interface Release {
   id: string
   deployment_id: string
   artifact_id: string
   version: string
   action: 'deploy' | 'rollback' | 'config_sync'
-  status: 'running' | 'success' | 'failed'
+  status: 'running' | 'success' | 'failed' | 'unverified'
   log_output: string
   started_at: string
   finished_at?: string

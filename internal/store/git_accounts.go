@@ -49,6 +49,8 @@ type GitAccountInput struct {
 	ViaProxy        bool   `json:"via_proxy"`
 }
 
+// migrateGitAccounts 无参数，仅初始化宿主账号表，返回单条幂等建表语句的执行错误。
+// 启动时没有并发写入，无需额外事务。项目引用列已由旧库引导调用的项目 v1 迁移负责补齐。
 func (s *Store) migrateGitAccounts() error {
 	_, err := s.db.Exec(`
 CREATE TABLE IF NOT EXISTS git_accounts (
@@ -65,10 +67,7 @@ CREATE TABLE IF NOT EXISTS git_accounts (
 	updated_at       DATETIME NOT NULL
 );
 `)
-	if err != nil {
-		return err
-	}
-	return s.ensureColumn("projects_items", "git_account_id", "TEXT NOT NULL DEFAULT ''")
+	return err
 }
 
 // NormalizeGitAccountInput validates and normalizes provider, base_url and default_protocol.
@@ -106,6 +105,8 @@ func NormalizeGitAccountInput(in GitAccountInput) (GitAccountInput, error) {
 	return in, nil
 }
 
+// scanGitAccount 接收 r（账号查询行），返回解密后的账号、未找到或读取错误。
+// 令牌解密失败时不能继续执行读取后覆盖，否则关闭凭据同步也可能清掉原令牌。
 func (s *Store) scanGitAccount(r rowScanner) (*GitAccount, error) {
 	var a GitAccount
 	var tokenEnc string
@@ -123,10 +124,12 @@ func (s *Store) scanGitAccount(r rowScanner) (*GitAccount, error) {
 	}
 	a.ViaProxy = viaProxy != 0
 	if tokenEnc != "" {
-		if plain, err := s.cipher.Decrypt(tokenEnc); err == nil {
-			a.Token = plain
-			a.HasToken = plain != ""
+		plain, err := s.cipher.Decrypt(tokenEnc)
+		if err != nil {
+			return nil, errors.New("Git 账号凭据解密失败")
 		}
+		a.Token = plain
+		a.HasToken = plain != ""
 	}
 	return &a, nil
 }
@@ -160,7 +163,8 @@ func (s *Store) GetGitAccount(id string) (*GitAccount, error) {
 	`, id))
 }
 
-// CreateGitAccount validates and stores a new Git account.
+// CreateGitAccount 接收 in（账号输入），返回已保存账号及校验、加密、写入或出站错误。
+// 主键由本机生成，账号与本机待办原子提交。账本失败只重放待办，不能重复创建账号。
 func (s *Store) CreateGitAccount(in GitAccountInput) (*GitAccount, error) {
 	norm, err := NormalizeGitAccountInput(in)
 	if err != nil {
@@ -170,21 +174,25 @@ func (s *Store) CreateGitAccount(in GitAccountInput) (*GitAccount, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.gitChangeMu.Lock()
+	defer s.gitChangeMu.Unlock()
 	id := uuid.NewString()
 	now := time.Now().UTC()
-	_, err = s.db.Exec(`
+	err = s.writeGitAccount(id, false, `
 		INSERT INTO git_accounts (id, name, provider, base_url, username, token_enc, default_protocol, ssh_key_id, via_proxy, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, norm.Name, norm.Provider, norm.BaseURL, norm.Username, tokenEnc, norm.DefaultProtocol, norm.SSHKeyID, boolToInt(norm.ViaProxy), now, now)
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModPreferences, "git_account", id, false)
 	return s.GetGitAccount(id)
 }
 
-// UpdateGitAccount updates an existing Git account. An empty Token preserves the saved token unless ClearToken is set.
+// UpdateGitAccount 接收 id（账号标识）和 in（更新输入），返回更新后的账号或校验、写入、出站错误。
+// 空令牌仅在显式清除时覆盖旧值。本机互斥覆盖读取旧凭据至提交待办，避免并发恢复覆盖令牌。
 func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, error) {
+	s.gitChangeMu.Lock()
+	defer s.gitChangeMu.Unlock()
 	cur, err := s.GetGitAccount(id)
 	if err != nil {
 		return nil, err
@@ -216,7 +224,7 @@ func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, er
 	if username == "" && !norm.ClearToken && norm.Token == "" {
 		username = cur.Username
 	}
-	_, err = s.db.Exec(`
+	err = s.writeGitAccount(id, false, `
 		UPDATE git_accounts
 		SET name=?, provider=?, base_url=?, username=?, token_enc=?, default_protocol=?, ssh_key_id=?, via_proxy=?, updated_at=?
 		WHERE id=?
@@ -224,41 +232,26 @@ func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, er
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModPreferences, "git_account", id, false)
 	return s.GetGitAccount(id)
 }
 
-// DeleteGitAccount removes a Git account and unlinks any projects referencing it.
+// DeleteGitAccount 删除本机用户指定的账号（id 为稳定字符串），返回数据库、不存在或后续解绑错误。
+// 账号删除和凭据无关的待办一起提交。通知在提交后发送，避免跨模块嵌套写事务。
 func (s *Store) DeleteGitAccount(id string) error {
-	var affectedProjects []string
-	if rows, err := s.db.Query(`SELECT id FROM projects_items WHERE git_account_id=?`, id); err == nil {
-		for rows.Next() {
-			var pid string
-			if rows.Scan(&pid) == nil {
-				affectedProjects = append(affectedProjects, pid)
-			}
-		}
-		_ = rows.Close()
-	}
-	res, err := s.db.Exec(`DELETE FROM git_accounts WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	_, _ = s.db.Exec(`UPDATE projects_items SET git_account_id='' WHERE git_account_id=?`, id)
-	s.RecordSyncChange(SyncModPreferences, "git_account", id, true)
-	for _, pid := range affectedProjects {
-		s.RecordSyncChange(SyncModProjects, "project", pid, false)
-	}
-	return nil
+	s.gitChangeMu.Lock()
+	defer s.gitChangeMu.Unlock()
+	return s.writeGitAccount(id, true, "DELETE FROM git_accounts WHERE id=?", id)
 }
 
-// SyncUpsertGitAccount inserts or updates a Git account from sync/restore without emitting to outbox.
-// When includeSecrets is false, any existing local PAT token is preserved untouched.
+// SyncUpsertGitAccount 接收 a（远端账号）和 includeSecrets（是否接收凭据），返回读取、加密或保存错误。
+// 禁用凭据时保留本机令牌，读取失败时拒绝覆盖。远端合入同时取消被取代的本机待办，不回写出站。
 func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
-	cur, _ := s.GetGitAccount(a.ID)
+	s.gitChangeMu.Lock()
+	defer s.gitChangeMu.Unlock()
+	cur, err := s.GetGitAccount(a.ID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	tok := ""
 	if includeSecrets {
 		tok = a.Token
@@ -277,7 +270,7 @@ func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
 	if a.CreatedAt.IsZero() {
 		a.CreatedAt = now
 	}
-	_, err = s.db.Exec(`
+	return s.applyGitAccount(a.ID, `
 		INSERT INTO git_accounts (id, name, provider, base_url, username, token_enc, default_protocol, ssh_key_id, via_proxy, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -288,12 +281,12 @@ func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
 	`, a.ID, strings.TrimSpace(a.Name), strings.ToLower(strings.TrimSpace(a.Provider)),
 		strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"), strings.TrimSpace(a.Username),
 		tokenEnc, proto, strings.TrimSpace(a.SSHKeyID), boolToInt(a.ViaProxy), a.CreatedAt.UTC(), now)
-	return err
 }
 
-// SyncDeleteGitAccount removes a Git account from sync without emitting to outbox.
+// SyncDeleteGitAccount 接收 id（远端墓碑的账号标识），返回事务错误。未命中视作已删除。
+// 偏好恢复没有项目写权限，不能把远端墓碑当作本机解绑命令。项目通过自己的同步记录收敛。
 func (s *Store) SyncDeleteGitAccount(id string) error {
-	_, _ = s.db.Exec(`UPDATE projects_items SET git_account_id='' WHERE git_account_id=?`, id)
-	_, err := s.db.Exec(`DELETE FROM git_accounts WHERE id=?`, id)
-	return err
+	s.gitChangeMu.Lock()
+	defer s.gitChangeMu.Unlock()
+	return s.applyGitAccount(id, "DELETE FROM git_accounts WHERE id=?", id)
 }

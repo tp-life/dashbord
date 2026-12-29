@@ -7,23 +7,22 @@
 
 | 模块 | 标题 | 后端能力 | 前端能力 | 开放插槽 | 消费能力 | 宿主依赖 | 路由数 | 首页块 | 多端同步 | 详情 |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- | --- |
-| `assets` | 素材中心 | 5 | 2 | 0 | 6 | `ai`, `net.private` | 77 | 2 | `assets` | [README](../../modules/assets/README.md) |
+| `assets` | 素材中心 | 5 | 2 | 0 | 6 | `ai`, `net.private` | 78 | 2 | `assets` | [README](../../modules/assets/README.md) |
 | `books` | 书架 | 3 | 0 | 0 | 6 | `ai`, `blob_channel`, `net.private` | 26 | 1 | `books` | [README](../../modules/books/README.md) |
-| `codelab` | 源码阅读 | 2 | 2 | 1 | 3 | `ai`, `deploy.fs` | 40 | 1 | `codelab` | [README](../../modules/codelab/README.md) |
+| `codelab` | 源码阅读 | 2 | 2 | 1 | 4 | `ai`, `deploy.fs` | 40 | 1 | `codelab` | [README](../../modules/codelab/README.md) |
 | `collect` | 收藏 | 7 | 4 | 1 | 19 | `ai`, `blob_channel`, `net.private` | 49 | 2 | `collect` | [README](../../modules/collect/README.md) |
-| `deploy` | 部署 | 5 | 4 | 0 | 2 | - | 102 | 1 | - | [README](../../modules/deploy/README.md) |
+| `deploy` | 部署 | 11 | 4 | 0 | 7 | - | 96 | 1 | - | [README](../../modules/deploy/README.md) |
 | `devtools` | 开发 | 1 | 0 | 0 | 1 | `proxy`, `net.private` | 23 | 0 | `devtools` | [README](../../modules/devtools/README.md) |
-| `frp` | frp 内网穿透 | 0 | 1 | 0 | 8 | `frp.local` | 41 | 1 | `frp` | [README](../../modules/frp/README.md) |
+| `frp` | frp 内网穿透 | 2 | 1 | 0 | 11 | `frp.local` | 44 | 1 | `frp` | [README](../../modules/frp/README.md) |
 | `github` | GitHub | 3 | 0 | 0 | 4 | `ai` | 17 | 1 | `github` | [README](../../modules/github/README.md) |
 | `hot` | 热点 | 2 | 0 | 1 | 4 | `ai`, `proxy` | 24 | 1 | `hot` | [README](../../modules/hot/README.md) |
-| `local` | 本机服务 | 4 | 0 | 0 | 2 | `exec` | 22 | 1 | - | [README](../../modules/localsvc/README.md) |
-| `market` | 行情 | 2 | 0 | 0 | 6 | `ai`, `proxy` | 26 | 4 | `market` | [README](../../modules/market/README.md) |
-| `notes` | 笔记 | 9 | 2 | 5 | 16 | `ai`, `objstore`, `net.private` | 51 | 1 | `notes` | [README](../../modules/notes/README.md) |
+| `local` | 本机服务 | 5 | 0 | 0 | 2 | `exec` | 22 | 1 | - | [README](../../modules/localsvc/README.md) |
+| `notes` | 笔记 | 13 | 2 | 5 | 18 | `ai`, `objstore`, `net.private` | 100 | 1 | `notes` | [README](../../modules/notes/README.md) |
 | `practice` | 学习 | 4 | 1 | 1 | 3 | `ai`, `practice.run` | 48 | 1 | `practice` | [README](../../modules/practice/README.md) |
-| `projects` | 项目 | 7 | 7 | 5 | 9 | `ai`, `proxy` | 74 | 1 | `projects` | [README](../../modules/projects/README.md) |
-| `push` | 提醒推送 | 0 | 0 | 0 | 0 | - | 5 | 0 | - | [README](../../modules/push/README.md) |
+| `projects` | 项目 | 11 | 9 | 5 | 10 | `ai`, `proxy` | 101 | 1 | `projects` | [README](../../modules/projects/README.md) |
+| `push` | 提醒推送 | 0 | 0 | 0 | 0 | - | 12 | 0 | - | [README](../../modules/push/README.md) |
 | `rss` | 阅读 | 13 | 4 | 3 | 12 | `ai`, `ai.asr`, `tokens`, `proxy`, `net.private` | 57 | 2 | `rss` | [README](../../modules/rss/README.md) |
-| `schedule` | 日程 | 7 | 8 | 2 | 27 | `ai` | 51 | 2 | `schedule` | [README](../../modules/schedule/README.md) |
+| `schedule` | 日程 | 7 | 8 | 2 | 34 | `ai` | 89 | 2 | `schedule` | [README](../../modules/schedule/README.md) |
 | `warnings` | 自我警示 | 2 | 0 | 0 | 1 | - | 7 | 1 | `warnings` | [README](../../modules/warnings/README.md) |
 
 ## 2. 跨模块依赖拓扑图
@@ -40,7 +39,6 @@ flowchart LR
   github["GitHub (github)"]
   hot["热点 (hot)"]
   local["本机服务 (local)"]
-  market["行情 (market)"]
   notes["笔记 (notes)"]
   practice["学习 (practice)"]
   projects["项目 (projects)"]
@@ -54,6 +52,7 @@ flowchart LR
   books -.-> collect
   books -.-> notes
   books -.-> rss
+  codelab -.-> devtools
   codelab -.-> notes
   codelab -.-> practice
   codelab -.-> projects
@@ -62,6 +61,8 @@ flowchart LR
   collect -.-> notes
   collect -.-> practice
   collect -.-> rss
+  deploy -.-> frp
+  deploy -.-> local
   deploy -.-> projects
   devtools -.-> github
   frp -.-> deploy
@@ -73,13 +74,11 @@ flowchart LR
   hot -.-> schedule
   local -.-> frp
   local -.-> projects
-  market -.-> notes
-  market -.-> rss
   notes -.-> assets
   notes -.-> codelab
   notes -.-> collect
   notes -.-> deploy
-  notes -.-> market
+  notes -.-> practice
   notes -.-> rss
   notes -.-> schedule
   notes -.-> warnings
@@ -89,14 +88,15 @@ flowchart LR
   projects -.-> deploy
   projects -.-> notes
   projects -.-> schedule
-  push -.-> market
   push -.-> schedule
   rss -.-> books
   rss -.-> collect
   rss -.-> notes
   rss -.-> practice
+  schedule -.-> books
   schedule -.-> codelab
   schedule -.-> collect
+  schedule -.-> github
   schedule -.-> notes
   schedule -.-> practice
   schedule -.-> projects
@@ -113,9 +113,9 @@ flowchart LR
 | `capability` | `frp.local` | frp.local | `frp`（可选） |
 | `capability` | `net.private` | 内网地址访问 | `assets`（可选）, `books`（可选）, `collect`（可选）, `devtools`（可选）, `notes`（可选）, `rss`（可选） |
 | `capability` | `practice.run` | practice.run | `practice`（可选） |
-| `service` | `ai` | AI 服务 | `assets`（可选）, `books`（可选）, `codelab`（可选）, `collect`（可选）, `github`（可选）, `hot`（可选）, `market`（可选）, `notes`（可选）, `practice`（可选）, `projects`（可选）, `rss`（可选）, `schedule`（可选） |
+| `service` | `ai` | AI 服务 | `assets`（可选）, `books`（可选）, `codelab`（可选）, `collect`（可选）, `github`（可选）, `hot`（可选）, `notes`（可选）, `practice`（可选）, `projects`（可选）, `rss`（可选）, `schedule`（可选） |
 | `service` | `ai.asr` | 语音转写（ASR） | `rss`（可选） |
 | `service` | `blob_channel` | 加密同步文件通道 | `books`（可选）, `collect`（可选） |
 | `service` | `objstore` | S3 对象存储 | `notes`（可选） |
-| `service` | `proxy` | 出站代理路由 | `devtools`（可选）, `hot`（可选）, `market`（可选）, `projects`（可选）, `rss`（可选） |
+| `service` | `proxy` | 出站代理路由 | `devtools`（可选）, `hot`（可选）, `projects`（可选）, `rss`（可选） |
 | `service` | `tokens` | API Token 验权 | `rss`（可选） |

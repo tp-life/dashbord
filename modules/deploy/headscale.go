@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/events"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/hostkit/cloudflare"
 	"dashbord/modules/hostkit/headscale"
@@ -63,9 +63,9 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	job := func(ctx context.Context, h *model.Host, emit func(string)) error {
+	job := func(ctx context.Context, h *deploymodel.Host, emit func(string)) error {
 		emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", h.Name, h.Username, h.Host))
-		client, err := sshkit.DialContext(ctx, h, 15*time.Second)
+		client, err := sshkit.DialContext(ctx, h.Connection(), 15*time.Second)
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 		if _, err := client.RunSudoStream(ctx, opts.RenderInstallScript(), emit); err != nil {
 			return fmt.Errorf("安装 Headscale 失败: %w", err)
 		}
-		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
+		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID, s.probeFRP)
 		ev := model.HeadscaleInstalled{HostID: h.ID, HostName: h.Name, Domain: opts.Domain, ServerURL: opts.ServerURL(), User: opts.InitialUser}
 		if opts.MagicDNS {
 			ev.MagicDNSSuffix = opts.BaseDomain
@@ -178,50 +178,13 @@ func (s *Server) upsertDNSOnly(ctx context.Context, domain, target, comment stri
 	return nil
 }
 
-// cgnat is 100.64.0.0/10 (shared address space, also Tailscale's range): never publicly routable.
-var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+// isPublicIP 接收 s（地址字符串），返回是否可作为公网地址，解析失败返回否。
+func isPublicIP(s string) bool { return sshkit.IsPublicIP(s) }
 
-func isPublicIP(s string) bool {
-	ip := net.ParseIP(strings.TrimSpace(s))
-	return ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnat.Contains(ip)
+// pickDNSTarget 按 host（主机）、override（指定地址）和 detect（出口探测函数）返回 DNS 目标、来源与探测错误。
+func pickDNSTarget(host *deploymodel.Host, override string, detect func() (string, error)) (string, string, error) {
+	return sshkit.PickPublicAddress(host.Host, override, detect)
 }
 
-// pickDNSTarget chooses the IP the DNS record points to: the explicit override, else the host
-// address when it already is a public IP, else the target machine's public egress IP as detected
-// over SSH (covers hosts reached via private IP, bastion or a hostname).
-func pickDNSTarget(host *model.Host, override string, detect func() (string, error)) (ip, how string, err error) {
-	if o := strings.TrimSpace(override); o != "" {
-		return o, "手动指定", nil
-	}
-	if addr := strings.TrimSpace(host.Host); isPublicIP(addr) {
-		return addr, "机器地址", nil
-	}
-	detected, err := detect()
-	if err != nil {
-		return "", "", fmt.Errorf("机器地址 %s 不是公网 IP，自动探测目标机器公网 IP 失败: %w；可在「解析目标 IP」中手动填写", host.Host, err)
-	}
-	return detected, "自动探测的目标机器公网出口 IP", nil
-}
-
-// detectPublicIPScript asks a few public echo services for the machine's egress IP, IPv4 first.
-const detectPublicIPScript = `get() { if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 8 "$@" 2>/dev/null; elif command -v wget >/dev/null 2>&1; then shift; wget -qO- -T 8 "$@" 2>/dev/null; fi; }
-ip="$(get -4 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p')"
-[ -n "$ip" ] || ip="$(get -4 https://api.ipify.org)"
-[ -n "$ip" ] || ip="$(get -4 https://ifconfig.me)"
-[ -n "$ip" ] || ip="$(get -6 https://[2606:4700:4700::1111]/cdn-cgi/trace | sed -n 's/^ip=//p')"
-printf '%s' "$ip"`
-
-func detectPublicIP(client *sshkit.Client) (string, error) {
-	out, err := client.Run(detectPublicIPScript)
-	ip := strings.TrimSpace(out)
-	if err != nil && ip == "" {
-		return "", fmt.Errorf("探测命令执行失败: %w", err)
-	}
-	if !isPublicIP(ip) {
-		if ip == "" {
-			return "", errors.New("目标机器无法访问外网 IP 查询服务（1.1.1.1 / ipify / ifconfig.me）")
-		}
-		return "", fmt.Errorf("探测结果不是有效公网 IP: %q", ip)
-	}
-	return ip, nil
-}
+// detectPublicIP 通过 client（已授权的 SSH 连接）查询出口地址，返回公网地址或探测错误。
+func detectPublicIP(client *sshkit.Client) (string, error) { return sshkit.DetectPublicIP(client) }

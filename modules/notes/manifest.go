@@ -3,7 +3,6 @@ package notes
 import (
 	"github.com/tp-life/workbench/module"
 
-	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/notes/contract"
 )
 
@@ -51,9 +50,16 @@ var notesCapabilitySpecs = []module.CapabilitySpec{
 		PermissionLabel: "按标题或标签搜索笔记列表（不含正文）",
 	},
 	{
+		ID:          subtreeV1,
+		Title:       "按标识核对引用或读取笔记子树",
+		Description: "仅供内置项目模块核对可见性或读取六层目录，不含正文、标签和摘要",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	},
+	{
 		ID:          contract.ListV1.ID,
 		Title:       "列出活跃笔记元信息（内部）",
-		Description: "供编译期同进程模块（如日程 AI 记忆、项目文档树）枚举活跃笔记元数据（含 ai_exclude 继承与加锁状态）；include_content 时附带未加锁且未排除 AI 的正文",
+		Description: "供编译期同进程模块（如日程 AI 记忆）枚举活跃笔记元数据（含 ai_exclude 继承与加锁状态）；include_content 时附带未加锁且未排除 AI 的正文",
 		Effect:      "read",
 		Visibility:  "compiled_only",
 	},
@@ -144,14 +150,14 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: capRSSHTMLToMarkdownV1, Optional: true, Degradation: "新建笔记传入 HTML 时降级为纯文本保留"},
 			{ID: capScheduleOccurrencesV1, Optional: true, Degradation: "笔记内嵌日程卡片不渲染日程列表"},
 			{ID: capScheduleNextOccurrenceV1, Optional: true, Degradation: "笔记内嵌日程卡片不显示下次触发时间"},
-			{ID: capMarketNoteSnapshotV1, Optional: true, Degradation: "笔记内嵌行情卡片降级为静态占位"},
+			{ID: capExternalMarketV1, Optional: true, Degradation: "外部行情不可用时保留静态占位"},
 			{ID: capWarningsGetSummaryV1, Optional: true, Degradation: "笔记内嵌警示卡片降级为静态占位"},
 			{ID: capCollectGetCardV1, Optional: true, Degradation: "笔记内嵌收藏卡片降级为静态占位"},
 			{ID: capAssetsUploadSourceV1, Optional: true, Degradation: "禁用素材中心图床上传"},
 			{ID: capAssetsResolveUploadV1, Optional: true, Degradation: "禁用素材中心图床路径解析"},
 			{ID: capAssetsRegisterUploadV1, Optional: true, Degradation: "上传附件不自动登记到素材中心"},
 			{ID: capDeployHostLookupV1, Optional: true, Degradation: "发布目标不校验或解析部署主机名称"},
-			{ID: hostcaps.HostDialV1, Optional: true, Degradation: "禁用 SSH/SFTP 一键发布静态站点到远程主机"},
+			{ID: capDeployHostDialV1, Optional: true, Degradation: "禁用 SSH/SFTP 一键发布静态站点到远程主机"},
 		},
 		Emits: []module.EventSpec{
 			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "彻底删除、回收站清理或远端墓碑删除笔记后逐条发出（payload: note_id, from_sync）"},

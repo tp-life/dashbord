@@ -1,3 +1,4 @@
+// 部署巡检按目标主机复用连接，本机进程经当前宿主授权的控制端口处理。
 package monitor
 
 import (
@@ -12,54 +13,62 @@ import (
 	"sync"
 	"time"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
+	"dashbord/modules/deploy/svcmgr"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	"dashbord/modules/hostkit/svcmgr"
+	hostsvc "dashbord/modules/hostkit/svcmgr"
 )
 
-// LocalProcessController bridges process_mode="process" on __local__ deployments with the panel's
-// supervised local service module (localsvc) without introducing circular imports.
+// LocalProcessController 是当前宿主内的进程端口。仅适用于本机托管实例。
 type LocalProcessController interface {
-	DeployProcess(ctx context.Context, proj *model.ProjectRef, dep *model.Deployment) (serviceID string, err error)
-	ControlProcess(ctx context.Context, dep *model.Deployment, action string) error
-	ProcessStatus(ctx context.Context, dep *model.Deployment) (status, msg string)
-	RemoveProcess(ctx context.Context, dep *model.Deployment) error
-	ProcessLogs(ctx context.Context, dep *model.Deployment, follow bool, n int) (io.ReadCloser, error)
-}
-
-var (
-	localProcMu   sync.RWMutex
-	localProcCtrl LocalProcessController
-)
-
-// SetLocalProcessController registers the process-wide LocalProcessController (wired by main).
-func SetLocalProcessController(ctrl LocalProcessController) {
-	localProcMu.Lock()
-	localProcCtrl = ctrl
-	localProcMu.Unlock()
-}
-
-// GetLocalProcessController returns the registered LocalProcessController, if any.
-func GetLocalProcessController() LocalProcessController {
-	localProcMu.RLock()
-	defer localProcMu.RUnlock()
-	return localProcCtrl
+	// CheckProcess 在 ctx（请求上下文）预检 dep（实例）所需的授权及已有绑定，失败返回错误。
+	CheckProcess(ctx context.Context, dep *deploymodel.Deployment) error
+	// DeployProcess 在 ctx（发布上下文）中按 proj（项目摘要）和 dep（实例）激活服务，返回标识和启动错误。
+	DeployProcess(ctx context.Context, proj *deploymodel.ProjectRef, dep *deploymodel.Deployment) (serviceID string, err error)
+	// ControlProcess 根据 ctx（调用上下文）和 action（动作名）控制 dep（实例），返回执行错误。
+	ControlProcess(ctx context.Context, dep *deploymodel.Deployment, action string) error
+	// ProcessStatus 在 ctx（采样上下文）中读取 dep（实例）的状态与说明，失败时报告未知。
+	ProcessStatus(ctx context.Context, dep *deploymodel.Deployment) (status, msg string)
+	// RemoveProcess 在 ctx（清理上下文）中解除 dep（实例）的托管，返回清理错误。
+	RemoveProcess(ctx context.Context, dep *deploymodel.Deployment) error
+	// ProcessLogs 使用 ctx（流上下文）读取 dep（实例）最后 n（整数）行，follow 表示跟随，返回可关闭的日志流或读取错误。
+	ProcessLogs(ctx context.Context, dep *deploymodel.Deployment, follow bool, n int) (io.ReadCloser, error)
 }
 
 type ProbeResult struct {
-	Host       *model.Host `json:"host"`
-	SSHOK      bool        `json:"ssh_ok"`
-	SudoOK     bool        `json:"sudo_ok"`
-	SudoNotice string      `json:"sudo_notice,omitempty"`
-	Error      string      `json:"error,omitempty"`
+	Host       *deploymodel.Host `json:"host"`
+	SSHOK      bool              `json:"ssh_ok"`
+	SudoOK     bool              `json:"sudo_ok"`
+	SudoNotice string            `json:"sudo_notice,omitempty"`
+	Error      string            `json:"error,omitempty"`
 }
 
-// ProbeHost connects via SSH, tests sudo privilege escalation, and collects OS/arch/uptime/metrics/tools.
-func ProbeHost(ctx context.Context, st records.Records, hostID string) (*ProbeResult, error) {
+// ComponentProbe 用当前巡检上下文和借用的 SSH 连接返回穿透两端状态，能力不可用或采集异常时返回错误。
+type ComponentProbe func(context.Context, *sshkit.Client) (deploymodel.ComponentStatus, deploymodel.ComponentStatus, error)
+
+// RefreshComponents 接收 ctx（巡检上下文）、client（已建立的连接）、base（通用状态）、old（上次快照）与 probe（可选探测）。
+// 返回当前显示值及是否取得两端的有效新状态。失败保留旧值，写入时必须跳过穿透字段以保护并发刷新的结果。
+func RefreshComponents(ctx context.Context, client *sshkit.Client, base, old deploymodel.HostComponents, probe ComponentProbe) (deploymodel.HostComponents, bool) {
+	base.Frps, base.Frpc = old.Frps, old.Frpc
+	if probe == nil || ctx.Err() != nil {
+		return base, false
+	}
+	server, peer, err := probe(ctx, client)
+	if err != nil {
+		return base, false
+	}
+	base.Frps, base.Frpc = server, peer
+	return base, true
+}
+
+// ProbeHost 接收 ctx（巡检上下文）、st（部署仓储）、hostID（主机标识）和 probe（可选组件巡检）。
+// 返回主机快照或读取、保存错误。连接失败保留旧指标并标记离线，本机无需远端巡检。
+func ProbeHost(ctx context.Context, st records.Records, hostID string, probe ComponentProbe) (*ProbeResult, error) {
 	if model.IsLocalHostID(hostID) {
 		lh := st.LocalHost()
-		lc := sshkit.NewLocalClient(lh)
+		lc := sshkit.NewLocalClient(lh.Connection())
 		sudoOK := os.Geteuid() == 0
 		sudoNotice := ""
 		if !sudoOK {
@@ -81,18 +90,17 @@ func ProbeHost(ctx context.Context, st records.Records, hostID string) (*ProbeRe
 	if err != nil {
 		return nil, err
 	}
-	res, client, err := probeAndKeepClient(ctx, st, host)
+	res, client, err := probeAndKeepClient(ctx, st, host, probe)
 	if client != nil {
 		_ = client.Close()
 	}
 	return res, err
 }
 
-// probeAndKeepClient probes host and, when SSH succeeded, returns the still-open client so callers
-// (InspectAll) can reuse the connection for deployment checks instead of dialing a second time.
-// The caller must Close the returned client when it is non-nil.
-func probeAndKeepClient(ctx context.Context, st records.Records, host *model.Host) (*ProbeResult, *sshkit.Client, error) {
-	client, err := sshkit.DialContext(ctx, host, 10*time.Second)
+// probeAndKeepClient 接收 ctx（上下文）、st（仓储）、host（档案）及 probe（组件巡检），返回巡检结果、可复用连接和存储错误。
+// 拨号失败保留离线快照，成功后由调用方关闭连接，避免同轮逐个实例重复握手。
+func probeAndKeepClient(ctx context.Context, st records.Records, host *deploymodel.Host, probe ComponentProbe) (*ProbeResult, *sshkit.Client, error) {
+	client, err := sshkit.DialContext(ctx, host.Connection(), 10*time.Second)
 	if err != nil {
 		updated, _ := st.UpdateHostProbe(host.ID, host.OSInfo, host.Arch, host.LastBootTime, host.UptimeText,
 			host.CPUUsage, host.MemUsage, host.DiskUsage, host.InstalledTools, "offline", err.Error())
@@ -105,7 +113,7 @@ func probeAndKeepClient(ctx context.Context, st records.Records, host *model.Hos
 			Error: err.Error(),
 		}, nil, nil
 	}
-	res, err := probeWithClient(st, host, client)
+	res, err := probeWithClient(ctx, st, host, client, probe)
 	if err != nil {
 		_ = client.Close()
 		return nil, nil, err
@@ -113,7 +121,9 @@ func probeAndKeepClient(ctx context.Context, st records.Records, host *model.Hos
 	return res, client, nil
 }
 
-func probeWithClient(st records.Records, host *model.Host, client *sshkit.Client) (*ProbeResult, error) {
+// probeWithClient 以 ctx（上下文）、st（仓储）、host（档案）、client（连接）和 probe（可选组件端口）刷新状态。
+// 返回本轮快照及保存错误。网络探测不占用数据库事务，组件不可用不影响通用巡检。
+func probeWithClient(ctx context.Context, st records.Records, host *deploymodel.Host, client *sshkit.Client, probe ComponentProbe) (*ProbeResult, error) {
 	probeScript := hostProbeScript
 	out, runErr := client.RunPOSIXScript(probeScript)
 	if runErr != nil {
@@ -131,9 +141,9 @@ func probeWithClient(st records.Records, host *model.Host, client *sshkit.Client
 	mem := parseFloat(kv["MEM"])
 	disk := parseFloat(kv["DISK"])
 	tools := parseTools(kv["TOOLS"])
-	comps := ParseComponents(kv)
+	comps, complete := RefreshComponents(ctx, client, ParseComponents(kv), host.Components, probe)
 
-	// Verify sudo privilege
+	// 仅非 root 登录需要额外检查提权策略。
 	sudoOK := true
 	sudoNotice := ""
 	if host.Username != "root" {
@@ -159,8 +169,8 @@ func probeWithClient(st records.Records, host *model.Host, client *sshkit.Client
 			updated.TailscaleIPs = ips
 		}
 	}
-	if err := st.SetHostComponents(host.ID, comps); err == nil {
-		updated.Components = comps
+	if saved, err := st.SaveHostProbeComponents(host.ID, comps, complete); err == nil {
+		updated.Components = saved
 	}
 
 	return &ProbeResult{
@@ -178,12 +188,13 @@ func runDockerOnTarget(client sshkit.Target, cmd string) (string, error) {
 	return client.RunSudo(cmd)
 }
 
-// CheckDeploymentStatus inspects the live runtime state of a single deployment on its target host.
-func CheckDeploymentStatus(ctx context.Context, st records.Records, deploymentID string) (*model.Deployment, error) {
-	return CheckDeploymentStatusWithController(ctx, st, GetLocalProcessController(), deploymentID)
+// CheckDeploymentStatus 使用 ctx（请求上下文）与 st（仓储）按 deploymentID（实例标识）检查目标，返回实例或读取错误。缺少本机端口时报告未知。
+func CheckDeploymentStatus(ctx context.Context, st records.Records, deploymentID string) (*deploymodel.Deployment, error) {
+	return CheckDeploymentStatusWithController(ctx, st, nil, deploymentID)
 }
 
-func CheckDeploymentStatusWithController(ctx context.Context, st records.Records, ctrl LocalProcessController, deploymentID string) (*model.Deployment, error) {
+// CheckDeploymentStatusWithController 按 deploymentID（实例标识）在 ctx（请求上下文）下使用 st（仓储）和 ctrl（可选进程端口）检查状态，返回实例或读取错误。
+func CheckDeploymentStatusWithController(ctx context.Context, st records.Records, ctrl LocalProcessController, deploymentID string) (*deploymodel.Deployment, error) {
 	dep, err := st.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, err
@@ -192,7 +203,7 @@ func CheckDeploymentStatusWithController(ctx context.Context, st records.Records
 	if err != nil {
 		return nil, err
 	}
-	client, err := sshkit.ConnectTarget(ctx, host, 10*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 10*time.Second)
 	if err != nil {
 		_ = st.UpdateDeploymentRuntime(dep.ID, "", "unknown", "SSH 无法连接: "+err.Error(), false)
 		return st.GetDeployment(dep.ID)
@@ -202,14 +213,13 @@ func CheckDeploymentStatusWithController(ctx context.Context, st records.Records
 	return CheckDeploymentWithController(ctx, st, client, ctrl, dep)
 }
 
-func CheckDeploymentWithClient(st records.Records, client sshkit.Target, dep *model.Deployment) (*model.Deployment, error) {
-	return CheckDeploymentWithController(context.Background(), st, client, GetLocalProcessController(), dep)
+// CheckDeploymentWithClient 使用 st（仓储）和 client（目标连接）检查 dep（实例），返回结果或存储错误，不访问本机进程。
+func CheckDeploymentWithClient(st records.Records, client sshkit.Target, dep *deploymodel.Deployment) (*deploymodel.Deployment, error) {
+	return CheckDeploymentWithController(context.Background(), st, client, nil, dep)
 }
 
-func CheckDeploymentWithController(ctx context.Context, st records.Records, client sshkit.Target, ctrl LocalProcessController, dep *model.Deployment) (*model.Deployment, error) {
-	if ctrl == nil {
-		ctrl = GetLocalProcessController()
-	}
+// CheckDeploymentWithController 用 ctx（请求上下文）、st（仓储）、client（目标连接）及 ctrl（进程端口）检查 dep（实例），返回更新结果或存储错误。
+func CheckDeploymentWithController(ctx context.Context, st records.Records, client sshkit.Target, ctrl LocalProcessController, dep *deploymodel.Deployment) (*deploymodel.Deployment, error) {
 	depDir := dep.EffectiveRemoteDir()
 	var status, msg string
 	switch dep.ProcessMode {
@@ -283,7 +293,7 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 			status = "running"
 			msg = "静态版本生效中 (" + strings.TrimSpace(out) + ")"
 			if dep.CaddyEnabled {
-				cOut, _ := client.Run(svcmgr.CaddyActiveCmd(client.Host()))
+				cOut, _ := client.Run(hostsvc.CaddyActiveCmd(client.Host()))
 				if strings.TrimSpace(cOut) != "active" {
 					status = "failed"
 					msg = "静态目录就绪，但 Caddy 未运行 (" + strings.TrimSpace(cOut) + ")"
@@ -312,19 +322,19 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 		msg = "未知托管模式"
 	}
 
-	_ = st.UpdateDeploymentRuntime(dep.ID, "", status, msg, false)
+	if err := st.UpdateDeploymentRuntime(dep.ID, "", status, msg, false); err != nil {
+		return nil, err
+	}
 	return st.GetDeployment(dep.ID)
 }
 
-// ControlDeployment performs start / stop / restart / enable / disable on a deployment.
-func ControlDeployment(ctx context.Context, st records.Records, deploymentID, action string) (*model.Deployment, string, error) {
-	return ControlDeploymentWithController(ctx, st, GetLocalProcessController(), deploymentID, action)
+// ControlDeployment 通过 ctx（上下文）与 st（仓储）对 deploymentID（实例标识）执行 action（操作名）。返回实例、输出和控制错误，拒绝未装配的本机操作。
+func ControlDeployment(ctx context.Context, st records.Records, deploymentID, action string) (*deploymodel.Deployment, string, error) {
+	return ControlDeploymentWithController(ctx, st, nil, deploymentID, action)
 }
 
-func ControlDeploymentWithController(ctx context.Context, st records.Records, ctrl LocalProcessController, deploymentID, action string) (*model.Deployment, string, error) {
-	if ctrl == nil {
-		ctrl = GetLocalProcessController()
-	}
+// ControlDeploymentWithController 按 deploymentID 和 action（标识和操作名）使用 ctx（上下文）、st（仓储）及 ctrl（进程端口）控制实例，返回实例、输出或执行错误。
+func ControlDeploymentWithController(ctx context.Context, st records.Records, ctrl LocalProcessController, deploymentID, action string) (*deploymodel.Deployment, string, error) {
 	dep, err := st.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, "", err
@@ -333,7 +343,7 @@ func ControlDeploymentWithController(ctx context.Context, st records.Records, ct
 	if err != nil {
 		return nil, "", err
 	}
-	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 12*time.Second)
 	if err != nil {
 		return nil, "", err
 	}
@@ -349,8 +359,8 @@ func ControlDeploymentWithController(ctx context.Context, st records.Records, ct
 		if err := ctrl.ControlProcess(ctx, dep, action); err != nil {
 			return nil, "", err
 		}
-		updated, _ := CheckDeploymentWithController(ctx, st, client, ctrl, dep)
-		return updated, "", nil
+		updated, err := CheckDeploymentWithController(ctx, st, client, ctrl, dep)
+		return updated, "", err
 	case "systemd":
 		out, err = svcmgr.Control(client, dep, action)
 		if err != nil {
@@ -413,7 +423,7 @@ func ControlDeploymentWithController(ctx context.Context, st records.Records, ct
 		}
 	case "static":
 		if dep.CaddyEnabled && (action == "restart" || action == "start") {
-			out, err = client.RunSudo(svcmgr.CaddyReloadScript(client.Host()))
+			out, err = client.RunSudo(hostsvc.CaddyReloadScript(client.Host()))
 			if err != nil {
 				return nil, out, err
 			}
@@ -426,12 +436,25 @@ func ControlDeploymentWithController(ctx context.Context, st records.Records, ct
 }
 
 type InspectSummary struct {
-	Hosts       []model.Host       `json:"hosts"`
-	Deployments []model.Deployment `json:"deployments"`
+	Hosts       []deploymodel.Host       `json:"hosts"`
+	Deployments []deploymodel.Deployment `json:"deployments"`
 }
 
-// InspectAll probes all hosts and checks all deployments (including __local__) concurrently.
+// InspectAll 在 ctx（context.Context）下通过 st（records.Records）巡检，返回最新摘要与读取错误。
+// 同一主机共享一个连接，最多六台并发。缺失项目时只保留展示，禁止由默认名称推断需要连接的目标。
 func InspectAll(ctx context.Context, st records.Records) (*InspectSummary, error) {
+	return InspectAllWithController(ctx, st, nil)
+}
+
+// InspectAllWithController 使用 ctx（巡检上下文）、st（部署仓储）、ctrl（可空本机控制端口）返回巡检摘要或读取错误。
+// 每台主机只建立一次连接，最多六组并发。任务捕获当前宿主的控制器，避免读取其他宿主的进程。
+func InspectAllWithController(ctx context.Context, st records.Records, ctrl LocalProcessController) (*InspectSummary, error) {
+	return InspectAllWithProbes(ctx, st, ctrl, nil)
+}
+
+// InspectAllWithProbes 接收 ctx（上下文）、st（仓储）、ctrl（本机控制器）及 probe（可选巡检端口）。
+// 返回巡检摘要或读取错误。所有任务共享只读端口，单台机器串行复用连接，最多并行处理六台机器。
+func InspectAllWithProbes(ctx context.Context, st records.Records, ctrl LocalProcessController, probe ComponentProbe) (*InspectSummary, error) {
 	hosts, err := st.ListHosts()
 	if err != nil {
 		return nil, err
@@ -441,8 +464,11 @@ func InspectAll(ctx context.Context, st records.Records) (*InspectSummary, error
 		return nil, err
 	}
 
-	depsByHost := make(map[string][]model.Deployment)
+	depsByHost := make(map[string][]deploymodel.Deployment)
 	for _, d := range deps {
+		if d.ProjectSlug == "" {
+			continue
+		}
 		depsByHost[d.HostID] = append(depsByHost[d.HostID], d)
 	}
 
@@ -455,8 +481,7 @@ func InspectAll(ctx context.Context, st records.Records) (*InspectSummary, error
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			lc := sshkit.NewLocalClient(st.LocalHost())
-			ctrl := GetLocalProcessController()
+			lc := sshkit.NewLocalClient(st.LocalHost().Connection())
 			for i := range localDeps {
 				if ctx.Err() != nil {
 					return
@@ -478,7 +503,7 @@ func InspectAll(ctx context.Context, st records.Records) (*InspectSummary, error
 			if err != nil {
 				return
 			}
-			res, client, err := probeAndKeepClient(ctx, st, host)
+			res, client, err := probeAndKeepClient(ctx, st, host, probe)
 			if client != nil {
 				defer client.Close()
 			}
@@ -505,67 +530,6 @@ func InspectAll(ctx context.Context, st records.Records) (*InspectSummary, error
 		Hosts:       freshHosts,
 		Deployments: freshDeps,
 	}, nil
-}
-
-type RecoveryItem struct {
-	DeploymentID string `json:"deployment_id"`
-	ProjectName  string `json:"project_name"`
-	HostName     string `json:"host_name"`
-	Success      bool   `json:"success"`
-	Message      string `json:"message"`
-}
-
-// RecoverStoppedServices starts all stopped/failed deployments (optional hostID filter).
-func RecoverStoppedServices(ctx context.Context, st records.Records, hostID string) ([]RecoveryItem, error) {
-	deps, err := st.ListDeployments("", hostID)
-	if err != nil {
-		return nil, err
-	}
-	results := make([]RecoveryItem, 0)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 6) // bound concurrent SSH sessions when many services are down
-
-	for _, d := range deps {
-		if d.RuntimeStatus == "running" {
-			continue
-		}
-		if d.ProcessMode == "static" && !d.CaddyEnabled {
-			continue
-		}
-		d := d
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			updated, _, err := ControlDeployment(ctx, st, d.ID, "start")
-			item := RecoveryItem{
-				DeploymentID: d.ID,
-				ProjectName:  d.ProjectName,
-				HostName:     d.HostName,
-			}
-			if err != nil {
-				item.Success = false
-				item.Message = err.Error()
-			} else if updated != nil && updated.RuntimeStatus == "running" {
-				item.Success = true
-				item.Message = "已成功恢复运行"
-			} else {
-				item.Success = false
-				if updated != nil {
-					item.Message = "启动命令已执行，但状态仍为: " + updated.LastStatusMsg
-				} else {
-					item.Message = "恢复后状态未知"
-				}
-			}
-			mu.Lock()
-			results = append(results, item)
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-	return results, nil
 }
 
 func parseKV(out string) map[string]string {
@@ -612,12 +576,12 @@ func parseFloat(s string) float64 {
 	return v
 }
 
-func parseTools(csv string) model.InstalledTools {
+func parseTools(csv string) deploymodel.InstalledTools {
 	p := strings.Split(csv, ",")
 	at := func(i int) bool {
 		return i < len(p) && strings.TrimSpace(p[i]) == "1"
 	}
-	return model.InstalledTools{
+	return deploymodel.InstalledTools{
 		Caddy:     at(0),
 		Docker:    at(1),
 		Node:      at(2),
@@ -629,12 +593,12 @@ func parseTools(csv string) model.InstalledTools {
 	}
 }
 
-// ParseComponents parses COMP_* probe lines into a HostComponents struct.
-func ParseComponents(kv map[string]string) model.HostComponents {
-	parseOne := func(raw string) model.ComponentStatus {
+// ParseComponents 接收 kv（脚本输出的键值表），返回兼容历史巡检格式的组件快照，缺项时使用零值，不产生错误。
+func ParseComponents(kv map[string]string) deploymodel.HostComponents {
+	parseOne := func(raw string) deploymodel.ComponentStatus {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
-			return model.ComponentStatus{}
+			return deploymodel.ComponentStatus{}
 		}
 		parts := strings.SplitN(raw, "|", 5)
 		at := func(i int) string {
@@ -643,7 +607,7 @@ func ParseComponents(kv map[string]string) model.HostComponents {
 			}
 			return ""
 		}
-		return model.ComponentStatus{
+		return deploymodel.ComponentStatus{
 			Installed: at(0) == "1",
 			Running:   at(1) == "1",
 			Managed:   at(2) == "1",
@@ -651,14 +615,14 @@ func ParseComponents(kv map[string]string) model.HostComponents {
 			Summary:   at(4),
 		}
 	}
-	comps := model.HostComponents{
+	comps := deploymodel.HostComponents{
 		Tailscale: parseOne(kv["COMP_TAILSCALE"]),
 		Headscale: parseOne(kv["COMP_HEADSCALE"]),
 		Frps:      parseOne(kv["COMP_FRPS"]),
 		Frpc:      parseOne(kv["COMP_FRPC"]),
 		ProxyNode: parseOne(kv["COMP_PROXYNODE"]),
 	}
-	// Backfill tailscale from legacy TOOLS / TS_IPS if COMP_TAILSCALE was omitted.
+	// 兼容只上报工具清单和地址的旧版巡检。
 	if kv["COMP_TAILSCALE"] == "" {
 		tools := parseTools(kv["TOOLS"])
 		ips := ParseIPs(kv["TS_IPS"])
@@ -673,8 +637,8 @@ func ParseComponents(kv map[string]string) model.HostComponents {
 	return comps
 }
 
-// ParseProbeOutput parses the full stdout of hostProbeScript into structured fields (exported for reuse/tests).
-func ParseProbeOutput(out string) (map[string]string, model.InstalledTools, model.HostComponents) {
+// ParseProbeOutput 接收 out（巡检输出），返回键值表、工具清单和组件状态，忽略无效行，无错误。
+func ParseProbeOutput(out string) (map[string]string, deploymodel.InstalledTools, deploymodel.HostComponents) {
 	kv := parseKV(out)
 	return kv, parseTools(kv["TOOLS"]), ParseComponents(kv)
 }
@@ -703,7 +667,7 @@ func lastLine(s string) string {
 // sudoFailureNotice explains why `sudo id -u` failed, from sudo's own output, so the fix is obvious
 // (the most common case on macOS: key-based login with no sudo password saved, while macOS sudo
 // always asks for one).
-func sudoFailureNotice(host *model.Host, osFamily, out string, err error) string {
+func sudoFailureNotice(host *deploymodel.Host, osFamily, out string, err error) string {
 	raw := strings.TrimSpace(out)
 	if raw == "" && err != nil {
 		raw = err.Error()

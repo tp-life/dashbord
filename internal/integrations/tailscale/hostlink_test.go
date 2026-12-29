@@ -2,12 +2,11 @@ package tailscale
 
 import (
 	"testing"
-
-	hostmodel "dashbord/modules/hostkit/model"
 )
 
+// TestLinkHosts 接收 t（测试上下文），无返回值，名称或地址匹配错误时失败。
 func TestLinkHosts(t *testing.T) {
-	hosts := []hostmodel.Host{
+	hosts := []linkedHost{
 		{ID: "h1", Name: "by-ip", Host: "100.64.0.1"},
 		{ID: "h2", Name: "by-dns", Host: "Web2.tail.ts.net."},
 		{ID: "h3", Name: "by-short", Host: "db"},

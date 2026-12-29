@@ -1,6 +1,5 @@
 import { useCallback } from 'react'
 import { shellApi, useCapabilityAvailable, type ShellApiInit } from '@workbench/shell'
-import type { FrpFrontendCapabilities } from '@workbench-modules/frp/contract'
 import { getLocalContext } from './setup'
 
 /*
@@ -61,9 +60,13 @@ export const CAP = { localServices: 'local.services' } as const
 
 // ---------------------------------------------------------------- 暴露到公网 (frp)
 
-type QuickExpose = FrpFrontendCapabilities['frp.quick_expose.v1']
+/** 本机只提交待映射的端口和主机标识，不接触隧道配置及凭据。 */
+type QuickExpose = {
+  req: { name?: string; local_port?: number; local_ip?: string; host_id?: string }
+  res: { exposed: boolean }
+}
 
-/** 暴露到公网 through frp.quick_expose.v1: available is false while frp is not installed or off. */
+/** 无参数，返回能力状态及端口映射操作。提供者缺席或拒绝时返回未创建，不自动重试。 */
 export function useQuickExpose(): { available: boolean; expose: (req: QuickExpose['req']) => Promise<QuickExpose['res']> } {
   const ctx = getLocalContext()
   const available = useCapabilityAvailable('frp.quick_expose.v1', ctx ?? undefined)

@@ -1,12 +1,12 @@
+/** 全部任务视图只展示同一轮查询的任务与里程碑。未确认的任务表单由项目的本机草稿入口处理。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarDays, CheckCircle2, Circle, Flag, FolderGit2, Kanban, List, Plus } from 'lucide-react'
 import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, SearchField, Segmented, Toolbar } from './runtime'
-import { parseQuick } from '@workbench/ui/datetime'
+import { useQuickTask } from './useQuickTask'
 import {
   isOverdue,
-  NO_REMINDER,
   planApi,
   PRIORITY_LABEL,
   STATUS_LABEL,
@@ -14,8 +14,6 @@ import {
   type AggregatedMilestone,
   type AggregatedTask,
   type HubProject,
-  type Milestone,
-  type Task,
   type TaskStatus,
 } from './api'
 import { TaskDialog } from './PlanDialogs'
@@ -47,17 +45,18 @@ export function AllTasksPage({
 
   // Quick-add state
   const [quickProject, setQuickProject] = useState('')
-  const [quickText, setQuickText] = useState('')
-  const [creating, setCreating] = useState(false)
 
   // Edit dialog state
-  const [editing, setEditing] = useState<{ task: AggregatedTask; milestones: Milestone[] } | null>(null)
+  const [editing, setEditing] = useState<AggregatedTask | null>(null)
 
   useEffect(() => {
     if (!quickProject && liveProjects.length > 0) setQuickProject(liveProjects[0].id)
   }, [liveProjects, quickProject])
 
+  const latest = useRef(0)
+  /** 无参数，返回读取 Promise。切换筛选或恢复草稿时丢弃迟到的旧响应，避免把旧结果显示到新项目。 */
   const load = useCallback(async () => {
+    const seq = ++latest.current
     try {
       const [ts, ms] = await Promise.all([
         planApi.allTasks({
@@ -69,70 +68,43 @@ export function AllTasksPage({
         }),
         planApi.allMilestones({ project_id: projectFilter || undefined }),
       ])
+      if (seq !== latest.current) return
       setTasks(ts)
       setMilestones(ms)
       setErr('')
     } catch (e: any) {
-      setErr(e.message)
+      if (seq === latest.current) setErr(e instanceof TypeError || e?.timeout ? '无法连接工作台宿主，任务列表未更新。' : e?.message || '任务加载失败')
     }
   }, [view, statusFilter, projectFilter, priorityFilter, overdueOnly, q])
 
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     void load()
+    return () => {
+      latest.current++
+      if (reloadTimer.current) clearTimeout(reloadTimer.current)
+    }
   }, [load])
-
-  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLiveEvent((m) => {
     if (m.type !== 'projects.changed' && m.type !== 'reset') return
     if (reloadTimer.current) clearTimeout(reloadTimer.current)
     reloadTimer.current = setTimeout(() => void load(), 300)
   })
 
-  const quickAdd = async () => {
-    const raw = quickText.trim()
-    const pid = projectFilter || quickProject
-    if (!raw || !pid) return
-    setCreating(true)
-    try {
-      const parsed = parseQuick(raw)
-      const explicitRemind = parsed?.matched.some((m) => /提前|提醒/.test(m))
-      const created = await planApi.createTask(pid, {
-        title: parsed && parsed.matched.length > 0 && parsed.title.trim() ? parsed.title.trim() : raw,
-        description: '',
-        status: 'todo',
-        priority: 0,
-        milestone_id: '',
-        due_at: parsed && parsed.matched.length > 0 ? parsed.start.toISOString() : null,
-        all_day: parsed && parsed.matched.length > 0 ? parsed.allDay : true,
-        remind_minutes: explicitRemind && parsed ? parsed.remind : NO_REMINDER,
-      })
-      setQuickText('')
-      notify(`已添加任务 #${created.number}`)
-      void load()
-    } catch (e: any) {
-      notify(e.message, true)
-    } finally {
-      setCreating(false)
-    }
-  }
+  const { text: quickText, edit: setQuickText, creating, submit: quickAdd } = useQuickTask(projectFilter || quickProject, '', load)
 
+  /** 按 t（AggregatedTask）当前版本切换到 next（TaskStatus），返回 Promise<void>，冲突时提示。 */
   const cycleStatus = async (t: AggregatedTask, next: TaskStatus) => {
     try {
-      await planApi.updateTask(t.id, { ...taskInput(t), status: next })
+      await planApi.updateTask(t.id, { ...taskInput(t), status: next }, t)
       void load()
     } catch (e: any) {
       notify(e.message, true)
     }
   }
 
-  const openEdit = async (t: AggregatedTask) => {
-    try {
-      const pl = await planApi.get(t.project_id)
-      setEditing({ task: t, milestones: pl.milestones })
-    } catch {
-      setEditing({ task: t, milestones: [] })
-    }
-  }
+  /** 立即打开 t（AggregatedTask），无返回值或异常。里程碑由独立编辑器加载，慢响应不能替换当前任务。 */
+  const openEdit = (t: AggregatedTask) => setEditing(t)
 
   const grouped = useMemo(() => {
     const list = tasks || []
@@ -225,7 +197,7 @@ export function AllTasksPage({
             className="ui-input h-9 min-w-[200px] flex-1"
             value={quickText}
             onChange={(e) => setQuickText(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void quickAdd()}
+            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat && void quickAdd()}
             placeholder="跨项目快速添加任务，如：周五 完善接口鉴权"
           />
           <button type="button" className="ui-btn ui-btn-primary h-9" disabled={creating || !quickText.trim()} onClick={() => void quickAdd()}>
@@ -323,7 +295,7 @@ export function AllTasksPage({
       </Toolbar>
 
       {err ? (
-        <Notice tone="error">{err}</Notice>
+        <Notice tone="error">{err} <button type="button" className="ui-btn" onClick={load}>重试</button></Notice>
       ) : tasks === null ? (
         <div className="text-[13px] text-muted">加载中…</div>
       ) : tasks.length === 0 ? (
@@ -448,14 +420,10 @@ export function AllTasksPage({
 
       {editing && (
         <TaskDialog
-          projectId={editing.task.project_id}
-          task={editing.task as Task}
-          milestones={editing.milestones}
+          projectId={editing.project_id}
+          task={editing}
           onClose={() => setEditing(null)}
-          onSaved={() => {
-            setEditing(null)
-            void load()
-          }}
+          onSaved={load}
         />
       )}
     </Page>

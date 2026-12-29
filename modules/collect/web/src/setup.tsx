@@ -1,7 +1,6 @@
 import { BookmarkPlus } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { HotItemPayload } from '@workbench-modules/hot/contract'
 
 /** 消费侧最小选区载荷，避免跨模块导入 notes/contract。 */
 interface NotesSelectionPayload {
@@ -10,7 +9,6 @@ interface NotesSelectionPayload {
   noteTitle?: string
   locked?: boolean
 }
-import type { RSSArticlePayload, RSSCollectedListPayload } from '@workbench-modules/rss/contract'
 import type { CollectFrontendCapabilities as Caps } from './contract'
 import { bindCollectContext } from './runtime'
 
@@ -145,4 +143,12 @@ export function setupCollect(ctx: WorkbenchModuleContext): CleanupFn {
     cleanups.forEach((fn) => fn())
     bindCollectContext(null)
   }
+}
+
+/** 收藏操作消费的插槽参数，阅读和热点的界面实现由各自提供方维护。 */
+type HotItemPayload = { clusterId: string; title: string; url: string; desc: string; sourceLabel: string }
+type RSSArticlePayload = { article_id: string; className?: string }
+type RSSCollectedListPayload = {
+  active_article_id: string
+  openArticle: (articleId: string, options: { video: boolean }) => void
 }

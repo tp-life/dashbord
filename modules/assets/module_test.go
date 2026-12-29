@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"dashbord/modules/assets"
-	collectcontract "dashbord/modules/collect/contract"
 	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/crypto"
@@ -434,14 +433,16 @@ func (f fakeLLMStreamer) Stream(ctx context.Context, req ai.Request, onDelta fun
 	return f.fn(ctx, req, onDelta)
 }
 
+// TestAssetsImportFromCollect 接收 t（*testing.T），验证仅凭公开消息和授权文件即可导入。
+// 无返回值，文件准备、转存或元数据核对失败时终止测试。
 func TestAssetsImportFromCollect(t *testing.T) {
 	mod, router, st, dir := newTestModule(t)
 
-	// Stage a local collect blob under <dataDir>/collect/blobs/<sha[:2]>/<sha>
+	// 文件放在任意测试目录，确保消费方不依赖提供者的私有路径约定。
 	pngBytes := makeSamplePNG(t, 200, 200)
 	sum := sha256.Sum256(pngBytes)
 	shaHex := hex.EncodeToString(sum[:])
-	blobPath := filepath.Join(dir, "collect", "blobs", shaHex[:2], shaHex)
+	blobPath := filepath.Join(dir, "fixtures", "inspo.png")
 	if err := os.MkdirAll(filepath.Dir(blobPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -451,31 +452,21 @@ func TestAssetsImportFromCollect(t *testing.T) {
 
 	const collectID = "collect-item-1"
 	brk := broker.New(func(string) bool { return true }, func() bool { return false })
-	collectcontract.GetItemV1.Provide(brk, "collect", module.CapabilitySpec{ID: collectcontract.GetItemV1.ID}, func(_ context.Context, _ broker.Caller, req collectcontract.GetItemReq) (collectcontract.GetItemRes, error) {
-		if req.ID != collectID {
-			return collectcontract.GetItemRes{}, nil
+	// 两个处理器接收上下文、调用者和原始 JSON 请求。仅在标识匹配时返回样本，否则返回未找到，无外部错误。
+	_ = brk.Provide("collect", module.CapabilitySpec{ID: "collect.get_item.v1"}, func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+		var req map[string]string
+		if json.Unmarshal(raw, &req) != nil || req["id"] != collectID {
+			return map[string]bool{"found": false}, nil
 		}
-		return collectcontract.GetItemRes{
-			Found: true,
-			Item: &collectcontract.Item{
-				ID:         collectID,
-				Kind:       "file",
-				Title:      "配色参考图",
-				Note:       "赛博霓虹配色",
-				FileSHA256: shaHex,
-				FileName:   "inspo.png",
-				FileMIME:   "image/png",
-			},
-		}, nil
+		return map[string]any{"found": true, "item": map[string]string{"id": collectID, "kind": "file", "title": "配色参考图", "note": "赛博霓虹配色", "file_sha256": shaHex, "file_name": "inspo.png", "file_mime": "image/png"}}, nil
 	})
-	collectcontract.LocalFileV1.Provide(brk, "collect", module.CapabilitySpec{ID: collectcontract.LocalFileV1.ID}, func(_ context.Context, _ broker.Caller, req collectcontract.LocalFileReq) (collectcontract.LocalFileRes, error) {
-		if req.SHA != shaHex {
-			return collectcontract.LocalFileRes{}, nil
+	// 文件能力只允许匹配此测试文件的摘要，避免测试因直接扫描目录而误通过。
+	_ = brk.Provide("collect", module.CapabilitySpec{ID: "collect.local_file.v1"}, func(_ context.Context, _ broker.Caller, raw json.RawMessage) (any, error) {
+		var req map[string]string
+		if json.Unmarshal(raw, &req) != nil || req["sha"] != shaHex {
+			return map[string]bool{"found": false}, nil
 		}
-		return collectcontract.LocalFileRes{
-			Found: true,
-			Path:  blobPath,
-		}, nil
+		return map[string]any{"found": true, "path": blobPath}, nil
 	})
 	mod.Broker = brk
 

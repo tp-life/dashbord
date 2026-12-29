@@ -2,14 +2,10 @@ import { Component, lazy, Suspense, type ComponentType, type ErrorInfo, type Rea
 import { registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
 import {
   Bell,
-  Bitcoin,
   BookOpen,
   Bookmark,
-  Building2,
   CalendarDays,
-  CandlestickChart,
   Flame,
-  Globe2,
   Highlighter,
   Images,
   Network,
@@ -27,7 +23,6 @@ import {
 
 // Keep all home widgets code-split out of the entry chunk so module API clients stay in their own chunks.
 const homeWidgets = () => import('./HomeWidgets')
-const marketWidgets = () => import('./MarketWidgets')
 const WarningsWidget = lazy(() => import('@workbench-modules/warnings/WarningsUI').then((m) => ({ default: m.WarningsWidget })))
 const TodayFocusWidget = lazy(() => import('./TodayFocusWidget').then((m) => ({ default: m.TodayFocusWidget })))
 const WeeklyReviewWidget = lazy(() => import('./WeeklyReviewWidget').then((m) => ({ default: m.WeeklyReviewWidget })))
@@ -35,10 +30,6 @@ const AgendaWidget = lazy(() => homeWidgets().then((m) => ({ default: m.AgendaWi
 const GitHubTrendingWidget = lazy(() => homeWidgets().then((m) => ({ default: m.GitHubTrendingWidget })))
 const NotesWidget = lazy(() => homeWidgets().then((m) => ({ default: m.NotesWidget })))
 const RSSWidget = lazy(() => homeWidgets().then((m) => ({ default: m.RSSWidget })))
-const MarketCNWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketCNWidget })))
-const MarketCryptoWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketCryptoWidget })))
-const MarketHKWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketHKWidget })))
-const MarketUSWidget = lazy(() => marketWidgets().then((m) => ({ default: m.MarketUSWidget })))
 const BooksReadingWidget = lazy(() => import('@workbench-modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
 const CollectRecentWidget = lazy(() => import('@workbench-modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
 const HighlightsReviewWidget = lazy(() => import('@workbench-modules/rss/HighlightsWidget').then((m) => ({ default: m.HighlightsReviewWidget })))
@@ -240,42 +231,6 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     priority: 160,
     requiresSummary: 'github',
     render: lazyRender(GitHubInboxWidget),
-  },
-  {
-    id: 'market-cn',
-    title: 'A 股',
-    icon: CandlestickChart,
-    defaultSpan: 6,
-    priority: 170,
-    requiresSummary: 'market',
-    render: lazyRender(MarketCNWidget),
-  },
-  {
-    id: 'market-crypto',
-    title: '加密货币',
-    icon: Bitcoin,
-    defaultSpan: 6,
-    priority: 175,
-    requiresSummary: 'market',
-    render: lazyRender(MarketCryptoWidget),
-  },
-  {
-    id: 'market-hk',
-    title: '港股',
-    icon: Building2,
-    defaultSpan: 6,
-    priority: 180,
-    requiresSummary: 'market',
-    render: lazyRender(MarketHKWidget),
-  },
-  {
-    id: 'market-us',
-    title: '美股',
-    icon: Globe2,
-    defaultSpan: 6,
-    priority: 185,
-    requiresSummary: 'market',
-    render: lazyRender(MarketUSWidget),
   },
   {
     id: 'network',

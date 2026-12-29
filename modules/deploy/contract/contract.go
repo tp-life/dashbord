@@ -1,6 +1,4 @@
-// Package contract is deploy's public capability contract: IDs and request/response shapes only.
-// The in-process capabilities that pass SSH clients and host records live in
-// dashbord/modules/hostkit/hostcaps.
+// Package contract 定义部署模块自用的能力描述和事件。消费方独立声明所需的协议字段。
 package contract
 
 import "github.com/tp-life/workbench/broker"

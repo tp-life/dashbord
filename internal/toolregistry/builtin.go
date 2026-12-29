@@ -1,3 +1,4 @@
+// 宿主按照已登记的公开能力装配工具；外部项目调用受最终调用者的权限限制。
 package toolregistry
 
 import (
@@ -15,16 +16,23 @@ import (
 	schedulecontract "dashbord/modules/schedule/contract"
 )
 
-// RegisterFlagshipTools populates the curated v1 tool catalog (F1 MCP + F3 Automation + F5 Copilot).
-// All internal plumbing capabilities, privileged host capabilities and destructive deletes are excluded.
+// RegisterFlagshipTools 接收工具注册表、宿主存储与能力总线，登记对外开放的操作，无返回值。
+// 调用失败通过工具响应传播。公开工具只获得当前操作所需的权限，不能继承宿主内部身份。
 func RegisterFlagshipTools(r *Registry, st *store.Store, b *broker.Broker) {
 	if r == nil || b == nil {
 		return
 	}
 
-	// Helper for standard Broker public capabilities invoked as internal trusted host caller.
+	// brokerInvoke 按 capID（string）生成调用函数，无异常。返回的函数接收上下文、工具身份和原始参数，
+	// 返回能力结果或授权、执行错误。保留旧工具的调用身份，项目和聚合工具仅携带单项授权。
 	brokerInvoke := func(capID string) func(context.Context, CallContext, json.RawMessage) (any, error) {
-		return func(ctx context.Context, _ CallContext, raw json.RawMessage) (any, error) {
+		return func(ctx context.Context, call CallContext, raw json.RawMessage) (any, error) {
+			if capID == search.SearchV1.ID || capID == refs.BacklinksV1.ID {
+				return r.aggregate(ctx, b, call, capID, raw)
+			}
+			if strings.HasPrefix(capID, "projects.") {
+				return b.Call(ctx, publicCaller(capID), capID, raw)
+			}
 			caller := broker.Caller{ID: "toolregistry", Kind: "system", Internal: true}
 			return b.Call(ctx, caller, capID, raw)
 		}
@@ -317,7 +325,7 @@ func RegisterFlagshipTools(r *Registry, st *store.Store, b *broker.Broker) {
 		CapabilityID: "projects.get.v1",
 		Module:       "projects",
 		Title:        "读取项目详情",
-		Description:  "Get project overview, milestones and linked note info by ID.",
+		Description:  "Get project overview, milestones and task counts by ID.",
 		Risk:         RiskRead,
 		MCPExposed:   true,
 		CopilotRead:  true,
@@ -564,16 +572,17 @@ func RegisterFlagshipTools(r *Registry, st *store.Store, b *broker.Broker) {
 	})
 
 	_ = r.Register(ToolSpec{
-		Name:         "market_watchlist",
-		CapabilityID: "market.watchlist.v1",
-		Module:       "market",
-		Title:        "读取自选行情列表",
-		Description:  "Get watched market symbols and groups.",
-		Risk:         RiskRead,
-		MCPExposed:   true,
-		CopilotRead:  true,
-		InputSchema:  SchemaFor[emptyReq](),
-		Invoke:       brokerInvoke("market.watchlist.v1"),
+		Name:             "market_watchlist",
+		RequiresProvider: true,
+		CapabilityID:     "market-v2.watchlist.v1",
+		Module:           "market",
+		Title:            "读取自选行情列表",
+		Description:      "Get watched market symbols and groups.",
+		Risk:             RiskRead,
+		MCPExposed:       true,
+		CopilotRead:      true,
+		InputSchema:      SchemaFor[emptyReq](),
+		Invoke:           brokerInvoke("market-v2.watchlist.v1"),
 	})
 
 	_ = r.Register(ToolSpec{

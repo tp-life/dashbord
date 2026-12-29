@@ -1,18 +1,15 @@
 import { useCallback, useLayoutEffect } from 'react'
 import type { PanelRenderProps } from '@workbench/sdk'
-import type { ProjectsNavPayload, ProjectsNavSection } from '@workbench-modules/projects/contract'
+import type { ProjectsNavPayload, ProjectsNavSection } from './projectPorts'
 import { LOCAL_KEYS, useLocalController, type LocalTab } from './LocalModule'
 import { LocalRunCard } from './LocalRunCard'
 
-/** The 项目 page key of a 本机 tab ("#local/services" → "local-services"). */
+/** 接收 tab（LocalTab），返回本机页面在项目侧栏的稳定键，无错误。 */
 function localKey(tab: LocalTab): string {
   return tab === 'services' || tab === 'settings' ? 'local-' + tab : 'local'
 }
 
-/**
- * 本机服务 as a section of 项目's sidebar (projects.nav.sections): the 本机 pages (after 机器) and a
- * project's 本机运行 (its services, the run dialog and the overview card).
- */
+/** 根据 payload（ProjectsNavPayload）发布本机导航和运行卡片。返回当前页面浮层或空节点，卸载时撤回贡献。 */
 export function LocalNavSection({ payload }: PanelRenderProps<ProjectsNavPayload>) {
   const { active, selected, projectSelected, projects, navigate, openProject, publish } = payload
   const ctl = useLocalController({

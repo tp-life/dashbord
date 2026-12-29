@@ -12,6 +12,7 @@ import (
 
 	"dashbord/internal/events"
 	"dashbord/internal/store"
+	deploymodel "dashbord/modules/deploy/model"
 	deploystore "dashbord/modules/deploy/store"
 	hostmodel "dashbord/modules/hostkit/model"
 	modnotes "dashbord/modules/notes"
@@ -147,7 +148,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 		t.Fatalf("workbench_layout did not sync: %+v", wlB)
 	}
 	sbB, _ := devB.st.GetSidebarOrder()
-	if len(sbB.Order) != 7 || sbB.Order[0] != "projects" || len(sbB.Hidden) != 2 || sbB.Hidden[0] != "market" || sbB.Hidden[1] != "plugin:demo" {
+	if len(sbB.Order) != 7 || sbB.Order[0] != "projects" || len(sbB.Hidden) != 2 || sbB.Hidden[0] != "connector:market-v2" || sbB.Hidden[1] != "plugin:demo" {
 		t.Fatalf("sidebar_order (with hidden) did not sync: %+v", sbB)
 	}
 
@@ -354,7 +355,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	for _, d := range []*testDevice{devA, devB} {
 		d.eng.Register(newPrefsAdapter(d.st))
 		d.eng.Register(deploystore.NewHostsAdapter(d.st.DeployStore()))
-		d.eng.Register(newProjectsAdapter(d.st))
+		d.eng.Register(newProjectsAdapter(t, d.st))
 	}
 	ctx := context.Background()
 
@@ -376,7 +377,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostA, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
+	hostA, err := devA.st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "Edge-1", Host: "10.0.1.1", Port: 22, Username: "ubuntu",
 		AuthType: "managed_key", SSHKeyID: sk.ID,
 	})
@@ -433,7 +434,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	devC := newTestDevice(t, be, "Mac-C", mods)
 	devC.eng.Register(newPrefsAdapter(devC.st))
 	devC.eng.Register(deploystore.NewHostsAdapter(devC.st.DeployStore()))
-	devC.eng.Register(newProjectsAdapter(devC.st))
+	devC.eng.Register(newProjectsAdapter(t, devC.st))
 	cfgC, _ := devC.st.GetSyncSettings()
 	cfgC.SyncCredentials = true
 	_, _ = devC.st.SaveSyncSettings(cfgC)
@@ -466,7 +467,7 @@ func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 		t.Fatalf("HostsAdapter RestoreSnapshot must ignore legacy ssh_key, got %+v err=%v", snapH, err)
 	}
 
-	projAd := newProjectsAdapter(devC.st)
+	projAd := newProjectsAdapter(t, devC.st)
 	legacyAccPayload, _ := json.Marshal(map[string]any{"name": "LegacyGit", "provider": "gitlab", "base_url": "https://old.example"})
 	resP, err := projAd.ApplyRemote(ctx, syncer.ChangeRecord{
 		EntityType: "git_account",

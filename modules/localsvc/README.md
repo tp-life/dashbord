@@ -11,6 +11,7 @@
 ### 后端能力（Broker Capabilities）
 | 能力 ID | 标题 | 副作用 | 可见性 | 说明 |
 | --- | --- | --- | --- | --- |
+| `local.deployment_process.v1` | 托管本机部署进程 | `privileged` | `compiled_only` | 仅供内置部署模块登记、启停、巡检、读取日志和移除本机进程 |
 | `local.ref_status.v1` | 查询本机服务状态 | `read` | `compiled_only` | 按类型 / 作用域 / 名称查询服务状态（不必在本机服务列表中） |
 | `local.control_ref.v1` | 启停本机服务 | `write` | `compiled_only` | 按类型 / 作用域 / 名称启动、停止或重启服务（调用方只能控制自己管理的服务） |
 | `local.register.v1` | 登记本机服务 | `write` | `compiled_only` | 将服务加入本机服务列表（同类型 / 作用域 / 名称已存在时不重复登记） |

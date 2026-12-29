@@ -19,8 +19,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
-	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -140,7 +140,7 @@ func (s *Server) handleTailnetJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job := func(ctx context.Context, h *model.Host, emit func(string)) error {
+	job := func(ctx context.Context, h *deploymodel.Host, emit func(string)) error {
 		key := in.AuthKey
 		if in.GenerateKey {
 			emit("在 Headscale 上生成一次性预授权密钥（30 分钟有效）...")
@@ -152,7 +152,7 @@ func (s *Server) handleTailnetJoin(w http.ResponseWriter, r *http.Request) {
 			emit("已生成预授权密钥")
 		}
 		emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", h.Name, h.Username, h.Host))
-		client, err := sshkit.DialContext(ctx, h, 15*time.Second)
+		client, err := sshkit.DialContext(ctx, h.Connection(), 15*time.Second)
 		if err != nil {
 			return err
 		}
@@ -187,7 +187,7 @@ func (s *Server) handleTailnetJoin(w http.ResponseWriter, r *http.Request) {
 		}
 		emit("Tailscale 地址: " + strings.Join(ips, ", "))
 		client.Close()
-		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
+		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID, s.probeFRP)
 
 		if in.SwitchAddress {
 			s.switchToTailnetIP(ctx, h, ips, emit)
@@ -205,7 +205,7 @@ func (s *Server) handleTailnetJoin(w http.ResponseWriter, r *http.Request) {
 
 // switchToTailnetIP points the host's SSH address at its Tailscale IPv4 once dashbord can reach it
 // there (same jump/proxy settings). A failed check keeps the old address: never lock the host out.
-func (s *Server) switchToTailnetIP(ctx context.Context, h *model.Host, ips []string, emit func(string)) {
+func (s *Server) switchToTailnetIP(ctx context.Context, h *deploymodel.Host, ips []string, emit func(string)) {
 	var v4 string
 	for _, ip := range ips {
 		if p := net.ParseIP(ip); p != nil && p.To4() != nil {
@@ -226,7 +226,7 @@ func (s *Server) switchToTailnetIP(ctx context.Context, h *model.Host, ips []str
 	try.Host = v4
 	var c *sshkit.Client
 	for attempt := 0; attempt < 6; attempt++ { // the new node may need a few seconds to be reachable
-		if c, err = sshkit.DialContext(ctx, &try, 10*time.Second); err == nil {
+		if c, err = sshkit.DialContext(ctx, try.Connection(), 10*time.Second); err == nil {
 			break
 		}
 		select {

@@ -20,6 +20,7 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/features"
 	"dashbord/internal/integrations/proxyd"
+	"dashbord/internal/localmodels"
 	"dashbord/internal/store"
 	"dashbord/modules/deploy"
 	"dashbord/modules/deploy/deployer"
@@ -268,8 +269,9 @@ func TestCapRulesMatchRoutes(t *testing.T) {
 		deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: dir}),
 		practice.NewWithStore(st.PracticeStore(), dir),
 		connector.NewManager(st, bus, proxyd.New()),
-		frpmod.NewWithStore(st.FrpStore(), runner, nil, recs, dir),
+		frpmod.NewWithStore(st.FrpStore(), runner, nil, dir),
 		autostart.New(runner, dir),
+		localmodels.New(st, dir, bus),
 		rss.NewWithStore(st.RSSStore()),
 		plugins.New(st.Plugins(), filepath.Join(dir, "plugins")),
 	}

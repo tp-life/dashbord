@@ -1,6 +1,4 @@
-// Package contract is the projects (项目) module's public protocol: capability IDs with their
-// request and response types. It is a leaf package (standard library and workbench/broker only), see
-// docs/plans/service-registry-architecture.md §0. `.v1` types only ever gain optional fields.
+// Package contract 记录项目拥有的能力名称和消息结构。消费方自行声明投影，通过总线按版本交换消息。
 package contract
 
 import "github.com/tp-life/workbench/broker"
@@ -8,12 +6,9 @@ import "github.com/tp-life/workbench/broker"
 // ModuleID is the projects module's ID.
 const ModuleID = "projects"
 
-// Capabilities provided by projects (projects.list.v1 / get.v1 / *_task.v1 still take JSON).
-var (
-	// LocalRefsV1 lists projects with their local working directory on this device (compiled
-	// modules only: local paths never leave the process). ID narrows it to one project.
-	LocalRefsV1 = broker.Cap[LocalRefsReq, LocalRefs]("projects.local_refs.v1")
-)
+// LocalRefsV1 仅保留协议标识和消息结构。仅内置源码阅读可用 CallLocal 发送 JSON 原文，
+// 不注册普通 Invoke 或 HTTP 处理器，防止面板通过自报调用方读取本机路径。
+var LocalRefsV1 = broker.Cap[LocalRefsReq, LocalRefs]("projects.local_refs.v1")
 
 // Events emitted by projects.
 const (
@@ -30,17 +25,18 @@ type DeletedEvent struct {
 	FromSync  bool   `json:"from_sync,omitempty"`
 }
 
-// LocalRefsReq is LocalRefsV1's request; an empty ID lists every project (archived included).
+// LocalRefsReq 的空标识沿用原有全量查询语义。ChoicesOnly 只用于生成可导入清单，不向列表传递本机路径。
 type LocalRefsReq struct {
-	ID string `json:"id,omitempty"`
+	ID          string `json:"id,omitempty"`
+	ChoicesOnly bool   `json:"choices_only,omitempty"`
 }
 
-// LocalRefs is LocalRefsV1's response; an unknown ID yields no projects.
+// LocalRefs 未命中时返回空列表。消费方按所选 ID 再次查询，避免使用过期路径。
 type LocalRefs struct {
 	Projects []LocalRef `json:"projects"`
 }
 
-// LocalRef is one project with its local directory ("" when it has no checkout here).
+// LocalRef 只包含本机项目引用，未检出或仅请求选项时目录为空。
 type LocalRef struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`

@@ -1,7 +1,6 @@
 import { Images } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { ProjectPanelPayload } from '@workbench-modules/projects/contract'
 import type { AssetsFrontendCapabilities, AssetSourceInfo } from './contract'
 
 /** The API client loads with the first action (it is not part of the startup chunk). */
@@ -12,16 +11,15 @@ const SaveFromCollectModal = lazyComponent(() => import('./SaveFromCollectModal'
 const AssetPickerModal = lazyComponent(() => import('./AssetPickerModal').then((m) => m.AssetPickerModal))
 const ProjectAssetsCard = lazyComponent(() => import('./ProjectAssetsCard').then((m) => m.ProjectAssetsCard))
 
+/** 项目详情插槽只用关联标识和标题，不保留对项目对象的引用。 */
+type ProjectPanelPayload = { projectId: string; projectName: string }
+
 type ListSources = AssetsFrontendCapabilities['assets.list_sources.v1']
 type SaveFromCollect = AssetsFrontendCapabilities['assets.save_from_collect.v1']
 
 const mdText = (s: string) => s.replace(/[[\]\\]/g, (c) => '\\' + c)
 
-/**
- * 素材's frontend registration: inserts assets into notes from the slash menu (notes.editor.slash) and
- * lists the asset sources for other modules (assets.list_sources.v1, e.g. notes' image store setting);
- * a project's linked asset collections show on its overview (projects.detail.panels).
- */
+/** 接收 ctx（WorkbenchModuleContext），注册素材能力与项目卡片，返回清理函数，注册异常由宿主隔离。 */
 export function setupAssets(ctx: WorkbenchModuleContext): CleanupFn {
   const cleanups: CleanupFn[] = [
     ctx.slots.contributePanel<ProjectPanelPayload>({

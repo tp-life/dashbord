@@ -1,3 +1,4 @@
+import { createProjectConfig } from '../projectConfig'
 import { useEffect, useState } from 'react'
 import { Cloud, Container, FolderOpen, Globe, HardDrive, Loader2, Plus, Rocket, Server, Sparkles, Trash2, X, Zap } from 'lucide-react'
 import { api } from '../runtime'
@@ -263,29 +264,26 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       const fallbackDir = onlyLocalSelected ? `~/.dashbord/apps/${slugBase}` : `/opt/dashbord/apps/${slugBase}`
 
       // 1. Create Project Template (including service-level DefaultEnvVars & DefaultDockerConfig)
-      const proj = await api<Project>('/api/projects', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: name.trim() || slugBase,
-          slug: slugBase,
-          service_type: serviceType,
-          description: detected?.framework || (serviceType === 'docker' ? `Docker (${dockerConfig.deploy_mode})` : ''),
-          local_dir: isDockerImageMode ? '' : localDir.trim(),
-          build_command: skipBuild || serviceType === 'docker' ? '' : buildCommand,
-          artifact_mappings: isDockerImageMode
-            ? []
-            : mappings.length > 0
-              ? mappings
-              : [{ source: '.', target: '.', executable: false }],
-          ignore_patterns: ignorePatterns.map((s) => s.trim()).filter(Boolean),
-          shared_paths: normalizeSharedPaths(sharedPaths),
-          default_remote_dir: remoteDir.trim() || fallbackDir,
-          default_exec_start: serviceType === 'docker' ? '' : execStart.trim(),
-          post_extract_cmd: postExtractCmd.trim(),
-          keep_releases: 5,
-          default_env_vars: cleanedEnv,
-          default_docker_config: serviceType === 'docker' ? dockerConfig : defaultDockerConfig(),
-        }),
+      const proj = await createProjectConfig({
+        name: name.trim() || slugBase,
+        slug: slugBase,
+        service_type: serviceType,
+        description: detected?.framework || (serviceType === 'docker' ? `Docker (${dockerConfig.deploy_mode})` : ''),
+        local_dir: isDockerImageMode ? '' : localDir.trim(),
+        build_command: skipBuild || serviceType === 'docker' ? '' : buildCommand,
+        artifact_mappings: isDockerImageMode
+          ? []
+          : mappings.length > 0
+            ? mappings
+            : [{ source: '.', target: '.', executable: false }],
+        ignore_patterns: ignorePatterns.map((s) => s.trim()).filter(Boolean),
+        shared_paths: normalizeSharedPaths(sharedPaths),
+        default_remote_dir: remoteDir.trim() || fallbackDir,
+        default_exec_start: serviceType === 'docker' ? '' : execStart.trim(),
+        post_extract_cmd: postExtractCmd.trim(),
+        keep_releases: 5,
+        default_env_vars: cleanedEnv,
+        default_docker_config: serviceType === 'docker' ? dockerConfig : defaultDockerConfig(),
       })
 
       // 2. Bind Deployment(s) for each selected host (and replicasPerHost)

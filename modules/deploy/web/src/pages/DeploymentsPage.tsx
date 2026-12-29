@@ -100,6 +100,10 @@ function defaultStaticCaddyConfig(isLocal: boolean, existing?: Partial<CaddyConf
   }
 }
 
+/**
+ * 按 Props 中的部署实例、主机、项目和操作回调渲染实例页，返回 JSX.Element。
+ * 控制错误由宿主提示。项目暂时不可解析时保留实例供核对，禁止依赖过期项目缓存发版。
+ */
 export function DeploymentsPage({
   deployments: allDeployments,
   projects,
@@ -230,7 +234,7 @@ export function DeploymentsPage({
         existing.items.push(d)
       } else {
         map.set(d.project_id, {
-          project: projectById.get(d.project_id),
+          project: d.project_slug ? projectById.get(d.project_id) : undefined,
           projectName: d.project_name || '未知服务',
           items: [d],
         })
@@ -626,7 +630,10 @@ export function DeploymentsPage({
       ? isLocalHost(form.host_id)
       : batchHostIds.length > 0 && batchHostIds.every(isLocalHost)
 
-  /** showProject: service name above the machine; byHost: service only (rows grouped by machine). */
+  /**
+   * 按 d（Deployment）渲染实例行。showProject 和 byHost（boolean）指定项目名和主机的显示方式。
+   * 返回 JSX.Element，无异常。缺少服务标识时仅显示上次状态和部署位置，避免向失效引用发送控制指令。
+   */
   const renderDeploymentRow = (d: Deployment, showProject: boolean, byHost = false) => {
     const proj = projectById.get(d.project_id)
     const defaultEnvCount = proj?.default_env_vars?.length || 0
@@ -646,7 +653,7 @@ export function DeploymentsPage({
           <StatusBadge status={d.runtime_status} />
         </td>
         <td>
-          {(showProject || byHost) && <div>{projectLink(d.project_id, d.project_name)}</div>}
+          {(showProject || byHost) && <div>{d.project_slug ? projectLink(d.project_id, d.project_name) : d.project_name}</div>}
           {!byHost && (
             <div className="flex flex-wrap items-center gap-1.5">
               {hostLink(d, showProject ? 'text-body' : 'font-medium text-ink')}
@@ -656,7 +663,7 @@ export function DeploymentsPage({
           )}
           <div className="mt-1 flex flex-wrap items-center gap-1">
             {d.instance_name && (
-              <button type="button" onClick={() => onOpenProject(d.project_id)} title="打开项目的部署页">
+              <button type="button" disabled={!d.project_slug} onClick={() => onOpenProject(d.project_id)} title={d.project_slug ? '打开项目的部署页' : '项目不可用'}>
                 <Tag mono>{d.instance_name}</Tag>
               </button>
             )}
@@ -677,6 +684,9 @@ export function DeploymentsPage({
           </div>
         </td>
         <td>
+          {d.runtime_status === 'unknown' && d.last_status_msg.includes('待核实') && (
+            <div className="mb-0.5 text-[11px] text-tone-warn">待核实 · 上次确认</div>
+          )}
           <div className="font-mono text-[12px] text-body">{d.current_release || <span className="font-sans text-muted">未发布</span>}</div>
           {d.last_deployed_at && <div className="mt-0.5 text-[11px] text-muted-soft">{formatTime(d.last_deployed_at)}</div>}
         </td>
@@ -690,47 +700,51 @@ export function DeploymentsPage({
           {instanceEnvCount + defaultEnvCount} / {d.config_files?.length || 0}
         </td>
         <td>
-          <div className="flex items-center justify-end gap-1">
-            {d.process_mode !== 'legacy' && (
-              <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建并发布到此实例（自动跳过忽略目录）">
-                <Zap className="h-3.5 w-3.5" /> 发版
+          {!d.project_slug ? (
+            <Tag>仅查看 · 请核实项目关联</Tag>
+          ) : (
+            <div className="flex items-center justify-end gap-1">
+              {d.process_mode !== 'legacy' && (
+                <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建并发布到此实例（自动跳过忽略目录）">
+                  <Zap className="h-3.5 w-3.5" /> 发版
+                </button>
+              )}
+              <button type="button" onClick={() => onOpenDeploy(d, false)} className="ui-btn h-8">
+                <Rocket className="h-3.5 w-3.5" /> 产物 / 回滚
               </button>
-            )}
-            <button type="button" onClick={() => onOpenDeploy(d, false)} className="ui-btn h-8">
-              <Rocket className="h-3.5 w-3.5" /> 产物 / 回滚
-            </button>
-            <button
-              type="button"
-              aria-label={localTarget ? '本机终端' : 'SSH'}
-              title={localTarget ? `打开本机部署目录 / 服务 (${d.remote_dir})` : `SSH 到 ${d.host_name}，进入 ${d.remote_dir}`}
-              onClick={() => onOpenTerminal(d)}
-              className="ui-icon-btn"
-            >
-              <SquareTerminal className="h-4 w-4" />
-            </button>
-            <button type="button" aria-label="日志" title="实时日志" onClick={() => onOpenLogs(d)} className="ui-icon-btn">
-              <ScrollText className="h-4 w-4" />
-            </button>
-            <RowMenu
-              items={[
-                {
-                  label: '在「本机服务」中查看监控',
-                  icon: HardDrive,
-                  hidden: !localTarget || !d.local_service_id,
-                  onClick: () => openLink({ module: 'local', tab: 'services', ref: d.local_service_id }),
-                },
-                { label: `环境变量${defaultEnvCount + instanceEnvCount ? `（${defaultEnvCount + instanceEnvCount}）` : ''}`, icon: KeyRound, onClick: () => onOpenEnv(d, proj) },
-                { label: d.caddy_enabled ? 'Caddy 反代（已启用）' : 'Caddy 反代', icon: Globe, onClick: () => onOpenCaddy(d) },
-                { label: '启动', icon: Play, hidden: d.process_mode === 'static', disabled: busy, separator: true, onClick: () => control(d, 'start') },
-                { label: '重启', icon: RotateCw, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'restart') },
-                { label: '停止', icon: Square, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'stop') },
-                { label: '克隆实例', icon: CopyPlus, separator: true, onClick: () => openClone(d) },
-                { label: '发布历史', icon: History, onClick: () => openHistory(d) },
-                { label: '编辑配置', icon: Edit2, onClick: () => openEdit(d) },
-                { label: '解绑实例', icon: Trash2, danger: true, separator: true, onClick: () => remove(d) },
-              ]}
-            />
-          </div>
+              <button
+                type="button"
+                aria-label={localTarget ? '本机终端' : 'SSH'}
+                title={localTarget ? `打开本机部署目录 / 服务 (${d.remote_dir})` : `SSH 到 ${d.host_name}，进入 ${d.remote_dir}`}
+                onClick={() => onOpenTerminal(d)}
+                className="ui-icon-btn"
+              >
+                <SquareTerminal className="h-4 w-4" />
+              </button>
+              <button type="button" aria-label="日志" title="实时日志" onClick={() => onOpenLogs(d)} className="ui-icon-btn">
+                <ScrollText className="h-4 w-4" />
+              </button>
+              <RowMenu
+                items={[
+                  {
+                    label: '在「本机服务」中查看监控',
+                    icon: HardDrive,
+                    hidden: !localTarget || !d.local_service_id,
+                    onClick: () => openLink({ module: 'local', tab: 'services', ref: d.local_service_id }),
+                  },
+                  { label: `环境变量${defaultEnvCount + instanceEnvCount ? `（${defaultEnvCount + instanceEnvCount}）` : ''}`, icon: KeyRound, onClick: () => onOpenEnv(d, proj) },
+                  { label: d.caddy_enabled ? 'Caddy 反代（已启用）' : 'Caddy 反代', icon: Globe, onClick: () => onOpenCaddy(d) },
+                  { label: '启动', icon: Play, hidden: d.process_mode === 'static', disabled: busy, separator: true, onClick: () => control(d, 'start') },
+                  { label: '重启', icon: RotateCw, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'restart') },
+                  { label: '停止', icon: Square, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'stop') },
+                  { label: '克隆实例', icon: CopyPlus, separator: true, onClick: () => openClone(d) },
+                  { label: '发布历史', icon: History, onClick: () => openHistory(d) },
+                  { label: '编辑配置', icon: Edit2, onClick: () => openEdit(d) },
+                  { label: '解绑实例', icon: Trash2, danger: true, separator: true, onClick: () => remove(d) },
+                ]}
+              />
+            </div>
+          )}
         </td>
       </tr>
     )
@@ -968,7 +982,7 @@ export function DeploymentsPage({
             const uniqueHosts = new Set(grp.items.map((x) => x.host_id)).size
             return (
               <Card
-                key={grp.project?.id || grp.projectName}
+                key={grp.items[0].project_id}
                 flush
                 title={
                   <span className="flex flex-wrap items-center gap-2">
@@ -1783,13 +1797,18 @@ export function DeploymentsPage({
                               : 'bg-tone-warn-soft text-tone-warn'
                           }`}
                         >
-                          {r.status}
+                          {r.status === 'unverified' ? '待核实' : r.status === 'failed' ? '失败' : r.status === 'success' ? '成功' : '执行中'}
                         </span>
-                        <span className="text-ink">{r.version}</span>
+                        <span className="text-ink">{r.version || '无版本目录'}</span>
                         <span className="text-muted">({r.action})</span>
                       </div>
                       <span className="text-muted">{formatTime(r.started_at)}</span>
                     </summary>
+                    {/* 版本是本次尝试的目标。远端写入与本机记录可能分离，不能据此推断哪个版本正在运行。 */}
+                    {r.status === 'unverified' && (
+                      <p className="px-3.5 pb-2 text-xs text-tone-warn">请先核对实际版本、配置和服务状态，避免重复执行。</p>
+                    )}
+                    {r.artifact_id && <p className="break-all px-3.5 pb-2 font-mono text-xs text-muted">产物 ID　{r.artifact_id}</p>}
                     <pre className="max-h-60 overflow-auto border-t border-hairline-soft ui-code p-3 font-mono text-[12px] text-body">
                       {r.log_output || '(无日志)'}
                     </pre>

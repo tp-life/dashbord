@@ -1,3 +1,4 @@
+// 项目模块的存储适配和版本迁移。旧库由宿主引导到 v1，后续版本仅在模块注册时执行。
 package projects
 
 import (
@@ -9,15 +10,17 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	ai "github.com/tp-life/workbench/ai"
+	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/events"
 	wbmodule "github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
-	hostmodel "dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sealjson"
 	"dashbord/modules/projects/contract"
 )
@@ -33,9 +36,6 @@ const (
 	TypeProjectsChanged = "projects.changed"
 	TypeScheduleChanged = "schedule.changed"
 
-	SharedModeSeedOnce        = hostmodel.SharedModeSeedOnce
-	SharedModeProtectedConfig = hostmodel.SharedModeProtectedConfig
-
 	GitProviderGitHub = "github"
 	GitProviderGitLab = "gitlab"
 	GitProviderGitea  = "gitea"
@@ -48,18 +48,6 @@ type scanner interface {
 }
 
 type rowScanner = scanner
-
-// Deployment schema types are shared with the host modules (deploy, localsvc) through
-// modules/hostkit/model so a project and its deployments use one definition.
-type (
-	EnvVar          = hostmodel.EnvVar
-	DockerConfig    = hostmodel.DockerConfig
-	ArtifactMapping = hostmodel.ArtifactMapping
-	SharedPathRule  = hostmodel.SharedPathRule
-	// Project is shared with deploy (its deploy settings) through hostkit/model as well.
-	Project     = hostmodel.Project
-	ProjectLink = hostmodel.ProjectLink
-)
 
 // GitAccount stores credentials and defaults for a remote Git hosting account.
 type GitAccount struct {
@@ -110,28 +98,14 @@ type GitAccountStore interface {
 	DeleteGitAccount(id string) error
 }
 
-// DeploymentSyncBridge is optionally injected by flagship Dashbord so ProjectsAdapter preserves
-// 100% wire compatibility for legacy `entityType="deployment"` records inside SyncModProjects
-// without coupling modules/projects to the deploy module.
-type DeploymentSyncBridge interface {
+// DeploymentSyncV1 是项目侧的兼容分区端口，仅交换内核记录和操作结果。
+// 部署所有者决定载荷、凭据和恢复事务。宿主缺少该端口时，已知的部署数据不能当作删除。
+type DeploymentSyncV1 interface {
 	ExportAll(ctx context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error)
 	ExportEntity(ctx context.Context, entityID string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error)
 	ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error)
 	ResolveConflict(ctx context.Context, entityID string, deleted bool, payload json.RawMessage, opts syncer.ApplyOpts) error
 	RestoreSnapshot(ctx context.Context, recs []syncer.ChangeRecord, opts syncer.ApplyOpts) (int, error)
-}
-
-// NoteSummaryItem is a minimal note node of a project's linked note tree (from notes.list.v1).
-type NoteSummaryItem struct {
-	ID        string    `json:"id"`
-	ParentID  string    `json:"parent_id"`
-	Title     string    `json:"title"`
-	Icon      string    `json:"icon"`
-	Pinned    bool      `json:"pinned"`
-	SortOrder int       `json:"sort_order"`
-	Locked    bool      `json:"locked"`
-	Excerpt   string    `json:"excerpt,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type LLMStreamer interface {
@@ -158,32 +132,42 @@ type PlanCalendarItem struct {
 	LinkRef       string     `json:"link_ref"`
 }
 
-// StoreHooks installs optional host callbacks for cross-module weak references and credential bridges.
+// StoreHooks 绑定项目可选的宿主能力。项目不读取其他模块或宿主的私有表。
 type StoreHooks struct {
+	// OpenConflictsV1 以请求上下文和是否需要展示摘要为参数，返回当前分区完整索引或错误，不返回冲突正文。
+	OpenConflictsV1 func(context.Context, bool) ([]wbstore.SyncConflict, error)
 	// GitAccounts bridges global git_accounts (flagship) instead of standalone projects_git_accounts.
 	GitAccounts GitAccountStore
 	// GetSSHKey resolves an optional managed SSH private key by ID for SSH git clone/fetch/push.
 	GetSSHKey func(id string) (*SSHKeyMaterial, error)
 	// DeploymentSync bridges legacy deployment entities into ProjectsAdapter.
-	DeploymentSync DeploymentSyncBridge
+	DeploymentSync DeploymentSyncV1
 	// RepoRefreshMinutes returns the host's configured background git auto-refresh interval (0 = disabled).
 	RepoRefreshMinutes func() int
 }
 
 // Store encapsulates SQLite persistence for the standalone projects module.
 type Store struct {
-	wb      *wbstore.Store
-	db      *sql.DB
-	hooks   StoreHooks
-	publish func(events.Event)
+	// 回执端口和恢复标志均为本机运行态，不持久化、不进入同步与备份。
+	peerMu    sync.RWMutex
+	peers     projectPeerPort
+	restoring atomic.Bool
+	// 串行化同一订阅者的事件投递与启动恢复。数据库唯一键负责跨实例去重。
+	unlinkMu sync.Mutex
+	// 串行本仓储任务增改、删除和补登记。数据库事务负责多连接写冲突，序号区分新旧操作。
+	removalMu sync.Mutex
+	wb        *wbstore.Store
+	db        *sql.DB
+	hooks     StoreHooks
+	publish   func(events.Event)
 }
 
 // SetPublisher installs the event sink for contract.EventDeleted (normally the host bus's
 // Publish). Every store instance bound to the same database should get one.
 func (s *Store) SetPublisher(fn func(events.Event)) { s.publish = fn }
 
-// notifyDeleted publishes contract.EventDeleted: deployments, local services and schedule entries
-// referencing the project clean up their own tables.
+// notifyDeleted 通知本机服务和日程解除弱引用，部署实例及产物由部署所有者保留。
+// projectID（string）为已删除项目，fromSync（bool）标明远端来源。无返回值，无发布端时跳过。
 func (s *Store) notifyDeleted(projectID string, fromSync bool) {
 	if s.publish == nil || projectID == "" {
 		return
@@ -203,17 +187,17 @@ func (s *Store) SetHooks(h StoreHooks)     { s.hooks = h }
 func (s *Store) Workbench() *wbstore.Store { return s.wb }
 func (s *Store) DB() *sql.DB               { return s.db }
 
-func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) {
-	if s.wb != nil {
-		_ = s.wb.RecordSyncChange(module, entityType, entityID, deleted)
+// RecordSyncChange 登记模块、实体类型、稳定标识（均为 string）和删除标记 deleted（bool）。
+// 返回内核写入错误。内核独立管理出站表和逻辑时钟，只能在本模块提交并释放写锁后调用。
+func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) error {
+	if s.wb == nil {
+		return errors.New("未连接同步存储")
 	}
+	return s.wb.RecordSyncChange(module, entityType, entityID, deleted)
 }
 
-const (
-	encPrefix       = sealjson.Prefix // "enc:v1:" — shared with internal/store and hostkit/sealjson
-	legacyEncPrefix = "enc:"          // pre-fix prefix mistakenly written after module extraction
-)
-
+// marshalEncryptedJSON 将 v（any，配置值）序列化成字符串，返回编码或加密错误。
+// 未注入密钥的独立仓储保留原有明文兼容路径，旗舰写入统一使用本机密钥。
 func (s *Store) marshalEncryptedJSON(v any) (string, error) {
 	if s.wb != nil && s.wb.Cipher() != nil {
 		return sealjson.Marshal(s.wb.Cipher(), v)
@@ -225,38 +209,17 @@ func (s *Store) marshalEncryptedJSON(v any) (string, error) {
 	return string(raw), nil
 }
 
-func (s *Store) unmarshalProtectedJSON(raw string, dst any) {
-	cur := strings.TrimSpace(raw)
-	if cur == "" {
-		return
+// unmarshalProtectedJSON 解码历史明文或加密 raw（string）到 dst（any，目标指针）。
+// 空字段兼容旧库。返回解密或解析错误，防止损坏的凭据被当成空值重新写入和同步。
+func (s *Store) unmarshalProtectedJSON(raw string, dst any) error {
+	var c *crypto.Cipher
+	if s.wb != nil {
+		c = s.wb.Cipher()
 	}
-	if s.wb != nil && s.wb.Cipher() != nil {
-		// Unwrap up to 4 layers to recover canonical "enc:v1:<ct>", legacy "enc:<ct>", and
-		// rows double-encrypted by migrateEncryptSensitiveColumns ("enc:v1:<ct2>" -> "enc:<ct1>").
-		for i := 0; i < 4; i++ {
-			var cipherText string
-			switch {
-			case strings.HasPrefix(cur, encPrefix):
-				cipherText = strings.TrimPrefix(cur, encPrefix)
-			case strings.HasPrefix(cur, legacyEncPrefix):
-				cipherText = strings.TrimPrefix(cur, legacyEncPrefix)
-			default:
-				if i == 0 && !strings.HasPrefix(cur, "[") && !strings.HasPrefix(cur, "{") {
-					if dec, err := s.wb.Cipher().Decrypt(cur); err == nil {
-						cur = strings.TrimSpace(dec)
-					}
-				}
-				i = 4
-				continue
-			}
-			dec, err := s.wb.Cipher().Decrypt(cipherText)
-			if err != nil {
-				return
-			}
-			cur = strings.TrimSpace(dec)
-		}
+	if !sealjson.ReadLegacy(c, raw, dst) {
+		return errors.New("项目配置解密或解析失败")
 	}
-	_ = json.Unmarshal([]byte(cur), dst)
+	return nil
 }
 
 func (s *Store) GetGitHubSettings() (GitHubSettings, error) {
@@ -300,9 +263,16 @@ func (s *Store) GetSSHKey(id string) (*SSHKeyMaterial, error) {
 	return s.hooks.GetSSHKey(id)
 }
 
-// Migrations returns the idempotent SQLite schema migrations owned by the projects module.
-// Every table strictly follows the "projects_*" Workbench namespace contract.
+// Migrations 是宿主旧版 v27 引导程序使用的包级入口。无参数，返回冻结的 v1 切片，无错误。
+// 旧引导程序逐条执行但只记录版本 1，因此后续迁移必须留给模块注册阶段执行。
+// 新调用方使用 (*Module).Migrations 获取完整迁移。
 func Migrations() []wbmodule.Migration {
+	return (&Module{}).Migrations()[:1:1]
+}
+
+// Migrations 无参数，返回按版本排序的项目迁移切片，构造时无错误且不读取模块运行状态。
+// 由宿主在模块注册时串行执行事务，建表或索引失败会中止升级。
+func (m *Module) Migrations() []wbmodule.Migration {
 	return []wbmodule.Migration{
 		{
 			Version: 1,
@@ -402,6 +372,7 @@ CREATE TABLE IF NOT EXISTS projects_git_accounts (
 	updated_at       DATETIME NOT NULL
 );
 `,
+			// tx（*sql.Tx）为迁移事务，补齐早期项目列，遇到首个无法升级的列返回错误。
 			UpFunc: func(tx *sql.Tx) error {
 				for _, c := range [][2]string{
 					{"shared_paths_json", "TEXT NOT NULL DEFAULT '[]'"},
@@ -425,9 +396,300 @@ CREATE TABLE IF NOT EXISTS projects_git_accounts (
 				return nil
 			},
 		},
+		{
+			// 按完整列顺序双向定位。索引可由任务重建，不新增用户数据、同步实体或备份字段。
+			Version: 2,
+			UpSQL:   "CREATE INDEX IF NOT EXISTS idx_projects_tasks_position ON projects_tasks(project_id, status, sort_order, number);",
+		},
+		{
+			// 可携带的发布意图与设备执行流水分表。流水即使在回滚计划后也应保留，防止再次外发。
+			// 新表属于项目内部，只有计划跟随父项目删除。模块注册在迁移事务内串行执行。
+			Version: 3,
+			UpSQL: `
+CREATE TABLE projects_release_plans (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects_items(id) ON DELETE CASCADE,
+ payload TEXT NOT NULL, needs_outbox INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_projects_release_plans_project ON projects_release_plans(project_id);
+CREATE TABLE projects_release_receipts (
+ target_key TEXT PRIMARY KEY, plan_id TEXT NOT NULL,
+ local_tag INTEGER NOT NULL DEFAULT 0, remote_tag INTEGER NOT NULL DEFAULT 0,
+ platform TEXT NOT NULL DEFAULT '' CHECK(platform IN ('','pending','done'))
+);`,
+		},
+		{
+			// 仅为研发概览增加可由本模块已有任务重建的索引，不改变数据、出站标识或备份格式。
+			// 迁移事务由内核独占执行，任一索引失败时整体回滚。已完成任务无需参与待办排序。
+			Version: 4,
+			UpSQL: `
+CREATE INDEX IF NOT EXISTS idx_projects_tasks_milestone_status ON projects_tasks(milestone_id,project_id,status);
+CREATE INDEX IF NOT EXISTS idx_projects_tasks_focus ON projects_tasks(
+ (status='doing'),(due_at IS NULL),due_at,priority DESC,updated_at DESC,id,project_id
+) WHERE status!='done';`,
+		},
+		{
+			// 本机同步恢复元数据，不是可携带的项目内容。事件只留随机回执，阻止重复投递再次解绑。
+			// 任务仅依赖同模块项目，删除项目时清除旧更新意图，禁止级联到宿主账号。
+			// 旧库只有整行版本，用其初始化已有绑定的本机时间。此后仅显式写账号字段才刷新绑定时间，
+			// 避免改标题或置顶掩盖待处理的删除。远端恢复使用落库时间，不能受其他设备的时钟影响。
+			// 触发器只写绑定时间列和本模块待办，不会递归触发自身，业务更新失败时一起回滚。
+			Version: 5,
+			UpSQL: `
+CREATE TABLE projects_account_events (
+ event_id TEXT PRIMARY KEY
+);
+CREATE TABLE projects_pending_unlinks (
+ project_id TEXT PRIMARY KEY REFERENCES projects_items(id) ON DELETE CASCADE,
+ changed_at DATETIME NOT NULL
+);
+ALTER TABLE projects_items ADD COLUMN account_bound_at DATETIME;
+UPDATE projects_items SET account_bound_at=updated_at WHERE git_account_id<>'';
+CREATE TRIGGER projects_initial_account_binding AFTER INSERT ON projects_items WHEN NEW.git_account_id<>''
+BEGIN
+ UPDATE projects_items SET account_bound_at=NEW.updated_at WHERE id=NEW.id;
+END;
+CREATE TRIGGER projects_cancel_pending_unlink AFTER UPDATE OF git_account_id ON projects_items
+BEGIN
+ UPDATE projects_items SET account_bound_at=CASE WHEN NEW.git_account_id<>'' THEN NEW.updated_at END WHERE id=NEW.id;
+ DELETE FROM projects_pending_unlinks WHERE project_id=NEW.id;
+END;`,
+		},
+		{
+			// 本机删除登记不能外键关联已移除的行。顺序号在清空后也不复用，旧回执不能误清新待办。
+			// 仅保留每个稳定标识最后一次操作。原实体重建时，在原写事务内撤销尚未发出的墓碑。
+			// 任务还可能仅与里程碑解绑，关联重写或任务移除时要取消被取代的更新，不生成新出站。
+			Version: 6,
+			UpSQL: `
+CREATE TABLE projects_pending_removals (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ entity_type TEXT NOT NULL CHECK(entity_type IN ('project','release_plan','task','milestone')),
+ entity_id TEXT NOT NULL CHECK(length(trim(entity_id))>0),
+ deleted INTEGER NOT NULL CHECK(deleted=1 OR (deleted=0 AND entity_type='task')),
+ changed_at DATETIME NOT NULL,
+ UNIQUE(entity_type,entity_id)
+);
+CREATE TRIGGER projects_restore_project AFTER INSERT ON projects_items BEGIN
+ DELETE FROM projects_pending_removals WHERE entity_type='project' AND entity_id=NEW.id;
+END;
+CREATE TRIGGER projects_restore_release_plan AFTER INSERT ON projects_release_plans BEGIN
+ DELETE FROM projects_pending_removals WHERE entity_type='release_plan' AND entity_id=NEW.id;
+END;
+CREATE TRIGGER projects_restore_milestone AFTER INSERT ON projects_milestones BEGIN
+ DELETE FROM projects_pending_removals WHERE entity_type='milestone' AND entity_id=NEW.id;
+END;
+CREATE TRIGGER projects_restore_task AFTER INSERT ON projects_tasks BEGIN
+ DELETE FROM projects_pending_removals WHERE entity_type='task' AND entity_id=NEW.id;
+END;
+CREATE TRIGGER projects_replace_milestone_link AFTER UPDATE OF milestone_id ON projects_tasks BEGIN
+ DELETE FROM projects_pending_removals WHERE entity_type='task' AND entity_id=NEW.id AND deleted=0;
+END;
+CREATE TRIGGER projects_remove_milestone_link AFTER DELETE ON projects_tasks BEGIN
+ DELETE FROM projects_pending_removals WHERE entity_type='task' AND entity_id=OLD.id AND deleted=0;
+END;`,
+		},
+		{
+			// 旧记录使用空生命周期，原同步摘要不变。登记时间只服务本机故障恢复，不进入便携数据。
+			// 视图只隐藏回收中的对象。保留真实里程碑外键，恢复时只显示仍属于它的任务。
+			Version: 7,
+			UpSQL: `
+ALTER TABLE projects_tasks ADD COLUMN lifecycle_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects_tasks ADD COLUMN recycle_pending_at DATETIME;
+ALTER TABLE projects_tasks ADD COLUMN recycled_at TEXT GENERATED ALWAYS AS (json_extract(NULLIF(lifecycle_json,''),'$.recycled_at')) VIRTUAL;
+ALTER TABLE projects_milestones ADD COLUMN lifecycle_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects_milestones ADD COLUMN recycle_pending_at DATETIME;
+ALTER TABLE projects_milestones ADD COLUMN recycled_at TEXT GENERATED ALWAYS AS (json_extract(NULLIF(lifecycle_json,''),'$.recycled_at')) VIRTUAL;
+CREATE INDEX idx_projects_tasks_recycled ON projects_tasks(project_id,recycled_at DESC,id) WHERE recycled_at IS NOT NULL;
+CREATE INDEX idx_projects_milestones_recycled ON projects_milestones(project_id,recycled_at DESC,id) WHERE recycled_at IS NOT NULL;
+CREATE INDEX idx_projects_tasks_recycle_pending ON projects_tasks(recycle_pending_at) WHERE recycle_pending_at IS NOT NULL;
+CREATE INDEX idx_projects_milestones_recycle_pending ON projects_milestones(recycle_pending_at) WHERE recycle_pending_at IS NOT NULL;
+CREATE VIEW projects_live_milestones AS SELECT * FROM projects_milestones WHERE recycled_at IS NULL;
+CREATE VIEW projects_live_tasks AS SELECT t.*,
+ CASE WHEN EXISTS(SELECT 1 FROM projects_milestones m WHERE m.id=t.milestone_id AND m.recycled_at IS NOT NULL)
+ THEN NULL ELSE t.milestone_id END AS active_milestone_id
+ FROM projects_tasks t WHERE t.recycled_at IS NULL;
+CREATE TRIGGER projects_milestone_visibility AFTER UPDATE OF lifecycle_json ON projects_milestones
+ WHEN (OLD.recycled_at IS NULL)<>(NEW.recycled_at IS NULL) BEGIN
+ UPDATE projects_tasks SET updated_at=NEW.updated_at WHERE project_id=NEW.project_id AND milestone_id=NEW.id;
+END;`,
+		},
+		{
+			// 父批次只改变整组对象的可见性，子项独立回收状态和真实外键不动。待登记时间只属于本机。
+			// 重建旧视图使所有计划读路径共用父项条件。触发器更新编辑版本，拒绝回收前打开的旧草稿。
+			Version: 8,
+			UpSQL: `
+ALTER TABLE projects_items ADD COLUMN lifecycle_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects_items ADD COLUMN recycle_pending_at DATETIME;
+ALTER TABLE projects_items ADD COLUMN recycled_at TEXT GENERATED ALWAYS AS (json_extract(NULLIF(lifecycle_json,''),'$.recycled_at')) VIRTUAL;
+CREATE INDEX idx_projects_items_recycled ON projects_items(recycled_at DESC,id DESC) WHERE recycled_at IS NOT NULL;
+CREATE INDEX idx_projects_items_pending ON projects_items(recycle_pending_at) WHERE recycle_pending_at IS NOT NULL;
+CREATE VIEW projects_live_items AS SELECT * FROM projects_items WHERE recycled_at IS NULL;
+DROP VIEW projects_live_tasks;
+DROP VIEW projects_live_milestones;
+CREATE VIEW projects_live_milestones AS SELECT m.* FROM projects_milestones m JOIN projects_live_items p ON p.id=m.project_id WHERE m.recycled_at IS NULL;
+CREATE VIEW projects_live_tasks AS SELECT t.*,
+ CASE WHEN EXISTS(SELECT 1 FROM projects_milestones m WHERE m.id=t.milestone_id AND m.recycled_at IS NOT NULL)
+ THEN NULL ELSE t.milestone_id END AS active_milestone_id
+ FROM projects_tasks t JOIN projects_live_items p ON p.id=t.project_id WHERE t.recycled_at IS NULL;
+CREATE TRIGGER projects_batch_visibility AFTER UPDATE OF lifecycle_json ON projects_items
+ WHEN (OLD.recycled_at IS NULL)<>(NEW.recycled_at IS NULL) BEGIN
+ UPDATE projects_tasks SET updated_at=NEW.updated_at WHERE project_id=NEW.id;
+ UPDATE projects_milestones SET updated_at=NEW.updated_at WHERE project_id=NEW.id;
+END;`,
+		},
+		{
+			// 恢复中断状态只属于本机。与项目正文同一事务提交，应用退出后仍可阻止半成品被同步或备份。
+			// 不存正文和凭据，副本编号指向本机主密钥保护的文件，不参与同步、整机备份或模块快照。
+			Version: 9,
+			UpSQL: `CREATE TABLE projects_restore_pending (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ checkpoint TEXT NOT NULL,
+ original_guard TEXT NOT NULL,
+ ledger_pending INTEGER NOT NULL DEFAULT 0 CHECK(ledger_pending IN (0,1)),
+ affected_json TEXT NOT NULL
+);`,
+		},
+		{
+			// 删除基线独立于内核游标与项目外键。模块恢复、项目清理或远端压缩都不能使旧任务或里程碑身份重新可用。
+			// 只保存认证回收版本，随项目加密通道及备份携带。互斥触发器同时保护旧导入、幂等创建与冲突决议。
+			Version: 10,
+			UpSQL: `CREATE TABLE projects_plan_deletions (
+ entity_type TEXT NOT NULL CHECK(entity_type IN ('task','milestone')),
+ entity_id TEXT NOT NULL CHECK(length(trim(entity_id))>0),
+ proof TEXT NOT NULL CHECK(json_valid(proof) AND json_extract(proof,'$.entity_id') IS entity_id
+   AND json_extract(proof,'$.entity_type') IS entity_type),
+ PRIMARY KEY(entity_type,entity_id)
+);
+CREATE TRIGGER projects_block_deleted_task BEFORE INSERT ON projects_tasks
+ WHEN EXISTS(SELECT 1 FROM projects_plan_deletions WHERE entity_type='task' AND entity_id=NEW.id) BEGIN
+ SELECT RAISE(ABORT,'此任务已永久清理，请使用新的任务标识');
+END;
+CREATE TRIGGER projects_block_deleted_milestone BEFORE INSERT ON projects_milestones
+ WHEN EXISTS(SELECT 1 FROM projects_plan_deletions WHERE entity_type='milestone' AND entity_id=NEW.id) BEGIN
+ SELECT RAISE(ABORT,'此里程碑已永久清理，请使用新的里程碑标识');
+END;
+CREATE TRIGGER projects_block_live_proof BEFORE INSERT ON projects_plan_deletions
+ WHEN (NEW.entity_type='task' AND EXISTS(SELECT 1 FROM projects_tasks WHERE id=NEW.entity_id))
+ OR (NEW.entity_type='milestone' AND EXISTS(SELECT 1 FROM projects_milestones WHERE id=NEW.entity_id)) BEGIN
+ SELECT RAISE(ABORT,'计划记录与删除基线冲突');
+END;`,
+		},
+		{
+			// 整批基线随 projects 独立加密传输和归档。成员索引从基线在同一事务重新生成，不另行上传。
+			// 基线不能外键依赖已移除的项目。四类原始身份都需要防止旧导入或离线草稿直接重建。
+			Version: 11,
+			UpSQL: `CREATE TABLE projects_project_deletions(
+ project_id TEXT PRIMARY KEY NOT NULL,
+ proof TEXT NOT NULL CHECK(json_valid(proof) AND json_extract(proof,'$.project_id') IS project_id)
+);
+CREATE TABLE projects_deleted_members(
+ entity_type TEXT NOT NULL CHECK(entity_type IN ('task','milestone','release_plan')),
+ entity_id TEXT NOT NULL,
+ project_id TEXT NOT NULL REFERENCES projects_project_deletions(project_id),
+ PRIMARY KEY(entity_type,entity_id)
+);
+CREATE INDEX idx_projects_deleted_members_parent ON projects_deleted_members(project_id);
+CREATE TRIGGER projects_block_deleted_project BEFORE INSERT ON projects_items
+ WHEN EXISTS(SELECT 1 FROM projects_project_deletions WHERE project_id=NEW.id) BEGIN
+ SELECT RAISE(ABORT,'此项目已永久清理');
+END;
+CREATE TRIGGER projects_index_deleted_members AFTER INSERT ON projects_project_deletions BEGIN
+ SELECT RAISE(ABORT,'不能使用删除基线覆盖现有项目') WHERE EXISTS(SELECT 1 FROM projects_items WHERE id=NEW.project_id);
+ INSERT INTO projects_deleted_members(entity_type,entity_id,project_id)
+ SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),NEW.project_id FROM json_each(NEW.proof,'$.members');
+END;
+CREATE TRIGGER projects_block_live_member BEFORE INSERT ON projects_deleted_members
+ WHEN (NEW.entity_type='task' AND EXISTS(SELECT 1 FROM projects_tasks WHERE id=NEW.entity_id))
+ OR (NEW.entity_type='milestone' AND EXISTS(SELECT 1 FROM projects_milestones WHERE id=NEW.entity_id))
+ OR (NEW.entity_type='release_plan' AND EXISTS(SELECT 1 FROM projects_release_plans WHERE id=NEW.entity_id)) BEGIN
+ SELECT RAISE(ABORT,'项目删除基线包含仍在使用的子项');
+END;
+CREATE TRIGGER projects_block_batch_task BEFORE INSERT ON projects_tasks
+ WHEN EXISTS(SELECT 1 FROM projects_deleted_members WHERE entity_type='task' AND entity_id=NEW.id) BEGIN
+ SELECT RAISE(ABORT,'此任务所属项目已永久清理');
+END;
+CREATE TRIGGER projects_block_batch_milestone BEFORE INSERT ON projects_milestones
+ WHEN EXISTS(SELECT 1 FROM projects_deleted_members WHERE entity_type='milestone' AND entity_id=NEW.id) BEGIN
+ SELECT RAISE(ABORT,'此里程碑所属项目已永久清理');
+END;
+CREATE TRIGGER projects_block_batch_release BEFORE INSERT ON projects_release_plans
+ WHEN EXISTS(SELECT 1 FROM projects_deleted_members WHERE entity_type='release_plan' AND entity_id=NEW.id) BEGIN
+ SELECT RAISE(ABORT,'此版本计划所属项目已永久清理');
+END;`,
+		},
+		{
+			// 仅保存本机各用户的浏览器草稿专用密钥密文。工作台主密钥不会下发给浏览器。
+			// 草稿和密钥均不进入同步、模块快照或整机备份。并发首次启用由主键裁决。
+			Version: 12,
+			UpSQL: `CREATE TABLE projects_local_draft_keys (
+ owner_hash TEXT PRIMARY KEY NOT NULL,
+ wrapped_key TEXT NOT NULL CHECK(length(wrapped_key)>0)
+);`,
+		},
+		{
+			// 仅保留每张卡片最后一次本机拖动的回执。操作和请求只存摘要，顺序号用于补登同事务调整的相邻卡片。
+			// 任务物理清理时只级联删除本模块的临时回执，无业务正文，不参加同步、模块快照或整机备份。
+			Version: 13,
+			UpSQL: `CREATE TABLE projects_local_position_receipts (
+ task_id TEXT PRIMARY KEY NOT NULL REFERENCES projects_tasks(id) ON DELETE CASCADE,
+ operation_hash BLOB NOT NULL UNIQUE,
+ request_hash BLOB NOT NULL,
+ result_version DATETIME NOT NULL,
+ changed INTEGER NOT NULL CHECK(changed>=0),
+ first_seq INTEGER NOT NULL,
+ last_seq INTEGER NOT NULL CHECK(last_seq>=first_seq)
+);`,
+		},
+		{
+			// 组与项目可以乱序到达。只保存原组标识，不设外键或删除级联，解散后按组状态投影为未分组。
+			// 待登记时间只用于本机崩溃恢复，复用项目既有出站补登记流程，不随同步或备份传输。
+			Version: 14,
+			UpSQL: `CREATE TABLE projects_groups (
+ id TEXT PRIMARY KEY NOT NULL,
+ name TEXT NOT NULL,
+ lifecycle_json TEXT NOT NULL DEFAULT '',
+ updated_at DATETIME NOT NULL,
+ recycle_pending_at DATETIME
+);
+CREATE INDEX projects_groups_pending ON projects_groups(recycle_pending_at) WHERE recycle_pending_at IS NOT NULL;
+ALTER TABLE projects_items ADD COLUMN group_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX projects_items_group ON projects_items(group_id) WHERE group_id<>'';`,
+		},
+		{
+			// 组清理基线独立保留，不能级联项目或依附已删除的组。仅 pending_at 是本机出站补登记标记。
+			// 只读视图兼容原计划基线，不重建旧表和既有保护触发器，避免迁移时丢失未完成的删除。
+			Version: 15,
+			UpSQL: `CREATE TABLE projects_group_deletions (
+ entity_id TEXT NOT NULL PRIMARY KEY CHECK(length(trim(entity_id))>0),
+ proof TEXT NOT NULL CHECK(json_valid(proof) AND json_extract(proof,'$.entity_id') IS entity_id
+   AND json_extract(proof,'$.entity_type') IS 'group'),
+ pending_at DATETIME
+);
+CREATE INDEX projects_group_deletions_pending ON projects_group_deletions(pending_at) WHERE pending_at IS NOT NULL;
+CREATE VIEW projects_individual_deletions AS
+ SELECT entity_type,entity_id,proof FROM projects_plan_deletions
+ UNION ALL SELECT 'group',entity_id,proof FROM projects_group_deletions;
+CREATE TRIGGER projects_block_deleted_group BEFORE INSERT ON projects_groups
+ WHEN EXISTS(SELECT 1 FROM projects_group_deletions WHERE entity_id=NEW.id) BEGIN
+ SELECT RAISE(ABORT,'项目组已永久清理，不能恢复原标识');
+END;
+CREATE TRIGGER projects_block_live_group_proof BEFORE INSERT ON projects_group_deletions
+ WHEN EXISTS(SELECT 1 FROM projects_groups WHERE id=NEW.entity_id)
+ OR EXISTS(SELECT 1 FROM projects_items WHERE group_id=NEW.entity_id) BEGIN
+ SELECT RAISE(ABORT,'项目组或原关联仍在使用');
+END;
+CREATE TRIGGER projects_block_retired_group_insert BEFORE INSERT ON projects_items
+ WHEN NEW.group_id<>'' AND EXISTS(SELECT 1 FROM projects_group_deletions WHERE entity_id=NEW.group_id) BEGIN
+ SELECT RAISE(ABORT,'不能关联已经永久清理的项目组');
+END;
+CREATE TRIGGER projects_block_retired_group_update BEFORE UPDATE OF group_id ON projects_items
+ WHEN NEW.group_id<>'' AND EXISTS(SELECT 1 FROM projects_group_deletions WHERE entity_id=NEW.group_id) BEGIN
+ SELECT RAISE(ABORT,'不能关联已经永久清理的项目组');
+END;`,
+		},
 	}
 }
 
+// ensureColumnTx 接收迁移事务、表名、列名和列定义，返回读取或加列错误。仅在独占迁移期间检查并补齐旧列。
 func ensureColumnTx(tx *sql.Tx, table, column, colType string) error {
 	rows, err := tx.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
 	if err != nil {

@@ -14,7 +14,16 @@ import (
 	"github.com/tp-life/workbench/synctest"
 )
 
-func openTestProjectsStore(t *testing.T) (*wbstore.Store, *Store) {
+// openTestProjectsStore 接受 t（testing.TB，测试或基准），返回临时工作台库及项目仓储。
+// 目录和连接在测试结束时释放。密钥、开库或迁移失败立即终止，独立库无需跨测试加锁。
+func openTestProjectsStore(t testing.TB) (*wbstore.Store, *Store) {
+	t.Helper()
+	return openProjectsAt(t, (&Module{}).Migrations())
+}
+
+// openProjectsAt 用 t（testing.TB）按 migrations（[]module.Migration）创建指定版本的独立测试库。
+// 返回内核库和项目仓储。创建、迁移失败时终止测试，每个用例独占临时目录，无并发升级。
+func openProjectsAt(t testing.TB, migrations []module.Migration) (*wbstore.Store, *Store) {
 	t.Helper()
 	dir := t.TempDir()
 	cip, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -26,7 +35,7 @@ func openTestProjectsStore(t *testing.T) (*wbstore.Store, *Store) {
 		t.Fatalf("open wb store: %v", err)
 	}
 	t.Cleanup(func() { _ = wb.Close() })
-	if err := wb.MigrateModule("projects", Migrations()); err != nil {
+	if err := wb.MigrateModule("projects", migrations); err != nil {
 		t.Fatalf("migrate projects: %v", err)
 	}
 	return wb, NewStore(wb)

@@ -1,4 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ProjectBatchDialog } from './ProjectRecycle'
+import { useProjectBatch } from './useProjectBatch'
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowUpDown,
   Archive,
@@ -44,6 +46,7 @@ import { ScriptsTab } from './ScriptsTab'
 const ReadmeCard = lazy(() => import('./ReadmeCard').then((m) => ({ default: m.ReadmeCard })))
 import { ProjectNoteCard } from './ProjectNoteCard'
 import { PinnedScriptsCard } from './PinnedScriptsCard'
+import { PlanSubmission } from './TaskDrafts'
 import { ProjectMetaDialog } from './ProjectMetaDialog'
 import { ProjectSummaryDialog } from './ProjectSummaryDialog'
 import { useAIReady } from './AIDiagnoseBox'
@@ -84,22 +87,23 @@ export const TABS: { value: DetailTab; label: string }[] = [
   { value: 'ci', label: 'CI' },
   { value: 'deploy', label: '部署' },
 ]
-// A service without a local repository (Docker image, adopted service): only deploy and plan.
-const REPOLESS_TABS: DetailTab[] = ['deploy', 'plan']
-// A remote-reference project (not yet cloned locally): overview, plan, collab, CI and deploy.
-const REMOTE_REF_TABS: DetailTab[] = ['overview', 'plan', 'collab', 'ci', 'deploy']
+// 没有本机目录时也能修复同步带来的命令正文，运行能力仍需绑定工作区。
+const REPOLESS_TABS: DetailTab[] = ['deploy', 'plan', 'scripts']
+// 只登记远端仓库时，自定义命令可随项目编辑，不扫描宿主目录。
+const REMOTE_REF_TABS: DetailTab[] = ['overview', 'plan', 'collab', 'scripts', 'ci', 'deploy']
 // A local non-Git project (e.g. compiled binary or dist/ directory): deploy first, plus overview, scripts and plan.
 const LOCAL_NONGIT_TABS: DetailTab[] = ['deploy', 'overview', 'scripts', 'plan']
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
 
+/** 展示传入的项目、定位信息和扩展面板，返回 JSX.Element。归档与操作错误由宿主提示。 */
 export function ProjectDetail({
   project,
   suggestedTags = [],
   focus,
   onConsumeFocus,
   onChanged,
-  onRemoved,
+  onRecycled,
   renderDeploy,
   onTab,
   local,
@@ -109,9 +113,9 @@ export function ProjectDetail({
   focus?: PlanFocus | null
   onConsumeFocus?: (seq: number) => void
   onChanged: (p: HubProject) => void
-  onRemoved: (id: string) => void
-  /** The 部署 tab (rendered by the deploy controller, which owns its dialogs). */
-  renderDeploy: (focus: PlanFocus | null, extras: Pick<ProjectDeployTabArgs, 'isRemoteRef' | 'canCloneRemote' | 'onCloneForDeploy' | 'autoSetupSeq'>) => ReactNode
+  onRecycled: () => void
+  /** 可选部署页签。缺席时不产生操作入口，已有深链提供明确提示。 */
+  renderDeploy?: (focus: PlanFocus | null, extras: Pick<ProjectDeployTabArgs, 'isRemoteRef' | 'canCloneRemote' | 'onCloneForDeploy' | 'autoSetupSeq'>) => ReactNode
   /** Reports the open tab (so "back" can return to it). */
   onTab?: (t: DetailTab) => void
   /** 本机运行 (projects with a local directory). */
@@ -123,7 +127,7 @@ export function ProjectDetail({
   const repoless = !project.local_dir && !remoteRef
   const hasLocal = !!project.local_dir
   const initialLocalNonGit = hasLocal && !remoteRef && !!project.git && !project.git.is_repo && !project.git.error
-  const homeTab: DetailTab = repoless || (project.kind === 'deploy' && initialLocalNonGit) ? 'deploy' : 'overview'
+  const homeTab: DetailTab = renderDeploy && (repoless || (project.kind === 'deploy' && initialLocalNonGit)) ? 'deploy' : repoless ? 'plan' : 'overview'
   const [tab, setTab] = useState<DetailTab>(homeTab)
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [statusErr, setStatusErr] = useState('')
@@ -155,9 +159,8 @@ export function ProjectDetail({
     setStatus(null)
     setStatusErr('')
     setOpOutput(null)
-    const isPlainLocalDeploy =
-      project.kind === 'deploy' && !!project.local_dir && !isRemoteRef(project) && !!project.git && !project.git.is_repo && !project.git.error
-    setTab(isPlainLocalDeploy || (!project.local_dir && !isRemoteRef(project)) ? 'deploy' : 'overview')
+    // 仅切换项目或绑定目录时重置。可选分区延迟挂载不得打断已经打开的计划或任务深链。
+    setTab(homeTab)
     loadStatus()
   }, [project.id, loadStatus])
   // A task / milestone reference (calendar, reminder) opens the plan.
@@ -232,33 +235,20 @@ export function ProjectDetail({
     }
   }
 
-  const remove = () =>
-    confirm({
-      title: `移除项目「${project.name}」？`,
-      description:
-        project.kind === 'deploy'
-          ? '这是一个部署项目：移除会同时删除它的部署实例记录与构建产物记录。本地目录和远程机器上的文件不会被删除。'
-          : '只从面板中移除记录，本地目录和仓库不会被改动。',
-      danger: true,
-      confirmLabel: '移除',
-      onConfirm: async () => {
-        await projectsApi.remove(project.id)
-        onRemoved(project.id)
-      },
+  const [recycling, setRecycling] = useState(false)
+  const { run: runBatch } = useProjectBatch()
+  /** archived（boolean）指定归档方向。返回预览 Promise，只有确认后才按回执更新本地项目版本。 */
+  const setArchived = (archived: boolean) =>
+    runBatch(archived ? 'archive' : 'unarchive', [project], ([item]) => {
+      if (item?.ok) onChanged({ ...project, archived, updated_at: item.updated_at })
     })
 
-  const setArchived = async (archived: boolean) => {
-    try {
-      onChanged(await projectsApi.meta(project.id, { archived }))
-    } catch (e: any) {
-      notify(e.message, true)
-    }
-  }
-
+  const { profile } = useContext(PlanSubmission)
+  /** 无参数，返回置顶切换的完成状态。只提交目标布尔值，重试不会再次取反或改动归档。 */
   const togglePinned = async () => {
     try {
       const next = !project.pinned
-      onChanged(await projectsApi.meta(project.id, { pinned: next }))
+      onChanged(await profile(project, { pinned: next }))
       notify(next ? `已置顶项目「${project.name}」` : `已取消置顶「${project.name}」`)
     } catch (e: any) {
       notify(e.message, true)
@@ -461,13 +451,14 @@ export function ProjectDetail({
                     ),
                 },
                 { label: project.archived ? '取消归档' : '归档', icon: project.archived ? ArchiveRestore : Archive, onClick: () => setArchived(!project.archived) },
-                { label: '移除项目', icon: Trash2, danger: true, separator: true, onClick: remove },
+                { label: '移入回收站…', icon: Trash2, onClick: () => setRecycling(true) },
               ]}
             />
           </>
         }
       />
 
+      {recycling && <ProjectBatchDialog id={project.id} onClose={() => setRecycling(false)} onDone={onRecycled} />}
       {opOutput && (
         <Notice tone={opOutput.ok ? 'ok' : 'error'} action={<button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => setOpOutput(null)}>关闭</button>}>
           <div className="font-medium">{OP_LABEL[opOutput.op]} {opOutput.ok ? '完成' : '失败'}</div>
@@ -504,7 +495,7 @@ export function ProjectDetail({
               : canCloneRemote
                 ? TABS
                 : TABS.filter((t) => t.value !== 'collab')
-        ).map((t) => ({
+        ).filter((t) => t.value !== 'deploy' || renderDeploy || tab === 'deploy').map((t) => ({
           ...t,
           count: t.value === 'changes' && dirtyCount > 0 ? dirtyCount : undefined,
         }))}
@@ -530,9 +521,10 @@ export function ProjectDetail({
           bindingBusy={bindingBusy}
         />
       )}
-      {tab === 'plan' && <PlanTab projectId={project.id} panel={panelPayload(project, handleTabChange)} focus={planFocus} onConsumeFocus={onConsumeFocus} />}
+      {tab === 'plan' && <PlanTab key={project.id} projectId={project.id} panel={panelPayload(project, handleTabChange)} focus={planFocus} onConsumeFocus={onConsumeFocus} />}
       {tab === 'collab' && (
         <CollabTab
+          key={project.id}
           project={project}
           status={status}
           onStatusChanged={(st, proj) => {
@@ -547,6 +539,7 @@ export function ProjectDetail({
       {tab === 'scripts' && <ScriptsTab project={project} focusRun={focusScript || focusRunId} onRunLocal={local?.openRun} />}
       {releasing && (
         <ReleaseDialog
+          key={project.id}
           project={project}
           onClose={() => setReleasing(false)}
           onDone={() => {
@@ -581,14 +574,20 @@ export function ProjectDetail({
         />
       )}
       {tab === 'deploy' &&
-        renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null, {
+        (renderDeploy ? renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null, {
           isRemoteRef: remoteRef,
           canCloneRemote,
           onCloneForDeploy: () => setCloneIntent('deploy'),
           autoSetupSeq: autoDeploySetupSeq,
-        })}
+        }) : (
+          <div role="status" className="flex flex-wrap items-center gap-3 text-[13px] text-muted">
+            部署模块尚未就绪或未启用。
+            <button type="button" className="ui-btn ui-btn-sm" onClick={() => handleTabChange('plan')}>查看项目计划</button>
+          </div>
+        ))}
       {editingMeta && (
         <ProjectMetaDialog
+          key={project.id}
           project={project}
           suggestedTags={suggestedTags}
           onClose={() => setEditingMeta(false)}
@@ -791,7 +790,7 @@ function Overview({
             </Card>
           </div>
         </div>
-        <ProjectNoteCard project={project} onChanged={onChanged} />
+        <ProjectNoteCard key={project.id} project={project} onChanged={onChanged} />
         <DetailPanels project={project} onOpen={onOpen} />
         <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
       </div>
@@ -908,7 +907,7 @@ function Overview({
             </Card>
           </div>
         </div>
-        <ProjectNoteCard project={project} onChanged={onChanged} />
+        <ProjectNoteCard key={project.id} project={project} onChanged={onChanged} />
         <DetailPanels project={project} onOpen={onOpen} />
         <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
       </div>
@@ -1065,7 +1064,7 @@ function Overview({
         </Card>
       </div>
     </div>
-    <ProjectNoteCard project={project} onChanged={onChanged} />
+    <ProjectNoteCard key={project.id} project={project} onChanged={onChanged} />
     <DetailPanels project={project} onOpen={onOpen} />
     <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
     </div>

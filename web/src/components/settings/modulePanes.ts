@@ -71,12 +71,6 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     syncBadge: { label: '外观随「笔记」同步 · 图床随「全局偏好」同步', tone: 'info' },
     Pane: lazy(() => import('@workbench-modules/notes/SettingsPane').then((m) => ({ default: m.NotesSettingsPane }))),
   },
-  {
-    id: 'market',
-    description: '涨跌颜色、底部滚动行情，以及财报与分红日期是否写入日程。',
-    syncBadge: { label: '随「行情」同步', tone: 'info' },
-    Pane: lazy(() => import('@workbench-modules/market/FooterSettings').then((m) => ({ default: m.MarketSettingsPane }))),
-  },
 ]
 
 export const MODULE_SETTINGS_BY_ID: Record<string, ModuleSettingsDef> = Object.fromEntries(MODULE_SETTINGS.map((d) => [d.id, d]))

@@ -1,0 +1,154 @@
+// 旧端升级和字段降级回归。仅使用项目模块、通用同步协议和独立临时库。
+package projects
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"testing"
+
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
+)
+
+// TestLegacyProjectPatch 接收 t（*testing.T，独立临时数据库），无返回值。
+// 模拟旧端沿用版本元数据，修改项目说明并丢失同一条记录的其他字段。若静默覆盖配置或拒绝安全文本补丁则失败。
+func TestLegacyProjectPatch(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "项目", Description: "原说明", BuildCommand: "make"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scripts, err := st.SetProjectScripts(p.ID, []ProjectScript{{Name: "构建", Command: "make", Env: []EnvVar{{Key: "MODE", Value: "fixture"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewProjectsAdapter(st)
+	exported, err := a.ExportEntity(t.Context(), "project", p.ID, syncer.ExportOpts{})
+	if err != nil || exported == nil {
+		t.Fatal("缺少基线", err)
+	}
+	base := &wbstore.SyncState{BaseHash: exported.Hash, BaseHLC: "1800000000000-00001-first", FieldHLCs: maps.Clone(exported.FieldHLCs)}
+	var old projectPayload
+	if err = json.Unmarshal(exported.Payload, &old); err != nil {
+		t.Fatal(err)
+	}
+	old.Description = "旧端新说明"
+	old.BuildCommand = ""
+	old.Scripts = nil
+	rec := *exported
+	rec.BaseHLC = base.BaseHLC
+	rec.HLC = "1800000001000-00001-old"
+	rec.Payload, rec.Hash = syncer.MarshalAndHash(old)
+	res, err := a.ApplyRemote(t.Context(), rec, base, syncer.ApplyOpts{LocalDeviceID: "first"})
+	if err != nil || !res.NeedsPush || res.Conflict == nil || res.Conflict.Kind != "field_conflict" {
+		t.Fatal("旧端整条写回未产生可核对的差异", err)
+	}
+	got, err := st.GetProject(p.ID)
+	if err != nil || got.Description != old.Description || got.BuildCommand != p.BuildCommand {
+		t.Fatal("安全文本或受保护配置处理错误", err)
+	}
+	current, err := st.GetProjectScripts(p.ID)
+	if err != nil || len(current) != 1 || current[0].ID != scripts[0].ID || len(current[0].Env) != 1 {
+		t.Fatal("旧端抹去了脚本或本机凭据", err)
+	}
+	for _, body := range []string{res.Conflict.LocalPayload, res.Conflict.RemotePayload} {
+		var candidate projectPayload
+		if json.Unmarshal([]byte(body), &candidate) != nil || candidate.Description != old.Description || bytes.Contains([]byte(body), []byte("fixture")) {
+			t.Fatal("候选丢失独立修改或含未授权的凭据")
+		}
+	}
+}
+
+// TestLegacyPlanWithoutParent 接收 t（*testing.T，独立临时数据库），无返回值。
+// 旧端无前序的高时钟记录和旧墓碑不得覆盖已有字段基线的任务。现有标题和工作流必须保留。
+func TestLegacyPlanWithoutParent(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "本机标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewProjectsAdapter(st)
+	rec, err := a.ExportEntity(t.Context(), "task", task.ID, syncer.ExportOpts{})
+	if err != nil || rec == nil {
+		t.Fatal("缺少任务基线", err)
+	}
+	base := &wbstore.SyncState{BaseHash: rec.Hash, BaseHLC: "1800000000000-00001-first", FieldHLCs: rec.FieldHLCs}
+	var old projectTaskPayload
+	if err = json.Unmarshal(rec.Payload, &old); err != nil {
+		t.Fatal(err)
+	}
+	old.Title = "不应自动覆盖"
+	rec.HLC = "1800000001000-00001-old"
+	rec.FieldHLCs = nil
+	rec.Payload, rec.Hash = syncer.MarshalAndHash(old)
+	for _, deleted := range []bool{false, true} {
+		rec.Deleted = deleted
+		if deleted {
+			rec.Payload = nil
+			rec.Hash = "deleted"
+		}
+		res, err := a.ApplyRemote(t.Context(), *rec, base, syncer.ApplyOpts{LocalDeviceID: "first"})
+		if err != nil || !res.NeedsPush || res.Conflict == nil {
+			t.Fatal("无直接前序时应保留本机任务和核对依据", err)
+		}
+		got, err := a.ExportEntity(t.Context(), "task", task.ID, syncer.ExportOpts{})
+		if err != nil || got == nil || got.Hash != base.BaseHash {
+			t.Fatal("旧端改变了任务", err)
+		}
+	}
+}
+
+// TestUnknownNestedProjectFields 接收 t（*testing.T，管理临时库），无返回值。
+// 未来版本的嵌套字段必须阻止普通写入、预览和实际恢复，错误不含原值且未留下半条项目。
+func TestUnknownNestedProjectFields(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	a := NewProjectsAdapter(st)
+	rec := syncer.ChangeRecord{EntityType: "project", EntityID: "future", Payload: json.RawMessage(`{"name":"未来项目","scripts":[{"name":"构建","command":"make","future_option":"fixture-private"}]}`)}
+	var err error
+	rec.Hash, err = syncer.CanonicalHash(rec.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, normal := a.ApplyRemote(t.Context(), rec, nil, syncer.ApplyOpts{})
+	_, preview := a.restoreItems(t.Context(), []syncer.ChangeRecord{rec})
+	_, restore := a.RestoreSnapshot(t.Context(), []syncer.ChangeRecord{rec}, syncer.ApplyOpts{})
+	for _, failure := range []error{normal, preview, restore} {
+		if failure == nil || bytes.Contains([]byte(failure.Error()), []byte("fixture-private")) {
+			t.Fatal("未来字段未拒绝或错误泄密")
+		}
+	}
+	if _, err := st.GetProject(rec.EntityID); err != ErrNotFound {
+		t.Fatal("不兼容数据已写入", err)
+	}
+}
+
+// TestFutureLedgerWithoutRow 接收 t（*testing.T，独立临时库），无返回值。
+// 模拟降级后的本机只有未来版本账本而当前程序找不到正文。单条、全量、恢复和远端删除都不得清空账本。
+// 测试独占临时库，逐步提交内核操作，无需跨适配器加锁或在业务事务内访问账本。
+func TestFutureLedgerWithoutRow(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	a := NewProjectsAdapter(st)
+	base := wbstore.SyncState{Module: SyncModProjects, EntityType: "task", EntityID: "future",
+		BaseHash: "future-record", BaseHLC: "1800000000000-00001-first", FieldHLCs: map[string]string{"v": "projects/9"}}
+	if err := st.wb.UpsertSyncState(base); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	rec := syncer.ChangeRecord{EntityType: base.EntityType, EntityID: base.EntityID, Deleted: true, BaseHLC: base.BaseHLC, HLC: "1800000001000-00001-old"}
+	_, single := a.ExportEntity(ctx, base.EntityType, base.EntityID, syncer.ExportOpts{})
+	_, all := a.ExportAll(ctx, syncer.ExportOpts{})
+	_, apply := a.ApplyRemote(ctx, rec, &base, syncer.ApplyOpts{})
+	_, restore := a.RestoreSnapshot(ctx, nil, syncer.ApplyOpts{})
+	if single == nil || all == nil || apply == nil || restore == nil {
+		t.Fatal("未来版本账本被当成不存在或可以覆盖的记录")
+	}
+	got, err := st.wb.GetSyncState(base.Module, base.EntityType, base.EntityID)
+	if err != nil || got == nil || got.BaseHash != base.BaseHash || got.Deleted || got.FieldHLCs["v"] != "projects/9" {
+		t.Fatal("降级客户端重写了原账本", err)
+	}
+}

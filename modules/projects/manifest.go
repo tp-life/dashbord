@@ -1,16 +1,21 @@
+// 项目模块清单声明项目提供的协议及各项外部能力缺席时的处理方式。
 package projects
 
 import (
 	"github.com/tp-life/workbench/module"
 
-	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/projects/contract"
 )
 
-// projectsCapabilitySpecs is the single source of truth for projects' backend capabilities.
-// RegisterCapabilities and provideLocalRefs bind handlers via Manifest().MustCapability(...) so
-// each capability is declared once and reported identically by GET /api/modules and Broker.
+// projectsCapabilitySpecs 统一声明项目能力。注册时从清单取得相同的规格，避免宿主展示与实际授权不一致。
 var projectsCapabilitySpecs = []module.CapabilitySpec{
+	{ID: localBindingV1, Title: "核对本机服务关联", Description: "仅返回指定项目能否建立新的服务关联，不读取私有配置", Effect: "read", Visibility: "compiled_only", PermissionLabel: "核对本机服务关联的项目"},
+	{ID: projectNamesV1, Title: "按标识解析项目名称", Description: "仅供素材模块解析关联项目名称，不返回本机路径或账号", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取素材关联的项目名称"},
+	{ID: "projects.deployment.v1", Title: "读取发布所需项目配置", Description: "仅供部署执行器按项目标识读取构建与运行默认值，或统计可部署项目数量", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取单个项目发布配置"},
+	{ID: "projects.references.v1", Title: "读取项目引用元数据", Description: "向宿主反向引用索引提供项目标识、名称和关联笔记标识", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取项目关联标识"},
+	{
+		ID: "projects.search.v1", Title: "检索项目与看板任务", Description: "按关键词、标签返回项目与任务导航摘要，助手查询先过滤敏感信息再匹配", Effect: "read", Visibility: "compiled_only", PermissionLabel: "检索项目与任务摘要",
+	},
 	{
 		ID:              "projects.list.v1",
 		Title:           "查询受管项目目录摘要",
@@ -22,7 +27,7 @@ var projectsCapabilitySpecs = []module.CapabilitySpec{
 	{
 		ID:              "projects.get.v1",
 		Title:           "读取单个项目概览与计划统计",
-		Description:     "按项目 ID 返回脱敏后的仓库状态、关联笔记、常用链接以及里程碑与看板任务统计（不含凭据与私钥）",
+		Description:     "按项目 ID 返回仓库状态及计划统计，外部调用不返回本机目录、关联笔记或常用链接",
 		Effect:          "read",
 		Visibility:      "public",
 		PermissionLabel: "按 ID 读取项目概览与任务里程碑统计",
@@ -62,7 +67,7 @@ var projectsCapabilitySpecs = []module.CapabilitySpec{
 	{
 		ID:          contract.LocalRefsV1.ID,
 		Title:       "列出项目本机目录（内部）",
-		Description: "供编译期同进程模块（如源码阅读导入本地项目）读取项目名称与本机工作目录；本机路径不出进程",
+		Description: "仅供同进程源码阅读模块导入本机项目，按需读取名称与检出目录",
 		Effect:      "read",
 		Visibility:  "compiled_only",
 	},
@@ -90,7 +95,7 @@ func (m *Module) Manifest() module.Manifest {
 		Enabled:         true,
 		State:           "ok",
 		Emits: []module.EventSpec{
-			{Type: contract.EventDeleted, Title: "项目已删除", Description: "本机删除或远端墓碑删除项目后发出（payload: project_id, from_sync），部署 / 本机服务 / 日程据此清理或解除关联"},
+			{Type: contract.EventDeleted, Title: "项目已删除", Description: "本机删除或远端墓碑删除项目后发出（payload: project_id, from_sync），本机服务与日程可解除关联，部署实例和产物保留"},
 		},
 		Page: &module.PageSpec{
 			Title: "项目",
@@ -106,8 +111,10 @@ func (m *Module) Manifest() module.Manifest {
 			{PointID: extScheduleCalendarRemindedV1, Description: "记录项目任务与里程碑已发送的提醒状态", Optional: true},
 		},
 		Consumes: []module.ConsumedCapability{
-			{ID: capNotesListV1, Optional: true, Degradation: "项目详情页不展示关联笔记树"},
-			{ID: hostcaps.DetectProjectV1, Optional: true, Degradation: "导入本地目录时不自动识别构建与部署类型"},
+			{ID: capNotesSubtreeV1, Optional: true, Degradation: "保留原笔记引用，暂停读取目录和建立新关联，允许解除关联"},
+			{ID: localProjectImpactV1, Optional: true, Degradation: "回收和清理时提示本机服务关联未核实，保留服务及独立管理入口"},
+			{ID: "deploy.project_impact.v1", Optional: true, Degradation: "回收前明确标记实例与运行状态未核实，保留部署管理入口"},
+			{ID: "deploy.detect_project.v1", Optional: true, Degradation: "导入本地目录时不自动识别构建与部署类型"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭 AI 提交信息生成、项目 README 与变更分析功能"},

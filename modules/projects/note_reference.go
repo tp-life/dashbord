@@ -1,0 +1,94 @@
+// 项目只持有主笔记标识，引用校验及目录读取均通过笔记所有者授权的原生消息完成。
+package projects
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/tp-life/workbench/broker"
+)
+
+const capNotesSubtreeV1 = "notes.subtree.v1"
+
+// noteLookup 由消费方定义，默认只核对标识，详情页才显式申请目录。
+type noteLookup struct {
+	ID   string `json:"id"`
+	Tree bool   `json:"tree"`
+}
+
+// noteProjection 不含正文、摘要、标签和权限细节。失败时禁止转发部分节点。
+type noteProjection struct {
+	ID       string            `json:"id"`
+	Status   string            `json:"status"`
+	Root     *ProjectNoteNode  `json:"root"`
+	Children []ProjectNoteNode `json:"children"`
+}
+
+// linkedNoteID 按 ctx（请求上下文）、projectID（string，项目标识）读取当前主笔记标识。
+// 单条只读查询无需写锁，返回标识或项目不存在、读取错误。先释放连接再请求笔记，避免单连接死锁。
+func (s *Store) linkedNoteID(ctx context.Context, projectID string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, "SELECT note_id FROM projects_live_items WHERE id=?", projectID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return strings.TrimSpace(id), err
+}
+
+// lookupNote 按 ctx（请求上下文）和 req（noteLookup，目标与用途）返回目录投影或可公开的引用错误。
+// 未装配、停用、旧提供者、取消及协议异常均保留原引用，不回退到全库枚举或将目标误判为已删除。
+func (m *Module) lookupNote(ctx context.Context, req noteLookup) (noteProjection, error) {
+	if m.Broker == nil || req.ID == "" {
+		return noteProjection{}, errDraftNoteUnavailable
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return noteProjection{}, errDraftNoteUnavailable
+	}
+	res, err := m.Broker.CallLocal(ctx, broker.BuiltinCaller(m.ID()), capNotesSubtreeV1, json.RawMessage(raw))
+	if errors.Is(err, broker.ErrCapabilityDenied) {
+		return noteProjection{}, errDraftNoteDenied
+	}
+	data, ok := res.([]byte)
+	var out noteProjection
+	if err != nil || !ok || json.Unmarshal(data, &out) != nil || out.ID != req.ID {
+		return noteProjection{}, errDraftNoteUnavailable
+	}
+	switch out.Status {
+	case "denied":
+		return noteProjection{}, errDraftNoteDenied
+	case "missing":
+		return noteProjection{}, errDraftNoteMissing
+	case "available":
+		if !req.Tree {
+			return noteProjection{}, nil
+		}
+		if !out.validTree() {
+			return noteProjection{}, errDraftNoteUnavailable
+		}
+		return out, nil
+	default:
+		return noteProjection{}, errDraftNoteUnavailable
+	}
+}
+
+// validTree 无参数，返回目录是否完整属于所请求的根，无异常。拒绝越界节点、重复标识及断开的父子关系。
+// 消费方只核对协议结构，不重新决定谁可见或尝试拼接其他根的目录。
+func (p noteProjection) validTree() bool {
+	if p.Root == nil || p.Root.ID != p.ID || p.Root.ParentID != "" || p.Root.Depth != 0 {
+		return false
+	}
+	depths := map[string]int{p.ID: 0}
+	for _, n := range p.Children {
+		depth, found := depths[n.ParentID]
+		_, duplicate := depths[n.ID]
+		if !found || duplicate || n.ID == "" || n.Depth != depth+1 || n.Depth > 6 {
+			return false
+		}
+		depths[n.ID] = n.Depth
+	}
+	return true
+}

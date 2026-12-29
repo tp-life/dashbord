@@ -1,6 +1,5 @@
 import { EmptyState } from '@workbench/ui'
 import { shellApi, useSlotPanels, type ShellApiInit } from '@workbench/shell'
-import type { CodelabFrontendCapabilities, CodelabRepoSummary } from '@workbench-modules/codelab/contract'
 import type { PracticeCodelabPayload } from './contract'
 
 /*
@@ -66,16 +65,22 @@ export function api<T = any>(path: string, init?: ShellApiInit): Promise<T> {
 
 // ---------------------------------------------------------------- 源码 (codelab)
 
-export type { CodelabRepoSummary as CodelabRepo } from '@workbench-modules/codelab/contract'
+/** 继续阅读所需的最小仓库摘要，进度由源码提供方解释。 */
+export interface CodelabRepo {
+  id: string
+  display_name?: string
+  cloned?: boolean
+  last_active_at?: number
+  next_step?: { index: number; total: number; file: string; line?: number; goal?: string; question?: string; symbol?: string; est_min?: number } | null
+}
 
-/** 源码's repositories (codelab.list_repos.v1; none while 源码 is off). */
+/** listRepos 无参数，异步返回继续阅读列表。宿主未装配、无权访问或读取失败时返回空列表。 */
 export const codelabApi = {
-  listRepos: async (): Promise<{ items: CodelabRepoSummary[] }> => {
+  listRepos: async (): Promise<{ items: CodelabRepo[] }> => {
     const { getPracticeContext } = await import('./setup')
     const ctx = getPracticeContext()
     if (!ctx) return { items: [] }
-    type List = CodelabFrontendCapabilities['codelab.list_repos.v1']
-    return ctx.capabilities.call<List['req'], List['res']>('codelab.list_repos.v1', {}).catch(() => ({ items: [] }))
+    return ctx.capabilities.call<Record<string, never>, { items: CodelabRepo[] }>('codelab.list_repos.v1', {}).catch(() => ({ items: [] }))
   },
 }
 

@@ -20,9 +20,8 @@ import (
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
 
+	frpkit "dashbord/modules/frp/kit"
 	"dashbord/modules/hostkit/cmdkit"
-	frpkit "dashbord/modules/hostkit/frp"
-	localcontract "dashbord/modules/localsvc/contract"
 )
 
 func openStore(t *testing.T) *Store {
@@ -52,7 +51,7 @@ func openStoreAt(t *testing.T, dbPath string, cipher *crypto.Cipher) (*Store, fu
 
 // newTestModule builds the module with a fake 本机服务.
 func newTestModule(st *Store, runner cmdkit.Runner, local LocalServices, dataDir string) *Module {
-	return NewWithStore(st, runner, local, nil, dataDir)
+	return NewWithStore(st, runner, local, dataDir)
 }
 
 // fakeRunner accepts every command (frpc verify passes).
@@ -69,13 +68,20 @@ func (f *fakeRunner) LookPath(string) bool { return true }
 
 type fakeLocal struct{ state string }
 
-func (f *fakeLocal) StatusOfRef(context.Context, string, string, string) localcontract.RefStatus {
-	return localcontract.RefStatus{State: f.state}
+// StatusOfRef 接收上下文及单元类型、作用域、名称（string），返回状态，无法访问时标记未知。
+func (f *fakeLocal) StatusOfRef(context.Context, string, string, string) UnitStatus {
+	return UnitStatus{State: f.state}
 }
-func (f *fakeLocal) EnsureListed(context.Context, localcontract.Registration) error { return nil }
-func (f *fakeLocal) Unlist(context.Context, localcontract.ServiceRef) error         { return nil }
-func (f *fakeLocal) ControlRef(context.Context, string, string, string, string) (localcontract.RefStatus, error) {
-	return localcontract.RefStatus{State: f.state}, nil
+
+// EnsureListed 接收上下文及 reg（UnitRegistration），返回登记错误，未装配时跳过。
+func (f *fakeLocal) EnsureListed(context.Context, UnitRegistration) error { return nil }
+
+// Unlist 接收上下文及 ref（ServiceRef），返回撤销错误，未装配时跳过。
+func (f *fakeLocal) Unlist(context.Context, ServiceRef) error { return nil }
+
+// ControlRef 接收上下文及单元类型、作用域、名称和动作（string），返回状态与能力调用错误。
+func (f *fakeLocal) ControlRef(context.Context, string, string, string, string) (UnitStatus, error) {
+	return UnitStatus{State: f.state}, nil
 }
 
 func seed(t *testing.T, st *Store) (*FrpServer, *FrpClient) {
@@ -187,7 +193,7 @@ func TestLocalApplyReloadAndRollback(t *testing.T) {
 	if err := st.UpsertFrpClient(c); err != nil {
 		t.Fatal(err)
 	}
-	local := &fakeLocal{state: localcontract.StateRunning}
+	local := &fakeLocal{state: stateRunning}
 	m := newTestModule(st, &fakeRunner{}, local, t.TempDir())
 	ctx := context.Background()
 
@@ -219,7 +225,7 @@ func TestLocalApplyReloadAndRollback(t *testing.T) {
 
 	// A stopped frpc only gets the file.
 	fail.Store(false)
-	local.state = localcontract.StateStopped
+	local.state = stateStopped
 	before := reloads.Load()
 	if note, err := m.applyClient(ctx, c); err != nil || !strings.Contains(note, "未在运行") {
 		t.Fatalf("stopped apply: %q %v", note, err)
@@ -229,7 +235,7 @@ func TestLocalApplyReloadAndRollback(t *testing.T) {
 	}
 
 	// Status goes through the admin API when running.
-	local.state = localcontract.StateRunning
+	local.state = stateRunning
 	state, proxies, err := m.localClientStatus(ctx, c)
 	if err != nil || state != stateRunning || len(proxies) != 1 || proxies[0].RemoteAddr != "1.2.3.4:6022" {
 		t.Fatalf("status: %s %+v %v", state, proxies, err)
@@ -484,14 +490,15 @@ func TestHandleClientConfigMasksSafely(t *testing.T) {
 	}
 }
 
-func TestUpdateOrphanedServerToken(t *testing.T) {
+// TestUpdateUnavailableServerToken 接收 t（测试上下文），无返回值。主机能力缺席时若允许改写受管凭据则失败。
+func TestUpdateUnavailableServerToken(t *testing.T) {
 	st := openStore(t)
-	// A non-external server whose host record does not exist on this machine.
+	// 无法确认主机是否存在，不能进入悬空引用修复。真实的主机缺失由宿主契约测试覆盖。
 	srv := &FrpServer{HostID: "missing-host-id", Addr: "1.2.3.4", BindPort: 7000, Token: ""}
 	if err := st.UpsertFrpServer(srv); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: localcontract.StateStopped}, t.TempDir())
+	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: stateStopped}, t.TempDir())
 	r := chi.NewRouter()
 	m.Mount(r)
 
@@ -499,15 +506,15 @@ func TestUpdateOrphanedServerToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/frp/servers/"+srv.ID, body)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 	got, err := st.GetFrpServer(srv.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Token != "recovered-token-123" || got.BindPort != 7001 || !got.HasToken || got.SecretUnreadable {
-		t.Fatalf("orphaned server not updated: %+v", got)
+	if got.Token != "" || got.BindPort != 7000 || got.HasToken || got.SecretUnreadable {
+		t.Fatalf("主机能力缺席时改写了凭据")
 	}
 }
 
@@ -575,7 +582,7 @@ func TestCreateExternalServer(t *testing.T) {
 func TestClientSettingsFormGetPreviewAndSave(t *testing.T) {
 	st := openStore(t)
 	srv, c := seed(t, st)
-	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: localcontract.StateStopped}, t.TempDir())
+	m := newTestModule(st, &fakeRunner{}, &fakeLocal{state: stateStopped}, t.TempDir())
 	r := chi.NewRouter()
 	m.Mount(r)
 

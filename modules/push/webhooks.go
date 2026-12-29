@@ -380,45 +380,72 @@ func (m *Module) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteErr(w, http.StatusNotFound, errors.New("Webhook 不存在"))
 }
 
-// Notify dispatches msg across Web Push, Tauri Desktop (via SSE), and local Webhooks while
-// respecting local per-source toggles and quiet hours.
+// Notify 输入取消上下文 ctx 和统一通知 msg，返回各通道回执。偏好读取失败时拒绝发送，防止绕过来源和免打扰。
 func (m *Module) Notify(ctx context.Context, msg NotifyMessage) (string, error) {
-	prefs, _ := m.st.GetLocalPrefs()
+	results := map[string]string{}
+	if id, found := strings.CutPrefix(msg.Tag, "market:"); found && len(id) == 32 && msg.Source == EventTypeMarketAlert && m.ReportV1 != nil {
+		// 延迟提交本轮结果，静音和提前返回也保留证据。单个通道失败不能让已执行的通道重发。
+		defer m.ReportV1(id, results)
+	}
+	prefs, err := m.st.GetLocalPrefs()
+	if err != nil {
+		results["policy"] = "failed"
+		return "", err
+	}
 	if msg.Source != "" && msg.Source != "push.test" {
 		if allowed, ok := prefs.Sources[msg.Source]; ok && !allowed {
+			results["policy"] = "disabled"
 			return "已按本机源偏好静音", nil
 		}
 	}
 	if inQuietHours(time.Now(), prefs.QuietHours) && !(prefs.QuietHours.AllowCritical && msg.Priority == "critical") {
+		results["policy"] = "quiet"
 		return "免打扰时段已静音", nil
 	}
 
 	var summary []string
+	results["webpush"] = "disabled"
+	results["desktop"] = "disabled"
+	results["hook"] = "disabled"
 	if prefs.WebPushEnabled {
-		sent, _ := m.deliver(ctx, webpush.Message{
+		sent, errs := m.deliver(ctx, webpush.Message{
 			Title: msg.Title,
 			Body:  msg.Body,
 			URL:   firstNonEmpty(msg.URL, "/#home"),
 			Tag:   firstNonEmpty(msg.Tag, msg.Source),
 		}, "", ReminderTTL)
-		if sent > 0 {
-			summary = append(summary, fmt.Sprintf("WebPush(%d)", sent))
+		delete(results, "webpush")
+		if len(errs) > 0 {
+			results[fmt.Sprintf("webpush/fail/%d", len(errs))] = "failed"
+		} else if sent == 0 {
+			results["webpush"] = "unsubscribed"
 		}
+		if sent > 0 {
+			results[fmt.Sprintf("webpush/sent/%d", sent)] = "accepted"
+			summary = append(summary, fmt.Sprintf("WebPush(%d 台)", sent))
+		}
+	}
+	if prefs.DesktopEnabled {
+		results["desktop"] = "unknown"
 	}
 	if prefs.DesktopEnabled && m.bus != nil {
 		m.bus.Publish(events.Event{
-			Type:    EventTypePushDesktop,
+			// 行情桌面端只消费经过策略筛选的消息，原始事件仍供自动化和历史查询。
+			Persist: msg.Source == EventTypeMarketAlert, Type: EventTypePushDesktop,
 			Source:  firstNonEmpty(msg.Source, "push"),
 			Summary: msg.Title,
 			Detail:  msg.Body,
 			Link:    msg.Link,
 			Payload: msg,
 		})
+		results["desktop"] = "accepted"
 		summary = append(summary, "Desktop")
 	}
 	if prefs.WebhookEnabled {
+		results["hook"] = "failed"
 		if hooks, err := m.st.ListWebhooks(true); err == nil {
 			okCount := 0
+			results["hook"] = "unsubscribed"
 			for _, wh := range hooks {
 				if !wh.Enabled || wh.URL == "" {
 					continue
@@ -427,7 +454,19 @@ func (m *Module) Notify(ctx context.Context, msg NotifyMessage) (string, error) 
 				err := m.sendWebhook(wctx, wh, msg)
 				cancel()
 				m.st.MarkWebhookResult(wh.ID, err)
+				// 仅散列本地稳定标识，列表重排也能关联。HTTP 成功只代表对端受理，不能推断终端已读。
+				delete(results, "hook")
+				kind := "hook"
+				if wh.Kind == "bark" {
+					kind = "bark"
+				}
+				key := fmt.Sprintf("%s/%.8x", kind, sha256.Sum256([]byte(wh.ID)))
+				results[key] = "failed"
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+					results[key] = "unknown"
+				}
 				if err == nil {
+					results[key] = "accepted"
 					okCount++
 				}
 			}

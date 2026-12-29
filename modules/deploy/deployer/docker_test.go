@@ -5,17 +5,17 @@ import (
 	"testing"
 
 	"dashbord/modules/deploy/deployer"
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/deploy/model"
 )
 
 func TestBuildDockerRunCmd(t *testing.T) {
-	dep := &model.Deployment{
+	dep := &deploymodel.Deployment{
 		ProjectSlug:  "api",
 		InstanceName: "node-2",
 		RemoteDir:    "/opt/dashbord/apps/api-node-2",
 		ServiceName:  "dashbord-api-node-2",
 		ProcessMode:  "docker",
-		DockerConfig: model.DockerConfig{
+		DockerConfig: deploymodel.DockerConfig{
 			DeployMode:    "dockerfile",
 			Ports:         []string{"127.0.0.1:8081:8080"},
 			Volumes:       []string{"./data:/app/data", "/var/log/api:/logs"},

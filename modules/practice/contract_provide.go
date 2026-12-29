@@ -6,9 +6,15 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 
-	codelabcontract "dashbord/modules/codelab/contract"
 	"dashbord/modules/practice/contract"
 )
+
+// 学习只需要完成时间。由本地端口解释秒级时间戳，源码未装配时仍可统计独立练习。
+type sourceActivityReply struct {
+	DoneAt []int64 `json:"done_at"`
+}
+
+var sourceActivity = broker.Cap[struct{}, sourceActivityReply]("codelab.activity.v1")
 
 const extScheduleCalendarItemsV1 = "schedule.calendar_items.v1"
 
@@ -87,15 +93,14 @@ func contractDueSummary(s PlannerSummary) contract.DueSummary {
 	return out
 }
 
-// codelabActivity returns the completion times of codelab route steps (codelab.activity.v1), so
-// source-reading days count towards the streak; none when codelab is unavailable.
+// codelabActivity 无参数，返回源码已完成步骤的时间列表。可选服务缺失、拒权或超出三秒时返回空列表，以免阻塞学习入口。
 func (m *Module) codelabActivity() []time.Time {
 	if m.Broker == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	res, err := codelabcontract.ActivityV1.Invoke(ctx, m.Broker, m.ID(), codelabcontract.ActivityReq{})
+	res, err := sourceActivity.Invoke(ctx, m.Broker, m.ID(), struct{}{})
 	if err != nil {
 		return nil
 	}

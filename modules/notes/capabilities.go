@@ -38,13 +38,14 @@ func contractNote(n *Note) contract.Note {
 	}
 }
 
-// RegisterCapabilities publishes notes' versioned capabilities (declared in manifest.go) and the
-// frontend slots notes owns onto b.
+// RegisterCapabilities 向 b（*broker.Broker，宿主能力总线）登记笔记能力与插槽，无返回值。
+// 总线缺席时跳过，提供者缺席由消费方按协议降级。原生目录能力不注册 HTTP 处理器。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 	man := m.Manifest()
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(subtreeV1), nil, m.readSubtree)
 	for _, sl := range notesSlots {
 		b.RegisterSlot(contract.ModuleID, sl)
 	}
@@ -80,7 +81,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			return m.st.QueryNotes(ctx, req)
 		})
 	_ = contract.SearchV1.Provide(b, contract.ModuleID, man.MustCapability(contract.SearchV1.ID),
-		func(_ context.Context, _ broker.Caller, req contract.SearchReq) (contract.SearchRes, error) {
+		// ctx 控制查询取消，调用身份由总线授权。req（contract.SearchReq）指定用途，返回目录或查询错误。
+		func(ctx context.Context, _ broker.Caller, req contract.SearchReq) (contract.SearchRes, error) {
+			if req.LinkableOnly {
+				return m.st.linkableNotes(ctx, req)
+			}
 			return m.searchCapability(req)
 		})
 

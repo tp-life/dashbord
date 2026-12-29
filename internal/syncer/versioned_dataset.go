@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 
 	"dashbord/internal/store"
@@ -27,6 +26,7 @@ type restoreIntent struct{}
 type datasetBackend struct {
 	engine *Engine
 	direct wb.Backend
+	probe  logProbeCache
 }
 
 // UseDatasetBackend 在启动前装配原始对象后端 be，nil 表示使用当前宿主配置。无返回值，不在运行中切换。
@@ -43,7 +43,7 @@ func (b *datasetBackend) open() (wb.Backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return wb.NewS3Backend(cfg)
+	return newDatasetS3(cfg, &b.probe, b.engine.ProxyResolver)
 }
 
 // target 将逻辑路径 key（字符串）解析为物理路径及可选快照导出器。无错误返回。
@@ -69,6 +69,26 @@ func (b *datasetBackend) target(key string) (string, archivePreparer) {
 // List 合并 prefix（逻辑前缀）下的历史与新对象，ctx 用于取消。返回排序结果或任一列表错误。
 // 整桶配额统计包含独立恢复原件，避免双计被重映射的文件。旧集合的物理对象永不由新协议 GC 删除。
 func (b *datasetBackend) List(ctx context.Context, prefix string) ([]wb.ObjectInfo, error) {
+	// 只有同一次恢复、同一模块的日志目录可以复用预检结果。空目录也是有效结果，不能在清理旧账本后重新联网。
+	if g, _ := ctx.Value(restoreIntent{}).(*restoreGuard); g != nil {
+		if rows, ok := g.logs[prefix]; ok {
+			return rows, nil
+		}
+	}
+	// 内核在拉取某模块之前列举该模块根目录。只拦截此范围，其他模块仍可同步，恢复页面仍能列出时间点。
+	if id, ok := strings.CutPrefix(prefix, "sync/"); ok && strings.HasSuffix(id, "/") {
+		id = strings.TrimSuffix(id, "/")
+		if validPeerID(id) {
+			if b.engine.duringRestore(id) {
+				return nil, errors.New("该模块正在恢复")
+			}
+			if p := b.engine.participant(id); p != nil {
+				if pending, _, err := p.PendingRestoreV1(ctx); err != nil || pending != "" {
+					return nil, errRecoveryPaused
+				}
+			}
+		}
+	}
 	be, err := b.open()
 	if err != nil {
 		return nil, err
@@ -77,31 +97,31 @@ func (b *datasetBackend) List(ctx context.Context, prefix string) ([]wb.ObjectIn
 	if err != nil {
 		return nil, err
 	}
+	// 空前缀用于配额与清理。普通逻辑视图会折叠同名文件，并让旧快照错误参与新版日志清理。
+	if prefix == "" {
+		return b.datasetInventory(items), nil
+	}
 	physical, _ := b.target(prefix)
-	if prefix != "" && (physical != prefix || prefix == "sync/") {
+	if physical != prefix || prefix == "sync/" {
 		other, err := be.List(ctx, datasetRoot+prefix)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, other...)
 	}
-	// 只对同一个逻辑对象做一次合并，碰到同秒快照优先使用新版。底层列表本身没有稳定顺序要求。
-	out := make([]wb.ObjectInfo, 0, len(items))
-	latest := map[string]int{}
-	for _, item := range items {
-		logical, newer := strings.CutPrefix(item.Key, datasetRoot)
-		if i, ok := latest[logical]; ok {
-			if newer {
-				item.Key = logical
-				out[i] = item
-			}
-			continue
-		}
-		item.Key = logical
-		latest[logical] = len(out)
-		out = append(out, item)
+	// 增量日志必须在交换删除基线前完成唯一性核对，否则失败轮次也可能改写本机数据。
+	out, err := mergeDatasetObjects(ctx, be, items, physical != prefix || prefix == "sync/")
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	// 只有模块根目录代表内核开始拉取。备份、回执预检、恢复列表及日志目录读取无权合入基线。
+	if id, ok := strings.CutPrefix(prefix, "sync/"); ok && strings.HasSuffix(id, "/") && ctx.Value(restoreIntent{}) == nil {
+		if id = strings.TrimSuffix(id, "/"); validPeerID(id) {
+			if err := b.reconcileBaselines(ctx, be, id); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -130,17 +150,33 @@ func recoveryKey(key string, live []byte) string {
 // Get 用 ctx 和逻辑 key 读取密文，返回字节或底层错误。只有恢复意图可读取独立的完整快照。
 // 新版快照的原件丢失必须显式报错，不能回退到精简记录并宣称还原完成。
 func (b *datasetBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	g, _ := ctx.Value(restoreIntent{}).(*restoreGuard)
+	restore := g != nil && key == g.key
+	raw, err := b.readObject(ctx, key, restore)
+	// 内核取得恢复互斥后先读密钥元数据，再读取来源。只在完整来源可读时保护一次现场。
+	// 任何保护错误都在来源交给内核前返回，因而不会调用所有者写入或推进基线。
+	if err == nil && restore {
+		if err = b.engine.saveGuard(ctx, g, raw); err != nil {
+			return nil, err
+		}
+	}
+	return raw, err
+}
+
+// readObject 接收 ctx、逻辑 key 和 restore（是否需要完整原件），返回来源密文或读取错误。
+// 预览与执行共用相同回退规则。新版原件缺失不能改读精简快照，读取本身不会触发保护文件写入。
+func (b *datasetBackend) readObject(ctx context.Context, key string, restore bool) ([]byte, error) {
 	be, err := b.open()
 	if err != nil {
 		return nil, err
 	}
 	target, p := b.target(key)
 	raw, err := be.Get(ctx, target)
-	if err == nil && p != nil && ctx.Value(restoreIntent{}) == true {
-		return be.Get(ctx, recoveryKey(key, raw))
-	}
-	if target != key && errors.Is(err, wb.ErrNotFound) {
-		return be.Get(ctx, key)
+
+	if err == nil && p != nil && restore {
+		raw, err = be.Get(ctx, recoveryKey(key, raw))
+	} else if target != key && errors.Is(err, wb.ErrNotFound) {
+		raw, err = be.Get(ctx, key)
 	}
 	return raw, err
 }
@@ -153,6 +189,14 @@ func (b *datasetBackend) Put(ctx context.Context, key string, body []byte, mime 
 		return err
 	}
 	target, p := b.target(key)
+	if target != key {
+		if _, isLog, parseErr := parseLogPosition(key); parseErr != nil {
+			return parseErr
+		} else if isLog {
+			// 日志只允许在空位发布，不能落入下方快照和回执使用的普通覆盖路径。
+			return publishLog(ctx, be, key, target, body, mime)
+		}
+	}
 	if p != nil {
 		// 内核将定时快照视作可选优化，单独发布失败事件，避免同步成功掩盖恢复时间点未创建。
 		defer func() {
@@ -246,11 +290,15 @@ func (b *datasetBackend) Delete(ctx context.Context, key string) error {
 
 // RestoreModuleSnapshot 按 mod、key（模块与时间点）执行手动恢复。ctx 用于取消，返回恢复统计或预检、下载错误。
 func (e *Engine) RestoreModuleSnapshot(ctx context.Context, mod, key string) (wb.RestoreResult, error) {
-	ctx, err := e.archiveContext(ctx, "pre_restore_guard")
+	if e.participant(mod) != nil {
+		results, err := e.restoreRemote(ctx, restoreInput{Key: key, Module: mod})
+		return results[mod], err
+	}
+	ctx, err := e.restoreContext(ctx, key, []string{mod})
 	if err != nil {
 		return wb.RestoreResult{}, err
 	}
-	return e.Engine.RestoreModuleSnapshot(context.WithValue(ctx, restoreIntent{}, true), mod, key)
+	return e.Engine.RestoreModuleSnapshot(ctx, mod, key)
 }
 
 // testUnsaved 对 r 中尚未保存的连接配置执行内核探测，向 w 返回结果，无返回值。

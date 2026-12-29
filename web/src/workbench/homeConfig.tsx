@@ -9,7 +9,7 @@ import './homeRegistry'
 const CriticalWarningsBanner = lazyComponent(() => import('@workbench-modules/warnings/WarningsUI').then((m) => m.CriticalWarningsBanner))
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
-const WIDGET_MODULES = ['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp']
+const WIDGET_MODULES = ['schedule', 'notes', 'rss', 'collect', 'assets', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp']
 
 /*
  * The flagship's pieces of the kernel home page and notification center (docs/plans/shell-convergence.md

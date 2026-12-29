@@ -10,6 +10,7 @@ import (
 // RegisterCapabilities binds handlers to these specs via Manifest().MustCapability(...) so each
 // capability is declared once and reported identically by GET /api/modules and Broker.
 var scheduleCapabilitySpecs = []module.CapabilitySpec{
+	{ID: referenceLookupV1, Title: "查询日程与待办关联", Description: "仅按指定标识向内置反向引用索引返回日程与待办的可见名称和关联标识", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取日程与待办关联摘要"},
 	{
 		ID:              contract.OccurrencesV1.ID,
 		Title:           "查询时间区间日程展开项",
@@ -73,7 +74,7 @@ var scheduleSlots = []module.SlotSpec{
 	{ID: "schedule.todo.item.actions", Title: "待办条目扩展菜单", Kind: "action", Description: "对单条 GTD 待办执行自定义操作"},
 }
 
-// Manifest implements module.Describer with full Manifest v2 metadata, capabilities, slots, and soft upstream dependencies.
+// Manifest 无参数，返回日程提供的能力、插槽及可选依赖，声明兼容的周报协议，无异常。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion:  2,
@@ -123,7 +124,8 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: "rss.list_articles.v1", Optional: true, Degradation: "今日规划不参考未读/稍后读文章"},
 			{ID: "github.inbox_summary.v1", Optional: true, Degradation: "今日规划不参考 GitHub 待审 PR 与动态"},
 			{ID: "books.list.v1", Optional: true, Degradation: "今日规划不参考在读书籍进度"},
-			{ID: capWorkspaceWeeklyLatest, Optional: true, Degradation: "今日规划不参考最近周报的下周行动建议"},
+			{ID: capWeeklyLatest, Optional: true, Degradation: "今日规划降级到旧版周报能力"},
+			{ID: capWorkspaceWeeklyLatest, Optional: true, Degradation: "旧宿主缺少周报时不参考下周建议"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭每日 AI 聚焦规划、自动拆解与个人日常画像生成"},

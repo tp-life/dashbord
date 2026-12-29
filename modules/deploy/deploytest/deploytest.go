@@ -1,6 +1,4 @@
-// Package deploytest provides a standalone records.Records for the deploy module's tests: the real
-// deploy, projects and frp stores on a fresh kernel database, plus in-memory stand-ins for the
-// records the flagship keeps itself (SSH key vault, Cloudflare and host quick-action settings).
+// Package deploytest 为部署测试提供独立数据库和最小项目投影。
 package deploytest
 
 import (
@@ -18,12 +16,13 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	"golang.org/x/crypto/ssh"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/model"
 )
 
-// Deploy is the embedded deploy store (projects and frp records are in memory, records_mem.go).
+// Deploy 仅嵌入本模块仓储，不提供其他模块的测试替身。
 type Deploy = deploystore.Store
 
 // Records implements records.Records for tests.
@@ -31,7 +30,6 @@ type Records struct {
 	*Deploy
 
 	projects memProjects
-	frp      memFrp
 
 	// Kernel is the kernel store the records live in.
 	Kernel *wbstore.Store
@@ -41,7 +39,7 @@ type Records struct {
 	mu          sync.Mutex
 	keys        map[string]*model.SSHKey
 	cloudflare  model.CloudflareConfig
-	hostActions model.HostActionsPrefs
+	hostActions deploymodel.HostActionsPrefs
 }
 
 // Open creates the records in a temporary database closed at the end of the test.
@@ -87,13 +85,19 @@ func OpenAt(t testing.TB, dbPath string, cip *crypto.Cipher) *Records {
 		Kernel:      wb,
 		Cipher:      cip,
 		keys:        map[string]*model.SSHKey{},
-		hostActions: model.DefaultHostActionsPrefs(),
-		projects:    memProjects{items: map[string]model.Project{}},
-		frp:         memFrp{servers: map[string]model.FrpServer{}, clients: map[string]model.FrpClient{}, proxies: map[string]model.FrpProxy{}},
+		hostActions: deploymodel.DefaultHostActionsPrefs(),
+		projects:    memProjects{items: map[string]records.Project{}},
 	}
 	ds := deploystore.NewStore(wb, deploystore.Hooks{
-		GetProject:    r.GetProject,
-		OnHostDeleted: r.deleteFrpByHost,
+		GetProject: r.GetProject,
+        DeleteManagedKey:r.deleteManagedKey,
+        // 接收 id（密钥标识），返回测试库是否存在该标识，无查询错误。与写入共用互斥锁，不读取密钥内容。
+        ManagedKeyExists: func(id string)(bool,error){
+            r.mu.Lock()
+            defer r.mu.Unlock()
+            _,ok:=r.keys[id]
+            return ok,nil
+        },
 		ManagedKey: func(id string) (deploystore.ManagedKey, bool) {
 			k, err := r.GetSSHKey(id)
 			if err != nil {
@@ -202,20 +206,8 @@ func (r *Records) UpdateSSHKey(id string, in model.SSHKeyInput) (*model.SSHKey, 
 	return r.GetSSHKey(id)
 }
 
-func (r *Records) DeleteSSHKey(id string) error {
-	hosts, err := r.Deploy.ListHosts()
-	if err != nil {
-		return err
-	}
-	var usedBy []string
-	for _, h := range hosts {
-		if h.SSHKeyID == id && h.AuthType == "managed_key" {
-			usedBy = append(usedBy, h.Name)
-		}
-	}
-	if len(usedBy) > 0 {
-		return fmt.Errorf("无法删除：以下机器正在使用该托管密钥（%s），请先更改它们的认证方式", strings.Join(usedBy, "、"))
-	}
+// deleteManagedKey 接收 id（密钥标识），仅删除测试库记录，缺失时返回错误。主机检查使用部署仓储的实际实现。
+func (r *Records) deleteManagedKey(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.keys[id]; !ok {
@@ -252,28 +244,28 @@ func (r *Records) SaveCloudflareConfig(in model.CloudflareConfigInput) (*model.C
 	return r.GetCloudflareConfig()
 }
 
-func (r *Records) GetHostActionsSettings() (*model.HostActionsSettings, error) {
+func (r *Records) GetHostActionsSettings() (*deploymodel.HostActionsSettings, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	states := map[string]bool{}
-	return &model.HostActionsSettings{Prefs: r.hostActions, ConnectorStates: states,
-		EffectiveExtensions: model.ResolveHostExtensionVisibility(r.hostActions, states)}, nil
+	return &deploymodel.HostActionsSettings{Prefs: r.hostActions, ConnectorStates: states,
+		EffectiveExtensions: deploymodel.ResolveHostExtensionVisibility(r.hostActions, states)}, nil
 }
 
-func (r *Records) SaveHostActionsPrefs(in model.HostActionsPrefs) (model.HostActionsPrefs, error) {
+func (r *Records) SaveHostActionsPrefs(in deploymodel.HostActionsPrefs) (deploymodel.HostActionsPrefs, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.hostActions = model.NormalizeHostActionsPrefs(in)
+	r.hostActions = deploymodel.NormalizeHostActionsPrefs(in)
 	return r.hostActions, nil
 }
 
 var _ records.Records = (*Records)(nil)
 
 // ProjectRef implements localsvc.DeploymentLinks (with the deploy store's deployment setters).
-func (r *Records) ProjectRef(projectID string) (*model.ProjectRef, error) {
+func (r *Records) ProjectRef(projectID string) (*deploymodel.ProjectRef, error) {
 	p, err := r.GetProject(projectID)
 	if err != nil {
 		return nil, err
 	}
-	return &model.ProjectRef{ID: p.ID, Name: p.Name, DefaultEnvVars: p.DefaultEnvVars}, nil
+	return &deploymodel.ProjectRef{ID: p.ID, Name: p.Name, DefaultEnvVars: p.DefaultEnvVars}, nil
 }

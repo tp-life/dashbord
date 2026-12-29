@@ -11,13 +11,15 @@ import (
 	"dashbord/modules/practice"
 )
 
+// newPracticeDevice 输入测试上下文 t、设备编号 id 和内核后端 be，返回已迁移设备。装配失败终止测试。
 func newPracticeDevice(t *testing.T, id string, be syncer.Backend) *testDevice {
 	t.Helper()
 	dev := newTestDevice(t, be, id, map[string]bool{store.SyncModPractice: true})
-	dev.eng.Register(newPracticeAdapter(dev.st))
+	dev.eng.Register(newPracticeAdapter(t, dev.st))
 	return dev
 }
 
+// TestPracticeSync_FullSuite 输入 t（*testing.T），无返回值。双端合并、授权、备份或回放不一致时失败。
 func TestPracticeSync_FullSuite(t *testing.T) {
 	remote := syncer.NewMemoryBackend()
 	devA := newPracticeDevice(t, "dev-a", remote)
@@ -98,7 +100,17 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 	_ = devA.st.PracticeStore().SavePracticeAnswer(practice.PracticeAnswer{Slug: "two-sum", Code: "unverified", Verified: false})
 	_ = devB.st.PracticeStore().SavePracticeAnswer(practice.PracticeAnswer{Slug: "two-sum", Code: "verified-solution", Verified: true})
 
-	// 6. Interview message merge
+	// 面试原文的设备授权独立于普通练习。只在本用例的两台临时设备上明确开启，并保留各自路径。
+	for _, device := range []*testDevice{devA, devB} {
+		cfg, err := device.st.PracticeStore().GetPracticeLocalSettings()
+		if err != nil || cfg.InterviewSync {
+			t.Fatal("面试同步默认设置异常", err)
+		}
+		cfg.InterviewSync = true
+		if err = device.st.PracticeStore().SavePracticeLocalSettings(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
 	iv, _ := devA.st.PracticeStore().SavePracticeInterview(practice.PracticeInterview{Kind: "algo", Topic: "two-sum", Status: "active"})
 	_, _ = devA.st.PracticeStore().AddInterviewMessage(practice.InterviewMessage{InterviewID: iv.ID, Role: "user", Content: "msg-A"})
 	_, _ = devA.eng.RunSync(ctx, nil)
@@ -184,13 +196,13 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 	}
 
 	// 9. Snapshot restore roundtrip
-	adapterA := newPracticeAdapter(devA.st)
+	adapterA := newPracticeAdapter(t, devA.st)
 	snap, err := adapterA.ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	devC := newPracticeDevice(t, "dev-c", syncer.NewMemoryBackend())
-	adapterC := newPracticeAdapter(devC.st)
+	adapterC := newPracticeAdapter(t, devC.st)
 	res, err := adapterC.RestoreSnapshot(ctx, snap, syncer.ApplyOpts{})
 	if err != nil || res.Skipped != 0 || res.Restored == 0 {
 		t.Fatalf("snapshot restore failed: %+v %v", res, err)
@@ -300,7 +312,7 @@ func TestPracticeSync_UndoReviewAndRecommendSource(t *testing.T) {
 		}
 	}
 
-	snap, err := newPracticeAdapter(a.st).ExportAll(ctx, syncer.ExportOpts{})
+	snap, err := newPracticeAdapter(t, a.st).ExportAll(ctx, syncer.ExportOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +322,7 @@ func TestPracticeSync_UndoReviewAndRecommendSource(t *testing.T) {
 		}
 	}
 	c := newPracticeDevice(t, "dev-c", syncer.NewMemoryBackend())
-	if _, err := newPracticeAdapter(c.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
+	if _, err := newPracticeAdapter(t, c.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := c.st.PracticeStore().GetPracticeSettings(); got.RecommendSource != cfg.RecommendSource {

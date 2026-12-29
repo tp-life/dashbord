@@ -1,31 +1,29 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
-import { openLink } from '@workbench/shell'
-import { lazyComponent } from '@workbench/ui'
-import type { ProjectsFrontendCapabilities as Caps, ProjectsOverviewPayload } from './contract'
+import { openLink, shellApi } from '@workbench/shell'
+import type { ProjectsFrontendCapabilities as Caps } from './contract'
+import { deploymentConfigHandlers } from './deploymentConfig'
+import { scriptSuggestions } from './scriptSuggestions'
 import { projectsManifest } from './manifest'
 
-/*
- * 项目's frontend registration (Phase 3C/3D): the panel slots other modules fill (部署 / 本机 sidebar
- * sections, the 概览 page, a project's cards and panels), and the capabilities other modules call
- * instead of importing projects (Star 管理 imports / clones / renders READMEs; 部署 opens a project
- * directory; 本机服务 lists its scripts; 日程 edits a task). Heavy pieces load on first use.
- */
-
-const DevOverviewSection = lazyComponent(() => import('./DevOverviewSection').then((m) => m.DevOverviewSection))
-
+/** 项目负责注册自身能力与插槽。研发概览由本模块直接渲染，其他贡献者缺失不影响默认页面。 */
 let projectsCtx: WorkbenchModuleContext | null = null
 
-/** projects' module context (null outside a v2 shell): capabilities for code outside React hooks. */
+/** 无参数，返回当前宿主上下文，卸载后返回空值，无异常。 */
 export function getProjectsContext(): WorkbenchModuleContext | null {
   return projectsCtx
 }
 
+/** 接收宿主上下文，返回注销所有项目插槽与能力的清理函数，注册失败交由宿主隔离。 */
 export function setupProjects(ctx: WorkbenchModuleContext): CleanupFn {
   projectsCtx = ctx
+  const deployment = deploymentConfigHandlers(shellApi)
   const provide = <K extends keyof Caps>(id: K, fn: (req: Caps[K]['req']) => Caps[K]['res'] | Promise<Caps[K]['res']>) =>
     ctx.capabilities.provide<Caps[K]['req'], Caps[K]['res']>(id, fn as any)
   const cleanups: CleanupFn[] = [
     ...(projectsManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
+    // 表单可能含凭据，保留宿主传来的调用者信息，由处理函数先检查身份再请求项目数据。
+    ctx.capabilities.provide('projects.list_deployment_configs.v1', deployment.list),
+    ctx.capabilities.provide('projects.save_deployment_config.v1', deployment.save),
     provide('projects.import_remote.v1', async (req) => {
       const { remoteApi } = await import('./api')
       return (await remoteApi.import(req as any)) as Caps['projects.import_remote.v1']['res']
@@ -71,11 +69,11 @@ export function setupProjects(ctx: WorkbenchModuleContext): CleanupFn {
       await projectsApi.meta(project_id, { kind: 'deploy' })
       return {}
     }),
-    provide('projects.list_scripts.v1', async ({ project_id }) => {
+    // 延迟加载脚本接口，接收 id（string）并返回异步脚本列表，请求失败由本机运行弹窗降级。
+    ctx.capabilities.provide('projects.list_scripts.v1', scriptSuggestions(async (id) => {
       const { scriptsApi } = await import('./api')
-      const r = await scriptsApi.list(project_id)
-      return { scripts: r.scripts || [], run_targets: r.run_targets || [] }
-    }),
+      return scriptsApi.list(id, 'suggestions')
+    })),
     // The full task editor (milestones, priority, reminders) for 日程's calendar and todo views.
     provide('projects.open_task_editor.v1', async ({ project_id, project_name, task }) => {
       if (!project_id || !task) return { saved: false }
@@ -106,15 +104,6 @@ export function setupProjects(ctx: WorkbenchModuleContext): CleanupFn {
           ),
         })
       })
-    }),
-    // projects' own section of the 概览 page (recent activity, dirty repositories…).
-    ctx.slots.contributePanel<ProjectsOverviewPayload>({
-      id: 'projects.dev-overview',
-      contributorId: 'projects',
-      target: 'projects.overview.sections',
-      title: '开发概览',
-      order: 10,
-      render: ({ payload }) => <DevOverviewSection onOpenProject={payload.openProject} onOpenProjects={payload.openProjects} />,
     }),
   ]
   return () => {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 
-	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -18,12 +17,13 @@ const (
 	capRSSHTMLToMarkdownV1      = "rss.html_to_markdown.v1"
 	capScheduleOccurrencesV1    = "schedule.occurrences.v1"
 	capScheduleNextOccurrenceV1 = "schedule.next_occurrence.v1"
-	capMarketNoteSnapshotV1     = "market.note_snapshot.v1"
+	capExternalMarketV1         = "market-v2.note_snapshot.v1"
 	capWarningsGetSummaryV1     = "warnings.get_summary.v1"
 	capCollectGetCardV1         = "collect.get_card.v1"
 	capAssetsUploadSourceV1     = "assets.upload_source.v1"
 	capAssetsResolveUploadV1    = "assets.resolve_upload.v1"
 	capAssetsRegisterUploadV1   = "assets.register_upload.v1"
+	capDeployHostDialV1         = "deploy.host_dial.v1"
 	capDeployHostLookupV1       = "deploy.host_lookup.v1"
 )
 
@@ -159,7 +159,7 @@ var (
 	extRSSHTMLToMarkdown   = broker.Cap[extRSSPageReq, extRSSPageRes](capRSSHTMLToMarkdownV1)
 	extScheduleOccurrences = broker.Cap[extScheduleOccurrencesReq, []extScheduleOccurrence](capScheduleOccurrencesV1)
 	extScheduleNext        = broker.Cap[extScheduleNextReq, extScheduleNextRes](capScheduleNextOccurrenceV1)
-	extMarketNoteSnapshot  = broker.Cap[extMarketSnapshotReq, extMarketSnapshotRes](capMarketNoteSnapshotV1)
+	extMarketNoteSnapshot  = broker.Cap[extMarketSnapshotReq, extMarketSnapshotRes](capExternalMarketV1)
 	extWarningsGetSummary  = broker.Cap[extWarningsSummaryReq, extWarningsSummaryRes](capWarningsGetSummaryV1)
 	extCollectGetCard      = broker.Cap[extCollectCardReq, extCollectCardRes](capCollectGetCardV1)
 	extAssetsUploadSource  = broker.Cap[extAssetsUploadSourceReq, extAssetsUploadSourceRes](capAssetsUploadSourceV1)
@@ -202,11 +202,20 @@ func (c brokerCalendar) Event(id string) (CalendarItem, bool) {
 // Location is the time zone calendar blocks lay days out in (schedule's, the local zone).
 func (c brokerCalendar) Location() *time.Location { return time.Local }
 
-// brokerMarket is MarketSource over market.note_snapshot.v1.
+// brokerMarket 只依赖笔记侧的最小报价消息，由外部连接器提供报价。
 type brokerMarket struct{ b *broker.Broker }
 
+// Snapshot 接受请求上下文 ctx、标识 ref 和原周期 period，返回发布卡片或能力错误。
+// 未安装、停用或授权被拒绝时保留静态内容，不再尝试已退役的内置接口。
 func (s brokerMarket) Snapshot(ctx context.Context, ref, period string) (MarketSnapshot, error) {
-	r, err := extMarketNoteSnapshot.Invoke(ctx, s.b, "notes", extMarketSnapshotReq{Ref: ref, Period: period})
+	if period == "" {
+		period = "intraday"
+	}
+	req := extMarketSnapshotReq{Ref: ref, Period: period}
+	r, err := extMarketNoteSnapshot.Invoke(ctx, s.b, "notes", req)
+	if err == nil && (r.Ref != ref || r.Price == "" || len(r.Series) > 600 || r.Period != "snapshot" && (r.Period != period || len(r.Series) < 2)) {
+		return MarketSnapshot{}, errors.New("外部行情快照无效")
+	}
 	if err != nil {
 		return MarketSnapshot{}, err
 	}
@@ -286,12 +295,20 @@ func hostLookup(b *broker.Broker) func(string) (string, error) {
 	}
 }
 
-// hostDial opens an SSH file writer to a publish target through deploy.host_dial.v1.
+// hostDial 接收 b（能力总线），返回按主机标识打开远端写入器的函数。缺席、拒绝或协议错误由调用时报告。
 func hostDial(b *broker.Broker) func(context.Context, string) (RemoteWriter, error) {
+	// 接收 ctx（发布上下文）与 hostID（主机标识），返回调用方负责关闭的写入器或连接错误。
 	return func(ctx context.Context, hostID string) (RemoteWriter, error) {
-		c, err := hostcaps.HostDial(ctx, b, "notes", hostcaps.HostDialArg{HostID: hostID})
+		if b == nil {
+			return nil, broker.ErrCapabilityUnavailable
+		}
+		raw, err := b.CallLocal(ctx, broker.BuiltinCaller("notes"), capDeployHostDialV1, struct{ HostID string }{hostID})
 		if err != nil {
 			return nil, err
+		}
+		c, ok := raw.(*sshkit.Client)
+		if !ok || c == nil {
+			return nil, errors.New("远端写入连接响应无效")
 		}
 		return sshWriter{c}, nil
 	}

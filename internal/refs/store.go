@@ -1,9 +1,5 @@
-// Package refs maintains the local-only cross-module backlinks graph (entity_refs in cache.db),
-// exposing GET /api/refs, POST /api/refs/rebuild, and Broker capability workbench.backlinks.v1.
-//
-// Multi-device sync policy (AGENTS.md §1): explicitly excluded. entity_refs is a regenerable
-// derived index stored in cache.db; it rebuilds automatically on startup, on domain events, and
-// after multi-device sync pulls.
+// Package refs 管理宿主双向引用。可再生索引仅在本机 cache.db 保存，不参加同步或备份。
+// 项目相关的来源由所有者按请求解析，不将名称或上次授权写入缓存。
 package refs
 
 import (
@@ -17,8 +13,8 @@ import (
 	"dashbord/internal/store"
 )
 
-// IndexVersion is stored in entity_refs_meta; bumping it triggers a background full rebuild.
-const IndexVersion = "1"
+// IndexVersion 升级后重建旧索引，移除日程、素材、部署等已由所有者在线提供的关系。
+const IndexVersion = "2"
 
 // Edge represents one directed explicit cross-module reference.
 type Edge struct {
@@ -61,10 +57,12 @@ type Stats struct {
 	LastRebuild  string `json:"last_rebuild,omitempty"`
 }
 
-// Index manages entity_refs in cache.db using read-only queries over the flagship main DB.
+// Index 维护本机索引。可选读取器由组合根在启动前装配，查询时不复用其他请求的结果。
 type Index struct {
-	st *store.Store
-	mu sync.Mutex
+	read   referenceReader
+	lookup ownerLookup
+	st     *store.Store
+	mu     sync.Mutex
 }
 
 func NewIndex(st *store.Store) *Index {
@@ -93,7 +91,8 @@ func (idx *Index) Stats(ctx context.Context) Stats {
 	return out
 }
 
-// RebuildAll clears and rebuilds the entire entity_refs graph from all explicit cross-module sources.
+// RebuildAll 接收 ctx（context.Context），返回持久化的缓存边数量或事务错误。
+// 先获取可重建来源，再持锁替换缓存与版本，避免调用来源时占用缓存连接。在线解析的关联不计入数量。
 func (idx *Index) RebuildAll(ctx context.Context) (int, error) {
 	cdb := idx.st.CacheDB()
 	if cdb == nil {
@@ -266,8 +265,10 @@ func mapEmbedKind(kind string) (string, string) {
 	}
 }
 
+// extractAll 接收 ctx（context.Context），返回允许持久化的索引边，缺席的来源跳过，无外部错误。
+// 即时解析的来源不参与定时重建，防止缓存恢复过期授权。
 func (idx *Index) extractAll(ctx context.Context) []Edge {
-	mods := []string{"notes", "projects", "schedule", "practice", "collect", "market", "assets", "deploy"}
+	mods := []string{"notes", "practice", "collect"}
 	var all []Edge
 	for _, m := range mods {
 		all = append(all, idx.extractForModule(ctx, m)...)
@@ -275,6 +276,7 @@ func (idx *Index) extractAll(ctx context.Context) []Edge {
 	return all
 }
 
+// extractForModule 接收查询上下文和来源模块标识，返回索引边。未知来源或所有者不可用时返回空集合。
 func (idx *Index) extractForModule(ctx context.Context, moduleID string) []Edge {
 	db := idx.st.DB()
 	if db == nil {
@@ -341,82 +343,6 @@ func (idx *Index) extractForModule(ctx context.Context, moduleID string) []Edge 
 			}
 		}
 
-	case "market":
-		if rows, err := db.QueryContext(ctx, `SELECT ref, note_id FROM market_note_links`); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var ref, nid string
-				if rows.Scan(&ref, &nid) == nil && ref != "" && nid != "" {
-					out = append(out, Edge{
-						Src:      search.EntityRef{Module: "market", Type: "symbol", ID: ref},
-						Dst:      search.EntityRef{Module: "notes", Type: "note", ID: nid},
-						Relation: "linked_note",
-					})
-				}
-			}
-		}
-
-	case "projects":
-		if rows, err := db.QueryContext(ctx, `SELECT id, note_id FROM projects_items WHERE note_id != ''`); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var pid, nid string
-				if rows.Scan(&pid, &nid) == nil && pid != "" && nid != "" {
-					out = append(out, Edge{
-						Src:      search.EntityRef{Module: "projects", Type: "project", ID: pid},
-						Dst:      search.EntityRef{Module: "notes", Type: "note", ID: nid},
-						Relation: "linked_note",
-					})
-				}
-			}
-		}
-
-	case "schedule":
-		if rows, err := db.QueryContext(ctx, `SELECT id, note_id, project_id FROM schedule_events WHERE note_id != '' OR project_id != ''`); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var id, nid, pid string
-				if rows.Scan(&id, &nid, &pid) == nil {
-					if nid != "" {
-						out = append(out, Edge{
-							Src:      search.EntityRef{Module: "schedule", Type: "event", ID: id},
-							Dst:      search.EntityRef{Module: "notes", Type: "note", ID: nid},
-							Relation: "linked_note",
-						})
-					}
-					if pid != "" {
-						out = append(out, Edge{
-							Src:      search.EntityRef{Module: "schedule", Type: "event", ID: id},
-							Dst:      search.EntityRef{Module: "projects", Type: "project", ID: pid},
-							Relation: "belongs_project",
-						})
-					}
-				}
-			}
-		}
-		if rows, err := db.QueryContext(ctx, `SELECT id, note_id, project_id FROM schedule_todos WHERE note_id != '' OR project_id != ''`); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var id, nid, pid string
-				if rows.Scan(&id, &nid, &pid) == nil {
-					if nid != "" {
-						out = append(out, Edge{
-							Src:      search.EntityRef{Module: "schedule", Type: "todo", ID: id},
-							Dst:      search.EntityRef{Module: "notes", Type: "note", ID: nid},
-							Relation: "linked_note",
-						})
-					}
-					if pid != "" {
-						out = append(out, Edge{
-							Src:      search.EntityRef{Module: "schedule", Type: "todo", ID: id},
-							Dst:      search.EntityRef{Module: "projects", Type: "project", ID: pid},
-							Relation: "belongs_project",
-						})
-					}
-				}
-			}
-		}
-
 	case "practice":
 		if rows, err := db.QueryContext(ctx, `SELECT id, source_kind, source_id FROM practice_cards WHERE source_id != ''`); err == nil {
 			defer rows.Close()
@@ -435,44 +361,6 @@ func (idx *Index) extractForModule(ctx context.Context, moduleID string) []Edge 
 			}
 		}
 
-	case "assets":
-		if rows, err := db.QueryContext(ctx, `SELECT id, project_id FROM asset_collections WHERE project_id != ''`); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var aid, pid string
-				if rows.Scan(&aid, &pid) == nil && aid != "" && pid != "" {
-					out = append(out, Edge{
-						Src:      search.EntityRef{Module: "assets", Type: "collection", ID: aid},
-						Dst:      search.EntityRef{Module: "projects", Type: "project", ID: pid},
-						Relation: "belongs_project",
-					})
-				}
-			}
-		}
-
-	case "deploy":
-		if rows, err := db.QueryContext(ctx, `SELECT id, project_id, local_service_id FROM deployments WHERE project_id != '' OR local_service_id != ''`); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var did, pid, lsid string
-				if rows.Scan(&did, &pid, &lsid) == nil {
-					if pid != "" {
-						out = append(out, Edge{
-							Src:      search.EntityRef{Module: "deploy", Type: "deployment", ID: did},
-							Dst:      search.EntityRef{Module: "projects", Type: "project", ID: pid},
-							Relation: "belongs_project",
-						})
-					}
-					if lsid != "" {
-						out = append(out, Edge{
-							Src:      search.EntityRef{Module: "deploy", Type: "deployment", ID: did},
-							Dst:      search.EntityRef{Module: "local", Type: "service", ID: lsid},
-							Relation: "host_service",
-						})
-					}
-				}
-			}
-		}
 	}
 	return out
 }
@@ -494,23 +382,37 @@ func mapPracticeSource(kind string) (string, string) {
 	}
 }
 
-// QueryRelated returns resolved bidirectional (inbound + outbound) relationships for ref.
+// QueryRelated 接受上下文与实体标识，返回普通面板可见的双向关联，数据库故障返回错误。
 func (idx *Index) QueryRelated(ctx context.Context, ref search.EntityRef) (RelatedResponse, error) {
+	return idx.queryRelated(ctx, ref, false)
+}
+
+// queryRelated 接收上下文、当前实体及是否供助手使用的标志，返回双向关联，查询或迭代失败则返回错误。
+// 缓存为可重建的只读快照，无需持锁或事务。先读完两个方向并释放单连接，再请求所有者解析，避免重入阻塞。
+func (idx *Index) queryRelated(ctx context.Context, ref search.EntityRef, forAI bool) (RelatedResponse, error) {
 	res := RelatedResponse{
 		Entity:   ref,
 		Inbound:  []RelatedItem{},
 		Outbound: []RelatedItem{},
 	}
 	cdb := idx.st.CacheDB()
-	if cdb == nil || ref.Module == "" || ref.Type == "" || ref.ID == "" {
+	if !search.ModuleVisible(ctx, ref.Module) || ref.Module == "" || ref.Type == "" || ref.ID == "" {
 		return res, nil
 	}
 
+	// 轻量宿主可不装配缓存库。实时关系有自己的所有者，不能因缺失可再生索引而一并丢弃。
+	if cdb == nil {
+		idx.resolveEdges(ctx, &res, forAI)
+		return res, nil
+	}
+
+	// 旧版本的索引可能正在后台重建。先在限额之前排除已迁移的来源，避免旧边挤掉仍有效的关联。
 	inRows, err := cdb.QueryContext(ctx, `
 		SELECT src_module, src_type, src_id, relation, context
 		FROM entity_refs
 		WHERE dst_module = ? AND dst_type = ? AND dst_id = ?
-		ORDER BY updated_at DESC LIMIT 100`, ref.Module, ref.Type, ref.ID)
+		AND src_module NOT IN ('projects','schedule','assets','local','deploy')
+        ORDER BY updated_at DESC LIMIT 100`, ref.Module, ref.Type, ref.ID)
 	if err != nil {
 		return res, err
 	}
@@ -518,16 +420,20 @@ func (idx *Index) QueryRelated(ctx context.Context, ref search.EntityRef) (Relat
 	for inRows.Next() {
 		var r search.EntityRef
 		var rel, ctext string
-		if inRows.Scan(&r.Module, &r.Type, &r.ID, &rel, &ctext) == nil {
-			res.Inbound = append(res.Inbound, idx.resolve(ctx, r, rel, ctext))
+		if inRows.Scan(&r.Module, &r.Type, &r.ID, &rel, &ctext) == nil && search.ModuleVisible(ctx, r.Module) {
+			res.Inbound = append(res.Inbound, RelatedItem{Entity: r, Relation: rel, Context: ctext})
 		}
 	}
 
+	if err = inRows.Err(); err != nil {
+		return res, err
+	}
 	outRows, err := cdb.QueryContext(ctx, `
 		SELECT dst_module, dst_type, dst_id, relation, context
 		FROM entity_refs
 		WHERE src_module = ? AND src_type = ? AND src_id = ?
-		ORDER BY updated_at DESC LIMIT 100`, ref.Module, ref.Type, ref.ID)
+		AND src_module NOT IN ('projects','schedule','assets','local','deploy')
+        ORDER BY updated_at DESC LIMIT 100`, ref.Module, ref.Type, ref.ID)
 	if err != nil {
 		return res, err
 	}
@@ -535,13 +441,18 @@ func (idx *Index) QueryRelated(ctx context.Context, ref search.EntityRef) (Relat
 	for outRows.Next() {
 		var r search.EntityRef
 		var rel, ctext string
-		if outRows.Scan(&r.Module, &r.Type, &r.ID, &rel, &ctext) == nil {
-			res.Outbound = append(res.Outbound, idx.resolve(ctx, r, rel, ctext))
+		if outRows.Scan(&r.Module, &r.Type, &r.ID, &rel, &ctext) == nil && search.ModuleVisible(ctx, r.Module) {
+			res.Outbound = append(res.Outbound, RelatedItem{Entity: r, Relation: rel, Context: ctext})
 		}
 	}
+	if err = outRows.Err(); err != nil {
+		return res, err
+	}
+	idx.resolveEdges(ctx, &res, forAI)
 	return res, nil
 }
 
+// resolve 接受上下文、实体、关系名与上下文片段，返回旧类型的导航项，失效时标记缺失，无异常。
 func (idx *Index) resolve(ctx context.Context, ref search.EntityRef, relation, ctext string) RelatedItem {
 	item := RelatedItem{
 		Entity:   ref,
@@ -556,55 +467,6 @@ func (idx *Index) resolve(ctx context.Context, ref search.EntityRef, relation, c
 		return item
 	}
 	switch ref.Module + ":" + ref.Type {
-	case "notes:note":
-		n, err := idx.st.NotesStore().GetNote(ref.ID)
-		if err != nil || n == nil || n.DeletedAt != nil {
-			item.Missing = true
-			item.Title = "已删除的笔记"
-			return item
-		}
-		item.Title = strings.TrimSpace(n.Title)
-		if item.Title == "" {
-			item.Title = "无标题"
-		}
-		item.Locked = n.Locked
-		if n.Locked {
-			item.Subtitle = "🔒 已加密笔记"
-			item.Context = "" // Never expose context for locked notes.
-		} else {
-			item.Subtitle = "笔记"
-		}
-		return item
-
-	case "projects:project":
-		var name string
-		if err := db.QueryRowContext(ctx, `SELECT name FROM projects_items WHERE id = ?`, ref.ID).Scan(&name); err == nil {
-			item.Title = name
-			item.Subtitle = "项目"
-			return item
-		}
-
-	case "schedule:event":
-		var title, startAt string
-		if err := db.QueryRowContext(ctx, `SELECT title, start_at FROM schedule_events WHERE id = ?`, ref.ID).Scan(&title, &startAt); err == nil {
-			item.Title = title
-			item.Subtitle = strings.TrimSpace("日程 · " + startAt)
-			return item
-		}
-
-	case "schedule:todo":
-		var title string
-		var done int
-		if err := db.QueryRowContext(ctx, `SELECT title, done FROM schedule_todos WHERE id = ?`, ref.ID).Scan(&title, &done); err == nil {
-			item.Title = title
-			if done != 0 {
-				item.Subtitle = "待办 · 已完成"
-			} else {
-				item.Subtitle = "待办"
-			}
-			return item
-		}
-
 	case "collect:item":
 		var title, url, content string
 		if err := db.QueryRowContext(ctx, `SELECT title, url, content FROM collect_items WHERE id = ?`, ref.ID).Scan(&title, &url, &content); err == nil {
@@ -622,12 +484,6 @@ func (idx *Index) resolve(ctx context.Context, ref search.EntityRef, relation, c
 		}
 
 	case "market:symbol":
-		var name, group string
-		if err := db.QueryRowContext(ctx, `SELECT name, group_name FROM market_watchlist WHERE ref = ?`, ref.ID).Scan(&name, &group); err == nil {
-			item.Title = firstNonEmpty(name, ref.ID)
-			item.Subtitle = strings.TrimSpace("行情 · " + ref.ID)
-			return item
-		}
 		item.Title = ref.ID
 		item.Subtitle = "行情标的"
 		return item
@@ -664,29 +520,6 @@ func (idx *Index) resolve(ctx context.Context, ref search.EntityRef, relation, c
 			return item
 		}
 
-	case "assets:collection":
-		var name string
-		if err := db.QueryRowContext(ctx, `SELECT name FROM asset_collections WHERE id = ?`, ref.ID).Scan(&name); err == nil {
-			item.Title = name
-			item.Subtitle = "素材合集"
-			return item
-		}
-
-	case "deploy:deployment":
-		var inst, svc string
-		if err := db.QueryRowContext(ctx, `SELECT instance_name, service_name FROM deployments WHERE id = ?`, ref.ID).Scan(&inst, &svc); err == nil {
-			item.Title = firstNonEmpty(inst, svc, ref.ID)
-			item.Subtitle = "部署实例"
-			return item
-		}
-
-	case "local:service":
-		var name string
-		if err := db.QueryRowContext(ctx, `SELECT name FROM local_services WHERE id = ?`, ref.ID).Scan(&name); err == nil {
-			item.Title = name
-			item.Subtitle = "本机服务"
-			return item
-		}
 	}
 
 	item.Missing = true

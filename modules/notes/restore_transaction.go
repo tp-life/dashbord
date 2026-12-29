@@ -19,6 +19,8 @@ type noteDatabase interface {
 	Query(string, ...any) (*sql.Rows, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRow(string, ...any) *sql.Row
+ // QueryRowContext 输入取消上下文、查询和绑定值，返回单行，错误在 Scan 暴露。权限复核沿用当前事务，不能切回连接池读取旧权限。
+ QueryRowContext(context.Context, string, ...any) *sql.Row
 	Begin() (*sql.Tx, error)
 	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 }

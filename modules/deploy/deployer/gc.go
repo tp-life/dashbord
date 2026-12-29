@@ -2,18 +2,19 @@
 package deployer
 
 import (
+	"dashbord/modules/deploy/records"
 	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/deploy/model"
 )
 
 // retainProject 在部署开始时保护项目的所有版本，避免另一个实例刚构建完就删除传输中的包。
 // 参数 p 为部署项目指针。返回结束时调用一次的释放函数，无错误返回，清理失败仅记录日志。
-func (e *Engine) retainProject(p *model.Project) func() {
+func (e *Engine) retainProject(p *records.Project) func() {
 	e.archiveMu.Lock()
 	if e.activeProjects == nil {
 		e.activeProjects = make(map[string]int)
@@ -37,7 +38,7 @@ func (e *Engine) retainProject(p *model.Project) func() {
 
 // archive 将已打包的本地产物登记到项目，构建、上传、路径导入共用此入口。
 // 参数 p 为项目指针，a 为产物值。返回保存结果及数据库错误，回收失败不能诱发重复上传。
-func (e *Engine) archive(p *model.Project, a model.Artifact) (*model.Artifact, error) {
+func (e *Engine) archive(p *records.Project, a deploymodel.Artifact) (*deploymodel.Artifact, error) {
 	e.archiveMu.Lock()
 	defer e.archiveMu.Unlock()
 	saved, err := e.Store.CreateArtifact(a)
@@ -51,7 +52,7 @@ func (e *Engine) archive(p *model.Project, a model.Artifact) (*model.Artifact, e
 
 // pruneLocked 按项目保留最近的未钉选版本。参数 p 为项目指针，无返回值，异常记录到本机日志。
 // 调用者持有 archiveMu，只在短暂的元数据操作期间串行，打包、构建与网络传输保持并行。
-func (e *Engine) pruneLocked(p *model.Project) {
+func (e *Engine) pruneLocked(p *records.Project) {
 	if p.KeepReleases <= 0 || e.ArtifactsDir == "" || !filepath.IsLocal(p.ID) || filepath.Base(p.ID) != p.ID || p.ID == "." {
 		return
 	}

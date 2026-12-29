@@ -4,14 +4,13 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/assets/contract"
-	collectcontract "dashbord/modules/collect/contract"
-	projectscontract "dashbord/modules/projects/contract"
 )
 
 // assetsCapabilitySpecs is the single source of truth for assets' backend capabilities.
 // RegisterCapabilities and provideUploads bind handlers via Manifest().MustCapability(...) so
 // each capability is declared once and reported identically by GET /api/modules and Broker.
 var assetsCapabilitySpecs = []module.CapabilitySpec{
+	{ID: referenceLookupV1, Title: "查询素材集关联", Description: "仅按指定标识向内置反向引用索引返回素材集的可见名称和关联标识", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取素材集关联摘要"},
 	{
 		ID:              "assets.search.v1",
 		Title:           "检索多媒体素材库",
@@ -64,12 +63,12 @@ func (m *Module) Manifest() module.Manifest {
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    assetsCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
-			{ID: collectcontract.GetItemV1.ID, Optional: true, Degradation: "禁用从收藏条目转存到素材中心"},
-			{ID: collectcontract.LocalFileV1.ID, Optional: true, Degradation: "转存收藏文件时回退为扫描本地缓存目录"},
+			{ID: "collect.get_item.v1", Optional: true, Degradation: "禁用从收藏条目转存到素材中心"},
+			{ID: "collect.local_file.v1", Optional: true, Degradation: "仅尝试收藏条目提供的公开网址，不读取收藏私有目录"},
 			{ID: capNotesScanContentV1, Optional: true, Degradation: "素材使用追踪不扫描笔记正文引用"},
 			{ID: capNotesMetaV1, Optional: true, Degradation: "素材使用追踪不解析引用笔记的标题"},
 			{ID: capNotesListV1, Optional: true, Degradation: "素材使用追踪不枚举活跃笔记"},
-			{ID: projectscontract.LocalRefsV1.ID, Optional: true, Degradation: "素材使用追踪不扫描本地项目仓库引用"},
+			{ID: projectNamesV1, Optional: true, Degradation: "素材使用追踪仅显示关联标识，不显示项目名称"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭图片与素材 AI 自动打标功能"},

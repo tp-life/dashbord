@@ -4,35 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )
 
-// PracticeAdapter syncs all portable learning data:
-//   - attempt (practice_attempts, append-only)
-//   - draft (practice_drafts, keyed by slug)
-//   - answer (practice_answers, keyed by slug; verified wins)
-//   - flag (practice_problem_flags, keyed by slug)
-//   - list (practice_lists where kind="custom")
-//   - interview (practice_interviews)
-//   - interview_msg (practice_interview_messages, child of interview)
-//   - deck (practice_decks)
-//   - card (practice_cards, field-level LWW merge)
-//   - card_review (practice_card_reviews, append-only)
-//   - settings (app_settings["practice"])
-//
-// Strictly excluded: practice_problems (catalog cache), cache.db tables (content/solutions/runs),
-// and app_settings["practice_local"] (machine-local Go binary path).
+// PracticeAdapter 负责学习模块的便携记录。目标和修订按不可变操作号合并，旧实体沿用原键。
+// 本机授权、草稿保护密钥、待登记意图、题库与运行缓存均不属于跨端数据。
 type PracticeAdapter struct {
 	st *Store
 }
 
+// NewPracticeAdapter 接收已迁移的学习仓储 st，返回适配器，无数据库读写或异常。
 func NewPracticeAdapter(st *Store) *PracticeAdapter {
 	return &PracticeAdapter{st: st}
 }
 
+// Module 无参数，返回原有同步模块标识，不产生错误。
 func (a *PracticeAdapter) Module() string { return SyncModPractice }
 
 type practiceAttemptPayload struct {
@@ -120,6 +110,7 @@ type practiceCardReviewPayload struct {
 	ReviewedAt int64  `json:"reviewed_at"`
 }
 
+// toAttemptPayload 接收作答 v（PracticeAttempt），返回不含本地删除状态的同步值。统一为秒级时间，无错误。
 func toAttemptPayload(v PracticeAttempt) practiceAttemptPayload {
 	return practiceAttemptPayload{
 		Slug: v.Slug, Mode: v.Mode, StartedAt: v.StartedAt.UTC().Unix(), FinishedAt: v.FinishedAt.UTC().Unix(),
@@ -128,6 +119,7 @@ func toAttemptPayload(v PracticeAttempt) practiceAttemptPayload {
 	}
 }
 
+// toInterviewPayload 接收面试 iv（PracticeInterview），返回规范化的面试主记录。未结束时不生成结束时间，无错误。
 func toInterviewPayload(iv PracticeInterview) practiceInterviewPayload {
 	var fin int64
 	if iv.FinishedAt != nil && !iv.FinishedAt.IsZero() {
@@ -144,6 +136,7 @@ func toInterviewPayload(iv PracticeInterview) practiceInterviewPayload {
 	}
 }
 
+// toCardPayload 接收卡片 c（PracticeCard），返回带逐字段时钟的同步值。空标签统一为空数组，无错误。
 func toCardPayload(c PracticeCard) practiceCardPayload {
 	tags := c.Tags
 	if tags == nil {
@@ -156,26 +149,42 @@ func toCardPayload(c PracticeCard) practiceCardPayload {
 	}
 }
 
+// makeRec 接收实体类型、稳定标识（string）和可编码载荷，返回同步记录。编码失败时导出层拒绝空摘要。
 func makeRec(entityType, entityID string, payload any) syncer.ChangeRecord {
 	raw, _ := json.Marshal(payload)
 	h, _ := syncer.CanonicalHash(payload)
 	return syncer.ChangeRecord{EntityType: entityType, EntityID: entityID, Hash: h, Payload: raw}
 }
 
-func (a *PracticeAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+// collect 接收当前偏好 cfg 和面试授权 sensitive（bool），返回同一事务内的可携带记录。
+// 每个类别都必须成功，不能将数据库读取故障伪装成空队列或删除。
+func (a *PracticeAdapter) collect(cfg PracticeSettings, sensitive bool) ([]syncer.ChangeRecord, error) {
 	var out []syncer.ChangeRecord
+	includedCards := map[string]bool{}
 
-	if atts, err := a.st.ListPracticeAttempts(""); err == nil {
+	{
+		atts, err := a.st.ListPracticeAttempts("")
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeAttempts: %w", err)
+		}
 		for _, v := range atts {
 			out = append(out, makeRec("attempt", v.ID, toAttemptPayload(v)))
 		}
 	}
-	if drafts, err := a.st.ListPracticeDrafts(); err == nil {
+	{
+		drafts, err := a.st.ListPracticeDrafts()
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeDrafts: %w", err)
+		}
 		for _, d := range drafts {
 			out = append(out, makeRec("draft", d.Slug, practiceDraftPayload{Code: d.Code}))
 		}
 	}
-	if answers, err := a.st.ListPracticeAnswers(); err == nil {
+	{
+		answers, err := a.st.ListPracticeAnswers()
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeAnswers: %w", err)
+		}
 		for _, ans := range answers {
 			out = append(out, makeRec("answer", ans.Slug, practiceAnswerPayload{
 				ApproachMD: ans.ApproachMD, Code: ans.Code, Verified: ans.Verified,
@@ -183,14 +192,22 @@ func (a *PracticeAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]s
 			}))
 		}
 	}
-	if flags, err := a.st.ListPracticeProblemFlags(); err == nil {
+	{
+		flags, err := a.st.ListPracticeProblemFlags()
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeProblemFlags: %w", err)
+		}
 		for _, f := range flags {
 			out = append(out, makeRec("flag", f.Slug, practiceFlagPayload{
 				Suspended: f.Suspended, Mastered: f.Mastered, UnorderedCmp: f.UnorderedCmp,
 			}))
 		}
 	}
-	if lists, err := a.st.ListPracticeLists(true); err == nil {
+	{
+		lists, err := a.st.ListPracticeLists(true)
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeLists: %w", err)
+		}
 		for _, l := range lists {
 			slugs := l.Slugs
 			if slugs == nil {
@@ -199,43 +216,89 @@ func (a *PracticeAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]s
 			out = append(out, makeRec("list", l.ID, practiceListPayload{Name: l.Name, Slugs: slugs}))
 		}
 	}
-	if ivs, err := a.st.ListPracticeInterviews(); err == nil {
+	if sensitive {
+		ivs, err := a.st.ListPracticeInterviews()
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeInterviews: %w", err)
+		}
 		for _, iv := range ivs {
 			out = append(out, makeRec("interview", iv.ID, toInterviewPayload(iv)))
 		}
 	}
-	if msgs, err := a.st.ListInterviewMessages(""); err == nil {
+	if sensitive {
+		msgs, err := a.st.ListInterviewMessages("")
+		if err != nil {
+			return nil, fmt.Errorf("ListInterviewMessages: %w", err)
+		}
 		for _, m := range msgs {
 			out = append(out, makeRec("interview_msg", m.ID, practiceInterviewMsgPayload{
 				InterviewID: m.InterviewID, Role: m.Role, Content: m.Content, CreatedAt: m.CreatedAt.UTC().Unix(),
 			}))
 		}
 	}
-	if decks, err := a.st.ListPracticeDecks(); err == nil {
+	{
+		decks, err := a.st.ListPracticeDecks()
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeDecks: %w", err)
+		}
 		for _, d := range decks {
 			out = append(out, makeRec("deck", d.ID, practiceDeckPayload{Name: d.Name, Suspended: d.Suspended, Sort: d.Sort}))
 		}
 	}
-	if cards, err := a.st.ListPracticeCards("", ""); err == nil {
+	{
+		cards, err := a.st.ListPracticeCards("", "")
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeCards: %w", err)
+		}
 		for _, c := range cards {
+			if !sensitive && c.SourceKind == "interview" {
+				includedCards[c.ID] = false
+				continue
+			}
+			includedCards[c.ID] = true
 			out = append(out, makeRec("card", c.ID, toCardPayload(c)))
 		}
 	}
-	if revs, err := a.st.ListPracticeCardReviews(""); err == nil {
+	{
+		revs, err := a.st.ListPracticeCardReviews("")
+		if err != nil {
+			return nil, fmt.Errorf("ListPracticeCardReviews: %w", err)
+		}
 		for _, r := range revs {
+			if allowed, known := includedCards[r.CardID]; !allowed {
+				if !known {
+					return nil, errors.New("评分缺少知识卡片")
+				}
+				continue
+			}
 			out = append(out, makeRec("card_review", r.ID, practiceCardReviewPayload{
 				CardID: r.CardID, Cloze: r.Cloze, Grade: r.Grade, ReviewedAt: r.ReviewedAt.UTC().Unix(),
 			}))
 		}
 	}
-	if cfg, err := a.st.GetPracticeSettings(); err == nil {
-		out = append(out, makeRec("settings", "practice", cfg))
+	out = append(out, makeRec("settings", "practice", cfg))
+	goals, err := a.st.goalRecords()
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, goals...)
+	for _, r := range out {
+		if r.Hash == "" || len(r.Payload) == 0 {
+			return nil, fmt.Errorf("无法编码学习实体 %s", r.EntityType)
+		}
 	}
 	return out, nil
 }
 
-func (a *PracticeAdapter) ExportEntity(_ context.Context, entityType, entityID string, _ syncer.ExportOpts) (*syncer.ChangeRecord, error) {
+// exportOne 按类型和稳定键（string）读取单条原始记录。上下文和选项由外层处理，缺失返回空，未知类型和读取失败返回错误。
+func (a *PracticeAdapter) exportOne(_ context.Context, entityType, entityID string, _ syncer.ExportOpts) (*syncer.ChangeRecord, error) {
 	switch entityType {
+	case "goal", "revision":
+		rec, err := a.st.goalRecord(entityID)
+		if rec != nil && rec.EntityType != entityType {
+			return nil, errors.New("目标同步键与修订不一致")
+		}
+		return rec, err
 	case "attempt":
 		v, err := a.st.GetPracticeAttempt(entityID)
 		if errors.Is(err, ErrNotFound) || (v != nil && v.Deleted) {
@@ -344,6 +407,9 @@ func (a *PracticeAdapter) ExportEntity(_ context.Context, entityType, entityID s
 		})
 		return &r, nil
 	case "settings":
+		if entityID != "practice" {
+			return nil, errors.New("学习偏好标识不正确")
+		}
 		cfg, err := a.st.GetPracticeSettings()
 		if err != nil {
 			return nil, err
@@ -351,19 +417,88 @@ func (a *PracticeAdapter) ExportEntity(_ context.Context, entityType, entityID s
 		r := makeRec("settings", "practice", cfg)
 		return &r, nil
 	default:
-		return nil, nil
+		return nil, fmt.Errorf("不支持的学习实体 %q", entityType)
 	}
 }
 
-func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+// ApplyRemote 接收 ctx、远端记录 rec、同步基线 base 和内核选项 opts，返回合入决策或错误。
+// 先核对本机待登记修改，回放不写出站队列。拒绝未授权的面试变更，避免旧设备覆盖本机私人内容。
+func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	if rec.EntityID == "" || rec.EntityType == "settings" && rec.EntityID != "practice" {
+		return syncer.ApplyResult{}, errors.New("学习实体标识不正确")
+	}
+	local, err := a.st.GetPracticeLocalSettings()
+	if err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	// 旧偏好在宿主设置里，单连接数据库不能在事务中另取连接。仅首次接收偏好时用它补齐旧基线。
+	var legacy *PracticeSettings
+	if rec.EntityType == "settings" {
+		current, err := a.st.GetPracticeSettings()
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		legacy = &current
+	}
+	// 读取权限归属、比较版本及删除子项必须共享 SQLite 快照。提交冲突让上层重试整条消息，不留下半次级联。
+	tx, err := a.st.wb.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	defer tx.Rollback()
+	unit := &Store{wb: a.st.wb, tx: tx, legacyPreferences: legacy}
+	var pending int
+	if err := unit.db().QueryRow("SELECT count(*) FROM practice_pending WHERE kind=? AND entity_id=?", rec.EntityType, rec.EntityID).Scan(&pending); err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	if pending > 0 {
+		return syncer.ApplyResult{Deferred: true}, errors.New("本机学习修改尚未登记，请重试同步")
+	}
+	if !local.InterviewSync {
+		denied, err := unit.restricted(rec.EntityType, rec.EntityID, rec.Payload, rec.Deleted)
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if denied {
+			return syncer.ApplyResult{}, nil
+		}
+	}
+	result, err := NewPracticeAdapter(unit).apply(ctx, rec, base, opts)
+	if err != nil {
+		return result, err
+	}
+	if err = tx.Commit(); err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	return result, nil
+}
+
+// apply 接收上下文、远端记录、共同基线及设备选项，返回具体合入结果；存储、解码或协议错误原样上报。
+func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	if rec.EntityType == "list" {
+		l, err := a.st.GetPracticeList(rec.EntityID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return syncer.ApplyResult{}, err
+		}
+		if l != nil && l.Kind != "custom" {
+			return syncer.ApplyResult{}, errors.New("不能覆盖内置题单")
+		}
+	}
 	switch rec.EntityType {
+	case "goal", "revision":
+		return a.applyGoal(rec, base, opts)
 	case "attempt":
 		if rec.Deleted {
 			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
 			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
-			_ = a.st.SyncDeletePracticeAttempt(rec.EntityID)
+			if err := a.st.SyncDeletePracticeAttempt(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
 		var p practiceAttemptPayload
@@ -589,7 +724,9 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
-			_ = a.st.SyncDeleteInterviewMessage(rec.EntityID)
+			if err := a.st.SyncDeleteInterviewMessage(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
 		var p practiceInterviewMsgPayload
@@ -691,7 +828,9 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			}
 			return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
 		case syncer.DecisionDeleteLocal:
-			_ = a.st.SyncDeletePracticeCard(rec.EntityID)
+			if err := a.st.SyncDeletePracticeCard(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		case syncer.DecisionKeepLocal:
 			var conf *wbstore.SyncConflict
@@ -770,7 +909,9 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
-			_ = a.st.SyncDeletePracticeCardReview(rec.EntityID)
+			if err := a.st.SyncDeletePracticeCardReview(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
 		var p practiceCardReviewPayload
@@ -802,7 +943,7 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
 				cur, err := a.st.GetPracticeSettings()
 				if err != nil {
-					return false, "", nil, "学习模块设置", nil
+					return false, "", nil, "学习模块设置", err
 				}
 				raw, h := marshalAndHash(cur)
 				return true, h, raw, "学习模块设置", nil
@@ -814,9 +955,10 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			},
 		})
 	}
-	return syncer.ApplyResult{}, nil
+	return syncer.ApplyResult{}, fmt.Errorf("不支持的学习实体 %q，请升级后重试", rec.EntityType)
 }
 
+// mergeCardFields 接收本地卡片、远端载荷与时钟先后标记，返回合并值和碰撞标记。仅处理内存字段，无外部错误。
 func mergeCardFields(local PracticeCard, remote practiceCardPayload, remoteHLCNewer bool) (PracticeCard, bool) {
 	out := local
 	mergedTS := map[string]int64{}
@@ -862,203 +1004,165 @@ func mergeCardFields(local PracticeCard, remote practiceCardPayload, remoteHLCNe
 	return out, collided
 }
 
-func (a *PracticeAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
-	switch entityType {
-	case "draft":
-		if deleted {
-			_ = a.st.SyncDeletePracticeDraft(entityID)
-			a.st.recordSyncChange("draft", entityID, true)
-			return nil
-		}
-		var p practiceDraftPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		if err := a.st.SyncUpsertPracticeDraft(PracticeDraft{Slug: entityID, Code: p.Code}); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("draft", entityID, false)
-		return nil
-	case "answer":
-		if deleted {
-			_ = a.st.SyncDeletePracticeAnswer(entityID)
-			a.st.recordSyncChange("answer", entityID, true)
-			return nil
-		}
-		var p practiceAnswerPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		if err := a.st.SyncUpsertPracticeAnswer(PracticeAnswer{
-			Slug: entityID, ApproachMD: p.ApproachMD, Code: p.Code, Verified: p.Verified,
-			VerifyNote: p.VerifyNote, Model: p.Model, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("answer", entityID, false)
-		return nil
-	case "flag":
-		if deleted {
-			_ = a.st.SyncDeletePracticeProblemFlags(entityID)
-			a.st.recordSyncChange("flag", entityID, true)
-			return nil
-		}
-		var p practiceFlagPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		if err := a.st.SyncUpsertPracticeProblemFlags(PracticeProblemFlags{
-			Slug: entityID, Suspended: p.Suspended, Mastered: p.Mastered, UnorderedCmp: p.UnorderedCmp,
-		}); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("flag", entityID, false)
-		return nil
-	case "list":
-		if deleted {
-			_ = a.st.SyncDeletePracticeList(entityID)
-			a.st.recordSyncChange("list", entityID, true)
-			return nil
-		}
-		var p practiceListPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		if err := a.st.SyncUpsertPracticeList(PracticeList{ID: entityID, Name: p.Name, Kind: "custom", Slugs: p.Slugs}); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("list", entityID, false)
-		return nil
-	case "interview":
-		if deleted {
-			_ = a.st.SyncDeletePracticeInterview(entityID)
-			a.st.recordSyncChange("interview", entityID, true)
-			return nil
-		}
-		var p practiceInterviewPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		var fin *time.Time
-		if p.FinishedAt > 0 {
-			t := time.Unix(p.FinishedAt, 0).UTC()
-			fin = &t
-		}
-		if err := a.st.SyncUpsertPracticeInterview(PracticeInterview{
-			ID: entityID, Kind: p.Kind, Topic: p.Topic, Status: p.Status, Stage: p.Stage,
-			StartedAt: time.Unix(p.StartedAt, 0).UTC(), FinishedAt: fin,
-			Report: p.Report, ScoresJSON: p.ScoresJSON, WeakTags: p.WeakTags,
-		}); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("interview", entityID, false)
-		return nil
-	case "deck":
-		if deleted && entityID != DefaultPracticeDeckID {
-			_ = a.st.SyncDeletePracticeDeck(entityID)
-			a.st.recordSyncChange("deck", entityID, true)
-			return nil
-		}
-		var p practiceDeckPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		if err := a.st.SyncUpsertPracticeDeck(PracticeDeck{ID: entityID, Name: p.Name, Suspended: p.Suspended, Sort: p.Sort}); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("deck", entityID, false)
-		return nil
-	case "card":
-		if deleted {
-			_ = a.st.SyncDeletePracticeCard(entityID)
-			a.st.recordSyncChange("card", entityID, true)
-			return nil
-		}
-		var p practiceCardPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		if err := a.st.SyncUpsertPracticeCard(PracticeCard{
-			ID: entityID, DeckID: p.DeckID, Kind: p.Kind, Front: p.Front, Back: p.Back,
-			Tags: p.Tags, SourceKind: p.SourceKind, SourceID: p.SourceID, SourceURL: p.SourceURL,
-			Status: p.Status, FieldTS: p.FieldTS, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("card", entityID, false)
-		return nil
-	case "settings":
-		var cfg PracticeSettings
-		if err := json.Unmarshal(payload, &cfg); err != nil {
-			return err
-		}
-		if err := a.st.SyncSavePracticeSettings(cfg); err != nil {
-			return err
-		}
-		a.st.recordSyncChange("settings", "practice", false)
-		return nil
-	}
-	return nil
-}
-
-func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
-	var res syncer.RestoreResult
-	// Clear existing synced tables cleanly before restoring snapshot (keep built-in lists & catalog cache).
-	if atts, err := a.st.ListPracticeAttempts(""); err == nil {
-		for _, v := range atts {
-			_ = a.st.SyncDeletePracticeAttempt(v.ID)
-		}
-	}
-	if drafts, err := a.st.ListPracticeDrafts(); err == nil {
-		for _, d := range drafts {
-			_ = a.st.SyncDeletePracticeDraft(d.Slug)
-		}
-	}
-	if answers, err := a.st.ListPracticeAnswers(); err == nil {
-		for _, ans := range answers {
-			_ = a.st.SyncDeletePracticeAnswer(ans.Slug)
-		}
-	}
-	if flags, err := a.st.ListPracticeProblemFlags(); err == nil {
-		for _, f := range flags {
-			_ = a.st.SyncDeletePracticeProblemFlags(f.Slug)
-		}
-	}
-	if lists, err := a.st.ListPracticeLists(true); err == nil {
-		for _, l := range lists {
-			_ = a.st.SyncDeletePracticeList(l.ID)
-		}
-	}
-	if ivs, err := a.st.ListPracticeInterviews(); err == nil {
-		for _, iv := range ivs {
-			_ = a.st.SyncDeletePracticeInterview(iv.ID)
-		}
-	}
-	if cards, err := a.st.ListPracticeCards("", ""); err == nil {
-		for _, c := range cards {
-			_ = a.st.SyncDeletePracticeCard(c.ID)
-		}
-	}
-	if decks, err := a.st.ListPracticeDecks(); err == nil {
-		for _, d := range decks {
-			if d.ID != DefaultPracticeDeckID {
-				_ = a.st.SyncDeletePracticeDeck(d.ID)
+// ApplyConflictPayload 接收上下文、类型与标识、选中载荷、删除标记和内核选项。返回写入或登记错误。
+// 处理冲突是新的本地操作，需要与普通编辑使用相同事务和稳定键。
+func (a *PracticeAdapter) ApplyConflictPayload(ctx context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
+	return a.st.write(func(unit *Store) error {
+		a := NewPracticeAdapter(unit)
+		switch entityType {
+		case "draft":
+			if deleted {
+				if err := a.st.SyncDeletePracticeDraft(entityID); err != nil {
+					return err
+				}
+				a.st.recordSyncChange("draft", entityID, true)
+				return nil
 			}
+			var p practiceDraftPayload
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return err
+			}
+			if err := a.st.SyncUpsertPracticeDraft(PracticeDraft{Slug: entityID, Code: p.Code}); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("draft", entityID, false)
+			return nil
+		case "answer":
+			if deleted {
+				if err := a.st.SyncDeletePracticeAnswer(entityID); err != nil {
+					return err
+				}
+				a.st.recordSyncChange("answer", entityID, true)
+				return nil
+			}
+			var p practiceAnswerPayload
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return err
+			}
+			if err := a.st.SyncUpsertPracticeAnswer(PracticeAnswer{
+				Slug: entityID, ApproachMD: p.ApproachMD, Code: p.Code, Verified: p.Verified,
+				VerifyNote: p.VerifyNote, Model: p.Model, CreatedAt: p.CreatedAt,
+			}); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("answer", entityID, false)
+			return nil
+		case "flag":
+			if deleted {
+				if err := a.st.SyncDeletePracticeProblemFlags(entityID); err != nil {
+					return err
+				}
+				a.st.recordSyncChange("flag", entityID, true)
+				return nil
+			}
+			var p practiceFlagPayload
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return err
+			}
+			if err := a.st.SyncUpsertPracticeProblemFlags(PracticeProblemFlags{
+				Slug: entityID, Suspended: p.Suspended, Mastered: p.Mastered, UnorderedCmp: p.UnorderedCmp,
+			}); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("flag", entityID, false)
+			return nil
+		case "list":
+			if deleted {
+				if err := a.st.SyncDeletePracticeList(entityID); err != nil {
+					return err
+				}
+				a.st.recordSyncChange("list", entityID, true)
+				return nil
+			}
+			var p practiceListPayload
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return err
+			}
+			if err := a.st.SyncUpsertPracticeList(PracticeList{ID: entityID, Name: p.Name, Kind: "custom", Slugs: p.Slugs}); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("list", entityID, false)
+			return nil
+		case "interview":
+			if deleted {
+				if err := a.st.SyncDeletePracticeInterview(entityID); err != nil {
+					return err
+				}
+				a.st.recordSyncChange("interview", entityID, true)
+				return nil
+			}
+			var p practiceInterviewPayload
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return err
+			}
+			var fin *time.Time
+			if p.FinishedAt > 0 {
+				t := time.Unix(p.FinishedAt, 0).UTC()
+				fin = &t
+			}
+			if err := a.st.SyncUpsertPracticeInterview(PracticeInterview{
+				ID: entityID, Kind: p.Kind, Topic: p.Topic, Status: p.Status, Stage: p.Stage,
+				StartedAt: time.Unix(p.StartedAt, 0).UTC(), FinishedAt: fin,
+				Report: p.Report, ScoresJSON: p.ScoresJSON, WeakTags: p.WeakTags,
+			}); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("interview", entityID, false)
+			return nil
+		case "deck":
+			if deleted && entityID != DefaultPracticeDeckID {
+				if err := a.st.SyncDeletePracticeDeck(entityID); err != nil {
+					return err
+				}
+				a.st.recordSyncChange("deck", entityID, true)
+				return nil
+			}
+			var p practiceDeckPayload
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return err
+			}
+			if err := a.st.SyncUpsertPracticeDeck(PracticeDeck{ID: entityID, Name: p.Name, Suspended: p.Suspended, Sort: p.Sort}); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("deck", entityID, false)
+			return nil
+		case "card":
+			if deleted {
+				if err := a.st.SyncDeletePracticeCard(entityID); err != nil {
+					return err
+				}
+				a.st.recordSyncChange("card", entityID, true)
+				return nil
+			}
+			var p practiceCardPayload
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return err
+			}
+			if err := a.st.SyncUpsertPracticeCard(PracticeCard{
+				ID: entityID, DeckID: p.DeckID, Kind: p.Kind, Front: p.Front, Back: p.Back,
+				Tags: p.Tags, SourceKind: p.SourceKind, SourceID: p.SourceID, SourceURL: p.SourceURL,
+				Status: p.Status, FieldTS: p.FieldTS, CreatedAt: p.CreatedAt,
+			}); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("card", entityID, false)
+			return nil
+		case "settings":
+			var cfg PracticeSettings
+			if err := json.Unmarshal(payload, &cfg); err != nil {
+				return err
+			}
+			if err := a.st.SyncSavePracticeSettings(cfg); err != nil {
+				return err
+			}
+			a.st.recordSyncChange("settings", "practice", false)
+			return nil
 		}
-	}
-	for _, rec := range records {
-		if rec.Deleted {
-			continue
-		}
-		if _, err := a.ApplyRemote(ctx, rec, nil, opts); err != nil {
-			res.Skipped++
-		} else {
-			res.Restored++
-		}
-	}
-	return res, nil
+		return fmt.Errorf("不支持的学习冲突类型 %q", entityType)
+	})
 }
 
+// marshalAndHash 接收规范化同步值，返回 JSON 和内容摘要。调用方仅传递基础类型组成的协议结构。
 func marshalAndHash(v any) (json.RawMessage, string) {
 	raw, _ := json.Marshal(v)
 	h, _ := syncer.CanonicalHash(v)

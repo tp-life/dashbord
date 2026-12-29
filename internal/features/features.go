@@ -38,7 +38,8 @@ func New(st *store.Store, bus *events.Bus, feats ...Feature) *Registry {
 	return wbfeatures.New(st, bus, feats...)
 }
 
-// DefaultCatalog returns the canonical builtin module feature catalog in display order.
+// DefaultCatalog 无参数，按展示顺序返回本机可配置的功能目录（[]Feature），不访问存储，无错误。
+// 投资账本保留独立的同步和备份授权，不再提供功能开关。
 func DefaultCatalog() []Feature {
 	return []Feature{
 		{
@@ -64,15 +65,24 @@ func DefaultCatalog() []Feature {
 			},
 		},
 		{
+			ID:             "remote_access",
+			Title:          "远程访问",
+			Group:          "工作",
+			Desc:           "通过组网使用快速终端、远程桌面与文件管理",
+			DefaultEnabled: true,
+			Affects:        []string{"断开远程会话并隐藏远程入口，保留档案、记录和其他组网功能"},
+		},
+		{
 			ID:             "network",
 			Title:          "组网",
 			Group:          "工作",
-			Desc:           "Tailscale、Headscale 控制面与 FRP 内网穿透",
+			Desc:           "Tailscale、远程访问、Headscale 控制面与 FRP 内网穿透",
 			DefaultEnabled: true,
 			HasWidgets:     true,
 			Affects: []string{
 				"工作台组网小组件隐藏",
 				"项目与本机服务的「一键暴露端口」入口隐藏",
+				"远程访问（快速终端、远程桌面、文件管理）停止新接入并关闭活动会话，已保存档案与记录保留",
 			},
 		},
 		{
@@ -153,18 +163,7 @@ func DefaultCatalog() []Feature {
 				"视频笔记随阅读一起停用",
 			},
 		},
-		{
-			ID:             "market",
-			Title:          "行情",
-			Group:          "信息",
-			Desc:           "A 股、港股、美股与加密货币行情",
-			DefaultEnabled: true,
-			HasWidgets:     true,
-			Affects: []string{
-				"行情轮询、价格预警与底部行情条停止",
-				"日程中的财报日历隐藏",
-			},
-		},
+		// 行情由本机外部连接器管理。旧开关不再生成内置功能入口，也不影响已保存的存档及布局。
 		{
 			ID:             "hot",
 			Title:          "热点",

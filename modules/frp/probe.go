@@ -14,7 +14,7 @@ import (
 
 	"github.com/tp-life/workbench/httpx"
 
-	frpkit "dashbord/modules/hostkit/frp"
+	frpkit "dashbord/modules/frp/kit"
 )
 
 // A tunnel can be "online" on frps while nothing listens behind it on the client machine;

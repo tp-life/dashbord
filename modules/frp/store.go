@@ -3,6 +3,7 @@ package frp
 import (
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,14 +11,14 @@ import (
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
 
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/frp/model"
 	"dashbord/modules/hostkit/sealjson"
 )
 
 // SyncModFrp is the sync module ID of frp servers (internal/store/sync.go registers the toggle).
 const SyncModFrp = "frp"
 
-// frp record types are shared with the frp kit and the deploy module (modules/hostkit/model).
+// 记录仅由本模块定义，安装和同步使用同一组字段。
 type (
 	FrpServer = model.FrpServer
 	FrpClient = model.FrpClient
@@ -26,11 +27,20 @@ type (
 
 const FrpExternalPrefix = model.FrpExternalPrefix
 
-// FrpServerSyncEntityID returns the deterministic sync entity ID of a server (see model).
-func FrpServerSyncEntityID(v *FrpServer) string { return model.FrpServerSyncEntityID(v) }
+// FrpServerSyncEntityID 接收 v（可空服务端配置），返回旧版自然键对应的同步标识，空值返回空串，无错误。
+// 受管服务按主机归并，外部服务按归一化地址与端口归并，不能使用本机随机行标识。
+func FrpServerSyncEntityID(v *FrpServer) string {
+	if v == nil {
+		return ""
+	}
+	if !v.External && !strings.HasPrefix(v.HostID, FrpExternalPrefix) && strings.TrimSpace(v.HostID) != "" {
+		return wbstore.SyncDeterministicUUID5("frp-server-host", strings.TrimSpace(v.HostID))
+	}
+	return wbstore.SyncDeterministicUUID5("frp-server-ext", strings.ToLower(strings.TrimSpace(v.Addr)), strconv.Itoa(v.BindPort))
+}
 
-// NewExternalFrpHostID returns a unique host_id for an external server record.
-func NewExternalFrpHostID() string { return model.NewExternalFrpHostID() }
+// NewExternalFrpHostID 无参数，返回仅用于区分外部来源的随机弱引用，无错误。
+func NewExternalFrpHostID() string { return FrpExternalPrefix + uuid.NewString() }
 
 type frpProxySecrets struct {
 	SecretKey string `json:"secret_key,omitempty"`
@@ -303,22 +313,30 @@ func (s *Store) UpdateFrpServerAddr(id, addr string) error {
 	return nil
 }
 
-// DeleteFrpServer removes a server record (callers make sure no client uses it).
+// DeleteFrpServer 接收 id（本地记录标识），返回删除或引用冲突错误。重复删除不产生墓碑。
+// 条件删除与取回自然键在同一条语句中完成，防止读写间隙误删已被客户端引用的配置。
 func (s *Store) DeleteFrpServer(id string) error {
-	old, _ := s.GetFrpServer(id)
-	if _, err := s.db.Exec(`DELETE FROM frp_servers WHERE id = ?`, id); err != nil {
+	var v FrpServer
+	err := s.db.QueryRow(`DELETE FROM frp_servers WHERE id=? AND NOT EXISTS
+ (SELECT 1 FROM frp_clients WHERE server_id=frp_servers.id) RETURNING host_id,addr,bind_port`, id).Scan(&v.HostID, &v.Addr, &v.BindPort)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err = s.queryGetFrpServer(id); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return ErrFrpConflict
+	}
+	if err != nil {
 		return err
 	}
-	if old != nil {
-		if syncID := FrpServerSyncEntityID(old); syncID != "" {
-			s.recordSyncChange(SyncModFrp, "frp_server", syncID, true)
-		}
-	}
+	s.recordSyncChange(SyncModFrp, "frp_server", FrpServerSyncEntityID(&v), true)
 	return nil
 }
 
-// SyncDeleteFrpServerBySyncID deletes a server matched by syncID without emitting to sync_outbox.
-// If local clients are still attached, it skips deletion to avoid breaking local tunnels.
+// SyncDeleteFrpServerBySyncID 接收 syncID（自然键），返回是否已删除和数据库错误，远端合入禁止写入出站队列。
+// 在原子删除时同时核对原地址、端口和引用，避免误删查找后被修改的实例或本机隧道依赖。
 func (s *Store) SyncDeleteFrpServerBySyncID(syncID string) (bool, error) {
 	srv, err := s.FindFrpServerBySyncID(syncID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -327,40 +345,39 @@ func (s *Store) SyncDeleteFrpServerBySyncID(syncID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if n, err := s.CountFrpClients(srv.ID); err == nil && n > 0 {
-		return false, nil
+	res, err := s.db.Exec(`DELETE FROM frp_servers WHERE id=? AND host_id=? AND addr=? AND bind_port=? AND NOT EXISTS
+ (SELECT 1 FROM frp_clients WHERE server_id=frp_servers.id)`, srv.ID, srv.HostID, srv.Addr, srv.BindPort)
+	if err != nil {
+		return false, err
 	}
-	_, err = s.db.Exec(`DELETE FROM frp_servers WHERE id = ?`, srv.ID)
-	return err == nil, err
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
-// DeleteFrpByHost cleans up orphan FRP server/client/proxy records when a managed host is deleted.
-func (s *Store) DeleteFrpByHost(hostID string) {
-	if strings.TrimSpace(hostID) == "" {
-		return
+// DeleteFrpByHost 接收 hostID（已删除的部署主机标识），返回数据库错误。空标识和外部地址不能代表受管主机。
+// 客户端与隧道只在本机运行，先在同一事务清理，再检查其余主机对本服务的引用，防止自引用留下孤立记录。
+func (s *Store) DeleteFrpByHost(hostID string) error {
+	if strings.TrimSpace(hostID) == "" || strings.HasPrefix(hostID, FrpExternalPrefix) {
+		return nil
 	}
-	if srv, err := s.GetFrpServerByHost(hostID); err == nil {
-		if n, _ := s.CountFrpClients(srv.ID); n == 0 {
-			_ = s.DeleteFrpServer(srv.ID)
-		}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	rows, err := s.db.Query(`SELECT id FROM frp_clients WHERE host_id = ?`, hostID)
-	if err == nil {
-		var ids []string
-		for rows.Next() {
-			var cid string
-			if rows.Scan(&cid) == nil {
-				ids = append(ids, cid)
-			}
-		}
-		_ = rows.Close()
-		for _, cid := range ids {
-			_ = s.DeleteFrpClient(cid)
-		}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`DELETE FROM frp_proxies WHERE client_id IN (SELECT id FROM frp_clients WHERE host_id=?)`, hostID); err != nil {
+		return err
 	}
+	if _, err = tx.Exec(`DELETE FROM frp_clients WHERE host_id=?`, hostID); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return s.deleteUnusedServer(hostID)
 }
 
-// ---------- clients ----------
+// 客户端记录独立保存在本机。
 
 const frpClientCols = `c.id, c.server_id, c.host_id, '', c.name, c.admin_port, c.admin_user, c.version, c.bin_path, c.extra_toml, c.options_json, c.instance_key, c.secrets_enc, c.created_at`
 
@@ -646,4 +663,23 @@ func (s *Store) ListFrpVisitorsOf(targetID string) ([]*FrpProxy, error) {
 func (s *Store) DeleteFrpProxy(id string) error {
 	_, err := s.db.Exec(`DELETE FROM frp_proxies WHERE id = ?`, id)
 	return err
+}
+
+// deleteUnusedServer 接收 hostID（远端主机标识），返回条件删除或读取错误。不存在和仍被引用时保留当前状态。
+// SQLite 在同一条写语句内检查引用并删除，无需在访问外部能力期间持锁。仅成功删除后按原有自然键记录出站。
+func (s *Store) deleteUnusedServer(hostID string) error {
+	if strings.TrimSpace(hostID) == "" || strings.HasPrefix(hostID, FrpExternalPrefix) {
+		return errors.New("需要受管主机标识")
+	}
+	var deleted FrpServer
+	err := s.db.QueryRow(`DELETE FROM frp_servers WHERE host_id=? AND NOT EXISTS
+ (SELECT 1 FROM frp_clients WHERE server_id=frp_servers.id) RETURNING host_id`, hostID).Scan(&deleted.HostID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.recordSyncChange(SyncModFrp, "frp_server", FrpServerSyncEntityID(&deleted), true)
+	return nil
 }

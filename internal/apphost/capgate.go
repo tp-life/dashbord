@@ -31,8 +31,12 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodPost, "/projects-hub/{id}/git/stash", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/branch", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/collab/prs/{number}/checkout", features.CapProjectScripts),
+	// 新协议仍会在本机创建分支，沿用项目脚本能力限制。
+	capRule(http.MethodPost, "/projects-hub/{id}/collab/prs/{number}/checkout/v2", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/scripts/run", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/release", features.CapProjectScripts),
+	// 续办同样可能写入本机 Git 和外部平台，沿用发布权限。
+	capRule(http.MethodPost, "/projects-hub/{id}/release/v2", features.CapProjectScripts),
 	capRule(http.MethodPut, "/projects-hub/{id}/ci/local/{file}", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/ci/templates/{tid}", features.CapProjectScripts),
 
@@ -70,6 +74,19 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodPut, "/rss/video/local-settings", features.CapToolBinaries),
 	capRule(http.MethodPost, "/rss/video/ytdlp/update", features.CapToolBinaries),
 	capRule(http.MethodPost, "/plugins/dev/link", features.CapToolBinaries),
+
+	// 普通朗读和试听也可能拉起本机子进程，必须与显式启动、配置和下载安装共用权限。
+	capRule(http.MethodPut, "/local-models/{id}/config", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/tts/speech", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/tts/preview", features.CapLocalInstall),
+	capRule(http.MethodGet, "/local-models/{id}/check-update", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/{id}/install", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/{id}/import", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/{id}/cancel", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/{id}/start", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/{id}/stop", features.CapLocalInstall),
+	capRule(http.MethodPost, "/local-models/{id}/update", features.CapLocalInstall),
+	capRule(http.MethodDelete, "/local-models/{id}", features.CapLocalInstall),
 }
 
 func capRule(method, pattern, capID string) wbfeatures.CapRule {
@@ -81,4 +98,3 @@ var capGate = wbfeatures.NewCapGate(nil, capRules...)
 
 // capabilityFor returns the capability an /api request needs, or "" for none.
 func capabilityFor(method, apiPath string) string { return capGate.For(method, apiPath) }
-

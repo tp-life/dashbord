@@ -1,3 +1,4 @@
+// 主机档案和绑定关系只由部署仓储写入。主机与凭据在不同通道合入，允许暂时缺少密钥。
 package deploystore
 
 import (
@@ -47,7 +48,14 @@ func (s *Store) validateJumpHost(hostID, jumpHostID string) error {
 	return nil
 }
 
+// CreateHost 接收 in（HostInput，新主机资料），返回已保存的主机或校验、加密和持久化错误。
+// 托管密钥从核对到单条 INSERT 期间禁止本机删除。其他认证方式不占用绑定锁，无需跨所有者事务。
 func (s *Store) CreateHost(in HostInput) (*Host, error) {
+    if in.AuthType=="managed_key"{
+        s.hooks.ManagedKeyMu.Lock()
+        defer s.hooks.ManagedKeyMu.Unlock()
+        if err:=s.checkManagedBinding(nil,in);err!=nil{return nil,err}
+    }
 	now := time.Now().UTC()
 	id := uuid.NewString()
 	if in.Port <= 0 {
@@ -97,7 +105,11 @@ func (s *Store) CreateHost(in HostInput) (*Host, error) {
 	return s.GetHost(id)
 }
 
+// UpdateHost 接收 id（主机标识）与 in（HostInput，编辑结果），返回保存后的主机或授权、校验、加密与写入错误。
+// 读取旧值前获取绑定锁，避免另一条更新先解绑后删除密钥，本次仍按未改动的旧引用放行。主机资料单条更新。
 func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
+    s.hooks.ManagedKeyMu.Lock()
+    defer s.hooks.ManagedKeyMu.Unlock()
 	if IsLocalHostID(id) {
 		return nil, errors.New("本机为内置部署目标，不可修改")
 	}
@@ -105,6 +117,7 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
+    if err:=s.checkManagedBinding(existing,in);err!=nil{return nil,err}
 	if in.Port <= 0 {
 		in.Port = 22
 	}
@@ -217,14 +230,33 @@ func (s *Store) SetHostTailscaleIPs(id string, ips []string) error {
 	return err
 }
 
-// SetHostComponents persists the probed state of optional components (headscale, frps, frpc, proxynode, tailscale).
-func (s *Store) SetHostComponents(id string, c HostComponents) error {
+// SaveHostProbeComponents 接收 id（主机标识）、c（新状态）与 complete（穿透是否完整返回）。
+// 返回实际落库状态或编解码、写入错误。巡检是本机运行缓存，不更新同步时间戳，也不写出站队列。
+func (s *Store) SaveHostProbeComponents(id string, c HostComponents, complete bool) (HostComponents, error) {
 	raw, err := json.Marshal(c)
 	if err != nil {
-		return err
+		return HostComponents{}, err
 	}
-	_, err = s.db.Exec(`UPDATE hosts SET components_json=? WHERE id=?`, string(raw), id)
-	return err
+	// 失败时只替换通用组件，避免以巡检开始时的快照覆盖并发成功的穿透巡检。
+	// 单条更新在 SQLite 写锁内合并并返回最终值，不需额外读事务。旧库空串按空对象处理。
+	query := `UPDATE hosts SET components_json=?1 WHERE id=?2 RETURNING components_json`
+	if !complete {
+		query = `UPDATE hosts SET components_json=json_set(
+ CASE WHEN json_valid(components_json) THEN CASE WHEN json_type(components_json)='object' THEN components_json ELSE '{}' END ELSE '{}' END,
+ '$.headscale',json_extract(?1,'$.headscale'),
+ '$.tailscale',json_extract(?1,'$.tailscale'),
+ '$.proxynode',json_extract(?1,'$.proxynode'))
+ WHERE id=?2 RETURNING components_json`
+	}
+	var saved []byte
+	if err := s.db.QueryRow(query, string(raw), id).Scan(&saved); err != nil {
+		return HostComponents{}, err
+	}
+	var result HostComponents
+	if err := json.Unmarshal(saved, &result); err != nil {
+		return HostComponents{}, err
+	}
+	return result, nil
 }
 
 // SetHostAddress changes only the SSH address of a host (e.g. switching it to its Tailscale IP).
@@ -338,9 +370,11 @@ type HostSyncRow struct {
 	CreatedAt         time.Time `json:"created_at"`
 }
 
-// SyncUpsertHost inserts or updates static host config from sync without overwriting local runtime probe
-// metrics or local key_file path overrides, and without emitting to sync_outbox.
+// SyncUpsertHost 接收 r（HostSyncRow，远端主机）和 includeSecrets（是否接收凭据），返回加密或写入错误。
+// 与本机绑定操作串行，但远端不强制解析密钥。单条合入保留本机探活与路径，不重复登记出站。
 func (s *Store) SyncUpsertHost(r HostSyncRow, includeSecrets bool) error {
+    s.hooks.ManagedKeyMu.Lock()
+    defer s.hooks.ManagedKeyMu.Unlock()
 	existing, _ := s.getHostShallow(r.ID)
 	password := ""
 	keyContent := ""

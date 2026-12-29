@@ -7,8 +7,6 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
-
-	codelabcontract "dashbord/modules/codelab/contract"
 )
 
 const capNotesCreateV1 = "notes.create.v1"
@@ -44,7 +42,7 @@ func (m *Module) Register(h host.Context) error {
 		RunGuard = func() error { return caps.Check(capCodeRunner) }
 	}
 	capNotesCreate.Consume(h.Broker(), m.ID())
-	codelabcontract.ActivityV1.Consume(h.Broker(), m.ID())
+	sourceActivity.Consume(h.Broker(), m.ID())
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }

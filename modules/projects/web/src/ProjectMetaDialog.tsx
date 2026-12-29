@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react'
+/** 项目基本资料编辑器只提交用户修改的字段，已提交未确认的值由项目草稿管理。 */
+import { useContext, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, Plus, Trash2, X } from 'lucide-react'
 import { useShell } from './runtime'
 import { Dialog, Field } from './runtime'
-import { projectsApi, remoteApi, type GitAccount, type HubProject, type ProjectLink } from './api'
+import { PlanSubmission } from './TaskDrafts'
+import { operationId } from './taskRequests'
+import { remoteApi, type GitAccount, type HubProject, type ProjectLink } from './api'
 
+/** 接收项目快照、标签建议和关闭、保存回调，返回资料表单。保存失败时保留原输入与打开时的项目版本。 */
 export function ProjectMetaDialog({
   project,
   suggestedTags = [],
@@ -16,6 +20,11 @@ export function ProjectMetaDialog({
   onSaved: (p: HubProject) => void
 }) {
   const { notify } = useShell()
+  const { profile } = useContext(PlanSubmission)
+  // 宿主刷新不能把新版本赋给旧输入。一次编辑会话共用固定操作号，防止回执丢失后生成第二份草稿。
+  const [original] = useState(project)
+  const [operation] = useState(operationId)
+  const writing = useRef(false)
   const [name, setName] = useState(project.name)
   const [description, setDescription] = useState(project.description || '')
   const [defaultBranch, setDefaultBranch] = useState(project.default_branch || '')
@@ -31,6 +40,7 @@ export function ProjectMetaDialog({
     remoteApi.accounts().then((r) => setAccounts(r || []), () => {})
   }, [])
 
+  /** 接收 raw（输入文本），加入尚不存在的非空标签，无返回值或异常。 */
   const addTag = (raw: string) => {
     const t = raw.trim()
     if (!t || tags.includes(t)) {
@@ -41,16 +51,21 @@ export function ProjectMetaDialog({
     setTagInput('')
   }
 
+  /** 接收 t（标签文本），仅移除当前表单中的匹配项，无返回值或异常。 */
   const removeTag = (t: string) => setTags(tags.filter((x) => x !== t))
 
+  /** 接收 idx（链接下标）与 patch（编辑字段），在表单内替换对应链接，无返回值或异常。 */
   const updateLink = (idx: number, patch: Partial<ProjectLink>) =>
     setLinks(links.map((l, i) => (i === idx ? { ...l, ...patch } : l)))
 
+  /** 无参数，返回提交完成的 Promise。防止重复点击并发落盘，失败仍保留本次表单和原操作号。 */
   const save = async () => {
+    if (writing.current) return
     if (!name.trim()) {
       setErr('项目名称不能为空')
       return
     }
+    writing.current = true
     setBusy(true)
     setErr('')
     try {
@@ -58,19 +73,20 @@ export function ProjectMetaDialog({
       const cleanLinks = links
         .map((l) => ({ label: l.label.trim(), url: l.url.trim() }))
         .filter((l) => l.url !== '')
-      const updated = await projectsApi.meta(project.id, {
+      const updated = await profile(original, {
         name: name.trim(),
         description: description.trim(),
         default_branch: defaultBranch.trim(),
         git_account_id: gitAccountId,
         tags: nextTags,
         links: cleanLinks,
-      })
+      }, operation)
       notify('已更新项目信息')
       onSaved(updated)
     } catch (e: any) {
       setErr(e.message || '保存失败')
     } finally {
+      writing.current = false
       setBusy(false)
     }
   }
@@ -81,11 +97,11 @@ export function ProjectMetaDialog({
     <Dialog
       title={`编辑项目信息 · ${project.name}`}
       description="修改名称、简介、标签、默认分支、关联 Git 账号与常用链接（自动跨端同步）。"
-      onClose={onClose}
+      onClose={() => { if (!writing.current) onClose() }}
       wide
       footer={
         <>
-          <button type="button" className="ui-btn" onClick={onClose}>
+          <button type="button" className="ui-btn" disabled={busy} onClick={onClose}>
             取消
           </button>
           <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void save()}>
@@ -95,7 +111,7 @@ export function ProjectMetaDialog({
         </>
       }
     >
-      <div className="space-y-4">
+      <fieldset className="min-w-0 space-y-4" disabled={busy}>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="项目名称">
             <input className="ui-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="项目名称" />
@@ -220,7 +236,7 @@ export function ProjectMetaDialog({
         </Field>
 
         {err && <div className="text-[12px] text-tone-error">{err}</div>}
-      </div>
+      </fieldset>
     </Dialog>
   )
 }

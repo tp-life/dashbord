@@ -18,7 +18,6 @@ import (
 	"dashbord/modules/books"
 	"dashbord/modules/collect"
 	"dashbord/modules/hot"
-	"dashbord/modules/market"
 	"dashbord/modules/notes"
 	"dashbord/modules/rss"
 	rsscontract "dashbord/modules/rss/contract"
@@ -43,13 +42,12 @@ func newWritersEnv(t *testing.T) writersEnv {
 		features.Feature{ID: "rss", Title: "阅读", DefaultEnabled: true},
 		features.Feature{ID: "schedule", Title: "日程", DefaultEnabled: true},
 		features.Feature{ID: "hot", Title: "热点", DefaultEnabled: true},
-		features.Feature{ID: "market", Title: "行情", DefaultEnabled: true},
 		features.Feature{ID: "collect", Title: "收藏", DefaultEnabled: true},
 	))
 	wb := h.Store()
 	dir := t.TempDir()
 	e := writersEnv{app: app, nm: notes.New(wb, dir), rm: rss.New(wb), sm: schedule.New(wb, nil, nil), r: chi.NewRouter()}
-	mods := []module.Module{e.nm, e.rm, e.sm, hot.New(wb), market.New(wb, nil), books.New(wb, dir), collect.New(wb, dir)}
+	mods := []module.Module{e.nm, e.rm, e.sm, hot.New(wb), books.New(wb, dir), collect.New(wb, dir)}
 	if err := app.Register(mods...); err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -119,10 +117,13 @@ func TestWritersReportDisabledTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// 旧写入口已退役，即使客户端仍持有旧链接，也不能绕过宿主的笔记选择器写入。
+	if rec := e.do(t, http.MethodPost, "/api/market/notes", `{"ref":"bn:spot:BTCUSDT","name":"BTC"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("旧行情写入口仍然生效 %d", rec.Code)
+	}
 	for _, c := range []struct{ path, body, module string }{
 		{"/api/hot/to-note", `{"title":"x"}`, "notes"},
 		{"/api/hot/to-todo", `{"title":"x"}`, "schedule"},
-		{"/api/market/notes", `{"ref":"bn:spot:BTCUSDT","name":"BTC"}`, "notes"},
 	} {
 		rec := e.do(t, http.MethodPost, c.path, c.body)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"module":"`+c.module+`"`) {

@@ -275,7 +275,7 @@ async function main() {
       await p.until(`${texts}.some(t=>t.startsWith('本机'))`, 8000)
       const nav = (await p.eval(texts)) || []
       const at = (label) => nav.findIndex((t) => t.startsWith(label))
-      check('部署 adds its pages to the projects sidebar (projects.nav.sections)', at('概览') >= 0 && at('概览') < at('全部项目') && at('机器') > at('全部项目') && at('部署实例') >= 0, nav)
+      check('研发概览默认打开，部署概览保留在运维分区', at('研发概览') >= 0 && at('研发概览') < at('全部项目') && at('部署概览') > at('全部项目') && (await p.eval("location.hash.includes('development')")) && at('机器') > at('全部项目') && at('部署实例') >= 0, nav)
       check('本机服务 adds 本机 right after 机器', at('本机') === at('机器') + 1, nav)
       check('the 快速部署 action is contributed', nav.includes('快速部署'), nav)
       await p.eval(`location.hash='#projects/local-services'`)
@@ -292,11 +292,18 @@ async function main() {
       const due = new Date(Date.now() + 3 * 86400_000).toISOString()
       await A.api('POST', `/api/projects-hub/${lp.id}/milestones`, { title: 'e2e 里程碑', description: '', done: false, remind_minutes: -1, due_at: due })
       {
-        const o = await chrome.tab(`${A.base}/#projects/overview`, { wait: 4500 })
-        check('the 概览 page renders with projects\' 研发态速览 section (projects.overview.sections)', (await o.until(`document.body.innerText.includes('研发态速览') && document.body.innerText.includes('e2e 里程碑')`, 8000)) === true)
+        // 从研发入口定位真实里程碑，再验证旧部署书签仍由运维分区处理。
+        const o = await chrome.tab(`${A.base}/#projects/development`, { wait: 2500 })
+        check('研发概览显示项目里程碑', (await o.until(`document.body.innerText.includes('继续工作') && document.body.innerText.includes('e2e 里程碑')`, 8000)) === true)
+        await o.eval(clickText('e2e 里程碑'))
+        check('里程碑定位到对应项目的编辑窗口', (await o.until(`[...document.querySelectorAll('input')].some(i=>i.value==='e2e 里程碑')`, 8000)) === true)
+        await o.navigate(`${A.base}/#deploy/overview`)
+        check('旧部署书签打开部署巡检', (await o.until(`document.body.innerText.includes('巡检机器和服务状态')`, 8000)) === true)
         await o.close()
       }
       const d = await chrome.tab(`${A.base}/#projects/${lp.id}`, { wait: 4500 })
+      // 部署分区可能晚于项目详情加载，用户的当前选项不能被迟到的贡献抢占。
+      await d.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='部署' && !e.closest('nav,aside'))?.click()`)
       check('部署 renders the project\'s 部署 tab', (await d.until(`document.body.innerText.includes('部署配置')`, 8000)) === true)
       // The project's own 概览 tab (not the sidebar's 概览 page).
       await d.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='概览' && !e.closest('nav,aside'))?.click()`)

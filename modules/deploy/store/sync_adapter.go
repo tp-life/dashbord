@@ -11,6 +11,7 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
+	deploymodel "dashbord/modules/deploy/model"
 	hostmodel "dashbord/modules/hostkit/model"
 )
 
@@ -161,7 +162,7 @@ func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 
 	// 4. Host quick-action preferences (extension visibility/order & pinned built-in items).
 	if prefs, err := a.st.GetHostActionsPrefs(); err == nil {
-		norm := hostmodel.NormalizeHostActionsPrefs(prefs)
+		norm := deploymodel.NormalizeHostActionsPrefs(prefs)
 		raw, _ := json.Marshal(norm)
 		h, _ := syncer.CanonicalHash(norm)
 		out = append(out, syncer.ChangeRecord{
@@ -174,13 +175,13 @@ func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 	return out, nil
 }
 
-func topoSortHosts(hosts []hostmodel.Host) []hostmodel.Host {
-	byID := map[string]hostmodel.Host{}
+func topoSortHosts(hosts []deploymodel.Host) []deploymodel.Host {
+	byID := map[string]deploymodel.Host{}
 	for _, h := range hosts {
 		byID[h.ID] = h
 	}
 	visited := map[string]bool{}
-	out := make([]hostmodel.Host, 0, len(hosts))
+	out := make([]deploymodel.Host, 0, len(hosts))
 	var visit func(id string)
 	visit = func(id string) {
 		if visited[id] {
@@ -307,7 +308,7 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			},
 			RemoteLabel: func() string { return p.Name },
 			ApplyRemote: func() (bool, error) {
-				err := a.st.SyncUpsertInitScript(hostmodel.InitScript{
+				err := a.st.SyncUpsertInitScript(deploymodel.InitScript{
 					ID: rec.EntityID, Name: p.Name, Description: p.Description, Category: p.Category,
 					Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
 					ExecMode: p.ExecMode, SortOrder: p.SortOrder,
@@ -321,7 +322,7 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		if rec.Deleted {
 			return syncer.ApplyResult{Applied: false}, nil
 		}
-		var p hostmodel.HostActionsPrefs
+		var p deploymodel.HostActionsPrefs
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return syncer.ApplyResult{}, err
 		}
@@ -332,7 +333,7 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 				if err != nil {
 					return false, "", nil, "机器快捷操作偏好", nil
 				}
-				norm := hostmodel.NormalizeHostActionsPrefs(prefs)
+				norm := deploymodel.NormalizeHostActionsPrefs(prefs)
 				raw, h := syncer.MarshalAndHash(norm)
 				return true, h, raw, "机器快捷操作偏好", nil
 			},
@@ -379,7 +380,7 @@ func (a *HostsAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
-		if err := a.st.SyncUpsertInitScript(hostmodel.InitScript{
+		if err := a.st.SyncUpsertInitScript(deploymodel.InitScript{
 			ID: entityID, Name: p.Name, Description: p.Description, Category: p.Category,
 			Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
 			ExecMode: p.ExecMode, SortOrder: p.SortOrder,
@@ -389,7 +390,7 @@ func (a *HostsAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 		a.st.recordSyncChange(SyncModHosts, "init_script", entityID, false)
 		return nil
 	case "host_actions_prefs":
-		var p hostmodel.HostActionsPrefs
+		var p deploymodel.HostActionsPrefs
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
@@ -439,7 +440,7 @@ func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 				res.Skipped++
 				continue
 			}
-			if err := a.st.SyncUpsertInitScript(hostmodel.InitScript{
+			if err := a.st.SyncUpsertInitScript(deploymodel.InitScript{
 				ID: rec.EntityID, Name: p.Name, Description: p.Description, Category: p.Category,
 				Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
 				ExecMode: p.ExecMode, SortOrder: p.SortOrder,
@@ -449,7 +450,7 @@ func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 				res.Skipped++
 			}
 		case "host_actions_prefs":
-			var p hostmodel.HostActionsPrefs
+			var p deploymodel.HostActionsPrefs
 			if json.Unmarshal(rec.Payload, &p) != nil {
 				res.Skipped++
 				continue

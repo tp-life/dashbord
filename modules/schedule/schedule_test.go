@@ -172,6 +172,8 @@ func TestWorkdaysRecurrenceAndRepeatingTodoCycle(t *testing.T) {
 	}
 }
 
+// TestGoalsPlannerWhatNowRemindersAndBrokerCapabilities 接收 t（*testing.T），无返回值。
+// 目标规划、提醒或能力的实际提供方与公开范围不符合声明时失败。
 func TestGoalsPlannerWhatNowRemindersAndBrokerCapabilities(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 6, 1, 9, 50, 0, 0, loc)
@@ -238,10 +240,20 @@ func TestGoalsPlannerWhatNowRemindersAndBrokerCapabilities(t *testing.T) {
 		t.Fatalf("snooze=%d %s", recSnz.Code, recSnz.Body.String())
 	}
 
-	// Verify all 7 Broker capabilities registered & callable
+	// 逐项核对注册表和声明，避免仅比较总数掩盖缺失或错绑。反向引用仅限内置调用者，不能随新能力公开。
 	caps := m.Broker.ListCapabilities()
-	if len(caps) != 7 {
-		t.Fatalf("expected 7 schedule.*.v1 capabilities, got %d", len(caps))
+	registered := map[string]broker.CapabilityStatus{}
+	for _, capability := range caps {
+		registered[capability.ID] = capability
+	}
+	if len(caps) != len(scheduleCapabilitySpecs) || registered[referenceLookupV1].Visibility != "compiled_only" {
+		t.Fatal("日程能力数量或关联权限异常", len(caps))
+	}
+	for _, spec := range scheduleCapabilitySpecs {
+		actual, ok := registered[spec.ID]
+		if !ok || actual.ProviderID != m.ID() || actual.Effect != spec.Effect || actual.Visibility != spec.Visibility {
+			t.Fatal("日程能力注册不符合声明", spec.ID)
+		}
 	}
 	res, err := m.Broker.Call(context.Background(), broker.BuiltinCaller("notes"), "schedule.upcoming.v1", json.RawMessage(`{"days":7}`))
 	if err != nil || res == nil {

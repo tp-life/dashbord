@@ -9,8 +9,8 @@ import (
 
 	"github.com/tp-life/workbench/events"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/tasks"
-	"dashbord/modules/hostkit/model"
 )
 
 type recorder struct {
@@ -36,7 +36,7 @@ func TestInitTaskPublishesLifecycle(t *testing.T) {
 	bus.Tap(rec.tap)
 	mgr := tasks.NewInitManager(st)
 	mgr.Events = bus
-	mgr.SetRunner(func(ctx context.Context, h *model.Host, _ []model.InitScript, _ string, emit func(string)) error {
+	mgr.SetRunner(func(ctx context.Context, h *deploymodel.Host, _ []deploymodel.InitScript, _ string, emit func(string)) error {
 		for i := 0; i < 50; i++ {
 			emit("line") // chatty output must not flood the bus
 		}

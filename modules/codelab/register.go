@@ -7,8 +7,6 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
-
-	projectscontract "dashbord/modules/projects/contract"
 )
 
 const capNotesCreateV1 = "notes.create.v1"
@@ -30,9 +28,7 @@ const capFileBrowser = "deploy.fs"
 
 var _ host.Registrar = (*Module)(nil)
 
-// Register implements host.Registrar: codelab takes its event bus, AI service, broker and the
-// host-filesystem capability from the host and publishes its capabilities. Notes are
-// written through notes.create.v1.
+// Register 接收 h（host.Context），接入事件、AI、总线和文件权限。返回注册结果，项目能力在用户导入时才动态解析。
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
 	m.Broker = h.Broker()
@@ -43,7 +39,7 @@ func (m *Module) Register(h host.Context) error {
 		m.LocalAllowed = func() bool { return caps.Available(capFileBrowser) }
 	}
 	capNotesCreate.Consume(h.Broker(), m.ID())
-	projectscontract.LocalRefsV1.Consume(h.Broker(), m.ID())
+	h.Broker().DeclareConsumer(m.ID(), projectCheckoutsV1)
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }

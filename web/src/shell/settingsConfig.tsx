@@ -1,5 +1,5 @@
 import { lazy } from 'react'
-import { Bell, Cpu, GitBranch, Globe, KeyRound, Monitor } from 'lucide-react'
+import { Bell, Cpu, GitBranch, Globe, KeyRound, Monitor, Terminal } from 'lucide-react'
 import type { SettingsCenterConfig } from '@workbench/shell'
 import { api } from '../api'
 import { MODULE_SETTINGS } from '../components/settings/modulePanes'
@@ -23,6 +23,9 @@ const CloudflarePane = lazy(() => panes().then((m) => ({ default: m.CloudflarePa
 const TokensPane = lazy(() => panes().then((m) => ({ default: m.TokensPane })))
 const MCPPane = lazy(() => panes().then((m) => ({ default: m.MCPPane })))
 const AutomationPushPane = lazy(() => panes().then((m) => ({ default: m.AutomationPushPane })))
+const RemoteAccessSettingsPane = lazy(() =>
+  import('@workbench-modules/remoteaccess/SettingsPane').then((m) => ({ default: m.RemoteAccessSettingsPane })),
+)
 
 const GLOBAL_PREFS = '随「全局偏好与集成」同步'
 const always = () => true
@@ -86,6 +89,17 @@ export const flagshipSettings: SettingsCenterConfig = {
       description: '一次录入、全局复用，供远程部署主机登录与项目 Git SSH 克隆共用。',
       syncBadge: { label: `${GLOBAL_PREFS} · 私钥受凭据开关控制`, tone: 'info' },
       Pane: SSHKeysPane,
+    },
+    {
+      id: 'remote-access',
+      group: '跨模块能力与凭据',
+      order: 35,
+      label: '远程访问',
+      icon: Terminal,
+      title: '远程访问偏好、网关与本机安全',
+      description: '配置快速终端与远程桌面全局默认偏好，管理本机 RDP 网关（guacd）、服务器中转白名单、会话配额与可信指纹。',
+      syncBadge: { label: '终端/桌面偏好随「全局偏好」同步 · 策略与网关仅本机', tone: 'info' },
+      Pane: RemoteAccessSettingsPane,
     },
     {
       id: 'cloudflare',

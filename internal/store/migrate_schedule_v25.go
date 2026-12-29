@@ -96,9 +96,8 @@ func (s *Store) migrateScheduleTablesToV25() error {
 	return MigrateScheduleTablesV25(s.db)
 }
 
-// WorkbenchStore wraps Dashbord's single SQLite connection, cache.db handle, master cipher, and
-// sync outbox hook into a standard pkg/workbench/store.Store so compiled Workbench modules
-// (such as modules/schedule) run directly against dashbord.db with zero connection locking.
+// WorkbenchStore 无参数，返回共享主库、缓存和同步账本的内核存储，初始化失败返回错误。
+// 只在首次构造时持有互斥锁，禁止为同一主库并发创建多个内核存储。
 func (s *Store) WorkbenchStore() (*wbstore.Store, error) {
 	s.wbMu.Lock()
 	defer s.wbMu.Unlock()
@@ -113,12 +112,15 @@ func (s *Store) WorkbenchStore() (*wbstore.Store, error) {
 	return wb, nil
 }
 
+// newWorkbenchStore 无参数，在宿主初始化锁中创建内核存储，返回实例或装配错误。
+// 沿用原升级入口，事务由对应迁移管理。本函数不持有跨模块数据库事务。
 func (s *Store) newWorkbenchStore() (*wbstore.Store, error) {
 	return wbstore.Wrap(
 		s.db,
 		s.cipher,
 		wbstore.WithCacheDB(s.cacheDB),
 		wbstore.WithSkipKernelUserVersion(),
+		// 接收 moduleID（模块名）和 db（宿主主库），在模块迁移前完成旧库改名，迁移错误向上返回。
 		wbstore.WithBeforeMigrate(func(moduleID string, db *sql.DB) error {
 			switch moduleID {
 			case "schedule":
@@ -130,11 +132,8 @@ func (s *Store) newWorkbenchStore() (*wbstore.Store, error) {
 			}
 			return nil
 		}),
-		// Kernel writes (structured records) take their HLCs from the flagship sync clock.
+		// 同一账本已共享逻辑时钟、设备标识和同步唤醒回调。直接使用内核写入的错误返回值，
+		// 避免无返回值的旧回调将失败伪装成成功，使发布计划错误地清除待登记标记。
 		wbstore.WithSyncTables(s.SyncTables),
-		wbstore.WithSyncHook(func(mod, entityType, entityID string, deleted bool) error {
-			s.RecordSyncChange(mod, entityType, entityID, deleted)
-			return nil
-		}),
 	)
 }

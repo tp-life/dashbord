@@ -12,13 +12,13 @@ import (
 	"dashbord/modules/schedule/contract"
 )
 
-// RegisterCapabilities publishes all 7 `schedule.*.v1` capabilities (declared in manifest.go)
-// and declares optional upstream consumers on Broker.
+// RegisterCapabilities 接收 b（*broker.Broker），按清单登记日程能力和可选消费项。无返回值，未装配总线时跳过。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 	man := m.Manifest()
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(referenceLookupV1), nil, m.lookupReferences)
 	for _, consumed := range man.Consumes {
 		b.DeclareConsumer(m.ID(), consumed.ID)
 	}

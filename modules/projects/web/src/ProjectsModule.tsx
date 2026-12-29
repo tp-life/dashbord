@@ -1,5 +1,14 @@
+/** 项目页面拥有研发入口和稳定的项目深链。可选运维页面由已挂载的导航插槽解析。 */
+import { SlotPanels, useCapabilityAvailable } from '@workbench/shell'
+import { PlanSubmission, TaskSubmission, useTaskDrafts } from './TaskDrafts'
+import { ProjectGroups, useProjectGroups } from './ProjectGroups'
+import { ProjectRecycle } from './ProjectRecycle'
+import { FieldConflicts } from './FieldConflicts'
+import { DevOverviewSection } from './DevOverviewSection'
+import { canPull, visibleSelection } from './batchTargets'
+import { useProjectBatch } from './useProjectBatch'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, ArchiveRestore, ArrowLeft, CheckSquare, Cloud, Download, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutList, Loader2, Pin, Plus, RefreshCw, Square, Zap } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, CheckSquare, Cloud, Download, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutDashboard, LayoutList, Loader2, Pin, Plus, RefreshCw, Square, Zap } from 'lucide-react'
 import { readHash, writeHash } from './runtime'
 import { ShellLayout, SidebarNav, type NavItem } from './runtime'
 import { useRegisterCommands, useShell, type CommandItem } from './runtime'
@@ -11,7 +20,7 @@ import { isDirty, isLocalNonGit, isRemoteRef, projectsApi, relTime, remoteApi, t
 import { CloneProgressView } from './CloneProgressView'
 import { createService, ServiceTypeBadge } from './hostLinks'
 import { useNavSections } from './navSections'
-import type { ProjectRecord, ProjectsNavSection } from './contract'
+import type { ProjectsNavSection } from './contract'
 import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDetail'
 import { useModuleLabel } from './runtime'
 import { ProjectAvatar, projectTone, TONE_STRIPE } from './visual'
@@ -20,11 +29,14 @@ import { AllTasksPage } from './AllTasksPage'
 
 const ImportDialog = lazy(() => import('./ImportDialog').then((m) => ({ default: m.ImportDialog })))
 
+// 旧版 overview 属于部署巡检。新默认键独立保留，部署异步加载后也不能抢占研发页面。
+const DEVELOPMENT = 'development'
 const ALL = 'all'
 const TASKS = 'tasks'
 
-/** The nav section owning a page key (部署's 概览 / 机器…, 本机…), if any. */
+/** 接收导航分区列表和页面键，返回匹配的分区和标签，未注册或命中内置页时返回空值。 */
 function ownerOf(sections: ProjectsNavSection[], key: string): { section: ProjectsNavSection; nav: string; label: string } | null {
+  if (key === DEVELOPMENT || key === ALL || key === TASKS) return null
   for (const section of sections) {
     const o = section.owns(key)
     if (o) return { section, ...o }
@@ -35,6 +47,7 @@ function ownerOf(sections: ProjectsNavSection[], key: string): { section: Projec
 const RECENT_KEY = 'dashbord.projects.recent'
 const RECENT_MAX = 5
 
+/** 无参数，返回本机最近打开的项目 ID，存储受限或格式错误时返回空数组。 */
 function readRecent(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]')
@@ -44,18 +57,18 @@ function readRecent(): string[] {
   }
 }
 
-/**
- * "项目" module: code projects (git state, history, plan, commands, CI) together with what was the
- * 远程部署 module (instances, services, inspection, machines, init scripts, DNS) in one sidebar.
- */
+/** 接收页面是否激活的标志，返回项目侧栏和当前页面。加载失败时保留可用的入口和重试操作。 */
 export function ProjectsModule({ active }: { active: boolean }) {
   const { notify, setModule, module: shellModule } = useShell()
   const moduleLabel = useModuleLabel()
+  const canCreateService = useCapabilityAvailable('deploy.open_service_editor.v1')
+  const [listFailed, setListFailed] = useState('')
+  const [loadedAt, setLoadedAt] = useState('')
   const [recent, setRecent] = useState<string[]>(readRecent)
   const [list, setList] = useState<HubProject[] | null>(null)
   const [sel, setSelState] = useState<string>(() => {
     const h = readHash()
-    return h.module === 'projects' && h.tab ? h.tab : ALL
+    return h.module === 'projects' && h.tab ? h.tab : DEVELOPMENT
   })
   const [importing, setImporting] = useState(false)
   const [viewedCloneTask, setViewedCloneTask] = useState<CloneTask | null>(null)
@@ -101,7 +114,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     setFocus(null)
     setSelState(id)
     writeHash('projects', id)
-    if (id !== ALL && id !== TASKS && id !== 'services' && !ownerOf(sectionsRef.current, id)) {
+    if (id !== DEVELOPMENT && id !== ALL && id !== TASKS && id !== 'services' && !ownerOf(sectionsRef.current, id)) {
       setRecent((cur) => {
         const next = [id, ...cur.filter((x) => x !== id)].slice(0, 20)
         try {
@@ -137,7 +150,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
       active,
       selected: sel,
       projectSelected: !!list?.some((p) => p.id === sel),
-      projects: (list || []) as unknown as ProjectRecord[],
+      // 导航只展示名称，不能把完整目录、构建配置或仓库凭据广播给所有插槽贡献者。
+      projects: (list || []).map(({ id, name }) => ({ id, name })),
       navigate,
       openProject,
     }),
@@ -152,16 +166,37 @@ export function ProjectsModule({ active }: { active: boolean }) {
     return m
   }, [sections])
 
+  // 多次刷新可能乱序返回。仅最新请求可以改变可见集合，避免旧结果恢复已归档的项目。
+  const listSeq = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++listSeq.current
     try {
-      setList(await projectsApi.list())
-    } catch (e: any) {
-      notify(e.message, true)
-      setList((l) => l || [])
+      const next = await projectsApi.list()
+      if (seq !== listSeq.current) return
+      setList(next)
+      setLoadedAt(new Date().toLocaleString())
+      setListFailed('')
+    } catch (e) {
+      if (seq !== listSeq.current) return
+      // 本地宿主可以在外网断开时正常运行。仅根据项目接口的实际结果区分断连、权限与业务错误。
+      const failure = e as { status?: number; timeout?: boolean }
+      if (failure?.status === 401 || failure?.status === 403) setList(null)
+      setListFailed(e instanceof TypeError || failure?.timeout
+        ? '暂时无法连接工作台宿主，请检查服务和本机网络。'
+        : e instanceof Error ? e.message : '项目列表读取失败。')
     }
-  }, [notify])
+  }, [])
+  const drafts = useTaskDrafts(list, load)
   useEffect(() => {
-    load()
+    void load()
+    // 连接变化仅重读列表，不在此处触发写入、脚本执行或草稿补交。
+    window.addEventListener('online', load)
+    window.addEventListener('offline', load)
+    return () => {
+      listSeq.current++
+      window.removeEventListener('online', load)
+      window.removeEventListener('offline', load)
+    }
   }, [load])
 
   // Follow hash navigation (workbench alerts link to #projects/<id>).
@@ -178,8 +213,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
     const on = () => {
       const h = readHash()
       if (h.module !== 'projects') return
-      if (here.current.module !== 'projects' || entry.current.from || here.current.sel !== (h.tab || ALL)) remember()
-      setSelState(h.tab || ALL)
+      if (here.current.module !== 'projects' || entry.current.from || here.current.sel !== (h.tab || DEVELOPMENT)) remember()
+      setSelState(h.tab || DEVELOPMENT)
       // Old "#deploy/<tab>" links: show the canonical address.
       if (!window.location.hash.startsWith('#projects')) writeHash('projects', h.tab)
     }
@@ -228,10 +263,17 @@ export function ProjectsModule({ active }: { active: boolean }) {
     reloadTimer.current = setTimeout(load, 400)
   })
 
+  /** 无参数，主动刷新仓库并记录成功时间，返回 Promise<void>。失败保留上次读取的数据。 */
   const refreshAll = async () => {
     setRefreshing(true)
     try {
-      setList(await projectsApi.refreshAll())
+      const seq = ++listSeq.current
+      const next = await projectsApi.refreshAll()
+      if (seq === listSeq.current) {
+        setList(next)
+        setLoadedAt(new Date().toLocaleString())
+        setListFailed('')
+      }
     } catch (e: any) {
       notify(e.message, true)
     } finally {
@@ -259,8 +301,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
   const nav = useMemo<NavItem[]>(() => {
     const toNav = (it: ProjectsNavSection['items'][number]): NavItem => ({ id: it.id, label: it.label, icon: it.icon as NavItem['icon'], section: it.section, badge: it.badge, alert: it.alert, pulse: it.pulse, dot: it.dot })
     const contributed = sections.flatMap((x) => x.items)
-    // 概览 (部署's alerts of both modules, machines and instances) comes first.
-    const items: NavItem[] = contributed.filter((it) => it.place === 'lead').map(toNav)
+    const items: NavItem[] = [{ id: DEVELOPMENT, label: '研发概览', icon: LayoutDashboard }]
+    items.push(...contributed.filter((it) => it.place === 'lead').map(toNav))
     items.push({ id: ALL, label: '全部项目', icon: LayoutList })
     items.push({ id: TASKS, label: '全部任务', icon: CheckSquare })
     const toProjectNav = (p: HubProject, section: string): NavItem => {
@@ -318,6 +360,14 @@ export function ProjectsModule({ active }: { active: boolean }) {
   const commands = useMemo<CommandItem[]>(
     () => [
       {
+        id: 'projects.development',
+        category: '项目',
+        title: '前往研发概览',
+        icon: LayoutDashboard,
+        module: 'projects',
+        run: () => select(DEVELOPMENT),
+      },
+      {
         id: 'projects.import',
         category: '项目',
         title: '导入项目（本地 / Git URL / GitHub / 自建 Git）',
@@ -368,14 +418,18 @@ export function ProjectsModule({ active }: { active: boolean }) {
         return ownerOf(sections, back.sel)?.label || nav.find((n) => n.id === back.sel)?.label || '上一页'
       })()
   const owner = current ? null : ownerOf(sections, sel)
-  const navActive = current || sel === TASKS ? sel : owner ? owner.nav : ALL
+  const navActive = current || sel === TASKS || sel === DEVELOPMENT ? sel : owner ? owner.nav : ALL
   const sideActions = sections.flatMap((x) => x.actions || [])
   const footerExtra = sections.map((x) => x.footer).filter(Boolean)
-  const localRuntime = current ? sections.map((x) => x.localRuntime?.(current as unknown as ProjectRecord)).find(Boolean) : undefined
+  // 本机运行只接收当前项目的路径与显示名，切换项目时不复用其他项目的配置。
+  const localRuntime = current
+    ? sections.map((x) => x.localRuntime?.({ id: current.id, name: current.name, local_dir: current.local_dir })).find(Boolean)
+    : undefined
   const deploySection = sections.find((x) => x.deployTab)
 
   return (
-    <>
+    <PlanSubmission.Provider value={drafts.plan}>
+    <TaskSubmission.Provider value={drafts.submit}>
       {sectionHost}
       <ShellLayout
         actions={
@@ -394,7 +448,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
           </div>
         }
         nav={<SidebarNav items={nav} active={navActive} onSelect={pick} />}
-        footer={<ProjectsFooterSettings extra={footerExtra.length ? <>{footerExtra}</> : undefined} refreshing={refreshing} onRefreshAll={() => void refreshAll()} onOpenOverview={() => pick('overview')} />}
+        footer={<ProjectsFooterSettings extra={footerExtra.length ? <>{footerExtra}</> : undefined} refreshing={refreshing} onRefreshAll={() => void refreshAll()} onOpenOverview={ownerOf(sections, 'overview') ? () => pick('overview') : undefined} />}
       >
         <div className="ui-vivid">
         {back && (
@@ -402,8 +456,24 @@ export function ProjectsModule({ active }: { active: boolean }) {
             <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}
           </button>
         )}
-        {owner ? (
+        {!owner && drafts.inbox}
+        {listFailed && !owner && (
+          <div role="alert" className="mb-3 flex items-center gap-3 text-[13px] text-tone-warn">
+            {listFailed} {list ? '当前显示上次读取的项目（' + loadedAt + '）。' : '尚未取得项目列表。'}
+            <button type="button" className="ui-btn ui-btn-sm" onClick={() => void load()}>重试</button>
+          </div>
+        )}
+        {list === null && listFailed && !owner ? null : sel === DEVELOPMENT ? (
+          <Page>
+            <PageHeader title="研发概览" description="查看临近截止的任务、仓库改动和里程碑进度。" />
+            <DevOverviewSection projects={list ? visible : null} onReload={load} onOpenProject={openProject} onOpenProjects={() => navigate(ALL)} onOpenTasks={() => navigate(TASKS)} />
+            <SlotPanels slot="projects.overview.sections" payload={{ openProject, openProjects: () => navigate(ALL) }} />
+          </Page>
+        ) : owner ? (
           owner.section.page(sel)
+        ) : ['overview', 'deployments', 'hosts', 'init', 'cloudflare'].includes(sel) ? (
+          <EmptyState icon={LayoutDashboard} title="部署页面暂不可用" description="部署模块尚未加载或未启用。页面就绪后会自动显示，也可以先返回研发概览。"
+            action={<button type="button" className="ui-btn" onClick={() => pick(DEVELOPMENT)}>研发概览</button>} />
         ) : list === null ? (
           <div className="flex items-center gap-2 text-[13px] text-muted">
             <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
@@ -426,15 +496,21 @@ export function ProjectsModule({ active }: { active: boolean }) {
             onConsumeFocus={consumeFocus}
             onTab={onDetailTab}
             onChanged={upsert}
-            onRemoved={(id) => {
-              setList((l) => (l || []).filter((p) => p.id !== id))
-              refreshSections()
-              select(ALL)
+            onRecycled={() => {
+              // 只在服务端提交后移除原目标，立即失效先前列表请求，避免回收最后一个项目后没有恢复入口。
+              ++listSeq.current
+              setList(previous => previous?.filter(item => item.id !== current.id) ?? null)
+              pick(ALL)
+              void load()
             }}
             local={localRuntime}
-            renderDeploy={(f, extras) =>
+            renderDeploy={deploySection ? (f, extras) =>
               deploySection?.deployTab?.({
-                project: current as unknown as ProjectRecord,
+                // 只交付编辑所需的初始字段与版本，仓库快照、关联账号及默认环境变量不进入插槽。
+                project: {
+                  id: current.id, name: current.name, slug: current.slug, description: current.description,
+                  local_dir: current.local_dir, updated_at: current.updated_at,
+                },
                 onChanged: () => {
                   load()
                   refreshSections()
@@ -442,7 +518,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
                 focusRef: f?.ref,
                 focusSeq: f?.seq,
                 ...extras,
-              }) ?? null
+              }) ?? null : undefined
             }
           />
         ) : (
@@ -453,7 +529,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             initialFilter={sel === 'services' ? 'deploy' : 'all'}
             onOpen={pick}
             onImport={() => setImporting(true)}
-            onCreateService={() =>
+            onCreateService={!canCreateService ? undefined : () =>
               void createService().then((id) => {
                 if (!id) return
                 refreshSections()
@@ -510,7 +586,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
         )}
         </div>
       </ShellLayout>
-    </>
+    </TaskSubmission.Provider>
+    </PlanSubmission.Provider>
   )
 }
 
@@ -519,6 +596,10 @@ type SortKey = 'recent' | 'name' | 'dirty'
 
 type InstanceStats = Map<string, { total: number; running: number; bad: number }>
 
+/**
+ * 按列表属性中的项目、筛选与回调展示全部项目，返回 JSX.Element。操作错误由预览流程提示。
+ * 选择范围取自本次渲染，不能让异步刷新或隐藏项扩大归档与拉取范围。
+ */
 function AllProjects({
   list,
   stats,
@@ -535,34 +616,46 @@ function AllProjects({
   initialFilter: Filter
   onOpen: (id: string) => void
   onImport: () => void
-  onCreateService: () => void
+  onCreateService?: () => void
   onRefresh: () => void
   onReload: () => Promise<void>
   refreshing: boolean
 }) {
-  const { notify } = useShell()
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<Filter>(initialFilter)
   const [tagFilter, setTagFilter] = useState<string>('')
   const [sortBy, setSortBy] = useState<SortKey>('recent')
   const [selecting, setSelecting] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
-  const [batchBusy, setBatchBusy] = useState(false)
+  const { busy: batchBusy, run } = useProjectBatch()
 
-  const live = list.filter((p) => !p.archived)
-  const count = (f: Filter) => (f === 'archived' ? list.filter((p) => p.archived).length : live.filter((p) => match(p, f)).length)
+  const groups = useProjectGroups(onReload)
+  const [groupFilter, setGroupFilter] = useState('*')
+  // 目录读取失败或当前组被其他设备解散时，不能将批量操作自动扩展到全部项目。保留筛选，允许手动清除。
+  const scoped = useMemo(() => {
+    if (groupFilter === '*') return list
+    if (groups.error || !groups.loaded) return []
+    return list.filter(project => {
+      const member = groups.members.get(project.id)
+      if (!member) return false
+      const active = groups.groups.has(member.group_id) ? member.group_id : ''
+      return groupFilter === active
+    })
+  }, [groupFilter, list, groups.groups, groups.members, groups.error, groups.loaded])
+  const live = useMemo(() => scoped.filter((p) => !p.archived), [scoped])
+  const count = (f: Filter) => (f === 'archived' ? scoped.filter((p) => p.archived).length : live.filter((p) => match(p, f)).length)
   const tagCounts = useMemo(() => {
     const m = new Map<string, number>()
-    const pool = filter === 'archived' ? list.filter((p) => p.archived) : live
+    const pool = filter === 'archived' ? scoped.filter((p) => p.archived) : live
     for (const p of pool) {
       for (const t of p.tags || []) m.set(t, (m.get(t) || 0) + 1)
     }
     return Array.from(m.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-  }, [list, live, filter])
+  }, [scoped, live, filter])
 
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase()
-    const base = (filter === 'archived' ? list.filter((p) => p.archived) : live.filter((p) => match(p, filter))).filter((p) => {
+    const base = (filter === 'archived' ? scoped.filter((p) => p.archived) : live.filter((p) => match(p, filter))).filter((p) => {
       if (tagFilter && !(p.tags || []).includes(tagFilter)) return false
       if (!s) return true
       return (
@@ -587,46 +680,27 @@ function AllProjects({
       }
       return a.name.localeCompare(b.name)
     })
-  }, [list, live, filter, tagFilter, q, sortBy])
+  }, [scoped, live, filter, tagFilter, q, sortBy])
 
   const behindCount = count('behind')
 
-  const runBatchPull = async () => {
-    setBatchBusy(true)
-    try {
-      const res = await projectsApi.batch('pull_behind')
-      const ok = res.results.filter((r) => r.ok).length
-      const fail = res.results.length - ok
-      notify(
-        res.results.length === 0
-          ? '没有需要拉取的落后仓库'
-          : `批量拉取完成：成功 ${ok} 个${fail > 0 ? `，失败 ${fail} 个` : ''}`,
-        fail > 0,
-      )
-      await onReload()
-    } catch (e: any) {
-      notify('批量拉取失败：' + e.message, true)
-    } finally {
-      setBatchBusy(false)
-    }
-  }
+  const selected = useMemo(() => visibleSelection(shown, picked), [shown, picked])
+  const pullable = (selecting ? selected : shown).filter(canPull)
+  const allSelected = shown.length > 0 && selected.length === shown.length
 
-  const runBatchArchive = async (archive: boolean) => {
-    if (picked.size === 0) return
-    setBatchBusy(true)
-    try {
-      const res = await projectsApi.batch(archive ? 'archive' : 'unarchive', Array.from(picked))
-      const ok = res.results.filter((r) => r.ok).length
-      notify(`${archive ? '已归档' : '已取消归档'} ${ok} 个项目`)
-      setPicked(new Set())
-      setSelecting(false)
+  // 输入搜索词、切换标签和实时刷新均可能移除目标。渲染和提交直接使用交集，随后清除隐藏选择。
+  useEffect(() => {
+    if (selected.length !== picked.size) setPicked(new Set(selected.map((p) => p.id)))
+  }, [picked.size, selected])
+
+  /** archive（boolean）指定归档方向，返回预览 Promise。未完成目标保持选中，失败由批量流程报告。 */
+  const runBatchArchive = (archive: boolean) =>
+    run(archive ? 'archive' : 'unarchive', selected, async (items) => {
+      const failed = items.filter((item) => !item.ok).map((item) => item.id)
+      setPicked(new Set(failed))
+      setSelecting(failed.length > 0)
       await onReload()
-    } catch (e: any) {
-      notify(e.message, true)
-    } finally {
-      setBatchBusy(false)
-    }
-  }
+    })
 
   const togglePick = (id: string) =>
     setPicked((cur) => {
@@ -643,13 +717,16 @@ function AllProjects({
         title="还没有项目"
         description="支持扫描本机目录、通过 Git URL 克隆，或对接 GitHub / 自建 GitLab / Gitea 批量导入项目；没有本地仓库的服务也可以直接新建。"
         action={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <FieldConflicts onReload={onReload} />
+            <ProjectGroups projects={list} model={groups} />
+            <ProjectRecycle onReload={onReload} groups={groups} />
             <button type="button" className="ui-btn ui-btn-primary" onClick={onImport}>
               <FolderPlus className="h-3.5 w-3.5" /> 导入项目
             </button>
-            <button type="button" className="ui-btn" onClick={onCreateService}>
+            {onCreateService && <button type="button" className="ui-btn" onClick={onCreateService}>
               <Plus className="h-3.5 w-3.5" /> 新建服务
-            </button>
+            </button>}
           </div>
         }
       />
@@ -659,12 +736,15 @@ function AllProjects({
     <Page>
       <PageHeader
         title="项目"
-        description="代码仓库与部署服务一览；支持置顶、标签筛选、多维排序与一键拉取落后仓库。"
+        description="按项目组和标签筛选代码仓库与部署服务，预览后可批量快进拉取。"
         actions={
           <>
-            {behindCount > 0 && (
-              <button type="button" className="ui-btn" onClick={() => void runBatchPull()} disabled={batchBusy} title="对所有落后于远端的仓库执行安全快进 pull --ff-only">
-                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} 一键拉取落后 ({behindCount})
+            <FieldConflicts onReload={onReload} />
+            <ProjectGroups projects={list} model={groups} />
+            <ProjectRecycle onReload={onReload} groups={groups} />
+            {pullable.length > 0 && (
+              <button type="button" className="ui-btn" onClick={() => void run('pull_behind', pullable, onReload)} disabled={batchBusy} title="预览当前范围内工作区干净且可快进的仓库">
+                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} 拉取落后仓库 ({pullable.length})
               </button>
             )}
             <button
@@ -677,9 +757,9 @@ function AllProjects({
             >
               <CheckSquare className="h-3.5 w-3.5" /> {selecting ? '退出多选' : '批量管理'}
             </button>
-            <button type="button" className="ui-btn" onClick={onCreateService} title="没有本地仓库的服务：Docker 镜像、纳管已有服务等">
+            {onCreateService && <button type="button" className="ui-btn" onClick={onCreateService} title="没有本地仓库的服务：Docker 镜像、纳管已有服务等">
               <Plus className="h-3.5 w-3.5" /> 新建服务
-            </button>
+            </button>}
             <button type="button" className="ui-btn" onClick={onRefresh} disabled={refreshing}>
               {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} 刷新状态
             </button>
@@ -689,6 +769,13 @@ function AllProjects({
       <Toolbar
         end={
           <div className="flex flex-wrap items-center gap-2">
+            <select className="ui-select h-8 w-auto max-w-[13rem] text-[12.5px]" aria-label="筛选项目组"
+              value={groupFilter} onChange={e => { setGroupFilter(e.target.value); setTagFilter(''); setPicked(new Set()) }}>
+              <option value="*">全部分组</option>
+              <option value="" disabled={!groups.loaded || !!groups.error}>未分组</option>
+              {groupFilter && groupFilter !== '*' && !groups.groups.has(groupFilter) && <option value={groupFilter} disabled>原分组已失效</option>}
+              {[...groups.groups.values()].map(group => <option key={group.id} value={group.id}>{groups.labels.get(group.id)}</option>)}
+            </select>
             <select
               className="ui-select h-8 w-auto text-[12.5px]"
               value={sortBy}
@@ -744,33 +831,37 @@ function AllProjects({
       )}
       {selecting && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-hairline bg-surface px-3.5 py-2 text-[12.5px]">
-          <span className="text-muted">已选 {picked.size} 个项目</span>
+          <span className="text-muted">已选 {selected.length} 个项目</span>
           <button
             type="button"
             className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]"
-            onClick={() => setPicked(picked.size === shown.length ? new Set() : new Set(shown.map((p) => p.id)))}
+            disabled={!shown.length || batchBusy}
+            onClick={() => setPicked(allSelected ? new Set() : new Set(shown.map((p) => p.id)))}
           >
-            {picked.size === shown.length ? '取消全选' : '全选当前列表'}
+            {allSelected ? '取消全选' : '全选当前列表'}
           </button>
           <div className="ml-auto flex items-center gap-1.5">
             {filter === 'archived' ? (
-              <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={picked.size === 0 || batchBusy} onClick={() => void runBatchArchive(false)}>
+              <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={selected.length === 0 || batchBusy} onClick={() => void runBatchArchive(false)}>
                 <ArchiveRestore className="h-3.5 w-3.5" /> 取消归档
               </button>
             ) : (
-              <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={picked.size === 0 || batchBusy} onClick={() => void runBatchArchive(true)}>
+              <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={selected.length === 0 || batchBusy} onClick={() => void runBatchArchive(true)}>
                 <Archive className="h-3.5 w-3.5" /> 批量归档
               </button>
             )}
           </div>
         </div>
       )}
+      {groups.error && <p className="text-sm text-tone-warn" role="status">分组暂不可用。
+        <button type="button" className="ui-btn ui-btn-sm" onClick={() => void groups.load()}>重新加载分组</button></p>}
       <div className="ui-card overflow-hidden">
         {shown.length === 0 && <div className="p-6 text-center text-[13px] text-muted">没有符合条件的项目</div>}
         {shown.map((p) => (
           <ProjectRow
             key={p.id}
             p={p}
+            groupName={!groups.error ? groups.groups.get(groups.members.get(p.id)?.group_id ?? '')?.name : undefined}
             stats={stats.get(p.id)}
             selecting={selecting}
             checked={picked.has(p.id)}
@@ -803,8 +894,10 @@ function match(p: HubProject, f: Filter): boolean {
   }
 }
 
+/** 按 p（项目）、groupName（可见组名）及选择、打开回调渲染一行。组不可用时仍可打开项目。 */
 function ProjectRow({
   p,
+  groupName,
   stats,
   selecting,
   checked,
@@ -812,6 +905,7 @@ function ProjectRow({
   onOpen,
 }: {
   p: HubProject
+  groupName?: string
   stats?: { total: number; running: number; bad: number }
   selecting?: boolean
   checked?: boolean
@@ -840,6 +934,7 @@ function ProjectRow({
         <span className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {p.pinned && <Pin className="h-3.5 w-3.5 shrink-0 text-tone-warn" aria-label="已置顶" />}
           <span className="truncate text-[14px] font-medium text-ink">{p.name}</span>
+          {groupName && <span className="max-w-44 truncate rounded bg-surface px-1.5 text-xs text-muted" title={groupName}>{groupName}</span>}
           {p.kind === 'deploy' && (repoless || localPlain ? <ServiceTypeBadge type={p.service_type} /> : <Tag>部署</Tag>)}
           {p.tags.map((t) => (
             <Tag key={t}>{t}</Tag>

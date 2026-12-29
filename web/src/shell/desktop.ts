@@ -77,8 +77,8 @@ export const keychainMigrate = () => call<void>('desktop_keychain_migrate')
 export const keychainRevert = () => call<void>('desktop_keychain_revert')
 export const takeOverBackend = () => call<void>('desktop_takeover')
 export const openDesktopLog = () => call<void>('desktop_open_log')
-/** Tells the shell the page listens for its events (runs a deep link that launched the app). */
-export const desktopBridgeReady = () => call<void>('desktop_bridge_ready')
+/** 输入本机页面是否已挂载行情能力 marketReady，返回通知桌面壳的异步结果。旧壳忽略新增字段，断连时调用者可重试。 */
+export const desktopBridgeReady = (marketReady: boolean) => call<void>('desktop_bridge_ready', { marketReady })
 
 /**
  * Native file / folder chooser. Returns the chosen path, or null when cancelled or outside the

@@ -1,3 +1,4 @@
+// 全域检索入口按来源组装可选查询适配器。
 package search
 
 import (
@@ -33,8 +34,8 @@ func (p funcProvider) Search(ctx context.Context, q SearchQuery) ([]SearchHit, e
 	return p.fn(ctx, q)
 }
 
-// DefaultProviders builds all 18 module search providers backed by the flagship store and optional
-// network peer lister.
+// DefaultProviders 接收宿主存储、可选网络节点查询和能力总线，返回检索提供者列表。
+// 未装配总线时跳过项目和部署等可选来源，其他来源仍独立工作，无异常。
 func DefaultProviders(st *store.Store, listNetworkPeers func(ctx context.Context) []NetworkPeer, brokers ...*broker.Broker) []Provider {
 	var b *broker.Broker
 	if len(brokers) > 0 {
@@ -45,7 +46,7 @@ func DefaultProviders(st *store.Store, listNetworkPeers func(ctx context.Context
 	return []Provider{
 		notesProvider(b),
 		scheduleProvider(db),
-		projectsProvider(db),
+		projectsProvider(b),
 		rssProvider(db),
 		booksProvider(db),
 		collectProvider(db),
@@ -53,10 +54,10 @@ func DefaultProviders(st *store.Store, listNetworkPeers func(ctx context.Context
 		codelabProvider(db),
 		practiceProvider(db),
 		githubProvider(db, cacheDB),
-		marketProvider(db),
+		marketProvider(b),
 		hotProvider(cacheDB),
 		warningsProvider(db),
-		deployProvider(db),
+		deployProvider(b),
 		frpProvider(db),
 		devtoolsProvider(db),
 		localProvider(db),
@@ -260,79 +261,62 @@ func scheduleProvider(db *sql.DB) Provider {
 	}
 }
 
-func projectsProvider(db *sql.DB) Provider {
-	return funcProvider{
-		id: "projects", aliases: []string{"proj", "project"},
+// projectsProvider 接受能力总线指针，返回宿主侧查询适配器。未注册时降级为空，失败交由聚合器隔离。
+// 只在本地声明版本化消息，避免依赖数据所有者的类型，宿主不读取项目私有表。
+func projectsProvider(b *broker.Broker) Provider {
+	return funcProvider{id: "projects", aliases: []string{"proj", "project"},
+		// 接收上下文和解析后的查询，返回导航命中项。无法核对的协议类型直接跳过。
 		fn: func(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
-			lim := perModLimit(q)
-			pat := likePattern(q.Term)
-			out := make([]SearchHit, 0, lim)
-
-			rows, err := db.QueryContext(ctx, `
-				SELECT id, name, description, tags_json, archived, updated_at
-				FROM projects_items
-				WHERE (? = '%%' OR lower(name) LIKE ? OR lower(description) LIKE ? OR lower(tags_json) LIKE ?)
-				ORDER BY archived ASC, pinned DESC, updated_at DESC LIMIT ?`, pat, pat, pat, pat, lim*2)
-			if err == nil {
-				defer rows.Close()
-				for rows.Next() {
-					var id, name, desc, tagsJSON, updatedAt string
-					var archived int
-					if rows.Scan(&id, &name, &desc, &tagsJSON, &archived, &updatedAt) == nil {
-						tags := parseJSONStringSlice(tagsJSON)
-						if !matchesAllTags(tags, q.Tags) {
-							continue
-						}
-						sub := truncate(desc, 100)
-						if archived != 0 {
-							sub = strings.Join(nonEmpty("已归档", sub), " · ")
-						}
-						out = append(out, SearchHit{
-							Entity:    EntityRef{Module: "projects", Type: "project", ID: id},
-							Category:  "项目",
-							Title:     name,
-							Subtitle:  sub,
-							Tags:      tags,
-							Score:     scoreText(q.Term, name, sub),
-							UpdatedAt: updatedAt,
-							Link:      UiLink{Module: "projects", Tab: id},
-						})
-						if len(out) >= lim {
-							return out, nil
-						}
-					}
-				}
+			if b == nil {
+				return nil, nil
 			}
-
-			if len(q.Tags) == 0 && len(out) < lim {
-				trows, err := db.QueryContext(ctx, `
-					SELECT t.id, t.project_id, t.title, t.status, COALESCE(p.name, ''), t.updated_at
-					FROM projects_tasks t
-					LEFT JOIN projects_items p ON p.id = t.project_id
-					WHERE (? = '%%' OR lower(t.title) LIKE ? OR lower(t.description) LIKE ?)
-					ORDER BY t.updated_at DESC LIMIT ?`, pat, pat, pat, lim-len(out))
-				if err == nil {
-					defer trows.Close()
-					for trows.Next() {
-						var id, projID, title, status, projName, updatedAt string
-						if trows.Scan(&id, &projID, &title, &status, &projName, &updatedAt) == nil {
-							sub := strings.Join(nonEmpty(projName, status), " · ")
-							out = append(out, SearchHit{
-								Entity:    EntityRef{Module: "projects", Type: "task", ID: id},
-								Category:  "项目任务",
-								Title:     title,
-								Subtitle:  sub,
-								Score:     scoreText(q.Term, title, sub),
-								UpdatedAt: updatedAt,
-								Link:      UiLink{Module: "projects", Tab: projID, Ref: "task:" + id},
-							})
-						}
-					}
+			raw, err := json.Marshal(map[string]any{"query": q.Term, "tags": q.Tags, "limit": perModLimit(q), "for_ai": q.ForAI})
+			if err != nil {
+				return nil, err
+			}
+			v, err := b.Call(ctx, broker.BuiltinCaller("search"), "projects.search.v1", raw)
+			if err != nil {
+				return nil, err
+			}
+			data, err := json.Marshal(v)
+			if err != nil {
+				return nil, err
+			}
+			var hits []struct {
+				ID        string   `json:"id"`
+				ProjectID string   `json:"project_id"`
+				Kind      string   `json:"kind"`
+				Title     string   `json:"title"`
+				Snippet   string   `json:"snippet"`
+				Tags      []string `json:"tags"`
+				Updated   string   `json:"updated_at"`
+			}
+			if err = json.Unmarshal(data, &hits); err != nil {
+				return nil, err
+			}
+			out := make([]SearchHit, 0, len(hits))
+			for _, h := range hits {
+				if h.ID == "" || h.ProjectID == "" {
+					continue
 				}
+				category := "项目"
+				link := UiLink{Module: "projects", Tab: h.ProjectID}
+				switch h.Kind {
+				case "task":
+					category = "项目任务"
+					link.Ref = "task:" + h.ID
+				case "project":
+					if h.ID != h.ProjectID {
+						continue
+					}
+				default:
+					continue
+				}
+				sub := truncate(h.Snippet, 100)
+				out = append(out, SearchHit{Entity: EntityRef{Module: "projects", Type: h.Kind, ID: h.ID}, Category: category, Title: h.Title, Subtitle: sub, Tags: h.Tags, Score: scoreText(q.Term, h.Title, sub), UpdatedAt: h.Updated, Link: link})
 			}
 			return out, nil
-		},
-	}
+		}}
 }
 
 func rssProvider(db *sql.DB) Provider {
@@ -779,28 +763,29 @@ func githubProvider(db, cacheDB *sql.DB) Provider {
 	}
 }
 
-func marketProvider(db *sql.DB) Provider {
-	return funcProvider{
-		id: "market", aliases: []string{"mkt"},
+// marketProvider 输入能力总线 b，返回只使用公开自选投影的检索器。未安装时忽略该来源，无初始化错误。
+func marketProvider(b *broker.Broker) Provider {
+	return funcProvider{id: "market", aliases: []string{"mkt"},
+		// 输入上下文和检索词，返回匹配项；提供者拒绝时不从旧存档回填。
 		fn: func(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
-			if len(q.Tags) > 0 {
+			if b == nil || len(q.Tags) > 0 {
+				return nil, nil
+			}
+			type listing struct {
+				Items []struct{ Ref, Name, Board, Group string } `json:"items"`
+			}
+			res, err := broker.Invoke[struct{}, listing](ctx, b, "search", "market-v2.watchlist.v1", struct{}{})
+			if err != nil {
 				return nil, nil
 			}
 			lim := perModLimit(q)
-			pat := likePattern(q.Term)
-			rows, err := db.QueryContext(ctx, `
-				SELECT ref, name, board, group_name
-				FROM market_watchlist
-				WHERE (? = '%%' OR lower(ref) LIKE ? OR lower(name) LIKE ? OR lower(group_name) LIKE ?)
-				ORDER BY sort_order ASC LIMIT ?`, pat, pat, pat, pat, lim)
-			if err != nil {
-				return nil, err
-			}
-			defer rows.Close()
 			out := make([]SearchHit, 0, lim)
-			for rows.Next() {
-				var ref, name, board, group string
-				if rows.Scan(&ref, &name, &board, &group) == nil {
+			for _, w := range res.Items {
+				if len(out) >= lim {
+					break
+				}
+				ref, name, board, group := w.Ref, w.Name, w.Board, w.Group
+				if ref != "" && strings.Contains(strings.ToLower(ref+" "+name+" "+group), strings.ToLower(q.Term)) {
 					title := strings.TrimSpace(name)
 					if title == "" {
 						title = ref
@@ -891,75 +876,6 @@ func warningsProvider(db *sql.DB) Provider {
 						UpdatedAt: updatedAt,
 						Link:      UiLink{Module: "warnings", Ref: id},
 					})
-				}
-			}
-			return out, nil
-		},
-	}
-}
-
-func deployProvider(db *sql.DB) Provider {
-	return funcProvider{
-		id: "deploy", aliases: []string{"dep"},
-		fn: func(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
-			if len(q.Tags) > 0 {
-				return nil, nil
-			}
-			lim := perModLimit(q)
-			pat := likePattern(q.Term)
-			out := make([]SearchHit, 0, lim)
-
-			hrows, err := db.QueryContext(ctx, `
-				SELECT id, name, group_name, host, status, updated_at
-				FROM hosts
-				WHERE (? = '%%' OR lower(name) LIKE ? OR lower(group_name) LIKE ? OR lower(host) LIKE ?)
-				ORDER BY updated_at DESC LIMIT ?`, pat, pat, pat, pat, lim)
-			if err == nil {
-				defer hrows.Close()
-				for hrows.Next() {
-					var id, name, group, hostAddr, status, updatedAt string
-					if hrows.Scan(&id, &name, &group, &hostAddr, &status, &updatedAt) == nil {
-						sub := strings.Join(nonEmpty(group, hostAddr, status), " · ")
-						out = append(out, SearchHit{
-							Entity:    EntityRef{Module: "deploy", Type: "host", ID: id},
-							Category:  "部署主机",
-							Title:     name,
-							Subtitle:  sub,
-							Score:     scoreText(q.Term, name, sub),
-							UpdatedAt: updatedAt,
-							Link:      UiLink{Module: "deploy", Tab: "hosts", Ref: id},
-						})
-					}
-				}
-			}
-
-			if len(out) < lim {
-				drows, err := db.QueryContext(ctx, `
-					SELECT id, instance_name, service_name, runtime_status, updated_at
-					FROM deployments
-					WHERE (? = '%%' OR lower(instance_name) LIKE ? OR lower(service_name) LIKE ?)
-					ORDER BY updated_at DESC LIMIT ?`, pat, pat, pat, lim-len(out))
-				if err == nil {
-					defer drows.Close()
-					for drows.Next() {
-						var id, inst, svc, status, updatedAt string
-						if drows.Scan(&id, &inst, &svc, &status, &updatedAt) == nil {
-							title := strings.TrimSpace(inst)
-							if title == "" {
-								title = svc
-							}
-							sub := strings.Join(nonEmpty(svc, status), " · ")
-							out = append(out, SearchHit{
-								Entity:    EntityRef{Module: "deploy", Type: "deployment", ID: id},
-								Category:  "部署实例",
-								Title:     title,
-								Subtitle:  sub,
-								Score:     scoreText(q.Term, title, sub),
-								UpdatedAt: updatedAt,
-								Link:      UiLink{Module: "deploy", Tab: "deployments", Ref: id},
-							})
-						}
-					}
 				}
 			}
 			return out, nil

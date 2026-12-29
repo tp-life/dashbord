@@ -35,7 +35,7 @@ func openTestFrpStore(t *testing.T) (*wbstore.Store, *Store) {
 func TestFrpModuleFrameworkConformance(t *testing.T) {
 	moduletest.VerifyModule(t, moduletest.Spec{
 		Factory: func(t *testing.T, wb *wbstore.Store, bus *events.Bus, _ *broker.Broker) module.Module {
-			m := New(wb, &fakeRunner{}, &fakeLocal{}, nil, t.TempDir())
+			m := New(wb, &fakeRunner{}, &fakeLocal{}, t.TempDir())
 			m.Bus = bus
 			return m
 		},

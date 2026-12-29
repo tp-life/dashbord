@@ -17,7 +17,6 @@ import (
 
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
-	modmarket "dashbord/modules/market"
 	"dashbord/modules/notes"
 	modrss "dashbord/modules/rss"
 	modschedule "dashbord/modules/schedule"
@@ -60,10 +59,10 @@ func newTestDevice(t *testing.T, be wbsyncer.Backend, name string, mods map[stri
 	eng := syncer.New(st, dir)
 	eng.BackendOverride = be
 	eng.KDFMinIters = 1000
-	eng.Register(newNotesAdapter(st))
+	// 与宿主一致，为每台模拟设备提供独立附件目录。恢复前必须核验本地原件，不能用缺少目录的适配器跳过安全副本。
+	eng.Register(newNotesAdapter(st).WithAssetsDir(t.TempDir()))
 	eng.Register(newTestScheduleAdapter(t, st))
 	eng.Register(newRSSAdapter(st))
-	eng.Register(newMarketAdapter(st))
 	return &testDevice{st: st, eng: eng, dir: dir}
 }
 
@@ -337,72 +336,6 @@ func TestRSSIndependentReadStarMergeAndNoUnstarredHTMLSync(t *testing.T) {
 	_, _ = devA.eng.RunSync(ctx, nil)
 	if be.UploadedBytes != 0 {
 		t.Fatalf("expected 0 bytes on RSS second sync, got %d", be.UploadedBytes)
-	}
-}
-
-func TestMarketSyncAndZeroPingPong(t *testing.T) {
-	be := wbsyncer.NewMemoryBackend()
-	mods := map[string]bool{store.SyncModMarket: true}
-	devA := newTestDevice(t, be, "Mac-A", mods)
-	devB := newTestDevice(t, be, "Mac-B", mods)
-	ctx := context.Background()
-
-	_, err := devA.st.MarketStore().AddMarketWatch(modmarket.MarketWatch{Ref: "cn:sh600519", Board: modmarket.MarketBoardCN, Name: "贵州茅台", Group: "核心"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = devA.st.MarketStore().AddMarketWatch(modmarket.MarketWatch{Ref: "bn:spot:BTCUSDT", Board: modmarket.MarketBoardCrypto, Name: "BTC/USDT"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := devA.st.MarketStore().LinkMarketNote("cn:sh600519", "note-uuid-1"); err != nil {
-		t.Fatal(err)
-	}
-	al, err := devA.st.MarketStore().SaveMarketAlert(modmarket.MarketAlert{
-		Ref: "bn:spot:BTCUSDT", Name: "BTC", Kind: modmarket.AlertPctUp, Value: 5, CooldownMin: 60, Note: "突破提醒", Enabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Configure Ticker.Groups referencing "核心", then rename the group -> both watchlist and Ticker.Groups must sync.
-	_ = devA.st.MarketStore().SaveMarketSettings(modmarket.MarketSettings{
-		UpColor: "red",
-		Ticker:  modmarket.TickerSettings{Boards: "both", Speed: "normal", Groups: []string{"核心"}},
-	})
-	if err := devA.st.MarketStore().RenameMarketWatchGroup(modmarket.MarketBoardCN, "核心", "白酒"); err != nil {
-		t.Fatal(err)
-	}
-	// Add a 2nd CN watch and reorder only the first ref -> shifted tail row must also sync cleanly.
-	_, _ = devA.st.MarketStore().AddMarketWatch(modmarket.MarketWatch{Ref: "cn:sz300750", Board: modmarket.MarketBoardCN, Name: "宁德时代"})
-	if err := devA.st.MarketStore().ReorderMarketWatch(modmarket.MarketBoardCN, []string{"cn:sz300750"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	listB, _ := devB.st.MarketStore().ListMarketWatch(modmarket.MarketBoardCN)
-	if len(listB) != 2 || listB[0].Ref != "cn:sz300750" || listB[1].Ref != "cn:sh600519" || listB[1].Group != "白酒" {
-		t.Fatalf("expected synced CN order & renamed group on B, got %+v", listB)
-	}
-	cfgB, _ := devB.st.MarketStore().GetMarketSettings()
-	if len(cfgB.Ticker.Groups) != 1 || cfgB.Ticker.Groups[0] != "白酒" {
-		t.Fatalf("expected Ticker.Groups renamed to 白酒 on B, got %+v", cfgB.Ticker.Groups)
-	}
-	alB, err := devB.st.MarketStore().GetMarketAlert(al.ID)
-	if err != nil || alB.Kind != modmarket.AlertPctUp || alB.Value != 5 || alB.CooldownMin != 60 || alB.Note != "突破提醒" {
-		t.Fatalf("alert not synced to B: err=%v al=%+v", err, alB)
-	}
-
-	be.ResetStats()
-	_, _ = devB.eng.RunSync(ctx, nil)
-	_, _ = devA.eng.RunSync(ctx, nil)
-	if be.UploadedBytes != 0 {
-		t.Fatalf("expected 0 bytes on market second sync, got %d", be.UploadedBytes)
 	}
 }
 
@@ -699,48 +632,6 @@ func TestRSSAlreadySyncedArticleSecondEditDirtyAndNoGhostTombstone(t *testing.T)
 	}
 }
 
-func TestMarketOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
-	be := wbsyncer.NewMemoryBackend()
-	mods := map[string]bool{store.SyncModMarket: true}
-	devA := newTestDevice(t, be, "Mac-A", mods)
-	devB := newTestDevice(t, be, "Mac-B", mods)
-	ctx := context.Background()
-
-	if _, err := devA.st.MarketStore().AddMarketWatch(modmarket.MarketWatch{Ref: "cn:sh600519", Board: modmarket.MarketBoardCN, Name: "贵州茅台", Group: "初始"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := devA.st.MarketStore().SetMarketWatchGroup("cn:sh600519", "旧分组-A"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	time.Sleep(25 * time.Millisecond)
-	if err := devB.st.MarketStore().SetMarketWatchGroup("cn:sh600519", "新分组-B"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	wA, _ := devA.st.MarketStore().GetMarketWatch("cn:sh600519")
-	wB, _ := devB.st.MarketStore().GetMarketWatch("cn:sh600519")
-	if wA.Group != "新分组-B" || wB.Group != "新分组-B" {
-		t.Fatalf("expected convergence to 新分组-B, got A=%q B=%q", wA.Group, wB.Group)
-	}
-}
-
 func mountNotesHandler(t *testing.T, st *store.Store) http.Handler {
 	t.Helper()
 	m := notes.NewWithStore(st.NotesStore(), t.TempDir())
@@ -956,6 +847,8 @@ func TestRestoreModuleSnapshotNotUndoneByNextSync(t *testing.T) {
 	}
 }
 
+// TestNotesAudioAndFileAttachmentsSyncAndRestore 输入测试上下文，验证附件与新旧行情卡片的同步及恢复。
+// 无返回值，正文变化、二次上传或恢复失败时终止测试。卡片为静态消息样本，不加载行情模块。
 func TestNotesAudioAndFileAttachmentsSyncAndRestore(t *testing.T) {
 	be := wbsyncer.NewMemoryBackend()
 	mods := map[string]bool{store.SyncModNotes: true}
@@ -964,6 +857,8 @@ func TestNotesAudioAndFileAttachmentsSyncAndRestore(t *testing.T) {
 	ctx := context.Background()
 
 	body := "会议记录\n\n" +
+		`<div data-market="us:AAPL" data-period="1d"></div>` + "\n\n" +
+		`<div data-plugin-block="market-v2:quote" data-ref="us:AAPL" data-snapshot="eyJwZXJpb2QiOiJzbmFwc2hvdCIsImNhcmQiOnsidGl0bGUiOiLmtYvor5XmoIfnmoQiLCJtZXRyaWNzIjpbeyJsYWJlbCI6IuWOn-Wni-S7tyIsInZhbHVlIjoiNDIuNTAifV19fQ"></div>` + "\n\n" +
 		`<div data-audio="https://cdn.example.com/notes/2026/12/0123456789abcdef01234567.webm" data-name="会议语音" data-size="45678" data-duration="32"></div>` + "\n\n" +
 		`<div data-file="https://cdn.example.com/notes/2026/12/fedcba9876543210fedcba98.pdf" data-name="方案.pdf" data-size="102400" data-mime="application/pdf"></div>` + "\n"
 

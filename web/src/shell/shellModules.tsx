@@ -1,4 +1,4 @@
-import { configureShellFrame, configureShellModules, useFeatures } from '@workbench/shell'
+import { configureShellFrame, configureShellModules } from '@workbench/shell'
 import { lazyComponent } from '@workbench/ui'
 import { HardDrive, Rocket } from 'lucide-react'
 import { LaterTrayButton } from '../components/LaterTrayButton'
@@ -25,7 +25,6 @@ const MENU_KEYWORDS: Record<string, string[]> = {
   collect: ['collect', 'bookmark', 'favorite', 'shoucang', 'clip', '收藏', '书签', '摘抄', '稍后'],
   assets: ['assets', 'media', 'oss', 's3', 'sucai', 'tuchuang', '素材', '素材中心', '图床', '图片', '视频素材', '音效', 'b-roll'],
   rss: ['rss', 'feed', 'read', 'reader', 'yuedu', 'article', 'video', '订阅', '文章', '精选', '视频', '播客'],
-  market: ['market', 'stock', 'crypto', 'quote', 'hangqing', '股市', '股票', 'A股', '港股', '美股', '加密货币', '币圈', '指数', '价格提醒'],
   hot: ['hot', 'trending', 'redian', '热榜', '热搜', '趋势', '榜单'],
   practice: ['practice', 'study', 'xuexi', 'leetcode', 'algo', 'card', 'interview', '刷题', '题库', '题单', '知识卡片', '复习', '面试', 'codelab', 'code', 'source', 'yuanma', '源码', '源码导读', '开源', '代码阅读'],
   proxyd: ['proxyd', 'proxy', 'daili', '代理', '节点', '订阅', '规则', '远程访问', '远程桌面'],
@@ -76,11 +75,6 @@ configureShellModules({
   tags: PALETTE_TAGS,
 })
 
-const TickerBar = lazyComponent(() => import('@workbench-modules/market/Ticker').then((m) => m.TickerBar))
+const TickerBar = lazyComponent(() => import('./ExternalMarket').then((m) => m.TickerBar))
 
-function MarketTicker() {
-  const { enabled } = useFeatures()
-  return enabled('market') ? <TickerBar /> : null
-}
-
-configureShellFrame({ Logo, TopBarTrays: LaterTrayButton, BottomBar: MarketTicker })
+configureShellFrame({ Logo, TopBarTrays: LaterTrayButton, BottomBar: TickerBar })

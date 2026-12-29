@@ -1,9 +1,11 @@
+// 素材使用记录和导入行为的集成测试，外部能力仅模拟公开消息。
 package assets
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -18,10 +20,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
-
-	projectscontract "dashbord/modules/projects/contract"
 )
 
+// TestAssetUsagesNotesCollectionsProjectsAndEncryptedCount 接收 t（*testing.T），无返回值。关联名称、引用计数或锁定笔记过滤有误时失败。
 func TestAssetUsagesNotesCollectionsProjectsAndEncryptedCount(t *testing.T) {
 	wb, st := openTestAssetsStore(t)
 	mod := New(wb, t.TempDir())
@@ -72,10 +73,20 @@ func TestAssetUsagesNotesCollectionsProjectsAndEncryptedCount(t *testing.T) {
 				{ID: "n-secret-2", Locked: true},
 			}}, nil
 		})
-	projectscontract.LocalRefsV1.Provide(brk, "projects", module.CapabilitySpec{ID: projectscontract.LocalRefsV1.ID},
-		func(_ context.Context, _ broker.Caller, _ projectscontract.LocalRefsReq) (projectscontract.LocalRefs, error) {
-			return projectscontract.LocalRefs{Projects: []projectscontract.LocalRef{{ID: "proj-1", Name: "官网项目"}}}, nil
-		})
+	// 模拟同进程名称协议。参数是上下文、总线身份和原始消息，返回本批命中名称或编码错误。
+	if err := brk.ProvideWithLocal("projects", module.CapabilitySpec{ID: projectNamesV1}, nil,
+		func(_ context.Context, caller broker.Caller, arg any) (any, error) {
+			var req struct {
+				IDs []string `json:"ids"`
+			}
+			raw, ok := arg.(json.RawMessage)
+			if !ok || caller.ID != "assets" || json.Unmarshal(raw, &req) != nil || len(req.IDs) != 1 || req.IDs[0] != "proj-1" {
+				return nil, errors.New("素材名称查询越过了当前项目范围")
+			}
+			return json.Marshal(map[string]any{"names": map[string]string{"proj-1": "官网项目"}})
+		}); err != nil {
+		t.Fatal(err)
+	}
 	mod.Broker = brk
 
 	r := chi.NewRouter()

@@ -25,7 +25,7 @@ import (
 	"dashbord/internal/syncer/adapters"
 	"dashbord/modules/deploy"
 	"dashbord/modules/deploy/deployer"
-	"dashbord/modules/market"
+
 	"dashbord/modules/projects"
 	"dashbord/modules/rss"
 	"dashbord/modules/schedule"
@@ -229,7 +229,6 @@ func TestModulesStartStopRestartable(t *testing.T) {
 	recs := st.DeployRecords()
 	lifecycles := []module.Lifecycle{
 		rss.NewWithStore(st.RSSStore()),
-		market.NewWithStore(st.MarketStore(), nil),
 		schedule.New(wb, nil, nil),
 		projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(recs, &deployer.Engine{Store: recs}),

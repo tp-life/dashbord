@@ -83,10 +83,6 @@ func TestDefaultProvidersAcrossModules(t *testing.T) {
 		VALUES ('w1', '不要盲目重构', '先跑通回归测试', 'high', 'active', '[]', '', '', ?, ?)`, now, now); err != nil {
 		t.Fatalf("insert warning: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO projects_items (id, name, slug, service_type, description, tags_json, created_at, updated_at)
-		VALUES ('p1', 'Alpha Workbench', 'alpha', 'go', 'MCP 底座项目', '["v4"]', ?, ?)`, now, now); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
 	if _, err := db.Exec(`INSERT INTO books (id, file_sha256, format, file_name, size, title, author, status, tags, added_at, updated_at)
 		VALUES ('b1', 'sha1', 'epub', 'ddia.epub', 1024, 'DDIA 数据密集型应用', 'Martin Kleppmann', 'reading', '["architecture"]', ?, ?)`, now, now); err != nil {
 		t.Fatalf("insert book: %v", err)
@@ -106,10 +102,10 @@ func TestDefaultProvidersAcrossModules(t *testing.T) {
 		t.Fatalf("warning search failed: %+v", res.Hits)
 	}
 
-	// 2. Tag filter on projects.
-	res = m.Search(context.Background(), ParseQuery("#v4 Alpha", nil, nil, 20))
-	if len(res.Hits) != 1 || res.Hits[0].Entity.Module != "projects" {
-		t.Fatalf("project tag search failed: %+v", res.Hits)
+	// 未提供能力总线时，即使宿主有数据库，也不能绕过项目所有者查询。标签正例在宿主契约测试中覆盖。
+	res = m.Search(context.Background(), ParseQuery("@proj #v4 Alpha", nil, nil, 20))
+	if len(res.Hits) != 0 {
+		t.Fatalf("缺少项目能力仍返回结果: %+v", res.Hits)
 	}
 
 	// 3. Book search.

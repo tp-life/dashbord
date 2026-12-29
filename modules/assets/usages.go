@@ -1,3 +1,4 @@
+// 素材所有者汇总引用情况。外部名称和内容只经可选能力取得，能力缺失时不改动关联。
 package assets
 
 import (
@@ -5,15 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
-
-	projectscontract "dashbord/modules/projects/contract"
 )
 
 const (
@@ -94,7 +92,7 @@ type AssetUsages struct {
 	Projects            []AssetUsageProject    `json:"projects"`
 }
 
-// findAssetUsages queries collections locally and queries notes/projects via broker capabilities.
+// findAssetUsages 接收 ctx（context.Context）及 a（Asset），返回素材引用及本地查询错误。先释放集合游标再读取可选名称与笔记。
 func (m *Module) findAssetUsages(ctx context.Context, a Asset) (AssetUsages, error) {
 	out := AssetUsages{
 		AssetID:     a.ID,
@@ -130,33 +128,8 @@ func (m *Module) findAssetUsages(ctx context.Context, a Asset) (AssetUsages, err
 		}
 	}
 
-	// 2. Linked projects via projects.local_refs.v1 (optional).
-	if len(projectIDs) > 0 && m.Broker != nil {
-		res, bErr := projectscontract.LocalRefsV1.Invoke(ctx, m.Broker, m.ID(), projectscontract.LocalRefsReq{})
-		if bErr == nil {
-			byID := map[string]string{}
-			for _, p := range res.Projects {
-				byID[p.ID] = p.Name
-			}
-			for pid := range projectIDs {
-				name := byID[pid]
-				if name == "" {
-					name = pid
-				}
-				out.Projects = append(out.Projects, AssetUsageProject{ID: pid, Name: name})
-			}
-		} else {
-			for pid := range projectIDs {
-				out.Projects = append(out.Projects, AssetUsageProject{ID: pid, Name: pid})
-			}
-		}
-		sort.Slice(out.Projects, func(i, j int) bool { return out.Projects[i].Name < out.Projects[j].Name })
-	} else if len(projectIDs) > 0 {
-		for pid := range projectIDs {
-			out.Projects = append(out.Projects, AssetUsageProject{ID: pid, Name: pid})
-		}
-		sort.Slice(out.Projects, func(i, j int) bool { return out.Projects[i].ID < out.Projects[j].ID })
-	}
+	// 名称只用于显示。保留所有原始标识，避免项目未同步、被停用或查询失败时丢失关联。
+	out.Projects = resolveUsageProjects(ctx, m.Broker, projectIDs)
 
 	// 3. Notes referencing this asset by asset ID or object key via notes.scan_content.v1.
 	if m.Broker != nil {

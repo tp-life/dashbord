@@ -1,48 +1,38 @@
-// Package frp manages frp tunnels: frps servers and frpc clients installed by Dashbord (remote ones
-// through the deploy module's host actions, the local one here), live status read from their
-// loopback admin APIs, and tunnels stored in SQLite and rendered into frpc.toml.
-//
-// The UI lives inside the 组网 (Network) module; this module has routes and Summary alerts.
+// Package frp 管理隧道配置及其运行状态，远端主机与本机服务由宿主装配的端口解析。
 package frp
 
 import (
 	"context"
-	"database/sql"
 	"net/http"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
 
+	"github.com/tp-life/workbench/broker"
 	wbevents "github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	wbsyncer "github.com/tp-life/workbench/syncer"
 
+	frpkit "dashbord/modules/frp/kit"
 	"dashbord/modules/hostkit/cmdkit"
-	frpkit "dashbord/modules/hostkit/frp"
-	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
-	localcontract "dashbord/modules/localsvc/contract"
 )
 
 // TypeFrpChanged is a live-only notice that FRP servers, clients, or tunnels changed.
 const TypeFrpChanged = "frp.changed"
 
-// Hosts resolves managed hosts (deploy module) for remote frps / frpc operations.
-type Hosts interface {
-	GetHost(id string) (*model.Host, error)
-}
-
-// LocalServices is the part of 本机服务 used to run the local frpc unit and list it there
-// (local.ref_status / control_ref / register / unregister through the broker, see Register).
+// LocalServices 以本模块的消息描述本机 frpc 单元，系统服务的实现和数据由提供者独占。
 type LocalServices interface {
-	StatusOfRef(ctx context.Context, kind, scope, ref string) localcontract.RefStatus
-	ControlRef(ctx context.Context, kind, scope, ref, action string) (localcontract.RefStatus, error)
-	// EnsureListed lists the unit in 本机服务 unless the same kind / scope / ref is listed already.
-	EnsureListed(ctx context.Context, reg localcontract.Registration) error
-	// Unlist removes the unit from 本机服务.
-	Unlist(ctx context.Context, ref localcontract.ServiceRef) error
+	// StatusOfRef 按上下文及类型、作用域、名称（string）读取状态，失败返回未知。
+	StatusOfRef(ctx context.Context, kind, scope, ref string) UnitStatus
+	// ControlRef 按上下文、单元信息和 action（string）启停进程，返回最新状态及操作错误。
+	ControlRef(ctx context.Context, kind, scope, ref, action string) (UnitStatus, error)
+	// EnsureListed 按上下文及 reg（UnitRegistration）幂等登记，返回登记错误。
+	EnsureListed(ctx context.Context, reg UnitRegistration) error
+	// Unlist 按上下文及 ref（ServiceRef）撤销登记，返回撤销错误。
+	Unlist(ctx context.Context, ref ServiceRef) error
 }
 
 type cachedServerLive struct {
@@ -64,7 +54,7 @@ type Module struct {
 	st        *Store
 	runner    cmdkit.Runner
 	local     LocalServices
-	hosts     Hosts
+	bus       *broker.Broker
 	dataDir   string
 	http      *http.Client
 	localHTTP *http.Client
@@ -94,13 +84,13 @@ type Module struct {
 	// EnsureCaddy installs Caddy on a host when missing (deploy module); nil = Caddy must exist.
 	EnsureCaddy func(ctx context.Context, client *sshkit.Client, emit func(string)) error
 	// UpsertWildcardDNS writes a Cloudflare DNS-only record to the host (deploy module); nil = unavailable.
-	UpsertWildcardDNS func(ctx context.Context, h *model.Host, client *sshkit.Client, name, override string, emit func(string)) error
+	UpsertWildcardDNS func(ctx context.Context, client *sshkit.Client, name, override string, emit func(string)) error
 }
 
-// New creates the module over the kernel store. hosts resolves deploy hosts (nil = remote
-// operations report the host as missing); dataDir holds the local frpc binary and config.
-func New(wb *wbstore.Store, runner cmdkit.Runner, local LocalServices, hosts Hosts, dataDir string) *Module {
-	return NewWithStore(NewStore(wb), runner, local, hosts, dataDir)
+// New 接收 wb（内核仓储）、runner（命令执行器）、local（可选本机服务）和 dataDir（数据目录）。
+// 返回穿透模块，不访问外部模块。主机能力在注册阶段绑定，缺失时只限制远端操作。
+func New(wb *wbstore.Store, runner cmdkit.Runner, local LocalServices, dataDir string) *Module {
+	return NewWithStore(NewStore(wb), runner, local, dataDir)
 }
 
 // SyncAdapter returns the "frp" sync adapter (frp servers only; clients/tunnels are excluded).
@@ -112,22 +102,16 @@ func (m *Module) Store() *Store { return m.st }
 // Migrations returns the module's standalone schema.
 func (m *Module) Migrations() []module.Migration { return Migrations() }
 
-type noHosts struct{}
-
-func (noHosts) GetHost(string) (*model.Host, error) { return nil, sql.ErrNoRows }
-
-// NewWithStore creates the module over an existing store (the flagship binds it to its database).
-func NewWithStore(st *Store, runner cmdkit.Runner, local LocalServices, hosts Hosts, dataDir string) *Module {
-	if hosts == nil {
-		hosts = noHosts{}
-	}
+// NewWithStore 接收 st（穿透仓储）、runner（本机命令端口）、local（可空服务端口）及 dataDir（目录）。
+// 返回独立实例，初始化不打开主机连接，无错误。可再生的软件包缓存不参与同步或备份。
+func NewWithStore(st *Store, runner cmdkit.Runner, local LocalServices, dataDir string) *Module {
 	if local == nil {
 		local = noLocal{}
 	}
 	httpClient := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
 	localHTTP := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	return &Module{
-		st: st, runner: runner, local: local, hosts: hosts, dataDir: dataDir,
+		st: st, runner: runner, local: local, dataDir: dataDir,
 		http:            httpClient,
 		localHTTP:       localHTTP,
 		releases:        &frpkit.ReleaseFetcher{HTTP: httpClient, CacheDir: filepath.Join(dataDir, "cache", "frp")},

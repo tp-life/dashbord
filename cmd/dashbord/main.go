@@ -14,6 +14,7 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 
 	"dashbord/internal/config"
+	"dashbord/internal/localmodels"
 	"dashbord/internal/mcp"
 )
 
@@ -40,6 +41,16 @@ func main() {
 		defer stop()
 		if err := mcp.RunStdioBridge(ctx, cfg.DataDir, os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "dashbord mcp-stdio: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// 子进程只加载本地模型，必须在打开宿主数据库和注册模块前分流，防止重复启动整个面板。
+	if len(os.Args) > 1 && os.Args[1] == "local-tts-worker" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := localmodels.RunWorker(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "dashbord local-tts-worker: %v\n", err)
 			os.Exit(1)
 		}
 		return

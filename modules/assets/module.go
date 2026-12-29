@@ -53,8 +53,7 @@ type Module struct {
 	Events  *events.Bus
 	AI      LLMStreamer
 	DataDir string
-	// Broker reaches collect for /api/assets/from-collect/{id} (collect.get_item.v1 and
-	// collect.local_file.v1); without one, collected files are read from DataDir/collect/blobs.
+	// Broker 通过公开能力定位收藏和授权文件。总线缺席时禁用转存，不推断其他模块的存储路径。
 	Broker       *broker.Broker
 	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
 	PublicOnly   func() bool // true in server mode where outbound fetches must refuse private addresses

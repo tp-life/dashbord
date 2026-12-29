@@ -237,6 +237,7 @@ func TestShouldAutoGenerate_Catchup(t *testing.T) {
 	}
 }
 
+// TestWeeklyLatestCapabilityAndNextStepsExtraction 接受测试上下文，验证周报协议和建议提取，无返回值，结果不符时失败。
 func TestWeeklyLatestCapabilityAndNextStepsExtraction(t *testing.T) {
 	st, _, wm := newWeeklyTestEnv(t)
 	b := wbbroker.New(func(string) bool { return true }, nil)
@@ -259,10 +260,10 @@ func TestWeeklyLatestCapabilityAndNextStepsExtraction(t *testing.T) {
 	if err := st.SaveWeeklyReviewLocal(loc); err != nil {
 		t.Fatal(err)
 	}
-	capLatest := wbbroker.Cap[weekly.WeeklyLatestReq, weekly.WeeklyLatestRes]("workspace.weekly_latest.v1")
+	capLatest := wbbroker.Cap[weekly.WeeklyLatestReq, weekly.WeeklyLatestRes]("weekly.latest.v1")
 	res, err := capLatest.Invoke(context.Background(), b, "schedule", weekly.WeeklyLatestReq{})
 	if err != nil {
-		t.Fatalf("invoke workspace.weekly_latest.v1: %v", err)
+		t.Fatalf("invoke weekly.latest.v1: %v", err)
 	}
 	if res.Week != "2026-W49" || res.NoteID != "weekly-49" || len(res.NextSteps) != 2 || res.NextSteps[0] != "推进发布" {
 		t.Fatalf("unexpected capability response: %+v", res)

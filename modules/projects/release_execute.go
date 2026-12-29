@@ -1,0 +1,240 @@
+// 发布用例串行执行同一项目的写操作。每次确认都重新读取 Git 与平台状态，不能靠同步或设备重启触发。
+package projects
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"dashbord/modules/projects/domain/release"
+	"github.com/google/uuid"
+	"github.com/tp-life/workbench/events"
+)
+
+// releaseRequest 携带用户选择的完整提交和本机预览。项目归属只能来自当前路由。
+type releaseRequest struct {
+	release.Plan
+	Source string `json:"source_key"`
+	Head   string `json:"head_sha"`
+}
+
+// releaseResult 区分已核实步骤与总结果。执行中途停止时保留已完成部分，避免客户端把部分成功视为发布完成。
+type releaseResult struct {
+	OK    bool     `json:"ok"`
+	Tag   string   `json:"tag"`
+	Steps []string `json:"steps"`
+	Error string   `json:"error,omitempty"`
+	URL   string   `json:"release_url,omitempty"`
+}
+
+// verifyReleaseTarget 在 ctx（context.Context）下核对 dir（string）、project（*Project）及 in（releaseRequest）。
+// 返回最新的远端配置、平台身份或冲突错误。网络等待前后都要核对实际推送目标，不能信任浏览器给出的地址。
+func (m *Module) verifyReleaseTarget(ctx context.Context, dir string, project *Project, in releaseRequest) (*RepoInfo, ResolvedRemote, error) {
+	p, err := m.st.GetProject(project.ID)
+	if err != nil {
+		return nil, ResolvedRemote{}, err
+	}
+	info, err := gitRepoInfo(ctx, dir)
+	if err != nil {
+		return nil, ResolvedRemote{}, err
+	}
+	rr := m.resolveProjectRemote(ctx, p)
+	dest := releaseTarget(ctx, dir, p, info, rr)
+	if p.LocalDir != project.LocalDir || dest.source != in.Source || dest.target != in.Target {
+		return nil, rr, errors.New("发布目标或账号已变化，请刷新后重新确认")
+	}
+	if in.Push && dest.problem != "" {
+		return nil, rr, errors.New(dest.problem)
+	}
+	if in.Push && p.GitAccountID != "" && !matchesReviewRemote(rr, info.Remote) {
+		return nil, rr, errors.New("绑定账号与推送仓库不匹配，请核对项目设置")
+	}
+	if in.Create && (!rr.Capabilities().Releases || !matchesReviewRemote(rr, info.Remote) || rr.Provider == GitProviderGitLab && in.Draft) {
+		return nil, rr, errors.New("平台、账号或草稿选项不可用，请重新核对")
+	}
+	return info, rr, nil
+}
+
+// executeRelease 按 ctx（context.Context）、dir（string）、project（*Project）及 in（releaseRequest）执行一次确认。
+// 已核实步骤写入 res（*releaseResult），返回首个失败。各步骤独立提交回执，不把项目锁扩大为数据库长事务。
+func (m *Module) executeRelease(ctx context.Context, dir string, project *Project, in releaseRequest, res *releaseResult) error {
+	p := in.Plan
+	info, rr, err := m.verifyReleaseTarget(ctx, dir, project, in)
+	if err != nil {
+		return err
+	}
+	head, err := runGit(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil || strings.TrimSpace(string(head)) != in.Head {
+		return errors.New("预览后 HEAD 已变化，请刷新并重新确认目标提交")
+	}
+	commit, err := runGit(ctx, dir, "rev-parse", "--verify", p.SHA+"^{commit}")
+	if err != nil || strings.TrimSpace(string(commit)) != p.SHA {
+		return errors.New("指定的完整提交在本机仓库中不可用")
+	}
+	key := releaseDigest("projects.release.receipt.v1", p.Target, p.Version)
+	before, err := m.st.releaseReceipt(key)
+	if err != nil {
+		return err
+	}
+	if before.PlanID != "" && before.PlanID != p.ID() {
+		// 允许在同一提交上从本地建标签扩展为推送。即使两处标签都被外部移动，也不能把旧回执套给新提交。
+		prior, err := getReleasePlan(m.st.db, before.PlanID)
+		if err != nil || prior.SHA != p.SHA || before.Platform != "" {
+			return errors.New("同一版本已有其他提交或平台记录，请选择原计划核对")
+		}
+	}
+	// 先拒绝已知冲突，避免将无法执行的同名异提交请求当作合法的待办计划。
+	_, actual, err := localReleaseTag(ctx, dir, "refs/tags/"+p.Version)
+	if err != nil {
+		return err
+	}
+	if _, err := p.CheckTag(actual, "本地", before.Local); err != nil {
+		return err
+	}
+	created, err := m.st.saveReleasePlan(p)
+	if err != nil {
+		return err
+	}
+	if created {
+		m.changed("已保存版本计划 " + p.Version)
+	}
+	oid, reused, err := ensureLocalTag(ctx, dir, p, before.Local)
+	if err != nil {
+		return err
+	}
+	if reused {
+		res.Steps = append(res.Steps, "已核实并复用本地标签 "+p.Version)
+	} else {
+		res.Steps = append(res.Steps, "已创建本地标签 "+p.Version)
+	}
+	current := before
+	current.PlanID, current.Local = p.ID(), true
+	if current != before {
+		if err := m.st.recordReleaseReceipt(key, before, current); err != nil {
+			return errors.New("本地标签已核实，保存回执失败，请重新核对")
+		}
+	}
+	if !p.Push {
+		return nil
+	}
+	cfg, err := m.prepareGitExec(ctx, info.Remote, project.GitAccountID, "", rr.ViaProxy)
+	if err != nil {
+		return errors.New("无法准备推送凭据，请检查账号和代理配置")
+	}
+	defer cfg.cleanup()
+	// 无参数。网络等待期间可能有外部 Git 操作或项目重绑，任何偏移返回错误并停止写入。
+	check := func() error {
+		if _, _, err := m.verifyReleaseTarget(ctx, dir, project, in); err != nil {
+			return err
+		}
+		actual, sha, err := localReleaseTag(ctx, dir, "refs/tags/"+p.Version)
+		if err != nil || actual != oid || sha != p.SHA {
+			return errors.New("查询期间本地标签已变化，请重新核对")
+		}
+		return nil
+	}
+	reused, err = ensureRemoteTag(ctx, dir, info.RemoteName, oid, p, current.Remote, cfg, check)
+	if err != nil {
+		return err
+	}
+	if reused {
+		res.Steps = append(res.Steps, "已核实并复用远端标签")
+	} else {
+		res.Steps = append(res.Steps, "已推送并核实远端标签")
+	}
+	if !current.Remote {
+		next := current
+		next.Remote = true
+		if err := m.st.recordReleaseReceipt(key, current, next); err != nil {
+			return errors.New("远端标签已核实，保存回执失败，请重新核对")
+		}
+		current = next
+	}
+	if !p.Create {
+		return nil
+	}
+	_, rr, err = m.verifyReleaseTarget(ctx, dir, project, in)
+	if err != nil {
+		return err
+	}
+	// 无参数。读取平台草稿可能跨多页，外发前再次核实远端提交，返回冲突或查询错误。
+	checkRemote := func() error {
+		if err := check(); err != nil {
+			return err
+		}
+		sha, err := remoteReleaseTag(ctx, dir, info.RemoteName, "refs/tags/"+p.Version, cfg)
+		if err != nil {
+			return err
+		}
+		_, err = p.CheckTag(sha, "远端", true)
+		return err
+	}
+	link, reused, err := m.publishVersion(ctx, rr, p, key, current, checkRemote)
+	if err != nil {
+		return err
+	}
+	sha, err := remoteReleaseTag(ctx, dir, info.RemoteName, "refs/tags/"+p.Version, cfg)
+	if err != nil || sha != p.SHA {
+		return errors.New("平台已有版本，但无法再次核实远端标签，请人工核对")
+	}
+	res.URL = link
+	if reused {
+		res.Steps = append(res.Steps, "已核实并复用平台版本")
+	} else {
+		res.Steps = append(res.Steps, "已创建并核实平台版本")
+	}
+	return nil
+}
+
+// handleRelease 接收 r（*http.Request）中用户确认的发布计划，向 w（http.ResponseWriter）写入步骤结果。
+// 无返回值。输入错误、并发冲突使用 HTTP 错误，执行中失败返回带步骤和错误的明确失败结果。
+func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
+	project, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	var in releaseRequest
+	if !decode(w, r, &in) {
+		return
+	}
+	in.ProjectID = project.ID
+	in.Version, in.Notes = strings.TrimSpace(in.Version), strings.TrimSpace(in.Notes)
+	if err := in.Validate(); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if in.Source == "" || !reviewSHA.MatchString(in.Head) {
+		writeErr(w, 400, errors.New("需要重新确认发布预览"))
+		return
+	}
+	unlock, ok := m.acquireProjectOp(w, project, "release")
+	if !ok {
+		return
+	}
+	defer unlock()
+	task := events.Task{ID: uuid.NewString(), Kind: "git", Module: "projects", Title: project.Name + " · 发布 " + in.Version, Status: "running", Link: &events.Link{Module: "projects", Tab: project.ID, Ref: "release"}, StartedAt: time.Now().UTC()}
+	m.publish(events.TaskEvent(task, true))
+	// 浏览器断开时允许已确认的操作写回回执，整体仍受远端超时约束。没有后台重试或重启重放。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), remoteTimeout)
+	defer cancel()
+	res := releaseResult{Tag: in.Version, Steps: []string{}}
+	err := m.executeRelease(ctx, dir, project, in, &res)
+	fin := time.Now().UTC()
+	task.FinishedAt = &fin
+	if err != nil {
+		task.Status = "error"
+		res.Error = err.Error()
+		task.Message = strings.Join(append(res.Steps, res.Error), "，")
+	} else {
+		res.OK = true
+		task.Status = "success"
+		task.Message = strings.Join(res.Steps, "，")
+	}
+	m.publish(events.TaskEvent(task, false))
+	if in.Push && len(res.Steps) >= 2 {
+		m.forceCIPoll(project.ID)
+	}
+	writeJSON(w, http.StatusOK, res)
+}

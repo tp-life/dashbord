@@ -1,3 +1,4 @@
+// 项目模块的项目元数据与同步存储。
 package projects
 
 import (
@@ -8,18 +9,12 @@ import (
 	"strings"
 	"time"
 
-	hostmodel "dashbord/modules/hostkit/model"
+	"dashbord/modules/projects/domain/lifecycle"
+	"dashbord/modules/projects/domain/profile"
+	"dashbord/modules/projects/domain/repository"
 )
 
-const (
-	ProjectKindDeploy = hostmodel.ProjectKindDeploy
-	ProjectKindCode   = hostmodel.ProjectKindCode
-)
-
-// GitSnapshot is the last known repository state of a project (hostkit/model).
-type GitSnapshot = hostmodel.GitSnapshot
-
-// ProjectMeta is the editable project-hub metadata. Nil fields are left unchanged.
+// ProjectMeta 描述在线入口允许的部分更新。未提交的字段保留原值，草稿入口只允许其中的资料字段。
 type ProjectMeta struct {
 	Kind          *string        `json:"kind,omitempty"`
 	LocalDir      *string        `json:"local_dir,omitempty"`
@@ -36,33 +31,17 @@ type ProjectMeta struct {
 	Name          *string        `json:"name,omitempty"`
 }
 
+// normalizeProjectLinks 接收历史或在线表单中的链接，返回按项目规则规范化的链接列表，无错误。
 func normalizeProjectLinks(in []ProjectLink) []ProjectLink {
-	out := make([]ProjectLink, 0, len(in))
-	for _, l := range in {
-		u := strings.TrimSpace(l.URL)
-		if u == "" {
-			continue
-		}
-		lower := strings.ToLower(u)
-		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
-			u = "https://" + u
-		}
-		label := strings.TrimSpace(l.Label)
-		if label == "" {
-			label = u
-		}
-		out = append(out, ProjectLink{Label: label, URL: u})
-	}
-	return out
+	return profile.Links(in)
 }
 
-// UpdateProjectMeta applies the non-nil fields of m.
-func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
-	if _, err := s.GetProject(id); err != nil {
-		return nil, err
-	}
+// projectMetaColumns 将 m（已限定写入范围的项目字段）转换为固定赋值片段和参数，无数据库访问或异常。
+// 仅更新实际提供的列，避免无关资料变更重设账号绑定时间或清掉仍待登记的解绑记录。
+func projectMetaColumns(m ProjectMeta) ([]string, []any) {
 	sets := []string{}
 	args := []any{}
+	// add 只接受下方固定列名与参数值，无返回值。用户输入只作为绑定参数，禁止进入列名。
 	add := func(col string, v any) {
 		sets = append(sets, col+"=?")
 		args = append(args, v)
@@ -78,10 +57,10 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 		add("local_dir", strings.TrimSpace(*m.LocalDir))
 	}
 	if m.RepoRemote != nil {
-		add("repo_remote", strings.TrimSpace(*m.RepoRemote))
+		add("repo_remote", repository.PortableRemote(*m.RepoRemote))
 	}
 	if m.GithubRepo != nil {
-		add("github_repo", strings.Trim(strings.TrimSpace(*m.GithubRepo), "/"))
+		add("github_repo", repository.GitHubSlug(*m.GithubRepo))
 	}
 	if m.DefaultBranch != nil {
 		add("default_branch", strings.TrimSpace(*m.DefaultBranch))
@@ -90,15 +69,7 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 		add("git_account_id", strings.TrimSpace(*m.GitAccountID))
 	}
 	if m.Tags != nil {
-		tags := make([]string, 0, len(*m.Tags))
-		seen := map[string]bool{}
-		for _, t := range *m.Tags {
-			t = strings.TrimSpace(t)
-			if t != "" && !seen[t] {
-				seen[t] = true
-				tags = append(tags, t)
-			}
-		}
+		tags := profile.Tags(*m.Tags)
 		raw, _ := json.Marshal(tags)
 		add("tags_json", string(raw))
 	}
@@ -122,6 +93,21 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 	if m.Name != nil && strings.TrimSpace(*m.Name) != "" {
 		add("name", strings.TrimSpace(*m.Name))
 	}
+	return sets, args
+}
+
+// UpdateProjectMeta 按 id（string，项目标识）更新 m（ProjectMeta）中显式提供的字段。
+// 返回更新后的 *Project，记录缺失或数据库异常时返回 error。
+// 单次 UPDATE 仅改指定列，无需额外加锁。相同字段并发编辑沿用最后写入者生效的语义。
+func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
+	if err := s.beginProjectWrite(); err != nil {
+		return nil, err
+	}
+	defer s.endProjectWrite()
+	if _, err := s.GetProject(id); err != nil {
+		return nil, err
+	}
+	sets, args := projectMetaColumns(m)
 	if len(sets) == 0 {
 		return s.GetProject(id)
 	}
@@ -129,13 +115,22 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 		m.DefaultBranch != nil || m.GitAccountID != nil || m.Tags != nil ||
 		m.NoteID != nil || m.Archived != nil || m.Pinned != nil || m.Links != nil || m.Description != nil ||
 		(m.Name != nil && strings.TrimSpace(*m.Name) != "")
-	add("updated_at", time.Now().UTC())
-	args = append(args, id)
-	if _, err := s.db.Exec(`UPDATE projects_items SET `+strings.Join(sets, ", ")+` WHERE id=?`, args...); err != nil {
+	sets = append(sets, "updated_at=?")
+	args = append(args, time.Now().UTC(), id)
+	res, err := s.db.Exec(`UPDATE projects_items SET `+strings.Join(sets, ", ")+` WHERE id=? AND recycled_at IS NULL`, args...)
+	if err != nil {
 		return nil, err
 	}
+	if n, e := res.RowsAffected(); e != nil {
+		return nil, e
+	} else if n != 1 {
+		return nil, ErrNotFound
+	}
 	if syncFieldChanged {
-		s.RecordSyncChange(SyncModProjects, "project", id, false)
+		// 业务写入已提交。登记失败时明确告知本机已有内容，避免将其当成未保存而重复提交。
+		if err := s.RecordSyncChange(SyncModProjects, "project", id, false); err != nil {
+			return nil, errors.New("项目配置已在本机保存，但同步登记失败，请刷新核对")
+		}
 	}
 	return s.GetProject(id)
 }
@@ -154,9 +149,13 @@ func (s *Store) SetProjectGit(id string, g *GitSnapshot) error {
 	return err
 }
 
-// BindProjectLocal sets a project's local directory and optionally fills service_type/build_command
-// when the project does not have a custom deploy build command yet.
+// BindProjectLocal 接收 id、localDir、serviceType、buildCommand（均为 string），返回绑定后的项目或占用、查询及写入错误。
+// 本机路径不进入同步，但同一语句可能补齐便携的构建配置，因此必须参与恢复互斥。
 func (s *Store) BindProjectLocal(id, localDir, serviceType, buildCommand string) (*Project, error) {
+	if err := s.beginProjectWrite(); err != nil {
+		return nil, err
+	}
+	defer s.endProjectWrite()
 	cur, err := s.GetProject(id)
 	if err != nil {
 		return nil, err
@@ -171,13 +170,21 @@ func (s *Store) BindProjectLocal(id, localDir, serviceType, buildCommand string)
 			bc = buildCommand
 		}
 	}
-	_, err = s.db.Exec(`UPDATE projects_items SET local_dir=?, service_type=?, build_command=?, updated_at=? WHERE id=?`,
+	res, err := s.db.Exec(`UPDATE projects_items SET local_dir=?, service_type=?, build_command=?, updated_at=? WHERE id=? AND recycled_at IS NULL`,
 		strings.TrimSpace(localDir), st, bc, time.Now().UTC(), id)
 	if err != nil {
 		return nil, err
 	}
+	if n, e := res.RowsAffected(); e != nil {
+		return nil, e
+	} else if n != 1 {
+		return nil, ErrNotFound
+	}
 	if st != cur.ServiceType || bc != cur.BuildCommand {
-		s.RecordSyncChange(SyncModProjects, "project", id, false)
+		// 业务写入已提交。登记失败时明确告知本机已有内容，避免将其当成未保存而重复提交。
+		if err := s.RecordSyncChange(SyncModProjects, "project", id, false); err != nil {
+			return nil, errors.New("项目配置已在本机保存，但同步登记失败，请刷新核对")
+		}
 	}
 	return s.GetProject(id)
 }
@@ -197,13 +204,26 @@ func (s *Store) ListDeployProjects() ([]Project, error) {
 	return out, nil
 }
 
-// UniqueProjectSlug returns slug (normalized from name when empty), suffixed until it is unused.
+// projectSyncDB 限定单条同步和整批恢复共用的 SQLite 操作，恢复时所有查询必须经过同一事务。
+type projectSyncDB interface {
+	QueryRow(string, ...any) *sql.Row
+	Exec(string, ...any) (sql.Result, error)
+}
+
+// UniqueProjectSlug 用 slug、name（string，候选短名和项目名）查找可用短名。
+// 返回 string 和查询错误。独立读取不预留短名，写入时仍由唯一约束处理并发。
 func (s *Store) UniqueProjectSlug(slug, name string) (string, error) {
+	return uniqueProjectSlug(s.db, slug, name)
+}
+
+// uniqueProjectSlug 在 db（projectSyncDB，连接或恢复事务）内查找未使用的短名。
+// slug、name 均为 string，返回候选 string 或查询错误。事务内可看到同批已恢复的项目。
+func uniqueProjectSlug(db projectSyncDB, slug, name string) (string, error) {
 	base := normalizeSlug(slug, name)
 	cand := base
 	for i := 2; ; i++ {
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM projects_items WHERE slug=?`, cand).Scan(&n); err != nil {
+		if err := db.QueryRow(`SELECT COUNT(*) FROM projects_items WHERE slug=?`, cand).Scan(&n); err != nil {
 			return "", err
 		}
 		if n == 0 {
@@ -215,8 +235,10 @@ func (s *Store) UniqueProjectSlug(slug, name string) (string, error) {
 
 // ---------------------------------------------------------------- sync helpers (no outbox emission)
 
-// ProjectSyncRow holds all portable project configuration (excluding machine-local local_dir and git_cache_json).
+// ProjectSyncRow 保存便携项目配置及回收批次，不携带本机目录和版本库缓存。
 type ProjectSyncRow struct {
+	GroupID             string `json:"group_id,omitempty"`
+	recycle             *lifecycle.ProjectBatch
 	ID                  string            `json:"id"`
 	Name                string            `json:"name"`
 	Slug                string            `json:"slug"`
@@ -249,16 +271,19 @@ type ProjectSyncRow struct {
 const projectSyncCols = `id, name, slug, service_type, description, build_command,
 	artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
 	post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at,
-	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, scripts_json`
+	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, scripts_json,lifecycle_json,group_id`
 
+// scanProjectSyncRow 从 sc（scanner，单行或游标）读取可同步的 *ProjectSyncRow。
+// 读取旧库时先排除历史认证信息，无额外写入或加锁。记录缺失或扫描失败返回 error。
 func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	var r ProjectSyncRow
+	var batch string
 	var mappingsJSON, ignoresJSON, sharedPathsJSON, envJSON, dockerJSON, tagsJSON, linksJSON, scriptsJSON string
 	err := sc.Scan(
 		&r.ID, &r.Name, &r.Slug, &r.ServiceType, &r.Description, &r.BuildCommand,
 		&mappingsJSON, &ignoresJSON, &sharedPathsJSON, &r.DefaultRemoteDir, &r.DefaultExecStart,
 		&r.PostExtractCmd, &r.KeepReleases, &envJSON, &dockerJSON, &r.CreatedAt,
-		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &r.Pinned, &linksJSON, &scriptsJSON,
+		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &r.Pinned, &linksJSON, &scriptsJSON, &batch, &r.GroupID,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -266,14 +291,26 @@ func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 		}
 		return nil, err
 	}
+	if r.recycle, err = decodeProjectBatch(batch); err != nil {
+		return nil, err
+	}
+	r.RepoRemote = repository.PortableRemote(r.RepoRemote)
+	r.GithubRepo = repository.GitHubSlug(r.GithubRepo)
 	_ = json.Unmarshal([]byte(mappingsJSON), &r.ArtifactMappings)
 	_ = json.Unmarshal([]byte(ignoresJSON), &r.IgnorePatterns)
 	_ = json.Unmarshal([]byte(sharedPathsJSON), &r.SharedPaths)
-	s.unmarshalProtectedJSON(envJSON, &r.DefaultEnvVars)
-	_ = json.Unmarshal([]byte(dockerJSON), &r.DefaultDockerConfig)
+	// 读取失败时不能以零值覆盖本机环境变量和构建参数，也不能继续生成空的远端快照。
+	if err := s.unmarshalProtectedJSON(envJSON, &r.DefaultEnvVars); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(dockerJSON), &r.DefaultDockerConfig); err != nil {
+		return nil, err
+	}
 	_ = json.Unmarshal([]byte(tagsJSON), &r.Tags)
 	_ = json.Unmarshal([]byte(linksJSON), &r.Links)
-	s.unmarshalProtectedJSON(scriptsJSON, &r.Scripts)
+	if err := s.unmarshalProtectedJSON(scriptsJSON, &r.Scripts); err != nil {
+		return nil, err
+	}
 	if r.ArtifactMappings == nil {
 		r.ArtifactMappings = []ArtifactMapping{}
 	}
@@ -297,9 +334,19 @@ func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	return &r, nil
 }
 
-// ListProjectsForSync returns every project with portable fields including custom scripts (excluding local_dir/git_cache).
+// projectRows 仅用于批量只读查询。普通导出使用连接池，恢复时只能读当前写事务的快照。
+type projectRows interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+// ListProjectsForSync 无参数，返回含脚本与回收批次的便携行及查询错误。单次只读，不额外持有锁。
 func (s *Store) ListProjectsForSync() ([]ProjectSyncRow, error) {
-	rows, err := s.db.Query(`SELECT ` + projectSyncCols + ` FROM projects_items ORDER BY created_at ASC, id ASC`)
+	return s.projectRowsForSync(s.db)
+}
+
+// projectRowsForSync 接收 db（连接池或事务），返回全部项目的便携行或读取错误，不访问仓库及本机缓存。
+func (s *Store) projectRowsForSync(db projectRows) ([]ProjectSyncRow, error) {
+	rows, err := db.Query(`SELECT ` + projectSyncCols + ` FROM projects_items ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -320,25 +367,73 @@ func (s *Store) GetProjectForSync(id string) (*ProjectSyncRow, error) {
 	return s.scanProjectSyncRow(s.db.QueryRow(`SELECT `+projectSyncCols+` FROM projects_items WHERE id=?`, id))
 }
 
-// SyncUpsertProject inserts or updates a project from sync/restore without emitting to outbox.
-// - Machine-local `local_dir` and `git_cache_json` are NEVER overwritten (new synced projects start with local_dir="").
-// - Sensitive `default_env_vars` are only overwritten when includeSecrets is true; otherwise existing local env vars are preserved.
-// - If another project already occupies r.Slug, r.Slug is deterministically disambiguated and slugAdjusted=true is returned.
-func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAdjusted bool, err error) {
-	existing, _ := s.GetProjectForSync(r.ID)
-	slug := normalizeSlug(r.Slug, r.Name)
+// SyncUpsertProject 合入 r（ProjectSyncRow 项目配置），includeSecrets（bool）决定能否覆盖本机凭据。
+// 返回是否调整短名及 error。单条合入不登记出站，本机路径和缓存不参与更新，短名竞争由唯一索引兜底。
+func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (bool, error) {
+	if err := s.beginProjectWrite(); err != nil {
+		return false, err
+	}
+	defer s.endProjectWrite()
+	// 兼容的正文写入不能抹去回收版本。显式快照恢复在调用方事务中直接使用 upsertProject。
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	adjusted, err := s.writeProjectContent(tx, r, includeSecrets, false)
+	if err != nil {
+		return false, err
+	}
+	return adjusted, tx.Commit()
+}
 
-	var conflictID string
-	if err := s.db.QueryRow(`SELECT id FROM projects_items WHERE slug=? AND id<>?`, slug, r.ID).Scan(&conflictID); err == nil && conflictID != "" {
-		short := r.ID
-		if len(short) > 6 {
-			short = short[:6]
+// writeProjectContent 接收 tx（同一写事务）、r（便携项目）、includeSecrets（凭据权限）和 manual（是否人工决议）。
+// 返回短名调整标记或校验、存储错误。生命周期由当前项目保留。人工改组与普通分组操作要求一致，远端乱序允许先收项目。
+func (s *Store) writeProjectContent(tx *sql.Tx, r ProjectSyncRow, includeSecrets, manual bool) (bool, error) {
+	var raw, current string
+	err := tx.QueryRow("SELECT lifecycle_json,group_id FROM projects_items WHERE id=?", r.ID).Scan(&raw, &current)
+	if err == nil {
+		if r.recycle, err = decodeProjectBatch(raw); err != nil {
+			return false, err
 		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if manual {
+		if err = checkMembershipChange(tx, current, r.GroupID); err != nil {
+			return false, err
+		}
+	}
+	return s.upsertProject(tx, r, includeSecrets)
+}
+
+// upsertProject 通过 db（projectSyncDB，连接或调用方事务）写入 r（ProjectSyncRow）。
+// includeSecrets（bool）为假时保留已有凭据。返回短名调整标记和读取、加密或写入错误。
+// 读取失败不能当作项目不存在，否则会在恢复非敏感配置时意外清空凭据。
+func (s *Store) upsertProject(db projectSyncDB, r ProjectSyncRow, includeSecrets bool) (slugAdjusted bool, err error) {
+	existing, err := s.scanProjectSyncRow(db.QueryRow(`SELECT `+projectSyncCols+` FROM projects_items WHERE id=?`, r.ID))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	slug := normalizeSlug(r.Slug, r.Name)
+	var conflictID string
+	err = db.QueryRow(`SELECT id FROM projects_items WHERE slug=? AND id<>?`, slug, r.ID).Scan(&conflictID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if conflictID != "" {
+		// 先用稳定 ID 区分同名项目；前缀也相同时再按当前事务内可见的短名分配后缀。
+		short := r.ID[:min(6, len(r.ID))]
 		cand := slug + "-" + strings.ToLower(short)
 		var again string
-		if s.db.QueryRow(`SELECT id FROM projects_items WHERE slug=? AND id<>?`, cand, r.ID).Scan(&again) == nil && again != "" {
-			if uniq, uerr := s.UniqueProjectSlug(slug, r.Name); uerr == nil {
-				cand = uniq
+		err = db.QueryRow(`SELECT id FROM projects_items WHERE slug=? AND id<>?`, cand, r.ID).Scan(&again)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		if again != "" {
+			cand, err = uniqueProjectSlug(db, slug, r.Name)
+			if err != nil {
+				return false, err
 			}
 		}
 		slug = cand
@@ -371,25 +466,32 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 	normalizeDockerConfig(&r.DefaultDockerConfig)
 
 	envVars := r.DefaultEnvVars
+	// 校验带凭据和无凭据两种输入。写回时保留原有标识的有无，历史快照的公开摘要才能往返一致。
+	incoming, err := scriptProjection(r.ID, r.Scripts)
+	if err != nil {
+		return false, err
+	}
 	scripts := make([]ProjectScript, len(r.Scripts))
 	copy(scripts, r.Scripts)
 	if !includeSecrets {
+		envVars = []EnvVar{}
+		r.DefaultDockerConfig.BuildArgs = []EnvVar{}
+		localScriptEnv := map[string][]EnvVar{}
 		if existing != nil {
+			r.DefaultDockerConfig.BuildArgs = existing.DefaultDockerConfig.BuildArgs
 			envVars = existing.DefaultEnvVars
-			localScriptEnv := map[string][]EnvVar{}
-			for _, es := range existing.Scripts {
-				if len(es.Env) > 0 {
-					localScriptEnv[es.Name] = es.Env
-				}
+			// 旧记录只用于定位变量，正文不会拼进新命令。允许用已经移除明文的安全版本修复旧数据。
+			local := existing.Scripts
+			if err := identifyScripts(r.ID, local); err != nil {
+				return false, err
 			}
-			for i := range scripts {
-				scripts[i].Env = localScriptEnv[scripts[i].Name]
+			for _, item := range local {
+				localScriptEnv[item.ID] = item.Env
 			}
-		} else {
-			envVars = []EnvVar{}
-			for i := range scripts {
-				scripts[i].Env = nil
-			}
+		}
+		// 改名和排序不影响本机变量。删除后重建的同名项拥有新身份，不能继承旧变量或采用未授权载荷。
+		for i, item := range incoming {
+			scripts[i].Env = localScriptEnv[item.ID]
 		}
 	}
 	if envVars == nil {
@@ -416,14 +518,25 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 		r.CreatedAt = now
 	}
 
-	_, err = s.db.Exec(`
+	batch := ""
+	if r.recycle != nil {
+		if err = r.recycle.Validate(); err != nil {
+			return false, err
+		}
+		encoded, err := json.Marshal(r.recycle)
+		if err != nil {
+			return false, err
+		}
+		batch = string(encoded)
+	}
+	res, err := db.Exec(`
 		INSERT INTO projects_items (
 			id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json,
 			created_at, updated_at, kind, repo_remote, github_repo, default_branch,
-			git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json, scripts_json
-		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+			git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json, scripts_json,lifecycle_json,group_id
+		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, slug=excluded.slug, service_type=excluded.service_type,
 			description=excluded.description, build_command=excluded.build_command,
@@ -436,21 +549,26 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 			github_repo=excluded.github_repo, default_branch=excluded.default_branch,
 			git_account_id=excluded.git_account_id, tags_json=excluded.tags_json,
 			note_id=excluded.note_id, archived=excluded.archived, pinned=excluded.pinned,
-			links_json=excluded.links_json, scripts_json=excluded.scripts_json
+			links_json=excluded.links_json, scripts_json=excluded.scripts_json,lifecycle_json=excluded.lifecycle_json,group_id=excluded.group_id
+ WHERE projects_items.recycle_pending_at IS NULL
 	`, r.ID, strings.TrimSpace(r.Name), slug, r.ServiceType, r.Description, r.BuildCommand,
 		string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON), strings.TrimSpace(r.DefaultRemoteDir), r.DefaultExecStart,
 		r.PostExtractCmd, r.KeepReleases, envEnc, string(dockerJSON),
-		r.CreatedAt.UTC(), now, r.Kind, strings.TrimSpace(r.RepoRemote), strings.Trim(strings.TrimSpace(r.GithubRepo), "/"),
+		r.CreatedAt.UTC(), now, r.Kind, repository.PortableRemote(r.RepoRemote), repository.GitHubSlug(r.GithubRepo),
 		strings.TrimSpace(r.DefaultBranch), strings.TrimSpace(r.GitAccountID), string(tagsJSON), strings.TrimSpace(r.NoteID),
-		boolToInt(r.Archived), boolToInt(r.Pinned), string(linksJSON), scriptsEnc)
+		boolToInt(r.Archived), boolToInt(r.Pinned), string(linksJSON), scriptsEnc, batch, r.GroupID)
+	if err == nil {
+		if n, e := res.RowsAffected(); e != nil {
+			return false, e
+		} else if n != 1 {
+			return false, errRecyclePending
+		}
+	}
 	return slugAdjusted, err
 }
 
-// SyncDeleteProject removes a project from sync without emitting to outbox, preserving local services (unlinked).
+// SyncDeleteProject 接收 id（远端项目标识），返回关联校验与事务错误。
+// 与本机删除共用事务边界。重复投递不重复发布事件，也不写入本机待办或出站。
 func (s *Store) SyncDeleteProject(id string) error {
-	_, err := s.db.Exec(`DELETE FROM projects_items WHERE id=?`, id)
-	if err == nil {
-		s.notifyDeleted(id, true)
-	}
-	return err
+	return s.removeOwned("project", id, remoteRemoval)
 }

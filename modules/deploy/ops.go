@@ -355,7 +355,7 @@ func (s *Server) handleHostOpsSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
-	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host.Connection(), 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -410,7 +410,7 @@ func (s *Server) handleHostOpsService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
-	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host.Connection(), 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -484,7 +484,7 @@ func (s *Server) handleHostOpsLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
-	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host.Connection(), 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -561,7 +561,7 @@ func (s *Server) handleHostOpsAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
-	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 15*time.Second)
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host.Connection(), 15*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -722,7 +722,7 @@ func (s *Server) handleHostPushSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 每次操作独占会话通道，归还租约时保留其他请求共用的传输连接。
-	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host, 12*time.Second)
+	client, release, err := s.ensureSFTPPool().AcquireSSH(r.Context(), host.Connection(), 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

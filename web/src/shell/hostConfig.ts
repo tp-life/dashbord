@@ -1,16 +1,11 @@
 import { configureFeatures, configureHostUI, configureMedia, configureRouting, configureShellHost } from '@workbench/shell'
-import { api } from '../api'
+import { reviewedShellApi } from './restoreReview'
 import { BUILTIN_BY_ID } from './builtinModules'
 import { flagshipRouting } from './routing'
 import { isDesktop } from './desktop'
 
-/*
- * Configures the kernel shell services for the flagship (docs/plans/shell-convergence.md C3).
- * main.tsx imports this module first: ES modules evaluate in import order, so every later module
- * already sees the "dashbord" key prefix, the flagship API client and the routing aliases.
- */
-
-configureShellHost({ keyPrefix: 'dashbord', api, isDesktop })
+/** 在其他模块加载前装配旗舰服务。内核的恢复调用通过宿主协议复核，其他 API 使用原有实现。 */
+configureShellHost({ keyPrefix: 'dashbord', api: reviewedShellApi, isDesktop })
 configureRouting(flagshipRouting)
 configureFeatures({
   defaultEnabled: (id) => {

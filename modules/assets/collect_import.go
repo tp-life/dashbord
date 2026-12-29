@@ -1,3 +1,4 @@
+// 素材转存仅调用收藏所有者授权的公开能力。请求级文件定位信息不写入素材记录或备份。
 package assets
 
 import (
@@ -14,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,14 +23,15 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"github.com/go-chi/chi/v5"
-
-	collectcontract "dashbord/modules/collect/contract"
 )
 
 var errPrivateAssetURL = errors.New("目标地址指向内网地址，已拦截")
 
+// publicOnly 无参数，返回当前宿主是否要求仅访问公网，未配置时返回 false，无错误。
 func (m *Module) publicOnly() bool { return m.PublicOnly != nil && m.PublicOnly() }
 
+// remoteHTTPClient 无参数，返回转存专用 HTTP 客户端，无错误。
+// 单次连接最多等待十秒，整个下载限时四十五秒。公网模式禁用代理，避免代理绕过地址限制。
 func (m *Module) remoteHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if m.publicOnly() {
@@ -45,6 +46,31 @@ func (m *Module) remoteHTTPClient() *http.Client {
 	return &http.Client{Transport: tr, Timeout: 45 * time.Second}
 }
 
+// collectSource 是素材侧使用的收藏元数据子集，忽略正文和非必要字段。
+type collectSource struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Note        string `json:"note"`
+	URL         string `json:"url"`
+	SourceLabel string `json:"source_label"`
+	FileSHA256  string `json:"file_sha256"`
+	FileMIME    string `json:"file_mime"`
+	FileName    string `json:"file_name"`
+}
+
+// collectResult 对应 collect.get_item.v1 的响应。缺失或标识不匹配时不能继续导入。
+type collectResult struct {
+	Found bool           `json:"found"`
+	Item  *collectSource `json:"item"`
+}
+
+// collectFile 仅在本次转存期间使用提供者明确返回的本机文件路径。
+type collectFile struct {
+	Found bool   `json:"found"`
+	Path  string `json:"path"`
+}
+
+// importFromCollectReq 只允许指定素材侧目标与标签，文件来源由所有者决定。
 type importFromCollectReq struct {
 	SourceID     string   `json:"source_id"`
 	Prefix       string   `json:"prefix"`
@@ -53,6 +79,8 @@ type importFromCollectReq struct {
 	LicenseType  string   `json:"license_type"`
 }
 
+// handleImportFromCollect 接收 w（http.ResponseWriter）与 r（*http.Request），无返回值。
+// 导入授权的收藏文件并写回素材信息。来源不可用、目标只读、下载或存储失败时返回相应 HTTP 错误。
 func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request) {
 	collectID := strings.TrimSpace(chi.URLParam(r, "collectItemId"))
 	if collectID == "" {
@@ -81,12 +109,12 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	res, err := collectcontract.GetItemV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.GetItemReq{ID: collectID})
+	res, err := broker.Invoke[map[string]string, collectResult](r.Context(), m.Broker, m.ID(), "collect.get_item.v1", map[string]string{"id": collectID})
 	if broker.IsUnavailable(err) || errors.Is(err, module.ErrModuleDisabled) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("收藏模块未接入"))
 		return
 	}
-	if err != nil || !res.Found || res.Item == nil {
+	if err != nil || !res.Found || res.Item == nil || res.Item.ID != collectID {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("收藏条目不存在"))
 		return
 	}
@@ -118,18 +146,12 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 		fromLocal bool
 	)
 
-	// 1. Prefer local collect blob if present on disk (routed via CapabilityBroker `collect.local_file.v1`).
+	// 只使用所有者按文件摘要授权返回的位置。能力不可用时不推断私有目录，保留已有的公开网址导入路径。
 	if len(item.FileSHA256) == 64 {
-		var blobPath string
-		if m.Broker != nil {
-			lf, err := collectcontract.LocalFileV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.LocalFileReq{SHA: item.FileSHA256})
-			if err == nil && lf.Found {
-				blobPath = lf.Path
-			}
-		} else {
-			blobPath = filepath.Join(m.DataDir, "collect", "blobs", item.FileSHA256[:2], item.FileSHA256)
-		}
-		if blobPath != "" {
+		lf, err := broker.Invoke[map[string]string, collectFile](r.Context(), m.Broker, m.ID(), "collect.local_file.v1", map[string]string{"sha": item.FileSHA256})
+		if err == nil && lf.Found && lf.Path != "" {
+			blobPath := lf.Path
+
 			if f, oErr := os.Open(blobPath); oErr == nil {
 				h := sha256.New()
 				n, cErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(f, maxSingleUploadBytes+1))
@@ -146,6 +168,12 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 				}
 				sizeBytes = n
 				shaHex = hex.EncodeToString(h.Sum(nil))
+				// 能力响应和打开文件之间存在替换窗口。摘要不匹配时禁止将另一份内容写入目标存储。
+				if !strings.EqualFold(shaHex, item.FileSHA256) {
+					_ = tmp.Close()
+					httpx.WriteErr(w, http.StatusConflict, errors.New("收藏文件已变化，请重新选择"))
+					return
+				}
 				fromLocal = true
 				if item.FileName != "" || item.FileMIME != "" {
 					filename = item.FileName

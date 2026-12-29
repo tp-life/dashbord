@@ -9,6 +9,7 @@ import { REASON_LABEL, DIFF_META, GRADE_LABEL, errText, parseSlugs } from './sha
 import { type Tab } from './PracticeModule'
 import { ContinueReading } from './ContinueReading'
 
+/** TodayView 接收刷新序号和题目、仓库、页签导航回调，返回今日面板。加载失败时仍保留目标和复习入口。 */
 export function TodayView({
   rev,
   onOpen,
@@ -32,9 +33,12 @@ export function TodayView({
         title="今日学习"
         description="今天的算法题、到期复习和正在读的源码，各设备看到的推荐一致。"
         actions={
-          <button type="button" onClick={() => onGoTab('review')} className="ui-btn ui-btn-primary">
-            <RotateCcw className="h-3.5 w-3.5" /> 进入复习队列
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => onGoTab('goals')} className="ui-btn">学习目标</button>
+            <button type="button" onClick={() => onGoTab('review')} className="ui-btn ui-btn-primary">
+              <RotateCcw className="h-3.5 w-3.5" /> 进入复习队列
+            </button>
+          </div>
         }
       />
 

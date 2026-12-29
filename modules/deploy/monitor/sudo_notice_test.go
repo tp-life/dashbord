@@ -5,20 +5,21 @@ import (
 	"strings"
 	"testing"
 
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/hostkit/model"
 )
 
 func TestSudoFailureNotice(t *testing.T) {
-	mac := &model.Host{Username: "tp", OSFamily: model.OSDarwin, AuthType: "key"}
+	mac := &deploymodel.Host{Username: "tp", OSFamily: model.OSDarwin, AuthType: "key"}
 	cases := []struct {
-		host *model.Host
+		host *deploymodel.Host
 		out  string
 		want string
 	}{
 		{mac, "sudo: a password is required\n", "macOS 的 sudo 默认需要密码"},
-		{&model.Host{Username: "tp", OSFamily: model.OSDarwin, SudoPassword: "x"}, "Sorry, try again.\nsudo: 1 incorrect password attempt\n", "sudo 密码不正确"},
-		{&model.Host{Username: "tp", OSFamily: model.OSDarwin, SudoPassword: "x"}, "tp is not in the sudoers file.\n", "管理员"},
-		{&model.Host{Username: "tp", OSFamily: "debian", SudoPassword: "x"}, "something odd", "something odd"},
+		{&deploymodel.Host{Username: "tp", OSFamily: model.OSDarwin, SudoPassword: "x"}, "Sorry, try again.\nsudo: 1 incorrect password attempt\n", "sudo 密码不正确"},
+		{&deploymodel.Host{Username: "tp", OSFamily: model.OSDarwin, SudoPassword: "x"}, "tp is not in the sudoers file.\n", "管理员"},
+		{&deploymodel.Host{Username: "tp", OSFamily: "debian", SudoPassword: "x"}, "something odd", "something odd"},
 	}
 	for _, c := range cases {
 		if got := sudoFailureNotice(c.host, "", c.out, errors.New("exit status 1")); !strings.Contains(got, c.want) {

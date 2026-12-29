@@ -2,7 +2,8 @@ import { Node, type Editor } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import type { BlockSlotContribution } from '@workbench/sdk'
 import { blockNodeName, isBuiltinBlock, matchBlockLine, ownerOf, rawFromAttrs, rawObject, serializeBlock, type RawAttrs } from './blockHtml'
-import { BlockPlaceholder, ContributedBlock, placeholderText } from './blockView'
+import { ContributedBlock } from './blockView'
+import { PreservedReference } from './PreservedReference'
 
 /*
  * The generic TipTap side of notes.content.block (Phase 3B): one atom node per contributed block type
@@ -41,10 +42,11 @@ function contributedView(c: BlockSlotContribution, getMeta: () => Record<string,
   }
 }
 
+/** 输入节点属性 node，返回保留原文的只读区块。外部引用不可用时显示占位，无持久化副作用。 */
 function PreservedNodeView({ node }: NodeViewProps) {
   return (
     <NodeViewWrapper contentEditable={false} className="note-slot-block" data-drag-handle="">
-      <BlockPlaceholder text={placeholderText(node.attrs.raw as RawAttrs)} />
+      <PreservedReference raw={node.attrs.raw as RawAttrs} />
     </NodeViewWrapper>
   )
 }

@@ -12,9 +12,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/httpx"
 
-	frpkit "dashbord/modules/hostkit/frp"
+	frpkit "dashbord/modules/frp/kit"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -123,9 +124,9 @@ func (m *Module) handleAdopt(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	host, err := m.hosts.GetHost(body.HostID)
+	host, err := m.hostTarget(r.Context(), body.HostID, false)
 	if err != nil {
-		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
+		writeTargetError(w, err)
 		return
 	}
 	old, _ := m.st.GetFrpServerByHost(host.ID)
@@ -350,7 +351,7 @@ func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"options": savedOptions(srv), "managed": srv.Managed, "has_token": srv.Token != "",
-		"caddy_available": m.EnsureCaddy != nil, "dns_available": m.UpsertWildcardDNS != nil,
+		"caddy_available": broker.Available(m.bus, ensureCaddyV1), "dns_available": broker.Available(m.bus, upsertWildcardDNSV1),
 	})
 }
 
@@ -440,11 +441,6 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	host, err := m.hosts.GetHost(srv.HostID)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, errors.New("找不到服务端所在机器"))
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Minute)
 	defer cancel()
 	logs := &logSink{}
@@ -471,7 +467,7 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 				fail(errors.New("Cloudflare 自动解析不可用"))
 				return
 			}
-			if err := m.UpsertWildcardDNS(ctx, host, client, "*."+o.SubdomainHost, strings.TrimSpace(body.DNSTarget), logs.emit); err != nil {
+			if err := m.UpsertWildcardDNS(ctx, client, "*."+o.SubdomainHost, strings.TrimSpace(body.DNSTarget), logs.emit); err != nil {
 				fail(err)
 				return
 			}

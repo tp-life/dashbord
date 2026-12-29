@@ -327,13 +327,30 @@ pub fn desktop_read_drop(
 
 /// The page's DesktopBridge mounted: run a route queued while the panel was loading (a deep link
 /// or notification that started the app).
+/// 主面板传入应用 app、调用窗口 webview、共享状态 shared 和可选的外部页面就绪标志 market_ready。
+/// 返回成功或来源校验错误。该标志只影响托盘与快捷键，数据访问仍由宿主代理授权。
 #[tauri::command]
 pub fn desktop_bridge_ready(
     app: AppHandle,
     webview: Webview,
     shared: State<'_, Arc<Shared>>,
+    market_ready: Option<bool>,
 ) -> Result<(), String> {
     panel_guard(&webview, &shared)?;
+    let ready = market_ready.unwrap_or(false);
+    if shared.market_ready.swap(ready, Ordering::SeqCst) != ready {
+        crate::refresh_tray(&app);
+        shortcut::apply(&app);
+        // 穿透中的窗口失去托盘恢复入口前必须退出，否则停用后会留下无法操作的悬浮窗。
+        if !ready {
+            for label in ["market-float", "market"] {
+                if let Some(w) = app.get_webview_window(label) {
+                    let _ = w.set_ignore_cursor_events(false);
+                    let _ = w.close();
+                }
+            }
+        }
+    }
     shared
         .bridge_ready
         .store(true, std::sync::atomic::Ordering::SeqCst);

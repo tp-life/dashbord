@@ -1,15 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AIReviewButton, type AIApproval } from './AIReview'
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, Circle, Flag, FolderUp, GitCommitHorizontal, Loader2, Plus, Sparkles } from 'lucide-react'
 import { useShell } from './runtime'
 import { openLink, useLiveEvent } from './runtime'
 import { Dialog } from './runtime'
 import { Notice, SearchField } from './runtime'
-import { fmtTime, parseQuick } from '@workbench/ui/datetime'
+import { fmtTime } from '@workbench/ui/datetime'
 import { SlotPanels } from '@workbench/shell'
 import type { ProjectPanelPayload } from './contract'
-import { isOverdue, NO_REMINDER, planApi, PRIORITY_LABEL, projectAiApi, STATUS_LABEL, taskInput, type DecomposedTask, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
+import { isOverdue, NO_REMINDER, planApi, PRIORITY_LABEL, projectAiApi, STATUS_LABEL, taskInput, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
 import { useAIReady } from './AIDiagnoseBox'
 import { MilestoneDialog, TaskDialog } from './PlanDialogs'
+import { PlanSubmission } from './TaskDrafts'
+import { positionForDrop } from './taskPosition'
+import { PlanRecycle } from './PlanRecycle'
+import { useQuickTask } from './useQuickTask'
+import { acceptCandidates, candidate, type Candidate } from './taskRequests'
+import { changeSession } from './taskSessions'
 import { projectColor } from './visual'
 
 /** Board column colours: 待办 blue, 进行中 amber, 完成 green. */
@@ -29,6 +36,10 @@ export interface PlanFocus {
   seq: number
 }
 
+/**
+ * 按 projectId（string）、可选面板和提醒定位参数展示看板，返回 React 元素。
+ * 项目变化时重建加载和编辑状态，加载失败保留上次成功结果供用户重试。
+ */
 export function PlanTab({
   projectId,
   panel,
@@ -45,26 +56,36 @@ export function PlanTab({
   const [plan, setPlan] = useState<{ milestones: Milestone[]; tasks: Task[] } | null>(null)
   const [error, setError] = useState('')
   const [msFilter, setMsFilter] = useState<string>(ALL)
-  const [taskDlg, setTaskDlg] = useState<{ task?: Task; initial?: Partial<TaskInput> } | null>(null)
+  const [editors, dispatch] = useReducer(changeSession, { kept: [] })
+  const latestLoad = useRef(0)
   const [msDlg, setMsDlg] = useState<{ milestone?: Milestone } | null>(null)
   const [searchQ, setSearchQ] = useState('')
   const [prioFilter, setPrioFilter] = useState(-1)
   const [decomposeOpen, setDecomposeOpen] = useState(false)
   const aiReady = useAIReady()
 
+  /** 无参数。返回 Promise<void>。只接受最新请求，过期响应不能覆盖新看板或卸载输入框。 */
   const load = useCallback(async () => {
+    const seq = ++latestLoad.current
     try {
-      setPlan(await planApi.get(projectId))
+      const next = await planApi.get(projectId)
+      if (seq !== latestLoad.current) return
+      setPlan(next)
+      // 已删除的里程碑不再有筛选入口。保留仍有效的当前选择，其余回到全部，让刚解绑的任务可见。
+      setMsFilter(current => current === ALL || current === NONE || next.milestones.some(m => m.id === current) ? current : ALL)
       setError('')
     } catch (e: any) {
-      setError(e.message)
+      if (seq === latestLoad.current) setError(e instanceof TypeError || e?.timeout ? '暂时无法连接工作台宿主，看板未更新。' : e?.message || '加载失败')
     }
   }, [projectId])
-  useEffect(() => {
-    load()
-  }, [load])
-
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    void load()
+    return () => {
+      latestLoad.current++
+      if (reloadTimer.current) clearTimeout(reloadTimer.current)
+    }
+  }, [load])
   useLiveEvent((m) => {
     if (m.type !== 'projects.changed' && m.type !== 'schedule.changed' && m.type !== 'reset') return
     if (reloadTimer.current) clearTimeout(reloadTimer.current)
@@ -80,7 +101,7 @@ export function PlanTab({
     const [kind, id] = focus.ref.split(':')
     if (kind === 'task') {
       const t = plan.tasks.find((x) => x.id === id)
-      if (t) setTaskDlg({ task: t })
+      if (t) dispatch({ type: 'open', target: { task: t } })
       else notify('任务不存在或已删除', true)
     } else if (kind === 'milestone') {
       const m = plan.milestones.find((x) => x.id === id)
@@ -100,7 +121,8 @@ export function PlanTab({
     })
   }, [plan, msFilter, prioFilter, searchQ])
 
-  if (error) return <Notice tone="error">{error}</Notice>
+  const failure = error && <Notice tone="error">{error} <button type="button" className="ui-btn" onClick={load}>重试</button></Notice>
+  if (error && !plan) return failure
   if (!plan) return <div className="text-[13px] text-muted">加载中…</div>
 
   const milestones = plan.milestones
@@ -108,21 +130,27 @@ export function PlanTab({
 
   return (
     <div className="space-y-5">
+      {failure}
+      {editors.kept.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted">
+          当前看板草稿，离开后丢失
+          {editors.kept.map((target) => (
+            <button key={target.task?.id ?? 'new'} type="button" className="ui-btn" onClick={() => dispatch({ type: 'open', target })}>
+              {target.task ? '继续编辑 #' + target.task.number : '继续新建任务'}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-[240px] flex-1">
           <QuickTask
-            onCreate={async (input) => {
-              try {
-                const t = await planApi.createTask(projectId, { ...input, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' })
-                notify(`已添加任务 #${t.number}`)
-                load()
-              } catch (e: any) {
-                notify(e.message, true)
-              }
-            }}
-            onDetail={(initial) => setTaskDlg({ initial: { ...initial, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' } })}
+            projectId={projectId}
+            milestoneId={msFilter !== ALL && msFilter !== NONE ? msFilter : ''}
+            onCreated={load}
+            onDetail={(initial) => dispatch({ type: 'open', target: { initial: { ...initial, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' } } })}
           />
         </div>
+        <PlanRecycle key={projectId} projectId={projectId} onChanged={load} />
         {aiReady && (
           <button type="button" className="ui-btn h-9 shrink-0" onClick={() => setDecomposeOpen(true)} title="输入需求描述，用 AI 自动拆解为多个任务卡片">
             <Sparkles className="h-3.5 w-3.5 text-primary" /> AI 拆解需求
@@ -149,10 +177,10 @@ export function PlanTab({
         projectId={projectId}
         tasks={tasks}
         msName={msName}
-        onOpen={(t) => setTaskDlg({ task: t })}
+        onOpen={(t) => dispatch({ type: 'open', target: { task: t } })}
         onQuickStatus={async (t, next) => {
           try {
-            await planApi.updateTask(t.id, { ...taskInput(t), status: next })
+            await planApi.updateTask(t.id, { ...taskInput(t), status: next }, t)
             load()
           } catch (e: any) {
             notify(e.message, true)
@@ -164,10 +192,24 @@ export function PlanTab({
       {/* Sections other modules add under the board (projects.plan.sections, e.g. 日程's linked personal todos). */}
       {panel && <SlotPanels slot="projects.plan.sections" payload={panel} />}
 
-      {taskDlg && (
-        <TaskDialog projectId={projectId} task={taskDlg.task} initial={taskDlg.initial} milestones={milestones} onClose={() => setTaskDlg(null)} onSaved={load} />
-      )}
-      {msDlg && <MilestoneDialog projectId={projectId} milestone={msDlg.milestone} onClose={() => setMsDlg(null)} onSaved={load} />}
+      {[...editors.kept, editors.current].map((source) => source && (
+        <TaskDialog
+          key={source.task?.id ?? 'new'}
+          projectId={projectId}
+          task={source.task}
+          initial={source.initial}
+          milestones={milestones}
+          hidden={source !== editors.current}
+          switching={editors.pending && source === editors.current ? {
+            label: editors.pending.task ? '任务 #' + editors.pending.task.number : '新任务',
+            cancel: () => dispatch({ type: 'cancel' }),
+            keep: () => dispatch({ type: 'keep', source }),
+          } : undefined}
+          onClose={() => dispatch({ type: 'close', source })}
+          onSaved={load}
+        />
+      ))}
+      {msDlg && <MilestoneDialog key={JSON.stringify([projectId, msDlg.milestone?.id])} projectId={projectId} milestone={msDlg.milestone} onClose={() => setMsDlg(null)} onSaved={load} />}
       {decomposeOpen && (
         <AIDecomposeDialog
           projectId={projectId}
@@ -186,26 +228,28 @@ export function PlanTab({
 
 // ---------------------------------------------------------------- quick add
 
-/** One-line task entry; date phrases ("周五", "明天 15:00") become the due date. */
-function QuickTask({ onCreate, onDetail }: { onCreate: (t: TaskInput) => Promise<void>; onDetail: (t: Partial<TaskInput>) => void }) {
-  const [text, setText] = useState('')
-  const parsed = useMemo(() => toTask(text), [text])
-  const submit = async () => {
-    if (!parsed) return
-    await onCreate(parsed)
-    setText('')
-  }
+/**
+ * 展示单行快速输入。参数为项目与里程碑 ID（string）、刷新和详细编辑回调。
+ * 返回 React 元素，创建失败时保留输入并由宿主提示。
+ */
+function QuickTask({ projectId, milestoneId, onCreated, onDetail }: {
+  projectId: string
+  milestoneId: string
+  onCreated: () => void
+  onDetail: (t: Partial<TaskInput>) => void
+}) {
+  const { text, edit, parsed, creating, submit } = useQuickTask(projectId, milestoneId, onCreated)
   return (
     <div>
       <div className="flex gap-2">
         <input
           className="ui-input"
           value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && submit()}
+          onChange={(e) => edit(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat && submit()}
           placeholder="添加任务，例如：周五 完成登录页 / 明天 15:00 联调接口 提前30分钟"
         />
-        <button type="button" className="ui-btn shrink-0" onClick={() => onDetail(parsed || { title: text })}>
+        <button type="button" className="ui-btn shrink-0" disabled={creating} onClick={() => onDetail(parsed || { title: text })}>
           <Plus className="h-3.5 w-3.5" /> 详细
         </button>
       </div>
@@ -219,27 +263,11 @@ function QuickTask({ onCreate, onDetail }: { onCreate: (t: TaskInput) => Promise
               {parsed.remind_minutes >= 0 && ` · 提醒`}
             </span>
           )}
-          <span className="ml-auto text-muted-soft">回车添加</span>
+          <span className="ml-auto text-muted-soft">{creating ? '提交中…' : '回车添加'}</span>
         </div>
       )}
     </div>
   )
-}
-
-function toTask(text: string): TaskInput | null {
-  const raw = text.trim()
-  if (!raw) return null
-  const base: TaskInput = { title: raw, description: '', status: 'todo', priority: 0, milestone_id: '', due_at: null, all_day: true, remind_minutes: NO_REMINDER }
-  const q = parseQuick(raw)
-  if (!q || q.matched.length === 0 || !q.title.trim()) return base
-  const explicitRemind = q.matched.some((m) => /提前|提醒/.test(m))
-  return {
-    ...base,
-    title: q.title.trim(),
-    due_at: q.start.toISOString(),
-    all_day: q.allDay,
-    remind_minutes: explicitRemind ? q.remind : NO_REMINDER,
-  }
 }
 
 export function dueLabel(iso: string, allDay: boolean): string {
@@ -338,6 +366,10 @@ function MilestoneStrip({
 
 // ---------------------------------------------------------------- board
 
+/**
+ * 根据项目 ID、可见任务、里程碑名称和编辑、刷新回调渲染看板，返回 React 元素。
+ * 拖动失败时保留目标提示并刷新最新快照，避免用本地推算的次序覆盖隐藏项。
+ */
 function Board({
   projectId,
   tasks,
@@ -351,52 +383,50 @@ function Board({
   msName: (id: string) => string | undefined
   onOpen: (t: Task) => void
   onQuickStatus: (t: Task, next: TaskStatus) => void
-  onMoved: () => void
+  onMoved: () => Promise<void>
 }) {
   const { notify } = useShell()
-  const [dragId, setDragId] = useState<string | null>(null)
+  const { move } = useContext(PlanSubmission)
+  const [drag, setDrag] = useState<Task | null>(null)
+  const dragId = drag?.id
   const [over, setOver] = useState<{ col: TaskStatus; index: number } | null>(null)
-  const [optimistic, setOptimistic] = useState<Task[] | null>(null)
-  const list = optimistic || tasks
-  useEffect(() => setOptimistic(null), [tasks])
+  const [saving, setSaving] = useState(false)
+  const [intent, setIntent] = useState('')
 
   const columns = useMemo(() => {
     const by: Record<TaskStatus, Task[]> = { todo: [], doing: [], done: [] }
-    for (const t of list) by[t.status].push(t)
+    for (const t of tasks) by[t.status].push(t)
+    // 三列统一按持久位置与编号展示。完成时间另作历史保留，不能在刷新时推翻手工排序。
     for (const c of COLUMNS) by[c].sort((a, b) => a.sort_order - b.sort_order || a.number - b.number)
-    // Done: most recently finished first is more useful than manual order.
-    by.done.sort((a, b) => (b.done_at || '').localeCompare(a.done_at || '') || a.sort_order - b.sort_order)
     return by
-  }, [list])
+  }, [tasks])
 
+  /** col（TaskStatus）与 index（number）为放下时的列和可见间隙。返回 Promise<void>，冲突不自动重试。 */
   const drop = async (col: TaskStatus, index: number) => {
-    const id = dragId
-    setDragId(null)
+    setDrag(null)
     setOver(null)
-    if (!id) return
-    const moving = list.find((t) => t.id === id)
-    if (!moving) return
-    const target = columns[col].filter((t) => t.id !== id)
-    target.splice(Math.min(index, target.length), 0, { ...moving, status: col })
-    const ids = target.map((t) => t.id)
-    // Apply locally first so the card does not jump back while the request runs.
-    setOptimistic(
-      list.map((t) => {
-        const i = ids.indexOf(t.id)
-        return i >= 0 ? { ...t, status: col, sort_order: i + 1, done_at: col === 'done' ? t.done_at || new Date().toISOString() : null } : t
-      }),
-    )
+    if (!drag || saving || !tasks.some((t) => t.id === drag.id)) return
+    const position = positionForDrop(drag, col, columns[col], index)
+    if (!position) return
+    setSaving(true)
+    setIntent('')
+    // 固定拖动时的可见锚点与原版本。重连后若列已变化，只允许用户核对原请求，不按新列表猜测位置。
+    const anchor = columns[col].find((t) => t.id === position.anchor_id)
     try {
-      await planApi.moveTasks(projectId, col, ids)
-    } catch (e: any) {
-      notify(e.message, true)
-      setOptimistic(null)
+      await move(projectId, position, drag, anchor)
+    } catch (error) {
+      const place = anchor ? ' #' + anchor.number + (position.after ? ' 之后' : ' 之前') : '列尾'
+      setIntent('请核对任务 #' + drag.number + ' 的目标位置（' + STATUS_LABEL[col] + place + '），确认最新顺序后再操作。')
+      notify(error instanceof Error ? error.message : '任务位置未确认', true)
+    } finally {
+      await onMoved()
+      setSaving(false)
     }
-    onMoved()
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
+    <div className="grid gap-4 lg:grid-cols-3" aria-busy={saving}>
+      {intent && <p role="status" className="text-[13px] text-muted lg:col-span-3">{intent}</p>}
       {COLUMNS.map((col) => (
         <div
           key={col}
@@ -435,7 +465,7 @@ function Board({
                 }}
               >
                 {over?.col === col && over.index === i && dragId !== t.id && <DropLine />}
-                <TaskCard t={t} msName={msName} done={col === 'done'} dragging={dragId === t.id} onOpen={() => onOpen(t)} onQuickStatus={(next) => onQuickStatus(t, next)} onDragStart={() => setDragId(t.id)} onDragEnd={() => (setDragId(null), setOver(null))} />
+                <TaskCard t={t} msName={msName} done={col === 'done'} dragging={dragId === t.id} onOpen={() => onOpen(t)} onQuickStatus={(next) => onQuickStatus(t, next)} onDragStart={() => { if (!saving) setDrag(t) }} onDragEnd={() => (setDrag(null), setOver(null))} />
               </div>
             ))}
             {over?.col === col && over.index >= columns[col].length && <DropLine />}
@@ -541,6 +571,10 @@ function TaskCard({
   )
 }
 
+/**
+ * 根据项目、里程碑和关闭、刷新回调展示 AI 候选编辑器，返回 React 元素。
+ * 首次失败后保留剩余候选，写入期间禁止修改本次确认范围或关闭窗口。
+ */
 function AIDecomposeDialog({
   projectId,
   milestones,
@@ -557,18 +591,23 @@ function AIDecomposeDialog({
   const { notify } = useShell()
   const [prompt, setPrompt] = useState('')
   const [milestoneId, setMilestoneId] = useState(defaultMilestoneId)
-  const [items, setItems] = useState<(DecomposedTask & { checked: boolean })[]>([])
+  const [items, setItems] = useState<Candidate[]>([])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
 
-  const generate = async () => {
-    if (!prompt.trim()) return
+  const writing = useRef(false)
+  const [accepted, setAccepted] = useState(0)
+  const selected = items.filter((item) => item.checked && item.title.trim())
+
+  /** 接收外发授权（AIApproval），返回 Promise<void>。生成失败保留现有候选，避免覆盖已经部分提交的批次。 */
+  const generate = async (approval: AIApproval) => {
+    if (!prompt.trim() || loading || writing.current || accepted) return
     setLoading(true)
     setErr('')
     try {
-      const r = await projectAiApi.decomposePlan(projectId, prompt.trim(), milestoneId)
-      setItems((r.tasks || []).map((t) => ({ ...t, checked: true })))
+      const r = await projectAiApi.decomposePlan(projectId, prompt.trim(), milestoneId, approval.confirmation)
+      setItems((r.tasks || []).map(candidate))
     } catch (e: any) {
       setErr(e.message || '拆解失败')
     } finally {
@@ -576,35 +615,26 @@ function AIDecomposeDialog({
     }
   }
 
+  /** 无参数。返回 Promise<void>，每项确认后立即移除，失败不自动重放请求。 */
   const commit = async () => {
-    const selected = items.filter((x) => x.checked && x.title.trim())
-    if (selected.length === 0) return
+    if (!selected.length || loading || writing.current) return
+    writing.current = true
     setSaving(true)
+    setErr('')
     try {
-      for (const t of selected) {
-        let dueAt: string | null = null
-        if (t.suggested_due_days && t.suggested_due_days > 0) {
-          const d = new Date()
-          d.setHours(0, 0, 0, 0)
-          d.setDate(d.getDate() + t.suggested_due_days)
-          dueAt = d.toISOString()
-        }
-        await planApi.createTask(projectId, {
-          title: t.title.trim(),
-          description: t.description.trim(),
-          status: 'todo',
-          priority: t.priority,
-          milestone_id: milestoneId,
-          due_at: dueAt,
-          all_day: true,
-          remind_minutes: NO_REMINDER,
-        })
-      }
-      notify(`已批量创建 ${selected.length} 个任务`)
+      await acceptCandidates(selected, (t) => planApi.createTask(projectId, {
+        title: t.title.trim(), description: t.description.trim(), status: 'todo', priority: t.priority,
+        milestone_id: milestoneId, due_at: t.due, all_day: true, remind_minutes: NO_REMINDER,
+      }, t.operation), (operation) => {
+        setItems((prev) => prev.filter((t) => t.operation !== operation))
+        setAccepted((count) => count + 1)
+      })
+      notify('已创建 ' + (accepted + selected.length) + ' 个任务')
       onCreated()
-    } catch (e: any) {
-      setErr(e.message || '创建失败')
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : '创建失败，请核对后继续')
     } finally {
+      writing.current = false
       setSaving(false)
     }
   }
@@ -613,28 +643,28 @@ function AIDecomposeDialog({
     <Dialog
       title="AI 拆解需求为看板任务"
       description="输入一段需求、Feature 或重构目标，AI 将拆解为可执行任务列表供确认后批量创建。"
-      onClose={onClose}
+      onClose={() => { if (!writing.current) onClose() }}
       wide="xl"
       footer={
         <>
-          <button type="button" className="ui-btn" onClick={onClose}>
+          <button type="button" className="ui-btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           {items.length > 0 && (
             <button
               type="button"
               className="ui-btn ui-btn-primary"
-              disabled={saving || items.filter((x) => x.checked).length === 0}
+              disabled={saving || loading || selected.length === 0}
               onClick={() => void commit()}
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              批量创建 ({items.filter((x) => x.checked).length})
+              {accepted ? '继续创建' : '批量创建'} ({selected.length})
             </button>
           )}
         </>
       }
     >
-      <div className="space-y-4">
+      <fieldset disabled={saving || loading} className="min-w-0 space-y-4">
         <div className="space-y-2">
           <textarea
             className="ui-textarea min-h-[96px]"
@@ -651,13 +681,15 @@ function AIDecomposeDialog({
                 </option>
               ))}
             </select>
-            <button type="button" className="ui-btn ui-btn-primary h-8" disabled={loading || !prompt.trim()} onClick={() => void generate()}>
+            <AIReviewButton type="button" className="ui-btn ui-btn-primary h-8" disabled={loading || !!accepted || !prompt.trim()} url={projectAiApi.decomposeUrl(projectId)}
+              input={{ prompt: prompt.trim(), milestone_id: milestoneId }} onSend={generate}>
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
               {items.length > 0 ? '重新拆解' : '开始拆解'}
-            </button>
+            </AIReviewButton>
           </div>
         </div>
 
+        {accepted > 0 && <p role="status" className="text-[13px] text-muted">已创建 {accepted} 项，已从列表移除。剩余候选仅保留在当前窗口。</p>}
         {err && <Notice tone="error">{err}</Notice>}
 
         {items.length > 0 && (
@@ -665,7 +697,7 @@ function AIDecomposeDialog({
             <div className="text-[12px] font-medium text-muted">预览任务（可勾选与微调标题/说明）</div>
             <div className="max-h-[42vh] space-y-2 overflow-y-auto pr-1">
               {items.map((it, idx) => (
-                <div key={idx} className="flex items-start gap-2.5 rounded-lg border border-hairline-soft bg-surface/60 p-2.5">
+                <div key={it.operation} className="flex items-start gap-2.5 rounded-lg border border-hairline-soft bg-surface/60 p-2.5">
                   <input
                     type="checkbox"
                     className="mt-2"
@@ -703,7 +735,7 @@ function AIDecomposeDialog({
             </div>
           </div>
         )}
-      </div>
+      </fieldset>
     </Dialog>
   )
 }

@@ -178,8 +178,13 @@ func (m *Manager) Status(id string) Status {
 
 func (m *Manager) ID() string { return "connectors" }
 
+// Manifest 无参数，返回连接器管理器的运行声明。远程目标缺席时保留本机执行和连接器设置，无错误。
 func (m *Manager) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "外部工具", Kind: module.KindSystem, Enabled: true, State: StateOK}
+	return module.Manifest{ID: m.ID(), Title: "外部工具", Kind: module.KindSystem, Enabled: true, State: StateOK, Consumes: []module.ConsumedCapability{
+		{ID: connectorTargetV1, Optional: true, Degradation: "无法读取远端命令目标"},
+		{ID: hostDialV1, Optional: true, Degradation: "只能在本机运行连接器命令"},
+		{ID: "deploy.host_links.v1", Optional: true, Degradation: "组网节点不显示关联主机"},
+	}}
 }
 
 // Manifests reports one entry per integration (see module.ManifestProvider).

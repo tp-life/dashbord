@@ -16,7 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	frpkit "dashbord/modules/hostkit/frp"
+	frpkit "dashbord/modules/frp/kit"
 )
 
 func portOf(l net.Listener) int { return l.Addr().(*net.TCPAddr).Port }

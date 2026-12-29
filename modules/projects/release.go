@@ -1,3 +1,4 @@
+// 项目发布预览负责生成版本建议与变更说明。写入只接受指定提交及目标的新协议。
 package projects
 
 import (
@@ -10,14 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tp-life/workbench/events"
+	"dashbord/modules/projects/domain/release"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 )
-
-// A release here is: an annotated tag on HEAD with a generated changelog, pushed to the remote;
-// optionally a GitHub Release. Building and uploading binaries is left to a tag-triggered workflow.
 
 var semverRe = regexp.MustCompile(`^(v?)(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
@@ -27,6 +24,7 @@ type semver struct {
 	pre                 string
 }
 
+// parseSemver 解析 s（string）用于版本建议，返回 semver 和是否识别。未识别时不抛错，实际发布另行严格校验。
 func parseSemver(s string) (semver, bool) {
 	m := semverRe.FindStringSubmatch(s)
 	if m == nil {
@@ -38,11 +36,12 @@ func parseSemver(s string) (semver, bool) {
 	return semver{prefix: m[1], major: a, minor: b, patch: c, pre: m[5]}, true
 }
 
+// String 无参数，返回版本建议字符串，无错误。
 func (v semver) String() string {
 	return fmt.Sprintf("%s%d.%d.%d%s", v.prefix, v.major, v.minor, v.patch, v.pre)
 }
 
-// bump returns the next version; a pre-release is finished by dropping its suffix.
+// bump 按 level（string，升级级别）返回下一个 semver，无异常。预发布版本优先转正式版。
 func (v semver) bump(level string) semver {
 	if v.pre != "" {
 		v.pre = ""
@@ -50,7 +49,7 @@ func (v semver) bump(level string) semver {
 	}
 	switch level {
 	case "major":
-		if v.major == 0 { // 0.x: breaking changes bump the minor version
+		if v.major == 0 { // 初始开发版本的不兼容改动提升次版本。
 			return semver{prefix: v.prefix, major: 0, minor: v.minor + 1}
 		}
 		return semver{prefix: v.prefix, major: v.major + 1}
@@ -60,17 +59,16 @@ func (v semver) bump(level string) semver {
 	return semver{prefix: v.prefix, major: v.major, minor: v.minor, patch: v.patch + 1}
 }
 
-// ChangeGroup is one section of the changelog.
+// ChangeGroup 是更新说明中同类变更的分组。
 type ChangeGroup struct {
-	Key     string   `json:"key"` // breaking | feat | fix | other
+	Key     string   `json:"key"`
 	Title   string   `json:"title"`
 	Commits []Commit `json:"commits"`
 }
 
 var conventional = regexp.MustCompile(`^(\w+)(\([^)]*\))?(!)?[:：]\s*(.+)$`)
 
-// classify sorts a commit into a changelog group. Conventional commits are understood, and so are
-// common Chinese prefixes (新增 / 修复).
+// classify 根据 c（Commit）的中英文提交约定返回分组键与说明字符串，未匹配时归入其它，不报错。
 func classify(c Commit) (key, text string) {
 	subj := strings.TrimSpace(c.Subject)
 	breaking := strings.Contains(c.Body, "BREAKING CHANGE")
@@ -108,12 +106,13 @@ func classify(c Commit) (key, text string) {
 	return "other", subj
 }
 
+// groupCommits 根据 commits（[]Commit）返回非空变更分组和建议升级级别，无异常。
 func groupCommits(commits []Commit) ([]ChangeGroup, string) {
 	groups := []ChangeGroup{{Key: "breaking", Title: "不兼容变更"}, {Key: "feat", Title: "新功能"}, {Key: "fix", Title: "修复"}, {Key: "other", Title: "其它"}}
 	idx := map[string]int{"breaking": 0, "feat": 1, "fix": 2, "other": 3}
 	for _, c := range commits {
 		if len(c.Parents) > 1 {
-			continue // merge commits repeat their branch
+			continue // 合并提交会重复计算分支内容。
 		}
 		key, text := classify(c)
 		c.Subject = text
@@ -135,6 +134,7 @@ func groupCommits(commits []Commit) ([]ChangeGroup, string) {
 	return out, level
 }
 
+// changelog 将 groups（[]ChangeGroup）格式化为更新说明字符串，无错误。
 func changelog(groups []ChangeGroup) string {
 	var b strings.Builder
 	for _, g := range groups {
@@ -147,7 +147,7 @@ func changelog(groups []ChangeGroup) string {
 	return strings.TrimSpace(b.String())
 }
 
-// TagInfo is an existing tag.
+// TagInfo 用于展示近期标签，最终执行时需再次解析到实际提交。
 type TagInfo struct {
 	Name    string    `json:"name"`
 	SHA     string    `json:"sha"`
@@ -155,9 +155,10 @@ type TagInfo struct {
 	Subject string    `json:"subject"`
 }
 
+// gitTags 在 ctx（context.Context）下读取 dir（string）中最近 limit（int）个标签，返回 []TagInfo 或命令错误。
 func gitTags(ctx context.Context, dir string, limit int) ([]TagInfo, error) {
 	out, err := runGit(ctx, dir, "for-each-ref", "--sort=-creatordate", "--count="+strconv.Itoa(limit),
-		"--format=%(refname:short)%00%(*objectname)%(objectname)%00%(creatordate:unix)%00%(contents:subject)", "refs/tags")
+		"--format=%(refname:strip=2)%00%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)%00%(creatordate:unix)%00%(contents:subject)", "refs/tags")
 	if err != nil {
 		return nil, err
 	}
@@ -168,21 +169,24 @@ func gitTags(ctx context.Context, dir string, limit int) ([]TagInfo, error) {
 			continue
 		}
 		sec, _ := strconv.ParseInt(f[2], 10, 64)
-		sha := f[1]
-		if len(sha) > 40 { // annotated: peeled commit first, then the tag object
-			sha = sha[:40]
-		}
-		list = append(list, TagInfo{Name: f[0], SHA: sha, At: time.Unix(sec, 0).UTC(), Subject: f[3]})
+		// Git 自行选择附注对象的目标，不能按固定 40 位截断 SHA-256 仓库的标识。
+		list = append(list, TagInfo{Name: f[0], SHA: f[1], At: time.Unix(sec, 0).UTC(), Subject: f[3]})
 	}
 	return list, nil
 }
 
-// ReleasePlan is what the release dialog shows.
+// ReleasePlan 是一次只读预览，含可供用户重新确认的历史计划，不代表已经授权执行。
 type ReleasePlan struct {
+	HeadSHA       string            `json:"head_sha"`
+	Source        string            `json:"source_key"`
+	Target        string            `json:"target"`
+	Destination   string            `json:"destination"`
+	PushError     string            `json:"push_error,omitempty"`
+	History       []release.Plan    `json:"history"`
 	LastTag       string            `json:"last_tag"`
 	Commits       int               `json:"commits"`
 	Groups        []ChangeGroup     `json:"groups"`
-	Level         string            `json:"level"` // major | minor | patch
+	Level         string            `json:"level"`
 	Suggestions   map[string]string `json:"suggestions"`
 	Suggested     string            `json:"suggested"`
 	Changelog     string            `json:"changelog"`
@@ -192,13 +196,15 @@ type ReleasePlan struct {
 	Dirty         bool              `json:"dirty"`
 	Unpushed      int               `json:"unpushed"`
 	Remote        string            `json:"remote"`
-	TagWorkflows  []string          `json:"tag_workflows"`  // local workflows triggered by pushing tags
-	GitHub        bool              `json:"github"`         // a GitHub Release can be created (kept for backward compatibility)
-	Provider      string            `json:"provider"`       // github | gitlab | gitea | ""
-	ProviderLabel string            `json:"provider_label"` // GitHub | GitLab | Gitea | ""
-	CanRelease    bool              `json:"can_release"`    // a remote platform Release can be created
+	TagWorkflows  []string          `json:"tag_workflows"`
+	GitHub        bool              `json:"github"`
+	Provider      string            `json:"provider"`
+	ProviderLabel string            `json:"provider_label"`
+	CanRelease    bool              `json:"can_release"`
 }
 
+// releasePlan 在 ctx（context.Context）下为 dir、ghRepo、defBranch（均为 string）生成 *ReleasePlan。
+// 仓库不可读、无提交或日志读取失败时返回错误。说明与上次标签固定到同一个预览提交。
 func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch string) (*ReleasePlan, error) {
 	st, err := gitStatus(ctx, dir)
 	if err != nil {
@@ -207,17 +213,17 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 	if st.HeadSHA == "" {
 		return nil, errors.New("仓库还没有提交")
 	}
-	plan := &ReleasePlan{Branch: st.Branch, Default: defBranch, Dirty: st.Dirty(), Unpushed: st.Ahead, Suggestions: map[string]string{}, TagWorkflows: []string{}}
+	plan := &ReleasePlan{HeadSHA: st.HeadSHA, Branch: st.Branch, Default: defBranch, Dirty: st.Dirty(), Unpushed: st.Ahead, Suggestions: map[string]string{}, TagWorkflows: []string{}}
 	if st.Upstream == "" {
-		plan.Unpushed = -1 // no upstream: unknown
+		plan.Unpushed = -1 // 上游未知时不能宣称没有待推送提交。
 	}
-	if info, err := gitRepoInfo(ctx, dir); err == nil {
-		plan.Remote = info.RemoteName
+	plan.Tags, err = gitTags(ctx, dir, 20)
+	if err != nil {
+		return nil, err
 	}
-	plan.Tags, _ = gitTags(ctx, dir, 20)
 
 	var commits []Commit
-	if out, err := runGit(ctx, dir, "describe", "--tags", "--abbrev=0", "HEAD"); err == nil {
+	if out, err := runGit(ctx, dir, "describe", "--tags", "--abbrev=0", st.HeadSHA); err == nil {
 		plan.LastTag = strings.TrimSpace(string(out))
 		sha, err := runGit(ctx, dir, "rev-parse", "refs/tags/"+plan.LastTag+"^{commit}")
 		if err != nil {
@@ -226,7 +232,7 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 		if commits, err = gitLogRange(ctx, dir, strings.TrimSpace(string(sha)), st.HeadSHA, 500); err != nil {
 			return nil, err
 		}
-	} else if commits, err = gitLog(ctx, dir, "HEAD", 0, 500); err != nil {
+	} else if commits, err = gitLog(ctx, dir, st.HeadSHA, 0, 500); err != nil {
 		return nil, err
 	}
 	plan.Commits = len(commits)
@@ -259,12 +265,18 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 	return plan, nil
 }
 
+// handleReleasePlan 读取 r（*http.Request）的项目并将预览写入 w（http.ResponseWriter）。
+// 无返回值。读取历史失败时不能把未完成的发布显示为空，目标不唯一时仅允许本地建标签。
 func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
 	p, dir, ok := m.project(w, r)
 	if !ok {
 		return
 	}
-	m.syncRemote(r.Context(), p, dir)
+	info := m.syncRemote(r.Context(), p, dir)
+	if info == nil {
+		writeErr(w, 400, errors.New("无法核对本地仓库"))
+		return
+	}
 	plan, err := m.releasePlan(r.Context(), dir, p.GithubRepo, p.DefaultBranch)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -273,129 +285,27 @@ func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
 	rr := m.resolveProjectRemote(r.Context(), p)
 	plan.Provider = rr.Provider
 	plan.ProviderLabel = providerLabel(rr.Provider)
-	plan.CanRelease = rr.Capabilities().Releases || plan.GitHub
+	dest := releaseTarget(r.Context(), dir, p, info, rr)
+	plan.Remote = info.RemoteName
+	plan.Source, plan.Target, plan.Destination, plan.PushError = dest.source, dest.target, info.Remote, dest.problem
+	plan.CanRelease = rr.Capabilities().Releases && matchesReviewRemote(rr, info.Remote) && dest.problem == ""
+	plan.History, err = m.st.releasePlans(p.ID)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, plan)
 }
 
-func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
-	var in struct {
-		Version       string `json:"version"`
-		Notes         string `json:"notes"`
-		Push          bool   `json:"push"`
-		GitHubRelease bool   `json:"github_release"`
-		CreateRelease bool   `json:"create_release"`
-		Draft         bool   `json:"draft"`
-		Prerelease    bool   `json:"prerelease"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	wantRelease := in.CreateRelease || in.GitHubRelease
-	in.Version = strings.TrimSpace(in.Version)
-	if _, ok := parseSemver(in.Version); !ok {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("版本号格式应为 v1.2.3（可带 -beta.1 之类后缀）：%q", in.Version))
-		return
-	}
-	if len(in.Notes) > 64<<10 {
-		writeErr(w, http.StatusBadRequest, errors.New("更新说明过长"))
-		return
-	}
-	if wantRelease && !in.Push {
-		writeErr(w, http.StatusBadRequest, errors.New("创建远端 Release 需要先推送标签"))
-		return
-	}
-	if _, err := runGit(r.Context(), dir, "rev-parse", "-q", "--verify", "refs/tags/"+in.Version); err == nil {
-		writeErr(w, http.StatusConflict, fmt.Errorf("标签 %s 已存在", in.Version))
-		return
-	}
-
-	m.opMu.Lock()
-	if cur := m.busy[p.ID]; cur != "" {
-		m.opMu.Unlock()
-		writeErr(w, http.StatusConflict, fmt.Errorf("%s 正在执行 %s", p.Name, cur))
-		return
-	}
-	m.busy[p.ID] = "release"
-	m.opMu.Unlock()
-	defer func() {
-		m.opMu.Lock()
-		delete(m.busy, p.ID)
-		m.opMu.Unlock()
-	}()
-
-	task := events.Task{
-		ID: uuid.NewString(), Kind: "git", Module: "projects", Title: p.Name + " · 发布 " + in.Version,
-		Status: "running", Link: &events.Link{Module: "projects", Tab: p.ID, Ref: "release"}, StartedAt: time.Now().UTC(),
-	}
-	m.publish(events.TaskEvent(task, true))
-	ctx := context.WithoutCancel(r.Context())
-	res := map[string]any{"tag": in.Version}
-	steps := []string{}
-	err := func() error {
-		msg := strings.TrimSpace(in.Notes)
-		if msg == "" {
-			msg = in.Version
-		} else {
-			msg = in.Version + "\n\n" + msg
-		}
-		if _, err := runGit(ctx, dir, "tag", "-a", in.Version, "-m", msg); err != nil {
-			return fmt.Errorf("创建标签失败：%w", err)
-		}
-		steps = append(steps, "已创建标签 "+in.Version)
-		if !in.Push {
-			return nil
-		}
-		info, err := gitRepoInfo(ctx, dir)
-		if err != nil || info.RemoteName == "" {
-			return errors.New("标签已创建，但没有可推送的远端")
-		}
-		pctx, cancel := context.WithTimeout(ctx, remoteTimeout)
-		defer cancel()
-		if _, err := runGit(pctx, dir, "push", info.RemoteName, "refs/tags/"+in.Version); err != nil {
-			return fmt.Errorf("标签已创建，推送失败：%w", err)
-		}
-		steps = append(steps, "已推送到 "+info.RemoteName)
-		if wantRelease {
-			rr := m.resolveProjectRemote(ctx, p)
-			if rr.Provider != "" && rr.RepoPath != "" {
-				url, err := m.createPlatformRelease(ctx, rr, in.Version, strings.TrimSpace(in.Notes), in.Draft, in.Prerelease)
-				if err != nil {
-					return fmt.Errorf("标签已推送，创建 %s Release 失败：%w", providerLabel(rr.Provider), err)
-				}
-				res["release_url"] = url
-				steps = append(steps, fmt.Sprintf("已创建 %s Release", providerLabel(rr.Provider)))
-			}
-		}
-		return nil
-	}()
-	fin := time.Now().UTC()
-	task.FinishedAt = &fin
-	task.Message = strings.Join(steps, "，")
-	if err != nil {
-		task.Status, task.Message = "error", err.Error()
-	} else {
-		task.Status = "success"
-	}
-	m.publish(events.TaskEvent(task, false))
-	m.Refresh(context.Background(), p)
-	if in.Push {
-		m.forceCIPoll(p.ID)
-	}
-	res["steps"] = steps
-	if err != nil {
-		res["error"] = err.Error()
-		writeJSON(w, http.StatusOK, res) // partial progress is shown in the dialog
-		return
-	}
-	res["ok"] = true
-	writeJSON(w, http.StatusOK, res)
+// rejectLegacyRelease 对缺少固定提交的 r（*http.Request）向 w（http.ResponseWriter）返回 410，无返回值。
+// 旧客户端不能把刷新后的 HEAD 当作原先审批的目标。
+func rejectLegacyRelease(w http.ResponseWriter, r *http.Request) {
+	writeErr(w, http.StatusGone, errors.New("请更新客户端并重新确认版本、目标和完整提交"))
 }
 
+// mountRelease 将只读预览和受权限限制的执行入口挂到 r（chi.Router），无返回值或运行时错误。
 func (m *Module) mountRelease(r chi.Router) {
 	r.Get("/projects-hub/{id}/release", m.handleReleasePlan)
-	r.Post("/projects-hub/{id}/release", m.handleRelease)
+	r.Post("/projects-hub/{id}/release", rejectLegacyRelease)
+	r.Post("/projects-hub/{id}/release/v2", m.handleRelease)
 }

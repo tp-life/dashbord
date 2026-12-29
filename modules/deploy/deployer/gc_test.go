@@ -3,7 +3,8 @@ package deployer
 
 import (
 	"dashbord/modules/deploy/deploytest"
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/records"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,7 @@ import (
 func TestArchiveRetention(t *testing.T) {
 	st := deploytest.Open(t)
 	e := Engine{Store: st, ArtifactsDir: t.TempDir()}
-	p := &model.Project{ID: "demo", KeepReleases: 1}
+	p := &records.Project{ID: "demo", KeepReleases: 1}
 	dir := filepath.Join(e.ArtifactsDir, p.ID)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -28,7 +29,7 @@ func TestArchiveRetention(t *testing.T) {
 		if id == "unknown" {
 			continue
 		}
-		if _, err := e.archive(p, model.Artifact{ID: id, ProjectID: p.ID, FilePath: path, Pinned: id == "pinned"}); err != nil {
+		if _, err := e.archive(p, deploymodel.Artifact{ID: id, ProjectID: p.ID, FilePath: path, Pinned: id == "pinned"}); err != nil {
 			t.Fatal(err)
 		}
 	}

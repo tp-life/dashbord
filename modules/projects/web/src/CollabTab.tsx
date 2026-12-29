@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+/** 项目平台协作。列表来源、分支输入和导入预览仅存在当前页面，不参与同步。 */
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   CircleDot,
@@ -12,10 +13,12 @@ import {
   RefreshCw,
   XCircle,
 } from 'lucide-react'
-import { useSettingsChanged, useShell } from './runtime'
+import { CAP, Dialog, Field, useCapability, useSettingsChanged, useShell } from './runtime'
 import { Card, EmptyState, Notice, Pill, Segmented, Tag } from './runtime'
 import {
   collabApi,
+  projectsApi,
+  type GitRef,
   isDirty,
   relTime,
   type GitStatus,
@@ -25,6 +28,10 @@ import {
   type RemotePR,
 } from './api'
 
+/**
+ * 以 HubProject、当前 GitStatus 和导航、刷新回调渲染协作页，返回 React 元素。
+ * 远端或本机读取失败时提示原因，执行失败保留用户指定的新名称供核对。
+ */
 export function CollabTab({
   project,
   status,
@@ -48,10 +55,22 @@ export function CollabTab({
   const [busyKey, setBusyKey] = useState('')
   const [expandedIssue, setExpandedIssue] = useState<number | null>(null)
 
+  const capability = useCapability(CAP.projectScripts)
+  const [review, setReview] = useState<RemotePR | null>(null)
+  const [branch, setBranch] = useState('')
+  const [refs, setRefs] = useState<GitRef[] | null>(null)
+  const [checkoutError, setCheckoutError] = useState('')
+  const request = useRef(0)
+  const writing = useRef(false)
+  const current = refs?.find((ref) => ref.kind === 'local' && ref.name === branch.trim())
+
+  /** 无参数，返回 Promise<void>。筛选切换时忽略上一次加载的回执，出错后允许刷新。 */
   const load = useCallback(async () => {
+    const seq = ++request.current
     setErr('')
     try {
       const c = await collabApi.capabilities(project.id)
+      if (seq !== request.current) return
       setCaps(c)
       if (!c.provider || !c.repo_path) {
         setPrs([])
@@ -61,13 +80,14 @@ export function CollabTab({
       if (sub === 'prs') {
         setPrs(null)
         const r = await collabApi.prs(project.id, stateFilter)
-        setPrs(r.prs || [])
+        if (seq === request.current) setPrs(r.prs || [])
       } else {
         setIssues(null)
         const r = await collabApi.issues(project.id, stateFilter)
-        setIssues(r.issues || [])
+        if (seq === request.current) setIssues(r.issues || [])
       }
     } catch (e: any) {
+      if (seq !== request.current) return
       setErr(e.message)
       if (sub === 'prs') setPrs([])
       else setIssues([])
@@ -82,32 +102,43 @@ export function CollabTab({
   const dirty = isDirty(status || project.git)
   const hasLocal = !!project.local_dir
 
-  const checkoutPR = (pr: RemotePR) => {
-    const exec = async (autoStash: boolean) => {
-      setBusyKey(`checkout:${pr.number}`)
-      try {
-        const r = await collabApi.checkoutPR(project.id, pr.number, autoStash)
-        if (r.status) onStatusChanged(r.status, r.project)
-        onBumped()
-        notify(r.stashed ? `已自动 Stash 并检出分支 ${r.branch}` : `已检出分支 ${r.branch}`)
-      } catch (e: any) {
-        notify('检出分支失败：' + e.message, true)
-      } finally {
-        setBusyKey('')
-      }
+  /** 根据 pr（RemotePR）读取本地引用并显示预览。返回 Promise<void>，读取失败时禁止继续。 */
+  const previewPR = async (pr: RemotePR) => {
+    setBusyKey(`preview:${pr.number}`)
+    try {
+      const local = await projectsApi.refs(project.id)
+      setRefs(local)
+      setBranch(`${caps?.provider === 'gitlab' ? 'mr' : 'pr'}-${pr.number}`)
+      setCheckoutError('')
+      setReview(pr)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '无法核对本地分支', true)
+    } finally {
+      setBusyKey('')
     }
-    if (dirty) {
-      confirm({
-        title: `检出 #${pr.number} 到本地分支？`,
-        description: '当前工作区有未提交改动，确认将先自动 Stash 暂存改动再检出 PR/MR 分支。',
-        confirmLabel: '先 Stash 并检出',
-        onConfirm: () => exec(true),
-      })
-      return
-    }
-    void exec(false)
   }
 
+  /** 无参数，返回 Promise<void>。界面预检只用于提示，服务端会重新核对目标、工作区和提交。 */
+  const checkoutPR = async () => {
+    if (writing.current || !review?.source_key || !review.head_sha || current || !branch.trim()) return
+    writing.current = true
+    setBusyKey(`checkout:${review.number}`)
+    setCheckoutError('')
+    try {
+      const r = await collabApi.checkoutPR(project.id, review.number, review.source_key, review.head_sha, branch.trim())
+      onStatusChanged(r.status, r.project)
+      onBumped()
+      setReview(null)
+      notify(`已检出分支 ${r.branch}`)
+    } catch (error) {
+      setCheckoutError(error instanceof Error ? error.message : '请核对本地分支与工作区')
+    } finally {
+      writing.current = false
+      setBusyKey('')
+    }
+  }
+
+  /** 取 pr（RemotePR）请求关闭确认，无返回值。平台错误保留列表并提示。 */
   const closePR = (pr: RemotePR) => {
     confirm({
       title: `关闭 ${caps?.provider === 'gitlab' ? 'MR' : 'PR'} #${pr.number}？`,
@@ -129,6 +160,7 @@ export function CollabTab({
     })
   }
 
+  /** 取 iss（RemoteIssue）请求关闭确认，无返回值。平台错误保留列表并提示。 */
   const closeIssue = (iss: RemoteIssue) => {
     confirm({
       title: `关闭 Issue #${iss.number}？`,
@@ -150,24 +182,35 @@ export function CollabTab({
     })
   }
 
+  /** 提交 iss（RemoteIssue）的确定性任务标识，返回 Promise<void>。失败时保留原记录供刷新核对。 */
   const importIssue = async (iss: RemoteIssue) => {
+    if (!iss.import_id || writing.current) return
+    writing.current = true
     setBusyKey(`import:${iss.number}`)
     try {
-      const r = await collabApi.importIssue(project.id, iss.number, {
-        title: iss.title,
-        body: iss.body || '',
-        web_url: iss.web_url,
-      })
+      const r = await collabApi.importIssue(project.id, iss.number, iss.import_id)
       notify(r.existed ? `该 Issue 已关联本地任务 #${r.task.number}` : `已转入本地计划任务 #${r.task.number}`, {
         actionLabel: '查看计划',
         onClick: onOpenPlan,
       })
-      setIssues((cur) => (cur ? cur.map((x) => (x.number === iss.number ? { ...x, imported: true } : x)) : cur))
+      setIssues((cur) => (cur ? cur.map((x) => (x.import_id === iss.import_id ? { ...x, imported: true, candidate: undefined } : x)) : cur))
     } catch (e: any) {
       notify('转入计划失败：' + e.message, true)
     } finally {
+      writing.current = false
       setBusyKey('')
     }
+  }
+
+  /** iss（RemoteIssue）存在旧版来源行时提示人工核对，无返回值。取消不发请求。 */
+  const confirmImport = (iss: RemoteIssue) => {
+    if (!iss.candidate) return void importIssue(iss)
+    confirm({
+      title: `可能已导入到任务 #${iss.candidate}`,
+      description: '旧任务描述中有相同来源链接。请先核对已有任务，继续会新建独立任务并保留原任务。',
+      confirmLabel: '仍然新建',
+      onConfirm: () => importIssue(iss),
+    })
   }
 
   if (caps && (!caps.provider || !caps.repo_path)) {
@@ -221,6 +264,32 @@ export function CollabTab({
         </div>
       </div>
 
+      {review && (
+        <Dialog
+          title={`检出 #${review.number} 到新分支`}
+          description={review.title}
+          onClose={() => { if (!writing.current) setReview(null) }}
+          footer={
+            <>
+              <button type="button" className="ui-btn" disabled={!!busyKey} onClick={() => setReview(null)}>取消</button>
+              <button type="button" className="ui-btn ui-btn-primary" disabled={!!busyKey || !!current || !branch.trim() || !capability.available} onClick={() => void checkoutPR()}>
+                {busyKey && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 创建并切换
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <p className="break-all text-[13px] text-muted">{caps?.repo_path} · {review.source_branch} · <code>{review.head_sha?.slice(0, 12)}</code></p>
+            <Field label="新分支名" hint="已有的分支和未提交改动都会保留">
+              <input className="ui-input font-mono" value={branch} disabled={!!busyKey} autoFocus onChange={(e) => { setBranch(e.target.value); setCheckoutError('') }} />
+            </Field>
+            {current && <Notice tone="warn">本地 {current.name} 已指向 {current.sha.slice(0, 12)}，请使用其他分支名。</Notice>}
+            {dirty && <Notice tone="warn">检测到未提交改动。请先在变更页提交或手动存入 Stash，检出时会重新检查工作区。</Notice>}
+            {checkoutError && <Notice tone="error">{checkoutError}</Notice>}
+          </div>
+        </Dialog>
+      )}
+
       {err && (
         <Notice
           tone="error"
@@ -273,11 +342,11 @@ export function CollabTab({
                     <button
                       type="button"
                       className="ui-btn h-7 px-2 text-[12px]"
-                      disabled={busyKey === `checkout:${pr.number}`}
-                      onClick={() => checkoutPR(pr)}
-                      title="拉取该 PR/MR 分支并切换到本地"
+                      disabled={!!busyKey || !pr.head_sha || !pr.source_key || !capability.available}
+                      onClick={() => void previewPR(pr)}
+                      title={!capability.available ? capability.reason : !pr.head_sha || !pr.source_key ? '缺少来源或提交信息，请刷新或升级服务端' : '核对来源并创建新分支'}
                     >
-                      {busyKey === `checkout:${pr.number}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                      {busyKey === `preview:${pr.number}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                       检出分支
                     </button>
                   )}
@@ -329,6 +398,8 @@ export function CollabTab({
                         {iss.labels.map((lb) => (
                           <Tag key={lb}>{lb}</Tag>
                         ))}
+                        {!iss.import_id && <Tag>来源待核实</Tag>}
+                        {iss.candidate && <Tag>可能关联任务 #{iss.candidate}</Tag>}
                         {iss.imported && <Pill tone="ok">已在计划中</Pill>}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
@@ -345,9 +416,9 @@ export function CollabTab({
                       <button
                         type="button"
                         className="ui-btn h-7 px-2 text-[12px]"
-                        disabled={busyKey === `import:${iss.number}` || iss.imported}
-                        onClick={() => void importIssue(iss)}
-                        title="将此 Issue 导入为本地项目看板任务"
+                        disabled={!!busyKey || iss.imported || !iss.import_id}
+                        onClick={() => confirmImport(iss)}
+                        title={iss.import_id ? '将此 Issue 导入为本地项目看板任务' : '缺少仓库或议题标识，请检查平台访问权限并刷新'}
                       >
                         {busyKey === `import:${iss.number}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <FolderPlus className="h-3 w-3" />}
                         {iss.imported ? '已转入' : '转入计划'}

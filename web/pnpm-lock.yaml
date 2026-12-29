@@ -20,6 +20,9 @@ importers:
       '@excalidraw/mermaid-to-excalidraw':
         specifier: 2.2.2
         version: 2.2.2
+      '@novnc/novnc':
+        specifier: ^1.7.0
+        version: 1.7.0
       '@tiptap/core':
         specifier: 3.35.1
         version: 3.35.1(@tiptap/pm@3.35.1)
@@ -54,14 +57,14 @@ importers:
         specifier: 3.35.1
         version: 3.35.1(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.1(@tiptap/pm@3.35.1))(@tiptap/pm@3.35.1)
       '@workbench/sdk':
-        specifier: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz
-        version: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz
+        specifier: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz
+        version: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz
       '@workbench/shell':
-        specifier: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-shell-0.6.0.tgz
-        version: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-shell-0.6.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz)(@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-shell-0.6.1.tgz
+        version: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-shell-0.6.1.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz)(@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@workbench/ui':
-        specifier: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz
-        version: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz
+        version: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@xterm/addon-fit':
         specifier: ^0.10.0
         version: 0.10.0(@xterm/xterm@5.5.0)
@@ -71,6 +74,9 @@ importers:
       dompurify:
         specifier: ^3.5.0
         version: 3.5.1
+      guacamole-common-js:
+        specifier: ^1.6.0
+        version: 1.6.0
       hast-util-to-html:
         specifier: ^9.0.7
         version: 9.0.7
@@ -560,6 +566,9 @@ packages:
   '@napi-rs/canvas@1.2.1':
     resolution: {integrity: sha512-dTFJYKi4eE9Yr9FlLi7hN/Q+15VVmpnA1HrKkTzGQuWiVw5MWBL2reLXAaXUMENmzKxtlqYCtCp1NIeQqx+uEA==}
     engines: {node: '>= 10'}
+
+  '@novnc/novnc@1.7.0':
+    resolution: {integrity: sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==}
 
   '@radix-ui/primitive@1.0.0':
     resolution: {integrity: sha512-3e7rn8FDMin4CgeL7Z/49smCA3rFYY3Ha2rUQ7HRWFadS5iCRw08ZgVT1LaNTCNqgvrUiyczLflrVrF0SRQtNA==}
@@ -1411,25 +1420,25 @@ packages:
     peerDependencies:
       vite: ^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
 
-  '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz':
-    resolution: {integrity: sha512-1+n0SAv0AXBJ7sBBSlFZeUeohBxYp5hFqrkvtB1cHo4UmOP4W255O8yuq9BXes3mVSE/Hnvuio31fDnU9ltTlw==, tarball: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz}
-    version: 0.6.0
+  '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz':
+    resolution: {integrity: sha512-H7ReTPP9spa0J4eou+9hMoqlBgTkSfsrWlUy19EL3EOybPoM2pTKAePY+rmjdLcMFLVDEQY555gldJDVex2b4g==, tarball: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz}
+    version: 0.6.1
 
-  '@workbench/shell@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-shell-0.6.0.tgz':
-    resolution: {integrity: sha512-7h+rtjW3u1ZFV6vDS8D7q0ebNGycvim4V2ypUXxU2SG4duOopCpIMZj62QWLQ2uPE1emj8Ty+qVEgp7RUGH+OA==, tarball: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-shell-0.6.0.tgz}
-    version: 0.6.0
+  '@workbench/shell@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-shell-0.6.1.tgz':
+    resolution: {integrity: sha512-bTJPTfSuSaiglaewF6AXGskDZ0ooiEv9RsPgFKdwFuyB/XEW2f7rUzVO8fcS1S/ngbXPLoFkb7DjjvChRuucxA==, tarball: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-shell-0.6.1.tgz}
+    version: 0.6.1
     peerDependencies:
-      '@workbench/sdk': ^0.6.0
-      '@workbench/ui': ^0.6.0
+      '@workbench/sdk': ^0.6.1
+      '@workbench/ui': ^0.6.1
       lucide-react: ^0.468.0
       react: ^19.0.0
       react-dom: ^19.0.0
 
-  '@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz':
-    resolution: {integrity: sha512-b483XBGYEvkS7aSLYcJ6Tt9EIXVe7DyI6hJoibfHj2F9NBg6+5kuDIxJLqlLdkOpbJQhOZSY4I9BiWuQw8Dpuw==, tarball: https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz}
-    version: 0.6.0
+  '@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz':
+    resolution: {integrity: sha512-MG+SeEBPQqVyWsYykAzUQuuNwrOmp9jKaggYeJ3TuOqKzPt50CELX0I0hCC6o++2C2HQDyyhPa8uedxpLMYf3A==, tarball: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz}
+    version: 0.6.1
     peerDependencies:
-      '@workbench/sdk': ^0.6.0
+      '@workbench/sdk': ^0.6.1
       dompurify: ^3.0.0
       hast-util-to-html: ^9.0.0
       highlight.js: ^11.0.0
@@ -1829,6 +1838,9 @@ packages:
 
   graceful-fs@4.2.12:
     resolution: {integrity: sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw==}
+
+  guacamole-common-js@1.6.0:
+    resolution: {integrity: sha512-71IbzKBV++9mONkpZuQyf3tpMKF/Y1DEeQ3IF8zeVE9ylFCl+N6HPm7+uTYaN4rtp32QtVRk8RYyhYgeMajyuw==}
 
   hachure-fill@0.5.2:
     resolution: {integrity: sha512-3GKBOn+m2LX9iq+JC1064cSFprJY4jL1jCXTcpnfER5HYE2l/4EfWSGzkPa/ZDBmYI0ZOEj5VHV/eKnPGkHuOg==}
@@ -2909,6 +2921,8 @@ snapshots:
       '@napi-rs/canvas-win32-x64-msvc': 1.2.1
     optional: true
 
+  '@novnc/novnc@1.7.0': {}
+
   '@radix-ui/primitive@1.0.0':
     dependencies:
       '@babel/runtime': 7.29.20
@@ -3723,19 +3737,19 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz': {}
+  '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz': {}
 
-  '@workbench/shell@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-shell-0.6.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz)(@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@workbench/shell@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-shell-0.6.1.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz)(@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(lucide-react@0.487.0(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@workbench/sdk': https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz
-      '@workbench/ui': https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@workbench/sdk': https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz
+      '@workbench/ui': https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       lucide-react: 0.487.0(react@19.3.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-ui-0.6.0.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@workbench/ui@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz(@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz)(dompurify@3.5.1)(hast-util-to-html@9.0.7)(highlight.js@11.13.0)(lowlight@3.3.0)(lucide-react@0.487.0(react@19.3.1))(marked@18.4.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@workbench/sdk': https://github.com/tp-life/workbench/releases/download/v0.6.0/workbench-sdk-0.6.0.tgz
+      '@workbench/sdk': https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz
       lucide-react: 0.487.0(react@19.3.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
@@ -4142,6 +4156,8 @@ snapshots:
   glur@1.1.2: {}
 
   graceful-fs@4.2.12: {}
+
+  guacamole-common-js@1.6.0: {}
 
   hachure-fill@0.5.2: {}
 

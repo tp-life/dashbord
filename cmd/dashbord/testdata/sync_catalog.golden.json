@@ -116,7 +116,7 @@
   },
   "hosts": {
     "title": "机器与脚本",
-    "order": 5,
+    "order": 4,
     "priority": 0,
     "default_enabled": false,
     "per_machine": false,
@@ -139,20 +139,6 @@
       {
         "type": "hot.changed",
         "summary": "同步更新热点雷达"
-      }
-    ]
-  },
-  "market": {
-    "title": "行情",
-    "order": 4,
-    "priority": 0,
-    "default_enabled": true,
-    "per_machine": false,
-    "blob_channel": false,
-    "refresh": [
-      {
-        "type": "market.changed",
-        "summary": "同步更新行情"
       }
     ]
   },
@@ -211,6 +197,20 @@
       }
     ]
   },
+  "portfolio": {
+    "title": "投资组合",
+    "order": 22,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "portfolio.changed",
+        "summary": "同步更新投资组合"
+      }
+    ]
+  },
   "practice": {
     "title": "学习",
     "order": 14,
@@ -255,12 +255,26 @@
   },
   "proxyd": {
     "title": "proxyd 代理",
-    "order": 6,
+    "order": 5,
     "priority": 0,
     "default_enabled": false,
     "per_machine": true,
     "blob_channel": false,
     "refresh": null
+  },
+  "remote_access": {
+    "title": "远程访问",
+    "order": 7,
+    "priority": 0,
+    "default_enabled": false,
+    "per_machine": false,
+    "blob_channel": false,
+    "refresh": [
+      {
+        "type": "remote-access.changed",
+        "summary": "同步更新远程访问设备与连接档案"
+      }
+    ]
   },
   "rss": {
     "title": "阅读",
@@ -296,7 +310,7 @@
   },
   "tailscale": {
     "title": "Tailscale / Headscale 控制面",
-    "order": 7,
+    "order": 6,
     "priority": 0,
     "default_enabled": false,
     "per_machine": true,

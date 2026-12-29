@@ -4,7 +4,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/codelab/contract"
-	projectscontract "dashbord/modules/projects/contract"
 )
 
 // codelabCapabilitySpecs is the single source of truth for codelab's backend capabilities.
@@ -45,7 +44,7 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities:    codelabCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将源码导读笔记与 AI 伴读总结一键保存为笔记"},
-			{ID: projectscontract.LocalRefsV1.ID, Optional: true, Degradation: "禁用从项目模块直接导入本地仓库目录"},
+			{ID: projectCheckoutsV1, Optional: true, Degradation: "禁用从项目模块直接导入本地仓库目录"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭 AI 仓库架构分析、导读路线生成、伴读问答与测验生成"},

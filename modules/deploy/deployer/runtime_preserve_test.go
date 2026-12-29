@@ -2,11 +2,13 @@ package deployer
 
 import (
 	"context"
+	"dashbord/modules/deploy/records"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"dashbord/modules/deploy/model"
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
@@ -62,7 +64,7 @@ func TestPreserveRuntimeFilesZeroConfigLocalAndRemote(t *testing.T) {
 			}
 
 			eng := &Engine{ArtifactsDir: artDir}
-			dep := &model.Deployment{
+			dep := &deploymodel.Deployment{
 				ID:          "dep-1",
 				HostID:      model.LocalHostID,
 				RemoteDir:   depDir,
@@ -72,7 +74,7 @@ func TestPreserveRuntimeFilesZeroConfigLocalAndRemote(t *testing.T) {
 				dep.HostID = "host-1"
 				dep.ProcessMode = "systemd"
 			}
-			proj := &model.Project{ID: "proj-1", Slug: "demo", KeepReleases: 2}
+			proj := &records.Project{ID: "proj-1", Slug: "demo", KeepReleases: 2}
 
 			// Build v1 archive: server + static/old.js + seed data/app.db
 			mustWriteFile(t, filepath.Join(srcV1, "server"), "binary-v1")
@@ -80,12 +82,12 @@ func TestPreserveRuntimeFilesZeroConfigLocalAndRemote(t *testing.T) {
 			mustWriteFile(t, filepath.Join(srcV1, "data", "app.db"), "seed-db-v1")
 
 			art1Path := filepath.Join(artDir, "v1.tar.gz")
-			manifest1, _, err := PackMappingsToTarGz(srcV1, []model.ArtifactMapping{{Source: ".", Target: "."}}, nil, art1Path)
+			manifest1, _, err := PackMappingsToTarGz(srcV1, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, nil, art1Path)
 			if err != nil {
 				t.Fatalf("PackMappingsToTarGz v1: %v", err)
 			}
 			st1, _ := os.Stat(art1Path)
-			art1 := &model.Artifact{ID: "a1", Version: "v1", FilePath: art1Path, SizeBytes: st1.Size(), Manifest: manifest1}
+			art1 := &deploymodel.Artifact{ID: "a1", Version: "v1", FilePath: art1Path, SizeBytes: st1.Size(), Manifest: manifest1}
 
 			ctx := context.Background()
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art1, "rel-v1", false, nil); err != nil {
@@ -107,12 +109,12 @@ func TestPreserveRuntimeFilesZeroConfigLocalAndRemote(t *testing.T) {
 			mustWriteFile(t, filepath.Join(srcV2, "uploads", "2026", "avatar.png"), "local-dev-dummy")
 
 			art2Path := filepath.Join(artDir, "v2.tar.gz")
-			manifest2, _, err := PackMappingsToTarGz(srcV2, []model.ArtifactMapping{{Source: ".", Target: "."}}, nil, art2Path)
+			manifest2, _, err := PackMappingsToTarGz(srcV2, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, nil, art2Path)
 			if err != nil {
 				t.Fatalf("PackMappingsToTarGz v2: %v", err)
 			}
 			st2, _ := os.Stat(art2Path)
-			art2 := &model.Artifact{ID: "a2", Version: "v2", FilePath: art2Path, SizeBytes: st2.Size(), Manifest: manifest2}
+			art2 := &deploymodel.Artifact{ID: "a2", Version: "v2", FilePath: art2Path, SizeBytes: st2.Size(), Manifest: manifest2}
 
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art2, "rel-v2", false, nil); err != nil {
 				t.Fatalf("transferAndExtract v2: %v", err)
@@ -176,7 +178,7 @@ func TestSyncSharedDirsMigrationAndNoClobberLocalAndRemote(t *testing.T) {
 			mustWriteFile(t, filepath.Join(relV2, "uploads", "default.png"), "initial-default-avatar")
 
 			var target sshkit.Target = sshkit.NewLocalClient(&model.Host{ID: model.LocalHostID, Username: "root"})
-			dep := &model.Deployment{
+			dep := &deploymodel.Deployment{
 				ID:          "dep-shared",
 				HostID:      model.LocalHostID,
 				RemoteDir:   depDir,
@@ -233,16 +235,16 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 				target = &fakeRemoteTarget{LocalClient: sshkit.NewLocalClient(&model.Host{ID: "host-1", Username: "root"})}
 			}
 
-			proj := &model.Project{
+			proj := &records.Project{
 				ID:       "proj-lifecycle",
 				Slug:     "lifecycle",
 				LocalDir: srcDir,
-				SharedPaths: []model.SharedPathRule{
-					{Path: "uploads", Mode: model.SharedModeSeedOnce},
-					{Path: "config.yaml", Mode: model.SharedModeProtectedConfig},
+				SharedPaths: []deploymodel.SharedPathRule{
+					{Path: "uploads", Mode: deploymodel.SharedModeSeedOnce},
+					{Path: "config.yaml", Mode: deploymodel.SharedModeProtectedConfig},
 				},
 			}
-			dep := &model.Deployment{
+			dep := &deploymodel.Deployment{
 				ID:          "dep-lifecycle",
 				ProjectID:   proj.ID,
 				HostID:      model.LocalHostID,
@@ -273,7 +275,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 			}
 
 			art1Path := filepath.Join(artDir, "v1.tar.gz")
-			manifest1, _, err := PackMappingsToTarGz(srcDir, []model.ArtifactMapping{{Source: ".", Target: "."}}, ignores1, art1Path)
+			manifest1, _, err := PackMappingsToTarGz(srcDir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, ignores1, art1Path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,7 +286,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 				t.Fatalf("1st deploy archive must pack config.yaml")
 			}
 			a1Info, _ := os.Stat(art1Path)
-			art1 := &model.Artifact{ID: "a1", Version: "v1", FilePath: art1Path, SizeBytes: a1Info.Size(), Manifest: manifest1}
+			art1 := &deploymodel.Artifact{ID: "a1", Version: "v1", FilePath: art1Path, SizeBytes: a1Info.Size(), Manifest: manifest1}
 
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art1, "rel-v1", true, nil); err != nil {
 				t.Fatalf("transferAndExtract v1: %v", err)
@@ -322,7 +324,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 			}
 
 			art2Path := filepath.Join(artDir, "v2.tar.gz")
-			manifest2, _, err := PackMappingsToTarGz(srcDir, []model.ArtifactMapping{{Source: ".", Target: "."}}, ignores2, art2Path)
+			manifest2, _, err := PackMappingsToTarGz(srcDir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, ignores2, art2Path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -333,7 +335,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 				t.Fatalf("2nd deploy must NOT pack protected_config when OverrideConfigs is not checked")
 			}
 			a2Info, _ := os.Stat(art2Path)
-			art2 := &model.Artifact{ID: "a2", Version: "v2", FilePath: art2Path, SizeBytes: a2Info.Size(), Manifest: manifest2}
+			art2 := &deploymodel.Artifact{ID: "a2", Version: "v2", FilePath: art2Path, SizeBytes: a2Info.Size(), Manifest: manifest2}
 
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art2, "rel-v2", true, nil); err != nil {
 				t.Fatalf("transferAndExtract v2: %v", err)
@@ -360,7 +362,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 			}
 
 			art3Path := filepath.Join(artDir, "v3.tar.gz")
-			manifest3, _, err := PackMappingsToTarGz(srcDir, []model.ArtifactMapping{{Source: ".", Target: "."}}, ignores3, art3Path)
+			manifest3, _, err := PackMappingsToTarGz(srcDir, []deploymodel.ArtifactMapping{{Source: ".", Target: "."}}, ignores3, art3Path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -368,7 +370,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 				t.Fatalf("3rd deploy must pack config.yaml when OverrideConfigs includes it")
 			}
 			a3Info, _ := os.Stat(art3Path)
-			art3 := &model.Artifact{ID: "a3", Version: "v3", FilePath: art3Path, SizeBytes: a3Info.Size(), Manifest: manifest3}
+			art3 := &deploymodel.Artifact{ID: "a3", Version: "v3", FilePath: art3Path, SizeBytes: a3Info.Size(), Manifest: manifest3}
 
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art3, "rel-v3", true, nil); err != nil {
 				t.Fatalf("transferAndExtract v3: %v", err)
@@ -426,7 +428,7 @@ func TestNormalizeSharedDirs(t *testing.T) {
 		".manifest.json",
 		`public\avatars\`,
 	}
-	got := model.NormalizeSharedDirs(in)
+	got := deploymodel.NormalizeSharedDirs(in)
 	want := []string{"uploads", "storage", "public/avatars"}
 	if len(got) != len(want) {
 		t.Fatalf("NormalizeSharedDirs(%v) = %v, want %v", in, got, want)

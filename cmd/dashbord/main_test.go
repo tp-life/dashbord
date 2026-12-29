@@ -26,7 +26,8 @@ func (s stubMod) Manifest() module.Manifest {
 func (s stubMod) Mount(chi.Router) {}
 func (s stubMod) Close() error     { return nil }
 
-func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
+// TestConnectorWidgetsPersistInSide 输入测试上下文 t，验证扩展组件侧栏位置和宽度可往返。失败时报告布局差异，无返回值。
+func TestConnectorWidgetsPersistInSide(t *testing.T) {
 	dir := t.TempDir()
 	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "k"))
 	if err != nil {
@@ -45,8 +46,9 @@ func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
 		stubMod{"schedule"},
 		stubMod{"notes"},
 		stubMod{"rss"},
-		stubMod{"market"},
 	)
+	// 仅由已安装连接器贡献组件，未安装时不能出现在静态清单。
+	w.DynamicBlocks = func() []string { return []string{"connector:market-v2:hk", "connector:market-v2:us"} }
 	w.SetHomeOrder(defaultHomeOrder...)
 	w.SetDefaultSide(defaultHomeSide...)
 
@@ -54,10 +56,10 @@ func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
 	w.Mount(r)
 
 	body := `{
-		"order": ["alerts","schedule","notes","github-trending","rss","market-cn","market-crypto","projects","deploy","local","tasks","activity","market-hk","market-us"],
+		"order": ["alerts","schedule","notes","github-trending","rss","projects","deploy","local","tasks","activity","connector:market-v2:hk","connector:market-v2:us"],
 		"hidden": [],
-		"spans": {"market-hk": 6, "market-us": 6},
-		"side": ["tasks","activity","market-hk","market-us"]
+		"spans": {"connector:market-v2:hk": 6, "connector:market-v2:us": 6},
+		"side": ["tasks","activity","connector:market-v2:hk","connector:market-v2:us"]
 	}`
 	req := httptest.NewRequest(http.MethodPut, "/workspace/layout", strings.NewReader(body))
 	rec := httptest.NewRecorder()
@@ -70,7 +72,7 @@ func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
 		t.Fatalf("decode saved layout: %v", err)
 	}
-	wantSide := "tasks,activity,market-hk,market-us"
+	wantSide := "tasks,activity,connector:market-v2:hk,connector:market-v2:us"
 	if got := strings.Join(saved.Side, ","); got != wantSide {
 		t.Fatalf("saved side = %q, want %q", got, wantSide)
 	}
@@ -82,8 +84,8 @@ func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
 	if got := strings.Join(sum.Layout.Side, ","); got != wantSide {
 		t.Fatalf("summary side after save = %q, want %q", got, wantSide)
 	}
-	if sum.Layout.Spans["market-hk"] != 6 || sum.Layout.Spans["market-us"] != 6 {
-		t.Fatalf("summary spans after save = %+v, want market-hk=6 and market-us=6", sum.Layout.Spans)
+	if sum.Layout.Spans["connector:market-v2:hk"] != 6 || sum.Layout.Spans["connector:market-v2:us"] != 6 {
+		t.Fatalf("summary spans after save = %+v, want connector:market-v2:hk=6 and connector:market-v2:us=6", sum.Layout.Spans)
 	}
 }
 
@@ -227,10 +229,6 @@ func TestDeclarativeCatalogMatchesCanonicalDashbordOrder(t *testing.T) {
 		"practice-today",
 		"codelab-reading",
 		"github-inbox",
-		"market-cn",
-		"market-crypto",
-		"market-hk",
-		"market-us",
 		"projects",
 		"deploy",
 		"local",
@@ -248,7 +246,7 @@ func TestDeclarativeCatalogMatchesCanonicalDashbordOrder(t *testing.T) {
 			t.Fatalf("%s must not be gated by a feature, got %q", id, f)
 		}
 	}
-	if defaultBlockFeature["deploy"] != "projects" || defaultBlockFeature["books-reading"] != "rss" || defaultBlockFeature["market-hk"] != "market" {
+	if defaultBlockFeature["deploy"] != "projects" || defaultBlockFeature["books-reading"] != "rss" {
 		t.Fatalf("unexpected declarative defaultBlockFeature: %+v", defaultBlockFeature)
 	}
 }

@@ -64,6 +64,7 @@ type CaseResult struct {
 
 // RunResult is the complete outcome of a local Go test run.
 type RunResult struct {
+	RunID         string         `json:"run_id,omitempty"`
 	Supported     bool           `json:"supported"`
 	Unsupported   string         `json:"unsupported_reason,omitempty"`
 	CompileOK     bool           `json:"compile_ok"`

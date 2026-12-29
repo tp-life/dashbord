@@ -15,9 +15,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"dashbord/modules/hostkit/caddy"
+	"dashbord/modules/deploy/caddy"
+	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/hostkit/dashbordserver"
-	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -110,9 +110,9 @@ func (s *Server) handleInstallDashbordServer(w http.ResponseWriter, r *http.Requ
 	}
 	password := strings.TrimSpace(body.PanelPassword)
 
-	job := func(ctx context.Context, h *model.Host, emit func(string)) error {
+	job := func(ctx context.Context, h *deploymodel.Host, emit func(string)) error {
 		emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", h.Name, h.Username, h.Host))
-		client, err := sshkit.DialContext(ctx, h, 15*time.Second)
+		client, err := sshkit.DialContext(ctx, h.Connection(), 15*time.Second)
 		if err != nil {
 			return err
 		}

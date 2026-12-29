@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"dashbord/modules/deploy/records"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -15,8 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/deploy/model"
 	deploystore "dashbord/modules/deploy/store"
-	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -60,7 +61,7 @@ func isRegenerableRuntimeSegment(seg string) bool {
 	}
 }
 
-func shouldSkipRuntimePreserve(relPath string, sharedRules []model.SharedPathRule, configFiles []model.ConfigFile) bool {
+func shouldSkipRuntimePreserve(relPath string, sharedRules []deploymodel.SharedPathRule, configFiles []deploymodel.ConfigFile) bool {
 	clean := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")), "/")
 	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return true
@@ -111,13 +112,13 @@ const maxConfigHashBytes = 16 << 20 // 16 MiB cap for automatic config SHA-256 c
 // ProbeTargetSharedState inspects <depDir>/shared/<path> (with fallback to <depDir>/current/<path>)
 // in a single target round-trip so Deploy can skip packing already-initialized paths and the UI can
 // display initialization / config diff status.
-func ProbeTargetSharedState(client sshkit.Target, dep *model.Deployment, rules []model.SharedPathRule) *SharedTargetState {
+func ProbeTargetSharedState(client sshkit.Target, dep *deploymodel.Deployment, rules []deploymodel.SharedPathRule) *SharedTargetState {
 	st := newSharedTargetState()
 	if client == nil || dep == nil || len(rules) == 0 {
 		return st
 	}
 	depDir := dep.EffectiveRemoteDir()
-	norm := model.NormalizeSharedPaths(rules)
+	norm := deploymodel.NormalizeSharedPaths(rules)
 	if len(norm) == 0 {
 		return st
 	}
@@ -224,7 +225,7 @@ fi
 
 // ComputePrePackExtraIgnores returns relative paths in rules that are ALREADY initialized on target
 // and should be skipped during local archive packing (saving compression CPU & upload bandwidth).
-func ComputePrePackExtraIgnores(rules []model.SharedPathRule, state *SharedTargetState, opts DeployOptions) []string {
+func ComputePrePackExtraIgnores(rules []deploymodel.SharedPathRule, state *SharedTargetState, opts DeployOptions) []string {
 	if state == nil || len(rules) == 0 {
 		return nil
 	}
@@ -233,14 +234,14 @@ func ComputePrePackExtraIgnores(rules []model.SharedPathRule, state *SharedTarge
 	reinitSet := toCleanPathSet(opts.ReinitPaths)
 
 	var extra []string
-	for _, r := range model.NormalizeSharedPaths(rules) {
+	for _, r := range deploymodel.NormalizeSharedPaths(rules) {
 		if !state.Initialized[r.Path] {
 			continue // First deploy: must pack & upload from local!
 		}
 		if reinitSet[r.Path] {
 			continue
 		}
-		if r.Mode == model.SharedModeProtectedConfig {
+		if r.Mode == deploymodel.SharedModeProtectedConfig {
 			if overrideSet[r.Path] {
 				continue // User explicitly opted in to overwrite this config file on this deploy
 			}
@@ -280,8 +281,8 @@ func toCleanPathSet(items []string) map[string]bool {
 func (e *Engine) preserveRuntimeFiles(
 	ctx context.Context,
 	client sshkit.Target,
-	proj *model.Project,
-	dep *model.Deployment,
+	proj *records.Project,
+	dep *deploymodel.Deployment,
 	prevManifest map[string]string,
 	nextManifest map[string]string,
 	targetReleaseDir string,
@@ -299,8 +300,8 @@ func (e *Engine) preserveRuntimeFiles(
 }
 
 func preserveRuntimeFilesLocal(
-	dep *model.Deployment,
-	sharedRules []model.SharedPathRule,
+	dep *deploymodel.Deployment,
+	sharedRules []deploymodel.SharedPathRule,
 	prevManifest map[string]string,
 	nextManifest map[string]string,
 	targetReleaseDir string,
@@ -422,8 +423,8 @@ func linkOrCopyPreserveLocal(srcFile, dstFile string) error {
 func preserveRuntimeFilesRemote(
 	ctx context.Context,
 	client sshkit.Target,
-	dep *model.Deployment,
-	sharedRules []model.SharedPathRule,
+	dep *deploymodel.Deployment,
+	sharedRules []deploymodel.SharedPathRule,
 	prevManifest map[string]string,
 	nextManifest map[string]string,
 	targetReleaseDir string,
@@ -629,7 +630,7 @@ type SharedSyncOptions struct {
 // syncSharedDirs preserves compatibility with callers testing dep.SharedDirs directly.
 func (e *Engine) syncSharedDirs(
 	client sshkit.Target,
-	dep *model.Deployment,
+	dep *deploymodel.Deployment,
 	relVersion string,
 	hasReleaseDir bool,
 	emit func(stage, format string, args ...any),
@@ -642,8 +643,8 @@ func (e *Engine) syncSharedDirs(
 // inside <depDir>/shared/<path> and symlinks them into the active release directory.
 func (e *Engine) syncSharedPaths(
 	client sshkit.Target,
-	proj *model.Project,
-	dep *model.Deployment,
+	proj *records.Project,
+	dep *deploymodel.Deployment,
 	relVersion string,
 	hasReleaseDir bool,
 	opts SharedSyncOptions,
@@ -679,7 +680,7 @@ func (e *Engine) syncSharedPaths(
 
 func syncSharedPathsLocal(
 	depDir string,
-	rules []model.SharedPathRule,
+	rules []deploymodel.SharedPathRule,
 	relVersion string,
 	hasReleaseDir bool,
 	overrideSet map[string]bool,
@@ -699,7 +700,7 @@ func syncSharedPathsLocal(
 	for _, rule := range rules {
 		relPath := rule.Path
 		sharedPath := filepath.FromSlash(path.Join(depDir, "shared", relPath))
-		forceOverwrite := reinitSet[relPath] || (rule.Mode == model.SharedModeProtectedConfig && overrideSet[relPath])
+		forceOverwrite := reinitSet[relPath] || (rule.Mode == deploymodel.SharedModeProtectedConfig && overrideSet[relPath])
 
 		var curTarget string
 		if resolvedCur != "" {
@@ -828,7 +829,7 @@ func syncSharedPathsLocal(
 	return logs, nil
 }
 
-func detectLocalSharedKind(sharedPath, curTarget, relTarget string, rule model.SharedPathRule) string {
+func detectLocalSharedKind(sharedPath, curTarget, relTarget string, rule deploymodel.SharedPathRule) string {
 	for _, cand := range []string{relTarget, sharedPath, curTarget} {
 		if cand == "" {
 			continue
@@ -852,7 +853,7 @@ func detectLocalSharedKind(sharedPath, curTarget, relTarget string, rule model.S
 	}
 	// Neither local archive nor remote shared/ has this entry yet:
 	// create an empty directory only for directory-like seed_once rules (e.g. "uploads", "public/uploads").
-	if rule.Mode == model.SharedModeProtectedConfig || model.GuessSharedPathMode(rule.Path) == model.SharedModeProtectedConfig || path.Ext(rule.Path) != "" {
+	if rule.Mode == deploymodel.SharedModeProtectedConfig || deploymodel.GuessSharedPathMode(rule.Path) == deploymodel.SharedModeProtectedConfig || path.Ext(rule.Path) != "" {
 		return "skip"
 	}
 	return "dir"
@@ -861,7 +862,7 @@ func detectLocalSharedKind(sharedPath, curTarget, relTarget string, rule model.S
 func syncSharedPathsRemote(
 	client sshkit.Target,
 	depDir string,
-	rules []model.SharedPathRule,
+	rules []deploymodel.SharedPathRule,
 	relVersion string,
 	hasReleaseDir bool,
 	overrideSet map[string]bool,
@@ -893,8 +894,8 @@ fi
 	for _, rule := range rules {
 		relPath := rule.Path
 		sharedPath := path.Join(depDir, "shared", relPath)
-		forceOverwrite := reinitSet[relPath] || (rule.Mode == model.SharedModeProtectedConfig && overrideSet[relPath])
-		defaultEmptyDir := !(rule.Mode == model.SharedModeProtectedConfig || model.GuessSharedPathMode(relPath) == model.SharedModeProtectedConfig || path.Ext(relPath) != "")
+		forceOverwrite := reinitSet[relPath] || (rule.Mode == deploymodel.SharedModeProtectedConfig && overrideSet[relPath])
+		defaultEmptyDir := !(rule.Mode == deploymodel.SharedModeProtectedConfig || deploymodel.GuessSharedPathMode(relPath) == deploymodel.SharedModeProtectedConfig || path.Ext(relPath) != "")
 
 		qShared := sshkit.ShellQuote(sharedPath)
 		qSharedParent := sshkit.ShellQuote(path.Dir(sharedPath))

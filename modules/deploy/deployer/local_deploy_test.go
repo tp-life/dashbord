@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	deploymodel "dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/records"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/crypto"
 
@@ -57,20 +60,19 @@ func TestLocalDeploymentStoreAndSyncIsolation(t *testing.T) {
 		t.Fatalf("unexpected LocalHost: %+v", lh)
 	}
 
-	proj, err := st.CreateProject(model.Project{
+	proj, err := st.CreateProject(records.Project{
 		Name:             "Local Demo API",
 		Slug:             "local-demo-api",
 		ServiceType:      "binary",
 		DefaultRemoteDir: "/opt/dashbord/apps/local-demo-api",
 		DefaultExecStart: "./server",
-		Kind:             model.ProjectKindDeploy,
 	})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
 
 	// Creating a local deployment without specifying RemoteDir/ProcessMode defaults to user-space ~/.dashbord/apps/<slug> and "process"
-	dep, err := st.CreateDeployment(model.Deployment{
+	dep, err := st.CreateDeployment(deploymodel.Deployment{
 		ProjectID: proj.ID,
 		HostID:    model.LocalHostID,
 		ExecStart: "./server",
@@ -93,7 +95,7 @@ func TestLocalDeploymentStoreAndSyncIsolation(t *testing.T) {
 	}
 
 	// Mutating __local__ as a real host row must be rejected and never pollute hosts or sync_outbox (AGENTS.md §1)
-	if _, err := st.UpdateHost(model.LocalHostID, model.HostInput{Name: "x", Host: "1.2.3.4", Username: "root"}); err == nil {
+	if _, err := st.UpdateHost(model.LocalHostID, deploymodel.HostInput{Name: "x", Host: "1.2.3.4", Username: "root"}); err == nil {
 		t.Fatalf("UpdateHost(__local__) should fail")
 	}
 	if err := st.DeleteHost(model.LocalHostID); err == nil {
@@ -116,16 +118,15 @@ func TestLocalDeployServerProfileGuard(t *testing.T) {
 	st := openTestStore(t)
 	guardErr := errors.New("服务器模式默认关闭本机执行，需设置 DASHBORD_ALLOW_EXEC=1")
 
-	proj, err := st.CreateProject(model.Project{
+	proj, err := st.CreateProject(records.Project{
 		Name:        "Guarded App",
 		Slug:        "guarded-app",
 		ServiceType: "binary",
-		Kind:        model.ProjectKindDeploy,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err := st.CreateDeployment(model.Deployment{
+	dep, err := st.CreateDeployment(deploymodel.Deployment{
 		ProjectID:   proj.ID,
 		HostID:      model.LocalHostID,
 		RemoteDir:   filepath.Join(t.TempDir(), "guarded"),

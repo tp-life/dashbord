@@ -4,13 +4,14 @@
 > 以下内容由 `scripts/gen-module-docs.mjs` 从 `manifest.go`、`web/src/manifest.ts` 及模块接口自动生成，请勿手工修改。
 
 ## 概览
-- **模块 ID**：`notes` · **分组**：`knowledge` · **同步模块**：`notes`（默认开启）
+- **模块 ID**：`notes` · **分组**：`knowledge` · **同步模块**：`notes`（默认开启，含 Blob 通道）
 - **描述**：树状 Markdown 知识库、双链图谱、Excalidraw/Mermaid 图表、每日闪记、端到端密码锁与历史修订
 
 ## 对外提供（Provides）
 ### 后端能力（Broker Capabilities）
 | 能力 ID | 标题 | 副作用 | 可见性 | 说明 |
 | --- | --- | --- | --- | --- |
+| `notes.query.v1` | 工作台全文检索笔记 | `read` | `compiled_only` | 仅供内置聚合搜索调用，返回经继承权限复核的可见摘要、命中位置及分页信息 |
 | `notes.create.v1` | 从 Markdown 或 HTML 新建笔记 | `write` | `public` | 将文章、摘录或外部摘要保存为新笔记（支持服务端 HTML 转 Markdown、父目录加密校验与多端幂等 ID） |
 | `notes.append.v1` | 向既有笔记追加段落 | `write` | `public` | 向未加锁且上级目录未加密的目标笔记末尾安全追加 Markdown 或净化后的 HTML 段落（串行防并发覆盖，自动记录修订快照） |
 | `notes.append_daily.v1` | 向每日笔记追加闪记或摘录 | `write` | `public` | 按闪记模板将摘抄（Markdown 或 HTML）、来源链接、时间戳与个人批注追加至指定日期的每日笔记，多端离线自动合并至同一篇笔记 |
@@ -20,12 +21,16 @@
 | `notes.meta.v1` | 按 ID 读取笔记元信息（内部） | `read` | `compiled_only` | 供编译期同进程模块（收藏、预警、行情）解析弱引用的笔记标题、是否存在与关联笔记列表；不含正文 |
 | `notes.scan_content.v1` | 扫描含指定标记的笔记正文（内部） | `read` | `compiled_only` | 供编译期同进程模块（如收藏）重建自己在笔记中的引用索引：返回正文包含标记的未加锁笔记 |
 | `notes.decrypt_lock.v1` | 用密码解密加锁笔记正文（内部） | `read` | `compiled_only` | 供编译期同进程模块（如日程 AI 记忆）用用户保存的通用解锁密码读取加锁笔记正文；密码错误时返回错误 |
+| `notes.list_digests.v1` | 读取已授权笔记增量摘要（内部） | `read` | `compiled_only` | 由笔记所有者提供未排除且经授权的笔记摘要列表，自动过滤 AI 排除项与未授权加锁摘要（B3 整改） |
+| `notes.upsert_digest.v1` | 写入单篇笔记增量摘要（内部） | `write` | `compiled_only` | 由笔记所有者统一写入 notes_digests 并登记 notes 模块同步（单一写入权，B3 整改） |
+| `notes.delete_digests.v1` | 删除指定笔记的增量摘要（内部） | `write` | `compiled_only` | 由笔记所有者清理指定笔记摘要并登记 notes 模块墓碑（用于撤权清理，B3 整改） |
 
 ### 发出的事件（Emits）
 | 事件类型 | 标题 | 说明 |
 | --- | --- | --- |
 | `notes.purged` | 笔记已永久删除 | 彻底删除、回收站清理或远端墓碑删除笔记后逐条发出（payload: note_id, from_sync） |
 | `notes.refs_changed` | 笔记内嵌引用变化 | 未加锁笔记正文写入（本机或同步）后发出，供收藏 / 预警重建本机内嵌索引（payload: note_id, refs, from_sync） |
+| `notes.digests_changed` | 笔记增量摘要变更 | 笔记摘要因删除、AI 排除或远端同步发生变更后发出，供日程模块标记复合画像待重建（payload: note_ids, from_sync） |
 
 ### 前端能力（Frontend Capabilities）
 | 能力 ID | 标题 | 说明 |
@@ -46,10 +51,11 @@
 ### 消费的跨模块能力（Consumes）
 | 能力 ID | 所属模块 | 层次 | 是否可选 | 降级说明 |
 | --- | --- | --- | --- | --- |
+| `search.query.v1` | `search` | `backend` | 是 | 工作台证据不可用，请明确改选笔记范围 |
 | `rss.html_to_markdown.v1` | `rss` | `backend` | 是 | 新建笔记传入 HTML 时降级为纯文本保留 |
 | `schedule.occurrences.v1` | `schedule` | `backend` | 是 | 笔记内嵌日程卡片不渲染日程列表 |
 | `schedule.next_occurrence.v1` | `schedule` | `backend` | 是 | 笔记内嵌日程卡片不显示下次触发时间 |
-| `market.note_snapshot.v1` | `market` | `backend` | 是 | 笔记内嵌行情卡片降级为静态占位 |
+| `market-v2.note_snapshot.v1` | `market-v2` | `backend` | 是 | 外部行情不可用时保留静态占位 |
 | `warnings.get_summary.v1` | `warnings` | `backend` | 是 | 笔记内嵌警示卡片降级为静态占位 |
 | `collect.get_card.v1` | `collect` | `backend` | 是 | 笔记内嵌收藏卡片降级为静态占位 |
 | `assets.upload_source.v1` | `assets` | `backend` | 是 | 禁用素材中心图床上传 |
@@ -57,6 +63,7 @@
 | `assets.register_upload.v1` | `assets` | `backend` | 是 | 上传附件不自动登记到素材中心 |
 | `deploy.host_lookup.v1` | `deploy` | `backend` | 是 | 发布目标不校验或解析部署主机名称 |
 | `deploy.host_dial.v1` | `deploy` | `backend` | 是 | 禁用 SSH/SFTP 一键发布静态站点到远程主机 |
+| `practice.generate_cards.v1` | `practice` | `frontend` | 是 | 收件箱不显示生成知识卡片入口 |
 | `assets.list_sources.v1` | `assets` | `frontend` | 是 | 设置页隐藏素材中心图床选择项 |
 | `schedule.get_event.v1` | `schedule` | `frontend` | 是 | 内嵌日程引用不显示事件详情 |
 | `schedule.upcoming.v1` | `schedule` | `frontend` | 是 | 内嵌日程选择器不可用 |
@@ -76,8 +83,8 @@
 | `capability` | `net.private` | 内网地址访问 | 是 | 导入或抓取外部链接时拦截内网地址以防 SSRF |
 
 ## 模块能力面（自动采集）
-- **HTTP 路由**：`/api/notes/*`（共 51 条）
+- **HTTP 路由**：`/api/notes/*`（共 100 条）
 - **首页块（HomeBlocks）**：`notes`
-- **主库数据表**：`notes_diagrams`, `notes_links`, `notes_pages`, `notes_publish_targets`, `notes_revisions`, `notes_sealed_assets`
-- **缓存库数据表**：无
+- **主库数据表**：`notes_actions`, `notes_attachments`, `notes_captures`, `notes_delivery`, `notes_diagrams`, `notes_digests`, `notes_links`, `notes_pages`, `notes_prefs`, `notes_publish_targets`, `notes_reading`, `notes_remote_write`, `notes_revisions`, `notes_sealed_assets`, `notes_search_changes`, `notes_search_source`, `notes_views`
+- **缓存库数据表**：`notes_search_docs`, `notes_search_state`
 <!-- END GENERATED:MODULE_MANIFEST -->

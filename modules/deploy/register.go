@@ -1,44 +1,31 @@
 package deploy
 
 import (
-	"context"
-
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/host"
 
-	"dashbord/modules/hostkit/eventx"
-	projectscontract "dashbord/modules/projects/contract"
+	"dashbord/modules/deploy/monitor"
 )
 
 var _ host.Registrar = (*Server)(nil)
 
-// Register implements host.Registrar: deploy takes the event bus from the host, publishes its
-// capabilities (Caddy / DNS / project detection / host lookup and SSH dial for sibling modules) and
-// drops a deleted project's deployments and build artifacts (projects.deleted).
+// Register 用 h（host.Context，宿主上下文）注册部署事件发布端和能力，返回 nil。
+// 项目删除通知不代表用户授权处置实例和产物，旧事件重放也不触发任何部署写入。
 func (s *Server) Register(h host.Context) error {
 	if bus := h.Bus(); bus != nil {
 		s.SetEvents(bus)
-		// Records built without the host's event sink still announce deleted hosts.
+		// 独立装配的存储也需要发布主机删除事件，已有发布端不重复覆盖。
 		if p, ok := s.Store.(interface {
 			HasPublisher() bool
 			SetPublisher(func(events.Event))
 		}); ok && !p.HasPublisher() {
 			p.SetPublisher(bus.Publish)
 		}
-		eventx.Subscribe(bus, projectscontract.EventDeleted, s.ID(), s.onProjectDeleted)
+	}
+	// 在启动任何巡检任务前完成实例级装配。独立宿主仍可直接注入自己的控制器。
+	if s.Deployer != nil && s.Deployer.ProcessCtrl == nil {
+		s.Deployer.ProcessCtrl = monitor.NewProcessController(h.Broker(), s.Store)
 	}
 	s.RegisterCapabilities(h.Broker())
 	return nil
-}
-
-// onProjectDeleted handles projects.deleted. Tombstones for remote deployments are recorded only
-// for a deletion made on this device (see PurgeProjectDeployments).
-func (s *Server) onProjectDeleted(_ context.Context, p projectscontract.DeletedEvent) (string, error) {
-	if p.ProjectID == "" || s.Store == nil {
-		return "", nil
-	}
-	if err := s.Store.PurgeProjectDeployments(p.ProjectID, p.FromSync); err != nil {
-		return "", err
-	}
-	return "purged deployments of " + p.ProjectID, nil
 }

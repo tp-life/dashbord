@@ -2,10 +2,12 @@ import { useEffect, useRef } from 'react'
 import type { WorkbenchModuleContext } from '@workbench/sdk'
 import { shellApi, useCapabilityAvailable, useHostLater, useShellChrome, useSlotPanels, type ShellApiInit } from '@workbench/shell'
 import type { RSSSlotId } from './contract'
-import type { CollectFrontendCapabilities } from '@workbench-modules/collect/contract'
-import type { PracticeFrontendCapabilities } from '@workbench-modules/practice/contract'
 
-type GenerateCards = PracticeFrontendCapabilities['practice.generate_cards.v1']
+/** 本地制卡请求限定当前入口可提供的来源，旧版回执缺少保存标记时不能认定已保存。 */
+type GenerateCards = {
+  req: { title: string; text: string; source_kind: 'rss' | 'video' | 'manual'; source_id?: string; source_url?: string }
+  res: { saved?: boolean }
+}
 
 /*
  * The reader module's view of the shell (module contract v2, docs/plans/shell-convergence.md C4):
@@ -90,7 +92,16 @@ export function useCapability(id: string): boolean {
   return useCapabilityAvailable(id, rssCtx || undefined)
 }
 
-type CollectCaps = CollectFrontendCapabilities
+/** 阅读侧只消费公开收藏能力的标识与回执，不依赖收藏的展示模型。 */
+type CollectCaps = {
+  'collect.open_item.v1': { req: { id: string } }
+  'collect.toggle_rss_article.v1': { req: { article_id: string }; res: { item_id: string; created: boolean } }
+  'collect.lookup_rss.v1': { req: { article_ids: string[] }; res: { found: Record<string, string> } }
+  'collect.save_excerpt.v1': {
+    req: { content: string; article_id?: string; title?: string; note?: string; source?: string; source_label?: string; meta?: Record<string, unknown> }
+    res: { item_id: string }
+  }
+}
 
 /** 收藏 (collect) is there to save articles and passages to. */
 export function useCollectOn(): boolean {

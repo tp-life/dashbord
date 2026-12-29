@@ -63,6 +63,8 @@ func TestModuleDeclarationGate(t *testing.T) {
 		dirName := id
 		if id == "local" {
 			dirName = "localsvc"
+		} else if id == "remote_access" {
+			dirName = "remoteaccess"
 		}
 
 		// 1. Every business module must implement module.Describer explicitly.

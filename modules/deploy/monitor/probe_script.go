@@ -1,7 +1,6 @@
+// 主机通用巡检使用 POSIX Shell，输出键值行。可选模块仅通过独立能力刷新各自的状态。
 package monitor
 
-// hostProbeScript is POSIX sh (run via `sh -s`, independent of the login shell: bash, zsh on macOS, fish...)
-// and prints KEY=VALUE lines. It covers Linux (any distro) and macOS.
 const hostProbeScript = `
 export LC_ALL=C
 export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/opt/homebrew/sbin:/opt/homebrew/bin"
@@ -65,7 +64,7 @@ svc_active() {
   return 1
 }
 
-# Headscale
+# 组网控制面
 HS_BIN=$(command -v headscale 2>/dev/null)
 HS_INST=0; HS_RUN=0; HS_MGD=0; HS_VER=""; HS_SUM=""
 if [ -n "$HS_BIN" ] || [ -f /etc/headscale/config.yaml ] || [ -f /etc/systemd/system/headscale.service ]; then
@@ -80,42 +79,7 @@ if [ -n "$HS_BIN" ] || [ -f /etc/headscale/config.yaml ] || [ -f /etc/systemd/sy
   fi
 fi
 
-# frps / frpc
-probe_frp() {
-  _name="$1"
-  _bin=$(command -v "$_name" 2>/dev/null)
-  [ -z "$_bin" ] && [ -x "/usr/local/bin/$_name" ] && _bin="/usr/local/bin/$_name"
-  _cfg=""
-  for _f in "/etc/frp/$_name.toml" "/etc/frp/$_name.ini" "/usr/local/etc/frp/$_name.toml" "/opt/homebrew/etc/frp/$_name.toml"; do
-    if [ -f "$_f" ]; then _cfg="$_f"; break; fi
-  done
-  _unit=""
-  if [ "$KERNEL" = "Darwin" ]; then
-    [ -f "/Library/LaunchDaemons/com.dashbord.$_name.plist" ] && _unit="/Library/LaunchDaemons/com.dashbord.$_name.plist"
-  else
-    [ -f "/etc/systemd/system/$_name.service" ] && _unit="/etc/systemd/system/$_name.service"
-  fi
-  _inst=0; _run=0; _mgd=0; _ver=""; _sum=""
-  if [ -n "$_bin" ] || [ -n "$_cfg" ] || [ -n "$_unit" ]; then
-    _inst=1
-    if svc_active "$_name"; then _run=1; fi
-    if [ -n "$_cfg" ] && [ -r "$_cfg" ] && grep -qi 'Managed by Dashbord' "$_cfg" 2>/dev/null; then _mgd=1; fi
-    if [ -n "$_unit" ] && [ -r "$_unit" ] && grep -qi 'managed by Dashbord' "$_unit" 2>/dev/null; then _mgd=1; fi
-    if [ -n "$_bin" ]; then _ver=$("$_bin" -v 2>/dev/null | head -n1 | tr -d '\r|'); fi
-    if [ -n "$_cfg" ] && [ -r "$_cfg" ]; then
-      if [ "$_name" = "frps" ]; then
-        _p=$(grep -m1 -E '^[[:space:]]*(bindPort|bind_port)[[:space:]]*=' "$_cfg" 2>/dev/null | sed 's/.*=[[:space:]]*//' | tr -dc '0-9')
-        [ -n "$_p" ] && _sum=":$_p"
-      else
-        _s=$(grep -m1 -E '^[[:space:]]*(serverAddr|server_addr)[[:space:]]*=' "$_cfg" 2>/dev/null | sed 's/.*=[[:space:]]*//; s/["'\'']//g' | tr -d ' \r|')
-        [ -n "$_s" ] && _sum="$_s"
-      fi
-    fi
-  fi
-  echo "COMP_$(printf '%s' "$_name" | tr 'a-z' 'A-Z')=$_inst|$_run|$_mgd|$_ver|$_sum"
-}
-
-# Xray ProxyNode (VLESS+Reality)
+# 代理节点
 XR_BIN=$(command -v xray 2>/dev/null)
 [ -z "$XR_BIN" ] && [ -x /usr/local/bin/xray ] && XR_BIN=/usr/local/bin/xray
 XR_CFG=/usr/local/etc/xray/config.json
@@ -145,7 +109,5 @@ echo "TOOLS=$(has_cmd caddy),$(has_cmd docker),$(has_cmd node),$(has_cmd python3
 echo "TS_IPS=$TS_IPS"
 echo "COMP_TAILSCALE=$TS_HAS|$TS_RUN|0|$TS_VER|$TS_SUM"
 echo "COMP_HEADSCALE=$HS_INST|$HS_RUN|$HS_MGD|$HS_VER|$HS_SUM"
-probe_frp frps
-probe_frp frpc
 echo "COMP_PROXYNODE=$XR_INST|$XR_RUN|$XR_MGD|$XR_VER|$XR_SUM"
 `

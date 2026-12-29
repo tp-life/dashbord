@@ -9,14 +9,12 @@ import (
 
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
-
-	"dashbord/modules/hostkit/model"
 )
 
 type fixture struct {
 	wb       *wbstore.Store
 	st       *Store
-	projects map[string]model.Project // projects' records (the GetProject hook)
+	projects map[string]Project // projects' records (the GetProject hook)
 	deleted  []string
 }
 
@@ -40,15 +38,17 @@ func openFixture(t *testing.T) *fixture {
 	if err := SeedBuiltinInitScripts(wb.DB()); err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{wb: wb, projects: map[string]model.Project{}}
+	f := &fixture{wb: wb, projects: map[string]Project{}}
 	f.st = NewStore(wb, Hooks{
-		GetProject: func(id string) (*model.Project, error) {
+		GetProject: func(id string) (*Project, error) {
 			p, ok := f.projects[id]
 			if !ok {
 				return nil, sql.ErrNoRows
 			}
 			return &p, nil
 		},
+        // 接收 id（密钥标识），只允许夹具预置的 k1，返回是否存在，无错误。
+        ManagedKeyExists:func(id string)(bool,error){return id=="k1",nil},
 		ManagedKey: func(id string) (ManagedKey, bool) {
 			// A real vault lookup runs its own query.
 			var n int
@@ -60,9 +60,11 @@ func openFixture(t *testing.T) *fixture {
 	return f
 }
 
+// TestHostsDeploymentsAndHooks 用 t（*testing.T）验证主机和实例的弱引用及只读降级。
+// 无返回值。连接阻塞、目标解析错误、项目失效后实例不可见或产生同步回环均失败。
 func TestHostsDeploymentsAndHooks(t *testing.T) {
 	f := openFixture(t)
-	p := &model.Project{ID: "p-api", Name: "api", Slug: "api", ServiceType: "binary", Kind: model.ProjectKindDeploy}
+	p := &Project{ID: "p-api", Name: "api", Slug: "api", ServiceType: "binary"}
 	f.projects[p.ID] = *p
 	h1, err := f.st.CreateHost(HostInput{Name: "edge", Host: "10.0.0.1", Username: "root", AuthType: "managed_key", SSHKeyID: "k1"})
 	if err != nil {
@@ -106,15 +108,36 @@ func TestHostsDeploymentsAndHooks(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].ProjectName != "api" {
 		t.Fatalf("ListDeployments: %v %+v", err, list)
 	}
-	// A deployment whose project is gone is hidden, like the former projects JOIN.
-	if _, err := f.wb.DB().Exec(`UPDATE deployments SET project_id='gone' WHERE id=?`, d.ID); err != nil {
+	// 只删除模拟项目映射，保留原始部署记录。不可解析时可以查看，不能猜测执行目标。
+	delete(f.projects, p.ID)
+	if _, err := f.st.GetDeployment(d.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("无法解析项目时不应允许执行", err)
+	}
+	if list, err := f.st.ListDeployments("", ""); err != nil || len(list) != 1 || list[0].ID != d.ID || list[0].ProjectSlug != "" || list[0].ProjectName == "" {
+		t.Fatal("缺失项目的实例应在运维列表可见", err)
+	}
+	// 模拟新设备只收到部署快照。重放不能要求项目已到达，也不能把本机服务状态带入备份。
+	row, err := f.st.GetDeploymentForSync(d.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.GetDeployment(d.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("orphan deployment: %v", err)
+	if err = f.st.SyncDeleteDeployment(d.ID); err != nil {
+		t.Fatal(err)
 	}
-	if list, _ := f.st.ListDeployments("", ""); len(list) != 0 {
-		t.Fatalf("orphan listed: %+v", list)
+	if err = f.wb.ClearOutbox(SyncModProjects); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = f.st.SyncUpsertDeployment(*row, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := f.wb.PendingOutboxCount(SyncModProjects); err != nil || n != 0 {
+		t.Fatal("恢复产生出站", n, err)
+	}
+	f.projects[p.ID] = *p
+	if restored, err := f.st.GetDeployment(d.ID); err != nil || restored.ProjectName != p.Name {
+		t.Fatal("项目恢复后未重新解析关联", err)
 	}
 
 	if err := f.st.DeleteHost(h1.ID); err == nil {

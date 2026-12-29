@@ -17,19 +17,25 @@ import (
 // Dashbord: the typed SyncSettings JSON the settings UI uses, the module catalog, flagship events,
 // and the legacy /api/sync/proxyd/* routes.
 
-// Engine is the kernel sync engine plus flagship hooks.
+// Engine 组合内核同步引擎与宿主归档保护。注册表只保存适配器，不缓存模块的导出数据。
 type Engine struct {
 	*wbsyncer.Engine
-	st       *store.Store
-	archives map[string]archivePreparer
-	stop     context.CancelFunc
-	done     chan struct{}
+	st         *store.Store
+	archives   map[string]archivePreparer
+	registered map[string]wbsyncer.Adapter
+	guardDir   string
+	recovering map[string]bool // 目标模块恢复占位只在本进程生效。中断后的持久暂停由模块保存。
+	reviews    map[string]reviewTicket
+	stop       context.CancelFunc
+	done       chan struct{}
 
 	mu      sync.RWMutex
 	refresh map[string][]wbsyncer.RefreshEvent // declared by business modules (RegisterModule)
 
 	// Events receives sync status, conflict, proxyd-pending and per-module change events.
 	Events *events.Bus
+	// ProxyResolver 在启动时由宿主装配，让带创建条件的日志上传也遵循面板代理设置。
+	ProxyResolver func(context.Context) (string, error)
 	// OnTailscaleSynced is invoked when Tailscale control profiles were updated by sync, so the
 	// in-memory integration reloads its control-server directory without restarting tailscaled.
 	OnTailscaleSynced func()
@@ -51,7 +57,9 @@ var hostModules = map[string]wbsyncer.ModuleMeta{
 
 // New 使用 st（*store.Store，宿主存储）和 dataDir（string，数据目录）创建并返回同步引擎，无额外错误。
 func New(st *store.Store, dataDir string) *Engine {
-	e := &Engine{st: st, archives: map[string]archivePreparer{}, Engine: wbsyncer.New(st.SyncTables, flagshipSettings{st}, dataDir), refresh: map[string][]wbsyncer.RefreshEvent{}}
+	// 内核 v0.6.1 的数据目录仅用于写入明文恢复副本且忽略失败。关闭该路径，由宿主统一生成并验证本机密文。
+	e := &Engine{st: st, guardDir: dataDir, registered: map[string]wbsyncer.Adapter{}, archives: map[string]archivePreparer{},
+		Engine: wbsyncer.New(st.SyncTables, flagshipSettings{st}, ""), refresh: map[string][]wbsyncer.RefreshEvent{}}
 	for i, id := range store.AllSyncModules {
 		if m, ok := hostModules[id]; ok {
 			m.ID, m.Order = id, i
@@ -91,6 +99,14 @@ func displayOrder(id string) int {
 // Mount 向 r（chi.Router）注册同步及归档路由，无返回值，路由冲突由宿主启动检查报告。
 func (e *Engine) Mount(r chi.Router) {
 	e.Engine.Mount(r.With(e.archiveRoute))
+	r.Post("/sync/restore/preview", e.handleRestorePreview)
+	r.Get("/sync/restore/local", e.handleLocalGuards)
+	// 路由固定读取或提交意图，调用方不能通过修改预览请求字段触发正式恢复。
+	r.Post("/sync/restore/local/preview", e.recordRestore(localPreview))
+	r.Post("/sync/restore/local/apply", e.recordRestore(localApply))
+	r.Post("/sync/restore/selection/options", e.recordRestore(selectionOptions))
+	r.Post("/sync/restore/selection/preview", e.recordRestore(selectionPreview))
+	r.Post("/sync/restore/selection/apply", e.recordRestore(selectionApply))
 	e.MountPendingRoutes(r, "/sync/proxyd", store.SyncModProxyd)
 }
 

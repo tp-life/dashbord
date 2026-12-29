@@ -42,6 +42,9 @@ ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 gtk = "0.19"
 webkit2gtk = "3.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWindow"] }
+
 [dev-dependencies]
 # 更新器在模拟宿主内验证签名，不创建真实系统窗口或执行安装。
 tauri = { version = "2", features = ["test"] }

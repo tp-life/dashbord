@@ -1,3 +1,4 @@
+// 本机服务请求由当前设备处理。新增项目关联需先经项目所有者授权，旧表单不得覆盖并发解绑。
 package localsvc
 
 import (
@@ -227,12 +228,15 @@ func (m *Module) handleListServices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snaps)
 }
 
+// decodeService 从 r（*http.Request）读取服务配置和可选版本，返回 LocalService 或 JSON 格式错误。
 func decodeService(r *http.Request) (LocalService, error) {
 	var in LocalService
 	err := json.NewDecoder(r.Body).Decode(&in)
 	return in, err
 }
 
+// handleCreateService 接收 w（响应）和 r（创建请求），无返回值。校验服务类型和新项目关联后才落盘。
+// 目标缺席、无权或已回收时不创建服务，不发起进程采样。
 func (m *Module) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	in, err := decodeService(r)
 	if err != nil {
@@ -241,6 +245,10 @@ func (m *Module) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if p, ok := m.provider(in.Kind); !ok || !p.Available() {
 		writeErr(w, http.StatusBadRequest, errors.New("当前系统不支持该类型的服务: "+in.Kind))
+		return
+	}
+	if err := m.checkProjectBinding(r.Context(), "", in.ProjectID); err != nil {
+		writeBindingError(w, err)
 		return
 	}
 	svc, err := m.st.CreateLocalService(in)
@@ -265,13 +273,35 @@ func (m *Module) handleGetService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m.sampleOne(r.Context(), svc, nil))
 }
 
+// handleUpdateService 接收 w（响应）及 r（服务编辑请求），无返回值。编辑失效或目标不可用时返回对应错误。
+// 只对改变的项目标识要求新的授权，核对期间发生并发修改时由仓储条件更新拒绝覆盖。
 func (m *Module) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	in, err := decodeService(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	svc, err := m.st.UpdateLocalService(chi.URLParam(r, "id"), in)
+	id := chi.URLParam(r, "id")
+	base, err := m.st.serviceVersion(r.Context(), id)
+	if err != nil {
+		writeBindingError(w, err)
+		return
+	}
+	// 旧客户端不带版本时只允许保留原关联。否则旧表单可能误解绑或覆盖用户后来选定的项目。
+	if (in.UpdatedAt.IsZero() && strings.TrimSpace(in.ProjectID) != base.project) ||
+		(!in.UpdatedAt.IsZero() && !in.UpdatedAt.Equal(base.updated)) {
+		writeBindingError(w, errServiceChanged)
+		return
+	}
+	if err = m.checkProjectBinding(r.Context(), base.project, in.ProjectID); err != nil {
+		writeBindingError(w, err)
+		return
+	}
+	svc, err := m.st.updateServiceVersion(id, in, base)
+	if errors.Is(err, errServiceChanged) {
+		writeBindingError(w, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

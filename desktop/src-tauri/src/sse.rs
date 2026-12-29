@@ -150,7 +150,7 @@ fn set_state(shared: &Shared, f: impl FnOnce(&mut crate::state::EventsState)) {
     }
 }
 
-/// Which preference bucket an activity belongs to, if it should notify at all.
+/// 输入本机活动与流事件名称，返回通知偏好分类。不支持的活动返回空，避免其他业务的原始提醒和转发同时弹窗。
 fn bucket(a: &Activity, stream_type: &str) -> Option<&'static str> {
     let kind = if a.kind.is_empty() {
         stream_type
@@ -158,9 +158,12 @@ fn bucket(a: &Activity, stream_type: &str) -> Option<&'static str> {
         a.kind.as_str()
     };
     match kind {
+        // 只有带行情导航的策略裁决消息可替代原始行情事件。其他业务仍使用各自的原有入口。
+        "push.desktop" if a.link.as_ref().is_some_and(|link| link.module == "market") => {
+            Some("reminders")
+        }
+        "push.desktop" | "market.alert" => None,
         "schedule.reminder"
-        | "market.alert"
-        | "push.desktop"
         | "rss.rule_matched"
         | "github.alert"
         | "hot.keyword_matched"

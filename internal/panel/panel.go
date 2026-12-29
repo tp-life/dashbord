@@ -54,6 +54,8 @@ type Auth struct {
 	EventsToken string
 	// OnPanelSettings runs after the panel settings were saved (e.g. to push intervals to modules).
 	OnPanelSettings func(*store.PanelSettings)
+	// OnAuthRotated runs when logout or password rotation invalidates existing sessions.
+	OnAuthRotated func()
 
 	eventsMu           sync.Mutex
 	mintedEventsTokens []string
@@ -377,6 +379,9 @@ func (a *Auth) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		if a.OnAuthRotated != nil {
+			a.OnAuthRotated()
+		}
 	}
 	a.clearSessionCookie(w, r)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -399,6 +404,9 @@ func (a *Auth) handleSavePanelSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.OnPanelSettings != nil && ps != nil {
 		a.OnPanelSettings(ps)
+	}
+	if (in.ClearPassword || strings.TrimSpace(in.NewPassword) != "") && a.OnAuthRotated != nil {
+		a.OnAuthRotated()
 	}
 
 	// Refresh session cookie immediately so setting/changing password doesn't lock out the current browser

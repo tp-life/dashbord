@@ -8,6 +8,12 @@
 - **描述**：frp 服务端与客户端内网穿透管理、本机 frpc 托管与隧道配置
 
 ## 对外提供（Provides）
+### 后端能力（Broker Capabilities）
+| 能力 ID | 标题 | 副作用 | 可见性 | 说明 |
+| --- | --- | --- | --- | --- |
+| `frp.host_probe.v1` | 只读巡检穿透组件 | `read` | `compiled_only` | 在已授权的远端连接上采集服务端与客户端状态 |
+| `frp.host_component.v1` | 管理穿透组件 | `write` | `compiled_only` | 为主机面板提供组件信息，按确认结果启停或卸载并清理穿透记录 |
+
 ### 发出的事件（Emits）
 | 事件类型 | 标题 | 说明 |
 | --- | --- | --- |
@@ -22,6 +28,9 @@
 ### 消费的跨模块能力（Consumes）
 | 能力 ID | 所属模块 | 层次 | 是否可选 | 降级说明 |
 | --- | --- | --- | --- | --- |
+| `deploy.host_target.v1` | `deploy` | `backend` | 是 | 无法预检远端目标或 DNS 配置 |
+| `deploy.host_job.v1` | `deploy` | `backend` | 是 | 无法提交远端安装任务 |
+| `deploy.host_dial.v1` | `deploy` | `backend` | 是 | 无法通过 SSH 管理远端穿透实例 |
 | `deploy.ensure_caddy.v1` | `deploy` | `backend` | 是 | 无法自动在远端机器安装或配置 Caddy HTTPS 反向代理 |
 | `deploy.upsert_wildcard_dns.v1` | `deploy` | `backend` | 是 | 无法自动写入 Cloudflare 泛解析 DNS 记录 |
 | `local.ref_status.v1` | `local` | `backend` | 是 | 无法查询本机托管 frpc 服务的运行状态 |
@@ -40,7 +49,7 @@
 | `capability` | `frp.local` | frp.local | 是 | 服务器模式禁用本机 frpc 进程，仅支持管理远端机器上的 frps/frpc |
 
 ## 模块能力面（自动采集）
-- **HTTP 路由**：`/api/frp/*`（共 41 条）
+- **HTTP 路由**：`/api/frp/*`, `/api/frps/*`, `/api/hosts/*`（共 44 条）
 - **首页块（HomeBlocks）**：`network`
 - **主库数据表**：`frp_clients`, `frp_proxies`, `frp_servers`
 - **缓存库数据表**：无

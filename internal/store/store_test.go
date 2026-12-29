@@ -9,10 +9,25 @@ import (
 	"github.com/tp-life/workbench/crypto"
 
 	"dashbord/internal/store"
-	hostmodel "dashbord/modules/hostkit/model"
+	deploymodel "dashbord/modules/deploy/model"
 	modprojects "dashbord/modules/projects"
 )
 
+// migrateTestProjects 根据 t（*testing.T）和 st（*store.Store，隔离宿主库）完成项目装配。
+// 无返回值，建库或升级错误立即终止测试，关闭后再打开同一文件会保留迁移版本。
+func migrateTestProjects(t *testing.T, st *store.Store) {
+	t.Helper()
+	// 临时宿主没有运行模块注册。串行执行所有者的版本迁移，每个版本的事务由内核管理。
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wb.MigrateModule("projects", (&modprojects.Module{}).Migrations()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestStoreCRUDAndRebootDetection 接收 t（*testing.T）核对主机持久化与重启识别，无返回值，数据异常则失败。
 func TestStoreCRUDAndRebootDetection(t *testing.T) {
 	dir := t.TempDir()
 	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -24,6 +39,7 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 		t.Fatalf("store.Open: %v", err)
 	}
 	defer st.Close()
+	migrateTestProjects(t, st)
 
 	// Builtin init scripts seeded
 	scripts, err := st.DeployStore().ListInitScripts()
@@ -32,7 +48,7 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 	}
 
 	// Host CRUD + encrypted secret fallback
-	h, err := st.DeployStore().CreateHost(hostmodel.HostInput{
+	h, err := st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name:              "Ubuntu Prod 1",
 		Host:              "10.0.0.10",
 		Port:              22,
@@ -49,14 +65,14 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 	}
 
 	// Reboot detection when boot time changes
-	h, err = st.DeployStore().UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-20 08:00:00", "up 7 days", 12, 34, 45, hostmodel.InstalledTools{Caddy: true}, "online", "")
+	h, err = st.DeployStore().UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-20 08:00:00", "up 7 days", 12, 34, 45, deploymodel.InstalledTools{Caddy: true}, "online", "")
 	if err != nil {
 		t.Fatalf("probe 1: %v", err)
 	}
 	if h.RebootedRecently {
 		t.Fatalf("first probe should not flag reboot")
 	}
-	h, err = st.DeployStore().UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-27 21:00:00", "up 5 minutes", 10, 20, 45, hostmodel.InstalledTools{Caddy: true}, "online", "")
+	h, err = st.DeployStore().UpdateHostProbe(h.ID, "Ubuntu 24.04", "amd64", "2026-11-27 21:00:00", "up 5 minutes", 10, 20, 45, deploymodel.InstalledTools{Caddy: true}, "online", "")
 	if err != nil {
 		t.Fatalf("probe 2: %v", err)
 	}
@@ -80,11 +96,11 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 		t.Fatalf("unexpected slug: %s", p.Slug)
 	}
 
-	d, err := st.DeployStore().CreateDeployment(hostmodel.Deployment{
+	d, err := st.DeployStore().CreateDeployment(deploymodel.Deployment{
 		ProjectID: p.ID,
 		HostID:    h.ID,
 		AutoStart: true,
-		EnvVars:   []modprojects.EnvVar{{Key: "PORT", Value: "8080"}},
+		EnvVars:   []deploymodel.EnvVar{{Key: "PORT", Value: "8080"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment: %v", err)
@@ -105,21 +121,22 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	migrateTestProjects(t, st)
 
 	// Create 2-hop jump chain: bastion -> mid -> private
-	bastion, err := st.DeployStore().CreateHost(hostmodel.HostInput{
+	bastion, err := st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "Bastion", Host: "1.2.3.4", Port: 22, Username: "ubuntu", AuthType: "password", Password: "p1",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mid, err := st.DeployStore().CreateHost(hostmodel.HostInput{
+	mid, err := st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "MidJump", Host: "10.0.0.2", Port: 22, Username: "ubuntu", AuthType: "password", Password: "p2", JumpHostID: bastion.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	priv, err := st.DeployStore().CreateHost(hostmodel.HostInput{
+	priv, err := st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "PrivateDB", Host: "10.0.1.9", Port: 22, Username: "ubuntu", AuthType: "password", Password: "p3", JumpHostID: mid.ID,
 	})
 	if err != nil {
@@ -130,7 +147,7 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 	}
 
 	// Cycle detection: bastion -> priv must fail
-	if _, err := st.DeployStore().UpdateHost(bastion.ID, hostmodel.HostInput{
+	if _, err := st.DeployStore().UpdateHost(bastion.ID, deploymodel.HostInput{
 		Name: "Bastion", Host: "1.2.3.4", Port: 22, Username: "ubuntu", AuthType: "password", JumpHostID: priv.ID,
 	}); err == nil {
 		t.Fatalf("expected cycle error when setting bastion jump_host_id to priv")
@@ -160,20 +177,20 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d1, err := st.DeployStore().CreateDeployment(hostmodel.Deployment{
+	d1, err := st.DeployStore().CreateDeployment(deploymodel.Deployment{
 		ProjectID:    proj.ID,
 		HostID:       priv.ID,
 		InstanceName: "node-1",
-		EnvVars:      []modprojects.EnvVar{{Key: "PORT", Value: "8081"}},
+		EnvVars:      []deploymodel.EnvVar{{Key: "PORT", Value: "8081"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment node-1: %v", err)
 	}
-	d2, err := st.DeployStore().CreateDeployment(hostmodel.Deployment{
+	d2, err := st.DeployStore().CreateDeployment(deploymodel.Deployment{
 		ProjectID:    proj.ID,
 		HostID:       priv.ID,
 		InstanceName: "node-2",
-		EnvVars:      []modprojects.EnvVar{{Key: "PORT", Value: "8082"}},
+		EnvVars:      []deploymodel.EnvVar{{Key: "PORT", Value: "8082"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment node-2 on same host should succeed: %v", err)
@@ -185,20 +202,25 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected docker inheritance: %+v", d1)
 	}
 
-	merged := hostmodel.MergeEnvVars(proj.DefaultEnvVars, d1.EnvVars)
+	// 部署通过受权投影取得默认值，项目源记录的结构不能直接传给部署逻辑。
+	view, err := st.DeployRecords().GetProject(proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := deploymodel.MergeEnvVars(view.DefaultEnvVars, d1.EnvVars)
 	if len(merged) != 2 || merged[0].Key != "APP_ENV" || merged[0].Value != "prod" || merged[1].Key != "PORT" || merged[1].Value != "8081" {
 		t.Fatalf("unexpected merged env vars: %+v", merged)
 	}
 
 	// Verify sensitive env vars & caddy basic auth password are encrypted on disk in SQLite (never stored plaintext)
-	_, err = st.DeployStore().UpdateDeployment(d1.ID, hostmodel.Deployment{
+	_, err = st.DeployStore().UpdateDeployment(d1.ID, deploymodel.Deployment{
 		InstanceName: d1.InstanceName,
 		RemoteDir:    d1.RemoteDir,
 		ProcessMode:  d1.ProcessMode,
 		ServiceName:  d1.ServiceName,
-		EnvVars:      []modprojects.EnvVar{{Key: "DB_PASSWORD", Value: "ultra-secret-db-pass-999"}},
-		ConfigFiles:  []hostmodel.ConfigFile{{Path: "secret.yaml", Content: "jwt_key: hidden-jwt-token-888"}},
-		CaddyConfig:  hostmodel.CaddyConfig{BasicAuthUser: "admin", BasicAuthPass: "plain-caddy-pass-777"},
+		EnvVars:      []deploymodel.EnvVar{{Key: "DB_PASSWORD", Value: "ultra-secret-db-pass-999"}},
+		ConfigFiles:  []deploymodel.ConfigFile{{Path: "secret.yaml", Content: "jwt_key: hidden-jwt-token-888"}},
+		CaddyConfig:  deploymodel.CaddyConfig{BasicAuthUser: "admin", BasicAuthPass: "plain-caddy-pass-777"},
 	})
 	if err != nil {
 		t.Fatalf("UpdateDeployment with secrets: %v", err)
@@ -233,6 +255,7 @@ func TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption(t *testing.T) {
 		t.Fatalf("store.Open 1: %v", err)
 	}
 
+	migrateTestProjects(t, st)
 	wantEnv := []modprojects.EnvVar{
 		{Key: "APP_ENV", Value: "prod"},
 		{Key: "JWT_SECRET", Value: "s3cr3t-value"},

@@ -8,17 +8,30 @@ import (
 	"strings"
 	"time"
 
-	frpkit "dashbord/modules/hostkit/frp"
+	"github.com/tp-life/workbench/broker"
+
+	frpkit "dashbord/modules/frp/kit"
 	"dashbord/modules/hostkit/sshkit"
 )
 
-// dialHost opens an SSH connection to a managed host.
+// dialHost 以 ctx（请求上下文）和 hostID（主机标识）申请受控连接，由调用方关闭。
+// 宿主在每次调用时检查模块开关，不缓存主机凭据，不回退到直接读取主机仓储。
 func (m *Module) dialHost(ctx context.Context, hostID string) (*sshkit.Client, error) {
-	h, err := m.hosts.GetHost(hostID)
-	if err != nil {
-		return nil, fmt.Errorf("找不到所在机器（可能已从部署模块删除）")
+	if strings.TrimSpace(hostID) == "" {
+		return nil, fmt.Errorf("缺少远端主机标识")
 	}
-	return sshkit.DialContext(ctx, h, 15*time.Second)
+	if m.bus == nil {
+		return nil, broker.ErrCapabilityUnavailable
+	}
+	raw, err := m.bus.CallLocal(ctx, broker.BuiltinCaller(m.ID()), capDeployHostDialV1, struct{ HostID string }{hostID})
+	if err != nil {
+		return nil, err
+	}
+	client, ok := raw.(*sshkit.Client)
+	if !ok || client == nil {
+		return nil, fmt.Errorf("远端主机连接响应无效")
+	}
+	return client, nil
 }
 
 // apiHost is where the host itself reaches an API bound to addr.
@@ -233,7 +246,7 @@ func (m *Module) remoteClientStatus(ctx context.Context, c *FrpClient) (string, 
 		return stateUnknown, nil, err
 	}
 	defer client.Close()
-	active, _ := client.Run(frpkit.ClientStateCmd(frpkit.IsDarwinHost(client)))
+	active, _ := client.Run(frpkit.ClientStateCmd(sshkit.IsDarwinHost(client)))
 	state := svcState(strings.TrimSpace(active))
 	if state != stateRunning {
 		return state, nil, nil
@@ -273,7 +286,7 @@ func (m *Module) applyRemoteClient(ctx context.Context, c *FrpClient, opts *frpk
 		return "", err
 	}
 	defer client.Close()
-	out, err := client.RunSudoStream(ctx, opts.RenderClientApplyScript(frpkit.IsDarwinHost(client)), nil)
+	out, err := client.RunSudoStream(ctx, opts.RenderClientApplyScript(sshkit.IsDarwinHost(client)), nil)
 	if err != nil {
 		return "", fmt.Errorf("%s", strings.TrimSpace(lastLines(out, err)))
 	}
@@ -287,7 +300,7 @@ func (m *Module) restartRemoteClient(ctx context.Context, c *FrpClient, opts *fr
 		return "", err
 	}
 	defer client.Close()
-	out, err := client.RunSudoStream(ctx, opts.RenderClientRestartScript(frpkit.IsDarwinHost(client)), nil)
+	out, err := client.RunSudoStream(ctx, opts.RenderClientRestartScript(sshkit.IsDarwinHost(client)), nil)
 	if err != nil {
 		return "", fmt.Errorf("%s", strings.TrimSpace(lastLines(out, err)))
 	}
@@ -301,7 +314,7 @@ func (m *Module) controlRemoteClient(ctx context.Context, c *FrpClient, action s
 		return err
 	}
 	defer client.Close()
-	script, err := frpkit.ClientControlScript(action, frpkit.IsDarwinHost(client))
+	script, err := frpkit.ClientControlScript(action, sshkit.IsDarwinHost(client))
 	if err != nil {
 		return err
 	}
@@ -340,7 +353,7 @@ func (m *Module) uninstallRemote(ctx context.Context, hostID, bin string) error 
 		return err
 	}
 	defer client.Close()
-	if out, err := client.RunSudoStream(ctx, frpkit.RenderUninstallScript(bin, frpkit.IsDarwinHost(client)), nil); err != nil {
+	if out, err := client.RunSudoStream(ctx, frpkit.RenderUninstallScript(bin, sshkit.IsDarwinHost(client)), nil); err != nil {
 		return fmt.Errorf("%s", strings.TrimSpace(lastLines(out, err)))
 	}
 	return nil

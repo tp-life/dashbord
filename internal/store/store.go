@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tp-life/workbench/apitokens"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/extensions/connectors"
@@ -35,6 +36,14 @@ type Store struct {
 	// pubMu guards publisher, the event sink handed to module stores (SetPublisher).
 	pubMu     sync.RWMutex
 	publisher func(events.Event)
+	// 由宿主组合层在装配项目仓储时注册本机账号删除事件。与发布器共用 pubMu，仅在复制回调时加锁。
+	gitAccountRemovedV2 func(string, string, time.Time) error
+	// 只串行账号写入与本机待办恢复，禁止旧的删除通知越过同标识的账号恢复。
+	gitChangeMu sync.Mutex
+    // 同一宿主创建的部署仓储共用此锁，串行本机密钥绑定和删除。涉及账号时先取此锁再取 gitChangeMu。
+    managedKeyMu sync.Mutex
+	// 宿主在注册业务模块前注入，访问由 pubMu 保护。
+	moduleBroker *broker.Broker
 
 	db          *sql.DB
 	tokens      *apitokens.Service
@@ -60,6 +69,8 @@ type Store struct {
 	wbCached *wbstore.Store
 }
 
+// Open 接收 dbPath（string，本机数据库路径）及 cipher（*crypto.Cipher，本机密钥），返回宿主仓储。
+// 启动期先串行升级旧库，再由模块修复历史配置。连接、迁移或修复失败时关闭已打开的数据库并返回错误。
 func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=secure_delete(1)", dbPath)
 	db, err := sql.Open("sqlite", dsn)
@@ -93,6 +104,11 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 		return nil, err
 	}
 	if err := s.migrate(); err != nil {
+		_ = cacheDB.Close()
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.repairLegacyModuleConfigs(); err != nil {
 		_ = cacheDB.Close()
 		_ = db.Close()
 		return nil, err
@@ -135,8 +151,8 @@ func (s *Store) Close() error {
 	return err1
 }
 
-// migrate creates and upgrades the schema. Any schema change here must bump SchemaVersion
-// (schema_version.go); TestSchemaFingerprint enforces it.
+// migrate 无参数，按冻结的旧版顺序引导数据库，返回首个建表或升级错误。
+// 启动阶段尚未对外服务，各迁移自行管理事务。模块配置修复在全部旧表就绪后单独执行。
 func (s *Store) migrate() error {
 	schema := `
 CREATE TABLE IF NOT EXISTS hosts (
@@ -297,10 +313,6 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateDropDeploymentUnique(); err != nil {
 		return err
 	}
-	// Transparently encrypt any legacy plaintext env_vars / config_files / caddy_config rows at rest
-	if err := s.migrateEncryptSensitiveColumns(); err != nil {
-		return err
-	}
 	if err := s.migrateConnectors(); err != nil {
 		return err
 	}
@@ -435,128 +447,6 @@ func (s *Store) unmarshalProtectedJSONChecked(stored string, dest any) bool {
 		return json.Unmarshal([]byte(plain), dest) == nil
 	}
 	return json.Unmarshal([]byte(stored), dest) == nil
-}
-
-// normalizeEncryptedJSON repairs or upgrades a JSON column value to canonical single-layer
-// "enc:v1:<ciphertext>". It handles:
-//   - legacy plaintext JSON -> encrypts once with "enc:v1:"
-//   - legacy "enc:<ct>" written by modules/projects before it aligned on "enc:v1:" -> upgrades to "enc:v1:<ct>"
-//   - double-encrypted "enc:v1:<ct2>" wrapping "enc:<ct1>" (caused when a previous startup ran
-//     migrateEncryptSensitiveColumns over a legacy "enc:<ct1>" row) -> unwraps and re-encrypts once with "enc:v1:"
-func (s *Store) normalizeEncryptedJSON(stored string) (string, bool) {
-	cur := strings.TrimSpace(stored)
-	if cur == "" || s.cipher == nil {
-		return stored, false
-	}
-	const legacyPrefix = "enc:"
-
-	if strings.HasPrefix(cur, encPrefix) {
-		plain, err := s.cipher.Decrypt(strings.TrimPrefix(cur, encPrefix))
-		if err != nil {
-			return stored, false
-		}
-		trimmed := strings.TrimSpace(plain)
-		if !strings.HasPrefix(trimmed, legacyPrefix) {
-			return stored, false
-		}
-		cur = trimmed
-		for i := 0; i < 4; i++ {
-			var ct string
-			switch {
-			case strings.HasPrefix(cur, encPrefix):
-				ct = strings.TrimPrefix(cur, encPrefix)
-			case strings.HasPrefix(cur, legacyPrefix):
-				ct = strings.TrimPrefix(cur, legacyPrefix)
-			default:
-				if enc, err := s.cipher.Encrypt(cur); err == nil {
-					return encPrefix + enc, true
-				}
-				return stored, false
-			}
-			dec, err := s.cipher.Decrypt(ct)
-			if err != nil {
-				return stored, false
-			}
-			cur = strings.TrimSpace(dec)
-		}
-		if enc, err := s.cipher.Encrypt(cur); err == nil {
-			return encPrefix + enc, true
-		}
-		return stored, false
-	}
-
-	if strings.HasPrefix(cur, legacyPrefix) {
-		inner := strings.TrimPrefix(cur, legacyPrefix)
-		plain, err := s.cipher.Decrypt(inner)
-		if err != nil {
-			return stored, false
-		}
-		trimmed := strings.TrimSpace(plain)
-		if strings.HasPrefix(trimmed, legacyPrefix) {
-			if fixed, ok := s.normalizeEncryptedJSON(encPrefix + inner); ok {
-				return fixed, true
-			}
-		}
-		return encPrefix + inner, true
-	}
-
-	if enc, err := s.cipher.Encrypt(cur); err == nil {
-		return encPrefix + enc, true
-	}
-	return stored, false
-}
-
-func (s *Store) migrateEncryptSensitiveColumns() error {
-	if s.cipher == nil {
-		return nil
-	}
-	// Upgrade & repair projects_items.default_env_vars_json and scripts_json
-	pRows, err := s.db.Query(`SELECT id, default_env_vars_json, scripts_json FROM projects_items`)
-	if err != nil {
-		return err
-	}
-	type pItem struct{ id, env, scripts string }
-	var pUpdates []pItem
-	for pRows.Next() {
-		var id, env, scripts string
-		if pRows.Scan(&id, &env, &scripts) != nil {
-			continue
-		}
-		nextEnv, envChanged := s.normalizeEncryptedJSON(env)
-		nextScripts, scriptsChanged := s.normalizeEncryptedJSON(scripts)
-		if envChanged || scriptsChanged {
-			pUpdates = append(pUpdates, pItem{id: id, env: nextEnv, scripts: nextScripts})
-		}
-	}
-	_ = pRows.Close()
-	for _, u := range pUpdates {
-		_, _ = s.db.Exec(`UPDATE projects_items SET default_env_vars_json=?, scripts_json=? WHERE id=?`, u.env, u.scripts, u.id)
-	}
-
-	// Upgrade deployments.env_vars_json, config_files_json, caddy_config_json
-	dRows, err := s.db.Query(`SELECT id, env_vars_json, config_files_json, caddy_config_json FROM deployments`)
-	if err != nil {
-		return err
-	}
-	type dItem struct{ id, env, cfg, caddy string }
-	var dUpdates []dItem
-	for dRows.Next() {
-		var id, env, cfg, cad string
-		if dRows.Scan(&id, &env, &cfg, &cad) != nil {
-			continue
-		}
-		nextEnv, c1 := s.normalizeEncryptedJSON(env)
-		nextCfg, c2 := s.normalizeEncryptedJSON(cfg)
-		nextCad, c3 := s.normalizeEncryptedJSON(cad)
-		if c1 || c2 || c3 {
-			dUpdates = append(dUpdates, dItem{id: id, env: nextEnv, cfg: nextCfg, caddy: nextCad})
-		}
-	}
-	_ = dRows.Close()
-	for _, u := range dUpdates {
-		_, _ = s.db.Exec(`UPDATE deployments SET env_vars_json=?, config_files_json=?, caddy_config_json=? WHERE id=?`, u.env, u.cfg, u.caddy, u.id)
-	}
-	return nil
 }
 
 func (s *Store) ensureColumn(table, column, def string) error {

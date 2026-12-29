@@ -1,3 +1,4 @@
+/** 本机服务列表只使用导航插槽给出的项目名称。有效性未知时保留原服务和关联。 */
 import { useMemo, useState } from 'react'
 import { HardDrive, Loader2, Play, Plus, Search, Square } from 'lucide-react'
 import { Card, EmptyState, Page, PageHeader, SearchField, Segmented, Toolbar } from '../runtime'
@@ -9,6 +10,7 @@ import { ServiceRowActions } from './ServiceRowActions'
 
 type StateFilter = 'all' | 'running' | 'stopped' | 'abnormal'
 
+/** 根据 services（快照列表）、loaded（加载标记）和 actions（本机操作端口）返回服务表格。未解析项目时暂停跳转。 */
 export function LocalServicesPage({ services, loaded, actions }: { services: LocalSnapshot[]; loaded: boolean; actions: LocalActions }) {
   const [q, setQ] = useState('')
   const [stateF, setStateF] = useState<StateFilter>('all')
@@ -156,6 +158,8 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
                 <tbody>
                   {list.map((s) => {
                     const running = s.status.state === 'running'
+                    // 项目还在加载、已回收或无权读取时都没有名称，不能据此判定永久删除。
+                    const projectName = s.project_id ? actions.projectName(s.project_id) : undefined
                     return (
                       <tr key={s.id} onClick={() => actions.openDrawer(s)} className="cursor-pointer">
                         <td onClick={(e) => e.stopPropagation()}>
@@ -169,13 +173,14 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
                               <button
                                 type="button"
                                 className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-hairline bg-canvas px-1.5 text-[11px] leading-[18px] text-tone-info hover:underline"
-                                title="打开项目"
+                                disabled={!projectName}
+                                title={projectName ? '打开项目' : '暂时无法打开关联项目，请检查项目列表或回收站'}
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   actions.openProject(s.project_id!)
                                 }}
                               >
-                                项目 · {actions.projectName(s.project_id) || '…'}
+                                项目 · {projectName || '暂不可用'}
                               </button>
                             )}
                           </div>

@@ -1,3 +1,4 @@
+import { useMarketConnector } from '../shell/useMarketConnector'
 import { useCallback, useEffect, useState } from 'react'
 import {
   AlertTriangle,
@@ -96,6 +97,7 @@ const ALL_WEEKLY_MODULES = [
 export function WeeklyReviewWidget({ active }: { active: boolean }) {
   const { notify, confirm } = useShellChrome()
   const { enabled: featureEnabled } = useFeatures()
+  const market = useMarketConnector()
   const notesEnabled = featureEnabled('notes')
 
   const [data, setData] = useState<WeeklyCurrentResponse | null>(null)
@@ -442,6 +444,8 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
               <span className="ui-label">纳入汇总的模块（未启用的功能模块自动跳过）</span>
               <div className="flex flex-wrap gap-1.5">
                 {ALL_WEEKLY_MODULES.map((m) => {
+                  // 隐藏不可用的外部来源，不改变已同步的选择，重装后仍可继续使用。
+                  if (m.id === 'market' && !market) return null
                   const activeMod = editSettings.modules.length === 0 || editSettings.modules.includes(m.id)
                   return (
                     <button

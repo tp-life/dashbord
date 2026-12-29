@@ -1,6 +1,12 @@
+// 笔记的继承保护策略，供单条读取、目录和检索共用。
 package notes
 
-import "strings"
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
 
 // NoteProtection 描述单篇笔记在目录树继承后的有效保护与 AI 可见性状态。
 // 所有检索、AI 绘图、摘要生成及跨模块工具均应通过本策略判定，禁止各处自行只检查单字段。
@@ -100,57 +106,57 @@ func (s *Store) EffectiveProtectionMap() (map[string]NoteProtection, error) {
 	return out, nil
 }
 
-// NoteProtection 评估指定笔记的锁定、AI 排除及回收站继承状态。
+// protectionReader 允许目录在同一只读事务中验证祖先和读取子树，避免两次查询间权限发生变化。
+type protectionReader interface {
+	// QueryRowContext 按 ctx（请求上下文）、query（SQL）及 args（查询参数）返回单行，错误在 Scan 时报告。
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// NoteProtection 按 id（string，笔记标识）返回自身及祖先的有效保护，未找到或读取失败时返回错误。
+// 兼容普通单条查询，需要一致快照的目录调用方由外层事务向 protectionAt 提供读取器。
 func (s *Store) NoteProtection(id string) (NoteProtection, error) {
+	p, _, err := protectionAt(context.Background(), s.db, id)
+	return p, err
+}
+
+// protectionAt 接收 ctx（context.Context）、q（protectionReader，数据库或事务）和 id（string）。
+// 返回保护状态、是否追溯至完整根节点和查询错误。缺失父级、环或超深层级不可作为跨模块授权凭据。
+func protectionAt(ctx context.Context, q protectionReader, id string) (NoteProtection, bool, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return NoteProtection{}, ErrNotFound
+		return NoteProtection{}, false, ErrNotFound
 	}
-	var parentID string
-	var selfLocked, selfAIExcl, trashed bool
-	err := s.db.QueryRow(`
-		SELECT COALESCE(parent_id, ''), (lock_iter > 0), ai_exclude, (deleted_at IS NOT NULL)
-		FROM notes_pages WHERE id=?`, id).Scan(&parentID, &selfLocked, &selfAIExcl, &trashed)
-	if err != nil {
-		return NoteProtection{}, ErrNotFound
-	}
-	p := NoteProtection{
-		NoteID:        id,
-		SelfLocked:    selfLocked,
-		SelfAIExclude: selfAIExcl,
-		Trashed:       trashed,
-	}
-	cur := parentID
-	seen := map[string]bool{id: true}
-	for depth := 0; cur != "" && depth < 64; depth++ {
-		if seen[cur] {
-			break
-		}
+	p := NoteProtection{NoteID: id}
+	seen := make(map[string]bool)
+	cur := id
+	// 自身加至多 64 层祖先，保持与全库策略相同的上限。只读取继承规则，禁止提前查询标题或内容。
+	for depth := 0; cur != "" && depth <= 64 && !seen[cur]; depth++ {
 		seen[cur] = true
-		var nextParent string
-		var ancLocked, ancAIExcl, ancTrashed bool
-		err := s.db.QueryRow(`
+		var parent string
+		var locked, excluded, trashed bool
+		err := q.QueryRowContext(ctx, `
 			SELECT COALESCE(parent_id, ''), (lock_iter > 0), ai_exclude, (deleted_at IS NOT NULL)
-			FROM notes_pages WHERE id=?`, cur).Scan(&nextParent, &ancLocked, &ancAIExcl, &ancTrashed)
-		if err != nil {
+			FROM notes_pages WHERE id=?`, cur).Scan(&parent, &locked, &excluded, &trashed)
+		if errors.Is(err, sql.ErrNoRows) {
+			if depth == 0 {
+				return NoteProtection{}, false, ErrNotFound
+			}
 			break
 		}
-		if ancLocked {
-			p.AncestorLocked = true
+		if err != nil {
+			return NoteProtection{}, false, err
 		}
-		if ancAIExcl {
-			p.AncestorAIExclude = true
+		if depth == 0 {
+			p.SelfLocked, p.SelfAIExclude = locked, excluded
+		} else {
+			p.AncestorLocked = p.AncestorLocked || locked
+			p.AncestorAIExclude = p.AncestorAIExclude || excluded
 		}
-		if ancTrashed {
-			p.Trashed = true
-		}
-		cur = nextParent
+		p.Trashed = p.Trashed || trashed
+		cur = parent
 	}
-	// 同步暂缺祖先、异常深度或循环引用时无法证明上级允许，按排除处理。
-	if cur != "" {
-		p.AncestorAIExclude = true
-	}
+	p.AncestorAIExclude = p.AncestorAIExclude || cur != ""
 	p.EffectiveLocked = p.SelfLocked || p.AncestorLocked
 	p.EffectiveAIExclude = p.SelfAIExclude || p.AncestorAIExclude
-	return p, nil
+	return p, cur == "", nil
 }

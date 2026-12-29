@@ -1,3 +1,4 @@
+import { AIReviewButton, type AIApproval } from './AIReview'
 import { useEffect, useRef, useState } from 'react'
 import { BookPlus, Copy, FilePlus2, Loader2, Sparkles } from 'lucide-react'
 import { useShell } from './runtime'
@@ -10,6 +11,7 @@ import { streamSSE } from './runtime'
 import { notesLink } from './notesLink'
 import { projectAiApi, type HubProject } from './api'
 
+/** 接收项目对象和关闭回调，返回摘要编辑窗。生成与笔记保存分别确认，错误留在窗口内。 */
 export function ProjectSummaryDialog({
   project,
   onClose,
@@ -26,7 +28,8 @@ export function ProjectSummaryDialog({
   const [err, setErr] = useState('')
   const abortRef = useRef<AbortController | null>(null)
 
-  const run = async (d: '7' | '14' | '30') => {
+  /** 接收已核对的授权并返回 Promise<void>，仅显示当前项目与时间区间的请求错误。 */
+  const run = async (approval: AIApproval) => {
     abortRef.current?.abort()
     const ctrl = new AbortController()
     abortRef.current = ctrl
@@ -37,8 +40,9 @@ export function ProjectSummaryDialog({
     try {
       await streamSSE(
         projectAiApi.summaryUrl(project.id),
-        { days: Number(d) },
+        { days: Number(days), ...approval },
         (delta) => {
+          if (ctrl.signal.aborted) return
           acc += delta
           setText(acc)
         },
@@ -47,15 +51,16 @@ export function ProjectSummaryDialog({
     } catch (e: any) {
       if (e.name !== 'AbortError') setErr(e.message || '生成失败')
     } finally {
-      setBusy(false)
+      if (!ctrl.signal.aborted) setBusy(false)
     }
   }
 
   useEffect(() => {
-    void run(days)
+    setBusy(false)
+    setText('')
+    setErr('')
     return () => abortRef.current?.abort()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id])
+  }, [project.id, days])
 
   const appendToMainNote = async () => {
     if (!project.note_id || !text.trim()) return
@@ -128,20 +133,18 @@ export function ProjectSummaryDialog({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Segmented
             value={days}
-            onChange={(v) => {
-              setDays(v)
-              void run(v)
-            }}
+            onChange={setDays}
             options={[
               { value: '7', label: '近 7 天' },
               { value: '14', label: '近 14 天' },
               { value: '30', label: '近 30 天' },
             ]}
           />
-          <button type="button" className="ui-btn h-8 text-[12px]" disabled={busy} onClick={() => void run(days)}>
+          <AIReviewButton type="button" className="ui-btn h-8 text-[12px]" disabled={busy} url={projectAiApi.summaryUrl(project.id)}
+            input={{ days: Number(days) }} onSend={run}>
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
-            重新生成
-          </button>
+            {text ? '重新生成' : '预览并生成'}
+          </AIReviewButton>
         </div>
 
         {err ? (
@@ -151,7 +154,7 @@ export function ProjectSummaryDialog({
             className="ui-textarea min-h-[320px] font-mono text-[12.5px] leading-relaxed"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={busy ? '正在分析提交与任务进展…' : ''}
+            placeholder={busy ? '正在分析提交与任务进展…' : '选择日期范围，核对发送内容后生成摘要。'}
           />
         )}
       </div>

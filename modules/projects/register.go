@@ -2,17 +2,18 @@ package projects
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"log"
 
 	"github.com/tp-life/workbench/host"
 
-	"dashbord/modules/hostkit/hostcaps"
+	"github.com/tp-life/workbench/broker"
 )
 
 var _ host.Registrar = (*Module)(nil)
 
-// Register implements host.Registrar: projects takes its event bus, AI service and proxy routing (GitHub API
-// and clones go through proxyd when it is connected) from the host and publishes its capabilities.
-// Local directory detection is deploy's (deploy.detect_project.v1, see hostkit/hostcaps).
+// Register 接收 h（宿主上下文），注册事件与能力，返回注册错误。目录探测通过 deploy.detect_project.v1 原生消息委托。
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
 	if bus := h.Bus(); bus != nil && m.st.publish == nil {
@@ -29,35 +30,48 @@ func (m *Module) Register(h host.Context) error {
 	if m.DetectPath == nil {
 		m.DetectPath = m.detectPath
 	}
+	// 在处理远端写入之前分别恢复解绑、删除与回收登记。任一类失败也要尝试另一类，防止一次故障阻塞无关待办。
+	m.syncPaused = errors.Join(m.st.RecoverAccountUnlinks(), m.st.RecoverRemovals(), m.st.recoverRecycles()) != nil
+	if m.syncPaused {
+		log.Print("项目变更登记恢复失败，本次启动暂停项目同步，请检查数据库后重启")
+	}
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }
 
-// detectDir is the quick directory probe (service type + build command); empty when deploy is off.
+// detectDir 按 dir（string，本机目录）返回服务类型和命令。识别模块缺席或拒绝时保留手工配置。
 func (m *Module) detectDir(dir string) (string, string) {
-	d, err := hostcaps.DetectProject(context.Background(), m.Broker, m.ID(), hostcaps.DetectProjectArg{Path: dir, DirOnly: true})
+	d, err := m.detect(dir, true)
 	if err != nil {
 		return "", ""
 	}
 	return d.ServiceType, d.BuildCommand
 }
 
-// detectPath analyses any local file or directory for deployment defaults.
-func (m *Module) detectPath(p string) (LocalDetectInfo, error) {
-	d, err := hostcaps.DetectProject(context.Background(), m.Broker, m.ID(), hostcaps.DetectProjectArg{Path: p})
+// detectPath 接收文件或目录 p（string），返回本地识别结果，缺少提供方或路径不可读时返回错误。
+func (m *Module) detectPath(p string) (LocalDetectInfo, error) { return m.detect(p, false) }
+
+// detect 发送路径 p（string）和目录快速模式 dirOnly（bool），返回本模块的本地消息或能力错误。
+// 不使用提供方的 Go 类型，发行版裁剪部署后仍能独立编译和导入项目。
+func (m *Module) detect(p string, dirOnly bool) (LocalDetectInfo, error) {
+	var info LocalDetectInfo
+	if m.Broker == nil {
+		return info, broker.ErrCapabilityUnavailable
+	}
+	raw, err := json.Marshal(map[string]any{"path": p, "dir_only": dirOnly})
 	if err != nil {
+		return info, err
+	}
+	res, err := m.Broker.CallLocal(context.Background(), broker.BuiltinCaller(m.ID()), "deploy.detect_project.v1", json.RawMessage(raw))
+	if err != nil {
+		return info, err
+	}
+	data, ok := res.([]byte)
+	if !ok {
+		return info, errors.New("本机项目探测响应格式异常")
+	}
+	if err := json.Unmarshal(data, &info); err != nil {
 		return LocalDetectInfo{}, err
 	}
-	return LocalDetectInfo{
-		Name:                d.Name,
-		Slug:                d.Slug,
-		ServiceType:         d.ServiceType,
-		Framework:           d.Framework,
-		BuildCommand:        d.BuildCommand,
-		ArtifactMappings:    d.ArtifactMappings,
-		DefaultExecStart:    d.DefaultExecStart,
-		PostExtractCmd:      d.PostExtractCmd,
-		DefaultRemoteDir:    d.DefaultRemoteDir,
-		DefaultDockerConfig: d.DefaultDockerConfig,
-	}, nil
+	return info, nil
 }

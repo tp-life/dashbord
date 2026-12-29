@@ -476,7 +476,9 @@ type MarketSource interface {
 	Snapshot(ctx context.Context, ref, period string) (MarketSnapshot, error)
 }
 
+// 外部提供者只有快照时明确标注，避免把单点价格当作旧笔记请求的历史周期。
 var marketPeriodLabel = map[string]string{
+	"snapshot": "快照",
 	"intraday": "分时",
 	"1m":       "1分",
 	"5m":       "5分",
@@ -506,6 +508,7 @@ func fillMarket(body string, src MarketSource) string {
 	})
 }
 
+// renderMarketCard 输入展示快照 s，返回转义后的卡片 HTML，无外部错误。缺失涨幅基准时仅显示价格。
 func renderMarketCard(s MarketSnapshot) string {
 	name := s.Name
 	if name == "" {
@@ -554,7 +557,7 @@ func renderMarketCard(s MarketSnapshot) string {
 		b.WriteString(`<div class="note-mkt-quote ` + toneCls + `"><span class="note-mkt-price">` + html.EscapeString(s.Price) + `</span>`)
 		if s.Change != "" {
 			b.WriteString(`<span class="note-mkt-chg">` + html.EscapeString(s.Change) + ` ` + html.EscapeString(pctStr) + `</span>`)
-		} else {
+		} else if s.Period != "snapshot" || s.Base > 0 {
 			b.WriteString(`<span class="note-mkt-chg">` + html.EscapeString(pctStr) + `</span>`)
 		}
 		b.WriteString(`</div>`)

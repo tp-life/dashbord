@@ -31,11 +31,11 @@ type LLMStreamer interface {
 	Stream(ctx context.Context, req ai.Request, onDelta func(string)) (ai.Result, error)
 }
 
-// ProjectRef is the minimal project info needed for importing a local project repo into codelab.
+// ProjectRef 仅在本机导入期间传递。目录属于当前设备，不能作为可同步仓库地址。
 type ProjectRef struct {
-	ID       string
-	Name     string
-	LocalDir string
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	LocalDir string `json:"local_dir"`
 }
 
 // Store owns codelab's SQLite persistence over *wbstore.Store.

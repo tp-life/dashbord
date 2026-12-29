@@ -420,10 +420,19 @@ pub fn open_tool(app: &AppHandle, key: &str) {
         "tool-capture" => ("capture", "快速捕手", "/?capture=1"),
         "tool-terminal" => ("terminal", "终端 · 选择主机", "/#deploy/hosts"),
         "tool-notes" => ("notes", "笔记", "/#notes"),
-        "tool-market" => ("market", "行情", "/#market"),
+        "tool-float" => ("market-float", "行情速览", "/?marketfloat=1#market-v2"),
+        "tool-market" => ("market", "行情", "/#market-v2"),
         _ => return,
     };
     let shared = app.state::<Arc<Shared>>().inner().clone();
+    // 处理从托盘或快捷键队列迟到的旧操作。连接器停用后不创建空白行情窗口。
+    if matches!(key, "tool-market" | "tool-float")
+        && !shared
+            .market_ready
+            .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
     let Some(base) = shared.panel_origin() else {
         show_main(app);
         return;
@@ -444,7 +453,7 @@ pub fn open_tool(app: &AppHandle, key: &str) {
         let opener = app.clone();
         let builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
             .title(title)
-            .always_on_top(capture)
+            .always_on_top(capture || label == "market-float")
             .disable_drag_drop_handler()
             .center()
             .on_navigation(move |url| origin(url) == base)
@@ -452,13 +461,42 @@ pub fn open_tool(app: &AppHandle, key: &str) {
                 route_new_window(&opener, &shared, url);
                 NewWindowResponse::Deny
             });
-        let builder = if capture {
+        let builder = if label == "market-float" {
+            // 输入独立窗口及标题，只有速览前缀可更新托盘提示；固定长度并过滤控制字符，不开放原生命令。
+            builder
+                .inner_size(370., 245.)
+                .min_inner_size(300., 140.)
+                .on_document_title_changed(|w, title| {
+                    if let Some(value) = title.strip_prefix("行情速览 · ") {
+                        let text: String =
+                            value.chars().filter(|c| !c.is_control()).take(45).collect();
+                        if let Some(tray) = w.app_handle().tray_by_id("main") {
+                            let _ = tray.set_tooltip(Some(format!("Dashbord · {text}")));
+                            #[cfg(target_os = "macos")]
+                            let _ = tray.set_title(Some(text));
+                        }
+                    }
+                })
+        } else if capture {
             builder.inner_size(460., 350.).min_inner_size(340., 300.)
         } else {
             builder.inner_size(1180., 780.)
         };
-        if let Err(err) = builder.build() {
-            eprintln!("[desktop] 创建{title}窗口失败：{err}");
+        match builder.build() {
+            Ok(w) if label == "market-float" => {
+                // 输入原生窗口事件，销毁后移除菜单栏报价，避免关闭后残留上个用户的自选信息。
+                w.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(tray) = app.tray_by_id("main") {
+                            let _ = tray.set_tooltip(Some("Dashbord"));
+                            #[cfg(target_os = "macos")]
+                            let _ = tray.set_title(None::<&str>);
+                        }
+                    }
+                });
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("[desktop] 创建{title}窗口失败：{err}"),
         }
     });
 }

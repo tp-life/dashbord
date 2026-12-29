@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"encoding/json"
+	"testing"
 
 	"dashbord/internal/store"
 	modassets "dashbord/modules/assets"
@@ -12,7 +13,7 @@ import (
 	modfrp "dashbord/modules/frp"
 	modgithub "dashbord/modules/github"
 	modhot "dashbord/modules/hot"
-	modmarket "dashbord/modules/market"
+
 	modnotes "dashbord/modules/notes"
 	modpractice "dashbord/modules/practice"
 	modprojects "dashbord/modules/projects"
@@ -52,16 +53,35 @@ func newGitHubAdapter(st *store.Store) *modgithub.GitHubAdapter {
 func newHotAdapter(st *store.Store) *modhot.HotAdapter {
 	return modhot.NewHotAdapter(st.HotStore())
 }
-func newMarketAdapter(st *store.Store) *modmarket.MarketAdapter {
-	return modmarket.NewMarketAdapter(st.MarketStore())
-}
 func newNotesAdapter(st *store.Store) *modnotes.NotesAdapter {
 	return modnotes.NewNotesAdapter(st.NotesStore())
 }
-func newPracticeAdapter(st *store.Store) *modpractice.PracticeAdapter {
+
+// newPracticeAdapter 接收 t（testing.TB）与 st（*store.Store，临时宿主库），返回练习同步适配器。
+// 设备注册在同步前串行执行。内核以版本事务安装所有者的待登记表，迁移失败立刻停止测试，重复装配不重建表。
+func newPracticeAdapter(t testing.TB, st *store.Store) *modpractice.PracticeAdapter {
+	t.Helper()
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = wb.MigrateModule("practice", modpractice.Migrations()); err != nil {
+		t.Fatal(err)
+	}
 	return modpractice.NewPracticeAdapter(st.PracticeStore())
 }
-func newProjectsAdapter(st *store.Store) *modprojects.ProjectsAdapter {
+
+// newProjectsAdapter 使用 t（testing.TB）在 st（*store.Store）上模拟宿主注册项目模块。
+// 返回已迁移的适配器。测试库只含冻结的 v1，串行应用模块迁移失败时终止测试。
+func newProjectsAdapter(t testing.TB, st *store.Store) *modprojects.ProjectsAdapter {
+	t.Helper()
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wb.MigrateModule("projects", (&modprojects.Module{}).Migrations()); err != nil {
+		t.Fatal(err)
+	}
 	return modprojects.NewProjectsAdapter(st.ProjectsStore())
 }
 func newRSSAdapter(st *store.Store) *modrss.RSSAdapter {

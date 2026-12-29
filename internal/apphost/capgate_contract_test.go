@@ -32,6 +32,7 @@ func TestServerModeCapGateContract403(t *testing.T) {
 	srv.RequireAuth = false
 	caps := features.NewCapabilities(true, false)
 	for _, capID := range []string{
+		features.CapLocalInstall,
 		features.CapLocalServices,
 		features.CapFileBrowser,
 		features.CapProjectScripts,
@@ -46,6 +47,7 @@ func TestServerModeCapGateContract403(t *testing.T) {
 
 	// 同时验证自检面板依赖的可用性与后端强制检查，避免显示与实际授权不一致。
 	for _, capID := range []string{
+		features.CapLocalInstall,
 		features.CapLocalServices,
 		features.CapFileBrowser,
 		features.CapProjectScripts,
@@ -72,9 +74,16 @@ func TestServerModeCapGateContract403(t *testing.T) {
 	}
 	// 每种受限能力选取一条真实路径，包含动态参数、通配符和不同 HTTP 方法。
 	for _, tc := range []struct{ method, path string }{
+		{"POST", "/local-models/tts/speech"},
+		{"POST", "/local-models/tts/preview"},
+		{"PUT", "/local-models/neutts-mini-1/config"},
+		{"GET", "/local-models/neutts-mini-1/check-update"},
+		{"POST", "/local-models/neutts-mini-1/start"},
 		{"GET", "/local/services"},
 		{"POST", "/projects-hub/scan"},
 		{"POST", "/projects-hub/demo/scripts/run"},
+		{"POST", "/projects-hub/demo/collab/prs/12/checkout/v2"},
+		{"POST", "/projects-hub/demo/release/v2"},
 		{"GET", "/projects/demo/ws/build"},
 		{"POST", "/practice/problems/demo/run"},
 		{"GET", "/x/proxyd/remote/terminal"},

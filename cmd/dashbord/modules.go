@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 
@@ -21,11 +22,12 @@ import (
 	githubmod "dashbord/modules/github"
 	"dashbord/modules/hot"
 	"dashbord/modules/localsvc"
-	"dashbord/modules/market"
 	"dashbord/modules/notes"
+	"dashbord/modules/portfolio"
 	"dashbord/modules/practice"
 	"dashbord/modules/projects"
 	"dashbord/modules/push"
+	"dashbord/modules/remoteaccess"
 	"dashbord/modules/rss"
 	"dashbord/modules/schedule"
 	"dashbord/modules/warnings"
@@ -38,6 +40,7 @@ type moduleBundle struct {
 	warnings     module.Module
 	books        module.Module
 	push         module.Module
+	remoteAccess *remoteaccess.Module
 }
 
 // assembleModules constructs the flagship's feature modules over h's host-owned stores and wires
@@ -57,7 +60,6 @@ func assembleModules(h *hostServices) (*moduleBundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	localMod.Deployments = deployRecs
 	localMod.Events = h.bus
 	h.connectors.SetRuntimeProbe(integrations.RuntimeProbe(localMod))
 	h.connectors.SetServiceController(integrations.ServiceController(localMod))
@@ -87,14 +89,34 @@ func assembleModules(h *hostServices) (*moduleBundle, error) {
 	// 书架 (local books) lives in 阅读: its lifecycle and routes follow rss (module.FeatureBinder).
 	booksMod := booksmod.NewWithStore(st.BooksStore(), cfg.DataDir)
 	assetsMod := assetsmod.NewWithStore(st.AssetsStore(), cfg.DataDir)
+	// 功能目录不再提供账本开关，内核会将未登记项视为启用。启动时只读一次旧的本机选择，
+	// 保留原先的默认值和显式停用状态。读取失败时禁止访问和同步，不影响其他模块启动。
+	portfolioMod := portfolio.New(h.wbStore)
+	localFeatures, featureErr := st.GetLocalFeatures()
+	portfolioEnabled, configured := localFeatures[portfolioMod.ID()]
+	// 无参数，返回本机是否允许使用账本（bool）。只读启动快照，无并发写入或运行时错误。
+	portfolioMod.Enabled = func() bool { return featureErr == nil && (!configured || portfolioEnabled) }
 	practiceMod := practice.NewWithStore(st.PracticeStore(), cfg.DataDir)
+	// 旗舰单库对应一位面板所有者。接收已鉴权请求，返回库内稳定身份，无错误；不同库独立生成密钥。
+	practiceMod.DraftOwner = func(*http.Request) string { return "panel-owner" }
 	codelabMod := codelab.NewWithStore(st.CodelabStore(), cfg.DataDir)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
 	githubMod := githubmod.NewWithStore(st.GitHubStore())
 	// frp runs and lists its local frpc unit through 本机服务's capabilities (local.*).
-	frpMod := frpmod.NewWithStore(st.FrpStore(), h.localRunner, nil, deployRecs, cfg.DataDir)
-	marketMod := market.NewWithStore(st.MarketStore(), nil)
+	frpMod := frpmod.NewWithStore(st.FrpStore(), h.localRunner, nil, cfg.DataDir)
+	remoteAccessMod := remoteaccess.New(h.wbStore, cfg.DataDir, h.localRunner)
+	// 内核按 network 绑定父开关，独立开关也必须主动停止会话。启动时同时核验两者，防止误恢复。
+	remoteAccessMod.Enabled = func() bool {
+		return h.featReg.Enabled("network") && h.featReg.Enabled(remoteAccessMod.ID())
+	}
+	h.featReg.Bind(remoteAccessMod.ID(), remoteAccessMod)
+	remoteAccessMod.Catalog = hostTailscaleCatalog{ts: h.tailscaleInteg}
+	remoteAccessMod.Keys = hostCredentialResolver{st: st}
+	remoteAccessMod.AuthState = hostAuthState{st: st, cfg: cfg, caps: h.caps}
 	projectsMod := projects.NewWithStore(st.ProjectsStore())
+	// 旗舰每个数据库仅有一个面板所有者。参数为已通过宿主鉴权的请求，返回固定的库内身份，无异常。
+	// 各数据库独立生成密钥，切换数据库不能沿用同源浏览器保存的旧草稿。
+	projectsMod.DraftOwner = func(*http.Request) string { return "panel-owner" }
 	h.bus.Tap(func(ev events.Event) {
 		if ev.Type == events.TypePreferencesChanged {
 			if ps, err := st.GetPanelSettings(false); err == nil {
@@ -105,15 +127,16 @@ func assembleModules(h *hostServices) (*moduleBundle, error) {
 
 	return &moduleBundle{
 		builtins: []module.Module{
-			warningsMod, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod,
-			hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod, booksMod, frpMod,
+			warningsMod, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod,
+			hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod, booksMod, frpMod, remoteAccessMod, portfolioMod,
 		},
 		homeBuiltins: []module.Module{
-			projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod,
+			projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod,
 			hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod,
 		},
-		warnings: warningsMod,
-		books:    booksMod,
-		push:     pushMod,
+		warnings:     warningsMod,
+		books:        booksMod,
+		push:         pushMod,
+		remoteAccess: remoteAccessMod,
 	}, nil
 }

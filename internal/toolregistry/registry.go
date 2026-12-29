@@ -51,7 +51,7 @@ const (
 
 // CallContext carries caller identity and scope grants for permission and audit enforcement.
 type CallContext struct {
-	Channel   string   // "mcp" | "copilot" | "automation"
+	Channel   string // "mcp" | "copilot" | "automation"
 	TokenID   string
 	TokenHint string
 	Scopes    []string
@@ -60,17 +60,19 @@ type CallContext struct {
 
 // ToolSpec describes a single curated tool exposed through the registry.
 type ToolSpec struct {
-	Name         string          `json:"name"`
-	CapabilityID string          `json:"capability_id"`
-	Module       string          `json:"module"`
-	Title        string          `json:"title"`
-	Description  string          `json:"description"`
-	Risk         RiskLevel       `json:"risk"`
-	MCPExposed   bool            `json:"mcp_exposed"`
-	CopilotRead  bool            `json:"copilot_read"`
-	AutoAction   bool            `json:"auto_action"`
-	InputSchema  json.RawMessage `json:"input_schema"`
-	Invoke       func(ctx context.Context, call CallContext, rawArgs json.RawMessage) (any, error) `json:"-"`
+	// 外部工具只在本机已授权提供者可用时进入设置目录，不影响普通内置工具的禁用项管理。
+	RequiresProvider bool                                                                              `json:"-"`
+	Name             string                                                                            `json:"name"`
+	CapabilityID     string                                                                            `json:"capability_id"`
+	Module           string                                                                            `json:"module"`
+	Title            string                                                                            `json:"title"`
+	Description      string                                                                            `json:"description"`
+	Risk             RiskLevel                                                                         `json:"risk"`
+	MCPExposed       bool                                                                              `json:"mcp_exposed"`
+	CopilotRead      bool                                                                              `json:"copilot_read"`
+	AutoAction       bool                                                                              `json:"auto_action"`
+	InputSchema      json.RawMessage                                                                   `json:"input_schema"`
+	Invoke           func(ctx context.Context, call CallContext, rawArgs json.RawMessage) (any, error) `json:"-"`
 }
 
 // Registry holds all curated tools and enforces module switches, scope grants and audit logging.
@@ -179,13 +181,17 @@ func (r *Registry) disabledModulesSet() map[string]bool {
 	return out
 }
 
-// ListAll returns all registered tools in deterministic order (used by Settings UI preview).
+// ListAll 无参数，按登记顺序返回本机设置可展示的工具。提供者缺失或状态读取失败时省略其可选工具。
 func (r *Registry) ListAll() []ToolSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]ToolSpec, 0, len(r.order))
 	for _, name := range r.order {
-		out = append(out, r.tools[name])
+		spec := r.tools[name]
+		if spec.RequiresProvider && !broker.Available(r.broker, spec.CapabilityID) {
+			continue
+		}
+		out = append(out, spec)
 	}
 	return out
 }
@@ -255,6 +261,8 @@ func (r *Registry) Execute(ctx context.Context, call CallContext, name string, r
 	return res, err
 }
 
+// recordAudit 接收调用身份、工具、参数、状态、错误和开始时间。无返回值，缓存不可用时跳过。
+// 审计只写本机缓存，独立于业务事务；项目与聚合工具的任意参数都可能含敏感原文，整段省略。
 func (r *Registry) recordAudit(call CallContext, spec ToolSpec, rawArgs json.RawMessage, status string, err error, start time.Time) {
 	if r.st == nil {
 		return
@@ -267,6 +275,9 @@ func (r *Registry) recordAudit(call CallContext, spec ToolSpec, rawArgs json.Raw
 		} else {
 			errCode = "ERR_EXECUTION"
 		}
+	}
+	if spec.Module == "projects" || spec.Module == "workbench" {
+		rawArgs = nil
 	}
 	r.st.RecordMCPAudit(store.MCPAuditEntry{
 		Channel:     call.Channel,

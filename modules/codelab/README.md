@@ -31,6 +31,7 @@
 | --- | --- | --- | --- | --- |
 | `notes.create.v1` | `notes` | `backend` | 是 | 禁用将源码导读笔记与 AI 伴读总结一键保存为笔记 |
 | `projects.local_refs.v1` | `projects` | `backend` | 是 | 禁用从项目模块直接导入本地仓库目录 |
+| `devtools.import_routes.v1` | `devtools` | `frontend` | 是 | 隐藏导入 HTTP 路由入口 |
 | `practice.generate_cards.v1` | `practice` | `frontend` | 是 | 隐藏从源码导读内容生成知识卡片入口 |
 
 ### 挂载的前端槽位贡献（Contributes）

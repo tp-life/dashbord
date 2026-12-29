@@ -1,3 +1,4 @@
+// 项目 Git 写操作与回收确认共享启动锁，访问仓库前复核项目可见性。
 package projects
 
 import (
@@ -25,6 +26,8 @@ func (m *Module) mountGitOps(r chi.Router) {
 	r.Post("/projects-hub/{id}/git/branch", m.handleGitBranch)
 }
 
+// acquireProjectOp 接收响应写入器、已读项目和操作名，返回释放函数与是否取得执行权。冲突直接写入 409。
+// 取得启动锁后重新检查可见性，避免预览提交前读到的项目在回收后继续启动写操作。
 func (m *Module) acquireProjectOp(w http.ResponseWriter, p *Project, op string) (func(), bool) {
 	m.opMu.Lock()
 	if cur := m.busy[p.ID]; cur != "" {
@@ -32,8 +35,14 @@ func (m *Module) acquireProjectOp(w http.ResponseWriter, p *Project, op string) 
 		writeErr(w, http.StatusConflict, fmt.Errorf("%s 正在执行 %s", p.Name, cur))
 		return nil, false
 	}
+	if !m.st.projectVisible(p.ID) {
+		m.opMu.Unlock()
+		writeErr(w, http.StatusConflict, errBatchChanged)
+		return nil, false
+	}
 	m.busy[p.ID] = op
 	m.opMu.Unlock()
+	// 无参释放函数只在当前操作退出时执行一次，不返回值或错误。释放后下一次预检才能看到空闲状态。
 	return func() {
 		m.opMu.Lock()
 		delete(m.busy, p.ID)

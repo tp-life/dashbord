@@ -160,12 +160,12 @@ export default defineConfig({
       { find: "@workbench-modules/github", replacement: resolve(__dirname, "../modules/github/web/src/index.tsx") },
       { find: /^@workbench-modules\/hot\/(.+)$/, replacement: resolve(__dirname, "../modules/hot/web/src/$1") },
       { find: "@workbench-modules/hot", replacement: resolve(__dirname, "../modules/hot/web/src/index.tsx") },
-      { find: /^@workbench-modules\/market\/(.+)$/, replacement: resolve(__dirname, "../modules/market/web/src/$1") },
-      { find: "@workbench-modules/market", replacement: resolve(__dirname, "../modules/market/web/src/index.tsx") },
       { find: /^@workbench-modules\/collect\/(.+)$/, replacement: resolve(__dirname, "../modules/collect/web/src/$1") },
       { find: "@workbench-modules/collect", replacement: resolve(__dirname, "../modules/collect/web/src/index.tsx") },
       { find: /^@workbench-modules\/assets\/(.+)$/, replacement: resolve(__dirname, "../modules/assets/web/src/$1") },
       { find: "@workbench-modules/assets", replacement: resolve(__dirname, "../modules/assets/web/src/index.tsx") },
+      { find: /^@workbench-modules\/portfolio\/(.+)$/, replacement: resolve(__dirname, "../modules/portfolio/web/src/$1") },
+      { find: "@workbench-modules/portfolio", replacement: resolve(__dirname, "../modules/portfolio/web/src/index.tsx") },
       { find: /^@workbench-modules\/practice\/(.+)$/, replacement: resolve(__dirname, "../modules/practice/web/src/$1") },
       { find: "@workbench-modules/practice", replacement: resolve(__dirname, "../modules/practice/web/src/index.tsx") },
       { find: /^@workbench-modules\/codelab\/(.+)$/, replacement: resolve(__dirname, "../modules/codelab/web/src/$1") },
@@ -176,6 +176,8 @@ export default defineConfig({
       { find: "@workbench-modules/deploy", replacement: resolve(__dirname, "../modules/deploy/web/src/index.tsx") },
       { find: /^@workbench-modules\/frp\/(.+)$/, replacement: resolve(__dirname, "../modules/frp/web/src/$1") },
       { find: "@workbench-modules/frp", replacement: resolve(__dirname, "../modules/frp/web/src/index.tsx") },
+      { find: /^@workbench-modules\/remoteaccess\/(.+)$/, replacement: resolve(__dirname, "../modules/remoteaccess/web/src/$1") },
+      { find: "@workbench-modules/remoteaccess", replacement: resolve(__dirname, "../modules/remoteaccess/web/src/index.tsx") },
       { find: /^@workbench-modules\/localsvc\/(.+)$/, replacement: resolve(__dirname, "../modules/localsvc/web/src/$1") },
       { find: "@workbench-modules/localsvc", replacement: resolve(__dirname, "../modules/localsvc/web/src/index.tsx") },
       { find: /^@workbench-modules\/warnings\/(.+)$/, replacement: resolve(__dirname, "../modules/warnings/web/src/$1") },
@@ -195,7 +197,13 @@ export default defineConfig({
       },
     },
   },
+  optimizeDeps: {
+    esbuildOptions: {
+      target: "es2022",
+    },
+  },
   build: {
+    target: "es2022",
     outDir: "dist",
     emptyOutDir: true,
     // pdf.js is a single ~500 kB library module that only loads when a PDF is opened; it cannot be split further.

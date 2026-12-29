@@ -16,8 +16,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/httpx"
 
+	frpkit "dashbord/modules/frp/kit"
 	"dashbord/modules/hostkit/cmdkit"
-	frpkit "dashbord/modules/hostkit/frp"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -181,7 +181,7 @@ func (m *Module) handleClientLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close()
-	if frpkit.IsDarwinHost(client) {
+	if sshkit.IsDarwinHost(client) {
 		cmd := fmt.Sprintf("tail -n %d /var/log/dashbord/frpc.log 2>&1 || true", lines)
 		out, _ := client.RunSudo(cmd)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"logs": out, "source": "/var/log/dashbord/frpc.log"})
@@ -409,7 +409,7 @@ func (m *Module) handleUpgradeClient(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 	goos := "linux"
-	if frpkit.IsDarwinHost(client) {
+	if sshkit.IsDarwinHost(client) {
 		goos = "darwin"
 	}
 	archOut, _ := client.Run("uname -m")

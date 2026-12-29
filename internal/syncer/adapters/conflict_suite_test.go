@@ -16,8 +16,8 @@ import (
 
 	"dashbord/internal/store"
 	"dashbord/internal/syncer/adapters"
+	deploymodel "dashbord/modules/deploy/model"
 	deploystore "dashbord/modules/deploy/store"
-	hostmodel "dashbord/modules/hostkit/model"
 	modhot "dashbord/modules/hot"
 	modnotes "dashbord/modules/notes"
 	modschedule "dashbord/modules/schedule"
@@ -30,14 +30,14 @@ func newFullTestDevice(t *testing.T, be syncer.Backend, name string, mods map[st
 	cfg.SyncCredentials = includeCreds
 	_, _ = dev.st.SaveSyncSettings(cfg)
 
-	dev.eng.Register(newProjectsAdapter(dev.st))
+	dev.eng.Register(newProjectsAdapter(t, dev.st))
 	dev.eng.Register(deploystore.NewHostsAdapter(dev.st.DeployStore()))
 	dev.eng.Register(adapters.NewTailscaleAdapter(dev.st))
 	dev.eng.Register(newPrefsAdapter(dev.st))
 	dev.eng.Register(plugins.NewSyncAdapter(dev.st.Plugins(), dev.st))
 	dev.eng.Register(newWarningsAdapter(dev.st))
 	dev.eng.Register(newHotAdapter(dev.st))
-	dev.eng.Register(newPracticeAdapter(dev.st))
+	dev.eng.Register(newPracticeAdapter(t, dev.st))
 	dev.eng.Register(newCodelabAdapter(dev.st))
 	dev.eng.Register(newDevtoolsAdapter(dev.st))
 	return dev
@@ -290,7 +290,7 @@ func TestConflictResolutionAPIKeepLocalUseRemoteAndSecretRedaction(t *testing.T)
 	ctx := context.Background()
 
 	// A creates a host with secret password -> sync to B.
-	h, err := devA.st.DeployStore().CreateHost(hostmodel.HostInput{
+	h, err := devA.st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "prod-1", Host: "10.0.0.1", Port: 22, Username: "root",
 		AuthType: "password", Password: "super-secret-password-A",
 	})
@@ -301,14 +301,14 @@ func TestConflictResolutionAPIKeepLocalUseRemoteAndSecretRedaction(t *testing.T)
 	_, _ = devB.eng.RunSync(ctx, nil)
 
 	// B edits offline earlier -> A edits offline later and pushes -> B pulls (A wins LWW, B's version saved in Conflict Center).
-	if _, err := devB.st.DeployStore().UpdateHost(h.ID, hostmodel.HostInput{
+	if _, err := devB.st.DeployStore().UpdateHost(h.ID, deploymodel.HostInput{
 		Name: "prod-1-from-B", Host: "10.0.0.1", Port: 2222, Username: "root",
 		AuthType: "password", Password: "super-secret-password-B",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(25 * time.Millisecond)
-	if _, err := devA.st.DeployStore().UpdateHost(h.ID, hostmodel.HostInput{
+	if _, err := devA.st.DeployStore().UpdateHost(h.ID, deploymodel.HostInput{
 		Name: "prod-1-from-A", Host: "10.0.0.1", Port: 22, Username: "root",
 		AuthType: "password", Password: "super-secret-password-A2",
 	}); err != nil {

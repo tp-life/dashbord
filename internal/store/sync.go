@@ -23,11 +23,11 @@ const (
 	SyncModSchedule    = "schedule"
 	SyncModProjects    = "projects"
 	SyncModRSS         = "rss"
-	SyncModMarket      = "market"
 	SyncModHosts       = "hosts"
 	SyncModProxyd      = "proxyd"
-	SyncModTailscale   = "tailscale"
-	SyncModFrp         = "frp"
+	SyncModTailscale    = "tailscale"
+	SyncModRemoteAccess = "remote_access"
+	SyncModFrp          = "frp"
 	SyncModPreferences = "preferences"
 	SyncModPlugins     = "plugins"
 	SyncModWarnings    = "warnings"
@@ -40,6 +40,7 @@ const (
 	SyncModAssets      = "assets"
 	SyncModBooks       = "books"
 	SyncModGitHub      = "github"
+	SyncModPortfolio   = "portfolio"
 	SyncModModuleData  = "module_data"
 )
 
@@ -49,10 +50,10 @@ var AllSyncModules = []string{
 	SyncModSchedule,
 	SyncModProjects,
 	SyncModRSS,
-	SyncModMarket,
 	SyncModHosts,
 	SyncModProxyd,
 	SyncModTailscale,
+	SyncModRemoteAccess,
 	SyncModFrp,
 	SyncModPreferences,
 	SyncModPlugins,
@@ -67,6 +68,7 @@ var AllSyncModules = []string{
 	SyncModAssets,
 	SyncModBooks,
 	SyncModGitHub,
+	SyncModPortfolio,
 }
 
 // SyncSettings is the kernel sync configuration: Modules is keyed by sync module ID and the proxyd
@@ -85,7 +87,7 @@ func DefaultSyncSettings() SyncSettings {
 	d.DeviceName = host
 	d.Prefix = "dashbord-sync"
 	d.Modules = map[string]bool{
-		SyncModNotes: true, SyncModSchedule: true, SyncModProjects: true, SyncModRSS: true, SyncModMarket: true,
+		SyncModNotes: true, SyncModSchedule: true, SyncModProjects: true, SyncModRSS: true,
 		SyncModPreferences: true, SyncModPlugins: true, SyncModModuleData: true, SyncModCollect: true, SyncModBooks: true,
 	}
 	return d
@@ -118,6 +120,8 @@ func DecodeSyncSettings(raw []byte, base SyncSettings) (SyncSettings, error) {
 	if out.Modules == nil {
 		out.Modules = base.Clone().Modules
 	}
+	// 加载历史设置时同样移除内置开关，保留外部连接器和其他模块的原有选择。
+	delete(out.Modules, "market")
 	return out, nil
 }
 
@@ -256,6 +260,9 @@ func (s *Store) SaveSyncSettings(in SyncSettings) (SyncSettings, error) {
 		in.KeyEpoch = cur.KeyEpoch
 	}
 	in = in.Normalized(DefaultSyncSettings())
+	// 兼容旧客户端提交的配置，过滤已移除的内置开关，不删除存档或远端备份。
+	in = in.Clone()
+	delete(in.Modules, "market")
 	if err := s.saveEncryptedSetting(syncSettingsKey, in); err != nil {
 		return SyncSettings{}, err
 	}

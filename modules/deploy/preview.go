@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"dashbord/modules/hostkit/caddy"
-	"dashbord/modules/hostkit/model"
+	"dashbord/modules/deploy/caddy"
+	"dashbord/modules/deploy/model"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/tp-life/workbench/events"
@@ -37,7 +37,7 @@ var envName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 // envChanges 比较当前文件 raw 与合并后的变量列表 desired，返回排序后的脱敏变更，无错误。
 // 文件里可能有注释或多行秘密，只有合法变量名能离开后端。
-func envChanges(raw string, desired []model.EnvVar) []string {
+func envChanges(raw string, desired []deploymodel.EnvVar) []string {
 	old := map[string]string{}
 	for _, line := range strings.Split(raw, "\n") {
 		k, v, ok := strings.Cut(line, "=")
@@ -98,7 +98,7 @@ func (s *Server) handleConfigPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, fmt.Errorf("无法读取目标环境配置"))
 		return
 	}
-	changes := envChanges(raw, model.MergeEnvVars(p.DefaultEnvVars, dep.EnvVars))
+	changes := envChanges(raw, deploymodel.MergeEnvVars(p.DefaultEnvVars, dep.EnvVars))
 	site := "未启用，不写入"
 	if dep.CaddyEnabled {
 		current, err := caddy.ReadCurrent(target, dep.CaddyKey())

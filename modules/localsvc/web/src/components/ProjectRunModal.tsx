@@ -1,18 +1,18 @@
-import { useEffect, useMemo, useState } from 'react'
+/** 本机运行表单只持有当前设备的进程草稿，不同步目录、环境变量或运行状态。 */
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Play } from 'lucide-react'
 import { api } from '../runtime'
 import { EnvVarsEditor } from '../runtime'
 import { Dialog, Field } from '../runtime'
 import { Notice } from '../runtime'
 import type { EnvVar } from '../runtime'
-import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
+import type { ListScripts } from '../projectPorts'
 import { getLocalContext } from '../setup'
 
-type ListScripts = ProjectsFrontendCapabilities['projects.list_scripts.v1']
 type Script = ListScripts['res']['scripts'][number]
 type RunTarget = ListScripts['res']['run_targets'][number]
 
-/** The project's scripts and run targets, from 项目 (projects.list_scripts.v1). */
+/** 按 projectId（字符串）加载脚本建议。返回异步结果，模块缺席或拒绝时由表单降级为手工输入。 */
 function listScripts(projectId: string): Promise<ListScripts['res']> {
   const ctx = getLocalContext()
   if (!ctx) return Promise.reject(new Error('项目未开启'))
@@ -21,7 +21,7 @@ function listScripts(projectId: string): Promise<ListScripts['res']> {
 import { localApi } from '../api'
 import type { LocalServiceSpec, LocalSnapshot } from '../types'
 
-/** The project fields 本机运行 needs. */
+/** 当前选中项目的标识、展示名和工作目录。 */
 export interface RunProject {
   id: string
   name: string
@@ -31,7 +31,7 @@ export interface RunProject {
 export interface RunScript {
   name: string
   command: string
-  /** Repository-relative working directory. */
+  /** 相对仓库根目录的工作目录。 */
   dir: string
 }
 
@@ -40,11 +40,12 @@ interface AutostartStatus {
   enabled: boolean
 }
 
+/** 按 root（根目录字符串）与 dir（相对目录字符串）生成工作路径，不访问文件系统，无异常。 */
 const joinDir = (root: string, dir: string) => (!dir || dir === '.' ? root : `${root.replace(/\/+$/, '')}/${dir.replace(/^\.\//, '')}`)
 
 /**
- * 项目 › 本机运行: runs a project command as a dashbord-supervised process (本机服务, kind "process")
- * linked to the project, with restart policy, start-with-dashbord and environment.
+ * 接收 project（RunProject）、可选 script（RunScript）、关闭回调和保存回调，返回运行配置对话框。
+ * 无法加载建议时允许手动填写。创建失败时保留草稿并展示错误。
  */
 export function ProjectRunModal({
   project,
@@ -55,7 +56,7 @@ export function ProjectRunModal({
   project: RunProject
   script?: RunScript | null
   onClose: () => void
-  /** start: the caller starts it (building first when it has a build command). */
+  /** 由调用方决定保存后是否立即构建和启动。 */
   onSaved: (snap: LocalSnapshot, start: boolean) => void
 }) {
   const [scripts, setScripts] = useState<Script[] | null>(null)
@@ -73,31 +74,41 @@ export function ProjectRunModal({
   const [err, setErr] = useState('')
   const [boot, setBoot] = useState<AutostartStatus | null>(null)
 
+  const edited = useRef(false)
+
+  // 同一弹窗关闭或切换项目后丢弃迟到的结果。若已手动输入命令，建议仅加入选项，避免替换用户将要运行的内容。
   useEffect(() => {
+    let active = true
     listScripts(project.id).then(
       (r) => {
+        if (!active) return
         setScripts(r.scripts)
         const ts = r.run_targets || []
         setTargets(ts)
-        // Nothing chosen yet: start from the first suggestion (e.g. the Go binary).
-        if (!script && ts.length) applyTarget(ts[0])
+        if (!script && !edited.current && ts.length) applyTarget(ts[0])
       },
-      () => setScripts([]),
+      () => { if (active) setScripts([]) },
     )
-    api<AutostartStatus>('/api/settings/autostart').then(setBoot, () => setBoot(null))
+    api<AutostartStatus>('/api/settings/autostart').then(
+      (status) => { if (active) setBoot(status) },
+      () => { if (active) setBoot(null) },
+    )
+    return () => { active = false }
   }, [project.id])
 
-  // Long-running scripts (dev servers, run targets) first.
+  // 优先展示长驻进程，避免误选一次性构建命令。
   const choices = useMemo(() => [...(scripts || [])].sort((a, b) => Number(b.long) - Number(a.long)), [scripts])
+  /** 按 t（RunTarget）填写命令、目录及名称，不持久化，无返回值和异常。 */
   function applyTarget(t: RunTarget) {
     setBuild(t.build)
     setCommand(t.command)
     setCwd(joinDir(project.local_dir, t.dir))
-    // "Go · server" in project "shop" → "shop · server"; a binary named like the project → "shop".
+    // 同名二进制无需再重复项目名。
     const bin = /^(Go|Rust) · (.+)$/.exec(t.label)?.[2]
     setName(bin && bin !== project.name ? `${project.name} · ${bin}` : project.name)
     setNote(t.note || '')
   }
+  /** 按 id（选项字符串）应用建议或脚本，无返回值，过期选项忽略。 */
   const pick = (id: string) => {
     if (id.startsWith('t:')) {
       const t = targets[Number(id.slice(2))]
@@ -113,6 +124,7 @@ export function ProjectRunModal({
     setName(`${project.name} · ${s.name}`)
   }
 
+  /** 无参数，异步提交本机进程配置，无返回值，失败时保留输入并展示错误。 */
   const save = async () => {
     setSaving(true)
     setErr('')
@@ -151,7 +163,7 @@ export function ProjectRunModal({
         </>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-4" onChangeCapture={() => { edited.current = true }}>
         {(targets.length > 0 || choices.length > 0) && (
           <Field label="运行方式" hint="「推荐」按项目类型识别（Go 的 cmd/*、Cargo、package.json start 等）；也可以用项目里的任意命令">
             <select className="ui-select" value="" onChange={(e) => pick(e.target.value)}>

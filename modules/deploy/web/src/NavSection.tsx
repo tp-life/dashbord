@@ -1,11 +1,10 @@
 import { useCallback, useLayoutEffect } from 'react'
 import { Zap } from 'lucide-react'
 import type { PanelRenderProps } from '@workbench/sdk'
-import type { ProjectsNavPayload, ProjectsNavSection } from '@workbench-modules/projects/contract'
+import type { ProjectsNavPayload, ProjectsNavSection } from './projectPorts'
 import { useDeployController, type DeployTab } from './DeployModule'
-import type { ProjectBasics } from './components/ProjectDeployPanel'
 
-/** 项目 page keys of the deploy pages → deploy tabs. */
+/** 保留原有部署书签。研发概览由项目模块自己提供，不占用这些历史键。 */
 const DEPLOY_KEYS: Record<string, DeployTab> = {
   overview: 'overview',
   deployments: 'deployments',
@@ -14,15 +13,14 @@ const DEPLOY_KEYS: Record<string, DeployTab> = {
   cloudflare: 'cloudflare',
 }
 
-/** The 项目 page key of a deploy tab (the old 部署 · 项目 tab is 项目's 服务 list). */
+/** 接收部署页签名（string），返回兼容旧版的导航键，空值进入部署概览，无异常。 */
 function deployKey(tab: string): string {
   return tab === 'projects' ? 'services' : tab || 'overview'
 }
 
 /**
- * 部署 as a section of 项目's sidebar (projects.nav.sections): runs the deploy controller (state, live
- * updates, ⌘K commands) for as long as the projects page is mounted, publishes its entries, pages and
- * per-project 部署 tab, and renders its dialogs while the page shows.
+ * 接收项目导航插槽的渲染参数，发布部署操作，页面激活时返回弹窗节点，其余时间返回空值。
+ * 载入异常由宿主插槽隔离。卸载时撤销贡献，避免保留已停用模块的回调。
  */
 export function DeployNavSection({ payload }: PanelRenderProps<ProjectsNavPayload>) {
   const { navigate, openProject, publish, active } = payload
@@ -31,26 +29,33 @@ export function DeployNavSection({ payload }: PanelRenderProps<ProjectsNavPayloa
     useCallback((id: string, ref: string) => openProject(id, ref || undefined), [openProject]),
   )
   const section: ProjectsNavSection = {
-    items: ctl.navItems.map((it) => ({ ...it, id: deployKey(it.id), place: it.id === 'overview' ? 'lead' : undefined })),
+    items: ctl.navItems.map((it) => ({ ...it, id: deployKey(it.id), section: it.id === 'overview' ? '运维' : it.section })),
     owns: (key) => {
       const tab = DEPLOY_KEYS[key]
-      if (!tab) return null
+      if (!Object.hasOwn(DEPLOY_KEYS, key)) return null
       return { nav: key, label: ctl.navItems.find((it) => it.id === tab)?.label || '部署' }
     },
-    page: (key) => (DEPLOY_KEYS[key] ? ctl.page(DEPLOY_KEYS[key]) : null),
+    page: (key) => (Object.hasOwn(DEPLOY_KEYS, key) ? ctl.page(DEPLOY_KEYS[key]) : null),
     actions: [{ id: 'deploy.quick', label: '快速部署', title: '一键部署本地二进制 / dist 目录 / Docker 到服务器', icon: Zap, run: ctl.openQuickDeploy }],
     footer: ctl.footerExtra,
     refresh: ctl.refresh,
     projectStats: ctl.instanceStats,
     deployTab: (a) =>
-      ctl.renderProjectDeploy(a.project as unknown as ProjectBasics, a.onChanged, a.focusRef, a.focusSeq, {
+      ctl.renderProjectDeploy({
+        id: a.project.id,
+        name: a.project.name,
+        local_dir: a.project.local_dir,
+        updated_at: a.project.updated_at,
+        slug: a.project.slug ?? '',
+        description: a.project.description ?? '',
+      }, a.onChanged, a.focusRef, a.focusSeq, {
         isRemoteRef: a.isRemoteRef,
         canCloneRemote: a.canCloneRemote,
         onCloneForDeploy: a.onCloneForDeploy,
         autoSetupSeq: a.autoSetupSeq,
       }),
   }
-  // Republished on every render: projects reads the latest entries, pages and callbacks.
+  // 每次渲染后刷新回调闭包，避免用户操作沿用上次选中的实例。
   useLayoutEffect(() => publish(section))
   useLayoutEffect(() => () => publish(null), [publish])
   return active ? <>{ctl.overlays}</> : null
