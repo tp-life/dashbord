@@ -14,7 +14,40 @@ import (
 	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/events"
 
-	notescontract "dashbord/modules/notes/contract"
+	"github.com/tp-life/workbench/broker"
+)
+
+type noteListReq struct {
+	IncludeContent bool `json:"include_content,omitempty"`
+}
+
+type noteListItem struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	ParentID  string    `json:"parent_id,omitempty"`
+	Locked    bool      `json:"locked"`
+	AIExclude bool      `json:"ai_exclude"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Content   string    `json:"content,omitempty"`
+}
+
+type noteListRes struct {
+	Notes []noteListItem `json:"notes"`
+}
+
+type noteDecryptLockReq struct {
+	ID       string `json:"id"`
+	Password string `json:"password"`
+}
+
+type noteDecryptLockRes struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+}
+
+var (
+	capNotesList        = broker.Cap[noteListReq, noteListRes]("notes.list.v1")
+	capNotesDecryptLock = broker.Cap[noteDecryptLockReq, noteDecryptLockRes]("notes.decrypt_lock.v1")
 )
 
 const (
@@ -80,8 +113,8 @@ func truncateNoteForDigest(plaintext string, maxRunes int) string {
 
 // fetchNotes lists the active notes through notes.list.v1 (with the bodies of unlocked,
 // non-excluded notes when withContent); nil when notes is unavailable.
-func (m *Module) fetchNotes(ctx context.Context, withContent bool) []notescontract.ListItem {
-	res, err := notescontract.ListV1.Invoke(ctx, m.Broker, m.ID(), notescontract.ListReq{IncludeContent: withContent})
+func (m *Module) fetchNotes(ctx context.Context, withContent bool) []noteListItem {
+	res, err := capNotesList.Invoke(ctx, m.Broker, m.ID(), noteListReq{IncludeContent: withContent})
 	if err != nil {
 		return nil
 	}
@@ -253,7 +286,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 				res.LockedSkipped++
 				continue
 			}
-			dec, derr := notescontract.DecryptLockV1.Invoke(ctx, m.Broker, m.ID(), notescontract.DecryptLockReq{ID: r.ID, Password: cfg.NoteUnlockPassword})
+			dec, derr := capNotesDecryptLock.Invoke(ctx, m.Broker, m.ID(), noteDecryptLockReq{ID: r.ID, Password: cfg.NoteUnlockPassword})
 			if derr != nil {
 				res.LockedSkipped++
 				continue

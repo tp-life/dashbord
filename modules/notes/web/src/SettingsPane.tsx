@@ -4,9 +4,18 @@ import { Field } from './runtime'
 import { emitSettingsChanged, moduleSettingsTab, useShell } from './runtime'
 import { PaneSaveBar } from './runtime'
 import { useFeatures } from './runtime'
-import type { AssetsFrontendCapabilities, AssetSourceInfo as AssetSource } from '@workbench-modules/assets/contract'
 import { getNotesContext } from './runtime'
 import { settingsApi, revisionsApi, type ImageStore, type NotesSettings } from './api'
+
+/** 消费侧最小素材源结构，避免跨模块导入 assets/contract。 */
+interface AssetSource {
+  id: string
+  name: string
+  kind: string
+  read_only?: boolean
+  bucket?: string
+  provider?: string
+}
 import { AssetCleanupBox } from './AssetCleanupBox'
 import { CODE_THEMES, NOTE_THEMES, useCodeTheme } from './theme'
 import { highlightCode } from './highlight'
@@ -205,14 +214,13 @@ function NotesSettingsForm({ initial }: { initial: NotesSettings }) {
   useEffect(() => {
     if (!assetsEnabled && s.image_store.type !== 'asset_source') return
     // 素材's asset sources through its frontend capability (absent when 素材 is off or not installed).
-    type ListSources = AssetsFrontendCapabilities['assets.list_sources.v1']
     const ctx = getNotesContext()
     if (!ctx || !ctx.capabilities.isAvailable('assets.list_sources.v1')) {
       setAssetSources([])
       return
     }
     ctx.capabilities
-      .call<ListSources['req'], ListSources['res']>('assets.list_sources.v1', {})
+      .call<Record<string, never>, AssetSource[]>('assets.list_sources.v1', {})
       .then((list) => setAssetSources((list || []).filter((src) => src.kind === 's3' && !src.read_only)))
       .catch(() => setAssetSources([]))
   }, [assetsEnabled, s.image_store.type])

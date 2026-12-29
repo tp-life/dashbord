@@ -13,8 +13,56 @@ import (
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 
-	notescontract "dashbord/modules/notes/contract"
 	projectscontract "dashbord/modules/projects/contract"
+)
+
+const (
+	capNotesScanContentV1 = "notes.scan_content.v1"
+	capNotesMetaV1        = "notes.meta.v1"
+	capNotesListV1        = "notes.list.v1"
+)
+
+type noteScanContentReq struct {
+	Contains string `json:"contains"`
+}
+
+type noteScanBody struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+}
+
+type noteScanContentRes struct {
+	Notes []noteScanBody `json:"notes"`
+}
+
+type noteMetaReq struct {
+	IDs []string `json:"ids"`
+}
+
+type noteMetaItem struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+type noteMetaRes struct {
+	Notes []noteMetaItem `json:"notes"`
+}
+
+type noteListReq struct{}
+
+type noteListItem struct {
+	ID     string `json:"id"`
+	Locked bool   `json:"locked"`
+}
+
+type noteListRes struct {
+	Notes []noteListItem `json:"notes"`
+}
+
+var (
+	capNotesScanContent = broker.Cap[noteScanContentReq, noteScanContentRes](capNotesScanContentV1)
+	capNotesMeta        = broker.Cap[noteMetaReq, noteMetaRes](capNotesMetaV1)
+	capNotesList        = broker.Cap[noteListReq, noteListRes](capNotesListV1)
 )
 
 // AssetUsageNote describes a note that references an asset.
@@ -125,7 +173,7 @@ func (m *Module) findAssetUsages(ctx context.Context, a Asset) (AssetUsages, err
 			if needle == "" {
 				continue
 			}
-			res, bErr := notescontract.ScanContentV1.Invoke(ctx, m.Broker, m.ID(), notescontract.ScanContentReq{Contains: needle})
+			res, bErr := capNotesScanContent.Invoke(ctx, m.Broker, m.ID(), noteScanContentReq{Contains: needle})
 			if bErr != nil {
 				if broker.IsUnavailable(bErr) || errors.Is(bErr, module.ErrModuleDisabled) {
 					notesAvailable = false
@@ -142,7 +190,7 @@ func (m *Module) findAssetUsages(ctx context.Context, a Asset) (AssetUsages, err
 			for nid := range matchedNoteIDs {
 				ids = append(ids, nid)
 			}
-			if meta, mErr := notescontract.MetaV1.Invoke(ctx, m.Broker, m.ID(), notescontract.MetaReq{IDs: ids}); mErr == nil {
+			if meta, mErr := capNotesMeta.Invoke(ctx, m.Broker, m.ID(), noteMetaReq{IDs: ids}); mErr == nil {
 				for _, n := range meta.Notes {
 					title := strings.TrimSpace(n.Title)
 					if title == "" {
@@ -153,7 +201,7 @@ func (m *Module) findAssetUsages(ctx context.Context, a Asset) (AssetUsages, err
 			}
 		}
 		if notesAvailable {
-			if list, lErr := notescontract.ListV1.Invoke(ctx, m.Broker, m.ID(), notescontract.ListReq{}); lErr == nil {
+			if list, lErr := capNotesList.Invoke(ctx, m.Broker, m.ID(), noteListReq{}); lErr == nil {
 				for _, n := range list.Notes {
 					if n.Locked {
 						out.EncryptedNotesCount++

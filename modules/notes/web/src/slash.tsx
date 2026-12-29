@@ -1,3 +1,4 @@
+/** 笔记编辑器的斜杠、日期和链接候选菜单，共用键盘交互和建议插件。 */
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { Extension, type Editor, type Range } from '@tiptap/core'
 import Suggestion, { type SuggestionMatch, type Trigger } from '@tiptap/suggestion'
@@ -603,8 +604,11 @@ export const SlashCommand = Extension.create<{
               rect: p.clientRect?.() ?? null,
               command: p.command,
             }),
+          /** 接收建议插件的 event（KeyboardEvent），返回按键是否已处理，菜单关闭无异常。 */
           onKeyDown: ({ event }) => {
             if (event.key === 'Escape') {
+              // ProseMirror 对普通 Esc 也会阻止默认行为，必须由实际打开的菜单单独拦截冒泡。
+              if (opts.onKey(event)) event.stopPropagation()
               opts.onState(null)
               return true
             }
@@ -617,7 +621,10 @@ export const SlashCommand = Extension.create<{
   },
 })
 
-/** The floating list rendered for a SlashState. */
+/**
+ * 根据 state（SlashState，候选项与位置）、heading（string，标题）、width（number，宽度）渲染浮层。
+ * 通过 keyHandler（按键处理器引用）向编辑器反馈按键是否已消费。无候选或无定位时返回空节点，无异常。
+ */
 export function SlashMenu({
   state,
   keyHandler,
@@ -634,8 +641,10 @@ export function SlashMenu({
   const { items, command, rect } = state
   useEffect(() => setIndex(0), [items])
   useEffect(() => {
+    /** 从 e（KeyboardEvent）读取菜单指令，返回是否消费，无异常。没有匹配项时 Esc 仍能退出专注。 */
     keyHandler.current = (e) => {
-      if (!items.length) return false
+      if (!items.length || !listRef.current) return false
+      if (e.key === 'Escape') return true
       if (e.key === 'ArrowDown') {
         setIndex((i) => (i + 1) % items.length)
         return true

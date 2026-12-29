@@ -1,9 +1,19 @@
 import { useEffect, useRef } from 'react'
-import type { NotesFrontendCapabilities } from '@workbench-modules/notes/contract'
 import { getRSSContext, useShell } from './runtime'
 
-type PickAndAppend = NotesFrontendCapabilities['notes.pick_and_append.v1']
-type OpenNote = NotesFrontendCapabilities['notes.open.v1']
+interface PickAndAppendReq {
+  markdown: string
+  new_title?: string
+  title?: string
+  description?: string
+}
+type PickAndAppendRes = { saved: boolean; data?: unknown } | null
+interface OpenNoteReq {
+  id: string
+}
+interface OpenNoteRes {
+  ok: boolean
+}
 
 /** The note picker stays open as long as the user needs (the broker's default call timeout is 10 s). */
 const PICK_TIMEOUT_MS = 24 * 60 * 60 * 1000
@@ -39,7 +49,7 @@ export function QuoteToNoteDialog({
         onClose()
       } else {
         ctx.capabilities
-          .call<PickAndAppend['req'], PickAndAppend['res']>('notes.pick_and_append.v1', { markdown, new_title: newTitle, title, description }, { timeoutMs: PICK_TIMEOUT_MS })
+          .call<PickAndAppendReq, PickAndAppendRes>('notes.pick_and_append.v1', { markdown, new_title: newTitle, title, description }, { timeoutMs: PICK_TIMEOUT_MS })
           .catch((e: Error) => notify(e.message, true))
           .finally(() => alive.current && onClose())
       }
@@ -56,6 +66,6 @@ export function QuoteToNoteDialog({
 export function openNoteViaNotes(id: string): boolean {
   const ctx = getRSSContext()
   if (!id || !ctx || !ctx.capabilities.isAvailable('notes.open.v1')) return false
-  void ctx.capabilities.call<OpenNote['req'], OpenNote['res']>('notes.open.v1', { id }).catch(() => {})
+  void ctx.capabilities.call<OpenNoteReq, OpenNoteRes>('notes.open.v1', { id }).catch(() => {})
   return true
 }

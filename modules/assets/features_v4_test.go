@@ -19,7 +19,6 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
 
-	notescontract "dashbord/modules/notes/contract"
 	projectscontract "dashbord/modules/projects/contract"
 )
 
@@ -46,28 +45,28 @@ func TestAssetUsagesNotesCollectionsProjectsAndEncryptedCount(t *testing.T) {
 	_ = st.AddAssetsToCollection(coll.ID, []string{a.ID})
 
 	brk := broker.New(func(string) bool { return true }, func() bool { return false })
-	notescontract.ScanContentV1.Provide(brk, "notes", module.CapabilitySpec{ID: notescontract.ScanContentV1.ID},
-		func(_ context.Context, _ broker.Caller, req notescontract.ScanContentReq) (notescontract.ScanContentRes, error) {
+	capNotesScanContent.Provide(brk, "notes", module.CapabilitySpec{ID: capNotesScanContentV1},
+		func(_ context.Context, _ broker.Caller, req noteScanContentReq) (noteScanContentRes, error) {
 			switch req.Contains {
 			case a.ID:
-				return notescontract.ScanContentRes{Notes: []notescontract.NoteBody{{ID: "n1", Content: "![hero](/api/assets/items/" + a.ID + "/stream)"}}}, nil
+				return noteScanContentRes{Notes: []noteScanBody{{ID: "n1", Content: "![hero](/api/assets/items/" + a.ID + "/stream)"}}}, nil
 			case "photos/hero%20cover.png":
-				return notescontract.ScanContentRes{Notes: []notescontract.NoteBody{{ID: "n2", Content: "https://cdn.example/photos/hero%20cover.png"}}}, nil
+				return noteScanContentRes{Notes: []noteScanBody{{ID: "n2", Content: "https://cdn.example/photos/hero%20cover.png"}}}, nil
 			default:
-				return notescontract.ScanContentRes{}, nil
+				return noteScanContentRes{}, nil
 			}
 		})
-	notescontract.MetaV1.Provide(brk, "notes", module.CapabilitySpec{ID: notescontract.MetaV1.ID},
-		func(_ context.Context, _ broker.Caller, req notescontract.MetaReq) (notescontract.MetaRes, error) {
-			var out []notescontract.Note
+	capNotesMeta.Provide(brk, "notes", module.CapabilitySpec{ID: capNotesMetaV1},
+		func(_ context.Context, _ broker.Caller, req noteMetaReq) (noteMetaRes, error) {
+			var out []noteMetaItem
 			for _, id := range req.IDs {
-				out = append(out, notescontract.Note{ID: id, Title: "笔记 " + id})
+				out = append(out, noteMetaItem{ID: id, Title: "笔记 " + id})
 			}
-			return notescontract.MetaRes{Notes: out}, nil
+			return noteMetaRes{Notes: out}, nil
 		})
-	notescontract.ListV1.Provide(brk, "notes", module.CapabilitySpec{ID: notescontract.ListV1.ID},
-		func(_ context.Context, _ broker.Caller, _ notescontract.ListReq) (notescontract.ListRes, error) {
-			return notescontract.ListRes{Notes: []notescontract.ListItem{
+	capNotesList.Provide(brk, "notes", module.CapabilitySpec{ID: capNotesListV1},
+		func(_ context.Context, _ broker.Caller, _ noteListReq) (noteListRes, error) {
+			return noteListRes{Notes: []noteListItem{
 				{ID: "n1", Locked: false},
 				{ID: "n-secret-1", Locked: true},
 				{ID: "n-secret-2", Locked: true},

@@ -144,8 +144,11 @@ func detectMime(filename string, head []byte) string {
 	return "application/octet-stream"
 }
 
-// handleUpload handles single-request multipart/form-data upload for images, audio, small videos, and files.
+// handleUpload 接收 r 的整文件表单，向 w 返回已入库的素材，无其他返回值。
+// 表单或存储源无效返回 4xx，写入及入库失败返回 5xx。进度仅存于请求期间，所有退出路径均释放。
 func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
+	progress, release := m.trackUpload(r)
+	defer release()
 	r.Body = http.MaxBytesReader(w, r.Body, maxSingleUploadBytes+2<<20)
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("解析上传表单失败（单次上传上限 64 MB，大文件请走分片上传）: %w", err))
@@ -265,7 +268,8 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		etag, err = cli.PutStream(r.Context(), objectKey, rf, total, mimeType, src.PublicACL)
+		reader := &uploadReader{SectionReader: io.NewSectionReader(rf, 0, total), progress: progress}
+		etag, err = cli.PutStream(progress.trace(r.Context()), objectKey, reader, total, mimeType, src.PublicACL)
 		_ = rf.Close()
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadGateway, err)
@@ -294,6 +298,8 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 远端写入已确认，后续沿用原有入库和预览流程；进度查询不读取数据库或持有事务。
+	progress.setStage("processing")
 	var tagIDs []string
 	if rawTags := strings.TrimSpace(r.FormValue("tag_ids")); rawTags != "" {
 		_ = json.Unmarshal([]byte(rawTags), &tagIDs)

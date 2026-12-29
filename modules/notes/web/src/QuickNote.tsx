@@ -6,6 +6,7 @@ import { Dialog } from './runtime'
 import { FullscreenComposer } from './runtime'
 import { notesApi, uploadAttachment, uploadImage } from './api'
 import { audioBlockMarkdown, fileBlockMarkdown, isAudioFile, isImageFile, VoiceRecorderBox } from './attachments'
+import { isLikelyNetworkError, loadQuickNoteDraft, reconcileQuickNoteAfterSubmit, saveQuickNoteDraft } from './draftStore'
 
 /** Splits captured text into a title (first line) and Markdown body (the rest). */
 export function splitCapture(text: string): { title: string; content: string } {
@@ -20,7 +21,16 @@ export function splitCapture(text: string): { title: string; content: string } {
 /** "随手记一笔": Enter saves a new note (first line = title), Shift+Enter adds a line. On mobile, tapping opens fullscreen input. */
 export function QuickNote({ onCreated, compact }: { onCreated?: () => void; compact?: boolean }) {
   const { notify, mobileLayout } = useShell()
-  const [text, setText] = useState('')
+  const [text, setTextState] = useState(() => loadQuickNoteDraft())
+  const textRef = useRef(text)
+  const setText = (next: string | ((prev: string) => string)) => {
+    setTextState((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next
+      textRef.current = value
+      saveQuickNoteDraft(value)
+      return value
+    })
+  }
   const [busy, setBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
@@ -92,17 +102,24 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
   }
 
   const submit = async () => {
-    if (!text.trim() || busy) return
+    const snapshot = textRef.current
+    if (!snapshot.trim() || busy || uploading) return
     setBusy(true)
     try {
-      const { title, content } = splitCapture(text)
+      const { title, content } = splitCapture(snapshot)
       await notesApi.create({ title, content, icon: '📝' })
       notify(`已记下：${title}`)
-      setText('')
-      setFullscreen(false)
+      // 仅移除本次已确认提交的快照 A；若用户在请求期间继续输入了 B，完整保留 B。
+      const remaining = reconcileQuickNoteAfterSubmit(textRef.current, snapshot)
+      setText(remaining)
+      if (!remaining.trim()) setFullscreen(false)
       onCreated?.()
     } catch (e: any) {
-      notify('保存失败：' + e.message, true)
+      if (isLikelyNetworkError(e)) {
+        notify('当前离线，输入已暂存本机，联网后可重试保存', true)
+      } else {
+        notify('保存失败：' + e.message, true)
+      }
     } finally {
       setBusy(false)
     }
@@ -170,13 +187,13 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
             </button>
             <button
               type="button"
-              disabled={busy || !text.trim()}
+              disabled={busy || uploading || !text.trim()}
               onClick={() => void submit()}
               aria-label="保存笔记"
               className="ui-btn ui-btn-primary ui-btn-sm"
             >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CornerDownLeft className="h-3.5 w-3.5" />}
-              保存
+              {busy || uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CornerDownLeft className="h-3.5 w-3.5" />}
+              {uploading ? '上传中' : '保存'}
             </button>
           </div>
         </div>
@@ -197,12 +214,12 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
         headerRight={
           <button
             type="button"
-            disabled={busy || !text.trim()}
+            disabled={busy || uploading || !text.trim()}
             onClick={() => void submit()}
             className="ui-btn ui-btn-primary h-9 px-3.5 text-[13px]"
           >
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-            保存笔记
+            {busy || uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            {uploading ? '附件上传中…' : '保存笔记'}
           </button>
         }
         footer={

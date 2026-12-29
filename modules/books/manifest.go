@@ -5,7 +5,6 @@ import (
 
 	"dashbord/modules/books/contract"
 	collectcontract "dashbord/modules/collect/contract"
-	notescontract "dashbord/modules/notes/contract"
 	rsscontract "dashbord/modules/rss/contract"
 )
 
@@ -52,7 +51,7 @@ func (m *Module) Manifest() module.Manifest {
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    booksCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true, Degradation: "禁用将读书划线与批注一键导出为新笔记"},
+			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将读书划线与批注一键导出为新笔记"},
 			{ID: collectcontract.GetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接导入电子书"},
 			{ID: collectcontract.LocalFileV1.ID, Optional: true, Degradation: "无法读取收藏中缓存的本地电子书文件"},
 			{ID: rsscontract.GetChatV1.ID, Optional: true, Degradation: "无法读取保存的书籍 AI 伴读对话历史"},

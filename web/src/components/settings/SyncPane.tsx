@@ -16,7 +16,7 @@ import { useLiveEvent } from '@workbench/shell'
 const BookFilesOverviewPanel = lazy(() => import('@workbench-modules/rss/books/Settings').then((m) => ({ default: m.BookFilesOverviewPanel })))
 
 export const SYNC_MODULE_COPY: SyncModuleCopy[] = [
-  { key: 'notes', title: '笔记', include: '笔记树与页面顺序、标题、标签、正文（分别合并：一端排序或改标签、另一端改正文不会产生冲突副本）、流程图/架构图/关系图画板（含加密画板密文与内置贴图）、锁定笔记密文、AI 排除标记、单篇笔记增量摘要、排版外观、每日笔记目录名与闪记模板（每日笔记按日期固定 ID，多端同日追加合并为同一篇）、回收站（30 天）', exclude: '本地图片/语音/附件文件（配置 S3/OSS 存储后通过正文链接跨端共享）、发布目标、双链索引（由正文重建）、附件清理的隔离区与引用登记、历史版本（只保存在本机，整机备份也不包含）' },
+  { key: 'notes', title: '笔记', include: '笔记树与页面顺序、标题、标签、正文（含受控段落锚点与实时引用，分别合并：一端排序或改标签、另一端改正文不会产生冲突副本）、流程图/架构图/关系图画板（含加密画板密文与内置贴图）、锁定笔记密文、AI 排除标记、单篇笔记增量摘要、排版外观、专注写作选项（宽度、字号、行高、打字机、段落聚焦及统计）、每日笔记目录名与闪记模板（每日笔记按日期固定 ID，多端同日追加合并为同一篇）、回收站（30 天）、分端阅读进度与访问统计（含清空代次与隐私开关）、自定义智能视图、统一收件箱条目与整理动作、受管附件元信息（含保护范围隔离）；可选开启历史修订与本地附件原件同步（均默认关闭，整机备份默认包含）', exclude: '未开启附件同步时的本地图片/语音/附件原件（仍随整机备份保留；配置 S3/OSS 图床后通过链接共享）、本机离线固定状态、发布目标、双链索引（由正文重建）、附件清理的隔离区与引用登记、未提交的本机草稿、当前专注窗格、本机精确光标与前进后退导航栈；未开启历史修订开关时修订仅保存在本机（仍随整机备份保留）' },
   { key: 'schedule', title: '日程与待办', include: '日程事件、待办事项与子任务（含目标关联）、清单分组、远期/短期目标、每日规划、重复规则与单次改动、提醒配置、逻辑关联', exclude: '本机提醒弹窗流水、稍后提醒、节假日数据缓存' },
   { key: 'projects', title: '项目与计划', include: '项目元信息（含置顶、标签、常用链接与关联笔记）、构建/部署模板、自定义脚本（含子目录与置顶）、远端主机部署实例（配置、当前版本与最近部署/回滚时间）、里程碑、项目任务看板（开凭据含默认环境变量、脚本环境变量及部署实例的环境变量/配置文件/Caddy BasicAuth 密码）', exclude: '本机路径 local_dir（目录或单文件）、本机（__local__）部署实例及其 local_service_id、所有部署实例的运行态（runtime_status/last_status_msg）与发布日志 releases、Git 状态/工作区/Stash、本地构建产物、提交关联缓存、CI 与 PR/Issue 实时缓存（Git 平台账号已归入全局偏好）' },
   { key: 'collect', title: '收藏', include: '收藏条目（链接/文字/视频/音频/文件元数据）、页内划线锚点与批注、视频时间点、标签、网页快照、回收站、收藏转笔记与划线汇总笔记的关联', exclude: '文件内容与视频截帧图片（在收藏设置中单独开启，加密上传）、全文索引、本机的链接检查结果、本机文件下载状态、视图偏好与快捷键、快照的 AI 摘要与译文缓存（可重新生成）、浏览器扩展的本机设置与接入令牌' },
@@ -243,7 +243,55 @@ function ProxydPendingCard({ open, focusAction, onFocusHandled, onNotify }: Pick
   )
 }
 
+function NotesRevisionsSyncToggle() {
+  const [syncRevs, setSyncRevs] = useState(false)
+  const [syncAtts, setSyncAtts] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    void api<{ sync_revisions?: boolean; sync_attachments?: boolean }>('/api/notes/settings')
+      .then((s) => {
+        setSyncRevs(!!s?.sync_revisions)
+        setSyncAtts(!!s?.sync_attachments)
+      })
+      .catch(() => {})
+  }, [])
+
+  const updateFlag = async (field: 'sync_revisions' | 'sync_attachments', next: boolean) => {
+    setBusy(true)
+    try {
+      const cur = await api<Record<string, unknown>>('/api/notes/settings')
+      await api('/api/notes/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ ...cur, [field]: next }),
+      })
+      if (field === 'sync_revisions') setSyncRevs(next)
+      else setSyncAtts(next)
+    } catch {
+      // ignore
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-1.5 flex flex-col gap-1 text-[11px] text-muted">
+      <label className="inline-flex cursor-pointer items-center gap-1.5">
+        <input type="checkbox" checked={syncRevs} disabled={busy} onChange={() => void updateFlag('sync_revisions', !syncRevs)} />
+        <span>实时同步历史修订（默认关闭，关闭不删云端；整机备份默认包含）</span>
+      </label>
+      <label className="inline-flex cursor-pointer items-center gap-1.5">
+        <input type="checkbox" checked={syncAtts} disabled={busy} onChange={() => void updateFlag('sync_attachments', !syncAtts)} />
+        <span>同步本地附件原件（默认关闭，按保护范围隔离；整机备份默认包含）</span>
+      </label>
+    </div>
+  )
+}
+
 function renderModuleExtra(moduleId: string, { cfg, setCfg }: { cfg: SyncSettings; setCfg: (next: SyncSettings) => void }) {
+  if (moduleId === 'notes') {
+    return <NotesRevisionsSyncToggle />
+  }
   if (moduleId === 'proxyd') {
     return (
       <div className="mt-1.5 flex items-center gap-2">

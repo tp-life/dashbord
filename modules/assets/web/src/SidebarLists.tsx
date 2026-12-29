@@ -1,3 +1,4 @@
+import { AssetThumbnail } from './AssetThumbnail'
 import { useEffect, useState } from 'react'
 import { BookmarkCheck, ChevronRight, FolderOpen, Pencil, Pin, Plus, X } from 'lucide-react'
 import type { AssetCollection, AssetSavedFilter } from './api'
@@ -16,11 +17,10 @@ export function CollectionCover({ assetId, className }: { assetId: string; class
   const [broken, setBroken] = useState('')
   if (!assetId || broken === assetId) return <FolderOpen className="h-3.5 w-3.5 shrink-0" />
   return (
-    <img
+    <AssetThumbnail
       src={`/api/assets/items/${encodeURIComponent(assetId)}/thumb`}
       alt=""
       draggable={false}
-      loading="lazy"
       onError={() => setBroken(assetId)}
       className={`shrink-0 rounded object-cover ${className}`}
     />

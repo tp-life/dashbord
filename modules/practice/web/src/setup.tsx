@@ -1,8 +1,21 @@
 import { Sparkles } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { NotesPagePayload, NotesSlashRunMeta } from '@workbench-modules/notes/contract'
 import type { HotItemPayload } from '@workbench-modules/hot/contract'
+
+interface NotesSlashRunMeta {
+  noteId: string
+  noteTitle: string
+  selectionText?: string
+  getMarkdown: () => string
+}
+
+interface NotesPagePayload {
+  noteId: string
+  title: string
+  getSelectionText: () => string
+  getMarkdown: () => string
+}
 import type { PracticeFrontendCapabilities as Caps } from './contract'
 import { practiceManifest } from './manifest'
 

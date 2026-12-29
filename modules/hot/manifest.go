@@ -3,7 +3,6 @@ package hot
 import (
 	"github.com/tp-life/workbench/module"
 
-	notescontract "dashbord/modules/notes/contract"
 	rsscontract "dashbord/modules/rss/contract"
 	schedulecontract "dashbord/modules/schedule/contract"
 )
@@ -43,7 +42,7 @@ func (m *Module) Manifest() module.Manifest {
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    hotCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true, Degradation: "禁用将热点话题及 AI 解读一键存为笔记"},
+			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将热点话题及 AI 解读一键存为笔记"},
 			{ID: schedulecontract.CreateTodoV1.ID, Optional: true, Degradation: "禁用将热点话题加入日程稍后读待办"},
 			{ID: rsscontract.ExtractPageV1.ID, Optional: true, Degradation: "AI 解读不抓取热点链接网页正文，仅基于标题与摘要分析"},
 			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true, Degradation: "无法将抓取的热点正文转换为 Markdown 供 AI 阅读"},

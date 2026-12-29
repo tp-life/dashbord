@@ -4,7 +4,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/collect/contract"
-	notescontract "dashbord/modules/notes/contract"
 	rsscontract "dashbord/modules/rss/contract"
 )
 
@@ -91,9 +90,9 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities:    collectCapabilitySpecs,
 		Slots:           collectSlots,
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true, Degradation: "无法直接将收藏条目保存为新笔记"},
-			{ID: notescontract.MetaV1.ID, Optional: true, Degradation: "收藏条目不展示反向引用它的笔记标题"},
-			{ID: notescontract.ScanContentV1.ID, Optional: true, Degradation: "无法重建收藏在笔记中的内嵌引用索引"},
+			{ID: capNotesCreateV1, Optional: true, Degradation: "无法直接将收藏条目保存为新笔记"},
+			{ID: capNotesMetaV1, Optional: true, Degradation: "收藏条目不展示反向引用它的笔记标题"},
+			{ID: capNotesScanContentV1, Optional: true, Degradation: "无法重建收藏在笔记中的内嵌引用索引"},
 			{ID: rsscontract.ArticleRefV1.ID, Optional: true, Degradation: "无法从阅读文章直接生成带出处的收藏条目"},
 			{ID: rsscontract.FindArticleV1.ID, Optional: true, Degradation: "无法从收藏条目跳回对应的本机阅读文章"},
 			{ID: rsscontract.StarredArticlesV1.ID, Optional: true, Degradation: "禁用一键迁入阅读星标文章"},
@@ -104,7 +103,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: rsscontract.SanitizeHTMLV1.ID, Optional: true, Degradation: "无法净化扩展提取的 HTML 片段"},
 			{ID: rsscontract.HTTPClientV1, Optional: true, Degradation: "链接元数据与快照图片抓取直连，不复用阅读代理分流"},
 		},
-		Subscribes: []string{notescontract.EventPurged, notescontract.EventRefsChanged},
+		Subscribes: []string{eventNotesPurged, eventNotesRefsChanged},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭收藏条目 AI 摘要、自动标签与多条综合整理"},
 			{Kind: "service", Name: "blob_channel", Optional: true, Degradation: "仅在本地保存收藏文件与图片快照，不进行多端加密文件同步"},

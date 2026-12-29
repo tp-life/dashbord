@@ -66,6 +66,8 @@ type Module struct {
 
 	mpMu       sync.Mutex
 	mpSessions map[string]*multipartSession
+	// 仅保留当前请求的传输状态，供同一页面按随机请求标识查询，不参与持久化、同步或备份。
+	uploads sync.Map // map[string]*uploadProgress
 
 	mediaSemOnce  sync.Once
 	mediaSem      chan struct{}
@@ -218,6 +220,7 @@ func (m *Module) Mount(r chi.Router) {
 		// Items
 		r.Get("/items", m.handleListItems)
 		r.Post("/items/upload", m.handleUpload)
+		r.Get("/uploads/progress/{id}", m.handleUploadProgress)
 		r.Post("/items/batch", m.handleBatchItems)
 		r.Post("/items/batch-ai-tag", m.handleBatchAITag)
 		r.Get("/items/{id}", m.handleGetItem)

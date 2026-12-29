@@ -17,8 +17,6 @@ import (
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
-
-	notescontract "dashbord/modules/notes/contract"
 )
 
 // Links to the rest of the panel: notes about an instrument, an AI read of the day, and price
@@ -76,18 +74,18 @@ func (m *Module) handleNoteCounts(w http.ResponseWriter, r *http.Request) {
 
 // GET /market/notes/search?q= — searches active notes via notes.search.v1 for linking.
 func (m *Module) handleSearchNotes(w http.ResponseWriter, r *http.Request) {
-	if !notescontract.SearchV1.Available(m.Broker) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"notes": []notescontract.SearchItem{}})
+	if !capNotesSearch.Available(m.Broker) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"notes": []noteSearchItem{}})
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	res, err := notescontract.SearchV1.Invoke(r.Context(), m.Broker, m.ID(), notescontract.SearchReq{Query: q})
+	res, err := capNotesSearch.Invoke(r.Context(), m.Broker, m.ID(), noteSearchReq{Query: q})
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	if res.Notes == nil {
-		res.Notes = []notescontract.SearchItem{}
+		res.Notes = []noteSearchItem{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"notes": res.Notes})
 }
@@ -127,7 +125,7 @@ func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, errors.New("缺少追加内容"))
 			return
 		}
-		_, err = notescontract.AppendV1.Invoke(r.Context(), m.Broker, m.ID(), notescontract.AppendReq{
+		_, err = capNotesAppend.Invoke(r.Context(), m.Broker, m.ID(), noteAppendReq{
 			NoteID:   appendID,
 			Markdown: md,
 		})
@@ -169,8 +167,8 @@ func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})
 			return
 		}
-		var n notescontract.Note
-		n, err = notescontract.CreateV1.Invoke(r.Context(), m.Broker, m.ID(), notescontract.CreateReq{Title: title, Markdown: content})
+		var n noteCreateRes
+		n, err = capNotesCreate.Invoke(r.Context(), m.Broker, m.ID(), noteCreateReq{Title: title, Markdown: content})
 		id = n.ID
 		if errors.Is(err, module.ErrModuleDisabled) || broker.IsUnavailable(err) {
 			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})

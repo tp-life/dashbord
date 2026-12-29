@@ -1,0 +1,67 @@
+/* 保留原有窗格节点与编辑会话。背景不参与键盘导航，横竖屏切换也不能隐藏正在写作的对照栏。 */
+[data-writing-muted] { visibility: hidden !important; }
+.notes-pane:has(> .note-writing) { display: block; }
+.note-writing {
+  position: fixed;
+  inset: var(--writing-top, 0px) 0 auto;
+  z-index: 45;
+  height: var(--writing-height, 100dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scroll-padding-top: calc(4rem + env(safe-area-inset-top));
+  padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+  background: var(--np-bg);
+}
+.note-writing .writing-header {
+  position: sticky;
+  top: 0;
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem;
+  padding: calc(.625rem + env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) .625rem max(1rem, env(safe-area-inset-left));
+  background: var(--np-bg);
+  color: var(--np-muted);
+}
+.note-writing .writing-paper {
+  width: min(var(--writing-width), calc(100% - clamp(2.5rem, 10vw, 8rem)));
+  margin: clamp(1rem, 6dvh, 5rem) auto 0;
+}
+.note-writing.note-sheet .note-prose,
+.note-writing.note-sheet .note-source {
+  font-size: var(--writing-size);
+  line-height: var(--writing-leading);
+}
+.note-writing.note-sheet .note-source {
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  min-height: 65dvh;
+}
+.note-writing .note-title { margin-bottom: 1.5rem; }
+.note-writing .note-toolbar, .note-writing .note-block-gutter { display: none; }
+
+/* 只在存在有效光标时弱化其他文本。嵌套列表和引用的祖先不降低透明度，避免连带淡化光标所在段。 */
+.note-writing .ProseMirror:has(.writing-current) :is(p,h1,h2,h3,h4,h5,h6,pre):not(.writing-current, :has(.writing-current), .writing-current *) {
+  opacity: .36;
+}
+.note-writing[data-typewriter] .writing-paper { padding-top: 38dvh; }
+.note-writing[data-typewriter] .ProseMirror { padding-bottom: 52dvh; }
+/* 快捷按钮放在常驻入口左侧，隐藏时大纲与设置之间不留空隙。 */
+.note-writing .writing-header > nav { order: -2; }
+.note-writing .writing-reveal { display: flex; order: -1; }
+.note-writing .writing-header > div > .ui-icon-btn:not([aria-pressed="true"]) { color: var(--np-muted); }
+.note-writing .writing-header > div > .ui-icon-btn:hover { color: var(--np-fg); background: var(--np-soft); }
+@media (hover: hover) and (min-width: 768px) {
+  .note-writing .writing-reveal { opacity: 0; pointer-events: none; }
+  .note-writing .writing-header:is(:hover, :focus-within) .writing-reveal { opacity: 1; pointer-events: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .note-writing .writing-reveal,
+  .note-writing .ProseMirror :is(p,h1,h2,h3,h4,h5,h6,pre) { transition: opacity 140ms ease-out; }
+}
+@media (max-width: 639px) {
+  .note-writing .writing-reveal { display: none; }
+}

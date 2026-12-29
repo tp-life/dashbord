@@ -63,12 +63,40 @@ func RegisterFlagshipTools(r *Registry, st *store.Store, b *broker.Broker) {
 		CapabilityID: notescontract.SearchV1.ID,
 		Module:       "notes",
 		Title:        "按标题或标签检索笔记目录",
-		Description:  "Search active notes metadata by title, parent_id or tag. Never returns note bodies or tags of locked notes.",
+		Description:  "Search active notes metadata by title, parent_id or tag. Excludes locked and AI-excluded notes (including inherited exclusion) so hidden metadata never leaks to AI/MCP.",
 		Risk:         RiskRead,
 		MCPExposed:   true,
 		CopilotRead:  true,
 		InputSchema:  SchemaFor[notescontract.SearchReq](),
-		Invoke:       brokerInvoke(notescontract.SearchV1.ID),
+		Invoke: func(ctx context.Context, _ CallContext, raw json.RawMessage) (any, error) {
+			var req notescontract.SearchReq
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &req); err != nil {
+					return nil, err
+				}
+			}
+			res, err := notescontract.SearchV1.Invoke(ctx, b, "toolregistry", req)
+			if err != nil {
+				return nil, err
+			}
+			// 过滤所有加锁与 AI 排除（含祖先继承）的笔记，避免向 AI/MCP 泄露隐藏标题或标签。
+			hidden := map[string]bool{}
+			if list, lErr := notescontract.ListV1.Invoke(ctx, b, "toolregistry", notescontract.ListReq{}); lErr == nil {
+				for _, it := range list.Notes {
+					if it.Locked || it.AIExclude {
+						hidden[it.ID] = true
+					}
+				}
+			}
+			filtered := make([]notescontract.SearchItem, 0, len(res.Notes))
+			for _, it := range res.Notes {
+				if it.Locked || hidden[it.ID] {
+					continue
+				}
+				filtered = append(filtered, it)
+			}
+			return notescontract.SearchRes{Notes: filtered}, nil
+		},
 	})
 
 	_ = r.Register(ToolSpec{

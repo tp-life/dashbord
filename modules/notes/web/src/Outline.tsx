@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEscape } from '@workbench/ui'
 import { ListTree } from 'lucide-react'
 
-/*
- * Page outline read from the rendered headings, so it works the same for the editor and the preview.
- * Beside the page when there is room, otherwise behind a button.
- */
+/** 从渲染后的标题构建大纲，普通模式按空间停靠，专注模式只在工具栏按需展开。 */
 
 interface Heading {
   level: number
@@ -14,19 +12,23 @@ interface Heading {
 const HEADINGS = '.note-prose :is(h1, h2, h3, h4)'
 const PINNED_WIDTH = 190
 
+/** 读取 root（HTMLElement | null，正文容器）下的非空标题。返回 HTMLElement 数组，未挂载时返回空数组。 */
 function headingEls(root: HTMLElement | null): HTMLElement[] {
   return Array.from(root?.querySelectorAll<HTMLElement>(HEADINGS) || []).filter((h) => h.textContent?.trim())
 }
 
-/** `frame` is the full-width wrapper, `sheet` the page inside it; `rev` changes with the content. */
-export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | null>; sheet: RefObject<HTMLElement | null>; rev: unknown }) {
+/**
+ * 根据 frame、sheet（容器与正文的 RefObject）、rev（内容版本）及 compact（boolean，强制浮层）展示章节导航。
+ * 返回常驻大纲、浮层入口或空节点。编辑器尚未加载或标题已删除时安全跳过。
+ */
+export function Outline({ frame, sheet, rev, compact = false }: { compact?: boolean; frame: RefObject<HTMLElement | null>; sheet: RefObject<HTMLElement | null>; rev: unknown }) {
   const [items, setItems] = useState<Heading[]>([])
   const [active, setActive] = useState(0)
   const [roomy, setRoomy] = useState(false)
   const [open, setOpen] = useState(false)
   const popRef = useRef<HTMLDivElement | null>(null)
 
-  // The editor loads lazily and re-renders on its own: watch the page rather than guess when it is ready.
+  // 编辑器异步挂载并独立渲染，观察正文变化比猜测其就绪时间更可靠。
   useEffect(() => {
     const root = sheet.current
     if (!root) return
@@ -50,17 +52,17 @@ export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | 
   useEffect(() => {
     const f = frame.current
     const s = sheet.current
-    if (!f || !s) return
+    if (!f || !s || compact) return
     const measure = () => setRoomy(f.getBoundingClientRect().right - s.getBoundingClientRect().right >= PINNED_WIDTH + 16)
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(f)
     ro.observe(s)
     return () => ro.disconnect()
-  }, [frame, sheet])
+  }, [frame, sheet, compact])
 
   useEffect(() => {
-    if (items.length < 2) return
+    if (!items.length) return
     let raf = 0
     const onScroll = () => {
       cancelAnimationFrame(raf)
@@ -81,19 +83,20 @@ export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | 
     }
   }, [items, sheet])
 
+  useEscape(open, () => {
+    setOpen(false)
+    popRef.current?.querySelector('button')?.focus({ preventScroll: true })
+  })
   useEffect(() => {
     if (!open) return
     const down = (e: MouseEvent) => !popRef.current?.contains(e.target as Node) && setOpen(false)
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
     window.addEventListener('mousedown', down)
-    window.addEventListener('keydown', key)
     return () => {
       window.removeEventListener('mousedown', down)
-      window.removeEventListener('keydown', key)
     }
   }, [open])
 
-  if (items.length < 2) return null
+  if (items.length < (compact ? 1 : 2)) return null
   const top = Math.min(...items.map((h) => h.level))
   const list = (
     <ul className="relative space-y-0.5 border-l border-hairline">
@@ -110,8 +113,16 @@ export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | 
                 setOpen(false)
                 const el = headingEls(sheet.current)[i]
                 if (!el) return
-                el.style.scrollMarginTop = '64px'
-                el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                // 只滚动专注容器，避免浏览器同步移动被遮住的普通工作区。
+                const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+                const page = el.closest<HTMLElement>('.note-writing')
+                if (page) {
+                  const top = page.querySelector('.writing-header')?.getBoundingClientRect().bottom ?? 0
+                  page.scrollBy({ top: el.getBoundingClientRect().top - top - 16, behavior })
+                } else {
+                  el.style.scrollMarginTop = '64px'
+                  el.scrollIntoView({ behavior, block: 'start' })
+                }
               }}
               className={`block w-full truncate rounded-r-md py-1 pr-2 text-left text-[12px] leading-snug transition-colors duration-[var(--duration-fast)] ${
                 isActive ? 'bg-primary-soft/60 font-medium text-primary-ink' : 'text-muted hover:bg-surface-strong/55 hover:text-ink'
@@ -125,7 +136,7 @@ export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | 
       })}
     </ul>
   )
-  if (roomy) {
+  if (roomy && !compact) {
     return (
       <div className="pointer-events-none absolute inset-y-0 right-0" style={{ width: PINNED_WIDTH }}>
         <nav aria-label="大纲" className="pointer-events-auto sticky top-14 max-h-[calc(100dvh-140px)] overflow-y-auto pl-2">
@@ -139,13 +150,13 @@ export function Outline({ frame, sheet, rev }: { frame: RefObject<HTMLElement | 
     )
   }
   return (
-    <div className="pointer-events-none absolute inset-y-0 right-1 z-10 sm:right-2">
-      <div ref={popRef} className="pointer-events-auto sticky top-14 flex flex-col items-end pt-2">
-        <button type="button" className="ui-icon-btn border border-hairline bg-canvas shadow-xs" aria-label="大纲" title="大纲" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+    <div className={compact ? '' : 'pointer-events-none absolute inset-y-0 right-1 z-10 sm:right-2'}>
+      <div ref={popRef} className={compact ? '' : 'pointer-events-auto sticky top-14 flex flex-col items-end pt-2'}>
+        <button type="button" className={compact ? 'ui-icon-btn' : 'ui-icon-btn border border-hairline bg-canvas shadow-xs'} aria-label="大纲" title="大纲" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           <ListTree className="h-4 w-4" />
         </button>
         {open && (
-          <nav aria-label="大纲" className="ui-pop ui-glass-menu mt-1.5 max-h-[60dvh] w-[240px] overflow-y-auto rounded-lg border border-hairline p-2 shadow-xl">
+          <nav aria-label="大纲" className={`ui-pop ui-glass-menu max-h-[60dvh] w-[min(260px,85vw)] overflow-y-auto rounded-lg border border-hairline p-2 shadow-xl ${compact ? 'absolute right-3 top-full' : 'mt-1.5'}`}>
             <div className="mb-1.5 flex items-center gap-1.5 px-1 text-muted-soft">
               <ListTree className="h-3 w-3 shrink-0" strokeWidth={1.9} />
               <span className="ui-eyebrow">大纲</span>

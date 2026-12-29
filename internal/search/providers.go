@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"dashbord/internal/store"
+	modnotes "dashbord/modules/notes"
 )
 
 // NetworkPeer describes a Tailscale/network peer provided by the host integration.
@@ -118,75 +119,39 @@ func splitCSV(raw string) []string {
 func notesProvider(st *store.Store) Provider {
 	return funcProvider{
 		id: "notes", aliases: []string{"note"},
-		fn: func(_ context.Context, q SearchQuery) ([]SearchHit, error) {
+		fn: func(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
 			ns := st.NotesStore()
-			list, err := ns.ListNotes("")
+			lim := perModLimit(q)
+			res, err := ns.QueryNotes(ctx, modnotes.NoteQueryReq{
+				Query: q.Term,
+				Tags:  q.Tags,
+				ForAI: q.ForAI,
+				Limit: lim,
+			})
 			if err != nil {
 				return nil, err
 			}
-			var aiExcl map[string]bool
-			if q.ForAI {
-				aiExcl, _ = ns.ListAIExcludedNoteIDs()
-			}
-			term := strings.ToLower(strings.TrimSpace(q.Term))
-			lim := perModLimit(q)
-			out := make([]SearchHit, 0, lim)
-			for _, n := range list {
-				if n.DeletedAt != nil {
-					continue
-				}
-				isAIExcl := q.ForAI && (n.AIExclude || aiExcl[n.ID])
-				// Never match locked note tags or bodies, and when ForAI is true skip ai_exclude bodies/excerpts.
-				var tags []string
-				if !n.Locked {
-					tags = n.Tags
-				}
-				if !matchesAllTags(tags, q.Tags) {
-					continue
-				}
-				title := strings.TrimSpace(n.Title)
+			out := make([]SearchHit, 0, len(res.Hits))
+			for _, h := range res.Hits {
+				title := strings.TrimSpace(h.Title)
 				if title == "" {
 					title = "无标题"
 				}
-				excerpt := ""
-				if !n.Locked && !isAIExcl {
-					excerpt = n.Excerpt
-				}
-				if term != "" {
-					matched := strings.Contains(strings.ToLower(title), term) ||
-						(!n.Locked && !isAIExcl && strings.Contains(strings.ToLower(excerpt), term))
-					if !matched && !n.Locked {
-						for _, tg := range tags {
-							if strings.Contains(strings.ToLower(tg), term) {
-								matched = true
-								break
-							}
-						}
-					}
-					if !matched {
-						continue
-					}
-				}
-				sub := excerpt
-				if n.Locked {
+				sub := h.Snippet
+				if h.Locked {
 					sub = "🔒 已加密"
-				} else if isAIExcl {
-					sub = "已排除 AI 读取"
 				}
 				out = append(out, SearchHit{
-					Entity:    EntityRef{Module: "notes", Type: "note", ID: n.ID},
+					Entity:    EntityRef{Module: "notes", Type: "note", ID: h.ID},
 					Category:  "笔记",
 					Title:     title,
 					Subtitle:  truncate(sub, 120),
-					Tags:      tags,
-					Score:     scoreText(q.Term, title, sub),
-					UpdatedAt: fmtISO(n.UpdatedAt),
-					Locked:    n.Locked,
-					Link:      UiLink{Module: "notes", Ref: n.ID},
+					Tags:      h.Tags,
+					Score:     float64(h.Score),
+					UpdatedAt: fmtISO(h.UpdatedAt),
+					Locked:    h.Locked,
+					Link:      UiLink{Module: "notes", Ref: h.ID},
 				})
-				if len(out) >= lim {
-					break
-				}
 			}
 			return out, nil
 		},

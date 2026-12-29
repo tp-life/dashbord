@@ -33,6 +33,8 @@ const pruneBaseline = process.argv.includes('--prune-baseline')
 
 const SHARED_LIBS = new Set(['hostkit'])
 const CONTRACT_ALLOWED_IMPORTS = new Set(['github.com/tp-life/workbench/broker'])
+// Modules under strict zero-cross-module-import enforcement (even /contract and import type are forbidden).
+const STRICT_ZERO_CROSS_MODULE = new Set(['notes'])
 
 // Table names a module owns besides "<id>_*" and "<id>" (tables that predate the prefix rule).
 const LEGACY_TABLES = {
@@ -125,6 +127,11 @@ for (const line of listed.trim().split('\n')) {
     }
     const modB = ip[2]
     if (modB === modA) continue
+    if (STRICT_ZERO_CROSS_MODULE.has(modA) || STRICT_ZERO_CROSS_MODULE.has(modB)) {
+      if (SHARED_LIBS.has(modB) && !SHARED_LIBS.has(modA)) continue
+      fail(`${pkg} imports ${imp}: strict zero cross-module imports enforced for "${STRICT_ZERO_CROSS_MODULE.has(modA) ? modA : modB}" (use local consumer types and generic broker.Cap instead)`)
+      continue
+    }
     if (ip[3] === 'contract') continue
     if (SHARED_LIBS.has(modB) && !SHARED_LIBS.has(modA)) continue
     violation('go_imports', `${modA}->${modB}`, `${pkg} imports ${imp}: use dashbord/modules/${modB}/contract and the broker instead`)
@@ -194,12 +201,30 @@ for (const id of moduleIds) {
       } else if (spec.startsWith('@workbench-modules/')) {
         const [, modB, sub] = spec.match(/^@workbench-modules\/([^/]+)\/?(.*)$/) || []
         if (!modB || modB === id) continue
+        if (STRICT_ZERO_CROSS_MODULE.has(id) || STRICT_ZERO_CROSS_MODULE.has(modB)) {
+          fail(`${rel} imports ${spec}: strict zero cross-module imports enforced for "${STRICT_ZERO_CROSS_MODULE.has(id) ? id : modB}" (use local consumer types and ctx.capabilities / slots instead)`)
+          continue
+        }
         if (sub === 'contract' && typeOnly) continue
         violation('web_imports', `${rel} -> ${spec}`, `${rel} imports ${spec}: other modules are reached through ctx.capabilities / slots (type-only imports of @workbench-modules/${modB}/contract are allowed)`)
       }
     }
     if (id !== 'projects' && src.includes('/api/projects-hub')) {
       fail(`${rel} hardcodes monolith endpoint /api/projects-hub instead of CapabilityBroker`)
+    }
+  }
+  const pkgJsonPath = path.join(modulesRoot, id, 'web/package.json')
+  if (fs.existsSync(pkgJsonPath)) {
+    const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'))
+    for (const sec of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      for (const dep of Object.keys(pkgJson[sec] || {})) {
+        const m = dep.match(/^@workbench-modules\/([^/]+)$/)
+        if (!m || m[1] === id) continue
+        const modB = m[1]
+        if (STRICT_ZERO_CROSS_MODULE.has(id) || STRICT_ZERO_CROSS_MODULE.has(modB)) {
+          fail(`modules/${id}/web/package.json (${sec}) depends on ${dep}: strict zero cross-module dependencies enforced for "${STRICT_ZERO_CROSS_MODULE.has(id) ? id : modB}"`)
+        }
+      }
     }
   }
 }

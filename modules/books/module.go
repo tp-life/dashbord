@@ -37,8 +37,25 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	collectcontract "dashbord/modules/collect/contract"
-	notescontract "dashbord/modules/notes/contract"
 )
+
+const capNotesCreateV1 = "notes.create.v1"
+
+type noteCreateReq struct {
+	ID        string `json:"id,omitempty"`
+	Title     string `json:"title"`
+	Markdown  string `json:"markdown,omitempty"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Icon      string `json:"icon,omitempty"`
+}
+
+type noteCreateRes struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+var capNotesCreate = broker.Cap[noteCreateReq, noteCreateRes](capNotesCreateV1)
 
 // Module implements module.Module and module.Lifecycle.
 type Module struct {
@@ -900,7 +917,7 @@ func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	anns, _ := m.st.ListBookAnnotations(b.ID)
-	n, err := notescontract.CreateV1.Invoke(r.Context(), m.Broker, m.ID(), notescontract.CreateReq{
+	n, err := capNotesCreate.Invoke(r.Context(), m.Broker, m.ID(), noteCreateReq{
 		ID:        ExportNoteID(b.ID),
 		Title:     "《" + b.Title + "》读书笔记",
 		Markdown:  RenderAnnotationsMarkdown(b, anns, parseColors(r)),

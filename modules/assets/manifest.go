@@ -5,7 +5,6 @@ import (
 
 	"dashbord/modules/assets/contract"
 	collectcontract "dashbord/modules/collect/contract"
-	notescontract "dashbord/modules/notes/contract"
 	projectscontract "dashbord/modules/projects/contract"
 )
 
@@ -67,9 +66,9 @@ func (m *Module) Manifest() module.Manifest {
 		Consumes: []module.ConsumedCapability{
 			{ID: collectcontract.GetItemV1.ID, Optional: true, Degradation: "禁用从收藏条目转存到素材中心"},
 			{ID: collectcontract.LocalFileV1.ID, Optional: true, Degradation: "转存收藏文件时回退为扫描本地缓存目录"},
-			{ID: notescontract.ScanContentV1.ID, Optional: true, Degradation: "素材使用追踪不扫描笔记正文引用"},
-			{ID: notescontract.MetaV1.ID, Optional: true, Degradation: "素材使用追踪不解析引用笔记的标题"},
-			{ID: notescontract.ListV1.ID, Optional: true, Degradation: "素材使用追踪不枚举活跃笔记"},
+			{ID: capNotesScanContentV1, Optional: true, Degradation: "素材使用追踪不扫描笔记正文引用"},
+			{ID: capNotesMetaV1, Optional: true, Degradation: "素材使用追踪不解析引用笔记的标题"},
+			{ID: capNotesListV1, Optional: true, Degradation: "素材使用追踪不枚举活跃笔记"},
 			{ID: projectscontract.LocalRefsV1.ID, Optional: true, Degradation: "素材使用追踪不扫描本地项目仓库引用"},
 		},
 		RequiresHost: []module.HostRequirement{

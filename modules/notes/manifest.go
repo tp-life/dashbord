@@ -3,15 +3,8 @@ package notes
 import (
 	"github.com/tp-life/workbench/module"
 
-	assetscontract "dashbord/modules/assets/contract"
-	collectcontract "dashbord/modules/collect/contract"
-	deploycontract "dashbord/modules/deploy/contract"
 	"dashbord/modules/hostkit/hostcaps"
-	marketcontract "dashbord/modules/market/contract"
 	"dashbord/modules/notes/contract"
-	rsscontract "dashbord/modules/rss/contract"
-	schedulecontract "dashbord/modules/schedule/contract"
-	warningscontract "dashbord/modules/warnings/contract"
 )
 
 // notesCapabilitySpecs is the single source of truth for notes' backend capabilities.
@@ -119,16 +112,16 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities: notesCapabilitySpecs,
 		Slots:        notesSlots,
 		Consumes: []module.ConsumedCapability{
-			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true, Degradation: "新建笔记传入 HTML 时降级为纯文本保留"},
-			{ID: schedulecontract.OccurrencesV1.ID, Optional: true, Degradation: "笔记内嵌日程卡片不渲染日程列表"},
-			{ID: schedulecontract.NextOccurrenceV1.ID, Optional: true, Degradation: "笔记内嵌日程卡片不显示下次触发时间"},
-			{ID: marketcontract.NoteSnapshotV1.ID, Optional: true, Degradation: "笔记内嵌行情卡片降级为静态占位"},
-			{ID: warningscontract.GetSummaryV1.ID, Optional: true, Degradation: "笔记内嵌警示卡片降级为静态占位"},
-			{ID: collectcontract.GetCardV1.ID, Optional: true, Degradation: "笔记内嵌收藏卡片降级为静态占位"},
-			{ID: assetscontract.UploadSourceV1.ID, Optional: true, Degradation: "禁用素材中心图床上传"},
-			{ID: assetscontract.ResolveUploadV1.ID, Optional: true, Degradation: "禁用素材中心图床路径解析"},
-			{ID: assetscontract.RegisterUploadV1.ID, Optional: true, Degradation: "上传附件不自动登记到素材中心"},
-			{ID: deploycontract.HostLookupV1.ID, Optional: true, Degradation: "发布目标不校验或解析部署主机名称"},
+			{ID: capRSSHTMLToMarkdownV1, Optional: true, Degradation: "新建笔记传入 HTML 时降级为纯文本保留"},
+			{ID: capScheduleOccurrencesV1, Optional: true, Degradation: "笔记内嵌日程卡片不渲染日程列表"},
+			{ID: capScheduleNextOccurrenceV1, Optional: true, Degradation: "笔记内嵌日程卡片不显示下次触发时间"},
+			{ID: capMarketNoteSnapshotV1, Optional: true, Degradation: "笔记内嵌行情卡片降级为静态占位"},
+			{ID: capWarningsGetSummaryV1, Optional: true, Degradation: "笔记内嵌警示卡片降级为静态占位"},
+			{ID: capCollectGetCardV1, Optional: true, Degradation: "笔记内嵌收藏卡片降级为静态占位"},
+			{ID: capAssetsUploadSourceV1, Optional: true, Degradation: "禁用素材中心图床上传"},
+			{ID: capAssetsResolveUploadV1, Optional: true, Degradation: "禁用素材中心图床路径解析"},
+			{ID: capAssetsRegisterUploadV1, Optional: true, Degradation: "上传附件不自动登记到素材中心"},
+			{ID: capDeployHostLookupV1, Optional: true, Degradation: "发布目标不校验或解析部署主机名称"},
 			{ID: hostcaps.HostDialV1, Optional: true, Degradation: "禁用 SSH/SFTP 一键发布静态站点到远程主机"},
 		},
 		Emits: []module.EventSpec{

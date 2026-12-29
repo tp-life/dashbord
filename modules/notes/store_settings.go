@@ -43,8 +43,12 @@ type NotesSettings struct {
 	// DailyFolderTitle names the parent page of daily notes ("" = 每日笔记).
 	DailyFolderTitle string `json:"daily_folder_title"`
 	// ClipTemplate renders one flash note appended to the daily note ("" = DefaultClipTemplate).
-	ClipTemplate string     `json:"clip_template"`
-	ImageStore   ImageStore `json:"image_store"`
+	ClipTemplate string `json:"clip_template"`
+	// SyncRevisions 控制是否将笔记历史修订纳入实时多端同步（默认关闭，整机备份默认包含）。
+	SyncRevisions bool `json:"sync_revisions,omitempty"`
+	// SyncAttachments 控制是否将笔记本地附件原件纳入加密 Blob 通道同步（默认关闭，整机备份默认包含）。
+	SyncAttachments bool       `json:"sync_attachments,omitempty"`
+	ImageStore      ImageStore `json:"image_store"`
 }
 
 // NotesTypography is the portable part of NotesSettings synced as notes/settings/typography

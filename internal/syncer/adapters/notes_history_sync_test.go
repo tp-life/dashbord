@@ -162,3 +162,91 @@ func TestNotesTrashAndRevisionsMultiDeviceSync(t *testing.T) {
 		t.Fatalf("expected B to retain local pre-delete safety revision after remote tombstone")
 	}
 }
+
+// TestNotesRevisionsOptionalSyncAndFullBackupRoundtrip 验证 Phase 1 修订可选同步与整机备份：
+// 1. 开启历史修订同步后，双向同步并验证二次同步 0 字节防回环；
+// 2. 关闭历史修订同步后，绝不生成删除远端历史的墓碑；
+// 3. 在关闭历史修订同步的情况下，整机备份恢复到空设备 C 仍可找回所有修订。
+func TestNotesRevisionsOptionalSyncAndFullBackupRoundtrip(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	mods := map[string]bool{store.SyncModNotes: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Linux-B", mods)
+
+	// 开启 A、B 的历史修订实时同步。
+	setSyncRevs := func(st *store.Store, on bool) {
+		ns, err := st.NotesStore().GetNotesSettings()
+		if err != nil {
+			t.Fatalf("get notes settings: %v", err)
+		}
+		ns.SyncRevisions = on
+		if err := st.NotesStore().SaveNotesSettings(ns); err != nil {
+			t.Fatalf("save notes settings: %v", err)
+		}
+	}
+	setSyncRevs(devA.st, true)
+	setSyncRevs(devB.st, true)
+
+	note, err := devA.st.NotesStore().CreateNote(modnotes.Note{Title: "架构方案", Content: "初稿正文"})
+	if err != nil {
+		t.Fatalf("create note: %v", err)
+	}
+	rev, created, err := devA.st.NotesStore().SaveNoteRevision(note.ID, note.Title, "", "初稿正文", nil, "manual", "里程碑 v1")
+	if err != nil || !created || rev == nil {
+		t.Fatalf("save manual rev: created=%v err=%v", created, err)
+	}
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatalf("sync A: %v", err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatalf("sync B: %v", err)
+	}
+	revsB, err := devB.st.NotesStore().ListNoteRevisions(note.ID)
+	if err != nil || len(revsB) != 1 || revsB[0].ID != rev.ID || revsB[0].Label != "里程碑 v1" {
+		t.Fatalf("expected B to receive synced revision %s, got %+v err=%v", rev.ID, revsB, err)
+	}
+
+	// 二次同步必须 0 字节防回环。
+	repB2, err := devB.eng.RunSync(ctx, nil)
+	if err != nil {
+		t.Fatalf("second sync B: %v", err)
+	}
+	if m := repB2.Modules[store.SyncModNotes]; m.Pushed != 0 || m.Pulled != 0 {
+		t.Fatalf("expected 0-byte convergence after revision sync, got pushed=%d pulled=%d", m.Pushed, m.Pulled)
+	}
+
+	// 关闭 A 的历史修订同步，再次同步后 B 仍必须保留远端修订（不能被发墓碑误删）。
+	setSyncRevs(devA.st, false)
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatalf("sync A after disabling revisions: %v", err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatalf("sync B after A disabled revisions: %v", err)
+	}
+	if revsBAfter, _ := devB.st.NotesStore().ListNoteRevisions(note.ID); len(revsBAfter) != 1 {
+		t.Fatalf("disabling revision sync on A must NOT delete revisions on B, got %d", len(revsBAfter))
+	}
+
+	// 在 A 关闭历史同步的情况下新增一条本地修订，并通过整机备份恢复到空设备 C，验证 C 能找回全部修订。
+	revLocal, _, err := devA.st.NotesStore().SaveNoteRevision(note.ID, note.Title, "", "离线修改版", nil, "manual", "本地专属版本")
+	if err != nil || revLocal == nil {
+		t.Fatalf("save local rev on A: %v", err)
+	}
+	bundle, err := newNotesAdapter(devA.st).ExportBackup(ctx, modnotes.BackupExportOpts{
+		Purpose:          modnotes.PurposeFullBackup,
+		IncludeRevisions: true,
+	})
+	if err != nil {
+		t.Fatalf("ExportBackup: %v", err)
+	}
+	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Fresh-C", mods)
+	if _, err := newNotesAdapter(devC.st).RestoreBackup(ctx, bundle, syncer.ApplyOpts{}); err != nil {
+		t.Fatalf("RestoreBackup to C: %v", err)
+	}
+	revsC, err := devC.st.NotesStore().ListNoteRevisions(note.ID)
+	if err != nil || len(revsC) != 2 {
+		t.Fatalf("expected C to recover both revisions from full backup even with revision sync off, got %d err=%v", len(revsC), err)
+	}
+}

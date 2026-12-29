@@ -13,9 +13,24 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/rss/contract"
 )
+
+const capNotesCreateV1 = "notes.create.v1"
+
+type noteCreateReq struct {
+	ParentID string `json:"parent_id,omitempty"`
+	Title    string `json:"title"`
+	Markdown string `json:"markdown,omitempty"`
+}
+
+type noteCreateRes struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}
+
+var capNotesCreate = broker.Cap[noteCreateReq, noteCreateRes](capNotesCreateV1)
 
 // markdown renders an article version (original when missing) as Markdown.
 func (m *Module) markdown(ctx context.Context, id, version string) (*ArticleMarkdown, error) {
@@ -63,7 +78,7 @@ func (m *Module) handleMarkdown(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
-	if !notescontract.CreateV1.Available(m.Broker) {
+	if !capNotesCreate.Available(m.Broker) {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("笔记模块不可用"))
 		return
 	}
@@ -84,7 +99,7 @@ func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
 		writeMarkdownErr(w, err)
 		return
 	}
-	n, err := notescontract.CreateV1.Invoke(ctx, m.Broker, contract.ModuleID, notescontract.CreateReq{
+	n, err := capNotesCreate.Invoke(ctx, m.Broker, contract.ModuleID, noteCreateReq{
 		ParentID: in.ParentID,
 		Title:    md.Title,
 		Markdown: md.Markdown,

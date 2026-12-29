@@ -313,6 +313,8 @@ export interface NotesSettings {
   daily_folder_title?: string
   /** Flash-note template appended to the daily note ('' = built-in). */
   clip_template?: string
+  /** Optional multi-device real-time sync for note revisions (off by default). */
+  sync_revisions?: boolean
   image_store: ImageStore
   has_secret?: boolean
 }
@@ -419,6 +421,360 @@ export const trashApi = {
   empty: () => api<{ ok: boolean; purged: number }>('/api/notes/trash', { method: 'DELETE' }),
 }
 
+export interface NoteMatchLocation {
+  paragraph_index: number
+  snippet: string
+  offset: number
+  length: number
+}
+
+export interface NoteQueryHit {
+  id: string
+  parent_id?: string
+  path?: string[]
+  title: string
+  icon?: string
+  tags?: string[]
+  locked: boolean
+  pinned: boolean
+  snippet: string
+  match_count: number
+  matches?: NoteMatchLocation[]
+  score: number
+  updated_at: string
+}
+
+export interface NoteQueryRes {
+  hits: NoteQueryHit[]
+  total_notes: number
+  total_matches: number
+  has_more: boolean
+  next_offset?: number
+  fts_available: boolean
+  parse_errors?: string[]
+}
+
+export interface BatchReplacePreviewItem {
+  note_id: string
+  title: string
+  base_updated_at: string
+  match_count: number
+  before_snippet: string
+  after_snippet: string
+}
+
+export interface BatchReplaceSkip {
+  note_id: string
+  title?: string
+  reason: string
+}
+
+export interface BatchReplacePreviewRes {
+  items: BatchReplacePreviewItem[]
+  skipped?: BatchReplaceSkip[]
+  total_matches: number
+}
+
+export interface BatchReplaceApplyRes {
+  batch_id: string
+  applied_count: number
+  total_replaced: number
+  applied_ids: string[]
+  failed?: BatchReplaceSkip[]
+}
+
+export interface BatchReplaceUndoRes {
+  batch_id: string
+  restored_ids: string[]
+  skipped?: BatchReplaceSkip[]
+}
+
+export const queryApi = {
+  search: (req: { query: string; tags?: string[]; folder_id?: string; after?: string; before?: string; has?: string[]; limit?: number; offset?: number }) =>
+    api<NoteQueryRes>('/api/notes/query', { method: 'POST', body: JSON.stringify(req) }),
+}
+
+export const replaceApi = {
+  preview: (req: { find: string; replace: string; query?: string; folder_id?: string; note_ids?: string[]; case_sensitive?: boolean; whole_word?: boolean; use_regex?: boolean }) =>
+    api<BatchReplacePreviewRes>('/api/notes/replace/preview', { method: 'POST', body: JSON.stringify(req) }),
+  apply: (req: {
+    find: string
+    replace: string
+    case_sensitive?: boolean
+    whole_word?: boolean
+    use_regex?: boolean
+    targets: { note_id: string; base_updated_at: string }[]
+  }) => api<BatchReplaceApplyRes>('/api/notes/replace/apply', { method: 'POST', body: JSON.stringify(req) }),
+  undo: (batchId: string) => api<BatchReplaceUndoRes>('/api/notes/replace/undo', { method: 'POST', body: JSON.stringify({ batch_id: batchId }) }),
+}
+
+export interface ReadingProgress {
+  entity_id: string
+  note_id: string
+  client_id: string
+  client_label?: string
+  paragraph_index: number
+  scroll_ratio: number
+  anchor_id?: string
+  visit_count: number
+  last_visited_at: string
+  clear_epoch: number
+  updated_at: string
+}
+
+export interface NoteProgressView {
+  self?: ReadingProgress
+  latest?: ReadingProgress
+  others?: ReadingProgress[]
+}
+
+export interface QuickAccessItem {
+  note_id: string
+  title: string
+  icon?: string
+  locked: boolean
+  paragraph_index: number
+  scroll_ratio: number
+  client_label?: string
+  visit_count: number
+  last_visited_at: string
+}
+
+export interface QuickAccessResponse {
+  tracking_enabled: boolean
+  clear_epoch: number
+  continue_reading: QuickAccessItem[]
+  recent: QuickAccessItem[]
+  frequent: QuickAccessItem[]
+}
+
+export interface SavedView {
+  id: string
+  name: string
+  icon: string
+  query: string
+  folder_id?: string
+  tags?: string[]
+  sort_by: string
+  sort_order: number
+  builtin?: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export const readingApi = {
+  recordVisit: (
+    noteId: string,
+    body: {
+      client_id: string
+      client_label?: string
+      paragraph_index?: number
+      scroll_ratio?: number
+      anchor_id?: string
+      count_visit?: boolean
+    },
+  ) => api<{ progress: ReadingProgress | null }>(`/api/notes/${noteId}/visit`, { method: 'POST', body: JSON.stringify(body) }),
+  getProgress: (noteId: string, clientId: string) =>
+    api<NoteProgressView>(`/api/notes/${noteId}/progress?client_id=${encodeURIComponent(clientId)}`),
+  quickAccess: () => api<QuickAccessResponse>('/api/notes/quick-access'),
+  clearHistory: () => api<{ ok: boolean; clear_epoch: number }>('/api/notes/quick-access/history', { method: 'DELETE' }),
+  removeHistoryItem: (noteId: string) => api<{ ok: boolean }>(`/api/notes/quick-access/history/${noteId}`, { method: 'DELETE' }),
+  setTracking: (enabled: boolean) => api<{ enabled: boolean }>('/api/notes/quick-access/tracking', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+}
+
+export const viewsApi = {
+  list: () => api<{ builtin: SavedView[]; custom: SavedView[] }>('/api/notes/views'),
+  save: (view: Partial<SavedView> & { name: string }) =>
+    api<SavedView>(view.id ? `/api/notes/views/${view.id}` : '/api/notes/views', {
+      method: view.id ? 'PUT' : 'POST',
+      body: JSON.stringify(view),
+    }),
+  remove: (id: string) => api<{ ok: boolean }>(`/api/notes/views/${id}`, { method: 'DELETE' }),
+  evalNotes: (id: string) => api<{ notes: Note[] }>(`/api/notes/views/${encodeURIComponent(id)}/notes`).then((r) => r.notes || []),
+}
+
+export interface CaptureAction {
+  id: string
+  capture_id: string
+  reopen_epoch: number
+  action_kind: string
+  target_note_id?: string
+  target_anchor_id?: string
+  result_summary?: string
+  undone: boolean
+  created_at: string
+}
+
+export interface CaptureItem {
+  id: string
+  note_id: string
+  anchor_id?: string
+  captured_date?: string
+  source: string
+  source_url?: string
+  source_title?: string
+  status: 'pending' | 'done' | 'archived'
+  reopen_epoch: number
+  created_at: string
+  updated_at: string
+  note_title?: string
+  snippet?: string
+  locked?: boolean
+  actions?: CaptureAction[]
+}
+
+export interface ResolvedReference {
+  status: 'ok' | 'locked' | 'deleted' | 'missing' | 'cycle' | 'pending_sync'
+  note_id?: string
+  note_title?: string
+  anchor_id?: string
+  paragraph_index?: number
+  content?: string
+}
+
+export const capturesApi = {
+  list: (status = 'pending', source = 'all') =>
+    api<{ items: CaptureItem[] }>(`/api/notes/captures?status=${encodeURIComponent(status)}&source=${encodeURIComponent(source)}`).then((r) => r.items || []),
+  create: (req: {
+    capture_id?: string
+    mode?: 'flash' | 'quick_note' | 'manual'
+    captured_date?: string
+    source?: string
+    title?: string
+    content?: string
+    note_id?: string
+    anchor_id?: string
+  }) => api<CaptureItem>('/api/notes/captures', { method: 'POST', body: JSON.stringify(req) }),
+  organize: (
+    id: string,
+    req: { action_kind: 'extract' | 'move' | 'append' | 'done' | 'archive' | 'reopen'; target_note_id?: string; target_title?: string; parent_id?: string; complete?: boolean },
+  ) => api<{ capture: CaptureItem; action: CaptureAction; target_note_id?: string }>(`/api/notes/captures/${id}/organize`, { method: 'POST', body: JSON.stringify(req) }),
+  resolveReference: (anchorId: string, noteId?: string) =>
+    api<ResolvedReference>(
+      `/api/notes/references/resolve?anchor_id=${encodeURIComponent(anchorId)}${noteId ? `&note_id=${encodeURIComponent(noteId)}` : ''}`,
+    ),
+}
+
+export interface NoteAttachment {
+  id: string
+  note_id?: string
+  filename?: string
+  original_name?: string
+  kind: 'image' | 'audio' | 'video' | 'file'
+  mime_type?: string
+  size_bytes: number
+  sha256?: string
+  protection_scope: string
+  external_url?: string
+  offline_pinned?: boolean
+  blob_synced?: boolean
+  local_present?: boolean
+  note_title?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AttachmentAuditReport {
+  items: NoteAttachment[]
+  total_count: number
+  total_local_bytes: number
+  pending_sync_count: number
+  pending_sync_bytes: number
+  plaintext_legacy_alerts?: string[]
+  missing_local_files?: string[]
+  external_links?: string[]
+  sync_attachments: boolean
+}
+
+export const attachmentsManageApi = {
+  audit: (kind = 'all') => api<AttachmentAuditReport>(`/api/notes/attachments/manage?kind=${encodeURIComponent(kind)}`),
+  pin: (id: string, pinned: boolean) =>
+    api<{ ok: boolean; pinned: boolean }>(`/api/notes/attachments/${id}/pin`, { method: 'POST', body: JSON.stringify({ pinned }) }),
+  isolate: (noteId: string, filename: string) =>
+    api<NoteAttachment>('/api/notes/attachments/isolate', { method: 'POST', body: JSON.stringify({ note_id: noteId, filename }) }),
+}
+
+export interface KBPackagePreview {
+  valid: boolean
+  format_version: number
+  exported_at?: string
+  note_count: number
+  revision_count: number
+  capture_count: number
+  view_count: number
+  reading_count: number
+  attachment_count: number
+  asset_blob_count: number
+  external_asset_links?: string[]
+  warnings?: string[]
+  errors?: string[]
+}
+
+export const packageApi = {
+  downloadKBPackage: (includeCredentials = false) => {
+    window.location.href = `/api/notes/export/kb-package${includeCredentials ? '?include_credentials=1' : ''}`
+  },
+  downloadStandardMarkdown: (stripMarkers = true) => {
+    window.location.href = `/api/notes/export/standard-md?strip_markers=${stripMarkers ? '1' : '0'}`
+  },
+  previewKBPackage: (bundle: unknown) =>
+    api<KBPackagePreview>('/api/notes/import/kb-package/preview', { method: 'POST', body: JSON.stringify(bundle) }),
+  importKBPackage: (bundle: unknown, includeCredentials = false) =>
+    api<{ restored: number; skipped: number }>('/api/notes/import/kb-package/apply', {
+      method: 'POST',
+      body: JSON.stringify({ bundle, include_credentials: includeCredentials }),
+    }),
+}
+
+export type AIScopeKind = 'selection' | 'note' | 'notes' | 'folder' | 'search' | 'kb' | 'workbench'
+
+export interface AIEvidenceItem {
+  evidence_id: string
+  note_id: string
+  note_title: string
+  note_updated_at: string
+  paragraph_index: number
+  anchor_id?: string
+  snippet: string
+}
+
+export interface AIEvidenceRes {
+  scope: AIScopeKind
+  evidence: AIEvidenceItem[]
+  total_chars: number
+  excluded_count: number
+  insufficient_evidence: boolean
+}
+
+export interface AIAskRes {
+  answer: string
+  model?: string
+  citations: AIEvidenceItem[]
+  insufficient_evidence: boolean
+}
+
+export const aiKbApi = {
+  evidence: (req: { scope: AIScopeKind; question: string; note_id?: string; folder_id?: string; search_query?: string; selection_text?: string }) =>
+    api<AIEvidenceRes>('/api/notes/ai/evidence', { method: 'POST', body: JSON.stringify(req) }),
+  ask: (req: {
+    scope: AIScopeKind
+    question: string
+    note_id?: string
+    folder_id?: string
+    search_query?: string
+    selection_text?: string
+    authorized: boolean
+  }) => api<AIAskRes>('/api/notes/ai/ask', { method: 'POST', body: JSON.stringify(req) }),
+  apply: (req: {
+    mode: 'new_note' | 'append' | 'replace_body'
+    target_note_id?: string
+    title?: string
+    content: string
+    base_updated_at?: string
+    source_note_ids?: string[]
+  }) => api<{ note: Note; revision_id?: string }>('/api/notes/ai/apply', { method: 'POST', body: JSON.stringify(req) }),
+}
+
 export const revisionsApi = {
   list: (noteId: string) => api<{ revisions: NoteRevision[] }>(`/api/notes/${noteId}/revisions`).then((r) => r.revisions),
   get: (noteId: string, rid: string) => api<NoteRevisionDetail>(`/api/notes/${noteId}/revisions/${rid}`, { headers: unlockHeaders(noteId) }),
@@ -426,6 +782,8 @@ export const revisionsApi = {
     api<NoteRevision>(`/api/notes/${noteId}/revisions`, { method: 'POST', headers: unlockHeaders(noteId), body: JSON.stringify({ label }) }),
   restore: (noteId: string, rid: string) =>
     api<Note>(`/api/notes/${noteId}/revisions/${rid}/restore`, { method: 'POST', headers: unlockHeaders(noteId) }),
+  restoreAsNew: (noteId: string, rid: string) =>
+    api<Note>(`/api/notes/${noteId}/revisions/${rid}/restore-new`, { method: 'POST', headers: unlockHeaders(noteId) }),
   stats: () => api<{ count: number; bytes: number }>('/api/notes/revisions/stats'),
   clear: (all = false) => api<{ ok: boolean; deleted: number }>(`/api/notes/revisions${all ? '?all=1' : ''}`, { method: 'DELETE' }),
 }

@@ -1,5 +1,6 @@
+/** 笔记工作区负责目录、页签以及主栏和对照栏的编辑会话。 */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { CalendarDays, ChevronRight, ChevronsDownUp, Download, EyeOff, FilePlus2, FileText, Hash, LayoutGrid, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, Upload, Waypoints, X } from 'lucide-react'
+import { ArrowLeftRight, CalendarDays, ChevronLeft, ChevronRight, ChevronsDownUp, Clock, Columns2, Download, EyeOff, FilePlus2, FileText, Hash, Inbox, Keyboard, LayoutGrid, Loader2, Lock, NotebookPen, Palette, Paperclip, Pin, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, Waypoints, X } from 'lucide-react'
 import { readHash, writeHash } from './runtime'
 import { ShellLayout } from './runtime'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from './runtime'
@@ -7,7 +8,24 @@ import { useLiveEvent } from './runtime'
 import { Dialog, Field } from './runtime'
 import { EmptyState } from './runtime'
 import { fmtAgo } from './runtime'
-import { DEFAULT_SETTINGS, downloadExport, formatFullDateTime, isLockedError, notesApi, noteTitle, openNote, setUnlockToken, settingsApi, trashApi, unlockToken, type Note, type NotesSettings } from './api'
+import { DEFAULT_SETTINGS, downloadExport, formatFullDateTime, isLockedError, notesApi, noteTitle, openNote, queryApi, setUnlockToken, settingsApi, trashApi, unlockToken, type Note, type NotesSettings } from './api'
+import { SearchReplacePanel } from './SearchReplacePanel'
+import { QuickAccessViewsDialog } from './QuickAccessViewsDialog'
+import { InboxDialog } from './InboxDialog'
+import { AttachmentManagerDialog } from './AttachmentManagerDialog'
+import { ShortcutsHelpDialog } from './ShortcutsHelpDialog'
+import { OfflinePackageDialog } from './OfflinePackageDialog'
+import { NotesAIDialog } from './NotesAIDialog'
+import { noteNavStack } from './readingClient'
+import {
+  closeTabInWorkspace,
+  loadWorkspaceState,
+  openTabInWorkspace,
+  pinTabInWorkspace,
+  reopenClosedTabInWorkspace,
+  saveWorkspaceState,
+  type WorkspaceState,
+} from './workspaceStore'
 import { NoteSettingsContext } from './theme'
 import { QuickNote } from './QuickNote'
 import { hasTag, TagFilter, useTagCounts } from './tags'
@@ -273,8 +291,40 @@ function NotesPanel({ notes, activeId, onCreate, onMoved }: { notes: Note[] | nu
       setHits(null)
       return
     }
-    const t = setTimeout(() => notesApi.list(query).then(setHits, () => setHits([])), 200)
-    return () => clearTimeout(t)
+    let cancelled = false
+    const t = setTimeout(() => {
+      queryApi
+        .search({ query, limit: 60 })
+        .then((r) => {
+          if (cancelled) return
+          const mapById = new Map((notes || []).map((n) => [n.id, n]))
+          setHits(
+            r.hits.map(
+              (h) =>
+                mapById.get(h.id) || {
+                  id: h.id,
+                  parent_id: h.parent_id || '',
+                  title: h.title,
+                  icon: h.icon || '',
+                  content: '',
+                  pinned: h.pinned,
+                  sort_order: 0,
+                  ai_exclude: false,
+                  tags: h.tags || [],
+                  locked: h.locked,
+                  excerpt: h.snippet,
+                  created_at: h.updated_at,
+                  updated_at: h.updated_at,
+                },
+            ),
+          )
+        })
+        .catch(() => !cancelled && setHits([]))
+    }, 180)
+    return () => {
+      cancelled = true
+      clearTimeout(t)
+    }
   }, [q, notes])
 
   const { roots, kids, byId } = useMemo(() => {
@@ -816,11 +866,35 @@ function MoveDialog({ note, notes, onClose, onMoved }: { note: Note; notes: Note
   )
 }
 
-/** "笔记" module: nested Markdown pages with a block editor, quick capture and publishing. */
+/** 根据 active（boolean，模块是否激活）展示笔记工作区。返回页面或空节点，加载错误由各窗格处理。 */
 export function NotesModule({ active }: { active: boolean }) {
   const { notify, confirm, openPanelSettings } = useShell()
   const [notes, setNotes] = useState<Note[] | null>(null)
   const [activeId, setActiveId] = useState(currentId)
+  const [searchPanelOpen, setSearchPanelOpen] = useState(false)
+  const [quickViewsOpen, setQuickViewsOpen] = useState(false)
+  const [inboxOpen, setInboxOpen] = useState(false)
+  const [attManagerOpen, setAttManagerOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [offlinePkgOpen, setOfflinePkgOpen] = useState(false)
+  const [aiDialogOpen, setAiDialogOpen] = useState(false)
+  const [ws, setWsState] = useState<WorkspaceState>(() => loadWorkspaceState())
+  const updateWs = useCallback((updater: (prev: WorkspaceState) => WorkspaceState) => {
+    setWsState((prev) => {
+      const next = updater(prev)
+      saveWorkspaceState(next)
+      return next
+    })
+  }, [])
+  const [, setNavTick] = useState(0)
+
+  useEffect(() => {
+    if (activeId) {
+      noteNavStack.push(activeId)
+      updateWs((prev) => openTabInWorkspace(prev, activeId))
+      setNavTick((t) => t + 1)
+    }
+  }, [activeId, updateWs])
   const [moving, setMoving] = useState<Note | null>(null)
   const [settings, setSettings] = useState<NotesSettings>(DEFAULT_SETTINGS)
   const [trashOpen, setTrashOpen] = useState(false)
@@ -1016,6 +1090,62 @@ export function NotesModule({ active }: { active: boolean }) {
         run: () => void openToday(),
       },
       {
+        id: 'notes.search_panel',
+        category: '笔记',
+        title: '全库检索与批量替换',
+        icon: Search,
+        module: 'notes',
+        run: () => setSearchPanelOpen(true),
+      },
+      {
+        id: 'notes.quick_views',
+        category: '笔记',
+        title: '快捷访问与智能视图',
+        icon: Clock,
+        module: 'notes',
+        run: () => setQuickViewsOpen(true),
+      },
+      {
+        id: 'notes.inbox',
+        category: '笔记',
+        title: '收件箱与闪记整理',
+        icon: Inbox,
+        module: 'notes',
+        run: () => setInboxOpen(true),
+      },
+      {
+        id: 'notes.attachments',
+        category: '笔记',
+        title: '附件管理与保护检查',
+        icon: Paperclip,
+        module: 'notes',
+        run: () => setAttManagerOpen(true),
+      },
+      {
+        id: 'notes.shortcuts',
+        category: '笔记',
+        title: '笔记快捷键速查',
+        icon: Keyboard,
+        module: 'notes',
+        run: () => setShortcutsOpen(true),
+      },
+      {
+        id: 'notes.offline_package',
+        category: '笔记',
+        title: '离线缓存与知识库迁移包',
+        icon: Download,
+        module: 'notes',
+        run: () => setOfflinePkgOpen(true),
+      },
+      {
+        id: 'notes.ai_kb',
+        category: '笔记',
+        title: '知识库 AI 问答（受控证据）',
+        icon: Sparkles,
+        module: 'notes',
+        run: () => setAiDialogOpen(true),
+      },
+      {
         id: 'notes.settings',
         category: '笔记',
         title: '笔记主题与图床设置',
@@ -1028,30 +1158,94 @@ export function NotesModule({ active }: { active: boolean }) {
   )
   useRegisterCommands('notes', commands)
   useRegisterSearch('notes', async (query) => {
-    const list = await notesApi.list(query)
-    return list.slice(0, 8).map((n) => ({
-      id: 'note.' + n.id,
+    const r = await queryApi.search({ query, limit: 8 })
+    return r.hits.map((h) => ({
+      id: 'note.' + h.id,
       category: '笔记',
-      title: noteTitle(n),
-      sub: n.locked ? '🔒 已加密' : n.excerpt,
+      title: h.title || '无标题',
+      sub: h.locked ? '🔒 已加密' : h.snippet,
       icon: FileText,
       module: 'notes',
-      run: () => openNote(n.id),
+      run: () => openNote(h.id),
     }))
   })
+
+  useEffect(() => {
+    if (!active) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return
+      const mod = e.metaKey || e.ctrlKey
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setSearchPanelOpen(true)
+      } else if (mod && e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault()
+        void create()
+      } else if (mod && e.altKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault()
+        void openToday()
+      } else if (mod && e.key === '/') {
+        e.preventDefault()
+        setShortcutsOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, create, openToday])
 
   if (!active) return null
   return (
     <NoteSettingsContext.Provider value={settingsCtx}>
       <ShellLayout
         actions={
-          <div className="flex gap-1.5">
-            <button type="button" onClick={() => void create()} className="ui-btn ui-btn-primary min-w-0 flex-1">
-              <Plus className="h-3.5 w-3.5" /> 新建页面
-            </button>
-            <button type="button" onClick={() => void openToday()} className="ui-btn shrink-0 px-2.5" title="打开今天的每日笔记（浏览器扩展的闪记也追加到这里）">
-              <CalendarDays className="h-3.5 w-3.5 text-muted" /> 今日
-            </button>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex gap-1.5">
+              <button type="button" onClick={() => void create()} className="ui-btn ui-btn-primary min-w-0 flex-1">
+                <Plus className="h-3.5 w-3.5" /> 新建页面
+              </button>
+              <button type="button" onClick={() => setSearchPanelOpen(true)} className="ui-btn shrink-0 px-2.5" title="全库检索与批量替换 (⌘⇧F)">
+                <Search className="h-3.5 w-3.5 text-muted" />
+              </button>
+              <button type="button" onClick={() => void openToday()} className="ui-btn shrink-0 px-2.5" title="打开今天的每日笔记（浏览器扩展的闪记也追加到这里）">
+                <CalendarDays className="h-3.5 w-3.5 text-muted" /> 今日
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={!noteNavStack.canBack()}
+                  onClick={() => {
+                    const prev = noteNavStack.back()
+                    if (prev) openNote(prev)
+                    setNavTick((t) => t + 1)
+                  }}
+                  className="ui-btn ui-btn-ghost ui-btn-sm px-1.5"
+                  title="后退"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!noteNavStack.canForward()}
+                  onClick={() => {
+                    const next = noteNavStack.forward()
+                    if (next) openNote(next)
+                    setNavTick((t) => t + 1)
+                  }}
+                  className="ui-btn ui-btn-ghost ui-btn-sm px-1.5"
+                  title="前进"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <button type="button" onClick={() => setQuickViewsOpen(true)} className="ui-btn ui-btn-ghost ui-btn-sm flex-1 justify-center text-muted hover:text-ink">
+                <Clock className="h-3.5 w-3.5" /> 视图
+              </button>
+              <button type="button" onClick={() => setInboxOpen(true)} className="ui-btn ui-btn-ghost ui-btn-sm flex-1 justify-center text-muted hover:text-ink">
+                <Inbox className="h-3.5 w-3.5" /> 收件箱
+              </button>
+            </div>
           </div>
         }
         nav={<NotesPanel notes={notes} activeId={activeId} onCreate={(p) => void create(p)} onMoved={load} />}
@@ -1095,9 +1289,179 @@ export function NotesModule({ active }: { active: boolean }) {
         }
       >
         {activeId ? (
-          <Suspense fallback={<div className="ui-skeleton mx-auto mt-6 h-9 max-w-[820px]" />}>
-            <NotePage key={activeId} id={activeId} all={notes || []} onSaved={onSaved} onCreateChild={create} onDelete={remove} onMove={setMoving} />
-          </Suspense>
+          <div className="flex min-h-0 flex-col">
+            {/* 标签页栏 + 双栏对照工具条（仅留本机工作区状态） */}
+            {ws.tabs.length > 0 && (
+              <div className="mb-2 flex items-center gap-1 overflow-x-auto border-b border-hairline-soft pb-1.5 text-[12px]">
+                {ws.tabs.map((tab) => {
+                  const meta = (notes || []).find((n) => n.id === tab.noteId)
+                  const isActive = tab.noteId === activeId
+                  return (
+                    <div
+                      key={tab.noteId}
+                      onDoubleClick={() => updateWs((prev) => openTabInWorkspace(prev, tab.noteId, { permanent: true }))}
+                      className={`group flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 ${
+                        isActive ? 'border-primary/40 bg-primary-soft/50 text-ink' : 'border-transparent bg-surface/50 text-muted hover:bg-surface-strong hover:text-ink'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openNote(tab.noteId)}
+                        className={`max-w-[140px] truncate text-left ${tab.preview ? 'italic' : 'font-medium'}`}
+                        title={meta ? noteTitle(meta) : '已删除或不可访问'}
+                      >
+                        {tab.pinned && <Pin className="mr-1 inline h-3 w-3 text-primary" />}
+                        {meta ? noteTitle(meta) : '占位页面'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="固定标签"
+                        onClick={() => updateWs((prev) => pinTabInWorkspace(prev, tab.noteId))}
+                        className="opacity-0 transition-opacity hover:text-primary group-hover:opacity-100"
+                        title={tab.pinned ? '取消固定' : '固定标签'}
+                      >
+                        <Pin className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="关闭标签"
+                        onClick={() => {
+                          const { next, fallbackId } = closeTabInWorkspace(ws, tab.noteId)
+                          setWsState(next)
+                          saveWorkspaceState(next)
+                          if (isActive) openNote(fallbackId)
+                        }}
+                        className="opacity-60 hover:text-tone-error hover:opacity-100"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )
+                })}
+                <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+                  {ws.closedTabs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const { next, noteId } = reopenClosedTabInWorkspace(ws)
+                        setWsState(next)
+                        saveWorkspaceState(next)
+                        if (noteId) openNote(noteId)
+                      }}
+                      className="ui-btn ui-btn-ghost ui-btn-sm px-1.5"
+                      title="重开最近关闭的标签页"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateWs((prev) => ({
+                        ...prev,
+                        splitOpen: !prev.splitOpen,
+                        secondaryId: prev.secondaryId || activeId,
+                      }))
+                    }
+                    className={`ui-btn ui-btn-sm px-2 ${ws.splitOpen ? 'ui-btn-primary' : 'ui-btn-ghost'}`}
+                    title={ws.splitOpen ? '关闭双栏对照' : '开启双栏对照'}
+                  >
+                    <Columns2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">双栏</span>
+                  </button>
+                  {ws.splitOpen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const oldPrimary = activeId
+                        const oldSecondary = ws.secondaryId || activeId
+                        updateWs((prev) => ({ ...prev, secondaryId: oldPrimary }))
+                        if (oldSecondary && oldSecondary !== oldPrimary) openNote(oldSecondary)
+                      }}
+                      className="ui-btn ui-btn-ghost ui-btn-sm px-1.5"
+                      title="交换左右两栏"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 窄屏双栏快速切换条 */}
+            {ws.splitOpen && (
+              <div className="mb-2 flex items-center gap-1.5 lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => updateWs((prev) => ({ ...prev, mobilePane: 'primary' }))}
+                  className={`ui-btn ui-btn-sm flex-1 ${ws.mobilePane === 'primary' ? 'ui-btn-primary' : ''}`}
+                >
+                  主栏：{noteTitle((notes || []).find((n) => n.id === activeId) || ({ title: '主笔记' } as Note))}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateWs((prev) => ({ ...prev, mobilePane: 'secondary' }))}
+                  className={`ui-btn ui-btn-sm flex-1 ${ws.mobilePane === 'secondary' ? 'ui-btn-primary' : ''}`}
+                >
+                  对照栏：{noteTitle((notes || []).find((n) => n.id === (ws.secondaryId || activeId)) || ({ title: '对照笔记' } as Note))}
+                </button>
+              </div>
+            )}
+
+            <div className={ws.splitOpen ? 'grid grid-cols-1 gap-4 lg:grid-cols-2' : ''}>
+              <div className={`notes-pane min-w-0 ${ws.splitOpen && ws.mobilePane === 'secondary' ? 'hidden lg:block' : ''}`}>
+                <Suspense fallback={<div className="ui-skeleton mx-auto mt-6 h-9 max-w-[820px]" />}>
+                  <NotePage
+                    key={activeId}
+                    id={activeId}
+                    all={notes || []}
+                    onSaved={onSaved}
+                    onCreateChild={create}
+                    onDelete={remove}
+                    onMove={setMoving}
+                    onDirtyEdit={() => updateWs((prev) => openTabInWorkspace(prev, activeId, { permanent: true }))}
+                  />
+                </Suspense>
+              </div>
+              {ws.splitOpen && (
+                <div className={`notes-pane min-w-0 border-hairline-soft lg:border-l lg:pl-4 ${ws.mobilePane === 'primary' ? 'hidden lg:block' : ''}`}>
+                  <div className="mb-2 flex items-center justify-between gap-2 text-[12px]">
+                    <select
+                      aria-label="选择对照栏笔记"
+                      value={ws.secondaryId || activeId}
+                      onChange={(e) => updateWs((prev) => ({ ...prev, secondaryId: e.target.value }))}
+                      className="ui-input h-7 max-w-[260px] py-0 text-[12px]"
+                    >
+                      {(notes || []).map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {noteTitle(n)}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => updateWs((prev) => ({ ...prev, splitOpen: false }))}
+                      className="ui-btn ui-btn-ghost ui-btn-sm"
+                    >
+                      关闭右栏
+                    </button>
+                  </div>
+                  <Suspense fallback={<div className="ui-skeleton mx-auto mt-6 h-9 max-w-[820px]" />}>
+                    <NotePage
+                      key={`secondary-${ws.secondaryId || activeId}-${(ws.secondaryId || activeId) === activeId ? 'ro' : 'rw'}`}
+                      id={ws.secondaryId || activeId}
+                      all={notes || []}
+                      onSaved={onSaved}
+                      onCreateChild={create}
+                      onDelete={remove}
+                      onMove={setMoving}
+                      forceReadOnly={(ws.secondaryId || activeId) === activeId}
+                    />
+                  </Suspense>
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
           <Overview notes={notes} onCreate={() => void create()} onCreated={load} onImport={() => setImporting(true)} onGraph={() => setGraphOpen(true)} />
         )}
@@ -1106,6 +1470,33 @@ export function NotesModule({ active }: { active: boolean }) {
         {moving && notes && <MoveDialog note={moving} notes={notes} onClose={() => setMoving(null)} onMoved={load} />}
         {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} onChanged={load} />}
       </ShellLayout>
+      <SearchReplacePanel
+        open={searchPanelOpen}
+        onClose={() => setSearchPanelOpen(false)}
+        onOpenNote={(nid) => openNote(nid)}
+        onMutated={() => void load()}
+      />
+      <QuickAccessViewsDialog
+        open={quickViewsOpen}
+        onClose={() => setQuickViewsOpen(false)}
+        onOpenNote={(nid) => openNote(nid)}
+      />
+      <InboxDialog
+        open={inboxOpen}
+        onClose={() => setInboxOpen(false)}
+        onOpenNote={(nid) => openNote(nid)}
+        onMutated={() => void load()}
+      />
+      <AttachmentManagerDialog open={attManagerOpen} onClose={() => setAttManagerOpen(false)} />
+      <ShortcutsHelpDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <OfflinePackageDialog open={offlinePkgOpen} notes={notes || []} onClose={() => setOfflinePkgOpen(false)} onMutated={() => void load()} />
+      <NotesAIDialog
+        open={aiDialogOpen}
+        activeNote={(notes || []).find((n) => n.id === activeId) || null}
+        onClose={() => setAiDialogOpen(false)}
+        onOpenNote={(nid) => openNote(nid)}
+        onMutated={() => void load()}
+      />
     </NoteSettingsContext.Provider>
   )
 }

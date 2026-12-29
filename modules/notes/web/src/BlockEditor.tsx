@@ -1,3 +1,5 @@
+/** 笔记块编辑器，负责正文、选区操作与编辑会话内的写作辅助。 */
+import { useWritingEditor } from './writingEditor'
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type MutableRefObject } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
@@ -108,6 +110,9 @@ export function tidyMarkdown(md: string): string {
 }
 
 export interface BlockEditorProps {
+  /** 只改变视图装饰与滚动行为，不进入编辑器重建条件。 */
+  paragraphFocus?: boolean
+  typewriter?: boolean
   /** Initial Markdown; the editor is re-created when `docKey` changes. */
   markdown: string
   docKey: string
@@ -140,6 +145,11 @@ function MenuBtn({ on, label, onClick, children }: { on?: boolean; label: string
   )
 }
 
+/**
+ * 用 editor（Editor）和 selectionMeta（NotesEditorMeta）生成选区格式栏。
+ * linking（string | null）及 setLinking（状态回调）控制链接输入，两个可选操作回调由当前页面提供。
+ * 返回浮动工具栏，未启用的扩展操作不展示，无额外异常。
+ */
 function FormatBar({
   editor,
   linking,
@@ -222,6 +232,8 @@ function FormatBar({
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault()
+                // 仅关闭链接表单，保留外层专注模式和选区。
+                e.stopPropagation()
                 setLinking(null)
                 editor.commands.focus()
               }
@@ -308,12 +320,17 @@ function FormatBar({
   )
 }
 
-/** Minimal context menu for a text selection (closes on outside click, Escape or scroll). */
+/** 根据 x、y（number，视口坐标）、items（操作数组）与 onClose（关闭回调）返回选区菜单。关闭时清理监听，无异常。 */
 function SelectionContextMenu({ x, y, items, onClose }: { x: number; y: number; items: { label: string; icon: any; run: () => void }[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose()
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    // 处理 e（KeyboardEvent，菜单按键），无返回值。仅关闭当前菜单，避免同一次操作退出专注。
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return
+      e.stopPropagation()
+      onClose()
+    }
     window.addEventListener('mousedown', down, true)
     window.addEventListener('keydown', key, true)
     window.addEventListener('scroll', onClose, true)
@@ -591,7 +608,11 @@ function removableBlocks(ed: Editor, blocks: BlockSlotContribution[]): Map<strin
   return out
 }
 
-export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, noteTitle = '', appendRef }: BlockEditorProps) {
+/**
+ * 根据 props（BlockEditorProps，文档与交互回调）维护唯一的可写编辑器。
+ * 返回编辑界面或加载占位；上传失败由原有通知流程报告。
+ */
+export default function BlockEditor({ paragraphFocus = false, typewriter = false, markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, noteTitle = '', appendRef }: BlockEditorProps) {
   const { notify } = useShell()
   const { settings: noteSettings } = useNoteSettings()
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -989,6 +1010,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     [docKey, blocksKey],
   )
   editorRef.current = editor
+  useWritingEditor(editor, paragraphFocus, typewriter)
   useEffect(() => {
     if (!appendRef || !editor) return
     const add = (md: string) => {

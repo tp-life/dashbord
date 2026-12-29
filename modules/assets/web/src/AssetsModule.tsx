@@ -1,3 +1,4 @@
+import { AssetThumbnail } from './AssetThumbnail'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarChart3,
@@ -36,7 +37,7 @@ import { formatBytes } from './runtime'
 import { ShellLayout } from './runtime'
 import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
-import { locationEvent } from './runtime'
+import { locationEvent, readHash, writeHash } from './runtime'
 import { useAudioPlayer } from './runtime'
 import { ConfirmModal, type ConfirmState } from './runtime'
 import { useDebounced } from './useDebounced'
@@ -237,10 +238,9 @@ function AssetGridCard({
         {scrubIdx !== null && spriteStyle ? (
           <div className="h-full w-full bg-no-repeat" style={spriteStyle} />
         ) : item.thumb_url && !imgErr ? (
-          <img
+          <AssetThumbnail
             src={item.thumb_url}
             alt={item.title}
-            loading="lazy"
             onError={() => setImgErr(true)}
             className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
           />
@@ -417,6 +417,10 @@ function AssetGridCard({
   )
 }
 
+/**
+ * 渲染素材中心并响应宿主的模块切换。参数 active 表示当前是否位于前台。
+ * 返回素材页面元素，加载失败由页面内提示处理；后台保留的页面不能覆盖当前地址。
+ */
 export function AssetsModule({ active }: { active: boolean }) {
   const { notify } = useShell()
   const { playTrack: playAudioDock } = useAudioPlayer()
@@ -624,7 +628,13 @@ export function AssetsModule({ active }: { active: boolean }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [active, lightboxAssetId])
 
-  // Deep-link hash routing: #assets/collection/<id>, #assets/source/<id>, #assets/item/<id>
+  // 侧栏切换只改变宿主的活动模块，刷新时宿主却优先读取地址。每次回到前台都要同步，
+  // 已指向素材的链接则保留完整路径，避免覆盖素材集、存储源或详情 ID。地址不参与多端同步。
+  useEffect(() => {
+    if (active && readHash().module !== 'assets') writeHash('assets', '')
+  }, [active])
+
+  // 解析素材集、存储源和单个素材的深链接。
   useEffect(() => {
     const applyHash = () => {
       const h = window.location.hash.replace(/^#\/?/, '')
@@ -1909,7 +1919,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                           title={it.kind === 'image' ? '点击放大预览' : undefined}
                         >
                           {it.thumb_url ? (
-                            <img src={it.thumb_url} alt="" loading="lazy" className="h-full w-full object-cover" />
+                            <AssetThumbnail src={it.thumb_url} alt="" className="h-full w-full object-cover" />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-muted">
                               {it.kind === 'video' ? <Film className="h-4 w-4" /> : it.kind === 'audio' ? <Music className="h-4 w-4" /> : <FileIcon className="h-4 w-4" />}

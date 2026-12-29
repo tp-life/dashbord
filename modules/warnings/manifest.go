@@ -3,7 +3,6 @@ package warnings
 import (
 	"github.com/tp-life/workbench/module"
 
-	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/warnings/contract"
 )
 
@@ -40,9 +39,9 @@ func (m *Module) Manifest() module.Manifest {
 		State:           "ok",
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    warningsCapabilitySpecs,
-		Subscribes:      []string{notescontract.EventPurged, notescontract.EventRefsChanged},
+		Subscribes:      []string{eventNotesPurged, eventNotesRefsChanged},
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.MetaV1.ID, Optional: true, Degradation: "笔记关闭时保留来自笔记的警示关联状态，不自动判定源笔记已删"},
+			{ID: capNotesMetaV1, Optional: true, Degradation: "笔记关闭时保留来自笔记的警示关联状态，不自动判定源笔记已删"},
 		},
 	}
 }

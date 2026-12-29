@@ -148,6 +148,29 @@ func NewStore(wb *wbstore.Store) *Store {
 	return &Store{wb: wb, db: wb.DB()}
 }
 
+// hasExcerptColumn 只读探测 notes_pages 是否已通过 v2 迁移添加 excerpt 投影列。
+// 绝不在 NewStore 中隐式执行 DDL，确保模块迁移唯一来源（AGENTS.md §3）。
+func (s *Store) hasExcerptColumn() bool {
+	if s.db == nil {
+		return false
+	}
+	rows, err := s.db.Query(`PRAGMA table_info(notes_pages)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == "excerpt" {
+			return true
+		}
+	}
+	return false
+}
+
 // SetHooks installs optional host integration hooks.
 func (s *Store) SetHooks(h StoreHooks) {
 	s.hooks = h
@@ -166,10 +189,64 @@ func (s *Store) Workbench() *wbstore.Store { return s.wb }
 // DB returns the underlying SQLite handle.
 func (s *Store) DB() *sql.DB { return s.db }
 
-func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) {
-	if s.wb != nil {
-		_ = s.wb.RecordSyncChange(module, entityType, entityID, deleted)
+// SyncEntityID 统一规范化 notes 模块的同步实体键，确保本地写钩子、ExportAll、ExportEntity
+// 与 sync_state 始终使用完全一致的 EntityID。
+func SyncEntityID(entityType, rawID string) string {
+	switch entityType {
+	case "settings":
+		return "typography"
+	default:
+		return strings.TrimSpace(rawID)
 	}
+}
+
+// ReadingEntityID 由页面 ID 和阅读端 ID 确定唯一稳定的 UUIDv5 同步键。
+func ReadingEntityID(noteID, clientID string) string {
+	return SyncDeterministicUUID5("note-reading", strings.TrimSpace(noteID), strings.TrimSpace(clientID))
+}
+
+// CaptureActionEntityID 由条目 ID、重新整理代次、动作种类和规范化目标确定唯一同步键，
+// 确保双端离线执行同一整理动作时确定性收敛，不同目标则各自保留。
+func CaptureActionEntityID(captureID string, reopenEpoch int64, actionKind, normalizedTarget string) string {
+	return SyncDeterministicUUID5(
+		"note-capture-action",
+		strings.TrimSpace(captureID),
+		fmt.Sprintf("%d", reopenEpoch),
+		strings.TrimSpace(actionKind),
+		strings.TrimSpace(normalizedTarget),
+	)
+}
+
+// DeterministicExtractNoteID 为默认提取生成确定性目标页面 ID，防止双端离线同目标提取产生重复页面。
+func DeterministicExtractNoteID(captureID string, reopenEpoch int64, targetIntent string) string {
+	return SyncDeterministicUUID5(
+		"note-extract-target",
+		strings.TrimSpace(captureID),
+		fmt.Sprintf("%d", reopenEpoch),
+		strings.TrimSpace(targetIntent),
+	)
+}
+
+// NotePrefEntityID 由偏好键名与适用平台确定唯一同步键。
+func NotePrefEntityID(key, platform string) string {
+	k := strings.TrimSpace(key)
+	p := strings.TrimSpace(platform)
+	if p == "" {
+		p = "all"
+	}
+	return k + ":" + p
+}
+
+// RecordSyncChangeErr 将变更写入宿主同步 Outbox 并返回错误，便于关键写入路径处理投递失败。
+func (s *Store) RecordSyncChangeErr(module, entityType, entityID string, deleted bool) error {
+	if s.wb == nil {
+		return nil
+	}
+	return s.wb.RecordSyncChange(module, entityType, SyncEntityID(entityType, entityID), deleted)
+}
+
+func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) {
+	_ = s.RecordSyncChangeErr(module, entityType, entityID, deleted)
 }
 
 func (s *Store) GetSyncState(module, entityType, entityID string) (*wbstore.SyncState, error) {
@@ -420,6 +497,137 @@ CREATE INDEX IF NOT EXISTS idx_notes_links_dst ON notes_links(dst_id);
 				}
 				return nil
 			},
+		},
+		{
+			Version: 2,
+			UpFunc: func(tx *sql.Tx) error {
+				// Phase 2：新增可再生摘要投影列，避免目录列表扫描全库正文大字段。
+				if err := ensureColumnTx(tx, "notes_pages", "excerpt", "TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+				rows, err := tx.Query(`SELECT id, content FROM notes_pages WHERE lock_iter = 0 AND excerpt = '' AND content != ''`)
+				if err != nil {
+					return err
+				}
+				type pair struct{ id, content string }
+				var todo []pair
+				for rows.Next() {
+					var p pair
+					if rows.Scan(&p.id, &p.content) == nil {
+						todo = append(todo, p)
+					}
+				}
+				_ = rows.Close()
+				for _, p := range todo {
+					if ex := NoteExcerpt(p.content); ex != "" {
+						if _, err := tx.Exec(`UPDATE notes_pages SET excerpt=? WHERE id=?`, ex, p.id); err != nil {
+							return err
+						}
+					}
+				}
+				// 确保已加锁笔记不残留任何明文摘要。
+				_, err = tx.Exec(`UPDATE notes_pages SET excerpt='' WHERE lock_iter > 0 AND excerpt != ''`)
+				return err
+			},
+		},
+		{
+			Version: 3,
+			UpSQL: `
+CREATE TABLE IF NOT EXISTS notes_reading (
+	entity_id TEXT PRIMARY KEY,
+	note_id TEXT NOT NULL,
+	client_id TEXT NOT NULL,
+	client_label TEXT NOT NULL DEFAULT '',
+	paragraph_index INTEGER NOT NULL DEFAULT 0,
+	scroll_ratio REAL NOT NULL DEFAULT 0,
+	anchor_id TEXT NOT NULL DEFAULT '',
+	visit_count INTEGER NOT NULL DEFAULT 0,
+	last_visited_at DATETIME NOT NULL,
+	clear_epoch INTEGER NOT NULL DEFAULT 0,
+	updated_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_reading_note ON notes_reading(note_id);
+CREATE INDEX IF NOT EXISTS idx_notes_reading_visited ON notes_reading(last_visited_at DESC);
+
+CREATE TABLE IF NOT EXISTS notes_views (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	icon TEXT NOT NULL DEFAULT '',
+	query TEXT NOT NULL DEFAULT '',
+	folder_id TEXT NOT NULL DEFAULT '',
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	sort_by TEXT NOT NULL DEFAULT 'updated_desc',
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notes_prefs (
+	key TEXT NOT NULL,
+	platform TEXT NOT NULL DEFAULT 'all',
+	value_json TEXT NOT NULL DEFAULT '{}',
+	updated_at DATETIME NOT NULL,
+	PRIMARY KEY (key, platform)
+);
+`,
+		},
+		{
+			Version: 4,
+			UpSQL: `
+CREATE TABLE IF NOT EXISTS notes_captures (
+	id TEXT PRIMARY KEY,
+	note_id TEXT NOT NULL,
+	anchor_id TEXT NOT NULL DEFAULT '',
+	captured_date TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'manual',
+	source_url TEXT NOT NULL DEFAULT '',
+	source_title TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'pending',
+	reopen_epoch INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_captures_status ON notes_captures(status, captured_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_captures_note ON notes_captures(note_id);
+
+CREATE TABLE IF NOT EXISTS notes_actions (
+	id TEXT PRIMARY KEY,
+	capture_id TEXT NOT NULL,
+	reopen_epoch INTEGER NOT NULL DEFAULT 0,
+	action_kind TEXT NOT NULL,
+	target_note_id TEXT NOT NULL DEFAULT '',
+	target_anchor_id TEXT NOT NULL DEFAULT '',
+	result_summary TEXT NOT NULL DEFAULT '',
+	undone INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_actions_capture ON notes_actions(capture_id, created_at DESC);
+`,
+		},
+		{
+			Version: 5,
+			UpSQL: `
+CREATE TABLE IF NOT EXISTS notes_attachments (
+	id TEXT PRIMARY KEY,
+	note_id TEXT NOT NULL DEFAULT '',
+	filename TEXT NOT NULL DEFAULT '',
+	original_name TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL DEFAULT 'file',
+	mime_type TEXT NOT NULL DEFAULT '',
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	sha256 TEXT NOT NULL DEFAULT '',
+	protection_scope TEXT NOT NULL DEFAULT 'plain',
+	external_url TEXT NOT NULL DEFAULT '',
+	offline_pinned INTEGER NOT NULL DEFAULT 0,
+	blob_synced INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_attachments_note ON notes_attachments(note_id);
+CREATE INDEX IF NOT EXISTS idx_notes_attachments_filename ON notes_attachments(filename);
+CREATE INDEX IF NOT EXISTS idx_notes_attachments_sha ON notes_attachments(sha256);
+`,
 		},
 	}
 }

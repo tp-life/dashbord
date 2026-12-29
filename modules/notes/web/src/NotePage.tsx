@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+/** 笔记详情页负责加载、解锁、编辑和预览，同一渲染流程供列表和搜索等入口复用。 */
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, FileArchive, Waypoints, Eye, EyeOff, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
@@ -15,11 +16,16 @@ import { renderMarkdown } from './markdown'
 import { ProseHtml } from './ProseHtml'
 import { parseDiagramAttrs } from './diagram/DiagramBlock'
 import { DiagramFigure } from './diagram/DiagramFigure'
-import { appendTail, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type SaveBase } from './save'
+import { appendTail, applyHunkChoices, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type MergeHunk, type SaveBase } from './save'
+import { clearNoteDraft, isLikelyNetworkError, loadNoteDraft, saveNoteDraft } from './draftStore'
+import { getReadingClientId, getReadingClientLabel } from './readingClient'
+import { computeWordStats } from './workspaceStore'
+import { readingApi, type ReadingProgress } from './api'
 import { TagEditor, useTagCounts } from './tags'
 import { Backlinks } from './noteLink'
 import { GraphDialog } from './GraphView'
 import { Outline } from './Outline'
+import { useWritingOptions, useWritingSession, WritingControls, writingStyle } from './FocusWriting'
 import { PublishDialog } from './PublishDialog'
 import { HistoryDrawer } from './HistoryDrawer'
 import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
@@ -33,7 +39,7 @@ import type { NotesPagePayload } from './contract'
 const BlockEditor = lazy(() => import('./BlockEditor'))
 
 type Mode = 'edit' | 'source' | 'preview'
-type SaveState = 'saved' | 'pending' | 'saving' | 'error'
+type SaveState = 'saved' | 'pending' | 'saving' | 'offline_draft' | 'memory_only' | 'error'
 
 const SAVE_DELAY = 800
 const EMOJIS = [
@@ -178,13 +184,27 @@ function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTh
   )
 }
 
+/**
+ * 根据 props（标题字符串、样式、只读标志与输入回调）返回自适应高度的标题框。
+ * 专注布局切换也会改变换行，观察宽度变化，不改动选区。节点未挂载时跳过，无异常。
+ */
 function AutoTextarea({ value, onChange, className, placeholder, onEnter, readOnly }: { value: string; readOnly?: boolean; onChange: (v: string) => void; className: string; placeholder?: string; onEnter?: () => void }) {
   const ref = useRef<HTMLTextAreaElement | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    el.style.height = '0px'
-    el.style.height = el.scrollHeight + 'px'
+    let width = -1
+    /** 无参数，无返回值。忽略自身调整高度产生的通知，避免反复触发布局。 */
+    const resize = () => {
+      if (width === el.clientWidth) return
+      width = el.clientWidth
+      el.style.height = '0px'
+      el.style.height = el.scrollHeight + 'px'
+    }
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [value])
   return (
     <textarea
@@ -213,10 +233,19 @@ export interface NotePageProps {
   onCreateChild: (parentId: string) => Promise<Note | null>
   onDelete: (n: Note) => void
   onMove: (n: Note) => void
+  /** 双栏同篇镜像模式：强制只读，绝不允许同一工作区出现两个可写实例。 */
+  forceReadOnly?: boolean
+  /** 当内容被用户编辑时通知外层（用于将临时标签页自动转为固定标签页）。 */
+  onDirtyEdit?: () => void
 }
 
-/** One notebook page: title, icon, block editor / Markdown source / preview, autosave, publish. */
-export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, onMove }: NotePageProps) {
+/**
+ * 根据目标笔记的加载与加锁状态展示详情，并管理编辑、自动保存和发布。
+ * @param props {NotePageProps} 笔记标识、目录、编辑限制及保存和导航回调。
+ * @returns {JSX.Element} 加载占位、错误提示、解锁表单或笔记详情。
+ * @throws 加载失败在页内提示，保存失败由保存流程处理，不向调用方抛出请求错误。
+ */
+export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, onMove, forceReadOnly, onDirtyEdit }: NotePageProps) {
   const { notify, confirm } = useShell()
   const { settings, open: openSettings } = useNoteSettings()
   const [graphOpen, setGraphOpen] = useState(false)
@@ -226,7 +255,11 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [loadErr, setLoadErr] = useState('')
   const [content, setContent] = useState('')
   const [title, setTitle] = useState('')
-  const [mode, setModeState] = useState<Mode>(readMode)
+  const [mode, setModeState] = useState<Mode>(() => (forceReadOnly ? 'preview' : readMode()))
+  const writing = useWritingSession(!!note && note.id === id && !loadErr && !forceReadOnly && !note.deleted_at && (!note.locked || !!note.unlocked))
+  const focusMode = writing.active
+  const writingOptions = useWritingOptions(focusMode)
+  const { options } = writingOptions
   const [epoch, setEpoch] = useState(0) // bump to rebuild the block editor from `content`
   const [save, setSave] = useState<SaveState>('saved')
   const [publishing, setPublishing] = useState(false)
@@ -261,10 +294,28 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const editorAppend = useRef<((md: string) => void) | null>(null)
   /** Text changed both here and on the server: autosave waits for the user's choice. */
   const [conflict, setConflictState] = useState<Note | null>(null)
+  const [conflictHunks, setConflictHunks] = useState<MergeHunk[]>([])
+  const [hunkChoices, setHunkChoices] = useState<Record<number, 'local' | 'remote' | 'both'>>({})
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false)
   const conflictRef = useRef<Note | null>(null)
-  const setConflict = useCallback((n: Note | null) => {
+  const editSeq = useRef(0)
+  const noteLockedRef = useRef(false)
+  const lastVisitedId = useRef('')
+  const [otherProgress, setOtherProgress] = useState<ReadingProgress | null>(null)
+  const setConflict = useCallback((n: Note | null, hunks: MergeHunk[] = []) => {
     conflictRef.current = n
     setConflictState(n)
+    setConflictHunks(hunks)
+    if (hunks.length > 0) {
+      const defaults: Record<number, 'local' | 'remote' | 'both'> = {}
+      for (const h of hunks) {
+        if (h.kind === 'conflict') defaults[h.index] = 'local'
+      }
+      setHunkChoices(defaults)
+    } else {
+      setHunkChoices({})
+      setMergeDialogOpen(false)
+    }
   }, [])
   const [resolving, setResolving] = useState(false)
   const modeRef = useRef(mode)
@@ -320,6 +371,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     if (!Object.keys(patch).length || conflictRef.current) return
     pending.current = {}
     const noteId = pendingFor.current
+    const sentSeq = editSeq.current
     setSave('saving')
     const run = (async () => {
       try {
@@ -333,7 +385,9 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             // The page was left while this request was running: nobody to ask any more.
             const rest = pending.current
             pending.current = {}
-            onSaved(await trackWrite(noteId, saveNoteAndLeave(noteId, rest, base.current, [prevSent])))
+            const saved = await trackWrite(noteId, saveNoteAndLeave(noteId, rest, base.current, [prevSent]))
+            clearNoteDraft(noteId)
+            onSaved(saved)
             return
           }
           if (r.kind === 'append') {
@@ -349,7 +403,17 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             notify('其他地方在这篇笔记末尾追加了内容，已合并进来')
             return
           }
-          setConflict(r.server)
+          if (r.kind === 'merged') {
+            // 双方修改的段落互不重叠，自动三方合并并推进基线后继续保存。
+            base.current = { updated_at: r.server.updated_at, content: r.server.content }
+            lastSaved.current = r.server.updated_at
+            setContent(r.content)
+            setEpoch((e) => e + 1)
+            queueRef.current({ content: r.content }, 50)
+            notify('已自动合并其他设备的非重叠修改')
+            return
+          }
+          setConflict(r.server, r.hunks)
           setSave('error')
           return
         }
@@ -357,7 +421,18 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         if (idRef.current === noteId) {
           rememberSaved(n)
           setNote((cur) => (cur ? { ...cur, ...n } : n))
-          setSave(Object.keys(pending.current).length ? 'pending' : 'saved')
+          const hasNewer = editSeq.current !== sentSeq || Object.keys(pending.current).length > 0
+          if (hasNewer) {
+            // 在途请求期间产生了更新序号：推进基线后继续保留未确认草稿并自动补交。
+            setSave('pending')
+            clearTimeout(timer.current)
+            timer.current = setTimeout(() => void flush(), 120)
+          } else {
+            clearNoteDraft(noteId)
+            setSave('saved')
+          }
+        } else {
+          clearNoteDraft(noteId)
         }
         onSaved(n)
       } catch (e: any) {
@@ -366,14 +441,36 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           pending.current = { ...patch, ...pending.current }
         }
         if (isLockedError(e) && idRef.current === noteId) {
-          // The unlock session ended: keep the edits and send them after unlocking again.
+          // 失锁后立即清理可能存在的明文草稿并遮蔽正文，解锁后校验基线继续保存。
+          clearNoteDraft(noteId)
           setSave('pending')
           setNote((cur) => (cur ? { ...cur, unlocked: false } : cur))
           notify('笔记已重新锁定，解锁后会继续保存未保存的修改', true)
           return
         }
-        if (idRef.current === noteId) setSave('error')
-        notify('笔记保存失败：' + e.message, true)
+        if (idRef.current === noteId) {
+          const persisted = saveNoteDraft(
+            {
+              noteId,
+              seq: editSeq.current,
+              patch: pending.current,
+              baseUpdatedAt: base.current?.updated_at,
+              baseContent: base.current?.content,
+              updatedAt: Date.now(),
+            },
+            { locked: noteLockedRef.current },
+          )
+          if (isLikelyNetworkError(e) && persisted.persisted) {
+            setSave('offline_draft')
+            notify('当前离线，修改已暂存本机，联网后将自动重试')
+          } else if (!persisted.persisted && !noteLockedRef.current) {
+            setSave('memory_only')
+            notify('笔记保存失败且本机存储不可用，请勿关闭页面：' + e.message, true)
+          } else {
+            setSave('error')
+            notify('笔记保存失败：' + e.message, true)
+          }
+        }
       }
     })()
     saving.current = run
@@ -384,6 +481,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const queueRef = useRef<(p: NotePatch, delay?: number) => void>(() => {})
   const queue = useCallback(
     (p: NotePatch, delay = SAVE_DELAY) => {
+      if (forceReadOnly) return
+      onDirtyEdit?.()
       if (pendingFor.current !== idRef.current && Object.keys(pending.current).length) {
         // Never merge edits across two different note IDs.
         const prevPatch = pending.current
@@ -408,11 +507,24 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       pending.current = nextPending
       if (!Object.keys(nextPending).length) {
         clearTimeout(timer.current)
+        clearNoteDraft(idRef.current)
         setSave('saved')
         return
       }
+      editSeq.current += 1
+      const persisted = saveNoteDraft(
+        {
+          noteId: idRef.current,
+          seq: editSeq.current,
+          patch: nextPending,
+          baseUpdatedAt: base.current?.updated_at,
+          baseContent: base.current?.content,
+          updatedAt: Date.now(),
+        },
+        { locked: noteLockedRef.current },
+      )
       if (conflictRef.current) return // kept in `pending` until the user picks a version
-      setSave('pending')
+      setSave(!persisted.persisted && !noteLockedRef.current ? 'memory_only' : 'pending')
       clearTimeout(timer.current)
       timer.current = setTimeout(() => void flush(), delay)
     },
@@ -425,20 +537,21 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
    * replaces in the history); 采用对方的 then restores that version, leaving ours in the history.
    */
   const resolveConflict = useCallback(
-    async (pick: 'mine' | 'theirs') => {
+    async (pick: 'mine' | 'theirs' | 'merged', mergedContent?: string) => {
       const noteId = idRef.current
       if (!conflictRef.current) return
       setResolving(true)
-      const patch = pending.current
+      const patch = pick === 'merged' && mergedContent !== undefined ? { ...pending.current, content: mergedContent } : pending.current
       pending.current = {}
       try {
         const mine = await notesApi.update(noteId, { ...patch, base_updated_at: base.current?.updated_at, on_conflict: 'snapshot' })
         const n = pick === 'theirs' && mine.conflict_revision_id ? await revisionsApi.restore(noteId, mine.conflict_revision_id) : mine
         if (idRef.current !== noteId) return
         rememberSaved(n)
+        clearNoteDraft(noteId)
         setConflict(null)
         setNote((cur) => (cur ? { ...cur, ...n } : n))
-        if (pick === 'theirs') {
+        if (pick === 'theirs' || pick === 'merged') {
           pending.current = {}
           setTitle(n.title)
           setContent(n.content)
@@ -446,7 +559,13 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         }
         setSave(Object.keys(pending.current).length ? 'pending' : 'saved')
         onSaved(n)
-        notify(pick === 'mine' ? '已保留你的版本，对方的版本在「历史版本」里' : '已采用对方的版本，你的版本在「历史版本」里')
+        notify(
+          pick === 'mine'
+            ? '已保留你的版本，对方的版本在「历史版本」里'
+            : pick === 'theirs'
+              ? '已采用对方的版本，你的版本在「历史版本」里'
+              : '已按逐段选择合并并保存，合并前版本留在「历史版本」里',
+        )
         void flush()
       } catch (e: any) {
         pending.current = { ...patch, ...pending.current }
@@ -502,8 +621,29 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       .then(
         (n) => {
           if (cancelled || !n) return
+          noteLockedRef.current = !!n.locked
           rememberSaved(n)
           setNote(n)
+          // 非加锁笔记若存在本机未确认草稿（如断网切页或重启），优先恢复并标为待补交。
+          const draft = !n.locked ? loadNoteDraft(n.id) : null
+          if (draft && Object.keys(draft.patch).length > 0) {
+            if (draft.baseUpdatedAt !== undefined && draft.baseContent !== undefined) {
+              base.current = { updated_at: draft.baseUpdatedAt, content: draft.baseContent }
+            }
+            pendingFor.current = n.id
+            pending.current = draft.patch
+            editSeq.current = Math.max(editSeq.current, draft.seq)
+            setTitle(draft.patch.title !== undefined ? draft.patch.title : n.title)
+            setContent(draft.patch.content !== undefined ? draft.patch.content : n.content)
+            setSave('offline_draft')
+            setEpoch((e) => e + 1)
+            notify('已恢复本机未提交草稿，联网后可自动或手动补交')
+            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+              clearTimeout(timer.current)
+              timer.current = setTimeout(() => void flush(), 250)
+            }
+            return
+          }
           setContent(n.content)
           setTitle(n.title)
           setSave('saved')
@@ -521,11 +661,32 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       pending.current = {}
       if (Object.keys(patch).length) {
         const after = saving.current || Promise.resolve()
+        const prevBase = base.current
         const run = trackWrite(
           forId,
           after
-            .then(() => saveNoteAndLeave(forId, patch, base.current, [lastSent.current]))
-            .then(onSaved, (e) => notify('笔记保存失败：' + e.message, true)),
+            .then(() => saveNoteAndLeave(forId, patch, prevBase, [lastSent.current]))
+            .then(
+              (saved) => {
+                clearNoteDraft(forId)
+                onSaved(saved)
+              },
+              (e) => {
+                // 离页补交失败时保留持久草稿，下次打开可继续恢复与重试。
+                saveNoteDraft(
+                  {
+                    noteId: forId,
+                    seq: editSeq.current,
+                    patch,
+                    baseUpdatedAt: prevBase?.updated_at,
+                    baseContent: prevBase?.content,
+                    updatedAt: Date.now(),
+                  },
+                  { locked: noteLockedRef.current },
+                )
+                notify('笔记保存失败，修改已暂存本机：' + e.message, true)
+              },
+            ),
         )
         saving.current = run
         void run.finally(() => {
@@ -597,7 +758,47 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     return seen.size - 1
   }, [all, id])
   const wordCount = useMemo(() => content.replace(/\s+/g, '').length, [content])
+  const wordStats = useMemo(() => computeWordStats(content), [content])
 
+  /*
+   * 首次渲染时正文尚未返回，解锁也会触发重新渲染。所有状态都要按相同顺序调用
+   * Hook，只在副作用内部判断是否可读，避免为未打开的笔记记录访问或读取进度。
+   * 同一篇只记一次访问，阅读记录不改变笔记的 updated_at。
+   */
+  useEffect(() => {
+    if (loadErr || !note || note.id !== id || note.deleted_at || (note.locked && !note.unlocked)) return
+    if (lastVisitedId.current === note.id) return
+    lastVisitedId.current = note.id
+    const clientId = getReadingClientId()
+    const clientLabel = getReadingClientLabel()
+    void readingApi
+      .getProgress(note.id, clientId)
+      .then((view) => {
+        const other = view.others?.[0] || null
+        if (other && other.scroll_ratio > 0.05 && (!view.self || other.last_visited_at > view.self.last_visited_at)) {
+          setOtherProgress(other)
+        } else {
+          setOtherProgress(null)
+        }
+      })
+      .catch(() => {})
+    void readingApi
+      .recordVisit(note.id, { client_id: clientId, client_label: clientLabel, count_visit: true })
+      .catch(() => {})
+  }, [id, loadErr, note?.id, note?.deleted_at, note?.locked, note?.unlocked])
+
+  // 联网恢复时自动重试本机未提交草稿。
+  useEffect(() => {
+    const onOnline = () => {
+      if (Object.keys(pending.current).length && !conflictRef.current) {
+        void flush()
+      }
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [flush])
+
+  // 提前返回必须放在全部 Hook 之后，否则从加载中切换到详情时 React 会中止渲染。
   if (loadErr) return <div className="ui-card p-6 text-[13px] text-tone-error">打开笔记失败：{loadErr}</div>
   if (!note || note.id !== id) {
     return (
@@ -618,7 +819,19 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     setIconOpen(false)
     queue({ icon }, 0)
   }
-  const saveLabel = save === 'saving' ? '保存中…' : save === 'pending' ? '未保存' : save === 'error' ? '保存失败' : `最后编辑 ${fmtAgo(note.updated_at)}`
+
+  const saveLabel =
+    save === 'saving'
+      ? '保存中…'
+      : save === 'offline_draft'
+        ? '已暂存本机，等待联网'
+        : save === 'memory_only'
+          ? '仅存于内存（未落盘）'
+          : save === 'pending'
+            ? '未保存'
+            : save === 'error'
+              ? '保存失败'
+              : `最后编辑 ${fmtAgo(note.updated_at)}`
   const dateTip = `创建于 ${formatFullDateTime(note.created_at)}\n最后编辑 ${formatFullDateTime(note.updated_at)}`
   const isTrashed = Boolean(note.deleted_at)
   const exportName = (noteTitle({ title }) || 'note').replace(/[\\/:*?"<>|]+/g, '-') + '.md'
@@ -678,42 +891,83 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   }
 
   return (
-    <div className="pb-10">
-      {/* page toolbar: cancels the scroll area's top padding so it sticks flush to the top */}
-      <div className="sticky -top-4 z-20 -mx-2 mb-4 flex flex-wrap items-center gap-x-2 gap-y-1.5 bg-page px-2 py-2 sm:-top-8">
-        <nav className="flex min-w-[120px] flex-1 items-center gap-1 text-[12px] text-muted" aria-label="页面路径">
-          <a href="#notes/" className="shrink-0 hover:text-ink">
-            笔记
-          </a>
-          {crumbs.map((c) => (
-            <span key={c.id} className="flex min-w-0 items-center gap-1">
-              <ChevronRight className="h-3 w-3 shrink-0 text-muted-soft" />
-              <a href={`#notes/${c.id}`} className="truncate hover:text-ink">
-                {c.icon} {noteTitle(c)}
+    <div
+      ref={writing.root}
+      className={focusMode ? 'note-writing note-sheet' : 'pb-[calc(2.5rem+env(safe-area-inset-bottom))]'}
+      data-theme={focusMode ? settings.theme : undefined}
+      style={focusMode ? writingStyle(options) : undefined}
+    >
+      <div className={focusMode ? 'writing-header' : 'sticky -top-4 z-20 -mx-2 mb-4 flex flex-wrap items-center gap-x-2 gap-y-1.5 bg-page px-2 py-2 sm:-top-8'}>
+        <nav className={`flex flex-1 items-center gap-1 text-[12px] text-muted ${focusMode ? 'min-w-[110px] flex-wrap' : 'min-w-[120px]'}`} aria-label={focusMode ? '写作状态' : '页面路径'}>
+          {!focusMode && (
+            <>
+              <a href="#notes/" className="shrink-0 hover:text-ink">
+                笔记
               </a>
-            </span>
-          ))}
+              {crumbs.map((c) => (
+                <span key={c.id} className="flex min-w-0 items-center gap-1">
+                  <ChevronRight className="h-3 w-3 shrink-0 text-muted-soft" />
+                  <a href={`#notes/${c.id}`} className="truncate hover:text-ink">
+                    {c.icon} {noteTitle(c)}
+                  </a>
+                </span>
+              ))}
+            </>
+          )}
           <span
             title={dateTip}
-            className={`ml-3 hidden shrink-0 sm:inline ${save === 'error' ? 'text-tone-error' : 'text-muted-soft'}`}
+            className={`ml-2 ${focusMode ? '' : 'shrink-0'} ${save === 'error' || save === 'memory_only' ? 'text-tone-error' : save === 'offline_draft' ? 'text-tone-warn' : focusMode ? 'text-[var(--np-muted)]' : 'text-muted-soft'}`}
             aria-live="polite"
           >
-            创建于 {formatLocalDateTime(note.created_at)} · {saveLabel}
+            {forceReadOnly ? '只读镜像（同篇已在主栏打开）' : focusMode && save === 'saved' ? '已保存' : saveLabel}
           </span>
+          {!note.locked && (focusMode ? !!options.stats : wordStats.words > 0) && (
+            <span className={focusMode ? 'ml-2 text-[var(--np-muted)]' : 'ml-2 hidden shrink-0 text-muted-soft md:inline'}>
+              · {wordStats.words} 字 · 约 {wordStats.minutes} 分钟
+            </span>
+          )}
+          {(save === 'offline_draft' || save === 'error' || save === 'memory_only') && !conflict && !forceReadOnly && (
+            <button type="button" onClick={() => void flush()} className="ui-btn ui-btn-ghost ui-btn-sm ml-1.5 shrink-0">
+              重试保存
+            </button>
+          )}
         </nav>
+        {focusMode && (
+          <>
+            {mode !== 'source' && <Outline compact frame={frameRef} sheet={sheetRef} rev={`${epoch}:${mode}`} />}
+            <WritingControls {...writingOptions} root={writing.root} editing={mode === 'edit'} locked={!!note.locked} />
+          </>
+        )}
+        {!forceReadOnly && !isTrashed && (
+          <button
+            type="button"
+            data-enter-writing={focusMode ? undefined : ''}
+            data-exit-writing={focusMode ? '' : undefined}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={focusMode ? writing.exit : writing.enter}
+            className="ui-btn ui-btn-sm ui-btn-ghost"
+            style={focusMode ? { color: 'var(--np-fg)' } : undefined}
+            title={focusMode ? '退出专注写作 (Esc)' : '进入专注写作模式'}
+          >
+            {focusMode ? '退出专注' : '专注'}
+          </button>
+        )}
+        {/* 普通工具条与写作区同级切换，避免重新挂载编辑器导致撤销栈丢失。 */}
+        {!focusMode && <>
         <div role="tablist" aria-label="编辑模式" className="inline-flex h-8 items-center rounded-md border border-hairline bg-surface-sunken p-0.5">
           {(
             [
               ['edit', '编辑', PenLine],
               ['source', 'Markdown', Columns2],
-              ['preview', '预览', Eye],
+              ['preview', '阅读', Eye],
             ] as const
           ).map(([m, label, Icon]) => (
             <button
               key={m}
               type="button"
               role="tab"
-              aria-selected={mode === m}
+              disabled={forceReadOnly && m !== 'preview'}
+              aria-selected={(forceReadOnly ? 'preview' : mode) === m}
               onClick={() => setMode(m)}
               className={`inline-flex h-full items-center gap-1 rounded-[5px] px-2.5 text-[12px] ${mode === m ? 'bg-canvas font-medium text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
             >
@@ -851,6 +1105,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             },
           ]}
         />
+        </>}
       </div>
 
       {isTrashed && (
@@ -874,13 +1129,46 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         </div>
       )}
 
+      {!focusMode && otherProgress && (
+        <div className="mx-auto mb-3 max-w-[860px]">
+          <Notice
+            tone="info"
+            action={
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+                    window.scrollTo({ top: Math.round(maxScroll * otherProgress.scroll_ratio), behavior: 'smooth' })
+                    setOtherProgress(null)
+                  }}
+                  className="ui-btn ui-btn-primary ui-btn-sm"
+                >
+                  跳转到 {Math.round(otherProgress.scroll_ratio * 100)}%
+                </button>
+                <button type="button" aria-label="忽略" onClick={() => setOtherProgress(null)} className="ui-icon-btn h-6 w-6">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            }
+          >
+            其他设备（{otherProgress.client_label || '另一端'}）最近阅读至 {Math.round(otherProgress.scroll_ratio * 100)}%
+          </Notice>
+        </div>
+      )}
+
       {conflict && (
-        <div className="sticky top-8 z-20 mx-auto mb-4 max-w-[860px]">
+        <div className={`sticky ${focusMode ? 'top-16' : 'top-8'} z-20 mx-auto mb-4 max-w-[860px]`}>
           <Notice
             tone="warn"
             icon={AlertTriangle}
             action={
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {conflictHunks.some((h) => h.kind === 'conflict') && (
+                  <button type="button" disabled={resolving} onClick={() => setMergeDialogOpen((v) => !v)} className="ui-btn ui-btn-sm">
+                    {mergeDialogOpen ? '收起逐段合并' : '逐段合并'}
+                  </button>
+                )}
                 <button type="button" disabled={resolving} onClick={() => void resolveConflict('theirs')} className="ui-btn ui-btn-sm">
                   采用对方的
                 </button>
@@ -892,6 +1180,55 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           >
             这篇笔记在其他地方也被修改了（{formatLocalDateTime(conflict.updated_at)}），自动保存已暂停。没选用的版本会留在「历史版本」里。
           </Notice>
+          {mergeDialogOpen && conflictHunks.length > 0 && (
+            <div className="mt-2 space-y-2.5 rounded-lg border border-hairline bg-canvas p-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2 border-b border-hairline-soft pb-2">
+                <span className="text-[13px] font-medium text-ink">逐段解决冲突（共 {conflictHunks.filter((h) => h.kind === 'conflict').length} 处分歧）</span>
+                <button
+                  type="button"
+                  disabled={resolving}
+                  onClick={() => void resolveConflict('merged', applyHunkChoices(conflictHunks, hunkChoices))}
+                  className="ui-btn ui-btn-primary ui-btn-sm"
+                >
+                  应用合并结果并保存
+                </button>
+              </div>
+              {conflictHunks
+                .filter((h) => h.kind === 'conflict')
+                .map((h) => {
+                  const pick = hunkChoices[h.index] || 'local'
+                  return (
+                    <div key={h.index} className="rounded-md border border-hairline-soft bg-surface/50 p-2.5">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-muted">第 {h.index + 1} 段分歧</span>
+                        <div className="flex items-center gap-1">
+                          {(['local', 'remote', 'both'] as const).map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setHunkChoices((prev) => ({ ...prev, [h.index]: opt }))}
+                              className={`ui-btn ui-btn-sm ${pick === opt ? 'ui-btn-primary' : 'ui-btn-ghost'}`}
+                            >
+                              {opt === 'local' ? '用本机' : opt === 'remote' ? '用远端' : '保留两者'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="rounded border border-hairline-soft bg-canvas p-2">
+                          <div className="mb-1 text-[11px] font-medium text-muted">本机版本</div>
+                          <pre className="whitespace-pre-wrap break-words font-mono text-[12px] text-ink">{h.local || '（空）'}</pre>
+                        </div>
+                        <div className="rounded border border-hairline-soft bg-canvas p-2">
+                          <div className="mb-1 text-[11px] font-medium text-muted">远端版本</div>
+                          <pre className="whitespace-pre-wrap break-words font-mono text-[12px] text-ink">{h.remote || '（空）'}</pre>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+            </div>
+          )}
         </div>
       )}
 
@@ -937,15 +1274,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       )}
 
       <div ref={frameRef} className="relative">
-      {mode !== 'source' && <Outline frame={frameRef} sheet={sheetRef} rev={`${epoch}:${mode}`} />}
+      {!focusMode && mode !== 'source' && <Outline frame={frameRef} sheet={sheetRef} rev={`${epoch}:${mode}`} />}
       <div
         ref={sheetRef}
         data-theme={settings.theme}
-        className={`note-sheet mx-auto rounded-xl border px-4 py-5 shadow-xs sm:px-12 sm:py-10 ${mode === 'source' ? 'max-w-none' : settings.width === 'wide' ? 'max-w-[1120px]' : 'max-w-[860px]'}`}
+        className={focusMode ? 'writing-paper' : `note-sheet mx-auto rounded-xl border px-4 py-5 shadow-xs sm:px-12 sm:py-10 ${mode === 'source' ? 'max-w-none' : settings.width === 'wide' ? 'max-w-[1120px]' : 'max-w-[860px]'}`}
       >
-        {/* icon + title */}
-        <div className={mode === 'source' ? 'mx-auto max-w-[820px]' : ''}>
-          <div className="group relative mb-2">
+        {/* 保持标题与正文在同一组件位置，切换专注只收起辅助操作。 */}
+        <div className={!focusMode && mode === 'source' ? 'mx-auto max-w-[820px]' : ''}>
+          <div className={focusMode ? 'hidden' : 'group relative mb-2'}>
             {isTrashed ? (
               note.icon && <span className="p-1 text-[38px] leading-none sm:text-[44px]">{note.icon}</span>
             ) : note.icon ? (
@@ -980,16 +1317,16 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           </div>
           <AutoTextarea
             value={title}
-            readOnly={isTrashed}
+            readOnly={isTrashed || (focusMode && mode === 'preview')}
             placeholder="无标题"
             onChange={(v) => {
               setTitle(v)
               queue({ title: v })
             }}
-            onEnter={() => (document.querySelector('.note-editor .ProseMirror') as HTMLElement | null)?.focus()}
+            onEnter={() => sheetRef.current?.querySelector<HTMLElement>('.note-editor .ProseMirror, .note-source')?.focus()}
             className="note-title mb-2 text-[24px] font-bold leading-tight tracking-[-0.015em] sm:text-[32px]"
           />
-          <TagEditor
+          {!focusMode && <TagEditor
             tags={note.tags || []}
             known={tagCounts}
             locked={note.locked}
@@ -998,7 +1335,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               setNote({ ...note, tags })
               queue({ tags }, 0)
             }}
-          />
+          />}
         </div>
 
         {isTrashed ? (
@@ -1006,6 +1343,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         ) : mode === 'edit' && (
           <Suspense fallback={<div className="ui-skeleton h-32" />}>
             <BlockEditor
+              paragraphFocus={focusMode && !!options.paragraph}
+              typewriter={focusMode && !!options.typewriter}
               key={`${note.id}:${epoch}`}
               docKey={`${note.id}:${epoch}`}
               noteId={note.id}
@@ -1027,9 +1366,9 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           </Suspense>
         )}
         {!isTrashed && mode === 'source' && (
-          <div className="grid min-h-[60vh] gap-4 lg:grid-cols-2">
+          <div className={focusMode ? '' : 'grid min-h-[60vh] gap-4 lg:grid-cols-2'}>
             <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className={focusMode ? 'hidden' : 'flex flex-wrap items-center gap-1.5'}>
                 <button
                   type="button"
                   className="ui-btn ui-btn-sm"
@@ -1157,15 +1496,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 aria-label="Markdown 源码"
               />
             </div>
-            <div className="note-preview-card overflow-auto px-6 py-5">
+            {!focusMode && <div className="note-preview-card overflow-auto px-6 py-5">
               <div className="mb-3 text-[11px] opacity-50">实时预览</div>
               <Preview md={content} noteId={note.id} noteTheme={settings.theme} />
-            </div>
+            </div>}
           </div>
         )}
         {!isTrashed && mode === 'preview' && <Preview md={content} noteId={note.id} noteTheme={settings.theme} />}
 
-        {children.length > 0 && (
+        {!focusMode && children.length > 0 && (
           <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line)' }}>
             <div className="mb-2 text-[11px] font-medium uppercase tracking-wide opacity-60">子页面</div>
             <div className="grid gap-1 sm:grid-cols-2">
@@ -1179,7 +1518,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </div>
           </section>
         )}
-        {!isTrashed && <Backlinks noteId={note.id} />}
+        {!focusMode && !isTrashed && <Backlinks noteId={note.id} />}
       </div>
       </div>
 

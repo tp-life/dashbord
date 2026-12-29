@@ -114,9 +114,12 @@ CREATE TABLE IF NOT EXISTS _module_schema_versions (
 		return err
 	}
 
-	// Ensure every notes_* table, column, and index matches modules/notes Migrations() exactly
-	// (both for fresh DBs and upgraded legacy DBs).
+	// Ensure every notes_* table, column, and index matches modules/notes v1 baseline exactly
+	// (v2+ migrations are applied by the Workbench kernel at module registration).
 	for _, mig := range modnotes.Migrations() {
+		if mig.Version != 1 {
+			continue
+		}
 		if mig.UpSQL != "" {
 			if _, err := tx.Exec(mig.UpSQL); err != nil {
 				return fmt.Errorf("apply notes migration v%d sql: %w", mig.Version, err)

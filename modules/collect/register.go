@@ -6,8 +6,6 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
-
-	notescontract "dashbord/modules/notes/contract"
 )
 
 // capPrivateNet is the host capability allowing outbound requests to private addresses.
@@ -48,7 +46,7 @@ func (m *Module) Register(h host.Context) error {
 // createNote saves md as a new note through notes.create.v1; module.ErrModuleDisabled when notes is
 // switched off or not installed.
 func (m *Module) createNote(ctx context.Context, parentID, title, md string) (*CreatedNote, error) {
-	n, err := notescontract.CreateV1.Invoke(ctx, m.Broker, m.ID(), notescontract.CreateReq{ParentID: parentID, Title: title, Markdown: md})
+	n, err := capNotesCreate.Invoke(ctx, m.Broker, m.ID(), noteCreateReq{ParentID: parentID, Title: title, Markdown: md})
 	if broker.IsUnavailable(err) {
 		return nil, module.ErrModuleDisabled
 	}

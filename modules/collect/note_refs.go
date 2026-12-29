@@ -8,7 +8,68 @@ import (
 	"github.com/tp-life/workbench/events"
 
 	"dashbord/modules/hostkit/eventx"
-	notescontract "dashbord/modules/notes/contract"
+)
+
+const (
+	capNotesCreateV1      = "notes.create.v1"
+	capNotesMetaV1        = "notes.meta.v1"
+	capNotesScanContentV1 = "notes.scan_content.v1"
+	eventNotesPurged      = "notes.purged"
+	eventNotesRefsChanged = "notes.refs_changed"
+)
+
+type notePurgedEvent struct {
+	NoteID   string `json:"note_id"`
+	FromSync bool   `json:"from_sync,omitempty"`
+}
+
+type noteRefsChangedEvent struct {
+	NoteID   string              `json:"note_id"`
+	Refs     map[string][]string `json:"refs,omitempty"`
+	FromSync bool                `json:"from_sync,omitempty"`
+}
+
+type noteCreateReq struct {
+	ParentID string `json:"parent_id,omitempty"`
+	Title    string `json:"title"`
+	Markdown string `json:"markdown,omitempty"`
+}
+
+type noteCreateRes struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}
+
+type noteMetaReq struct {
+	IDs []string `json:"ids"`
+}
+
+type noteMetaRes struct {
+	Notes []struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	} `json:"notes"`
+}
+
+type noteScanContentReq struct {
+	Contains       string `json:"contains"`
+	IncludeTrashed bool   `json:"include_trashed,omitempty"`
+}
+
+type noteScanBody struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+}
+
+type noteScanContentRes struct {
+	Notes []noteScanBody `json:"notes"`
+}
+
+var (
+	capNotesCreate      = broker.Cap[noteCreateReq, noteCreateRes](capNotesCreateV1)
+	capNotesMeta        = broker.Cap[noteMetaReq, noteMetaRes](capNotesMetaV1)
+	capNotesScanContent = broker.Cap[noteScanContentReq, noteScanContentRes](capNotesScanContentV1)
 )
 
 // Collect items are linked to notes (收藏转笔记, data-collect embeds, file URLs inside notes)
@@ -17,7 +78,7 @@ import (
 
 // subscribeNotes installs the notes.purged / notes.refs_changed handlers.
 func (m *Module) subscribeNotes(bus *events.Bus) {
-	eventx.Subscribe(bus, notescontract.EventPurged, m.ID(), func(_ context.Context, p notescontract.PurgedEvent) (string, error) {
+	eventx.Subscribe(bus, eventNotesPurged, m.ID(), func(_ context.Context, p notePurgedEvent) (string, error) {
 		if p.NoteID == "" {
 			return "", nil
 		}
@@ -28,7 +89,7 @@ func (m *Module) subscribeNotes(bus *events.Bus) {
 		}
 		return "", nil
 	})
-	eventx.Subscribe(bus, notescontract.EventRefsChanged, m.ID(), func(_ context.Context, p notescontract.RefsChangedEvent) (string, error) {
+	eventx.Subscribe(bus, eventNotesRefsChanged, m.ID(), func(_ context.Context, p noteRefsChangedEvent) (string, error) {
 		m.st.SetCollectNoteEmbeds(p.NoteID, p.Refs["collect"])
 		return "", nil
 	})
@@ -50,7 +111,7 @@ func (m *Module) installNoteLookups(b *broker.Broker) {
 	if m.st.NoteTitleLookup == nil {
 		m.st.NoteTitleLookup = func(ids []string) map[string]string {
 			out := map[string]string{}
-			res, err := notescontract.MetaV1.Invoke(context.Background(), b, m.ID(), notescontract.MetaReq{IDs: ids})
+			res, err := capNotesMeta.Invoke(context.Background(), b, m.ID(), noteMetaReq{IDs: ids})
 			if err != nil {
 				return out
 			}
@@ -60,10 +121,10 @@ func (m *Module) installNoteLookups(b *broker.Broker) {
 			return out
 		}
 	}
-	scan := func(marker string, includeTrashed bool) ([]notescontract.NoteBody, error) {
-		res, err := notescontract.ScanContentV1.Invoke(context.Background(), b, m.ID(), notescontract.ScanContentReq{Contains: marker, IncludeTrashed: includeTrashed})
+	scan := func(marker string, includeTrashed bool) ([]noteScanBody, error) {
+		res, err := capNotesScanContent.Invoke(context.Background(), b, m.ID(), noteScanContentReq{Contains: marker, IncludeTrashed: includeTrashed})
 		if err != nil {
-			if broker.IsUnavailable(err) && noNotes(notescontract.ScanContentV1.ID) {
+			if broker.IsUnavailable(err) && noNotes(capNotesScanContentV1) {
 				return nil, nil
 			}
 			return nil, errors.Join(errNotesUnknown, err)

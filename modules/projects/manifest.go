@@ -4,7 +4,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/hostkit/hostcaps"
-	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/projects/contract"
 	schedulecontract "dashbord/modules/schedule/contract"
 )
@@ -108,7 +107,7 @@ func (m *Module) Manifest() module.Manifest {
 			{PointID: schedulecontract.CalendarRemindedV1.ID, Description: "记录项目任务与里程碑已发送的提醒状态", Optional: true},
 		},
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.ListV1.ID, Optional: true, Degradation: "项目详情页不展示关联笔记树"},
+			{ID: capNotesListV1, Optional: true, Degradation: "项目详情页不展示关联笔记树"},
 			{ID: hostcaps.DetectProjectV1, Optional: true, Degradation: "导入本地目录时不自动识别构建与部署类型"},
 		},
 		RequiresHost: []module.HostRequirement{

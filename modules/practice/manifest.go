@@ -4,7 +4,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	codelabcontract "dashbord/modules/codelab/contract"
-	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/practice/contract"
 	schedulecontract "dashbord/modules/schedule/contract"
 )
@@ -62,7 +61,7 @@ func (m *Module) Manifest() module.Manifest {
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    practiceCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true, Degradation: "禁用将题解、知识卡或面试复盘保存为笔记"},
+			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将题解、知识卡或面试复盘保存为笔记"},
 			{ID: codelabcontract.ActivityV1.ID, Optional: true, Degradation: "学习打卡与热力图不计入源码阅读完成步骤"},
 		},
 		ContributesExtensions: []module.ExtensionContribution{

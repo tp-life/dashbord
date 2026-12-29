@@ -1,8 +1,15 @@
 import { BookmarkPlus } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { NotesSelectionPayload } from '@workbench-modules/notes/contract'
 import type { HotItemPayload } from '@workbench-modules/hot/contract'
+
+/** 消费侧最小选区载荷，避免跨模块导入 notes/contract。 */
+interface NotesSelectionPayload {
+  text: string
+  noteId?: string
+  noteTitle?: string
+  locked?: boolean
+}
 import type { RSSArticlePayload, RSSCollectedListPayload } from '@workbench-modules/rss/contract'
 import type { CollectFrontendCapabilities as Caps } from './contract'
 import { bindCollectContext } from './runtime'

@@ -8,9 +8,22 @@ import (
 	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
 
-	notescontract "dashbord/modules/notes/contract"
 	projectscontract "dashbord/modules/projects/contract"
 )
+
+const capNotesCreateV1 = "notes.create.v1"
+
+type noteCreateReq struct {
+	Title    string `json:"title"`
+	Markdown string `json:"markdown,omitempty"`
+}
+
+type createdNote struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+var capNotesCreate = broker.Cap[noteCreateReq, createdNote](capNotesCreateV1)
 
 // capFileBrowser is the host capability for reading this host's filesystem.
 const capFileBrowser = "deploy.fs"
@@ -29,15 +42,15 @@ func (m *Module) Register(h host.Context) error {
 	if caps := h.Capabilities(); caps != nil {
 		m.LocalAllowed = func() bool { return caps.Available(capFileBrowser) }
 	}
-	notescontract.CreateV1.Consume(h.Broker(), m.ID())
+	capNotesCreate.Consume(h.Broker(), m.ID())
 	projectscontract.LocalRefsV1.Consume(h.Broker(), m.ID())
 	m.RegisterCapabilities(h.Broker())
 	return nil
 }
 
 // createNote saves md as a new top-level note through notes.create.v1.
-func (m *Module) createNote(ctx context.Context, title, md string) (notescontract.Note, error) {
-	return notescontract.CreateV1.Invoke(ctx, m.Broker, m.ID(), notescontract.CreateReq{Title: title, Markdown: md})
+func (m *Module) createNote(ctx context.Context, title, md string) (createdNote, error) {
+	return capNotesCreate.Invoke(ctx, m.Broker, m.ID(), noteCreateReq{Title: title, Markdown: md})
 }
 
 // noteUnavailable reports whether a failed note save means notes is switched off or not installed.

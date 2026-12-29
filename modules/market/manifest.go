@@ -4,7 +4,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/market/contract"
-	notescontract "dashbord/modules/notes/contract"
 	rsscontract "dashbord/modules/rss/contract"
 	schedulecontract "dashbord/modules/schedule/contract"
 )
@@ -47,10 +46,10 @@ func (m *Module) Manifest() module.Manifest {
 			{Type: TypeMarketAlert, Title: "行情价格提醒触发", Description: "监控标的触发价格上下限或涨跌幅提醒时发出"},
 		},
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true, Degradation: "禁用在行情详情中新建关联笔记"},
-			{ID: notescontract.AppendV1.ID, Optional: true, Degradation: "禁用向关联笔记追加行情记录"},
-			{ID: notescontract.SearchV1.ID, Optional: true, Degradation: "禁用按关键词搜索可关联的笔记"},
-			{ID: notescontract.MetaV1.ID, Optional: true, Degradation: "标的详情不显示已关联笔记的标题"},
+			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用在行情详情中新建关联笔记"},
+			{ID: capNotesAppendV1, Optional: true, Degradation: "禁用向关联笔记追加行情记录"},
+			{ID: capNotesSearchV1, Optional: true, Degradation: "禁用按关键词搜索可关联的笔记"},
+			{ID: capNotesMetaV1, Optional: true, Degradation: "标的详情不显示已关联笔记的标题"},
 			{ID: rsscontract.ListArticlesV1.ID, Optional: true, Degradation: "标的资讯页不聚合阅读模块的相关文章"},
 		},
 		ContributesExtensions: []module.ExtensionContribution{

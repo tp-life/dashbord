@@ -1,7 +1,12 @@
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { CodelabDiagramPayload } from '@workbench-modules/codelab/contract'
 import type { NotesFrontendCapabilities, PickAndAppendRes } from './contract'
+
+/** 消费侧最小插槽载荷，避免跨模块导入 codelab/contract。 */
+interface CodelabDiagramPayload {
+  code: string
+  title?: string
+}
 import { notesManifest } from './manifest'
 import { bindNotesContext } from './runtime'
 

@@ -1,7 +1,11 @@
 import { ShieldAlert } from 'lucide-react'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
-import type { NotesSlashRunMeta } from '@workbench-modules/notes/contract'
+
+interface NotesSlashRunMeta {
+  noteId?: string
+  selectionText?: string
+}
 
 /** The API client loads with the first action (it is not part of the startup chunk). */
 const api = () => import('./api')

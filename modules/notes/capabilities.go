@@ -9,7 +9,6 @@ import (
 	"github.com/tp-life/workbench/broker"
 
 	"dashbord/modules/notes/contract"
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // Capability payloads are defined by the notes contract package (dashbord/modules/notes/contract).
@@ -174,7 +173,7 @@ func (m *Module) listCapability(req contract.ListReq) (contract.ListRes, error) 
 	if err != nil {
 		return contract.ListRes{}, err
 	}
-	excluded, _ := m.st.ListAIExcludedNoteIDs()
+	protMap, _ := m.st.EffectiveProtectionMap()
 	var bodies map[string]string
 	if req.IncludeContent {
 		full, err := m.st.ListNotesForExport()
@@ -191,17 +190,24 @@ func (m *Module) listCapability(req contract.ListReq) (contract.ListRes, error) 
 		if n.DeletedAt != nil {
 			continue
 		}
+		prot := protMap[n.ID]
+		effLocked := n.Locked || prot.EffectiveLocked
+		effAIExcl := n.AIExclude || prot.EffectiveAIExclude
+		excerpt := n.Excerpt
+		if effLocked || effAIExcl {
+			excerpt = ""
+		}
 		it := contract.ListItem{
 			ID:        n.ID,
 			Title:     n.Title,
 			ParentID:  n.ParentID,
-			Locked:    n.Locked,
-			AIExclude: n.AIExclude || excluded[n.ID],
+			Locked:    effLocked,
+			AIExclude: effAIExcl,
 			UpdatedAt: n.UpdatedAt,
 			Icon:      n.Icon,
 			Pinned:    n.Pinned,
 			SortOrder: n.SortOrder,
-			Excerpt:   n.Excerpt,
+			Excerpt:   excerpt,
 		}
 		if req.IncludeContent && !it.Locked && !it.AIExclude {
 			it.Content = bodies[n.ID]
@@ -232,17 +238,20 @@ func (m *Module) getMarkdownCapability(req contract.GetMarkdownReq) (contract.Ma
 	if err != nil {
 		return contract.MarkdownRes{}, err
 	}
-	excluded, _ := m.st.ListAIExcludedNoteIDs()
-	isExcl := n.AIExclude || excluded[n.ID]
+	prot, _ := m.st.NoteProtection(n.ID)
+	effLocked := n.Locked || prot.EffectiveLocked
+	isExcl := n.AIExclude || prot.EffectiveAIExclude
 	content := n.Content
-	if n.Locked || isExcl {
+	title := n.Title
+	if effLocked || isExcl || prot.Trashed {
 		content = ""
+		title = ""
 	}
 	return contract.MarkdownRes{
 		ID:        n.ID,
-		Title:     n.Title,
+		Title:     title,
 		Content:   content,
-		Locked:    n.Locked,
+		Locked:    effLocked,
 		AIExclude: isExcl,
 		UpdatedAt: n.UpdatedAt,
 	}, nil
@@ -253,7 +262,7 @@ func convertHTMLViaBroker(ctx context.Context, b *broker.Broker, htmlFragment, s
 	if htmlFragment == "" || b == nil {
 		return ""
 	}
-	res, err := rsscontract.HTMLToMarkdownV1.Invoke(ctx, b, contract.ModuleID, rsscontract.PageReq{
+	res, err := extRSSHTMLToMarkdown.Invoke(ctx, b, contract.ModuleID, extRSSPageReq{
 		URL:  strings.TrimSpace(sourceURL),
 		HTML: htmlFragment,
 	})

@@ -125,9 +125,28 @@ async function main() {
     // Deep link with a tab: the module reads it and the address keeps it.
     await t.navigate(`${A.base}/#schedule/week`)
     check('route', 'cold #schedule/week keeps its tab', (await t.until(`${ACTIVE}==='日程' && location.hash.startsWith('#schedule/week')`)) === true, await t.eval('location.hash'))
-    const note = (await A.api('POST', '/api/notes', { title: 'e2e 壳层搜索目标' })).json
+    // 必须通过侧栏激活素材，直接设置地址会掩盖“页面已切换但地址仍属于上一模块”的问题。
+    // 只在临时工作台固定入口位置，避免窗口高度和默认排序影响点击目标。
+    await A.api('PUT', '/api/workspace/sidebar', { order: ['schedule', 'assets'], hidden: [] })
+    const nav = await chrome.tab(`${A.base}/#schedule/week`, { wait: 0 })
+    const assetsReady = `${ACTIVE}==='素材' && ['#assets', '#assets/'].includes(location.hash) && document.body.innerText.includes('上传素材')`
+    await nav.until(`${ACTIVE}==='日程' && !!document.querySelector('nav[aria-label=模块] button[aria-label="素材"]')`)
+    await nav.eval(clickButton('素材'))
+    check('route', '从日程切到素材时更新地址', (await nav.until(assetsReady)) === true, await nav.eval('location.hash'))
+    await nav.reload(500)
+    check('route', '刷新后仍显示素材中心', (await nav.until(assetsReady)) === true, await nav.eval('location.hash'))
+    await nav.close()
+    await A.api('PUT', '/api/workspace/sidebar', { order: [], hidden: [] })
+    /*
+     * 路由更新和侧栏标题都可能早于详情请求完成。等待编辑器显示本篇正文，
+     * 才能捕获加载占位切换到详情时因 Hook 调用顺序变化而整页崩溃的回归。
+     */
+    const note = (await A.api('POST', '/api/notes', { title: 'e2e 壳层搜索目标', content: '详情正文校验' })).json
+    const noteReady = `location.hash === '#notes/${note.id}' &&
+      document.querySelector('.note-sheet .note-title')?.value === 'e2e 壳层搜索目标' &&
+      document.querySelector('.note-sheet .ProseMirror')?.textContent.includes('详情正文校验')`
     await t.navigate(`${A.base}/#notes/${note.id}`, 4500)
-    check('route', 'cold #notes/<id> opens the note', (await t.until(`document.body.innerText.includes('e2e 壳层搜索目标') && location.hash==='#notes/${note.id}'`)) === true, await t.eval('location.hash'))
+    check('route', '直接打开笔记后显示标题和正文', (await t.until(noteReady)) === true, await t.eval('location.hash'))
     await collectKeys(t)
 
     // ---------------------------------------------------------------- sidebar
@@ -170,7 +189,7 @@ async function main() {
     const o2 = await palette('壳层搜索目标')
     check('⌘K', 'search providers find a note by title', Array.isArray(o2) && o2.some((o) => o.includes('e2e 壳层搜索目标')), o2)
     await t.eval(clickOption('e2e 壳层搜索目标'))
-    check('⌘K', 'picking the hit opens the note', (await t.until(`location.hash==='#notes/${note.id}'`)) === true, await t.eval('location.hash'))
+    check('⌘K', '点击搜索结果后显示笔记标题和正文', (await t.until(noteReady)) === true, await t.eval('location.hash'))
     const o3 = await palette('同步')
     check('⌘K', 'menu keywords reach shell commands (同步设置)', Array.isArray(o3) && o3.some((o) => o.includes('同步')), o3)
     await t.key('Escape', 400)

@@ -4,7 +4,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/codelab/contract"
-	notescontract "dashbord/modules/notes/contract"
 	projectscontract "dashbord/modules/projects/contract"
 )
 
@@ -45,7 +44,7 @@ func (m *Module) Manifest() module.Manifest {
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    codelabCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true, Degradation: "禁用将源码导读笔记与 AI 伴读总结一键保存为笔记"},
+			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将源码导读笔记与 AI 伴读总结一键保存为笔记"},
 			{ID: projectscontract.LocalRefsV1.ID, Optional: true, Degradation: "禁用从项目模块直接导入本地仓库目录"},
 		},
 		RequiresHost: []module.HostRequirement{

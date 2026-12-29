@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"dashbord/modules/notes/contract"
 	"github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/httpx"
 )
@@ -51,7 +50,7 @@ func (m *Module) handleReview(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, 412, errAINotConfigured)
 		return
 	}
-	if m.Broker == nil || !contract.CreateV1.Available(m.Broker) {
+	if m.Broker == nil || !capNotesCreate.Available(m.Broker) {
 		httpx.WriteErr(w, 409, errors.New("请先启用笔记模块"))
 		return
 	}
@@ -83,7 +82,7 @@ func (m *Module) handleReview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	title := fmt.Sprintf("%s · %s %s 复盘", b.FetchedAt.Local().Format("2006-01-02"), strings.ToUpper(in.Board), group)
-	note, err := contract.CreateV1.Invoke(ctx, m.Broker, m.ID(), contract.CreateReq{Title: title, Markdown: fmt.Sprintf("行情快照 · %s · %d 个有效报价\n\n%s", b.FetchedAt.Local().Format("2006-01-02 15:04 MST"), n, res.Text)})
+	note, err := capNotesCreate.Invoke(ctx, m.Broker, m.ID(), noteCreateReq{Title: title, Markdown: fmt.Sprintf("行情快照 · %s · %d 个有效报价\n\n%s", b.FetchedAt.Local().Format("2006-01-02 15:04 MST"), n, res.Text)})
 	if err != nil {
 		httpx.WriteErr(w, 500, err)
 		return

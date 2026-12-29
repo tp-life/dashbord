@@ -1,19 +1,60 @@
 import { useCapabilityAvailable } from '@workbench/shell'
-import type { NewEventDraft, ScheduleFrontendCapabilities as Caps, ScheduleEventInfo, ScheduleOccurrenceInfo } from '@workbench-modules/schedule/contract'
+import type { Repeat } from '@workbench/ui/datetime'
 import { getNotesContext } from './runtime'
 
 /*
- * Notes' link to 日程 (Phase 3C): events in note chips, the "@" menu and 转为日程 go through schedule's
- * frontend capabilities, never its code. With schedule off or missing the calls reject and the event
- * entry points are hidden (useScheduleLinked); existing chips keep their stored label.
+ * Notes' link to 日程: events in note chips, the "@" menu and 转为日程 go through schedule's
+ * frontend capabilities, never importing schedule's package or contract types. With schedule off
+ * or missing the calls reject and the event entry points are hidden (useScheduleLinked); existing
+ * chips keep their stored label.
  */
 
-export type { ScheduleEventInfo, ScheduleOccurrenceInfo }
+export interface NewEventDraft {
+  title?: string
+  start_at?: string
+  end_at?: string
+  all_day?: boolean
+  note_id?: string
+}
 
-function call<K extends keyof Caps>(id: K, req: Caps[K]['req']): Promise<Caps[K]['res']> {
+export interface ScheduleEventInfo {
+  id: string
+  title: string
+  start_at: string
+  end_at: string
+  start?: string
+  end?: string
+  all_day: boolean
+  repeat: Repeat
+  repeat_interval?: number
+  repeat_days?: number[]
+  location?: string
+  description?: string
+}
+
+export interface ScheduleOccurrenceInfo {
+  id: string
+  title: string
+  start: string
+  end: string
+  all_day: boolean
+  repeat?: Repeat
+}
+
+interface ScheduleCaps {
+  'schedule.get_event.v1': { req: { id: string }; res: ScheduleEventInfo | null }
+  'schedule.upcoming.v1': { req: { days?: number }; res: ScheduleOccurrenceInfo[] }
+  'schedule.quick_create_event.v1': { req: { text: string; note_id?: string }; res: ScheduleEventInfo }
+  'schedule.open_event_editor.v1': {
+    req: { event_id?: string; draft?: NewEventDraft }
+    res: { saved: boolean }
+  }
+}
+
+function call<K extends keyof ScheduleCaps>(id: K, req: ScheduleCaps[K]['req']): Promise<ScheduleCaps[K]['res']> {
   const ctx = getNotesContext()
   if (!ctx) return Promise.reject(new Error('日程未开启'))
-  return ctx.capabilities.call<Caps[K]['req'], Caps[K]['res']>(id, req)
+  return ctx.capabilities.call<ScheduleCaps[K]['req'], ScheduleCaps[K]['res']>(id, req)
 }
 
 export const scheduleLink = {

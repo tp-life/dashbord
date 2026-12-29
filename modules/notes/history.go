@@ -361,6 +361,98 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
+// POST /notes/{id}/revisions/{rid}/restore-new — 将指定历史版本恢复为一篇独立新笔记（不覆盖当前笔记）。
+func (m *Module) handleRestoreRevisionAsNew(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	rid := chi.URLParam(r, "rid")
+	cur, err := m.st.GetNote(id)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, err)
+		return
+	}
+	var curKey []byte
+	if cur.Locked {
+		_, key, kerr := m.noteContent(r, cur)
+		if kerr != nil {
+			writeLockErr(w, kerr)
+			return
+		}
+		curKey = key
+	}
+	rev, sealed, err := m.st.GetNoteRevision(id, rid)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, err)
+		return
+	}
+	plain := rev.Content
+	if len(sealed) > 0 {
+		if len(curKey) == 0 {
+			httpx.WriteErr(w, http.StatusLocked, errLocked)
+			return
+		}
+		p, derr := unseal(curKey, sealed, noteAAD(id))
+		if derr != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("该历史版本无法用当前密码解密"))
+			return
+		}
+		plain = string(p)
+	}
+	baseTitle := strings.TrimSpace(rev.Title)
+	if baseTitle == "" {
+		baseTitle = strings.TrimSpace(cur.Title)
+	}
+	if baseTitle == "" {
+		baseTitle = "无标题"
+	}
+	newTitle := baseTitle + "（历史恢复）"
+	if cur.Locked {
+		// 受保护笔记的历史恢复为新笔记时，必须保持同等加密保护，绝不降级为明文。
+		l, err := m.st.GetNoteLock(id)
+		if err != nil || l == nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, errors.New("读取加密参数失败"))
+			return
+		}
+		created, err := m.st.CreateNote(Note{
+			ParentID:  cur.ParentID,
+			Title:     newTitle,
+			Icon:      rev.Icon,
+			Content:   "",
+			AIExclude: cur.AIExclude,
+		})
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		newLock, serr := sealWithKey(created.ID, curKey, l.Salt, l.Iter, plain)
+		if serr != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, serr)
+			return
+		}
+		if err := m.st.SetNoteLock(created.ID, newLock); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		m.unlock.addNote(r.Header.Get(unlockHeader), created.ID, curKey)
+		created.Locked, created.Unlocked, created.Content = true, true, plain
+		m.changed(created.ID)
+		httpx.WriteJSON(w, http.StatusOK, created)
+		return
+	}
+	created, err := m.st.CreateNote(Note{
+		ParentID:  cur.ParentID,
+		Title:     newTitle,
+		Icon:      rev.Icon,
+		Content:   plain,
+		AIExclude: cur.AIExclude,
+	})
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	m.changed(created.ID)
+	httpx.WriteJSON(w, http.StatusOK, created)
+}
+
 func (m *Module) handleRevisionStats(w http.ResponseWriter, _ *http.Request) {
 	count, bytes, err := m.st.NoteRevisionsStats()
 	if err != nil {

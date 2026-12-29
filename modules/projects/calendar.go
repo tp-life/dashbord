@@ -4,14 +4,34 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
 
-	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/projects/contract"
 	schedulecontract "dashbord/modules/schedule/contract"
 )
+
+const capNotesListV1 = "notes.list.v1"
+
+type noteListReq struct{}
+
+type noteListRes struct {
+	Notes []struct {
+		ID        string    `json:"id"`
+		ParentID  string    `json:"parent_id,omitempty"`
+		Title     string    `json:"title"`
+		Icon      string    `json:"icon,omitempty"`
+		Pinned    bool      `json:"pinned,omitempty"`
+		SortOrder int       `json:"sort_order,omitempty"`
+		Locked    bool      `json:"locked"`
+		Excerpt   string    `json:"excerpt,omitempty"`
+		UpdatedAt time.Time `json:"updated_at"`
+	} `json:"notes"`
+}
+
+var capNotesList = broker.Cap[noteListReq, noteListRes](capNotesListV1)
 
 // contributeCalendar puts dated tasks and milestones on the schedule calendar and records their
 // reminders when schedule sends them.
@@ -72,7 +92,7 @@ func (m *Module) provideLocalRefs(b *broker.Broker) {
 // noteTree reads the active notes for a project's linked note tree through notes.list.v1; ok is
 // false when notes is unavailable (switched off or not installed).
 func (m *Module) noteTree(ctx context.Context) ([]NoteSummaryItem, bool, error) {
-	res, err := notescontract.ListV1.Invoke(ctx, m.Broker, m.ID(), notescontract.ListReq{})
+	res, err := capNotesList.Invoke(ctx, m.Broker, m.ID(), noteListReq{})
 	if err != nil {
 		if broker.IsUnavailable(err) || errors.Is(err, module.ErrModuleDisabled) {
 			return nil, false, nil

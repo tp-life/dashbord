@@ -26,10 +26,12 @@ export {
   ShellLayout,
   locationEvent,
   openLink,
+  readHash,
   useAudioPlayer,
   useFeatures,
   useLiveEvent,
   useShellChrome as useShell,
+  writeHash,
   type ConfirmState,
 } from '@workbench/shell'
 

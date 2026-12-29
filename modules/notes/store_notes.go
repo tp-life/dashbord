@@ -192,6 +192,25 @@ func plainMarkdown(md string) string {
 
 const noteCols = `id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, ai_exclude, lock_iter > 0, deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), tags_json, created_at, updated_at`
 
+// noteMetaCols 不读取 content 大字段，直接读取投影列 excerpt，用于万篇目录快速加载。
+const noteMetaCols = `id, COALESCE(parent_id, ''), title, icon, COALESCE(excerpt, ''), pinned, sort_order, ai_exclude, lock_iter > 0, deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), tags_json, created_at, updated_at`
+
+func scanNoteMeta(r rowScanner) (Note, error) {
+	var n Note
+	var del sql.NullTime
+	var tags string
+	err := r.Scan(&n.ID, &n.ParentID, &n.Title, &n.Icon, &n.Excerpt, &n.Pinned, &n.SortOrder, &n.AIExclude, &n.Locked, &del, &n.TrashBatch, &n.TrashDevice, &tags, &n.CreatedAt, &n.UpdatedAt)
+	n.Tags = parseTagsJSON(tags)
+	if n.Locked {
+		n.Excerpt = ""
+	}
+	if del.Valid {
+		t := del.Time.UTC()
+		n.DeletedAt = &t
+	}
+	return n, err
+}
+
 func scanNote(r rowScanner) (Note, error) {
 	var n Note
 	var del sql.NullTime
@@ -277,6 +296,7 @@ func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
 			return errors.New("invalid note lock")
 		}
 	}
+	hasExcerpt := s.hasExcerptColumn()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -288,7 +308,13 @@ func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
 		if aad == id {
 			aad = ""
 		}
-		res, err := tx.Exec(`UPDATE notes_pages SET content='', lock_iter=?, lock_salt=?, lock_data=?, lock_aad=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, aad, now, id)
+		var res sql.Result
+		var err error
+		if hasExcerpt {
+			res, err = tx.Exec(`UPDATE notes_pages SET content='', excerpt='', lock_iter=?, lock_salt=?, lock_data=?, lock_aad=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, aad, now, id)
+		} else {
+			res, err = tx.Exec(`UPDATE notes_pages SET content='', lock_iter=?, lock_salt=?, lock_data=?, lock_aad=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, aad, now, id)
+		}
 		if err != nil {
 			return err
 		}
@@ -326,6 +352,7 @@ func (s *Store) ClearNoteLocks(plains map[string]string) error {
 			return errors.New("笔记内容过大（上限 4 MB）")
 		}
 	}
+	hasExcerpt := s.hasExcerptColumn()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -333,7 +360,13 @@ func (s *Store) ClearNoteLocks(plains map[string]string) error {
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	for id, content := range plains {
-		res, err := tx.Exec(`UPDATE notes_pages SET content=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, lock_aad='', updated_at=? WHERE id=?`, content, now, id)
+		var res sql.Result
+		var err error
+		if hasExcerpt {
+			res, err = tx.Exec(`UPDATE notes_pages SET content=?, excerpt=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, lock_aad='', updated_at=? WHERE id=?`, content, NoteExcerpt(content), now, id)
+		} else {
+			res, err = tx.Exec(`UPDATE notes_pages SET content=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, lock_aad='', updated_at=? WHERE id=?`, content, now, id)
+		}
 		if err != nil {
 			return err
 		}
@@ -432,9 +465,27 @@ func likeArg(q string) string {
 // ListNotes returns every active (non-trashed) note (or those whose title/content contains q)
 // without Content but with an Excerpt (around the match when searching), most recently updated first. "tag:x" terms in q filter by tag.
 func (s *Store) ListNotes(q string) ([]Note, error) {
+	qTrim := strings.TrimSpace(q)
+	if qTrim == "" && s.hasExcerptColumn() {
+		// 热路径：无搜索词且已跑 v2 迁移时仅读取元数据与 excerpt 投影列，完全跳过正文扫描。
+		rows, err := s.db.Query(`SELECT ` + noteMetaCols + ` FROM notes_pages WHERE deleted_at IS NULL ORDER BY updated_at DESC`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []Note{}
+		for rows.Next() {
+			n, err := scanNoteMeta(rows)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, n)
+		}
+		return out, rows.Err()
+	}
 	query := `SELECT ` + noteCols + ` FROM notes_pages WHERE deleted_at IS NULL`
 	var args []any
-	q, tags := splitTagQuery(q)
+	q, tags := splitTagQuery(qTrim)
 	if q != "" {
 		query += ` AND (title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\')`
 		args = append(args, likeArg(q), likeArg(q))
@@ -454,11 +505,100 @@ func (s *Store) ListNotes(q string) ([]Note, error) {
 		if !hasAllTags(n.Tags, tags) {
 			continue
 		}
-		n.Excerpt = NoteSearchSnippet(n.Content, q)
+		if n.Locked {
+			n.Excerpt = ""
+		} else {
+			n.Excerpt = NoteSearchSnippet(n.Content, q)
+		}
 		n.Content = ""
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// NoteTreePage 描述目录按需分页结果。
+type NoteTreePage struct {
+	Items      []Note `json:"items"`
+	Total      int    `json:"total"`
+	NextCursor string `json:"next_cursor,omitempty"`
+	HasMore    bool   `json:"has_more"`
+}
+
+// ListNotesPaged 分页读取指定父目录（parentID="" 表示根层，parentID="*" 表示全库）的活跃笔记元数据。
+// 仅查询 noteMetaCols 投影列，不触碰正文。
+func (s *Store) ListNotesPaged(parentID string, offset, limit int) (NoteTreePage, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	where := `deleted_at IS NULL`
+	var args []any
+	switch parentID {
+	case "*":
+		// 全库分页
+	case "":
+		where += ` AND parent_id IS NULL`
+	default:
+		where += ` AND parent_id = ?`
+		args = append(args, parentID)
+	}
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM notes_pages WHERE `+where, args...).Scan(&total); err != nil {
+		return NoteTreePage{}, err
+	}
+	qArgs := append(append([]any{}, args...), limit, offset)
+	useMeta := s.hasExcerptColumn()
+	selectCols := noteCols
+	if useMeta {
+		selectCols = noteMetaCols
+	}
+	rows, err := s.db.Query(
+		`SELECT `+selectCols+` FROM notes_pages WHERE `+where+` ORDER BY pinned DESC, sort_order ASC, updated_at DESC, id ASC LIMIT ? OFFSET ?`,
+		qArgs...,
+	)
+	if err != nil {
+		return NoteTreePage{}, err
+	}
+	defer rows.Close()
+	items := []Note{}
+	for rows.Next() {
+		var n Note
+		if useMeta {
+			n, err = scanNoteMeta(rows)
+		} else {
+			n, err = scanNote(rows)
+			if err == nil {
+				if !n.Locked {
+					n.Excerpt = NoteExcerpt(n.Content)
+				}
+				n.Content = ""
+			}
+		}
+		if err != nil {
+			return NoteTreePage{}, err
+		}
+		items = append(items, n)
+	}
+	if err := rows.Err(); err != nil {
+		return NoteTreePage{}, err
+	}
+	nextOffset := offset + len(items)
+	hasMore := nextOffset < total
+	nextCursor := ""
+	if hasMore {
+		nextCursor = fmt.Sprintf("%d", nextOffset)
+	}
+	return NoteTreePage{
+		Items:      items,
+		Total:      total,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	}, nil
 }
 
 // GetNote returns one note with its content.
@@ -541,8 +681,15 @@ func (s *Store) CreateNoteWithID(n Note) (*Note, error) {
 	}
 	n.UpdatedAt = now
 	n.Tags = NormalizeNoteTags(n.Tags)
-	_, err := s.db.Exec(`INSERT INTO notes_pages (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, tags_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.SortOrder, n.AIExclude, marshalNoteTags(n.Tags), n.CreatedAt, n.UpdatedAt)
+	n.Excerpt = NoteExcerpt(n.Content)
+	var err error
+	if s.hasExcerptColumn() {
+		_, err = s.db.Exec(`INSERT INTO notes_pages (id, parent_id, title, icon, content, excerpt, pinned, sort_order, ai_exclude, tags_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Excerpt, n.Pinned, n.SortOrder, n.AIExclude, marshalNoteTags(n.Tags), n.CreatedAt, n.UpdatedAt)
+	} else {
+		_, err = s.db.Exec(`INSERT INTO notes_pages (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, tags_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.SortOrder, n.AIExclude, marshalNoteTags(n.Tags), n.CreatedAt, n.UpdatedAt)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -635,12 +782,24 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 		now = n.UpdatedAt.Truncate(time.Millisecond).Add(time.Millisecond)
 	}
 	n.UpdatedAt = now
+	hasExcerpt := s.hasExcerptColumn()
 	if p.Sealed != nil {
-		_, err = s.db.Exec(`UPDATE notes_pages SET parent_id=?, title=?, icon=?, pinned=?, ai_exclude=?, tags_json=?, lock_data=?, lock_aad='', updated_at=? WHERE id=?`,
-			nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.AIExclude, marshalNoteTags(n.Tags), p.Sealed, n.UpdatedAt, id)
+		if hasExcerpt {
+			_, err = s.db.Exec(`UPDATE notes_pages SET parent_id=?, title=?, icon=?, excerpt='', pinned=?, ai_exclude=?, tags_json=?, lock_data=?, lock_aad='', updated_at=? WHERE id=?`,
+				nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.AIExclude, marshalNoteTags(n.Tags), p.Sealed, n.UpdatedAt, id)
+		} else {
+			_, err = s.db.Exec(`UPDATE notes_pages SET parent_id=?, title=?, icon=?, pinned=?, ai_exclude=?, tags_json=?, lock_data=?, lock_aad='', updated_at=? WHERE id=?`,
+				nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.AIExclude, marshalNoteTags(n.Tags), p.Sealed, n.UpdatedAt, id)
+		}
 	} else {
-		_, err = s.db.Exec(`UPDATE notes_pages SET parent_id=?, title=?, icon=?, content=?, pinned=?, ai_exclude=?, tags_json=?, updated_at=? WHERE id=?`,
-			nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.AIExclude, marshalNoteTags(n.Tags), n.UpdatedAt, id)
+		n.Excerpt = NoteExcerpt(n.Content)
+		if hasExcerpt {
+			_, err = s.db.Exec(`UPDATE notes_pages SET parent_id=?, title=?, icon=?, content=?, excerpt=?, pinned=?, ai_exclude=?, tags_json=?, updated_at=? WHERE id=?`,
+				nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Excerpt, n.Pinned, n.AIExclude, marshalNoteTags(n.Tags), n.UpdatedAt, id)
+		} else {
+			_, err = s.db.Exec(`UPDATE notes_pages SET parent_id=?, title=?, icon=?, content=?, pinned=?, ai_exclude=?, tags_json=?, updated_at=? WHERE id=?`,
+				nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.AIExclude, marshalNoteTags(n.Tags), n.UpdatedAt, id)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -851,7 +1010,24 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 	if r.DeletedAt != nil && !r.DeletedAt.IsZero() {
 		delArg = r.DeletedAt.UTC()
 	}
-	_, err := s.db.Exec(`
+	excerpt := ""
+	if r.LockIter == 0 {
+		excerpt = NoteExcerpt(r.Content)
+	}
+	var err error
+	if s.hasExcerptColumn() {
+		_, err = s.db.Exec(`
+		INSERT INTO notes_pages (id, parent_id, title, icon, content, excerpt, pinned, sort_order, ai_exclude, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, tags_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			parent_id=excluded.parent_id, title=excluded.title, icon=excluded.icon, content=excluded.content, excerpt=excluded.excerpt,
+			pinned=excluded.pinned, sort_order=excluded.sort_order, ai_exclude=excluded.ai_exclude,
+			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data, lock_aad=excluded.lock_aad,
+			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device, tags_json=excluded.tags_json,
+			updated_at=excluded.updated_at
+	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, excerpt, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, marshalNoteTags(r.Tags), r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	} else {
+		_, err = s.db.Exec(`
 		INSERT INTO notes_pages (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, tags_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -861,6 +1037,7 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device, tags_json=excluded.tags_json,
 			updated_at=excluded.updated_at
 	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, marshalNoteTags(r.Tags), r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	}
 	if err == nil {
 		// Local-only index; r.Content is empty for locked notes.
 		s.rebuildNoteLinks(r.ID, r.Content)

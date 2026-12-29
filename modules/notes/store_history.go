@@ -515,7 +515,131 @@ func (s *Store) SaveNoteRevisionAt(noteID, title, icon, content string, sealed [
 	if err != nil {
 		return nil, false, err
 	}
+	if ns, serr := s.GetNotesSettings(); serr == nil && ns.SyncRevisions {
+		s.RecordSyncChange(SyncModNotes, "revision", rev.ID, false)
+	}
 	return &rev, true, nil
+}
+
+// NoteRevisionSyncRow 是用于同步与整机备份的修订完整记录（保留明文或密文形态）。
+type NoteRevisionSyncRow struct {
+	ID        string
+	NoteID    string
+	Title     string
+	Icon      string
+	Content   string
+	Sealed    []byte
+	Hash      string
+	Kind      string
+	Label     string
+	Size      int
+	CreatedAt time.Time
+}
+
+// ListAllNoteRevisionsForSync 枚举本机所有修订记录，供开启历史同步或整机备份时导出。
+func (s *Store) ListAllNoteRevisionsForSync() ([]NoteRevisionSyncRow, error) {
+	rows, err := s.db.Query(`
+		SELECT id, note_id, title, icon, content_gz, sealed, hash, kind, label, size, created_at
+		FROM notes_revisions ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NoteRevisionSyncRow
+	for rows.Next() {
+		var r NoteRevisionSyncRow
+		var gz []byte
+		if err := rows.Scan(&r.ID, &r.NoteID, &r.Title, &r.Icon, &gz, &r.Sealed, &r.Hash, &r.Kind, &r.Label, &r.Size, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		if len(r.Sealed) == 0 && len(gz) > 0 {
+			if plain, gerr := gunzipBytes(gz); gerr == nil {
+				r.Content = plain
+			}
+		}
+		r.CreatedAt = r.CreatedAt.UTC()
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GetNoteRevisionForSync 按修订 ID 读取完整记录，供增量同步导出单条修订。
+func (s *Store) GetNoteRevisionForSync(revID string) (*NoteRevisionSyncRow, error) {
+	var r NoteRevisionSyncRow
+	var gz []byte
+	err := s.db.QueryRow(`
+		SELECT id, note_id, title, icon, content_gz, sealed, hash, kind, label, size, created_at
+		FROM notes_revisions WHERE id=?`, revID).
+		Scan(&r.ID, &r.NoteID, &r.Title, &r.Icon, &gz, &r.Sealed, &r.Hash, &r.Kind, &r.Label, &r.Size, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(r.Sealed) == 0 && len(gz) > 0 {
+		if plain, gerr := gunzipBytes(gz); gerr == nil {
+			r.Content = plain
+		}
+	}
+	r.CreatedAt = r.CreatedAt.UTC()
+	return &r, nil
+}
+
+// SyncUpsertNoteRevision 写入远端同步或整机备份恢复的修订记录。
+// 严禁调用 RecordSyncChange（AGENTS.md §1.2-2 防回环）。
+func (s *Store) SyncUpsertNoteRevision(r NoteRevisionSyncRow) error {
+	if r.ID == "" || r.NoteID == "" {
+		return errors.New("missing revision id or note_id")
+	}
+	var gzArg, sealedArg any
+	size := r.Size
+	if len(r.Sealed) > 0 {
+		sealedArg = r.Sealed
+		if size == 0 {
+			size = len(r.Sealed)
+		}
+	} else {
+		compressed, err := gzipString(r.Content)
+		if err != nil {
+			return err
+		}
+		gzArg = compressed
+		if size == 0 {
+			size = len([]rune(r.Content))
+		}
+	}
+	h := r.Hash
+	if h == "" {
+		h = revisionHash(r.Content, r.Sealed)
+	}
+	kind := r.Kind
+	if kind == "" {
+		kind = "session"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO notes_revisions (id, note_id, title, icon, content_gz, sealed, hash, kind, label, size, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			note_id=excluded.note_id,
+			title=excluded.title,
+			icon=excluded.icon,
+			content_gz=excluded.content_gz,
+			sealed=excluded.sealed,
+			hash=excluded.hash,
+			kind=excluded.kind,
+			label=excluded.label,
+			size=excluded.size,
+			created_at=excluded.created_at`,
+		r.ID, r.NoteID, r.Title, r.Icon, gzArg, sealedArg, h, kind, r.Label, size, r.CreatedAt.UTC(),
+	)
+	return err
+}
+
+// SyncDeleteNoteRevision 删除一条远端同步墓碑对应的修订记录；严禁调用 RecordSyncChange。
+func (s *Store) SyncDeleteNoteRevision(revID string) error {
+	_, err := s.db.Exec(`DELETE FROM notes_revisions WHERE id=?`, revID)
+	return err
 }
 
 // ShouldSaveSessionRevision reports whether a new "session" snapshot should be taken before saving.

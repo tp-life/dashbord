@@ -5,7 +5,6 @@ import (
 
 	bookscontract "dashbord/modules/books/contract"
 	collectcontract "dashbord/modules/collect/contract"
-	notescontract "dashbord/modules/notes/contract"
 	"dashbord/modules/rss/contract"
 )
 
@@ -131,7 +130,7 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities:    rssCapabilitySpecs,
 		Slots:           rssSlots,
 		Consumes: []module.ConsumedCapability{
-			{ID: notescontract.CreateV1.ID, Optional: true, Degradation: "文章无法直接一键导出为新笔记"},
+			{ID: capNotesCreateV1, Optional: true, Degradation: "文章无法直接一键导出为新笔记"},
 			{ID: collectcontract.GetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接打开精读视频"},
 			{ID: collectcontract.LocalFileV1.ID, Optional: true, Degradation: "无法直接读取收藏中的本地音视频文件"},
 			{ID: collectcontract.RSSSourcesV1.ID, Optional: true, Degradation: "自动清理旧文章时不豁免已收藏来源"},

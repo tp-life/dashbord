@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	wbstore "github.com/tp-life/workbench/store"
@@ -28,6 +30,18 @@ func NewNotesAdapter(st *Store) *NotesAdapter {
 }
 
 func (a *NotesAdapter) Module() string { return SyncModNotes }
+
+// ConfirmLocalDelete 实现 syncer.PartialDeleteGuard：关闭历史修订同步时，绝不因 ExportAll
+// 未包含 revision 而向云端发送误删墓碑。
+func (a *NotesAdapter) ConfirmLocalDelete(_ context.Context, entityType, _ string) bool {
+	if entityType == "revision" {
+		ns, err := a.st.GetNotesSettings()
+		if err != nil || !ns.SyncRevisions {
+			return false
+		}
+	}
+	return true
+}
 
 // DiscardConflictCopy moves a materialized conflict copy to the trash when the user resolves the
 // conflict with delete_copy (syncer.ConflictCopyDiscarder).
@@ -99,6 +113,291 @@ type noteDiagramPayload struct {
 	LockAAD    string     `json:"lock_aad,omitempty"`
 	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type noteRevisionPayload struct {
+	NoteID    string    `json:"note_id"`
+	Title     string    `json:"title"`
+	Icon      string    `json:"icon,omitempty"`
+	Content   string    `json:"content,omitempty"`
+	Sealed    []byte    `json:"sealed,omitempty"`
+	Hash      string    `json:"hash"`
+	Kind      string    `json:"kind"`
+	Label     string    `json:"label,omitempty"`
+	Size      int       `json:"size,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func toNoteRevisionPayload(r NoteRevisionSyncRow) noteRevisionPayload {
+	p := noteRevisionPayload{
+		NoteID:    r.NoteID,
+		Title:     r.Title,
+		Icon:      r.Icon,
+		Hash:      r.Hash,
+		Kind:      r.Kind,
+		Label:     r.Label,
+		Size:      r.Size,
+		CreatedAt: r.CreatedAt.UTC().Truncate(time.Second),
+	}
+	if len(r.Sealed) > 0 {
+		p.Sealed = r.Sealed
+	} else {
+		p.Content = r.Content
+	}
+	return p
+}
+
+func fromNoteRevisionPayload(id string, p noteRevisionPayload) NoteRevisionSyncRow {
+	return NoteRevisionSyncRow{
+		ID:        id,
+		NoteID:    p.NoteID,
+		Title:     p.Title,
+		Icon:      p.Icon,
+		Content:   p.Content,
+		Sealed:    p.Sealed,
+		Hash:      p.Hash,
+		Kind:      p.Kind,
+		Label:     p.Label,
+		Size:      p.Size,
+		CreatedAt: p.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+type noteReadingPayload struct {
+	NoteID         string    `json:"note_id"`
+	ClientID       string    `json:"client_id"`
+	ClientLabel    string    `json:"client_label,omitempty"`
+	ParagraphIndex int       `json:"paragraph_index,omitempty"`
+	ScrollRatio    float64   `json:"scroll_ratio,omitempty"`
+	AnchorID       string    `json:"anchor_id,omitempty"`
+	VisitCount     int       `json:"visit_count"`
+	LastVisitedAt  time.Time `json:"last_visited_at"`
+	ClearEpoch     int64     `json:"clear_epoch,omitempty"`
+}
+
+func toNoteReadingPayload(r ReadingProgress) noteReadingPayload {
+	ratio := math.Round(r.ScrollRatio*10000) / 10000
+	return noteReadingPayload{
+		NoteID:         r.NoteID,
+		ClientID:       r.ClientID,
+		ClientLabel:    r.ClientLabel,
+		ParagraphIndex: r.ParagraphIndex,
+		ScrollRatio:    ratio,
+		AnchorID:       r.AnchorID,
+		VisitCount:     r.VisitCount,
+		LastVisitedAt:  r.LastVisitedAt.UTC().Truncate(time.Second),
+		ClearEpoch:     r.ClearEpoch,
+	}
+}
+
+func fromNoteReadingPayload(entityID string, p noteReadingPayload, updatedAt time.Time) ReadingProgress {
+	return ReadingProgress{
+		EntityID:       entityID,
+		NoteID:         p.NoteID,
+		ClientID:       p.ClientID,
+		ClientLabel:    p.ClientLabel,
+		ParagraphIndex: p.ParagraphIndex,
+		ScrollRatio:    p.ScrollRatio,
+		AnchorID:       p.AnchorID,
+		VisitCount:     p.VisitCount,
+		LastVisitedAt:  p.LastVisitedAt.UTC().Truncate(time.Second),
+		ClearEpoch:     p.ClearEpoch,
+		UpdatedAt:      updatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+type noteSavedViewPayload struct {
+	Name      string    `json:"name"`
+	Icon      string    `json:"icon,omitempty"`
+	Query     string    `json:"query,omitempty"`
+	FolderID  string    `json:"folder_id,omitempty"`
+	Tags      []string  `json:"tags,omitempty"`
+	SortBy    string    `json:"sort_by,omitempty"`
+	SortOrder int       `json:"sort_order,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func toNoteSavedViewPayload(v SavedView) noteSavedViewPayload {
+	return noteSavedViewPayload{
+		Name:      v.Name,
+		Icon:      v.Icon,
+		Query:     v.Query,
+		FolderID:  v.FolderID,
+		Tags:      NormalizeNoteTags(v.Tags),
+		SortBy:    v.SortBy,
+		SortOrder: v.SortOrder,
+		CreatedAt: v.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func fromNoteSavedViewPayload(id string, p noteSavedViewPayload, updatedAt time.Time) SavedView {
+	return SavedView{
+		ID:        id,
+		Name:      p.Name,
+		Icon:      p.Icon,
+		Query:     p.Query,
+		FolderID:  p.FolderID,
+		Tags:      NormalizeNoteTags(p.Tags),
+		SortBy:    p.SortBy,
+		SortOrder: p.SortOrder,
+		CreatedAt: p.CreatedAt.UTC().Truncate(time.Second),
+		UpdatedAt: updatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+type notePrefPayload struct {
+	Key       string `json:"key"`
+	Platform  string `json:"platform"`
+	ValueJSON string `json:"value_json"`
+}
+
+func toNotePrefPayload(p NotePref) notePrefPayload {
+	plat := p.Platform
+	if plat == "" {
+		plat = "all"
+	}
+	return notePrefPayload{Key: p.Key, Platform: plat, ValueJSON: p.ValueJSON}
+}
+
+func splitNotePrefEntityID(entityID string) (string, string) {
+	if idx := strings.LastIndex(entityID, ":"); idx > 0 {
+		return entityID[:idx], entityID[idx+1:]
+	}
+	return entityID, "all"
+}
+
+type noteCapturePayload struct {
+	NoteID       string    `json:"note_id"`
+	AnchorID     string    `json:"anchor_id,omitempty"`
+	CapturedDate string    `json:"captured_date,omitempty"`
+	Source       string    `json:"source"`
+	SourceURL    string    `json:"source_url,omitempty"`
+	SourceTitle  string    `json:"source_title,omitempty"`
+	Status       string    `json:"status"`
+	ReopenEpoch  int64     `json:"reopen_epoch,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+func toNoteCapturePayload(c CaptureItem) noteCapturePayload {
+	return noteCapturePayload{
+		NoteID:       c.NoteID,
+		AnchorID:     c.AnchorID,
+		CapturedDate: c.CapturedDate,
+		Source:       c.Source,
+		SourceURL:    c.SourceURL,
+		SourceTitle:  c.SourceTitle,
+		Status:       c.Status,
+		ReopenEpoch:  c.ReopenEpoch,
+		CreatedAt:    c.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func fromNoteCapturePayload(id string, p noteCapturePayload, updatedAt time.Time) CaptureItem {
+	return CaptureItem{
+		ID:           id,
+		NoteID:       p.NoteID,
+		AnchorID:     p.AnchorID,
+		CapturedDate: p.CapturedDate,
+		Source:       p.Source,
+		SourceURL:    p.SourceURL,
+		SourceTitle:  p.SourceTitle,
+		Status:       p.Status,
+		ReopenEpoch:  p.ReopenEpoch,
+		CreatedAt:    p.CreatedAt.UTC().Truncate(time.Second),
+		UpdatedAt:    updatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+type noteCaptureActionPayload struct {
+	CaptureID      string    `json:"capture_id"`
+	ReopenEpoch    int64     `json:"reopen_epoch,omitempty"`
+	ActionKind     string    `json:"action_kind"`
+	TargetNoteID   string    `json:"target_note_id,omitempty"`
+	TargetAnchorID string    `json:"target_anchor_id,omitempty"`
+	ResultSummary  string    `json:"result_summary,omitempty"`
+	Undone         bool      `json:"undone,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func toNoteCaptureActionPayload(a CaptureAction) noteCaptureActionPayload {
+	return noteCaptureActionPayload{
+		CaptureID:      a.CaptureID,
+		ReopenEpoch:    a.ReopenEpoch,
+		ActionKind:     a.ActionKind,
+		TargetNoteID:   a.TargetNoteID,
+		TargetAnchorID: a.TargetAnchorID,
+		ResultSummary:  a.ResultSummary,
+		Undone:         a.Undone,
+		CreatedAt:      a.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func fromNoteCaptureActionPayload(id string, p noteCaptureActionPayload, updatedAt time.Time) CaptureAction {
+	return CaptureAction{
+		ID:             id,
+		CaptureID:      p.CaptureID,
+		ReopenEpoch:    p.ReopenEpoch,
+		ActionKind:     p.ActionKind,
+		TargetNoteID:   p.TargetNoteID,
+		TargetAnchorID: p.TargetAnchorID,
+		ResultSummary:  p.ResultSummary,
+		Undone:         p.Undone,
+		CreatedAt:      p.CreatedAt.UTC().Truncate(time.Second),
+		UpdatedAt:      updatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+type noteAttachmentPayload struct {
+	NoteID          string    `json:"note_id,omitempty"`
+	Filename        string    `json:"filename,omitempty"`
+	OriginalName    string    `json:"original_name,omitempty"`
+	Kind            string    `json:"kind"`
+	MimeType        string    `json:"mime_type,omitempty"`
+	SizeBytes       int64     `json:"size_bytes"`
+	SHA256          string    `json:"sha256,omitempty"`
+	ProtectionScope string    `json:"protection_scope"`
+	ExternalURL     string    `json:"external_url,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+func toNoteAttachmentPayload(a NoteAttachment) noteAttachmentPayload {
+	scope := a.ProtectionScope
+	if scope == "" {
+		scope = "plain"
+	}
+	kind := a.Kind
+	if kind == "" {
+		kind = "file"
+	}
+	return noteAttachmentPayload{
+		NoteID:          a.NoteID,
+		Filename:        a.Filename,
+		OriginalName:    a.OriginalName,
+		Kind:            kind,
+		MimeType:        a.MimeType,
+		SizeBytes:       a.SizeBytes,
+		SHA256:          a.SHA256,
+		ProtectionScope: scope,
+		ExternalURL:     a.ExternalURL,
+		CreatedAt:       a.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func fromNoteAttachmentPayload(id string, p noteAttachmentPayload, updatedAt time.Time) NoteAttachment {
+	return NoteAttachment{
+		ID:              id,
+		NoteID:          p.NoteID,
+		Filename:        p.Filename,
+		OriginalName:    p.OriginalName,
+		Kind:            p.Kind,
+		MimeType:        p.MimeType,
+		SizeBytes:       p.SizeBytes,
+		SHA256:          p.SHA256,
+		ProtectionScope: p.ProtectionScope,
+		ExternalURL:     p.ExternalURL,
+		CreatedAt:       p.CreatedAt.UTC().Truncate(time.Second),
+		UpdatedAt:       updatedAt.UTC().Truncate(time.Second),
+	}
 }
 
 func toNoteDiagramPayload(d NoteDiagram) noteDiagramPayload {
@@ -350,11 +649,182 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			})
 		}
 	}
+	// 历史修订实时同步默认关闭；开启后才纳入常规 ExportAll，关闭时不导出也不发墓碑。
+	if ns, serr := a.st.GetNotesSettings(); serr == nil && ns.SyncRevisions {
+		if revs, rerr := a.st.ListAllNoteRevisionsForSync(); rerr == nil {
+			for _, rev := range revs {
+				rp := toNoteRevisionPayload(rev)
+				raw, err := json.Marshal(rp)
+				if err != nil {
+					return nil, err
+				}
+				h, err := syncer.CanonicalHash(rp)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, syncer.ChangeRecord{
+					EntityType: "revision",
+					EntityID:   rev.ID,
+					Hash:       h,
+					Payload:    raw,
+				})
+			}
+		}
+	}
+	// Phase 3：便携偏好、智能视图与分端阅读进度接入 notes 同步模块。
+	if prefs, perr := a.st.ListAllNotePrefs(); perr == nil {
+		for _, pf := range prefs {
+			pp := toNotePrefPayload(pf)
+			raw, err := json.Marshal(pp)
+			if err != nil {
+				return nil, err
+			}
+			h, err := syncer.CanonicalHash(pp)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "note_pref",
+				EntityID:   NotePrefEntityID(pf.Key, pf.Platform),
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
+	if views, verr := a.st.ListSavedViews(); verr == nil {
+		for _, v := range views {
+			vp := toNoteSavedViewPayload(v)
+			raw, err := json.Marshal(vp)
+			if err != nil {
+				return nil, err
+			}
+			h, err := syncer.CanonicalHash(vp)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "saved_view",
+				EntityID:   v.ID,
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
+	if readings, rerr := a.st.ListAllReadingForSync(); rerr == nil {
+		for _, r := range readings {
+			rp := toNoteReadingPayload(r)
+			raw, err := json.Marshal(rp)
+			if err != nil {
+				return nil, err
+			}
+			h, err := syncer.CanonicalHash(rp)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "reading",
+				EntityID:   r.EntityID,
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
+	// Phase 4：统一收件箱条目与确定性整理动作接入 notes 同步模块。
+	if caps, cerr := a.st.ListAllCapturesForSync(); cerr == nil {
+		for _, c := range caps {
+			cp := toNoteCapturePayload(c)
+			raw, err := json.Marshal(cp)
+			if err != nil {
+				return nil, err
+			}
+			h, err := syncer.CanonicalHash(cp)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "capture",
+				EntityID:   c.ID,
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
+	if acts, aerr := a.st.ListAllCaptureActionsForSync(); aerr == nil {
+		for _, act := range acts {
+			ap := toNoteCaptureActionPayload(act)
+			raw, err := json.Marshal(ap)
+			if err != nil {
+				return nil, err
+			}
+			h, err := syncer.CanonicalHash(ap)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "capture_action",
+				EntityID:   act.ID,
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
+	// Phase 5：附件便携元信息（不含本机 offline_pinned / blob_synced 状态）。
+	if atts, aerr := a.st.ListAllAttachmentsForSync(); aerr == nil {
+		for _, att := range atts {
+			ap := toNoteAttachmentPayload(att)
+			raw, err := json.Marshal(ap)
+			if err != nil {
+				return nil, err
+			}
+			h, err := syncer.CanonicalHash(ap)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "attachment",
+				EntityID:   att.ID,
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
 	return out, nil
 }
 
+// NotesSyncProtocolVersion 表示当前 notes 同步适配器支持的最高载荷版本号。
+const NotesSyncProtocolVersion = 1
+
+// syncPayloadVersionProbe 用于在反序列化前检查远端载荷是否声明了更高协议版本。
+type syncPayloadVersionProbe struct {
+	SchemaVersion int `json:"schema_version,omitempty"`
+	V             int `json:"_v,omitempty"`
+}
+
+// unsupportedPayloadVersion 报告 payload 是否声明了当前版本不支持的协议版本。
+func unsupportedPayloadVersion(payload json.RawMessage) bool {
+	if len(bytes.TrimSpace(payload)) == 0 {
+		return false
+	}
+	var p syncPayloadVersionProbe
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return false
+	}
+	return p.SchemaVersion > NotesSyncProtocolVersion || p.V > NotesSyncProtocolVersion
+}
+
+// isKnownNotesEntityType 报告 entityType 是否属于当前版本显式支持的同步实体类型。
+func isKnownNotesEntityType(entityType string) bool {
+	switch entityType {
+	case "note", "settings", "note_digest", "note_diagram", "revision", "reading", "saved_view", "note_pref", "capture", "capture_action", "attachment":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
-	if entityType == "settings" {
+	switch entityType {
+	case "settings":
 		ns, err := a.st.GetNotesSettings()
 		if err != nil {
 			return nil, err
@@ -363,8 +833,7 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 		raw, _ := json.Marshal(tp)
 		h, _ := syncer.CanonicalHash(tp)
 		return &syncer.ChangeRecord{EntityType: "settings", EntityID: "typography", Hash: h, Payload: raw}, nil
-	}
-	if entityType == "note_digest" {
+	case "note_digest":
 		d, err := a.st.GetNoteDigest(entityID)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
@@ -379,8 +848,7 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 		raw, _ := json.Marshal(dp)
 		h, _ := syncer.CanonicalHash(dp)
 		return &syncer.ChangeRecord{EntityType: "note_digest", EntityID: d.NoteID, Hash: h, Payload: raw}, nil
-	}
-	if entityType == "note_diagram" {
+	case "note_diagram":
 		d, err := a.st.GetNoteDiagram(entityID)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
@@ -398,25 +866,160 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 			return nil, err
 		}
 		return &syncer.ChangeRecord{EntityType: "note_diagram", EntityID: d.ID, Hash: h, Payload: raw}, nil
-	}
-	r, err := a.st.GetNoteForSync(entityID)
-	if errors.Is(err, ErrNotFound) {
+	case "revision":
+		ns, serr := a.st.GetNotesSettings()
+		if serr != nil || !ns.SyncRevisions {
+			return nil, nil
+		}
+		rev, err := a.st.GetNoteRevisionForSync(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		rp := toNoteRevisionPayload(*rev)
+		raw, err := json.Marshal(rp)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(rp)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "revision", EntityID: rev.ID, Hash: h, Payload: raw}, nil
+	case "note_pref":
+		k, plat := splitNotePrefEntityID(entityID)
+		pf, err := a.st.GetNotePref(k, plat)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		pp := toNotePrefPayload(*pf)
+		raw, err := json.Marshal(pp)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(pp)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "note_pref", EntityID: NotePrefEntityID(pf.Key, pf.Platform), Hash: h, Payload: raw}, nil
+	case "saved_view":
+		v, err := a.st.GetSavedView(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		vp := toNoteSavedViewPayload(*v)
+		raw, err := json.Marshal(vp)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(vp)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "saved_view", EntityID: v.ID, Hash: h, Payload: raw}, nil
+	case "reading":
+		r, err := a.st.GetReadingForSync(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		rp := toNoteReadingPayload(*r)
+		raw, err := json.Marshal(rp)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(rp)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "reading", EntityID: r.EntityID, Hash: h, Payload: raw}, nil
+	case "capture":
+		c, err := a.st.GetCapture(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		cp := toNoteCapturePayload(*c)
+		raw, err := json.Marshal(cp)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(cp)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "capture", EntityID: c.ID, Hash: h, Payload: raw}, nil
+	case "capture_action":
+		act, err := a.st.GetCaptureActionForSync(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		ap := toNoteCaptureActionPayload(*act)
+		raw, err := json.Marshal(ap)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(ap)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "capture_action", EntityID: act.ID, Hash: h, Payload: raw}, nil
+	case "attachment":
+		att, err := a.st.GetAttachment(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		ap := toNoteAttachmentPayload(*att)
+		raw, err := json.Marshal(ap)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(ap)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "attachment", EntityID: att.ID, Hash: h, Payload: raw}, nil
+	case "note":
+		r, err := a.st.GetNoteForSync(entityID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		p := toNotePayload(*r)
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		prev, _ := a.st.GetSyncState(SyncModNotes, "note", r.ID)
+		return &syncer.ChangeRecord{
+			EntityType: "note",
+			EntityID:   r.ID,
+			FieldHLCs:  exportNoteFields(p, prev),
+			Hash:       h,
+			Payload:    raw,
+		}, nil
+	default:
+		// 显式忽略未知实体类型，避免误落到 note 分支。
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	p := toNotePayload(*r)
-	raw, _ := json.Marshal(p)
-	h, _ := syncer.CanonicalHash(p)
-	prev, _ := a.st.GetSyncState(SyncModNotes, "note", r.ID)
-	return &syncer.ChangeRecord{
-		EntityType: "note",
-		EntityID:   r.ID,
-		FieldHLCs:  exportNoteFields(p, prev),
-		Hash:       h,
-		Payload:    raw,
-	}, nil
 }
 
 func bodyDiffers(a, b notePayload) bool {
@@ -426,7 +1029,222 @@ func bodyDiffers(a, b notePayload) bool {
 	return !bytes.Equal(a.LockData, b.LockData) || !bytes.Equal(a.LockSalt, b.LockSalt)
 }
 
+// ApplyRemote 根据上下文、rec（syncer.ChangeRecord，远端变更）、base（*wbstore.SyncState，本机基线）及
+// opts（syncer.ApplyOpts，设备与权限选项）合入变更。返回应用结果与错误，解码或存储失败交给同步引擎处理。
 func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	// 显式类型与协议版本检查：未知类型（含墓碑）或更高版本载荷绝不落入 note 写删分支。
+	if !isKnownNotesEntityType(rec.EntityType) {
+		return syncer.ApplyResult{Applied: false}, nil
+	}
+	if !rec.Deleted && unsupportedPayloadVersion(rec.Payload) {
+		return syncer.ApplyResult{Applied: false}, nil
+	}
+
+	if rec.EntityType == "attachment" {
+		if rec.Deleted {
+			if err := a.st.SyncDeleteAttachment(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		var ap noteAttachmentPayload
+		if err := json.Unmarshal(rec.Payload, &ap); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if cur, err := a.st.GetAttachment(rec.EntityID); err == nil && cur != nil {
+			if lh, _ := syncer.CanonicalHash(toNoteAttachmentPayload(*cur)); lh == rec.Hash {
+				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			}
+		}
+		if err := a.st.SyncUpsertAttachment(fromNoteAttachmentPayload(rec.EntityID, ap, syncer.RecordTime(rec))); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	}
+
+	if rec.EntityType == "capture" {
+		if rec.Deleted {
+			if err := a.st.SyncDeleteCapture(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		var cp noteCapturePayload
+		if err := json.Unmarshal(rec.Payload, &cp); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if cur, err := a.st.GetCapture(rec.EntityID); err == nil && cur != nil {
+			if cp.ReopenEpoch < cur.ReopenEpoch {
+				// 晚到的旧代次完成事件不能再次移出已重新入箱的条目。
+				return syncer.ApplyResult{Applied: false}, nil
+			}
+			if lh, _ := syncer.CanonicalHash(toNoteCapturePayload(*cur)); lh == rec.Hash {
+				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			}
+		}
+		if err := a.st.SyncUpsertCapture(fromNoteCapturePayload(rec.EntityID, cp, syncer.RecordTime(rec))); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	}
+
+	if rec.EntityType == "capture_action" {
+		if rec.Deleted {
+			if err := a.st.SyncDeleteCaptureAction(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		var ap noteCaptureActionPayload
+		if err := json.Unmarshal(rec.Payload, &ap); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if cur, err := a.st.GetCaptureActionForSync(rec.EntityID); err == nil && cur != nil {
+			if lh, _ := syncer.CanonicalHash(toNoteCaptureActionPayload(*cur)); lh == rec.Hash {
+				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			}
+		}
+		if err := a.st.SyncUpsertCaptureAction(fromNoteCaptureActionPayload(rec.EntityID, ap, syncer.RecordTime(rec))); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	}
+
+	if rec.EntityType == "note_pref" {
+		if rec.Deleted {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		var pp notePrefPayload
+		if err := json.Unmarshal(rec.Payload, &pp); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if pp.Key == "" {
+			pp.Key, pp.Platform = splitNotePrefEntityID(rec.EntityID)
+		}
+		// 专注偏好各自独立，按项比较本机未提交的实际修改时钟，避免用旧基线覆盖离线编辑。
+		// 隐私清除代次另有单调递增规则，不能与这里的普通开关混用。
+		if strings.HasPrefix(pp.Key, focusPrefix) || strings.HasPrefix(rec.EntityID, focusPrefix) {
+			if pp.Platform != "all" || !strings.HasPrefix(pp.Key, focusPrefix) || NotePrefEntityID(pp.Key, pp.Platform) != rec.EntityID {
+				return syncer.ApplyResult{}, errors.New("专注偏好的同步键与内容不符")
+			}
+			return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
+				Module: SyncModNotes, EntityType: "note_pref", Rec: rec, Base: base, Opts: opts,
+				// 无参数。单次查询无需加锁，返回存在标志、哈希、原文、冲突标签和读取错误。
+				LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+					cur, err := a.st.GetNotePref(pp.Key, pp.Platform)
+					if errors.Is(err, ErrNotFound) {
+						return false, "", nil, "", nil
+					}
+					if err != nil {
+						return false, "", nil, "", err
+					}
+					raw, hash := syncer.MarshalAndHash(toNotePrefPayload(*cur))
+					return true, hash, raw, "专注写作 · " + pp.Key, nil
+				},
+				// 无参数。远端单行覆盖不再投递，同步引擎接收是否应用和数据库错误。
+				ApplyRemote: func() (bool, error) {
+					err := a.st.SyncUpsertNotePref(NotePref{Key: pp.Key, Platform: pp.Platform, ValueJSON: pp.ValueJSON, UpdatedAt: syncer.RecordTime(rec)})
+					return err == nil, err
+				},
+			})
+		}
+		if cur, err := a.st.GetNotePref(pp.Key, pp.Platform); err == nil && cur != nil {
+			if lh, _ := syncer.CanonicalHash(toNotePrefPayload(*cur)); lh == rec.Hash {
+				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			}
+		}
+		if err := a.st.SyncUpsertNotePref(NotePref{Key: pp.Key, Platform: pp.Platform, ValueJSON: pp.ValueJSON, UpdatedAt: syncer.RecordTime(rec)}); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	}
+
+	if rec.EntityType == "saved_view" {
+		var vp noteSavedViewPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &vp); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
+			Module:     SyncModNotes,
+			EntityType: "saved_view",
+			Rec:        rec,
+			Base:       base,
+			Opts:       opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetSavedView(rec.EntityID)
+				if errors.Is(err, ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toNoteSavedViewPayload(*cur)
+				raw, h := syncer.MarshalAndHash(lp)
+				return true, h, raw, cur.Name, nil
+			},
+			RemoteLabel: func() string { return vp.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertSavedView(fromNoteSavedViewPayload(rec.EntityID, vp, syncer.RecordTime(rec)))
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteSavedView(rec.EntityID) },
+		})
+	}
+
+	if rec.EntityType == "reading" {
+		if rec.Deleted {
+			if err := a.st.SyncDeleteReading(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		var rp noteReadingPayload
+		if err := json.Unmarshal(rec.Payload, &rp); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		// 忽略早于当前全局清除代次的离线阅读记录，防止清空后复活。
+		if curEpoch := a.st.ReadingClearEpoch(); rp.ClearEpoch < curEpoch {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		if cur, err := a.st.GetReadingForSync(rec.EntityID); err == nil && cur != nil {
+			if lh, _ := syncer.CanonicalHash(toNoteReadingPayload(*cur)); lh == rec.Hash {
+				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			}
+		}
+		if err := a.st.SyncUpsertReading(fromNoteReadingPayload(rec.EntityID, rp, syncer.RecordTime(rec))); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	}
+
+	if rec.EntityType == "revision" {
+		if rec.Deleted {
+			if err := a.st.SyncDeleteNoteRevision(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC}, nil
+		}
+		// 仅当本机开启历史修订同步时才合入远端实时推送的修订；关闭时跳过且不发墓碑。
+		if ns, serr := a.st.GetNotesSettings(); serr != nil || !ns.SyncRevisions {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		var rp noteRevisionPayload
+		if err := json.Unmarshal(rec.Payload, &rp); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if cur, err := a.st.GetNoteRevisionForSync(rec.EntityID); err == nil && cur != nil {
+			if lh, _ := syncer.CanonicalHash(toNoteRevisionPayload(*cur)); lh == rec.Hash {
+				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			}
+		}
+		if err := a.st.SyncUpsertNoteRevision(fromNoteRevisionPayload(rec.EntityID, rp)); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	}
+
 	if rec.EntityType == "note_diagram" {
 		var p noteDiagramPayload
 		if !rec.Deleted {
@@ -995,6 +1813,12 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 // ApplyConflictPayload writes a user-selected conflict snapshot back to SQLite and records a sync
 // change so the resolution propagates cleanly to all devices.
 func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	if !isKnownNotesEntityType(entityType) {
+		return fmt.Errorf("不支持的笔记同步实体类型: %s", entityType)
+	}
+	if !deleted && unsupportedPayloadVersion(payload) {
+		return fmt.Errorf("不支持的笔记同步载荷版本: %s", entityType)
+	}
 	if entityType == "note_diagram" {
 		if deleted {
 			if err := a.st.SyncDeleteNoteDiagram(entityID); err != nil {
@@ -1082,23 +1906,77 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 	keepDiagrams := map[string]bool{}
 	var digestRecs []syncer.ChangeRecord
 	var diagramRecs []syncer.ChangeRecord
+	var revisionRecs []syncer.ChangeRecord
+	var prefRecs []syncer.ChangeRecord
+	var viewRecs []syncer.ChangeRecord
+	var readingRecs []syncer.ChangeRecord
+	var captureRecs []syncer.ChangeRecord
+	var actionRecs []syncer.ChangeRecord
+	var attachmentRecs []syncer.ChangeRecord
+	var settingsRecs []notesTypographyPayload
+	hasNoteRecords := false
+	hasDigestRecords := false
+	hasDiagramRecords := false
+	hasViewRecords := false
+	hasReadingRecords := false
+	hasCaptureRecords := false
+	hasActionRecords := false
+	hasAttachmentRecords := false
+	validActiveRecords := 0
 
 	for _, rec := range records {
 		if rec.Deleted {
 			continue
 		}
+		if !isKnownNotesEntityType(rec.EntityType) || unsupportedPayloadVersion(rec.Payload) {
+			res.Skipped++
+			continue
+		}
 		switch rec.EntityType {
 		case "settings":
 			var tp notesTypographyPayload
-			if json.Unmarshal(rec.Payload, &tp) == nil {
-				_ = a.st.SyncSaveNotesTypography(tp.store())
-				res.Restored++
+			if err := json.Unmarshal(rec.Payload, &tp); err != nil {
+				res.Skipped++
+				continue
 			}
+			settingsRecs = append(settingsRecs, tp)
+			validActiveRecords++
 		case "note_digest":
+			hasDigestRecords = true
 			digestRecs = append(digestRecs, rec)
+			validActiveRecords++
 		case "note_diagram":
+			hasDiagramRecords = true
 			diagramRecs = append(diagramRecs, rec)
+			validActiveRecords++
+		case "revision":
+			revisionRecs = append(revisionRecs, rec)
+			validActiveRecords++
+		case "note_pref":
+			prefRecs = append(prefRecs, rec)
+			validActiveRecords++
+		case "saved_view":
+			hasViewRecords = true
+			viewRecs = append(viewRecs, rec)
+			validActiveRecords++
+		case "reading":
+			hasReadingRecords = true
+			readingRecs = append(readingRecs, rec)
+			validActiveRecords++
+		case "capture":
+			hasCaptureRecords = true
+			captureRecs = append(captureRecs, rec)
+			validActiveRecords++
+		case "capture_action":
+			hasActionRecords = true
+			actionRecs = append(actionRecs, rec)
+			validActiveRecords++
+		case "attachment":
+			hasAttachmentRecords = true
+			attachmentRecs = append(attachmentRecs, rec)
+			validActiveRecords++
 		case "note":
+			hasNoteRecords = true
 			var p notePayload
 			if err := json.Unmarshal(rec.Payload, &p); err != nil {
 				res.Skipped++
@@ -1108,7 +1986,35 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			notesList = append(notesList, pn)
 			notesByID[rec.EntityID] = pn
 			keepNotes[rec.EntityID] = true
+			validActiveRecords++
 		}
+	}
+
+	// 若快照非空但所有记录均为未知类型或损坏载荷，中止覆盖以保护原库完整。
+	if len(records) > 0 && validActiveRecords == 0 && res.Skipped > 0 {
+		return res, errors.New("快照中不包含可识别的有效笔记记录，已中止恢复以保护原库")
+	}
+
+	// 检测父子循环：非法树结构中止覆盖，避免破坏目录树。
+	for _, pn := range notesList {
+		seen := map[string]bool{pn.id: true}
+		cur := pn.p.ParentID
+		for cur != "" {
+			if seen[cur] {
+				return res, fmt.Errorf("快照包含循环目录引用（%s），已中止恢复以保护原库", cur)
+			}
+			seen[cur] = true
+			parent, ok := notesByID[cur]
+			if !ok {
+				break
+			}
+			cur = parent.p.ParentID
+		}
+	}
+
+	for _, tp := range settingsRecs {
+		_ = a.st.SyncSaveNotesTypography(tp.store())
+		res.Restored++
 	}
 
 	// Topologically order notes (parents before children) so reparented notes preserve hierarchy.
@@ -1134,13 +2040,16 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 	}
 
 	// Remove post-snapshot notes not present in the snapshot before restoring (children first via FK/leaf order).
-	if existing, err := a.st.ListAllNotesForSync(); err == nil {
-		for i := len(existing) - 1; i >= 0; i-- {
-			if !keepNotes[existing[i].ID] {
-				if a.OnNotePurged != nil {
-					a.OnNotePurged(existing[i].ID)
+	// 仅当快照为空或包含 note 类别时才清理多余笔记，避免未覆盖类别的旧快照误清空数据。
+	if len(records) == 0 || hasNoteRecords {
+		if existing, err := a.st.ListAllNotesForSync(); err == nil {
+			for i := len(existing) - 1; i >= 0; i-- {
+				if !keepNotes[existing[i].ID] {
+					if a.OnNotePurged != nil {
+						a.OnNotePurged(existing[i].ID)
+					}
+					_ = a.st.SyncDeleteNote(existing[i].ID)
 				}
-				_ = a.st.SyncDeleteNote(existing[i].ID)
 			}
 		}
 	}
@@ -1171,10 +2080,12 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			res.Skipped++
 		}
 	}
-	if existingDigests, err := a.st.ListNoteDigests(0); err == nil {
-		for _, d := range existingDigests {
-			if !keepDigests[d.NoteID] {
-				_ = a.st.SyncDeleteNoteDigest(d.NoteID)
+	if len(records) == 0 || hasDigestRecords {
+		if existingDigests, err := a.st.ListNoteDigests(0); err == nil {
+			for _, d := range existingDigests {
+				if !keepDigests[d.NoteID] {
+					_ = a.st.SyncDeleteNoteDigest(d.NoteID)
+				}
 			}
 		}
 	}
@@ -1192,10 +2103,162 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			res.Skipped++
 		}
 	}
-	if existingDiagrams, err := a.st.ListAllNoteDiagrams(true); err == nil {
-		for _, d := range existingDiagrams {
-			if !keepDiagrams[d.ID] {
-				_ = a.st.SyncDeleteNoteDiagram(d.ID)
+	if len(records) == 0 || hasDiagramRecords {
+		if existingDiagrams, err := a.st.ListAllNoteDiagrams(true); err == nil {
+			for _, d := range existingDiagrams {
+				if !keepDiagrams[d.ID] {
+					_ = a.st.SyncDeleteNoteDiagram(d.ID)
+				}
+			}
+		}
+	}
+
+	// 恢复快照/整机备份中附带的历史修订（无论当前设备是否开启实时历史同步）。
+	for _, rec := range revisionRecs {
+		var rp noteRevisionPayload
+		if json.Unmarshal(rec.Payload, &rp) != nil {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertNoteRevision(fromNoteRevisionPayload(rec.EntityID, rp)) == nil {
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+
+	for _, rec := range prefRecs {
+		var pp notePrefPayload
+		if json.Unmarshal(rec.Payload, &pp) != nil {
+			res.Skipped++
+			continue
+		}
+		if pp.Key == "" {
+			pp.Key, pp.Platform = splitNotePrefEntityID(rec.EntityID)
+		}
+		if a.st.SyncUpsertNotePref(NotePref{Key: pp.Key, Platform: pp.Platform, ValueJSON: pp.ValueJSON, UpdatedAt: now}) == nil {
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+
+	keepViews := map[string]bool{}
+	for _, rec := range viewRecs {
+		var vp noteSavedViewPayload
+		if json.Unmarshal(rec.Payload, &vp) != nil {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertSavedView(fromNoteSavedViewPayload(rec.EntityID, vp, now)) == nil {
+			keepViews[rec.EntityID] = true
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	if hasViewRecords {
+		if existingViews, err := a.st.ListSavedViews(); err == nil {
+			for _, v := range existingViews {
+				if !keepViews[v.ID] {
+					_ = a.st.SyncDeleteSavedView(v.ID)
+				}
+			}
+		}
+	}
+
+	keepReadings := map[string]bool{}
+	for _, rec := range readingRecs {
+		var rp noteReadingPayload
+		if json.Unmarshal(rec.Payload, &rp) != nil {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertReading(fromNoteReadingPayload(rec.EntityID, rp, now)) == nil {
+			keepReadings[rec.EntityID] = true
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	if hasReadingRecords {
+		if existingReadings, err := a.st.ListAllReadingForSync(); err == nil {
+			for _, r := range existingReadings {
+				if !keepReadings[r.EntityID] {
+					_ = a.st.SyncDeleteReading(r.EntityID)
+				}
+			}
+		}
+	}
+
+	keepCaptures := map[string]bool{}
+	for _, rec := range captureRecs {
+		var cp noteCapturePayload
+		if json.Unmarshal(rec.Payload, &cp) != nil {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertCapture(fromNoteCapturePayload(rec.EntityID, cp, now)) == nil {
+			keepCaptures[rec.EntityID] = true
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	if hasCaptureRecords {
+		if existingCaps, err := a.st.ListAllCapturesForSync(); err == nil {
+			for _, c := range existingCaps {
+				if !keepCaptures[c.ID] {
+					_ = a.st.SyncDeleteCapture(c.ID)
+				}
+			}
+		}
+	}
+
+	keepActions := map[string]bool{}
+	for _, rec := range actionRecs {
+		var ap noteCaptureActionPayload
+		if json.Unmarshal(rec.Payload, &ap) != nil {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertCaptureAction(fromNoteCaptureActionPayload(rec.EntityID, ap, now)) == nil {
+			keepActions[rec.EntityID] = true
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	if hasActionRecords {
+		if existingActs, err := a.st.ListAllCaptureActionsForSync(); err == nil {
+			for _, act := range existingActs {
+				if !keepActions[act.ID] {
+					_ = a.st.SyncDeleteCaptureAction(act.ID)
+				}
+			}
+		}
+	}
+
+	keepAttachments := map[string]bool{}
+	for _, rec := range attachmentRecs {
+		var ap noteAttachmentPayload
+		if json.Unmarshal(rec.Payload, &ap) != nil {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertAttachment(fromNoteAttachmentPayload(rec.EntityID, ap, now)) == nil {
+			keepAttachments[rec.EntityID] = true
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	if hasAttachmentRecords {
+		if existingAtts, err := a.st.ListAllAttachmentsForSync(); err == nil {
+			for _, att := range existingAtts {
+				if !keepAttachments[att.ID] {
+					_ = a.st.SyncDeleteAttachment(att.ID)
+				}
 			}
 		}
 	}

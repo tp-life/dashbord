@@ -2,12 +2,17 @@ import { useEffect, useRef } from 'react'
 import type { WorkbenchModuleContext } from '@workbench/sdk'
 import { shellApi, useCapabilityAvailable, useShellChrome, type ShellApiInit } from '@workbench/shell'
 import type { AssetsFrontendCapabilities as Assets } from '@workbench-modules/assets/contract'
-import type { NotesFrontendCapabilities } from '@workbench-modules/notes/contract'
 import type { PracticeFrontendCapabilities } from '@workbench-modules/practice/contract'
 import type { RSSFrontendCapabilities as RSS } from '@workbench-modules/rss/contract'
 
 type GenerateCards = PracticeFrontendCapabilities['practice.generate_cards.v1']
-type PickAndAppend = NotesFrontendCapabilities['notes.pick_and_append.v1']
+interface PickAndAppendReq {
+  markdown: string
+  new_title?: string
+  title?: string
+  description?: string
+}
+type PickAndAppendRes = { saved: boolean; data?: unknown } | null
 
 /*
  * The collect module's view of the shell (module contract v2, docs/plans/shell-convergence.md C4):
@@ -156,7 +161,7 @@ export function GenerateCardsModal({ open, onClose, title, text, sourceKind, sou
 
 /** Picks a note through 笔记 (notes.pick_and_append.v1) and appends the Markdown to it. */
 export function appendToNote(markdown: string, newTitle: string, title: string, description: string): Promise<unknown> {
-  return callCapability<PickAndAppend['req'], PickAndAppend['res']>(
+  return callCapability<PickAndAppendReq, PickAndAppendRes>(
     'notes.pick_and_append.v1',
     { markdown, new_title: newTitle, title, description },
     '笔记模块未开启：开启后才能把内容加入笔记',

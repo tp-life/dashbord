@@ -9,9 +9,23 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
-
-	notescontract "dashbord/modules/notes/contract"
 )
+
+const capNotesCreateV1 = "notes.create.v1"
+
+type noteCreateReq struct {
+	ParentID string `json:"parent_id,omitempty"`
+	Title    string `json:"title"`
+	Markdown string `json:"markdown,omitempty"`
+}
+
+type noteCreateRes struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}
+
+var capNotesCreate = broker.Cap[noteCreateReq, noteCreateRes](capNotesCreateV1)
 
 // RegisterCapabilities publishes hot's ranked topic cluster query and native-fidelity Markdown
 // note export capabilities (`hot.clusters.v1`, `hot.to_note.v1`) onto CapabilityBroker.
@@ -133,8 +147,8 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 }
 
 // saveNote creates a note through notes.create.v1.
-func (m *Module) saveNote(ctx context.Context, parentID, title, md string) (notescontract.Note, error) {
-	return notescontract.CreateV1.Invoke(ctx, m.Broker, m.ID(), notescontract.CreateReq{ParentID: parentID, Title: title, Markdown: md})
+func (m *Module) saveNote(ctx context.Context, parentID, title, md string) (noteCreateRes, error) {
+	return capNotesCreate.Invoke(ctx, m.Broker, m.ID(), noteCreateReq{ParentID: parentID, Title: title, Markdown: md})
 }
 
 // noteMarkdown renders a topic (source, summary, AI explanation, comment digest) as a note body.

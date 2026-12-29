@@ -115,6 +115,21 @@ export function HistoryDrawer({
     })
   }
 
+  const doRestoreAsNew = async () => {
+    if (!detail) return
+    setRestoring(true)
+    try {
+      const created = await revisionsApi.restoreAsNew(note.id, detail.id)
+      notify(`已恢复为新笔记：${created.title}`)
+      onRestored(created)
+      onClose()
+    } catch (err: any) {
+      notify(`恢复为新笔记失败：${err.message}`, true)
+    } finally {
+      setRestoring(false)
+    }
+  }
+
   return (
     <Drawer
       width="xl"
@@ -175,7 +190,22 @@ export function HistoryDrawer({
                 const delta = prev ? r.size - prev.size : 0
                 const km = KIND_META[r.kind] || { label: r.kind, tone: 'neutral' as Tone }
                 const active = r.id === selectedId
-                return (
+                const doRestoreAsNew = async () => {
+    if (!detail) return
+    setRestoring(true)
+    try {
+      const created = await revisionsApi.restoreAsNew(note.id, detail.id)
+      notify(`已恢复为新笔记：${created.title}`)
+      onRestored(created)
+      onClose()
+    } catch (err: any) {
+      notify(`恢复为新笔记失败：${err.message}`, true)
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  return (
                   <button
                     key={r.id}
                     type="button"
@@ -226,6 +256,9 @@ export function HistoryDrawer({
                     <Copy className="h-3.5 w-3.5" /> 复制全文
                   </button>
                 )}
+                <button type="button" disabled={restoring} onClick={() => void doRestoreAsNew()} className="ui-btn ui-btn-sm">
+                  恢复为新笔记
+                </button>
                 <button type="button" disabled={restoring} onClick={doRestore} className="ui-btn ui-btn-primary ui-btn-sm">
                   {restoring ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
                   恢复此版本
