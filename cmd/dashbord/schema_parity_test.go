@@ -73,7 +73,7 @@ func flagshipMigrators(t *testing.T, st *store.Store) map[string][]module.Migrat
 	mods := []module.Module{
 		warnings.NewWithStore(st.WarningsStore()), projects.NewWithStore(st.ProjectsStore()),
 		deploy.NewServer(st.DeployRecords(), nil), localMod, schedule.New(wb, nil, nil),
-		notes.NewWithStore(st.NotesStore(), filepath.Join(dir, "notes-assets")), rss.NewWithStore(st.RSSStore()),
+		notes.NewWithStore(notes.NewStore(wb), filepath.Join(dir, "notes-assets")), rss.NewWithStore(st.RSSStore()),
 		market.New(wb, nil), hot.NewWithStore(st.HotStore()),
 		practice.NewWithStore(st.PracticeStore(), dir), codelab.New(wb, dir),
 		devtools.NewWithStore(st.DevtoolsStore()), githubmod.NewWithStore(st.GitHubStore()),

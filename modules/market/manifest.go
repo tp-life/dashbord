@@ -5,7 +5,6 @@ import (
 
 	"dashbord/modules/market/contract"
 	rsscontract "dashbord/modules/rss/contract"
-	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 // marketCapabilitySpecs is the single source of truth for market's backend capabilities.
@@ -53,7 +52,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: rsscontract.ListArticlesV1.ID, Optional: true, Degradation: "标的资讯页不聚合阅读模块的相关文章"},
 		},
 		ContributesExtensions: []module.ExtensionContribution{
-			{PointID: schedulecontract.CalendarItemsV1.ID, Description: "向日程日历贡献自选 A 股除权除息、财报等公司事件", Optional: true},
+			{PointID: extScheduleCalendarItemsV1, Description: "向日程日历贡献自选 A 股除权除息、财报等公司事件", Optional: true},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭标的 AI 解读功能"},

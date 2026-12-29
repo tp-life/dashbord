@@ -16,15 +16,23 @@ export interface DragHandlers {
   scroller?: HTMLElement | null
 }
 
-/** Tracks one drag from a pointerdown. Escape cancels; the click that ends a drag is swallowed. */
+/**
+ * Tracks one drag from a pointerdown.
+ * - Mouse/pen: starts immediately after moving > 4px.
+ * - Touch (Q48 / A13): ordinary swipe prioritizes page scroll; holding still for 350ms enters drag mode.
+ * Escape cancels; the click that ends a drag is swallowed.
+ */
 export function trackDrag(e: ReactPointerEvent, h: DragHandlers): (() => void) | undefined {
-  if (e.pointerType === 'touch' || e.button !== 0) return
+  const isTouch = e.pointerType === 'touch'
+  if (!isTouch && e.button !== 0) return
   const x0 = e.clientX
   const y0 = e.clientY
   let x = x0
   let y = y0
   let active = false
+  let touchArmed = !isTouch
   let timer = 0
+  let holdTimer = 0
 
   const swallowClick = () => {
     const stop = (ev: MouseEvent) => {
@@ -32,20 +40,36 @@ export function trackDrag(e: ReactPointerEvent, h: DragHandlers): (() => void) |
       ev.preventDefault()
     }
     window.addEventListener('click', stop, true)
-    // The click follows pointerup in the same task or not at all.
     setTimeout(() => window.removeEventListener('click', stop, true), 0)
   }
   const cleanup = () => {
     clearInterval(timer)
+    clearTimeout(holdTimer)
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
     window.removeEventListener('pointercancel', cancel)
     window.removeEventListener('keydown', key, true)
     document.body.style.userSelect = ''
   }
+  if (isTouch) {
+    holdTimer = window.setTimeout(() => {
+      touchArmed = true
+      active = true
+      document.body.style.userSelect = 'none'
+      if (h.scroller) timer = window.setInterval(autoScroll, 30)
+      h.onMove(x, y)
+    }, 350)
+  }
   const move = (ev: PointerEvent) => {
     x = ev.clientX
     y = ev.clientY
+    if (!touchArmed) {
+      // 普通触摸滑动超过 8px 优先交给浏览器滚动，取消长按拖拽。
+      if (Math.hypot(x - x0, y - y0) > 8) {
+        cleanup()
+      }
+      return
+    }
     if (!active) {
       if (Math.hypot(x - x0, y - y0) < THRESHOLD) return
       active = true

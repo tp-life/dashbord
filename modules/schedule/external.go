@@ -136,40 +136,128 @@ func (m *Module) externalOccurrences(from, to time.Time) []Occurrence {
 	return out
 }
 
+const extReminderCursorsKey = "schedule_ext_reminder_cursors"
+
+type externalContributorBatch struct {
+	ContributorID string
+	Items         []ExternalItem
+	Err           error
+}
+
+// externalItemsByContributor 按外部来源分组采集日历条目，保留单来源错误以便独立推进扫描水位（A4 修复）。
+func (m *Module) externalItemsByContributor(from, to time.Time) ([]externalContributorBatch, error) {
+	if m.Broker == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), externalTimeout)
+	defer cancel()
+	results, err := contract.CalendarItemsV1.Collect(ctx, m.Broker, m.ID(), contract.CalendarRange{From: from, To: to})
+	if err != nil {
+		return nil, err
+	}
+	batches := make([]externalContributorBatch, 0, len(results))
+	for _, r := range results {
+		b := externalContributorBatch{ContributorID: r.ContributorID, Err: r.Err}
+		if r.Err == nil {
+			for _, it := range r.Value.Items {
+				b.Items = append(b.Items, externalFromContract(r.ContributorID, it))
+			}
+		}
+		batches = append(batches, b)
+	}
+	return batches, nil
+}
+
+func (m *Module) loadExtReminderCursors() map[string]time.Time {
+	out := map[string]time.Time{}
+	if m.st == nil {
+		return out
+	}
+	_, _ = m.st.getKVJSON(extReminderCursorsKey, &out)
+	return out
+}
+
+func (m *Module) saveExtReminderCursors(cursors map[string]time.Time) {
+	if m.st == nil {
+		return
+	}
+	_ = m.st.putKVJSON(extReminderCursorsKey, cursors, true)
+}
+
 func (m *Module) checkExternalReminders(since, now time.Time, allDayAt time.Duration) []dueReminder {
-	var out []dueReminder
-	items, err := m.externalItems(since.Add(-24*time.Hour), now.Add(maxLead))
+	cursors := m.loadExtReminderCursors()
+	// 取所有已记录来源中最早的未推进水位，确保单来源超时恢复后能补查漏掉区间（上限 maxCatchUp）。
+	earliest := since
+	for _, ts := range cursors {
+		if !ts.IsZero() && ts.Before(earliest) {
+			earliest = ts
+		}
+	}
+	if now.Sub(earliest) > maxCatchUp {
+		earliest = now.Add(-maxCatchUp)
+	}
+
+	batches, err := m.externalItemsByContributor(earliest.Add(-24*time.Hour), now.Add(maxLead))
 	if err != nil {
 		return nil
 	}
-	for i := range items {
-		it := &items[i]
-		if it.Done {
+
+	var out []dueReminder
+	cursorsChanged := false
+	for _, b := range batches {
+		if b.Err != nil {
+			// A4: 来源失败时冻结该来源水位（不前进），下次恢复后自动补查，且不阻塞其他正常来源。
+			if _, ok := cursors[b.ContributorID]; !ok {
+				cursors[b.ContributorID] = since.UTC()
+				cursorsChanged = true
+			}
 			continue
 		}
-		occ, ok := DueReminder(&it.ScheduleEvent, since, now, m.Loc, allDayAt)
-		if !ok || createdAfterReminder(&it.ScheduleEvent, occ, now, allDayAt) {
-			continue
+		srcSince := since
+		if prev, ok := cursors[b.ContributorID]; ok && !prev.IsZero() && !prev.After(now) {
+			srcSince = prev
+			if now.Sub(srcSince) > maxCatchUp {
+				srcSince = now.Add(-maxCatchUp)
+			}
 		}
-		if err := m.setExternalReminded(*it, occ); err != nil {
-			continue
+		allConfirmed := true
+		for i := range b.Items {
+			it := &b.Items[i]
+			if it.Done {
+				continue
+			}
+			occ, ok := DueReminder(&it.ScheduleEvent, srcSince, now, m.Loc, allDayAt)
+			if !ok || createdAfterReminder(&it.ScheduleEvent, occ, now, allDayAt) {
+				continue
+			}
+			if err := m.setExternalReminded(*it, occ); err != nil {
+				allConfirmed = false
+				continue
+			}
+			summary := "日程提醒：" + it.Title
+			if it.ProjectName != "" {
+				summary = it.ProjectName + " · " + it.Title
+			}
+			out = append(out, dueReminder{
+				at: reminderTime(&it.ScheduleEvent, occ, allDayAt),
+				ev: events.Event{
+					Type:     EventTypeScheduleReminder,
+					Source:   m.ID(),
+					Severity: events.SeverityInfo,
+					Summary:  summary,
+					Detail:   m.describe(&it.ScheduleEvent, occ, now),
+					Link:     it.Link,
+					Persist:  true,
+				},
+			})
 		}
-		summary := "日程提醒：" + it.Title
-		if it.ProjectName != "" {
-			summary = it.ProjectName + " · " + it.Title
+		if allConfirmed {
+			cursors[b.ContributorID] = now.UTC()
+			cursorsChanged = true
 		}
-		out = append(out, dueReminder{
-			at: reminderTime(&it.ScheduleEvent, occ, allDayAt),
-			ev: events.Event{
-				Type:     EventTypeScheduleReminder,
-				Source:   m.ID(),
-				Severity: events.SeverityInfo,
-				Summary:  summary,
-				Detail:   m.describe(&it.ScheduleEvent, occ, now),
-				Link:     it.Link,
-				Persist:  true,
-			},
-		})
+	}
+	if cursorsChanged {
+		m.saveExtReminderCursors(cursors)
 	}
 	return out
 }

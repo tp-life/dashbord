@@ -286,19 +286,23 @@ type rowScanner interface {
 }
 
 func (s *Store) purgeDigests(noteIDs []string, fromSync bool) int {
-	if len(noteIDs) == 0 || s.hooks.DigestBridge == nil {
+	if len(noteIDs) == 0 {
 		return 0
 	}
 	if fromSync {
 		// Applying a remote change: drop the local copies without recording tombstones.
 		for _, nid := range noteIDs {
-			_ = s.hooks.DigestBridge.SyncDeleteNoteDigest(nid)
+			_ = s.SyncDeleteNoteDigest(nid)
 		}
+		s.notifyDigestsChanged(noteIDs, true)
 		return len(noteIDs)
 	}
-	n, _ := s.hooks.DigestBridge.DeleteNoteDigests(noteIDs)
+	n, _ := s.DeleteNoteDigests(noteIDs)
 	if n > 0 {
-		_ = s.hooks.DigestBridge.MarkAIUserProfileNeedsRebuild()
+		s.notifyDigestsChanged(noteIDs, false)
+		if s.hooks.DigestBridge != nil {
+			_ = s.hooks.DigestBridge.MarkAIUserProfileNeedsRebuild()
+		}
 	}
 	return n
 }
@@ -358,41 +362,6 @@ func (s *Store) notifyContentChanged(noteID, content string, fromSync bool) {
 
 // NoteDigest is an alias for NoteDigestRecord.
 type NoteDigest = NoteDigestRecord
-
-func (s *Store) ListNoteDigests(limit int) ([]NoteDigestRecord, error) {
-	if s.hooks.DigestBridge == nil {
-		return nil, nil
-	}
-	list, err := s.hooks.DigestBridge.ListNoteDigests()
-	if err != nil {
-		return nil, err
-	}
-	if limit > 0 && len(list) > limit {
-		return list[:limit], nil
-	}
-	return list, nil
-}
-
-func (s *Store) GetNoteDigest(noteID string) (*NoteDigestRecord, error) {
-	if s.hooks.DigestBridge == nil {
-		return nil, ErrNotFound
-	}
-	return s.hooks.DigestBridge.GetNoteDigest(noteID)
-}
-
-func (s *Store) SyncUpsertNoteDigest(d NoteDigestRecord) error {
-	if s.hooks.DigestBridge == nil {
-		return nil
-	}
-	return s.hooks.DigestBridge.SyncUpsertNoteDigest(d)
-}
-
-func (s *Store) SyncDeleteNoteDigest(noteID string) error {
-	if s.hooks.DigestBridge == nil {
-		return nil
-	}
-	return s.hooks.DigestBridge.SyncDeleteNoteDigest(noteID)
-}
 
 func (s *Store) FindConflictOriginNoteID(copyID string) (string, error) {
 	return s.wb.FindSyncConflictOrigin(SyncModNotes, "note", copyID)
@@ -647,6 +616,7 @@ CREATE INDEX IF NOT EXISTS idx_notes_attachments_sha ON notes_attachments(sha256
 			UpFunc: migrateCaptureHash,
 		},
 		deliveryMigration(),
+		digestMigration(),
 	}
 }
 

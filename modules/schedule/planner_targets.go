@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	practicecontract "dashbord/modules/practice/contract"
 )
 
 var (
@@ -225,7 +223,7 @@ func sanitizeSourceTargets(pctx *PlannerContext, kind, id string, ids []string, 
 	return kind, firstID, normalizePlanTargets(targets)
 }
 
-func formatProblemLabel(m practicecontract.ProblemMatch) string {
+func formatProblemLabel(m practiceProblemMatch) string {
 	title := strings.TrimSpace(m.Title)
 	if title == "" {
 		title = m.Slug
@@ -290,22 +288,22 @@ func appendTargetView(list *[]PlanTargetView, seen map[string]bool, t PlanTarget
 }
 
 // resolvePracticeBatch calls practice.resolve_problems.v1 once for a batch of slugs and texts.
-func (m *Module) resolvePracticeBatch(slugs []string, items []practicecontract.ProblemLookupItem) practicecontract.ResolveProblemsRes {
-	if m.Broker == nil || !practicecontract.ResolveProblemsV1.Available(m.Broker) {
-		return practicecontract.ResolveProblemsRes{}
+func (m *Module) resolvePracticeBatch(slugs []string, items []practiceProblemLookupItem) practiceResolveProblemsRes {
+	if m.Broker == nil || !capPracticeResolveProblems.Available(m.Broker) {
+		return practiceResolveProblemsRes{}
 	}
 	if len(slugs) == 0 && len(items) == 0 {
-		return practicecontract.ResolveProblemsRes{}
+		return practiceResolveProblemsRes{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	res, err := practicecontract.ResolveProblemsV1.Invoke(ctx, m.Broker, m.ID(), practicecontract.ResolveProblemsReq{
+	res, err := capPracticeResolveProblems.Invoke(ctx, m.Broker, m.ID(), practiceResolveProblemsReq{
 		At:    m.now(),
 		Slugs: slugs,
 		Items: items,
 	})
 	if err != nil {
-		return practicecontract.ResolveProblemsRes{}
+		return practiceResolveProblemsRes{}
 	}
 	return res
 }
@@ -317,7 +315,7 @@ func (m *Module) enrichDailyPlanTargets(items []DailyPlanItemView, todosByID map
 	}
 	var allSlugs []string
 	slugSeen := map[string]bool{}
-	lookupItems := make([]practicecontract.ProblemLookupItem, len(items))
+	lookupItems := make([]practiceProblemLookupItem, len(items))
 	addSlug := func(s string) {
 		s = strings.ToLower(strings.TrimSpace(s))
 		if s == "" || slugSeen[s] {
@@ -345,7 +343,7 @@ func (m *Module) enrichDailyPlanTargets(items []DailyPlanItemView, todosByID map
 		if td, ok := todosByID[todoKey]; ok && td.Description != "" && !strings.Contains(text, td.Description) {
 			text = strings.TrimSpace(text + "\n" + td.Description)
 		}
-		lookupItems[i] = practicecontract.ProblemLookupItem{
+		lookupItems[i] = practiceProblemLookupItem{
 			Text:   text,
 			Strict: it.SourceKind != "practice",
 		}
@@ -477,7 +475,7 @@ func (m *Module) enrichWhatNowTargets(resp *WhatNowResponse) {
 
 	var allSlugs []string
 	slugSeen := map[string]bool{}
-	lookupItems := make([]practicecontract.ProblemLookupItem, len(opts))
+	lookupItems := make([]practiceProblemLookupItem, len(opts))
 	addSlug := func(s string) {
 		s = strings.ToLower(strings.TrimSpace(s))
 		if s == "" || slugSeen[s] {
@@ -495,7 +493,7 @@ func (m *Module) enrichWhatNowTargets(resp *WhatNowResponse) {
 		if opt.SourceKind == "practice" && opt.SourceID != "" {
 			addSlug(opt.SourceID)
 		}
-		lookupItems[i] = practicecontract.ProblemLookupItem{
+		lookupItems[i] = practiceProblemLookupItem{
 			Text:   strings.TrimSpace(opt.Title + "\n" + opt.FirstStep),
 			Strict: opt.SourceKind != "practice",
 		}
@@ -577,7 +575,7 @@ func (m *Module) enrichTodoItems(items []TodoItem) {
 
 	var allSlugs []string
 	slugSeen := map[string]bool{}
-	lookupItems := make([]practicecontract.ProblemLookupItem, len(items))
+	lookupItems := make([]practiceProblemLookupItem, len(items))
 	addSlug := func(s string) {
 		s = strings.ToLower(strings.TrimSpace(s))
 		if s == "" || slugSeen[s] {
@@ -607,7 +605,7 @@ func (m *Module) enrichTodoItems(items []TodoItem) {
 				addSlug(pi.SourceID)
 			}
 		}
-		lookupItems[i] = practicecontract.ProblemLookupItem{
+		lookupItems[i] = practiceProblemLookupItem{
 			Text:   strings.TrimSpace(td.Title + "\n" + td.Description),
 			Strict: !(hasPracticeTarget || (hasPI && pi.SourceKind == "practice")),
 		}

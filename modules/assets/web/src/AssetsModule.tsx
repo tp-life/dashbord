@@ -493,10 +493,11 @@ export function AssetsModule({ active }: { active: boolean }) {
     [writableSources],
   )
 
+  const capsLoadedRef = useRef(false)
   const loadMeta = useCallback(async () => {
     try {
       const [c, cnt, srcs, grps, tgs, colls, flts] = await Promise.all([
-        assetsApi.capabilities(),
+        capsLoadedRef.current ? Promise.resolve(null) : assetsApi.capabilities(),
         assetsApi.counts(),
         assetsApi.listSources(),
         assetsApi.listTagGroups(),
@@ -504,7 +505,10 @@ export function AssetsModule({ active }: { active: boolean }) {
         assetsApi.listCollections(),
         assetsApi.listSavedFilters(),
       ])
-      setCaps(c)
+      if (c) {
+        capsLoadedRef.current = true
+        setCaps(c)
+      }
       setCounts(cnt)
       setSources(srcs)
       setTagGroups(grps)
@@ -557,7 +561,7 @@ export function AssetsModule({ active }: { active: boolean }) {
     return params
   }, [navMode, activeSourceId, browsePrefix, settledQ, narrowed, selectedTagIds, aspectFilter, ratingFilter, colorFilter, licenseFilter, sortBy, logicView, activeFilter])
 
-  const list = useAssetList(active ? query : null)
+  const list = useAssetList(active ? query : null, { refreshOnResume: false })
   const { items, total, loading, hasMore, loadMore, refresh: loadItems, patchItem } = list
   const inFolder = navMode === 'storage' && !narrowed
   const folders = useAssetFolders(active && inFolder ? activeSourceId : '', browsePrefix, list.revision)
@@ -588,20 +592,34 @@ export function AssetsModule({ active }: { active: boolean }) {
     setSelectedTagIds([])
   }
 
+  const metaLoadedRef = useRef(false)
+  const dirtyRef = useRef(false)
   useEffect(() => {
     if (!active) return
-    void loadMeta()
-  }, [active, loadMeta])
+    if (!metaLoadedRef.current) {
+      metaLoadedRef.current = true
+      dirtyRef.current = false
+      void loadMeta()
+      return
+    }
+    if (dirtyRef.current) {
+      dirtyRef.current = false
+      void loadMeta()
+      loadItems()
+    }
+  }, [active, loadMeta, loadItems])
 
   // Live refresh on multi-tab or multi-device sync events
   useLiveEvent((ev) => {
-    if (!active) return
-    if (ev.type === 'assets.changed') {
-      void loadMeta()
-      // Rating in the lightbox must not reshuffle the images it steps through.
-      if (lightboxAssetId) lightboxDirtyRef.current = true
-      else loadItems()
+    if (ev.type !== 'assets.changed' && ev.type !== 'reset') return
+    if (!active) {
+      dirtyRef.current = true
+      return
     }
+    void loadMeta()
+    // Rating in the lightbox must not reshuffle the images it steps through.
+    if (lightboxAssetId) lightboxDirtyRef.current = true
+    else loadItems()
   })
 
   // The lightbox steps through loaded images: fetch more before it runs out.
@@ -677,9 +695,11 @@ export function AssetsModule({ active }: { active: boolean }) {
 
   const runningJobs = useMemo(() => jobs.filter((j) => j.status === 'running'), [jobs])
 
-  // Load any running background jobs when module becomes active.
+  const jobsCheckedRef = useRef(false)
+  // Load any running background jobs once on first entry (SSE assets.changed refreshes when needed).
   useEffect(() => {
-    if (!active) return
+    if (!active || jobsCheckedRef.current) return
+    jobsCheckedRef.current = true
     assetsApi
       .listJobs()
       .then((list) => setJobs(list.filter((j) => j.status === 'running')))

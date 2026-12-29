@@ -122,11 +122,11 @@ func (m *Module) SyncAdapter() wbsyncer.Adapter {
 }
 
 // HomeBlocks implements module.HomeContributor so the Workbench Home Engine places both the
-// "今日专注" lead widget and "日程" summary card without host hardcoding.
+// "我的一天" (ID: today-focus, Q49) lead widget and "日程" summary card without host hardcoding.
 func (*Module) HomeBlocks() []module.HomeBlockSpec {
 	return []module.HomeBlockSpec{
-		{ID: "today-focus", Title: "今日专注", Description: "聚焦今天最重要的 3~5 件事与即时行动推荐", FeatureID: "schedule", Priority: 40, DefaultSpan: 6},
-		{ID: "schedule", Title: "日程", Description: "今日日程、待办计数与近期安排摘要", FeatureID: "schedule", Priority: 60, DefaultSpan: 6},
+		{ID: "today-focus", Title: "我的一天", Description: "今日重点 Top 3、当日安排、空档预算与收工入口", FeatureID: "schedule", Priority: 40, DefaultSpan: 6},
+		{ID: "schedule", Title: "日程", Description: "下一场安排、近期日程、即将截止与快速添加", FeatureID: "schedule", Priority: 60, DefaultSpan: 6},
 	}
 }
 
@@ -145,6 +145,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/schedule/reminders/snooze", m.handleSnooze)
 	m.mountTodos(r)
 	m.mountPlanner(r)
+	m.mountV2Routes(r)
 }
 
 // callBroker invokes an optional sibling module capability through the CapabilityBroker.
@@ -322,6 +323,7 @@ func (m *Module) CheckReminders() {
 			},
 		})
 	}
+	due = append(due, m.checkGlobalSnoozes(now)...)
 	due = append(due, m.checkExternalReminders(since, now, allDayAt)...)
 	due = append(due, m.checkTodoReminders(since, now, allDayAt)...)
 	m.publishReminders(due, now)
@@ -331,12 +333,35 @@ func (m *Module) CheckReminders() {
 	}
 }
 
+func (m *Module) inQuietHours(now time.Time) bool {
+	cfg, err := m.st.GetScheduleSettings()
+	if err != nil || !cfg.DNDEnabled {
+		return false
+	}
+	loc := m.effectivePlanningLocation()
+	t := now.In(loc)
+	curMin := t.Hour()*60 + t.Minute()
+	start, end := cfg.DNDStartMinute, cfg.DNDEndMinute
+	if start == end {
+		return false
+	}
+	if start < end {
+		return curMin >= start && curMin < end
+	}
+	// 跨午夜免打扰时段（例如 23:00–07:00）。
+	return curMin >= start || curMin < end
+}
+
 func (m *Module) publishReminders(due []dueReminder, now time.Time) {
 	if m.Events == nil {
 		return
 	}
+	quiet := m.inQuietHours(now)
 	var missed []dueReminder
 	for _, d := range due {
+		if quiet && d.ev.Severity != events.SeverityError {
+			continue
+		}
 		if now.Sub(d.at) > grace {
 			missed = append(missed, d)
 			continue
@@ -574,21 +599,34 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 	}, nil
 }
 
-// WeeklyStats implements module.WeeklyReporter.
+// WeeklyStats implements module.WeeklyReporter（A14 修复：活动数仅统计纯日程事件，不混入带日期待办；
+// 并返回本周计划分布与目标推进，不从日历推算实测耗时）。
 func (m *Module) WeeklyStats(_ context.Context, from, to time.Time) (module.WeeklySection, error) {
 	span := to.Sub(from)
 	prevFrom := from.Add(-span)
 	var curDone, prevDone int
 	_ = m.st.db().QueryRow(`SELECT COUNT(*) FROM schedule_todos WHERE done=1 AND done_at >= ? AND done_at < ?`, from.UTC(), to.UTC()).Scan(&curDone)
 	_ = m.st.db().QueryRow(`SELECT COUNT(*) FROM schedule_todos WHERE done=1 AND done_at >= ? AND done_at < ?`, prevFrom.UTC(), from.UTC()).Scan(&prevDone)
-	curEvs, _ := m.Occurrences(from, to)
-	prevEvs, _ := m.Occurrences(prevFrom, from)
+
+	countEvents := func(a, b time.Time) int {
+		evs, err := m.st.ListScheduleEvents()
+		if err != nil {
+			return 0
+		}
+		n := 0
+		for i := range evs {
+			n += len(Overlapping(&evs[i], a, b, m.Loc))
+		}
+		return n
+	}
+	curEvs := countEvents(from, to)
+	prevEvs := countEvents(prevFrom, from)
 	return module.WeeklySection{
 		Module: m.ID(),
 		Title:  "日程与待办",
 		Metrics: []module.WeeklyMetric{
 			{Label: "完成待办", Current: curDone, Previous: prevDone, Unit: "项"},
-			{Label: "日程活动", Current: len(curEvs), Previous: len(prevEvs), Unit: "场"},
+			{Label: "日程活动", Current: curEvs, Previous: prevEvs, Unit: "场"},
 		},
 	}, nil
 }

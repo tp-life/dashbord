@@ -53,6 +53,7 @@ import { WorkbenchScheduleHost } from './shell/workbenchContext'
 import { TerminalHost } from './shell/terminalHost'
 import { useSettingsCommands } from './shell/settingsCommands'
 import { flagshipSettings } from './shell/settingsConfig'
+import { ModulePreloader, registerModulePreload } from './shell/preload'
 
 /*
  * The panel is the kernel's WorkbenchShell (docs/plans/shell-convergence.md C5): this file only
@@ -61,7 +62,31 @@ import { flagshipSettings } from './shell/settingsConfig'
  */
 
 type Page = ComponentType<{ active: boolean }>
-const page = (load: () => Promise<Page>) => () => load().then((C) => ({ default: C as ComponentType<any> }))
+const page = (id: string, load: () => Promise<Page>, companions?: (() => Promise<unknown>)[]) => {
+  let promise: Promise<{ default: ComponentType<any> }> | null = null
+  const once = () => {
+    if (!promise) {
+      promise = load().then(
+        (C) => ({ default: C as ComponentType<any> }),
+        (err) => {
+          promise = null
+          throw err
+        },
+      )
+    }
+    return promise
+  }
+  registerModulePreload(id, once, companions)
+  return once
+}
+
+const PAGE_COMPANIONS: Record<string, (() => Promise<unknown>)[]> = {
+  projects: [
+    () => import('@workbench-modules/deploy/NavSection'),
+    () => import('@workbench-modules/localsvc/NavSection'),
+  ],
+  notes: [() => import('@workbench-modules/notes/NotePage')],
+}
 
 /*
  * Builtin modules are code-split: each loads as its own chunk on first visit and stays mounted
@@ -123,7 +148,7 @@ const MANIFESTS: Record<string, WorkbenchModuleUI['manifest']> = {
   frp: frpManifest,
 }
 const MODULES: WorkbenchModuleUI[] = [
-  ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(load), setup: SETUPS[id], manifest: MANIFESTS[id] })),
+  ...PAGES.map(([id, load]): WorkbenchModuleUI => ({ id, title: id, fullBleed: true, lazyPage: page(id, load, PAGE_COMPANIONS[id]), setup: SETUPS[id], manifest: MANIFESTS[id] })),
   // Modules without a page of their own that still contribute to other modules' slots.
   ...Object.keys(SETUPS)
     .filter((id) => !PAGES.some(([p]) => p === id))
@@ -216,7 +241,7 @@ export const flagshipApp = createWorkbenchHost({
   moduleFeature: { books: 'rss' },
   extensions: true,
   providers: [ViewLaterProvider, WorkbenchScheduleHost],
-  overlays: [DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawerHost, MarketDetail, CopilotDock, QuickCapture],
+  overlays: [ModulePreloader, DesktopHost, ModuleHosts, PanelOpenWarningsModal, LaterDrawerHost, MarketDetail, CopilotDock, QuickCapture],
   cornerDock: [TerminalHost, AudioFloatingDock, ListenDockHost],
   floating: [VideoFloatingDock],
   settings: flagshipSettings,

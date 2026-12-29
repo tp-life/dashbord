@@ -3,8 +3,13 @@ import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Circle, FolderUp
 import type { PanelRenderProps } from '@workbench/sdk'
 import { Card } from '@workbench/ui'
 import { fmtTime } from '@workbench/ui/datetime'
-import type { ProjectPanelPayload } from '@workbench-modules/projects/contract'
 import { openLink, useLiveEvent, useShell } from './runtime'
+
+/** 项目详情页插槽传入的本地端口消息（B1：不跨模块导入 projects/contract）。 */
+export interface ProjectPanelPayload {
+  projectId: string
+  openTab: (tab: string) => void
+}
 import { openOccurrence, scheduleApi, todoApi, type Occurrence, type ScheduleTodo, type TodoList } from './api'
 import { SourceIcon } from './views'
 import { EventDialog } from './EventDialog'

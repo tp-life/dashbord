@@ -212,6 +212,7 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	m.invalidateSudoCache()
 	m.kick()
 	writeJSON(w, http.StatusOK, ls)
 }

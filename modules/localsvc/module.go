@@ -51,6 +51,10 @@ type Module struct {
 	// building holds the ids of services being rebuilt (one build at a time per service).
 	building sync.Map
 
+	sudoMu        sync.Mutex
+	sudoCheckedAt time.Time
+	sudoNoPass    bool
+
 	lastAccess atomic.Int64
 	wake       chan struct{}
 	startMu    sync.Mutex
@@ -366,20 +370,43 @@ func (m *Module) host(ctx context.Context) HostInfo {
 	m.mu.RLock()
 	hi := m.hostInfo
 	m.mu.RUnlock()
-	if hi.SampledAt.IsZero() {
+	if hi.SampledAt.IsZero() || time.Since(hi.SampledAt) > 15*time.Second {
 		hi = m.col.hostInfo(ctx)
+		m.mu.Lock()
+		m.hostInfo = hi
+		m.mu.Unlock()
 	}
 	return hi
+}
+
+const sudoCheckTTL = 60 * time.Second
+
+func (m *Module) invalidateSudoCache() {
+	m.sudoMu.Lock()
+	m.sudoCheckedAt = time.Time{}
+	m.sudoMu.Unlock()
 }
 
 func (m *Module) sudoInfo(ctx context.Context) map[string]any {
 	root := os.Geteuid() == 0
 	passwordless := false
 	if !root && m.r.LookPath("sudo") {
-		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_, err := m.r.Run(cctx, Cmd{Name: "sudo", Args: []string{"-n", "true"}})
-		cancel()
-		passwordless = err == nil
+		m.sudoMu.Lock()
+		fresh := !m.sudoCheckedAt.IsZero() && time.Since(m.sudoCheckedAt) < sudoCheckTTL
+		cached := m.sudoNoPass
+		m.sudoMu.Unlock()
+		if fresh {
+			passwordless = cached
+		} else {
+			cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_, err := m.r.Run(cctx, Cmd{Name: "sudo", Args: []string{"-n", "true"}})
+			cancel()
+			passwordless = err == nil
+			m.sudoMu.Lock()
+			m.sudoNoPass = passwordless
+			m.sudoCheckedAt = time.Now()
+			m.sudoMu.Unlock()
+		}
 	}
 	stored := false
 	if ls, err := m.st.GetLocalSettings(); err == nil {

@@ -66,7 +66,13 @@ export function useDeployController(
 ): DeployController {
   const shell = useShell()
   const hostInfo = useHostInfo()
-  const { notify, confirm, refreshAuth, openTerminal } = shell
+  const { notify, confirm } = shell
+  // ShellChrome recreates refreshAuth/openTerminal whenever the active module changes; keep refs so
+  // switching modules does not re-trigger initial data fetches or re-register every ⌘K command.
+  const refreshAuthRef = useRef(shell.refreshAuth)
+  refreshAuthRef.current = shell.refreshAuth
+  const openTerminalRef = useRef(shell.openTerminal)
+  openTerminalRef.current = shell.openTerminal
   const navRef = useRef(navigate)
   navRef.current = navigate
   const setTab = useCallback((t: DeployTab) => navRef.current(t), [])
@@ -165,12 +171,12 @@ export function useDeployController(
       setProjects(projs)
     } catch (e: any) {
       if (String(e.message).includes('口令')) {
-        refreshAuth()
+        refreshAuthRef.current()
         return
       }
       notify('加载数据失败: ' + e.message, true)
     }
-  }, [notify, refreshAuth])
+  }, [notify])
 
   const refreshInitTasks = useCallback(async () => {
     try {
@@ -360,12 +366,12 @@ export function useDeployController(
         notify('未找到该实例所在的机器', true)
         return
       }
-      openTerminal(h, {
+      openTerminalRef.current(h, {
         cwd: d.remote_dir || undefined,
         label: `${d.project_name || ''}${d.instance_name ? ` · ${d.instance_name}` : ''}`,
       })
     },
-    [notify, openTerminal, overview?.hosts],
+    [notify, overview?.hosts],
   )
 
   // ---------- ⌘K commands ----------
@@ -442,7 +448,7 @@ export function useDeployController(
         title: `打开终端 · ${h.name}`,
         sub: `${h.username}@${h.host}:${h.port}${h.jump_host_name ? ` (跳板: ${h.jump_host_name})` : ''}`,
         icon: Terminal,
-        run: () => openTerminal(h),
+        run: () => openTerminalRef.current(h),
       })
     }
     for (const d of deployments || []) {
@@ -502,7 +508,7 @@ export function useDeployController(
       )
     }
     return all
-  }, [deployments, hosts, inspectAll, openDeploy, openDeployTerminal, openTerminal, projects, setTab])
+  }, [deployments, hosts, inspectAll, openDeploy, openDeployTerminal, projects, setTab])
   useRegisterCommands('deploy', commands)
 
   const navItems: NavItem<DeployTab>[] = [
@@ -621,7 +627,7 @@ export function useDeployController(
           data={overview}
           onRefresh={refreshAll}
           onOpenQuickDeploy={() => setQuickDeployOpen(true)}
-          onOpenTerminal={(h) => openTerminal(h)}
+          onOpenTerminal={(h) => openTerminalRef.current(h)}
           onOpenInit={setInitHost}
           onOpenDeploy={openDeploy}
           onOpenLogs={setLogTarget}
@@ -640,7 +646,7 @@ export function useDeployController(
           deployments={overview?.deployments || []}
           onRefresh={refreshAll}
           onTasksChange={refreshInitTasks}
-          onOpenTerminal={(h, opts) => openTerminal(h, opts)}
+          onOpenTerminal={(h, opts) => openTerminalRef.current(h, opts)}
           onOpenInit={setInitHost}
           onOpenHeadscale={setHeadscaleHost}
           onOpenDashbordServer={setDashbordServerHost}

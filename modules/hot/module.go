@@ -24,9 +24,16 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	schedulecontract "dashbord/modules/schedule/contract"
 )
+
+const capScheduleCreateTodoV1 = "schedule.create_todo.v1"
+
+type scheduleCreateTodoReq struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+}
+
+var capScheduleCreateTodo = broker.Cap[scheduleCreateTodoReq, map[string]any](capScheduleCreateTodoV1)
 
 const (
 	firstRoundIn  = 20 * time.Second
@@ -821,7 +828,7 @@ func (m *Module) handleToTodo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("日程模块不可用"))
 		return
 	}
-	todo, err := schedulecontract.CreateTodoV1.Invoke(r.Context(), m.Broker, m.ID(), schedulecontract.CreateTodoReq{
+	todo, err := capScheduleCreateTodo.Invoke(r.Context(), m.Broker, m.ID(), scheduleCreateTodoReq{
 		Title:       "稍后读：" + strings.TrimSpace(in.Title),
 		Description: in.URL,
 	})

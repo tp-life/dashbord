@@ -4,7 +4,7 @@ import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
 import { isPastDay, parseQuick } from '@workbench/ui/datetime'
 import { PAST_DAY_MSG } from './dates'
-import type { ProjectPanelPayload } from '@workbench-modules/projects/contract'
+import type { ProjectPanelPayload } from './ProjectPanels'
 import type { ScheduleFrontendCapabilities as Caps, ScheduleEventInfo, ScheduleOccurrenceInfo } from './contract'
 
 /*

@@ -124,6 +124,101 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		func(_ context.Context, _ broker.Caller, req contract.DecryptLockReq) (contract.DecryptLockRes, error) {
 			return m.decryptLockCapability(req)
 		})
+
+	listDigests := broker.Cap[NoteDigestsListReq, NoteDigestsListRes]("notes.list_digests.v1")
+	_ = listDigests.Provide(b, contract.ModuleID, man.MustCapability(listDigests.ID),
+		func(_ context.Context, _ broker.Caller, req NoteDigestsListReq) (NoteDigestsListRes, error) {
+			return m.listDigestsCapability(req)
+		})
+
+	upsertDigest := broker.Cap[NoteDigestUpsertReq, NoteDigestUpsertRes]("notes.upsert_digest.v1")
+	_ = upsertDigest.Provide(b, contract.ModuleID, man.MustCapability(upsertDigest.ID),
+		func(_ context.Context, _ broker.Caller, req NoteDigestUpsertReq) (NoteDigestUpsertRes, error) {
+			return m.upsertDigestCapability(req)
+		})
+
+	deleteDigests := broker.Cap[NoteDigestsDeleteReq, NoteDigestsDeleteRes]("notes.delete_digests.v1")
+	_ = deleteDigests.Provide(b, contract.ModuleID, man.MustCapability(deleteDigests.ID),
+		func(_ context.Context, _ broker.Caller, req NoteDigestsDeleteReq) (NoteDigestsDeleteRes, error) {
+			return m.deleteDigestsCapability(req)
+		})
+}
+
+type NoteDigestsListReq struct {
+	Limit         int  `json:"limit,omitempty"`
+	IncludeLocked bool `json:"include_locked,omitempty"`
+}
+
+type NoteDigestsListRes struct {
+	Digests []NoteDigestRecord `json:"digests"`
+}
+
+type NoteDigestUpsertReq struct {
+	Digest NoteDigestRecord `json:"digest"`
+}
+
+type NoteDigestUpsertRes struct {
+	OK bool `json:"ok"`
+}
+
+type NoteDigestsDeleteReq struct {
+	NoteIDs []string `json:"note_ids"`
+}
+
+type NoteDigestsDeleteRes struct {
+	Deleted int `json:"deleted"`
+}
+
+func (m *Module) listDigestsCapability(req NoteDigestsListReq) (NoteDigestsListRes, error) {
+	all, err := m.st.ListNoteDigests(0)
+	if err != nil {
+		return NoteDigestsListRes{}, err
+	}
+	protMap, _ := m.st.EffectiveProtectionMap()
+	out := make([]NoteDigestRecord, 0, len(all))
+	for _, d := range all {
+		if p, ok := protMap[d.NoteID]; ok {
+			if p.Trashed || p.EffectiveAIExclude {
+				continue
+			}
+			if !req.IncludeLocked && (d.SourceLocked || p.EffectiveLocked) {
+				continue
+			}
+		} else if !req.IncludeLocked && d.SourceLocked {
+			continue
+		}
+		out = append(out, d)
+		if req.Limit > 0 && len(out) >= req.Limit {
+			break
+		}
+	}
+	return NoteDigestsListRes{Digests: out}, nil
+}
+
+func (m *Module) upsertDigestCapability(req NoteDigestUpsertReq) (NoteDigestUpsertRes, error) {
+	if strings.TrimSpace(req.Digest.NoteID) == "" {
+		return NoteDigestUpsertRes{}, errors.New("missing note_id")
+	}
+	if protMap, err := m.st.EffectiveProtectionMap(); err == nil {
+		if p, ok := protMap[req.Digest.NoteID]; ok && (p.Trashed || p.EffectiveAIExclude) {
+			return NoteDigestUpsertRes{OK: false}, nil
+		}
+	}
+	if err := m.st.UpsertNoteDigest(req.Digest); err != nil {
+		return NoteDigestUpsertRes{}, err
+	}
+	return NoteDigestUpsertRes{OK: true}, nil
+}
+
+func (m *Module) deleteDigestsCapability(req NoteDigestsDeleteReq) (NoteDigestsDeleteRes, error) {
+	deleted, err := m.st.DeleteNoteDigests(req.NoteIDs)
+	if err != nil {
+		return NoteDigestsDeleteRes{}, err
+	}
+	if deleted > 0 {
+		m.st.notifyDigestsChanged(req.NoteIDs, false)
+	}
+	return NoteDigestsDeleteRes{Deleted: deleted}, nil
 }
 
 func (m *Module) searchCapability(req contract.SearchReq) (contract.SearchRes, error) {

@@ -971,15 +971,20 @@ type RSSCounts struct {
 	Later   int
 }
 
-// RSSCounts returns the reader totals.
+// RSSCounts returns the reader totals in two single-pass scans (feeds + articles).
 func (s *Store) RSSCounts() (RSSCounts, error) {
 	var c RSSCounts
+	if err := s.db().QueryRow(`SELECT
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN last_error<>'' THEN 1 ELSE 0 END), 0)
+		FROM rss_feeds`).Scan(&c.Feeds, &c.Failed); err != nil {
+		return c, err
+	}
 	err := s.db().QueryRow(`SELECT
-		(SELECT COUNT(*) FROM rss_feeds),
-		(SELECT COUNT(*) FROM rss_feeds WHERE last_error<>''),
-		(SELECT COUNT(*) FROM rss_articles WHERE read=0),
-		(SELECT COUNT(*) FROM rss_articles WHERE starred=1),
-		(SELECT COUNT(*) FROM rss_articles WHERE later=1)`).Scan(&c.Feeds, &c.Failed, &c.Unread, &c.Starred, &c.Later)
+		COALESCE(SUM(CASE WHEN read=0 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN starred=1 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN later=1 THEN 1 ELSE 0 END), 0)
+		FROM rss_articles`).Scan(&c.Unread, &c.Starred, &c.Later)
 	return c, err
 }
 

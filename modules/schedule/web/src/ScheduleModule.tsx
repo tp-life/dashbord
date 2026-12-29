@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useCapabilityAvailable } from '@workbench/shell'
 import { pageNotificationsEnabled, api, initialTab, readHash, writeHash, ShellLayout, SidebarNav, type NavItem, useRegisterCommands, useShell, type CommandItem, OPEN_REF_EVENT, openLink, openRefEvent, useLiveEvent } from './runtime'
 import {
@@ -9,8 +9,11 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  FileText,
   FolderGit2,
   Inbox,
+  Keyboard,
   Layers,
   List,
   ListTodo,
@@ -20,16 +23,20 @@ import {
   Sparkles,
   Sun,
   Target,
+  Trash2,
   X,
+  XCircle,
 } from 'lucide-react'
 import { ScheduleFooterSettings } from './FooterSettings'
 import { listProjectsViaBroker, projectColor, TaskDialog } from './bridges'
 import {
   NEXT_KEPT_MSG,
   NO_REMINDER,
+  localDateKey,
   openOccurrence,
   scheduleApi,
   todoApi,
+  v2Api,
   type AggregatedProjectTask,
   type EventInput,
   type Occurrence,
@@ -50,14 +57,18 @@ import { RepeatScopeDialog } from './RepeatScopeDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
 import { PromoteTodoDialog, TodoDialog, TodoListDialog } from './TodoDialog'
 import { GoalsView } from './GoalsView'
+import { MyDayView } from './MyDayView'
+import { RecycleBinView } from './RecycleBinView'
+import { ReviewView } from './ReviewView'
 import { TodayPlanView } from './TodayPlanView'
 import { TodosView, type TodoScope } from './TodosView'
 import { useDayChange, useToday } from './useToday'
 import { canSnooze, SNOOZE_CHOICES, snoozeReminder } from './snooze'
 import { AgendaView, KIND_COLOR, KIND_LABEL, kindOf, MonthView, WeekView, type ViewProps } from './views'
 
-export type ScheduleTab = 'today' | 'goals' | 'todos' | 'agenda' | 'week' | 'month'
-const VALID_TABS: readonly ScheduleTab[] = ['today', 'goals', 'todos', 'agenda', 'week', 'month']
+export type ScheduleTab = 'today' | 'goals' | 'todos' | 'agenda' | 'week' | 'month' | 'review' | 'recycle'
+const VALID_TABS: readonly ScheduleTab[] = ['today', 'goals', 'todos', 'agenda', 'week', 'month', 'review', 'recycle']
+const SHORTCUTS_KEY = 'workbench:schedule:shortcuts_enabled'
 
 const SHOW_TASKS_KEY = 'workbench:schedule:show_project_tasks'
 
@@ -99,11 +110,14 @@ const SMART_VIEWS: { id: TodoSmartView; label: string; icon: any }[] = [
   { id: 'inbox', label: '收集箱', icon: Inbox },
   { id: 'today', label: '今天', icon: Sun },
   { id: 'upcoming', label: '近期 7 天', icon: CalendarClock },
+  { id: 'overdue', label: '已逾期', icon: Clock },
+  { id: 'waiting', label: '等待中', icon: Clock },
   { id: 'all', label: '全部待办', icon: Layers },
   { id: 'done', label: '已完成', icon: CheckCircle2 },
+  { id: 'abandoned', label: '已放弃', icon: XCircle },
 ]
 
-/** "日程" module: GTD todos + agenda, week and month views with quick add and reminders. */
+/** "日程" module: My Day + GTD todos (list & kanban) + calendar + goals + review + recycle bin. */
 export function ScheduleModule({
   active,
   controlledTab,
@@ -114,7 +128,18 @@ export function ScheduleModule({
   onControlledTabChange?: (tab: ScheduleTab) => void
 }) {
   const { notify, closeSidebar } = useShell()
-  const [tabState, setTabState] = useState<ScheduleTab>(() => controlledTab || initialTab('schedule', VALID_TABS, 'agenda'))
+  // Q2: 无明确子路由时默认进入「我的一天」(today)，兼容旧链接与书签。
+  const [tabState, setTabState] = useState<ScheduleTab>(() => controlledTab || initialTab('schedule', VALID_TABS, 'today'))
+  const [reviewDate, setReviewDate] = useState<string | undefined>(undefined)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [shortcutsEnabled, setShortcutsEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SHORTCUTS_KEY) !== '0'
+    } catch {
+      return true
+    }
+  })
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const tab = controlledTab || tabState
   const setTab = useCallback(
     (t: ScheduleTab) => {
@@ -189,10 +214,20 @@ export function ScheduleModule({
   const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
   const [listDlg, setListDlg] = useState<{ list?: TodoList | null } | null>(null)
 
+  // A6 请求版本防护：绑定异步加载结果到最新请求序号，丢弃过期的清单/日历响应。
+  const calReqSeq = useRef(0)
+  const todosReqSeq = useRef(0)
+  const metaReqSeq = useRef(0)
+  const lastScopeKeyRef = useRef('')
+
   const loadCalendar = useCallback(async () => {
+    const seq = ++calReqSeq.current
     try {
-      setItems(await scheduleApi.occurrences(from, to))
+      const next = await scheduleApi.occurrences(from, to)
+      if (seq !== calReqSeq.current) return
+      setItems(next)
     } catch (e: any) {
+      if (seq !== calReqSeq.current) return
       setItems((prev) => prev ?? [])
       notify('读取日程失败：' + e.message, true)
     }
@@ -205,6 +240,7 @@ export function ScheduleModule({
   const projectsOn = useCapabilityAvailable('projects.list.v1')
 
   const loadMeta = useCallback(async () => {
+    const seq = ++metaReqSeq.current
     try {
       const [lr, openTodos, tasks, projs] = await Promise.all([
         todoApi.lists(),
@@ -212,6 +248,7 @@ export function ScheduleModule({
         todoApi.projectTasks({ status: 'all' }).catch(() => [] as AggregatedProjectTask[]),
         listProjectsViaBroker().catch(() => []),
       ])
+      if (seq !== metaReqSeq.current) return
       setTodoLists(lr.lists)
       setTodoCounts(lr.counts)
       setAllOpenTodos(openTodos)
@@ -223,6 +260,13 @@ export function ScheduleModule({
   }, [projectTasksOn, projectsOn])
 
   const loadScopedTodos = useCallback(async () => {
+    const seq = ++todosReqSeq.current
+    const scopeKey = JSON.stringify(todoScope)
+    if (lastScopeKeyRef.current !== scopeKey) {
+      lastScopeKeyRef.current = scopeKey
+      // 切换清单范围时立即清空旧视图数据，防止在加载中误对旧清单执行批量操作。
+      setTodos(null)
+    }
     try {
       const params =
         todoScope.kind === 'smart'
@@ -230,8 +274,11 @@ export function ScheduleModule({
           : todoScope.kind === 'list'
             ? { list_id: todoScope.listId }
             : { project_id: todoScope.projectId }
-      setTodos(await todoApi.list(params))
+      const next = await todoApi.list(params)
+      if (seq !== todosReqSeq.current) return
+      setTodos(next)
     } catch (e: any) {
+      if (seq !== todosReqSeq.current) return
       setTodos((prev) => prev ?? [])
       notify('读取待办失败：' + e.message, true)
     }
@@ -243,20 +290,35 @@ export function ScheduleModule({
     else if (tab !== 'today' && tab !== 'goals') void loadCalendar()
   }, [tab, loadMeta, loadScopedTodos, loadCalendar])
 
-  useEffect(() => {
-    if (!active) return
-    void loadMeta()
-  }, [active, loadMeta])
+  const metaLoadedKeyRef = useRef('')
+  const viewLoadedKeyRef = useRef('')
+  const dirtyRef = useRef(false)
+  const metaKey = `${projectTasksOn ? 1 : 0}:${projectsOn ? 1 : 0}`
+  const viewKey = tab === 'todos' ? `todos:${JSON.stringify(todoScope)}` : tab === 'today' || tab === 'goals' ? tab : `${tab}:${from.getTime()}:${to.getTime()}`
 
   useEffect(() => {
     if (!active) return
+    if (metaLoadedKeyRef.current === metaKey && !dirtyRef.current) return
+    metaLoadedKeyRef.current = metaKey
+    void loadMeta()
+  }, [active, metaKey, loadMeta])
+
+  useEffect(() => {
+    if (!active) return
+    const need = viewLoadedKeyRef.current !== viewKey || dirtyRef.current
+    dirtyRef.current = false
+    if (!need) return
+    viewLoadedKeyRef.current = viewKey
     if (tab === 'todos') void loadScopedTodos()
     else if (tab !== 'today' && tab !== 'goals') void loadCalendar()
-  }, [active, tab, loadScopedTodos, loadCalendar])
+  }, [active, tab, viewKey, loadScopedTodos, loadCalendar])
 
   useLiveEvent((m) => {
-    if (!active) return
     if (m.type === 'schedule.changed' || m.type === 'todos.changed' || m.type === 'projects.changed' || m.type === 'practice.changed' || m.type === 'reset') {
+      if (!active) {
+        dirtyRef.current = true
+        return
+      }
       reloadAll()
     }
   })
@@ -342,20 +404,78 @@ export function ScheduleModule({
     }
     try {
       let revert: () => Promise<unknown>
+      let text = ''
       if (o.source === 'todo') {
-        await todoApi.reschedule(o.ref!, { due_at: start.toISOString(), repeat_days: days })
-        revert = () => todoApi.reschedule(o.ref!, { due_at: o.start, repeat_days: o.repeat_days || [] })
+        // A9/Q7/Q10：日历上拖动待办不再静默篡改截止日期 due_at。
+        // 拖到具体时段 -> 创建独立执行时间块；全天跨日拖动 -> 仅更新计划日期 planned_date。
+        const spanMs = end.getTime() - start.getTime()
+        const isTimedDrop = !o.all_day || (spanMs > 0 && spanMs < 20 * 3600 * 1000 && (start.getHours() !== 0 || start.getMinutes() !== 0))
+        if (isTimedDrop) {
+          const blkEnd = spanMs >= 15 * 60 * 1000 ? end : new Date(start.getTime() + 45 * 60 * 1000)
+          const blk = await v2Api.createTimeBlock({
+            todo_id: o.ref!,
+            title: o.title,
+            start_at: start.toISOString(),
+            end_at: blkEnd.toISOString(),
+            plan_date: localDateKey(start),
+          })
+          revert = () => v2Api.deleteTimeBlock(blk.id)
+          const day = `${start.getMonth() + 1}月${start.getDate()}日`
+          text = `已为「${o.title}」在 ${day} ${fmtTime(start)} 安排执行时间块（截止日期不变）`
+        } else {
+          const cur = await todoApi.get(o.ref!)
+          const prevPlanned = cur.planned_date || ''
+          const nextPlanned = localDateKey(start)
+          await todoApi.update(o.ref!, {
+            list_id: cur.list_id,
+            title: cur.title,
+            description: cur.description,
+            priority: cur.priority,
+            tags: cur.tags || [],
+            due_at: cur.due_at ?? null,
+            planned_date: nextPlanned,
+            all_day: cur.all_day,
+            remind_minutes: cur.remind_minutes,
+            repeat: cur.repeat,
+            repeat_interval: cur.repeat_interval,
+            repeat_days: cur.repeat_days,
+            repeat_until: cur.repeat_until ?? null,
+            note_id: cur.note_id,
+            project_id: cur.project_id,
+            goal_id: cur.goal_id,
+          })
+          revert = () =>
+            todoApi.update(o.ref!, {
+              list_id: cur.list_id,
+              title: cur.title,
+              description: cur.description,
+              priority: cur.priority,
+              tags: cur.tags || [],
+              due_at: cur.due_at ?? null,
+              planned_date: prevPlanned,
+              all_day: cur.all_day,
+              remind_minutes: cur.remind_minutes,
+              repeat: cur.repeat,
+              repeat_interval: cur.repeat_interval,
+              repeat_days: cur.repeat_days,
+              repeat_until: cur.repeat_until ?? null,
+              note_id: cur.note_id,
+              project_id: cur.project_id,
+              goal_id: cur.goal_id,
+            })
+          text = `已将「${o.title}」计划日期调整为 ${nextPlanned}（截止日期不变）`
+        }
       } else {
         const saved = await scheduleApi.reschedule(o.id, { start_at: start.toISOString(), end_at: end.toISOString(), repeat_days: days }, { scope, date: o.date })
         // Put back where it was; after a partial change that is the new event or series.
         const shift = Math.round((startOfDay(start).getTime() - startOfDay(was).getTime()) / 86400000)
         const date = saved.repeat !== 'none' && o.date ? toDateInput(addDays(fromInputs(o.date)!, shift)) : undefined
         revert = () => scheduleApi.reschedule(saved.id, { start_at: o.start, end_at: o.end, repeat_days: o.repeat_days || [] }, { scope: 'all', date })
+        const day = `${start.getMonth() + 1}月${start.getDate()}日`
+        text = `「${o.title}」已改到 ${day}${o.all_day ? '' : ' ' + fmtTime(start)}`
       }
-      const day = `${start.getMonth() + 1}月${start.getDate()}日`
-      const text = `「${o.title}」已改到 ${day}${o.all_day ? '' : ' ' + fmtTime(start)}`
       // A past day cannot be moved back to.
-      if (isPastDay(was) && !sameDay(was, start)) notify(text)
+      if (isPastDay(was) && !sameDay(was, start) && o.source !== 'todo') notify(text)
       else notify(text, { actionLabel: '撤销', onClick: () => void undo(revert) })
     } catch (e: any) {
       notify('移动失败：' + e.message, true)
@@ -443,15 +563,79 @@ export function ScheduleModule({
 
   const navItems = useMemo<NavItem<ScheduleTab>[]>(
     () => [
-      { id: 'today', label: '今日规划', icon: Sparkles },
-      { id: 'goals', label: '目标', icon: Target },
+      { id: 'today', label: '我的一天', icon: Sun },
       { id: 'todos', label: '待办', icon: CheckSquare, badge: displayCounts.today || displayCounts.all || undefined, alert: displayCounts.overdue > 0 },
-      { id: 'agenda', label: '日程列表', icon: List },
-      { id: 'week', label: '周视图', icon: CalendarRange },
-      { id: 'month', label: '月视图', icon: CalendarDays },
+      { id: 'agenda', label: '日历 · 列表', icon: List },
+      { id: 'week', label: '日历 · 周', icon: CalendarRange },
+      { id: 'month', label: '日历 · 月', icon: CalendarDays },
+      { id: 'goals', label: '目标', icon: Target },
+      { id: 'review', label: '复盘与记忆', icon: FileText },
+      { id: 'recycle', label: '回收站', icon: Trash2 },
     ],
     [displayCounts.today, displayCounts.all, displayCounts.overdue],
   )
+
+  // Q44 模块级快捷键（带焦点保护、IME 组字保护、浮层优先与可关闭开关）。
+  useEffect(() => {
+    if (!active || !shortcutsEnabled) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return
+      }
+      if (e.key === 'Escape') {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false)
+          e.preventDefault()
+        }
+        return
+      }
+      if (dialog || todoDlg || editingTask || promoteTodo || listDlg || moving) return
+      const k = e.key.toLowerCase()
+      if (k === 'n') {
+        e.preventDefault()
+        openNewTodo()
+      } else if (k === 'e') {
+        e.preventDefault()
+        openNew()
+      } else if (k === 't') {
+        e.preventDefault()
+        setAnchor(new Date())
+        setTab('today')
+      } else if (k === 'd') {
+        e.preventDefault()
+        setTab('agenda')
+      } else if (k === 'w') {
+        e.preventDefault()
+        setTab('week')
+      } else if (k === 'm') {
+        e.preventDefault()
+        setTab('month')
+      } else if (e.key === '/') {
+        e.preventDefault()
+        if (tab === 'today' || tab === 'goals' || tab === 'review' || tab === 'recycle') setTab('agenda')
+        setTimeout(() => searchInputRef.current?.focus(), 40)
+      } else if (e.key === '?') {
+        e.preventDefault()
+        setShortcutsOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, shortcutsEnabled, shortcutsOpen, dialog, todoDlg, editingTask, promoteTodo, listDlg, moving, openNewTodo, openNew, setTab, tab])
+
+  const toggleShortcutsEnabled = () => {
+    setShortcutsEnabled((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(SHORTCUTS_KEY, next ? '1' : '0')
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
 
   if (!active) return null
 
@@ -507,7 +691,7 @@ export function ScheduleModule({
                   {SMART_VIEWS.map((v) => {
                     const Icon = v.icon
                     const isSel = todoScope.kind === 'smart' && todoScope.view === v.id
-                    const count = displayCounts[v.id]
+                    const count = displayCounts[v.id] || 0
                     const isOverdueToday = v.id === 'today' && displayCounts.overdue > 0
                     return (
                       <button
@@ -644,51 +828,71 @@ export function ScheduleModule({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl">
-              {tab === 'today' ? '今日规划' : tab === 'goals' ? '远期与短期目标' : tab === 'todos' ? todoScopeTitle : '日程'}
+              {tab === 'today'
+                ? '我的一天'
+                : tab === 'goals'
+                  ? '远期与短期目标'
+                  : tab === 'review'
+                    ? '复盘、记忆与授权'
+                    : tab === 'recycle'
+                      ? '回收站（30 天）'
+                      : tab === 'todos'
+                        ? todoScopeTitle
+                        : '日程'}
             </h1>
             <p className="mt-1 text-[13px] text-muted">
               {tab === 'today'
-                ? '结合目标、可配置多模块数据源与笔记增量记忆，每天为你排出最清晰可上手的 3~5 件核心行动。'
+                ? '查看今日固定日程、重点 Top 3、独立执行时间块与可安排空档，无 AI 或无计划时也可直接使用。'
                 : tab === 'goals'
-                  ? '维护远期方向与短期阶段目标，支持自动汇总关联待办进度及 AI 一键拆解。'
-                  : tab === 'todos'
-                    ? '独立 GTD 个人待办与项目看板双向联动，有截止日的待办自动呈现在日历中。'
-                    : '提醒到点会写入通知中心，并在浏览器允许时弹出系统通知。'}
+                  ? '维护远期方向与短期阶段目标，支持完成率、阶段权重、数值指标与手动进度四种口径。'
+                  : tab === 'review'
+                    ? '对照首次确认基线完成收工复盘、管理个人规划记忆条目与数据源分级授权。'
+                    : tab === 'recycle'
+                      ? '误删的待办、日程、目标与时间块跨端保留 30 天，支持单项或整批恢复。'
+                      : tab === 'todos'
+                        ? '独立 GTD 个人待办（支持列表与看板），计划日、截止与执行时间块相互独立。'
+                        : '提醒到点会写入通知中心，支持全端稍后与多级别提醒。'}
             </p>
           </div>
-          {tab !== 'todos' && tab !== 'today' && tab !== 'goals' && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="relative mr-1 w-full sm:w-52">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Escape' && setSearch('')}
-                  placeholder="搜索日程与待办…"
-                  aria-label="搜索日程与待办"
-                  className="ui-input h-8 pl-8 pr-7 text-[12.5px]"
-                />
-                {search && (
-                  <button type="button" onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-ink" aria-label="清除搜索">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-              <button type="button" className="ui-icon-btn" aria-label="上一段" onClick={() => step(-1)}>
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <button type="button" className="ui-btn" onClick={() => setAnchor(new Date())}>
-                今天
-              </button>
-              <button type="button" className="ui-icon-btn" aria-label="下一段" onClick={() => step(1)}>
-                <ChevronRight className="h-4 w-4" />
-              </button>
-              <span className="ml-1 font-mono text-[13px] font-semibold tabular-nums text-ink sm:ml-2 sm:min-w-[150px] sm:text-[14px]">{calTitle}</span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tab !== 'todos' && tab !== 'today' && tab !== 'goals' && tab !== 'review' && tab !== 'recycle' && (
+              <>
+                <div className="relative mr-1 w-full sm:w-52">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
+                  <input
+                    ref={searchInputRef}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Escape' && setSearch('')}
+                    placeholder="搜索日程、待办与目标…"
+                    aria-label="搜索日程、待办与目标"
+                    className="ui-input h-8 pl-8 pr-7 text-[12.5px]"
+                  />
+                  {search && (
+                    <button type="button" onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-ink" aria-label="清除搜索">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button type="button" className="ui-icon-btn" aria-label="上一段" onClick={() => step(-1)}>
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button type="button" className="ui-btn" onClick={() => setAnchor(new Date())}>
+                  今天
+                </button>
+                <button type="button" className="ui-icon-btn" aria-label="下一段" onClick={() => step(1)}>
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <span className="ml-1 font-mono text-[13px] font-semibold tabular-nums text-ink sm:ml-2 sm:min-w-[150px] sm:text-[14px]">{calTitle}</span>
+              </>
+            )}
+            <button type="button" className="ui-icon-btn h-8 w-8" title="模块快捷键说明 (?)" aria-label="模块快捷键说明" onClick={() => setShortcutsOpen(true)}>
+              <Keyboard className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
-        {tab !== 'today' && tab !== 'goals' && (
+        {tab !== 'today' && tab !== 'goals' && tab !== 'review' && tab !== 'recycle' && (
           <div className="ui-card p-3 sm:p-4">
             <QuickAdd
               defaultMode={tab === 'todos' ? 'todo' : 'event'}
@@ -704,7 +908,22 @@ export function ScheduleModule({
         )}
 
         {tab === 'today' ? (
-          <TodayPlanView active={active} onChanged={reloadAll} onOpenGoals={() => setTab('goals')} />
+          <MyDayView
+            active={active}
+            lists={todoLists}
+            projects={projects}
+            onChanged={reloadAll}
+            onEditTodo={(td) => setTodoDlg({ todo: td })}
+            onOpenGoals={() => setTab('goals')}
+            onOpenReview={(d) => {
+              setReviewDate(d)
+              setTab('review')
+            }}
+          />
+        ) : tab === 'review' ? (
+          <ReviewView active={active} initialDate={reviewDate} onChanged={reloadAll} />
+        ) : tab === 'recycle' ? (
+          <RecycleBinView active={active} onChanged={reloadAll} />
         ) : tab === 'goals' ? (
           <GoalsView active={active} projects={projects} onChanged={reloadAll} onOpenPlanToday={() => setTab('today')} />
         ) : tab === 'todos' ? (
@@ -796,6 +1015,39 @@ export function ScheduleModule({
         />
       )}
       {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={reloadAll} />}
+      {shortcutsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setShortcutsOpen(false)}>
+          <div className="ui-card w-full max-w-md space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold text-ink">日程模块快捷键</h3>
+              <button type="button" className="ui-icon-btn h-7 w-7" onClick={() => setShortcutsOpen(false)} aria-label="关闭">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-hairline-soft text-[12.5px]">
+              {[
+                ['N / E', '新建待办 / 新建日程'],
+                ['T', '回到今天（我的一天）'],
+                ['D / W / M', '列表 / 周 / 月日历视图'],
+                ['/', '聚焦搜索'],
+                ['?', '打开或关闭本快捷键说明'],
+                ['Esc', '关闭浮层或取消操作'],
+              ].map(([k, desc]) => (
+                <div key={k} className="flex items-center justify-between py-1.5">
+                  <span className="text-body">{desc}</span>
+                  <kbd className="rounded bg-surface-strong px-2 py-0.5 font-mono text-[11.5px] text-ink">{k}</kbd>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-between border-t border-hairline-soft pt-2.5 text-[12.5px]">
+              <span className="text-muted">启用模块单键快捷键（输入框内自动屏蔽）</span>
+              <button type="button" className="ui-btn ui-btn-sm" onClick={toggleShortcutsEnabled}>
+                {shortcutsEnabled ? '已开启（点击关闭）' : '已关闭（点击开启）'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {listDlg && (
         <TodoListDialog
           list={listDlg.list}

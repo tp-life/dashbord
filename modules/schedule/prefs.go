@@ -70,13 +70,27 @@ func (s *scheduleStore) PrefSpecs() []syncer.PrefEntitySpec {
 				}, opts.IncludeCredentials && p.HasSecrets)
 			}),
 		s.prefSingleton("ai_user_profile", "AI 个人日常画像", "ai_user_profile", PrefOrderAIUserProfile,
-			func(syncer.ExportOpts) (any, error) {
+			func(opts syncer.ExportOpts) (any, error) {
 				prof, err := s.GetAIUserProfile()
 				if err != nil {
 					return nil, err
 				}
+				content := prof.Content
+				entries := prof.Entries
+				// A8 同步隐私保护：待重建画像可能含已撤权或加锁片段，仅导出用户手写固定偏好段与用户自建记忆。
+				if prof.NeedsRebuild {
+					content = extractFixedPrefsSection(prof.Content)
+					var safe []MemoryEntry
+					for _, e := range prof.Entries {
+						if e.Source == "user" {
+							safe = append(safe, e)
+						}
+					}
+					entries = safe
+				}
+				_ = opts
 				return aiUserProfilePrefPayload{
-					Content: prof.Content, NeedsRebuild: prof.NeedsRebuild, DigestedCount: prof.DigestedCount,
+					Content: content, Entries: entries, NeedsRebuild: prof.NeedsRebuild, DigestedCount: prof.DigestedCount,
 					UpdatedAt: prof.UpdatedAt.UTC().Truncate(time.Second),
 				}, nil
 			},
@@ -86,7 +100,7 @@ func (s *scheduleStore) PrefSpecs() []syncer.PrefEntitySpec {
 					return err
 				}
 				return s.SyncSaveAIUserProfile(AIUserProfile{
-					Content: p.Content, NeedsRebuild: p.NeedsRebuild, DigestedCount: p.DigestedCount, UpdatedAt: p.UpdatedAt,
+					Content: p.Content, Entries: p.Entries, NeedsRebuild: p.NeedsRebuild, DigestedCount: p.DigestedCount, UpdatedAt: p.UpdatedAt,
 				})
 			}),
 	}
@@ -133,8 +147,9 @@ type plannerSettingsPrefPayload struct {
 }
 
 type aiUserProfilePrefPayload struct {
-	Content       string    `json:"content"`
-	NeedsRebuild  bool      `json:"needs_rebuild,omitempty"`
-	DigestedCount int       `json:"digested_count,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Content       string        `json:"content"`
+	Entries       []MemoryEntry `json:"entries,omitempty"`
+	NeedsRebuild  bool          `json:"needs_rebuild,omitempty"`
+	DigestedCount int           `json:"digested_count,omitempty"`
+	UpdatedAt     time.Time     `json:"updated_at"`
 }

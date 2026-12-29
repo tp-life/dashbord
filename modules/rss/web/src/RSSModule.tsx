@@ -1,5 +1,5 @@
 import { SlotActionBar, SlotCardHost } from './runtime'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BookmarkPlus, GraduationCap, Headphones, Highlighter, Languages, Layers, Lightbulb, ListFilter, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, StickyNote, Video } from 'lucide-react'
 import { GenerateCardsModal } from './runtime'
 import { PasteVideoDialog, VideoReader, type StudyDialogTab } from './VideoReader'
@@ -21,7 +21,7 @@ import { FailedFeedsDialog, FeedDialog, FolderDialog, SubscribeDialog } from './
 import { searchReading } from './search'
 import { HighlightsView } from './HighlightsView'
 import { RulesDialog } from './RulesDialog'
-import { DigestDialog } from './DigestDialog'
+const DigestDialog = lazy(() => import('./DigestDialog').then((m) => ({ default: m.DigestDialog })))
 import { articleMarker } from './useArticleMarks'
 import { loadPen, Swatches } from './annotateUI'
 import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, videoApi, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
@@ -216,10 +216,18 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     }
   }, [list.loading, list.next, lq])
 
+  const feedsLoadedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  const lastListKeyRef = useRef('')
+  const listKey = useMemo(() => JSON.stringify(lq), [lq])
+
   useEffect(() => {
     if (!active) return
-    loadFeeds()
-    rssApi.settings().then(setSettings, () => {})
+    if (!feedsLoadedRef.current || dirtyRef.current) {
+      feedsLoadedRef.current = true
+      loadFeeds()
+      rssApi.settings().then(setSettings, () => {})
+    }
   }, [active, loadFeeds])
   // Saved in the settings center (阅读设置 / 接入令牌 › 新建推送源).
   useSettingsChanged(moduleSettingsTab('rss'), () => {
@@ -228,9 +236,13 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   })
   useEffect(() => {
     if (!active) return
-    setList((l) => ({ ...l, items: null }))
+    const keyChanged = lastListKeyRef.current !== listKey
+    if (!keyChanged && !dirtyRef.current) return
+    dirtyRef.current = false
+    lastListKeyRef.current = listKey
+    if (keyChanged) setList((l) => ({ ...l, items: null }))
     loadList()
-  }, [active, loadList])
+  }, [active, listKey, loadList])
   useEffect(() => {
     const t = setTimeout(() => setQuery(q), 250)
     return () => clearTimeout(t)
@@ -247,8 +259,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const selKindRef = useRef(sel.kind)
   selKindRef.current = sel.kind
   useLiveEvent((m) => {
-    if (!active) return
     if (m.type !== 'rss.changed' && m.type !== 'reset') return
+    if (!active) {
+      dirtyRef.current = true
+      return
+    }
     if (reloadTimer.current) clearTimeout(reloadTimer.current)
     reloadTimer.current = setTimeout(() => {
       loadFeeds(true)
@@ -734,7 +749,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         />
       )}
       {dialog?.kind === 'rules' && <RulesDialog feeds={feeds || []} folders={folders} feed={dialog.feed} onClose={() => setDialog(null)} />}
-      {dialog?.kind === 'digest' && <DigestDialog folders={folders} initialFolder={sel.kind === 'folder' ? sel.folder : ''} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'digest' && (
+        <Suspense fallback={null}>
+          <DigestDialog folders={folders} initialFolder={sel.kind === 'folder' ? sel.folder : ''} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
       {dialog?.kind === 'failed' && (
         <FailedFeedsDialog
           feeds={(feeds || []).filter((f) => f.last_error)}

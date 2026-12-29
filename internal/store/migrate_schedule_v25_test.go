@@ -108,4 +108,12 @@ func TestMigrateScheduleV25PreservesLegacyData(t *testing.T) {
 	if err != nil || nd.Summary != "摘要内容" {
 		t.Fatalf("migrated note_digest lost: %+v (err=%v)", nd, err)
 	}
+
+	// B3 controlled one-way handover: opening NotesStore migrates notes_digests (v9)
+	// and hands over legacy rows from schedule_note_digests without data loss.
+	ns := st.NotesStore()
+	handed, err := ns.GetNoteDigest("note-1")
+	if err != nil || handed.Summary != "摘要内容" {
+		t.Fatalf("B3 handover to notes_digests failed: %+v (err=%v)", handed, err)
+	}
 }

@@ -31,10 +31,12 @@ import {
   repeatText,
   TODO_PRIORITY_LABEL,
   todoApi,
+  v2Api,
   type AggregatedProjectTask,
   type ScheduleTodo,
   type TodoList,
   type TodoSmartView,
+  type TodoStatus,
 } from './api'
 import { addDays, fmtDay, fmtTime, startOfDay } from './dates'
 import { BatchBar } from './BatchBar'
@@ -111,6 +113,7 @@ export function TodosView({
 }) {
   const { notify } = useShell()
   const [q, setQ] = useState('')
+  const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list')
   const [prioFilter, setPrioFilter] = useState<number | null>(null)
   const [tagFilter, setTagFilter] = useState('')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -619,6 +622,23 @@ export function TodosView({
         </div>
 
         <div className="inline-flex items-center rounded-md border border-hairline bg-surface p-0.5 text-[12px]">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className={`rounded px-2 py-1 ${viewMode === 'list' ? 'bg-surface-strong font-medium text-ink' : 'text-muted hover:text-ink'}`}
+          >
+            列表
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('kanban')}
+            className={`rounded px-2 py-1 ${viewMode === 'kanban' ? 'bg-surface-strong font-medium text-ink' : 'text-muted hover:text-ink'}`}
+          >
+            个人看板
+          </button>
+        </div>
+
+        <div className="inline-flex items-center rounded-md border border-hairline bg-surface p-0.5 text-[12px]">
           {[
             { v: null, label: '全部优先级' },
             { v: 3, label: '高' },
@@ -704,6 +724,62 @@ export function TodosView({
             ) : undefined
           }
         />
+      ) : viewMode === 'kanban' ? (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {(
+            [
+              { key: 'todo', label: '待处理' },
+              { key: 'in_progress', label: '进行中' },
+              { key: 'waiting', label: '等待中' },
+              { key: 'done', label: '已完成' },
+            ] as { key: TodoStatus; label: string }[]
+          ).map((col) => {
+            const colTodos = filteredTodos.filter((t) => (t.status || (t.done ? 'done' : 'todo')) === col.key)
+            return (
+              <section key={col.key} className="ui-card flex flex-col overflow-hidden">
+                <div className="flex items-center justify-between border-b border-hairline-soft px-3 py-2">
+                  <h3 className="text-[13px] font-semibold text-ink">{col.label}</h3>
+                  <span className="font-mono text-[11.5px] text-muted">{colTodos.length}</span>
+                </div>
+                <div className="flex-1 space-y-2 p-2">
+                  {colTodos.length === 0 ? (
+                    <div className="py-4 text-center text-[12px] text-muted-soft">暂无事项</div>
+                  ) : (
+                    colTodos.map((t) => (
+                      <div key={t.id} className="rounded-lg border border-hairline-soft bg-surface p-2.5 space-y-1.5">
+                        <button type="button" onClick={() => onEditTodo(t)} className={`block w-full text-left text-[13px] font-medium ${t.done ? 'line-through text-muted' : 'text-ink'}`}>
+                          {t.title}
+                        </button>
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted">
+                          <span>{t.est_minutes ? `预计 ${t.est_minutes}m` : t.due_at ? fmtDueShort(t.due_at, t.all_day) : '无日期'}</span>
+                          <select
+                            aria-label={`修改「${t.title}」状态`}
+                            value={col.key}
+                            onChange={async (e) => {
+                              const nextSt = e.target.value as TodoStatus
+                              try {
+                                await v2Api.setTodoStatus(t.id, { status: nextSt, confirm_parent: true })
+                                onChanged()
+                              } catch (err: any) {
+                                notify('切换状态失败：' + err.message, true)
+                              }
+                            }}
+                            className="rounded border border-hairline bg-surface-subtle px-1 py-0.5 text-[11px] text-body"
+                          >
+                            <option value="todo">待处理</option>
+                            <option value="in_progress">进行中</option>
+                            <option value="waiting">等待中</option>
+                            <option value="done">已完成</option>
+                          </select>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            )
+          })}
+        </div>
       ) : isDoneScope ? (
         <section className="ui-card overflow-hidden">
           <div className="flex items-center justify-between border-b border-hairline-soft px-4 py-2.5">

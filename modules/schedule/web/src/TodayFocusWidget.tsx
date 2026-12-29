@@ -64,8 +64,8 @@ export function TodayFocusHomeWidget({ ctx }: { ctx: WorkbenchModuleContext; spa
 
   return (
     <Card
-      title="今日专注"
-      subtitle={plan?.summary || '从日程、待办与远短期目标中提炼今天最重要的 3~5 件事'}
+      title="我的一天"
+      subtitle={plan?.summary || '今日重点 Top 3、当日安排、可安排空档与收工入口'}
       action={
         <div className="flex items-center gap-2">
           {visibleItems.length > 0 && (

@@ -17,6 +17,8 @@ import { MethodBadge } from './shared'
 import { WsPanel } from './WsPanel'
 
 const EMPTY: Workspace = { collections: [], folders: [], requests: [], envs: [], vars: [], history: [] }
+let cachedWorkspace: Workspace | null = null
+let cachedWorkspaceDirty = true
 
 export function DevtoolsModule({ active }: { active: boolean }) {
   useEffect(() => {
@@ -43,6 +45,9 @@ export function DevtoolsModule({ active }: { active: boolean }) {
     [],
   )
   useRegisterCommands('devtools', commands)
+  useLiveEvent((ev) => {
+    if (ev.type === 'devtools.changed' || ev.type === 'reset') cachedWorkspaceDirty = true
+  })
   // Tabs and connections live in sessions.ts, so nothing is lost while this renders nothing.
   if (!active) return null
   return (
@@ -56,7 +61,7 @@ function Debugger() {
   const { notify, confirm } = useShell()
   const { tabs, activeKey, envId, sent } = useSessions()
   const tab = tabs.find((t) => t.key === activeKey) || tabs[0]
-  const [ws, setWs] = useState<Workspace>(EMPTY)
+  const [ws, setWs] = useState<Workspace>(() => cachedWorkspace || EMPTY)
   const [loadError, setLoadError] = useState('')
   const [mobile, setMobile] = useState<'sidebar' | 'workbench'>('workbench')
   const [importing, setImporting] = useState(false)
@@ -79,6 +84,8 @@ function Debugger() {
           vars: w.vars || [],
           history: w.history || [],
         }
+        cachedWorkspace = full
+        cachedWorkspaceDirty = false
         setWs(full)
         setLoadError('')
         sessions.reconcile(full.requests)
@@ -86,7 +93,12 @@ function Debugger() {
       (e) => seq === loadSeq.current && setLoadError(errText(e, '加载失败')),
     )
   }, [])
-  useEffect(load, [load, sent])
+  const prevSent = useRef(sent)
+  useEffect(() => {
+    const sentChanged = prevSent.current !== sent
+    prevSent.current = sent
+    if (!cachedWorkspace || cachedWorkspaceDirty || sentChanged) load()
+  }, [load, sent])
   useLiveEvent((ev) => {
     if (ev.type === 'devtools.changed' || ev.type === 'reset') load()
   })

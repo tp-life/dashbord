@@ -101,7 +101,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
   },
   {
     id: 'today-focus',
-    title: '今日专注',
+    title: '我的一天',
     icon: Target,
     defaultSpan: 6,
     priority: 40,

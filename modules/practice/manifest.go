@@ -5,7 +5,6 @@ import (
 
 	codelabcontract "dashbord/modules/codelab/contract"
 	"dashbord/modules/practice/contract"
-	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 // practiceCapabilitySpecs is the single source of truth for practice's backend capabilities.
@@ -65,7 +64,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: codelabcontract.ActivityV1.ID, Optional: true, Degradation: "学习打卡与热力图不计入源码阅读完成步骤"},
 		},
 		ContributesExtensions: []module.ExtensionContribution{
-			{PointID: schedulecontract.CalendarItemsV1.ID, Description: "向日程日历贡献今日学习计划与待复习题目", Optional: true},
+			{PointID: extScheduleCalendarItemsV1, Description: "向日程日历贡献今日学习计划与待复习题目", Optional: true},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭 AI 题解辅导、知识卡片生成与模拟面试"},

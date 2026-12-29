@@ -1,6 +1,6 @@
 /** 笔记工作区负责目录、页签以及主栏和对照栏的编辑会话。 */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { ArrowLeftRight, CalendarDays, ChevronLeft, ChevronRight, ChevronsDownUp, Clock, Columns2, Download, EyeOff, FilePlus2, FileText, Hash, Inbox, Keyboard, LayoutGrid, ListChecks, Loader2, Lock, NotebookPen, Palette, Paperclip, Pin, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, Waypoints, X } from 'lucide-react'
+import { ArrowLeftRight, CalendarDays, ChevronLeft, ChevronRight, ChevronsDownUp, Clock, Columns2, Download, EyeOff, FilePlus2, FileText, HardDrive, Hash, Inbox, Keyboard, LayoutGrid, ListChecks, Loader2, Lock, NotebookPen, Palette, Paperclip, Pin, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, Waypoints, X } from 'lucide-react'
 import { readHash, writeHash, RowMenu } from './runtime'
 import { ShellLayout } from './runtime'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from './runtime'
@@ -771,10 +771,16 @@ function Overview({ notes, directory, onTotal, onCreate, onCreated, onImport, on
       // 排序仍在当前总览生效。
     }
   }
+  const prevFilterRef = useRef('')
   useEffect(() => {
-    if (directory.offline) return
+    // Wait for initial directory load (version > 0) so mounting Overview does not fire a duplicate
+    // tree-page request that gets aborted 4 ms later when directory.refresh() bumps version 0 -> 1.
+    if (directory.offline || directory.version === 0) return
+    const filterKey = `${sortBy}|${tag}`
+    const filterChanged = prevFilterRef.current !== '' && prevFilterRef.current !== filterKey
+    prevFilterRef.current = filterKey
     const controller = new AbortController()
-    setPage(null)
+    if (filterChanged) setPage(null)
     setLimit(OVERVIEW_PAGE)
     queryApi.treePage({ all: '1', limit: String(OVERVIEW_PAGE), sort: sortBy, tag }, controller.signal).then((result) => {
       if (controller.signal.aborted) return
@@ -1050,11 +1056,16 @@ export function NotesModule({ active }: { active: boolean }) {
     [settings, loadSettings, openSettings],
   )
 
+  const activeIdRef = useRef(activeId)
+  activeIdRef.current = activeId
   /** 重新加载首层并使子页游标失效。无参数，返回首屏完成的 Promise，回收站加载失败时保留原计数。 */
   const load = useCallback(async () => {
     await refresh()
     trashApi.list().then((r) => setTrashCount(r.count || 0), () => {})
-    queryApi.treePage({ all: '1', limit: '1', sort: 'updated_desc' }).then((r) => setTotal(r.total), () => {})
+    // Overview already updates total via its limit=30 tree-page call when no note is open.
+    if (activeIdRef.current) {
+      queryApi.treePage({ all: '1', limit: '1', sort: 'updated_desc' }).then((r) => setTotal(r.total), () => {})
+    }
   }, [refresh])
   useEffect(() => {
     if (!active) return
@@ -1079,18 +1090,25 @@ export function NotesModule({ active }: { active: boolean }) {
     notesApi.list().then((all) => { if (!stale) setNotes(all) }, (error) => { if (!stale) notify('完整目录加载失败：' + error.message, true) })
     return () => { stale = true }
   }, [active, moving, importing, graphOpen, quickViewsOpen, ws.splitOpen, directory.version, setNotes, notify])
+  const notesLoadedRef = useRef(false)
+  const notesDirtyRef = useRef(false)
   useEffect(() => {
     if (!active) return
+    if (notesLoadedRef.current && !notesDirtyRef.current) return
+    notesLoadedRef.current = true
+    notesDirtyRef.current = false
     load()
     loadSettings()
   }, [active, load, loadSettings])
   useLiveEvent((m) => {
-    if (!active) return
-    if (m.type === 'notes.changed' || m.type === 'reset') {
-      scheduleOfflineValidation()
-      load()
-      loadSettings()
+    if (m.type !== 'notes.changed' && m.type !== 'reset') return
+    scheduleOfflineValidation()
+    if (!active) {
+      notesDirtyRef.current = true
+      return
     }
+    load()
+    loadSettings()
   })
 
   useEffect(() => {
@@ -1364,23 +1382,46 @@ export function NotesModule({ active }: { active: boolean }) {
     <NoteSettingsContext.Provider value={settingsCtx}>
       <ShellLayout
         actions={
-          <div className="flex flex-col gap-1.5">
-            <div className="flex gap-1.5">
-              <button type="button" onClick={() => void create()} className="ui-btn ui-btn-primary min-w-0 flex-1">
-                <Plus className="h-3.5 w-3.5" /> 新建页面
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void create()}
+                className="ui-btn ui-btn-primary h-8 min-w-0 flex-1 gap-1.5 px-3 text-[13px] font-medium"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+                <span className="truncate">新建页面</span>
               </button>
-              <button type="button" onClick={() => setAIEntry({})} className="ui-btn shrink-0 px-2" title="知识库 AI 问答" aria-label="知识库 AI 问答">
-                <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <button
+                type="button"
+                onClick={() => void openToday()}
+                className="ui-btn h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
+                title="打开今天的每日笔记（浏览器扩展的闪记也追加到这里）"
+              >
+                <CalendarDays className="h-3.5 w-3.5 shrink-0 text-muted" />
+                <span>今日</span>
               </button>
-              <button type="button" onClick={() => setSearchPanelOpen(true)} className="ui-btn shrink-0 px-2.5" title={'全库检索与批量替换 (' + formatChord(shortcuts.keys.search) + ')'}>
-                <Search className="h-3.5 w-3.5 text-muted" />
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setQuickViewsOpen(true)}
+                className="inline-flex h-7 min-w-0 items-center justify-center gap-1.5 rounded-md border border-hairline-soft bg-canvas/75 px-2 text-[12px] font-medium text-body transition-colors hover:border-hairline hover:bg-canvas hover:text-ink"
+              >
+                <Clock className="h-3.5 w-3.5 shrink-0 text-muted" />
+                <span className="truncate">视图</span>
               </button>
-              <button type="button" onClick={() => void openToday()} className="ui-btn shrink-0 px-2.5" title="打开今天的每日笔记（浏览器扩展的闪记也追加到这里）">
-                <CalendarDays className="h-3.5 w-3.5 text-muted" /> 今日
+              <button
+                type="button"
+                onClick={() => setInboxOpen(true)}
+                className="inline-flex h-7 min-w-0 items-center justify-center gap-1.5 rounded-md border border-hairline-soft bg-canvas/75 px-2 text-[12px] font-medium text-body transition-colors hover:border-hairline hover:bg-canvas hover:text-ink"
+              >
+                <Inbox className="h-3.5 w-3.5 shrink-0 text-muted" />
+                <span className="truncate">收件箱</span>
               </button>
             </div>
             <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1">
+              <div className="inline-flex items-center gap-0.5">
                 <button
                   type="button"
                   disabled={!noteNavStack.canBack()}
@@ -1390,8 +1431,9 @@ export function NotesModule({ active }: { active: boolean }) {
                     if (prev) openNote(prev)
                     setNavTick((t) => t + 1)
                   }}
-                  className="ui-btn ui-btn-ghost ui-btn-sm px-1.5"
+                  className="ui-btn ui-btn-ghost ui-btn-sm h-7 w-7 px-0 text-muted hover:text-ink"
                   title="后退"
+                  aria-label="后退"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
@@ -1404,45 +1446,52 @@ export function NotesModule({ active }: { active: boolean }) {
                     if (next) openNote(next)
                     setNavTick((t) => t + 1)
                   }}
-                  className="ui-btn ui-btn-ghost ui-btn-sm px-1.5"
+                  className="ui-btn ui-btn-ghost ui-btn-sm h-7 w-7 px-0 text-muted hover:text-ink"
                   title="前进"
+                  aria-label="前进"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <button type="button" title="笔记快捷键" aria-label="笔记快捷键" className="ui-icon-btn" onClick={() => setShortcutsOpen(true)}><Keyboard className="h-3.5 w-3.5" /></button>
-              <button type="button" onClick={() => setQuickViewsOpen(true)} className="ui-btn ui-btn-ghost ui-btn-sm flex-1 justify-center text-muted hover:text-ink">
-                <Clock className="h-3.5 w-3.5" /> 视图
-              </button>
-              <button type="button" onClick={() => setInboxOpen(true)} className="ui-btn ui-btn-ghost ui-btn-sm flex-1 justify-center text-muted hover:text-ink">
-                <Inbox className="h-3.5 w-3.5" /> 收件箱
-              </button>
-              <button type="button" title="离线缓存与知识库迁移" onClick={() => setOfflinePkgOpen(true)} className="ui-btn ui-btn-ghost ui-btn-sm px-1.5 text-muted">
-                离线
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setAIEntry({})}
+                  className="ui-btn ui-btn-ghost ui-btn-sm h-7 gap-1 px-2 text-[12px] text-body hover:text-ink"
+                  title="知识库 AI 问答"
+                  aria-label="知识库 AI 问答"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span>AI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSearchPanelOpen(true)}
+                  className="ui-btn ui-btn-ghost ui-btn-sm h-7 gap-1 px-2 text-[12px] text-muted hover:text-ink"
+                  title={'全库检索与批量替换 (' + formatChord(shortcuts.keys.search) + ')'}
+                  aria-label="全库检索与批量替换"
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span>检索</span>
+                </button>
+              </div>
             </div>
           </div>
         }
         nav={<NotesPanel directory={directory} total={total} activeId={activeId} onCreate={(p) => void create(p)} onMoved={load} />}
         footer={
-          <div className="-mx-1.5 flex items-center justify-between gap-1">
-            <button
-              type="button"
-              onClick={() => setTrashOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
-              title="笔记回收站（保留 30 天）"
-            >
-              <Trash2 className="h-3.5 w-3.5 shrink-0" />
-              <span>回收站</span>
-              {trashCount > 0 && (
-                <span className="rounded-full bg-surface-strong px-1.5 py-px font-mono text-[10.5px] leading-tight tabular-nums text-body">{trashCount}</span>
-              )}
-            </button>
-            <div className="flex items-center gap-0.5">
+          <div className="-mx-2 flex flex-col gap-1.5">
+            <div className={`grid gap-1 ${notes?.length ? 'grid-cols-3' : 'grid-cols-2'}`}>
               {/* 附件管理也应能直接触达，触摸设备无需依赖键盘命令面板。 */}
-              <button type="button" title="附件管理与保护检查" aria-label="附件管理" onClick={() => setAttManagerOpen(true)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface-strong/80 hover:text-ink">
-                <Paperclip className="h-3.5 w-3.5" />
+              <button
+                type="button"
+                title="附件管理与保护检查"
+                aria-label="附件管理"
+                onClick={() => setAttManagerOpen(true)}
+                className="inline-flex h-7 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
+              >
+                <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                <span>附件</span>
               </button>
               {!!notes?.length && (
                 <button
@@ -1450,20 +1499,55 @@ export function NotesModule({ active }: { active: boolean }) {
                   onClick={() => setGraphOpen(true)}
                   aria-label="关系图谱"
                   title="查看笔记之间的链接关系图谱"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
+                  className="inline-flex h-7 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
                 >
-                  <Waypoints className="h-3.5 w-3.5" />
+                  <Waypoints className="h-3.5 w-3.5 shrink-0" />
+                  <span>图谱</span>
                 </button>
               )}
               <button
                 type="button"
-                onClick={openSettings}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
-                title="主题与图床设置"
+                title="离线缓存与知识库迁移"
+                onClick={() => setOfflinePkgOpen(true)}
+                className="inline-flex h-7 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
               >
-                <Palette className="h-3.5 w-3.5 shrink-0" />
-                <span>设置</span>
+                <HardDrive className="h-3.5 w-3.5 shrink-0" />
+                <span>离线</span>
               </button>
+            </div>
+            <div className="flex items-center justify-between gap-2 border-t border-hairline-soft/80 pt-1.5">
+              <button
+                type="button"
+                onClick={() => setTrashOpen(true)}
+                className="inline-flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
+                title="笔记回收站（保留 30 天）"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>回收站</span>
+                {trashCount > 0 && (
+                  <span className="rounded-full bg-surface-strong px-1.5 py-px font-mono text-[10.5px] leading-tight tabular-nums text-body">{trashCount}</span>
+                )}
+              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  title="笔记快捷键"
+                  aria-label="笔记快捷键"
+                  onClick={() => setShortcutsOpen(true)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={openSettings}
+                  className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-surface-strong/80 hover:text-ink"
+                  title="主题与图床设置"
+                >
+                  <Palette className="h-3.5 w-3.5 shrink-0" />
+                  <span>设置</span>
+                </button>
+              </div>
             </div>
           </div>
         }

@@ -111,7 +111,7 @@ func (a *NotesAdapter) restoreRows(ctx context.Context, records []syncer.ChangeR
 			res.Warnings = append(res.Warnings, "笔记已恢复，部分外部摘要或排版设置无法恢复")
 		}
 	}
-	if a.st.hooks.DigestBridge != nil {
+	if a.st.hasNoteDigestsTable() || a.st.hooks.DigestBridge != nil {
 		if protections, e := a.st.EffectiveProtectionMap(); e == nil {
 			for id, p := range protections {
 				if !p.AllowedForAI() {

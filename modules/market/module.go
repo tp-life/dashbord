@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tp-life/workbench/broker"
@@ -58,6 +59,11 @@ type Module struct {
 
 	aiMu    sync.Mutex
 	aiCache map[string]aiCacheEntry
+
+	summaryMu         sync.RWMutex
+	summaryCache      map[string]Quote
+	summaryCacheAt    time.Time
+	summaryRefreshing atomic.Bool
 
 	stopMu sync.Mutex
 	stop   chan struct{}
@@ -631,11 +637,48 @@ func downsample(v []float64, n int) []float64 {
 
 // ---------------------------------------------------------------- summary
 
-func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
+const summaryQuoteTTL = 15 * time.Second
+
+func (m *Module) summaryQuotes() map[string]Quote {
+	m.summaryMu.RLock()
+	cached := m.summaryCache
+	age := time.Since(m.summaryCacheAt)
+	m.summaryMu.RUnlock()
+
+	if len(cached) == 0 || age >= summaryQuoteTTL {
+		m.refreshSummaryQuotesAsync()
+	}
+	return cached
+}
+
+func (m *Module) refreshSummaryQuotesAsync() {
+	if !m.summaryRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer m.summaryRefreshing.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		defer cancel()
+		got, _ := m.quotes(ctx, parseRefs([]string{"cn:sh000001", "bn:spot:BTCUSDT"}))
+		if len(got) == 0 {
+			return
+		}
+		m.summaryMu.Lock()
+		hadPrev := len(m.summaryCache) > 0
+		m.summaryCache = got
+		m.summaryCacheAt = time.Now()
+		m.summaryMu.Unlock()
+		if !hadPrev && m.Events != nil {
+			m.Events.Publish(events.Event{Type: "summary.invalidate", Source: m.ID()})
+		}
+	}()
+}
+
+func (m *Module) Summary(_ context.Context) (module.Summary, error) {
 	s := module.Summary{ModuleID: m.ID(), Title: "行情", Kind: module.KindBuiltin, State: module.ToneOK, Metrics: []module.Metric{}, Alerts: []module.Alert{}, UpdatedAt: time.Now()}
-	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-	defer cancel()
-	got, _ := m.quotes(ctx, parseRefs([]string{"cn:sh000001", "bn:spot:BTCUSDT"}))
+	// Never block /api/workspace/summary on upstream market HTTP calls: serve the latest cached
+	// snapshot immediately and refresh in the background when cold or stale.
+	got := m.summaryQuotes()
 	var parts []string
 	if q, ok := got["cn:sh000001"]; ok {
 		parts = append(parts, fmt.Sprintf("上证 %.2f %+.2f%%", q.Price, q.ChangePct))

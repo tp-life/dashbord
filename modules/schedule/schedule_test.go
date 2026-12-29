@@ -71,7 +71,7 @@ func TestScheduleMigrationAndEventSeriesSplit(t *testing.T) {
 	m, h, _ := newTestModule(t, baseNow)
 
 	ver, err := m.wb.ModuleSchemaVersion("schedule")
-	if err != nil || ver != 2 {
+	if err != nil || ver != 3 {
 		t.Fatalf("schema version = %d, err = %v", ver, err)
 	}
 

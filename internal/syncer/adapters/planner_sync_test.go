@@ -202,7 +202,7 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := devA.st.ScheduleStore().UpsertNoteDigest(modschedule.NoteDigest{
+	if err := devA.st.NotesStore().UpsertNoteDigest(modnotes.NoteDigestRecord{
 		NoteID:        n1.ID,
 		ContentHash:   "sha256-abc",
 		Summary:       "关注 Rust 学习与锻炼习惯",
@@ -227,7 +227,7 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 	if err != nil || !n2B.AIExclude {
 		t.Fatalf("expected n2 AIExclude=true on B, got %+v err=%v", n2B, err)
 	}
-	d1B, err := devB.st.ScheduleStore().GetNoteDigest(n1.ID)
+	d1B, err := devB.st.NotesStore().GetNoteDigest(n1.ID)
 	if err != nil || d1B.ContentHash != "sha256-abc" || d1B.Summary != "关注 Rust 学习与锻炼习惯" {
 		t.Fatalf("digest did not sync to B: %+v err=%v", d1B, err)
 	}
@@ -242,7 +242,7 @@ func TestPlannerSync_NotesExcludeAndDigests(t *testing.T) {
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devA.st.ScheduleStore().GetNoteDigest(n1.ID); err != modschedule.ErrNotFound {
+	if _, err := devA.st.NotesStore().GetNoteDigest(n1.ID); !errors.Is(err, modnotes.ErrNotFound) {
 		t.Fatalf("expected digest tombstoned on A, got err=%v", err)
 	}
 
@@ -389,7 +389,7 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := devA.st.ScheduleStore().UpsertNoteDigest(modschedule.NoteDigest{
+	if err := devA.st.NotesStore().UpsertNoteDigest(modnotes.NoteDigestRecord{
 		NoteID:        n1.ID,
 		ContentHash:   "h-locked",
 		Summary:       "加密笔记的摘要",
@@ -405,7 +405,7 @@ func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devB.st.ScheduleStore().GetNoteDigest(n1.ID); err != modschedule.ErrNotFound {
+	if _, err := devB.st.NotesStore().GetNoteDigest(n1.ID); !errors.Is(err, modnotes.ErrNotFound) {
 		t.Fatalf("expected SourceLocked digest NOT synced when SyncCredentials=false, got err=%v", err)
 	}
 

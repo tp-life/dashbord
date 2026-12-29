@@ -25,11 +25,10 @@ import (
 
 	marketcontract "dashbord/modules/market/contract"
 	"dashbord/modules/push/webpush"
-	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 // EventTypeScheduleReminder is the schedule module's reminder event (modules/schedule).
-const EventTypeScheduleReminder = schedulecontract.EventReminder
+const EventTypeScheduleReminder = "schedule.reminder"
 
 // EventTypeMarketAlert is the market module's price alert event (modules/market).
 const EventTypeMarketAlert = marketcontract.EventAlert

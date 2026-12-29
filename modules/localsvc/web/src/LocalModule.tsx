@@ -74,6 +74,8 @@ export interface LocalControllerOptions {
 export function useLocalController({ visible, navigate, projectName, openProject }: LocalControllerOptions): LocalController {
   const shell = useShell()
   const { notify, confirm } = shell
+  const refreshAuthRef = useRef(shell.refreshAuth)
+  refreshAuthRef.current = shell.refreshAuth
   // On a server-profile panel 本机服务 acts on the server and is off unless DASHBORD_ALLOW_EXEC is set.
   const cap = useCapability(CAP.localServices)
   const { label: hostLabel } = useHostLabel()
@@ -106,9 +108,8 @@ export function useLocalController({ visible, navigate, projectName, openProject
     try {
       setData(await api<LocalOverview>('/api/local/overview'))
     } catch (e: any) {
-      if (String(e.message).includes('口令')) shell.refreshAuth()
+      if (String(e.message).includes('口令')) refreshAuthRef.current()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const refreshCaps = useCallback(async () => {

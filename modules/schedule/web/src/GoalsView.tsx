@@ -20,14 +20,31 @@ import {
   GOAL_STATUS_LABEL,
   goalsApi,
   localDateKey,
+  v2Api,
   type BreakdownMilestone,
   type BreakdownResult,
   type BreakdownTodo,
   type Goal,
   type GoalHorizon,
   type GoalInput,
+  type GoalProgressMode,
+  type GoalRisk,
   type GoalStatus,
 } from './api'
+
+const PROGRESS_MODE_LABEL: Record<GoalProgressMode, string> = {
+  auto: '自动（任务/子目标）',
+  stage_weight: '阶段加权',
+  numeric: '数值量化',
+  manual: '手动设定',
+}
+
+const RISK_LABEL: Record<GoalRisk['kind'], string> = {
+  stalled: '进展停滞',
+  deadline_risk: '截止临近',
+  no_actionable: '缺少可执行任务',
+  plan_drift: '长期未排入计划',
+}
 
 interface ProjectLite {
   id: string
@@ -54,14 +71,20 @@ export function GoalsView({
 }) {
   const { notify, confirm } = useShell()
   const [goals, setGoals] = useState<Goal[] | null>(null)
+  const [risksByGoal, setRisksByGoal] = useState<Record<string, GoalRisk[]>>({})
   const [statusFilter, setStatusFilter] = useState<'active' | 'all' | 'done'>('active')
   const [editing, setEditing] = useState<{ goal?: Goal; parentId?: string } | null>(null)
   const [breakingGoal, setBreakingGoal] = useState<Goal | null>(null)
 
   const load = useCallback(async () => {
     try {
-      const list = await goalsApi.list()
+      const [list, risks] = await Promise.all([goalsApi.list(), v2Api.goalRisks().catch(() => [] as GoalRisk[])])
       setGoals(list)
+      const grouped: Record<string, GoalRisk[]> = {}
+      for (const rk of risks) {
+        ;(grouped[rk.goal_id] ||= []).push(rk)
+      }
+      setRisksByGoal(grouped)
     } catch (e: any) {
       notify(e.message || '加载目标失败', true)
       setGoals((p) => p ?? [])
@@ -111,6 +134,17 @@ export function GoalsView({
       onChanged?.()
     } catch (e: any) {
       notify(e.message || '更新失败', true)
+    }
+  }
+
+  const confirmGoalComplete = async (g: Goal) => {
+    try {
+      await v2Api.confirmGoalComplete(g.id)
+      notify(`已验收完成目标「${g.title}」`)
+      await load()
+      onChanged?.()
+    } catch (e: any) {
+      notify(e.message || '验收完成失败', true)
     }
   }
 
@@ -213,13 +247,45 @@ export function GoalsView({
                             <AlertCircle className="h-3 w-3" /> 已停滞 {g.stalled_days} 天
                           </span>
                         )}
+                        {(risksByGoal[g.id] || []).map((rk, rIdx) => (
+                          <span
+                            key={`${rk.kind}-${rIdx}`}
+                            title={`${rk.evidence} · 建议：${rk.suggestion}`}
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              rk.severity === 'warn' ? 'bg-tone-warn-soft text-tone-warn' : 'bg-tone-info-soft text-tone-info'
+                            }`}
+                          >
+                            <AlertCircle className="h-3 w-3" /> {RISK_LABEL[rk.kind] || rk.kind}
+                          </span>
+                        ))}
+                        {g.needs_confirmation && g.status === 'active' && (
+                          <button
+                            type="button"
+                            onClick={() => void confirmGoalComplete(g)}
+                            className="inline-flex items-center gap-1 rounded-full bg-tone-ok-soft px-2.5 py-0.5 text-[11px] font-medium text-tone-ok hover:brightness-95"
+                            title="进度已达 100%，需手动验收后方正式完成（Q29）"
+                          >
+                            <CheckCircle2 className="h-3 w-3" /> 满格待验收 · 确认完成
+                          </button>
+                        )}
                       </div>
                       {g.description && <p className="mt-1.5 text-[12.5px] text-body">{g.description}</p>}
+                      {g.acceptance_criteria && (
+                        <p className="mt-1 text-[11.5px] text-muted">验收标准：{g.acceptance_criteria}</p>
+                      )}
                       <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12px] text-muted">
                         <div className="flex min-w-[160px] flex-1 items-center gap-2 sm:max-w-[260px]">
                           <MeterBar value={prog} />
                           <span className="w-9 shrink-0 font-mono text-[11.5px] tabular-nums text-ink">{prog}%</span>
                         </div>
+                        <span className="rounded bg-surface-sunken px-1.5 py-0.5 text-[10.5px]">
+                          {PROGRESS_MODE_LABEL[g.progress_mode] || g.progress_mode}
+                        </span>
+                        {g.progress_mode === 'numeric' && (g.metric_target ?? 0) > 0 && (
+                          <span className="font-mono text-[11.5px] text-ink">
+                            {g.metric_current ?? 0} / {g.metric_target} {g.metric_unit || ''}
+                          </span>
+                        )}
                         <span className="font-mono text-[11.5px]">
                           待办 {g.todo_done ?? 0}/{g.todo_total ?? 0}
                         </span>
@@ -284,6 +350,18 @@ export function GoalsView({
                               {c.title}
                             </span>
                             <span className="rounded bg-surface-sunken px-1.5 py-0.5 text-[10.5px] text-muted">{GOAL_HORIZON_LABEL[c.horizon]}</span>
+                            {(c.weight ?? 0) > 0 && (
+                              <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10.5px] text-muted">权重 {c.weight}</span>
+                            )}
+                            {c.needs_confirmation && c.status === 'active' && (
+                              <button
+                                type="button"
+                                onClick={() => void confirmGoalComplete(c)}
+                                className="rounded-full bg-tone-ok-soft px-2 py-0.5 text-[10.5px] font-medium text-tone-ok"
+                              >
+                                确认完成
+                              </button>
+                            )}
                             {c.target_date && <span className="font-mono text-[11px] text-muted">{c.target_date.slice(0, 10)}</span>}
                           </div>
                           <div className="flex items-center gap-2">
@@ -364,14 +442,24 @@ function GoalDialog({
   const [status, setStatus] = useState<GoalStatus>(goal?.status || 'active')
   const [priority, setPriority] = useState<number>(goal?.priority ?? 2)
   const [targetDate, setTargetDate] = useState(goal?.target_date ? localDateKey(new Date(goal.target_date)) : '')
-  const [progressMode, setProgressMode] = useState<'auto' | 'manual'>(goal?.progress_mode || 'auto')
+  const [progressMode, setProgressMode] = useState<GoalProgressMode>(goal?.progress_mode || 'auto')
   const [manualProgress, setManualProgress] = useState<number>(goal?.manual_progress ?? 0)
+  const [weight, setWeight] = useState<number>(goal?.weight ?? 0)
+  const [directWeight, setDirectWeight] = useState<number>(goal?.direct_weight ?? 0)
+  const [metricUnit, setMetricUnit] = useState<string>(goal?.metric_unit || '')
+  const [metricTarget, setMetricTarget] = useState<number>(goal?.metric_target ?? 0)
+  const [metricCurrent, setMetricCurrent] = useState<number>(goal?.metric_current ?? 0)
+  const [acceptanceCriteria, setAcceptanceCriteria] = useState<string>(goal?.acceptance_criteria || '')
   const [projectId, setProjectId] = useState(goal?.project_id || '')
   const [saving, setSaving] = useState(false)
 
   const submit = async () => {
     if (!title.trim()) {
       notify('请填写目标标题', true)
+      return
+    }
+    if (progressMode === 'numeric' && metricTarget <= 0) {
+      notify('数值量化模式需要设置大于 0 的目标值', true)
       return
     }
     setSaving(true)
@@ -386,6 +474,12 @@ function GoalDialog({
         target_date: targetDate ? new Date(`${targetDate}T00:00:00`).toISOString() : null,
         progress_mode: progressMode,
         manual_progress: manualProgress,
+        weight: Math.max(0, Math.round(weight)),
+        direct_weight: Math.max(0, Math.round(directWeight)),
+        metric_unit: metricUnit.trim(),
+        metric_target: metricTarget,
+        metric_current: metricCurrent,
+        acceptance_criteria: acceptanceCriteria.trim(),
         project_id: projectId,
       }
       if (goal) {
@@ -416,13 +510,22 @@ function GoalDialog({
             onChange={(e) => setTitle(e.target.value)}
           />
         </Field>
-        <Field label="目标说明 / 验收标准（可选）">
+        <Field label="目标说明（可选）">
           <textarea
-            rows={3}
+            rows={2}
             className="ui-input"
-            placeholder="写清做到什么程度算达成，AI 拆解和日常规划会更精准"
+            placeholder="背景、范围与关键约束"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <Field label="完成验收标准（可选，达 100% 时辅助人工验收）">
+          <input
+            type="text"
+            className="ui-input"
+            placeholder="例如：输出 3 篇实战总结并完成线上项目重构"
+            value={acceptanceCriteria}
+            onChange={(e) => setAcceptanceCriteria(e.target.value)}
           />
         </Field>
         <div className="grid grid-cols-2 gap-3">
@@ -482,8 +585,10 @@ function GoalDialog({
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label="进度计算方式">
-            <select className="ui-input" value={progressMode} onChange={(e) => setProgressMode(e.target.value as 'auto' | 'manual')}>
+            <select className="ui-input" value={progressMode} onChange={(e) => setProgressMode(e.target.value as GoalProgressMode)}>
               <option value="auto">自动（按关联待办/子目标）</option>
+              <option value="stage_weight">阶段加权（按子阶段与直挂权重）</option>
+              <option value="numeric">数值量化（当前值 / 目标值）</option>
               <option value="manual">手动设定进度</option>
             </select>
           </Field>
@@ -500,7 +605,63 @@ function GoalDialog({
               />
             </Field>
           )}
+          {progressMode === 'stage_weight' && (
+            <Field label="直挂任务权重（未归入子阶段的待办）">
+              <input
+                type="number"
+                min={0}
+                max={1000}
+                className="ui-input font-mono"
+                value={directWeight}
+                onChange={(e) => setDirectWeight(Number(e.target.value) || 0)}
+              />
+            </Field>
+          )}
+          {pId && progressMode !== 'stage_weight' && (
+            <Field label="在父目标中的阶段权重（可选）">
+              <input
+                type="number"
+                min={0}
+                max={1000}
+                className="ui-input font-mono"
+                value={weight}
+                onChange={(e) => setWeight(Number(e.target.value) || 0)}
+              />
+            </Field>
+          )}
         </div>
+        {progressMode === 'numeric' && (
+          <div className="grid grid-cols-3 gap-3">
+            <Field label="当前值">
+              <input
+                type="number"
+                step="any"
+                className="ui-input font-mono"
+                value={metricCurrent}
+                onChange={(e) => setMetricCurrent(Number(e.target.value) || 0)}
+              />
+            </Field>
+            <Field label="目标值">
+              <input
+                type="number"
+                step="any"
+                min={0}
+                className="ui-input font-mono"
+                value={metricTarget}
+                onChange={(e) => setMetricTarget(Number(e.target.value) || 0)}
+              />
+            </Field>
+            <Field label="单位（如页/公里/题）">
+              <input
+                type="text"
+                className="ui-input"
+                placeholder="公里 / 题 / 页"
+                value={metricUnit}
+                onChange={(e) => setMetricUnit(e.target.value)}
+              />
+            </Field>
+          </div>
+        )}
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" className="ui-btn" onClick={onClose}>
             取消
@@ -542,8 +703,49 @@ function GoalBreakdownDialog({ goal, onClose, onApplied }: { goal: Goal; onClose
     try {
       const milestones: BreakdownMilestone[] = res.milestones.filter((_, i) => selMs[i])
       const todos: BreakdownTodo[] = res.todos.filter((_, i) => selTodos[i])
-      await goalsApi.applyBreakdown(goal.id, { milestones, todos })
-      notify(`已采纳 ${milestones.length} 个阶段目标、${todos.length} 条待办`)
+      // A11：统一走幂等提交端点，携带稳定 suggestion_id，重试不会重复建档，并显式报告新建/复用/失败。
+      const stageIdByIdx = new Map<number, string>()
+      const stagesPayload = milestones.map((m, i) => {
+        const sid = `ms-${i}-${m.title.trim()}`
+        stageIdByIdx.set(i, sid)
+        return {
+          suggestion_id: sid,
+          title: m.title,
+          description: m.description,
+          horizon: m.horizon || 'short',
+          tasks: [] as { suggestion_id: string; title: string; description?: string; est_minutes?: number; priority?: number }[],
+        }
+      })
+      const directTasks: { suggestion_id: string; title: string; description?: string; est_minutes?: number; priority?: number }[] = []
+      todos.forEach((t, i) => {
+        const item = {
+          suggestion_id: `todo-${i}-${t.title.trim()}`,
+          title: t.title,
+          description: t.description,
+          est_minutes: t.est_minutes || 0,
+          priority: t.priority || 0,
+        }
+        const mIdx = typeof t.milestone_index === 'number' ? t.milestone_index : -1
+        if (mIdx >= 0 && mIdx < stagesPayload.length) {
+          stagesPayload[mIdx].tasks.push(item)
+        } else {
+          directTasks.push(item)
+        }
+      })
+      const out = await v2Api.decomposeApply(goal.id, {
+        stages: goal.parent_id ? [] : stagesPayload,
+        direct_tasks: directTasks,
+      })
+      const parts: string[] = []
+      if (out.created_stages > 0) parts.push(`新建 ${out.created_stages} 个阶段`)
+      if (out.reused_stages > 0) parts.push(`复用 ${out.reused_stages} 个阶段`)
+      if (out.created_todos > 0) parts.push(`新建 ${out.created_todos} 条待办`)
+      if (out.reused_todos > 0) parts.push(`复用 ${out.reused_todos} 条待办`)
+      if (out.failed && out.failed.length > 0) {
+        notify(`${parts.join('、') || '部分完成'}；${out.failed.length} 项失败：${out.failed[0].error}`, true)
+      } else {
+        notify(parts.length > 0 ? `目标拆解已提交：${parts.join('、')}` : '未选中任何条目')
+      }
       onApplied()
     } catch (e: any) {
       notify(e.message || '采纳失败', true)

@@ -253,15 +253,45 @@ export function TodoDialog({
         subtasks: todo ? undefined : subtasks.map((s) => ({ title: s.title, done: s.done })),
       }
 
-      if (todo) await todoApi.update(todo.id, payload)
-      else await todoApi.create(payload)
+      let savedTodo: ScheduleTodo | undefined
+      if (todo) savedTodo = await todoApi.update(todo.id, payload)
+      else savedTodo = await todoApi.create(payload)
       notify(todo ? '待办已保存' : `已添加待办：${payload.title}`)
       onSaved()
       onClose()
+      return savedTodo
     } catch (e: any) {
       setErr(e.message)
+      return undefined
     } finally {
       setBusy(false)
+    }
+  }
+
+  // A5 修复：转为项目任务前先保存未提交的编辑器草稿；保存失败时保持编辑器打开不丢失用户输入。
+  const saveAndPromote = async () => {
+    if (!todo || !onPromote || busy) return
+    const trimmedTitle = form.title.trim()
+    if (!trimmedTitle) {
+      setErr('请输入标题')
+      return
+    }
+    const dirty =
+      trimmedTitle !== todo.title ||
+      form.description !== (todo.description || '') ||
+      form.priority !== todo.priority ||
+      form.listId !== (todo.list_id || '') ||
+      form.projectId !== (todo.project_id || '') ||
+      form.goalId !== (todo.goal_id || '') ||
+      form.noteId !== (todo.note_id || '')
+    if (!dirty) {
+      onClose()
+      onPromote(todo)
+      return
+    }
+    const saved = await save()
+    if (saved) {
+      onPromote(saved)
     }
   }
 
@@ -317,12 +347,10 @@ export function TodoDialog({
           {todo && onPromote && (
             <button
               type="button"
-              onClick={() => {
-                onClose()
-                onPromote(todo)
-              }}
+              disabled={busy}
+              onClick={() => void saveAndPromote()}
               className="ui-btn"
-              title="将此个人待办升级为项目看板任务（分配 #任务号）"
+              title="保存当前修改并将此个人待办升级为项目看板任务（分配 #任务号）"
             >
               <FolderUp className="h-3.5 w-3.5" /> 转为项目任务…
             </button>

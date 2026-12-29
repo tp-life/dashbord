@@ -85,11 +85,11 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
   return (
     <>
       <Widget
-        title="今日专注"
+        title="我的一天"
         icon={Target}
         iconTone="bg-primary-soft text-primary border-tone-info-line/70"
         href="#schedule/today"
-        linkLabel="今日规划"
+        linkLabel="打开我的一天"
         meta={
           visible.length > 0 ? (
             <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-muted">

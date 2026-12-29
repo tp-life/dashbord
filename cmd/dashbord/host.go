@@ -201,6 +201,7 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 
 	refsMod := refs.New(h.st, h.bus)
 	refsMod.RegisterCapabilities(h.capBroker)
+	weeklyMod.RegisterCapabilities(h.capBroker)
 
 	// F1: Flagship ToolRegistry (shared by MCP / Automation / Copilot) & MCP Server (/api/mcp).
 	toolReg := toolregistry.New(h.st, h.capBroker, searchMod.ModuleAllowed)

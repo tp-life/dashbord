@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { openLink, type UiLink, startPolling, setDesktopHidden, useShellChrome } from '@workbench/shell'
 import {
   DESKTOP_COMMAND_EVENT,
@@ -27,6 +27,8 @@ const TAKEOVER_AFTER = 30
  */
 export function DesktopBridge() {
   const { openPalette, notify } = useShellChrome()
+  const openPaletteRef = useRef(openPalette)
+  openPaletteRef.current = openPalette
   const [info, setInfo] = useState<DesktopInfo | null>(null)
   const [busy, setBusy] = useState(false)
   const [takeoverError, setTakeoverError] = useState<string | null>(null)
@@ -34,7 +36,7 @@ export function DesktopBridge() {
 
   useEffect(() => {
     if (!desktop) return
-    const onCommand = () => openPalette()
+    const onCommand = () => openPaletteRef.current()
     const onLink = (e: Event) => openLink((e as CustomEvent<UiLink>).detail)
     const onVisibility = (e: Event) => {
       const hidden = Boolean((e as CustomEvent<{ hidden?: boolean }>).detail?.hidden)
@@ -61,7 +63,7 @@ export function DesktopBridge() {
       window.removeEventListener('dashbord-desktop:takeover-failed', onTakeoverFailed)
       setDesktopHidden(false)
     }
-  }, [desktop, openPalette, notify])
+  }, [desktop, notify])
 
   useEffect(() => {
     if (!desktop) return

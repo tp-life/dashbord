@@ -6,7 +6,6 @@ import (
 	"github.com/tp-life/workbench/events"
 
 	"dashbord/modules/hostkit/eventx"
-	projectscontract "dashbord/modules/projects/contract"
 )
 
 const eventNotesPurged = "notes.purged"
@@ -19,12 +18,15 @@ type notePurgedEvent struct {
 // Events and todos reference notes and projects weakly (no foreign keys across modules). When one
 // of those is permanently deleted, its owner publishes an event and schedule unlinks its own rows.
 
-// subscribeWeakRefs installs the notes.purged / projects.deleted handlers.
+// subscribeWeakRefs installs the notes.purged / notes.digests_changed / projects.deleted handlers.
 func (m *Module) subscribeWeakRefs(bus *events.Bus) {
 	eventx.Subscribe(bus, eventNotesPurged, m.ID(), func(_ context.Context, p notePurgedEvent) (string, error) {
 		return "", m.st.DetachNote(p.NoteID, !p.FromSync)
 	})
-	eventx.Subscribe(bus, projectscontract.EventDeleted, m.ID(), func(_ context.Context, p projectscontract.DeletedEvent) (string, error) {
+	eventx.Subscribe(bus, eventNotesDigestsChanged, m.ID(), func(_ context.Context, _ notesDigestsChangedEvent) (string, error) {
+		return "", m.st.MarkAIUserProfileNeedsRebuild()
+	})
+	eventx.Subscribe(bus, eventProjectsDeleted, m.ID(), func(_ context.Context, p projectDeletedEvent) (string, error) {
 		return "", m.st.DetachProject(p.ProjectID, !p.FromSync)
 	})
 }

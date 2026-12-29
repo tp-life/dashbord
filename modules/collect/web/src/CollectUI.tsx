@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -30,10 +30,11 @@ import { useAudioPlayer } from './runtime'
 import { useVideoPlayer } from './runtime'
 import { Dialog, Drawer, Field } from './runtime'
 import { saveToAssets } from './runtime'
-import { SnapshotReader } from './SnapshotReader'
+import { Markdown } from '@workbench/shell'
 import { openArticle, videoApi } from './runtime'
 import { articleFragment } from './articleHtml'
-import { renderMarkdown } from '@workbench/ui/markdown'
+
+const SnapshotReader = lazy(() => import('./SnapshotReader').then((m) => ({ default: m.SnapshotReader })))
 import { Notice, Segmented } from './runtime'
 import { SlotActionBar } from './runtime'
 import { copyText, COPY_FAILED, booksFromCollect } from './runtime'
@@ -573,7 +574,11 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
             <SnapshotBody html={snapshot} />
           </div>
         ))}
-      {reading && <SnapshotReader item={item} onClose={() => setReading(false)} />}
+      {reading && (
+        <Suspense fallback={null}>
+          <SnapshotReader item={item} onClose={() => setReading(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }
@@ -1356,7 +1361,7 @@ const isMarkdown = (item: CollectItem) => item.meta?.format === 'markdown'
 
 /** An excerpt: formatted (Markdown from the browser extension) or plain text. */
 function ExcerptBody({ item, className }: { item: CollectItem; className: string }) {
-  if (isMarkdown(item)) return <blockquote className={`note-prose ${className}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(item.content) }} />
+  if (isMarkdown(item)) return <blockquote className={className}><Markdown text={item.content} compact={false} /></blockquote>
   return <blockquote className={`whitespace-pre-wrap ${className}`}>{item.content}</blockquote>
 }
 

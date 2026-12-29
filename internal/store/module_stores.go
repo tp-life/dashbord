@@ -87,7 +87,7 @@ func (s *Store) PracticeStore() *modpractice.Store {
 }
 func (s *Store) ScheduleStore() *modschedule.Store {
 	wb := s.mustWorkbenchStore("ScheduleStore")
-	if v, err := wb.ModuleSchemaVersion("schedule"); err == nil && v < 2 {
+	if v, err := wb.ModuleSchemaVersion("schedule"); err == nil && v < 3 {
 		_ = wb.MigrateModule("schedule", modschedule.Migrations())
 	}
 	return modschedule.NewStore(wb)
@@ -248,70 +248,31 @@ func (s *Store) WarningsStore() *modwarnings.Store {
 	return modwarnings.NewStore(s.mustWorkbenchStore("WarningsStore"))
 }
 
-// ---------- NotesStore & the note_digest sync bridge ----------
-
-type flagshipDigestBridge struct{ st *Store }
-
-func (b flagshipDigestBridge) ListNoteDigests() ([]modnotes.NoteDigestRecord, error) {
-	list, err := b.st.ScheduleStore().ListNoteDigests(0)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]modnotes.NoteDigestRecord, 0, len(list))
-	for _, d := range list {
-		out = append(out, modnotes.NoteDigestRecord{
-			NoteID: d.NoteID, ContentHash: d.ContentHash, Summary: d.Summary,
-			Themes: d.Themes, GoalHints: d.GoalHints, DailySignals: d.DailySignals,
-			SourceLocked: d.SourceLocked, NoteUpdatedAt: d.NoteUpdatedAt,
-			DigestedAt: d.DigestedAt, UpdatedAt: d.UpdatedAt,
-		})
-	}
-	return out, nil
-}
-
-func (b flagshipDigestBridge) GetNoteDigest(noteID string) (*modnotes.NoteDigestRecord, error) {
-	d, err := b.st.ScheduleStore().GetNoteDigest(noteID)
-	if err != nil {
-		if errors.Is(err, modschedule.ErrNotFound) || errors.Is(err, ErrNotFound) {
-			return nil, modnotes.ErrNotFound
-		}
-		return nil, err
-	}
-	rec := modnotes.NoteDigestRecord{
-		NoteID: d.NoteID, ContentHash: d.ContentHash, Summary: d.Summary,
-		Themes: d.Themes, GoalHints: d.GoalHints, DailySignals: d.DailySignals,
-		SourceLocked: d.SourceLocked, NoteUpdatedAt: d.NoteUpdatedAt,
-		DigestedAt: d.DigestedAt, UpdatedAt: d.UpdatedAt,
-	}
-	return &rec, nil
-}
-
-func (b flagshipDigestBridge) SyncUpsertNoteDigest(d modnotes.NoteDigestRecord) error {
-	return b.st.ScheduleStore().SyncUpsertNoteDigest(modschedule.NoteDigest{
-		NoteID: d.NoteID, ContentHash: d.ContentHash, Summary: d.Summary,
-		Themes: d.Themes, GoalHints: d.GoalHints, DailySignals: d.DailySignals,
-		SourceLocked: d.SourceLocked, NoteUpdatedAt: d.NoteUpdatedAt,
-		DigestedAt: d.DigestedAt, UpdatedAt: d.UpdatedAt,
-	})
-}
-
-func (b flagshipDigestBridge) SyncDeleteNoteDigest(noteID string) error {
-	return b.st.ScheduleStore().SyncDeleteNoteDigest(noteID)
-}
-
-func (b flagshipDigestBridge) DeleteNoteDigests(noteIDs []string) (int, error) {
-	return b.st.ScheduleStore().DeleteNoteDigests(noteIDs)
-}
-
-func (b flagshipDigestBridge) MarkAIUserProfileNeedsRebuild() error {
-	return b.st.ScheduleStore().MarkAIUserProfileNeedsRebuild()
-}
+// ---------- NotesStore（B3 整改：笔记摘要所有权已单向交接至 notes_digests） ----------
 
 func (s *Store) NotesStore() *modnotes.Store {
-	ns := modnotes.NewStore(s.mustWorkbenchStore("NotesStore"))
-	// note_digest entities sync inside "notes" but live in schedule's table (R2 wire compatibility).
-	ns.SetHooks(modnotes.StoreHooks{DigestBridge: flagshipDigestBridge{st: s}})
+	wb := s.mustWorkbenchStore("NotesStore")
+	if v, err := wb.ModuleSchemaVersion("notes"); err == nil && v < 9 {
+		_ = wb.MigrateModule("notes", modnotes.Migrations())
+	}
+	ns := modnotes.NewStore(wb)
 	ns.SetPublisher(s.publish)
+	// 一次性受控交接：当 notes_digests 尚为空且旧 schedule_note_digests 存有历史摘要时，
+	// 通过双方导出/导入接口单向迁入 notes_digests，之后 notes 完全独立拥有读写与同步权。
+	if ns.CountNoteDigests() == 0 {
+		if legacy, err := s.ScheduleStore().ExportLegacyNoteDigests(); err == nil && len(legacy) > 0 {
+			recs := make([]modnotes.NoteDigestRecord, 0, len(legacy))
+			for _, d := range legacy {
+				recs = append(recs, modnotes.NoteDigestRecord{
+					NoteID: d.NoteID, ContentHash: d.ContentHash, Summary: d.Summary,
+					Themes: d.Themes, GoalHints: d.GoalHints, DailySignals: d.DailySignals,
+					SourceLocked: d.SourceLocked, NoteUpdatedAt: d.NoteUpdatedAt,
+					DigestedAt: d.DigestedAt, UpdatedAt: d.UpdatedAt,
+				})
+			}
+			_, _ = ns.ImportLegacyDigests(recs)
+		}
+	}
 	return ns
 }
 

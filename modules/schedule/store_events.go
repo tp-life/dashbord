@@ -28,11 +28,24 @@ type ScheduleEvent struct {
 	ExDates        []string   `json:"exdates"`
 	SeriesID       string     `json:"series_id,omitempty"`
 	OccurrenceDate string     `json:"occurrence_date,omitempty"`
-	NoteID         string     `json:"note_id"`
-	ProjectID      string     `json:"project_id"`
-	RemindedAt     *time.Time `json:"-"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	NoteID         string         `json:"note_id"`
+	ProjectID      string         `json:"project_id"`
+	Busy           *bool          `json:"busy,omitempty"`
+	EventTZ        string         `json:"event_tz,omitempty"`
+	Reminders      []ReminderRule `json:"reminders,omitempty"`
+	DeletedAt      *time.Time     `json:"deleted_at,omitempty"`
+	DeleteBatchID  string         `json:"delete_batch_id,omitempty"`
+	RemindedAt     *time.Time     `json:"-"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+}
+
+// IsBusy 返回日程事件是否占用可安排时间（定时日程默认忙碌，全天事项默认空闲，显式设置优先）。
+func (e *ScheduleEvent) IsBusy() bool {
+	if e.Busy != nil {
+		return *e.Busy
+	}
+	return !e.AllDay
 }
 
 // Rule returns the event's repeat rule.
@@ -40,20 +53,28 @@ func (e *ScheduleEvent) Rule() RepeatRule {
 	return RepeatRule{Repeat: e.Repeat, Interval: e.RepeatInterval, Days: e.RepeatDays}
 }
 
-const eventCols = `id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, COALESCE(note_id, ''), reminded_at, created_at, updated_at, COALESCE(project_id, ''), repeat_interval, repeat_days, exdates_json, series_id, occurrence_date`
+const eventCols = `id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, COALESCE(note_id, ''), reminded_at, created_at, updated_at, COALESCE(project_id, ''), repeat_interval, repeat_days, exdates_json, series_id, occurrence_date, busy, event_tz, reminders_json, deleted_at, delete_batch_id`
 
 func scanEvent(r rowScanner) (ScheduleEvent, error) {
 	var e ScheduleEvent
-	var until, reminded sql.NullTime
-	var days, exdates string
+	var until, reminded, deletedAt sql.NullTime
+	var days, exdates, remindersJSON string
+	var busyInt int
 	if err := r.Scan(
 		&e.ID, &e.Title, &e.Description, &e.StartAt, &e.EndAt, &e.AllDay, &e.Location,
 		&e.RemindMinutes, &e.Repeat, &until, &e.NoteID, &reminded, &e.CreatedAt, &e.UpdatedAt,
 		&e.ProjectID, &e.RepeatInterval, &days, &exdates, &e.SeriesID, &e.OccurrenceDate,
+		&busyInt, &e.EventTZ, &remindersJSON, &deletedAt, &e.DeleteBatchID,
 	); err != nil {
 		return e, err
 	}
 	e.RepeatDays, e.ExDates = parseRepeatDays(days), parseExDates(exdates)
+	e.Reminders = unmarshalRemindersJSON(remindersJSON)
+	defaultBusy := !e.AllDay
+	if (busyInt != 0) != defaultBusy {
+		b := busyInt != 0
+		e.Busy = &b
+	}
 	if until.Valid {
 		v := until.Time
 		e.RepeatUntil = &v
@@ -62,10 +83,29 @@ func scanEvent(r rowScanner) (ScheduleEvent, error) {
 		v := reminded.Time
 		e.RemindedAt = &v
 	}
+	e.DeletedAt = sqlNullTime(deletedAt)
 	return e, nil
 }
 
 func (s *scheduleStore) ListScheduleEvents() ([]ScheduleEvent, error) {
+	rows, err := s.db().Query(`SELECT ` + eventCols + ` FROM schedule_events WHERE deleted_at IS NULL ORDER BY start_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScheduleEvent{}
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListAllScheduleEventsForSync 返回包含回收站软删除在内的全部事件，供同步与整机备份导出。
+func (s *scheduleStore) ListAllScheduleEventsForSync() ([]ScheduleEvent, error) {
 	rows, err := s.db().Query(`SELECT ` + eventCols + ` FROM schedule_events ORDER BY start_at`)
 	if err != nil {
 		return nil, err
@@ -145,22 +185,28 @@ func (s *scheduleStore) validateEvent(e *ScheduleEvent, old *ScheduleEvent) erro
 }
 
 const upsertEventSQL = `
-INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, project_id, created_at, updated_at, repeat_interval, repeat_days, exdates_json, series_id, occurrence_date)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, project_id, created_at, updated_at, repeat_interval, repeat_days, exdates_json, series_id, occurrence_date, busy, event_tz, reminders_json, deleted_at, delete_batch_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	title=excluded.title, description=excluded.description, start_at=excluded.start_at, end_at=excluded.end_at,
 	all_day=excluded.all_day, location=excluded.location, remind_minutes=excluded.remind_minutes,
 	repeat=excluded.repeat, repeat_until=excluded.repeat_until, note_id=excluded.note_id,
 	project_id=excluded.project_id, updated_at=excluded.updated_at, repeat_interval=excluded.repeat_interval,
 	repeat_days=excluded.repeat_days, exdates_json=excluded.exdates_json, series_id=excluded.series_id,
-	occurrence_date=excluded.occurrence_date,
+	occurrence_date=excluded.occurrence_date, busy=excluded.busy, event_tz=excluded.event_tz,
+	reminders_json=excluded.reminders_json, deleted_at=excluded.deleted_at, delete_batch_id=excluded.delete_batch_id,
 	reminded_at=CASE WHEN start_at IS NOT excluded.start_at OR remind_minutes != excluded.remind_minutes OR repeat != excluded.repeat THEN NULL ELSE reminded_at END`
 
 func upsertEventArgs(e ScheduleEvent) []any {
+	busyVal := 0
+	if e.IsBusy() {
+		busyVal = 1
+	}
 	return []any{
 		e.ID, e.Title, e.Description, e.StartAt.UTC(), e.EndAt.UTC(), e.AllDay, e.Location, e.RemindMinutes, e.Repeat,
 		timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), e.CreatedAt.UTC(), e.UpdatedAt.UTC(),
 		e.RepeatInterval, formatRepeatDays(e.RepeatDays), marshalExDates(e.ExDates), e.SeriesID, e.OccurrenceDate,
+		busyVal, e.EventTZ, marshalRemindersJSON(e.Reminders), timeArg(e.DeletedAt), e.DeleteBatchID,
 	}
 }
 
@@ -194,8 +240,12 @@ func (s *scheduleStore) UpdateScheduleEvent(id string, e ScheduleEvent) (*Schedu
 	if !e.StartAt.Equal(old.StartAt) || e.RemindMinutes != old.RemindMinutes || e.Repeat != old.Repeat {
 		e.RemindedAt = nil
 	}
-	_, err = s.db().Exec(`UPDATE schedule_events SET title=?, description=?, start_at=?, end_at=?, all_day=?, location=?, remind_minutes=?, repeat=?, repeat_until=?, note_id=?, project_id=?, reminded_at=?, updated_at=?, repeat_interval=?, repeat_days=?, exdates_json=? WHERE id=?`,
-		e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), timeArg(e.RemindedAt), e.UpdatedAt, e.RepeatInterval, formatRepeatDays(e.RepeatDays), marshalExDates(e.ExDates), id)
+	busyVal := 0
+	if e.IsBusy() {
+		busyVal = 1
+	}
+	_, err = s.db().Exec(`UPDATE schedule_events SET title=?, description=?, start_at=?, end_at=?, all_day=?, location=?, remind_minutes=?, repeat=?, repeat_until=?, note_id=?, project_id=?, reminded_at=?, updated_at=?, repeat_interval=?, repeat_days=?, exdates_json=?, busy=?, event_tz=?, reminders_json=? WHERE id=?`,
+		e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), timeArg(e.RemindedAt), e.UpdatedAt, e.RepeatInterval, formatRepeatDays(e.RepeatDays), marshalExDates(e.ExDates), busyVal, e.EventTZ, marshalRemindersJSON(e.Reminders), id)
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +273,10 @@ func (s *scheduleStore) DeleteScheduleEvent(id string) error {
 }
 
 func (s *scheduleStore) SyncUpsertScheduleEvent(e ScheduleEvent) error {
+	return syncUpsertScheduleEventExec(s.db(), e)
+}
+
+func syncUpsertScheduleEventExec(db rowExecer, e ScheduleEvent) error {
 	if e.Repeat == "" {
 		e.Repeat = RepeatNone
 	}
@@ -236,12 +290,16 @@ func (s *scheduleStore) SyncUpsertScheduleEvent(e ScheduleEvent) error {
 	if e.RepeatInterval < 1 {
 		e.RepeatInterval = 1
 	}
-	_, err := s.db().Exec(upsertEventSQL, upsertEventArgs(e)...)
+	_, err := db.Exec(upsertEventSQL, upsertEventArgs(e)...)
 	return err
 }
 
 func (s *scheduleStore) SyncDeleteScheduleEvent(id string) error {
-	_, err := s.db().Exec(`DELETE FROM schedule_events WHERE id=?`, id)
+	return syncDeleteScheduleEventExec(s.db(), id)
+}
+
+func syncDeleteScheduleEventExec(db rowExecer, id string) error {
+	_, err := db.Exec(`DELETE FROM schedule_events WHERE id=?`, id)
 	return err
 }
 
@@ -407,11 +465,82 @@ const (
 	scheduleLastCheckKey = "schedule_last_check"
 )
 
-// ScheduleSettings are the calendar preferences shared across devices.
+// ScheduleSettings are the calendar & planning preferences shared across devices (`preferences` 模块).
+// 新增字段均为 omitempty，确保兼容旧载荷并保留既有用户配置（Q13–Q15 / Q42 / Q44 / Q47 / Q58）。
 type ScheduleSettings struct {
 	AllDayRemindMinute int  `json:"all_day_remind_minute"`
 	ShowLunar          bool `json:"show_lunar"`
 	ShowHolidays       bool `json:"show_holidays"`
+
+	// V2 规划时区与地区工作日历
+	PlanningTimezone string `json:"planning_timezone,omitempty"`
+	HolidayRegion    string `json:"holiday_region,omitempty"`
+
+	// V2 每周可安排窗口与单日覆盖（key: "0"=周日 .. "6"=周六）
+	WeeklyWindows map[string][]WeeklyWindow      `json:"weekly_windows,omitempty"`
+	DayOverrides  map[string]DayScheduleOverride `json:"day_overrides,omitempty"`
+
+	// V2 排程负载与权限参数（新配置初值：80%、10m、90m、15m、3 项、30m、15m）
+	UtilizationPct     int    `json:"utilization_pct,omitempty"`
+	BlockBufferMinutes int    `json:"block_buffer_minutes,omitempty"`
+	MaxBlockMinutes    int    `json:"max_block_minutes,omitempty"`
+	MinBlockMinutes    int    `json:"min_block_minutes,omitempty"`
+	FocusCount         int    `json:"focus_count,omitempty"`
+	DefaultEstMinutes  int    `json:"default_est_minutes,omitempty"`
+	SnapMinutes        int    `json:"snap_minutes,omitempty"`
+	AutoScheduleMode   string `json:"auto_schedule_mode,omitempty"` // manual | suggest | auto
+
+	// V2 提醒投递与免打扰策略（Q47 / Q57）
+	ReminderDeliveryMode string   `json:"reminder_delivery_mode,omitempty"` // all_devices | specific_devices | active_first
+	ReminderDeviceIDs    []string `json:"reminder_device_ids,omitempty"`
+	DNDEnabled           bool     `json:"dnd_enabled,omitempty"`
+	DNDStartMinute       int      `json:"dnd_start_minute,omitempty"`
+	DNDEndMinute         int      `json:"dnd_end_minute,omitempty"`
+
+	// V2 跨端同步的自定义筛选视图与快捷键开关（Q42 / Q44）
+	SavedFilters     []SavedFilter `json:"saved_filters,omitempty"`
+	ShortcutsEnabled *bool         `json:"shortcuts_enabled,omitempty"`
+	CalendarDensity  string        `json:"calendar_density,omitempty"` // compact | normal | comfortable
+	FoldNonWorking   bool          `json:"fold_non_working,omitempty"`
+	DefaultCalRange  string        `json:"default_cal_range,omitempty"` // day | 3day | 5day | week | month | agenda
+}
+
+// EffectiveSchedulePolicy 从设置推导排程约束参数，未显式配置时采用 V2 默认值。
+func (c ScheduleSettings) EffectiveSchedulePolicy(dailyBudgetMin int) (utilPct, bufMin, maxBlk, minBlk, focusN, defEst, snapMin int, mode string) {
+	utilPct = c.UtilizationPct
+	if utilPct <= 0 || utilPct > 100 {
+		utilPct = 80
+	}
+	bufMin = c.BlockBufferMinutes
+	if bufMin <= 0 {
+		bufMin = 10
+	}
+	maxBlk = c.MaxBlockMinutes
+	if maxBlk <= 0 {
+		maxBlk = 90
+	}
+	minBlk = c.MinBlockMinutes
+	if minBlk <= 0 {
+		minBlk = 15
+	}
+	focusN = c.FocusCount
+	if focusN <= 0 || focusN > 8 {
+		focusN = 3
+	}
+	defEst = c.DefaultEstMinutes
+	if defEst <= 0 {
+		defEst = 30
+	}
+	snapMin = c.SnapMinutes
+	if snapMin <= 0 {
+		snapMin = 15
+	}
+	mode = c.AutoScheduleMode
+	if mode == "" {
+		mode = "suggest"
+	}
+	_ = dailyBudgetMin
+	return
 }
 
 func DefaultScheduleSettings() ScheduleSettings {
@@ -469,6 +598,33 @@ func (s *scheduleStore) SaveSnooze(z Snooze) error {
 	_, err := s.db().Exec(`INSERT INTO schedule_snoozes (id, module, tab, ref, title, occ_at, fire_at) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET occ_at=excluded.occ_at, fire_at=excluded.fire_at`,
 		id, z.Module, z.Tab, z.Ref, z.Title, z.OccAt.UTC(), z.FireAt.UTC())
+	return err
+}
+
+func (s *scheduleStore) ListDueSnoozes(now time.Time) ([]Snooze, error) {
+	rows, err := s.db().Query(`SELECT id, module, tab, ref, title, occ_at, fire_at FROM schedule_snoozes WHERE fire_at <= ? ORDER BY fire_at ASC, id ASC`, now.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Snooze
+	for rows.Next() {
+		var z Snooze
+		if err := rows.Scan(&z.ID, &z.Module, &z.Tab, &z.Ref, &z.Title, &z.OccAt, &z.FireAt); err != nil {
+			return nil, err
+		}
+		out = append(out, z)
+	}
+	return out, rows.Err()
+}
+
+func (s *scheduleStore) DeleteSnooze(id string) error {
+	_, err := s.db().Exec(`DELETE FROM schedule_snoozes WHERE id=?`, id)
+	return err
+}
+
+func (s *scheduleStore) PostponeSnoozeRetry(id string, nextFireAt time.Time) error {
+	_, err := s.db().Exec(`UPDATE schedule_snoozes SET fire_at=? WHERE id=?`, nextFireAt.UTC(), id)
 	return err
 }
 

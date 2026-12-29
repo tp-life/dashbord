@@ -184,6 +184,113 @@ CREATE TABLE IF NOT EXISTS schedule_kv (
 ALTER TABLE schedule_todos ADD COLUMN targets_json TEXT NOT NULL DEFAULT '[]';
 `,
 		},
+		{
+			Version: 3,
+			UpSQL: `
+-- Schedule V2 增量结构（遵守 AGENTS.md §3：v1/v2 冻结不动，新结构从 v3 追加）。
+-- 1. 待办四维分离（状态、计划日期、预计耗时、等待跟进、放弃原因）、周期三模式、多提醒、30 天同步回收站。
+ALTER TABLE schedule_todos ADD COLUMN status TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_todos ADD COLUMN planned_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_todos ADD COLUMN est_minutes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedule_todos ADD COLUMN waiting_until DATETIME;
+ALTER TABLE schedule_todos ADD COLUMN abandon_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_todos ADD COLUMN repeat_mode TEXT NOT NULL DEFAULT 'fixed';
+ALTER TABLE schedule_todos ADD COLUMN invalid_day_policy TEXT NOT NULL DEFAULT 'clamp';
+ALTER TABLE schedule_todos ADD COLUMN repeat_paused INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedule_todos ADD COLUMN repeat_series_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_todos ADD COLUMN reminders_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE schedule_todos ADD COLUMN deleted_at DATETIME;
+ALTER TABLE schedule_todos ADD COLUMN delete_batch_id TEXT NOT NULL DEFAULT '';
+UPDATE schedule_todos SET status = CASE WHEN done = 1 THEN 'done' ELSE 'todo' END WHERE status = '';
+CREATE INDEX IF NOT EXISTS idx_schedule_todos_planned ON schedule_todos(planned_date, status);
+CREATE INDEX IF NOT EXISTS idx_schedule_todos_status ON schedule_todos(status, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_schedule_todos_deleted ON schedule_todos(deleted_at);
+
+-- 2. 一级子任务独立排程、估时、截止与状态（Q9，无孙级）。
+ALTER TABLE schedule_todo_subtasks ADD COLUMN status TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_todo_subtasks ADD COLUMN due_at DATETIME;
+ALTER TABLE schedule_todo_subtasks ADD COLUMN planned_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_todo_subtasks ADD COLUMN est_minutes INTEGER NOT NULL DEFAULT 0;
+UPDATE schedule_todo_subtasks SET status = CASE WHEN done = 1 THEN 'done' ELSE 'todo' END WHERE status = '';
+
+-- 3. 日程事件忙闲、原始时区、多提醒与回收站。
+ALTER TABLE schedule_events ADD COLUMN busy INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE schedule_events ADD COLUMN event_tz TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_events ADD COLUMN reminders_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE schedule_events ADD COLUMN deleted_at DATETIME;
+ALTER TABLE schedule_events ADD COLUMN delete_batch_id TEXT NOT NULL DEFAULT '';
+UPDATE schedule_events SET busy = 0 WHERE all_day = 1;
+CREATE INDEX IF NOT EXISTS idx_schedule_events_deleted ON schedule_events(deleted_at);
+
+-- 4. 目标阶段权重、数值指标、验收标准与回收站（Q28–Q29）。
+ALTER TABLE schedule_goals ADD COLUMN weight INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedule_goals ADD COLUMN direct_weight INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedule_goals ADD COLUMN metric_unit TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_goals ADD COLUMN metric_target REAL NOT NULL DEFAULT 0;
+ALTER TABLE schedule_goals ADD COLUMN metric_current REAL NOT NULL DEFAULT 0;
+ALTER TABLE schedule_goals ADD COLUMN acceptance_criteria TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_goals ADD COLUMN deleted_at DATETIME;
+ALTER TABLE schedule_goals ADD COLUMN delete_batch_id TEXT NOT NULL DEFAULT '';
+
+-- 5. 每日计划规划时区、首次确认基线快照、日内变更、收工复盘与锁定重点顺序（Q20 / Q25–Q26 / Q58）。
+ALTER TABLE schedule_daily_plans ADD COLUMN plan_timezone TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_daily_plans ADD COLUMN baseline_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_daily_plans ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE schedule_daily_plans ADD COLUMN review_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_daily_plans ADD COLUMN locked_focus_ids_json TEXT NOT NULL DEFAULT '[]';
+
+-- 6. 独立执行时间块（Q3 / Q10–Q15）：一件任务可分配多个独立块，同步归属 schedule。
+CREATE TABLE IF NOT EXISTS schedule_time_blocks (
+	id              TEXT PRIMARY KEY,
+	todo_id         TEXT NOT NULL DEFAULT '',
+	subtask_id      TEXT NOT NULL DEFAULT '',
+	external_source TEXT NOT NULL DEFAULT '',
+	external_ref    TEXT NOT NULL DEFAULT '',
+	plan_date       TEXT NOT NULL DEFAULT '',
+	title           TEXT NOT NULL,
+	start_at        DATETIME NOT NULL,
+	end_at          DATETIME NOT NULL,
+	locked          INTEGER NOT NULL DEFAULT 0,
+	managed_mode    TEXT NOT NULL DEFAULT 'manual',
+	busy            INTEGER NOT NULL DEFAULT 1,
+	status          TEXT NOT NULL DEFAULT 'planned',
+	deleted_at      DATETIME,
+	delete_batch_id TEXT NOT NULL DEFAULT '',
+	created_at      DATETIME NOT NULL,
+	updated_at      DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_schedule_time_blocks_date ON schedule_time_blocks(plan_date, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_schedule_time_blocks_todo ON schedule_time_blocks(todo_id, status);
+CREATE INDEX IF NOT EXISTS idx_schedule_time_blocks_range ON schedule_time_blocks(start_at, end_at);
+
+-- 7. 跨端全设备稍后提醒指令（Q57）：同步归属 schedule；本机稍后仍留 schedule_snoozes。
+CREATE TABLE IF NOT EXISTS schedule_global_snoozes (
+	id             TEXT PRIMARY KEY,
+	entity_type    TEXT NOT NULL,
+	entity_id      TEXT NOT NULL,
+	occurrence_key TEXT NOT NULL DEFAULT '',
+	rule_id        TEXT NOT NULL DEFAULT '',
+	fire_at        DATETIME NOT NULL,
+	version        INTEGER NOT NULL DEFAULT 1,
+	dismissed      INTEGER NOT NULL DEFAULT 0,
+	updated_at     DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_schedule_global_snoozes_fire ON schedule_global_snoozes(fire_at, dismissed);
+`,
+			CacheUpSQL: `
+-- 可再生本机缓存表（不同步；有 cache.db 时建在 cache.db，否则兼容主库，严格幂等）。
+CREATE TABLE IF NOT EXISTS schedule_holidays (
+	year       INTEGER PRIMARY KEY,
+	raw_json   TEXT NOT NULL DEFAULT '',
+	fetched_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS schedule_search_cache (
+	cache_key  TEXT PRIMARY KEY,
+	value_json TEXT NOT NULL DEFAULT '',
+	updated_at DATETIME NOT NULL
+);
+`,
+		},
 	}
 }
 

@@ -122,8 +122,9 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 	st := openTodoTestStore(t)
 	loc := time.FixedZone("CST", 8*3600)
 
-	// 1. Overdue weekly todo: completing it on 2030-05-20 (Monday) when due was 2030-05-01 (Wednesday)
-	// should advance to the next Wednesday on or after today: 2030-05-22!
+	// 1. Overdue weekly todo under default fixed_schedule (A2): completing it on 2030-05-20 (Monday)
+	// when due was 2030-05-01 (Wednesday) must NOT silently swallow missed periods; it advances one
+	// fixed period to 2030-05-08. (Explicit skip_to_next skips forward to 2030-05-22.)
 	due := time.Date(2030, 5, 1, 9, 0, 0, 0, loc)
 	until := time.Date(2030, 6, 1, 23, 59, 0, 0, loc)
 	td, err := st.ScheduleStore().CreateScheduleTodo(modschedule.ScheduleTodo{
@@ -159,7 +160,7 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 	if next == nil {
 		t.Fatal("expected next occurrence todo")
 	}
-	wantNext := time.Date(2030, 5, 22, 9, 0, 0, 0, loc) // Wednesday >= 2030-05-20
+	wantNext := time.Date(2030, 5, 8, 9, 0, 0, 0, loc) // next fixed cycle without swallowing
 	if next.DueAt == nil || !next.DueAt.In(loc).Equal(wantNext) {
 		t.Fatalf("next due = %v, want %v", next.DueAt, wantNext)
 	}
@@ -170,9 +171,19 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 		t.Fatalf("expected cloned subtasks reset to undone, got %+v", next.Subtasks)
 	}
 
-	// 2. Completing past repeat_until stops spawning new todos.
+	// 2. Completing past repeat_until stops spawning new todos when next occurrence exceeds repeat_until.
+	lateDue := time.Date(2030, 5, 29, 9, 0, 0, 0, loc)
+	lateTd, err := st.ScheduleStore().CreateScheduleTodo(modschedule.ScheduleTodo{
+		Title:       "周报末期",
+		DueAt:       &lateDue,
+		Repeat:      modschedule.RepeatWeekly,
+		RepeatUntil: &until,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	lateNow := time.Date(2030, 6, 5, 10, 0, 0, 0, loc)
-	comp2, next2, err := st.ScheduleStore().ToggleScheduleTodo(next.ID, true, lateNow, loc)
+	comp2, next2, err := st.ScheduleStore().ToggleScheduleTodo(lateTd.ID, true, lateNow, loc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +205,14 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 		t.Fatalf("monthly from Jan 31 = %v (%v), want Feb 28", gotFeb, ok)
 	}
 
-	// 5. Overdue timed daily todo (09:00) completed at 14:00 must advance to tomorrow 09:00, not today 09:00.
+	// 5. Overdue timed daily todo (09:00) completed on May 10 advances one fixed cycle to May 2 09:00
+	// without silently swallowing missed cycles (A2).
 	oldMorning := time.Date(2030, 5, 1, 9, 0, 0, 0, loc)
 	afternoon := time.Date(2030, 5, 10, 14, 0, 0, 0, loc)
 	gotTimed, ok := modschedule.NextRepeatDue(oldMorning, false, modschedule.RepeatRule{Repeat: modschedule.RepeatDaily}, afternoon, loc)
-	wantTimed := time.Date(2030, 5, 11, 9, 0, 0, 0, loc)
+	wantTimed := time.Date(2030, 5, 2, 9, 0, 0, 0, loc)
 	if !ok || !gotTimed.Equal(wantTimed) {
-		t.Fatalf("timed overdue catch-up = %v (%v), want %v", gotTimed, ok, wantTimed)
+		t.Fatalf("timed fixed-cycle next = %v (%v), want %v", gotTimed, ok, wantTimed)
 	}
 }
 
@@ -352,12 +364,12 @@ func TestNextRepeatDueIntervalAndDays(t *testing.T) {
 		want      time.Time
 	}{
 		{"every 3 days", d(6, 3), d(6, 3), modschedule.RepeatRule{Repeat: modschedule.RepeatDaily, Interval: 3}, d(6, 6)},
-		{"every 3 days, long overdue keeps phase", d(6, 3), d(6, 30), modschedule.RepeatRule{Repeat: modschedule.RepeatDaily, Interval: 3}, d(6, 30)},
+		{"every 3 days, overdue does not swallow missed periods", d(6, 3), d(6, 30), modschedule.RepeatRule{Repeat: modschedule.RepeatDaily, Interval: 3}, d(6, 6)},
 		{"mon wed fri", d(6, 3), d(6, 3), modschedule.RepeatRule{Repeat: modschedule.RepeatWeekly, Days: []int{1, 3, 5}}, d(6, 5)},
 		{"mon wed, 2 weeks", d(6, 5), d(6, 5), modschedule.RepeatRule{Repeat: modschedule.RepeatWeekly, Interval: 2, Days: []int{1, 3}}, d(6, 17)},
-		{"2 weeks, long overdue", d(6, 3), d(8, 1), modschedule.RepeatRule{Repeat: modschedule.RepeatWeekly, Interval: 2}, d(8, 12)},
+		{"2 weeks, overdue does not swallow missed periods", d(6, 3), d(8, 1), modschedule.RepeatRule{Repeat: modschedule.RepeatWeekly, Interval: 2}, d(6, 17)},
 		{"every 2 months on the 31st", d(6, 30), d(6, 30), modschedule.RepeatRule{Repeat: modschedule.RepeatMonthly, Interval: 2, AnchorDay: 31}, d(8, 31)},
-		{"3 months, long overdue", d(1, 15), d(12, 1), modschedule.RepeatRule{Repeat: modschedule.RepeatMonthly, Interval: 3}, time.Date(2031, 1, 15, 0, 0, 0, 0, loc)},
+		{"3 months, overdue does not swallow missed periods", d(1, 15), d(12, 1), modschedule.RepeatRule{Repeat: modschedule.RepeatMonthly, Interval: 3}, d(4, 15)},
 	}
 	for _, c := range cases {
 		got, ok := modschedule.NextRepeatDue(c.base, true, c.rule, c.now, loc)

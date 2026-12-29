@@ -85,6 +85,27 @@ var notesCapabilitySpecs = []module.CapabilitySpec{
 		Effect:      "read",
 		Visibility:  "compiled_only",
 	},
+	{
+		ID:          "notes.list_digests.v1",
+		Title:       "读取已授权笔记增量摘要（内部）",
+		Description: "由笔记所有者提供未排除且经授权的笔记摘要列表，自动过滤 AI 排除项与未授权加锁摘要（B3 整改）",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	},
+	{
+		ID:          "notes.upsert_digest.v1",
+		Title:       "写入单篇笔记增量摘要（内部）",
+		Description: "由笔记所有者统一写入 notes_digests 并登记 notes 模块同步（单一写入权，B3 整改）",
+		Effect:      "write",
+		Visibility:  "compiled_only",
+	},
+	{
+		ID:          "notes.delete_digests.v1",
+		Title:       "删除指定笔记的增量摘要（内部）",
+		Description: "由笔记所有者清理指定笔记摘要并登记 notes 模块墓碑（用于撤权清理，B3 整改）",
+		Effect:      "write",
+		Visibility:  "compiled_only",
+	},
 }
 
 // notesSlots are the frontend extension slots notes owns (contributed to by other modules' web
@@ -135,6 +156,7 @@ func (m *Module) Manifest() module.Manifest {
 		Emits: []module.EventSpec{
 			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "彻底删除、回收站清理或远端墓碑删除笔记后逐条发出（payload: note_id, from_sync）"},
 			{Type: contract.EventRefsChanged, Title: "笔记内嵌引用变化", Description: "未加锁笔记正文写入（本机或同步）后发出，供收藏 / 预警重建本机内嵌索引（payload: note_id, refs, from_sync）"},
+			{Type: EventDigestsChanged, Title: "笔记增量摘要变更", Description: "笔记摘要因删除、AI 排除或远端同步发生变更后发出，供日程模块标记复合画像待重建（payload: note_ids, from_sync）"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭 AI 图表生成功能"},

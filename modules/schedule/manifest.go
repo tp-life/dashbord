@@ -3,7 +3,6 @@ package schedule
 import (
 	"github.com/tp-life/workbench/module"
 
-	projectscontract "dashbord/modules/projects/contract"
 	"dashbord/modules/schedule/contract"
 )
 
@@ -90,7 +89,7 @@ func (m *Module) Manifest() module.Manifest {
 		MobileReady:      true,
 		ActivationEvents: []string{"onStartup"},
 		Emits:            []module.EventSpec{{Type: contract.EventReminder, Title: "日程提醒到期"}},
-		Subscribes:       []string{eventNotesPurged, projectscontract.EventDeleted},
+		Subscribes:       []string{eventNotesPurged, eventNotesDigestsChanged, eventProjectsDeleted},
 		Page: &module.PageSpec{
 			Title: "日程",
 			Icon:  "calendar",
@@ -112,6 +111,9 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: "notes.list.v1", Optional: true, Degradation: "今日规划 AI 记忆不读取笔记目录"},
 			{ID: "notes.get_markdown.v1", Optional: true, Degradation: "今日规划 AI 记忆不读取笔记正文"},
 			{ID: "notes.decrypt_lock.v1", Optional: true, Degradation: "今日规划 AI 记忆跳过加锁笔记"},
+			{ID: capNotesListDigestsV1, Optional: true, Degradation: "笔记摘要能力未启用时回退到空摘要"},
+			{ID: capNotesUpsertDigestV1, Optional: true, Degradation: "笔记摘要写入能力未启用时跳过跨模块写入"},
+			{ID: capNotesDeleteDigestsV1, Optional: true, Degradation: "笔记摘要删除能力未启用时跳过跨模块清理"},
 			{ID: "notes.create.v1", Optional: true, Degradation: "禁用从日程快速新建关联笔记"},
 			{ID: "ai.chat.v1", Optional: true, Degradation: "今日规划降级为直接调用宿主 AI 服务"},
 			{ID: "practice.due_summary.v1", Optional: true, Degradation: "今日规划不汇总待复习题目与记忆卡片"},
@@ -121,6 +123,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: "rss.list_articles.v1", Optional: true, Degradation: "今日规划不参考未读/稍后读文章"},
 			{ID: "github.inbox_summary.v1", Optional: true, Degradation: "今日规划不参考 GitHub 待审 PR 与动态"},
 			{ID: "books.list.v1", Optional: true, Degradation: "今日规划不参考在读书籍进度"},
+			{ID: capWorkspaceWeeklyLatest, Optional: true, Degradation: "今日规划不参考最近周报的下周行动建议"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭每日 AI 聚焦规划、自动拆解与个人日常画像生成"},

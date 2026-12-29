@@ -29,7 +29,6 @@ import (
 	notescontract "dashbord/modules/notes/contract"
 	modpractice "dashbord/modules/practice"
 	modrss "dashbord/modules/rss"
-	modschedule "dashbord/modules/schedule"
 	modwarnings "dashbord/modules/warnings"
 )
 
@@ -79,9 +78,158 @@ func (w *Module) Close() error {
 	return nil
 }
 
+var weeklyCapabilitySpecs = []module.CapabilitySpec{
+	{
+		ID:          "workspace.weekly_latest.v1",
+		Title:       "读取最近一期周报的下周行动建议",
+		Description: "返回最近一份每周回顾的周次、关联笔记 ID 及结构化下周行动建议（供日程今日规划等模块通过 Broker 消费，A14 整改）",
+		Effect:      "read",
+		Visibility:  "compiled_only",
+	},
+}
+
+// WeeklyLatestReq / WeeklyLatestRes 是 workspace.weekly_latest.v1 的输入输出结构。
+type WeeklyLatestReq struct{}
+
+type WeeklyLatestRes struct {
+	Week      string   `json:"week,omitempty"`
+	NoteID    string   `json:"note_id,omitempty"`
+	Overview  string   `json:"overview,omitempty"`
+	NextSteps []string `json:"next_steps,omitempty"`
+}
+
 func (w *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: w.ID(), Title: "每周回顾", Kind: module.KindSystem, Enabled: true, State: "ok",
-		Consumes: []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}}}
+	return module.Manifest{
+		ID:           w.ID(),
+		Title:        "每周回顾",
+		Kind:         module.KindSystem,
+		Enabled:      true,
+		State:        "ok",
+		Capabilities: weeklyCapabilitySpecs,
+		Consumes:     []module.ConsumedCapability{{ID: notescontract.CreateV1.ID, Optional: true}},
+	}
+}
+
+// RegisterCapabilities 向宿主 Broker 注册 workspace.weekly_latest.v1 能力（A14）。
+func (w *Module) RegisterCapabilities(b *broker.Broker) {
+	if b == nil {
+		return
+	}
+	man := w.Manifest()
+	latest := broker.Cap[WeeklyLatestReq, WeeklyLatestRes]("workspace.weekly_latest.v1")
+	_ = latest.Provide(b, w.ID(), man.MustCapability(latest.ID),
+		func(_ context.Context, _ broker.Caller, _ WeeklyLatestReq) (WeeklyLatestRes, error) {
+			return w.latestWeeklyCapability(), nil
+		})
+}
+
+// ExtractNextStepsFromMarkdown 从周报 Markdown 的「## 下周建议」小节中提取非空列表项。
+func ExtractNextStepsFromMarkdown(md string) []string {
+	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	inSec := false
+	var out []string
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "## ") {
+			if strings.Contains(t, "下周建议") {
+				inSec = true
+				continue
+			}
+			if inSec {
+				break
+			}
+		}
+		if !inSec || t == "" {
+			continue
+		}
+		// 去掉常见列表前缀（"1. " / "- " / "* " / "- [ ] "）
+		item := t
+		item = strings.TrimPrefix(item, "- [ ] ")
+		item = strings.TrimPrefix(item, "- [x] ")
+		item = strings.TrimPrefix(item, "- ")
+		item = strings.TrimPrefix(item, "* ")
+		if dot := strings.Index(item, ". "); dot > 0 && dot <= 3 {
+			allDigits := true
+			for _, ch := range item[:dot] {
+				if ch < '0' || ch > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				item = strings.TrimSpace(item[dot+2:])
+			}
+		}
+		item = strings.TrimSpace(item)
+		if item != "" {
+			out = append(out, item)
+		}
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
+}
+
+func (w *Module) latestWeeklyCapability() WeeklyLatestRes {
+	if w.st == nil {
+		return WeeklyLatestRes{}
+	}
+	loc, _ := w.st.GetWeeklyReviewLocal()
+	if loc.LastReport != nil {
+		steps := loc.LastReport.NextSteps
+		if len(steps) == 0 && loc.LastReport.Markdown != "" {
+			steps = ExtractNextStepsFromMarkdown(loc.LastReport.Markdown)
+		}
+		return WeeklyLatestRes{
+			Week:      loc.LastReport.Week,
+			NoteID:    loc.LastReport.NoteID,
+			Overview:  loc.LastReport.Overview,
+			NextSteps: steps,
+		}
+	}
+	// 本机尚无缓存时（如新同步设备），回退查找周报目录下的最新未排除、未加锁笔记。
+	cfg, _ := w.st.GetWeeklyReviewSettings()
+	parentID := cfg.ParentNoteID
+	if parentID == "" {
+		parentID = store.WeeklyReviewRootID()
+	}
+	ns := w.st.NotesStore()
+	list, err := ns.ListNotes("")
+	if err != nil {
+		return WeeklyLatestRes{}
+	}
+	protMap, _ := ns.EffectiveProtectionMap()
+	var bestID string
+	var bestUpdated time.Time
+	var bestTitle string
+	for _, n := range list {
+		if n.DeletedAt != nil || n.ParentID != parentID {
+			continue
+		}
+		if p, ok := protMap[n.ID]; ok && !p.AllowedForAI() {
+			continue
+		}
+		if bestID == "" || n.UpdatedAt.After(bestUpdated) {
+			bestID = n.ID
+			bestUpdated = n.UpdatedAt
+			bestTitle = n.Title
+		}
+	}
+	if bestID == "" {
+		return WeeklyLatestRes{}
+	}
+	full, err := ns.GetNote(bestID)
+	if err != nil || full == nil || full.Locked || full.AIExclude {
+		return WeeklyLatestRes{}
+	}
+	week := strings.TrimSpace(strings.TrimPrefix(bestTitle, "周报 ·"))
+	return WeeklyLatestRes{
+		Week:      week,
+		NoteID:    full.ID,
+		Overview:  extractFirstParagraph(full.Content),
+		NextSteps: ExtractNextStepsFromMarkdown(full.Content),
+	}
 }
 
 // HomeBlocks keeps the block's historical priority/span so saved and default layouts are unchanged.
@@ -190,7 +338,6 @@ func (w *Module) CollectWeeklySections(ctx context.Context, from, to time.Time) 
 		{"codelab", w.weeklyCodelabStats},
 		{"rss", w.weeklyRSSStats},
 		{"hot", w.weeklyHotStats},
-		{"schedule", w.weeklyScheduleStats},
 		{"notes", w.weeklyNotesStats},
 		{"warnings", w.weeklyWarningsStats},
 		{"activity", w.weeklyActivityStats},
@@ -407,32 +554,6 @@ func (w *Module) weeklyHotStats(from, to, pFrom, pTo time.Time) (module.WeeklySe
 		metric.NoPrevious = true
 	}
 	sec.Metrics = []module.WeeklyMetric{metric}
-	return sec, nil
-}
-
-func (w *Module) weeklyScheduleStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "schedule", Title: "日程与待办"}
-	todos, err := w.st.ScheduleStore().ListScheduleTodos(modschedule.TodoFilter{View: "all", IncludeDone: true})
-	if err != nil {
-		return sec, err
-	}
-	curDone, prevDone, overdue := 0, 0, 0
-	now := w.weeklyNow()
-	for _, td := range todos {
-		if td.Done && td.DoneAt != nil {
-			if inRange(*td.DoneAt, from, to) {
-				curDone++
-			} else if inRange(*td.DoneAt, pFrom, pTo) {
-				prevDone++
-			}
-		} else if !td.Done && td.DueAt != nil && td.DueAt.Before(now) {
-			overdue++
-		}
-	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "完成待办", Current: curDone, Previous: prevDone, Unit: "项"},
-		{Label: "当前逾期待办", Current: overdue, Previous: 0, Unit: "项"},
-	}
 	return sec, nil
 }
 

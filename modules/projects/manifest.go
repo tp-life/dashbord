@@ -5,7 +5,6 @@ import (
 
 	"dashbord/modules/hostkit/hostcaps"
 	"dashbord/modules/projects/contract"
-	schedulecontract "dashbord/modules/schedule/contract"
 )
 
 // projectsCapabilitySpecs is the single source of truth for projects' backend capabilities.
@@ -103,8 +102,8 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities: projectsCapabilitySpecs,
 		Slots:        projectsSlots,
 		ContributesExtensions: []module.ExtensionContribution{
-			{PointID: schedulecontract.CalendarItemsV1.ID, Description: "向日程日历提供带截止日期的项目任务与里程碑", Optional: true},
-			{PointID: schedulecontract.CalendarRemindedV1.ID, Description: "记录项目任务与里程碑已发送的提醒状态", Optional: true},
+			{PointID: extScheduleCalendarItemsV1, Description: "向日程日历提供带截止日期的项目任务与里程碑", Optional: true},
+			{PointID: extScheduleCalendarRemindedV1, Description: "记录项目任务与里程碑已发送的提醒状态", Optional: true},
 		},
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesListV1, Optional: true, Degradation: "项目详情页不展示关联笔记树"},

@@ -44,7 +44,8 @@ function uniqueById(items: AssetView[]): AssetView[] {
 }
 
 /** A paged asset list. A null query pauses it and keeps what was loaded. */
-export function useAssetList(query: AssetListQuery | null): AssetList {
+export function useAssetList(query: AssetListQuery | null, opts?: { refreshOnResume?: boolean }): AssetList {
+  const refreshOnResume = opts?.refreshOnResume !== false
   const key = query ? JSON.stringify(query) : ''
   const [list, setList] = useState<Loaded>({ key: '', items: [], total: 0 })
   const [error, setError] = useState('')
@@ -108,7 +109,7 @@ export function useAssetList(query: AssetListQuery | null): AssetList {
     setMoreError('')
     setError('')
     if (loaded.current.key === key) {
-      refresh() // back to a list that is still here
+      if (refreshOnResume) refresh() // back to a list that is still here
       return
     }
     let stale = false
@@ -119,7 +120,7 @@ export function useAssetList(query: AssetListQuery | null): AssetList {
     return () => {
       stale = true
     }
-  }, [key, attempt, commit, refresh])
+  }, [key, attempt, commit, refresh, refreshOnResume])
 
   const fetchingMore = useRef(false)
   const loadMore = useCallback(async () => {

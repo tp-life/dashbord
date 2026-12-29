@@ -12,7 +12,9 @@ import {
   scheduleApi,
   TODO_PRIORITY_LABEL,
   todoApi,
+  v2Api,
   type EventInput,
+  type QuickParseResult,
   type TodoInput,
   type TodoList,
 } from './api'
@@ -120,6 +122,8 @@ export function QuickAdd({
   const [fullscreen, setFullscreen] = useState(false)
   const [projectId, setProjectId] = useState(defaultProjectId)
   const [asProjectTask, setAsProjectTask] = useState(false)
+  const [serverParsed, setServerParsed] = useState<QuickParseResult | null>(null)
+  const [ambiguousAsTag, setAmbiguousAsTag] = useState(false)
   const inlineRef = useRef<HTMLTextAreaElement | null>(null)
   const fullRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -149,6 +153,37 @@ export function QuickAdd({
   const parsedTodo = useMemo(() => (effectiveMode === 'todo' && head ? parseQuickTodo(head, lists) : null), [effectiveMode, head, lists])
   const pastEvent = !!parsedEvent && isPastDay(parsedEvent.start)
   const canSubmit = effectiveMode === 'event' ? !!parsedEvent && !pastEvent : !!parsedTodo
+
+  // A12：待办模式下防抖同步后端统一解析，支持「预计N分钟/小时」「周五前」「计划日期」「同名清单/标签歧义」。
+  useEffect(() => {
+    if (effectiveMode !== 'todo' || !head) {
+      setServerParsed(null)
+      setAmbiguousAsTag(false)
+      return
+    }
+    setAmbiguousAsTag(false)
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const now = new Date()
+        const refDate = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+        const res = await v2Api.quickParse({
+          text: stripTodoPrefix(head).trim() || head,
+          reference_date: refDate,
+          timezone: tz,
+          current_list_id: defaultListId || undefined,
+        })
+        if (!cancelled) setServerParsed(res)
+      } catch {
+        if (!cancelled) setServerParsed(null)
+      }
+    }, 220)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [effectiveMode, head, defaultListId])
 
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived || p.id === projectId), [projects, projectId])
 
@@ -225,8 +260,35 @@ export function QuickAdd({
         notify(`已添加项目任务 #${t.number}：${t.title}`)
       } else {
         const input = quickToTodoInput(parsedTodo, { listId: defaultListId, projectId, description: note })
+        // A12：合入后端统一解析出的计划日期、预计耗时、截止/清单与标签消歧结果。
+        if (serverParsed) {
+          if (serverParsed.title) input.title = serverParsed.title
+          if (serverParsed.planned_date && !serverParsed.due_at) {
+            input.planned_date = serverParsed.planned_date
+            input.due_at = null
+          } else if (serverParsed.due_at) {
+            input.due_at = serverParsed.due_at
+            input.all_day = serverParsed.all_day ?? input.all_day
+          }
+          if ((serverParsed.est_minutes || 0) > 0) input.est_minutes = serverParsed.est_minutes
+          if ((serverParsed.priority || 0) > 0) input.priority = serverParsed.priority || 0
+          if (ambiguousAsTag && serverParsed.ambiguous_tag) {
+            input.list_id = defaultListId || ''
+            input.tags = Array.from(new Set([...(serverParsed.tags || []), serverParsed.ambiguous_tag]))
+          } else {
+            if (serverParsed.list_id) input.list_id = serverParsed.list_id
+            if (serverParsed.tags && serverParsed.tags.length > 0) input.tags = serverParsed.tags
+          }
+        }
         await todoApi.create(input)
-        notify(`已添加待办：${parsedTodo.title}${parsedTodo.due ? `（${todoDueLabel(parsedTodo.due, parsedTodo.allDay)}）` : '（收集箱）'}`)
+        // A12 修复：自建清单内录入无日期待办时，反馈目的地指向当前清单，不再错误提示收集箱。
+        const destName = input.list_id ? lists?.find((l) => l.id === input.list_id)?.name || '当前清单' : '收集箱'
+        const dateNote = input.due_at
+          ? `截止 ${todoDueLabel(new Date(input.due_at), !!input.all_day)}`
+          : input.planned_date
+            ? `计划 ${input.planned_date}`
+            : destName
+        notify(`已添加待办：${input.title}（${dateNote}）`)
       }
       setText('')
       setFullscreen(false)
@@ -328,9 +390,34 @@ export function QuickAdd({
       <>
         <span className="inline-flex items-center gap-1 font-medium text-ink">
           <CheckCircle2 className="h-3.5 w-3.5 text-[var(--cal-todo-solid)]" />
-          {parsedTodo.title}
+          {serverParsed?.title || parsedTodo.title}
         </span>
-        <span>{parsedTodo.due ? todoDueLabel(parsedTodo.due, parsedTodo.allDay) : '收集箱 · 无日期'}</span>
+        <span>
+          {serverParsed?.due_at
+            ? `截止 ${todoDueLabel(new Date(serverParsed.due_at), !!serverParsed.all_day)}`
+            : serverParsed?.planned_date
+              ? `计划 ${serverParsed.planned_date}`
+              : parsedTodo.due
+                ? todoDueLabel(parsedTodo.due, parsedTodo.allDay)
+                : defaultListId
+                  ? `${lists?.find((l) => l.id === defaultListId)?.name || '当前清单'} · 无日期`
+                  : '收集箱 · 无日期'}
+        </span>
+        {(serverParsed?.est_minutes || 0) > 0 && (
+          <span className="rounded-sm bg-surface-strong px-1.5 text-[11px] text-ink">
+            预计 {serverParsed?.est_minutes} 分钟
+          </span>
+        )}
+        {serverParsed?.ambiguous_tag && (
+          <button
+            type="button"
+            onClick={() => setAmbiguousAsTag((v) => !v)}
+            className="rounded-sm bg-primary-soft px-1.5 text-[11px] text-primary-ink hover:underline"
+            title="点击切换为清单归属或普通标签"
+          >
+            {ambiguousAsTag ? `已改为标签 #${serverParsed.ambiguous_tag}（点此改回清单）` : `清单:${serverParsed.ambiguous_tag}（点此改为标签）`}
+          </button>
+        )}
         {parsedTodo.priority > 0 && (
           <span className={`inline-flex items-center gap-0.5 font-medium ${PRIO_COLOR[parsedTodo.priority]}`}>
             <Flag className="h-3 w-3" />

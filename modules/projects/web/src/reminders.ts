@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useCapabilityAvailable } from '@workbench/shell'
-import type { ReminderOption, ScheduleFrontendCapabilities } from '@workbench-modules/schedule/contract'
 import { NO_REMINDER } from './api'
 import { getProjectsContext } from './setup'
 import { useLiveEvent } from './runtime'
+
+/** 项目模块本地定义的提醒选项结构（B2：不再跨模块导入 @workbench-modules/schedule/contract）。 */
+export interface ReminderOption {
+  minutes: number
+  label: string
+}
 
 /*
  * Reminder choices for task and milestone due dates. 日程 sends the reminders and labels all-day ones
@@ -42,9 +47,8 @@ export function useReminderOptions(): Options {
       setOpts(FALLBACK)
       return
     }
-    type C = ScheduleFrontendCapabilities['schedule.reminder_options.v1']
     let alive = true
-    ctx.capabilities.call<C['req'], C['res']>('schedule.reminder_options.v1', {}).then(
+    ctx.capabilities.call<Record<string, never>, Options>('schedule.reminder_options.v1', {}).then(
       (r) => {
         cached = r
         if (alive) setOpts(r)

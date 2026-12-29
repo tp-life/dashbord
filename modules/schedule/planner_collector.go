@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	practicecontract "dashbord/modules/practice/contract"
+	"dashbord/modules/schedule/domain"
 )
 
 // PlannerContext is the structured, token-bounded snapshot collected from enabled data sources
@@ -120,7 +120,7 @@ func (m *Module) isFeatureEnabled(id string) bool {
 	case "notes":
 		return m.hasBrokerCapability("notes.search.v1") || m.hasBrokerCapability("notes.list.v1")
 	case "practice":
-		return practicecontract.DueSummaryV1.Available(m.Broker)
+		return capPracticeDueSummary.Available(m.Broker)
 	case "codelab":
 		return m.hasBrokerCapability("codelab.repos.v1") || m.hasBrokerCapability("codelab.routes.v1")
 	case "collect":
@@ -142,6 +142,40 @@ func (m *Module) EffectiveSources(base PlannerSources, override *PlannerSources)
 	s := base
 	if override != nil {
 		s = *override
+	}
+	// Q33 / A8 运行期强制核验数据源分级授权：已禁用或到期授权不得参与采集。
+	if m.st != nil {
+		if grants, err := m.st.GetSourceGrants(); err == nil {
+			now := m.now().UTC()
+			for _, g := range grants {
+				if g.Level == "disabled" || (g.ExpiresAt != nil && g.ExpiresAt.Before(now)) {
+					switch g.Source {
+					case "goals":
+						s.Goals = false
+					case "schedule_events":
+						s.ScheduleEvents = false
+					case "todos":
+						s.Todos = false
+					case "projects":
+						s.Projects = false
+					case "notes":
+						s.Notes = false
+					case "practice":
+						s.Practice = false
+					case "codelab":
+						s.Codelab = false
+					case "collect":
+						s.Collect = false
+					case "rss":
+						s.RSS = false
+					case "github":
+						s.GitHub = false
+					case "books":
+						s.Books = false
+					}
+				}
+			}
+		}
 	}
 	if !m.isFeatureEnabled("projects") {
 		s.Projects = false
@@ -228,7 +262,19 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		}
 	}
 
-	// 2. Schedule events (today's busy slots)
+	// 2. Schedule events & availability（A10 修复：合并重叠忙碌区间，采用法定调休判断工作日，
+	// 允许可用额度为 0，且即使关闭向 AI 发送日程内容，本地依然避让忙碌时段）。
+	dayStart2, dayEnd2, wins, fixedBusy, existingBlks, policy, berr := m.buildDayScheduleInputs(planDate)
+	if berr == nil {
+		evalNow := dayStart2
+		if planDate == nowLoc.Format("2006-01-02") {
+			evalNow = nowLoc
+		}
+		avail := domain.ComputeAvailability(dayStart2, dayEnd2, evalNow, wins, fixedBusy, existingBlks, policy)
+		pctx.BookedMinutes = avail.BusyUnionMinutes
+		pctx.FreeMinutes = avail.AutoQuotaMinutes
+		pctx.IsWeekend = !IsWorkday(dayStart2)
+	}
 	if eff.ScheduleEvents {
 		if evs, err := m.st.ListScheduleEvents(); err == nil {
 			for i := range evs {
@@ -240,23 +286,12 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 						End:           st.Add(dur),
 					}
 					pctx.TodayEvents = append(pctx.TodayEvents, o)
-					if !o.AllDay {
-						mins := int(dur.Minutes())
-						if mins > 0 && mins < 16*60 {
-							pctx.BookedMinutes += mins
-						}
-					}
 				}
 			}
 			sort.Slice(pctx.TodayEvents, func(i, j int) bool {
 				return pctx.TodayEvents[i].Start.Before(pctx.TodayEvents[j].Start)
 			})
 		}
-	}
-	totalAvailMin := int(availHours * 60)
-	pctx.FreeMinutes = totalAvailMin - pctx.BookedMinutes/2
-	if pctx.FreeMinutes < 45 {
-		pctx.FreeMinutes = 45
 	}
 
 	// 3. Personal GTD Todos
@@ -335,11 +370,38 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		}
 	}
 
-	// 5. Notes memory (compact user profile + recent digests, enriched via `notes.search.v1` / `notes.list.v1` if available)
-	if eff.Notes {
-		if prof, err := m.st.GetAIUserProfile(); err == nil {
-			pctx.UserProfile = prof
+	// 5. Notes memory & structured user memory entries
+	// A8 隐私保护：待重建画像（NeedsRebuild=true）禁止下发旧混合内容，只保留用户手写固定偏好；
+	// 已排除（ai_exclude）、未授权加锁的笔记摘要、以及停用/过期/已撤权来源的结构化记忆绝不进入规划上下文。
+	if prof, err := m.st.GetAIUserProfile(); err == nil {
+		var activeEntries []MemoryEntry
+		for _, e := range prof.Entries {
+			if e.NoLearn || e.Sensitivity == "restricted" {
+				continue
+			}
+			if e.ExpiresAt != nil && now.After(*e.ExpiresAt) {
+				continue
+			}
+			if e.Source == "notes" && (!eff.Notes || prof.NeedsRebuild) {
+				continue
+			}
+			if prof.NeedsRebuild && e.Source != "" && e.Source != "user" {
+				continue
+			}
+			activeEntries = append(activeEntries, e)
 		}
+		if eff.Notes {
+			if prof.NeedsRebuild {
+				prof.Content = extractFixedPrefsSection(prof.Content)
+			}
+		} else {
+			prof.Content = ""
+		}
+		prof.Entries = activeEntries
+		pctx.UserProfile = prof
+	}
+	if eff.Notes {
+		excludedNotes := m.listExcludedNoteIDs(callCtx)
 		titleByID := map[string]string{}
 		var notesResp struct {
 			Notes []struct {
@@ -356,10 +418,22 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 				titleByID[n.ID] = n.Title
 			}
 		}
-		if digests, err := m.st.ListNoteDigests(24); err == nil {
+		notesAllowLocked := false
+		if grants, gerr := m.st.GetSourceGrants(); gerr == nil {
+			for _, g := range grants {
+				if g.Source == "notes" {
+					notesAllowLocked = g.AllowLocked
+					break
+				}
+			}
+		}
+		if digests, err := m.listNoteDigests(callCtx, 24, notesAllowLocked && cfg.NoteUnlockPassword != ""); err == nil {
 			cutoff := now.UTC().AddDate(0, 0, -21)
 			for _, d := range digests {
-				if d.Summary == "" {
+				if d.Summary == "" || excludedNotes[d.NoteID] {
+					continue
+				}
+				if d.SourceLocked && (!notesAllowLocked || cfg.NoteUnlockPassword == "") {
 					continue
 				}
 				title := titleByID[d.NoteID]
@@ -391,7 +465,7 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		if dayStart.After(at) {
 			at = dayStart
 		}
-		if sum, err := practicecontract.DueSummaryV1.Invoke(callCtx, m.Broker, m.ID(), practicecontract.DueSummaryReq{At: at}); err == nil {
+		if sum, err := capPracticeDueSummary.Invoke(callCtx, m.Broker, m.ID(), practiceDueSummaryReq{At: at}); err == nil {
 			pctx.PracticeCardsDue = sum.CardsDue
 			for _, p := range sum.Problems {
 				if p.Slug == "" {
@@ -528,6 +602,28 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg Plann
 		}
 	}
 
+	// 8. Weekly review next steps via workspace.weekly_latest.v1 (A14)
+	if eff.WeeklyReview {
+		var wResp struct {
+			Week      string   `json:"week,omitempty"`
+			NoteID    string   `json:"note_id,omitempty"`
+			Overview  string   `json:"overview,omitempty"`
+			NextSteps []string `json:"next_steps,omitempty"`
+		}
+		if ok, err := m.callBroker(callCtx, capWorkspaceWeeklyLatest, map[string]any{}, &wResp); ok && err == nil {
+			pctx.WeeklyNoteID = strings.TrimSpace(wResp.NoteID)
+			for _, step := range wResp.NextSteps {
+				step = strings.TrimSpace(step)
+				if step != "" {
+					pctx.WeeklyNextSteps = append(pctx.WeeklyNextSteps, step)
+				}
+			}
+			if len(pctx.WeeklyNextSteps) > 0 {
+				pctx.SourcesUsed = append(pctx.SourcesUsed, "weekly_review")
+			}
+		}
+	}
+
 	// Yesterday's unfinished adopted items
 	yDate := dayStart.AddDate(0, 0, -1).Format("2006-01-02")
 	if prev, err := m.st.GetDailyPlanByDate(yDate); err == nil {
@@ -555,6 +651,14 @@ func (c *PlannerContext) RenderPromptContext() string {
 	}
 	fmt.Fprintf(&b, "## 今日基本信息\n- 日期：%s（%s，当前时间 %s）\n- 计划专注预算：约 %.1f 小时（日历已占用 %d 分钟，建议安排总耗时不超过 %d 分钟）\n- 每日聚焦任务上限：%d 条\n- 本次启用数据源：%s\n\n",
 		c.PlanDate, dayType, c.Now.Format("15:04"), c.AvailableHours, c.BookedMinutes, c.FreeMinutes, c.MaxDailyFocus, strings.Join(c.SourcesUsed, ", "))
+
+	if len(c.UserProfile.Entries) > 0 {
+		b.WriteString("## 用户结构化记忆条目\n")
+		for _, e := range c.UserProfile.Entries {
+			fmt.Fprintf(&b, "- [%s] %s\n", e.Category, truncateStr(e.Content, 200))
+		}
+		b.WriteString("\n")
+	}
 
 	if c.ActiveSources.Notes && (c.UserProfile.Content != "" || len(c.RecentDigests) > 0) {
 		b.WriteString("## 个人日常画像与近期笔记摘要（仅作理解上下文，勿直接复制敏感隐私）\n")

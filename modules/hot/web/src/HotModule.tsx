@@ -121,14 +121,26 @@ export function HotModule({ active }: { active: boolean }) {
     else if (tab === 'sources') loadCards()
   }, [tab, loadAgg, loadCards])
 
+  const hotViewKey = `${tab}|${category}|${risingOnly ? 1 : 0}|${matchedOnly ? 1 : 0}|${unseenOnly ? 1 : 0}`
+  const loadedHotKeyRef = useRef('')
+  const hotDirtyRef = useRef(false)
   useEffect(() => {
-    if (active && defaultsReady) reload()
-  }, [active, defaultsReady, reload])
+    if (!active || !defaultsReady) return
+    if (loadedHotKeyRef.current === hotViewKey && !hotDirtyRef.current) return
+    loadedHotKeyRef.current = hotViewKey
+    hotDirtyRef.current = false
+    reload()
+  }, [active, defaultsReady, hotViewKey, reload])
   useEffect(() => setCursor(-1), [category, risingOnly, matchedOnly, unseenOnly, tab])
   // 「设置与关键词」 opens 设置 › 热点 in the settings center; keyword changes re-highlight.
   useModuleSettingsTab('hot', tab, setTab, 'aggregate', reload)
   useLiveEvent((m) => {
-    if (active && defaultsReady && (m.type === 'hot.changed' || m.type === 'reset')) reload()
+    if (m.type !== 'hot.changed' && m.type !== 'reset') return
+    if (!active || !defaultsReady) {
+      hotDirtyRef.current = true
+      return
+    }
+    reload()
   })
 
   const triggerRefresh = async (sourceId?: string) => {

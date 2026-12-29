@@ -1361,10 +1361,11 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			// Guard: never resurrect a digest for a note (or subtree) explicitly excluded on this device.
 			if excl, err := a.st.ListAIExcludedNoteIDs(); err == nil && excl[rec.EntityID] {
 				_ = a.st.SyncDeleteNoteDigest(rec.EntityID)
+				a.st.notifyDigestsChanged([]string{rec.EntityID}, true)
 				return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC}, nil
 			}
 		}
-		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
+		res, err := syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
 			Module:     SyncModNotes,
 			EntityType: "note_digest",
 			Rec:        rec,
@@ -1389,6 +1390,10 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			},
 			DeleteLocal: func() error { return a.st.SyncDeleteNoteDigest(rec.EntityID) },
 		})
+		if err == nil && res.Applied && rec.Deleted {
+			a.st.notifyDigestsChanged([]string{rec.EntityID}, true)
+		}
+		return res, err
 	}
 
 	if rec.EntityType == "settings" {

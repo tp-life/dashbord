@@ -22,7 +22,7 @@ import {
 import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { streamSSE } from './runtime'
-import { renderMarkdown } from '@workbench/ui/markdown'
+import { Markdown } from '@workbench/shell'
 import { openNote } from './setup'
 import {
   alertText,
@@ -585,7 +585,7 @@ export function AIPanel({ target, q, period, onLeave }: { target: string; q?: Qu
         </div>
       ) : (
         <>
-          <div className="note-prose text-[13px]" dangerouslySetInnerHTML={{ __html: renderMarkdown(text || '') }} />
+          <Markdown text={text || ''} compact={false} className="text-[13px]" />
           {state === 'busy' && <Loader2 className="mt-2 h-4 w-4 animate-spin text-muted" />}
           {state === 'done' && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft pt-2 text-[11px] text-muted-soft">

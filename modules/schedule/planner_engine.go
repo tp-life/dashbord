@@ -718,6 +718,20 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) DailyPlan {
 	}
 }
 
+// PlanAdoptTodoID 为采纳每日计划建议派生的确定性待办 ID（A7 幂等与跨端收敛）。
+// 相同计划 ID、建议项 ID、来源类型与来源 ID 在双端并发采纳或重试时始终收敛为同一待办。
+func PlanAdoptTodoID(planID, itemID, sourceKind, sourceID string) string {
+	return syncUUID5("plan-adopt", planID, itemID, sourceKind, sourceID)
+}
+
+// PlanScheduleEventID 为每日计划项排入时间轴派生的确定性日程事件 ID（A7 幂等保护）。
+func PlanScheduleEventID(planID, itemID string) string {
+	return syncUUID5("plan-schedule", planID, itemID)
+}
+
+// ErrNoFreeSlot 表示当天规划窗口内无满足时长要求的连续空档（A3 修复，禁止越界跨午夜排程）。
+var ErrNoFreeSlot = errors.New("今天没有足够的连续空档，可查看明日、手动选择时段或保持未安排")
+
 func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool) (*DailyPlan, error) {
 	plan, err := m.st.GetDailyPlanByDate(planDate)
 	if err != nil {
@@ -732,7 +746,7 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 		now := m.now().In(loc)
 		dayStart = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	}
-	dueToday := dayStart.UTC()
+	_ = dayStart
 
 	wanted := map[string]bool{}
 	for _, id := range itemIDs {
@@ -772,11 +786,7 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 			if it.SourceID != "" {
 				if td, err := m.st.GetScheduleTodo(it.SourceID); err == nil {
 					needUpdate := false
-					if td.DueAt == nil {
-						td.DueAt = &dueToday
-						td.AllDay = true
-						needUpdate = true
-					}
+					// Q7 / A9: 加入今日计划不篡改原待办的截止时间（原无截止则保持为空）。
 					if td.GoalID == "" && it.GoalID != "" {
 						td.GoalID = it.GoalID
 						needUpdate = true
@@ -789,7 +799,9 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 						}
 					}
 					if needUpdate {
-						_, _ = m.st.UpdateScheduleTodo(td.ID, *td)
+						if _, uerr := m.st.UpdateScheduleTodo(td.ID, *td); uerr != nil {
+							return nil, uerr
+						}
 						changedTodos = true
 					}
 					it.TodoID = td.ID
@@ -827,11 +839,13 @@ func (m *Module) AdoptPlanItems(planDate string, itemIDs []string, adoptAll bool
 					todoTargets = append(todoTargets, tg)
 				}
 			}
+			// A7: 确定性待办 ID，重试与双端并发采纳同一建议收敛到同一待办；不伪造截止时间。
+			detID := PlanAdoptTodoID(plan.ID, it.ID, it.SourceKind, it.SourceID)
 			created, err := m.st.CreateScheduleTodo(ScheduleTodo{
+				ID:          detID,
 				Title:       it.Title,
 				Description: desc,
 				Priority:    prio,
-				DueAt:       &dueToday,
 				AllDay:      true,
 				NoteID:      noteID,
 				ProjectID:   projectID,
@@ -978,10 +992,18 @@ func (m *Module) SchedulePlanItemToCalendar(planDate, itemID string, startAt, en
 			end = start.Add(time.Duration(est) * time.Minute)
 		}
 	} else {
-		start, end = m.findNextFreeSlot(plan.PlanDate, est, loc)
+		var serr error
+		start, end, serr = m.findNextFreeSlot(plan.PlanDate, est, loc)
+		if serr != nil {
+			return nil, nil, serr
+		}
 	}
 
-	ev, err := m.st.CreateScheduleEvent(ScheduleEvent{
+	// A7: 使用确定性事件 ID 并在同一 SQLite 事务内写入事件与更新每日计划，杜绝孤立事件或重复写入。
+	evID := PlanScheduleEventID(plan.ID, it.ID)
+	nowUTC := m.now().UTC()
+	ev := ScheduleEvent{
+		ID:            evID,
 		Title:         it.Title,
 		Description:   it.Description,
 		StartAt:       start.UTC(),
@@ -989,22 +1011,53 @@ func (m *Module) SchedulePlanItemToCalendar(planDate, itemID string, startAt, en
 		AllDay:        false,
 		RemindMinutes: 5,
 		Repeat:        RepeatNone,
-	})
-	if err != nil {
+		RepeatInterval: 1,
+		CreatedAt:     nowUTC,
+		UpdatedAt:     nowUTC,
+	}
+	if err := m.st.validateEvent(&ev, nil); err != nil {
 		return nil, nil, err
 	}
 	it.EventID = ev.ID
-	saved, err := m.st.SaveDailyPlan(*plan)
+	plan.UpdatedAt = nowUTC
+
+	tx, err := m.st.db().Begin()
 	if err != nil {
-		return ev, nil, err
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := syncUpsertScheduleEventExec(tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := syncUpsertDailyPlanExec(tx, *plan); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	m.st.recordSync(SyncModSchedule, "event", ev.ID, false)
+	m.st.recordSync(SyncModSchedule, "daily_plan", plan.ID, false)
+
+	savedEv, err := m.st.GetScheduleEvent(ev.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	savedPlan, err := m.st.GetDailyPlan(plan.ID)
+	if err != nil {
+		return savedEv, nil, err
 	}
 	if m.Events != nil {
 		m.Events.Publish(events.Event{Type: EventTypeScheduleChanged, Source: m.ID(), Summary: "已排入今日时间轴"})
 	}
-	return ev, saved, nil
+	return savedEv, savedPlan, nil
 }
 
-func (m *Module) findNextFreeSlot(planDate string, minutes int, loc *time.Location) (time.Time, time.Time) {
+// findNextFreeSlot 在规划日允许窗口内查找首个长度 >= minutes 且不越界、不跨午夜的连续空档（A3 修复）。
+// 读取日程失败时显式返回错误，禁止在忙闲数据缺失时盲目写入。
+func (m *Module) findNextFreeSlot(planDate string, minutes int, loc *time.Location) (time.Time, time.Time, error) {
+	if minutes <= 0 {
+		minutes = 30
+	}
 	dayStart, err := time.ParseInLocation("2006-01-02", planDate, loc)
 	if err != nil {
 		now := m.now().In(loc)
@@ -1012,7 +1065,16 @@ func (m *Module) findNextFreeSlot(planDate string, minutes int, loc *time.Locati
 	}
 	dayEnd := dayStart.AddDate(0, 0, 1)
 	now := m.now().In(loc)
-	cursor := dayStart.Add(9 * time.Hour)
+	if !dayEnd.After(now) {
+		return time.Time{}, time.Time{}, ErrNoFreeSlot
+	}
+
+	windowStart := dayStart.Add(9 * time.Hour)
+	windowEnd := dayStart.Add(22 * time.Hour)
+	if windowEnd.After(dayEnd) {
+		windowEnd = dayEnd
+	}
+	cursor := windowStart
 	if now.After(cursor) && now.Before(dayEnd) {
 		rem := (15 - now.Minute()%15) % 15
 		if rem == 0 {
@@ -1020,37 +1082,66 @@ func (m *Module) findNextFreeSlot(planDate string, minutes int, loc *time.Locati
 		}
 		cursor = now.Truncate(time.Minute).Add(time.Duration(rem) * time.Minute)
 	}
+	dur := time.Duration(minutes) * time.Minute
+	if cursor.Add(dur).After(windowEnd) || cursor.Add(dur).After(dayEnd) {
+		return time.Time{}, time.Time{}, ErrNoFreeSlot
+	}
 
-	var busy []Occurrence
-	if evs, err := m.st.ListScheduleEvents(); err == nil {
-		for i := range evs {
-			dur := evs[i].EndAt.Sub(evs[i].StartAt)
-			for _, st := range Overlapping(&evs[i], dayStart, dayEnd, loc) {
-				if !evs[i].AllDay {
-					busy = append(busy, Occurrence{ScheduleEvent: evs[i], Start: st, End: st.Add(dur)})
-				}
+	evs, err := m.st.ListScheduleEvents()
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("读取日程忙闲失败，已暂停自动排程: %w", err)
+	}
+	type interval struct{ start, end time.Time }
+	var rawBusy []interval
+	for i := range evs {
+		evDur := evs[i].EndAt.Sub(evs[i].StartAt)
+		for _, st := range Overlapping(&evs[i], dayStart, dayEnd, loc) {
+			if evs[i].AllDay {
+				continue
+			}
+			en := st.Add(evDur)
+			if st.Before(dayStart) {
+				st = dayStart
+			}
+			if en.After(dayEnd) {
+				en = dayEnd
+			}
+			if en.After(st) {
+				rawBusy = append(rawBusy, interval{start: st, end: en})
 			}
 		}
 	}
-	sort.Slice(busy, func(i, j int) bool { return busy[i].Start.Before(busy[j].Start) })
-
-	dur := time.Duration(minutes) * time.Minute
-	latest := dayStart.Add(22 * time.Hour)
-	for _, b := range busy {
-		if !b.End.After(cursor) {
-			continue
-		}
-		if !cursor.Add(dur).After(b.Start) {
-			return cursor, cursor.Add(dur)
-		}
-		if b.End.After(cursor) {
-			cursor = b.End
-		}
-		if cursor.After(latest) {
-			break
+	sort.Slice(rawBusy, func(i, j int) bool { return rawBusy[i].start.Before(rawBusy[j].start) })
+	var merged []interval
+	for _, b := range rawBusy {
+		if len(merged) == 0 || b.start.After(merged[len(merged)-1].end) {
+			merged = append(merged, b)
+		} else if b.end.After(merged[len(merged)-1].end) {
+			merged[len(merged)-1].end = b.end
 		}
 	}
-	return cursor, cursor.Add(dur)
+
+	for _, b := range merged {
+		if !b.end.After(cursor) {
+			continue
+		}
+		if !cursor.Add(dur).After(b.start) {
+			if !cursor.Add(dur).After(windowEnd) && !cursor.Add(dur).After(dayEnd) {
+				return cursor, cursor.Add(dur), nil
+			}
+			return time.Time{}, time.Time{}, ErrNoFreeSlot
+		}
+		if b.end.After(cursor) {
+			cursor = b.end
+		}
+		if cursor.Add(dur).After(windowEnd) || cursor.Add(dur).After(dayEnd) {
+			return time.Time{}, time.Time{}, ErrNoFreeSlot
+		}
+	}
+	if cursor.Add(dur).After(windowEnd) || cursor.Add(dur).After(dayEnd) {
+		return time.Time{}, time.Time{}, ErrNoFreeSlot
+	}
+	return cursor, cursor.Add(dur), nil
 }
 
 func (m *Module) WhatNow(ctx context.Context, req WhatNowRequest) (WhatNowResponse, error) {

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"dashbord/modules/schedule/domain"
 )
 
 // Goal horizon constants.
@@ -44,36 +46,48 @@ var validGoalStatus = map[string]bool{
 	GoalStatusArchived: true,
 }
 
-// Goal progress mode constants.
+// Goal progress mode constants (Q29: 4 modes).
 const (
-	GoalProgressAuto   = "auto"
-	GoalProgressManual = "manual"
+	GoalProgressAuto        = "auto"
+	GoalProgressStageWeight = "stage_weight"
+	GoalProgressNumeric     = "numeric"
+	GoalProgressManual      = "manual"
 )
 
 // Goal represents a long-term goal or an optional short-term milestone nested one level under it.
 type Goal struct {
-	ID             string     `json:"id"`
-	ParentID       string     `json:"parent_id"`
-	Title          string     `json:"title"`
-	Description    string     `json:"description"`
-	Horizon        string     `json:"horizon"`
-	Status         string     `json:"status"`
-	Priority       int        `json:"priority"`
-	TargetDate     *time.Time `json:"target_date,omitempty"`
-	ProgressMode   string     `json:"progress_mode"`
-	ManualProgress int        `json:"manual_progress"`
-	Color          string     `json:"color"`
-	ProjectID      string     `json:"project_id"`
-	NoteID         string     `json:"note_id"`
-	SortOrder      int        `json:"sort_order"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID                 string     `json:"id"`
+	ParentID           string     `json:"parent_id"`
+	Title              string     `json:"title"`
+	Description        string     `json:"description"`
+	Horizon            string     `json:"horizon"`
+	Status             string     `json:"status"`
+	Priority           int        `json:"priority"`
+	TargetDate         *time.Time `json:"target_date,omitempty"`
+	ProgressMode       string     `json:"progress_mode"`
+	ManualProgress     int        `json:"manual_progress"`
+	Weight             int        `json:"weight,omitempty"`
+	DirectWeight       int        `json:"direct_weight,omitempty"`
+	MetricUnit         string     `json:"metric_unit,omitempty"`
+	MetricTarget       float64    `json:"metric_target,omitempty"`
+	MetricCurrent      float64    `json:"metric_current,omitempty"`
+	AcceptanceCriteria string     `json:"acceptance_criteria,omitempty"`
+	Color              string     `json:"color"`
+	ProjectID          string     `json:"project_id"`
+	NoteID             string     `json:"note_id"`
+	SortOrder          int        `json:"sort_order"`
+	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+	DeletedAt          *time.Time `json:"deleted_at,omitempty"`
+	DeleteBatchID      string     `json:"delete_batch_id,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 
-	Progress    int `json:"progress,omitempty"`
-	TodoTotal   int `json:"todo_total,omitempty"`
-	TodoDone    int `json:"todo_done,omitempty"`
-	StalledDays int `json:"stalled_days,omitempty"`
+	Progress          int                        `json:"progress,omitempty"`
+	TodoTotal         int                        `json:"todo_total,omitempty"`
+	TodoDone          int                        `json:"todo_done,omitempty"`
+	StalledDays       int                        `json:"stalled_days,omitempty"`
+	NeedsConfirmation bool                       `json:"needs_confirmation,omitempty"`
+	ProgressDetail    *domain.GoalProgressResult `json:"progress_detail,omitempty"`
 }
 
 // PlanTarget is one concrete jump destination attached to a DailyPlanItem (e.g. one or more
@@ -124,18 +138,23 @@ type GoalSuggestion struct {
 
 // DailyPlan is one day's generated focus plan, keyed deterministically by local date (YYYY-MM-DD).
 type DailyPlan struct {
-	ID              string           `json:"id"`
-	PlanDate        string           `json:"plan_date"`
-	Status          string           `json:"status"` // draft | active
-	Summary         string           `json:"summary"`
-	FocusNote       string           `json:"focus_note"`
-	Items           []DailyPlanItem  `json:"items"`
-	GoalSuggestions []GoalSuggestion `json:"goal_suggestions"`
-	SourcesUsed     []string         `json:"sources_used"`
-	Model           string           `json:"model"`
-	GeneratedAt     time.Time        `json:"generated_at"`
-	CreatedAt       time.Time        `json:"created_at"`
-	UpdatedAt       time.Time        `json:"updated_at"`
+	ID              string                       `json:"id"`
+	PlanDate        string                       `json:"plan_date"`
+	PlanTimezone    string                       `json:"plan_timezone,omitempty"`
+	Status          string                       `json:"status"` // draft | active
+	Summary         string                       `json:"summary"`
+	FocusNote       string                       `json:"focus_note"`
+	Items           []DailyPlanItem              `json:"items"`
+	GoalSuggestions []GoalSuggestion             `json:"goal_suggestions"`
+	SourcesUsed     []string                     `json:"sources_used"`
+	LockedFocusIDs  []string                     `json:"locked_focus_ids,omitempty"`
+	Baseline        *domain.PlanBaselineSnapshot `json:"baseline,omitempty"`
+	Changes         []IntraDayChange             `json:"changes,omitempty"`
+	Review          *DailyReviewRecord           `json:"review,omitempty"`
+	Model           string                       `json:"model"`
+	GeneratedAt     time.Time                    `json:"generated_at"`
+	CreatedAt       time.Time                    `json:"created_at"`
+	UpdatedAt       time.Time                    `json:"updated_at"`
 }
 
 // DailyPlanID returns the deterministic UUIDv5 for a local date (YYYY-MM-DD).
@@ -295,12 +314,13 @@ func normalizePlannerSettings(cfg PlannerSettings) PlannerSettings {
 	return cfg
 }
 
-// AIUserProfile is the compact, user-editable personal context profile.
+// AIUserProfile is the compact, user-editable personal context profile (includes structured V2 memory entries).
 type AIUserProfile struct {
-	Content       string    `json:"content"`
-	NeedsRebuild  bool      `json:"needs_rebuild"`
-	DigestedCount int       `json:"digested_count"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Content       string        `json:"content"`
+	Entries       []MemoryEntry `json:"entries,omitempty"`
+	NeedsRebuild  bool          `json:"needs_rebuild"`
+	DigestedCount int           `json:"digested_count"`
+	UpdatedAt     time.Time     `json:"updated_at"`
 }
 
 // PlannerLocal holds strictly machine-local scheduler state and counters.
@@ -314,21 +334,24 @@ type PlannerLocal struct {
 
 // ---------------------------------------------------------------- Goals (`schedule_goals`)
 
-const goalCols = `id, parent_id, title, description, horizon, status, priority, target_date, progress_mode, manual_progress, color, project_id, note_id, sort_order, completed_at, created_at, updated_at`
+const goalCols = `id, parent_id, title, description, horizon, status, priority, target_date, progress_mode, manual_progress, color, project_id, note_id, sort_order, completed_at, created_at, updated_at, weight, direct_weight, metric_unit, metric_target, metric_current, acceptance_criteria, deleted_at, delete_batch_id`
 
 func scanGoal(r rowScanner) (Goal, error) {
 	var g Goal
-	var targetDate, completedAt sql.NullTime
+	var targetDate, completedAt, deletedAt sql.NullTime
 	err := r.Scan(
 		&g.ID, &g.ParentID, &g.Title, &g.Description, &g.Horizon, &g.Status, &g.Priority,
 		&targetDate, &g.ProgressMode, &g.ManualProgress, &g.Color, &g.ProjectID, &g.NoteID,
 		&g.SortOrder, &completedAt, &g.CreatedAt, &g.UpdatedAt,
+		&g.Weight, &g.DirectWeight, &g.MetricUnit, &g.MetricTarget, &g.MetricCurrent, &g.AcceptanceCriteria,
+		&deletedAt, &g.DeleteBatchID,
 	)
 	if err != nil {
 		return g, err
 	}
 	g.TargetDate = sqlNullTime(targetDate)
 	g.CompletedAt = sqlNullTime(completedAt)
+	g.DeletedAt = sqlNullTime(deletedAt)
 	return g, nil
 }
 
@@ -364,8 +387,25 @@ func (s *scheduleStore) validateGoal(g *Goal, old *Goal) error {
 	if g.Priority < 0 || g.Priority > 3 {
 		g.Priority = 2
 	}
-	if g.ProgressMode != GoalProgressManual {
+	switch g.ProgressMode {
+	case GoalProgressAuto, GoalProgressStageWeight, GoalProgressNumeric, GoalProgressManual:
+	default:
 		g.ProgressMode = GoalProgressAuto
+	}
+	if g.ProgressMode == GoalProgressNumeric && g.MetricTarget <= 0 {
+		return errors.New("数值指标模式的目标值必须大于 0")
+	}
+	if g.Weight < 0 {
+		g.Weight = 0
+	}
+	if g.Weight > 100 {
+		g.Weight = 100
+	}
+	if g.DirectWeight < 0 {
+		g.DirectWeight = 0
+	}
+	if g.DirectWeight > 100 {
+		g.DirectWeight = 100
 	}
 	if g.ManualProgress < 0 {
 		g.ManualProgress = 0
@@ -414,7 +454,7 @@ func (s *scheduleStore) validateGoal(g *Goal, old *Goal) error {
 }
 
 func (s *scheduleStore) ListGoals() ([]Goal, error) {
-	rows, err := s.db().Query(`SELECT ` + goalCols + ` FROM schedule_goals ORDER BY sort_order ASC, priority DESC, created_at ASC`)
+	rows, err := s.db().Query(`SELECT ` + goalCols + ` FROM schedule_goals WHERE deleted_at IS NULL ORDER BY sort_order ASC, priority DESC, created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -434,96 +474,111 @@ func (s *scheduleStore) ListGoals() ([]Goal, error) {
 	return out, nil
 }
 
+// enrichGoalStats 统一通过 domain.ComputeGoalProgress 计算目标详情与列表进度（A11 修复）：
+// 1. 直属任务与有效阶段下任务并集去重，不再被阶段均值覆盖直属任务进度；
+// 2. 排除已放弃与回收站条目；3. 支持完成率、阶段权重、数值指标、手动进度四种模式及满格验收提示。
 func (s *scheduleStore) enrichGoalStats(goals []Goal, now time.Time, projStats map[string][2]int) {
 	if len(goals) == 0 {
 		return
 	}
-	type stat struct {
-		total   int
-		done    int
-		lastAct time.Time
+	allGoals := goals
+	if len(goals) == 1 {
+		if rows, err := s.db().Query(`SELECT ` + goalCols + ` FROM schedule_goals WHERE deleted_at IS NULL`); err == nil {
+			var full []Goal
+			for rows.Next() {
+				if g, serr := scanGoal(rows); serr == nil {
+					full = append(full, g)
+				}
+			}
+			_ = rows.Close()
+			if len(full) > 0 {
+				allGoals = full
+			}
+		}
 	}
-	todoStats := map[string]*stat{}
-	if rows, err := s.db().Query(`SELECT goal_id, done, updated_at, done_at FROM schedule_todos WHERE goal_id IS NOT NULL AND goal_id != ''`); err == nil {
+
+	var allTasks []domain.GoalTaskRef
+	lastActByGoal := map[string]time.Time{}
+	if rows, err := s.db().Query(`SELECT id, goal_id, done, status, deleted_at, updated_at, done_at FROM schedule_todos WHERE goal_id IS NOT NULL AND goal_id != ''`); err == nil {
 		for rows.Next() {
-			var gid string
+			var tid, gid, status string
 			var done bool
+			var delAt, doneAt sql.NullTime
 			var upd time.Time
-			var doneAt sql.NullTime
-			if rows.Scan(&gid, &done, &upd, &doneAt) == nil {
-				st := todoStats[gid]
-				if st == nil {
-					st = &stat{}
-					todoStats[gid] = st
-				}
-				st.total++
-				if done {
-					st.done++
-				}
-				act := upd.UTC()
-				if doneAt.Valid && doneAt.Time.UTC().After(act) {
-					act = doneAt.Time.UTC()
-				}
-				if act.After(st.lastAct) {
-					st.lastAct = act
+			if rows.Scan(&tid, &gid, &done, &status, &delAt, &upd, &doneAt) == nil {
+				abandoned := status == TodoStatusAbandoned
+				deleted := delAt.Valid
+				allTasks = append(allTasks, domain.GoalTaskRef{
+					ID: tid, GoalID: gid, Done: done || status == TodoStatusDone,
+					Abandoned: abandoned, Deleted: deleted,
+				})
+				if !deleted && !abandoned {
+					act := upd.UTC()
+					if doneAt.Valid && doneAt.Time.UTC().After(act) {
+						act = doneAt.Time.UTC()
+					}
+					if act.After(lastActByGoal[gid]) {
+						lastActByGoal[gid] = act
+					}
 				}
 			}
 		}
 		_ = rows.Close()
 	}
 
-	childrenByParent := map[string][]int{}
-	lastActByIdx := make([]time.Time, len(goals))
-	for i := range goals {
-		if goals[i].ParentID != "" {
-			childrenByParent[goals[i].ParentID] = append(childrenByParent[goals[i].ParentID], i)
-		}
-		lastAct := goals[i].UpdatedAt.UTC()
-		if st := todoStats[goals[i].ID]; st != nil {
-			goals[i].TodoTotal = st.total
-			goals[i].TodoDone = st.done
-			if st.lastAct.After(lastAct) {
-				lastAct = st.lastAct
-			}
-		}
-		lastActByIdx[i] = lastAct
-		if goals[i].Status == GoalStatusDone {
-			goals[i].Progress = 100
-		} else if goals[i].ProgressMode == GoalProgressManual {
-			goals[i].Progress = goals[i].ManualProgress
-		} else if goals[i].TodoTotal > 0 {
-			goals[i].Progress = int(math.Round(float64(goals[i].TodoDone) * 100 / float64(goals[i].TodoTotal)))
-		} else if goals[i].ProjectID != "" && projStats != nil {
-			if pc, ok := projStats[goals[i].ProjectID]; ok && pc[0] > 0 {
-				goals[i].Progress = int(math.Round(float64(pc[1]) * 100 / float64(pc[0])))
-			}
+	stagesByParent := map[string][]domain.GoalStageInput{}
+	for _, g := range allGoals {
+		if g.ParentID != "" {
+			stagesByParent[g.ParentID] = append(stagesByParent[g.ParentID], domain.GoalStageInput{
+				ID:       g.ID,
+				Title:    g.Title,
+				Weight:   g.Weight,
+				Archived: g.Status == GoalStatusArchived,
+				Deleted:  g.DeletedAt != nil,
+			})
 		}
 	}
 
 	for i := range goals {
-		children := childrenByParent[goals[i].ID]
-		if len(children) > 0 {
-			sumProg := 0
-			cnt := 0
-			for _, ci := range children {
-				goals[i].TodoTotal += goals[ci].TodoTotal
-				goals[i].TodoDone += goals[ci].TodoDone
-				if lastActByIdx[ci].After(lastActByIdx[i]) {
-					lastActByIdx[i] = lastActByIdx[ci]
-				}
-				if goals[ci].Status != GoalStatusArchived {
-					sumProg += goals[ci].Progress
-					cnt++
-				}
-			}
-			if goals[i].Status == GoalStatusDone {
-				goals[i].Progress = 100
-			} else if goals[i].ProgressMode == GoalProgressAuto && cnt > 0 {
-				goals[i].Progress = int(math.Round(float64(sumProg) / float64(cnt)))
+		g := &goals[i]
+		stages := stagesByParent[g.ID]
+		res := domain.ComputeGoalProgress(domain.GoalProgressInput{
+			GoalID:         g.ID,
+			Status:         g.Status,
+			Mode:           g.ProgressMode,
+			ManualProgress: g.ManualProgress,
+			DirectWeight:   g.DirectWeight,
+			MetricUnit:     g.MetricUnit,
+			MetricTarget:   g.MetricTarget,
+			MetricCurrent:  g.MetricCurrent,
+			Stages:         stages,
+			Tasks:          allTasks,
+		})
+		g.TodoTotal = res.TotalCount
+		g.TodoDone = res.DoneCount
+		g.Progress = res.Percent
+		g.NeedsConfirmation = res.NeedsConfirmation
+		if !res.Calculable && g.ProgressMode == GoalProgressAuto && g.ProjectID != "" && projStats != nil {
+			if pc, ok := projStats[g.ProjectID]; ok && pc[0] > 0 {
+				g.Progress = int(math.Round(float64(pc[1]) * 100 / float64(pc[0])))
+				res.Percent = g.Progress
+				res.Calculable = true
 			}
 		}
-		if goals[i].Status == GoalStatusActive && !lastActByIdx[i].IsZero() && now.After(lastActByIdx[i]) {
-			goals[i].StalledDays = int(now.Sub(lastActByIdx[i]).Hours() / 24)
+		resCopy := res
+		g.ProgressDetail = &resCopy
+
+		lastAct := g.UpdatedAt.UTC()
+		if t := lastActByGoal[g.ID]; t.After(lastAct) {
+			lastAct = t
+		}
+		for _, st := range stages {
+			if t := lastActByGoal[st.ID]; t.After(lastAct) {
+				lastAct = t
+			}
+		}
+		if g.Status == GoalStatusActive && !lastAct.IsZero() && now.After(lastAct) {
+			g.StalledDays = int(now.Sub(lastAct).Hours() / 24)
 		}
 	}
 }
@@ -555,10 +610,12 @@ func (s *scheduleStore) CreateGoal(g Goal) (*Goal, error) {
 	}
 	g.CreatedAt, g.UpdatedAt = now, now
 	_, err := s.db().Exec(
-		`INSERT INTO schedule_goals (`+goalCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO schedule_goals (`+goalCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.ID, g.ParentID, g.Title, g.Description, g.Horizon, g.Status, g.Priority,
 		timeArg(g.TargetDate), g.ProgressMode, g.ManualProgress, g.Color,
 		g.ProjectID, g.NoteID, g.SortOrder, timeArg(g.CompletedAt), g.CreatedAt, g.UpdatedAt,
+		g.Weight, g.DirectWeight, g.MetricUnit, g.MetricTarget, g.MetricCurrent, g.AcceptanceCriteria,
+		timeArg(g.DeletedAt), g.DeleteBatchID,
 	)
 	if err != nil {
 		return nil, err
@@ -587,10 +644,10 @@ func (s *scheduleStore) UpdateGoal(id string, g Goal) (*Goal, error) {
 		sortOrder = g.SortOrder
 	}
 	_, err = s.db().Exec(
-		`UPDATE schedule_goals SET parent_id=?, title=?, description=?, horizon=?, status=?, priority=?, target_date=?, progress_mode=?, manual_progress=?, color=?, project_id=?, note_id=?, sort_order=?, completed_at=?, updated_at=? WHERE id=?`,
+		`UPDATE schedule_goals SET parent_id=?, title=?, description=?, horizon=?, status=?, priority=?, target_date=?, progress_mode=?, manual_progress=?, color=?, project_id=?, note_id=?, sort_order=?, completed_at=?, weight=?, direct_weight=?, metric_unit=?, metric_target=?, metric_current=?, acceptance_criteria=?, updated_at=? WHERE id=?`,
 		g.ParentID, g.Title, g.Description, g.Horizon, g.Status, g.Priority,
 		timeArg(g.TargetDate), g.ProgressMode, g.ManualProgress, g.Color,
-		g.ProjectID, g.NoteID, sortOrder, timeArg(completedAt), now, id,
+		g.ProjectID, g.NoteID, sortOrder, timeArg(completedAt), g.Weight, g.DirectWeight, g.MetricUnit, g.MetricTarget, g.MetricCurrent, g.AcceptanceCriteria, now, id,
 	)
 	if err != nil {
 		return nil, err
@@ -671,14 +728,15 @@ func (s *scheduleStore) DeleteGoal(id string, cascadeChildren bool) error {
 
 // ---------------------------------------------------------------- Daily Plans (`schedule_daily_plans`)
 
-const dailyPlanCols = `id, plan_date, status, summary, focus_note, items_json, goal_suggestions_json, sources_used_json, model, generated_at, created_at, updated_at`
+const dailyPlanCols = `id, plan_date, status, summary, focus_note, items_json, goal_suggestions_json, sources_used_json, model, generated_at, created_at, updated_at, plan_timezone, baseline_json, changes_json, review_json, locked_focus_ids_json`
 
 func scanDailyPlan(r rowScanner) (DailyPlan, error) {
 	var p DailyPlan
-	var itemsRaw, suggRaw, srcRaw string
+	var itemsRaw, suggRaw, srcRaw, baselineRaw, changesRaw, reviewRaw, lockedRaw string
 	err := r.Scan(
 		&p.ID, &p.PlanDate, &p.Status, &p.Summary, &p.FocusNote,
 		&itemsRaw, &suggRaw, &srcRaw, &p.Model, &p.GeneratedAt, &p.CreatedAt, &p.UpdatedAt,
+		&p.PlanTimezone, &baselineRaw, &changesRaw, &reviewRaw, &lockedRaw,
 	)
 	if err != nil {
 		return p, err
@@ -700,6 +758,24 @@ func scanDailyPlan(r rowScanner) (DailyPlan, error) {
 	}
 	if p.SourcesUsed == nil {
 		p.SourcesUsed = []string{}
+	}
+	if strings.TrimSpace(baselineRaw) != "" {
+		var b domain.PlanBaselineSnapshot
+		if json.Unmarshal([]byte(baselineRaw), &b) == nil && b.PlanDate != "" {
+			p.Baseline = &b
+		}
+	}
+	if strings.TrimSpace(changesRaw) != "" && changesRaw != "[]" {
+		_ = json.Unmarshal([]byte(changesRaw), &p.Changes)
+	}
+	if strings.TrimSpace(reviewRaw) != "" {
+		var rv DailyReviewRecord
+		if json.Unmarshal([]byte(reviewRaw), &rv) == nil {
+			p.Review = &rv
+		}
+	}
+	if strings.TrimSpace(lockedRaw) != "" && lockedRaw != "[]" {
+		_ = json.Unmarshal([]byte(lockedRaw), &p.LockedFocusIDs)
 	}
 	return p, nil
 }
@@ -806,6 +882,10 @@ func (s *scheduleStore) SaveDailyPlan(p DailyPlan) (*DailyPlan, error) {
 }
 
 func (s *scheduleStore) SyncUpsertDailyPlan(p DailyPlan) error {
+	return syncUpsertDailyPlanExec(s.db(), p)
+}
+
+func syncUpsertDailyPlanExec(db rowExecer, p DailyPlan) error {
 	normalizeDailyPlan(&p)
 	now := time.Now().UTC()
 	if p.GeneratedAt.IsZero() {
@@ -820,18 +900,46 @@ func (s *scheduleStore) SyncUpsertDailyPlan(p DailyPlan) error {
 	itemsJSON, _ := json.Marshal(p.Items)
 	suggJSON, _ := json.Marshal(p.GoalSuggestions)
 	srcJSON, _ := json.Marshal(p.SourcesUsed)
-	_, err := s.db().Exec(`
+	baselineJSON := ""
+	if p.Baseline != nil {
+		if b, err := json.Marshal(p.Baseline); err == nil {
+			baselineJSON = string(b)
+		}
+	}
+	changesJSON := "[]"
+	if len(p.Changes) > 0 {
+		if b, err := json.Marshal(p.Changes); err == nil {
+			changesJSON = string(b)
+		}
+	}
+	reviewJSON := ""
+	if p.Review != nil {
+		if b, err := json.Marshal(p.Review); err == nil {
+			reviewJSON = string(b)
+		}
+	}
+	lockedJSON := "[]"
+	if len(p.LockedFocusIDs) > 0 {
+		if b, err := json.Marshal(p.LockedFocusIDs); err == nil {
+			lockedJSON = string(b)
+		}
+	}
+	_, err := db.Exec(`
 		INSERT INTO schedule_daily_plans (`+dailyPlanCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			plan_date=excluded.plan_date, status=excluded.status, summary=excluded.summary,
 			focus_note=excluded.focus_note, items_json=excluded.items_json,
 			goal_suggestions_json=excluded.goal_suggestions_json,
 			sources_used_json=excluded.sources_used_json, model=excluded.model,
-			generated_at=excluded.generated_at, updated_at=excluded.updated_at
+			generated_at=excluded.generated_at, updated_at=excluded.updated_at,
+			plan_timezone=excluded.plan_timezone, baseline_json=excluded.baseline_json,
+			changes_json=excluded.changes_json, review_json=excluded.review_json,
+			locked_focus_ids_json=excluded.locked_focus_ids_json
 	`, p.ID, p.PlanDate, p.Status, p.Summary, p.FocusNote,
 		string(itemsJSON), string(suggJSON), string(srcJSON), p.Model,
-		p.GeneratedAt.UTC(), p.CreatedAt.UTC(), p.UpdatedAt.UTC())
+		p.GeneratedAt.UTC(), p.CreatedAt.UTC(), p.UpdatedAt.UTC(),
+		p.PlanTimezone, baselineJSON, changesJSON, reviewJSON, lockedJSON)
 	return err
 }
 
@@ -853,13 +961,19 @@ func (s *scheduleStore) ListAllGoalsForSync() ([]Goal, error) {
 }
 
 func (s *scheduleStore) SyncUpsertGoal(g Goal) error {
+	return syncUpsertGoalExec(s.db(), g)
+}
+
+func syncUpsertGoalExec(db rowExecer, g Goal) error {
 	if g.Horizon == "" {
 		g.Horizon = GoalHorizonShort
 	}
 	if g.Status == "" {
 		g.Status = GoalStatusActive
 	}
-	if g.ProgressMode != GoalProgressManual {
+	switch g.ProgressMode {
+	case GoalProgressAuto, GoalProgressStageWeight, GoalProgressNumeric, GoalProgressManual:
+	default:
 		g.ProgressMode = GoalProgressAuto
 	}
 	now := time.Now().UTC()
@@ -869,9 +983,9 @@ func (s *scheduleStore) SyncUpsertGoal(g Goal) error {
 	if g.UpdatedAt.IsZero() {
 		g.UpdatedAt = now
 	}
-	_, err := s.db().Exec(`
+	_, err := db.Exec(`
 		INSERT INTO schedule_goals (`+goalCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			parent_id=excluded.parent_id, title=excluded.title, description=excluded.description,
 			horizon=excluded.horizon, status=excluded.status, priority=excluded.priority,
@@ -879,16 +993,28 @@ func (s *scheduleStore) SyncUpsertGoal(g Goal) error {
 			manual_progress=excluded.manual_progress, color=excluded.color,
 			project_id=excluded.project_id, note_id=excluded.note_id,
 			sort_order=excluded.sort_order, completed_at=excluded.completed_at,
-			updated_at=excluded.updated_at
+			updated_at=excluded.updated_at,
+			weight=excluded.weight, direct_weight=excluded.direct_weight,
+			metric_unit=excluded.metric_unit, metric_target=excluded.metric_target,
+			metric_current=excluded.metric_current, acceptance_criteria=excluded.acceptance_criteria,
+			deleted_at=excluded.deleted_at, delete_batch_id=excluded.delete_batch_id
 	`, g.ID, g.ParentID, g.Title, g.Description, g.Horizon, g.Status, g.Priority,
 		timeArg(g.TargetDate), g.ProgressMode, g.ManualProgress, g.Color,
-		g.ProjectID, g.NoteID, g.SortOrder, timeArg(g.CompletedAt), g.CreatedAt.UTC(), g.UpdatedAt.UTC())
+		g.ProjectID, g.NoteID, g.SortOrder, timeArg(g.CompletedAt), g.CreatedAt.UTC(), g.UpdatedAt.UTC(),
+		g.Weight, g.DirectWeight, g.MetricUnit, g.MetricTarget, g.MetricCurrent, g.AcceptanceCriteria,
+		timeArg(g.DeletedAt), g.DeleteBatchID)
 	return err
 }
 
 func (s *scheduleStore) SyncDeleteGoal(id string) error {
-	_, _ = s.db().Exec(`UPDATE schedule_todos SET goal_id='' WHERE goal_id=?`, id)
-	_, err := s.db().Exec(`DELETE FROM schedule_goals WHERE id=?`, id)
+	return syncDeleteGoalExec(s.db(), id)
+}
+
+func syncDeleteGoalExec(db rowExecer, id string) error {
+	if _, err := db.Exec(`UPDATE schedule_todos SET goal_id='' WHERE goal_id=?`, id); err != nil {
+		return err
+	}
+	_, err := db.Exec(`DELETE FROM schedule_goals WHERE id=?`, id)
 	return err
 }
 
@@ -910,7 +1036,11 @@ func (s *scheduleStore) ListAllDailyPlansForSync() ([]DailyPlan, error) {
 }
 
 func (s *scheduleStore) SyncDeleteDailyPlan(id string) error {
-	_, err := s.db().Exec(`DELETE FROM schedule_daily_plans WHERE id=?`, id)
+	return syncDeleteDailyPlanExec(s.db(), id)
+}
+
+func syncDeleteDailyPlanExec(db rowExecer, id string) error {
+	_, err := db.Exec(`DELETE FROM schedule_daily_plans WHERE id=?`, id)
 	return err
 }
 
@@ -984,6 +1114,11 @@ func (s *scheduleStore) ListNoteDigests(limit int) ([]NoteDigest, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// ExportLegacyNoteDigests 供宿主在 B3 一次性所有权交接时受控导出旧表中的历史笔记摘要。
+func (s *scheduleStore) ExportLegacyNoteDigests() ([]NoteDigest, error) {
+	return s.ListNoteDigests(0)
 }
 
 func (s *scheduleStore) ListAllNoteDigestsMap() (map[string]NoteDigest, error) {
@@ -1133,7 +1268,7 @@ func (s *scheduleStore) MarkAIUserProfileNeedsRebuild() error {
 	if err != nil {
 		return err
 	}
-	if p.Content == "" && !p.NeedsRebuild {
+	if p.Content == "" && len(p.Entries) == 0 && !p.NeedsRebuild {
 		return nil
 	}
 	p.NeedsRebuild = true

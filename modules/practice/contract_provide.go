@@ -8,8 +8,38 @@ import (
 
 	codelabcontract "dashbord/modules/codelab/contract"
 	"dashbord/modules/practice/contract"
-	schedulecontract "dashbord/modules/schedule/contract"
 )
+
+const extScheduleCalendarItemsV1 = "schedule.calendar_items.v1"
+
+type scheduleCalendarRange struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+type scheduleCalendarLink struct {
+	Module string `json:"module"`
+	Tab    string `json:"tab,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+}
+
+type scheduleCalendarItem struct {
+	ID      string                `json:"id"`
+	Title   string                `json:"title"`
+	StartAt time.Time             `json:"start_at"`
+	EndAt   time.Time             `json:"end_at"`
+	AllDay  bool                  `json:"all_day"`
+	Source  string                `json:"source"`
+	Ref     string                `json:"ref,omitempty"`
+	Done    bool                  `json:"done,omitempty"`
+	Link    *scheduleCalendarLink `json:"link,omitempty"`
+}
+
+type scheduleCalendarItems struct {
+	Items []scheduleCalendarItem `json:"items"`
+}
+
+var extScheduleCalendarItems = broker.Ext[scheduleCalendarRange, scheduleCalendarItems](extScheduleCalendarItemsV1)
 
 // provideContracts publishes practice.due_summary.v1 and puts 今日学习 on the schedule calendar.
 func (m *Module) provideContracts(b *broker.Broker) {
@@ -29,23 +59,23 @@ func (m *Module) provideContracts(b *broker.Broker) {
 			return m.ResolveProblems(req), nil
 		})
 
-	_ = schedulecontract.CalendarItemsV1.Contribute(b, m.ID(), func(_ context.Context, _ broker.Caller, req schedulecontract.CalendarRange) (schedulecontract.CalendarItems, error) {
+	_ = extScheduleCalendarItems.Contribute(b, m.ID(), func(_ context.Context, _ broker.Caller, req scheduleCalendarRange) (scheduleCalendarItems, error) {
 		items, err := m.CalendarItems(req.From, req.To)
 		if err != nil {
-			return schedulecontract.CalendarItems{}, err
+			return scheduleCalendarItems{}, err
 		}
-		out := make([]schedulecontract.CalendarItem, 0, len(items))
+		out := make([]scheduleCalendarItem, 0, len(items))
 		for _, it := range items {
-			ci := schedulecontract.CalendarItem{
+			ci := scheduleCalendarItem{
 				ID: it.ID, Title: it.Title, StartAt: it.StartAt, EndAt: it.EndAt, AllDay: it.AllDay,
 				Source: it.Source, Ref: it.Ref, Done: it.Done,
 			}
 			if it.Link != nil {
-				ci.Link = &schedulecontract.Link{Module: it.Link.Module, Tab: it.Link.Tab, Ref: it.Link.Ref}
+				ci.Link = &scheduleCalendarLink{Module: it.Link.Module, Tab: it.Link.Tab, Ref: it.Link.Ref}
 			}
 			out = append(out, ci)
 		}
-		return schedulecontract.CalendarItems{Items: out}, nil
+		return scheduleCalendarItems{Items: out}, nil
 	})
 }
 

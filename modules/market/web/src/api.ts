@@ -851,29 +851,99 @@ export function useSparks(refs: string[], active: boolean, refreshKey?: string, 
   return series
 }
 
-/** Starred refs of every board (for ☆ toggles), kept in sync over the live stream. */
-export function useStarred() {
-  const [items, setItems] = useState<Watch[] | null>(null)
-  const load = useCallback(() => {
-    marketApi.watchlist().then((r) => setItems(r.items), () => {})
-  }, [])
-  useEffect(load, [load])
-  useLiveEvent((m) => {
-    if (m.type === 'market.changed') load()
-  })
-  const set = new Set((items || []).map((w) => w.ref))
-  return { items, starred: set, reload: load }
+// Shared watchlist store: avoids firing 4–5 duplicate /api/market/watchlist requests when multiple
+// Home MarketWidgets + MarketModule + TickerBar mount at once.
+let starredItems: Watch[] | null = null
+let starredSet = new Set<string>()
+let starredInflight: Promise<void> | null = null
+const starredListeners = new Set<() => void>()
+let starredSnapshot: { items: Watch[] | null; starred: Set<string> } = { items: starredItems, starred: starredSet }
+
+function emitStarred() {
+  starredSnapshot = { items: starredItems, starred: starredSet }
+  starredListeners.forEach((cb) => cb())
 }
 
-/** Linked note counts per ref (for watchlist badges), kept in sync over the live stream. */
-export function useNoteCounts() {
-  const [counts, setCounts] = useState<Record<string, number>>({})
-  const load = useCallback(() => {
-    marketApi.noteCounts().then((r) => setCounts(r.counts || {}), () => {})
+function reloadStarred(force = false) {
+  if (starredInflight && !force) return starredInflight
+  const p = marketApi
+    .watchlist()
+    .then(
+      (r) => {
+        starredItems = r.items
+        starredSet = new Set((r.items || []).map((w) => w.ref))
+        emitStarred()
+      },
+      () => {},
+    )
+    .finally(() => {
+      if (starredInflight === p) starredInflight = null
+    })
+  starredInflight = p
+  return p
+}
+
+/** Starred refs of every board (for ☆ toggles), shared and kept in sync over the live stream. */
+export function useStarred() {
+  const snap = useSyncExternalStore(
+    (cb) => {
+      starredListeners.add(cb)
+      return () => starredListeners.delete(cb)
+    },
+    () => starredSnapshot,
+  )
+  useEffect(() => {
+    if (starredItems === null) void reloadStarred(false)
   }, [])
-  useEffect(load, [load])
   useLiveEvent((m) => {
-    if (m.type === 'market.changed' || m.type === 'notes.changed') load()
+    if (m.type === 'market.changed' || m.type === 'reset') void reloadStarred(true)
+  })
+  const reload = useCallback(() => {
+    void reloadStarred(true)
+  }, [])
+  return { items: snap.items, starred: snap.starred, reload }
+}
+
+// Shared note-counts store: avoids duplicate /api/market/note-counts requests across Market views.
+let noteCountsData: Record<string, number> = {}
+let noteCountsLoaded = false
+let noteCountsInflight: Promise<void> | null = null
+const noteCountsListeners = new Set<() => void>()
+
+function reloadNoteCounts(force = false) {
+  if (noteCountsInflight) return noteCountsInflight
+  if (noteCountsLoaded && !force) return Promise.resolve()
+  const p = marketApi
+    .noteCounts()
+    .then(
+      (r) => {
+        noteCountsData = r.counts || {}
+        noteCountsLoaded = true
+        noteCountsListeners.forEach((cb) => cb())
+      },
+      () => {},
+    )
+    .finally(() => {
+      if (noteCountsInflight === p) noteCountsInflight = null
+    })
+  noteCountsInflight = p
+  return p
+}
+
+/** Linked note counts per ref (for watchlist badges), shared and kept in sync over the live stream. */
+export function useNoteCounts() {
+  const counts = useSyncExternalStore(
+    (cb) => {
+      noteCountsListeners.add(cb)
+      return () => noteCountsListeners.delete(cb)
+    },
+    () => noteCountsData,
+  )
+  useEffect(() => {
+    if (!noteCountsLoaded) void reloadNoteCounts(false)
+  }, [])
+  useLiveEvent((m) => {
+    if (m.type === 'market.changed' || m.type === 'notes.changed' || m.type === 'reset') void reloadNoteCounts(true)
   })
   return counts
 }

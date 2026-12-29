@@ -132,14 +132,67 @@ func (m *Module) listExcludedNoteIDs(ctx context.Context) map[string]bool {
 	return out
 }
 
+// listNoteDigests 优先通过 notes.list_digests.v1 从笔记所有者读取摘要（B3 整改），
+// 仅在独立单测未装配 notes 模块时回退本地旧表。
+func (m *Module) listNoteDigests(ctx context.Context, limit int, includeLocked bool) ([]NoteDigest, error) {
+	var res notesDigestsListRes
+	ok, err := m.callBroker(ctx, capNotesListDigestsV1, notesDigestsListReq{
+		Limit:         limit,
+		IncludeLocked: includeLocked,
+	}, &res)
+	if ok {
+		if err != nil {
+			return nil, err
+		}
+		if res.Digests == nil {
+			return []NoteDigest{}, nil
+		}
+		return res.Digests, nil
+	}
+	return m.st.ListNoteDigests(limit)
+}
+
+func (m *Module) listAllNoteDigestsMap(ctx context.Context, includeLocked bool) (map[string]NoteDigest, error) {
+	list, err := m.listNoteDigests(ctx, 0, includeLocked)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]NoteDigest, len(list))
+	for _, d := range list {
+		out[d.NoteID] = d
+	}
+	return out, nil
+}
+
+func (m *Module) upsertNoteDigest(ctx context.Context, d NoteDigest) error {
+	var res notesDigestUpsertRes
+	ok, err := m.callBroker(ctx, capNotesUpsertDigestV1, notesDigestUpsertReq{Digest: d}, &res)
+	if ok {
+		return err
+	}
+	return m.st.UpsertNoteDigest(d)
+}
+
+func (m *Module) deleteNoteDigests(ctx context.Context, noteIDs []string) (int, error) {
+	if len(noteIDs) == 0 {
+		return 0, nil
+	}
+	var res notesDigestsDeleteRes
+	ok, err := m.callBroker(ctx, capNotesDeleteDigestsV1, notesDigestsDeleteReq{NoteIDs: noteIDs}, &res)
+	if ok {
+		return res.Deleted, err
+	}
+	return m.st.DeleteNoteDigests(noteIDs)
+}
+
 func (m *Module) GetMemoryStatus() (MemoryStatus, error) {
 	cfg, _ := m.st.GetPlannerSettings()
 	prof, _ := m.st.GetAIUserProfile()
 	loc, _ := m.st.GetPlannerLocal()
-	digests, _ := m.st.ListAllNoteDigestsMap()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	digests, _ := m.listAllNoteDigestsMap(ctx, true)
 	rows := m.fetchNotes(ctx, false)
 	excluded := map[string]bool{}
 	for _, r := range rows {
@@ -187,7 +240,7 @@ func (m *Module) GetMemoryStatus() (MemoryStatus, error) {
 		}
 	}
 
-	recentList, _ := m.st.ListNoteDigests(20)
+	recentList, _ := m.listNoteDigests(ctx, 20, true)
 	for _, d := range recentList {
 		if excluded[d.NoteID] {
 			continue
@@ -238,7 +291,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 	if err != nil {
 		return res, err
 	}
-	existingDigests, err := m.st.ListAllNoteDigestsMap()
+	existingDigests, err := m.listAllNoteDigestsMap(ctx, true)
 	if err != nil {
 		return res, err
 	}
@@ -333,7 +386,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 
 	now := m.now().UTC()
 	for _, st := range shortStubs {
-		_ = m.st.UpsertNoteDigest(NoteDigest{
+		_ = m.upsertNoteDigest(ctx, NoteDigest{
 			NoteID:        st.NoteID,
 			ContentHash:   st.ContentHash,
 			Summary:       "",
@@ -368,7 +421,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 					NoteUpdatedAt: cand.UpdatedAt,
 					DigestedAt:    now,
 				}
-				if err := m.st.UpsertNoteDigest(d); err == nil {
+				if err := m.upsertNoteDigest(ctx, d); err == nil {
 					savedDigests = append(savedDigests, d)
 					res.Digested++
 				}
@@ -384,7 +437,7 @@ func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunR
 					NoteUpdatedAt: cand.UpdatedAt,
 					DigestedAt:    now,
 				}
-				if err := m.st.UpsertNoteDigest(d); err == nil {
+				if err := m.upsertNoteDigest(ctx, d); err == nil {
 					savedDigests = append(savedDigests, d)
 					res.Digested++
 				}
@@ -475,7 +528,7 @@ func (m *Module) digestBatchWithAI(ctx context.Context, batch []noteDigestCandid
 
 func (m *Module) mergeDigestsIntoProfile(ctx context.Context, added []NoteDigest) error {
 	prof, _ := m.st.GetAIUserProfile()
-	digestsAll, _ := m.st.ListNoteDigests(0)
+	digestsAll, _ := m.listNoteDigests(ctx, 0, true)
 	if !m.aiConfigured() {
 		var lines []string
 		if prof.Content != "" {
@@ -536,7 +589,7 @@ func (m *Module) mergeDigestsIntoProfile(ctx context.Context, added []NoteDigest
 
 func (m *Module) RebuildUserProfile(ctx context.Context) (AIUserProfile, error) {
 	excluded := m.listExcludedNoteIDs(ctx)
-	digests, err := m.st.ListNoteDigests(40)
+	digests, err := m.listNoteDigests(ctx, 40, true)
 	if err != nil {
 		return AIUserProfile{}, err
 	}

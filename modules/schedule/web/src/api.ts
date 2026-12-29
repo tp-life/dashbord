@@ -58,7 +58,145 @@ export interface Occurrence extends ScheduleEvent {
 
 // ---------------------------------------------------------------- GTD Todos
 
-export type TodoSmartView = 'inbox' | 'today' | 'upcoming' | 'all' | 'done'
+export type TodoSmartView = 'inbox' | 'today' | 'upcoming' | 'overdue' | 'waiting' | 'all' | 'done' | 'abandoned'
+export type TodoStatus = 'todo' | 'in_progress' | 'waiting' | 'done' | 'abandoned'
+export type RepeatMode = 'fixed' | 'after_completion' | 'independent'
+export type InvalidDayPolicy = 'clamp' | 'skip' | 'rollover'
+
+export interface ReminderRule {
+  id?: string
+  offset_minutes: number
+  level?: 'normal' | 'important' | 'urgent'
+}
+
+export interface TimeBlock {
+  id: string
+  todo_id?: string
+  subtask_id?: string
+  external_source?: string
+  external_ref?: string
+  plan_date: string
+  title: string
+  start_at: string
+  end_at: string
+  locked: boolean
+  managed_mode: 'manual' | 'suggested' | 'auto'
+  busy: boolean
+  status: 'planned' | 'completed' | 'released'
+  created_at: string
+  updated_at: string
+}
+
+export interface AvailabilityResponse {
+  date: string
+  is_workday: boolean
+  windows: { start: string; end: string }[]
+  policy: {
+    UtilizationPct: number
+    BufferMinutes: number
+    MaxBlockMinutes: number
+    MinBlockMinutes: number
+    DefaultEstMin: number
+    DailyBudgetMin: number
+    SnapMinutes: number
+  }
+  availability: {
+    free_slots: { start: string; end: string }[]
+    total_free_minutes: number
+    reserved_block_minutes: number
+    auto_quota_minutes: number
+    busy_union_minutes: number
+  }
+}
+
+export interface ProposedBlock {
+  task_id: string
+  title: string
+  start: string
+  end: string
+  reason: string
+}
+
+export interface RecycleBinItem {
+  entity_type: 'todo' | 'event' | 'goal' | 'time_block'
+  entity_id: string
+  title: string
+  delete_batch_id?: string
+  deleted_at: string
+  expires_at: string
+  days_left: number
+}
+
+export interface DailyReviewMetrics {
+  has_baseline: boolean
+  baseline_total: number
+  baseline_done: number
+  baseline_completion_rate?: number | null
+  focus_total: number
+  focus_done: number
+  total_completed_outcomes: number
+  ad_hoc_completed_outcomes: number
+  planned_union_minutes: number
+  planned_by_category_minutes: Record<string, number>
+  has_overlap: boolean
+}
+
+export interface DailyReviewRecord {
+  status?: 'draft' | 'completed' | 'skipped'
+  top_achievement?: string
+  impact_factors?: string[]
+  reflection?: string
+  tomorrow_focus?: string[]
+  exported_note_id?: string
+  updated_at?: string
+}
+
+export interface MemoryEntry {
+  id: string
+  category: 'fixed_pref' | 'long_term' | 'habit_pattern' | 'recent_context' | 'temp_state'
+  content: string
+  source: string
+  evidence?: string
+  sensitivity?: string
+  expires_at?: string | null
+  pinned?: boolean
+  no_learn?: boolean
+  updated_at: string
+}
+
+export interface SourceGrant {
+  source: string
+  level: 'disabled' | 'local_only' | 'summary_only' | 'full_content' | 'ask_each_time'
+  allow_locked?: boolean
+  model_dest?: string
+  confirmed_model?: string
+  grant_version: number
+  updated_at: string
+}
+
+export interface UnifiedSearchHit {
+  type: 'event' | 'todo' | 'subtask' | 'goal' | 'time_block' | 'project_task'
+  id: string
+  parent_id?: string
+  title: string
+  snippet?: string
+  status?: string
+  priority?: number
+  list_id?: string
+  date?: string
+  at?: string | null
+  project_id?: string
+  project_name?: string
+}
+
+export interface GoalRisk {
+  goal_id: string
+  goal_title: string
+  kind: 'stalled' | 'deadline_risk' | 'no_actionable' | 'plan_drift'
+  severity: 'info' | 'warn'
+  evidence: string
+  suggestion: string
+}
 
 export interface TodoList {
   id: string
@@ -78,6 +216,10 @@ export interface TodoSubtask {
   todo_id: string
   title: string
   done: boolean
+  status?: TodoStatus
+  due_at?: string | null
+  planned_date?: string
+  est_minutes?: number
   sort_order: number
   created_at: string
 }
@@ -97,15 +239,24 @@ export interface ScheduleTodo {
   description: string
   done: boolean
   done_at?: string | null
+  status?: TodoStatus
+  planned_date?: string
+  est_minutes?: number
+  waiting_until?: string | null
+  abandon_reason?: string
   priority: number // 0 none | 1 low | 2 medium | 3 high
   tags: string[]
   due_at?: string | null
   all_day: boolean
   remind_minutes: number
+  reminders?: ReminderRule[]
   repeat: Repeat
   repeat_until?: string | null
   repeat_interval?: number
   repeat_days?: number[]
+  repeat_mode?: RepeatMode
+  invalid_day_policy?: InvalidDayPolicy
+  repeat_paused?: boolean
   note_id: string
   project_id: string
   goal_id?: string
@@ -123,15 +274,23 @@ export interface TodoInput {
   title: string
   description: string
   done?: boolean
+  status?: TodoStatus
+  planned_date?: string
+  est_minutes?: number
+  waiting_until?: string | null
+  abandon_reason?: string
   priority: number
   tags: string[]
   due_at: string | null
   all_day: boolean
   remind_minutes: number
+  reminders?: ReminderRule[]
   repeat: Repeat
   repeat_until?: string | null
   repeat_interval?: number
   repeat_days?: number[]
+  repeat_mode?: RepeatMode
+  invalid_day_policy?: InvalidDayPolicy
   note_id: string
   project_id: string
   goal_id?: string
@@ -145,7 +304,11 @@ export const NEXT_KEPT_MSG = '已重新打开；下一期待办已被修改过�
 export interface TodoCounts {
   inbox: number
   today: number
+  today_planned?: number
+  today_due?: number
   overdue: number
+  waiting?: number
+  abandoned?: number
   upcoming: number
   all: number
   done: number
@@ -282,7 +445,7 @@ export function askNotificationPermission() {
 
 export type GoalHorizon = 'long' | 'quarterly' | 'monthly' | 'weekly' | 'short'
 export type GoalStatus = 'active' | 'paused' | 'done' | 'archived'
-export type GoalProgressMode = 'auto' | 'manual'
+export type GoalProgressMode = 'auto' | 'stage_weight' | 'numeric' | 'manual'
 
 export const GOAL_HORIZON_LABEL: Record<GoalHorizon, string> = {
   long: '远期长期',
@@ -310,6 +473,13 @@ export interface Goal {
   target_date?: string | null
   progress_mode: GoalProgressMode
   manual_progress: number
+  weight?: number
+  direct_weight?: number
+  metric_unit?: string
+  metric_target?: number
+  metric_current?: number
+  acceptance_criteria?: string
+  needs_confirmation?: boolean
   color: string
   project_id: string
   note_id: string
@@ -323,8 +493,84 @@ export interface Goal {
   stalled_days?: number
 }
 
-export type GoalInput = Partial<Pick<Goal, 'parent_id' | 'title' | 'description' | 'horizon' | 'status' | 'priority' | 'target_date' | 'progress_mode' | 'manual_progress' | 'color' | 'project_id' | 'note_id' | 'sort_order'>> & {
+export type GoalInput = Partial<
+  Pick<
+    Goal,
+    | 'parent_id'
+    | 'title'
+    | 'description'
+    | 'horizon'
+    | 'status'
+    | 'priority'
+    | 'target_date'
+    | 'progress_mode'
+    | 'manual_progress'
+    | 'weight'
+    | 'direct_weight'
+    | 'metric_unit'
+    | 'metric_target'
+    | 'metric_current'
+    | 'acceptance_criteria'
+    | 'color'
+    | 'project_id'
+    | 'note_id'
+    | 'sort_order'
+  >
+> & {
   title: string
+}
+
+export interface QuickParseResult {
+  kind: 'todo' | 'event'
+  title: string
+  planned_date?: string
+  due_at?: string | null
+  all_day?: boolean
+  start_at?: string | null
+  end_at?: string | null
+  priority?: number
+  est_minutes?: number
+  remind_minutes?: number
+  repeat?: string
+  list_id?: string
+  list_name?: string
+  tags?: string[]
+  ambiguous_tag?: string
+}
+
+export interface DecomposeApplyRequest {
+  stages?: {
+    suggestion_id: string
+    title: string
+    description?: string
+    horizon?: string
+    weight?: number
+    acceptance_criteria?: string
+    tasks?: {
+      suggestion_id: string
+      title: string
+      description?: string
+      est_minutes?: number
+      planned_date?: string
+      priority?: number
+    }[]
+  }[]
+  direct_tasks?: {
+    suggestion_id: string
+    title: string
+    description?: string
+    est_minutes?: number
+    planned_date?: string
+    priority?: number
+  }[]
+}
+
+export interface DecomposeApplyResult {
+  created_stages: number
+  reused_stages: number
+  created_todos: number
+  reused_todos: number
+  failed?: { suggestion_id: string; title: string; error: string }[]
 }
 
 export interface PlannerSources {
@@ -467,6 +713,7 @@ export interface BreakdownTodo {
   description: string
   priority: number
   est_minutes: number
+  milestone_index?: number
 }
 
 export interface BreakdownResult {
@@ -612,6 +859,141 @@ export const plannerApi = {
     }),
   rebuildProfile: () =>
     api<AIUserProfile>('/api/schedule/planner/memory/rebuild-profile', { method: 'POST' }),
+}
+
+/** Schedule V2 API 客户端（时间块、排程可用性、复盘、回收站、统一分页搜索、记忆中心与数据源授权）。 */
+export const v2Api = {
+  // 执行时间块
+  listTimeBlocksByDate: (date: string) =>
+    api<{ time_blocks: TimeBlock[] }>(`/api/schedule/time-blocks?date=${encodeURIComponent(date)}`).then((r) => r.time_blocks || []),
+  listTimeBlocksRange: (from: Date, to: Date) =>
+    api<{ time_blocks: TimeBlock[] }>(`/api/schedule/time-blocks?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`).then(
+      (r) => r.time_blocks || [],
+    ),
+  createTimeBlock: (body: Partial<TimeBlock> & { start_at: string; end_at: string }) =>
+    api<TimeBlock>('/api/schedule/time-blocks', { method: 'POST', body: JSON.stringify(body) }),
+  updateTimeBlock: (id: string, body: Partial<TimeBlock>) =>
+    api<TimeBlock>(`/api/schedule/time-blocks/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteTimeBlock: (id: string) =>
+    api<{ deleted: boolean }>(`/api/schedule/time-blocks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  splitTimeBlock: (id: string, gapMinutes = 10) =>
+    api<{ first: TimeBlock; second: TimeBlock }>(`/api/schedule/time-blocks/${encodeURIComponent(id)}/split`, {
+      method: 'POST',
+      body: JSON.stringify({ gap_minutes: gapMinutes }),
+    }),
+  duplicateTimeBlock: (id: string) =>
+    api<TimeBlock>(`/api/schedule/time-blocks/${encodeURIComponent(id)}/duplicate`, { method: 'POST', body: JSON.stringify({}) }),
+  mergeTimeBlocks: (blockIds: string[]) =>
+    api<TimeBlock>('/api/schedule/time-blocks/merge', { method: 'POST', body: JSON.stringify({ block_ids: blockIds }) }),
+
+  // 排程可用性与预览/提交
+  availability: (date: string) =>
+    api<AvailabilityResponse>(`/api/schedule/scheduling/availability?date=${encodeURIComponent(date)}`),
+  planPreview: (date: string, allowSplit = true, todoIds?: string[]) =>
+    api<{ date: string; result: { availability: AvailabilityResponse['availability']; proposed: ProposedBlock[]; unscheduled: { task_id: string; title: string; remaining_minutes: number; reason: string }[] } }>(
+      '/api/schedule/scheduling/plan-preview',
+      { method: 'POST', body: JSON.stringify({ date, allow_split: allowSplit, todo_ids: todoIds }) },
+    ),
+  planApply: (date: string, blocks: ProposedBlock[], opId?: string) =>
+    api<{ created: TimeBlock[]; rejected: { task_id: string; reason: string }[] }>('/api/schedule/scheduling/plan-apply', {
+      method: 'POST',
+      body: JSON.stringify({ date, blocks, op_id: opId || `apply-${Date.now()}` }),
+    }),
+
+  // 任务状态、周期与结转
+  setTodoStatus: (id: string, body: { status: TodoStatus; waiting_until?: string | null; abandon_reason?: string; confirm_parent?: boolean }) =>
+    api<{ todo: ScheduleTodo; needs_subtask_confirm?: boolean; open_subtasks?: TodoSubtask[]; restored_blocks?: TimeBlock[]; block_conflicts?: TimeBlock[] }>(
+      `/api/schedule/todos/${encodeURIComponent(id)}/status`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  repeatAction: (id: string, action: 'skip' | 'pause' | 'resume' | 'end') =>
+    api<{ todo: ScheduleTodo }>(`/api/schedule/todos/${encodeURIComponent(id)}/repeat-action`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  carryover: (decisions: { todo_id: string; action: 'continue_tomorrow' | 'set_planned_date' | 'move_to_pool' | 'set_waiting' | 'abandon'; planned_date?: string; waiting_until?: string | null; abandon_reason?: string }[]) =>
+    api<{ succeeded: number; failed: number }>('/api/schedule/todos/carryover', {
+      method: 'POST',
+      body: JSON.stringify({ decisions }),
+    }),
+
+  // 统一游标分页搜索（A13/Q45）
+  unifiedSearch: (params: { q: string; types?: string; cursor?: string; limit?: number }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams()
+    if (params.q) qs.set('q', params.q)
+    if (params.types) qs.set('types', params.types)
+    if (params.cursor) qs.set('cursor', params.cursor)
+    if (params.limit) qs.set('limit', String(params.limit))
+    return api<{ items: UnifiedSearchHit[]; total: number; next_cursor: string; has_more: boolean; unavailable_sources?: string[] }>(
+      `/api/schedule/search?${qs.toString()}`,
+      { signal },
+    )
+  },
+
+  // 30 天同步回收站（Q46）
+  listRecycleBin: () => api<{ items: RecycleBinItem[]; retention_days: number }>('/api/schedule/recycle-bin'),
+  softDelete: (body: { todo_ids?: string[]; event_ids?: string[] }) =>
+    api<{ deleted: number; batch_id: string; retention_days: number }>('/api/schedule/recycle-bin/soft-delete', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  restoreRecycle: (body: { entity_type?: string; entity_id?: string; batch_id?: string }) =>
+    api<{ restored: number }>('/api/schedule/recycle-bin/restore', { method: 'POST', body: JSON.stringify(body) }),
+  purgeRecycle: (entityType: string, entityId: string) =>
+    api<{ purged: boolean }>('/api/schedule/recycle-bin/purge', {
+      method: 'POST',
+      body: JSON.stringify({ entity_type: entityType, entity_id: entityId }),
+    }),
+  purgeExpired: () => api<{ purged: number }>('/api/schedule/recycle-bin/purge-expired', { method: 'POST' }),
+
+  // 基线确认与每日复盘（Q25–Q26）
+  confirmBaseline: (date: string, lockedFocusIds?: string[]) =>
+    api<DailyPlan>(`/api/schedule/planner/plans/${encodeURIComponent(date)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ locked_focus_ids: lockedFocusIds, op_id: `confirm-${Date.now()}` }),
+    }),
+  getReview: (date: string) =>
+    api<{ plan_date: string; metrics: DailyReviewMetrics; review?: DailyReviewRecord | null; completed: { task_id: string; title: string; completed_at: string }[]; unfinished: ScheduleTodo[] }>(
+      `/api/schedule/planner/plans/${encodeURIComponent(date)}/review`,
+    ),
+  saveReview: (date: string, body: DailyReviewRecord & { export_to_note?: boolean }) =>
+    api<{ review: DailyReviewRecord; note_warning?: string }>(`/api/schedule/planner/plans/${encodeURIComponent(date)}/review`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  // 统一快捷录入解析（A12）
+  quickParse: (req: { text: string; reference_date?: string; timezone?: string; current_list_id?: string }) =>
+    api<QuickParseResult>('/api/schedule/quick-parse', { method: 'POST', body: JSON.stringify(req) }),
+
+  // 目标幂等拆解提交（A11）
+  decomposeApply: (goalId: string, body: DecomposeApplyRequest) =>
+    api<DecomposeApplyResult>(`/api/schedule/goals/${encodeURIComponent(goalId)}/decompose-apply`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // 目标验收与风险（Q29–Q30）
+  confirmGoalComplete: (id: string) =>
+    api<Goal>(`/api/schedule/goals/${encodeURIComponent(id)}/confirm-complete`, { method: 'POST' }),
+  goalRisks: () => api<{ risks: GoalRisk[] }>('/api/schedule/goals/risks').then((r) => r.risks || []),
+
+  // 记忆中心与数据源分级授权（Q32–Q33）
+  listMemoryEntries: () => api<{ entries: MemoryEntry[] }>('/api/schedule/memory/entries').then((r) => r.entries || []),
+  createMemoryEntry: (body: Partial<MemoryEntry> & { content: string }) =>
+    api<MemoryEntry>('/api/schedule/memory/entries', { method: 'POST', body: JSON.stringify(body) }),
+  updateMemoryEntry: (id: string, body: Partial<MemoryEntry>) =>
+    api<MemoryEntry>(`/api/schedule/memory/entries/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteMemoryEntry: (id: string) =>
+    api<{ deleted: boolean }>(`/api/schedule/memory/entries/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getSourceGrants: () => api<{ grants: SourceGrant[] }>('/api/schedule/grants').then((r) => r.grants || []),
+  saveSourceGrants: (grants: SourceGrant[]) =>
+    api<{ grants: SourceGrant[] }>('/api/schedule/grants', { method: 'PUT', body: JSON.stringify({ grants }) }).then((r) => r.grants || []),
+  revokeSourceGrant: (source: string) =>
+    api<{ source: string; revoked: boolean; removed_memory: number; removed_digests: number; note: string }>(
+      `/api/schedule/grants/${encodeURIComponent(source)}/revoke`,
+      { method: 'POST' },
+    ),
 }
 
 /** Empty form values for a new event. */

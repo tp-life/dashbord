@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowUpDown,
   Archive,
@@ -41,7 +41,7 @@ import { CollabTab } from './CollabTab'
 import { GRAPH_COLORS, layoutGraph } from './graph'
 import { CITab, StateIcon } from './CITab'
 import { ScriptsTab } from './ScriptsTab'
-import { ReadmeCard } from './ReadmeCard'
+const ReadmeCard = lazy(() => import('./ReadmeCard').then((m) => ({ default: m.ReadmeCard })))
 import { ProjectNoteCard } from './ProjectNoteCard'
 import { PinnedScriptsCard } from './PinnedScriptsCard'
 import { ProjectMetaDialog } from './ProjectMetaDialog'
@@ -793,7 +793,7 @@ function Overview({
         </div>
         <ProjectNoteCard project={project} onChanged={onChanged} />
         <DetailPanels project={project} onOpen={onOpen} />
-        <ReadmeCard project={project} refreshKey={seq} />
+        <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
       </div>
     )
   }
@@ -910,7 +910,7 @@ function Overview({
         </div>
         <ProjectNoteCard project={project} onChanged={onChanged} />
         <DetailPanels project={project} onOpen={onOpen} />
-        <ReadmeCard project={project} refreshKey={seq} />
+        <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
       </div>
     )
   }
@@ -1067,7 +1067,7 @@ function Overview({
     </div>
     <ProjectNoteCard project={project} onChanged={onChanged} />
     <DetailPanels project={project} onOpen={onOpen} />
-    <ReadmeCard project={project} refreshKey={seq} />
+    <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
     </div>
   )
 }

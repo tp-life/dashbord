@@ -37,26 +37,54 @@ export function shortcutError(map:KeyMap):string {
   return ''
 }
 
+let cachedKeys: KeyMap | null = null
+let inflightKeys: Promise<KeyMap> | null = null
+const keyListeners = new Set<(k: KeyMap) => void>()
+
+function fetchSharedShortcuts(force = false): Promise<KeyMap> {
+  if (inflightKeys) return inflightKeys
+  if (!force && cachedKeys) return Promise.resolve(cachedKeys)
+  const p = api<KeyMap>(url)
+    .then((next) => {
+      cachedKeys = next
+      keyListeners.forEach((cb) => cb(next))
+      return next
+    })
+    .finally(() => {
+      if (inflightKeys === p) inflightKeys = null
+    })
+  inflightKeys = p
+  return p
+}
+
 /** 无参数，返回当前映射与异步保存函数。同步刷新遇到网络错误保留当前值，用户保存错误交由弹窗显示。 */
 export function useNoteShortcuts() {
-  const [keys,setKeys] = useState(defaults)
+  const [keys, setKeys] = useState<KeyMap>(() => cachedKeys || defaults)
   const generation = useRef(0)
   /** 无参数，无返回值。只接受最后一次发起的请求，避免同步推送反序覆盖刚修改的按键。 */
-  const reload = useCallback(() => {
+  const reload = useCallback((force = false) => {
     const gen = ++generation.current
-    void api<KeyMap>(url).then(next => {
+    void fetchSharedShortcuts(force).then((next) => {
       if (generation.current === gen) setKeys(next)
     }).catch(() => {})
   }, [])
-  useEffect(reload, [reload])
-  useLiveEvent(message => {
-    if (message.type === 'notes.changed' || message.type === 'reset') reload()
+  useEffect(() => {
+    keyListeners.add(setKeys)
+    reload(false)
+    return () => {
+      keyListeners.delete(setKeys)
+    }
+  }, [reload])
+  useLiveEvent((message) => {
+    if (message.type === 'notes.changed' || message.type === 'reset') reload(true)
   })
   /** 写入 next（KeyMap 或 null，后者恢复默认），返回 Promise<void>，服务器校验及网络错误向上传递。 */
-  async function save(next:KeyMap | null) {
-    const result = await api<KeyMap>(url,{ method:'PUT', body:JSON.stringify(next ?? {}) })
+  async function save(next: KeyMap | null) {
+    const result = await api<KeyMap>(url, { method: 'PUT', body: JSON.stringify(next ?? {}) })
     generation.current++
+    cachedKeys = result
+    keyListeners.forEach((cb) => cb(result))
     setKeys(result)
   }
-  return {keys,save}
+  return { keys, save }
 }

@@ -6,7 +6,7 @@ import { useViewLater } from './runtime'
 import { EpisodePlayerCard } from './EpisodePlayerCard'
 import { EmptyState } from './runtime'
 import { formatTime } from './runtime'
-import { renderMarkdown } from '@workbench/ui/markdown'
+import { Markdown } from '@workbench/shell'
 import { streamSSE } from './runtime'
 import { articleFragment } from './articleHtml'
 import { restorePosition, savePosition } from './position'
@@ -126,6 +126,7 @@ export function Reader({
         acc += d
         setGen({ text: acc, busy: true })
       }, ctl.signal)
+      const { renderMarkdown } = await import('@workbench/ui/markdown')
       setGen(null)
       setVer({ version: 'translation', title: a.title_zh || a.title, body: renderMarkdown(acc), source: 'ai', model: r.model })
     } catch (e: any) {
@@ -411,7 +412,7 @@ export function Reader({
             <div className="mt-6" style={{ fontSize: '1em' }}>
               {gen ? (
                 <div>
-                  {gen.text ? <div className="note-prose rss-prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(gen.text) }} /> : null}
+                  {gen.text ? <Markdown text={gen.text} compact={false} className="rss-prose" /> : null}
                   {gen.busy && (
                     <div className="mt-4 flex items-center gap-2 text-[12px]" style={{ color: 'var(--np-muted)' }}>
                       <Loader2 className="h-3.5 w-3.5 animate-spin" /> AI 正在翻译…

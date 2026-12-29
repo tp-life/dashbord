@@ -236,3 +236,35 @@ func TestShouldAutoGenerate_Catchup(t *testing.T) {
 		t.Fatalf("expected startup catchup for previous week 2026-W49 on Monday, got ok=%v wk=%s", ok, wk)
 	}
 }
+
+func TestWeeklyLatestCapabilityAndNextStepsExtraction(t *testing.T) {
+	st, _, wm := newWeeklyTestEnv(t)
+	b := wbbroker.New(func(string) bool { return true }, nil)
+	wm.RegisterCapabilities(b)
+
+	// 1. Markdown extraction
+	steps := weekly.ExtractNextStepsFromMarkdown("# 每周回顾\n\n## 本周概览\nok\n\n## 下周建议\n\n1. 完成排程测试\n- 复盘目标偏差\n- [ ] 整理周报\n\n## 我的反思\n无\n")
+	if len(steps) != 3 || steps[0] != "完成排程测试" || steps[1] != "复盘目标偏差" || steps[2] != "整理周报" {
+		t.Fatalf("unexpected extracted steps: %#v", steps)
+	}
+
+	// 2. Capability returns latest cached report next steps
+	loc, _ := st.GetWeeklyReviewLocal()
+	loc.LastReport = &store.CachedWeeklyReport{
+		Week:      "2026-W49",
+		NoteID:    "weekly-49",
+		Overview:  "进展顺利",
+		NextSteps: []string{"推进发布", "清理历史待办"},
+	}
+	if err := st.SaveWeeklyReviewLocal(loc); err != nil {
+		t.Fatal(err)
+	}
+	capLatest := wbbroker.Cap[weekly.WeeklyLatestReq, weekly.WeeklyLatestRes]("workspace.weekly_latest.v1")
+	res, err := capLatest.Invoke(context.Background(), b, "schedule", weekly.WeeklyLatestReq{})
+	if err != nil {
+		t.Fatalf("invoke workspace.weekly_latest.v1: %v", err)
+	}
+	if res.Week != "2026-W49" || res.NoteID != "weekly-49" || len(res.NextSteps) != 2 || res.NextSteps[0] != "推进发布" {
+		t.Fatalf("unexpected capability response: %+v", res)
+	}
+}

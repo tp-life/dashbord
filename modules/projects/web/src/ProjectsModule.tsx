@@ -376,6 +376,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
 
   return (
     <>
+      {sectionHost}
       <ShellLayout
         actions={
           <div className={`grid gap-2 ${sideActions.length ? 'grid-cols-2' : 'grid-cols-1'}`}>
@@ -509,7 +510,6 @@ export function ProjectsModule({ active }: { active: boolean }) {
         )}
         </div>
       </ShellLayout>
-      {sectionHost}
     </>
   )
 }

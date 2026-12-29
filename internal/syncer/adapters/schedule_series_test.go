@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -144,7 +145,7 @@ func TestScheduleSettingsSyncAsPreference(t *testing.T) {
 		t.Fatal(err)
 	}
 	runSync(t, a, b)
-	if got, _ := b.st.ScheduleStore().GetScheduleSettings(); got != cfg {
+	if got, _ := b.st.ScheduleStore().GetScheduleSettings(); !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("not synced: %+v", got)
 	}
 	// Snoozes and the last reminder check stay on the device.

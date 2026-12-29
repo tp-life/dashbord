@@ -21,9 +21,9 @@ func cachePathFor(dbPath string) string {
 func openCacheDB(cachePath string) (*sql.DB, error) {
 	var dsn string
 	if cachePath == ":memory:" {
-		dsn = "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+		dsn = "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 	} else {
-		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)", cachePath)
+		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)", cachePath)
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

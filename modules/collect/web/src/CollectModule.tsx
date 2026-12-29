@@ -723,11 +723,22 @@ export function CollectModule({ active }: { active: boolean }) {
   }, [active, view])
 
   const loadCounts = useCallback(() => collectApi.counts().then(setCounts, () => {}), [])
+  const countsLoadedRef = useRef(false)
+  const countsDirtyRef = useRef(false)
   useEffect(() => {
-    if (active) loadCounts()
+    if (!active) return
+    if (countsLoadedRef.current && !countsDirtyRef.current) return
+    countsLoadedRef.current = true
+    countsDirtyRef.current = false
+    loadCounts()
   }, [active, loadCounts])
   useLiveEvent((m) => {
-    if (active && (m.type === 'collect.changed' || m.type === 'reset')) loadCounts()
+    if (m.type !== 'collect.changed' && m.type !== 'reset') return
+    if (!active) {
+      countsDirtyRef.current = true
+      return
+    }
+    loadCounts()
   })
 
   const nav = useMemo<NavItem<View>[]>(() => {

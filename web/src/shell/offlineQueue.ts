@@ -1,19 +1,50 @@
 /** 快速捕手的本机待发记录不参与同步。写入成功后由笔记、日程或收藏原有适配器同步和备份。 */
 import { api, type ApiError } from '../api.ts'
 
-const routes = { note: '/api/notes/daily/append', todo: '/api/schedule/todos', collect: '/api/collect/items' }
-export type CaptureKind = keyof typeof routes
+const routes = {
+  note: '/api/notes/daily/append',
+  todo: '/api/schedule/todos',
+  event: '/api/schedule/events',
+  collect: '/api/collect/items',
+}
+export type CaptureKind = 'note' | 'todo' | 'collect'
+export type QueueKind = keyof typeof routes
+
+export interface QuickParseDraft {
+  kind: 'todo' | 'event'
+  title: string
+  planned_date?: string
+  due_at?: string | null
+  all_day?: boolean
+  start_at?: string | null
+  end_at?: string | null
+  priority?: number
+  est_minutes?: number
+  remind_minutes?: number
+  repeat?: string
+  list_id?: string
+  list_name?: string
+  tags?: string[]
+  ambiguous_tag?: string
+}
+
 export interface OfflineWriteItem {
   id: string
-  kind: CaptureKind
+  kind: QueueKind
   body: string
   createdAt: number
 }
 
-/** 构造带稳定幂等键的请求。kind 为捕获类型，input 为原文，now 为采集时间。返回待发项，非法输入抛错。 */
-export function makeCapture(kind: CaptureKind, input: string, now = new Date()): OfflineWriteItem {
+/** 构造带稳定幂等键的请求。kind 为捕获类型，input 为原文，now 为采集时间，parsed 为统一解析草稿（A12）。返回待发项，非法输入抛错。 */
+export function makeCapture(
+  kind: CaptureKind,
+  input: string,
+  now = new Date(),
+  parsed?: QuickParseDraft | null,
+): OfflineWriteItem {
   const value = input.trim()
   if (!value) throw new Error('请先输入内容')
+  let queueKind: QueueKind = kind
   let body: object
   if (kind === 'collect') {
     let link: URL
@@ -26,14 +57,55 @@ export function makeCapture(kind: CaptureKind, input: string, now = new Date()):
       throw new Error('请输入不含凭据的网页地址')
     body = { kind: 'link', url: value, fetch_meta: true }
   } else if (kind === 'todo') {
-    body = { title: value, list_id: '', priority: 0, remind_minutes: -1, repeat: 'none', tags: [] }
+    const nl = value.indexOf('\n')
+    const remark = nl >= 0 ? value.slice(nl + 1).trim() : ''
+    if (parsed && parsed.kind === 'event' && parsed.start_at && parsed.end_at) {
+      queueKind = 'event'
+      body = {
+        title: parsed.title || value,
+        description: remark,
+        start_at: parsed.start_at,
+        end_at: parsed.end_at,
+        all_day: !!parsed.all_day,
+        location: '',
+        remind_minutes: parsed.remind_minutes ?? 10,
+        repeat: parsed.repeat || 'none',
+        repeat_until: null,
+        note_id: '',
+        project_id: '',
+      }
+    } else if (parsed) {
+      body = {
+        title: parsed.title || value,
+        description: remark,
+        list_id: parsed.list_id || '',
+        priority: parsed.priority || 0,
+        tags: parsed.tags || [],
+        planned_date: parsed.planned_date || '',
+        due_at: parsed.due_at ?? null,
+        all_day: parsed.all_day ?? true,
+        est_minutes: parsed.est_minutes || 0,
+        remind_minutes: parsed.remind_minutes ?? -1,
+        repeat: parsed.repeat || 'none',
+      }
+    } else {
+      body = {
+        title: nl >= 0 ? value.slice(0, nl).trim() : value,
+        description: remark,
+        list_id: '',
+        priority: 0,
+        remind_minutes: -1,
+        repeat: 'none',
+        tags: [],
+      }
+    }
   } else {
     // 在采集端确定日期，跨过午夜或切换时区后重放仍归入原来的每日笔记。
     const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
     body = { note: value, date, time: now.toTimeString().slice(0, 5) }
   }
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('')
-  return { id, kind, body: JSON.stringify(body), createdAt: now.getTime() }
+  return { id, kind: queueKind, body: JSON.stringify(body), createdAt: now.getTime() }
 }
 
 /**
@@ -93,7 +165,7 @@ async function deliver(entry: OfflineWriteItem) {
     redirect: 'error',
   }).catch((err: ApiError) => {
     if (err.status === 409 && err.message === 'module_disabled') {
-      const label = { collect: '收藏', todo: '日程', note: '笔记' }[entry.kind]
+      const label = { collect: '收藏', todo: '日程', event: '日程', note: '笔记' }[entry.kind]
       throw Object.assign(new Error('请先在工作台启用「' + label + '」模块'), { status: err.status })
     }
     if (err.status === 401) throw Object.assign(new Error('请先在工作台登录后再重试'), { status: err.status })

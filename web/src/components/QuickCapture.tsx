@@ -1,9 +1,22 @@
-/** 浏览器、移动端与桌面浮窗共用同一快捷录入表单。 */
-import { useEffect, useRef, useState } from 'react'
+/** 浏览器、移动端与桌面浮窗共用同一快捷录入表单（A12：接入统一快捷解析预览）。 */
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Mic, X } from 'lucide-react'
-import { discardFailedCapture, flushOfflineQueue, makeCapture, submitCapture, type CaptureKind } from '../shell/offlineQueue'
+import { api } from '../api'
+import {
+  discardFailedCapture,
+  flushOfflineQueue,
+  makeCapture,
+  submitCapture,
+  type CaptureKind,
+  type QuickParseDraft,
+} from '../shell/offlineQueue'
 
 const labels = { note: '闪记', todo: '待办', collect: '收藏' }
+const prioLabels = ['', '低优', '中优', '高优']
+
+function localDateKey(d = new Date()): string {
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+}
 interface SpeechInput {
   lang: string
   onresult: (e: { results: { transcript: string }[][] }) => void
@@ -25,9 +38,73 @@ export function QuickCapture({ standalone = false }: { standalone?: boolean }) {
   const [status, setStatus] = useState('')
   const [blocked, setBlocked] = useState('')
   const [pending, setPending] = useState(0)
+  const [parsed, setParsed] = useState<QuickParseDraft | null>(null)
+  const [forceTodo, setForceTodo] = useState(false)
+  const [tagOverride, setTagOverride] = useState(false)
   const speech = useRef<SpeechInput | null>(null)
   const [listening, setListening] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
+
+  const firstLine = useMemo(() => {
+    const trimmed = value.trim()
+    const nl = trimmed.indexOf('\n')
+    return nl < 0 ? trimmed : trimmed.slice(0, nl).trim()
+  }, [value])
+
+  // A12：待办模式下防抖调用统一后端解析接口，提供可点击纠正的实时预览，离线时自动跳过不阻塞提交。
+  useEffect(() => {
+    if (!open || kind !== 'todo' || !firstLine || !navigator.onLine) {
+      setParsed(null)
+      return
+    }
+    setForceTodo(false)
+    setTagOverride(false)
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+        const res = await api<QuickParseDraft>('/api/schedule/quick-parse', {
+          method: 'POST',
+          body: JSON.stringify({
+            text: firstLine,
+            reference_date: localDateKey(),
+            timezone: tz,
+          }),
+          timeoutMs: 4000,
+        })
+        if (!cancelled) setParsed(res)
+      } catch {
+        if (!cancelled) setParsed(null)
+      }
+    }, 200)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [open, kind, firstLine])
+
+  const effectiveParsed = useMemo<QuickParseDraft | null>(() => {
+    if (!parsed) return null
+    let next: QuickParseDraft = { ...parsed, tags: [...(parsed.tags || [])] }
+    if (forceTodo && next.kind === 'event') {
+      next = {
+        ...next,
+        kind: 'todo',
+        due_at: next.start_at || null,
+        start_at: null,
+        end_at: null,
+      }
+    }
+    if (tagOverride && next.ambiguous_tag) {
+      next = {
+        ...next,
+        list_id: '',
+        list_name: '',
+        tags: next.tags?.includes(next.ambiguous_tag) ? next.tags : [...(next.tags || []), next.ambiguous_tag],
+      }
+    }
+    return next
+  }, [parsed, forceTodo, tagOverride])
 
   /** 恢复网络或手动重试时刷新待发数。无参数，返回异步完成信号，失败显示原因。 */
   async function retry() {
@@ -121,10 +198,13 @@ export function QuickCapture({ standalone = false }: { standalone?: boolean }) {
     if (busy || listening) return
     setBusy(true)
     try {
-      const count = await submitCapture(makeCapture(kind, value))
+      const item = makeCapture(kind, value, new Date(), kind === 'todo' ? effectiveParsed : null)
+      const count = await submitCapture(item)
       setValue('')
+      setParsed(null)
       setPending(count)
-      setStatus(count ? '已存本机，等待发送' : '已保存' + labels[kind])
+      const savedLabel = item.kind === 'event' ? '日程' : labels[kind]
+      setStatus(count ? '已存本机，等待发送' : '已保存' + savedLabel)
       if (count && navigator.onLine && !blocked) void retry()
     } catch (err) {
       setStatus((err as Error).message)
@@ -172,13 +252,74 @@ export function QuickCapture({ standalone = false }: { standalone?: boolean }) {
         aria-label={labels[kind]}
         className="w-full resize-none rounded-xl border border-hairline bg-canvas p-3 text-base outline-none focus:border-primary"
         rows={4}
-        placeholder={kind === 'note' ? '追加到今日笔记…' : kind === 'todo' ? '加入待办收件箱…' : '粘贴网页地址 https://…'}
+        placeholder={
+          kind === 'note'
+            ? '追加到今日笔记…'
+            : kind === 'todo'
+              ? '如「周五前完成报告 预计2小时 !高 #工作」或「明天下午三点开会 1小时」…'
+              : '粘贴网页地址 https://…'
+        }
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void save()
         }}
       />
+      {kind === 'todo' && effectiveParsed && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-[11px] text-muted">
+          <button
+            type="button"
+            className="rounded bg-primary-soft px-1.5 py-0.5 font-medium text-primary-ink"
+            title={parsed?.kind === 'event' ? '点击切换为待办或日程' : undefined}
+            onClick={() => parsed?.kind === 'event' && setForceTodo((v) => !v)}
+          >
+            {effectiveParsed.kind === 'event' ? '定时日程（点此转待办）' : '待办'}
+          </button>
+          <span className="max-w-[180px] truncate font-medium text-ink">{effectiveParsed.title}</span>
+          {effectiveParsed.planned_date && (
+            <span className="rounded bg-surface-strong px-1.5 py-0.5">计划 {effectiveParsed.planned_date}</span>
+          )}
+          {effectiveParsed.due_at && (
+            <span className="rounded bg-surface-strong px-1.5 py-0.5">
+              截止 {new Date(effectiveParsed.due_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}
+            </span>
+          )}
+          {effectiveParsed.kind === 'event' && effectiveParsed.start_at && (
+            <span className="rounded bg-surface-strong px-1.5 py-0.5">
+              {new Date(effectiveParsed.start_at).toLocaleString('zh-CN', {
+                month: 'numeric',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </span>
+          )}
+          {(effectiveParsed.priority || 0) > 0 && (
+            <span className="rounded bg-surface-strong px-1.5 py-0.5 text-tone-warn">
+              {prioLabels[effectiveParsed.priority || 0]}
+            </span>
+          )}
+          {(effectiveParsed.est_minutes || 0) > 0 && (
+            <span className="rounded bg-surface-strong px-1.5 py-0.5">预计 {effectiveParsed.est_minutes} 分钟</span>
+          )}
+          {effectiveParsed.list_name && (
+            <button
+              type="button"
+              className="rounded bg-surface-strong px-1.5 py-0.5 text-ink"
+              title={effectiveParsed.ambiguous_tag ? '同名清单，点此改为普通标签' : undefined}
+              onClick={() => effectiveParsed.ambiguous_tag && setTagOverride((v) => !v)}
+            >
+              清单:{effectiveParsed.list_name}
+              {effectiveParsed.ambiguous_tag ? ' ⇄' : ''}
+            </button>
+          )}
+          {(effectiveParsed.tags || []).map((tg) => (
+            <span key={tg} className="rounded bg-surface-sunken px-1.5 py-0.5">
+              #{tg}
+            </span>
+          ))}
+        </div>
+      )}
       {blocked && !standalone && (
         <button type="button" className="text-xs text-muted underline" onClick={discard}>
           丢弃首条失败记录

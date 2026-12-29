@@ -1,6 +1,6 @@
 import { CheckCircle2, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
-import { useShell } from './runtime'
+import { api, useShell } from './runtime'
 import { TODO_PRIORITY_LABEL, todoApi, type ScheduleTodo, type TodoList } from './api'
 import { addDays, fromInputs, startOfDay } from './dates'
 import { moveToDay, patchTodos } from './postpone'
@@ -140,15 +140,41 @@ export function BatchBar({
         className="ui-btn ui-btn-sm hover:!text-tone-error"
         onClick={() =>
           confirm({
-            title: `删除选中的 ${n} 条待办？`,
-            description: '子任务会一起删除，删除后无法恢复。',
-            confirmLabel: '删除',
+            title: `移入回收站（${n} 条待办）？`,
+            description: '选中待办及其关联时间块将移入回收站保留 30 天，期间可随时跨端恢复。',
+            confirmLabel: '移入回收站',
             danger: true,
-            onConfirm: () => run(`已删除 ${n} 条待办`, async () => void (await todoApi.batch('delete', todos.map((t) => t.id)))),
+            onConfirm: async () => {
+              setBusy(true)
+              try {
+                const res = await api<{ deleted: number; batch_id: string }>('/api/schedule/recycle-bin/soft-delete', {
+                  method: 'POST',
+                  body: JSON.stringify({ todo_ids: todos.map((t) => t.id) }),
+                })
+                notify(`已将 ${res.deleted} 条待办移入回收站（保留 30 天）`, {
+                  actionLabel: '撤销',
+                  onClick: () => {
+                    void api('/api/schedule/recycle-bin/restore', {
+                      method: 'POST',
+                      body: JSON.stringify({ batch_id: res.batch_id }),
+                    }).then(() => {
+                      notify('已从回收站恢复')
+                      onChanged()
+                    })
+                  },
+                })
+                onChanged()
+                onClose()
+              } catch (e: any) {
+                notify('移入回收站失败：' + e.message, true)
+              } finally {
+                setBusy(false)
+              }
+            },
           })
         }
       >
-        <Trash2 className="h-3.5 w-3.5" /> 删除
+        <Trash2 className="h-3.5 w-3.5" /> 移入回收站
       </button>
       <button type="button" className="ui-icon-btn ml-auto h-7 w-7" onClick={onClose} aria-label="退出多选" title="退出多选">
         <X className="h-4 w-4" />

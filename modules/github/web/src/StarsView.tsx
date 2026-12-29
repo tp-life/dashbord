@@ -3,8 +3,7 @@ import { AlertTriangle, BookMarked, Download, ExternalLink, FolderGit2, Loader2,
 import { useSettingsChanged, useShell } from './runtime'
 import { Dialog, Drawer, Field, SettingRow, Switch } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, SearchField, Tag, Toolbar } from './runtime'
-import { useCapabilityAvailable } from '@workbench/shell'
-import { renderMarkdown } from '@workbench/ui/markdown'
+import { Markdown, useCapabilityAvailable } from '@workbench/shell'
 import type { CodelabFrontendCapabilities } from '@workbench-modules/codelab/contract'
 import type { ProjectsFrontendCapabilities } from '@workbench-modules/projects/contract'
 import { getGitHubContext } from './setup'
@@ -404,23 +403,28 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
     if (!readme || !/\.(md|markdown|mdown)$/i.test(readme.path)) return
     const raw = { exists: true as const, source: 'remote' as const, format: 'markdown' as const, path: readme.path, content: readme.content, raw_base_url: `https://raw.githubusercontent.com/${row.full_name}/${row.default_branch || 'HEAD'}` }
     // 项目 resolves the README's relative links and images; without it the Markdown renders as is.
+    let alive = true
+    const renderPlain = () =>
+      import('@workbench/ui/markdown').then((m) => {
+        if (alive) setHtml(m.renderMarkdown(readme.content || ''))
+      })
     if (!readmeOn) {
-      setHtml(renderMarkdown(readme.content || ''))
-      return
+      void renderPlain()
+      return () => {
+        alive = false
+      }
     }
     type R = ProjectsFrontendCapabilities['projects.render_readme.v1']
-    let alive = true
     getGitHubContext()
       ?.capabilities.call<R['req'], R['res']>('projects.render_readme.v1', { repo: { id: '', github_repo: row.full_name, repo_remote: url, default_branch: row.default_branch }, readme: raw })
       .then(
         (r) => alive && setHtml(r.html),
-        () => alive && setHtml(renderMarkdown(readme.content || '')),
+        () => void renderPlain(),
       )
     return () => {
       alive = false
     }
   }, [readme, readmeOn, row.full_name, row.default_branch, url])
-  const releaseHtml = useMemo(() => (release?.body ? renderMarkdown(release.body) : ''), [release])
 
   return (
     <>
@@ -559,10 +563,10 @@ function StarDrawer({ row, allTags, onClose, onChanged, onUnstar }: { row: Row; 
               <span className="ml-2 text-[12px] text-muted">
                 {release.tag_name} · {ago(Date.parse(release.published_at) / 1000)}
               </span>
-              {releaseHtml && (
+              {release.body && (
                 <details>
                   <summary className="cursor-pointer text-[12px] text-muted">更新说明</summary>
-                  <div className="note-prose readme-prose mt-2" dangerouslySetInnerHTML={{ __html: releaseHtml }} />
+                  <Markdown text={release.body} compact={false} className="readme-prose mt-2" />
                 </details>
               )}
             </>
