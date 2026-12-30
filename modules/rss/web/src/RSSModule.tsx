@@ -1,3 +1,6 @@
+// 阅读工作区接收宿主导航。阅读标记只在对应文章或书籍中解析，不将内部定位符写入地址栏。
+import { openArticleMark } from './reading'
+import { queueBookMark } from './books/api'
 import { SlotActionBar, SlotCardHost } from './runtime'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BookmarkPlus, GraduationCap, Headphones, Highlighter, Languages, Layers, Lightbulb, ListFilter, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, StickyNote, Video } from 'lucide-react'
@@ -58,9 +61,18 @@ function readRoute(): { sel: Selection; id: string } {
   return parseRoute() ?? { sel: { kind: 'unread' }, id: '' }
 }
 
+/** writeRoute 接收已生效的阅读分区和原件号，整理地址并消费一次标记导航，无返回值。无效附段按普通导航处理。 */
 function writeRoute(sel: Selection, id: string) {
   const next = `#rss/${selectionKey(sel)}${id ? '/' + id : ''}`
-  if (window.location.hash !== next) window.history.replaceState(null, '', next)
+  const current = window.location.hash
+  if (current === next) return
+  window.history.replaceState(null, '', next)
+  // 先移除一次性附段再通知已挂载或稍后挂载的阅读器，防止刷新、切换分区时反复执行旧跳转。
+  if (!id || !current.startsWith(next + '/mark:')) return
+  const mark = current.slice(next.length + 6)
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(mark)) return
+  if (sel.kind === 'all') openArticleMark(id, mark)
+  if (sel.kind === 'books') queueBookMark(id, mark)
 }
 
 const isTyping = (e: KeyboardEvent) => {
@@ -68,7 +80,7 @@ const isTyping = (e: KeyboardEvent) => {
   return !!t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))
 }
 
-/** "阅读" module: feeds | article list | reader. */
+/** RSSModule 接收激活标志与可选阅读扩展，返回阅读工作区。原件请求失败时由阅读器保留错误提示。 */
 export function RSSModule({ active, plugins }: { active: boolean; plugins?: ReaderPlugins }) {
   const { notify, confirm, openPanelSettings, closeSidebar } = useShell()
   const { enabled: featureEnabled } = useFeatures()

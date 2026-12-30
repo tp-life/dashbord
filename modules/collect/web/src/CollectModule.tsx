@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+// 收藏页面负责接收宿主导航，标记和版本只在本次阅读期间驻留内存。
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   Bookmark,
@@ -47,7 +48,11 @@ import {
 } from './api'
 import { ItemCard, ItemRow, reloadTags, TagChip, useCollectTags } from './CollectUI'
 
-/** Items per page of the list. */
+/** 延迟载入阅读器，无参数，返回包含组件的异步模块。加载异常由宿主页面的错误边界处理。 */
+const LinkedSnapshot = lazy(() => import('./SnapshotReader').then(m => ({ default: m.LinkedSnapshot })))
+type SnapshotLink = { mark: string; stamp: string }
+
+/** 每次只装入一页，避免同步后重绘整个收藏库。 */
 const PAGE_SIZE = 60
 
 type View = string // all | pinned | kind:<k> | tag:<id> | source:<s> | archived | settings (tag management; id kept for old links)
@@ -76,11 +81,15 @@ function viewTitle(v: View, tags: Map<string, CollectTag>): string {
   return '全部收藏'
 }
 
-/** Reads "#collect/<tab>[/<arg>]" deep links: item/<id>, tag/<id>, new?… */
-function parseDeepLink(): { view?: View; item?: string } {
+/** parseDeepLink 无参数，返回当前收藏视图、条目或快照引用。损坏的快照路由回到列表，不用原始地址拼装请求。 */
+function parseDeepLink(): { view?: View; item?: string; snapshot?: SnapshotLink } {
   const h = window.location.hash.replace(/^#\/?/, '')
   if (!h.startsWith('collect')) return {}
   const [, a = '', b = ''] = h.split('/')
+  if (a === 'snapshot') {
+    const match = /^collect\/snapshot\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/([a-f0-9]{64})$/.exec(h)
+    return match ? { snapshot: { mark: match[1], stamp: match[2] } } : { view: 'all' }
+  }
   if (a === 'item' && b) return { item: decodeURIComponent(b) }
   if (a === 'tag' && b) return { view: 'tag:' + decodeURIComponent(b) }
   if (a && !a.startsWith('new')) return { view: decodeURIComponent(a) }
@@ -677,10 +686,12 @@ function TrashView() {
   )
 }
 
+/** CollectModule 接收宿主激活标志，返回收藏页面或空视图。标记失效交给阅读器提示，不影响列表浏览。 */
 export function CollectModule({ active }: { active: boolean }) {
   const { notify, openPanelSettings } = useShell()
   const tags = useCollectTags()
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
+  const [snapshot, setSnapshot] = useState<SnapshotLink>()
   const [view, setView] = useState<View>(() => parseDeepLink().view || 'all')
   const [q, setQ] = useState('')
   const [dq, setDq] = useState('')
@@ -699,10 +710,18 @@ export function CollectModule({ active }: { active: boolean }) {
     collectApi.settings().then((r) => setLayout(r.settings.view), () => {})
   }, [])
 
-  // Deep links: #collect/item/<id>, #collect/tag/<id>, #collect/<view>.
+  // 宿主的站内跳转和浏览器导航分别触发不同事件，两个入口都要消费一次性定位。
   useEffect(() => {
+    /** onHash 无参数，消费当前路由，无返回值。先替换历史记录，再保存临时引用，防止同步触发的地址事件清掉新引用。 */
     const onHash = () => {
       const d = parseDeepLink()
+      if (d.snapshot) {
+        writeHash('collect', 'all')
+        setSnapshot(d.snapshot)
+        return
+      }
+      // 缓存页面复用时，宿主可能在写回列表地址后再次派发同一路由。只在真正离开列表时销毁阅读状态。
+      if (d.view !== 'all') setSnapshot(undefined)
       if (d.view) setView(d.view)
       if (d.item) {
         openCollectItem(d.item)
@@ -719,7 +738,8 @@ export function CollectModule({ active }: { active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useEffect(() => {
-    if (active && !/^#\/?collect\/new/.test(window.location.hash)) writeHash('collect', view)
+    // 宿主恢复缓存页面时，激活效果可能先于 hashchange。保留仍未消费的快照地址，交给上面的入口解析。
+    if (active && !/^#\/?collect\/(?:new|snapshot\/)/.test(window.location.hash)) writeHash('collect', view)
   }, [active, view])
 
   const loadCounts = useCallback(() => collectApi.counts().then(setCounts, () => {}), [])
@@ -812,6 +832,9 @@ export function CollectModule({ active }: { active: boolean }) {
 
   return (
     <ShellLayout nav={<SidebarNav items={nav} active={view} onSelect={setView} />}>
+      {snapshot && <Suspense fallback={<p role="status">正在打开收藏快照…</p>}>
+        <LinkedSnapshot key={snapshot.mark + snapshot.stamp} link={snapshot} onClose={() => setSnapshot(undefined)} />
+      </Suspense>}
       <Page>
         {view === 'settings' ? (
           <>

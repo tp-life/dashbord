@@ -1,10 +1,7 @@
-// Package collect implements the 收藏 module: links, text excerpts, videos,
-// audio and files with tags, short remarks, web snapshots, note bridging and optional encrypted file
-// content sync.
+// Package collect 管理链接、摘抄、音视频和文件，以及标签、短评、网页快照、笔记引用和可选的加密文件同步。
 //
-// Multi-device sync (AGENTS.md 1.1-2): own sync module "collect" (internal/syncer/adapters/collect.go).
-// File content goes through a separate optional channel (blobs.go); machine-local preferences
-// (CollectLocalKey) are excluded from sync.
+// 元数据和原件归独立同步模块 collect 所有，文件内容走 blobs.go 的可选通道。
+// CollectLocalKey 只保存本机偏好，不参与备份同步。只读定位使用原有条目，不创建副本。
 package collect
 
 import (
@@ -157,10 +154,11 @@ func (m *Module) Summary(_ context.Context) (module.Summary, error) {
 	}, nil
 }
 
-// Mount registers /api/collect routes.
+// Mount 接收宿主路由器，登记收藏私有请求，无返回值。重复路径在路由装配时报错。
 func (m *Module) Mount(r chi.Router) {
 	r.Route("/collect", func(r chi.Router) {
 		r.Get("/items", m.handleList)
+		r.Post("/reading-location", m.handleReadingLocation)
 		r.Post("/items", m.handleCreate)
 		r.Post("/items/batch", m.handleBatch)
 		r.Get("/items/{id}", m.handleGet)

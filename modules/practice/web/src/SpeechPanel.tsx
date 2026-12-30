@@ -5,6 +5,7 @@ import { errText } from './shared'
 import { SpeechRequest, useLocalURL } from './SpeechRequest'
 import { intervalText, loadTrack, type Interval, type SubtitleTrack } from './mediaTimeline'
 import { reviewedTrack, speechAudio, type SpeechAudio, type SpeechLine } from './speechAudio'
+import { createCheckpoint, resumeCheckpoint } from './speechCheckpoint'
 import type { CaptionContext } from './CaptionTranslation'
 
 type Props = {
@@ -23,6 +24,7 @@ export function SpeechPanel({ context, file, at, bounds, chosen, replacing, clos
   const [status, mark] = useState('')
   const [error, warn] = useState('')
   // 已接受的批次只保留文字和时间。下一段即使断网或服务拒绝，也可以单独下载先前校对好的部分。
+  const [completed, setCompleted] = useState(allowed.start_ms)
   const [accepted, keep] = useState<SpeechLine[]>([])
   const [rows, review] = useState<SpeechLine[]>()
   const active = useRef<AbortController | null>(null)
@@ -33,6 +35,8 @@ export function SpeechPanel({ context, file, at, bounds, chosen, replacing, clos
     clip.start_ms >= earliest && clip.end_ms <= allowed.end_ms && length >= 250 && length <= 120000
   const previous = useMemo(() => accepted.length ? reviewedTrack(accepted, allowed) : undefined, [accepted, allowed])
   const previousURL = useLocalURL(previous)
+  const checkpoint = useMemo(() => createCheckpoint(context.version, completed, accepted), [context.version, completed, accepted])
+  const resumeURL = useLocalURL(checkpoint)
   const subtitle = useMemo(() => {
     if (!rows || !reviewedTrack(rows, clip)) return
     return reviewedTrack([...accepted, ...rows], { start_ms: accepted[0]?.start_ms ?? clip.start_ms, end_ms: clip.end_ms })
@@ -41,6 +45,24 @@ export function SpeechPanel({ context, file, at, bounds, chosen, replacing, clos
   const download = useLocalURL(subtitle)
 
   useEffect(() => () => active.current?.abort(), [])
+
+  /** resume 接收续作文件 File，返回 Promise<void>。只恢复已校对字幕与选段，不恢复服务授权，取消和文件错误均保留原选择。 */
+  async function resume(input: File) {
+    if (active.current || accepted.length || audio) return
+    const request = new AbortController()
+    active.current = request
+    mark('正在核对续作文件'); warn('')
+    try {
+      const { rows, until } = await resumeCheckpoint(input, context.version, allowed, request.signal)
+      if (request.signal.aborted) return
+      keep(rows); setCompleted(until)
+      start(String(until)); end(String(Math.min(until + 120000, allowed.end_ms)))
+    } catch (e) {
+      if (!request.signal.aborted) warn(errText(e, '无法恢复转写进度'))
+    } finally {
+      if (active.current === request) { active.current = null; mark('') }
+    }
+  }
 
   /** perform 接收本机提取或载入操作，异步处理文件，无业务返回值。解码及格式错误留在原页，关闭时不交付迟到结果。 */
   async function perform(action: 'extract' | 'use') {
@@ -75,7 +97,7 @@ export function SpeechPanel({ context, file, at, bounds, chosen, replacing, clos
   /** next 无参数，把用户确认的本批追加到内存轨道，丢弃原采样并建议下一段，无网络调用。过短的尾段不再启动新一轮。 */
   function next() {
     if (!rows || !subtitle || active.current || clip.end_ms + 250 > allowed.end_ms) return
-    keep([...accepted, ...rows])
+    keep([...accepted, ...rows]); setCompleted(clip.end_ms)
     review(undefined); prepare(undefined); warn('')
     start(String(clip.end_ms))
     end(String(Math.min(allowed.end_ms, clip.end_ms + length)))
@@ -90,9 +112,19 @@ export function SpeechPanel({ context, file, at, bounds, chosen, replacing, clos
       {error && <Notice tone="warn">{error}</Notice>}
       {!!accepted.length && <div className="flex flex-wrap items-center gap-2">
         <span>本次已保留 {accepted.length} 条字幕。关闭窗口后清除。</span>
+        {resumeURL && checkpoint && <a className="ui-btn ui-btn-sm" href={resumeURL} download={checkpoint.name}>下载续作文件</a>}
+        <p className="text-xs text-muted">续作文件含已保留的字幕、时间和媒体指纹，请妥善保管。重新选择同一媒体后可接续。</p>
         {previousURL && previous && <a className="ui-btn ui-btn-sm" href={previousURL} download={previous.name}>下载已保留字幕</a>}
       </div>}
       {!audio ? <>
+        {!accepted.length && <label className="block text-xs text-muted">从本机续作文件恢复，恢复后仍需逐段试听和授权
+          <input type="file" className="mt-1 block w-full" accept=".json" aria-label="恢复转写进度" disabled={!!status}
+            onChange={e => {
+              const input = e.target.files?.[0]
+              e.target.value = ''
+              if (input) void resume(input)
+            }} />
+        </label>}
         <p>可选范围 {intervalText({ ...allowed, start_ms: earliest })}。每次 0.25 至 120 秒。先在本机截取并试听，暂不上传。</p>
         <fieldset disabled={!!status} className="flex flex-wrap gap-2">
           <label>开始毫秒<input className="ui-input block w-36" aria-label="转写开始毫秒" type="number" value={from} onChange={e => start(e.target.value)} /></label>

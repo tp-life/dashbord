@@ -71,7 +71,7 @@ export function MaterialMatch({ scope, shelf, close, reload }: Props) {
     } catch (e) { setError(errText(e, '资料核对失败，请重新核对版本')) }
     finally { lock.current = false; setBusy(false); reload() }
   }
-  return <Dialog open wide mobileFullscreen title="核对相似资料" description="只比较已登记的标题、链接和仓库定位。相同线索可能对应不同版本或不同内容。"
+  return <Dialog open wide mobileFullscreen title="核对相似资料" description="只比较已登记的标题、书名别名、链接、标记和仓库定位。相同线索可能对应不同版本或不同内容。"
     onClose={() => { if (!busy) close() }} footer={<>
       <button className="ui-btn" disabled={busy} onClick={close}>关闭</button>
       {pair && <button className="ui-btn ui-btn-primary" disabled={busy || stale || !(tags || links || subject || remove) || (links && invalid) || (remove && missing)} onClick={submit}>确认整理</button>}

@@ -3,6 +3,7 @@ package domain
 
 import (
 	"cmp"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -33,8 +34,10 @@ type RelationCommand struct {
 // RelationRevision 是不可变事实。序号只验证修订链，记录时间只用于展示，两者都不能裁掉并发分支。
 type RelationRevision struct {
 	RelationCommand
-	Seq int64 `json:"seq"`
-	At  int64 `json:"at"`
+	// 只在撤销时改派过步骤才保存选择摘要。旧版没有该字段，空值省略以保持原同步记录不变。
+	SplitKey string `json:"split_key,omitempty"`
+	Seq      int64  `json:"seq"`
+	At       int64  `json:"at"`
 }
 
 // RelationState 保留全部选项供用户比较。仅 active 状态可进入图谱，缺项、争用、成环和已移除的关系可在管理界面查看。
@@ -58,6 +61,11 @@ func (r RelationRevision) Validate() error {
 	if r.Merged && (v.Kind != "synonym" || r.Removed || r.Seq == 1) {
 		return errors.New("只有已保存的同义关系可以合并")
 	}
+	if r.SplitKey != "" {
+		if _, err := hex.DecodeString(r.SplitKey); err != nil || len(r.SplitKey) != 64 || v.Kind != "synonym" || r.Seq == 1 || r.Merged || r.Removed {
+			return errors.New("知识点拆分的归属回执无效")
+		}
+	}
 	switch v.Kind {
 	case "synonym", "category", "prerequisite", "implementation", "comparison", "application", "version", "conflict":
 	default:
@@ -74,7 +82,7 @@ func (r RelationRevision) Validate() error {
 
 // Matches 接收同号请求，返回是否可以复用原回执，无外部错误。网络重试时新产生的分支不会令原操作重复提交。
 func (r RelationRevision) Matches(c RelationCommand) bool {
-	return r.ID == c.ID && r.Edge == c.Edge && slices.Equal(r.Parents, c.Parents) && r.Removed == c.Removed && r.Merged == c.Merged && r.Value == c.Value
+	return r.SplitKey == "" && r.ID == c.ID && r.Edge == c.Edge && slices.Equal(r.Parents, c.Parents) && r.Removed == c.Removed && r.Merged == c.Merged && r.Value == c.Value
 }
 
 // RelationHistory 接收全体修订，按稳定关系号及因果顺序输出状态。版本倒置或同号异文返回错误。跨关系父项视为缺失。

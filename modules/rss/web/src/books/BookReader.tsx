@@ -1,3 +1,4 @@
+// 电子书阅读器在当前书籍范围内解析标记，只有原件加载完成后才允许跳转。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -85,6 +86,7 @@ function loadTypography(): Typography {
 type Panel = 'toc' | 'notes' | 'search' | null
 type NotesFilter = 'all' | 'notes' | 'bookmarks' | AnnColor
 
+/** BookReader 接收当前书号与返回回调，返回书籍阅读视图。文件和标记加载失败时提供可见提示。 */
 export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => void }) {
   const { notify, confirm, openPanelSettings } = useShell()
   const { enabled: featureOn } = useFeatures()
@@ -444,15 +446,30 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     }
   }
 
-  // Opened at a place (global search, highlight review), now or while already open.
+  // 书籍就绪时划线列表可能还在加载，按标记定位必须等待本书的真实查询结果。
   useEffect(() => {
     if (state !== 'ready') return
-    const go = () => {
-      const locator = takeBookJump(bookId)
-      if (locator) void jump(locator)
+    let active = true
+    let generation = 0
+    /** go 无参数，异步核对本书的待跳转标记，无返回值。关闭或更换图书后丢弃迟到的定位，失效时保留当前位置。 */
+    async function go() {
+      const request = takeBookJump(bookId)
+      if (!request) return
+      const current = ++generation
+      try {
+        if (!request.mark) return await jump(request.locator)
+        const { annotations } = await booksApi.annotations(bookId)
+        if (!active || current !== generation) return
+        const found = annotations.find(a => a.id === request.mark)
+        if (!found?.locator) return notify('书签或划线已移除，请重新选择', true)
+        await jump(found.locator, found)
+      } catch {
+        if (active && current === generation) notify('无法打开书中标记，请稍后重试', true)
+      }
     }
-    go()
-    return onBookJump(go)
+    void go()
+    const stop = onBookJump(go)
+    return () => { active = false; stop() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, bookId])
   const jump = async (locator: string, a?: BookAnnotation) => {

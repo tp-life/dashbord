@@ -206,8 +206,8 @@ func InspectMaterials(items []PublicMaterial, issues map[int]string, states []Ma
 						previous.Status = "conflict"
 					}
 					row.Status = "conflict"
-					row.Reason = fmt.Sprintf("与文件内第 %d 项同名、同链接、同仓库定位或同引用，请核对后选择", first+1)
-					previous.Reason = "文件中另有同名、同链接、同仓库定位或同引用的资料，请核对后选择"
+					row.Reason = fmt.Sprintf("与文件内第 %d 项同名、同书名别名、同链接、同仓库定位或同引用，请核对后选择", first+1)
+					previous.Reason = "文件中另有同名、同书名别名、同链接、同仓库定位或同引用的资料，请核对后选择"
 				} else {
 					index[value] = i
 				}

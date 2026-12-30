@@ -1,9 +1,5 @@
-// Full-screen reader for a saved web snapshot: 原文 / AI 译文 /
-// AI 摘要, adjustable size and width, the AI companion, the page's highlights (shown in the text and
-// in a side list), and a selection toolbar to highlight, ask, translate or make cards.
-//
-// Sync: highlights made here are ordinary 收藏 text items (synced by the collect module). Summaries
-// and translations are cached in cache.db (never synced). Size / width here are per-session only.
+// 收藏沉浸阅读器。外部回跳在本模块内重新核对原件，核对结果与临时选区不会写入同步库。
+// 普通阅读创建的划线仍作为收藏摘抄同步，译文、摘要及本次的布局偏好维持原来的本机策略。
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, GraduationCap, Highlighter, Languages, Lightbulb, Loader2, MessageSquareQuote, RefreshCw, Sparkles, X } from 'lucide-react'
@@ -20,7 +16,7 @@ import { streamSSE } from './runtime'
 import { api } from './runtime'
 import { collectApi, hostOf, itemTitle, type CollectItem } from './api'
 
-// The companion (and the Markdown renderer it uses) loads when it is first opened.
+// 首次打开伴读时再载入其渲染依赖。
 const AICompanionPanel = lazy(() => import('@workbench/shell/reading').then((m) => ({ default: m.AICompanionPanel })))
 
 type Version = 'original' | 'translation' | 'summary'
@@ -31,12 +27,15 @@ const MARK_BG: Record<string, string> = { yellow: 'rgba(250,204,21,.42)', green:
 
 type Anchor = TextAnchor & { color?: string }
 
+/** anchorOf 接收收藏条目，返回可定位的文字锚点。普通摘抄和空选段返回空值。 */
 const anchorOf = (it: CollectItem): Anchor | null => {
   const h = it.meta?.highlight
   return h && typeof h === 'object' && typeof h.exact === 'string' && h.exact ? (h as Anchor) : null
 }
 
-/** Wraps the [start, end) slice of the index in <mark> elements (one per text node). */
+/** wrap 接收正文索引、起止偏移、标记号和颜色，就地包裹每段文字，无返回值。
+ * 逆序写入避免破坏后面节点的偏移。文档在选择后变化时跳过不可包裹的片段。
+ */
 function wrap(ix: ReturnType<typeof textIndex>, start: number, end: number, id: string, color: string) {
   const a = ix.map[start]
   const b = ix.map[end - 1]
@@ -57,12 +56,12 @@ function wrap(ix: ReturnType<typeof textIndex>, start: number, end: number, id: 
     try {
       r.surroundContents(m)
     } catch {
-      /* crosses an element boundary: skip this piece */
+      /* 节点边界已变化，保持原文可读。 */
     }
   }
 }
 
-/** Marks saved highlights in the rendered snapshot, choosing among repeats by prefix / suffix. */
+/** applyHighlights 接收正文容器和同页摘录，就地绘制普通划线，无返回值。找不到锚点时保留正文。 */
 function applyHighlights(root: HTMLElement, items: CollectItem[]) {
   for (const it of items) {
     const h = anchorOf(it)
@@ -73,10 +72,60 @@ function applyHighlights(root: HTMLElement, items: CollectItem[]) {
   }
 }
 
-export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: () => void }) {
+// 版本核验与正文取自同一个数据库快照。正文只由本阅读器消费，外部页面无法通过导航得到内容。
+type VerifiedSnapshot = { item: CollectItem; html: string; anchor?: TextAnchor }
+type SnapshotLink = { mark: string; stamp: string }
+
+/** LinkedSnapshot 接收宿主传来的标记版本与关闭回调，返回核对状态或沉浸阅读器。改版、删除和撤权时清空正文。
+ * 仅在链接或收藏数据变化时重新获取，取消旧请求，防止先发后至的结果重新显示已失效内容。
+ */
+export function LinkedSnapshot({ link, onClose }: { link: SnapshotLink; onClose: () => void }) {
+  const [data, setData] = useState<VerifiedSnapshot>()
+  const [failed, setFailed] = useState(false)
+  const [revision, refresh] = useState(0)
+  const allowed = useFeatures().enabled('collect')
+  useLiveEvent(event => {
+    if (event.type === 'collect.changed' || event.type === 'reset') refresh(previous => previous + 1)
+  })
+  useEffect(() => {
+    if (!allowed) { setData(undefined); return }
+    const controller = new AbortController()
+    /** read 无参数，异步读取当前版本。网络失败只告知无法核对，既不回显内部错误也不自动请求原网页。 */
+    async function read() {
+      try {
+        const next = await api<VerifiedSnapshot>('/api/collect/reading-location', {
+          method: 'POST', signal: controller.signal, body: JSON.stringify(link),
+        })
+        if (controller.signal.aborted) return
+        setFailed(false)
+        // 与当前定位无关的收藏变化不打断用户滚动，也不重复绘制大段正文。
+        setData(current => current?.item.title === next.item.title && current.item.url === next.item.url ? current : next)
+      } catch {
+        if (!controller.signal.aborted) { setData(undefined); setFailed(true) }
+      }
+    }
+    void read()
+    return () => controller.abort()
+  }, [link, revision, allowed])
+  if (allowed && data) return <SnapshotReader item={data.item} verified={data} mark={link.mark} onClose={onClose} />
+  return createPortal(<div role="dialog" aria-modal="true" aria-label="核对收藏快照" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+    <div className="max-w-sm space-y-3 rounded-xl bg-canvas p-5 shadow-xl">
+      <p role="status">{failed || !allowed ? '无法核对收藏快照。原件可能已变化、移入回收站或暂时不可用。' : '正在核对收藏快照…'}</p>
+      {failed && allowed && <button className="ui-btn" onClick={() => refresh(n => n + 1)}>重新核对</button>}
+      <button className="ui-btn" onClick={onClose}>返回收藏</button>
+    </div>
+  </div>, document.body)
+}
+
+/** SnapshotReader 接收条目、关闭回调、可选的已核对原件及标记号，返回沉浸式页面。缺失和歧义均在阅读器内提示。 */
+export function SnapshotReader({ item, onClose, verified, mark }: {
+  item: CollectItem; onClose: () => void; verified?: VerifiedSnapshot; mark?: string
+}) {
   const { notify, openPanelSettings } = useShell()
   const { enabled } = useFeatures()
   const [html, setHtml] = useState<string | null>(null)
+  const [unresolved, setUnresolved] = useState(false)
+  const located = useRef(false)
   const [version, setVersion] = useState<Version>('original')
   const [gen, setGen] = useState<Record<string, { text: string; busy: boolean; error?: string; missing?: boolean }>>({})
   const [size, setSize] = useState(17)
@@ -93,7 +142,9 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
   const notesOn = useCapability('notes.pick_and_append.v1')
 
   useEffect(() => {
-    collectApi.snapshot(item.id).then(
+    // 外部导航已核对正文，不能再按条目号读取可能已经变化的当前版本。
+    if (verified) setHtml(verified.html)
+    else collectApi.snapshot(item.id).then(
       (r) => setHtml(r.html),
       () => setHtml(''),
     )
@@ -104,25 +155,37 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
     })
     return () => abort.current?.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id])
+  }, [item.id, verified])
 
   const loadMarks = useCallback(() => {
-    if (!item.url) return
+    // 从资料回跳时先只展示选中的位置。用户主动展开同页划线后才请求其余摘抄和批注。
+    if (!item.url || (verified && !marksOpen)) return
     collectApi.lookupURL(item.url).then(
       (r) => setMarks(r.items.filter((it) => it.kind === 'text').sort((a, b) => a.created_at.localeCompare(b.created_at))),
       () => {},
     )
-  }, [item.url])
+  }, [item.url, verified, marksOpen])
   useEffect(loadMarks, [loadMarks])
   useLiveEvent((m) => {
     if (m.type === 'collect.changed') loadMarks()
   })
 
-  // Render the original with its highlights.
+  // 先清除来源网页自带的标记属性，只有从本机锚点重新生成的标记能用于定位。
   useEffect(() => {
     const el = body.current
     if (!el || version !== 'original' || html === null) return
-    el.replaceChildren(articleFragment(html))
+    const fragment = articleFragment(html)
+    fragment.querySelectorAll('[data-hl]').forEach(node => node.removeAttribute('data-hl'))
+    if (verified) {
+      // 回跳只显示已保存的内容。外部图片、嵌入页和失效后的回源需要主动访问原网页。
+      fragment.querySelectorAll('iframe, video, audio, source, embed, object, style, link, svg, [srcset]').forEach(node => node.remove())
+      fragment.querySelectorAll('img').forEach(img => {
+        img.removeAttribute('data-orig-src')
+        if (!/^\/api\/collect\/blobs\/[a-f0-9]{64}$/.test(img.getAttribute('src') || '')) img.removeAttribute('src')
+      })
+      fragment.querySelectorAll('[style]').forEach(node => node.removeAttribute('style'))
+    }
+    el.replaceChildren(fragment)
     el.querySelectorAll<HTMLImageElement>('img[data-orig-src]').forEach((img) =>
       img.addEventListener(
         'error',
@@ -133,8 +196,21 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
         { once: true },
       ),
     )
-    applyHighlights(el, marks)
-  }, [html, version, marks])
+    applyHighlights(el, verified?.anchor ? marks.filter(it => it.id !== mark) : marks)
+    if (!verified?.anchor || !mark) return
+    // 同页摘录可能延迟返回或不在首屏列表内，当前选段始终取自已核对版本。并列时不能随意挑选第一处。
+    const index = textIndex(el)
+    const at = locate(index, verified.anchor, true)
+    if (at) wrap(index, at[0], at[1], mark, 'yellow')
+    const target = el.querySelector<HTMLElement>(`mark[data-hl="${CSS.escape(mark)}"]`)
+    setUnresolved(!target)
+    if (!target || located.current) return
+    const frame = requestAnimationFrame(() => {
+      target.scrollIntoView({ block: 'center' })
+      located.current = true
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [html, version, marks, verified, mark])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -232,6 +308,7 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
     [attach],
   )
 
+  /** jumpTo 接收同页划线号，定位到原文，无返回值。没有匹配时仅提示，不采用其他候选。 */
   const jumpTo = (id: string) => {
     if (version !== 'original') setVersion('original')
     requestAnimationFrame(() => {
@@ -308,6 +385,9 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
             </button>
           </div>
         </div>
+        {unresolved && version === 'original' && <p role="status" className="border-b border-hairline px-4 py-2 text-sm">
+          未能唯一定位这处划线，请在快照中核对原文或返回资料重新关联。
+        </p>}
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className={`mx-auto w-full ${WIDTHS[width]} px-4 pb-24 pt-6 sm:px-8 sm:pt-10`} style={{ fontSize: size }}>
             <h1 className="text-[1.6em] font-semibold leading-snug" style={{ fontFamily: 'var(--np-font)', color: 'var(--np-fg)' }}>

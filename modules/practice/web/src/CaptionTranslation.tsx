@@ -90,6 +90,37 @@ export function CaptionTranslation({ context, track, cues, selected, current, re
     return () => clearTimeout(timer)
   },[preview])
 
+  /** nextBatch 接收已应用的译文 Edits，选择下一批待校对句子，无返回值。
+   * 从许可范围起点查漏，保留明确排除的句子。遇到过长的单句停下供手改，不能截断或悄悄跳过。只调整表单，不发起请求。
+   */
+  function nextBatch(done: Edits) {
+    const pool = selected ? initial : available
+    const index = pool.findIndex(c => !done[c.number] && !omitted.has(c.number))
+    if (index < 0) { warn('当前范围内勾选的字幕均已校对。'); return }
+    let size = 0
+    let until = index
+    // 选连续范围，已处理或手动排除的句子作为批次边界，避免被默认重新勾选。
+    for (let i = index; i < Math.min(pool.length, index + 30); i++) {
+      const c = pool[i]
+      if (done[c.number] || omitted.has(c.number)) break
+      const line = (changes[c.number] ?? c.text).trim()
+      size += Array.from(line).length
+      if (!validLine(line) || size > 4000) break
+      until = i
+    }
+    start(String(pool[index].number)); end(String(pool[until].number)); warn('')
+  }
+
+  /** acceptBatch 接收是否继续 boolean，应用已检查的译文，无返回值。每批都清除许可，只有再次预览确认才可能发送。 */
+  function acceptBatch(more: boolean) {
+    if (!translations || !canApply) return
+    const edits = Object.fromEntries(chosen.map(c => [c.number,translations[c.number].trim()]))
+    apply(edits)
+    if (!more) { close(); return }
+    cancel(); write(undefined)
+    nextBatch({...reviewed,...edits})
+  }
+
   /** submit 接收预览或发送操作，异步完成一次授权步骤。重复点击立即退出，超时或未知扣费不重试，撤销后的响应不得再写入编辑区。 */
   async function submit(action:'preview'|'run') {
     if (request.current || !ready || translations || (action==='run' && (!preview || !consent || ticket.current!==preview.id))) return
@@ -147,10 +178,8 @@ export function CaptionTranslation({ context, track, cues, selected, current, re
         {!canApply && <p>每条译文需填写 1 至 2000 字，请移除空行与时间轴标记。</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <button className="ui-btn" onClick={() => write(undefined)}>放弃本批译文</button>
-          <button className="ui-btn ui-btn-primary" disabled={!canApply} onClick={() => {
-            apply(Object.fromEntries(chosen.map(c => [c.number,translations[c.number].trim()])))
-            close()
-          }}>应用到本次播放</button>
+          <button className="ui-btn" disabled={!canApply} onClick={() => acceptBatch(true)}>应用并查找未校对段</button>
+          <button className="ui-btn ui-btn-primary" disabled={!canApply} onClick={() => acceptBatch(false)}>应用到本次播放</button>
         </div>
       </> : preview ? <>
         <p>本次翻译 {chosen.length} 段 · {preview.route.provider} / {preview.route.model} · {preview.route.site}{preview.route.proxy && ' · 经代理'}</p>
@@ -168,6 +197,8 @@ export function CaptionTranslation({ context, track, cues, selected, current, re
       </> : <>
         <p>可手动填写，或删改后预览。预览会把勾选的文字和定位发送到当前工作台，确认后才把文字和临时序号发给模型。音视频、其他字幕、笔记与试答不会发送。</p>
         <fieldset disabled={busy} className="min-w-0 space-y-2">
+          <button className="ui-btn ui-btn-sm" onClick={() => nextBatch(reviewed)}>自动选取未校对批次</button>
+          <p className="text-xs text-muted">按播放顺序从选区或整轨开头查找，跳过已校对和本次排除的段落。只选择文字，每批需单独授权。</p>
           <div className="flex flex-wrap items-end gap-2">
             <label>起始段号<input type="number" min={1} max={50000} className="ui-input block w-24" aria-label="翻译起始段号" value={from} onChange={e => start(e.target.value)} /></label>
             <label>结束段号<input type="number" min={1} max={50000} className="ui-input block w-24" aria-label="翻译结束段号" value={to} onChange={e => end(e.target.value)} /></label>

@@ -53,16 +53,43 @@ func materialCode(s MaterialSource) string {
 	return stableKey(strings.TrimSpace(s.Origin), s.Path, s.Symbol)
 }
 
-// materialReasons 把每个键与核对理由绑定到同一个长度，保证书目预检和资料列表分配相同数量的索引。
-var materialReasons = [...]string{"公开链接相同", "仓库文件与符号相同", "标题相同", "同一阅读标记"}
+// bookFamilies 仅记录明确的中英文书名或缩写。候选不授予原件权限，版次、译本和不同载体仍由使用者核对。
+var bookFamilies = [][]string{
+	{"数据密集型应用系统设计", "设计数据密集型应用", "designing data-intensive applications", "ddia"},
+	{"算法导论", "introduction to algorithms", "clrs"},
+	{"深入理解计算机系统", "computer systems: a programmer's perspective", "csapp", "cs:app"},
+	{"代码整洁之道", "clean code"},
+	{"代码大全", "code complete"},
+	{"go语言圣经", "go程序设计语言", "the go programming language"},
+	{"领域驱动设计", "domain-driven design"},
+	{"重构：改善既有代码的设计", "重构: 改善既有代码的设计", "refactoring: improving the design of existing code"},
+	{"设计模式：可复用面向对象软件的基础", "design patterns: elements of reusable object-oriented software"},
+}
 
-// materialClues 接收书目内容，按链接、仓库定位、标题、原件标记的固定次序返回比较键。空键不建立关联，无外部错误。
+// bookFamily 接收书目标题 string，返回本机别名组的首项。仅剥离整对书名号，不做子串匹配，未命中时返回空，无错误。
+func bookFamily(title string) string {
+	name := materialTitle(title)
+	if strings.HasPrefix(name, "《") && strings.HasSuffix(name, "》") {
+		name = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(name, "《"), "》"))
+	}
+	for _, group := range bookFamilies {
+		if slices.Contains(group, name) {
+			return group[0]
+		}
+	}
+	return ""
+}
+
+// materialReasons 把每个键与核对理由绑定到同一个长度，保证书目预检和资料列表分配相同数量的索引。
+var materialReasons = [...]string{"公开链接相同", "仓库文件与符号相同", "标题相同", "同一阅读标记", "中英文书名或缩写匹配"}
+
+// materialClues 接收书目内容，按链接、仓库定位、标题、原件标记、别名的固定次序返回比较键。空键不建立关联，无外部错误。
 func materialClues(v MaterialValue) [len(materialReasons)]string {
 	var mark string
 	if v.Source.Mark != "" {
 		mark = v.Source.Format + "/" + v.Source.Mark
 	}
-	return [len(materialReasons)]string{materialAddress(v.Source.URL), materialCode(v.Source), materialTitle(v.Title), mark}
+	return [len(materialReasons)]string{materialAddress(v.Source.URL), materialCode(v.Source), materialTitle(v.Title), mark, bookFamily(v.Title)}
 }
 
 // sharedClue 接收两组书目线索，返回是否至少有一种非空线索相同。不把间接相似当成相同来源。
@@ -78,6 +105,7 @@ func sharedClue(a, b [len(materialReasons)]string) bool {
 // FindMaterialCandidates 接收已有资料投影，返回按依据及编号稳定排列的待核对组。缺项、已移除和冲突分支须先恢复或裁决。
 func FindMaterialCandidates(states []MaterialState) []MaterialCandidates {
 	var result []MaterialCandidates
+	titles := map[string]string{}
 	indices := [len(materialReasons)]map[string][]string{}
 	for i := range indices {
 		indices[i] = map[string][]string{}
@@ -86,6 +114,7 @@ func FindMaterialCandidates(states []MaterialState) []MaterialCandidates {
 		if s.Status != "active" {
 			continue
 		}
+		titles[s.Material] = materialTitle(s.Value.Title)
 		for i, key := range materialClues(s.Value) {
 			if key != "" {
 				indices[i][key] = append(indices[i][key], s.Material)
@@ -102,6 +131,10 @@ func FindMaterialCandidates(states []MaterialState) []MaterialCandidates {
 		slices.Sort(keys)
 		for _, k := range keys {
 			ids := indices[i][k]
+			// 全组同名时已有更强的标题线索，只在确实跨名称时显示别名组。
+			if i == len(materialReasons)-1 && !slices.ContainsFunc(ids, func(id string) bool { return titles[id] != titles[ids[0]] }) {
+				continue
+			}
 			slices.Sort(ids)
 			result = append(result, MaterialCandidates{Reason: reason, Members: ids})
 		}
@@ -178,7 +211,7 @@ func (c MaterialMatch) Plan(keep MaterialState, heads []string, other MaterialSt
 	}
 	a, b := keep.Value, other.Value
 	if !sharedClue(materialClues(a), materialClues(b)) {
-		return nil, ExchangeIssue("两份资料没有共同的标题、链接或仓库定位")
+		return nil, ExchangeIssue("两份资料没有共同的标题、书名别名、原件标记、链接或仓库定位")
 	}
 	if c.Subject && a.Subject == "" {
 		a.Subject = b.Subject

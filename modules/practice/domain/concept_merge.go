@@ -7,12 +7,21 @@ import (
 	"slices"
 )
 
+// SplitMove 指定从既有概念转到同义关系另一端的步骤。目标版本绑定打开预览时的内容，防止旧选择被应用到已改写的步骤。
+type SplitMove struct {
+	Goal    string `json:"goal"`
+	Version string `json:"version"`
+	Node    string `json:"node"`
+	To      string `json:"to"`
+}
+
 // MergeChoice 是用户选择的同义关系和已见的分支。Merged 为真时将起点重定向至终点，为假时恢复独立展示。
 type MergeChoice struct {
-	ID      string   `json:"id"`
-	Edge    string   `json:"edge"`
-	Parents []string `json:"parents"`
-	Merged  bool     `json:"merged"`
+	Moves   []SplitMove `json:"moves,omitempty"`
+	ID      string      `json:"id"`
+	Edge    string      `json:"edge"`
+	Parents []string    `json:"parents"`
+	Merged  bool        `json:"merged"`
 }
 
 // MergeUse 保留受影响步骤的目标版本及原归属，防止用户预览后另一个设备改动位置却仍按旧范围确认。
@@ -34,6 +43,8 @@ type MergeCard struct {
 
 // MergeImpact 是临时核对清单。证据按原始事件去重，复核、申诉及撤回仅参与版本检查，不能增加学习次数。
 type MergeImpact struct {
+	// 改派涉及的目标完整内容只在事务内使用，预览只传回目标名称和步骤，不暴露无关路线。
+	Changes  []Revision          `json:"-"`
 	Choice   MergeChoice         `json:"choice"`
 	Value    RelationValue       `json:"value"`
 	Uses     []MergeUse          `json:"uses"`
@@ -98,6 +109,15 @@ func PlanMerge(c MergeChoice, goals []Projection, rows []RelationRevision, event
 			return plan, next, err
 		}
 	}
+	if len(c.Moves) > 0 {
+		if c.Merged {
+			return plan, next, errors.New("只有撤销合并时可以调整步骤归属")
+		}
+		plan.Changes, err = splitSteps(c.Moves, goals, rows, next)
+		if err != nil {
+			return plan, next, err
+		}
+	}
 	// involved 接收原知识点号，返回是否属于合并双方，不依赖重定向结果，无错误。
 	involved := func(id string) bool { return id == plan.Value.From || id == plan.Value.To }
 	reviews := map[string]bool{}
@@ -145,4 +165,82 @@ func PlanMerge(c MergeChoice, goals []Projection, rows []RelationRevision, event
 	slices.Sort(plan.Reviews)
 	slices.Sort(plan.Events)
 	return plan, next, nil
+}
+
+// splitSteps 接收步骤选择 []SplitMove、当前目标 []Projection、关系历史 []RelationRevision 和拆分版本 RelationRevision。
+// 按目标生成独立修订，返回 []Revision。拒绝悬空、重复、版本过期或使其他有效关系失效的选择，不修改原投影。
+func splitSteps(moves []SplitMove, goals []Projection, rows []RelationRevision, next RelationRevision) ([]Revision, error) {
+	pending := map[[2]string]SplitMove{}
+	for _, m := range moves {
+		key := [2]string{m.Goal, m.Node}
+		if _, exists := pending[key]; exists {
+			return nil, errors.New("每个步骤只能选择一次归属")
+		}
+		pending[key] = m
+	}
+	names, _ := relationContext(goals)
+	a, b := next.Value.From, next.Value.To
+	after := slices.Clone(goals)
+	var changes []Revision
+	for i, p := range goals {
+		if p.Goal.Status == "trashed" {
+			continue
+		}
+		updated := p.Goal
+		changed := false
+		for j, n := range p.Goal.Nodes {
+			key := [2]string{p.ID, n.ID}
+			m, ok := pending[key]
+			if !ok {
+				continue
+			}
+			if m.Version != p.Version || len(p.Conflicts) != 0 || len(p.History) == 0 {
+				return nil, errors.New("改派目标已变化或有待核对的版本，请重新预览")
+			}
+			if names[m.To] == "" || !(n.ConceptID == a && m.To == b || n.ConceptID == b && m.To == a) {
+				return nil, errors.New("步骤只能改派到当前可用的另一方")
+			}
+			// 一条路线只克隆一次，保留步骤号、学习进度、资料和原有证据。修订前后不能共享可写的节点切片。
+			if !changed {
+				updated.Nodes = slices.Clone(p.Goal.Nodes)
+				changed = true
+			}
+			updated.Nodes[j].ConceptID, updated.Nodes[j].Concept = m.To, names[m.To]
+			delete(pending, key)
+		}
+		if !changed {
+			continue
+		}
+		if err := updated.Validate(); err != nil {
+			return nil, err
+		}
+		after[i].Goal = updated
+		changes = append(changes, Revision{GoalID: p.ID, Sequence: p.History[len(p.History)-1].Sequence + 1, Before: &p.Goal, After: updated})
+	}
+	if len(pending) > 0 {
+		return nil, errors.New("所选路线或步骤已不可用，请重新预览")
+	}
+	if remaining, _ := relationContext(after); remaining[a] == "" || remaining[b] == "" {
+		return nil, errors.New("拆分后每个知识点请至少保留一个步骤")
+	}
+	// 与只撤销的结果对照。改派可能改变路线里的前置路径，不能使本来有效的关系进入待处理状态。
+	history := append(slices.Clone(rows), next)
+	beforeStates, err := ProjectRelations(goals, history)
+	if err != nil {
+		return nil, err
+	}
+	states, err := ProjectRelations(after, history)
+	if err != nil {
+		return nil, err
+	}
+	active := map[string]bool{}
+	for _, state := range states {
+		active[state.Edge] = state.Status == "active"
+	}
+	for _, state := range beforeStates {
+		if state.Status == "active" && !active[state.Edge] {
+			return nil, errors.New("改派会使已有知识关系失效，请检查路线前置条件")
+		}
+	}
+	return changes, nil
 }

@@ -1,3 +1,4 @@
+// 书架阅读接口与本次窗口待处理的定位操作。跳转请求留在内存，不同步。
 import { api } from '../runtime'
 
 // 阅读 · 书架 client. Server routes: internal/modules/books.
@@ -186,7 +187,13 @@ export function otherDeviceAhead(b: Book, deviceId: string): BookProgress | null
 
 // A jump asked for before (or while) the book is open: global search, highlight review.
 const JUMP_EVENT = 'dashbord:book-jump'
-let pendingJump: { bookId: string; locator: string } | null = null
+let pendingJump: { bookId: string; locator: string; mark?: string } | null = null
+
+/** queueBookMark 接收本机书号和标记号，安排一次定位，无返回值。只投递标识，查不到时由阅读器提示。 */
+export function queueBookMark(bookId: string, mark: string) {
+  pendingJump = { bookId, mark, locator: '' }
+  window.dispatchEvent(new Event(JUMP_EVENT))
+}
 
 /** Opens a book at a locator. */
 export function openBookAt(bookId: string, locator: string) {
@@ -195,10 +202,10 @@ export function openBookAt(bookId: string, locator: string) {
   window.dispatchEvent(new Event(JUMP_EVENT))
 }
 
-/** The jump waiting for this book, once. */
-export function takeBookJump(bookId: string): string {
-  if (pendingJump?.bookId !== bookId) return ''
-  const l = pendingJump.locator
+/** takeBookJump 接收当前书号，返回一次性定位或空值。其他书的标记不能误用于本书，无异常。 */
+export function takeBookJump(bookId: string) {
+  if (pendingJump?.bookId !== bookId) return null
+  const l = pendingJump
   pendingJump = null
   return l
 }

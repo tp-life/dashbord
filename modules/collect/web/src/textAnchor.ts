@@ -1,6 +1,4 @@
-// Anchoring highlights in rendered HTML by their text: the passage with a little of what stands
-// before and after it. Shared by the article reader and the 收藏 snapshot reader.
-
+// 收藏正文与原文划线之间的文本位置映射，索引只存在于当前阅读器。
 export interface TextAnchor {
   exact: string
   prefix?: string
@@ -8,9 +6,10 @@ export interface TextAnchor {
 }
 
 const CONTEXT = 32
+/** norm 接收原始文字，返回合并空白后的字符串，不访问外部数据或抛出业务异常。 */
 const norm = (s: string) => s.replace(/\s+/g, ' ')
 
-/** Text nodes of root with a whitespace-collapsed index: norm[i] came from nodes[map[i].n] at map[i].o. */
+/** textIndex 接收正文元素，返回合并空白的文字、节点与偏移映射。根节点为空时得到空索引，无外部错误。 */
 export function textIndex(root: HTMLElement) {
   const nodes: Text[] = []
   const map: { n: number; o: number }[] = []
@@ -33,12 +32,15 @@ export function textIndex(root: HTMLElement) {
 
 export type TextIndex = ReturnType<typeof textIndex>
 
-/** Finds an anchor in the text, choosing among repeats by prefix / suffix: [start, end) or null. */
-export function locate(ix: TextIndex, h: TextAnchor): [number, number] | null {
+/** locate 接收正文索引、选文上下文与是否要求唯一最优位置，返回左闭右开区间，无匹配时返回空值。
+ * 历史手动浏览仍按首个最佳候选展示。外部精确定位出现并列时放弃跳转，避免把同文异处当成用户选择的段落。
+ */
+export function locate(ix: TextIndex, h: TextAnchor, unique = false): [number, number] | null {
   const exact = norm(h.exact).trim()
   if (!exact) return null
   let best = -1
   let bestScore = -1
+  let tied = false
   for (let i = ix.text.indexOf(exact); i >= 0; i = ix.text.indexOf(exact, i + 1)) {
     const before = ix.text.slice(Math.max(0, i - CONTEXT * 2), i)
     const after = ix.text.slice(i + exact.length, i + exact.length + CONTEXT * 2)
@@ -48,12 +50,13 @@ export function locate(ix: TextIndex, h: TextAnchor): [number, number] | null {
     if (score > bestScore) {
       best = i
       bestScore = score
-    }
+      tied = false
+    } else if (score === bestScore) tied = true
   }
-  return best >= 0 ? [best, best + exact.length] : null
+  return best >= 0 && !(unique && tied) ? [best, best + exact.length] : null
 }
 
-/** DOM range of a [start, end) slice of the index. */
+/** rangeOf 接收索引和起止偏移，返回正文范围。越界返回空值，调用方需确保索引仍对应当前正文。 */
 export function rangeOf(ix: TextIndex, start: number, end: number): Range | null {
   const a = ix.map[start]
   const b = ix.map[end - 1]
@@ -64,7 +67,7 @@ export function rangeOf(ix: TextIndex, start: number, end: number): Range | null
   return r
 }
 
-/** Anchor of a range (default: the current selection) inside root. */
+/** selectionAnchor 接收正文、可选选区及长度上限，返回带上下文的文本锚点。空选区或跨界时返回空值。 */
 export function selectionAnchor(root: HTMLElement, range?: Range, max = 2000): TextAnchor | null {
   if (!range) {
     const s = window.getSelection()

@@ -1,5 +1,6 @@
 // 手动知识关系只表达用户确认的观点，不会自动合并知识点、迁移证据或改写路线。表单和搜索词留在本次页面会话。
-import { useRef, useState } from 'react'
+import { suggestRelations } from './conceptSuggestions'
+import { useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Plus } from 'lucide-react'
 import { api, Dialog, Field, Notice } from './runtime'
 import { ConceptMerge } from './ConceptMerge'
@@ -18,7 +19,7 @@ type Value = { from: string; to: string; kind: keyof typeof names; scope: string
 type Revision = { id: string; edge: string; value: Value; removed: boolean; merged?: boolean; seq: number; at: number }
 export type Relation = { edge: string; status: keyof typeof statuses; heads: string[]; history: Revision[]; path?: string[] }
 type Points = Map<string, { names: string[]; uses: { title: string }[] }>
-type Edit = { original?: Relation; from: string }
+type Edit = { original?: Relation; from: string; to?: string; kind?: Value['kind'] }
 
 /** title 接收可用概念及稳定编号，返回显示名称。回收或未同步的概念只显示短编号，不利用旧版记录猜测标题，无异常。 */
 function title(points: Points, id: string) {
@@ -46,7 +47,7 @@ function RelationEditor({ edit, latest, points, saved, close, reload }: {
 }) {
   const base = edit.original
   const last = base?.history.at(-1)
-  const [value, setValue] = useState<Value>(last?.value ?? { from: edit.from, to: '', kind: 'prerequisite', scope: '', source: '', note: '' })
+  const [value, setValue] = useState<Value>(last?.value ?? { from: edit.from, to: edit.to ?? '', kind: edit.kind ?? 'prerequisite', scope: '', source: '', note: '' })
   const [chosen, setChosen] = useState(base?.status !== 'conflict')
   const [remove, setRemove] = useState(false)
   const [error, setError] = useState('')
@@ -147,6 +148,7 @@ export function KnowledgeRelations({ current, relations, points, jump, reload, r
 }) {
   const [mode, setMode] = useState<'current' | 'all' | 'pending' | 'removed'>('current')
   const [edit, setEdit] = useState<Edit>()
+  const suggestions = useMemo(() => current ? suggestRelations(current, points, relations, redirects) : [], [current, points, relations, redirects])
   const [merge, setMerge] = useState<Relation>()
   /** selected 接收原始概念号，返回它是否属于当前展示组。分组只影响查找，不改写任何关系端点，无异常。 */
   function selected(id: string) { return (redirects.get(id) ?? id) === current }
@@ -173,6 +175,17 @@ export function KnowledgeRelations({ current, relations, points, jump, reload, r
         {current && points.size > 1 && <button className="ui-btn ui-btn-sm" onClick={() => setEdit({ from: current })}><Plus className="h-4 w-4" />新增关系</button>}
       </div>
     </div>
+    {mode === 'current' && suggestions.length > 0 && <details className="rounded-lg bg-surface-subtle p-3 text-sm">
+      <summary className="cursor-pointer font-medium">待核对的知识关系 · {suggestions.length}</summary>
+      <p className="mt-2 text-xs text-muted">仅按名称和本地词表匹配。请先核对来源和含义，保存关系后仍需另行确认合并。</p>
+      {suggestions.map(item => <div key={item.from + '/' + item.to} className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 break-words">
+          <p>{title(points, item.from)} {meanings[item.kind][0]} {title(points, item.to)} {meanings[item.kind][1]}</p>
+          <p className="text-xs text-muted">{item.reason} · {points.get(item.from)?.uses[0]?.title} / {points.get(item.to)?.uses[0]?.title}</p>
+        </div>
+        <button className="ui-btn ui-btn-sm" onClick={() => setEdit(item)}>核对关系</button>
+      </div>)}
+    </details>}
     {pending > 0 && mode !== 'pending' && <button className="text-sm text-primary" onClick={() => setMode('pending')}>查看 {pending} 条未生效的关系</button>}
     {!list.length && <p className="text-xs leading-5 text-muted">{mode === 'current' && points.size < 2
       ? '为路线添加至少两个知识点后可以建立关系。' : mode === 'current' ? '还没有手动关系。可以记录同义、前置或相互冲突的观点。' : '这里暂时没有记录。'}</p>}

@@ -41,6 +41,25 @@ func (s *Store) MergeCards(ids []string) ([]domain.MergeCard, error) {
 	return cards, rows.Err()
 }
 
+// AppendSplitGoal 接收已确认的拆分号 string 和路线修订 domain.Revision，返回写入或同步意图错误。
+// 复用合并用例的写事务，无需再次开启事务或加锁。操作号与目标号共同决定修订号，重放同一拆分不会创建第二个版本。
+func (s *Store) AppendSplitGoal(operation string, r domain.Revision) error {
+	if s.tx == nil {
+		return application.GoalConflict("拆分步骤需要与关系一起提交")
+	}
+	namespace, err := uuid.Parse(operation)
+	if err != nil {
+		return err
+	}
+	r.ID = uuid.NewSHA1(namespace, []byte("practice/split/"+r.GoalID)).String()
+	if err = s.insertRevision(r); err != nil {
+		return err
+	}
+	kind, key := goalKeys(r)
+	s.recordSyncChange(kind, key, false)
+	return s.intentErr
+}
+
 // handleConceptMerge 接收 HTTP 响应流和请求，无返回值。无确认摘要时只读预览，过期或冲突返回 409，校验失败不产生写入。
 func (m *Module) handleConceptMerge(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
