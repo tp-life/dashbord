@@ -28,7 +28,7 @@ test('每个入口独立保存浏览条件，预览不复用正文筛选', () =>
 /** 无参数和返回值。选择未分组时不能混入过期、归档或尚未取得归属的项目，否则断言失败。 */
 test('组合只统计版本一致的活动项目，已解散组回到未分组', () => {
   const list = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, updated_at: 'v1', archived: id === 'd' }))
-  const directory = { loaded: true, error: '', labels: new Map([['g', '工作']]), groups: new Map([['g', {}]]),
+  const directory = { loaded: true, error: '', labels: new Map([['g', '工作'], ['old', '已解散的原组']]), groups: new Map([['g', {}]]),
     members: new Map([['a', { group_id: 'g', updated_at: 'v1' }], ['b', { group_id: 'old', updated_at: 'v1' }],
       ['c', { group_id: 'g', updated_at: 'v2' }]]) }
   const result = portfolio(list, directory)

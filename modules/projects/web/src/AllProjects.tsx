@@ -173,7 +173,7 @@ export function AllProjects({
         action={
           <div className="flex flex-wrap gap-2">
             <FieldConflicts onReload={onReload} />
-            <ProjectGroups projects={list} model={groups} />
+            <ProjectGroups projects={list} model={groups} stale={stale} />
             <ProjectRecycle onReload={onReload} groups={groups} />
             <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
               <Plus className="h-3.5 w-3.5" /> 新建空项目
@@ -197,7 +197,7 @@ export function AllProjects({
         actions={
           <>
             <FieldConflicts onReload={onReload} />
-            <ProjectGroups projects={list} model={groups} />
+            <ProjectGroups projects={list} model={groups} stale={stale} />
             <ProjectRecycle onReload={onReload} groups={groups} />
             {pullable.length > 0 && (
               <button type="button" className="ui-btn" onClick={() => void run('pull_behind', pullable, onReload, () => current.current?.pull ?? [], impact(pullable.length))} disabled={batchBusy || !batch.canPull} title="预览当前范围内工作区干净且可快进的仓库">
@@ -265,7 +265,7 @@ export function AllProjects({
         </div>
       )}
       {mismatch && <p className="text-sm text-tone-warn" role="status">
-        项目和分组版本不一致，已暂停批量操作。
+        部分项目的分组尚未核实，已暂停批量操作。
         <button type="button" className="ui-btn ui-btn-sm" onClick={() => void Promise.all([groups.load(), onReload()])}>重新核对</button>
       </p>}
       {groups.error && <p className="text-sm text-tone-warn" role="status">分组暂不可用。

@@ -100,7 +100,9 @@ export function groupOf(p: ProjectSummary, directory: Directory): string | null 
   const member = directory.members.get(p.id)
   // 项目列表与目录由两个独立请求读取，必须同版才能据此决定某项是否落在已折叠的组内。
   if (!member || member.updated_at !== p.updated_at) return null
-  return directory.groups.has(member.group_id) ? member.group_id : ''
+  // 组和成员可分批同步。只有目录中确实存在的已解散组才归入未分组，未收到组时不能扩大批量范围。
+  if (!member.group_id || directory.groups.has(member.group_id)) return member.group_id
+  return directory.labels.has(member.group_id) ? '' : null
 }
 
 /** 接收 p（项目），返回工作区变化数。失效的本机快照不参与排序及批量计数，无异常。 */

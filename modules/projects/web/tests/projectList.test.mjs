@@ -168,3 +168,18 @@ test('目录续页遇到模块停用立即撤下预览且不重试', async () =>
     assert.equal(projectAccessDenied(failure), false)
   }
 })
+
+/** 无参数或返回值。模拟项目先于组同步，缺失的组若被计入未分组批量范围、解散或恢复后错放成员则失败。 */
+test('组尚未到达、已解散和已恢复分别投影', () => {
+  const missing = { ...group, groups: new Map(), labels: new Map() }
+  const dissolved = { ...group, groups: new Map() }
+  const view = { ...defaultView(), layout: 'groups', group: '' }
+  /** 接收 directory（目录样本），返回未分组的可操作项目标识。纯投影不改动样本，不抛出业务错误。 */
+  const visible = directory => projectList([a, b], view, directory, stats, new Map()).shown.map(p => p.id).sort()
+  assert.equal(groupOf(a, missing), null)
+  assert.deepEqual(visible(missing), ['b'])
+  assert.equal(groupOf(a, dissolved), '')
+  assert.deepEqual(visible(dissolved), ['a', 'b'])
+  assert.equal(groupOf(a, group), 'team')
+  assert.deepEqual(visible(group), ['b'])
+})

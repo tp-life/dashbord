@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderTree, RotateCcw } from 'lucide-react'
 import type { ProjectSummary } from './api'
+import { projectAccessDenied } from './projectPages'
 import { RecycleRow } from './RecycleRow'
 import { api, Dialog, Notice, useLiveEvent, useShell } from './runtime'
 
@@ -46,10 +47,7 @@ export function useProjectGroups(reload: () => Promise<void>) {
     } catch (e) {
       if (control.signal.aborted) return
       // 暂时断网可以继续展示旧数据。权限撤销时必须清掉当前工作区缓存的名称和标识。
-      const status = (e as { status?: number })?.status
-      if (status === 401 || status === 403) {
-        setCatalog(undefined)
-      }
+      if (projectAccessDenied(e)) setCatalog(undefined)
       setError(e instanceof Error ? e.message : '分组加载失败')
     }
   }, [])
@@ -60,6 +58,11 @@ export function useProjectGroups(reload: () => Promise<void>) {
   useLiveEvent(event => {
     if (!writing.current && (event.type === 'projects.changed' || event.type === 'reset')) void load()
   })
+
+  /** 无参数，返回项目列表与分组目录的联合刷新任务。两次独立读取仍需逐项比较版本，失败时保留只读提示。 */
+  async function recheck() {
+    await Promise.all([load(), reload()])
+  }
 
   /** 提交 cmd（单个分组命令），返回是否已保存。失败不自动重试，特别是创建操作的回执可能在传输时丢失。 */
   async function submit(cmd: Command): Promise<boolean> {
@@ -77,6 +80,9 @@ export function useProjectGroups(reload: () => Promise<void>) {
       void reload()
       return true
     } catch (e) {
+      // 旧选择被拒绝或提交回执丢失时，不能只更新组目录，否则旧项目版本会一直与成员快照错开。
+      if (projectAccessDenied(e)) setCatalog(undefined)
+      void reload()
       notify(e instanceof Error ? e.message : '修改分组失败，请核对当前状态', true)
       return false
     } finally {
@@ -107,14 +113,80 @@ export function useProjectGroups(reload: () => Promise<void>) {
     }
     return { groups, labels, members, counts, recycled }
   }, [catalog])
-  return { ...index, submit, load, busy, error, loaded: !!catalog }
+  return { ...index, submit, load, recheck, busy, error, loaded: !!catalog }
 }
 
 export type GroupController = ReturnType<typeof useProjectGroups>
 
-/** 接收 model（目录控制器）与 projects（项目列表），返回管理弹窗。编辑开始时固定目标版本，不能自动套用刷新后的版本。 */
-export function ProjectGroups({ model, projects }: { model: GroupController; projects: ProjectSummary[] }) {
-  const [open, setOpen] = useState(false)
+/** 接收 id（组标识）和 model（当前目录），返回仅用于表单核对的名称和归属状态，不抛出异常。
+ * 解散与消息尚未到达均保留原标识。名称可以重复，不能用展示文案代替身份。 */
+function membershipView(id: string, model: GroupController) {
+  const label = model.labels.get(id)
+  if (!id) return { id, text: '未分组' }
+  if (!label) return { id, text: '原组尚未同步或不可用' }
+  return { id, text: model.groups.has(id) ? label : label + '（已解散）' }
+}
+
+/** 核对记录只存在于本次弹窗。按名称过滤会卸载行，重新显示时仍需对照打开时看到的归属。 */
+type MembershipView = ReturnType<typeof membershipView>
+
+/** 接收 project（项目摘要）、model（组目录）、seen（上次核对项）、accept（核对回调）、disabled（表单写保护）、stale（列表失效），返回成员行。
+ * 每个可见行独立记住已核对的归属。晚到的同步不能悄悄替换用户刚看到的原组，操作失败不代用户确认。 */
+function MembershipRow({ project, model, seen, accept, disabled, stale }: {
+  project: ProjectSummary; model: GroupController; seen?: MembershipView
+  accept: (view: MembershipView) => void; disabled: boolean; stale: boolean
+}) {
+  const item = model.members.get(project.id)
+  const current = item && membershipView(item.group_id, model)
+  // 未核实的项目仍可查看，用户可在项目和成员版本一致后明确解除悬空引用。
+  const mismatch = stale || !item || item.updated_at !== project.updated_at
+  // 弹窗打开后才到达的项目没有原始基线，首次操作前也要核对归属，不能持续跳过后续改组检查。
+  const changed = current && (!seen || seen.id !== current.id || seen.text !== current.text)
+  const inactive = item?.group_id && !model.groups.has(item.group_id) ? item.group_id : undefined
+  const locked = disabled || mismatch || !!changed
+  // 打开原生选择菜单后目标可能改名或被解散。保留当时的目标版本供服务端条件写入，禁止使用晚到的新版本。
+  const targets = useRef<GroupController['groups'] | null>(null)
+
+  /** 接收 id（string，目标标识或空串），返回单次保存任务。失败后保留已核对的原归属，禁止自动重试。 */
+  async function assign(id: string) {
+    if (locked || !item || id === item.group_id) return
+    const target = (targets.current ?? model.groups).get(id)
+    targets.current = null
+    if (id && !target) {
+      await model.recheck()
+      return
+    }
+    const next = membershipView(id, model)
+    const saved = await model.submit({ action: 'assign', id, previous: item.group_id, expected: item.updated_at,
+      project_id: item.project_id, target_version: target?.updated_at })
+    if (saved) accept(next)
+  }
+
+  return <div className="space-y-1 text-sm">
+    <label className="flex flex-wrap items-center gap-2">
+      <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}{project.archived ? '（已归档）' : ''}</span>
+      <select className="ui-select max-w-[60%]" aria-label={project.name + ' 的项目组'} disabled={locked} value={item?.group_id ?? ''}
+        onFocus={() => { targets.current = model.groups }} onBlur={() => { targets.current = null }}
+        onChange={event => void assign(event.target.value)}>
+        {!item && <option value="">归属待核实</option>}
+        {inactive && <option disabled value={inactive}>{current?.text}，保留关联</option>}
+        {item && <option value="">{inactive ? '解除原关联' : '未分组'}</option>}
+        {[...model.groups.keys()].map(id => <option key={id} value={id}>{model.labels.get(id)}</option>)}
+      </select>
+    </label>
+    {mismatch ? <p role="status" className="text-xs text-tone-warn">
+      项目与分组尚未核实。
+      <button type="button" className="ui-btn ui-btn-sm" disabled={model.busy} onClick={() => void model.recheck()}>重新核对</button>
+    </p> : changed && current && <p role="status" className="break-words text-xs text-tone-warn">
+      {seen ? `归属已更新，原为「${seen.text}」，现为「${current.text}」。` : `新收到的项目归属为「${current.text}」。`}
+      <button type="button" className="ui-btn ui-btn-sm" disabled={disabled} onClick={() => accept(current)}>已核对</button>
+    </p>}
+  </div>
+}
+
+/** 接收 model（目录控制器）、projects（项目列表）和 stale（列表读取失败），返回管理弹窗。编辑开始时固定目标版本。 */
+export function ProjectGroups({ model, projects, stale }: { model: GroupController; projects: ProjectSummary[]; stale: boolean }) {
+  const [history, setHistory] = useState<Map<string, MembershipView>>()
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<Group>()
   const [dissolving, setDissolving] = useState<Group>()
@@ -123,7 +195,19 @@ export function ProjectGroups({ model, projects }: { model: GroupController; pro
   const disabled = model.busy || !!model.error || !model.loaded
   // 大项目集只渲染当前搜索命中的前五十项，避免每次敲键重复创建大量组选择器。
   const [limit, setLimit] = useState(50)
-  const matched = open ? projects.filter(p => p.name.toLowerCase().includes(query.trim().toLowerCase())) : []
+  const matched = history ? projects.filter(p => p.name.toLowerCase().includes(query.trim().toLowerCase())) : []
+
+  /** 无参数，为当前目录建立核对基线，无返回值或错误。保留归属摘要，不复制项目资料或配置。 */
+  function open() {
+    const initial = new Map<string, MembershipView>()
+    for (const member of model.members.values()) initial.set(member.project_id, membershipView(member.group_id, model))
+    setHistory(initial)
+  }
+
+  /** 接收 id（项目标识）和 view（已核对的归属），只替换当前行，无返回值或错误。弹窗关闭后忽略晚到的保存结果。 */
+  function accept(id: string, view: MembershipView) {
+    setHistory(previous => previous && new Map(previous).set(id, view))
+  }
 
   /** 无参数，清空临时表单并关闭弹窗，无返回值。提交期间保留当前确认目标。 */
   function close() {
@@ -133,7 +217,7 @@ export function ProjectGroups({ model, projects }: { model: GroupController; pro
     setLimit(50)
     setEditing(undefined)
     setDissolving(undefined)
-    setOpen(false)
+    setHistory(undefined)
   }
 
   /** 无参数，保存组名，返回完成任务。服务端校验失败时保留输入供修改。 */
@@ -147,17 +231,21 @@ export function ProjectGroups({ model, projects }: { model: GroupController; pro
     }
   }
 
-  /** 按 item（原归属）和 id（目标组，空值为明确解除）提交一次，返回保存结果。过期版本由服务端拒绝。 */
-  function assign(item: Member, id: string) {
-    return model.submit({ action: 'assign', id, previous: item.group_id, expected: item.updated_at,
-      project_id: item.project_id, target_version: model.groups.get(id)?.updated_at })
-  }
+  // 撤权或停用时立即卸载成员行，销毁尚未确认的名称。首次加载期间不接收编辑请求。
+  useEffect(() => {
+    if (model.loaded) return
+    setEditing(undefined)
+    setDissolving(undefined)
+    setName('')
+    setQuery('')
+    setHistory(undefined)
+  }, [model.loaded])
 
   return <>
-    <button type="button" className="ui-btn" onClick={() => setOpen(true)}>
+    <button type="button" className="ui-btn" disabled={!model.loaded} onClick={open}>
       <FolderTree className="h-3.5 w-3.5" /> 项目组
     </button>
-    {open && <Dialog title="管理项目组" description="每个项目可加入一个组。移动项目不会修改目录、仓库或运行配置。"
+    {history && model.loaded && <Dialog title="管理项目组" description="每个项目可加入一个组。移动项目不会修改目录、仓库或运行配置。"
       onClose={close} footer={<button type="button" className="ui-btn" disabled={model.busy} onClick={close}>完成</button>}>
       <div className="max-h-[60vh] space-y-4 overflow-y-auto" aria-busy={model.busy}>
         {model.error && <Notice tone="error">{model.error} <button type="button" className="ui-btn" onClick={() => void model.load()}>重试</button></Notice>}
@@ -185,19 +273,8 @@ export function ProjectGroups({ model, projects }: { model: GroupController; pro
         {projects.length > 0 && <section className="space-y-2 border-t border-line pt-3">
           <h3 className="font-medium">分配项目</h3>
           <input className="ui-input w-full" aria-label="查找项目" placeholder="按项目名称查找" value={query} onChange={e => { setLimit(50); setQuery(e.target.value) }} />
-          {matched.slice(0, limit).map(p => {
-            const item = model.members.get(p.id)
-            const inactive = item && item.group_id && !model.groups.has(item.group_id) ? item.group_id : ''
-            return <label key={p.id} className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="min-w-0 flex-1 truncate" title={p.name}>{p.name}{p.archived ? '（已归档）' : ''}</span>
-              <select className="ui-select max-w-[60%]" aria-label={p.name + ' 的项目组'} disabled={disabled || !item} value={item?.group_id ?? ''}
-                onChange={e => { if (item) void assign(item, e.target.value) }}>
-                {inactive && <option disabled value={inactive}>未分组（保留原关联）</option>}
-                <option value="">{inactive ? '解除原关联' : '未分组'}</option>
-                {active.map(g => <option key={g.id} value={g.id}>{model.labels.get(g.id)}</option>)}
-              </select>
-            </label>
-          })}
+          {matched.slice(0, limit).map(project => <MembershipRow key={project.id} project={project}
+            model={model} seen={history.get(project.id)} accept={view => accept(project.id, view)} disabled={disabled} stale={stale} />)}
           {matched.length > limit && <button className="ui-btn" type="button" onClick={() => setLimit(limit + 50)}>加载更多项目</button>}
         </section>}
       </div>

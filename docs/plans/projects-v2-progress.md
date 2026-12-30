@@ -25,7 +25,7 @@
 | Q3 | 修复版 | [e2e-projects-sync](../../scripts/e2e-projects-sync.mjs) · 同机独立工作台交换后空轮零上传 | 跨物理设备接续 |
 | Q4 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 合成旧库升级后核对任务标识和编号 | 真实历史库升级 |
 | Q5 | 方案 | [projects-v2-audit](./projects-v2-audit.md) · 风险与分阶段计划已列出 | 风险关闭情况见分项记录 |
-| Q6 | 集中版 | [groups](../../modules/projects/groups_test.go) · 解散组保留成员，恢复不覆盖后续改组 | 成员离线改组后的界面提示 |
+| Q6 | 集中版 | [groups](../../modules/projects/groups_test.go) · 解散组保留成员，恢复不覆盖后续改组，[离线改组与筛选后核对](#phase-9-项目组离线变更与恢复) | 两个独立工作台已验证，实机多端待验 |
 | Q7 | 集中版、路径绑定复测 | [先建计划再绑定远端](../../modules/projects/bind_remote_test.go)，[本地绑定后刷新及重复路径拒绝](../../scripts/e2e-projects-capabilities.mjs) | [选择器、裁剪版输入和重复占用提示已复测](#phase-9-空项目绑定与路径占用) |
 | Q8 | 集中版、运维裁剪版 | [摘要、归档与迁移](../../modules/projects/development_test.go)，[移除运维模块后从今日及风险进入任务](../../scripts/e2e-projects-capabilities.mjs) | 已核对前后端一同裁剪 |
 | Q9 | 集中版 | [有效页签和计划项](../../modules/projects/web/tests/plan.test.mjs)，[最近五项去重、置顶排除、折叠、刷新与重载](../../scripts/e2e-projects-return.mjs) | 窄屏侧栏实机核对 |
@@ -3185,3 +3185,11 @@ git diff --check
 初次集中检查发现全局账号编辑仍使用旧接口，且项目用例只挂载了受项目开关控制的路由。补齐设置页并按全局账号组挂载用例后，从 `181ec21e` 加本批代码导出隔离树 `0538dd62`，沿用 Workbench v0.6.1。项目候选、宿主投影、服务器模式 403、路由匹配共 4 项通过。完整程序 `a17144e8` 与移除部署和本机服务的程序 `59c963df` 均构建成功。两版分别通过[浏览器演练](./projects-v2-implementation.md#ssh-克隆密钥候选)的 26 项检查，无浏览器异常。两版使用同一份补充了账号编辑场景的脚本，报告保存在 `.omx/audits/projects-v2/0538dd62/`。
 
 账户和密钥仍归 `preferences`，凭据开关、出站、快照及整机恢复协议不变。候选、故障和重试状态只留在弹窗内存，不新增表、持久偏好或同步实体。浏览器只在真实空列表上注入合成候选，不验证真实私钥、远端克隆或跨设备操作。
+
+### Phase 9 项目组离线变更与恢复
+
+2026-12-31，Q6、Q71、Q72。[项目组弹窗](../../modules/projects/web/src/ProjectGroups.tsx)按当前弹窗记住成员归属。项目摘要与分组目录错版时暂停对应行，允许同时重新读取。归属变化后显示原组和新归属，逐行确认。过滤再显示不会丢失提示。项目停用或撤权时清除目录和弹窗状态。组尚未收到的引用保留原标识，在[列表](../../modules/projects/web/src/projectList.ts)和项目组合中列为待核实。确认已解散的组仍按未分组展示，用户可解除关联。
+
+使用已有后端程序 `782b607d` 和基于 `d64d2bf4` 的前端源码树 `8cdb32c1`，通过临时 Vite 开发服务代理到甲端。依赖采用锁定的 Workbench v0.6.1，使用 Node.js 26.15.1 和 Chrome Headless Shell 149。列表、日程与组合共 14 项用例通过。[离线改组演练](./projects-v2-implementation.md#离线改组和恢复)完成 11 轮交换。已解散组的三个成员分别归入新组、解除关联、保留原引用，恢复后仅最后一项返回原组。列表延迟期间仅两项暂停编辑。旧命令返回 409，查找后提示仍在，浏览器明确解除只提交一次。两端最后一轮各上传 0 字节。脱敏记录保存在 `.omx/audits/projects-v2/8cdb32c1/`。
+
+成员和组沿用 `projects` 的原实体、出站、刷新及备份协议。弹窗核对记录和临时演练数据不持久化，不新增同步项。两个工作台位于同一台机器，未做新发行版构建、全量测试或实机跨端验收。
