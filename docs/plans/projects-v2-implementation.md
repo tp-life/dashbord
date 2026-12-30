@@ -115,6 +115,21 @@ node scripts/e2e-projects-directory.mjs bin/dashbord > projects-directory.json
 4. 保留原始记录、耗时分布、失败数、浏览器版本、系统及二进制摘要。目录请求单列响应等待、下载、解码后字节数和 `Server-Timing` 的 `project_read`。该指标包括连接等待、同页事务的查询与字段扫描，不含响应编码。其耗时与网络等待重叠。不能将耗时相减后声称得到了纯渲染或纯 SQL 耗时。
 5. 调度失败、超时、按键未打开目标、采样不足或缺少服务端耗时均不能通过。达标结论限本机目录交互。设备型号、磁盘、构建选项、库版本及独立数据库、活动、任务、拖动、慢仓库等基准仍需另行记录。
 
+### 千项目目录跨版本对照
+
+准备包含各自生产前端的原版和待验工作台。两份程序都要能直接打开页面。只嵌入空目录的接口演练程序无法用于浏览器采样。指定相同的 `CHROME`，依次执行以下命令。
+
+```sh
+PROJECTS_SAMPLES=100 node scripts/e2e-projects-directory.mjs "$old" --baseline > baseline.json
+PROJECTS_SAMPLES=100 node scripts/e2e-projects-directory.mjs "$new" --current > current.json
+node scripts/e2e-projects-directory.mjs --compare baseline.json current.json > comparison.json
+```
+
+- [共同样本](../../scripts/lib/project-directory-comparison.mjs)在两个独立空库中分别导入 800 个不可执行的本机空文件和 200 个未克隆的远端引用。50 个文件项目归档，950 个项目活跃。按名称核对身份、路径和归档状态。原版没有回收站，含回收项的新版验收仍按前一节独立运行。
+- 建库时核对分页接口是否可用。通过宿主公开设置将两边启用的功能统一为 `home`、`network`、`notes`、`projects`、`rss` 和 `schedule`，回读不符时中止。报告的构建指纹应不同，数据分布、浏览器、视口、启用功能和设备环境应一致。
+- [页面探针](../../scripts/lib/project-directory-browser.mjs)沿用相同的导航、双帧稳定、聚焦和按键规则。原版用完整行数和唯一名称校验目录，点击归档分段，按回车后核对路由标识和详情标题。新版按结果总数和行标识校验，切换归档下拉框，按回车后核对详情标识。
+- 原版记录全量请求，缺少服务端读取计时。新版逐页记录并要求每页提供读取计时。按导航对比完整目录的总响应体大小，不能把单页字节数和原版全量响应直接比较。
+
 ## 回归矩阵与证据
 
 | 类别 | 最少场景 | 判定依据 |

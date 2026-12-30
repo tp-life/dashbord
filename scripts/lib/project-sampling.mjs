@@ -45,7 +45,7 @@ export async function stop(child) {
   try { await done } finally { clearTimeout(timer) }
 }
 
-/** 接收 prepare（建库函数）和 collect（浏览器采样函数），无业务返回值。
+/** 接收 prepare（以请求函数和本轮临时目录建库的函数）和 collect（浏览器采样函数），无业务返回值。
  * 两个阶段独立计时，报告只包含脱敏环境、分布和各轮证据。未达标设置非零退出码，异常仍清理本次临时资源。 */
 export async function runProjectSample(prepare, collect) {
   const count = Number(process.env.PROJECTS_SAMPLES || '100')
@@ -58,7 +58,7 @@ export async function runProjectSample(prepare, collect) {
   try {
     const app = await startDashbord(binary, join(root, 'data'), children)
     const started = performance.now()
-    const { scope, dataset } = await prepare(app.api)
+    const { scope, dataset } = await prepare(app.api, root)
     const prepareMs = performance.now() - started
     const enabled = (await request(app.api, 'GET', '/api/features')).filter(item => item.enabled).map(item => item.id).sort()
     browser = await startChrome(process.env.CHROME || 'google-chrome-stable', root, children)

@@ -11,13 +11,22 @@ export function measureDirectory(fixture) {
   const report = { browser: navigator.userAgent.match(/(?:HeadlessChrome|Chrome)\/([\d.]+)/)?.[1] }
   let stage = 'ready'
   const deadline = 12000
-  const rowSelector = 'button[data-project-row]'
+  // 原版没有行标识，名称在建库阶段已核对为一对一。映射只建立一次，不在绘制回调中扫描整份目录。
+  const baseline = fixture.baseline
+  const byName = new Map()
+  if (baseline) for (const [id, name] of Object.entries(fixture.names)) byName.set(name, id)
+  const rowSelector = baseline ? '.ui-vivid .ui-card > button' : 'button[data-project-row]'
   const resultSelector = '[data-project-results] ' + rowSelector
+
+  /** 接收 row（按钮或空值），返回样本标识。缺少名称或行标记时返回空值，交由稳定性判断重试。 */
+  function identity(row) {
+    return baseline ? byName.get(row?.querySelector('.truncate')?.textContent) : row?.dataset.projectRow
+  }
 
   /** 接收 row（项目按钮或空值）和 ids（允许的标识集合），返回是否可看见并可用键盘操作，无异常。
    * 排除隐藏文档、被遮住的列表、侧栏、禁用行与不可聚焦的骨架。实际焦点转移由采样终点执行。 */
   function actionable(row, ids) {
-    if (!row || !ids.has(row.dataset.projectRow) || row.disabled || row.tabIndex < 0 ||
+    if (!row || !ids.has(identity(row)) || row.disabled || row.tabIndex < 0 ||
         row.closest('[inert],[aria-hidden=true]') || !row.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
     const rect = row.getBoundingClientRect()
     const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2
@@ -45,6 +54,14 @@ export function measureDirectory(fixture) {
   /** 接收 ids（本次预期的完整结果标识集合），返回可操作首行或明确的空结果节点，未收齐时返回空值，无异常。
    * 分组折叠和延迟挂载会改变 DOM 数量，因此使用目录实际匹配数，并校验所见首条确属本次结果。 */
   function result(ids) {
+    // 原版一次渲染全部行，读取卡片容器子元素个数即可。无结果时唯一子元素必须是可见的空提示。
+    if (baseline) {
+      const card = document.querySelector('.ui-vivid .ui-card')
+      const row = card?.firstElementChild
+      if (!row || card.childElementCount !== Math.max(ids.size, 1)) return null
+      if (ids.size) return row.matches('button') && actionable(row, ids) ? row : null
+      return row.textContent === '没有符合条件的项目' && row.checkVisibility() ? row : null
+    }
     const total = document.querySelector('[data-project-count]')?.dataset.projectCount
     if (total !== String(ids.size)) return null
     const row = document.querySelector(resultSelector)
@@ -56,7 +73,7 @@ export function measureDirectory(fixture) {
   /** 接收 value（筛选词）和 ids（预期标识集合），返回从输入事件到正确结果可操作的毫秒记录。
    * 通过原生 setter 触发真实页面受控输入的事件处理，避免直接改 React 状态。输入框不可用或内容未被接受时失败。 */
   async function search(value, ids) {
-    const input = document.querySelector('[data-project-search] input')
+    const input = document.querySelector(baseline ? 'input[placeholder="搜索名称、简介、标签、路径"]' : '[data-project-search] input')
     if (!input || input.disabled || input.value === value) throw new Error('input')
     input.focus()
     if (document.activeElement !== input) throw new Error('input')
@@ -68,6 +85,30 @@ export function measureDirectory(fixture) {
     return stable(() => input.value === value && result(ids), start, ids.size > 0)
   }
 
+  /** 接收 archivedOnly（布尔值），返回从切换归档范围到正确项目可选的耗时。按钮或选项不存在时拒绝本轮。 */
+  async function switchRange(archivedOnly) {
+    const ids = archivedOnly ? archived : live
+    if (baseline) {
+      const label = archivedOnly ? '已归档' : '全部'
+      const buttons = document.querySelectorAll('.ui-vivid button')
+      // 原版分段控件附带计数，只匹配完整的标签和数量，排除同名导航项。
+      const button = Array.from(buttons).find(node => node.textContent.replace(/\s/g, '') === label + ids.size)
+      if (!button || button.disabled) throw new Error('filter')
+      const start = performance.now()
+      button.click()
+      // 无参探针仅在列表数量与项目身份均切换后返回首行，等待超时由稳定性检查报告。
+      return stable(() => result(ids), start)
+    }
+    const select = document.querySelector('select[aria-label="归档范围"]')
+    const value = archivedOnly ? 'archived' : 'live'
+    if (!select || select.disabled || select.value !== (archivedOnly ? 'live' : 'archived')) throw new Error('filter')
+    const start = performance.now()
+    select.value = value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    // 无参探针同时匹配筛选值、归档总量和真实行标识，尚未切换时不结束采样，无异常。
+    return stable(() => select.value === value && result(ids), start)
+  }
+
   /** 无参数，返回异步完成信号。冷、热两类导航采用同一组行为，首次、重复和无结果输入分别计时。
    * 前置条件不成立时中止当轮，不能让后续步骤误用先前结果。阶段异常交给外层统一记账。 */
   async function run() {
@@ -76,7 +117,7 @@ export function measureDirectory(fixture) {
       const row = document.querySelector(rowSelector)
       return actionable(row, live) ? row : null
     }, 0)
-    const first = document.activeElement.dataset.projectRow
+    const first = identity(document.activeElement)
     stage = 'directory'
     // 无参探针仅在未归档项目已全部可检索时返回首行，无异常。
     report.directory = await stable(() => result(live), 0)
@@ -90,22 +131,14 @@ export function measureDirectory(fixture) {
     stage = 'reset'
     await search('', live)
     stage = 'filter'
-    const select = document.querySelector('select[aria-label="归档范围"]')
-    if (!select || select.disabled || select.value !== 'live') throw new Error('filter')
-    const start = performance.now()
-    select.value = 'archived'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    // 无参探针同时匹配筛选值、归档总量和真实行标识，尚未切换时不结束采样，无异常。
-    report.filter = await stable(() => select.value === 'archived' && result(archived), start)
+    report.filter = await switchRange(true)
 
     // 测量后再回到首屏命中的同一项目。原入口可能已随分页消失，搜索定位后将实际按键交给外层浏览器驱动。
     stage = 'keyboard'
-    select.value = 'live'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    // 无参探针确认归档筛选已清除，结果不可用时返回空值，无异常。
-    await stable(() => result(live), performance.now())
+    await switchRange(false)
     await search(fixture.names[first], new Set([first]))
     window.__directoryTarget = first
+    window.__directoryName = fixture.names[first]
   }
 
   /** 接收 error（阶段异常），记录固定分类，无返回值，不向外暴露异常正文。 */
@@ -118,7 +151,7 @@ export function measureDirectory(fixture) {
   function finish() {
     report.pages = []
     for (const entry of performance.getEntriesByType('resource')) {
-      if (new URL(entry.name, location.href).pathname !== '/api/projects-hub/list-page') continue
+      if (new URL(entry.name, location.href).pathname !== (baseline ? '/api/projects-hub' : '/api/projects-hub/list-page')) continue
       const read = entry.serverTiming.find(item => item.name === 'project_read')
       report.pages.push({
         start: entry.startTime, wait: entry.responseStart - entry.startTime,

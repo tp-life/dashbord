@@ -20,9 +20,16 @@ export function fixture(index) {
   }
 }
 
-/** 接收 rounds（按文档导航分组的样本数组）与 requested（计划热导航次数），返回分场景汇总及全组是否满足预算。预热不计入分位数。
+/** 接收 page（单页计时记录）和 baseline（是否原版），返回网络及服务端证据是否完整，缺失时返回假。 */
+export function validDirectoryPage(page, baseline) {
+  return page?.status === 200 && Number.isSafeInteger(page.bytes) && page.bytes > 0 &&
+    Number.isFinite(page.wait) && page.wait >= 0 && Number.isFinite(page.receive) && page.receive >= 0 &&
+    (baseline || (Number.isFinite(page.read) && page.read >= 0))
+}
+
+/** 接收 rounds（按导航分组的数组）、requested（计划次数）与 baseline（是否已核验为原版），返回各场景预算判定。预热不计入分位数。
  * 一轮中前置操作失败导致后续场景缺失时，仍保留相应错误数量。目录收齐和首屏可操作分别计量。 */
-export function summarize(rounds, requested = 100) {
+export function summarize(rounds, requested = 100, baseline = false) {
   const hot = rounds.filter(row => row.phase === 'warm')
   const cold = rounds.filter(row => row.phase === 'cold')
   const metrics = {
@@ -39,17 +46,16 @@ export function summarize(rounds, requested = 100) {
   for (const row of [...cold, ...hot]) {
     if (row.keyboard?.opened !== true) coverage.keyboardFailures++
     coverage.browserErrors += row.browserErrors || 0
-    if (!row.pages?.length || row.pages.some(page => !Number.isFinite(page.read) || page.read < 0 ||
-        !Number.isFinite(page.wait) || page.wait < 0 || !Number.isFinite(page.receive) || page.receive < 0 ||
-        page.status !== 200 || !(page.bytes > 0))) coverage.pageFailures++
+    if (!row.pages?.length || !row.pages.every(page => validDirectoryPage(page, baseline))) coverage.pageFailures++
     if (row.phase === 'warm') pages.push(...(row.pages || []))
   }
   // 浏览器等待包含服务端读取，原始数据与分布分别输出。空组不视为零开销。
-  for (const key of ['wait', 'receive', 'read']) {
+  // 原版全量接口未提供服务端读耗时。不能记成零，也不能让当前版借此跳过分页和读耗时核验。
+  for (const key of baseline ? ['wait', 'receive'] : ['wait', 'receive', 'read']) {
     metrics[key] = distribution(pages.map(page => ({ ms: page[key] })))
   }
   // 请求超过最低样本数时也要逐轮核对。提前中断后不能仅凭已成功的前一百轮判断达标。
   const passed = hot.length === requested && Object.keys(budgets).every(key => metrics[key].verdict === 'passed') &&
     metrics.cold.valid === 1 && metrics.directory.valid === hot.length && Object.values(coverage).every(n => n === 0)
-  return { metrics, coverage, passed }
+  return { source: baseline ? 'legacy-list' : 'list-page', metrics, coverage, passed }
 }
