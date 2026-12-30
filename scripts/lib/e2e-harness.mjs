@@ -177,8 +177,8 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }, sid)
         await sleep(ms)
       },
-      /** 接收 start 和 end（两个视口像素坐标对象），按下后越过浏览器拖动阈值，再进入落点并释放。
-       * 返回异步完成信号。原生卡片需要先触发拖起再触发悬停，单次跳到终点可能没有放置事件。出错也释放按键。 */
+      /** 接收 start（起点像素坐标）与 end（终点像素坐标或拖起后异步定位函数），返回拖动完成信号。
+       * 越过拖动阈值再定位，允许虚拟列表在按住期间滚动。协议或定位失败时在页面外释放，避免误放到旧位置。 */
       async dragCard(start, end) {
         /** 接收 type（鼠标事件类型）、point（视口坐标）和 buttons（按键掩码），无业务返回值，协议拒绝直接抛错。 */
         async function mouse(type, point, buttons) {
@@ -189,12 +189,18 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
         }
         await mouse('mouseMoved', start, 0)
         await mouse('mousePressed', start, 1)
+        let release = { x: -1, y: -1 }
         try {
           await mouse('mouseMoved', { x: start.x + 10, y: start.y }, 1)
-          await mouse('mouseMoved', { x: end.x, y: end.y - 1 }, 1)
-          await mouse('mouseMoved', end, 1)
+          // 延迟定位依赖真实拖起事件。越过阈值后再移动一次，让浏览器先处理起点附近的悬停。
+          if (typeof end === 'function') await mouse('mouseMoved', { x: start.x + 14, y: start.y }, 1)
+          const point = typeof end === 'function' ? await end() : end
+          if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw new Error('拖动落点不可用')
+          await mouse('mouseMoved', { x: point.x, y: point.y - 1 }, 1)
+          await mouse('mouseMoved', point, 1)
+          release = point
         } finally {
-          await mouse('mouseReleased', end, 0)
+          await mouse('mouseReleased', release, 0)
         }
       },
       /** PNG screenshot of the viewport, base64. */

@@ -3,21 +3,23 @@
 import { runProjectSample } from './lib/project-sampling.mjs'
 import { prepareBoard } from './lib/project-board-fixture.mjs'
 import { armBoard, openBoard } from './lib/project-board-browser.mjs'
+import { boardRoute } from './lib/project-board-route.mjs'
 import { summarizeBoard } from './lib/project-board-samples.mjs'
 import { runBoardComparison } from './lib/project-board-comparison.mjs'
 
-/** 接收 browser（独立浏览器）、base（临时宿主根地址）、project（样本标识）、conflict（过期版本）和 pair（可选对照范围）。
+/** 接收 browser（独立浏览器）、base（临时宿主根地址）、project（样本标识）、conflict（过期版本）、pair（对照范围）和 route（可选的长距离或筛选路径）。
  * 返回单次交互记录。超时、定位失败及协议错误分别留档，协议异常正文不进入报告。独立上下文销毁失败中止本次运行。 */
-async function sample(browser, base, project, conflict, pair) {
+async function sample(browser, base, project, conflict, pair, route) {
   const errors = browser.errors.length
   let tab
   try {
     tab = await browser.tab(base + '/#projects/' + encodeURIComponent(project), { isolated: true, wait: 0 })
     const ready = await tab.until('(' + openBoard.toString() + ')(' + JSON.stringify(project) + ',' + !!pair?.baseline + ')', 30000)
     if (ready !== true) return { failure: 'navigation' }
-    const coords = await tab.eval('(' + armBoard.toString() + ')(' + JSON.stringify(project) + ',' + conflict + ',' + JSON.stringify(pair) + ')')
-    if (!coords?.start || !coords.end) return { failure: 'geometry' }
-    await tab.dragCard(coords.start, coords.end)
+    const args = [JSON.stringify(project), conflict, JSON.stringify(pair ?? null), JSON.stringify(route ?? null), boardRoute.toString()]
+    const coords = await tab.eval('(' + armBoard.toString() + ')(' + args.join(',') + ')')
+    if (!coords?.start || (!coords.end && !coords.scroll)) return { failure: 'geometry' }
+    await tab.dragCard(coords.start, coords.scroll ? () => tab.eval('window.__boardScroll()') : coords.end)
     const result = await tab.until('window.__boardResult', 26000)
     if (!result || result.__error) return { failure: 'timeout' }
     return { ...result, browserErrors: browser.errors.length - errors }
@@ -37,25 +39,29 @@ async function sample(browser, base, project, conflict, pair) {
  * 返回原始轮次与分组汇总。正常与冲突交替，冲突不写入新位置。连续三次同场景异常停止，保留缺失计数。 */
 async function collect(browser, base, scope, count) {
   const rounds = []
-  const consecutive = { commit: 0, conflict: 0 }
-  sampling: for (let i = 0; i < count + 3; i++) {
-    const phase = i < 3 ? 'preheat' : 'sample'
-    // 两代程序只对照成功交换。冲突依赖锚点版本，仍须在不带对照参数的新版完整联验中独立执行。
-    for (const scenario of scope.pair ? ['commit'] : ['commit', 'conflict']) {
-      let row
-      try {
-        row = await sample(browser, base, scope.project, scenario === 'conflict', scope.pair)
-      } catch {
-        // 上下文建立或释放失败后不能复用浏览器。保留此前的耗时与本轮失败，剩余次数由汇总器计为缺测。
-        rounds.push({ phase, scenario, failure: 'context' })
-        break sampling
+  // 冲突轮复用同列基线，远距离和筛选轮各自连续往返。分组隔离，防止跨列改变待办数量后污染同列样本。
+  const batches = scope.pair ? [['commit']] : [['commit', 'conflict'], ['distance'], ['filtered']]
+  sampling: for (const batch of batches) {
+    const consecutive = Object.fromEntries(batch.map(name => [name, 0]))
+    for (let i = 0; i < count + 3; i++) {
+      const phase = i < 3 ? 'preheat' : 'sample'
+      for (const scenario of batch) {
+        const route = scenario === 'distance' || scenario === 'filtered' ? { scenario, reverse: i % 2 === 1 } : undefined
+        let row
+        try {
+          row = await sample(browser, base, scope.project, scenario === 'conflict', scope.pair, route)
+        } catch {
+          // 上下文建立或释放失败后不能复用浏览器。保留此前的耗时与本轮失败，剩余次数由汇总器计为缺测。
+          rounds.push({ phase, scenario, failure: 'context' })
+          break sampling
+        }
+        rounds.push({ phase, scenario, ...row })
+        consecutive[scenario] = row.failure || row.browserErrors ? consecutive[scenario] + 1 : 0
       }
-      rounds.push({ phase, scenario, ...row })
-      consecutive[scenario] = row.failure || row.browserErrors ? consecutive[scenario] + 1 : 0
+      if (Object.values(consecutive).some(n => n >= 3)) break
     }
-    if (Object.values(consecutive).some(n => n >= 3)) break
   }
-  const summary = summarizeBoard(rounds, count)
+  const summary = summarizeBoard(rounds, count, batches.flat())
   return { rounds, summary: scope.pair ? summary.scenarios.commit : summary }
 }
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { boardTask, boardTaskFields, groupSize } from './project-board-fixture.mjs'
 import { boardComparisonReport, checkSharedBoard } from './project-board-comparison.mjs'
+import { boardRoute } from './project-board-route.mjs'
 import { summarizeBoard } from './project-board-samples.mjs'
 
 /** 无参数或返回值。样本总量、跨项目关系、列分布或固定操作号发生变化时断言失败。 */
@@ -146,4 +147,54 @@ test('看板页面释放失败保留前序耗时并标出另一组缺测', () =>
   assert.equal(scenarios.commit.failures.context, 1)
   assert.equal(scenarios.conflict.missing, 1)
   assert.equal(passed, false)
+})
+
+/** 无参数与返回值。独立按样本编号构造首尾和跨列结果，隐藏任务相互换位、锚点方向错误或重复卡片时必须拒绝。 */
+test('万卡看板双向长距离和筛选跨列都核对完整顺序', () => {
+  const rows = Array.from({ length: 10000 }, (_, index) => {
+    const number = index + 1
+    const fields = boardTaskFields(0, number)
+    return { ...fields, id: String(number), number, project_id: 'p', column_id: fields.status, sort_order: number * 2 }
+  })
+  const down = boardRoute(rows, 'p', 'distance', false)
+  assert.equal(down.card, '1')
+  assert.equal(down.anchor, '9999')
+  assert.equal(down.after, true)
+  const tail = rows.slice()
+  tail[0] = { ...tail[0], sort_order: 20001 }
+  assert.ok(down.persisted(tail))
+  assert.ok(boardRoute(tail, 'p', 'distance', true).persisted(rows))
+
+  // 第一张高优先级进行中卡片为 #15，之前有隐藏的 #5。移动 #3 必须落在这两项之间。
+  const forward = boardRoute(rows, 'p', 'filtered', false)
+  assert.equal(forward.card, '3')
+  assert.equal(forward.anchor, '15')
+  assert.equal(forward.hidden, 500)
+  const moved = rows.slice()
+  moved[2] = { ...moved[2], status: 'doing', column_id: 'doing', sort_order: 29 }
+  assert.ok(forward.persisted(moved))
+  const back = boardRoute(moved, 'p', 'filtered', true)
+  assert.equal(back.anchor, '7')
+  const restored = rows.slice()
+  restored[2] = { ...restored[2], sort_order: 13 }
+  assert.ok(back.persisted(restored))
+  moved[0] = { ...moved[0], sort_order: 5 }
+  assert.equal(forward.persisted(moved), false)
+  moved[0] = moved[1]
+  assert.throws(() => forward.persisted(moved), /身份/)
+})
+
+/** 无参数与返回值。缺少方向、滚动距离或真实隐藏项时，即使耗时和回执合格也不允许标记通过。 */
+test('长列和跨列采样拒绝原地拖动、缺少筛选和单向重复', () => {
+  const names = ['distance', 'filtered']
+  const rows = samples().map((row, i) => ({ ...row, status: 200, scenario: names[Math.floor(i / 100)],
+    reverse: i % 2 === 0, scrollPixels: 150000, viewportHeight: 900, hidden: 500 }))
+  assert.ok(summarizeBoard(rows, 100, names).passed)
+  rows[0].scrollPixels = 300
+  rows[1].reverse = true
+  rows[100].hidden = 0
+  const result = summarizeBoard(rows, 100, names)
+  assert.equal(result.passed, false)
+  assert.deepEqual(result.scenarios.distance.failures, { distance: 1, direction: 1 })
+  assert.deepEqual(result.scenarios.filtered.failures, { filter: 1 })
 })

@@ -81,7 +81,7 @@
 | Q66 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 任务抽屉保存与焦点返回，三种视口 | 浅深色、双密度、错误重试组合 |
 | Q67 | 集中版 | [projectShortcuts](../../modules/projects/web/tests/projectShortcuts.test.mjs) · 输入法和浏览器保留键不触发命令 | 自定义键位与危险动作联验 |
 | Q68 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 360 和 768 像素宽模拟触控编辑及移动 | 手机和平板实机评审和异常确认 |
-| Q69 | 对照 | [e2e-projects-board](../../scripts/e2e-projects-board.mjs) · 千项目目录及万卡看板分开对照，单条同步另见 A18 | 长距离拖动、跨列筛选及空闲 CPU |
+| Q69 | 对照 | [e2e-projects-board](../../scripts/e2e-projects-board.mjs) · 千项目目录及万卡看板分开对照，单条同步另见 A18 | [长距离与筛选跨列](./projects-v2-implementation.md#万任务看板拖动采样)待运行，空闲 CPU 待测 |
 | Q70 | 集中版 | [e2e-projects-drafts](../../scripts/e2e-projects-drafts.mjs) · 草稿断网保留、重连、撤权和工作区隔离，[会话注销后重连](../../scripts/e2e-projects-access.mjs) | 整站冷启动和真实网络切换 |
 | Q71 | 集中版 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝 | 真实资源和本地文件保留 |
 | Q72 | 兼容版 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，空轮零上传 | 物理设备乱序和删改并发 |
@@ -2680,3 +2680,9 @@ git diff --check
 - **旧版对照**　使用集中版程序 `9bf310b8` 和[访问联验](../../scripts/e2e-projects-access.mjs)，桌面与受限服务器均可读到同一份 YAML、命令和配置。受限模式正确禁用样本命令，也未请求本地检查清单，但仍能点击添加模板和编辑工作流。两轮仓库快照未变，未提交项目写请求。报告 `.omx/audits/projects-v2/61bd8607/ci-access-before.json` 为修复前失败记录。
 - **源码调整**　宿主检查手动触发的预览和确认，旧单步触发入口返回 410。页面将远端读取和本机写权限分开。撤权时清除工作流输入和运行配置确认，保留便携定义草稿。临时输入、审批和授权归第 3 类，明确排除同步和备份，未新增持久化字段。
 - **待验**　整个阶段完成后按[访问撤回与恢复](./projects-v2-implementation.md#项目访问撤回与恢复)检查新构建、宿主 403 及两个模拟平台。还需现场核对运行确认期间改绑、撤权恢复、实际账号权限与平台超时。未触发真实流水线。回退界面时保留旧写入口的拒绝规则。
+
+### Phase 9 · Q69 / A08、A17 看板长距离与筛选跨列
+
+- **源码核对**　旧逻辑将列标题和侧边都解释成可见列尾。长列中可能把拖到标题的任务送到视口外。现以列标题、卡片中线和尾部空白分别定位，松手时复核命中矩形。侧边及尚未挂载的占位段不提交。无可见卡片时提示追加到完整列尾。
+- **采样范围**　[浏览器输入](../../scripts/lib/project-board-browser.mjs)在真实拖起后滚动到另一端，再定位和释放。筛选跨列通过页面选择高优先级，将卡片放在第一张可见卡片之前。[全量核对](../../scripts/lib/project-board-route.mjs)根据移动前的完整计划独立推算三列顺序，隐藏任务错位也视为失败。拖动指示和样本报告按第 3 类排除同步和备份。位置提交、同步及恢复沿用原项目协议。
+- **待验**　阶段编码结束后执行[万任务看板拖动采样](./projects-v2-implementation.md#万任务看板拖动采样)及统计规则用例。旧版同列结果不作为新增场景的通过依据。另需实机验证触控、侧边拒绝和浏览器原生边缘滚动。

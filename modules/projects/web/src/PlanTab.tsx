@@ -249,7 +249,7 @@ export function PlanTab({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <TaskTypeFilter value={typeFilter} onChange={setTypeFilter} />
-          <select className="ui-select h-8 w-auto text-[12px]" value={prioFilter} onChange={(e) => setPrioFilter(Number(e.target.value))}>
+          <select aria-label="筛选任务优先级" className="ui-select h-8 w-auto text-[12px]" value={prioFilter} onChange={(e) => setPrioFilter(Number(e.target.value))}>
             <option value={-1}>全部优先级</option>
             <option value={3}>高优先</option>
             <option value={2}>中优先</option>
@@ -520,22 +520,43 @@ function Board({
     }
   }, [drag, activeDrag, endDrag])
 
-  /** 接收 event（列上的拖动事件）、length（可见行数），返回当前指针的真实间隙。
-   * 只更新相邻卡片的定位线，避免每次经过卡片都重绘整板。占位尚未挂载时拒绝猜测落点，返回空值。 */
+  /** 接收 event（列上的 DragEvent）与 length（可见任务数），返回原始可见列的间隙下标。
+   * 列头和列尾有独立放置区。侧边、未挂载的虚拟段和脱离当前列的节点不代表列尾，返回空值并撤掉提示线。 */
   function locateGap(event: DragEvent<HTMLDivElement>, length: number) {
-    const target = event.target as HTMLElement
-    if (!event.currentTarget.contains(target) || target.closest('[data-board-placeholder]')) { clearMarker(); return }
-    const row = target.closest<HTMLElement>('[data-board-index]')
-    const line = row ?? event.currentTarget
-    const rect = row?.getBoundingClientRect()
-    const before = rect && event.clientY < rect.top + rect.height / 2
-    if (marker.current !== line) {
+    const zone = event.target instanceof Element
+      ? event.target.closest<HTMLElement>('[data-board-index], [data-board-edge]')
+      : null
+    if (!zone || !event.currentTarget.contains(zone)) {
       clearMarker()
-      marker.current = line
+      return
     }
-    const side = before ? 'before' : 'after'
-    if (line.dataset.drop !== side) line.dataset.drop = side
-    return row ? Number(row.dataset.boardIndex) + (before ? 0 : 1) : length
+    // 自动滚动会让事件目标在释放前移出指针位置。只核对当前区域的矩形，避免对上万张卡片逐个测量。
+    const rect = zone.getBoundingClientRect()
+    if (event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom) {
+      clearMarker()
+      return
+    }
+    let gap: number
+    let side: 'before' | 'after'
+    if (zone.dataset.boardEdge) {
+      gap = zone.dataset.boardEdge === 'head' ? 0 : length
+      side = zone.dataset.boardEdge === 'head' ? 'after' : 'before'
+    } else {
+      const index = Number(zone.dataset.boardIndex)
+      if (!Number.isSafeInteger(index) || index < 0 || index >= length) {
+        clearMarker()
+        return
+      }
+      side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+      gap = index + Number(side === 'after')
+    }
+    // 指示线仅改变伪元素，不挤动列表，也不需在每个拖动事件里重绘整板。
+    if (marker.current !== zone) {
+      clearMarker()
+      marker.current = zone
+    }
+    if (zone.dataset.drop !== side) zone.dataset.drop = side
+    return gap
   }
 
   /** 接收原卡片、目标列、可见间隙、当时的列快照及可选的本次越过原因，返回提交 Promise。拖放和键盘菜单共享版本与锚点校验，冲突不自动重试。 */
@@ -599,8 +620,8 @@ function Board({
           const status = columnStatus(column)
           const rows = displayed[col]
           return (
-            <div key={col}
-              className={`relative flex min-h-[200px] flex-col rounded-lg border border-t-[3px] bg-surface p-2 ${COLUMN_STYLE[status].edge} border-x-hairline-soft border-b-hairline-soft data-[drop=after]:after:absolute data-[drop=after]:after:inset-x-2 data-[drop=after]:after:bottom-1 data-[drop=after]:after:h-0.5 data-[drop=after]:after:bg-tone-info after:pointer-events-none`}
+            <div key={col} data-board-lane={col}
+              className={`relative flex min-h-[200px] flex-col rounded-lg border border-t-[3px] bg-surface px-2 pt-2 ${COLUMN_STYLE[status].edge} border-x-hairline-soft border-b-hairline-soft`}
               onDragOver={event => {
                 if (activeDrag && locateGap(event, rows.length) !== undefined) event.preventDefault()
               }}
@@ -615,7 +636,7 @@ function Board({
               onDragLeave={event => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node)) clearMarker()
               }}>
-              <div className="flex items-center justify-between px-1.5 pb-2 pt-1">
+              <div data-board-edge="head" className="relative flex items-center justify-between px-1.5 pb-2 pt-1 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 data-[drop=after]:after:bg-tone-info">
                 <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-ink">
                   <span className={`h-2 w-2 shrink-0 rounded-full ${COLUMN_STYLE[status].dot}`} />
                   <span className="min-w-0 break-words">{column.name}</span>
@@ -631,7 +652,10 @@ function Board({
                     onQuickStatus={onQuickStatus} onDragStart={startDrag} onDragEnd={endDrag} />
                 </div>
               )} />
-              {!rows.length && !activeDrag && <div className="px-2 py-6 text-center text-[12px] text-muted-soft">拖动任务到这里</div>}
+              {/* 尾部空白由本列最后一段之后的独立区域接收，短列与长列等高时标记紧贴实际卡片。 */}
+              <div data-board-edge="tail" className="relative min-h-2 grow text-center text-[12px] text-muted-soft after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:h-0.5 data-[drop=before]:after:bg-tone-info">
+                {!rows.length && <p className="px-2 py-6">{activeDrag ? '放到完整列尾' : '拖动任务到这里'}</p>}
+              </div>
             </div>
           )
         })}
