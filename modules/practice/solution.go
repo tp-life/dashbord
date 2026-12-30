@@ -80,6 +80,7 @@ var errDraftChanged = errors.New("草稿已在其他页面或设备更新，请�
 // saveVersion 接收 ctx、题目标识、代码、原版本（字符串），返回已保存版本或并发、存储错误。
 // 在同一短事务读取和写入。网络丢失回执时重复发送完全相同的内容可直接确认，不重复登记。
 func (s *Store) saveVersion(ctx context.Context, slug, code, base string) (string, error) {
+	s.rememberDraft(slug, code)
 	return localWrite(s, func(tx *Store) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err

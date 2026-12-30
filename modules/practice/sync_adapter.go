@@ -829,6 +829,12 @@ func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 	if err = tx.Commit(); err != nil {
 		return syncer.ApplyResult{}, err
 	}
+	// 远端采用了不同内容时旧基线不再适用。主事务提交后再清缓存，避免单库模式另取连接死锁。
+	if rec.EntityType == "draft" && result.NotifyChange {
+		if cache := a.st.cacheDB(); cache != nil {
+			_, _ = cache.Exec("DELETE FROM practice_draft_ancestor WHERE slug=?", rec.EntityID)
+		}
+	}
 	// 新预算提交后再撤销旧许可，避免同步回滚时取消仍然有效的请求。
 	if rec.EntityType == "tutor_budget" && result.NotifyChange && a.invalidateBudget != nil {
 		a.invalidateBudget()
@@ -981,27 +987,7 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 				return syncer.ApplyResult{}, err
 			}
 		}
-		return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
-			Module: SyncModPractice, EntityType: "draft", Rec: rec, Base: base, Opts: opts,
-			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-				cur, err := a.st.GetPracticeDraft(rec.EntityID)
-				if errors.Is(err, ErrNotFound) {
-					return false, "", nil, "", nil
-				}
-				if err != nil {
-					return false, "", nil, "", err
-				}
-				lp := practiceDraftPayload{Code: cur.Code}
-				raw, h := marshalAndHash(lp)
-				return true, h, raw, "代码草稿 " + rec.EntityID, nil
-			},
-			RemoteLabel: func() string { return "代码草稿 " + rec.EntityID },
-			ApplyRemote: func() (bool, error) {
-				err := a.st.SyncUpsertPracticeDraft(PracticeDraft{Slug: rec.EntityID, Code: p.Code})
-				return err == nil, err
-			},
-			DeleteLocal: func() error { return a.st.SyncDeletePracticeDraft(rec.EntityID) },
-		})
+		return a.applyDraft(rec, base, opts, p)
 
 	case "answer":
 		var p practiceAnswerPayload
@@ -1478,7 +1464,7 @@ func mergeCardFields(local PracticeCard, remote practiceCardPayload, remoteHLCNe
 // ApplyConflictPayload 接收上下文、类型与标识、选中载荷、删除标记和内核选项。返回写入或登记错误。
 // 处理冲突是新的本地操作，需要与普通编辑使用相同事务和稳定键。
 func (a *PracticeAdapter) ApplyConflictPayload(ctx context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
-	return a.st.write(func(unit *Store) error {
+	err := a.st.write(func(unit *Store) error {
 		a := NewPracticeAdapter(unit)
 		switch entityType {
 		case "draft":
@@ -1631,6 +1617,13 @@ func (a *PracticeAdapter) ApplyConflictPayload(ctx context.Context, entityType, 
 		}
 		return fmt.Errorf("不支持的学习冲突类型 %q", entityType)
 	})
+	// 人工裁决产生新分支，后续保存重新采集可信基线。缓存清理失败不会影响已登记的裁决。
+	if err == nil && entityType == "draft" {
+		if cache := a.st.cacheDB(); cache != nil {
+			_, _ = cache.Exec("DELETE FROM practice_draft_ancestor WHERE slug=?", entityID)
+		}
+	}
+	return err
 }
 
 // marshalAndHash 接收规范化同步值，返回 JSON 和内容摘要。调用方仅传递基础类型组成的协议结构。

@@ -440,6 +440,7 @@ func (s *Store) GetPracticeAttempt(id string) (*PracticeAttempt, error) {
 
 // SavePracticeDraft 接收 slug（string，题目标识）和 code（string，完整代码），按题目标识保存代码草稿。返回校验、存储或事务错误。
 func (s *Store) SavePracticeDraft(slug, code string) error {
+	s.rememberDraft(slug, code)
 	return s.write(func(s *Store) error {
 		d := PracticeDraft{Slug: slug, Code: code, UpdatedAt: time.Now().UTC().Unix()}
 		if err := s.SyncUpsertPracticeDraft(d); err != nil {

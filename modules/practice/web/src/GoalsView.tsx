@@ -1,7 +1,7 @@
 /** 学习目标页面。表单与远端投影分离，刷新只更新列表，用户确认前不会写入路线或成绩。 */
 import { useEffect, useRef, useState } from 'react'
 import { GoalDiagnosis } from './GoalDiagnosis'
-import { GoalComparison, GoalRecovery } from './GoalRecovery'
+import { GoalComparison, GoalRecovery, RevisionReview } from './GoalRecovery'
 import { MaterialShelf } from './MaterialShelf'
 import { GoalPractice } from './TopicPractice'
 import { RouteExchange } from './RouteExchange'
@@ -33,7 +33,7 @@ const columns = { todo: '待学习', learning: '学习中', review: '待复习',
 type Board = Record<string, { column: keyof typeof columns; level: number; reason: string }>
 const states = { skipped: '已跳过', ready: '可开始', learning: '学习中', blocked: '等待前置', done: '步骤已完成' }
 type Progress = Record<string, { state: keyof typeof states; level: number }>
-type Item = Omit<Edit, 'operation'> & { progress: Progress; conflict_reasons?: Record<string, string>; conflicts: string[]; history: { id: string; after: Goal; material_batch?: string[]; undo_batch?: boolean }[] }
+type Item = Omit<Edit, 'operation'> & { progress: Progress; conflict_reasons?: Record<string, string>; conflicts: string[]; history: { id: string; before?: Goal; after: Goal; material_batch?: string[]; undo_batch?: boolean }[] }
 type Concept = { id: string; name: string; uses: { goal: string; title: string; name: string; step: string; source: string }[] }
 
 /** conceptIndex 接收目标投影，返回按稳定标识组织的知识点与引用。回收站隐藏的目标仍保留历史，恢复后可重新关联。
@@ -223,6 +223,7 @@ export function GoalForm({ diagnosisScope, standalone, rev, edit, concepts, busy
       <div className="flex flex-wrap justify-end gap-2 border-t border-hairline pt-3">
         {park && <button className="ui-btn" onClick={park}>暂存并退出</button>}
         <button className="ui-btn" onClick={cancel}>取消</button>
+        {edit.version && <span className="text-xs text-muted">保存后为「{labels[g.status]}」 · 已验收 {g.accepted.length}/{checks(g.criteria).length}</span>}
         <button className="ui-btn ui-btn-primary" disabled={blocked || !!loop || missingReason} onClick={() => submit(edit)}>{busy ? '正在保存…' : edit.resolves ? '确认解决冲突' : edit.version ? '保存修订' : '确认创建'}</button>
       </div>
     </fieldset>
@@ -422,7 +423,7 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
       if (stale || token !== epoch.current || !await drafts.connect(data.access) || stale || token !== epoch.current) return
       setLoadError('')
       setItems(data.items.map(item => ({
-        ...item, progress: data.progress?.[item.id] ?? {}, goal: readGoal(item.goal), history: item.history.map(r => ({ ...r, after: readGoal(r.after) })),
+        ...item, progress: data.progress?.[item.id] ?? {}, goal: readGoal(item.goal), history: item.history.map(r => ({ ...r, before: r.before && readGoal(r.before), after: readGoal(r.after) })),
       })))
     }).catch(e => {
       if (stale || token !== epoch.current) return
@@ -547,6 +548,11 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
               return <Notice key={id} tone="warn">
                 <p>并发修订待处理 · {item.conflict_reasons?.[id] || '请核对两个版本'}</p>
                 <p className="my-2 break-words">{branch.after.title} · {outline(branch.after).nodes.map(n => n.title).join(' → ')}</p>
+                <details className="mb-2">
+                  <summary className="cursor-pointer">逐项核对并发修改</summary>
+                  <RevisionReview key={item.version} current={g} revision={branch.after} before={branch.before} conflict
+                    edit={goal => open({ ...revise(item, goal), resolves: id })} />
+                </details>
                 <div className="flex flex-wrap gap-2">
                   <button className="ui-btn ui-btn-sm" onClick={() => open({ ...revise(item, {}), resolves: id })}>基于当前路线处理</button>
                   <button className="ui-btn ui-btn-sm" onClick={() => open({ ...revise(item, branch.after), resolves: id })}>基于并发分支处理</button>
@@ -569,6 +575,10 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
               {!['archived', 'trashed'].includes(g.status) && <button className="ui-btn" onClick={() => change({ status: 'archived' })}>归档</button>}
               {g.status !== 'trashed' && <button className="ui-btn ui-btn-ghost" onClick={() => change({ status: 'trashed' })}>移入回收站</button>}
             </div>
+            {g.status === 'paused' && <p className="text-xs text-muted">
+              已停止为此目标新增建议。已有卡片仍会独立复习，暂停共享牌组会影响其他目标。
+              <a className="ml-1 text-primary" href="#practice/cards">单独管理牌组暂停与恢复</a>
+            </p>}
             {!!receipts?.length && item.history.length === 1 && g.status === 'active' && !item.conflicts.length &&
               <div className="space-y-2 border-t border-hairline pt-3 text-sm">
                 {!pending ? <button className="ui-btn ui-btn-sm" onClick={() => setWithdrawal({ ...revise(item, { status: 'trashed' }), undo_batch: true })}>撤销资料目标批次</button> :
@@ -585,8 +595,13 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
               <p className="text-xs text-muted">资料目标批次已撤销。恢复目标不会重新建立已解除的资料关联。</p>}
             {item.history.length > 1 && <details className="text-xs text-muted">
               <summary className="cursor-pointer">修订历史 · {item.history.length} 版{item.conflicts.length > 0 && ' · 含并发分支'}</summary>
-              {[...item.history].reverse().map(({ id, after }) => <div key={id} className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              {[...item.history].reverse().map(({ id, after, before }) => <div key={id} className="mt-2 flex flex-wrap items-center justify-between gap-2">
                 <span>{item.conflicts.includes(id) && '并发分支 · '}{after.title} · {after.minutes} 分钟 · {labels[after.status]} · {after.stages?.map(s => s.title).join(' / ')} {outline(after).nodes.map(n => n.title).join(' → ')}</span>
+                <details className="w-full">
+                  <summary className="cursor-pointer">比较与选择性恢复</summary>
+                  <RevisionReview key={item.version} current={g} revision={after} before={before} conflict={item.conflicts.includes(id)}
+                    edit={goal => open({ ...revise(item, goal), resolves: item.conflicts.includes(id) ? id : undefined })} />
+                </details>
                 <button className="ui-btn ui-btn-sm" onClick={() => open(revise(item, after))}>查看并恢复</button>
               </div>)}
             </details>}

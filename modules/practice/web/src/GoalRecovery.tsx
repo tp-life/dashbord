@@ -74,6 +74,67 @@ function describe(g: Goal, key: Part) {
   return String(g[key] || '未填写')
 }
 
+// 验收及状态需显式决定，历史修订不能凭一次普通字段恢复让当前目标自动完成或移入回收站。
+const statusNames = { active: '进行中', paused: '已暂停', archived: '已归档', completed: '已完成', trashed: '回收站' }
+
+/** RevisionReview 接收最新目标、历史内容、可选修订前像、冲突标志和编辑回调，返回逐项核对面板。
+ * 只组装下一份编辑草案。父级按当前版本重新挂载，旧选择不套用到新数据，未满足验收条件时禁止提交完成状态。
+ */
+export function RevisionReview({ current, revision, before, conflict, edit }: {
+  current: Goal; revision: Goal; before?: Goal; conflict: boolean; edit: (goal: Goal) => void
+}) {
+  const [selected, select] = useState<Partial<Record<Part, boolean>>>({})
+  const [restoreStatus, setRestoreStatus] = useState(false)
+  const [choices, choose] = useState<Record<string, boolean>>({})
+  const different = (Object.keys(fields) as Part[]).filter(key => comparablePart(current, key) !== comparablePart(revision, key))
+  // 目录、前置依赖和稳定编号作为一组恢复，避免删掉父章节却留下仍引用它的步骤。
+  const result = { ...current }
+  for (const key of different) if (selected[key]) Object.assign(result, part(revision, key))
+  if (restoreStatus) result.status = revision.status
+  const criteria = [...new Set(result.criteria.split('\n').map(v => v.trim()).filter(Boolean))]
+  const changedChecks = criteria.filter(v => current.accepted.includes(v) !== revision.accepted.includes(v))
+  // 用户填写的条件可被命名为任意字符串。只读本次明确选择的自有属性，不能把原型链上同名方法当成已通过。
+  result.accepted = criteria.filter(v => changedChecks.includes(v) && Object.hasOwn(choices, v) ? choices[v] : current.accepted.includes(v))
+  const invalid = result.status === 'completed' && result.accepted.length !== criteria.length
+  const changed = different.some(key => selected[key]) || restoreStatus || changedChecks.some(v => result.accepted.includes(v) !== current.accepted.includes(v))
+  const removed = current.nodes.filter(n => !result.nodes.some(next => next.id === n.id))
+  const lostChecks = current.accepted.filter(v => !criteria.includes(v))
+  return <div className="min-w-0 space-y-3 rounded-xl bg-surface-2 p-3 text-sm text-default">
+    <p className="text-xs text-muted">默认保留当前内容。勾选要带入编辑器的项目，保存时追加新修订。已完成的训练、复习和专注记录不会被改写。</p>
+    {different.map(key => <section key={key} className="space-y-2 border-t border-hairline pt-2">
+      <label className="flex items-center gap-2 font-medium">
+        <input type="checkbox" checked={!!selected[key]} onChange={e => select({ ...selected, [key]: e.target.checked })} />
+        采用{conflict ? '分支' : '历史'}的{fields[key]}
+      </label>
+      {before && comparablePart(before, key) === comparablePart(revision, key) &&
+        <p className="text-xs text-muted">本次修订未改动该项，采用后会撤回其他修订的变化。</p>}
+      <div className="grid gap-2 sm:grid-cols-2">
+        {[current, revision].map((value, i) => <div key={i} className="min-w-0 rounded-lg bg-surface p-2">
+          <strong className="text-xs text-muted">{i === 0 ? '当前' : conflict ? '并发分支' : '历史修订'}</strong>
+          <p className="max-h-52 overflow-auto whitespace-pre-wrap break-words">{describe(value, key)}</p>
+        </div>)}
+      </div>
+    </section>)}
+    {current.status !== revision.status && <label className="flex items-center gap-2">
+      <input type="checkbox" checked={restoreStatus} onChange={e => setRestoreStatus(e.target.checked)} />
+      将状态从「{statusNames[current.status]}」改为「{statusNames[revision.status]}」
+    </label>}
+    {changedChecks.length > 0 && <fieldset className="space-y-1">
+      <legend className="font-medium">核对验收勾选</legend>
+      {changedChecks.map(text => <label key={text} className="flex items-start gap-2 break-words">
+        <input type="checkbox" checked={result.accepted.includes(text)} onChange={e => choose({ ...choices, [text]: e.target.checked })} />
+        {text}（当前{current.accepted.includes(text) ? '已勾选' : '未勾选'}，所选版本{revision.accepted.includes(text) ? '已勾选' : '未勾选'}）
+      </label>)}
+    </fieldset>}
+    {!!removed.length && <Notice tone="warn">以下步骤将从当前路线移除。{removed.map(n => n.title).join('、')}</Notice>}
+    {!!lostChecks.length && <Notice tone="warn">以下勾选将随条件移除。{lostChecks.join('、')}</Notice>}
+    {invalid && <Notice tone="warn">仍有未确认的验收条件，请先重新核对或保留进行中的状态。</Notice>}
+    <button className="ui-btn ui-btn-sm" disabled={invalid || (!changed && !conflict)} onClick={() => edit(result)}>
+      {changed ? '按选择继续编辑' : conflict ? '保留当前内容并核对裁决' : '尚未选取变化'}
+    </button>
+  </div>
+}
+
 /** GoalComparison 接收过期编辑、本机基线、最新目标、身份、重新编辑回调。返回差异和只读合并预览，网络或结构错误保留原稿。 */
 export function GoalComparison({ edit, base, current, headers, change }: {
   edit: Edit; base?: Goal; current?: Latest; headers?: Record<string,string>; change: (v: Edit, base?: Goal) => void

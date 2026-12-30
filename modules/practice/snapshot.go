@@ -873,6 +873,10 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	if err = tx.Commit(); err != nil {
 		return zero, err
 	}
+	// 切换快照后，原编辑链已失效。仅在主库提交成功后清理可再生缓存，缓存故障不回滚已完成的恢复。
+	if cache := a.st.cacheDB(); cache != nil {
+		_, _ = cache.Exec("DELETE FROM practice_draft_ancestor")
+	}
 	// 恢复前确认的价格和额度不可复用。本机记账身份和消费流水不由快照替换。
 	if a.invalidateBudget != nil {
 		a.invalidateBudget()

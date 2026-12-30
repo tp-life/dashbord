@@ -331,5 +331,7 @@ CREATE TABLE practice_share_receipts(id TEXT PRIMARY KEY,body TEXT NOT NULL);
 		{Version: 31, UpSQL: `
 CREATE TABLE practice_restore_guard(id INTEGER PRIMARY KEY CHECK(id=1),checkpoint TEXT NOT NULL,attempt TEXT NOT NULL);
 `},
+		// 仅保存可丢弃的本机加密基线，不进入同步、快照或整机备份。无独立缓存库时由内核在主库幂等建表。
+		{Version: 32, CacheUpSQL: `CREATE TABLE IF NOT EXISTS practice_draft_ancestor(slug TEXT PRIMARY KEY,wrapped TEXT NOT NULL);`},
 	}
 }
