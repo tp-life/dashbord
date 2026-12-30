@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+/** 项目导入对话框。路径预览只属于本次会话，确认后才提交到项目写入接口。 */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { chooseDirectory } from './runtime'
 import {
   Cloud,
@@ -41,6 +42,7 @@ const LAST_CLONE_ROOT = 'dashbord.projects.cloneRoot'
 
 type ImportTab = 'local_path' | 'local' | 'url' | 'platform'
 
+/** 项目扫描接口的单路径建议。缺少外部探测能力时仍有名称和基本的文件映射。 */
 interface DetectedLocalPath {
   name: string
   slug: string
@@ -52,16 +54,15 @@ interface DetectedLocalPath {
   post_extract_cmd: string
   default_remote_dir: string
   default_docker_config?: DockerConfig
-  is_git_repo?: boolean
-  is_file?: boolean
-  notes: string
+  notes?: string
 }
 
 function getDefaultCloneRoot(): string {
   return localStorage.getItem(LAST_CLONE_ROOT) || localStorage.getItem(LAST_SCAN_ROOT) || '~/Work'
 }
 
-/** Unified project import dialog: local directory scan, arbitrary Git URL, or GitHub / self-hosted Git platform browser. */
+/** 接收 onClose（关闭回调）、onImported（已导入项目数组回调）和可选 onOpenProject（项目标识回调）。
+ * 返回本地与远端导入面板，读取或提交失败时在面板中提示，不自动重新提交。 */
 export function ImportDialog({
   onClose,
   onImported,
@@ -78,6 +79,9 @@ export function ImportDialog({
   const [localPath, setLocalPath] = useState('')
   const [localPathPicker, setLocalPathPicker] = useState(false)
   const [detectingLocal, setDetectingLocal] = useState(false)
+  const preview = useRef<AbortController | null>(null)
+  // 关闭弹窗后取消待处理的读取，防止上一次选择影响后续导入。
+  useEffect(() => () => preview.current?.abort(), [])
   const [lastDetectedLocalPath, setLastDetectedLocalPath] = useState('')
   const [localDetected, setLocalDetected] = useState<DetectedLocalPath | null>(null)
   const [localName, setLocalName] = useState('')
@@ -228,17 +232,30 @@ export function ImportDialog({
 
   // ---------------- Actions ----------------
 
+  /** 接收 raw（string，用户正在输入的路径），无返回值。路径改变即废弃旧建议，防止不同目标共用启动命令。 */
+  function editLocalPath(raw: string) {
+    preview.current?.abort()
+    setDetectingLocal(false)
+    setLocalPath(raw)
+    setLocalDetected(null)
+    setLastDetectedLocalPath('')
+  }
+
+  /** 接收 raw（string，候选路径），返回 Promise<void>。识别失败保留输入，只接受最后一次选择的回执。 */
   const detectLocalPath = async (raw: string) => {
     const p = raw.trim()
-    setLocalPath(p)
+    editLocalPath(p)
     if (!p) return
+    const control = new AbortController()
+    preview.current = control
     setDetectingLocal(true)
     setError('')
     try {
-      const res = await api<DetectedLocalPath>('/api/fs/detect-project', {
-        method: 'POST',
-        body: JSON.stringify({ path: p }),
+      const res = await api<DetectedLocalPath>('/api/projects-hub/scan', {
+        method: 'POST', signal: control.signal,
+        body: JSON.stringify({ mode: 'preview', path: p }),
       })
+      if (control.signal.aborted) return
       setLastDetectedLocalPath(p)
       setLocalDetected(res)
       setLocalName(res.name)
@@ -250,16 +267,16 @@ export function ImportDialog({
       setLocalMappings(res.artifact_mappings || [{ source: '.', target: '.', executable: false }])
       setLocalRemoteDir(res.default_remote_dir || '')
     } catch (e: any) {
-      setLocalDetected(null)
-      setError('识别本地路径失败：' + e.message)
+      if (!control.signal.aborted) setError('识别本地路径失败：' + e.message)
     } finally {
-      setDetectingLocal(false)
+      if (!control.signal.aborted) setDetectingLocal(false)
     }
   }
 
+  /** 无参数，返回 Promise<void>。只提交当前路径已显示的建议及手动编辑，失败保留表单并提示。 */
   const submitLocalPath = async () => {
     const p = localPath.trim()
-    if (!p) return
+    if (!p || p !== lastDetectedLocalPath || !localDetected || detectingLocal || submitting) return
     setSubmitting(true)
     setError('')
     try {
@@ -482,7 +499,7 @@ export function ImportDialog({
           <button type="button" className="ui-btn" onClick={onClose}>
             取消
           </button>
-          <button type="button" className="ui-btn ui-btn-primary" disabled={!localPath.trim() || detectingLocal || submitting} onClick={submitLocalPath}>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={!localDetected || detectingLocal || submitting} onClick={submitLocalPath}>
             {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             添加并配置部署
           </button>
@@ -594,22 +611,22 @@ export function ImportDialog({
           <div className="space-y-4">
             <Field
               label="本地文件或文件夹路径（无需 Git 仓库）"
-              hint="支持直接选择预编译二进制文件（如 ./server）、Node/前端编译后的 dist 目录，或任意本地项目目录；将自动识别启动方式并启用部署。"
+              hint="支持直接选择预编译二进制文件（如 ./server）、Node/前端编译后的 dist 目录，或任意本地项目目录；离开输入框或按回车预览配置，确认后导入。"
             >
               <div className="flex gap-2">
                 <input
                   autoFocus
                   className="ui-input flex-1 font-mono"
                   value={localPath}
-                  onChange={(e) => setLocalPath(e.target.value)}
+                  disabled={submitting} onChange={(e) => editLocalPath(e.target.value)}
                   onBlur={() => {
                     const p = localPath.trim()
-                    if (p && p !== lastDetectedLocalPath) void detectLocalPath(p)
+                    if (p && !detectingLocal && p !== lastDetectedLocalPath) void detectLocalPath(p)
                   }}
                   onKeyDown={(e) => e.key === 'Enter' && localPath.trim() && void detectLocalPath(localPath)}
                   placeholder="/path/to/my-binary 或 /path/to/node-app/dist"
                 />
-                <button type="button" className="ui-btn shrink-0" onClick={() => setLocalPathPicker(true)}>
+                <button type="button" className="ui-btn shrink-0" disabled={submitting} onClick={() => setLocalPathPicker(true)}>
                   <FolderOpen className="h-3.5 w-3.5" /> 选择文件 / 目录
                 </button>
               </div>
@@ -625,13 +642,13 @@ export function ImportDialog({
               <div className="flex items-start gap-2 rounded-lg border border-hairline bg-tone-ok-soft px-3 py-2 text-[12.5px] text-tone-ok">
                 <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <div>
-                  <span className="font-semibold">已识别：{localDetected.framework}</span>
+                  <span className="font-semibold">{localDetected.framework ? '已识别：' + localDetected.framework : '已读取路径，请核对默认配置'}</span>
                   {localDetected.notes && <span className="ml-2">{localDetected.notes}</span>}
                 </div>
               </div>
             )}
 
-            {localPath.trim() && (
+            {localDetected && (
               <div className="space-y-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="项目名称">

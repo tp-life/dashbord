@@ -37,12 +37,13 @@ const (
 // Detector infers build settings for a directory (the deploy module's detection).
 type Detector func(dir string) (serviceType, buildCommand string)
 
-// LocalDetectInfo holds full deployment metadata inferred from a local directory or single file.
+// LocalDetectInfo 是项目侧对路径探测能力的本地消息。提示仅用于当次预览，目录本身不随配置同步。
 type LocalDetectInfo struct {
 	Name                string            `json:"name"`
 	Slug                string            `json:"slug"`
 	ServiceType         string            `json:"service_type"`
 	Framework           string            `json:"framework"`
+	Notes               string            `json:"notes,omitempty"`
 	BuildCommand        string            `json:"build_command"`
 	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
 	DefaultExecStart    string            `json:"default_exec_start"`
@@ -575,14 +576,66 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+// localImportDefaults 接收 pPath（string，本机路径）和 fi（os.FileInfo，已核实的文件状态）。
+// 返回项目导入建议，无错误。可选识别能力缺失或失败时只使用项目原有默认值，不调用其他模块的私有接口。
+// 预览和正式导入分别探测，写入不信任旧预览中的文件状态。
+func (m *Module) localImportDefaults(pPath string, fi os.FileInfo) LocalDetectInfo {
+	var det LocalDetectInfo
+	if m.DetectPath != nil {
+		if d, derr := m.DetectPath(pPath); derr == nil {
+			det = d
+		}
+	}
+	if det.Name == "" {
+		det.Name = baseName(pPath)
+	}
+	if det.ServiceType == "" {
+		if !fi.IsDir() {
+			det.ServiceType = "binary"
+		} else {
+			det.ServiceType = "script"
+		}
+	}
+	if len(det.ArtifactMappings) == 0 {
+		if !fi.IsDir() {
+			det.ArtifactMappings = []ArtifactMapping{{Source: ".", Target: baseName(pPath), Executable: det.ServiceType == "binary"}}
+		} else {
+			det.ArtifactMappings = []ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		}
+	}
+	if !fi.IsDir() && det.DefaultExecStart == "" && det.ServiceType == "binary" {
+		det.DefaultExecStart = "./" + baseName(pPath)
+	}
+	return det
+}
+
+// handleScan 接收 w（http.ResponseWriter）与 r（*http.Request），无返回值。路径无效或模式不匹配时返回 400。
+// 单路径预览与目录扫描共用文件浏览权限，前者只探测所选目标，无递归、数据库写入或出站登记。
 func (m *Module) handleScan(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		Mode          string `json:"mode"`
+		Path          string `json:"path"`
 		Root          string `json:"root"`
 		Depth         int    `json:"depth"`
 		IncludeNonGit *bool  `json:"include_non_git"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if in.Mode != "" {
+		// 使用独立的 path 字段，旧宿主会因缺少 root 拒绝请求，避免误扫描整个目标目录。
+		path := expandHome(in.Path)
+		if in.Mode != "preview" || path == "" || in.Root != "" {
+			writeErr(w, http.StatusBadRequest, errors.New("请选择单个本机目录或文件进行预览"))
+			return
+		}
+		fi, err := os.Stat(path)
+		if err != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+			writeErr(w, http.StatusBadRequest, errors.New("目标不是可用的本机目录或普通文件"))
+			return
+		}
+		writeJSON(w, http.StatusOK, m.localImportDefaults(path, fi))
 		return
 	}
 	root := expandHome(in.Root)
@@ -646,8 +699,8 @@ func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleImportLocal registers any existing local directory or single file (e.g. compiled binary or
-// Node dist/ folder) as a project without requiring a .git repository.
+// handleImportLocal 接收 w（http.ResponseWriter）和 r（*http.Request），导入目录或普通文件，无返回值。
+// 输入错误返回 400，重复路径返回已有项目；数据库读取失败时停止，避免把未知状态当作可新建。
 func (m *Module) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Path                string            `json:"path"`
@@ -674,13 +727,17 @@ func (m *Module) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fi, err := os.Stat(pPath)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("本地路径不存在：%s", pPath))
+	if err != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+		writeErr(w, http.StatusBadRequest, errors.New("目标不是可用的本机目录或普通文件"))
 		return
 	}
 
-	// If this exact path is already managed, return it cleanly.
-	existing, _ := m.st.ListProjects()
+	// 重复导入返回原有项目，读取失败时不能假定目录空闲。
+	existing, err := m.st.ListProjects()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("暂时无法核对路径占用"))
+		return
+	}
 	for i := range existing {
 		if sameDir(pPath, expandHome(existing[i].LocalDir)) {
 			m.Refresh(r.Context(), &existing[i])
@@ -689,32 +746,7 @@ func (m *Module) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var det LocalDetectInfo
-	if m.DetectPath != nil {
-		if d, derr := m.DetectPath(pPath); derr == nil {
-			det = d
-		}
-	}
-	if det.Name == "" {
-		det.Name = baseName(pPath)
-	}
-	if det.ServiceType == "" {
-		if !fi.IsDir() {
-			det.ServiceType = "binary"
-		} else {
-			det.ServiceType = "script"
-		}
-	}
-	if len(det.ArtifactMappings) == 0 {
-		if !fi.IsDir() {
-			det.ArtifactMappings = []ArtifactMapping{{Source: ".", Target: baseName(pPath), Executable: det.ServiceType == "binary"}}
-		} else {
-			det.ArtifactMappings = []ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
-		}
-	}
-	if !fi.IsDir() && det.DefaultExecStart == "" && det.ServiceType == "binary" {
-		det.DefaultExecStart = "./" + baseName(pPath)
-	}
+	det := m.localImportDefaults(pPath, fi)
 
 	name := strings.TrimSpace(in.Name)
 	if name == "" {

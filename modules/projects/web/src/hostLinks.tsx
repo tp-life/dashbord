@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+/** 项目侧只通过公开能力打开运维界面。路径输入属于当前设备，不写入偏好、草稿、同步或备份。 */
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useCapabilityAvailable } from '@workbench/shell'
-import { Tag } from './runtime'
+import { CAP, Dialog, Field, Tag, useCapability } from './runtime'
 import { getProjectsContext } from './setup'
 
 /** 项目侧只消费三种部署消息。宿主缺少部署模块时保留机器名称、手动输入路径等基础功能。 */
@@ -42,27 +43,80 @@ export function HostLink({ hostId, name, className }: { hostId?: string; name?: 
   )
 }
 
-/** 接收打开标志、可选路径与选择规则、关闭与选择回调，返回空节点。取消或调用失败只关闭，忽略卸载后的结果。 */
-export function FolderPickerModal({ open, initialPath, allowFile, title, onClose, onSelect }: { open: boolean; initialPath?: string; allowFile?: boolean; title?: string; onClose: () => void; onSelect: (path: string) => void }) {
-  const cb = useRef({ onClose, onSelect })
-  cb.current = { onClose, onSelect }
+/** 一次路径选择的参数。调用方持有当前项目版本，只有明确选择后才提交，空路径视为取消。 */
+interface PathRequest {
+  initialPath?: string
+  allowFile?: boolean
+  title?: string
+  onClose: () => void
+  onSelect: (path: string) => void
+}
+
+/** 接收 open（boolean）和选项（PathRequest），返回本轮选择器或空节点，无异常。
+ * 路径浏览权限和可选的浏览界面分别判断。撤权时销毁输入与待处理回调，重新授权不能沿用旧确认。 */
+export function FolderPickerModal({ open, ...request }: PathRequest & { open: boolean }) {
+  const files = useCapability(CAP.fileBrowser)
+  const available = useCapabilityAvailable('deploy.pick_path.v1')
+  const { onClose } = request
   useEffect(() => {
-    if (!open) return
-    let alive = true
-    call('deploy.pick_path.v1', { initial_path: initialPath, allow_file: allowFile, title }).then(
-      (r) => {
-        if (!alive) return
-        if (r.path) cb.current.onSelect(r.path)
-        else cb.current.onClose()
-      },
-      () => alive && cb.current.onClose(),
-    )
-    return () => {
-      alive = false
+    if (open && !files.available) onClose()
+  }, [open, files.available, onClose])
+  return open && files.available ? <PathChoice {...request} available={available} /> : null
+}
+
+/** 接收 request（PathRequest 与选择器是否可用的布尔标志），返回手动输入框或等待外部选择的空节点。
+ * 模块缺席或调用失败时仍可输入路径。取消直接关闭，绝不自动提交初始目录，也不在提供者恢复后抢走输入。 */
+function PathChoice(request: PathRequest & { available: boolean }) {
+  const [manual, setManual] = useState(!request.available)
+  const [path, setPath] = useState(request.initialPath === '~/' ? '' : request.initialPath ?? '')
+  const cb = useRef(request)
+  cb.current = request
+  useEffect(() => {
+    if (manual) return
+    if (!request.available) {
+      setManual(true)
+      return
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
-  return null
+    let alive = true
+    const { initialPath, allowFile, title } = cb.current
+    // 延迟到本轮挂载稳定后再调用，避免严格模式的首次清理留下重复弹窗。切换项目时忽略晚到结果。
+    void Promise.resolve().then(async () => {
+      if (!alive) return
+      let result: { path: string | null }
+      try {
+        result = await call('deploy.pick_path.v1', { initial_path: initialPath, allow_file: allowFile, title })
+      } catch {
+        if (alive) setManual(true)
+        return
+      }
+      if (!alive) return
+      if (result.path) cb.current.onSelect(result.path)
+      else cb.current.onClose()
+    })
+    return () => { alive = false }
+  }, [manual, request.available])
+
+  /** 接收 event（FormEvent，手动确认事件），无返回值。拒绝空输入，路径合法性和权限由宿主提交时复核。 */
+  function select(event: FormEvent) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (path.trim()) request.onSelect(path.trim())
+  }
+
+  if (!manual) return null
+  return <Dialog title={request.title || '选择本机目录'} onClose={request.onClose}
+    description="目录浏览器暂不可用。请输入运行工作台的设备上的路径，路径仅在这台设备生效。">
+    <form onSubmit={select} className="space-y-4">
+      <Field label={request.allowFile ? '本机目录或单个文件' : '本机目录'}>
+        <input className="ui-input w-full font-mono" aria-label="本机路径" autoFocus autoComplete="off"
+          spellCheck={false} placeholder="~/projects/example" required value={path} onChange={event => setPath(event.target.value)} />
+      </Field>
+      <div className="flex justify-end gap-2">
+        <button type="button" className="ui-btn" onClick={request.onClose}>取消</button>
+        <button type="submit" className="ui-btn ui-btn-primary" disabled={!path.trim()}>使用此路径</button>
+      </div>
+    </form>
+  </Dialog>
 }
 
 /** 无参数，异步返回新服务的项目 ID。取消、停用或拒绝时返回空值。 */

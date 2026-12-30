@@ -26,7 +26,7 @@
 | Q4 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 合成旧库升级后核对任务标识和编号 | 真实历史库升级 |
 | Q5 | 方案 | [projects-v2-audit](./projects-v2-audit.md) · 风险与分阶段计划已列出 | 风险关闭情况见分项记录 |
 | Q6 | 集中版 | [groups](../../modules/projects/groups_test.go) · 解散组保留成员，恢复不覆盖后续改组 | 成员离线改组后的界面提示 |
-| Q7 | 集中版 | [先建计划再绑定远端](../../modules/projects/bind_remote_test.go)，[本地绑定后刷新及重复路径拒绝](../../scripts/e2e-projects-capabilities.mjs) | 目录选择器与重复占用提示 |
+| Q7 | 集中版、路径绑定复测 | [先建计划再绑定远端](../../modules/projects/bind_remote_test.go)，[本地绑定后刷新及重复路径拒绝](../../scripts/e2e-projects-capabilities.mjs) | [选择器、裁剪版输入和重复占用提示已复测](#phase-9-空项目绑定与路径占用) |
 | Q8 | 集中版、运维裁剪版 | [摘要、归档与迁移](../../modules/projects/development_test.go)，[移除运维模块后从今日及风险进入任务](../../scripts/e2e-projects-capabilities.mjs) | 已核对前后端一同裁剪 |
 | Q9 | 集中版 | [有效页签和计划项](../../modules/projects/web/tests/plan.test.mjs)，[最近五项去重、置顶排除、折叠、刷新与重载](../../scripts/e2e-projects-return.mjs) | 窄屏侧栏实机核对 |
 | Q10 | 集中版、本轮 | [组合筛选及千行分段](../../modules/projects/web/tests/projectList.test.mjs)，[批量操作排除隐藏项](../../modules/projects/web/tests/batch.test.mjs)，[目录返回](../../scripts/e2e-projects-return.mjs)实测偏移 0 像素，接管焦点时取消恢复 | 已复测返回偏移 |
@@ -3165,3 +3165,15 @@ git diff --check
 | 裁剪程序旧书签 | 15/15 | 9 个旧地址均定位到缺席提示或项目筛选，项目详情误读为 0。切换项目后的晚到引用未覆盖当前页面。 |
 
 本机报告保存在 `.omx/audits/projects-v2/fac5171f/` 下的 `build.json`、`cycle.json`、`trimmed.json` 和 `navigation.json`。本次只改验收工具，项目、任务、显示偏好及版本计划沿用现有同步与备份归属。临时程序、仓库、浏览器配置和报告属于本机验收产物，排除同步及备份。本次覆盖两个模块一同缺席及恢复，未执行远端部署、真实发布或跨物理设备操作。全仓边界及最终发行版仍需另行核对。
+
+### Phase 9 空项目绑定与路径占用
+
+2026-12-31，Q7、A15。运维裁剪后，项目详情仍显示绑定按钮，原选择器调用失败会直接关闭。本地导入预览还会请求部署模块的文件探测路由。项目现在按文件浏览授权提供[手动路径输入](../../modules/projects/web/src/hostLinks.tsx)，通过自己的扫描接口调用已有的 `deploy.detect_project.v1`。提供者缺席时给出可核对的基本建议。切换输入会取消旧预览。
+
+[绑定仓储](../../modules/projects/local_binding.go)在探测结束后读取其他项目路径，在事务外解析符号链接，事务内重新核对占用范围。新路径尚未核实时拒绝旧选择，重复路径返回 409 和占用项目名称。此保护适用于现有项目绑定及克隆回填，不保证外部进程在提交瞬间替换符号链接时的文件系统原子性。
+
+在 Darwin arm64、Node.js 26、Chrome Headless Shell 149 上，从 `2c294795` 加本轮项目代码和脚本生成隔离源码树 `83e22b92`，依赖保持 Workbench v0.6.1。完整程序 `b7a85e1f` 和裁剪程序 `ae3ca25d` 各构建一次。按[空项目路径演练](./projects-v2-implementation.md#空项目绑定本机路径)，完整程序通过 23 项，裁剪程序通过 19 项，均无浏览器异常。首次取消未发送绑定，选定后仅提交一次，重复占用只收到一次 409。两项目均保留原任务和里程碑，冲突项目版本及路径不变。两版导入面板均通过项目接口完成预览。
+
+[路径用例](../../modules/projects/local_binding_test.go)和[远端关联用例](../../modules/projects/bind_remote_test.go)共 4 项通过，包括探测期间被抢先绑定、预检后出现新路径、符号链接别名、单文件与目录预览。仅本地路径变化不登记出站，项目导出不含该路径。可携带的构建配置仍随原项目实体登记、同步和恢复。选择器输入、预览、占用清单和验收报告仅留本机，不新增表、备份字段或同步实体。报告存放在 `.omx/audits/projects-v2/83e22b92/`。
+
+剩余边界整改涉及[远端凭据候选](../../modules/projects/web/src/api.ts)的存量 `/api/deploy/ssh-keys` 请求。导入面板和克隆面板仍依赖这一路由，应改为经授权的候选读取端口，只提供界面需要的非敏感字段。此次未连接真实远端或验证跨设备克隆。

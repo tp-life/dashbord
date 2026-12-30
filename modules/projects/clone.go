@@ -1425,19 +1425,7 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 路径占用检查只读取本模块的项目列表，读取失败时不能推断路径可用。
-	all, err := m.st.ListProjects()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, errors.New("暂时无法核对路径占用"))
-		return
-	}
-	for _, other := range all {
-		if other.ID != p.ID && sameDir(dir, expandHome(other.LocalDir)) {
-			writeErr(w, http.StatusConflict, fmt.Errorf("该路径已被项目「%s」纳管", other.Name))
-			return
-		}
-	}
-
+	// 探测期间另一个窗口也可能完成绑定。最终占用核对由仓储在探测之后执行，克隆回填也走同一检查。
 	var svcType, buildCmd string
 	if m.DetectPath != nil {
 		if d, derr := m.DetectPath(dir); derr == nil {
@@ -1447,7 +1435,8 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 		svcType, buildCmd = m.Detect(dir)
 	}
 	updated, err := m.st.bindProjectLocal(p.ID, dir, svcType, buildCmd, p.UpdatedAt)
-	if errors.Is(err, repository.ErrBindingChanged) {
+	var occupied *localPathOwner
+	if errors.As(err, &occupied) || errors.Is(err, repository.ErrBindingChanged) {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}

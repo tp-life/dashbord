@@ -165,6 +165,10 @@ func (s *Store) bindProjectLocal(id, localDir, serviceType, buildCommand string,
 		return nil, err
 	}
 	defer s.endProjectWrite()
+	checked, err := s.checkLocalPath(id, localDir)
+	if err != nil {
+		return nil, err
+	}
 	// 目录探测和克隆均已结束才进入事务。读取和写回共享快照，避免本机目录与另一版本的远端混用。
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -177,6 +181,9 @@ func (s *Store) bindProjectLocal(id, localDir, serviceType, buildCommand string,
 	}
 	if !expected.IsZero() && !expected.Equal(cur.UpdatedAt) {
 		return nil, repository.ErrBindingChanged
+	}
+	if err := verifyLocalPaths(tx, id, checked); err != nil {
+		return nil, err
 	}
 	st := cur.ServiceType
 	bc := cur.BuildCommand
