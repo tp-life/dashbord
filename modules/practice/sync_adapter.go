@@ -756,6 +756,13 @@ func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 	}
 	defer tx.Rollback()
 	unit := &Store{wb: a.st.wb, tx: tx, legacyPreferences: legacy}
+	// 恢复已提交但宿主还未完成账本核销时，旧日志可能覆盖刚恢复的数据。
+	// 在同一事务核对保护标记，延后消息且不推进远端游标，完成恢复后由同步引擎重放。
+	if checkpoint, _, err := restorePending(unit); err != nil {
+		return syncer.ApplyResult{}, err
+	} else if checkpoint != "" {
+		return syncer.ApplyResult{Deferred: true}, errors.New("学习恢复尚未完成，请先核对本机副本")
+	}
 	var pending int
 	if err := unit.db().QueryRow("SELECT count(*) FROM practice_pending WHERE kind=? AND entity_id=?", rec.EntityType, rec.EntityID).Scan(&pending); err != nil {
 		return syncer.ApplyResult{}, err

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,10 +101,36 @@ func (a *PracticeAdapter) PrepareDeviceArchive(ctx context.Context, opts syncer.
 // 所有本地删除均显式登记。导出缺项可能来自授权缩小，不能据此清空其他设备的历史。
 func (a *PracticeAdapter) ConfirmLocalDelete(context.Context, string, string) bool { return false }
 
+// legacySyncEntity 接收实体类型 kind（string），返回 v1 是否支持该类型，无外部读取或错误。
+// 同步单项和全量使用相同的开放范围，未知类型默认留在本机。评分更正与敏感内容还要分别经过版本和权限检查。
+// 独立归档由新客户端验证和还原，不按在线旧设备裁剪，否则备份会漏掉目标、学习停点和已授权的记忆。
+func legacySyncEntity(kind string) bool {
+	switch kind {
+	case "attempt", "draft", "answer", "flag", "list", "interview", "interview_msg", "deck", "card", "card_review", "settings":
+		return true
+	}
+	return false
+}
+
+// copyArchiveRecord 接收一条冻结记录 r，返回与归档互不共享可变字段的副本，无错误。
+// 宿主可能填充时钟、加密或重用载荷缓冲区，不能让后续单项读取因这些操作偏离已验证的清单。
+func copyArchiveRecord(r syncer.ChangeRecord) syncer.ChangeRecord {
+	r.Payload = slices.Clone(r.Payload)
+	r.FieldHLCs = maps.Clone(r.FieldHLCs)
+	return r
+}
+
 // ExportAll 接收请求上下文和内核选项，返回本次用途的规范化记录或读取错误。学习数据不含可携带凭据。
 func (a *PracticeAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	if frozen, ok := ctx.Value(archiveKey{a}).([]syncer.ChangeRecord); ok {
-		return frozen, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		records := make([]syncer.ChangeRecord, len(frozen))
+		for i, r := range frozen {
+			records[i] = copyArchiveRecord(r)
+		}
+		return records, nil
 	}
 	if err := a.st.flushPending(); err != nil {
 		return nil, err
@@ -111,39 +139,7 @@ func (a *PracticeAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts)
 	if err != nil {
 		return nil, err
 	}
-	records, err := a.snapshot(ctx, cfg.InterviewSync, "sync")
-	if err != nil {
-		return nil, err
-	}
-	blocked, err := a.st.incompatibleReviewPeer()
-	if err != nil {
-		return nil, err
-	}
-	// 快照与备份不经过此过滤。仅网络同步对旧端隐藏已有更正的事件，避免被旧端降级导出。
-	legacy, err := a.st.legacyRatings()
-	if err != nil {
-		return nil, err
-	}
-	if legacy {
-		kept := records[:0]
-		for _, r := range records {
-			if !correctedRating(r) {
-				kept = append(kept, r)
-			}
-		}
-		records = kept
-	}
-	if blocked {
-		// 不把新策略发给已知不兼容的客户端。保留真实修订并利用部分导出保护避免墓碑，升级后按完整摘要补传。
-		kept := records[:0]
-		for _, r := range records {
-			if r.EntityType != "review_policy" && r.EntityType != "review_void" && r.EntityType != "relearn" && !reportEntity(r.EntityType) && r.EntityType != "tutor_budget" && r.EntityType != "tutor_reminder" && r.EntityType != researchEntity && r.EntityType != shareEntity && r.EntityType != growthEntity && r.EntityType != libraryEntity && r.EntityType != subjectEntity && r.EntityType != languageEntity && r.EntityType != "lab_revision" && r.EntityType != "card_receipt" && r.EntityType != "material_batch" && r.EntityType != "material" && r.EntityType != "relation" && r.EntityType != "navigation" && r.EntityType != "review_break" && r.EntityType != "evidence" && !domain.IsDrillEntity(r.EntityType) {
-				kept = append(kept, r)
-			}
-		}
-		records = kept
-	}
-	return records, nil
+	return a.snapshot(ctx, cfg.InterviewSync, "sync")
 }
 
 // snapshot 接收 ctx、是否包含面试（bool）和导出用途，返回同一读取版本的所有实体，错误时不返回半份快照。
@@ -170,7 +166,29 @@ func (a *PracticeAdapter) snapshot(ctx context.Context, sensitive bool, purpose 
 	if err != nil {
 		return nil, err
 	}
-	return append(out, memories...), tx.Commit()
+	out = append(out, memories...)
+	if purpose == "sync" {
+		// 按同一读事务的设备版本筛选，避免先导出旧数据再套用新到达的权限声明。
+		// 独立备份不受旧端限制。隐藏记录不代表删除，升级后可再次通过全量比较补传。
+		blocked, err := reader.st.incompatibleReviewPeer()
+		if err != nil {
+			return nil, err
+		}
+		legacy, err := reader.st.legacyRatings()
+		if err != nil {
+			return nil, err
+		}
+		if blocked || legacy {
+			out = slices.DeleteFunc(out, func(r syncer.ChangeRecord) bool {
+				return (blocked && !legacySyncEntity(r.EntityType)) || (legacy && correctedRating(r))
+			})
+		}
+	}
+	// 取消请求或事务结束失败时不能交付一份看似完整的归档，避免上层误用已失效的快照。
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // restricted 判断 kind（实体类型）、id（稳定键）、payload（原始消息）及删除标记 deleted是否涉及面试原文或衍生卡片。
@@ -254,34 +272,64 @@ func (s *Store) restricted(kind, id string, payload json.RawMessage, deleted boo
 // 未找到返回空，未授权与查询失败均显式报错，避免调用方把授权变化识别为删除。
 func (a *PracticeAdapter) ExportEntity(ctx context.Context, kind, id string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
 	if frozen, ok := ctx.Value(archiveKey{a}).([]syncer.ChangeRecord); ok {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for i := range frozen {
 			if frozen[i].EntityType == kind && frozen[i].EntityID == id {
-				return &frozen[i], nil
+				record := copyArchiveRecord(frozen[i])
+				return &record, nil
 			}
 		}
 		return nil, nil
 	}
-	if kind == "relearn" || kind == "review_void" || kind == "review_policy" || reportEntity(kind) || kind == "tutor_budget" || kind == "tutor_reminder" || kind == researchEntity || kind == shareEntity || kind == growthEntity || kind == libraryEntity || kind == subjectEntity || kind == languageEntity || kind == "lab_revision" || kind == "card_receipt" || kind == "material_batch" || kind == "material" || kind == "relation" || kind == "navigation" || kind == "review_break" || kind == "evidence" || domain.IsDrillEntity(kind) {
+	// 旧键和本机配置由内核提供，必须在事务外读取，以兼容只有一条连接的宿主。
+	local, err := a.st.GetPracticeLocalSettings()
+	if err != nil {
+		return nil, err
+	}
+	var fallback *PracticeSettings
+	if kind == "settings" {
+		cfg, err := a.st.GetPracticeSettings()
+		if err != nil {
+			return nil, err
+		}
+		fallback = &cfg
+	}
+	tx, err := a.st.wb.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	reader := NewPracticeAdapter(&Store{wb: a.st.wb, tx: tx, legacyPreferences: fallback})
+	rec, err := reader.syncRecord(ctx, kind, id, opts, local)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+// syncRecord 接收上下文、类型和标识（string）、导出选项和本机设置，返回获准的记录或权限、存储错误。
+// 在调用方的只读事务内一起核对协议、记忆授权和卡片归属，防止并发修改使正文与授权来自不同版本。
+func (a *PracticeAdapter) syncRecord(ctx context.Context, kind, id string, opts syncer.ExportOpts, local PracticeLocalSettings) (*syncer.ChangeRecord, error) {
+	if !legacySyncEntity(kind) {
 		blocked, err := a.st.incompatibleReviewPeer()
 		if err != nil {
 			return nil, err
 		}
 		if blocked {
-			return nil, errors.New("检测到不兼容的学习客户端，请升级后再同步评分撤销、重练进度、复习策略、休假安排、导师预算、主动提醒、学习报告、训练、资料、知识关系、导航与能力证据")
+			return nil, errors.New("其他设备仍使用旧版学习协议。请升级旧设备并在该设备保存学习设置、完成同步")
 		}
 	}
 	if kind == "tutor_memory" {
-		// 单条上传也在同一只读事务中检查许可，避免撤权后再读取敏感正文。
-		tx, err := a.st.wb.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		records, err := (&Store{wb: a.st.wb, tx: tx}).memoryRecords("sync", id)
+		records, err := a.st.memoryRecords("sync", id)
 		if err != nil || len(records) == 0 {
 			return nil, err
 		}
-		return &records[0], tx.Commit()
+		return &records[0], nil
 	}
 	rec, err := a.exportOne(ctx, kind, id, opts)
 	if err != nil || rec == nil {
@@ -293,10 +341,6 @@ func (a *PracticeAdapter) ExportEntity(ctx context.Context, kind, id string, opt
 		} else if legacy {
 			return nil, errors.New("其他设备尚未支持评分更正，请升级后重新同步学习设置")
 		}
-	}
-	local, err := a.st.GetPracticeLocalSettings()
-	if err != nil {
-		return nil, err
 	}
 	if !local.InterviewSync {
 		denied, err := a.st.restricted(kind, id, rec.Payload, false)
@@ -856,7 +900,7 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			continue
 		}
 		// 同步协议中的先后决策不适用于快照。复用底层写入，但先核对实体没有撞上内置或保留记录。
-		if r.EntityType == "relearn" || r.EntityType == "review_void" || r.EntityType == "list" || r.EntityType == "card" || r.EntityType == "card_review" {
+		if r.EntityType == libraryEntity || r.EntityType == "relearn" || r.EntityType == "review_void" || r.EntityType == "list" || r.EntityType == "card" || r.EntityType == "card_review" {
 			if cur, e := writer.exportOne(ctx, r.EntityType, r.EntityID, syncer.ExportOpts{}); e != nil {
 				return zero, e
 			} else if cur != nil {

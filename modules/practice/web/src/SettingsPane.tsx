@@ -20,6 +20,8 @@ export function PracticeSettingsPane() {
   const [baseline, setBaseline] = useState<PracticeLocal>()
   const [privacy, setPrivacy] = useState({ interview_sync: false, interview_backup: false })
   const [pending, setPending] = useState(0)
+  const [legacy, setLegacy] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [resolvedGo, setResolvedGo] = useState('')
   const [goErr, setGoErr] = useState('')
   const [saving, setSaving] = useState(false)
@@ -35,6 +37,7 @@ export function PracticeSettingsPane() {
       .then((r) => {
         setCfg(r.settings)
         setPending(r.pending_sync)
+        setLegacy(r.legacy_peer)
         setBaseline(r.local)
         setPrivacy({ interview_sync: !!r.local?.interview_sync, interview_backup: !!r.local?.interview_backup })
         setGoPath(r.local?.go_binary_path || '')
@@ -44,9 +47,26 @@ export function PracticeSettingsPane() {
       .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : '无法读取学习设置'))
   }, [])
 
+  /** retrySync 无参数，异步补登已保存的修改。只更新队列计数，避免刷新时覆盖仍在编辑的偏好和授权。
+   * 网络中断时保留原计数并提示，下一次查询以服务端回执为准。重复请求由服务端按序号串行处理。
+   */
+  async function retrySync() {
+    if (retrying || saving) return
+    setRetrying(true)
+    try {
+      const result = await practiceApi.retrySync()
+      setPending(result.pending_sync)
+      notify(result.pending_sync ? '仍有新的修改等待登记' : '本机修改已登记，等待下一次同步')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '同步登记失败，已保存的修改会自动重试')
+    } finally {
+      setRetrying(false)
+    }
+  }
+
   /** save 无参数，异步保存偏好和本机授权。失败时保留表单并显示错误。 */
   const save = async () => {
-    if (!cfg || !baseline || saving) return
+    if (!cfg || !baseline || saving || retrying) return
     setSaving(true)
     try {
       // 只编辑便携偏好时不提交任何本机权限。若别处已撤权，保存普通偏好不能把旧开关重新写回。
@@ -56,6 +76,7 @@ export function PracticeSettingsPane() {
       setPrivacy({ interview_sync: result.local.interview_sync, interview_backup: result.local.interview_backup })
       setGoPath(result.local.go_binary_path)
       setPending(result.pending_sync)
+      setLegacy(result.legacy_peer)
       notify(result.pending_sync ? '已保存到本机，等待同步登记' : '已保存学习设置')
       emitSettingsChanged(moduleSettingsTab('practice'))
     } catch (e: unknown) {
@@ -176,7 +197,11 @@ export function PracticeSettingsPane() {
           <MemoryPermissions />
           <Card title="隐私与数据授权" description="关闭学习同步后，普通学习记录仍会进入整机备份。面试授权只在本机生效，关闭后不会移除历史副本。录音和未采用的转写草稿不保存。">
             <p className="text-xs leading-relaxed text-muted">在同步设置中恢复前可核对覆盖范围。工作台会加密保存本机安全副本，含面试与长期记忆，仅用于本机恢复。恢复中断时请先核对副本，恢复后需重新授权记忆。</p>
-            {pending > 0 && <p className="text-sm text-tone-warn">有 {pending} 项修改已保存在本机，正在等待同步登记。</p>}
+            {legacy && <p role="status" className="text-sm text-tone-warn">检测到旧版学习客户端。目标、专注进度、导师记忆等新类型暂不上传。请升级旧设备，在该设备保存学习设置并完成同步。</p>}
+            {pending > 0 && <div className="flex flex-wrap items-center gap-2 text-sm text-tone-warn">
+              <span role="status">有 {pending} 项修改已保存在本机，正在等待同步登记。</span>
+              <button type="button" className="ui-btn ui-btn-sm" disabled={saving || retrying} onClick={retrySync}>{retrying ? '登记中…' : '重试登记'}</button>
+            </div>}
             <fieldset disabled={saving}>
               <SettingRow title="允许同步模拟面试" description="还需开启学习同步。包含面试对话、报告、设计推演、内容库的面试与设计条目及复述、衍生卡片和复习记录。">
                 <Switch label="允许同步模拟面试" checked={privacy.interview_sync} onChange={v => setPrivacy({ ...privacy, interview_sync: v })} />
@@ -207,7 +232,7 @@ export function PracticeSettingsPane() {
           </Card>
         </div>
       )}
-      <PaneSaveBar saving={saving} onSave={save} />
+      <PaneSaveBar saving={saving || retrying} onSave={save} />
     </div>
   )
 }

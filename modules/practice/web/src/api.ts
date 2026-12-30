@@ -377,10 +377,12 @@ export const practiceApi = {
   today: () => api.get<TodayPlan>('/practice/today'),
   stats: () => api.get<PracticeStats>('/practice/stats'),
   /** getSettings 无参数，返回本机授权、可携带偏好和同步状态。读取失败由表单阻止保存。 */
-  getSettings: () => api.get<{ settings: PracticeSettings; pending_sync: number; local: PracticeLocal; resolved_go: string; go_status_err: string }>('/practice/settings'),
+  getSettings: () => api.get<{ settings: PracticeSettings; pending_sync: number; legacy_peer: boolean; local: PracticeLocal; resolved_go: string; go_status_err: string }>('/practice/settings'),
+  /** retrySync 无参数，仅尝试补登本机队列，异步返回剩余数量。服务不可用时拒绝请求，不触发模型或上传。 */
+  retrySync: () => rawApi<{ pending_sync: number }>('/api/practice/settings/retry-sync', { method: 'POST' }),
   /** saveSettings 接收待保存内容和本机设置基线，返回服务端实际授权和待登记数。冲突时保留表单，要求重新核对。 */
   saveSettings: (body: { settings?: PracticeSettings; local?: PracticeLocal; local_base?: PracticeLocal }) =>
-    api.put<{ pending_sync: number; local: PracticeLocal }>('/practice/settings', body),
+    api.put<{ pending_sync: number; legacy_peer: boolean; local: PracticeLocal }>('/practice/settings', body),
 
   listProblems: (params?: { q?: string; difficulty?: string; tag?: string; status?: ProblemStatus; show_paid?: boolean }) => {
     const qs = new URLSearchParams();

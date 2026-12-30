@@ -374,6 +374,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Put("/attempts/{id}/cause", m.handleCause)
 		r.Get("/settings", m.handleGetSettings)
 		r.Put("/settings", m.handlePutSettings)
+		r.Post("/settings/retry-sync", m.handleRetrySync)
 
 		// Problems & Catalog
 		r.Get("/problems", m.handleListProblems)
@@ -1145,6 +1146,22 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 	}{m.buildTodayPlan(now), cfg.Density, cfg.HideStreak, reviewRefreshAfter(now, window)})
 }
 
+// handleRetrySync 接收响应写入器 w 与当前工作区的请求 r，无返回值。只重试已提交的本机意图，不修改设置或调用网络同步。
+// flushPending 与自动重试共用串行锁，同键新写入有新的序号，旧回执不会误删后来修改。失败时保留未登记项。
+func (m *Module) handleRetrySync(w http.ResponseWriter, r *http.Request) {
+	if err := m.Store.flushPending(); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "同步登记暂未完成，修改仍在本机，稍后会自动重试"})
+		return
+	}
+	// 仅返回队列计数。重试期间其他标签可能继续修改，不假定刚才的成功意味着现在队列为空。
+	var pending int
+	if err := m.Store.db().QueryRow("SELECT count(*) FROM practice_pending").Scan(&pending); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法核对剩余的同步登记数，请刷新查看"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"pending_sync": pending})
+}
+
 // handleGetSettings 接收响应写入器 w 与 HTTP 请求 r，读取本机授权及同步登记状态。无返回值，输入及存储错误通过响应反馈。
 func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := m.Store.GetPracticeSettings()
@@ -1162,6 +1179,12 @@ func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
+	// 协议声明是本机观察状态，不返回设备身份，也不允许旧表单通过保存设置解除版本限制。
+	legacy, err := m.Store.incompatibleReviewPeer()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法核对学习同步兼容性"})
+		return
+	}
 	goPath, goErr := ResolveGoBinary(local.GoBinaryPath)
 	goErrStr := ""
 	if goErr != nil {
@@ -1173,6 +1196,7 @@ func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"resolved_go":   goPath,
 		"go_status_err": goErrStr,
 		"pending_sync":  pending,
+		"legacy_peer":   legacy,
 	})
 }
 
