@@ -23,6 +23,7 @@ import (
 
 // environmentReport 是当前设备的瞬时视图，服务能力缺席时不伪造零条服务。
 type environmentReport struct {
+	HostOS      string             `json:"host_os"`
 	Venv        *venvPreview       `json:"venv,omitempty"`
 	Tools       []script.ToolCheck `json:"tools"`
 	Files       []environmentFile  `json:"files"`
@@ -83,15 +84,15 @@ func environmentBinary(root, name string) (string, string) {
 	// macOS 的系统占位程序可能主动弹出开发工具或 JDK 安装提示，不能用它们判断已安装。
 	if runtime.GOOS == "darwin" && strings.HasPrefix(real, "/usr/bin/") && (name == "java" || name == "git" || name == "python3") {
 		if name == "java" {
-			return "", "unknown"
+			return "", "launcher"
 		}
 		real = "/Library/Developer/CommandLineTools/usr/bin/" + name
 		if _, err = os.Stat(real); err != nil {
 			real = "/Applications/Xcode.app/Contents/Developer/usr/bin/" + name
 		}
 		real, err = filepath.EvalSymlinks(real)
-		if err != nil || treeContains(root, real) {
-			return "", "unknown"
+		if err != nil || treeContains(root, real) || !(treeContains("/Library/Developer/CommandLineTools", real) || treeContains("/Applications/Xcode.app/Contents/Developer", real)) {
+			return "", "launcher"
 		}
 	}
 	// 仅接受安装目录中与工具同名的原生程序，避免将指向其他程序的别名当作工具。
@@ -143,6 +144,7 @@ func environmentVersion(ctx context.Context, path, name string) string {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{"HOME=/nonexistent", "PATH=/usr/bin:/bin", "LC_ALL=C", "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "GOTELEMETRY=off", "GOPROXY=off", "GIT_CONFIG_NOSYSTEM=1", "RUSTUP_AUTO_INSTALL=0"}
+	isolateCheckProcess(cmd)
 	cmd.WaitDelay = 200 * time.Millisecond
 	var buf strings.Builder
 	out := &limitedWriter{w: &buf, n: 2048}
@@ -157,18 +159,31 @@ func environmentVersion(ctx context.Context, path, name string) string {
 	return ""
 }
 
-// inspectEnvironmentTool 接收 ctx（时限）、root（仓库目录）和 tool（待核对工具），更新版本和兼容性，无返回值。
+// inspectEnvironmentTool 接收 ctx（时限）、root（仓库目录）和 tool（待核对工具），更新版本和兼容性，返回实际查询的程序路径。
 // 识别失败保留未知，不把运行失败当成未安装，避免错误提供重复安装建议。
-func inspectEnvironmentTool(ctx context.Context, root string, tool *script.ToolCheck) {
+func inspectEnvironmentTool(ctx context.Context, root string, tool *script.ToolCheck) string {
 	path, state := environmentBinary(root, tool.Name)
-	version := ""
-	if state == "ready" {
+	version, reason := "", ""
+	switch state {
+	case "missing":
+		reason = "path"
+	case "launcher":
+		state, reason = "unknown", "launcher"
+	case "ready":
 		version = environmentVersion(ctx, path, tool.Name)
 		if version == "" {
-			state = "unknown"
+			state, reason = "unknown", "probe"
 		}
+	default:
+		state, reason = "unknown", "unverified"
 	}
 	tool.Evaluate(state, version)
+	// 工具本身识别成功，清单的版本表达式仍可能不在可验证范围内。只传原因码，不返回进程输出或本机路径。
+	if tool.State == "unknown" && reason == "" {
+		reason = "range"
+	}
+	tool.Reason = reason
+	return path
 }
 
 // environmentPortState 接收 port（设备端口），返回空闲、占用、无权限或未知，不抛出错误。
@@ -196,6 +211,8 @@ func environmentPortState(port int) string {
 // inspectEnvironment 接收 ctx（总时限）、p（项目快照）、dir（绑定目录）、ports（手动指定的本机端口）。
 // 返回设备快照或绑定变化错误。查询不占用 SQLite 事务或运行锁，读取结束再次确认项目归属，不能套用到新绑定。
 func (m *Module) inspectEnvironment(ctx context.Context, p *Project, dir string, ports []int) (environmentReport, error) {
+	check := m.environments.beginCheck(p.ID)
+	defer m.environments.finishCheck(p.ID, check, venvApproval{})
 	root, err := environmentRoot(dir)
 	if err != nil {
 		return environmentReport{}, err
@@ -209,14 +226,24 @@ func (m *Module) inspectEnvironment(ctx context.Context, p *Project, dir string,
 	if err != nil {
 		return environmentReport{}, errors.New("无法核对项目目录")
 	}
-	report := environmentReport{Tools: script.EnvironmentTools(), Ports: []environmentPort{}}
+	report := environmentReport{HostOS: runtime.GOOS, Tools: script.EnvironmentTools(), Ports: []environmentPort{}}
+	// 版本探测可能耗时数秒。前后读取同一组根清单和解释器，不能拿旧版本检查结果为新文件签发创建许可。
+	var before venvApproval
+	if !p.Archived && check != "" {
+		_, before = venvCandidate(p, root, handle)
+	}
 	report.Files = environmentFiles(ctx, handle, report.Tools)
+	var python string
 	// 工具按固定次序串行探测，不在并发请求间共享命令、输出或凭据。
 	for i := range report.Tools {
 		if ctx.Err() != nil {
 			return environmentReport{}, ctx.Err()
 		}
-		inspectEnvironmentTool(ctx, root, &report.Tools[i])
+		tool := &report.Tools[i]
+		path := inspectEnvironmentTool(ctx, root, tool)
+		if tool.Name == "python3" && tool.State == "ready" && len(tool.Needs) > 0 {
+			python = path
+		}
 	}
 	sources := map[int]string{}
 	for _, port := range ports {
@@ -259,9 +286,13 @@ func (m *Module) inspectEnvironment(ctx context.Context, p *Project, dir string,
 	if ctx.Err() != nil || err != nil || statErr != nil || !os.SameFile(bound, actual) || current.LocalDir != p.LocalDir || !current.UpdatedAt.Equal(p.UpdatedAt) || pathErr != nil || fresh != root {
 		return environmentReport{}, errors.New("检查超时或项目目录已变化，请重新检查")
 	}
-	for _, tool := range report.Tools {
-		if tool.Name == "python3" && tool.State == "ready" && len(tool.Needs) > 0 {
-			report.Venv = m.previewVenv(p, root, handle)
+	if python != "" && before.digest != "" && !current.Archived {
+		plan, after := venvCandidate(p, root, handle)
+		if plan != nil && plan.Python == python && before.matches(after) && ctx.Err() == nil {
+			plan.Token = m.environments.finishCheck(p.ID, check, after)
+			if plan.Token != "" {
+				report.Venv = plan
+			}
 		}
 	}
 	report.At = time.Now().UTC()

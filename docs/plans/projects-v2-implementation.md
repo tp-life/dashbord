@@ -175,6 +175,13 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 平台评审与开发环境复核
+
+1. 阶段末集中执行[平台回执](../../modules/projects/collab_review_test.go)、[建单](../../modules/projects/collab_proposal_test.go)、[行内定位](../../modules/projects/collab_review_inline_test.go)及[预览归属](../../modules/projects/web/tests/reviewNavigation.test.mjs)。模拟 GitLab 在读取批准数时推进目标，期望写入零次。模拟平台拒绝、写后推送及合并后发现改投，分别核对拒绝和未知回执，查询与重复确认不得再次写入。
+2. 在评审和建单窗口中分别切换账号、切入后台并恢复，核对原文保留、旧批准不可用。确认已发出后断开连接，只能查询原票据或在平台核对。模拟请求不能证明真实账号有评论、批准和合并权限，实平台写入仅在获得授权的测试仓库验证。
+3. 集中执行[环境检测和单次票据](../../modules/projects/environment_test.go)及[提示分支](../../modules/projects/web/tests/environmentHints.test.mjs)。在 macOS 和 Linux 各用独立项目，调整工作台进程的 PATH，分别复核缺少工具和只有包装脚本时的提示。只打开窗口不探测，主动检查不执行仓库脚本、不安装依赖。
+4. 用两个窗口先后检查同一项目，在后一次检查中移除可用解释器或变更清单。旧窗口不得继续创建，较慢的旧检查不能恢复批准。只在临时项目确认创建，复查 `.venv/pyvenv.cfg`、无 pip 引导和中断后保留现场。恢复网络后手动检查，不重放创建。
+
 ### 独立源码浏览与多来源比较
 
 阶段末集中执行[源码读取](../../modules/projects/source_test.go)、[比较接口](../../modules/projects/compare_test.go)、[页面快照](../../modules/projects/web/tests/sourceSnapshots.test.mjs)及[行号和换行](../../modules/projects/web/tests/compareRows.test.mjs)。在包含本轮前端的桌面构建上运行[浏览器联验](../../scripts/e2e-projects-source.mjs)。

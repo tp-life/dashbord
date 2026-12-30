@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -195,9 +196,46 @@ func (m *Module) inspectReview(ctx context.Context, p *Project, n int, in reposi
 				return plan, err
 			}
 		}
+		// 检查、保护规则和待发评论可能跨多页。分别在预览、确认的最后核对版本，
+		// 防止查询期间目标分支推进或请求被改投。普通行内评论已在差异读取末尾复核。
+		if plan.preview.Policy != nil || rr.Provider == GitProviderGitea && in.Action == "inline" {
+			if err = m.verifyReviewSnapshot(ctx, plan, d); err != nil {
+				return plan, err
+			}
+		}
 	}
 	plan.digest, err = partialDigest(p.ID, p.UpdatedAt, p.GitAccountID, rr.AccountID, rr.Token, rr.TokenSource, rr.ViaProxy, plan.actor, plan.repoURL, id, n, d, plan.preview, in)
 	return plan, err
+}
+
+// verifyReviewSnapshot 接收 ctx（context.Context，原请求剩余时限）、plan（reviewPlan，已核验账号与版本）
+// 和 before（reviewDetail，附加读取前的详情）。成功返回 nil，中途改版、关闭或读取失败返回错误。
+// 比较解码后的字段值，不能按指针地址比较合并状态和流水线。GitLab、Gitea 还要独立核对目标分支最新提交。
+func (m *Module) verifyReviewSnapshot(ctx context.Context, plan reviewPlan, before reviewDetail) error {
+	var after reviewDetail
+	if err := m.reviewRead(ctx, plan.remote, plan.detailURL, &after); err != nil {
+		return err
+	}
+	changed := errors.New("读取期间评审版本已变化，请刷新并重新核对")
+	if !reflect.DeepEqual(before, after) {
+		return changed
+	}
+	current, err := m.reviewVersion(ctx, plan, after)
+	if err != nil || !current.Open || current != plan.preview.ReviewVersion {
+		return changed
+	}
+	return nil
+}
+
+// reviewBindingCurrent 接收 ctx（context.Context，剩余时限）、p（*Project，初始快照）和 rr（ResolvedRemote，平台账号）。
+// 返回项目和账号是否仍可用于交付本次结果。网络请求不持数据库事务，结束后重新读取，撤权、归档或查询失败均不可继续。
+func (m *Module) reviewBindingCurrent(ctx context.Context, p *Project, rr ResolvedRemote) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	current, err := m.st.GetProject(p.ID)
+	return err == nil && !current.Archived && current.UpdatedAt.Equal(p.UpdatedAt) &&
+		m.resolveProjectRemote(ctx, current) == rr && ctx.Err() == nil
 }
 
 // request 接收 n（请求编号）和 in（已核验选择），返回方法、固定端点和最小负载。未知动作返回空值，禁止默认写入。

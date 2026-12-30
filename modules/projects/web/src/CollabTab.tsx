@@ -99,6 +99,7 @@ export function CollabTab({
 
   // 改绑或切换筛选后先撤下旧平台行，不能沿用另一仓库同号请求的检出、反查或评审入口。
   useLayoutEffect(() => {
+    setCaps(null)
     setPrs(null)
     setIssues(null)
     setReview(null)
@@ -188,7 +189,8 @@ export function CollabTab({
           if (stateFilter === 'open') void load()
           else setStateFilter('open')
         }} />}
-      {target && <ReviewActions key={project.id} project={project.id} target={target} actions={caps?.review_actions ?? []}
+      {target && <ReviewActions key={project.id} project={project.id} target={target}
+        actions={!project.archived && caps?.review_source === target.source_key ? caps?.review_actions ?? [] : []}
         showPolicy={!!(caps?.review_checks || caps?.review_protection)}
         latest={prs?.find(item => item.source_key === target.source_key && item.object_id === target.object_id && item.number === target.number)}
         dismiss={() => setReviewTarget(undefined)}

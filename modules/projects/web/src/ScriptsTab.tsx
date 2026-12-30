@@ -112,7 +112,7 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
         description={project.local_dir ? '从 Makefile、package.json、justfile、go.mod、Cargo.toml 识别' : '可编辑同步的自定义命令。绑定本机目录后才能识别文件和运行。'}
         actions={
           <>
-            {scriptCap.available && project.local_dir && <EnvironmentCheck key={project.local_dir} project={project} />}
+            {scriptCap.available && project.local_dir && <EnvironmentCheck key={JSON.stringify([project.id, project.local_dir, project.updated_at, project.archived])} project={project} />}
             <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={load} title="重新识别">
               <RefreshCw className="h-3.5 w-3.5" />
             </button>

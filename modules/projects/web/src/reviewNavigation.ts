@@ -1,5 +1,5 @@
 /** 评审导航仅索引当前页的服务端行坐标。序号是页面内位置，不能用于构造评论或代替平台版本。 */
-import type { ReviewAnchor, ReviewDiff, ReviewLine } from './api'
+import type { RemotePR, ReviewAnchor, ReviewDiff, ReviewIntent, ReviewLine, ReviewPreview } from './api'
 
 export const reviewWindow = 80
 export type ReviewPosition = { file: number; row: number }
@@ -12,6 +12,25 @@ export function sameReviewLine(a?: ReviewAnchor, b?: ReviewAnchor) {
   return !!a && !!b && a.version === b.version && a.head === b.head && a.base === b.base &&
     a.page === b.page && a.path === b.path && a.old_path === b.old_path &&
     a.side === b.side && a.line === b.line && a.context === b.context
+}
+
+/** 接收 subject（RemotePR，列表选择）、intent（ReviewIntent，原始动作）及 preview（ReviewPreview，远端预览）。
+ * 返回是否可以展示确认。方向、行号、检查摘要和票据必须属于本次选择，缺失或错位时保留草稿并要求重新核对。
+ */
+export function matchesReviewPreview(subject: RemotePR, intent: ReviewIntent, preview: ReviewPreview): boolean {
+  if (!preview?.ticket || !preview.login || !preview.repo || !preview.base_sha ||
+      preview.head_sha !== intent.head_sha || preview.head_sha !== subject.head_sha ||
+      preview.source_branch !== subject.source_branch || preview.target_branch !== subject.target_branch ||
+      preview.draft !== !!subject.draft || preview.title !== subject.title) return false
+  if (intent.action === 'inline') {
+    return intent.anchor?.base === preview.base_sha && sameReviewLine(intent.anchor, preview.line?.anchor)
+  }
+  if (intent.action === 'approve' || intent.action === 'merge') {
+    const policy = preview.policy
+    return !!policy && !preview.draft && (intent.action !== 'merge' || preview.can_merge) &&
+      policy.head === preview.head_sha && policy.base === preview.base_sha && policy.target === preview.target_branch
+  }
+  return !preview.line && !intent.anchor
 }
 
 /** 接收 row（原始行）、file（所属文件）、diff（当前平台响应）和 page（用户请求的页码）。

@@ -26,6 +26,7 @@ type venvPreview struct {
 type venvApproval struct {
 	root, python  os.FileInfo
 	token, digest string
+	checking      string
 	expires       time.Time
 }
 
@@ -83,54 +84,80 @@ func venvCandidate(p *Project, dir string, root *os.Root) (*venvPreview, venvApp
 	if err != nil {
 		return nil, empty
 	}
-	return plan, venvApproval{root: bound, python: python, digest: digest, expires: time.Now().Add(5 * time.Minute)}
+	return plan, venvApproval{root: bound, python: python, digest: digest}
 }
 
-// previewVenv 接收 p（项目）、dir（真实路径）和 root（本机句柄），返回五分钟内可确认的预览，无法安全创建时省略。
-// 过期项按需清理，控制并发预览的内存使用。新预览使本项目先前的批准失效。
-func (m *Module) previewVenv(p *Project, dir string, root *os.Root) *venvPreview {
-	plan, approval := venvCandidate(p, dir, root)
-	if plan == nil {
-		return nil
-	}
-	ledger := &m.environments
-	ledger.mu.Lock()
-	defer ledger.mu.Unlock()
-	if ledger.pending == nil {
-		ledger.pending = make(map[string]venvApproval)
-	}
-	for id, item := range ledger.pending {
-		if id == p.ID || !time.Now().Before(item.expires) {
-			delete(ledger.pending, id)
-		}
-	}
-	if len(ledger.pending) >= 128 {
-		return nil
-	}
-	plan.Token = uuid.NewString()
-	approval.token = plan.Token
-	ledger.pending[p.ID] = approval
-	return plan
-}
-
-// consume 接收 id（项目）、token（用户确认的随机票据）及 current（执行前重新核对的环境），返回是否允许一次创建。
-// 先比对票据和实际目标，再在同一锁内消费，网络重试、并发点击及过期操作均无权再次执行。
-func (a *environmentApprovals) consume(id, token string, current venvApproval) bool {
+// beginCheck 接收 id（string，项目标识），返回仅在进程内使用的检查编号，容量不足时返回空串。
+// 新检查开始即撤销旧创建票据。检查可能并发且乱序结束，不能让较慢的旧请求覆盖新结果。
+func (a *environmentApprovals) beginCheck(id string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	saved, ok := a.pending[id]
-	if !ok || token == "" || saved.token != token || saved.digest != current.digest || !time.Now().Before(saved.expires) ||
-		!os.SameFile(saved.root, current.root) || !os.SameFile(saved.python, current.python) {
-		return false
+	if a.pending == nil {
+		a.pending = make(map[string]venvApproval)
+	}
+	now := time.Now()
+	for key, item := range a.pending {
+		if key == id || !now.Before(item.expires) {
+			delete(a.pending, key)
+		}
+	}
+	if len(a.pending) >= 128 {
+		return ""
+	}
+	check := uuid.NewString()
+	a.pending[id] = venvApproval{checking: check, expires: now.Add(time.Minute)}
+	return check
+}
+
+// finishCheck 接收 id、check（string，项目和检查编号）与 approval（venvApproval，核实过的现场或空值）。
+// 返回新一次性票据，未取得创建资格或被后来的检查取代时返回空串。延迟清理只能释放自己的检查名额。
+func (a *environmentApprovals) finishCheck(id, check string, approval venvApproval) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	item := a.pending[id]
+	if check == "" || item.checking != check {
+		return ""
 	}
 	delete(a.pending, id)
-	return true
+	if approval.digest == "" || !time.Now().Before(item.expires) {
+		return ""
+	}
+	approval.token = uuid.NewString()
+	approval.expires = time.Now().Add(5 * time.Minute)
+	a.pending[id] = approval
+	return approval.token
+}
+
+// claim 接收 id、token（string，项目及用户批准票据），返回首次领取的现场或空值。
+// 先在锁内消费匹配的票据，再去读文件。即使解释器失效、目录被替换后又恢复，也不能重用本次授权。
+func (a *environmentApprovals) claim(id, token string) venvApproval {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	saved := a.pending[id]
+	if token == "" || saved.token != token {
+		return venvApproval{}
+	}
+	delete(a.pending, id)
+	if !time.Now().Before(saved.expires) {
+		return venvApproval{}
+	}
+	return saved
+}
+
+// matches 接收 current（venvApproval，重新读取的现场），返回是否仍为同一目录、解释器和清单。
+// 两份空快照不表示核验通过。仅比较已有文件身份，不执行命令，不持有读写锁。
+func (a venvApproval) matches(current venvApproval) bool {
+	return a.digest != "" && a.digest == current.digest && os.SameFile(a.root, current.root) && os.SameFile(a.python, current.python)
 }
 
 // createEnvironmentVenv 接收 ctx（请求时限）、p（项目快照）、dir（绑定路径）和 token（一次确认），返回创建错误。
 // 调用方已独占项目操作。仅在本机写入，不持有数据库事务。原子占用新目录后失败保留现场，禁止自动删除或重试。
 func (m *Module) createEnvironmentVenv(ctx context.Context, p *Project, dir, token string) error {
 	stale := errors.New("预览已过期、目标已存在或环境已变化，请重新检查")
+	approved := m.environments.claim(p.ID, token)
+	if approved.digest == "" || p.Archived || ctx.Err() != nil {
+		return stale
+	}
 	resolved, err := environmentRoot(dir)
 	if err != nil {
 		return err
@@ -141,12 +168,12 @@ func (m *Module) createEnvironmentVenv(ctx context.Context, p *Project, dir, tok
 	}
 	defer root.Close()
 	plan, current := venvCandidate(p, resolved, root)
-	if plan == nil || !m.environments.consume(p.ID, token, current) {
+	if plan == nil || !approved.matches(current) {
 		return stale
 	}
 	latest, err := m.st.GetProject(p.ID)
 	actual, pathErr := os.Stat(dir)
-	if err != nil || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) || pathErr != nil || !os.SameFile(current.root, actual) || ctx.Err() != nil {
+	if err != nil || latest.Archived || !time.Now().Before(approved.expires) || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) || pathErr != nil || !os.SameFile(current.root, actual) || ctx.Err() != nil {
 		return stale
 	}
 	if err = root.Mkdir(".venv", 0700); err != nil {
@@ -163,11 +190,16 @@ func (m *Module) createEnvironmentVenv(ctx context.Context, p *Project, dir, tok
 	cmd := exec.CommandContext(ctx, plan.Python, plan.Args...)
 	cmd.Dir = resolved
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LC_ALL=C", "PYTHONNOUSERSITE=1"}
+	// 原子创建目录后再次检查路径指向。操作系统不能锁住外部程序的重命名，异常只保留现场，绝不递归清理。
+	if !venvLocationCurrent(dir, resolved, plan.Python, current, created) {
+		return incomplete
+	}
+	isolateCheckProcess(cmd)
 	if err = cmd.Run(); err != nil {
 		return incomplete
 	}
 	after, err := root.Lstat(".venv")
-	if err != nil || !os.SameFile(created, after) {
+	if err != nil || !os.SameFile(created, after) || !venvLocationCurrent(dir, resolved, plan.Python, current, created) {
 		return incomplete
 	}
 	cfg, err := root.Lstat(filepath.Join(".venv", "pyvenv.cfg"))
@@ -175,6 +207,26 @@ func (m *Module) createEnvironmentVenv(ctx context.Context, p *Project, dir, tok
 		return incomplete
 	}
 	return nil
+}
+
+// venvLocationCurrent 接收 dir、resolved、python（string，绑定路径、进程工作目录和解释器）、approved（venvApproval，已核实现场）和 created（os.FileInfo，新目录）。
+// 返回进程将使用的路径是否仍指向批准对象，链接替换、解释器变化及任一读取失败均返回假。
+func venvLocationCurrent(dir, resolved, python string, approved venvApproval, created os.FileInfo) bool {
+	path, err := environmentRoot(dir)
+	if err != nil || path != resolved {
+		return false
+	}
+	root, err := os.Stat(resolved)
+	if err != nil || !os.SameFile(root, approved.root) {
+		return false
+	}
+	target, err := os.Lstat(filepath.Join(resolved, ".venv"))
+	if err != nil || !target.IsDir() || !os.SameFile(target, created) {
+		return false
+	}
+	program, err := os.Lstat(python)
+	return err == nil && os.SameFile(program, approved.python) && program.Size() == approved.python.Size() &&
+		program.ModTime().Equal(approved.python.ModTime()) && program.Mode() == approved.python.Mode()
 }
 
 // handleEnvironmentVenv 接收 w（响应）与 r（显式创建请求），无返回值。失败回传可操作的提示，不暴露进程输出。

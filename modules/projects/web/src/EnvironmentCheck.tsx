@@ -1,5 +1,7 @@
 /** 开发环境只保留当前窗口的设备快照。打开、同步、恢复及切换项目都不会启动探测或创建环境。 */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { environmentHint, environmentHost } from './environmentHints'
+import { useResourceSuspension } from './useResourceVisibility'
 import { Loader2 } from 'lucide-react'
 import { api, Dialog, Notice } from './runtime'
 import type { HubProject } from './api'
@@ -9,6 +11,7 @@ interface Tool {
   name: string
   label: string
   version?: string
+  reason?: string
   state: 'ready' | 'unknown' | 'missing' | 'mismatch'
   needs: { file: string; range?: string; match?: string }[] | null
   source: string
@@ -16,6 +19,7 @@ interface Tool {
 
 /** 单次检查的本机观测。服务能力缺席以空值表示，只有满足创建条件才包含预览。 */
 interface Report {
+  host_os?: string
   tools: Tool[]
   files: { path: string; state: string; suggested?: string }[]
   services: { total: number; running: number; unknown: number; building: number } | null
@@ -47,8 +51,9 @@ function parsePorts(text: string): number[] {
   return [...ports]
 }
 
-/** 以 tool（单项观测）展示版本冲突、来源和人工处理提示，返回详情行，不触发网络请求或安装操作。 */
-function ToolRow({ tool }: { tool: Tool }) {
+/** 以 tool（单项观测）和 host（可选宿主系统名）展示版本冲突、来源和人工处理提示，返回详情行，不触发网络请求或安装操作。 */
+function ToolRow({ tool, host }: { tool: Tool; host?: string }) {
+  const hint = environmentHint(tool, host)
   const needed = !!tool.needs?.length
   return (
     <details className="border-b border-hairline-soft py-2">
@@ -63,8 +68,9 @@ function ToolRow({ tool }: { tool: Tool }) {
             {need.file} {need.range} {need.match === 'mismatch' ? '· 版本不符' : need.match === 'match' ? '· 符合' : need.range ? '· 待核对' : ''}
           </div>
         ))}
-        {tool.state !== 'ready' && <p>先核对宿主的 PATH、版本管理器和项目要求。需要安装或切换版本时，请按官方说明手动处理，可能修改工具目录和 PATH，系统目录可能需要管理员权限。</p>}
-        <p>在项目目录外核对版本 <code>{commands[tool.name]}</code> · <a className="underline" href={tool.source} target="_blank" rel="noreferrer">官方获取方式</a></p>
+        {hint && <p>{hint}</p>}
+        {tool.state === 'missing' && <p>确认未安装时再按官方说明手动处理。安装可能修改工具目录和 PATH，系统目录可能需要管理员权限。</p>}
+        <p>{tool.state !== 'unknown' && commands[tool.name] && <>在项目目录外核对版本 <code>{commands[tool.name]}</code> · </>}<a className="underline" href={tool.source} target="_blank" rel="noreferrer">官方获取方式</a></p>
       </div>
     </details>
   )
@@ -77,9 +83,9 @@ function EnvironmentResult({ report }: { report: Report }) {
   return (
     <div className="grid gap-4">
       <div>
-        <h3 className="font-medium">开发工具 · {issues.length ? issues.map((item) => item.label).join('、') + ' 需处理' : '未发现确定的版本冲突'}</h3>
+        <h3 className="font-medium">开发工具 · {environmentHost(report.host_os)} · {issues.length ? issues.map((item) => item.label).join('、') + ' 需处理' : '未发现确定的版本冲突'}</h3>
         <p className="text-xs text-muted">展开查看版本要求和来源。包装脚本、项目内工具或无法安全查询的版本需手动核对。</p>
-        {report.tools.map((tool) => <ToolRow key={tool.name} tool={tool} />)}
+        {report.tools.map((tool) => <ToolRow key={tool.name} tool={tool} host={report.host_os} />)}
       </div>
       <div>
         <h3 className="font-medium">项目文件与依赖目录</h3>
@@ -113,13 +119,25 @@ export function EnvironmentCheck({ project }: { project: HubProject }) {
   const active = useRef<AbortController | null>(null)
   const base = '/api/projects-hub/' + encodeURIComponent(project.id) + '/environment/'
   /** 组件卸载时停止等待旧项目响应，无返回值。写入状态不确定时由下次检查核对，禁止自动重试。 */
-  useEffect(() => () => active.current?.abort(), [])
+  useLayoutEffect(() => () => active.current?.abort(), [])
+  // 离开页面或断网时清除本机路径和创建许可。取消等待不能保证已发出的创建被撤回，恢复时仅允许手动复检。
+  const creating = useRef(false)
+  useResourceSuspension(() => {
+    active.current?.abort()
+    active.current = null
+    setBusy(false)
+    setReport(undefined)
+    setError('')
+    if (creating.current) setReceipt('已停止等待创建结果，请重新检查 .venv 后再决定下一步。')
+    creating.current = false
+  })
 
   /** 接收 token（可选的单次创建票据），异步检查或确认后复检，无返回值。写入与复检错误分别展示。 */
   async function inspect(token?: string) {
-    if (active.current) return
+    if (active.current || document.hidden) return
     const request = new AbortController()
     active.current = request
+    creating.current = !!token
     setBusy(true)
     setError('')
     setReceipt('')
@@ -129,13 +147,17 @@ export function EnvironmentCheck({ project }: { project: HubProject }) {
       const options = { method: 'POST', signal: request.signal, timeoutMs: 23000 }
       if (token) {
         try {
-          await api(base + 'venv', { ...options, body: JSON.stringify({ token }) })
+          const result = await api<{ created: boolean }>(base + 'venv', { ...options, body: JSON.stringify({ token }) })
+          if (request.signal.aborted) return
+          if (result?.created !== true) throw new Error('未收到有效的创建回执。')
           setReceipt('已创建 .venv，未安装 pip 或项目依赖。')
         } catch (cause) {
+          if (request.signal.aborted) return
           setReceipt('创建未确认，请核对复检结果。' + (cause instanceof Error ? cause.message : ''))
         }
       }
       if (request.signal.aborted) return
+      creating.current = false
       const next = await api<Report>(base + 'check', { ...options, body: JSON.stringify({ ports: numbers }) })
       if (!request.signal.aborted) setReport(next)
     } catch (cause) {
@@ -143,6 +165,7 @@ export function EnvironmentCheck({ project }: { project: HubProject }) {
     } finally {
       if (active.current === request) {
         active.current = null
+        creating.current = false
         setBusy(false)
       }
     }

@@ -20,6 +20,7 @@ type ToolCheck struct {
 	Label   string        `json:"label"`
 	Version string        `json:"version,omitempty"`
 	State   string        `json:"state"`
+	Reason  string        `json:"reason,omitempty"`
 	Needs   []Requirement `json:"needs"`
 	Source  string        `json:"source"`
 }
@@ -114,7 +115,7 @@ func compareConstraint(actual, expr string) string {
 // Evaluate 接收 state（本机探测状态）和 version（规范化版本），就地计算每个清单的匹配结果，无返回值。
 // 多端项目可能有不同前后端要求，任一确定冲突优先展示。未知项不掩盖已发现的冲突。
 func (t *ToolCheck) Evaluate(state, version string) {
-	t.State, t.Version = state, version
+	t.State, t.Version, t.Reason = state, version, ""
 	for i, r := range t.Needs {
 		t.Needs[i].Match = ""
 		if state != "ready" {

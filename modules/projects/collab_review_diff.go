@@ -73,16 +73,23 @@ func (m *Module) handleReviewRead(w http.ResponseWriter, r *http.Request, id str
 		writeErr(w, 409, err)
 		return
 	}
+	// 两种只读结果均可跨多个平台请求。返回浏览器前复核项目绑定，不能让旧账号的结果进入新窗口。
+	var result any
 	if step == "policy" {
-		writeJSON(w, 200, m.reviewRules(ctx, plan, d))
-		return
+		result = m.reviewRules(ctx, plan, d)
+		err = m.verifyReviewSnapshot(ctx, plan, d)
+	} else {
+		result, err = m.reviewDiff(ctx, plan, d, in.Page)
 	}
-	page, err := m.reviewDiff(ctx, plan, d, in.Page)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	writeJSON(w, 200, page)
+	if !m.reviewBindingCurrent(ctx, p, plan.remote) {
+		writeErr(w, 409, errors.New("项目或平台账号已变化，请刷新列表"))
+		return
+	}
+	writeJSON(w, 200, result)
 }
 
 // reviewDiff 接收 ctx（时限）、plan（已核验请求）、d（平台详情）和 page（文件页码），返回可定位的行或过期错误。
@@ -118,13 +125,8 @@ func (m *Module) reviewDiff(ctx context.Context, plan reviewPlan, d reviewDetail
 		}
 		result.More = len(raw) >= size
 	}
-	var current reviewDetail
-	if err = m.reviewRead(ctx, rr, plan.detailURL, &current); err != nil {
+	if err = m.verifyReviewSnapshot(ctx, plan, d); err != nil {
 		return result, err
-	}
-	now, err := m.reviewVersion(ctx, plan, current)
-	if err != nil || current.ID != d.ID || current.Refs != d.Refs || !now.Open || now.Head != v.Head || now.Base != v.Base || now.From != v.From || now.To != v.To {
-		return result, errors.New("读取期间评审版本已变化，请刷新并重新定位")
 	}
 	version, err := partialDigest(plan.repoID, d.ID, v.From, v.To, v.Head, v.Base, d.Refs)
 	if err != nil {

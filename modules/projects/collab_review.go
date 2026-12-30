@@ -148,6 +148,10 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, err)
 			return
 		}
+		if !m.reviewBindingCurrent(ctx, p, plan.remote) {
+			writeErr(w, 409, errors.New("项目或平台账号已变化，请刷新后重新预览"))
+			return
+		}
 		plan.preview.Ticket, err = m.reviews.issue(id, n, plan.digest)
 		if err != nil {
 			writeErr(w, 429, err)
@@ -185,8 +189,7 @@ func (m *Module) executeReview(ctx context.Context, p *Project, n int, in reposi
 	if plan.digest != e.digest {
 		return reviewReceipt{"rejected", "账号、内容、检查、保护规则或远端版本已变化，请刷新并重新核对"}
 	}
-	current, err := m.st.GetProject(p.ID)
-	if err != nil || current.Archived || !current.UpdatedAt.Equal(p.UpdatedAt) || m.resolveProjectRemote(ctx, current) != plan.remote || !time.Now().Before(e.expires) || ctx.Err() != nil {
+	if !m.reviewBindingCurrent(ctx, p, plan.remote) || !time.Now().Before(e.expires) {
 		return reviewReceipt{"rejected", "项目配置或确认已失效，未发送评审"}
 	}
 	method, endpoint, body := plan.request(n, in)
@@ -217,35 +220,36 @@ func (m *Module) executeReview(ctx context.Context, p *Project, n int, in reposi
 		}
 		return reviewReceipt{"unknown", "未能核对新请求的编号、内容或版本，请先在平台确认是否已创建"}
 	}
-	if err == nil && status >= 200 && status < 300 && status != 202 && m.reviewAccepted(ctx, plan, in, raw) {
+	if err == nil && status >= 200 && status < 300 && status != 202 && m.reviewAccepted(ctx, plan, n, in, raw) {
 		return reviewReceipt{"done", "平台已确认操作"}
 	}
 	return reviewReceipt{"unknown", "无法确认平台结果，请打开平台核对，切勿直接重发"}
 }
 
-// reviewAccepted 接收 ctx（剩余时限）、plan（核验身份）、in（已批准选择）及 raw（响应字节）。
+// reviewAccepted 接收 ctx（剩余时限）、plan（核验身份）、n（int，请求编号）、in（已批准选择）及 raw（响应字节）。
 // 返回是否已证实成功。空响应、异步结果或无法核对的对象均交由用户核查，合并及关闭须回读同一对象。
-func (m *Module) reviewAccepted(ctx context.Context, plan reviewPlan, in repository.ReviewIntent, raw []byte) bool {
+func (m *Module) reviewAccepted(ctx context.Context, plan reviewPlan, n int, in repository.ReviewIntent, raw []byte) bool {
 	if in.Action == "inline" {
 		return plan.acceptedInline(in, raw)
 	}
-	if in.Action == "merge" || in.Action == "close" {
+	// GitLab 的批准名单只证明用户出现在列表，不能证明批准仍对应所选提交。
+	// 合并后目标分支通常已前移，故终态只核对分支方向与源提交，不能要求目标提交静止。
+	labApproval := in.Action == "approve" && plan.remote.Provider == GitProviderGitLab
+	if in.Action == "merge" || in.Action == "close" || labApproval {
 		var d reviewDetail
-		if m.reviewRead(ctx, plan.remote, plan.detailURL, &d) != nil || strconv.FormatInt(d.ID, 10) != in.Object {
-			return false
-		}
-		head := d.Head.SHA
-		if plan.remote.Provider == GitProviderGitLab {
-			head = d.SHA
-		}
-		if head != in.Head {
+		if m.reviewRead(ctx, plan.remote, plan.detailURL, &d) != nil || !plan.matchesReviewResult(n, in, d) {
 			return false
 		}
 		merged := d.Merged || d.MergedAt != nil || d.State == "merged"
 		if in.Action == "merge" {
 			return merged
 		}
-		return d.State == "closed" && !merged
+		if in.Action == "close" {
+			return d.State == "closed" && !merged
+		}
+		if merged || d.State != "opened" {
+			return false
+		}
 	}
 	var reply struct {
 		ID           int64
@@ -273,4 +277,15 @@ func (m *Module) reviewAccepted(ctx context.Context, plan reviewPlan, in reposit
 		return false
 	}
 	return reply.ID > 0 && reply.User.ID == plan.actor && reply.State == "APPROVED" && reply.Commit == in.Head
+}
+
+// matchesReviewResult 接收 n（int，请求编号）、in（repository.ReviewIntent，批准时的对象）和 d（reviewDetail，平台回读）。
+// 返回回执是否仍属于同一请求及分支方向。部分实例省略仓库编号，此时依靠已认证的固定仓库端点，明确冲突则拒绝。
+func (plan reviewPlan) matchesReviewResult(n int, in repository.ReviewIntent, d reviewDetail) bool {
+	number, repo, head, from, to := d.Number, d.Base.Repo.ID, d.Head.SHA, d.Head.Ref, d.Base.Ref
+	if plan.remote.Provider == GitProviderGitLab {
+		number, repo, head, from, to = d.IID, d.TargetProject, d.SHA, d.Source, d.Target
+	}
+	return d.ID > 0 && strconv.FormatInt(d.ID, 10) == in.Object && number == n && (repo == 0 || repo == plan.repoID) &&
+		head == in.Head && from == plan.preview.From && to == plan.preview.To
 }

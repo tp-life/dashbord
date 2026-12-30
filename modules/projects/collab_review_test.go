@@ -131,3 +131,84 @@ func TestReviewPlatformVersions(t *testing.T) {
 		}
 	}
 }
+
+// TestReviewPolicyAndReceipt 接收 t（*testing.T，测试上下文），无返回值。模拟 GitLab 在读取规则时推进目标分支、
+// 写入时撤权、批准后源分支更新及合并回读改投。过期确认外发、回执错认或重复发送均失败，不访问真实平台。
+func TestReviewPolicyAndReceipt(t *testing.T) {
+	const base = "https://gitlab.invalid"
+	const route = "collab/prs/12/review/"
+	st, p := collabFixture(t, "", base)
+	if _, err := st.UpdateGitAccount(p.GitAccountID, GitAccountInput{Name: "测试", Provider: GitProviderGitLab, BaseURL: base, Token: "test-only"}); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	head, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	in := reviewInput{ReviewIntent: repository.ReviewIntent{Action: "approve", Head: head, Object: "123",
+		Source: repository.ReviewSource(p.ID, GitProviderGitLab, base, "team/demo", p.RepoRemote)}}
+	mode, state, branch, writes := "", "opened", "main", 0
+	// 接收 r（*http.Request，模拟请求），返回内存响应或错误。只允许已声明的读写端点，所有写入只接受精确源提交。
+	m.testTransport = rtFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("PRIVATE-TOKEN") != "test-only" {
+			t.Fatal("使用了错误账号")
+		}
+		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v4/projects/team/demo") {
+		case "GET ":
+			return jsonResp(200, map[string]int{"id": 8}), nil
+		case "GET /api/v4/user":
+			return jsonResp(200, map[string]any{"id": 9, "username": "reviewer"}), nil
+		case "GET /merge_requests/12":
+			return jsonResp(200, map[string]any{"id": 123, "iid": 12, "target_project_id": 8, "sha": head,
+				"source_branch": "dev", "target_branch": branch, "author": map[string]int{"id": 7},
+				"state": state, "title": "验证", "detailed_merge_status": "mergeable"}), nil
+		case "GET /repository/branches/main":
+			return jsonResp(200, map[string]any{"name": "main", "protected": true, "commit": map[string]string{"id": target}}), nil
+		case "GET /merge_requests/12/approvals":
+			if mode == "move" {
+				target = strings.Repeat("c", 40)
+			}
+			return jsonResp(200, map[string]int{"approvals_required": 1, "approvals_left": 1}), nil
+		case "POST /merge_requests/12/approve", "PUT /merge_requests/12/merge":
+			var fields map[string]string
+			if json.NewDecoder(r.Body).Decode(&fields) != nil || len(fields) != 1 || fields["sha"] != in.Head {
+				t.Fatal("写入参数错误")
+			}
+			writes++
+			switch mode {
+			case "denied":
+				return jsonResp(403, map[string]string{}), nil
+			case "pushed":
+				head = strings.Repeat("d", 40)
+			case "retarget":
+				state, branch = "merged", "release"
+			case "merged":
+				state = "merged"
+			}
+			return jsonResp(200, map[string]any{"approved_by": []any{map[string]any{"user": map[string]int{"id": 9}}}}), nil
+		default:
+			t.Fatal(r.Method, r.URL.Path)
+			return nil, errors.New("未声明的平台请求")
+		}
+	})
+	for _, tc := range []struct {
+		action, mode, want string
+		count              int
+	}{
+		{"approve", "move", "rejected", 0}, {"approve", "denied", "rejected", 1},
+		{"approve", "pushed", "unknown", 2}, {"approve", "approved", "done", 3},
+		{"merge", "retarget", "unknown", 4}, {"merge", "merged", "done", 5},
+	} {
+		mode, state, branch, head = "", "opened", "main", in.Head
+		in.Action, in.Ticket = tc.action, ""
+		var preview reviewPreview
+		if code := repoBatchRequest(t, m, p.ID, route+"preview", in, &preview); code != 200 || preview.Ticket == "" {
+			t.Fatal(tc, code)
+		}
+		mode, in.Ticket = tc.mode, preview.Ticket
+		for _, step := range []string{"confirm", "receipt", "confirm"} {
+			var got reviewReceipt
+			if code := repoBatchRequest(t, m, p.ID, route+step, in, &got); code != 200 || got.Outcome != tc.want || writes != tc.count {
+				t.Fatal(tc, step, code, got, writes)
+			}
+		}
+	}
+}

@@ -86,6 +86,10 @@ func (m *Module) handleReviewBranches(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, err)
 		return
 	}
+	if !m.reviewBindingCurrent(ctx, p, plan.remote) {
+		writeErr(w, 409, errors.New("项目或平台账号已变化，请重新读取分支"))
+		return
+	}
 	names := make([]string, 0, len(raw))
 	for _, branch := range raw {
 		if repository.ReviewBranch(branch.Name) {

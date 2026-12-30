@@ -1,5 +1,7 @@
 /** 新建同仓库 PR/MR。未确认时支持本机加密保存，平台草稿与本机草稿必须分别由用户发起。 */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useExecutionScope } from './useExecutionScope'
+import { useResourceWindow } from './useResourceVisibility'
 import { api, Dialog, Field, Notice } from './runtime'
 import { collabApi, type HubProject, type PlatformCapabilities, type ProposalInput, type ReviewPreview, type ReviewReceipt } from './api'
 import { draftAccess, type DraftAccess } from './taskDraftVault'
@@ -19,7 +21,10 @@ type Props = {
  */
 export function ProposalDialog({ project, branch, initial, caps, dismiss, done }: Props) {
   const source = initial.review_source!
-  const writable = caps?.review_source === source && !!caps?.review_create && !project.archived
+  const { visibility, isCurrent } = useResourceWindow()
+  const writable = !!visibility && !!source && caps?.review_source === source && !!caps?.review_create && !project.archived
+  const scope = JSON.stringify([project.id, project.updated_at, project.git_account_id, source, visibility])
+  const active = useExecutionScope(scope, writable)
   const label = initial.provider === 'gitlab' ? 'MR' : 'PR'
   const [text, setText] = useState<ProposalText>({
     title: '', body: '', draft: false, source_branch: branch === project.default_branch ? '' : branch, target_branch: project.default_branch || '',
@@ -42,6 +47,17 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
   const list = useId()
   const ready = writable && !!text.title.trim() && !!text.source_branch && !!text.target_branch &&
     text.source_branch !== text.target_branch && (!text.draft || !!caps?.review_draft)
+
+  // 账号或可见周期改变后只能沿用手写的草稿。已发送的创建保留原票据，不允许重新发起建单。
+  useLayoutEffect(() => {
+    setBranches([])
+    setPage(1)
+    setMore(false)
+    setBranchError(false)
+  }, [scope, writable])
+  useLayoutEffect(() => {
+    if (!receipt) setPlan(undefined)
+  }, [scope, writable, receipt])
 
   // 本机密钥和分支提示独立加载。平台不可用时仍可恢复原稿，反之亦然。
   useEffect(() => {
@@ -73,7 +89,7 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
     async function suggest() {
       try {
         const result = await collabApi.reviewBranches(project.id, source, page, ctl.signal)
-        if (ctl.signal.aborted) return
+        if (ctl.signal.aborted || !active() || !isCurrent()) return
         setBranches(old => [...new Set([...old, ...result.branches])])
         setMore(result.more)
       } catch {
@@ -82,7 +98,7 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
     }
     void suggest()
     return () => ctl.abort()
-  }, [project.id, source, page, writable])
+  }, [project.id, source, page, writable, scope])
 
   /** 以 patch（变更字段）更新草稿，无返回值。任意改动后必须从头预览，不能沿用之前的外发确认。 */
   function change(patch: Partial<ProposalText>) {
@@ -116,7 +132,7 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
    * 首次异步调用前互斥。只发送冻结的预览原文，发生断线后不得把查询重定向为再次建单。
    */
   async function submit(step: 'save' | 'preview' | 'confirm' | 'receipt') {
-    if (lock.current || (step === 'confirm' || step === 'preview') && (!ready || receipt)) return
+    if (lock.current || (step === 'confirm' || step === 'preview') && (!ready || receipt || !active() || !isCurrent())) return
     lock.current = true
     setBusy(true)
     setError('')
@@ -134,10 +150,17 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
         const { body, ...proposal } = text
         const input: ProposalInput = { action: 'create', source_key: source, proposal, body }
         const preview = await collabApi.previewProposal(project.id, input)
+        if (!active() || !isCurrent()) return
+        if (!preview?.ticket || !preview.login || preview.repo !== initial.repo_path || preview.provider !== initial.provider ||
+            preview.source_branch !== proposal.source_branch || preview.target_branch !== proposal.target_branch ||
+            preview.draft !== proposal.draft || !preview.base_sha || !preview.head_sha || preview.head_sha === preview.base_sha) {
+          throw new Error('平台预览与建单选择不一致，请重新核对仓库和分支')
+        }
         setPlan({ input, preview })
         return
       }
       if (!plan) return
+      if (step === 'confirm') setReceipt({ outcome: 'running', message: '正在核对建单结果，请勿重复创建。' })
       const result = step === 'confirm'
         ? await collabApi.confirmProposal(project.id, plan.input, plan.preview.ticket)
         : await collabApi.proposalReceipt(project.id, plan.preview.ticket)
@@ -154,6 +177,7 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
         setReceipt(undefined)
       } else setReceipt(result)
     } catch (cause) {
+      if (step === 'preview' && (!active() || !isCurrent())) return
       if (step === 'confirm' || step === 'receipt') setReceipt({ outcome: 'unknown', message: '结果不明，请查询原回执或在平台核对，勿重复创建。' })
       setError(cause instanceof Error ? cause.message : '操作未完成，请保留原文')
     } finally {
@@ -183,7 +207,7 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
       <div className="space-y-3 text-[13px]">
         {initial.web_url && <a className="underline" target="_blank" rel="noreferrer" href={initial.web_url}>打开平台仓库 ↗</a>}
         {!writable && <Notice tone="warn">来源已变化或当前无法建单。可保存本机草稿，再核对仓库和账号。</Notice>}
-        {pr ? <>
+        {receipt && !writable ? <p>当前只可查询原建单回执或在平台核对。</p> : pr ? <>
           <div className="space-y-1 break-all rounded border p-3">
             <div>{pr.account}（@{pr.login}）· {pr.instance} · {pr.repo}</div>
             <div>来源 {pr.source_branch} <code>{pr.head_sha}</code></div>

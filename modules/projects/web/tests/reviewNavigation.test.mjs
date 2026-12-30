@@ -1,7 +1,7 @@
 /** PR/MR 阅读器的纯数据用例。模拟文件及坐标，无平台账号、网络或跨模块测试依赖。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { adjacentReviewPoint, reviewNavigation, reviewWindow, sameReviewLine } from '../src/reviewNavigation.ts'
+import { adjacentReviewPoint, matchesReviewPreview, reviewNavigation, reviewWindow, sameReviewLine } from '../src/reviewNavigation.ts'
 
 const previous = {
   path: 'old.ts', old_path: 'old.ts', line: 2, page: 1, side: 'RIGHT',
@@ -65,4 +65,21 @@ test('同号左右行与返回预览的坐标复核', () => {
   for (const field of Object.keys(right.anchor)) {
     assert.equal(sameReviewLine(right.anchor, { ...right.anchor, [field]: 'changed' }), false, field)
   }
+})
+
+/** 无参数及返回值。相同提交改投另一分支、错位的检查摘要或邻行回执均不能成为用户可确认的预览。 */
+test('评审预览必须核对原方向、检查对象和行内选择', () => {
+  const subject = { head_sha: 'head', source_branch: 'dev', target_branch: 'main', title: '评审' }
+  const policy = { head: 'head', base: 'base', target: 'main' }
+  const plan = { ...subject, ticket: 'once', login: 'user', repo: 'team/repo', base_sha: 'base', draft: false, policy, can_merge: true }
+  const intent = { action: 'merge', head_sha: 'head' }
+  assert.ok(matchesReviewPreview(subject, intent, plan))
+  for (const patch of [{ ticket: '' }, { target_branch: 'release' }, { draft: true }, { can_merge: false },
+    { policy: undefined }, { policy: { ...policy, base: 'other' } }, { policy: { ...policy, head: 'other' } }]) {
+    assert.equal(matchesReviewPreview(subject, intent, { ...plan, ...patch }), false)
+  }
+  const line = addition(4)
+  const inline = { ...intent, action: 'inline', anchor: line.anchor }
+  assert.ok(matchesReviewPreview(subject, inline, { ...plan, line }))
+  assert.equal(matchesReviewPreview(subject, inline, { ...plan, line: addition(5) }), false)
 })

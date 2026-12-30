@@ -1,5 +1,8 @@
 /** 平台评审编辑器。页面内保留未发评论和不确定回执，禁止将正文、票据或账号写入浏览器持久存储。 */
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { useExecutionScope } from './useExecutionScope'
+import { useResourceWindow } from './useResourceVisibility'
+import { matchesReviewPreview } from './reviewNavigation'
 import { CurrentReviewRules, ReviewLines, ReviewRules } from './ReviewContext'
 import { Dialog, Notice } from './runtime'
 import { collabApi, type RemotePR, type ReviewAction, type ReviewAnchor, type ReviewIntent, type ReviewPreview, type ReviewReceipt } from './api'
@@ -37,11 +40,21 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
   const lock = useRef(false)
   const pr = plan?.preview
   const pending = !!receipt && receipt.outcome !== 'rejected'
-  const changed = !!latest && (latest.head_sha !== subject.head_sha || latest.target_branch !== subject.target_branch ||
+  const changed = !!latest && (latest.title !== subject.title || latest.head_sha !== subject.head_sha || latest.target_branch !== subject.target_branch ||
     latest.source_branch !== subject.source_branch || latest.state !== subject.state || latest.draft !== subject.draft)
   const commenting = action === 'comment' || action === 'inline'
   const missing = (commenting && !body.trim()) || (action === 'inline' && (!anchor || (!pr && verified !== anchor)))
-  const supported = actions.includes(action) && subject.state === 'open' && !!subject.head_sha && !!subject.source_key && !!subject.object_id
+  const { visibility, isCurrent } = useResourceWindow()
+  const supported = !!latest && actions.includes(action) && subject.state === 'open' && !!subject.head_sha && !!subject.source_key && !!subject.object_id
+  const readable = !!visibility && supported && !changed
+  const active = useExecutionScope(JSON.stringify([project, subject.source_key, subject.object_id, visibility]), readable)
+  // 刷新、撤权或切网立即清除未发送的票据及坐标。已发出的写入仍要保留原票据，只能查询，防止未知结果被误重发。
+  useLayoutEffect(() => {
+    if (pending) return
+    setPlan(undefined)
+    setAnchor(undefined)
+    setVerified(undefined)
+  }, [readable, visibility, pending])
 
   /** 按 next（用户点选的坐标，空值表示过期）变更定位，无返回值。旧行只用于高亮，不能复用其批准。 */
   function locate(next?: ReviewAnchor) {
@@ -90,7 +103,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
    * 请求失败保留正文。提交一旦发出，只能查询原批准，直至得到终态或用户亲自到平台核实。
    */
   async function submit(step: 'preview' | 'confirm' | 'receipt') {
-    if (lock.current || (step !== 'receipt' && (changed || !supported || pending || missing))) return
+    if (lock.current || (step !== 'receipt' && (!active() || !isCurrent() || pending || missing))) return
     lock.current = true
     setBusy(true)
     setError('')
@@ -101,10 +114,13 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
           action, body: commenting ? body : '', anchor: action === 'inline' ? anchor : undefined,
         }
         const preview = await collabApi.previewReview(project, subject.number, intent)
+        if (!active() || !isCurrent()) return
+        if (!matchesReviewPreview(subject, intent, preview)) throw new Error('预览与当前评审不一致，请刷新列表后重新核对')
         setPlan({ preview, intent })
         return
       }
       if (!plan) return
+      if (step === 'confirm') setReceipt({ outcome: 'running', message: '正在确认平台结果，请勿重复提交。' })
       const result = step === 'receipt'
         ? await collabApi.reviewReceipt(project, subject.number, plan.preview.ticket)
         : await collabApi.confirmReview(project, subject.number, plan.intent, plan.preview.ticket)
@@ -124,6 +140,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
         setReceipt(result)
       }
     } catch (cause) {
+      if (step === 'preview' && (!active() || !isCurrent())) return
       // 即使源提交未变，目标分支或差异版本也可能已经变化。旧位置只可用于提示候选。
       if (step === 'preview' && anchor) {
         setPrevious(anchor)
@@ -153,7 +170,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
         </> : <>
           <button type="button" className="ui-btn" disabled={busy} onClick={() => pr ? edit() : close()}>{pr ? '返回修改' : body ? '放弃草稿' : '取消'}</button>
           <button type="button" className="ui-btn ui-btn-primary"
-            disabled={busy || changed || !supported || missing}
+            disabled={busy || !readable || missing}
             onClick={() => void submit(pr ? 'confirm' : 'preview')}>
             {busy ? '处理中…' : pr ? '确认' + labels[action] : '核对并预览'}
           </button>
@@ -169,7 +186,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
           已过期。原提交 {subject.head_sha?.slice(0, 12)}，当前 {latest.head_sha?.slice(0, 12)} · {latest.source_branch} → {latest.target_branch}。
           {latest.state === 'open' && <button type="button" disabled={busy} className="underline" onClick={() => edit(latest)}>保留评论并重新核对</button>}
         </Notice>}
-        {pr ? <>
+        {pending && !readable ? <p>原评审当前不可用，请查询原回执或在平台核对。</p> : pr ? <>
           <div className="space-y-1 rounded border p-3">
             <div>{pr.provider} · {pr.account}（@{pr.login}）</div>
             <div className="break-all">{pr.instance} · {pr.repo} #{subject.number}</div>
@@ -187,7 +204,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
           {action === 'merge' && <Notice tone="warn">确认后立即请求平台合并到 {pr.target_branch}，不强制跳过检查。</Notice>}
           {(action === 'close' || action === 'comment') && <p className="text-muted">此操作作用于整个请求。提交前会再次读取版本，平台写入期间仍可能有新的推送。</p>}
         </> : <>
-          {showPolicy && !changed && <CurrentReviewRules key={revision} project={project} subject={subject} />}
+          {showPolicy && readable && <CurrentReviewRules key={revision + ':' + visibility} project={project} subject={subject} />}
           <div>{subject.source_branch} → {subject.target_branch} · <code>{subject.head_sha?.slice(0, 12)}</code></div>
           <div className="flex flex-wrap gap-2">
             {actions.map(key => <button type="button" key={key} aria-pressed={action === key}
@@ -195,7 +212,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
               disabled={busy || (key !== 'comment' && key !== 'inline' && !!body) || (subject.draft && (key === 'merge' || key === 'approve'))}
               onClick={() => { if (action !== key) locate(undefined); setAction(key) }}>{labels[key]}</button>)}
           </div>
-          {action === 'inline' && !changed && <ReviewLines key={String(revision) + ':' + subject.head_sha}
+          {action === 'inline' && readable && <ReviewLines key={revision + ':' + visibility + ':' + subject.head_sha}
             project={project} subject={subject} previous={previous} selected={anchor} disabled={busy} select={locate} verified={setVerified} />}
           {commenting && <>
             <textarea className="ui-input min-h-32 w-full max-w-full text-base sm:text-[13px]" aria-label="评论正文" value={body} disabled={busy}
@@ -203,7 +220,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
             <p className="text-muted">草稿仅保留在当前窗口。请先处理评论，再批准、合并或关闭。</p>
           </>}
         </>}
-        {!supported && !pending && <Notice tone="warn">缺少平台能力、凭据或提交版本，请在平台处理。</Notice>}
+        {!supported && !pending && <Notice tone="warn">{!latest ? '当前列表尚未核对到原请求，请刷新列表或在平台处理。' : '缺少平台能力、凭据或提交版本，请在平台处理。'}</Notice>}
         {discard && <Notice tone="warn">退出会丢失未发送的评论。</Notice>}
         {receipt && <Notice tone="warn">{receipt.message}</Notice>}
         {error && <Notice tone="error">{error}</Notice>}
