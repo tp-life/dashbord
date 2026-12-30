@@ -1,4 +1,4 @@
-// 外部划线仅供单次讲解。书目、标记和版本用于本地核对，只有本人选定的连续文字能进入该轮提示。
+// 外部划线按单次讲解或出题分别授权。书目、标记和版本用于本地核对，只有本人选定的连续文字能进入该轮提示。
 package domain
 
 import (
@@ -11,10 +11,23 @@ import (
 
 // TutorPassage 保存当前请求的弱引用与范围，不作为资料、长期记忆、授权设置或练习题落库。
 type TutorPassage struct {
+	Purpose  string         `json:"purpose,omitempty"`
 	Material string         `json:"material"`
 	Heads    []string       `json:"heads"`
 	Source   MaterialSource `json:"source"`
 	Text     string         `json:"text,omitempty"`
+}
+
+// Usage 无参数，返回本次选段用途或授权错误。旧版请求未声明用途时只具有讲解权限，不能继承到出题。
+func (p TutorPassage) Usage() (string, error) {
+	switch p.Purpose {
+	case "", "coach":
+		return "coach", nil
+	case "variation":
+		return "variation", nil
+	default:
+		return "", errors.New("请选择本次选段的单一用途")
+	}
 }
 
 // WorkspaceExcerpt 无参数，判断是否为按次读取的工作台记录，返回布尔值且无错误。
@@ -60,9 +73,13 @@ func (in TutorInput) passageContext() (string, error) {
 	if p == nil {
 		return "", nil
 	}
-	if in.Purpose != "coach" || in.Previous != "" || in.Quote != "" || in.Goal != "" || in.Version != "" || in.Source != nil || in.Focus != nil || in.Variants != nil ||
-		in.Speech != nil || in.Captions != nil || len(in.Memories) != 0 || in.Access != "" || p.WorkspaceExcerpt() && p.CheckExcerpt(true) != nil || !p.WorkspaceExcerpt() && (!studyRecordUUID.MatchString(p.Material) || len(p.Heads) == 0 || p.Source.ValidateMark() != nil) {
-		return "", errors.New("本次授权仅允许单独讲解一条已选来源")
+	purpose, err := p.Usage()
+	// 只准以空白自选考察点生成独立练习，禁止混入其他目标、面试标签、阅读位置或上一轮讲解许可。
+	allowed := purpose == "coach" && in.Source == nil && in.Variants == nil ||
+		purpose == "variation" && in.Source != nil && in.Source.Kind == "topic" && in.Source.validTopic() && in.Variants != nil && in.Mode == ""
+	if err != nil || !allowed || in.Purpose != purpose || in.Previous != "" || in.Quote != "" || in.Goal != "" || in.Version != "" || in.Focus != nil ||
+		in.Job != nil || in.LocalBatch != "" || len(in.Compare) != 0 || in.Speech != nil || in.Captions != nil || len(in.Memories) != 0 || in.Access != "" || p.WorkspaceExcerpt() && p.CheckExcerpt(true) != nil || !p.WorkspaceExcerpt() && (!studyRecordUUID.MatchString(p.Material) || len(p.Heads) == 0 || p.Source.ValidateMark() != nil) {
+		return "", errors.New("选段用途不匹配，请为讲解或出题单独授权")
 	}
 	if strings.TrimSpace(p.Text) == "" || utf8.RuneCountInString(p.Text) > 500 || strings.ContainsRune(p.Text, 0) {
 		return "", errors.New("请选择原文内连续的 1 至 500 字")

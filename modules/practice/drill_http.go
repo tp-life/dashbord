@@ -127,6 +127,19 @@ func (m *Module) handleDrills(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 403, map[string]string{"error": "请在原学习工作区发布变式"})
 			return
 		}
+		// 出题来源仅跟随本次确认请求，不进入训练事件。只允许携带不含选文的定位，避免把材料原文写入题库或离线队列。
+		// 外部能力调用必须在写事务前完成，来源禁用、版本变化或超时均不允许继续发布。
+		if p := cmd.Passage; p != nil {
+			if err := cmd.CheckPassagePublication(cmd.DrillCommand); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			repo := passageRepository{Store: m.Store, module: m, ctx: r.Context()}
+			if _, err := repo.passage(*p); err != nil {
+				writeJSON(w, 409, map[string]string{"error": err.Error()})
+				return
+			}
+		}
 		// 工作单元内串行校验父版本，防止另一个标签页在读取后覆盖当前进度。返回新事件或失败原因。
 		saved, err := localWrite(m.Store, func(unit *Store) (domain.DrillEvent, error) {
 			return application.SubmitDrillWithChecks(unit, cmd.DrillCommand, now, cmd.DrillChecks)

@@ -83,9 +83,20 @@ type TopicPublication struct {
 
 // DrillChecks 与训练事件分开传递本次校验意图。陌生题、复测和独立命题互斥，远端重放不读本机许可。
 type DrillChecks struct {
-	Pattern     string            `json:"check_pattern,omitempty"`
-	Publication *TopicPublication `json:"publication,omitempty"`
-	Cause       *string           `json:"check_cause,omitempty"`
+	// 只接收本次选段的弱引用。原件权限在事务外核实，事务内只对照本模块的书目与考试状态。
+	Passage     *domain.TutorPassage `json:"passage,omitempty"`
+	Pattern     string               `json:"check_pattern,omitempty"`
+	Publication *TopicPublication    `json:"publication,omitempty"`
+	Cause       *string              `json:"check_cause,omitempty"`
+}
+
+// CheckPassagePublication 接收待保存命令 cmd，返回用途或确认错误。读取外部来源前与事务内调用同一规则，拒绝夹带正文。
+func (checks DrillChecks) CheckPassagePublication(cmd domain.DrillCommand) error {
+	p, pub := checks.Passage, checks.Publication
+	if p != nil && (cmd.Variation == nil || !cmd.Variation.Detached || pub == nil || !pub.Confirm || pub.Source.Kind != "topic" || p.Purpose != "variation" || p.Text != "" || p.WorkspaceExcerpt() && p.CheckExcerpt(true) != nil) {
+		return DrillConflict("请重新核对选段出题授权与独立发布范围")
+	}
+	return nil
 }
 
 // SubmitDrillWithChecks 接收同事务仓储 repo、操作 cmd、时间 now 和本机核对选项 checks。
@@ -119,6 +130,22 @@ func SubmitDrillWithChecks(repo DrillRepository, cmd domain.DrillCommand, now ti
 			return zero, DrillConflict("操作号已被使用，请核对原始内容")
 		}
 		return old, nil
+	}
+	// 原件读取期间本机可能发生解绑或进入考试。与新事件使用同一事务快照，避免把旧的核对结果带进新版本。
+	if p := checks.Passage; p != nil {
+		if err = checks.CheckPassagePublication(cmd); err != nil {
+			return zero, err
+		}
+		var rows []domain.MaterialRevision
+		if !p.WorkspaceExcerpt() {
+			rows, err = repo.MaterialRevisions(p.Material)
+			if err != nil {
+				return zero, err
+			}
+		}
+		if err = p.CheckMaterial(rows, b, now); err != nil {
+			return zero, DrillConflict(err.Error())
+		}
 	}
 	if checks.Pattern != "" {
 		if cause != nil || publication != nil {

@@ -76,7 +76,7 @@ export function OpenMark({ source, scope, practice, item }: { source: Source; sc
     {practice && <button type="button" className="ui-btn ui-btn-sm ml-2" disabled={busy || !scope || !source.stamp}
       onClick={() => toggle(true)}>划线自测</button>}
     {item && active && scope && source.stamp && <button type="button" className="ui-btn ui-btn-sm ml-2"
-      disabled={busy || testing} onClick={() => explain(true)}>请导师讲解划线</button>}
+      disabled={busy || testing} onClick={() => explain(true)}>请导师讲解划线或出题</button>}
     {explaining && item && active && scope && <PassageTutor key={scope + item.material + item.heads.join()} item={item} scope={scope} close={close} />}
     {testing && active && scope && <MarkRecall key={scope + source.mark + source.stamp} source={source} scope={scope} close={close} />}
     {(!scope || error) && <Notice tone="warn">{error || '请回到已授权的工作区打开原件'}</Notice>}

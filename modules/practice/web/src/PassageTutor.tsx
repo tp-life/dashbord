@@ -1,5 +1,7 @@
-// 单次划线讲解独立于原件预览和本地自测。授权、文字与回答仅在对话框内存中保留，离线不排队、不自动重发。
+// 讲解、出题和本地自测分别授权，切换用途时重新读取原件。授权、文字与回答仅在对话框内存中保留，离线不排队、不自动重发。
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { VariationStudio } from './VariationStudio'
+import { useVariationPublication, type TopicSource } from './useVariationPublication'
 import { modes } from './Advice'
 import type { Item } from './materials'
 import { QuoteLine, type Quote } from './TutorBudget'
@@ -9,6 +11,7 @@ import { errText } from './shared'
 type Reference = { format: 'notes' | 'projects' | 'codelab'; mark: string; line: number; path: string }
 type Props = { scope: string; close: () => void } & ({ item: Item; reference?: never } | { reference: Reference; item?: never })
 type Selection = { material: string; heads: string[]; source: Pick<Item['value']['source'], 'format' | 'mark' | 'stamp'> | (Reference & { stamp: string }); text: string }
+export type ExercisePassage = Selection & { purpose: 'variation' }
 type Question = { purpose: 'coach'; text: string; mode: string; passage: Selection }
 type Ticket = {
   id: string; expires: number; quote?: Quote
@@ -23,8 +26,28 @@ async function revoke(id: string) {
   if (id) await api(path, { method: 'POST', body: JSON.stringify({ action: 'stop', id }), timeoutMs: 8000 })
 }
 
+/** PassageExercises 接收原工作区、已选连续文字与关闭回调，返回临时出题及试答面板。来源失效时保留错误提示，不重发。
+ * 发布须独立确认。只传定位供服务器复核，不转存摘录、模型请求、参考路径或个人身份。
+ */
+function PassageExercises({ scope, passage, close }: { scope: string; passage: ExercisePassage; close: () => void }) {
+  const workspace = { scope, lock: close }
+  const topic: TopicSource = { kind: 'topic', id: '', heads: [] }
+  const { save, busy, count, error } = useVariationPublication(workspace, true, topic)
+  const { text: _, ...reference } = passage
+  return <section className="space-y-2">
+    <p>原件仅用于本轮出题。发布前将再核对原件权限与版本，请移除引用原文及敏感信息。正式题目独立保存并随学习同步。</p>
+    {error && <Notice tone="warn">{error}</Notice>}
+    {!!count && <p role="status">已发布 {count} 道独立练习。</p>}
+    <fieldset className="min-w-0" disabled={busy}>
+      <VariationStudio source={{ topic, workspace, passage, text: '围绕选段的核心知识，用虚构案例考察理解和应用。' }}
+        save={command => save({ ...command, passage: reference })} close={close} />
+    </fieldset>
+  </section>
+}
+
 /** PassageTutor 接收当前资料、工作区与关闭回调，返回只读授权、选段、本次模型核对与回答。版本失效或未配置模型时保留手写问题供复制。 */
 export function PassageTutor({ item, reference, scope, close }: Props) {
+  const [exercise, setExercise] = useState(false)
   const [version, setVersion] = useState('')
   const source = reference ?? item!.value.source
   const [excerpt, showExcerpt] = useState('')
@@ -62,9 +85,12 @@ export function PassageTutor({ item, reference, scope, close }: Props) {
   useEffect(() => {
     /** hide 无参数，页面隐藏即关闭选段，避免切换工作区后继续展示。无返回值或错误。 */
     function hide() { if (document.hidden) close() }
+    // 断网后无法获知来源撤权。立即卸载选段与临时题，重新联网后需主动授权。
+    window.addEventListener('offline', close)
     document.addEventListener('visibilitychange', hide)
     // 卸载后清除在途请求和未用授权。原页面已关闭，停止失败由导师调用记录保留待核账状态。
     return () => {
+      window.removeEventListener('offline', close)
       document.removeEventListener('visibilitychange', hide)
       active.current?.abort()
       void revoke(ticketID.current).catch(() => {})
@@ -87,6 +113,12 @@ export function PassageTutor({ item, reference, scope, close }: Props) {
     choose(text); report('')
   }
 
+  /** locate 接收目的和当前原件指纹，返回一份最小定位。无额外读取，身份和版本由服务端核对。 */
+  function locate(stamp: string): Omit<Selection, 'text'> {
+    return reference ? { material: '', heads: [], source: { ...reference, stamp } }
+      : { material: item!.material, heads: item!.heads, source: { format: item!.value.source.format, mark: item!.value.source.mark, stamp: item!.value.source.stamp } }
+  }
+
   /** perform 接收读取、预览或发送动作，返回异步任务。逐步授权，确认仅重用冻结输入，超时或失败不重发。 */
   async function perform(action: 'read' | 'preview' | 'run') {
     if (!scope || active.current || (action === 'run' && !preview)) return
@@ -94,14 +126,12 @@ export function PassageTutor({ item, reference, scope, close }: Props) {
     active.current = controller
     wait(true); report('')
     // 仅向工作台提供核对所需的弱引用，不提交整份书目、其他来源、历史版本或个人进度。
-    const passage = reference
-      ? { material: '', heads: [], source: { ...reference, stamp: action === 'read' ? '' : version } }
-      : { material: item.material, heads: item.heads, source: { format: item.value.source.format, mark: item.value.source.mark, stamp: item.value.source.stamp } }
+    const passage = locate(action === 'read' ? '' : version)
     const options = { method: 'POST', cache: 'no-store', headers: { 'X-Practice-Scope': scope }, signal: controller.signal } as const
     try {
       if (action === 'read') {
         const result = await api<{ text: string; stamp?: string }>('/api/practice/materials/tutor-passage', {
-          ...options, body: JSON.stringify({ passage, allow: true }),
+          ...options, body: JSON.stringify({ passage: { ...passage, purpose: exercise ? 'variation' : 'coach' }, allow: true }),
         })
         if (!controller.signal.aborted) { setVersion(result.stamp ?? ""); showExcerpt(result.text); choose(result.text) }
       } else if (action === 'preview') {
@@ -127,10 +157,15 @@ export function PassageTutor({ item, reference, scope, close }: Props) {
     }
   }
 
-  return <Dialog open title="请导师讲解选段" onClose={close}>
+  return <Dialog open title={exercise ? '从已授权选段出题' : '请导师讲解选段'} onClose={close}>
     <div className="space-y-3 text-sm">
       {error && <Notice tone="warn">{error}</Notice>}
       {!excerpt ? <>
+        <label>本次用途
+          <select className="ui-select ml-2" disabled={busy} value={exercise ? 'variation' : 'coach'} onChange={e => setExercise(e.target.value === 'variation')}>
+            <option value="coach">讲解选段</option><option value="variation">按选段出题</option>
+          </select>
+        </label>
         <p>{reference ? '从第 ' + reference.line + ' 行读取最多 500 字，自动隐藏疑似凭据，发送前请再次检查。' : '只读取当前划线的前 500 字。书签和整页快照没有划线文字。'} 可缩小选段，核对问题、模型与费用后再决定是否发送。</p>
         <button type="button" className="ui-btn" disabled={busy} onClick={() => void perform('read')}>允许本次读取选段</button>
       </> : reply ? <>
@@ -154,12 +189,16 @@ export function PassageTutor({ item, reference, scope, close }: Props) {
           <button type="button" className="ui-btn" onClick={() => choose(excerpt)}>使用整段</button>
         </div>
         <p className="whitespace-pre-wrap break-words text-muted">待发送选段 · {selected}</p>
+        {exercise ? <PassageExercises key={JSON.stringify([version, selected])} scope={scope} close={close}
+          passage={{ ...locate(version), text: selected, purpose: 'variation' }} /> : <>
         <select className="ui-select" aria-label="教学方式" value={mode} onChange={e => teach(e.target.value)}>
           {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <textarea className="ui-textarea w-full" aria-label="本次问题" rows={3} value={question} maxLength={4000}
           placeholder="这段话中，哪个前提最容易被忽略？" onChange={e => ask(e.target.value)} />
         <button className="ui-btn" type="button" disabled={!question.trim() || !selected.trim()} onClick={() => void perform('preview')}>核对本次发送范围</button>
+        </>
+        }
       </fieldset>}
       {busy && <button type="button" className="ui-btn" onClick={discard}>停止本次请求</button>}
       <button type="button" className="ui-btn" onClick={close}>关闭并清除</button>
@@ -175,7 +214,7 @@ export function WorkspaceTutor({ scope }: { scope: string }) {
   const [line, setLine] = useState(1)
   const [reference, open] = useState<Reference>()
   const close = useCallback(() => { open(undefined); setMark(''); setFile(''); setLine(1) }, [])
-  return <Card title="讲解工作台选段" description="只读指定记录，不搜索其他内容。来源停用、权限不足或原件更新后，请重新选择。">
+  return <Card title="工作台选段讲解与出题" description="只读指定记录，不搜索其他内容。来源停用、权限不足或原件更新后，请重新选择。">
     <fieldset className="flex flex-wrap gap-2" disabled={!!reference}>
       <select className="ui-select" aria-label="来源" value={format} onChange={e => { close(); setFormat(e.target.value as Reference['format']) }}>
         <option value="notes">笔记正文</option><option value="projects">项目名称与说明</option><option value="codelab">本人克隆的源码</option>

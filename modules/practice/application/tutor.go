@@ -573,7 +573,7 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 	call := TutorCall{LocalMedia: in.LocalBatch != "", Background: background || in.LocalBatch != "", Quote: v.quote, Reserved: v.quote.Reserved, Memories: in.Memories, ID: id, Purpose: in.Purpose, Model: route.Model, Provider: route.Provider, Started: started.Unix(), State: "unknown"}
 	// 账本区分外部划线与手填讲解，只记录用途，不保留来源标识、标题、选文或个人问题。
 	if in.Passage != nil {
-		call.Purpose = "passage_coach"
+		call.Purpose = "passage_" + in.Purpose
 	}
 	if err = repo.BeginTutor(owner, call); err != nil {
 		var rejected BudgetRejected

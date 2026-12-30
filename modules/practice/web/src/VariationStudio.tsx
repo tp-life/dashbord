@@ -1,4 +1,5 @@
 /** 从已交卷题目、阅读选段或本人选定的考察点制作递进变式。未确认的题面、试答和解析只在本页内存中，退出即丢弃，不进入备份与同步。 */
+import type { ExercisePassage } from './PassageTutor'
 import type { PublicationWorkspace, TopicSource } from './useVariationPublication'
 import type { Attribution } from './api'
 import { useState } from 'react'
@@ -11,7 +12,7 @@ const tips = ['替换输入，保留原有解法', '改变极端条件，检查�
 type Source = { attribution: Attribution; id: string; cause_head: string; question: Question; cause?: string }
 /** 仅在本页暂存的出题范围。设备身份用于核验，节选只送给主动打开的预览控件，两者均不进入题目。 */
 export type ReadingSeed = { reading: ReadingLines; id: string; heads: string[]; text: string; workspace: PublicationWorkspace }
-export type TopicSeed = { topic: TopicSource; text: string; workspace: PublicationWorkspace }
+export type TopicSeed = { passage?: ExercisePassage; topic: TopicSource; text: string; workspace: PublicationWorkspace }
 type Draft = Omit<Question, 'version' | 'id' | 'variation'>
 
 /** Trial 接收临时题 q 和正式写入函数 save，返回独立的试答与发布区域。试答只供核对，参考答案不参与正式评分。 */
@@ -86,7 +87,7 @@ export function VariationStudio({ source, save, close }: { source: Source | Read
       <div className="flex flex-wrap gap-2">
         <button className="ui-btn ui-btn-sm" disabled={!valid} onClick={() => setManual(true)}>手写一道{plan.step}变式</button>
         {/* 媒体文件只授权本机播放。即使已有全局导师设置，也不把本机轨道交给出题服务。 */}
-        {valid && !reading?.clip && <TutorFeedback variants={plan} source={local}
+        {valid && !reading?.clip && <TutorFeedback passage={'topic' in source ? source.passage : undefined} variants={plan} source={local}
           workspace={'workspace' in source ? source.workspace : undefined} excerpt={excerpt}
           accept={items => setBatch(items.map(draft))} />}
       </div>

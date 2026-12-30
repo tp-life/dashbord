@@ -15,13 +15,13 @@ import (
 	"dashbord/modules/practice/domain"
 )
 
-// 这是一份临时交换文件的格式定义，与学习模块持久化表无关。每次导出独占新建内存连接，无并发写入或外部依赖。
+// 所有表显式限定在本次内存卡包的 main 库。notes 是 Anki 卡面格式，和工作台笔记没有数据关联。每次导出独占新建内存连接，无并发写入或外部依赖。
 const ankiSchema = `
-CREATE TABLE col(id INTEGER PRIMARY KEY,crt INTEGER,mod INTEGER,scm INTEGER,ver INTEGER,dty INTEGER,usn INTEGER,ls INTEGER,conf TEXT,models TEXT,decks TEXT,dconf TEXT,tags TEXT);
-CREATE TABLE notes(id INTEGER PRIMARY KEY,guid TEXT,mid INTEGER,mod INTEGER,usn INTEGER,tags TEXT,flds TEXT,sfld INTEGER,csum INTEGER,flags INTEGER,data TEXT);
-CREATE TABLE cards(id INTEGER PRIMARY KEY,nid INTEGER,did INTEGER,ord INTEGER,mod INTEGER,usn INTEGER,type INTEGER,queue INTEGER,due INTEGER,ivl INTEGER,factor INTEGER,reps INTEGER,lapses INTEGER,left INTEGER,odue INTEGER,odid INTEGER,flags INTEGER,data TEXT);
-CREATE TABLE revlog(id INTEGER PRIMARY KEY,cid INTEGER,usn INTEGER,ease INTEGER,ivl INTEGER,lastIvl INTEGER,factor INTEGER,time INTEGER,type INTEGER);
-CREATE TABLE graves(usn INTEGER,oid INTEGER,type INTEGER);
+CREATE TABLE main.col(id INTEGER PRIMARY KEY,crt INTEGER,mod INTEGER,scm INTEGER,ver INTEGER,dty INTEGER,usn INTEGER,ls INTEGER,conf TEXT,models TEXT,decks TEXT,dconf TEXT,tags TEXT);
+CREATE TABLE main.notes(id INTEGER PRIMARY KEY,guid TEXT,mid INTEGER,mod INTEGER,usn INTEGER,tags TEXT,flds TEXT,sfld INTEGER,csum INTEGER,flags INTEGER,data TEXT);
+CREATE TABLE main.cards(id INTEGER PRIMARY KEY,nid INTEGER,did INTEGER,ord INTEGER,mod INTEGER,usn INTEGER,type INTEGER,queue INTEGER,due INTEGER,ivl INTEGER,factor INTEGER,reps INTEGER,lapses INTEGER,left INTEGER,odue INTEGER,odid INTEGER,flags INTEGER,data TEXT);
+CREATE TABLE main.revlog(id INTEGER PRIMARY KEY,cid INTEGER,usn INTEGER,ease INTEGER,ivl INTEGER,lastIvl INTEGER,factor INTEGER,time INTEGER,type INTEGER);
+CREATE TABLE main.graves(usn INTEGER,oid INTEGER,type INTEGER);
 `
 
 // ankiModels 接收固定模板版本秒数，返回普通问答及挖空的兼容模型 JSON。仅编码基础常量，无外部错误。
@@ -75,7 +75,7 @@ func writeAnki(parent context.Context, cards []PracticeCard) ([]byte, error) {
 	}
 	now := time.Now().Unix()
 	deck := `{"1":{"id":1,"name":"Practice","mod":0,"usn":-1,"desc":"","dyn":0,"collapsed":false,"browserCollapsed":false,"conf":1,"extendNew":0,"extendRev":0,"newToday":[0,0],"lrnToday":[0,0],"revToday":[0,0],"timeToday":[0,0]}}`
-	if _, err = tx.ExecContext(ctx, `INSERT INTO col VALUES(1,?,?,?,11,0,0,0,'{"schedVer":2,"curDeck":1,"activeDecks":[1]}',?,?,'{}','{}')`, now, now*1000, now*1000, ankiModels(now), deck); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO main.col VALUES(1,?,?,?,11,0,0,0,'{"schedVer":2,"curDeck":1,"activeDecks":[1]}',?,?,'{}','{}')`, now, now*1000, now*1000, ankiModels(now), deck); err != nil {
 		return nil, err
 	}
 	n := 0
@@ -97,7 +97,7 @@ func writeAnki(parent context.Context, cards []PracticeCard) ([]byte, error) {
 		// 外部笔记标识稳定但不可直接用作工作台卡号，避免相同卡面在不同副本之间互相覆盖。
 		key := sha256.Sum256([]byte("practice.anki.v1/" + card.ID))
 		guid := hex.EncodeToString(key[:8])
-		if _, err = tx.ExecContext(ctx, `INSERT INTO notes VALUES(?,?,?,?,-1,?,?,?,0,0,'')`, id, guid, model, now, " "+ankiTags(card.Tags)+" ", body, front); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO main.notes VALUES(?,?,?,?,-1,?,?,?,0,0,'')`, id, guid, model, now, " "+ankiTags(card.Tags)+" ", body, front); err != nil {
 			return nil, err
 		}
 		for _, blank := range ords {
@@ -105,7 +105,7 @@ func writeAnki(parent context.Context, cards []PracticeCard) ([]byte, error) {
 			if blank < 1 || blank > 65535 || n > 10000 {
 				return nil, domain.ExchangeIssue("挖空序号或卡面数量超过卡包限制")
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO cards VALUES(?,?,1,?,?,-1,0,0,?,0,0,0,0,0,0,0,0,'')`, now*1000+int64(n), id, blank-1, now, n); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO main.cards VALUES(?,?,1,?,?,-1,0,0,?,0,0,0,0,0,0,0,0,'')`, now*1000+int64(n), id, blank-1, now, n); err != nil {
 				return nil, err
 			}
 		}

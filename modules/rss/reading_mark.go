@@ -108,7 +108,7 @@ func (m *Module) readingMarks(ctx context.Context, caller broker.Caller, q artic
 	return out, ctx.Err()
 }
 
-// tutorPassageRequest 仅接受一次导师讲解的标记与已见指纹。定位预览、普通检索及旧版自测请求均不能用于此能力。
+// tutorPassageRequest 仅接受本轮讲解或出题授权的标记与已见指纹。定位预览、普通检索及旧版自测请求均不能用于此能力。
 type tutorPassageRequest struct {
 	Mark    string `json:"mark"`
 	Stamp   string `json:"stamp"`
@@ -126,7 +126,8 @@ var tutorPassage = broker.Cap[tutorPassageRequest, tutorPassageText]("rss.tutor_
 // 复用本模块定位器的只读查询和来源权限检查，不持有跨请求锁。每次重新验证原件，版本不符时不得返回新版文字。
 func (m *Module) readTutorPassage(ctx context.Context, caller broker.Caller, q tutorPassageRequest) (tutorPassageText, error) {
 	var empty tutorPassageText
-	if q.Purpose != "coach" || len(q.Stamp) != 64 || len(q.Mark) != 36 {
+	// 选段只开放单次讲解和独立出题。两种用途均须经原有调用身份、内容权限和版本校验，不允许整库提取或持久授权。
+	if (q.Purpose != "coach" && q.Purpose != "variation") || len(q.Stamp) != 64 || len(q.Mark) != 36 {
 		return empty, broker.ErrCapabilityDenied
 	}
 	result, err := m.readingMarks(ctx, caller, articleMarkRequest{Action: "inspect", Mark: q.Mark, Excerpt: true})

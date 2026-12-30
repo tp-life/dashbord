@@ -59,7 +59,7 @@ var tutorModes = map[string]string{
 func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 	var out TutorPrompt
 	if in.Legacy != nil {
-		if in.Legacy.Speech || in.Legacy.Limit != 4096 || len(in.Legacy.System)+len(in.Legacy.User) > 65536 || in.Legacy.User == "" {
+		if in.Passage != nil || in.Legacy.Speech || in.Legacy.Limit != 4096 || len(in.Legacy.System)+len(in.Legacy.User) > 65536 || in.Legacy.User == "" {
 			return out, errors.New("提示为空或过长，请缩短本次内容")
 		}
 		return *in.Legacy, nil

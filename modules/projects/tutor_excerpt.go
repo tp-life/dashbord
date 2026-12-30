@@ -1,4 +1,4 @@
-// 单次讲解的只读能力在来源侧核对可见性。请求与响应是本模块的协议结构，不共享其他模块的类型。
+// 单次讲解或出题的只读能力在来源侧核对可见性。请求与响应是本模块的协议结构，不共享其他模块的类型。
 package projects
 
 import (
@@ -28,7 +28,8 @@ type tutorText struct {
 // tutorExcerpt 接收 ctx（context.Context）、caller（broker.Caller）与 q（tutorQuery）。
 // 返回本人所选的至多五百字。来源失效、授权不符或读取失败统一拒绝，避免泄露记录是否存在。
 func (m *Module) tutorExcerpt(ctx context.Context, caller broker.Caller, q tutorQuery) (tutorText, error) {
-	if !caller.Internal || caller.Kind != "builtin" || caller.ID != "practice" || q.Purpose != "coach" || len(q.Mark) != 36 || q.Line < 1 {
+	// 选段只开放单次讲解和独立出题。两种用途均须经原有调用身份、内容权限和版本校验，不允许整库提取或持久授权。
+	if !caller.Internal || caller.Kind != "builtin" || caller.ID != "practice" || (q.Purpose != "coach" && q.Purpose != "variation") || len(q.Mark) != 36 || q.Line < 1 {
 		return tutorText{}, broker.ErrCapabilityDenied
 	}
 	// 单次读取项目快照即可核对授权，不持有写事务。禁止把部署参数、环境变量、本机目录或远端地址拼进输入。

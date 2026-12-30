@@ -94,6 +94,10 @@ func (s *passageRepository) validatePassage(p domain.TutorPassage) error {
 
 // passage 接收单条引用，返回当前原件选文，或在停用、超时、版本不符时拒绝。本次调用最多等待四秒，失败不重试，不读私有路由。
 func (s *passageRepository) passage(p domain.TutorPassage) (passageText, error) {
+	usage, err := p.Usage()
+	if err != nil {
+		return passageText{}, err
+	}
 	if err := s.validatePassage(p); err != nil {
 		return passageText{}, err
 	}
@@ -113,7 +117,7 @@ func (s *passageRepository) passage(p domain.TutorPassage) (passageText, error) 
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
 	defer cancel()
-	found, err := cap.Invoke(ctx, b, s.module.ID(), passageQuery{Mark: p.Source.Mark, Stamp: p.Source.Stamp, Purpose: "coach", Path: p.Source.Path, Line: p.Source.Line})
+	found, err := cap.Invoke(ctx, b, s.module.ID(), passageQuery{Mark: p.Source.Mark, Stamp: p.Source.Stamp, Purpose: usage, Path: p.Source.Path, Line: p.Source.Line})
 	if err != nil || p.WorkspaceExcerpt() && (len(found.Stamp) != 64 || p.Source.Stamp != "" && found.Stamp != p.Source.Stamp) || ctx.Err() != nil || strings.TrimSpace(found.Text) == "" || utf8.RuneCountInString(found.Text) > 500 || strings.ContainsRune(found.Text, 0) {
 		return passageText{}, denied
 	}

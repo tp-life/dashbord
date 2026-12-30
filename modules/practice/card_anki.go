@@ -141,13 +141,13 @@ func ankiRows(ctx context.Context, c *sql.Conn, query string, visit func(*sql.Ro
 func ankiLabels(ctx context.Context, c *sql.Conn) (ankiNames, error) {
 	names := ankiNames{map[int64]string{}, map[int64]string{}, map[int64][]string{}}
 	var modern bool
-	if err := c.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='decks')").Scan(&modern); err != nil {
+	if err := c.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='decks')").Scan(&modern); err != nil {
 		return names, err
 	}
 	if modern {
 		for table, target := range map[string]map[int64]string{"decks": names.Decks, "notetypes": names.Models} {
 			// 表名只取固定集合。逐行读取编号和显示名并截断，避开依赖外部排序器的索引。
-			err := ankiRows(ctx, c, "SELECT id,name FROM "+table+" NOT INDEXED LIMIT 2048", func(rows *sql.Rows) error {
+			err := ankiRows(ctx, c, "SELECT id,name FROM main."+table+" NOT INDEXED LIMIT 2048", func(rows *sql.Rows) error {
 				var id int64
 				var name string
 				if err := rows.Scan(&id, &name); err != nil {
@@ -162,7 +162,7 @@ func ankiLabels(ctx context.Context, c *sql.Conn) (ankiNames, error) {
 		}
 		// 部分现代字段表使用 Anki 专用排序器，驱动不支持时保留序号供手动映射，不在宿主全局安装排序器。
 		// 字段名仅用于帮助选列。只读取有效的序号，缺列继续显示序号，不改变实际列的相对位置。
-		_ = ankiRows(ctx, c, "SELECT ntid,ord,name FROM fields NOT INDEXED LIMIT 8192", func(rows *sql.Rows) error {
+		_ = ankiRows(ctx, c, "SELECT ntid,ord,name FROM main.fields NOT INDEXED LIMIT 8192", func(rows *sql.Rows) error {
 			var id int64
 			var ord int
 			var name string
@@ -180,7 +180,7 @@ func ankiLabels(ctx context.Context, c *sql.Conn) (ankiNames, error) {
 		return names, nil
 	}
 	var decks, models string
-	if err := c.QueryRowContext(ctx, "SELECT decks,models FROM col NOT INDEXED LIMIT 1").Scan(&decks, &models); err != nil {
+	if err := c.QueryRowContext(ctx, "SELECT decks,models FROM main.col NOT INDEXED LIMIT 1").Scan(&decks, &models); err != nil {
 		return names, err
 	}
 	for _, group := range []struct {
@@ -219,13 +219,14 @@ func readAnki(parent context.Context, encoded string, mapping *cardColumns) ([]d
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	// 将本次上传映射为唯一只读内存文件。驱动的 Deserialize 在部分平台关闭时会错误释放内存，
+	// 查询显式限定 main，只解析本次上传的 Anki 格式表，避免同名临时表遮蔽。
 	// 虚拟文件系统让 Go 持有全部字节，并在专用连接关闭后立即注销，不创建临时磁盘文件。
-	name, fs, err := vfs.New(fstest.MapFS{"notes.db": &fstest.MapFile{Data: data, Mode: 0400}})
+	name, fs, err := vfs.New(fstest.MapFS{"collection.anki2": &fstest.MapFile{Data: data, Mode: 0400}})
 	if err != nil {
 		return nil, 0, invalidAnki
 	}
 	defer fs.Close()
-	db, err := sql.Open("sqlite", "file:notes.db?mode=ro&immutable=1&vfs="+name)
+	db, err := sql.Open("sqlite", "file:collection.anki2?mode=ro&immutable=1&vfs="+name)
 	if err != nil {
 		return nil, 0, invalidAnki
 	}
@@ -242,7 +243,7 @@ func readAnki(parent context.Context, encoded string, mapping *cardColumns) ([]d
 		return nil, 0, invalidAnki
 	}
 	var unsafe bool
-	if err = c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger') OR (type='table' AND (upper(sql) NOT LIKE 'CREATE TABLE %' OR upper(sql) LIKE '%GENERATED%' OR upper(sql) LIKE '% AS (%')))`).Scan(&unsafe); err != nil || unsafe {
+	if err = c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type IN ('view','trigger') OR (type='table' AND (upper(sql) NOT LIKE 'CREATE TABLE %' OR upper(sql) LIKE '%GENERATED%' OR upper(sql) LIKE '% AS (%')))`).Scan(&unsafe); err != nil || unsafe {
 		return nil, 0, invalidAnki
 	}
 	names, err := ankiLabels(ctx, c)
@@ -257,7 +258,7 @@ func readAnki(parent context.Context, encoded string, mapping *cardColumns) ([]d
 	byNote := map[int64]info{}
 	count := 0
 	// 每行仅汇总笔记所属牌组与学习状态。禁止转移原始评分、复习间隔或设备时间。
-	err = ankiRows(ctx, c, "SELECT nid,did,type,queue,reps FROM cards NOT INDEXED LIMIT 10001", func(r *sql.Rows) error {
+	err = ankiRows(ctx, c, "SELECT nid,did,type,queue,reps FROM main.cards NOT INDEXED LIMIT 10001", func(r *sql.Rows) error {
 		count++
 		if count > 10000 {
 			return bigAnki
@@ -281,7 +282,7 @@ func readAnki(parent context.Context, encoded string, mapping *cardColumns) ([]d
 	var out []domain.IncomingCard
 	size := 0
 	// 每行读取未经模板渲染的原始字段，转换为纯文本。限制字段总量，避免大量空字段引发内存膨胀。
-	err = ankiRows(ctx, c, "SELECT id,mid,tags,flds FROM notes NOT INDEXED LIMIT 501", func(r *sql.Rows) error {
+	err = ankiRows(ctx, c, "SELECT id,mid,tags,flds FROM main.notes NOT INDEXED LIMIT 501", func(r *sql.Rows) error {
 		var id, mid int64
 		var tags, raw string
 		if err := r.Scan(&id, &mid, &tags, &raw); err != nil {
