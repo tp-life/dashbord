@@ -148,7 +148,10 @@ func (e labEngine) inspect(ctx context.Context, language string) LabEnvironment 
 		env.Reason = "此语言暂无运行器"
 		return env
 	}
-	result := e.command(ctx, 3*time.Second, nil, "image", "inspect", "--format", "{{if not .Config.Volumes}}{{.Id}}{{end}}", env.Image)
+	// 新版 Docker 在没有声明挂载卷时会省略 Volumes 键，点访问会使模板求值失败。
+	// 用 index 区分缺省键与非空声明。只有没有隐式写入卷的镜像才能返回编号，其他错误继续拒绝执行。
+	const inspectID = `{{if not (index .Config "Volumes")}}{{.Id}}{{end}}`
+	result := e.command(ctx, 3*time.Second, nil, "image", "inspect", "--format", inspectID, env.Image)
 	id := strings.TrimSpace(result.Out)
 	if result.Status != "" || !imageID.MatchString(id) {
 		env.Reason = "本机缺少可用镜像 " + env.Image + "，或没有访问权限"

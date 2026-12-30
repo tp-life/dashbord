@@ -599,10 +599,11 @@
 - 从「学习 → 题库 → 编程实验室」、`#practice/lab` 或七个算法专题的「用专题样例写代码」进入。专题带入教学题和边界用例，不读取未开卷变式。普通入口默认展示两数相加。换语言保留题目与用例，替换文件，先保存即可对比两种语言的实现。
 - 首批支持 Go、Python、JavaScript、TypeScript。另有[五种扩展工具链](#实验室扩展工具链)。每版 1 至 12 个同语言文件、1 至 20 组自定义用例，源码和用例内容共 192 KiB。首批入口为 main.go、main.py、main.js 或 main.ts。支持文件内缩进、跨文件标识符补全、Go 格式化，其余语言可规范换行。Go 识别以 _test.go 结尾的单测，Python 和两种 Node 语言识别 test_ 开头的文件。内置单测示例需改为实际模块断言。
 - 实验室面向标准输入输出与单元测试。TypeScript 仅支持 Node 可擦除类型语法，不做静态类型检查。原题库的函数式与设计题适配继续限于已支持的 Go 题型。无预期的旧题库输入在没有可用参考结果时仅显示输出。实验室可明确要求空输出。所选用例的结果不代表完整评测或独立复测。
-- 本机需要 Docker 命令行、本机 Unix 套接字、Linux 容器、可读的 cgroup v2 资源指标和相应镜像。Go 使用 `golang:1.25-bookworm`，Python 使用 `python:3.13-slim-bookworm`，两种脚本语言使用 `node:24-bookworm-slim`。不自动下载。原题库也不再使用宿主 Go 路径执行。缺少权限、镜像或隔离条件时允许编辑、保存和人工评阅。
+- 本机需要 Docker 命令行、本机 Unix 套接字、Linux 容器、可读的 cgroup v2 资源指标和相应镜像。Go 使用 `golang:1.25-bookworm`，Python 使用 `python:3.13-slim-bookworm`，JavaScript 与 TypeScript 使用 `node:24-bookworm-slim`。TypeScript 的 `lab-v2` 预检先用 Node 擦除类型，再对临时副本做语法检查，覆盖所有源码和测试文件。仅构建时不执行用户模块，不进行静态类型推断。不自动下载。原题库也不再使用宿主 Go 路径执行。缺少权限、镜像或隔离条件时允许编辑、保存和人工评阅。
 - 每次执行前核对镜像编号、容器身份、网络与资源限制。临时容器按 1 核、512 MiB 内存、64 个进程、192 MiB 临时盘启动。实验室构建限 35 秒、单测限 12 秒、每组用例限 3 秒、总计限 85 秒，每步标准输出与错误各限 64 KiB。停止与超限按整份容器清理。峰值包含构建，时间包含启动命令的开销。
 - 修改题目、文件或用例后旧凭据失效，迟到的结果只供本页回看。可将本次核对摘要附在手动保存的版本中。导师点评最多带入前 4000 字，预览并按次授权后才发送。保存、分支合并和恢复见[同步说明](./practice-v2-sync.md#编程实验室的项目与版本)。
-- 手机与桌面已走通编辑、保存、恢复、版本差异、跨语言对照、导师草稿和专题跳转。双设备合并、重复同步、模块与整机恢复已验证。当前开发机无 Docker 服务，模拟客户端仅覆盖执行协议和异常分支，真实镜像的构建、单测、资源限制、旧题型兼容和进程清理仍需实机联验。首批四种语言已接入格式化。Go 使用原工作台接口，Python 使用本地 Ruff，JavaScript 和 TypeScript 使用本地 Prettier，扩展语言仍只规范换行。当前文件可撤销整理，手动修改或切换文件后旧结果失效。解析器按需加载，首次离线加载失败时保留原文。格式化与撤销均使旧运行凭据失效。
+- 手机与桌面已走通编辑、保存、恢复、版本差异、跨语言对照、导师草稿和专题跳转。双设备合并、重复同步、模块与整机恢复已验证。模拟客户端覆盖执行协议和异常分支。真实镜像的构建、单测、资源限制、旧题型兼容和运行中取消见[本机联验](./practice-v2-acceptance.md#phase-8-实验室工具链复核)。
+- 九种语言都可主动格式化。Go 使用原工作台接口，Python 使用 Ruff，JavaScript 和 TypeScript 使用 Prettier。Java 和 C++ 使用 clang-format 并保持头文件顺序，Rust 使用 rustfmt 的 2021 版语法，SQL 使用 sql_fmt，Shell 使用 shfmt。除 Go 外，格式化均在浏览器内完成，源码不发往第三方。当前文件可撤销整理，手动修改或切换文件后旧结果失效。解析器按需加载，首次离线加载失败时保留原文。格式化与撤销均使旧运行凭据失效。格式化资源可重新加载，未保存的编辑与撤销记录只留在当前页面，均不进入同步或备份。
 - 既有宿主 `web/src/components/CodeEditor.tsx` 直接引用源码模块的高亮工具，需将通用高亮能力迁出业务模块并解除双向源码依赖。实验室使用学习模块内的文本编辑器，不新增该依赖。
 
 ### 实验室扩展工具链
@@ -619,7 +620,7 @@
 
 SQL 每组用例使用新内存连接。`lab_lines(line_no, text)` 保留原始行，`lab_input(line_no, column_no, value)` 按空白切分，行列从 1 开始。标准输出每行一条记录，列以制表符分隔，空值为 `NULL`，二进制为十六进制。辅助脚本在构建预检时也会执行，主查询与断言只检查执行计划。禁用附加数据库、扩展加载和用户 PRAGMA。临时表和数据不写入任何学习库。
 
-[工具链登记](../../modules/practice/infrastructure/lab_toolchains.go)随应用编译，外部文件不能指定镜像、命令或环境变量。[模拟容器测试](../../modules/practice/infrastructure/lab_toolchains_test.go)覆盖命令分派、未授权降级、文件隔离、共享镜像身份和清理。[内存库测试](../../modules/practice/infrastructure/testdata/lab_sql_test.py)用仓内固定样本核对真实 SQLite 输入、输出、断言和隔离。`e2e-practice-lab.mjs --extensions` 已验证 390 和 1440 像素下的切换、模板、保存、重新打开和历史对比。`TestPracticeLab` 在两端轮流保存五种语言并逆序恢复两种归档。当前开发机没有可用的本机 Docker 服务，九种语言的 `TestLabLocalImages` 均跳过。实际镜像、限额、停止和清理仍待联验。
+[工具链登记](../../modules/practice/infrastructure/lab_toolchains.go)随应用编译，外部文件不能指定镜像、命令或环境变量。[模拟容器测试](../../modules/practice/infrastructure/lab_toolchains_test.go)覆盖命令分派、未授权降级、文件隔离、共享镜像身份和清理。[内存库测试](../../modules/practice/infrastructure/testdata/lab_sql_test.py)用仓内固定样本核对真实 SQLite 输入、输出、断言和隔离。`e2e-practice-lab.mjs --extensions` 已验证 390 和 1440 像素下的切换、模板、保存、重新打开和历史对比。`TestPracticeLab` 在两端轮流保存五种语言并逆序恢复两种归档。`TestLabLocalImages` 与 `TestLabLocalTimeouts` 已在隔离环境对九种语言逐一通过。`e2e-practice-toolchains.mjs --images` 在两种视口下核对真实单测、样例输出、执行中修改、保存和服务端回读。
 
 ### 源码研究与闭卷复述
 
@@ -652,7 +653,8 @@ SQL 每组用例使用新内存连接。`lab_lines(line_no, text)` 保留原始�
 - 从「学习 → 项目实战」或 `#practice/workshop` 创建独立的 Go 练习。逐步实现键值存储、过期、LRU、并发、快照恢复、内存 HTTP 接口、性能优化和架构复盘。教程提供资料、步骤与示例，挑战保留提示，独立模式仅展示需求和验收用例。
 - 切换阶段保留实现代码，重新绑定固定入口和累计用例。可随时保存版本。附上匹配当前代码的全部通过凭据、评阅与复盘后，该模式的对应阶段才显示已验收。历史版本和离线分支均可回看。
 - 可按次授权查看一个项目的需求与验收摘要，确认关联后仅保存[项目标识](./practice-v2-sync.md#缓存服务项目实战)。可断开后另存，历史不变。不会写回真实项目或代替其交付验收。
-- `scripts/e2e-practice-lab.mjs` 的 `--workshop` 路径覆盖桌面和窄屏。仓内固定参考实现与八组公开用例的输出已核对，双端分支、失效引用和备份恢复已验证。本机 Docker 服务不可用，`TestCacheProjectImage` 跳过真实镜像运行，资源限额与容器内性能仍需联验。
+- 只开放项目实战时仍可探测并使用 Go。运行时除文件、题面与用例外只发送课程版本、阶段、模式和运行参数。服务端按阶段校验固定入口与累计用例。评阅、复盘和实际项目编号仅在确认保存时提交，沿用实验版本同步与备份。
+- `scripts/e2e-practice-lab.mjs` 的 `--workshop` 路径覆盖桌面和窄屏。仓内固定参考实现与八组公开用例的输出已核对，双端分支、失效引用和备份恢复已验证。`TestCacheProjectImage` 已在受限 Go 容器中通过。`e2e-practice-toolchains.mjs --workshop --desktop` 逐一运行三种模式各八阶段，再追加失败修订，核对进度回退与历史保留。该验收使用固定样本，不推断实际服务吞吐或独立交付能力。
 
 ### 系统设计自练
 

@@ -11,6 +11,8 @@
   "dependencies": {
     "@astral-sh/ruff-wasm-web": "0.17.8",
     "@dagrejs/dagre": "^3.1.5",
+    "@dprint/formatter": "0.6.0",
+    "@dprint/rustfmt": "0.7.1",
     "@excalidraw/excalidraw": "0.18.1",
     "@excalidraw/mermaid-to-excalidraw": "2.2.2",
     "@novnc/novnc": "^1.7.0",
@@ -25,6 +27,9 @@
     "@tiptap/react": "3.35.1",
     "@tiptap/starter-kit": "3.35.1",
     "@tiptap/suggestion": "3.35.1",
+    "@wasm-fmt/clang-format": "23.1.8",
+    "@wasm-fmt/shfmt": "0.3.0",
+    "@wasm-fmt/sql_fmt": "0.3.0",
     "@workbench/sdk": "https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz",
     "@workbench/shell": "https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-shell-0.6.1.tgz",
     "@workbench/ui": "https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-ui-0.6.1.tgz",

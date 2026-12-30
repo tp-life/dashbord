@@ -137,14 +137,22 @@ function Workspace({ directory, review, refresh, pattern, course, draftGoal }: {
     } catch (e) { if (!request.signal.aborted) fail(errText(e, '无法打开实验')) }
     finally { current.current = undefined; wait('') }
   }
-  /** run 接收仅构建标记，返回异步执行任务。请求绑定当时的输入序号，允许执行过程中继续修改。停止会中断请求及服务端容器。 */
+  /** run 接收仅构建标记 build（布尔值），异步运行当前版本，无返回内容。请求绑定当时的输入序号，
+   * 允许执行过程中继续修改。停止会中断请求及服务端容器，其他错误保留输入并在编辑区显示原因。
+   */
   async function run(build: boolean) {
     if (current.current || !tool?.version) return
     const request = current.current = new AbortController()
     const submitted = ++input.current
     wait(build ? '构建' : '运行'); fail(''); tell(''); verify(false)
     try {
-      const result = await api<Result>(path + '/run', { timeoutMs: 100000, method: 'POST', headers, signal: request.signal, body: JSON.stringify({ source, version: tool.version, build }) })
+      // 服务端根据课程版本、阶段和模式核对固定入口与累计用例。省略这些信息会把实战误判为自由实验，
+      // 导致单独开放实战时不能运行。私人复盘和真实项目引用仅在用户确认保存时提交。
+      const courseStep = work && { version: work.version, stage: work.stage, mode: work.mode }
+      const result = await api<Result>(path + '/run', {
+        timeoutMs: 100000, method: 'POST', headers, signal: request.signal,
+        body: JSON.stringify({ source, work: courseStep, version: tool.version, build }),
+      })
       if (request.signal.aborted) return
       logs(list => [{ input: submitted, result }, ...list].slice(0, 5))
       if (input.current === submitted) verify(!!result.token)

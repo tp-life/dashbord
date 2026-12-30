@@ -25,7 +25,6 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
   const current = useRef({ source, index, update })
   current.current = { source, index, update }
   const request = useRef(0)
-  const fullFormat = ['go', 'python', 'javascript', 'typescript'].includes(source.language)
   // 切换文件或项目时令等待中的结果失效。仅课程外壳重绘时保留请求，避免丢失同一个文件的格式化结果。
   useEffect(() => {
     setBusy(false); setStatus(''); setUndo(old => old?.file === file ? old : undefined)
@@ -69,7 +68,7 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
     const id = ++request.current
     setBusy(true); fail(''); setStatus(''); suggest([])
     try {
-      const text = await formatLabFile(source.language, file.text)
+      const text = await formatLabFile(source.language, file.text, file.name)
       const latest = current.current
       // 编辑标题、用例等操作不会更换文件对象，按最新文件集替换一项，保留同时发生的其他编辑。
       if (id !== request.current || latest.index !== index || latest.source.files[index] !== file) return
@@ -112,7 +111,7 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
     {choices.length > 0 && <div className="flex flex-wrap gap-1">{choices.map(t => <button className="ui-btn ui-btn-sm font-mono" key={t} onClick={() => insert(t, prefix().length)}>{t}</button>)}</div>}
     <div className="flex flex-wrap items-center gap-2">
       <button className="ui-btn ui-btn-sm" onClick={complete}>补全 · Ctrl 空格</button>
-      <button className="ui-btn ui-btn-sm" disabled={busy} onClick={format}>{busy ? '整理中…' : fullFormat ? '格式化 ' + spec.name : '规范换行'}</button>
+      <button className="ui-btn ui-btn-sm" disabled={busy} onClick={format}>{busy ? '整理中…' : '格式化 ' + spec.name}</button>
       {undo?.file === file && <button className="ui-btn ui-btn-sm" disabled={busy} onClick={() => edit(undo.before)}>撤销整理</button>}
       {status && <span role="status" className="text-xs text-muted">{status}</span>}
       <span className="ml-auto text-xs text-muted">{file.text.split('\n').length} 行 · {source.files.length} / {limit} 个文件</span>

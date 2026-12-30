@@ -28,9 +28,20 @@ func basicCommands(src domain.LabSource) (build, run, tests []string) {
 	case "python":
 		build = []string{"python3", "-m", "py_compile"}
 		run = []string{"python3", "main.py"}
-	case "javascript", "typescript":
-		// Node 24 支持擦除式类型语法，--check 只做语法检查，不声明已完成静态类型检查。
+	case "javascript":
 		build = []string{"/bin/sh", "-c", `set -e; for f do node --check "$f"; done`, "check"}
+		run = []string{"node", domain.LabEntry(src.Language)}
+	case "typescript":
+		// Node 24 运行 .ts 时能擦除类型，但 --check 会直接按 JavaScript 解析。先用同版本的
+		// 内置解析器剥离类型，再检查临时副本的语法。构建不导入或执行用户模块，也不承诺静态类型检查。
+		// 文件名只用作位置参数，逐个检查包括单测在内的文件。临时副本位于容器内，检查后即移除。
+		build = []string{"/bin/sh", "-ec", `for f do
+  node --disable-warning=ExperimentalWarning -e '
+    const text = require("node:fs").readFileSync(process.argv[1], "utf8")
+    process.stdout.write(require("node:module").stripTypeScriptTypes(text))
+  ' "$f" > /tmp/check.js && node --check /tmp/check.js || { echo "语法预检失败 $f" >&2; exit 1; }
+done
+rm /tmp/check.js`, "check"}
 		run = []string{"node", domain.LabEntry(src.Language)}
 	}
 	for _, f := range src.Files {

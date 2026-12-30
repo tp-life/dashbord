@@ -17,6 +17,12 @@ importers:
       '@dagrejs/dagre':
         specifier: ^3.1.5
         version: 3.1.5
+      '@dprint/formatter':
+        specifier: 0.6.0
+        version: 0.6.0
+      '@dprint/rustfmt':
+        specifier: 0.7.1
+        version: 0.7.1
       '@excalidraw/excalidraw':
         specifier: 0.18.1
         version: 0.18.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -59,6 +65,15 @@ importers:
       '@tiptap/suggestion':
         specifier: 3.35.1
         version: 3.35.1(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.1(@tiptap/pm@3.35.1))(@tiptap/pm@3.35.1)
+      '@wasm-fmt/clang-format':
+        specifier: 23.1.8
+        version: 23.1.8
+      '@wasm-fmt/shfmt':
+        specifier: 0.3.0
+        version: 0.3.0
+      '@wasm-fmt/sql_fmt':
+        specifier: 0.3.0
+        version: 0.3.0
       '@workbench/sdk':
         specifier: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz
         version: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz
@@ -284,6 +299,12 @@ packages:
 
   '@dagrejs/graphlib@4.1.0':
     resolution: {integrity: sha512-7oFU4fumrAOl2Rb2Gj9IjxYPyhZNqBd5upBVy/uYjQ3dRaPBccjmgvEeaWTAcFBemhFzUkv6EvPUhCiYrpZIpg==}
+
+  '@dprint/formatter@0.6.0':
+    resolution: {integrity: sha512-otnYh2jmGWbekYkAd4xiF416lpdZwNCbhkDrLQcAanvvutp0PhTNSJrwJ4DKBEu6xtP36NUX70t9YQw3oC/ONg==}
+
+  '@dprint/rustfmt@0.7.1':
+    resolution: {integrity: sha512-ZczUeRpjvLSsz5YAAIhvn95fBatNP//L05LfLfYmsIxNiGs5Vr3YMeUkd/QN+Ipk3ctW48oVfGuDQgebVhG7zg==}
 
   '@esbuild/aix-ppc64@0.25.12':
     resolution: {integrity: sha512-Hhmwd6CInZ3dwpuGTF8fJG6yoWmsToE+vYgD4nytZVxcu1ulHpUQRAB1UJ8+N1Am3Mz4+xOByoQoSZf4D+CpkA==}
@@ -1437,6 +1458,23 @@ packages:
     engines: {node: ^14.18.0 || >=16.0.0}
     peerDependencies:
       vite: ^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
+
+  '@wasm-fmt/clang-format@23.1.8':
+    resolution: {integrity: sha512-nG44RyzvpoxjHvoZmBzw2Fi82FN81saKcPXLmAABU7bjo2//lpW/w7caYQ50tgSyMjkUZ9Si0APP2wOGeIDKwQ==}
+    engines: {node: '>=16.17.0'}
+    hasBin: true
+
+  '@wasm-fmt/runtime@0.2.1':
+    resolution: {integrity: sha512-MMEcnEKGtUmxga18vgGVUXFl4zBeDV8OC5b7us0lOZOF1N7Rfk/u8Y3MgOVzj3f7J7+nbFIt6OPBX9nFsfJ+4g==}
+
+  '@wasm-fmt/runtime@0.2.2':
+    resolution: {integrity: sha512-fzFLIYRIxi87T5TaS1ExJ+nC9zceJCXt5ref5+B3jtRlq8ccwjv/pp5p2TLEtie+sUzo6KGDrmDgtNSot1AsRQ==}
+
+  '@wasm-fmt/shfmt@0.3.0':
+    resolution: {integrity: sha512-F02/L7cymXsn+Ya5KTWh78va07vdKgMTiUbwzsu/iFIBJJ5OBCPp7TrZVhvM3+U/aA3docH4ynjPjeT//nOynw==}
+
+  '@wasm-fmt/sql_fmt@0.3.0':
+    resolution: {integrity: sha512-cMXhbcXw2R2aufQMzL0M5+T035jVYs247frC21FCyDEw02+p7j81pt+yZL6XTN7mp06mGJ6SI8mkUxkMRR0KfQ==}
 
   '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz':
     resolution: {integrity: sha512-H7ReTPP9spa0J4eou+9hMoqlBgTkSfsrWlUy19EL3EOybPoM2pTKAePY+rmjdLcMFLVDEQY555gldJDVex2b4g==, tarball: https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz}
@@ -2718,6 +2756,10 @@ snapshots:
 
   '@dagrejs/graphlib@4.1.0': {}
 
+  '@dprint/formatter@0.6.0': {}
+
+  '@dprint/rustfmt@0.7.1': {}
+
   '@esbuild/aix-ppc64@0.25.12':
     optional: true
 
@@ -3770,6 +3812,22 @@ snapshots:
       vite: 6.4.6(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.51.0)
     transitivePeerDependencies:
       - supports-color
+
+  '@wasm-fmt/clang-format@23.1.8':
+    dependencies:
+      '@wasm-fmt/runtime': 0.2.2
+
+  '@wasm-fmt/runtime@0.2.1': {}
+
+  '@wasm-fmt/runtime@0.2.2': {}
+
+  '@wasm-fmt/shfmt@0.3.0':
+    dependencies:
+      '@wasm-fmt/runtime': 0.2.1
+
+  '@wasm-fmt/sql_fmt@0.3.0':
+    dependencies:
+      '@wasm-fmt/runtime': 0.2.1
 
   '@workbench/sdk@https://github.com/tp-life/workbench/releases/download/v0.6.1/workbench-sdk-0.6.1.tgz': {}
 

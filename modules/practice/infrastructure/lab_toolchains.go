@@ -20,7 +20,7 @@ var labToolchains = []labToolchain{
 	{"go", "golang:1.25-bookworm", "lab-v1", "go version", basicCommands},
 	{"python", "python:3.13-slim-bookworm", "lab-v1", "python3 --version", basicCommands},
 	{"javascript", "node:24-bookworm-slim", "lab-v1", "node --version", basicCommands},
-	{"typescript", "node:24-bookworm-slim", "lab-v1", "node --experimental-strip-types --version", basicCommands},
+	{"typescript", "node:24-bookworm-slim", "lab-v2", `node -e 'process.exit(typeof require("node:module").stripTypeScriptTypes === "function" ? 0 : 1)'`, basicCommands},
 	{"java", "eclipse-temurin:21-jdk-jammy", "lab-v2", "javac -version && java -version", javaCommands},
 	{"cpp", "gcc:14-bookworm", "lab-v2", "g++ --version", nativeCommands},
 	{"rust", "rust:1-bookworm", "lab-v2", "rustc --version && command -v cc", nativeCommands},

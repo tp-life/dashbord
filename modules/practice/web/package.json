@@ -18,6 +18,11 @@
   },
   "peerDependencies": {
     "@astral-sh/ruff-wasm-web": "0.17.8",
+    "@dprint/formatter": "0.6.0",
+    "@dprint/rustfmt": "0.7.1",
+    "@wasm-fmt/clang-format": "23.1.8",
+    "@wasm-fmt/shfmt": "0.3.0",
+    "@wasm-fmt/sql_fmt": "0.3.0",
     "@workbench/sdk": "workspace:*",
     "@workbench/shell": "workspace:*",
     "@workbench/ui": "workspace:*",
