@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -411,7 +412,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *record
 	}
 	manifest, fileCount, ignoredCount, err := packMappingsToTarGz(packWorkDir, mappings, allIgnores, archivePath)
 	if err != nil {
-		_ = os.Remove(archivePath)
+		// 打包器自行清理本次创建的半成品。若同名文件已存在，不能删除另一份成功归档。
 		return nil, fmt.Errorf("收集本机文件失败: %w", err)
 	}
 
@@ -492,7 +493,9 @@ func (e *Engine) SaveUploadedArtifact(project *records.Project, filename string,
 		_ = f.Close()
 		return nil, err
 	}
-	_ = f.Close()
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("写入上传文件失败: %w", err)
+	}
 
 	extractDir := filepath.Join(tmpDir, "extracted")
 	if err := os.MkdirAll(extractDir, 0o755); err != nil {
@@ -755,11 +758,15 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	// 纯配置和存量服务没有新目录，沿用上次确认版本，首次未发布时保持空值。
 	relVersion := dep.CurrentRelease
 	resolved := *rel
+	var transfer *deploymodel.Artifact
 	if artifact != nil {
 		stage = "artifact"
-		if err := verifyPackage(ctx, artifact, proj.ID, host.TargetPlatform()); err != nil {
+		transfer, err = preparePackageTransfer(ctx, artifact, proj.ID, host.TargetPlatform())
+		if err != nil {
 			return finishFail(err)
 		}
+		// 连接、登记和授权都可能提前返回。临时副本只属于本次执行，回执仍引用原归档的稳定标识。
+		defer os.Remove(transfer.FilePath)
 		relVersion = uniqueReleaseName(artifact.Version)
 		resolved.ArtifactID = artifact.ID
 	}
@@ -829,8 +836,8 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		return finishFail(err)
 	}
 	// 包体已核验并登记，此后即使传输中断仍可从流水定位目标目录。
-	if artifact != nil {
-		if err := e.transferAndExtract(ctx, client, dep, proj, artifact, relVersion, opts.Incremental, emit); err != nil {
+	if transfer != nil {
+		if err := e.transferAndExtract(ctx, client, dep, proj, transfer, relVersion, opts.Incremental, emit); err != nil {
 			return finishFail(err)
 		}
 	} else {
@@ -1466,6 +1473,9 @@ func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([
 	return versions, nil
 }
 
+// transferAndExtract 接收 ctx（传输期限）、client（目标连接）、dep 与 proj（已核对的实例和项目）、
+// artifact（执行私有的归档副本）、version（版本目录名）、incremental（是否尝试增量）及 emit（可选日志回调）。
+// 返回清单、传输、解压或运行文件保留错误。全量和增量分支只读取相同的已核验副本。
 func (e *Engine) transferAndExtract(
 	ctx context.Context,
 	client sshkit.Target,
@@ -1477,6 +1487,7 @@ func (e *Engine) transferAndExtract(
 	emit func(stage, format string, args ...any),
 ) error {
 	if emit == nil {
+		// 日志未接入时忽略阶段、格式和参数，无返回值或错误。
 		emit = func(string, string, ...any) {}
 	}
 	depDir := dep.EffectiveRemoteDir()
@@ -1485,6 +1496,7 @@ func (e *Engine) transferAndExtract(
 	uploadLocalPath := artifact.FilePath
 	effectiveRules := deploystore.EffectiveSharedPaths(proj, dep)
 
+	// 接收 relPath（相对路径），返回是否由共享配置独占，无异常。共享内容不能从当前版本硬链接复用。
 	isInsideSharedPath := func(relPath string) bool {
 		clean := strings.TrimPrefix(path.Clean("/"+relPath), "/")
 		for _, sr := range effectiveRules {
@@ -1495,11 +1507,11 @@ func (e *Engine) transferAndExtract(
 		return false
 	}
 
-	// Read target current/.manifest.json (used both for incremental delta optimization and zero-config runtime file preservation).
+	// 旧清单同时用于增量判定和运行文件保留，全量部署也需要读取。
 	remoteManifest := readTargetManifest(client, depDir, path.Join(depDir, "current", ".manifest.json"))
 
 	if incremental {
-		// Manifest values encode "<sha256>:<unix_mtime>:<octal_mode>", so content, mtime, or permission changes trigger re-upload.
+		// 内容摘要、修改时间或权限任一不同都要重新上传。
 		changedNames := make([]string, 0)
 		for relPath, fp := range artifact.Manifest {
 			if oldFP, ok := remoteManifest[relPath]; ok && oldFP == fp && !isInsideSharedPath(relPath) {
@@ -1516,7 +1528,10 @@ func (e *Engine) transferAndExtract(
 			tmpDeltaPath, err := BuildDeltaTarGz(artifact.FilePath, changed, artifact.Manifest)
 			if err == nil {
 				defer os.Remove(tmpDeltaPath)
-				deltaStat, _ := os.Stat(tmpDeltaPath)
+				deltaStat, err := os.Stat(tmpDeltaPath)
+				if err != nil {
+					return fmt.Errorf("读取增量包失败: %w", err)
+				}
 				uploadLocalPath = tmpDeltaPath
 				sample := formatFileSample(changedNames, 8)
 				if sample != "" {
@@ -1527,7 +1542,11 @@ func (e *Engine) transferAndExtract(
 						len(reused), len(changed), formatBytes(deltaStat.Size()), formatBytes(artifact.SizeBytes))
 				}
 			} else {
-				// Delta packaging failed; clear reused so we extract the full archive cleanly.
+				// 清单漂移会影响共享路径和运行文件的处理，不能通过改用全量包绕过来源复核。
+				if errors.Is(err, delivery.ErrReviewRequired) {
+					return err
+				}
+				// 创建增量包失败时仍可传输同一次核验的全量副本，不能再复用旧文件。
 				reused = nil
 				emit("transfer", "增量打包回退为全量同步：%d 个文件（%s）", len(artifact.Manifest), formatBytes(artifact.SizeBytes))
 			}
@@ -1543,7 +1562,7 @@ func (e *Engine) transferAndExtract(
 	releaseDir := path.Join(depDir, "releases", version)
 	currentDir := path.Join(depDir, "current")
 
-	// Fast, zero-SSH, zero-sudo local extraction when deploying to a user-writable local directory.
+	// 当前用户可写的本机目录直接解压，避免重复复制整包。
 	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
 		emit("extract", "直接解压到本地版本目录 %s（免 SFTP / 免 sudo）...", releaseDir)
 		for _, d := range []string{filepath.Join(depDir, "shared"), filepath.Join(depDir, "releases"), filepath.FromSlash(releaseDir)} {
@@ -1575,11 +1594,13 @@ func (e *Engine) transferAndExtract(
 
 	stageDir := fmt.Sprintf("/tmp/dashbord-stage-%s", uuid.NewString()[:8])
 	remotePkg := path.Join(stageDir, "pkg.tar.gz")
+	// 无参数及返回值。无论传输或解压是否成功都尝试回收本次暂存目录，不覆盖原错误。
 	defer func() {
 		_, _ = client.Run("rm -rf " + sshkit.ShellQuote(stageDir))
 	}()
 
 	lastPct := -1
+	// 进度回调接收 sent 和 total（int64，字节），无返回值。总量未知时不推测进度。
 	err := client.UploadFile(ctx, uploadLocalPath, remotePkg, func(sent, total int64) {
 		if total <= 0 {
 			return
@@ -1596,8 +1617,7 @@ func (e *Engine) transferAndExtract(
 		return err
 	}
 
-	// Reused (unchanged) files are hard-linked from the current release in one bulk `cp -al`, driven by a
-	// NUL-separated list file. Emitting one shell line per file made the script grow with the project size.
+	// 用空字节分隔复用路径，减少远端命令长度。必须完整写入清单，否则缺失的文件也不会出现在增量包中。
 	reuseScript := ""
 	if len(reused) > 0 {
 		listFile, err := os.CreateTemp("", "dashbord-reuse-*.list")
@@ -1607,8 +1627,10 @@ func (e *Engine) transferAndExtract(
 		listPath := listFile.Name()
 		defer os.Remove(listPath)
 		for _, p := range reused {
-			_, _ = listFile.WriteString(p)
-			_, _ = listFile.Write([]byte{0})
+			if _, err := listFile.WriteString(p + "\x00"); err != nil {
+				_ = listFile.Close()
+				return fmt.Errorf("写入复用文件清单失败: %w", err)
+			}
 		}
 		if err := listFile.Close(); err != nil {
 			return err
@@ -1618,8 +1640,7 @@ func (e *Engine) transferAndExtract(
 			return fmt.Errorf("上传复用文件清单失败: %w", err)
 		}
 		qCur, qRel, qList := sshkit.ShellQuote(currentDir), sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(remoteList)
-		// Hard links first (GNU cp); if that fails (cross-device, or BSD/macOS cp without --parents),
-		// start the fresh release dir over and copy through tar, which both GNU tar and bsdtar support.
+		// 优先硬链接。跨设备或目标工具不支持时，重建本次版本目录并通过归档复制。
 		reuseScript = fmt.Sprintf(`if ! (cd %s && xargs -0 -r cp -al --parents -t %s < %s) 2>/dev/null; then
   rm -rf %s && mkdir -p %s
   (cd %s && tar -cf - --null -T %s) | (cd %s && tar -xpf -)
@@ -2258,19 +2279,24 @@ type packedFileEntry struct {
 	forceExec bool
 }
 
+// PackMappingsToTarGz 接收 workDir（string，工作目录）、mappings（文件映射）、ignores（忽略规则）及 outPath（string，新包路径）。
+// 返回清单、文件数和收集或封存错误。同名文件不可覆盖，调用方只登记成功封存的归档。
 func PackMappingsToTarGz(workDir string, mappings []deploymodel.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, error) {
 	manifest, count, _, err := packMappingsToTarGz(workDir, mappings, ignores, outPath)
 	return manifest, count, err
 }
 
+// packMappingsToTarGz 接收工作目录 workDir、文件映射 mappings、忽略规则 ignores 与新包路径 outPath。
+// 返回内容清单、已打包和已忽略的数量、遍历或写入错误。每个目标文件至多写入一次。
 func packMappingsToTarGz(workDir string, mappings []deploymodel.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, int, error) {
 	entries := make([]packedFileEntry, 0)
 	indexByDest := make(map[string]int)
 	ignoredCount := 0
 
+	// 接收 entry（packedFileEntry，单项映射），无返回值或错误。后面的映射覆盖相同目标，根清单始终由打包器生成。
 	addOrReplace := func(entry packedFileEntry) {
 		entry.relDest = strings.TrimPrefix(path.Clean("/"+entry.relDest), "/")
-		if entry.relDest == "" || entry.relDest == "." {
+		if entry.relDest == "" || entry.relDest == "." || entry.relDest == ".manifest.json" {
 			return
 		}
 		if idx, exists := indexByDest[entry.relDest]; exists {
@@ -2322,12 +2348,13 @@ func packMappingsToTarGz(workDir string, mappings []deploymodel.ArtifactMapping,
 			continue
 		}
 
-		// Follow a root symlink so filepath.WalkDir actually traverses symlinked project/build dirs.
+		// 解析映射根目录的实际路径，确保软链接指向的构建目录也能被遍历。
 		walkRoot := src
 		if resolved, rErr := filepath.EvalSymlinks(src); rErr == nil {
 			walkRoot = resolved
 		}
 
+		// 接收 p（string，路径）、d（os.DirEntry，当前项）及 walkErr（遍历错误），返回跳过目录、读取失败或成功。
 		err = filepath.WalkDir(walkRoot, func(p string, d os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -2380,43 +2407,55 @@ func packMappingsToTarGz(workDir string, mappings []deploymodel.ArtifactMapping,
 		}
 	}
 
-	outFile, err := os.Create(outPath)
+	// 独占新路径，防止并行构建发生名称碰撞时截断另一份已登记的归档。
+	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	defer outFile.Close()
-
-	gz, _ := gzip.NewWriterLevel(outFile, gzip.BestSpeed)
-	defer gz.Close()
-	tw := tar.NewWriter(gz)
-	defer tw.Close()
-
 	manifest := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		if err := writeFileToTar(tw, entry.absPath, entry.relDest, entry.info, entry.forceExec, manifest); err != nil {
-			return nil, 0, 0, err
+	// 接收 tw（*tar.Writer，归档流），逐项生成实际写入的文件清单，返回首次读取、编码或写入错误。
+	err = writePackageArchive(outFile, func(tw *tar.Writer) error {
+		for _, entry := range entries {
+			if err := writeFileToTar(tw, entry.absPath, entry.relDest, entry.info, entry.forceExec, manifest); err != nil {
+				return err
+			}
 		}
-	}
-
-	// Embed .manifest.json inside the archive for future incremental deployments
-	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
-	if err := tw.WriteHeader(&tar.Header{
-		Name:    ".manifest.json",
-		Size:    int64(len(manifestBytes)),
-		Mode:    0o644,
-		ModTime: time.Now(),
-	}); err != nil {
+		data, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: ".manifest.json", Size: int64(len(data)), Mode: 0o644, ModTime: time.Now()}); err != nil {
+			return err
+		}
+		_, err = tw.Write(data)
+		return err
+	})
+	if err != nil {
 		return nil, 0, 0, err
 	}
-	if _, err := tw.Write(manifestBytes); err != nil {
-		return nil, 0, 0, err
-	}
-
 	return manifest, len(manifest), ignoredCount, nil
 }
 
-// BuildDeltaTarGz extracts only changed files + .manifest.json from a full archive into a tiny delta archive.
+// writePackageArchive 接收 out（*os.File，本次独占创建的文件）和 write（写入归档成员的回调）。
+// 返回正文、尾部或关闭错误。压缩数据可能到关闭时才真正落盘，必须按层结束并删除不完整的文件。
+func writePackageArchive(out *os.File, write func(*tar.Writer) error) error {
+	gz, err := gzip.NewWriterLevel(out, gzip.BestSpeed)
+	if err == nil {
+		tw := tar.NewWriter(gz)
+		err = errors.Join(write(tw), tw.Close(), gz.Close())
+	}
+	if err = errors.Join(err, out.Close()); err != nil {
+		return errors.Join(err, os.Remove(out.Name()))
+	}
+	return nil
+}
+
+// BuildDeltaTarGz 接收 fullTarGzPath（string，已封存包）、changed（变更路径集合）和 manifest（原包清单）。
+// 返回调用者负责移除的增量包路径，清单不一致或读写失败时返回错误，不留下可用的半成品。
 func BuildDeltaTarGz(fullTarGzPath string, changed map[string]bool, manifest map[string]string) (string, error) {
+	if manifest == nil {
+		return "", delivery.ErrReviewRequired
+	}
 	inFile, err := os.Open(fullTarGzPath)
 	if err != nil {
 		return "", err
@@ -2424,64 +2463,88 @@ func BuildDeltaTarGz(fullTarGzPath string, changed map[string]bool, manifest map
 	defer inFile.Close()
 	gr, err := gzip.NewReader(inFile)
 	if err != nil {
-		return "", err
+		return "", errors.Join(delivery.ErrReviewRequired, err)
 	}
 	defer gr.Close()
 	tr := tar.NewReader(gr)
-
 	tmpFile, err := os.CreateTemp("", "dashbord-delta-*.tar.gz")
 	if err != nil {
 		return "", err
 	}
-	tmpPath := tmpFile.Name()
-	gw, _ := gzip.NewWriterLevel(tmpFile, gzip.BestSpeed)
-	tw := tar.NewWriter(gw)
-
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			_ = tw.Close()
-			_ = gw.Close()
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
-			return "", err
-		}
-		cleanName := strings.TrimPrefix(path.Clean("/"+hdr.Name), "/")
-		if cleanName == ".manifest.json" || changed[cleanName] {
-			newHdr := *hdr
-			newHdr.Name = cleanName
-			if err := tw.WriteHeader(&newHdr); err != nil {
-				_ = tw.Close()
-				_ = gw.Close()
-				_ = tmpFile.Close()
-				_ = os.Remove(tmpPath)
-				return "", err
+	// 接收 tw（*tar.Writer，增量归档），只写入指定成员和原始清单。返回读写、重复成员或来源差异错误。
+	err = writePackageArchive(tmpFile, func(tw *tar.Writer) error {
+		seen := make(map[string]bool, len(manifest))
+		hasManifest := false
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
 			}
+			if err != nil {
+				return errors.Join(delivery.ErrReviewRequired, err)
+			}
+			// 本模块生成的归档只有规范化的普通文件。同名成员会令复用结果依赖解包顺序，必须停止。
+			name := hdr.Name
+			if hdr.Typeflag != tar.TypeReg || name != strings.TrimPrefix(path.Clean("/"+name), "/") || seen[name] {
+				return delivery.ErrReviewRequired
+			}
+			if name == ".manifest.json" {
+				// 根据已确认清单限定读取长度，不能依据归档头任意分配内存。按键值比对，允许历史格式的空白差异。
+				expected, err := json.MarshalIndent(manifest, "", "  ")
+				if err != nil || hasManifest || hdr.Size > int64(len(expected)) {
+					return delivery.ErrReviewRequired
+				}
+				data, err := io.ReadAll(tr)
+				var embedded map[string]string
+				if err != nil || json.Unmarshal(data, &embedded) != nil || embedded == nil || !maps.Equal(embedded, manifest) {
+					return delivery.ErrReviewRequired
+				}
+				hasManifest = true
+				if err := tw.WriteHeader(hdr); err != nil {
+					return err
+				}
+				if _, err := tw.Write(data); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, ok := manifest[name]; !ok {
+				return delivery.ErrReviewRequired
+			}
+			seen[name] = true
+			if !changed[name] {
+				continue
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			// 正文复制失败时无法保证原包仍完整，禁止直接回退全量上传。
 			if _, err := io.Copy(tw, tr); err != nil {
-				_ = tw.Close()
-				_ = gw.Close()
-				_ = tmpFile.Close()
-				_ = os.Remove(tmpPath)
-				return "", err
+				return errors.Join(delivery.ErrReviewRequired, err)
 			}
 		}
-	}
-
-	if err := tw.Close(); err != nil {
+		if !hasManifest || len(seen) != len(manifest) {
+			return delivery.ErrReviewRequired
+		}
+		for name, required := range changed {
+			if required && !seen[name] {
+				return delivery.ErrReviewRequired
+			}
+		}
+		// tar 结束标记早于 gzip 尾部。读至真正的流末尾，才能发现截断或校验失败。
+		if _, err := io.Copy(io.Discard, gr); err != nil {
+			return errors.Join(delivery.ErrReviewRequired, err)
+		}
+		return nil
+	})
+	if err != nil {
 		return "", err
 	}
-	if err := gw.Close(); err != nil {
-		return "", err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return "", err
-	}
-	return tmpPath, nil
+	return tmpFile.Name(), nil
 }
 
+// writeFileToTar 接收 tw（归档流）、absPath 和 relDest（源路径和目标相对路径）、info（文件快照）、
+// forceExec（是否补执行权限）与 manifest（待填清单），返回源文件读取或归档写入错误。
 func writeFileToTar(tw *tar.Writer, absPath, relDest string, info os.FileInfo, forceExec bool, manifest map[string]string) error {
 	relDest = strings.TrimPrefix(path.Clean("/"+relDest), "/")
 	data, err := os.ReadFile(absPath)
@@ -2493,8 +2556,7 @@ func writeFileToTar(tw *tar.Writer, absPath, relDest string, info os.FileInfo, f
 		mode |= 0o755
 	}
 	sum := sha256.Sum256(data)
-	// Include content SHA-256, modification time (Unix seconds), and permission bits so incremental
-	// comparisons detect content edits, timestamp updates, and executable-bit changes.
+	// 内容、修改时间或执行位发生变化时都必须重新传输，防止复用不可执行的旧文件。
 	manifest[relDest] = fmt.Sprintf("%s:%d:%04o", hex.EncodeToString(sum[:]), info.ModTime().Unix(), mode&0o777)
 
 	hdr := &tar.Header{
@@ -2647,6 +2709,8 @@ func matchSlashGlob(pat, target string) bool {
 	return match(0, 0)
 }
 
+// extractTarGzLocal 接收 srcPath 和 destDir（string，压缩包路径与目标目录）。
+// 返回打开、解压或文件落盘错误。读取到压缩流末尾，避免截断包被登记为成功。
 func extractTarGzLocal(srcPath, destDir string) error {
 	f, err := os.Open(srcPath)
 	if err != nil {
@@ -2682,15 +2746,17 @@ func extractTarGzLocal(srcPath, destDir string) error {
 				return err
 			}
 			_, err = io.Copy(out, tr)
-			_ = out.Close()
-			if err != nil {
+			if err = errors.Join(err, out.Close()); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	_, err = io.Copy(io.Discard, gr)
+	return err
 }
 
+// extractZipLocal 接收 srcPath 和 destDir（string，上传文件和解压目录），返回打开、读取或落盘错误。
+// 重新打包前必须保证每个成员已完整写入，避免缺失字节被计算为合法的新归档。
 func extractZipLocal(srcPath, destDir string) error {
 	zr, err := zip.OpenReader(srcPath)
 	if err != nil {
@@ -2718,9 +2784,7 @@ func extractZipLocal(srcPath, destDir string) error {
 			return err
 		}
 		_, err = io.Copy(out, rc)
-		_ = rc.Close()
-		_ = out.Close()
-		if err != nil {
+		if err = errors.Join(err, rc.Close(), out.Close()); err != nil {
 			return err
 		}
 	}

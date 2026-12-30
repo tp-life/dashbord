@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path"
 	"strings"
@@ -19,6 +21,13 @@ import (
 // verifyPackage 在 ctx（任务期限）内用 a（归档记录）、project 和 platform（项目及平台）核对选中的归档。
 // 返回归属、平台、本机文件或内容校验错误。旧归档缺少可信摘要时必须重新打包。
 func verifyPackage(ctx context.Context, a *deploymodel.Artifact, project, platform string) error {
+	return copyVerifiedPackage(ctx, a, project, platform, io.Discard)
+}
+
+// copyVerifiedPackage 接收 ctx（context.Context，任务期限）、a（*deploymodel.Artifact，已选记录）、
+// project、platform（string，归属和平台）及 dst（io.Writer，临时输出）。返回来源、写入或校验错误。
+// 校验完成前输出不可信，调用方必须丢弃失败路径的全部临时数据。
+func copyVerifiedPackage(ctx context.Context, a *deploymodel.Artifact, project, platform string, dst io.Writer) error {
 	if a == nil || a.ID == "" || a.SizeBytes < 0 || a.Manifest == nil {
 		return errors.New("本机归档记录不完整，请重新打包")
 	}
@@ -30,17 +39,48 @@ func verifyPackage(ctx context.Context, a *deploymodel.Artifact, project, platfo
 	if err != nil || !info.Mode().IsRegular() || a.SizeBytes > 0 && info.Size() != a.SizeBytes {
 		return errors.New("本机产物缺失、文件类型或大小不匹配，请重新打包")
 	}
-	digest, err := reviewedFileDigest(ctx, a.FilePath, info)
+	digest, err := copyReviewedFile(ctx, a.FilePath, info, dst)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("读取本机产物失败，请核对归档后重试")
+		return errors.New("读取或暂存本机产物失败，请核对归档和可用空间")
 	}
 	if digest == "" || !strings.EqualFold(digest, a.SHA256) {
 		return errors.New("本机产物摘要不匹配，请重新打包")
 	}
 	return nil
+}
+
+// preparePackageTransfer 接收 ctx（context.Context，部署期限）、a（*deploymodel.Artifact，已核对的归档）、
+// project 和 platform（string，目标项目与平台）。返回只供当前传输使用的副本或准备错误，成功后由调用者移除。
+// 本机临时文件只允许当前用户读写，不登记到产物库，也不进入同步或备份。连接失败或取消均不能复用半成品。
+func preparePackageTransfer(ctx context.Context, a *deploymodel.Artifact, project, platform string) (*deploymodel.Artifact, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp("", "dashbord-transfer-*.tar.gz")
+	if err != nil {
+		return nil, errors.New("无法创建传输副本，请检查本机临时目录")
+	}
+	err = copyVerifiedPackage(ctx, a, project, platform, tmp)
+	// 部分文件系统直到关闭时才报告空间不足。必须先关闭成功，再把文件交给解压或上传路径。
+	closeErr := tmp.Close()
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil || closeErr != nil {
+		_ = os.Remove(tmp.Name())
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("传输副本未完整写入，请检查本机临时目录")
+	}
+	frozen := *a
+	// 增量比较可能晚于连接和授权复核，不能再共享调用方的可变清单。
+	frozen.Manifest = maps.Clone(a.Manifest)
+	frozen.FilePath = tmp.Name()
+	return &frozen, nil
 }
 
 // verifyCurrent 通过 client（sshkit.Target）核实 dir 目录下 current 指向 version（均为 string）。

@@ -46,6 +46,13 @@ func (s ReviewedSource) Matches(next ReviewedSource) bool {
 // reviewedFileDigest 接收 ctx（取证期限）、path（本机文件路径）与 before（首次检查的文件），返回内容摘要或取消、漂移、读取错误。
 // 按固定大小分块读取以便取消大包预检。前后均核对打开的文件与目录项，拒绝读到另一个同名文件。
 func reviewedFileDigest(ctx context.Context, path string, before os.FileInfo) (string, error) {
+	return copyReviewedFile(ctx, path, before, io.Discard)
+}
+
+// copyReviewedFile 接收 ctx（context.Context，取消信号）、path（string，源路径）、before（os.FileInfo，初始身份）
+// 和 dst（io.Writer，预检时丢弃，执行时为私有副本）。返回写入字节的摘要或读取、写入、来源漂移及取消错误。
+// 只打开原文件一次，保证计算摘要和准备传输使用同一批字节，检查结束后不再通过原路径重新取包。
+func copyReviewedFile(ctx context.Context, path string, before os.FileInfo, dst io.Writer) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -59,13 +66,24 @@ func reviewedFileDigest(ctx context.Context, path string, before os.FileInfo) (s
 		return "", delivery.ErrReviewRequired
 	}
 	hash := sha256.New()
+	output := io.MultiWriter(dst, hash)
 	buf := make([]byte, 128*1024)
+	var copied int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		n, readErr := f.Read(buf)
-		hash.Write(buf[:n])
+		copied += int64(n)
+		// 读取过程中源文件可能持续增长。超过初始长度便终止，避免临时副本耗尽磁盘。
+		if copied > before.Size() {
+			return "", delivery.ErrReviewRequired
+		}
+		if n > 0 {
+			if _, err := output.Write(buf[:n]); err != nil {
+				return "", err
+			}
+		}
 		if readErr == io.EOF {
 			break
 		}
@@ -74,7 +92,7 @@ func reviewedFileDigest(ctx context.Context, path string, before os.FileInfo) (s
 		}
 	}
 	after, err := os.Lstat(path)
-	if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() ||
+	if err != nil || copied != before.Size() || !os.SameFile(before, after) || after.Mode() != before.Mode() ||
 		after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
 		return "", delivery.ErrReviewRequired
 	}

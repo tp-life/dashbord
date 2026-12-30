@@ -1,3 +1,4 @@
+// 部署模块负责实例共享路径的状态查询、差异核对与文件操作。
 package deploy
 
 import (
@@ -658,8 +659,8 @@ fi
 	})
 }
 
-// POST /api/deployments/{id}/shared-action
-// Supports actions: "fill_missing" | "reinit" | "push_config" | "restore_backup"
+// handleDeploymentSharedAction 接收 w（http.ResponseWriter，响应端）与 r（*http.Request，实例与共享路径操作）。
+// 无返回值。将参数、临时归档、传输及目标操作错误写入 HTTP 响应。
 func (s *Server) handleDeploymentSharedAction(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	dep, err := s.Store.GetDeployment(id)
@@ -745,15 +746,14 @@ fi
 			return
 		}
 
-		// Pack local file/dir into a temporary tar.gz archive and stream to target
-		tmpTar, err := os.CreateTemp("", "dashbord-shared-sync-*.tar.gz")
+		// 打包器独占创建输出文件。每次请求只预留私有目录，避免同名覆盖，也不提前占用输出路径。
+		tmpDir, err := os.MkdirTemp("", "dashbord-shared-sync-*")
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		tmpTarPath := tmpTar.Name()
-		_ = tmpTar.Close()
-		defer os.Remove(tmpTarPath)
+		defer os.RemoveAll(tmpDir)
+		tmpTarPath := filepath.Join(tmpDir, "payload.tar.gz")
 
 		targetMap := "."
 		if !localIsDir {
