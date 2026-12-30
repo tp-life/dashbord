@@ -80,8 +80,9 @@ var errDraftChanged = errors.New("草稿已在其他页面或设备更新，请�
 // saveVersion 接收 ctx、题目标识、代码、原版本（字符串），返回已保存版本或并发、存储错误。
 // 在同一短事务读取和写入。网络丢失回执时重复发送完全相同的内容可直接确认，不重复登记。
 func (s *Store) saveVersion(ctx context.Context, slug, code, base string) (string, error) {
-	s.rememberDraft(slug, code)
-	return localWrite(s, func(tx *Store) (string, error) {
+	// 只取写事务实际替换的旧稿。预先更新缓存会让过期标签页或已回滚的写入破坏其他设备的共同版本。
+	var previous *PracticeDraft
+	version, err := localWrite(s, func(tx *Store) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -99,9 +100,15 @@ func (s *Store) saveVersion(ctx context.Context, slug, code, base string) (strin
 		if err = tx.SyncUpsertPracticeDraft(next); err != nil {
 			return "", err
 		}
+		previous = d
 		tx.recordSyncChange("draft", slug, false)
 		return draftVersion(&next), nil
 	})
+	// 事务返回前已提交正文和登记意图。首稿与相同内容重试均无被替换的草稿，无需更新共同版本。
+	if err == nil && previous != nil {
+		s.rememberDraft(previous, code)
+	}
+	return version, err
 }
 
 // runProof 把随机运行标识和输入摘要绑定到本机运行结果。运行状态可重建，不参与同步、备份或跨设备认证。

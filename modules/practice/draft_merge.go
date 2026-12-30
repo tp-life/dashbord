@@ -38,19 +38,21 @@ func (s *Store) priorDraft(slug string) *draftAncestor {
 	return &prior
 }
 
-// rememberDraft 接收题目标识和待写代码字符串，无返回值。仅在事务外引用宿主同步账本，不持有主库写锁。
+// rememberDraft 接收已替换的原稿 old（*PracticeDraft）和已提交正文 code（string），无返回值。仅在事务外引用宿主同步账本，不持有主库写锁。
 // 缓存写入和业务写入允许独立失败。合入时必须同时匹配子版本与共同父版本，误写或竞争只能减少自动合并机会。
-func (s *Store) rememberDraft(slug, code string) {
+func (s *Store) rememberDraft(old *PracticeDraft, code string) {
 	c, cache := s.wb.Cipher(), s.cacheDB()
-	if s.tx != nil || c == nil || cache == nil || s.wb.SyncTables == nil || len(code) > 1<<20 {
+	if s.tx != nil || c == nil || cache == nil || s.wb.SyncTables == nil || old == nil || max(len(old.Code), len(code)) > 1<<20 {
 		return
 	}
+	slug := old.Slug
 	state, err := s.wb.GetSyncState(SyncModPractice, "draft", slug)
 	if err != nil || state == nil || state.Deleted || state.BaseHash == "" || state.BaseHLC == "" {
 		return
 	}
-	old, err := s.GetPracticeDraft(slug)
-	if err != nil || old.Code == code || len(old.Code) > 1<<20 {
+	// 另一个标签页可能先完成了后续保存。若当前正文已变化，不用较早返回的写入覆盖它的缓存。
+	current, err := s.GetPracticeDraft(slug)
+	if err != nil || current.Code != code {
 		return
 	}
 	_, hash := marshalAndHash(practiceDraftPayload{Code: old.Code})

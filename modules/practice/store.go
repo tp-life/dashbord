@@ -2,6 +2,7 @@
 package practice
 
 import (
+	"context"
 	"dashbord/modules/practice/domain"
 	"database/sql"
 	"encoding/json"
@@ -443,15 +444,9 @@ func (s *Store) GetPracticeAttempt(id string) (*PracticeAttempt, error) {
 
 // SavePracticeDraft 接收 slug（string，题目标识）和 code（string，完整代码），按题目标识保存代码草稿。返回校验、存储或事务错误。
 func (s *Store) SavePracticeDraft(slug, code string) error {
-	s.rememberDraft(slug, code)
-	return s.write(func(s *Store) error {
-		d := PracticeDraft{Slug: slug, Code: code, UpdatedAt: time.Now().UTC().Unix()}
-		if err := s.SyncUpsertPracticeDraft(d); err != nil {
-			return err
-		}
-		s.recordSyncChange("draft", slug, false)
-		return nil
-	})
+	// 旧调用方没有页面版本号，保留覆盖语义。仍通过同一工作单元去重，拒绝或回滚的写入不更新合并缓存。
+	_, err := s.saveVersion(context.Background(), slug, code, "")
+	return err
 }
 
 // SyncUpsertPracticeDraft 接收 d PracticeDraft，按稳定标识写入代码草稿。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
