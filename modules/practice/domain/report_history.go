@@ -98,6 +98,18 @@ func ReplayReportField(rows []ReportEdit) (ReportField, error) {
 	return p, nil
 }
 
+// ReportLink 只引用一次选择中看到的报告和可见性修订，不含批注、正文或外发授权。
+type ReportLink struct {
+	ID       string `json:"id"`
+	Revision string `json:"revision"`
+}
+
+// Link 接收存档号 id（string），返回对应可见性分支的只读标识，无外部错误。
+// 回收后即使再恢复同一份正文，也必须重新选择来源。批注独立变化不会使无关的授权失效。
+func (p ReportField) Link(id string) ReportLink {
+	return ReportLink{ID: id, Revision: reportDigest(p.Heads)}
+}
+
 // Trashed 无参数，返回当前是否应隐藏历史。删除与恢复并发时先保持删除，待用户重新核对并恢复。
 func (p ReportField) Trashed() bool {
 	if p.Incomplete {

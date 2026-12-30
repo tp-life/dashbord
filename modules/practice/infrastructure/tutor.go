@@ -56,7 +56,7 @@ func (h HostTutor) Destination() (application.TutorRoute, error) {
 func (h HostTutor) Generate(ctx context.Context, route application.TutorRoute, p domain.TutorPrompt) (application.TutorCompletion, error) {
 	var zero application.TutorCompletion
 	cfg, current, err := h.configuration()
-	if err != nil || route != current {
+	if err != nil || route.HostRoute() != current {
 		return zero, errors.New("模型配置已更改")
 	}
 	if p.Speech {
@@ -68,7 +68,8 @@ func (h HostTutor) Generate(ctx context.Context, route application.TutorRoute, p
 	}
 	endpoint := strings.TrimRight(cfg.BaseURL, "/")
 	messages := []ai.Message{{Role: "user", Content: p.User}}
-	body := map[string]any{"model": cfg.Model, "max_tokens": p.Limit, "stream": false}
+	// 用途模型已经过本轮预览和额度核对。即使服务端拒绝该名称，也不能改用宿主默认模型重试。
+	body := map[string]any{"model": route.Model, "max_tokens": p.Limit, "stream": false}
 	if cfg.Provider == ai.ProviderAnthropic {
 		endpoint = strings.TrimSuffix(endpoint, "/v1") + "/v1/messages"
 		body["system"] = p.System
@@ -93,7 +94,7 @@ func (h HostTutor) Generate(ctx context.Context, route application.TutorRoute, p
 		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	}
 	// 代理解析可能等待，发出请求前最后检查一次路由。之后只使用冻结的同一份配置，禁止跨模型尝试。
-	if final, err := h.Destination(); err != nil || final != route {
+	if final, err := h.Destination(); err != nil || final != route.HostRoute() {
 		return zero, errors.New("预览路由已失效")
 	}
 	if err := application.CheckTutorSend(ctx); err != nil {

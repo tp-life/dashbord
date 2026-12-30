@@ -35,7 +35,7 @@ import { MistakesView } from './MistakesView'
 import { StudyReturn, useStudyReturn } from './studyReturn'
 import { useStudyWorkspace } from './studyWorkspace'
 import { GoalsView, type Goal, type Attachment, type DraftOrigin } from './GoalsView'
-import { ReportsView } from './ReportsView'
+import { ReportsView, type ReportQuestion } from './ReportsView'
 import { StudyNavigation, useStudyNavigation, groups, type Entry, type Navigation } from './StudyNavigation'
 import { ShareView } from './ShareView'
 import { GrowthView } from './GrowthView'
@@ -173,7 +173,7 @@ interface View {
   englishQuestion?: string
   dictation?: boolean
   labQuestion?: string
-  reportQuestion?: string
+  reportQuestion?: ReportQuestion
   tutorPurpose?: TutorPurpose
   concept?: string
   scene?: string

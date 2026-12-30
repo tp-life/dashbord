@@ -14,7 +14,7 @@ const states = { local: '本机处理完成', unknown: '等待回执或费用待
   invalid_free: '校验失败 · 已核对未计费', invalid_charged: '校验失败 · 已核对计费',
   unknown_free: '回执未知 · 已核对未计费', unknown_charged: '回执未知 · 已核对计费',
   discarded_free: '已丢弃 · 已核对未计费', discarded_charged: '已丢弃 · 已核对计费' }
-export type Route = { site: string; model: string; provider: string; proxy: boolean }
+export type Route = { base_model?: string; site: string; model: string; provider: string; proxy: boolean }
 type Call = { micros: number; reserved: number; running?: boolean; id: string; provider: string; model: string; started: number; purpose: keyof typeof callLabels; state: keyof typeof states; duration: number; input_tokens: number; output_tokens: number }
 type Usage = { calls: number; input: number; output: number; missing: number }
 export type Info = { scope?: string; route: Route | null; calls: Call[]; totals: { today: Usage; month: Usage } }

@@ -252,6 +252,10 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 				dest, e = m.Tutor.Destination()
 			}
 		}
+		// 整轨授权必须展示实际执行的翻译模型，与按片预览、发送和回执校验绑定同一用途。
+		if e == nil {
+			dest, e = dest.ForInput(rule, domain.TutorInput{Purpose: purpose})
+		}
 		binding := dest.MediaBinding(owner, purpose, rule)
 		if e != nil || binding == "" {
 			writeJSON(w, 409, map[string]string{"error": "需启用共享预算并直连本机回环地址的非计费服务，或改为按段手动处理"})
@@ -316,8 +320,8 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "请核对导师请求格式"})
 		return
 	}
-	// 原件划线、专注提问、字幕翻译与按来源出题绑定当前工作区。重新登录后旧页面的预览和确认均不能借用新身份，普通导师入口沿用原身份规则。
-	if cmd.Input != nil && (len(cmd.Input.Compare) > 0 || cmd.Input.Job != nil || cmd.Input.Passage != nil || cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
+	// 报告追问、原件划线、专注提问、字幕翻译与按来源出题绑定当前工作区。重新登录后旧页面的预览和确认均不能借用新身份，普通导师入口沿用原身份规则。
+	if cmd.Input != nil && (cmd.Input.Report != nil || len(cmd.Input.Compare) > 0 || cmd.Input.Job != nil || cmd.Input.Passage != nil || cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
 		access, err := m.accessFor(r)
 		if err != nil || access == nil || access.Scope == "" || access.Scope != r.Header.Get("X-Practice-Scope") {
 			writeJSON(w, 403, map[string]string{"error": "请在原学习工作区核对导师请求"})

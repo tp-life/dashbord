@@ -10,6 +10,7 @@ import (
 
 // TutorInput 固定用户选择的用途、教学法和可选资料版本。文字不写入调用日志，追问也要重新确认。
 type TutorInput struct {
+	Report  *ReportLink     `json:"report,omitempty"`
 	Compare []ComparisonRef `json:"compare,omitempty"`
 	// 仅用于已核对的本机整轨处理。指纹参与输入摘要，不会写入提示正文或同步记录。
 	LocalBatch string        `json:"local_batch,omitempty"`

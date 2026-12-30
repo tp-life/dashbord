@@ -2,6 +2,8 @@
 package practice
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -143,6 +145,25 @@ func (s *Store) reportField(id, field string) (domain.ReportField, error) {
 		return domain.ReportField{}, err
 	}
 	return domain.ReplayReportField(edits)
+}
+
+// CheckTutorReport 接收报告编号与所见可见性版本 ref（domain.ReportLink），返回不可见、版本过期或查询错误。
+// 在同一次只读事务中确认不可变正文仍存在且可见性未变。不锁住后续网络调用，也不读取用户批注。
+func (s *Store) CheckTutorReport(ref domain.ReportLink) error {
+	tx, err := s.wb.DB().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	reader := &Store{wb: s.wb, tx: tx}
+	if _, err = reader.storedReport(ref.ID, true); err != nil {
+		return err
+	}
+	field, err := reader.reportField(ref.ID, "visibility")
+	if err != nil || field.Trashed() || field.Link(ref.ID) != ref {
+		return errors.New("报告已回收或状态有变化，请重新打开存档后追问")
+	}
+	return nil
 }
 
 // storedReport 接收稳定编号和是否允许读取回收站，返回历史快照或缺失、回收状态错误。当前事务同时核对可见性，不复用过期页面权限。

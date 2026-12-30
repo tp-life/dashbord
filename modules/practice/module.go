@@ -130,7 +130,10 @@ func (m *Module) SyncAdapter() syncer.Adapter {
 	a := NewPracticeAdapter(m.Store)
 	a.invalidateMemory = m.tutorGate.InvalidateMemories
 	// 无参回调在远端事务提交后复查本机授权。来源缺失时中止受影响的请求，不修改同步记录。
-	a.recheckSources = func() { m.tutorGate.RecheckMemories(m.Store) }
+	a.recheckSources = func() {
+		m.tutorGate.RecheckMemories(m.Store)
+		m.tutorGate.RecheckReports(m.Store)
+	}
 	a.invalidateBudget = m.tutorGate.InvalidateBudget
 	return a
 }

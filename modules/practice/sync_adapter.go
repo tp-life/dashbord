@@ -848,7 +848,7 @@ func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 		a.invalidateBudget()
 	}
 	// 远端删除、撤销或改写原记录后重新核对依据。此时写事务已结束，可安全取得新的只读快照。
-	if a.recheckSources != nil && (result.Applied || result.NotifyChange) && (rec.EntityType == "attempt" || rec.EntityType == "card" || rec.EntityType == "card_review" || rec.EntityType == "review_void" || rec.EntityType == "session" || domain.IsDrillEntity(rec.EntityType)) {
+	if a.recheckSources != nil && (result.Applied || result.NotifyChange) && (rec.EntityType == "report_edit" || rec.EntityType == "attempt" || rec.EntityType == "card" || rec.EntityType == "card_review" || rec.EntityType == "review_void" || rec.EntityType == "session" || domain.IsDrillEntity(rec.EntityType)) {
 		a.recheckSources()
 	}
 	if rec.EntityType == "tutor_memory" && result.NotifyChange && a.invalidateMemory != nil {

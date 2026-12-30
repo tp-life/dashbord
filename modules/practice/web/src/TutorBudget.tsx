@@ -6,10 +6,12 @@ import { errText, newID } from './shared'
 const path = '/api/practice/tutor?budget=1'
 const modes = { manual: '按次确认，不设额度', limited: '启用共享预算', off: '暂停全部导师调用' }
 const labels = { day_calls: '每日次数', month_calls: '每月次数', day_tokens: '每日 tokens', month_tokens: '每月 tokens' }
+const roleLabels = { light_model: '轻量 · 字幕翻译、提取与制卡', code_model: '编程 · 源码精读与代码点评', reason_model: '推理 · 规划、归因与评价' }
 type Limit = keyof typeof labels
-type Rule = Record<Limit, number> & { id?: string; mode: keyof typeof modes; input_rate: number; output_rate: number; price_route?: string; service?: string }
+type Role = keyof typeof roleLabels
+type Rule = Record<Limit, number> & Partial<Record<Role, string>> & { local_only?: boolean; id?: string; mode: keyof typeof modes; input_rate: number; output_rate: number; price_route?: string; service?: string }
 type Meter = { calls: number; tokens: number; held: number; micros: number; unpriced: number }
-type Budget = { route: string; current: Rule; editable: boolean; blocked?: string; today?: Meter; month?: Meter
+type Budget = { destination?: { site: string; model: string; provider: string; proxy: boolean }; route: string; current: Rule; editable: boolean; blocked?: string; today?: Meter; month?: Meter
   policy: { choices: Rule[]; heads: string[]; incomplete: boolean } }
 export type Quote = { revision: string; reserved: number; micros: number }
 
@@ -36,7 +38,7 @@ function Usage({ label, rule, meter }: { label: '今日' | '本月'; rule: Rule;
 
 /** Editor 接收当前预算快照 data、模型名 model 和保存回调 saved，返回编辑区。使用已显示的父版本提交，防止覆盖并发变更。 */
 function Editor({ data, model, saved }: { data: Budget; model?: string; saved: () => void }) {
-  const { current, policy, route } = data
+  const { current, policy, route, destination } = data
   const [mode, setMode] = useState(current.mode || 'off')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -48,10 +50,13 @@ function Editor({ data, model, saved }: { data: Budget; model?: string; saved: (
     event.preventDefault()
     if (lock.current) return
     const form = new FormData(event.currentTarget)
-    const limits = { mode, day_calls: Number(form.get('day_calls')), month_calls: Number(form.get('month_calls')),
+    // 模型名称只随受当前记账服务约束的限额规则提交。换模型后清空旧单价，避免用另一站点的价格计算。
+    const limits = { mode, local_only: form.has('local_only'),
+      light_model: String(form.get('light_model') ?? '').trim(), code_model: String(form.get('code_model') ?? '').trim(),
+      reason_model: String(form.get('reason_model') ?? '').trim(), day_calls: Number(form.get('day_calls')), month_calls: Number(form.get('month_calls')),
       day_tokens: Number(form.get('day_tokens')), month_tokens: Number(form.get('month_tokens')),
       input_rate: Math.round(Number(form.get('input_rate')) * 1000), output_rate: Math.round(Number(form.get('output_rate')) * 1000) }
-    const edit = { parents: policy.heads, limits, route: limits.input_rate ? route : '', confirm: true }
+    const edit = { parents: policy.heads, limits, route: limits.input_rate || limits.light_model || limits.code_model || limits.reason_model ? route : '', confirm: true }
     const body = JSON.stringify(edit)
     if (pending.current?.body !== body) pending.current = { body, id: newID() }
     lock.current = true
@@ -81,14 +86,27 @@ function Editor({ data, model, saved }: { data: Budget; model?: string; saved: (
               step={1} name={k} defaultValue={current[k] || ''} placeholder="不限" />
           </Field>)}
         </div>
-        {route && <div className="space-y-2">
-          <p>可选单价 · {model} · 美元 / 百万 tokens。更换站点或模型后须重新定价。</p>
+        <label className="flex items-start gap-2">
+          <input name="local_only" type="checkbox" defaultChecked={!!current.local_only} />
+          仅本机直连，拒绝代理和非回环地址（包括导师语音转写）。请自行核实本机服务不会转发。
+        </label>
+        {route && destination && <div className="space-y-2">
+          <h4 className="font-medium">按用途选择模型</h4>
+          <p className="break-all">{destination.provider} · {destination.site} · {destination.proxy ? '经代理' : '直连'} · 默认 {destination.model}</p>
+          <p className="text-xs text-muted">填写同一服务的公开模型名，随预算规则同步。留空沿用默认模型。不可用时停止，其他模型单价未知，只能逐次确认。语音使用独立配置。</p>
+          {current.price_route && current.price_route !== route && <Notice tone="warn">宿主配置已变化，请重新核对用途模型和价格。</Notice>}
+          {(Object.keys(roleLabels) as Role[]).map(key => <Field key={key} label={roleLabels[key]}>
+            <input className="ui-input w-full" name={key} aria-label={roleLabels[key]} maxLength={128} placeholder={destination.model}
+              defaultValue={current.price_route === route ? current[key] : ''} autoComplete="off" />
+          </Field>)}
+          <p>可选单价 · {destination.model || model} · 美元 / 百万 tokens。更换站点或模型后须重新定价。</p>
           <div className="grid gap-3 sm:grid-cols-2">{(['input_rate', 'output_rate'] as const).map(k => <Field key={k} label={k === 'input_rate' ? '输入单价' : '输出单价'}>
             <input className="ui-input w-full" type="number" name={k} min="0" max="10000" step="0.001"
               defaultValue={current.price_route === route ? current[k] / 1000 : ''} placeholder="未定价" />
           </Field>)}</div>
         </div>}
       </>}
+      {current.local_only && mode === 'manual' && <Notice tone="warn">改为按次确认将同时解除仅本机直连限制。</Notice>}
       <p className="text-xs text-muted">保存将撤销旧预览，停止正在进行的调用。切换为按次确认会解除共享额度限制。暂停后仍可手动学习。恢复调用时需重新确认额度。</p>
       {error && <Notice tone="error">{error}</Notice>}
       <button type="submit" className="ui-btn ui-btn-primary">确认保存导师预算</button>
@@ -112,7 +130,7 @@ export function TutorBudget({ rev, refresh, model, saved }: { rev: number; refre
   return <div className="space-y-2 text-sm">
     {data.blocked && <Notice tone="warn">{data.blocked}</Notice>}
     <details className="rounded-lg border border-hairline p-3">
-      <summary className="cursor-pointer font-medium">导师预算 · {modes[data.current.mode] || '需要核对'}</summary>
+      <summary className="cursor-pointer font-medium">导师预算 · {modes[data.current.mode] || '需要核对'}{data.current.local_only && ' · 仅本机直连'}</summary>
       <div className="mt-3 space-y-3">
         {data.today && data.month && <div className="grid gap-2 sm:grid-cols-2">
           <Usage label="今日" meter={data.today} rule={data.current} />

@@ -16,6 +16,8 @@ import (
 
 // TutorRoute 只向客户端显示模型提供方与目的站点。配置指纹包含凭据变动，仅在服务端内存比较。
 type TutorRoute struct {
+	// 仅在按用途选择同站点内另一模型时携带宿主原模型，供预览界面识别配置变化。
+	BaseModel   string   `json:"base_model,omitempty"`
 	Provider    string   `json:"provider"`
 	Site        string   `json:"site"`
 	Model       string   `json:"model"`
@@ -143,14 +145,18 @@ type tutorGrant struct {
 
 // tutorScope 是上一轮可以被引用的范围。只保留标识和版本，不缓存用户问题或所选资料正文。
 type tutorScope struct {
+	report                                 domain.ReportLink
 	purpose, mode, goal, version, memories string
 	// 题内回执不能移作其他训练的上下文。同一会话切题、继续作答及离线分叉都会产生新版本。
 	session, head string
 }
 
-// scopeOf 接收请求并返回只含范围标识的可比较值，不保留正文。只有显式使用记忆时才绑定许可版本。
+// scopeOf 接收导师输入 in，返回不含正文的可比较范围，无错误。报告和记忆独立绑定各自所见的版本。
 func scopeOf(in domain.TutorInput) tutorScope {
 	scope := tutorScope{purpose: in.Purpose, mode: in.Mode, goal: in.Goal, version: in.Version}
+	if in.Report != nil {
+		scope.report = *in.Report
+	}
 	if src := in.Source; in.Purpose == "guidance" && src != nil && len(src.Heads) == 1 {
 		scope.session, scope.head = src.ID, src.Heads[0]
 	}
@@ -218,6 +224,12 @@ type TutorGate struct {
 // tutorMaterial 接收只读端口 repo、身份与用户输入 in，返回完整请求、绑定原始版本的摘要和最早授权截止时间。资料变化或字段不合法时返回错误。
 func tutorMaterial(repo TutorRepository, owner string, in domain.TutorInput) (domain.TutorPrompt, tutorDigest, time.Time, error) {
 	expires := time.Now().Add(5 * time.Minute)
+	// 报告摘要由本人核对和删改。重读只验证版本，不得用原文替换用户缩减后的片段。
+	if in.Report != nil {
+		if err := checkReportInput(repo, in); err != nil {
+			return domain.TutorPrompt{}, tutorDigest{}, expires, err
+		}
+	}
 	var goal *domain.Projection
 	if in.Goal != "" {
 		p, err := repo.TutorGoal(in.Goal)
@@ -308,7 +320,7 @@ func (g *TutorGate) Preview(repo TutorRepository, model TutorModel, owner, id st
 	if owner == "" || id == "" || model == nil {
 		return zero, errors.New("缺少身份或可用模型")
 	}
-	route, err := model.Destination()
+	route, err := tutorDestination(repo, model, in)
 	if err != nil {
 		return zero, err
 	}
@@ -526,7 +538,7 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 		g.Stop(owner, id)
 		return zero, err
 	}
-	route, err := model.Destination()
+	route, err := tutorDestination(repo, model, in)
 	if err != nil {
 		g.Stop(owner, id)
 		return zero, err
@@ -576,7 +588,9 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 	}()
 	started := time.Now()
 	rule, err := repo.CurrentBudget()
-	if err != nil || rule.Quote(prompt, route.PriceKey()) != v.quote {
+	// 避免解析路由与预留之间发生降权，即使单价不变也按最新规则重新核对站点和用途。
+	effective, routeErr := route.HostRoute().ForInput(rule, in)
+	if err != nil || routeErr != nil || effective != route || rule.Quote(prompt, route.PriceKey()) != v.quote {
 		return zero, errors.New("导师预算已变化，请重新预览")
 	}
 	// 逐片校验配置和预算。预览与调度间发生开关变化时不能把本地批次切到外部服务。
@@ -659,7 +673,7 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 		err = errors.New("请求中断或未取得有效回执，费用待核对。系统不会自动重发")
 	}
 	// 外部已经收到的输入无法撤回。结果交付前再校验来源、身份、配置与授权，切换后的旧结果不得继续使用。
-	currentRoute, routeErr := model.Destination()
+	currentRoute, routeErr := tutorDestination(repo, model, in)
 	_, current, _, checkErr = tutorMaterial(repo, owner, in)
 	if ctx.Err() != nil || routeErr != nil || currentRoute != route || checkErr != nil || current != digest {
 		call.State = "discarded"
@@ -677,7 +691,7 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 		return zero, errors.New("请求已停止，模型调用已登记，未交付结果")
 	}
 	_, current, _, checkErr = tutorMaterial(repo, owner, in)
-	currentRoute, routeErr = model.Destination()
+	currentRoute, routeErr = tutorDestination(repo, model, in)
 	if checkErr != nil || current != digest || routeErr != nil || currentRoute != route {
 		return zero, errors.New("结算期间模型或授权范围变化，已丢弃结果，请核对调用记录")
 	}

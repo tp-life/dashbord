@@ -21,7 +21,9 @@ type View = { report: Report; saved: boolean; memo: Edits }
 type Option = { section?: boolean; id: string; title: string; completed?: boolean; drill?: boolean; nodes?: Option[] }
 type Header = { id: string; title: string; kind: Kind; date: string; through: string; trashed: boolean; heads: string[] }
 type Index = { day: Day; schedule: Edits<Cycle>; goals: Option[]; sessions: Option[]; reports: Header[] }
-type Props = { rev: number; reportID?: string; session?: string; open: (concept: string, scene: string) => void; ask: (question: string) => void }
+/** 仅当前工作区可用的报告追问草稿，正文允许本人删改，来源版本不写入地址或本地存储。 */
+export type ReportQuestion = { text: string; scope: string; report: { id: string; revision: string } }
+type Props = { rev: number; reportID?: string; session?: string; open: (concept: string, scene: string) => void; ask: (question: ReportQuestion) => void }
 type Note = { markdown: string; token: string }
 
 /** request 接收操作名和可选参数，返回服务端确认的指定结果。失败交给外层处理，尤其笔记写入不做透明重试。 */
@@ -314,8 +316,8 @@ export function ReportsView({ rev, reportID, session, open, ask }: Props) {
               <button className="ui-btn" onClick={() => run(async () => download(r, (await request<{ markdown: string }>('markdown', { id: r.id })).markdown))}><Download className="size-4" />导出 Markdown</button>
               {enabled('notes') && <button className="ui-btn" onClick={() => run(async () => setNote(await request<Note>('prepare_note', { id: r.id })))}><FileText className="size-4" />预览笔记</button>}
               <button className="ui-btn" disabled={dirty} onClick={() => run(async () => {
-                const v = await request<{ text: string }>('follow', { id: r.id })
-                if (alive.current) ask(v.text)
+                const v = await request<ReportQuestion>('follow', { id: r.id })
+                if (alive.current) ask(v)
               })}><Sparkles className="size-4" />向导师追问</button>
             </div>
             <p className="text-xs text-muted">导出和笔记包含这份报告的摘要，追问只带入可编辑的节选。均不附加个人批注。</p>

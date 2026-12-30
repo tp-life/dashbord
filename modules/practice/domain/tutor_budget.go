@@ -9,6 +9,11 @@ import (
 
 // TutorLimits 保存手动调用开关、日月次数和用量。零表示该项不限，价格为每百万 tokens 的千分之一美元数。
 type TutorLimits struct {
+	// 只允许绑定当前宿主服务内的公开模型名。空值沿用默认模型，旧预算序列化保持不变。
+	LightModel  string `json:"light_model,omitempty"`
+	CodeModel   string `json:"code_model,omitempty"`
+	ReasonModel string `json:"reason_model,omitempty"`
+	LocalOnly   bool   `json:"local_only,omitempty"`
 	Mode        string `json:"mode"`
 	DayCalls    int64  `json:"day_calls"`
 	MonthCalls  int64  `json:"month_calls"`
@@ -58,8 +63,11 @@ func (r BudgetRule) Validate() error {
 	if r.DayCalls < 0 || r.MonthCalls < 0 || r.DayCalls > 1000000 || r.MonthCalls > 1000000 || r.DayTokens < 0 || r.MonthTokens < 0 || r.DayTokens > 1000000000 || r.MonthTokens > 1000000000 || r.DayTokens+r.MonthTokens+r.DayCalls+r.MonthCalls == 0 {
 		return errors.New("请设置至少一项额度，次数上限一百万，用量上限十亿")
 	}
+	if err := r.validateModelNames(); err != nil {
+		return err
+	}
 	_, badRoute := hex.DecodeString(r.PriceRoute)
-	if badRoute != nil || r.InputRate < 0 || r.OutputRate < 0 || r.InputRate > 10000000 || r.OutputRate > 10000000 || (r.InputRate == 0) != (r.OutputRate == 0) || r.InputRate > 0 && len(r.PriceRoute) != 64 || r.InputRate == 0 && r.PriceRoute != "" {
+	if badRoute != nil || r.InputRate < 0 || r.OutputRate < 0 || r.InputRate > 10000000 || r.OutputRate > 10000000 || (r.InputRate == 0) != (r.OutputRate == 0) || r.BindsRoute() && len(r.PriceRoute) != 64 || !r.BindsRoute() && r.PriceRoute != "" {
 		return errors.New("请同时填写输入和输出单价，每百万 tokens 最高一万美元，或同时留空")
 	}
 	return nil
@@ -126,7 +134,7 @@ func (p BudgetPolicy) Revise(id string, parents []string, limits TutorLimits, lo
 	if limits.Mode == "limited" || limits.Mode == "off" && bound {
 		r.Service = local
 	}
-	if limits.InputRate > 0 {
+	if limits.BindsRoute() {
 		r.PriceRoute = route
 	}
 	return r, r.Validate()

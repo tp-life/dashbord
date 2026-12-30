@@ -15,9 +15,11 @@ import (
 // handleBudget 接收已经过身份校验的响应 w 与请求 r，处理预算版本保存和月日统计，无返回值。格式、冲突和存储失败分别报告。
 func (m *Module) handleBudget(w http.ResponseWriter, r *http.Request) {
 	route := ""
+	var preview *application.TutorRoute
 	if m.Tutor != nil {
 		if dest, err := m.Tutor.Destination(); err == nil {
 			route = dest.PriceKey()
+			preview = &dest
 		}
 	}
 	if r.Method == http.MethodPost {
@@ -34,11 +36,11 @@ func (m *Module) handleBudget(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "请检查额度并明确确认此次修改"})
 			return
 		}
-		if edit.Limits.InputRate > 0 && (route == "" || edit.Route != route) {
-			writeJSON(w, 409, map[string]string{"error": "当前模型与计价预览不符，请刷新后重新填写单价"})
+		if edit.Limits.BindsRoute() && (route == "" || edit.Route != route) {
+			writeJSON(w, 409, map[string]string{"error": "当前模型与预览不符，请刷新后重新核对用途和单价"})
 			return
 		}
-		if edit.Limits.InputRate == 0 {
+		if !edit.Limits.BindsRoute() {
 			route = ""
 		}
 		if err := m.Store.saveBudget(edit.ID, edit.Parents, edit.Limits, route); err != nil {
@@ -69,7 +71,7 @@ func (m *Module) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, blocked := policy.Current(local)
-	out := map[string]any{"policy": policy, "editable": policy.CanEdit(local), "current": current, "route": route}
+	out := map[string]any{"policy": policy, "editable": policy.CanEdit(local), "current": current, "route": route, "destination": preview}
 	if blocked != nil {
 		out["blocked"] = blocked.Error()
 	}

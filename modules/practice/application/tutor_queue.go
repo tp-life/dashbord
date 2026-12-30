@@ -12,7 +12,7 @@ import (
 // 转交与前台占位共用一把锁。禁止把私有原件、记忆或前一轮引用的单次授权延长到后台。
 func (g *TutorGate) QueueTutor(repo TutorRepository, model TutorModel, owner, id string, in domain.TutorInput) (int64, int64, error) {
 	denied := errors.New("仅支持已配置共享预算和单价、逐次确认的手填辅导")
-	if model == nil || in.Job != nil || in.Passage != nil || in.Focus != nil || in.Source != nil || in.Speech != nil || in.Captions != nil || in.Variants != nil || in.Previous != "" || in.Quote != "" || in.Goal != "" || len(in.Memories) > 0 || in.Access != "" {
+	if model == nil || in.Report != nil || in.Job != nil || in.Passage != nil || in.Focus != nil || in.Source != nil || in.Speech != nil || in.Captions != nil || in.Variants != nil || in.Previous != "" || in.Quote != "" || in.Goal != "" || len(in.Memories) > 0 || in.Access != "" {
 		return 0, 0, denied
 	}
 	switch in.Purpose {
@@ -24,7 +24,7 @@ func (g *TutorGate) QueueTutor(repo TutorRepository, model TutorModel, owner, id
 	if err != nil {
 		return 0, 0, err
 	}
-	route, err := model.Destination()
+	route, err := tutorDestination(repo, model, in)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -73,7 +73,7 @@ func (g *TutorGate) QueuedResult(repo TutorRepository, model TutorModel, owner, 
 	in := *v.queued
 	g.mu.Unlock()
 	_, digest, _, err := tutorMaterial(repo, owner, in)
-	route, e := model.Destination()
+	route, e := tutorDestination(repo, model, in)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err != nil || e != nil || g.grants[id] != v || route != v.route || digest != v.digest || !time.Now().Before(v.expires) {

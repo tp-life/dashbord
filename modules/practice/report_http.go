@@ -171,6 +171,8 @@ func (s *Store) reportHeaders(limit int) ([]reportHeader, error) {
 
 // reportView 是预览和正式版本共用的显示结构。批注独立保存，不被悄然附加到笔记或模型输入。
 type reportView struct {
+	// 与当前只读快照绑定。普通目录和阅读接口不需要外发核对标识。
+	Link   domain.ReportLink  `json:"-"`
 	Report domain.StudyReport `json:"report"`
 	Memo   domain.ReportField `json:"memo"`
 	Saved  bool               `json:"saved"`
@@ -214,6 +216,7 @@ func (s *Store) viewReport(cmd reportRequest, now time.Time) (reportView, error)
 		if err != nil {
 			return view, err
 		}
+		view.Link = v.Link(view.Report.ID)
 		if v.Trashed() {
 			return view, errors.New("该版本在回收站，请先恢复")
 		}
@@ -322,6 +325,9 @@ func (m *Module) reportCommand(r *http.Request, cmd reportRequest) (any, error) 
 			return nil, err
 		}
 		if changed {
+			if cmd.Action == "edit" && cmd.Edit.Field == "visibility" {
+				m.tutorGate.RecheckReports(m.Store)
+			}
 			m.emitChanged()
 		}
 		return map[string]bool{"saved": true}, nil
@@ -343,7 +349,11 @@ func (m *Module) reportCommand(r *http.Request, cmd reportRequest) (any, error) 
 	}
 	if cmd.Action == "follow" {
 		// 只准备可编辑的本地提问，不自动启动模型。控制长度，给用户保留补充问题的空间。
-		return map[string]string{"text": "请依据下面的学习报告摘要，指出尚需验证的结论，并建议下一次练习。\n\n下一步 · " + v.Next + "\n\n" + truncateRunes(md, 2800)}, nil
+		access, e := m.accessFor(r)
+		if e != nil || access == nil || access.Scope == "" {
+			return nil, errors.New("请在原工作区重新核对报告")
+		}
+		return map[string]any{"scope": access.Scope, "report": result.(reportView).Link, "text": "请依据下面的学习报告摘要，指出尚需验证的结论，并建议下一次练习。\n\n下一步 · " + v.Next + "\n\n" + truncateRunes(md, 2800)}, nil
 	}
 	if m.DraftOwner == nil || m.Broker == nil {
 		return nil, errors.New("当前工作台未提供笔记授权，请导出 Markdown")
@@ -351,7 +361,7 @@ func (m *Module) reportCommand(r *http.Request, cmd reportRequest) (any, error) 
 	if cmd.Action == "note" && cmd.Token == "" || cmd.Action == "prepare_note" && cmd.Token != "" {
 		return nil, errors.New("请先核对内容并确认保存笔记")
 	}
-	token, err := m.noteGate.token(cmd.Token, m.DraftOwner(r), "report:"+v.ID, md)
+	token, err := m.noteGate.token(cmd.Token, m.DraftOwner(r), "report:"+v.ID+":"+result.(reportView).Link.Revision, md)
 	if err != nil {
 		return nil, err
 	}

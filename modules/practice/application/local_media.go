@@ -7,8 +7,6 @@ import (
 	"crypto/sha256"
 	"dashbord/modules/practice/domain"
 	"encoding/hex"
-	"net"
-	"net/url"
 )
 
 // 本机随机盐只存在于当前进程。重启不会恢复旧批次，客户端也拿不到含凭据的配置摘要。
@@ -20,8 +18,7 @@ func init() { rand.Read(mediaSalt) }
 // MediaBinding 接收路由 r（TutorRoute）、身份和用途（string）及当前规则（BudgetRule），返回临时核对值。
 // 仅允许字面回环地址，禁止域名、代理、已定价文本模型和未绑定记账服务的模式。不能确认时返回空串。
 func (r TutorRoute) MediaBinding(owner, purpose string, rule domain.BudgetRule) string {
-	u, err := url.Parse(r.Site)
-	if err != nil || r.Proxy || !net.ParseIP(u.Hostname()).IsLoopback() || rule.Mode != "limited" || rule.Service == "" || owner == "" ||
+	if !r.DirectLocal() || rule.Mode != "limited" || rule.Service == "" || owner == "" ||
 		purpose != "speech" && purpose != "caption_translation" || purpose == "caption_translation" && rule.InputRate != 0 {
 		return ""
 	}
