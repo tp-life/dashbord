@@ -5,7 +5,7 @@ import { useShell } from './runtime'
 import { useFeatures } from './runtime'
 import { api, openLink, useLiveEvent } from './runtime'
 import { Card } from './runtime'
-import { useResourceVisibility } from './useResourceVisibility'
+import { useResourceWindow } from './useResourceVisibility'
 import { ProjectKnowledge } from './ProjectKnowledge'
 import { PlanSubmission } from './TaskDrafts'
 import { operationId } from './taskRequests'
@@ -14,7 +14,7 @@ import { projectsApi, relTime, type HubProject, type ProjectNoteTree } from './a
 
 /** 接收项目快照 project 与保存回调 onChanged，返回关联面板。停用或读取失败时保留原关联，不展示失效目录。 */
 export function ProjectNoteCard({ project, onChanged }: { project: HubProject; onChanged: (p: HubProject) => void }) {
-  const visibility = useResourceVisibility()
+  const { visibility, isCurrent } = useResourceWindow()
   const [session, setSession] = useState(0)
   const directoryRequest = useRef<AbortController | null>(null)
   const notesEnabled = useFeatures().enabled('notes')
@@ -156,7 +156,7 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
 
   /** 接收 write（当前代次的异步命令），返回完成状态。调用方处理各步错误，切换项目后丢弃旧命令的清理动作。 */
   const withWrite = async (write: (current: number) => Promise<void>) => {
-    if (writing.current) return
+    if (writing.current || !isCurrent()) return
     const current = epoch.current
     writing.current = true
     setBusy(true)
@@ -195,7 +195,9 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
       rootOperation.current ||= operationId()
       const created = await notesLink.create({ id: rootOperation.current, title: `${project.name} · 项目文档`, icon: '📘', markdown: content })
       if (current !== epoch.current) return
+      // 创建可能已成功，但跨窗口周期不能沿用原授权自动更新项目。保留同一回执，交给用户核对后手动关联。
       setCreatedRoot(created.id)
+      if (!isCurrent()) return
       await submitBinding(created.id, current)
     } catch {
       if (current === epoch.current) notify('笔记创建结果未确认，请先检查已有笔记。重试将核对同一篇笔记。', true)
@@ -215,9 +217,14 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
       childOperation.current = ''
       setChildTitle('')
       setCreatingChild(false)
+      // 成功回执可结束本次输入。跨周期不能再用旧目录刷新或跳转，通知存留期间同样重新核对。
+      if (!isCurrent()) return
       notify('已新建子笔记', {
         actionLabel: '打开',
-        onClick: () => openLink({ module: 'notes', tab: created.id }),
+        onClick: () => {
+          if (current === epoch.current && isCurrent()) openLink({ module: 'notes', tab: created.id })
+          else notify('请从当前项目笔记目录重新打开')
+        },
       })
       void load()
     } catch {
@@ -232,7 +239,7 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
         {project.note_id && <button type="button" className="ui-btn ui-btn-sm" disabled={busy} onClick={() => void bindNote('')}>
           <Unlink className="h-3 w-3" /> 解除关联
         </button>}
-        <ProjectKnowledge key={session} project={project.id} visibility={visibility} />
+        <ProjectKnowledge key={session} project={project.id} isCurrent={isCurrent} visibility={visibility} />
       </Card>
     )
   }
@@ -430,7 +437,7 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
           </div>
         )
       )}
-      <ProjectKnowledge key={session} project={project.id} binding={project.note_id || undefined} root={tree?.root} visibility={visibility} />
+      <ProjectKnowledge key={session} project={project.id} binding={project.note_id || undefined} root={tree?.root} isCurrent={isCurrent} visibility={visibility} />
       {crossRefs.length > 0 && (
         <div className="mt-3 border-t border-hairline-soft pt-3 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">

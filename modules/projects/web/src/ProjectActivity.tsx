@@ -37,7 +37,12 @@ function SourceRequest({ request, receive }: { request: Request; receive: (value
     let live = true
     const controller = new AbortController()
     // 前端保留比后端多一秒的传输窗口。失联时只清空该来源，取消后迟到的响应不得回填旧标题。
-    const timeout = window.setTimeout(() => controller.abort(), 4000)
+    const timeout = window.setTimeout(() => {
+      // 宿主适配器可能不支持取消。先关闭结果入口并显示单来源失败，确保迟到的成功响应也不会恢复旧标题。
+      live = false
+      controller.abort()
+      receive(null)
+    }, 4000)
     // 脚本查询必须经过与控制台一致的宿主权限，不能在失败后退回公共查询入口。
     const path = source === 'script' ? '/activity/scripts' : '/activity/query'
     void api<Page>('/api/projects-hub/' + encodeURIComponent(project) + path, {

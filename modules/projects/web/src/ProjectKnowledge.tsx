@@ -18,8 +18,8 @@ const templates = {
   runbook: '操作手册', incident: '故障复盘', adr: '架构决策草稿',
 }
 
-/** 接收 project（项目标识）、path（字符串，项目接口）和 root（当前已授权主笔记，核对中为空）。返回模板表单，失败保留操作标识供用户核对后重试。 */
-function TemplateForm({ project, path, root }: { project: string; path: string; root?: ProjectNoteNode | null }) {
+/** 接收 project（项目标识）、path（字符串，项目接口）、root（已授权主笔记）和 isCurrent（窗口周期校验函数）。返回模板表单，失败保留操作标识供用户核对后重试。 */
+function TemplateForm({ project, path, root, isCurrent }: { project: string; path: string; root?: ProjectNoteNode | null; isCurrent: () => boolean }) {
   const [tasks, setTasks] = useState<DecisionPick[]>([])
   const [kind, setKind] = useState('overview')
   const [title, setTitle] = useState('')
@@ -35,7 +35,7 @@ function TemplateForm({ project, path, root }: { project: string; path: string; 
 
   /** 无参数，返回在线创建的完成状态。标题或模板发生变化代表新意图，响应丢失时相同意图复用原键。 */
   async function create() {
-    if (busy || !root || !title.trim()) return
+    if (busy || !root || !title.trim() || !isCurrent()) return
     setBusy(true)
     try {
       operation.current ||= operationId()
@@ -48,7 +48,7 @@ function TemplateForm({ project, path, root }: { project: string; path: string; 
       operation.current = ''
       setTitle('')
       setTasks([])
-      if (activeRoot.current === root.id && !document.hidden) openLink({ module: 'notes', tab: receipt.id })
+      if (activeRoot.current === root.id && isCurrent()) openLink({ module: 'notes', tab: receipt.id })
     } catch {
       notify(tasks.length ? '创建未确认，请先检查主笔记目录，再重新选择已变化的任务' : '创建未确认，请先检查主笔记目录，避免重复新建', true)
     } finally {
@@ -71,8 +71,8 @@ function TemplateForm({ project, path, root }: { project: string; path: string; 
   </div>
 }
 
-/** 接收 project（项目标识）与 root（当前授权主树，可空）、binding（主笔记标识）和 visibility（可见周期），返回资料列表。读取失败不清除持久关联，停用时仅允许解除。 */
-export function ProjectKnowledge({ project, root, binding, visibility }: { project: string; root?: ProjectNoteNode | null; binding?: string; visibility: number }) {
+/** 接收 project（项目标识）与 root（当前授权主树，可空）、binding（主笔记标识）、visibility（可见周期）和 isCurrent（窗口周期校验函数），返回资料列表。读取失败不清除持久关联，停用时仅允许解除。 */
+export function ProjectKnowledge({ project, root, binding, visibility, isCurrent }: { project: string; root?: ProjectNoteNode | null; binding?: string; visibility: number; isCurrent: () => boolean }) {
   const enabled = useFeatures().enabled('notes')
   const path = '/api/projects-hub/' + encodeURIComponent(project) + '/knowledge'
   const [page, setPage] = useState<KnowledgePage>()
@@ -135,7 +135,7 @@ export function ProjectKnowledge({ project, root, binding, visibility }: { proje
 
   /** 接收 add、remove（新旧标识字符串，空值表示省略）。返回写入完成状态，冲突后刷新版本，绝不自动重放。 */
   async function change(add: string, remove: string) {
-    if (!page || busy) return
+    if (!page || busy || !isCurrent()) return
     setBusy(true)
     try {
       await api(path, { method: 'POST', body: JSON.stringify({ add, remove, expected: page.updated_at }) })
@@ -148,7 +148,7 @@ export function ProjectKnowledge({ project, root, binding, visibility }: { proje
   }
 
   return <section className="mt-3 space-y-2 border-t border-hairline-soft pt-3 text-xs">
-    {enabled && binding && <TemplateForm key={binding} project={project} path={path}
+    {enabled && binding && <TemplateForm key={binding} project={project} path={path} isCurrent={isCurrent}
       root={visibility && root?.id === binding ? root : null} />}
     <div className="flex items-center justify-between gap-2">
       <span className="text-muted">共享资料 · 解除后保留原文</span>

@@ -73,7 +73,7 @@
 | Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 真实代理停止回执、审计与权限等级 |
 | Q59 | 集中版 | [knowledge](../../modules/projects/knowledge_test.go) · 引用离线合并与恢复，接收无回环 | 真实笔记主树变更与多项目引用 |
 | Q60 | 集中版 | [decision_tasks](../../modules/projects/decision_tasks_test.go) · 任务投影授权与已删除目标拒绝 | 架构决策采纳、替代和追溯全程 |
-| Q61 | 集中版 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料 | 多来源搜索撤权后的缓存检查 |
+| Q61 | 集中版 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料 | [多来源搜索撤权与断网恢复](./projects-v2-implementation.md#资料检索与撤权)待运行，另验祖先锁定 |
 | Q62 | 集中版 | [activityTimeline](../../modules/projects/web/tests/activityTimeline.test.mjs) · 按来源和事件身份去重 | 多端活动范围和隐私核对 |
 | Q63 | 集中版 | [reports](../../modules/projects/reports_test.go) · 报告事实和证据范围，隔离其他项目内容 | 完整周期导出及周报实耗核对 |
 | Q64 | 集中版 | [归档排除、依赖阻塞和停滞风险](../../modules/projects/development_risks_test.go)，[延后与解除](../../modules/projects/web/tests/projectRisks.test.mjs)，[重载后恢复及任务跳转](../../scripts/e2e-projects-capabilities.mjs) | 多端提醒差异 |
@@ -2692,3 +2692,9 @@ git diff --check
 - **源码核对**　CI 观察器每 20 秒调用完整项目列表，未绑定仓库的项目也会解密环境变量和解析部署配置。一条无关配置损坏会使整轮读取失败。[观察器](../../modules/projects/ci.go)现沿用模块运行期上下文，停用可取消在途查询和平台请求，正常轮询间隔保持不变。
 - **读取范围**　[绑定查询](../../modules/projects/store_ci.go)只取未归档、未回收且声明 GitHub 仓库的项目，按原规则清洗历史地址并核对账号。[项目迁移 v39](../../modules/projects/store_schema.go)新增部分索引。索引、运行缓存和本机采样报告均按第 3 类排除同步与备份，不新增业务字段，不改出站或已有绑定的恢复方式。
 - **待验**　已编写[旧库迁移与取消用例](../../modules/projects/store_ci_test.go)、[计量单位与异常窗口用例](../../scripts/lib/project-idle-samples.test.mjs)和[跨版本空闲采样](./projects-v2-implementation.md#千项目宿主空闲对照)。阶段末再运行并记录查询计划、宿主迁移检查和资源对照结果。当前没有新版本的空闲占用实测数据。
+
+### Phase 9 · Q59、Q61、Q70 资料撤权与迟到回执
+
+- **源码核对**　[资料窗口](../../modules/projects/web/src/useResourceVisibility.ts)在前台断网、重连和历史恢复时作废原授权。后台不发起重查。检索单个来源超时后拒绝迟到响应。跨周期的创建成功回执不再自动关联或跳转，主笔记可手动核对后继续关联。
+- **数据归属**　窗口周期、回执、页面标题与合成验收报告属于本机临时状态，按第 3 类排除同步和备份。主笔记标识及共享引用沿用项目同步和恢复路径，笔记正文仍由笔记模块独占。无需新增持久字段或迁移。
+- **待验**　已补充[窗口事件用例](../../modules/projects/web/tests/resourceSuspension.test.mjs)和[资料检索与撤权](./projects-v2-implementation.md#资料检索与撤权)脚本，阶段末统一执行。当前未实测浏览器断网、真实网络切换和跨设备撤权。
