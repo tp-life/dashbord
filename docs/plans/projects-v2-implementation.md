@@ -163,6 +163,18 @@ node scripts/e2e-projects-sync.mjs bin/dashbord --delivery=bin/dashbord-a6a89d1 
 
 该演练只验证本地文件差异审查、本地 CI 与本地标签。平台评审、远端流水线、真实部署和物理设备需单独留证。轻量项目走 `node scripts/e2e-projects-light.mjs bin/dashbord`，不依赖旧程序和 Git。
 
+### 旧端并行写入与升级重入
+
+沿用交付演练的两个程序与隔离环境。[跨版本演练](../../scripts/lib/project-legacy.mjs)让旧端在新版发布任务明细后继续写入，验证两代程序同时工作时的兼容性。
+
+```sh
+node scripts/e2e-projects-sync.mjs bin/dashbord --legacy=bin/dashbord-a6a89d1 > projects-legacy.json
+```
+
+1. 旧端发布项目、里程碑与任务。新版改标题并补充估算和验收文字。旧版只能看到原目录，改名、完成任务并推送。新版须保留工作明细，列出标题和工作流两项供选择。
+2. 在新版选旧标题、保留待办状态，重复确认须返回 409。停止旧程序，用新版打开原目录，保留设备身份和同步设置。另启动空白工作台从头接收历史。
+3. 两台重放设备应在关闭历史提示前就显示人工决议，并且没有回推。升级端核对整条候选，空白端核对字段候选。脚本模拟用户核对后关闭提示，要求回执明确未改写内容。三端再各自同步一轮，核对任务身份、归属和明细，收发条数、对象写入次数与上传字节数均须为零。
+
 ### 万任务看板拖动采样
 
 [看板脚本](../../scripts/e2e-projects-board.mjs)与目录采样使用相同的独立工作台、Node.js 和 Chrome 环境。下列命令留待阶段联验。建库经公开接口逐项写入，可能耗时较长。标准输出只写最终报告，建库耗时在 `prepareMs` 单列。

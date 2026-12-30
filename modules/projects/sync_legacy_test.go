@@ -103,6 +103,64 @@ func TestLegacyPlanWithoutParent(t *testing.T) {
 	}
 }
 
+// TestLegacyPlanReplay 接收 t（*testing.T，独立临时库），无返回值。逐次核对合入回执，
+// 复现旧端升级与空白设备遇到相同历史时的两种前序。误清除待推送编辑或丢失冲突候选均失败。
+func TestLegacyPlanReplay(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "升级回放"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "旧端已发布"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewProjectsAdapter(st)
+	local, err := a.ExportEntity(t.Context(), "task", task.ID, syncer.ExportOpts{})
+	if err != nil || local == nil {
+		t.Fatal("缺少任务基线", err)
+	}
+	const (
+		seed      = "1800000000000-000001-first"
+		branch    = "1800000001000-000001-new"
+		old       = "1800000002000-000001-old"
+		confirmed = "1800000003000-000001-new"
+		pending   = "1800000005000-000001-local"
+	)
+	opts := syncer.ApplyOpts{LocalDeviceID: "local"}
+	candidate := *local
+	var payload projectTaskPayload
+	if err := json.Unmarshal(candidate.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload.Title = "早期分支"
+	candidate.Payload, candidate.Hash = syncer.MarshalAndHash(payload)
+	candidate.HLC, candidate.BaseHLC = branch, seed
+	if err := exportFields(&candidate, nil, "new"); err != nil {
+		t.Fatal(err)
+	}
+	// 本机已发布的正文无需重发。相同的分支遇到真正的离线编辑时必须保留出站，不能仅凭时间跳过。
+	base := &wbstore.SyncState{BaseHash: local.Hash, BaseHLC: old}
+	res, err := a.ApplyRemote(t.Context(), candidate, base, opts)
+	if err != nil || res.Applied || res.NeedsPush || res.Conflict == nil || res.Conflict.Kind != "edit_conflict" {
+		t.Fatal("重放已发布的分支改变了账本或丢失核对记录", err)
+	}
+	base.BaseHash, base.LocalDirty, base.LocalHLC = "offline-base", true, pending
+	res, err = a.ApplyRemote(t.Context(), candidate, base, opts)
+	if err != nil || !res.NeedsPush || res.Conflict == nil {
+		t.Fatal("未发布编辑不能当作已收敛的旧分支", err)
+	}
+	// 完整内容相同也必须查验前序。非直接后继保持本机时钟，直接后继用真实发布时钟接收下一条决议。
+	local.HLC = confirmed
+	for parent, want := range map[string]string{seed: pending, old: confirmed} {
+		local.BaseHLC = parent
+		res, err = a.ApplyRemote(t.Context(), *local, base, opts)
+		if err != nil || !res.Applied || res.NeedsPush || res.Conflict != nil || res.NewHLC != want {
+			t.Fatal("相同正文错误确认了重放前序", parent, res.NewHLC, err)
+		}
+	}
+}
+
 // TestUnknownNestedProjectFields 接收 t（*testing.T，管理临时库），无返回值。
 // 未来版本的嵌套字段必须阻止普通写入、预览和实际恢复，错误不含原值且未留下半条项目。
 func TestUnknownNestedProjectFields(t *testing.T) {

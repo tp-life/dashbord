@@ -441,7 +441,29 @@ func (a *ProjectsAdapter) applyPlan(ctx context.Context, rec syncer.ChangeRecord
 	}
 	res.NeedsPush = merged.Hash != rec.Hash
 	res.NewHash = rec.Hash
+	if patch == nil && base != nil && !base.Deleted && base.BaseHLC != "" && prior.Hash != "" && merged.Hash == prior.Hash {
+		reconcilePlanReplay(prior, rec, base, &res)
+	}
 	return res, nil
+}
+
+// reconcilePlanReplay 接收 prior、rec（本机和已核验字段的远端记录）、base（同步账本）和 res（回执指针）。
+// 仅在合入没有改变本机正文及生命周期时调整回执，无返回值或额外读写。保留冲突双方供用户核对。
+func reconcilePlanReplay(prior, rec syncer.ChangeRecord, base *wbstore.SyncState, res *syncer.ApplyResult) {
+	// 升级设备先读到与旧端同时编辑的早期分支。已发布的本机版本若原样胜出，不能再登记一次本机写入。
+	// 否则内核会把旧分支的摘要与较新的本机时钟配对，后续直接基于本机版本的决议会被误判成离线竞争。
+	if !base.LocalDirty && base.BaseHash == prior.Hash && !res.Applied && res.Conflict != nil && res.Conflict.Kind == "edit_conflict" &&
+		rec.BaseHLC != "" && rec.BaseHLC != base.BaseHLC && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+		res.NeedsPush = false
+		return
+	}
+	// 空白设备逐条重放时，旧端补丁留下的临时合并结果可能已由另一台设备原样发布。
+	// 仅当完整正文相同且直接承接当前基线时，用这次发布的时钟确认收敛。保留本次拉取才生成的
+	// 临时时钟会让同批下一条人工决议失去直接前序，被当作过期版本挡住。
+	if base.LocalDirty && base.BaseHash != prior.Hash && prior.Hash == rec.Hash && rec.BaseHLC == base.BaseHLC &&
+		syncer.CompareHLC(rec.HLC, base.BaseHLC) > 0 {
+		res.NewHLC = rec.HLC
+	}
 }
 
 // recycleConflict 接收 ctx、kind、id（请求上下文、类型、标识），返回冲突决议结果或错误。
