@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Phase 9 多工作台联验。默认验证双端恢复，追加 --lifecycle 验证四端清理，--objection=类型 验证回执后的离线异议。
+/** Phase 9 多工作台联验。--delivery=旧版程序路径 验证升级交付。默认验证双端恢复，追加 --lifecycle 验证四端清理，--objection=类型 验证回执后的离线异议。
  * 使用公开协议，独立进程各自维护数据库、设备身份和同步账本。
  * 便携内容沿用 projects 通道。临时凭据和模拟对象存储随用例销毁，脱敏计数只作本机证据，不加入同步和备份。 */
 import assert from 'node:assert/strict'
@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { startDashbord } from './lib/e2e-harness.mjs'
+import { importDelivery, exerciseDelivery } from './lib/project-delivery.mjs'
 import { exerciseLifecycle, exerciseObjection } from './lib/project-lifecycle.mjs'
 import { recoverDevice, recoverPlans } from './lib/project-recovery.mjs'
 import { openObjectStore } from './lib/e2e-object-store.mjs'
@@ -16,10 +17,16 @@ import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampli
 const hub = '/api/projects-hub/'
 const sync = '/api/sync/'
 
-/** 接收 api（临时宿主请求函数）、endpoint（本机对象服务地址字符串）和 passphrase（本轮随机口令）。
- * 返回设备标识供内存内比对。非空工作台、口令校验失败或开启自动同步时中止，避免定时器提前交换离线改动。 */
-async function configure(api, endpoint, passphrase) {
-  await emptyWorkspace(api)
+/** 接收 api（临时宿主请求函数）、endpoint（本机对象服务地址字符串）、passphrase（本轮随机口令）和 imported（可选的旧版项目标识字符串）。
+ * 返回设备标识供内存内比对。工作台内容不符、口令校验失败或开启自动同步时中止，避免定时器提前交换离线改动。 */
+async function configure(api, endpoint, passphrase, imported) {
+  // 升级路径仅允许本轮旧进程创建的一个项目，其他场景仍要求空库。
+  if (imported) {
+    const page = await request(api, 'GET', hub + 'list-page?view=summary')
+    assert.ok(!page.next && page.items.length === 1 && page.items[0].id === imported, '升级后目录与旧项目不符')
+  } else {
+    await emptyWorkspace(api)
+  }
   const settings = await request(api, 'GET', sync + 'settings')
   assert.ok(settings.modules && Object.hasOwn(settings.modules, 'projects'), '宿主未登记项目通道')
   for (const id of Object.keys(settings.modules)) settings.modules[id] = id === 'projects'
@@ -67,7 +74,7 @@ async function verify(api, path, sample) {
   return first
 }
 
-/** 接收 api（设备请求函数）、task（本端当前任务对象）和 patch（标题或优先级的变更对象）。
+/** 接收 api（设备请求函数）、task（本端当前任务对象）和 patch（任务字段变更对象）。
  * 返回保存后的任务，版本过期立即失败。只回传允许编辑的业务字段，避免把派生状态写回任务。 */
 async function edit(api, task, patch) {
   const { title, priority, status, milestone_id, remind_minutes, updated_at } = task
@@ -120,7 +127,7 @@ async function changeProject(api, sample, batch) {
   const path = sample.path + 'recycle/'
   const preview = await request(api, 'GET', path + 'preview')
   assert.ok(preview.id === sample.project && preview.token && (preview.batch ?? '') === batch &&
-    preview.tasks === 2 && preview.milestones === 1 && !preview.changed && !preview.active &&
+    preview.tasks === 2 && preview.milestones === 1 && preview.plans === (sample.plan ? 1 : 0) && !preview.changed && !preview.active &&
     !preview.deployment?.jobs, '双端回收范围不一致')
   const receipt = await request(api, 'POST', path + 'project', {
     action: batch ? 'restore' : 'recycle', token: preview.token, batch,
@@ -138,16 +145,20 @@ async function recycled(api, project) {
   return bin.items[0].batch
 }
 
-/** 接收 a、b（两个独立宿主的请求函数）、store（临时对象服务）、可选 startCold（新设备启动函数）
- * 和 objection（可选异议类型）。返回分轮统计。任何不满足预期的合并都中止。 */
-async function exercise(a, b, store, startCold, objection) {
+/** 接收 a、b（两个独立宿主的请求函数）、store（临时对象服务）、可选 startCold（新设备启动函数）、
+ * objection（可选异议类型）和 delivery（可选旧版导入样本对象）。返回分轮统计。任何不满足预期的合并都中止。 */
+async function exercise(a, b, store, startCold, objection, delivery) {
   const passphrase = randomUUID()
-  const left = await configure(a, store.endpoint, passphrase)
+  const left = await configure(a, store.endpoint, passphrase, delivery?.project)
   const right = await configure(b, store.endpoint, passphrase)
   assert.ok(left !== right, '两个工作台复用了设备标识')
   const log = []
   /** 接收 api（设备请求函数）与 stage（阶段字符串），返回本轮统计，错误交由外层统一回收。 */
   const run = (api, stage) => exchange(api, store, stage, log)
+  if (delivery) {
+    const result = await exerciseDelivery(a, b, delivery, { run, changeProject, recycled, edit })
+    return { log, delivery: result }
+  }
   const sample = await seed(a)
   const { path } = sample
   assert.equal((await run(a, 'seed-a')).pushed, 4)
@@ -214,18 +225,22 @@ async function exercise(a, b, store, startCold, objection) {
 const binary = resolve(process.argv[2] || 'bin/dashbord')
 const lifecycle = process.argv[3] === '--lifecycle'
 const objection = /^--objection=(task|milestone|project)$/.exec(process.argv[3] ?? '')?.[1]
-assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle || objection), '未知联验选项')
+const legacy = /^--delivery=(.+)$/.exec(process.argv[3] ?? '')?.[1]
+assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle || objection || legacy), '未知联验选项')
 const build = await fingerprint(binary)
 const root = await mkdtemp(join(tmpdir(), 'projects-sync-'))
 const children = []
 let store
 try {
+  const left = join(root, 'left')
+  // 旧程序只处理临时仓库和空库，完全退出后才允许新程序升级同一目录。
+  const delivery = legacy ? await importDelivery(resolve(legacy), build, root, left, children) : undefined
   store = await openObjectStore()
-  const a = await startDashbord(binary, join(root, 'left'), children)
-  const b = await startDashbord(binary, join(root, 'right'), children)
+  const a = await startDashbord(binary, left, children, delivery?.env)
+  const b = await startDashbord(binary, join(root, 'right'), children, delivery?.env)
   /** 接收 index（设备序号），返回独立空目录中新进程的请求函数。失败由外层统一清理进程和目录。 */
   const startCold = async index => (await startDashbord(binary, join(root, 'cold-' + index), children)).api
-  const result = await exercise(a.api, b.api, store, lifecycle ? startCold : undefined, objection)
+  const result = await exercise(a.api, b.api, store, lifecycle ? startCold : undefined, objection, delivery)
   console.log(JSON.stringify({ version: 1, build, ...result }))
 } finally {
   await Promise.all(children.map(stop))

@@ -1,0 +1,265 @@
+/** 项目全流程联验。旧版和新版依次打开全新临时库，所有读写走工作台公开接口。
+ * 仅使用本地仓库、合成任务与本地标签。提交扫描记录、脚本运行、路径和执行回执限本机，报告不输出正文或标识。 */
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { devNull } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { promisify } from 'node:util'
+import { startDashbord } from './e2e-harness.mjs'
+import { fingerprint, request, stop } from './project-sampling.mjs'
+
+const hub = '/api/projects-hub/'
+const execute = promisify(execFile)
+const filename = 'delivery.txt'
+const version = 'v1.0.0'
+const notes = '本地版本联验说明'
+
+/** 无参数。返回供 Git 与两个宿主子进程共用的环境覆盖对象，无外部写入或预期异常。
+ * 删除调用者的 Git 目录、索引、模板及构建选项，避免临时仓库读写开发目录或加载用户钩子。 */
+function isolatedEnvironment() {
+  const env = { MAKEFLAGS: undefined, MAKEFILES: undefined, GNUMAKEFLAGS: undefined, BASH_ENV: undefined, ENV: undefined }
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('GIT_')) env[key] = undefined
+  }
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_TERMINAL_PROMPT: '0' }
+}
+
+/** 接收 sample（临时仓库和隔离环境对象）与 args（固定 Git 参数字符串列表），返回去除尾部空白的标准输出。
+ * 不经过命令行解释器。超时或失败只报告操作名，防止绝对路径、仓库内容进入归档。 */
+async function git(sample, ...args) {
+  try {
+    const result = await execute('git', args, {
+      cwd: sample.repo, env: { ...process.env, ...sample.env }, timeout: 15000,
+    })
+    return result.stdout.trimEnd()
+  } catch {
+    throw new Error('临时仓库操作失败 ' + args[0])
+  }
+}
+
+/** 接收 legacy（旧程序路径）、build（新程序摘要）、root、left（临时根目录和设备目录字符串）及 children（进程数组）。
+ * 返回迁移前的身份和版本样本。相同二进制、错误接口代际、非空库或不完整导入均中止，旧进程退出后才返回。 */
+export async function importDelivery(legacy, build, root, left, children) {
+  const previous = await fingerprint(legacy)
+  assert.notEqual(previous, build, '需要独立的旧版二进制')
+  const repo = join(await realpath(root), 'sample-repo')
+  await mkdir(repo)
+  const sample = { previous, repo, env: isolatedEnvironment() }
+  await git(sample, 'init', '--template=', '--initial-branch=main')
+  await git(sample, 'config', '--local', 'user.name', 'Delivery Sample')
+  await git(sample, 'config', '--local', 'user.email', 'sample@example.invalid')
+  // 旧版只导入初始提交。检查目标只读取仓库内固定文件，不能依赖网络、下载包或系统私钥。
+  await writeFile(join(repo, 'Makefile'), 'verify:\n\t@grep -qx approved delivery.txt\n')
+  await writeFile(join(repo, filename), 'pending\n')
+  await git(sample, 'add', '--', filename, 'Makefile')
+  await git(sample, 'commit', '-m', 'initial')
+  sample.before = await git(sample, 'rev-parse', 'HEAD')
+
+  const index = children.length
+  const { api } = await startDashbord(legacy, left, children, sample.env)
+  try {
+    const projects = await request(api, 'GET', '/api/projects-hub')
+    assert.ok(Array.isArray(projects) && !projects.length, '旧版工作台必须为空')
+    const page = await api('GET', hub + 'list-page?view=summary')
+    assert.ok(page.status === 404 || page.status === 405, '旧版必须早于目录分页接口')
+    const rows = await request(api, 'POST', hub + 'import', { dirs: [repo] })
+    assert.ok(rows.length === 1 && !rows[0].error && !rows[0].existed && rows[0].project?.id, '旧版未导入仓库')
+    const project = rows[0].project.id
+    const path = hub + encodeURIComponent(project) + '/'
+    const milestone = await request(api, 'POST', path + 'milestones', { title: '交付目标', remind_minutes: -1 })
+    const original = await request(api, 'POST', path + 'tasks', {
+      title: '实现版本变更', milestone_id: milestone.id, priority: 1, status: 'todo', remind_minutes: -1,
+    })
+    assert.ok(milestone.id && original.id && original.number === 1 && original.project_id === project, '旧版任务没有稳定身份')
+    return { ...sample, project, path, milestone: milestone.id, original }
+  } finally {
+    await stop(children[index])
+  }
+}
+
+/** 接收 api（新版工作台请求函数）与 sample（旧版导入样本），返回提交意图、预览令牌和本机检查回执对象。
+ * 暂存、预览、执行和结果必须指向同一份输入。只轮询状态，不重复启动。超时、失败或来源不匹配均中止。 */
+async function runCommitCheck(api, sample) {
+  const { repo, path, before, project, original } = sample
+  await writeFile(join(repo, filename), 'approved\n')
+  const staged = await request(api, 'POST', path + 'git/stage', { paths: [filename] })
+  assert.ok(staged.status.head_sha === before && staged.status.files.length === 1 &&
+    staged.status.files[0].path === filename && staged.status.files[0].staged, '暂存范围不符')
+  const intent = { action: 'commit', message: '完成交付 task:' + original.number }
+  const history = await request(api, 'POST', path + 'git/history/preview', intent)
+  assert.ok(history.head === before && history.token && history.branch === 'main', '提交预览未绑定旧版仓库')
+  const check = path + 'ci/check/'
+  const input = { purpose: 'commit', script_id: 'make:verify', history: history.token }
+  const preview = await request(api, 'POST', check + 'preview', input)
+  assert.ok(preview.token && preview.root === repo && preview.head === before && preview.script.command === 'make verify',
+    '本地检查未限定到样本仓库和指定目标')
+  const run = await request(api, 'POST', check + 'launch', { ...input, token: preview.token })
+  assert.ok(run.id && run.project_id === project && run.local_ci === 'commit', '本地检查归属不符')
+  const deadline = performance.now() + 15000
+  const poll = hub + 'script-runs/' + encodeURIComponent(run.id) + '?project=' + encodeURIComponent(project)
+  while (true) {
+    const { run: state } = await request(api, 'GET', poll)
+    assert.ok(state.id === run.id && state.project_id === project, '本地检查运行号变化')
+    if (state.status !== 'running') {
+      assert.ok(state.status === 'success' && state.exit_code === 0, '本地检查失败')
+      break
+    }
+    if (performance.now() >= deadline) throw new Error('本地检查超时')
+    await sleep(100)
+  }
+  const evidence = { ...input, run_id: run.id }
+  const result = await request(api, 'POST', check + 'result', evidence)
+  assert.ok(result.digest && result.digest === preview.digest, '检查通过的输入与预览不同')
+  return { intent, token: history.token, evidence }
+}
+
+/** 接收 api（新版工作台请求函数）与 sample（已升级仓库样本），返回完整提交号和审查文件数。
+ * 真实提交仅执行一次。通过独立 Git 读取、版本化差异和回执失效共同核对，任何不一致均中止。 */
+async function commitAndReview(api, sample) {
+  const { path, before } = sample
+  const { intent, token, evidence } = await runCommitCheck(api, sample)
+  const saved = await request(api, 'POST', path + 'git/history', { ...intent, token, local_ci: evidence.run_id })
+  const head = await git(sample, 'rev-parse', 'HEAD')
+  assert.ok(saved.applied && saved.status.head_sha === head && head !== before &&
+    await git(sample, 'rev-parse', 'HEAD^') === before, '提交结果不匹配')
+  const used = await api('POST', path + 'ci/check/result', evidence)
+  assert.equal(used.status, 409, '已消费的本地检查仍然有效')
+  const detail = await request(api, 'GET', path + 'detail')
+  const pair = { updated_at: detail.updated_at, base: { kind: 'commit', ref: before }, target: { kind: 'commit', ref: head } }
+  const compare = path + 'git/compare/view'
+  const list = await request(api, 'POST', compare, pair)
+  assert.ok(list.version && list.base === before && list.target === head &&
+    list.items.length === 1 && list.items[0].path === filename, '提交审查清单不符')
+  const file = await request(api, 'POST', compare, { ...pair, version: list.version, path: filename })
+  assert.ok(file.detail?.path === filename && !file.detail.truncated &&
+    file.detail.patch?.includes('-pending') && file.detail.patch.includes('+approved'), '文件审查未展示预期变更')
+  return { head, reviewedFiles: list.items.length }
+}
+
+/** 接收 api（工作台请求函数）、sample（版本样本对象）与 state（期望的设备状态字符串）。
+ * 无业务返回值。核对不可变计划和设备回执各自的归属，重复计划、未读取正文或跨端复制执行记录均失败。 */
+async function verifyVersion(api, sample, state) {
+  const center = await request(api, 'GET', sample.path + 'release/center?plan=' + encodeURIComponent(sample.plan))
+  assert.ok(!center.unreadable && center.selected === sample.plan && center.entries.length === 1, '版本计划缺失或重复')
+  const entry = center.entries[0]
+  assert.ok(entry.id === sample.plan && entry.plan.project_id === sample.project && entry.plan.sha === sample.head &&
+    entry.plan.version === version && entry.plan.notes === notes && !entry.plan.push && !entry.plan.create_release,
+    '便携版本计划与提交不符')
+  assert.ok(!entry.conflict && entry.state === state && entry.local === (state === 'local') &&
+    !entry.remote && !entry.platform && Boolean(entry.verified_at) === (state === 'local'), '版本回执归属不符')
+}
+
+/** 接收 api（甲端请求函数）和 sample（已核对差异的项目样本），返回含版本计划标识的新样本。
+ * 保存计划不应创建标签。执行仅限无远端的临时仓库，标签、回执或实际提交不一致时立即停止，不自动重发。 */
+async function releaseLocally(api, sample) {
+  const { path, head } = sample
+  const preview = await request(api, 'GET', path + 'release')
+  assert.ok(preview.source_key && preview.target && preview.head_sha === head && !preview.dirty &&
+    !preview.remote && (await git(sample, 'remote')) === '', '发布上下文不符合隔离要求')
+  const input = {
+    source_key: preview.source_key, target: preview.target, head_sha: head, sha: head,
+    version, notes, push: false, create_release: false, draft: false, prerelease: false,
+  }
+  const saved = await request(api, 'POST', path + 'release/plans', input)
+  assert.ok(saved.id && (await git(sample, 'tag', '--list')) === '', '仅保存发布计划就改变了本机标签')
+  const confirmed = { ...sample, plan: saved.id }
+  await verifyVersion(api, confirmed, 'planned')
+  const result = await request(api, 'POST', path + 'release/v2', input)
+  assert.ok(result.ok && result.tag === version && !result.release_url && !result.error, '本地版本未发布')
+  assert.ok(await git(sample, 'rev-parse', 'refs/tags/' + version + '^{commit}') === head, '标签未指向已审查提交')
+  await verifyVersion(api, confirmed, 'local')
+  return confirmed
+}
+
+/** 接收 api（设备请求函数）、sample（交付样本对象）及 local（布尔值，是否为有仓库的设备）。
+ * 返回核对通过的已验收任务数。回收前后按标识核对原任务、新任务、已确认引用、发布计划与规则复盘，内容串入或本机信息外溢均失败。 */
+async function verifyDelivery(api, sample, local) {
+  const { path, repo, project, milestone, original, review, head, plan } = sample
+  const detail = await request(api, 'GET', path + 'detail')
+  assert.ok(detail.id === project && detail.local_dir === (local ? repo : ''), '项目工作目录归属不符')
+  if (!local) assert.ok(!detail.git?.head_sha, '本机仓库缓存被复制到乙端')
+  const data = await request(api, 'GET', path + 'plan')
+  assert.ok(data.milestones.length === 1 && data.milestones[0].id === milestone && data.tasks.length === 2,
+    '交付计划成员缺失或重复')
+  // 旧任务编号已从旧进程读取，新任务编号应紧随其后，直接用身份定位可发现排序变化以外的串联。
+  const task = data.tasks.find(item => item.id === original.id)
+  const check = data.tasks.find(item => item.id === review.id)
+  assert.ok(task && task.number === original.number && task.title === original.title &&
+    check && check.number === review.number && check.title === review.title &&
+    data.tasks.every(item => item.status === 'done' && item.project_id === project && item.milestone_id === milestone),
+    '任务验收或归属变化')
+  // 扫描历史是本机证据，人工选择的提交号是便携引用。两端均要能仅凭便携字段重建版本复盘。
+  const refs = Object.values(task.work?.development ?? {})
+  assert.ok(refs.length === 1 && refs[0].value === 'commit:' + head, '手动确认的研发引用丢失')
+  assert.ok(!check.commits?.length && (local ? task.commits?.length === 1 && task.commits[0].sha === head : !task.commits?.length),
+    '扫描得到的提交未限定在本机原任务')
+  await verifyVersion(api, sample, local ? 'local' : 'planned')
+  assert.ok(task.done_at && check.done_at, '验收任务缺少完成时间')
+  const day = new Date(task.done_at).toISOString().slice(0, 10)
+  const report = await request(api, 'POST', path + 'reports/preview', { kind: 'release', zone: 'UTC', day, end: day, plan })
+  assert.ok(report.body.includes(head) &&
+    report.body.includes('已关联任务（1）\n\n- #' + original.number + ' ' + task.title) &&
+    !report.body.includes(repo) && !report.body.includes(notes), '版本复盘缺少提交或带出未选择的内容')
+  return data.tasks.length
+}
+
+/** 接收 a、b（两个新版请求函数）、sample（旧版样本对象）和 ops（同步、编辑及回收操作对象）。
+ * 返回不含目录、业务标识与日志正文的分阶段证据。任一迁移、检查、审查、发布、恢复或空轮验证失败均中止。 */
+export async function exerciseDelivery(a, b, sample, ops) {
+  const { path, project, milestone, original, before } = sample
+  const detail = await request(a, 'GET', path + 'detail')
+  const migrated = await request(a, 'GET', path + 'plan')
+  assert.ok(detail.id === project && detail.local_dir === sample.repo && migrated.milestones.length === 1 &&
+    migrated.milestones[0].id === milestone && migrated.tasks.length === 1 && migrated.tasks[0].id === original.id &&
+    migrated.tasks[0].number === original.number && migrated.tasks[0].title === original.title &&
+    migrated.tasks[0].status === 'todo' && migrated.tasks[0].milestone_id === milestone, '旧库升级改变了原项目或任务')
+  const initial = await request(a, 'GET', path + 'git/status')
+  assert.ok(initial.head_sha === before && !initial.files?.length, '升级后初始提交不符')
+  const review = await request(a, 'POST', path + 'tasks', {
+    title: '审查版本差异', milestone_id: milestone, status: 'todo', priority: 1, remind_minutes: -1, operation_id: randomUUID(),
+  })
+  assert.ok(review.number === 2 && review.id !== original.id, '升级后的任务编号未延续')
+  const { head, reviewedFiles } = await commitAndReview(a, sample)
+  const after = await request(a, 'GET', path + 'plan')
+  // 以旧版任务的稳定标识查找，不依赖提交顺序或看板排序。
+  const task = after.tasks.find(item => item.id === original.id)
+  assert.ok(task?.commits?.length === 1 && task.commits[0].sha === head && after.tasks.length === 2 &&
+    after.tasks.every(item => item.status === 'todo'), '提交引用缺失或检查替代了人工验收')
+  // 明确分两次人工验收。只有原任务收到已确认的提交引用，不能从检查结果推导审查任务也已通过。
+  await ops.edit(a, task, { status: 'done', development_edit: ['commit:' + head] })
+  await ops.edit(a, review, { status: 'done' })
+  const released = await releaseLocally(a, { ...sample, head, review })
+  const acceptedTasks = await verifyDelivery(a, released, true)
+
+  // 用同一同步集合先建立双端基线，在乙端回收，甲端按同一批次恢复。恢复不能再次执行 Git 或 CI。
+  await ops.run(a, 'delivery-a')
+  await ops.run(b, 'delivery-b')
+  await verifyDelivery(b, released, false)
+  await ops.changeProject(b, released, '')
+  const batch = await ops.recycled(b, project)
+  await ops.run(b, 'recycle-b')
+  await ops.run(a, 'hidden-a')
+  assert.ok(await ops.recycled(a, project) === batch, '回收批次不一致')
+  await ops.changeProject(a, released, batch)
+  await ops.run(a, 'restore-a')
+  await ops.run(b, 'visible-b')
+  let idleUploadBytes = 0
+  let restoredDevices = 0
+  for (const [api, local, stage] of [[a, true, 'idle-a'], [b, false, 'idle-b']]) {
+    await verifyDelivery(api, released, local)
+    restoredDevices++
+    const row = await ops.run(api, stage)
+    idleUploadBytes += row.bytes
+    assert.ok(row.pushed === 0 && row.pulled === 0 && row.puts === 0 && row.bytes === 0, '恢复收敛后仍有收发')
+  }
+  assert.ok(await git(sample, 'rev-parse', 'HEAD') === head && await git(sample, 'tag', '--list') === version &&
+    await git(sample, 'rev-parse', 'refs/tags/' + version + '^{commit}') === head && (await git(sample, 'status', '--porcelain')) === '',
+    '回收恢复修改了原仓库')
+  return {
+    previousBuild: sample.previous, migratedTasks: migrated.tasks.length, acceptedTasks, reviewedFiles,
+    check: 'local', release: 'local-tag', restoredDevices, idleUploadBytes,
+  }
+}
