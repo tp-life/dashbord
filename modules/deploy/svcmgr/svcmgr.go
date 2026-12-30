@@ -203,32 +203,45 @@ launchctl kickstart -k %s
 	return nil
 }
 
-// Status 通过 client（目标连接）查询 dep（实例），返回运行状态和说明，命令异常通过状态呈现。
-func Status(client sshkit.Target, dep *deploymodel.Deployment) (string, string) {
+// Status 接收 client（sshkit.Target，当前目标）和 dep（*deploymodel.Deployment，实例），返回进程状态、说明和单元启用证据。
+// 读取失败通过未知状态表示。仅 systemd 提供恢复需要的启用状态，不能从自启配置或展示文案反推现场事实。
+func Status(client sshkit.Target, dep *deploymodel.Deployment) (string, string, string) {
 	if client.Host().IsDarwin() {
-		return statusLaunchd(client, dep)
+		status, msg := statusLaunchd(client, dep)
+		return status, msg, ""
 	}
-	out, err := client.Run(fmt.Sprintf("systemctl is-active %s 2>/dev/null; echo \"|$(systemctl is-enabled %s 2>/dev/null)\"",
-		sshkit.ShellQuote(dep.ServiceName), sshkit.ShellQuote(dep.ServiceName)))
-	parts := strings.Split(strings.TrimSpace(out), "|")
-	active := strings.TrimSpace(parts[0])
-	enabled := ""
-	if len(parts) > 1 {
-		enabled = strings.TrimSpace(parts[1])
+	unit := sshkit.ShellQuote(dep.ServiceName)
+	out, err := client.Run(fmt.Sprintf(`systemctl is-active %s 2>/dev/null; echo "|$(systemctl is-enabled %s 2>/dev/null)"`, unit, unit))
+	return parseSystemdStatus(out, err)
+}
+
+// parseSystemdStatus 接收 out（string，运行与启用状态）和 err（error，连接或命令错误），返回状态、说明及启用证据。
+// 只有明确 inactive 才判为停止。切换中、查询异常和输出截断都不能支持自动启动，也不能冒充用户停服。
+func parseSystemdStatus(out string, err error) (string, string, string) {
+	active, enabled, ok := strings.Cut(strings.TrimSpace(out), "|")
+	if err != nil || !ok || strings.Contains(enabled, "|") {
+		return "unknown", "无法核对 systemd 状态", ""
 	}
-	switch {
-	case err == nil && active == "active":
-		return "running", fmt.Sprintf("systemd active (自启: %s)", enabled)
-	case err != nil:
-		// 断线时可能只收到部分标准输出，不能把失败字样作为可靠的进程故障证据。
-		return "unknown", "无法核对 systemd 状态"
-	case active == "failed":
-		return "failed", fmt.Sprintf("systemd failed (自启: %s)", enabled)
+	active, enabled = strings.TrimSpace(active), strings.TrimSpace(enabled)
+	unitState := ""
+	switch enabled {
+	case "enabled":
+		unitState = "enabled"
+	case "disabled", "masked", "masked-runtime", "static", "indirect", "not-found", "enabled-runtime", "linked", "linked-runtime", "generated", "transient":
+		// 手工屏蔽或取消开机启用后必须重新授权，临时启用不满足持续运行的条件。
+		unitState = "disabled"
 	default:
-		if active == "" {
-			active = "未安装或未运行"
-		}
-		return "stopped", fmt.Sprintf("systemd %s (自启: %s)", active, enabled)
+		enabled = "未知"
+	}
+	switch active {
+	case "active":
+		return "running", fmt.Sprintf("systemd active (自启: %s)", enabled), unitState
+	case "failed":
+		return "failed", fmt.Sprintf("systemd failed (自启: %s)", enabled), unitState
+	case "inactive":
+		return "stopped", fmt.Sprintf("systemd inactive (自启: %s)", enabled), unitState
+	default:
+		return "unknown", "无法确认 systemd 稳定运行状态", unitState
 	}
 }
 

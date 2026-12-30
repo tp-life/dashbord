@@ -8,12 +8,17 @@ const InspectionLifetime = 5 * time.Minute
 
 // Inspection 是单次实例采样。健康与运行状态分别计时，常规巡检不会向用户配置的服务发起额外请求。
 type Inspection struct {
-	Started   time.Time
-	Status    string
-	Reachable bool
-	Pointer   string
-	Health    string
-	HealthAt  time.Time
+	// 只保留最近一次中断和明确停服的时间，手动检查即使被下一次定时巡检覆盖也能否决旧许可。
+	// 不保存命令内容或历史列表，目标配置改变时由仓储丢弃整份观察。
+	UnitState     string
+	interruptedAt time.Time
+	stoppedAt     time.Time
+	Started       time.Time
+	Status        string
+	Reachable     bool
+	Pointer       string
+	Health        string
+	HealthAt      time.Time
 }
 
 // MergeInspection 接收 prior（同一目标上次采样）和 next（新采样），返回最新结果及是否接纳本次记录，无错误。
@@ -36,10 +41,23 @@ func MergeInspection(prior, next Inspection) (Inspection, bool) {
 	if next.Pointer != "matched" && next.Pointer != "drift" {
 		next.Pointer = ""
 	}
+	if !next.Reachable || next.UnitState != "enabled" && next.UnitState != "disabled" {
+		next.UnitState = ""
+	}
 	if !next.Reachable {
 		next.Status, next.Pointer, next.Health, next.HealthAt = "unknown", "", "", time.Time{}
 	} else if next.Health == "" && prior.Reachable && prior.Status == next.Status && prior.Pointer == next.Pointer {
 		next.Health, next.HealthAt = prior.Health, prior.HealthAt
+	}
+	// 中间出现正常运行、离线、未知、指向不符或无法核实自启时，前后两次失败不能拼接。
+	// 运行到运行的常规刷新不改变预览边界。停服与禁用独立保留，后续重新运行也不恢复旧意图。
+	next.interruptedAt, next.stoppedAt = prior.interruptedAt, prior.stoppedAt
+	if next.Status == "stopped" || next.UnitState == "disabled" {
+		next.stoppedAt = next.Started
+	}
+	if next.Pointer != "matched" || next.UnitState != "enabled" || next.Status == "unknown" ||
+		next.Status == "stopped" || next.Status == "running" && prior.Status == "failed" {
+		next.interruptedAt = next.Started
 	}
 	return next, true
 }
@@ -52,7 +70,9 @@ func RecentInspection(now, at time.Time) bool {
 
 // RuntimeSignal 是项目部署面板可见的最小投影。没有凭据、原始错误、探测地址、文件路径或日志输出。
 type RuntimeSignal struct {
-	// 主机曾离线或重启的时间只供本机恢复决策使用，不进入概览、同步与模块备份。
+	// 中断、撤权与单元启用证据仅供本机恢复决策，不进入概览、同步与模块备份。
+	StoppedAt     time.Time  `json:"-"`
+	UnitState     string     `json:"-"`
 	InterruptedAt time.Time  `json:"-"`
 	CheckedAt     *time.Time `json:"checked_at,omitempty"`
 	Status        string     `json:"status,omitempty"`
@@ -67,7 +87,8 @@ type RuntimeSignal struct {
 // Signal 接收 now（设备时间），按证据时效投影实例状态和健康检查结果，返回可公开的摘要，无错误。
 // 指向只说明是否匹配已确认的版本目录，不能承诺进程使用了同一批代码。
 func (i Inspection) Signal(now time.Time) RuntimeSignal {
-	var signal RuntimeSignal
+	// 过期采样不能用作启动依据，历史停服与中断仍可阻止尚未过期的设备授权继续执行。
+	signal := RuntimeSignal{InterruptedAt: i.interruptedAt, StoppedAt: i.stoppedAt}
 	if i.Started.IsZero() {
 		return signal
 	}
@@ -77,6 +98,7 @@ func (i Inspection) Signal(now time.Time) RuntimeSignal {
 	}
 	signal.Reachable = i.Reachable
 	signal.Status = i.Status
+	signal.UnitState = i.UnitState
 	signal.Pointer = i.Pointer
 	if !i.HealthAt.IsZero() {
 		signal.HealthAt = &i.HealthAt

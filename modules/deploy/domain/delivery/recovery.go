@@ -12,6 +12,7 @@ type Recovery struct {
 	Attempts   int       `json:"attempts"`
 	Failures   int       `json:"failures"`
 	State      string    `json:"state"`
+	granted    time.Time
 	last       time.Time
 	interval   time.Duration
 }
@@ -22,7 +23,7 @@ func AuthorizeRecovery(now time.Time, interval, duration time.Duration, desired 
 	if !desired || now.IsZero() || interval < time.Minute || duration != 30*time.Minute && duration != 2*time.Hour && duration != 8*time.Hour {
 		return Recovery{}, false
 	}
-	return Recovery{State: "watching", Expires: now.Add(duration), last: now, interval: interval}, true
+	return Recovery{State: "watching", Expires: now.Add(duration), granted: now, last: now, interval: interval}, true
 }
 
 // Active 接收 now（当前时间），返回是否仍有运行意图，无错误。到期、回拨与人工接管均不能自动续期。
@@ -44,10 +45,32 @@ func (r *Recovery) Pause(now time.Time) bool {
 	return true
 }
 
-// Observe 接收 now（本机时间）和 sample（本轮定时证据），返回是否需要连接复核，无错误。
+// Revoke 无参数、返回值或错误。保留本次许可已用预算便于人工核对，不让迟到的启动结果恢复旧许可。
+func (r *Recovery) Revoke() {
+	if r.State != "" {
+		r.State, r.Failures = "manual", 0
+	}
+}
+
+// CheckStop 接收 sample（RuntimeSignal，当前设备最近的运行证据），无返回值和错误。
+// 对比授权时刻，避免维护或缺失一轮采样推进计数时间后掩盖停服。授权前的旧记录不影响新许可。
+func (r *Recovery) CheckStop(sample RuntimeSignal) {
+	if sample.StoppedAt.After(r.granted) || sample.CheckedAt != nil && sample.CheckedAt.After(r.granted) &&
+		sample.Reachable && (sample.Status == "stopped" || sample.UnitState == "disabled") {
+		r.Revoke()
+	}
+}
+
+// Observe 接收 now（time.Time，本机时间）和 sample（RuntimeSignal，本轮定时证据），返回是否需要连接复核，无错误。
 // 只计两个独立周期的明确故障。错过整轮、离线、版本指向未知和冷却期间的失败都不能拼接使用。
 func (r *Recovery) Observe(now time.Time, sample RuntimeSignal) bool {
+	r.CheckStop(sample)
 	if !r.Active(now) || r.State == "starting" {
+		return false
+	}
+	// 维护期间离线或缺少样本也保留维护提示。窗口结束前的采样不能累计，明确停服仍优先撤权。
+	if now.Before(r.PauseUntil) {
+		r.State, r.Failures = "maintenance", 0
 		return false
 	}
 	// 两次定时巡检之间也可能有单独的主机巡检。即使主机现在已经在线，断线或重启之前的失败也不能凑数。
@@ -57,11 +80,16 @@ func (r *Recovery) Observe(now time.Time, sample RuntimeSignal) bool {
 			return false
 		}
 		r.last = sample.InterruptedAt
+		// 故障后首次恢复运行的采样本身也是中断边界，可以结束故障提示，但不能贡献新的故障次数。
+		if sample.CheckedAt != nil && sample.CheckedAt.Equal(r.last) && sample.Reachable && sample.Status == "running" &&
+			sample.UnitState == "enabled" && sample.Pointer == "matched" && RecentInspection(now, r.last) {
+			r.State = "watching"
+		}
 	}
 	if sample.CheckedAt != nil && !sample.CheckedAt.After(r.last) {
 		return false
 	}
-	if sample.CheckedAt == nil || !RecentInspection(now, *sample.CheckedAt) || !sample.Reachable {
+	if sample.CheckedAt == nil || !RecentInspection(now, *sample.CheckedAt) || !sample.Reachable || sample.UnitState != "enabled" {
 		// 已明确中断的轮次同时推进时间边界，避免迟到的旧失败样本在恢复在线后被重新计数。
 		r.last = now
 		r.Failures, r.State = 0, "unknown"
@@ -74,11 +102,6 @@ func (r *Recovery) Observe(now time.Time, sample RuntimeSignal) bool {
 		return false
 	}
 	r.last = at
-	// 正常停止视为人工意图，即使处于维护窗内也要撤销。不能把自启选项当作继续运行的授权。
-	if sample.Status == "stopped" {
-		r.State, r.Failures = "manual", 0
-		return false
-	}
 	if sample.Pointer != "matched" {
 		r.State, r.Failures = "unknown", 0
 		return false

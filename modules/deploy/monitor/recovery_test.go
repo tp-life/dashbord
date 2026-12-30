@@ -78,3 +78,20 @@ func TestStartFailedUnit(t *testing.T) {
 		}
 	}
 }
+
+// TestCancelDuringRecoveryClaim 接收 t（*testing.T，模拟命令断言），无返回值。
+// 模拟本机许可复核正好耗尽本轮时间，连接替身即使不理会取消也不应收到启动命令。
+func TestCancelDuringRecoveryClaim(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := &unitProbe{failed: true, release: "v1"}
+	d := &deploymodel.Deployment{ServiceName: "dashbord-example", AutoStart: true, ProcessMode: "systemd", RemoteDir: "/srv/example", CurrentRelease: "v1"}
+	// 无参数，返回已领取预算，取消上下文以模拟发送前超时，无错误。
+	claim := func() bool {
+		cancel()
+		return true
+	}
+	if startFailedUnit(ctx, p, d, claim) || p.starts != 0 || ctx.Err() == nil {
+		t.Fatal("超时后仍发送命令或未进入许可复核")
+	}
+}

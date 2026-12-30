@@ -8,6 +8,8 @@ import { environmentLabel } from '../environments'
 type Props = { dep: Deployment; close: () => void; refresh: () => void }
 type Preview = {
   active: boolean
+  sampled_at: string
+  deadline?: string
   permit: RecoveryPermit
   reason?: string
   ticket?: string
@@ -36,7 +38,7 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
 
   /** 接收实时通知，相关变更仅刷新本机状态，无返回值。提交期间由请求收尾统一刷新，防止乱序。 */
   useLiveEvent(event => {
-    if (!sending.current && ['deploy.inspected', 'projects.changed', 'deploy.environments.changed', 'deploy.configuration.changed', 'reset'].includes(event.type)) {
+    if (!sending.current && ['deploy.inspected', 'projects.changed', 'hosts.changed', 'features.changed', 'deploy.environments.changed', 'deploy.configuration.changed', 'reset'].includes(event.type)) {
       setConfirmed('')
       setRevision(n => n + 1)
     }
@@ -45,14 +47,30 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
   /** 依赖实例地址和刷新序号，无显式参数，返回取消函数。旧请求被取消时忽略结果，失败时禁用授权。 */
   useEffect(() => {
     const ctl = new AbortController()
+    const started = performance.now()
+    let timer: number | undefined
     setConfirmed('')
     setPreview(undefined)
     api<Preview>(url, { signal: ctl.signal, cache: 'no-store' }).then(result => {
-      if (!ctl.signal.aborted) setPreview(result)
+      if (ctl.signal.aborted) return
+      setPreview(result)
+      // 用服务端时间差扣除本次请求耗时，避免客户端时钟偏差延长确认。过期只撤下勾选，不自动提交或续期。
+      const deadline = result.active ? result.permit.expires : result.deadline
+      if (!deadline) return
+      const remaining = Date.parse(deadline) - Date.parse(result.sampled_at) - (performance.now() - started)
+      /** 无参数和返回值。到期后的界面由用户主动刷新，已发出的操作由提交回调重新核对。 */
+      timer = window.setTimeout(() => {
+        if (ctl.signal.aborted || sending.current) return
+        setConfirmed('')
+        setPreview({ ...result, active: false, ticket: undefined, reason: '许可或确认已到期，请刷新状态后重新核对。' })
+      }, Math.max(0, remaining))
     }).catch(() => {
       if (!ctl.signal.aborted) setError('无法核对设备许可，可直接撤销后重新查看。')
     })
-    return () => ctl.abort()
+    return () => {
+      ctl.abort()
+      window.clearTimeout(timer)
+    }
   }, [url, revision, setConfirmed])
 
   /** 接收 action（授权、维护或撤销），返回 Promise<void>。超时后只重读最新状态，防止请求重放。 */
@@ -82,6 +100,8 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
     description={[dep.project_name, environmentLabel(dep), dep.host_name, dep.instance_name || dep.service_name].filter(Boolean).join(' · ')}
     footer={<>
       <button type="button" className="ui-btn" disabled={busy} onClick={close}>关闭</button>
+      <button type="button" className="ui-btn" disabled={busy}
+        onClick={() => { setError(''); setConfirmed(''); setRevision(n => n + 1) }}>刷新状态</button>
       {(active || error || permit?.state === 'manual') && <button type="button" className="ui-btn" disabled={busy}
         onClick={() => void change('disable')}>撤销许可</button>}
       {active ? <button type="button" className="ui-btn" disabled={busy} onClick={() => void change('maintenance')}>维护 30 分钟</button>
@@ -99,9 +119,10 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
         {active && permit.state === 'cooldown' && <p>最早重试 {formatTime(permit.retry_after)}</p>}
       </div>}
       <p>仅对开发或测试环境中已启用的远端 systemd 服务生效。连续两轮定时巡检确认故障并现场复核后才尝试启动，最多三次。离线、正常停止和探活失败本身都不会触发启动。</p>
-      <p className="text-xs text-muted">手动停止、重启服务、切换巡检周期或面板进程退出会撤权。许可不随设备同步。维护和撤销无法收回已发出的命令。</p>
+      <p className="text-xs text-muted">发现停服或禁用自启、手动重启服务、切换巡检周期或面板进程退出会撤权。许可不随设备同步。维护和撤销无法收回已发出的命令。</p>
       {preview?.ticket && <fieldset disabled={busy} className="space-y-3">
         <p className="break-all">目标 {preview.host} · {preview.service} · {preview.release}</p>
+        {preview.deadline && <p>请在 {formatTime(preview.deadline)} 前确认，提交后确认号即失效。</p>}
         <label className="flex items-center gap-2">授权时长
           <select className="ui-input" value={minutes} onChange={event => { setMinutes(Number(event.target.value)); setConfirmed('') }}>
             <option value={30}>30 分钟</option><option value={120}>2 小时</option><option value={480}>8 小时</option>

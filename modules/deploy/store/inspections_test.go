@@ -259,3 +259,47 @@ func TestHostProbeScope(t *testing.T) {
 		t.Fatal("换端口后仍把原目标视为运行中", err)
 	}
 }
+
+// TestRecoveryStopEvidence 接收 t（*testing.T，临时仓储），无返回值。串行写入已停止和随后故障两次采样，
+// 验证状态不一致或主机中断时只撤下正向证据，不能丢失停服记录。各次写入独立提交，不跨采样持锁。
+func TestRecoveryStopEvidence(t *testing.T) {
+	f := openFixture(t)
+	f.projects["p"] = Project{ID: "p", Name: "api", Slug: "api", ServiceType: "binary"}
+	h, err := f.st.CreateHost(HostInput{Name: "server", Host: "192.0.2.2", Username: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.st.CreateDeployment(Deployment{ProjectID: "p", HostID: h.ID, ProcessMode: "systemd", AutoStart: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	stop := now.Add(-time.Minute)
+	for i, status := range []string{"stopped", "failed"} {
+		sample := delivery.Inspection{Started: stop.Add(time.Duration(i) * 30 * time.Second), Status: status, Reachable: true, UnitState: "enabled", Pointer: "matched"}
+		if err := f.st.RecordInspection(*d, sample, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 接收 current（Deployment，列表投影），返回同一目标的本地证据。读取错误或撤权依据丢失时终止。
+	read := func(current Deployment) delivery.RuntimeSignal {
+		t.Helper()
+		signals, err := f.st.RuntimeSignals(t.Context(), []Deployment{current}, now)
+		if err != nil || !signals[d.ID].StoppedAt.Equal(stop) {
+			t.Fatal("停服证据丢失", err, signals[d.ID])
+		}
+		return signals[d.ID]
+	}
+	d.RuntimeStatus = "running"
+	if read(*d).CheckedAt != nil {
+		t.Fatal("状态不符时返回了可用证据")
+	}
+	d.RuntimeStatus = "failed"
+	if got := read(*d); got.Status != "failed" || got.UnitState != "enabled" {
+		t.Fatal("未返回最新的运行事实", got)
+	}
+	f.st.inspections.interruptHost(h.ID, now)
+	if got := read(*d); got.CheckedAt != nil || !got.InterruptedAt.Equal(now) {
+		t.Fatal("主机中断后仍返回故障样本", got)
+	}
+}

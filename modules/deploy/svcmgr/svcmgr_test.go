@@ -81,3 +81,26 @@ func TestLaunchdControlScriptsParse(t *testing.T) {
 		t.Fatalf("disable must not start the service:\n%s", s)
 	}
 }
+
+// TestSystemdEvidence 接收 t（*testing.T，断言上下文），无返回值。验证运行与启用状态相互独立，
+// 连接异常或截断的输出不得作为自动恢复证据。只解析文本，不访问主机。
+func TestSystemdEvidence(t *testing.T) {
+	for _, tc := range []struct{ out, status, unit string }{
+		{"active\n|enabled", "running", "enabled"},
+		{"failed\n|enabled", "failed", "enabled"},
+		{"inactive\n|enabled", "stopped", "enabled"},
+		{"activating\n|enabled", "unknown", "enabled"},
+		{"active\n|disabled", "running", "disabled"},
+		{"failed\n|masked", "failed", "disabled"},
+		{"failed\n|", "failed", ""},
+		{"failed", "unknown", ""},
+		{"failed|enabled|disabled", "unknown", ""},
+	} {
+		if status, _, unit := parseSystemdStatus(tc.out, nil); status != tc.status || unit != tc.unit {
+			t.Fatal(tc, status, unit)
+		}
+	}
+	if status, _, unit := parseSystemdStatus("failed\n|enabled", exec.ErrNotFound); status != "unknown" || unit != "" {
+		t.Fatal("使用连接失败时的残缺输出")
+	}
+}

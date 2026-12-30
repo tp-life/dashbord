@@ -45,7 +45,7 @@ func (s *Server) processRecovery(ctx context.Context, summary *monitor.InspectSu
 	for _, job := range jobs {
 		sample := signals[job.id]
 		if ctx.Err() != nil || summary == nil || sample.CheckedAt == nil || !sample.CheckedAt.Equal(summary.Sampled[job.id]) {
-			sample = delivery.RuntimeSignal{}
+			sample = delivery.RuntimeSignal{StoppedAt: sample.StoppedAt}
 		}
 		// 归档、环境调整、目标变更和权限缺失均撤销运行意图。主机临时离线只中断取证。
 		var target recoveryTarget
@@ -53,7 +53,7 @@ func (s *Server) processRecovery(ctx context.Context, summary *monitor.InspectSu
 		if ctx.Err() == nil {
 			target, err = s.recoveryTarget(job.id)
 			if err == nil && !target.online(time.Now()) {
-				sample = delivery.RuntimeSignal{}
+				sample = delivery.RuntimeSignal{StoppedAt: sample.StoppedAt}
 			}
 		}
 		b.mu.Lock()
@@ -63,7 +63,7 @@ func (s *Server) processRecovery(ctx context.Context, summary *monitor.InspectSu
 			continue
 		}
 		if err != nil || target.dep != nil && job.binding != target.binding {
-			e.permit.State = "manual"
+			e.permit.Revoke()
 			b.mu.Unlock()
 			continue
 		}
@@ -115,17 +115,27 @@ func (s *Server) recoverOne(ctx context.Context, job scheduledRecovery, target r
 	// 无参复核返回是否允许发送一次启动命令，无错误。慢连接期间发生的手动检查、停服和目标变化全部优先。
 	claim := func() bool {
 		current, err := s.recoveryTarget(job.id)
-		if err != nil || current.binding != job.binding || !current.online(time.Now()) {
+		if err != nil || current.binding != job.binding {
+			// 连接期间发生改绑或凭据轮换时，拒绝本轮并终止旧许可，不能等配置改回后自动续用。
+			b.mu.Lock()
+			if b.entries[job.id] == job.entry {
+				job.entry.permit.Revoke()
+			}
+			b.mu.Unlock()
 			return false
 		}
 		signals, err := s.Store.RuntimeSignals(run, []deploymodel.Deployment{*current.dep}, time.Now())
 		latest := signals[job.id]
-		if err != nil || latest.CheckedAt == nil || !latest.CheckedAt.Equal(*sample.CheckedAt) || latest.Status != "failed" || !latest.Reachable || latest.Pointer != "matched" {
-			return false
-		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if run.Err() != nil || b.entries[job.id] != job.entry || b.controls[target.unit] != 0 || !current.online(time.Now()) {
+		if err != nil || b.entries[job.id] != job.entry {
+			return false
+		}
+		// 手动采样只能否决启动。即使最新状态重新变为故障，也必须保留期间已观察到的停服。
+		job.entry.permit.CheckStop(latest)
+		if run.Err() != nil || b.controls[target.unit] != 0 || !current.online(time.Now()) ||
+			latest.CheckedAt == nil || !latest.CheckedAt.Equal(*sample.CheckedAt) || !latest.InterruptedAt.Equal(sample.InterruptedAt) ||
+			latest.Status != "failed" || !latest.Reachable || latest.Pointer != "matched" || latest.UnitState != "enabled" {
 			return false
 		}
 		claimed = job.entry.permit.Claim(time.Now())

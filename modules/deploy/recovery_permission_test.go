@@ -19,6 +19,7 @@ type permissionSource struct {
 	host          deploymodel.Host
 	archived      bool
 	interruptedAt time.Time
+	unitState     string
 }
 
 // GetDeployment 接收实例标识字符串，返回单实例副本，无错误。
@@ -37,7 +38,7 @@ func (p *permissionSource) GetProject(id string) (*records.Project, error) {
 
 // RuntimeSignals 接收上下文、实例列表及 now（本机时间），返回当前可达的运行证据，无错误。
 func (p *permissionSource) RuntimeSignals(_ context.Context, _ []deploymodel.Deployment, now time.Time) (map[string]delivery.RuntimeSignal, error) {
-	return map[string]delivery.RuntimeSignal{p.dep.ID: {CheckedAt: &now, Status: "running", Reachable: true, Pointer: "matched", InterruptedAt: p.interruptedAt}}, nil
+	return map[string]delivery.RuntimeSignal{p.dep.ID: {CheckedAt: &now, Status: "running", Reachable: true, Pointer: "matched", UnitState: p.unitState, InterruptedAt: p.interruptedAt}}, nil
 }
 
 // TestRecoveryTicketScope 接收 t（测试上下文），无返回值。旧确认号重放、指纹变化、停服后续期或归档仍可授权时失败。
@@ -45,6 +46,7 @@ func TestRecoveryTicketScope(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	p := &permissionSource{
+		unitState: "enabled",
 		dep: deploymodel.Deployment{ID: "i", ProjectID: "p", HostID: "h", UpdatedAt: now, ServiceName: "dashbord-demo", AutoStart: true,
 			ProcessMode: "systemd", EnvironmentID: "test", EnvironmentName: "测试", EnvironmentRisk: "test", CurrentRelease: "v1"},
 		host: deploymodel.Host{ID: "h", HostKeyFP: "known", Status: "online", LastCheckedAt: &now},
@@ -65,12 +67,26 @@ func TestRecoveryTicketScope(t *testing.T) {
 	preview := func() recoveryRequest {
 		t.Helper()
 		v, err := s.recoveryPreview(ctx, "i", nil)
-		if err != nil || v.Ticket == "" {
+		if err != nil || v.Ticket == "" || v.Deadline == nil || !v.Deadline.After(v.SampledAt) {
 			t.Fatal("预览失败", err)
 		}
 		return recoveryRequest{Project: "p", Updated: now, Minutes: 30, Desired: true, Ticket: v.Ticket}
 	}
+	p.unitState = ""
+	if _, err := s.recoveryPreview(ctx, "i", nil); err == nil {
+		t.Fatal("仅凭实例设置推断远端已启用")
+	}
+	p.unitState = "enabled"
 	request := preview()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.recoveryPreview(cancelled, "i", &request); err == nil {
+		t.Fatal("取消后仍然授权")
+	}
+	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
+		t.Fatal("已领取的确认号仍可重放")
+	}
+	request = preview()
 	p.interruptedAt = time.Now()
 	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
 		t.Fatal("离线后重新上线仍沿用旧预览")
@@ -89,6 +105,10 @@ func TestRecoveryTicketScope(t *testing.T) {
 	p.host.HostKeyFP = "changed"
 	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
 		t.Fatal("指纹变化仍可确认")
+	}
+	p.host.HostKeyFP = "known"
+	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
+		t.Fatal("切回旧指纹后重放了已失败的确认")
 	}
 	request = preview()
 	// 机器巡检会更新主机时间，此变化不能使相同目标失效。
@@ -112,11 +132,32 @@ func TestRecoveryTicketScope(t *testing.T) {
 	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
 		t.Fatal("实例停服后重放旧预览")
 	}
+	request = preview()
+	if _, err := s.recoveryPreview(ctx, "i", &request); err != nil {
+		t.Fatal(err)
+	}
+	p.host.JumpChain[0].Password = "new"
+	if view, _ := s.recoveryPreview(ctx, "i", nil); view.Active || view.Permit.State != "manual" {
+		t.Fatal("凭据变更未撤权", view.Permit)
+	}
+	p.host.JumpChain[0].Password = "rotated"
+	request = preview()
+	if _, err := s.recoveryPreview(ctx, "i", &request); err != nil {
+		t.Fatal(err)
+	}
 	p.archived = true
 	if _, err := s.recoveryPreview(ctx, "i", nil); err == nil {
 		t.Fatal("归档后仍可授权")
 	}
 	p.archived = false
+	if view, err := s.recoveryPreview(ctx, "i", nil); err != nil || view.Active || view.Permit.State != "manual" {
+		t.Fatal("取消归档后旧许可复活", err, view.Permit)
+	}
+	p.host.Port = 2222
+	if _, err := s.recoveryPreview(ctx, "i", nil); err == nil {
+		t.Fatal("主机与实例路径不一致时仍发出确认")
+	}
+	p.host.Port = 0
 	p.dep.EnvironmentRisk = "production"
 	if _, err := s.recoveryPreview(ctx, "i", nil); err == nil {
 		t.Fatal("生产环境取得自动许可")

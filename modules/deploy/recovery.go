@@ -124,7 +124,7 @@ func (s *Server) recoveryTarget(id string) (recoveryTarget, error) {
 		return zero, errors.New("项目已归档、回收或不可用，请人工核对仍在运行的服务")
 	}
 	host, err := s.Store.GetHost(d.HostID)
-	if err != nil || host == nil || host.IsDarwin() || strings.TrimSpace(host.HostKeyFP) == "" {
+	if err != nil || !d.MatchesInspectionHost(host) || host.IsDarwin() || strings.TrimSpace(host.HostKeyFP) == "" {
 		return zero, errors.New("需核对远端 Linux 主机及连接指纹")
 	}
 	for _, hop := range host.JumpChain {
@@ -146,13 +146,15 @@ func (t recoveryTarget) online(now time.Time) bool {
 
 // recoveryView 只报告当前设备运行现场和短期确认号。原因仅取自本地固定文案，避免泄露连接错误。
 type recoveryView struct {
-	Permit  delivery.Recovery `json:"permit"`
-	Active  bool              `json:"active"`
-	Ticket  string            `json:"ticket,omitempty"`
-	Reason  string            `json:"reason,omitempty"`
-	Service string            `json:"service,omitempty"`
-	Host    string            `json:"host,omitempty"`
-	Release string            `json:"release,omitempty"`
+	SampledAt time.Time         `json:"sampled_at"`
+	Deadline  *time.Time        `json:"deadline,omitempty"`
+	Permit    delivery.Recovery `json:"permit"`
+	Active    bool              `json:"active"`
+	Ticket    string            `json:"ticket,omitempty"`
+	Reason    string            `json:"reason,omitempty"`
+	Service   string            `json:"service,omitempty"`
+	Host      string            `json:"host,omitempty"`
+	Release   string            `json:"release,omitempty"`
 }
 
 // recoveryRequest 描述一次明确操作。运行意图、确认号及用户看到的实例版本只用于本次授权。
@@ -165,51 +167,74 @@ type recoveryRequest struct {
 	Minutes int       `json:"minutes"`
 }
 
-// recoveryPreview 接收 ctx（请求上下文）、id（实例标识）及 in（可选提交），返回当前状态或目标及许可错误。
-// 预览和确认分别核验最近的成功观察，不能只凭数据库旧状态或开机自启配置取得授权。
+// recoveryPreview 接收 ctx（context.Context，请求上下文）、id（string，实例标识）及 in（*recoveryRequest，可空确认）。
+// 返回当前状态或目标及许可错误。查询不持名册锁，提交前比对同一条目，防止慢请求覆盖新许可。
 func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryRequest) (recoveryView, error) {
 	b := &s.recovery
 	b.mu.Lock()
-	epoch := b.epoch
-	now := time.Now()
-	entry := b.entries[id]
+	epoch, entry := b.epoch, b.entries[id]
 	var v recoveryView
-	if entry != nil {
-		v.Permit = entry.permit
-		v.Active = entry.permit.Active(now)
-		if v.Active || entry.done != nil {
+	if in != nil {
+		// 先领取再查目标。即使确认期间断线、凭据变化或输入无效，恢复配置后也不能重放。
+		if entry == nil || in.Ticket == "" || entry.ticket != in.Ticket {
 			b.mu.Unlock()
-			if in != nil {
-				return v, delivery.ErrTargetChanged
-			}
-			return v, nil
+			return v, delivery.ErrTargetChanged
 		}
+		entry.ticket = ""
 	}
 	enabled := b.interval > 0 && s.DeployTasks != nil
 	b.mu.Unlock()
 	if !enabled {
 		return v, errors.New("请先开启面板自动巡检")
 	}
-	target, err := s.recoveryTarget(id)
-	if err != nil {
-		return v, err
+
+	target, targetErr := s.recoveryTarget(id)
+	var sample delivery.RuntimeSignal
+	var readErr error
+	if targetErr == nil {
+		signals, err := s.Store.RuntimeSignals(ctx, []deploymodel.Deployment{*target.dep}, time.Now())
+		sample, readErr = signals[id], err
 	}
-	d := target.dep
-	signals, err := s.Store.RuntimeSignals(ctx, []deploymodel.Deployment{*d}, time.Now())
-	sample := signals[id]
-	if err != nil || sample.CheckedAt == nil || !sample.Reachable || sample.Status != "running" || sample.Pointer != "matched" || !target.online(time.Now()) {
-		return v, errors.New("请先巡检主机并确认服务运行中、版本指向匹配")
-	}
-	v.Service, v.Host, v.Release = d.ServiceName, d.HostAddress, d.CurrentRelease
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now = time.Now()
-	entry = b.entries[id]
-	if epoch != b.epoch || b.controls[target.unit] != 0 || !target.online(now) || !delivery.RecentInspection(now, *sample.CheckedAt) || entry != nil && (entry.done != nil || entry.permit.Active(now)) {
+	now := time.Now()
+	v.SampledAt = now
+	if epoch != b.epoch || entry != b.entries[id] || ctx.Err() != nil {
 		return v, delivery.ErrTargetChanged
 	}
+	if entry != nil {
+		// 查看现有许可也要核对目标。短暂离线只限制启动，归档、改绑、停服和停用必须重新授权。
+		if targetErr != nil || entry.binding != target.binding {
+			entry.ticket = ""
+			entry.permit.Revoke()
+		} else if readErr == nil {
+			entry.permit.CheckStop(sample)
+		}
+		v.Permit, v.Active = entry.permit, entry.permit.Active(now)
+	}
+	if targetErr != nil {
+		return v, targetErr
+	}
+	d := target.dep
+	v.Service, v.Host, v.Release = d.ServiceName, d.HostAddress, d.CurrentRelease
+	if v.Active || entry != nil && entry.done != nil {
+		if in != nil {
+			return v, delivery.ErrTargetChanged
+		}
+		return v, nil
+	}
+	if b.controls[target.unit] != 0 {
+		return v, delivery.ErrTargetChanged
+	}
+	if readErr != nil || sample.CheckedAt == nil || !delivery.RecentInspection(now, *sample.CheckedAt) || !sample.Reachable ||
+		sample.Status != "running" || sample.UnitState != "enabled" || sample.Pointer != "matched" || !target.online(now) {
+		if entry != nil {
+			entry.ticket = ""
+		}
+		return v, errors.New("请先巡检主机并确认服务运行中、已启用自启且版本指向匹配")
+	}
 	if in == nil {
-		// 即使两次打开时机器都在线，中间的离线或重启也要求使用新的预览，不能借用旧的运行确认。
+		// 刷新同一份预览不延长期限。跨越离线、重启、停服或证据中断时换发新号。
 		if entry == nil || entry.binding != target.binding || !entry.interruptedAt.Equal(sample.InterruptedAt) || entry.ticket == "" || !now.Before(entry.deadline) {
 			if b.entries == nil {
 				b.entries = make(map[string]*recoveryEntry)
@@ -217,10 +242,10 @@ func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryReq
 			entry = &recoveryEntry{unit: target.unit, binding: target.binding, ticket: uuid.NewString(), deadline: now.Add(2 * time.Minute), interruptedAt: sample.InterruptedAt, permit: v.Permit}
 			b.entries[id] = entry
 		}
-		v.Ticket = entry.ticket
+		v.Ticket, v.Deadline = entry.ticket, &entry.deadline
 		return v, nil
 	}
-	if in.Project != d.ProjectID || !in.Updated.Equal(d.UpdatedAt) || entry == nil || entry.binding != target.binding || !entry.interruptedAt.Equal(sample.InterruptedAt) || in.Ticket == "" || entry.ticket != in.Ticket || !now.Before(entry.deadline) {
+	if in.Project != d.ProjectID || !in.Updated.Equal(d.UpdatedAt) || entry.binding != target.binding || !entry.interruptedAt.Equal(sample.InterruptedAt) || !now.Before(entry.deadline) {
 		return v, delivery.ErrTargetChanged
 	}
 	// 限制整数输入后再换算时长，避免溢出绕过确认。一个服务只能对应一份有效预算。
@@ -236,7 +261,8 @@ func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryReq
 	if !ok {
 		return v, delivery.ErrReviewRequired
 	}
-	entry.ticket, entry.permit = "", permit
+	// 新许可使用独立条目，旧预览的并发回包不能修改刚签发的许可。
+	b.entries[id] = &recoveryEntry{unit: target.unit, binding: target.binding, permit: permit}
 	v.Active, v.Permit = true, permit
 	return v, nil
 }
@@ -298,14 +324,15 @@ func (s *Server) handleRecovery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// snapshot 接收 deps（允许展示的实例列表）和 now（面板采样时刻），返回按标识复制的许可状态，无错误。
-// 仅复制领域数据，不暴露预览凭据、目标摘要或正在执行的命令。
-func (b *recoveryBook) snapshot(deps []deploymodel.Deployment, now time.Time) map[string]delivery.Recovery {
+// snapshot 接收 deps（[]deploymodel.Deployment，可见实例）、signals（按实例索引的运行证据）与 now（time.Time，采样时刻）。
+// 返回按标识复制的许可状态，无错误。概览可用已读取的停服证据立即撤权，无需逐个查询目标或等待下一轮定时巡检。
+func (b *recoveryBook) snapshot(deps []deploymodel.Deployment, signals map[string]delivery.RuntimeSignal, now time.Time) map[string]delivery.Recovery {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	result := make(map[string]delivery.Recovery)
 	for _, d := range deps {
 		if e := b.entries[d.ID]; e != nil && (e.permit.Active(now) || e.permit.State == "manual") {
+			e.permit.CheckStop(signals[d.ID])
 			result[d.ID] = e.permit
 		}
 	}

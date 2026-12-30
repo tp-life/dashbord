@@ -221,7 +221,7 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 // 返回当前实例或取消、目标漂移和写入错误。运行检查和手动探活共享一次连接，普通巡检不主动访问配置中的地址。
 func sampleInstance(ctx context.Context, st records.Records, client sshkit.Target, ctrl LocalProcessController, dep *deploymodel.Deployment, started time.Time, probe HealthProbe) (*deploymodel.Deployment, error) {
 	depDir := dep.EffectiveRemoteDir()
-	var status, msg string
+	var status, msg, unitState string
 	switch dep.ProcessMode {
 	case "process":
 		if ctrl == nil {
@@ -231,7 +231,7 @@ func sampleInstance(ctx context.Context, st records.Records, client sshkit.Targe
 			status, msg = ctrl.ProcessStatus(ctx, dep)
 		}
 	case "systemd":
-		status, msg = svcmgr.Status(client, dep)
+		status, msg, unitState = svcmgr.Status(client, dep)
 	case "docker":
 		cname := dep.EffectiveContainerName()
 		if dep.DockerConfig.DeployMode == "compose" {
@@ -329,7 +329,7 @@ func sampleInstance(ctx context.Context, st records.Records, client sshkit.Targe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sample := delivery.Inspection{Started: started, Status: status, Reachable: true, Pointer: inspectPointer(client, dep)}
+	sample := delivery.Inspection{Started: started, Status: status, UnitState: unitState, Reachable: true, Pointer: inspectPointer(client, dep)}
 	if probe != nil {
 		sample.HealthAt = time.Now().UTC()
 		sample.Health = probe(ctx, client, dep)

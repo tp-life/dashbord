@@ -460,7 +460,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"signals": signals, "sampled_at": now,
-		"recovery":       s.recovery.snapshot(deps, now),
+		"recovery":       s.recovery.snapshot(deps, signals, now),
 		"hosts":          hosts,
 		"deployments":    deps,
 		"projects_count": projectCount,

@@ -99,11 +99,16 @@ func (s *Store) RuntimeSignals(ctx context.Context, deps []Deployment, now time.
 	for _, d := range deps {
 		var signal delivery.RuntimeSignal
 		cutoff := cache.interruptions[d.HostID]
-		if e, ok := cache.entries[d.ID]; ok && e.matches(d) && !d.HostMissing && e.sample.Status == d.RuntimeStatus &&
-			(!e.sample.Reachable || e.sample.Started.After(cutoff)) {
+		if e, ok := cache.entries[d.ID]; ok && e.matches(d) && !d.HostMissing {
 			signal = e.sample.Signal(now)
+			// 当前状态被其他写入覆盖或主机中断时不提供正向证据。撤权时间仍属于同一实例，不能跟着清掉。
+			if e.sample.Status != d.RuntimeStatus || e.sample.Reachable && !e.sample.Started.After(cutoff) {
+				signal = delivery.RuntimeSignal{InterruptedAt: signal.InterruptedAt, StoppedAt: signal.StoppedAt}
+			}
 		}
-		signal.InterruptedAt = cutoff
+		if cutoff.After(signal.InterruptedAt) {
+			signal.InterruptedAt = cutoff
+		}
 		out[d.ID] = signal
 	}
 	// 最长恢复许可为八小时，超过该时长的中断不再影响任何有效许可或五分钟观测，按读取周期回收。

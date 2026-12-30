@@ -73,6 +73,10 @@ func startFailedUnit(ctx context.Context, client sshkit.Target, d *deploymodel.D
 	guard += " && test -d " + expected + " && test ! -L " + expected +
 		" && actual=$(readlink " + sshkit.ShellQuote(current) + ") && { test \"$actual\" = " + expected +
 		" || test \"$actual\" = " + sshkit.ShellQuote(relative) + "; }"
+	// 领取预算时可能等待仓储。此时巡检被取消也不能把启动命令交给连接层。
+	if ctx.Err() != nil {
+		return false
+	}
 	_, err := client.RunSudoStream(ctx, guard+" && systemctl start "+unit, nil)
 	return err == nil
 }
