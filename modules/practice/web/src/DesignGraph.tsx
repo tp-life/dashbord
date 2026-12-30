@@ -5,28 +5,37 @@ import { singlePoints, type DesignPlan, type Point } from './designModel'
 
 export const sampleDiagram = 'flowchart LR\nClient[客户端] --> Gateway[网关]\nGateway --> Service[订单服务]\nService --> Cache[缓存]\nService --> DB[数据库]'
 
-/** graph 接收 Mermaid 文本，返回节点顺序、标签和箭头。只支持一个声明或一条有向边占一行，超限和无法解析的写法报出行号。 */
+/** graph 接收 Mermaid 文本，返回节点顺序、标签和箭头。每行可写节点或带短标签的连续箭头，超限和无法解析的写法报出行号。 */
 export function graph(source: string) {
   const labels = new Map<string, string>()
   const edges: [string, string][] = []
+  const captions: string[] = []
   const lines = source.trim().split('\n')
   const header = /^(?:flowchart|graph)\s+(LR|TD|TB)$/.exec(lines[0].trim())
   if (!header) throw new Error('第一行请填写 flowchart LR 或 flowchart TD')
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i].trim()
     if (!line || line.startsWith('%%')) continue
-    const ids = line.split('-->').map(part => {
+    // 只在箭头后接受 |文字|，按段保留方向。标签作为 SVG 文本渲染，不执行 HTML 或交互指令。
+    const ids = line.split('-->').map((part, index) => {
+      if (index > 0) {
+        const caption = /^\s*\|([^|<>]{1,24})\|/.exec(part)
+        captions.push(caption?.[1].trim() || '')
+        if (caption) part = part.slice(caption[0].length)
+      }
       const match = /^([A-Za-z][A-Za-z0-9_]{0,23})(?:\[([^\[\]<>]{1,24})\])?$/.exec(part.trim())
       if (!match) throw new Error('请检查第 ' + (i + 1) + ' 行的节点标识或标签')
       const [, id, label] = match
       if (label || !labels.has(id)) labels.set(id, label || id)
       return id
     })
-    if (ids.length > 2 || ids[0] === ids[1]) throw new Error('第 ' + (i + 1) + ' 行只支持两个不同节点间的一条箭头')
-    if (ids.length === 2) edges.push([ids[0], ids[1]])
+    for (let j = 1; j < ids.length; j++) {
+      if (ids[j - 1] === ids[j]) throw new Error('第 ' + (i + 1) + ' 行的箭头不能指回同一节点')
+      edges.push([ids[j - 1], ids[j]])
+    }
     if (labels.size > 16 || edges.length > 32) throw new Error('一张图最多 16 个节点、32 条连线')
   }
-  return { labels, edges, vertical: header[1] !== 'LR' }
+  return { labels, edges, captions, vertical: header[1] !== 'LR' }
 }
 
 /** bound 接收画板坐标，返回约束在视区内的整数点，防止触摸拖到画板外后无法再次操作。 */
@@ -63,8 +72,13 @@ export function DesignGraph({ plan, move }: { plan: DesignPlan; move?: (position
         // 箭头止于目标矩形边界。节点重叠时不产生无穷大或指向画板外的线段。
         const dx = b.x - a.x, dy = b.y - a.y
         const factor = 1 - 1 / Math.max(1, Math.abs(dx) / 62, Math.abs(dy) / 22)
-        return <line key={i} x1={a.x} y1={a.y} x2={a.x + dx * factor} y2={a.y + dy * factor}
+        return <g key={i}><line x1={a.x} y1={a.y} x2={a.x + dx * factor} y2={a.y + dy * factor}
           stroke="currentColor" opacity={0.6} strokeWidth={2} markerEnd={'url(#' + marker + ')'} />
+          {model.captions[i] && <text x={(a.x+b.x)/2} y={(a.y+b.y)/2 - 6} fontSize={12} textAnchor="middle" fill="currentColor">
+            <title>{model.captions[i]}</title>
+            {model.captions[i].length > 7 ? model.captions[i].slice(0,6) + '…' : model.captions[i]}
+          </text>}
+        </g>
       })}
       {[...points].map(([id, point]) => {
         const label = model.labels.get(id)!

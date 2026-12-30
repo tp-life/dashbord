@@ -112,7 +112,7 @@ export function DesignStudy({ seed, topics, saved, back }: Props) {
           </>}
           {step === 2 && <>{note('api')}{note('domain')}{note('aggregate')}{note('events')}</>}
           {step === 3 && <>
-            <p>Mermaid 基础流程图 · 首行 flowchart LR 或 TD，每行写一个节点或一条箭头，例如 A[网关] --&gt; B[服务]。支持 16 个节点与 32 条边。可拖动节点或聚焦后用方向键移动。</p>
+            <p>Mermaid 基础流程图 · 首行 flowchart LR 或 TD，每行可写一个节点或连续箭头，例如 A[网关] --&gt;|下单| B[服务] --&gt; C[数据库]。支持 16 个节点与 32 条边。可拖动节点或聚焦后用方向键移动。</p>
             <textarea aria-label="Mermaid 架构图" className="ui-textarea w-full font-mono" rows={6} maxLength={4000}
               value={plan.diagram} spellCheck={false} placeholder={sampleDiagram} onChange={e => setPlan({ ...plan, diagram: e.target.value })} />
             <div className="flex flex-wrap gap-2">

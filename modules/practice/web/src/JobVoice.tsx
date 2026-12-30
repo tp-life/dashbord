@@ -1,5 +1,6 @@
 // 岗位面试与口语录音仅在当前轮次使用。本人另行选择才可在同一场复盘回放，文件、试听地址、草稿和许可均不持久化。
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { voiceRhythm } from './voiceRhythm'
 import { Notice } from './runtime'
 import { SpeechRequest, useLocalURL } from './SpeechRequest'
 import { recordingAudio, type SpeechAudio } from './speechAudio'
@@ -11,8 +12,10 @@ type Props = {
 }
 type Capture = { controller: AbortController; stop?: () => void }
 
-/** VoicePlayer 接收本机录音文件和无障碍名称，返回单轮播放器。卸载时主动停播，即使地址已撤销，浏览器也可能继续播放已缓冲的声音。 */
-function VoicePlayer({ recording, label }: { recording: Blob; label: string }) {
+/** VoicePlayer 接收本机录音 Blob、无障碍名称 string 与可选采样 Uint8Array，返回单轮播放器。回听失败保留手动定位。卸载时主动停播，即使地址已撤销，浏览器也可能继续播放已缓冲的声音。 */
+function VoicePlayer({ recording, label, samples }: { recording: Blob; label: string; samples?: Uint8Array }) {
+  const rhythm = useMemo(() => samples && voiceRhythm(samples), [samples])
+  const [message, tell] = useState('')
   const player = useRef<HTMLAudioElement>(null)
   const url = useLocalURL(recording)
   useEffect(() => {
@@ -26,7 +29,35 @@ function VoicePlayer({ recording, label }: { recording: Blob; label: string }) {
       current.load()
     }
   }, [url])
-  return <audio ref={player} className="w-full" controls preload="metadata" controlsList="nodownload" aria-label={label} />
+  /** replay 接收停顿起点秒数 number，返回 Promise<void>。提前一秒播放便于听清前后连读，浏览器拒绝时保留原生控件。 */
+  async function replay(start: number) {
+    const audio = player.current
+    if (!audio || !url) return
+    tell('')
+    try {
+      audio.currentTime = Math.max(0, start - 1)
+      await audio.play()
+    } catch {
+      if (player.current === audio) tell('请在播放器中手动定位后回听。')
+    }
+  }
+  return <>
+    <audio ref={player} className="w-full" controls preload="metadata" controlsList="nodownload" aria-label={label} />
+    {rhythm && <details className="rounded-lg border border-hairline p-3 text-xs">
+      <summary className="cursor-pointer font-medium">本机节奏回听 · {rhythm.quiet ? '请检查音量' : rhythm.pauses.length + ' 处可能的停顿'}</summary>
+      <div className="my-2 flex h-12 items-center gap-px" aria-hidden="true">
+        {rhythm.bars.map((v,i) => <span key={i} className="min-w-0 flex-1 rounded bg-primary" style={{height: Math.max(3, v * 100) + '%'}} />)}
+      </div>
+      {rhythm.quiet && <p>检测到的声音很弱，试试靠近麦克风后重新录制。</p>}
+      {rhythm.saturated && <p>有较多接近满幅的采样，回听是否失真，可尝试降低麦克风增益。</p>}
+      <p>按音量估计句中至少 0.4 秒的间隔。背景噪声也会影响结果。点击时间从前一秒回听，核对意群、连读和换气。结果不计分。</p>
+      <div className="mt-2 flex max-h-32 flex-wrap gap-1 overflow-auto">
+        {rhythm.pauses.map(p => <button className="ui-btn ui-btn-sm" key={p.start} onClick={() => replay(p.start)}>
+          {p.start.toFixed(2)} 秒 · 停 {(p.end - p.start).toFixed(2)} 秒</button>)}
+      </div>
+      {message && <p role="status">{message}</p>}
+    </details>}
+  </>
 }
 
 /** JobPlayback 接收曾明确许可的录音、轮次与清除回调，返回仅限本场使用的回放控件。撤销时卸载并释放对象地址，无上传操作。 */
@@ -167,7 +198,7 @@ export function JobVoice({ session, turn, scope, allowed, answer, write, retaine
           <strong>本轮试听 · {(audio.samples.length / 32000).toFixed(1)} 秒</strong>
           <button className="ui-btn ui-btn-sm" onClick={clear}>清除录音与转写草稿</button>
         </div>
-        <VoicePlayer recording={audio.wave} label="试听本轮录音" />
+        <VoicePlayer recording={audio.wave} samples={audio.samples} label="试听本轮录音" />
         {retain && <label className="flex items-start gap-2"><input type="checkbox" checked={retained} aria-label="本场允许回放本轮录音"
           onChange={e => retain(e.target.checked ? audio.wave : undefined)} />本场复盘可回放，保存或退出即清除</label>}
         <p className="text-xs text-muted">{retained ? '可只录音并提交。未填写文字时，历史仅记本轮为语音练习。' : '换题或结束后清除录音。可边听边手写，也可单独授权转写。'}</p>
