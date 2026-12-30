@@ -21,9 +21,14 @@ async function sample(browser, base, project, conflict) {
     if (!result || result.__error) return { failure: 'timeout' }
     return { ...result, browserErrors: browser.errors.length - errors }
   } catch {
+    // 上下文创建到一半就断线时没有标签句柄，无法确认已经清理。停止整批，避免孤儿页面干扰下一轮。
+    if (!tab) throw new Error('无法建立独立看板页面')
     return { failure: 'protocol' }
   } finally {
-    await tab?.close()
+    if (tab) {
+      const reply = await tab.close()
+      if (!reply?.result) throw new Error('浏览器未确认释放看板上下文')
+    }
   }
 }
 
@@ -32,10 +37,18 @@ async function sample(browser, base, project, conflict) {
 async function collect(browser, base, scope, count) {
   const rounds = []
   const consecutive = { commit: 0, conflict: 0 }
-  for (let i = 0; i < count + 3; i++) {
+  sampling: for (let i = 0; i < count + 3; i++) {
+    const phase = i < 3 ? 'preheat' : 'sample'
     for (const scenario of ['commit', 'conflict']) {
-      const row = await sample(browser, base, scope.project, scenario === 'conflict')
-      rounds.push({ phase: i < 3 ? 'preheat' : 'sample', scenario, ...row })
+      let row
+      try {
+        row = await sample(browser, base, scope.project, scenario === 'conflict')
+      } catch {
+        // 上下文建立或释放失败后不能复用浏览器。保留此前的耗时与本轮失败，剩余次数由汇总器计为缺测。
+        rounds.push({ phase, scenario, failure: 'context' })
+        break sampling
+      }
+      rounds.push({ phase, scenario, ...row })
       consecutive[scenario] = row.failure || row.browserErrors ? consecutive[scenario] + 1 : 0
     }
     if (Object.values(consecutive).some(n => n >= 3)) break

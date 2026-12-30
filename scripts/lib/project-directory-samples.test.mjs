@@ -46,6 +46,9 @@ test('首屏、检索、筛选、回车和分页证据共同决定验收结果',
   assert.equal(report.metrics.warm.attempts, 100)
   assert.equal(report.metrics.read.p95, 3)
   assert.ok(report.passed)
+  // 计划 101 轮却在最后一次关窗时断开，即便已达到最低样本数也不能放行。
+  assert.equal(summarize(rounds, 101).passed, false)
+  assert.equal(summarize([...rounds, { phase: 'warm', ready: { failure: 'close' } }], 101).passed, false)
   for (const changed of [{ keyboard: {} }, { pages: [] }, { browserErrors: 1 }, { filter: undefined },
     { ready: { failure: 'timeout' } }, { pages: [{ ...row.pages[0], read: null }] }]) {
     assert.equal(summarize([...rounds.slice(0, -1), { ...row, ...changed }]).passed, false)

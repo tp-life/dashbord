@@ -97,8 +97,14 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
       pending.set(i, (m) => (clearTimeout(t), r(m)))
       ws.send(JSON.stringify({ id: i, method, params, sessionId }))
     })
-  async function tab(url, { width = 1440, height = 900, wait = 3500, before } = {}) {
-    const { result } = await send('Target.createTarget', { url: 'about:blank' })
+  /** 接收 url（临时宿主地址）和视口、等待时长、预载脚本、独立存储选项，返回标签操作对象。
+   * 独立上下文用来隔离失败草稿与浏览器缓存。创建失败时拒绝回落到共享身份，协议错误向调用方抛出。 */
+  async function tab(url, { width = 1440, height = 900, wait = 3500, before, isolated = false } = {}) {
+    const browserContextId = isolated
+      ? (await send('Target.createBrowserContext', { disposeOnDetach: true })).result?.browserContextId
+      : undefined
+    if (isolated && !browserContextId) throw new Error('无法隔离浏览器存储')
+    const { result } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
     const { result: a } = await send('Target.attachToTarget', { targetId: result.targetId, flatten: true })
     const sid = a.sessionId
     await send('Runtime.enable', {}, sid)
@@ -134,8 +140,16 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
       reload: async (ms = 3500) => (await send('Page.reload', {}, sid), sleep(ms)),
       navigate: async (u, ms = 3500) => (await send('Page.navigate', { url: u }, sid), sleep(ms)),
       type: async (text) => (await send('Input.insertText', { text }, sid), sleep(500)),
+      /** 接收 key（键名）和 ms（等待毫秒数），返回按键完成信号，协议超时抛错。 */
       key: async (key, ms = 500) => {
-        for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: key === 'Enter' ? 13 : key === 'Escape' ? 27 : 0 }, sid)
+        // 原生按钮依赖回车字符触发默认激活。仅发送键码会收到按下和抬起事件，却无法从焦点进入详情。
+        for (const type of ['keyDown', 'keyUp']) {
+          const reply = await send('Input.dispatchKeyEvent', {
+            type, key, code: key, windowsVirtualKeyCode: key === 'Enter' ? 13 : key === 'Escape' ? 27 : 0,
+            text: key === 'Enter' && type === 'keyDown' ? '\r' : undefined,
+          }, sid)
+          if (reply.error) throw new Error('浏览器未接受按键')
+        }
         await sleep(ms)
       },
       // Modifier bits: 2 = Ctrl, 4 = Meta.
@@ -149,9 +163,35 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }, sid)
         await sleep(ms)
       },
+      /** 接收 start 和 end（两个视口像素坐标对象），按下后越过浏览器拖动阈值，再进入落点并释放。
+       * 返回异步完成信号。原生卡片需要先触发拖起再触发悬停，单次跳到终点可能没有放置事件。出错也释放按键。 */
+      async dragCard(start, end) {
+        /** 接收 type（鼠标事件类型）、point（视口坐标）和 buttons（按键掩码），无业务返回值，协议拒绝直接抛错。 */
+        async function mouse(type, point, buttons) {
+          const reply = await send('Input.dispatchMouseEvent', {
+            type, ...point, button: 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1,
+          }, sid)
+          if (reply.error) throw new Error('浏览器未接受拖动输入')
+        }
+        await mouse('mouseMoved', start, 0)
+        await mouse('mousePressed', start, 1)
+        try {
+          await mouse('mouseMoved', { x: start.x + 10, y: start.y }, 1)
+          await mouse('mouseMoved', { x: end.x, y: end.y - 1 }, 1)
+          await mouse('mouseMoved', end, 1)
+        } finally {
+          await mouse('mouseReleased', end, 0)
+        }
+      },
       /** PNG screenshot of the viewport, base64. */
       shot: async () => (await send('Page.captureScreenshot', { format: 'png' }, sid)).result.data,
-      close: () => send('Target.closeTarget', { targetId: result.targetId }),
+      /** 无参数，返回关闭回执。独立上下文必须连同其中的标签和存储一起释放，失败中止后续轮次。 */
+      async close() {
+        if (!browserContextId) return send('Target.closeTarget', { targetId: result.targetId })
+        const reply = await send('Target.disposeBrowserContext', { browserContextId })
+        if (reply.error) throw new Error('无法释放独立浏览器上下文')
+        return reply
+      },
     }
     return t
   }

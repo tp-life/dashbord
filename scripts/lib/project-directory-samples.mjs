@@ -20,9 +20,9 @@ export function fixture(index) {
   }
 }
 
-/** 接收 rounds（按文档导航分组的样本数组），返回分场景汇总及全组是否满足预算。预热不计入分位数。
+/** 接收 rounds（按文档导航分组的样本数组）与 requested（计划热导航次数），返回分场景汇总及全组是否满足预算。预热不计入分位数。
  * 一轮中前置操作失败导致后续场景缺失时，仍保留相应错误数量。目录收齐和首屏可操作分别计量。 */
-export function summarize(rounds) {
+export function summarize(rounds, requested = 100) {
   const hot = rounds.filter(row => row.phase === 'warm')
   const cold = rounds.filter(row => row.phase === 'cold')
   const metrics = {
@@ -48,7 +48,8 @@ export function summarize(rounds) {
   for (const key of ['wait', 'receive', 'read']) {
     metrics[key] = distribution(pages.map(page => ({ ms: page[key] })))
   }
-  const passed = Object.keys(budgets).every(key => metrics[key].verdict === 'passed') &&
+  // 请求超过最低样本数时也要逐轮核对。提前中断后不能仅凭已成功的前一百轮判断达标。
+  const passed = hot.length === requested && Object.keys(budgets).every(key => metrics[key].verdict === 'passed') &&
     metrics.cold.valid === 1 && metrics.directory.valid === hot.length && Object.values(coverage).every(n => n === 0)
   return { metrics, coverage, passed }
 }

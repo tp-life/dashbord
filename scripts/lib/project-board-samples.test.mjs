@@ -81,3 +81,14 @@ test('拒绝漏采、错误目标、重复提交与未曾展示的复位', () =>
   assert.equal(report.scenarios.conflict.missing, 2)
   assert.equal(report.passed, false)
 })
+
+/** 无参数或返回值。隔离上下文中断会提前停采。即使前一百轮达标，也必须保留中断分类并拒绝放行。 */
+test('看板页面释放失败保留前序耗时并标出另一组缺测', () => {
+  const rounds = samples()
+  rounds.push({ phase: 'sample', scenario: 'commit', failure: 'context' })
+  const { scenarios, passed } = summarizeBoard(rounds, 101)
+  assert.equal(scenarios.commit.metrics.paint.valid, 100)
+  assert.equal(scenarios.commit.failures.context, 1)
+  assert.equal(scenarios.conflict.missing, 1)
+  assert.equal(passed, false)
+})

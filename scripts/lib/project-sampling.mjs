@@ -1,4 +1,4 @@
-/** 两类项目浏览器采样共用独立空工作台。只允许调用临时进程公开的接口，退出时回收本轮子进程及其临时目录。 */
+/** 项目联验共用独立空工作台。只允许调用临时进程公开的接口，退出时回收本轮子进程及其临时目录。 */
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createReadStream } from 'node:fs'
@@ -28,7 +28,7 @@ export async function emptyWorkspace(api) {
 
 /** 接收 binary（验收二进制文件路径），返回用于比较前后两次构建的内容指纹，读取失败抛错。
  * 流式读取避免一次加载整个可执行文件，指纹归档不含开发机路径。 */
-async function fingerprint(binary) {
+export async function fingerprint(binary) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(binary)) hash.update(chunk)
   return hash.digest('hex')
@@ -36,7 +36,7 @@ async function fingerprint(binary) {
 
 /** 接收 child（本次创建的子进程），等待其退出，无业务返回值。超过宽限期才终止该子进程，退出失败抛错。
  * 必须先停止浏览器与宿主再回收临时目录，避免后台写入和下轮采样相互干扰。 */
-async function stop(child) {
+export async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return
   const done = once(child, 'exit')
   child.kill('SIGTERM')

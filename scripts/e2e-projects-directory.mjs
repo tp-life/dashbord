@@ -73,7 +73,9 @@ async function sample(browser, base, before, phase) {
   } catch {
     return { phase, ready: { failure: 'protocol' } }
   } finally {
-    await tab?.close()
+    // 标签关闭失败时不能继续复用可能残留焦点的窗口。交由采样循环保留失败前全部证据。
+    const reply = await tab?.close()
+    if (tab && !reply?.result?.success) throw new Error('无法确认标签已关闭')
   }
 }
 
@@ -85,12 +87,19 @@ async function collect(browser, base, scope, count) {
   let consecutive = 0
   for (let i = 0; i < count + 4; i++) {
     const phase = !i ? 'cold' : i <= 3 ? 'preheat' : 'warm'
-    const row = await sample(browser, app.base, before, phase)
-    rounds.push(row)
-    consecutive = row.directory?.ms >= 0 ? 0 : consecutive + 1
+    // 临时宿主由公共采样器启动。只使用本轮传入的地址，避免引用已移出此作用域的宿主实例。
+    try {
+      const row = await sample(browser, base, before, phase)
+      rounds.push(row)
+      consecutive = row.directory?.ms >= 0 ? 0 : consecutive + 1
+    } catch {
+      // 关闭时调试连接也可能已断开。标记本轮无效并停止，不再等待后续协议超时或丢弃前序样本。
+      rounds.push({ phase, ready: { failure: 'close' } })
+      break
+    }
     if (consecutive >= 3) break
   }
-  const summary = summarize(rounds)
+  const summary = summarize(rounds, count)
   return { rounds, summary }
 }
 
