@@ -573,7 +573,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
           <button type="button" className="ui-btn ui-btn-sm" onClick={() => pick(DEVELOPMENT)}>回到研发概览</button>
         </div>}
         {shortcuts.overlay}
-        <RepositoryChecks key={drafts.workspaceScope} ref={checks} list={list} current={current?.id} busy={setRefreshing} reload={load} />
+        {/* 常驻检查器与全部任务、回收站是同级节点。保留身份切换时的重建语义，同时避免复用页面键。 */}
+        <RepositoryChecks key={JSON.stringify(['repository-checks', drafts.workspaceScope])} ref={checks} list={list} current={current?.id} busy={setRefreshing} reload={load} />
         {back && (
           <button type="button" onClick={goBack} className="mb-4 inline-flex items-center gap-1 text-[13px] text-muted hover:text-ink">
             <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}

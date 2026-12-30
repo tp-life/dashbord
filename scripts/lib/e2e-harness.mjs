@@ -97,9 +97,9 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
       pending.set(i, (m) => (clearTimeout(t), r(m)))
       ws.send(JSON.stringify({ id: i, method, params, sessionId }))
     })
-  /** 接收 url（临时宿主地址）和视口、等待时长、预载脚本、独立存储选项，返回标签操作对象。
+  /** 接收 url（临时宿主地址）和视口、等待时长、预载脚本、独立存储和触控模拟选项，返回标签操作对象。
    * 独立上下文用来隔离失败草稿与浏览器缓存。创建失败时拒绝回落到共享身份，协议错误向调用方抛出。 */
-  async function tab(url, { width = 1440, height = 900, wait = 3500, before, isolated = false } = {}) {
+  async function tab(url, { width = 1440, height = 900, wait = 3500, before, isolated = false, touch = false } = {}) {
     const browserContextId = isolated
       ? (await send('Target.createBrowserContext', { disposeOnDetach: true })).result?.browserContextId
       : undefined
@@ -109,11 +109,25 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
     const sid = a.sessionId
     await send('Runtime.enable', {}, sid)
     await send('Page.enable', {}, sid)
-    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sid)
+    const metrics = await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: touch }, sid)
+    if (metrics.error) throw new Error('无法设置测试视口')
+    if (touch) {
+      const response = await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }, sid)
+      if (response.error) throw new Error('无法开启单点触控')
+    }
     if (before) await send('Page.addScriptToEvaluateOnNewDocument', { source: before }, sid)
     await send('Page.navigate', { url }, sid)
     await sleep(wait)
     const t = {
+      /** 接收 x、y（视口内的像素坐标），返回轻触完成信号，未启用触控或协议失败时抛错。
+       * 真实命中由浏览器决定，不能直接调用元素的点击回调绕开遮挡或禁用状态。 */
+      async tap(x, y) {
+        if (!touch) throw new Error('当前标签未启用触控')
+        const start = await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }, sid)
+        if (start.error) throw new Error('浏览器拒绝触控按下')
+        const end = await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sid)
+        if (end.error) throw new Error('浏览器拒绝触控抬起')
+      },
       /** 切换当前标签的网络状态。offline 为布尔值，返回异步完成信号，协议错误使测试失败。 */
       async offline(offline) {
         await send('Network.enable', {}, sid)

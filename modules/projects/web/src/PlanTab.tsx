@@ -210,6 +210,8 @@ export function PlanTab({
       {failure}
       <TaskDrawers editors={editors} rows={ordered}
         developmentFocus={located} name={() => panel?.projectName ?? ''} reload={load} milestones={milestones} />
+      {/* 详情页已按项目标识重建整个计划。工具栏和下方各区使用自己的固定位置，
+          避免同级组件重复使用项目键，导致条件项变化时残留旧按钮、重复面板并推走焦点。 */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1 basis-64">
           <QuickTask
@@ -221,8 +223,8 @@ export function PlanTab({
             onDetail={initial => editors.create(projectId, { task_type: typeFilter || 'general', ...initial, iteration_id: activeIteration?.id, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' })}
           />
         </div>
-        {plan.columns && <BoardSettings key={projectId} project={projectId} layout={layout} reload={load} />}
-        <PlanRecycle key={projectId} projectId={projectId} onChanged={load} />
+        {plan.columns && <BoardSettings project={projectId} layout={layout} reload={load} />}
+        <PlanRecycle projectId={projectId} onChanged={load} />
         {aiReady && !hidden.has('assist') && (
           <button type="button" className="ui-btn h-9 shrink-0" onClick={() => setDecomposeOpen(true)} title="输入需求描述，用 AI 自动拆解为多个任务卡片">
             <Sparkles className="h-3.5 w-3.5 text-primary" /> AI 拆解需求
@@ -230,11 +232,11 @@ export function PlanTab({
         )}
       </div>
 
-      {plan.requirements && <Requirements key={projectId} project={projectId} rows={plan.requirements} tasks={plan.tasks}
+      {plan.requirements && <Requirements project={projectId} rows={plan.requirements} tasks={plan.tasks}
         focus={focus?.ref.startsWith('requirement:') ? focus : null} reload={load} split={setDecomposeOpen} />}
-      {plan.iterations && <Iterations key={projectId} project={projectId} rows={plan.iterations} tasks={plan.tasks}
+      {plan.iterations && <Iterations project={projectId} rows={plan.iterations} tasks={plan.tasks}
         reload={load} filter={iterationFilter} select={setIterationFilter} />}
-      <PlanTimeline key={projectId} project={projectId} reload={load} />
+      <PlanTimeline project={projectId} reload={load} />
       <MilestoneStrip milestones={milestones} tasks={plan.tasks} active={msFilter} onFilter={setMsFilter} onEdit={(m) => setMsDlg({ milestone: m })} onAdd={() => setMsDlg({})} />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -285,7 +287,6 @@ export function PlanTab({
       {msDlg && <MilestoneDialog key={JSON.stringify([projectId, msDlg.milestone?.id])} projectId={projectId} milestone={msDlg.milestone} onClose={() => setMsDlg(null)} onSaved={load} />}
       {decomposeOpen && (
         <AIDecomposeDialog
-          key={projectId}
           projectId={projectId}
           projectName={panel?.projectName || projectId}
           source={typeof decomposeOpen === 'object' ? decomposeOpen : undefined}
@@ -483,7 +484,7 @@ function Board({
   // 只在生成意图的原始筛选快照上展示临时位置。新快照可能来自同步、撤权或其他编辑，不允许迟到回执覆盖它。
   const pending = projection?.base === columns ? projection : undefined
   const displayed = pending?.rows ?? columns
-  const { root, focusKey } = useBoardFocus(layout, displayed)
+  const { root, focusKey, followMove } = useBoardFocus(layout, displayed, saving)
   const [intent, setIntent] = useState('')
   // 打开移动面板时冻结可见顺序和任务版本。同一时刻只允许一次位置提交，不能在同步刷新后按新下标猜测原意。
   const [choosing, setChoosing] = useState<{ task: Task; columns: Record<string, Task[]> }>()
@@ -551,6 +552,8 @@ function Board({
     const place = anchor ? ' #' + anchor.number + (position.after ? ' 之后' : ' 之前') : '列尾'
     const target = destination.name + place
     moving.current = true
+    // 菜单关闭时触发按钮可能随跨列移动卸载。只为显式菜单操作保留原任务键，拖放不改变键盘焦点。
+    if (choosing?.task === card) followMove(taskKey(card))
     setProjection(preview)
     setSaving(true)
     setIntent('正在将任务 #' + card.number + ' 移至' + target)
@@ -581,8 +584,9 @@ function Board({
       <p role="status" aria-live="polite" aria-atomic="true" className="text-[13px] text-muted empty:sr-only">{intent}</p>
       {choosing && <MoveTask layout={layout} task={choosing.task} columns={choosing.columns} close={() => setChoosing(undefined)}
         confirm={(col, gap, reason) => void drop(choosing.task, col, gap, choosing.columns[col], reason)} />}
+      {/* 单列轨道允许缩到内容最小宽度以下，长英文标题在卡内换行。桌面仍按列数水平滚动。 */}
       <div ref={root} data-task-board aria-busy={saving}
-        className="grid gap-4 lg:grid-flow-col lg:auto-cols-[minmax(16rem,1fr)] lg:overflow-x-auto lg:pb-3">
+        className="grid grid-cols-1 gap-4 lg:grid-cols-none lg:grid-flow-col lg:auto-cols-[minmax(16rem,1fr)] lg:overflow-x-auto lg:pb-3">
         {layout.map(column => {
           const col = column.id
           const status = columnStatus(column)
@@ -605,9 +609,9 @@ function Board({
                 if (!event.currentTarget.contains(event.relatedTarget as Node)) clearMarker()
               }}>
               <div className="flex items-center justify-between px-1.5 pb-2 pt-1">
-                <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink">
-                  <span className={`h-2 w-2 rounded-full ${COLUMN_STYLE[status].dot}`} />
-                  {column.name}
+                <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-ink">
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${COLUMN_STYLE[status].dot}`} />
+                  <span className="min-w-0 break-words">{column.name}</span>
                 </span>
                 <span className={`rounded-full px-2 font-mono text-[11px] leading-[18px] ${COLUMN_STYLE[status].count}`}>{rows.length}</span>
               </div>
@@ -742,7 +746,8 @@ const TaskCard = memo(function TaskCard({
         <span className="shrink-0 pt-px font-mono text-[11px] text-muted-soft">#{t.number}</span>
         <button type="button" data-project-key-item data-task-return={taskKey(t)} onClick={() => onOpen(t)} aria-label={'打开任务 #' + t.number + ' ' + t.title}
           className={`min-w-0 flex-1 break-words text-left text-[13px] leading-snug after:absolute after:inset-0 ${t.status === 'done' ? 'text-muted line-through' : 'text-ink'}`}>{t.title}</button>
-        <button type="button" className="relative min-h-10 shrink-0 rounded px-2 text-[12px] text-muted hover:text-primary sm:min-h-0 sm:px-1"
+        {/* 平板也可能没有悬停能力。移动与快捷移列都明确显示，只在精细指针设备上压缩高度。 */}
+        <button type="button" className="relative min-h-10 shrink-0 rounded px-2 text-[12px] text-muted hover:text-primary sm:pointer-fine:min-h-0 sm:pointer-fine:px-1"
           onClick={() => onMove?.(t)} disabled={!onMove} aria-label={'移动任务 #' + t.number}>移动</button>
         <button
           type="button"
@@ -752,7 +757,7 @@ const TaskCard = memo(function TaskCard({
             onQuickStatus(t, nextStatus)
           }}
           disabled={!onMove}
-          className="relative min-h-10 shrink-0 rounded px-1 text-[11px] sm:min-h-0 text-muted opacity-100 hover:bg-surface hover:text-primary sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"
+          className="relative min-h-10 max-w-[35%] shrink-0 break-words rounded px-1 text-[11px] sm:pointer-fine:min-h-0 text-muted hover:bg-surface hover:text-primary"
           title={`快捷移至「${destination.name}」`}
         >
           → {destination.name}

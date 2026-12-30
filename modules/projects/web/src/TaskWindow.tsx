@@ -8,11 +8,39 @@ import { taskKey } from './taskSessions'
 const size = 24
 type FocusTarget = { key: string; top?: number }
 
-/** 接收 layout（列顺序）和 columns（显示中的列数组映射），返回容器引用及待定位的复合键。
+/** 接收 layout（列顺序）、columns（显示中的列数组映射）和 saving（布尔值，移动是否尚未核对），
+ * 返回容器引用、待定位的复合键和菜单移动后的定位登记函数。
  * 快捷键和抽屉返回都从完整筛选结果挑选目标。目标已被移除或出现模态窗口时放弃本次定位，无异常。 */
-export function useBoardFocus(layout: BoardColumn[], columns: Record<string, Task[]>) {
+export function useBoardFocus(layout: BoardColumn[], columns: Record<string, Task[]>, saving: boolean) {
   const root = useRef<HTMLDivElement>(null)
   const [target, setTarget] = useState<FocusTarget>()
+  const [moveKey, followMove] = useState('')
+
+  /** 无参数，返回可选的监听清理函数。菜单提交后以重读结果为准，失败回退时也只找原卡片。
+   * 保存期间用户可能已用键盘或指针离开。此时取消本次定位，防止慢回执突然滚动页面。 */
+  useLayoutEffect(() => {
+    if (!moveKey) return
+    if (!saving) {
+      followMove('')
+      const board = root.current
+      const active = document.activeElement
+      if (!board?.getClientRects().length || document.hidden) return
+      // 若宿主已经把焦点还给原卡片的按钮，可继续定位。其他控件获得的焦点不得覆盖。
+      if (active && active !== document.body &&
+          active.closest('[data-board-index]')?.querySelector<HTMLElement>('[data-task-return]')?.dataset.taskReturn !== moveKey) return
+      setTarget({ key: moveKey })
+      return
+    }
+    const controller = new AbortController()
+    /** 无参数和返回值。只撤销本机焦点意图，不中断已发送的位置请求，重复执行安全。 */
+    function cancel() {
+      followMove('')
+    }
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'blur']) {
+      window.addEventListener(event, cancel, { signal: controller.signal, passive: true, capture: event !== 'blur' })
+    }
+    return () => controller.abort()
+  }, [moveKey, saving])
   useLayoutEffect(() => {
     const board = root.current
     if (!board) return
@@ -51,7 +79,7 @@ export function useBoardFocus(layout: BoardColumn[], columns: Record<string, Tas
       break
     }
   }, [target])
-  return { root, focusKey: target?.key }
+  return { root, focusKey: target?.key, followMove }
 }
 
 /** 接收 rows（单列快照）、pin（拖动或保存中的任务标识）、focusKey（待聚焦复合键）及 render（卡片渲染函数）。

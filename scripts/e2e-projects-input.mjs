@@ -1,0 +1,234 @@
+#!/usr/bin/env node
+/** Q66–Q68 通过临时工作台与浏览器协议验证看板的键盘和触控路径。
+ * 仅使用本轮合成的任务。报告不含正文、身份、存储内容或真实工作台地址。 */
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
+import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
+
+/** 无参数，在页面安装控件定位器，返回空值。原生下拉菜单由系统绘制，仅向页面交付用户选择后的值。
+ * 其他按钮一律通过浏览器命中测试和输入协议触发。元素不可见或被遮挡时不伪造点击。 */
+function install() {
+  const ui = window.probe = {}
+  /** 无参数，仅延迟下一次看板位置的成功回执，无返回值。实际请求仍由宿主核验并落库。
+   * 页面没有在十秒内释放时自动解除等待并记录超时，防止故障导致用例误报或长期挂起。 */
+  ui.holdMove = () => {
+    const send = window.fetch.bind(window)
+    /** 接收 input（请求或地址）及 init（可选配置），返回原始响应，宿主拒绝或请求失败照常传播。 */
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href)
+      if (url.origin !== location.origin || url.pathname !== '/api/projects-hub/drafts/v1/positions' ||
+          (init?.method ?? input.method) !== 'POST') return send(input, init)
+      window.fetch = send
+      const response = await send(input, init)
+      if (response.ok) {
+        await new Promise(resolve => {
+          const timer = setTimeout(() => { ui.timedOut = true; resolve() }, 10000)
+          /** 无参数，释放挂起的成功回执，不返回正文，重复释放无副作用。 */
+          ui.release = () => { clearTimeout(timer); resolve() }
+        })
+      }
+      return response
+    }
+  }
+  /** 接收 selector（选择器字符串）和可选 text（按钮文字），返回唯一可见节点或空值，歧义不继续。 */
+  ui.node = (selector, text) => {
+    const hits = [...document.querySelectorAll(selector)].filter(el =>
+      el.getClientRects().length && (!text || el.textContent.trim() === text))
+    return hits.length === 1 ? hits[0] : null
+  }
+  /** 接收 name（区域或列的值），返回是否找到可操作的下拉框。重复轮询不会重复触发变更。 */
+  ui.choose = name => {
+    const select = [...document.querySelectorAll('select')].find(el => el.getClientRects().length &&
+      (name === 'plan' ? el.closest('label')?.textContent.includes('项目区域') : el.closest('[role=dialog]')) &&
+      [...el.options].some(o => o.value === name && !o.disabled))
+    if (!select || select.disabled) return false
+    if (select.value !== name) {
+      select.value = name
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    return true
+  }
+  /** 接收 selector（选择器）与可选 text（按钮文字），返回视口内可触控的中心坐标或空值。
+   * 宽度在滚动前另行检查。定位后再次核对可视范围和实际命中，避免遮挡时误触旁边的按钮。 */
+  ui.point = (selector, text) => {
+    const el = ui.node(selector, text)
+    if (!el || el.disabled) return null
+    const rect = el.getBoundingClientRect()
+    if (rect.top < 0 || rect.bottom > innerHeight || !el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) {
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    }
+    const { left, top, width, height } = el.getBoundingClientRect()
+    const x = left + width / 2
+    const y = top + height / 2
+    if (left < -1 || left + width > innerWidth + 1 || !el.contains(document.elementFromPoint(x, y))) return null
+    return { x, y }
+  }
+  /** 无参数，检查当前任务按钮是否在视口内且可见，返回布尔值。按钮被抽屉遮挡时不算焦点恢复成功。 */
+  ui.focused = () => {
+    const el = document.activeElement
+    if (!el?.matches('[data-task-return]')) return false
+    const rect = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  }
+  /** 无参数，返回需求、迭代与时间线是否各自只挂载一次。重复面板会在触摸和点击之间挤走卡片。 */
+  ui.unique = () => {
+    const page = document.querySelector('[data-task-board]')?.parentElement
+    if (!page) return false
+    const labels = [...page.querySelectorAll('button')].map(el => el.textContent.trim())
+    return ['新建需求', '新建迭代', '计划甘特图'].every(name => labels.filter(label => label.startsWith(name)).length === 1)
+  }
+}
+
+/** 接收 api（临时请求函数）和 root（项目公开路径前缀），返回本轮项目与两条任务。创建失败中止。 */
+async function seed(api, root) {
+  const project = await request(api, 'POST', root + 'empty', { name: '输入联验', operation_id: randomUUID() })
+  const path = root + encodeURIComponent(project.id) + '/'
+  const tasks = []
+  for (const title of ['核对焦点', '准备一段没有自然折行点的长标题' + 'TaskTitle'.repeat(8)]) {
+    tasks.push(await request(api, 'POST', path + 'tasks', {
+      title, status: 'todo', remind_minutes: -1, operation_id: randomUUID(),
+    }))
+  }
+  return { path, project, tasks }
+}
+
+/** 接收 app（临时宿主）、browser（浏览器）、root（项目路径）以及 size（视口配置），返回本轮固定检查项。
+ * 每种视口独用项目与浏览器上下文。任一关键前提失败即停止当前路径，确保不会误改另一张卡片。 */
+async function sample(app, browser, root, size) {
+  const { path, project, tasks } = await seed(app.api, root)
+  const tab = await browser.tab(app.base + '/#projects/' + encodeURIComponent(project.id), {
+    ...size, wait: 0, isolated: true, before: '(' + install.toString() + ')()',
+  })
+  const report = { ...size, checks: {} }
+  const modal = '[role=dialog]'
+  const input = modal + ' input[data-autofocus]'
+  const cards = '[data-task-board] [data-task-return]'
+  const first = '[data-board-index="0"] [data-task-return]'
+  const selected = 'document.activeElement === probe.node(' + JSON.stringify(first) + ')'
+  /** 接收 name（固定检查名称）、condition（页面表达式）和可选 limit（毫秒数），无返回值。
+   * 只认可布尔真，协议错误对象不得作为成功结果。失败时报告检查名，不透传页面异常。 */
+  async function check(name, condition, limit = 5000) {
+    report.checks[name] = await tab.until(condition, limit) === true
+    if (!report.checks[name]) throw new Error(name)
+  }
+  /** 接收 name（检查名称）、selector（目标选择器）和可选 label（文字），返回输入完成信号。
+   * 不可达时中止当前样本，不改用代码点击。 */
+  async function press(name, selector, label = '') {
+    const point = await tab.until('probe.point(' + JSON.stringify(selector) + ',' + JSON.stringify(label) + ')', 3000)
+    report.checks[name] = Number.isFinite(point?.x) && Number.isFinite(point?.y)
+    if (!report.checks[name]) throw new Error(name)
+    if (size.touch) await tab.tap(point.x, point.y)
+    else await tab.click(point.x, point.y, 50)
+  }
+  try {
+    await check('detail', '!!document.querySelector("[data-project-detail]") && innerWidth === ' + size.width +
+      (size.touch ? ' && navigator.maxTouchPoints > 0' : ''), 15000)
+    await check('navigation', 'probe.choose("plan") || !!probe.node("button","计划") || !!document.querySelector("[data-task-board]")')
+    if (await tab.eval('!document.querySelector("[data-task-board]") && !probe.choose("plan")') === true) {
+      await press('plan', 'button', '计划')
+    }
+    await check('board', 'document.querySelectorAll(' + JSON.stringify(cards) + ').length === 2')
+    report.checks.unique = await tab.eval('probe.unique()') === true
+    report.checks.width = await tab.eval('document.documentElement.scrollWidth <= innerWidth + 1 && ' +
+      '[...document.querySelectorAll("[data-board-index]")].every(el=>el.getBoundingClientRect().right <= innerWidth + 1)') === true
+    if (size.touch) {
+      report.checks.touchControls = await tab.eval(`[...document.querySelectorAll('[data-board-index]')].every(row => {
+        const controls = row.querySelectorAll('button[aria-label^="移动任务"],button[title^="快捷移至"]')
+        return controls.length === 2 && [...controls].every(btn => btn.getBoundingClientRect().height >= 40 &&
+          getComputedStyle(btn).visibility === 'visible' && Number(getComputedStyle(btn).opacity) > 0)
+      })`) === true
+      await press('open', first)
+    } else {
+      await tab.eval('document.activeElement.blur()')
+      await tab.key('j', 80)
+      await check('first', selected + ' && probe.focused()')
+      await tab.key('j', 80)
+      await check('next', 'document.activeElement.closest("[data-board-index]")?.dataset.boardIndex === "1" && probe.focused()')
+      await tab.key('k', 80)
+      await check('previous', selected + ' && probe.focused()')
+      await tab.key('Enter', 100)
+    }
+    await check('drawer', '!!probe.node(' + JSON.stringify(input) + ')')
+    const before = await tab.eval('probe.node(' + JSON.stringify(input) + ').value')
+    const target = tasks.find(row => row.title === before)
+    if (!target) throw new Error('target')
+    await press('title', input)
+    await tab.eval('document.activeElement.select()')
+    await tab.type('输入核对')
+    await tab.key('p', 80)
+    await check('inputScope', 'document.activeElement.matches("input[data-autofocus]") && document.querySelectorAll("[role=dialog]").length === 1')
+    await tab.key('Escape', 100)
+    await check('dirtyGuard', 'document.activeElement.textContent.trim() === "继续编辑"')
+    if (size.touch) await press('continue', modal + ' button', '继续编辑')
+    else await tab.key('Enter', 100)
+    await check('retained', '!probe.node("[role=dialog] button","继续编辑") && probe.node(' + JSON.stringify(input) + ')?.value === "输入核对"')
+    await press('save', modal + ' button', '保存')
+    await check('saved', '!document.querySelector("[role=dialog]") && probe.node(' + JSON.stringify(first) + ')?.textContent === "输入核对"')
+    report.checks.focusReturn = await tab.until(selected + ' && probe.focused()', 1800) === true
+    const move = '[data-board-index="0"] button[aria-label^="移动任务"]'
+    if (size.touch) await press('move', move)
+    else {
+      await tab.key('Tab', 120)
+      await check('moveTab', 'document.activeElement === probe.node(' + JSON.stringify(move) + ')')
+      await tab.key('Enter', 80)
+    }
+    await check('destination', 'probe.choose("doing")')
+    await press('confirm', modal + ' button', '确认移动')
+    await check('moved', 'document.querySelector(\'[data-board-column="doing"] [data-task-return]\')?.textContent === "输入核对" && ' +
+      'document.querySelector("[data-task-board]")?.getAttribute("aria-busy") === "false"')
+    const saved = (await request(app.api, 'GET', path + 'plan')).tasks
+    const other = tasks.find(row => row.id !== target.id)
+    report.checks.persisted = saved.length === 2 &&
+      saved.some(row => row.id === target.id && row.title === '输入核对' && row.status === 'doing') &&
+      saved.some(row => row.id === other.id && row.title === other.title && row.status === 'todo')
+    report.checks.afterMove = await tab.until('probe.focused() && document.activeElement.textContent === "输入核对"', 1500) === true
+    report.checks.uniqueAfterMove = await tab.eval('probe.unique()') === true
+    if (!size.touch) {
+      // 第二次明确移动时延迟成功回执。用户在此期间已用快捷键切到输入框，不能再把焦点拉回卡片。
+      await tab.eval('probe.holdMove()')
+      await press('moveBack', '[data-board-column="doing"] button[aria-label^="移动任务"]')
+      await check('backDestination', 'probe.choose("todo")')
+      await press('backConfirm', modal + ' button', '确认移动')
+      await check('delayed', '!!probe.release && !document.querySelector("[role=dialog]")')
+      await tab.key('n', 100)
+      await check('quick', 'document.activeElement.matches("[data-project-quick]")')
+      await tab.eval('probe.release()')
+      await check('settled', 'document.querySelector("[data-task-board]")?.getAttribute("aria-busy") === "false" && ' +
+        'document.querySelectorAll(\'[data-board-column="todo"] [data-task-return]\').length === 2')
+      report.checks.noFocusTheft = await tab.eval('!probe.timedOut && document.activeElement.matches("[data-project-quick]")') === true
+      const latest = (await request(app.api, 'GET', path + 'plan')).tasks
+      report.checks.returned = latest.length === 2 && latest.some(row => row.id === target.id && row.status === 'todo')
+    }
+  } catch (err) {
+    report.failure = Object.hasOwn(report.checks, err.message) ? err.message : 'unexpected'
+  } finally {
+    await tab.close()
+  }
+  report.passed = !report.failure && Object.values(report.checks).every(Boolean)
+  return report
+}
+
+const binary = resolve(process.argv[2] || 'bin/dashbord')
+const build = await fingerprint(binary)
+const dir = await mkdtemp(join(tmpdir(), 'projects-input-'))
+const children = []
+let browser
+try {
+  const app = await startDashbord(binary, join(dir, 'data'), children)
+  const root = await emptyWorkspace(app.api)
+  browser = await startChrome(process.env.CHROME || 'google-chrome-stable', dir, children)
+  const samples = []
+  for (const size of [{ width: 360, height: 740, touch: true }, { width: 768, height: 1024, touch: true }, { width: 1366, height: 820, touch: false }]) {
+    samples.push(await sample(app, browser, root, size))
+  }
+  const passed = samples.every(row => row.passed)
+  console.log(JSON.stringify({ version: 1, build, samples, passed }))
+  if (!passed) process.exitCode = 1
+} finally {
+  browser?.close()
+  await Promise.all(children.reverse().map(stop))
+  await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+}
