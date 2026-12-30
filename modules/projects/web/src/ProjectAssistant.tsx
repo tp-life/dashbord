@@ -1,5 +1,6 @@
 /** 项目和任务共用单次授权入口。会话只在当前窗口内显示，不写入草稿、浏览器存储、同步或备份。 */
 import { useEffect, useRef, useState } from 'react'
+import { useResourceSuspension } from './useResourceVisibility'
 import { citationLines } from './assistantCitations'
 import { AIReviewButton, type AIApproval } from './AIReview'
 import { useHiddenFeatures } from './ProjectDisplaySettings'
@@ -56,7 +57,8 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirmPolicy, setConfirmPolicy] = useState(false)
-  const [stopping, setStopping] = useState(false)
+  const [state, setState] = useState<'ready' | 'paused' | 'stopping' | 'stopped' | 'unknown'>('ready')
+  const revoking = useRef(false)
   const pending = useRef<AbortController | null>(null)
 
   /** 接收 items（本轮已选提交），无返回值或异常。任何提交选择变化都撤回文件授权，不能把旧范围带到另一组提交。 */
@@ -78,10 +80,15 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
     setReadme(undefined)
     setTurns([])
     setConfirmPolicy(false)
-    setStopping(false)
     setError('')
     setRevision(n => n + 1)
   }
+
+  // 浏览器恢复时可能缺少撤权事件。丢弃引用和候选，必须手动重读，不能自动重放问题或覆盖停止回执。
+  useResourceSuspension(() => {
+    reset()
+    setState(previous => previous === 'ready' ? 'paused' : previous)
+  })
 
   /** 处理宿主事件对象，无返回值和异常。笔记或项目权限变更时不保留可能受保护的历史片段。 */
   useLiveEvent(event => {
@@ -90,6 +97,7 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
 
   /** 按当前标识获取候选。无参，返回卸载清理函数。网络失败只保留重试入口，禁止复用旧权限。 */
   useEffect(() => {
+    if (state !== 'ready' || document.hidden || revoking.current) return
     const ctrl = new AbortController()
     pending.current = ctrl
     const suffix = task ? '?task_id=' + encodeURIComponent(task) : ''
@@ -102,7 +110,7 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
       ctrl.abort()
       pending.current?.abort()
     }
-  }, [root, task, revision])
+  }, [root, task, revision, state])
 
   const disabled = !!view && view.policy !== '' && view.policy !== 'review'
   // 保留输入中的空值，等行号完整有效再允许预览，不能把清空的结束行误解为授权剩余全文。
@@ -116,25 +124,25 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
 
   /** 无参撤销当前项目在设备端的待确认和在途请求，返回 Promise<void>。网络失败时提示用户核对服务端状态。 */
   async function stop() {
-    pending.current?.abort()
-    const ctrl = new AbortController()
-    pending.current = ctrl
-    setStopping(true)
+    if (revoking.current || state !== 'ready') return
+    revoking.current = true
+    reset()
+    setState('stopping')
     try {
-      const result = await api<{ revoked: boolean }>(root + '/stop', { method: 'POST', body: '{}', signal: ctrl.signal })
-      if (!result.revoked) throw new Error('没有收到停止回执')
-      if (!ctrl.signal.aborted) reset()
+      // 停止请求独立于已中止的会话。即使本次撤销先触发了项目事件，或用户关闭弹窗，也要等服务端完成。
+      // 回执只影响当前组件，不把它写到新项目。没有明确成功时保留未确认提示，不替用户自动重发。
+      const result = await api<{ revoked: boolean }>(root + '/stop', { method: 'POST', body: '{}' })
+      setState(result?.revoked === true ? 'stopped' : 'unknown')
     } catch {
-      if (!ctrl.signal.aborted) {
-        reset()
-        setError('已停止当前窗口的请求，未能确认其他窗口的停止状态')
-      }
+      setState('unknown')
+    } finally {
+      revoking.current = false
     }
   }
 
   /** 无参提交项目规则，返回 Promise<void>。只携带显示时的项目版本，失败需重新核对，不能覆盖其他设备的选择。 */
   async function changePolicy() {
-    if (!view || busy) return
+    if (revoking.current || state !== 'ready' || !view || busy) return
     const ctrl = new AbortController()
     pending.current = ctrl
     setBusy(true)
@@ -153,7 +161,7 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
 
   /** 接收 approval（单次预览回执），返回 Promise<void>。发送只使用当前问题和范围，取消和失败不重放。 */
   async function send(approval: AIApproval) {
-    if (!view || busy || disabled) return
+    if (revoking.current || state !== 'ready' || !view || busy || disabled) return
     const ctrl = new AbortController()
     pending.current = ctrl
     setBusy(true)
@@ -179,11 +187,17 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
   }
 
   return <Dialog title={task ? '任务助手' : '项目助手'} wide="xl" onClose={close}
-    description="只使用已保存的资料。每轮单独确认，不发送历史问答，关闭后清空会话。"
+    description="只使用已保存的资料。每轮单独确认，不发送历史问答，关闭、切换标签页或离线会清空会话。"
     footer={<button type="button" className="ui-btn" onClick={close}>{busy ? '停止并关闭' : '关闭'}</button>}>
     <div className="space-y-4 text-[13px]">
       {error && <Notice tone="error">{error} <button type="button" className="ui-btn ui-btn-sm" onClick={reset}>重新读取</button></Notice>}
-      {!view && !error && <p role="status">正在核对可用资料…</p>}
+      {state === 'stopping' && <p role="status">正在撤销本机项目 AI 确认…</p>}
+      {state === 'stopped' && <p role="status">已停止本机项目 AI 并撤销确认。已发送的数据无法追回。</p>}
+      {state === 'unknown' && <Notice tone="warn">当前窗口已停止等待，未能确认其他窗口的停止状态。</Notice>}
+      {state === 'paused' && <p role="status">页面离开前台或网络中断，已清空上次会话。</p>}
+      {state !== 'ready' && state !== 'stopping' &&
+        <button type="button" className="ui-btn" onClick={() => setState('ready')}>重新核对资料</button>}
+      {state === 'ready' && !view && !error && <p role="status">正在核对可用资料…</p>}
       {view && <>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong>{view.name}{view.task_title && ' · ' + view.task_title}</strong>
@@ -191,11 +205,11 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
             {disabled ? '恢复逐次确认' : '禁止此项目使用 AI'}
           </button>
         </div>
-        {!disabled && <details>
+        {!disabled && !confirmPolicy && <details>
           <summary className="cursor-pointer">停止本机项目 AI 与撤销确认</summary>
           <p>影响本机此项目的所有任务和窗口。已发送的数据无法追回，手工交接的代理需在外部停止。新请求仍可重新预览。</p>
-          <button type="button" className="ui-btn ui-btn-sm" disabled={stopping} onClick={() => void stop()}>
-            {stopping ? '正在撤销…' : '确认停止并撤销'}
+          <button type="button" className="ui-btn ui-btn-sm" onClick={() => void stop()}>
+            确认停止并撤销
           </button>
         </details>}
         {!!view.recent?.length && <details>
@@ -237,7 +251,7 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
             <textarea aria-label="本轮问题" className="ui-textarea w-full" rows={3} maxLength={1000} value={question}
               placeholder="例如，根据所选资料，验收前还缺哪些信息？" onChange={e => setQuestion(e.target.value)} />
           </fieldset>
-          <AIReviewButton url={root + '/ask'} input={input} disabled={busy || stopping || invalidRange || (!!code && !input.code) || (!chosen.length && !pages.length && !commits.length && !readme) || !question.trim()}
+          <AIReviewButton url={root + '/ask'} input={input} disabled={busy || state !== 'ready' || invalidRange || (!!code && !input.code) || (!chosen.length && !pages.length && !commits.length && !readme) || !question.trim()}
             className="ui-btn ui-btn-primary" onSend={send}>{busy ? '正在生成…' : '预览并核对模型'}</AIReviewButton>
           {turns.map(turn => <AssistantTurn key={turn.answered_at} turn={turn} project={project} close={close} />)}
         </>}

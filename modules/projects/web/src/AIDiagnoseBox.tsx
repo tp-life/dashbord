@@ -1,4 +1,5 @@
 /** 项目失败诊断只展示本次已确认请求的增量，不持久化日志或模型结果。 */
+import { useResourceSuspension } from './useResourceVisibility'
 import { AIReviewButton, useAIInvalidation } from './AIReview'
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Sparkles, X } from 'lucide-react'
@@ -98,6 +99,7 @@ export function useAIDiagnose() {
   }
 
   useAIInvalidation(close)
+  useResourceSuspension(close)
   return { open, busy, text, err, start, close }
 }
 

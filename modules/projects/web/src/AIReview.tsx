@@ -1,5 +1,6 @@
 /** 项目助手统一预览入口。输入和短期确认只保留在当前组件，关闭后丢弃，不写入偏好、同步或备份。 */
 import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes } from 'react'
+import { useResourceSuspension } from './useResourceVisibility'
 import { api, Dialog, Notice, useLiveEvent } from './runtime'
 
 /** 确认标识与选择必须一起提交。服务端会重新读取来源、验证模型与正文。 */
@@ -63,12 +64,14 @@ function Review({ url, source, onClose, onSend }: {
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const sent = useRef(false)
-  useAIReviewExpiry(preview, onClose)
-  useAIInvalidation(() => {
-    // 同一事件循环中可能仍有点击排队，先阻止交付确认，再卸载窗口并中断网络请求。
+  /** 无参数或返回值。先阻止排队中的确认点击，卸载时中断预览请求。重复通知不再发送授权。 */
+  const discard = useCallback(() => {
     sent.current = true
     onClose()
-  }, url.endsWith('/ask'))
+  }, [onClose])
+  useAIReviewExpiry(preview, discard)
+  useAIInvalidation(discard, url.endsWith('/ask'))
+  useResourceSuspension(discard)
 
   // 独立路由保证旧服务端无法把预览解释为生成。快速切换时，旧请求即使晚返回也不更新当前确认。
   useEffect(() => {

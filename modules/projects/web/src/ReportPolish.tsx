@@ -1,4 +1,5 @@
 /** 复盘润色只处理用户选中的一段文字，核对结果时仍可继续手工编辑。模型候选不参加保存或导出。 */
+import { useResourceSuspension } from './useResourceVisibility'
 import { useEffect, useRef, useState } from 'react'
 import { AIReviewButton, useAIInvalidation, type AIApproval } from './AIReview'
 import { useHiddenFeatures } from './ProjectDisplaySettings'
@@ -27,7 +28,7 @@ export function ReportPolish({ project, next, reflection, apply }: Props) {
         <option value="next">下一步</option>
       </select>
     </div>
-    {source.trim() ? <Paragraph key={JSON.stringify([field, source])} project={project} field={field} source={source} apply={apply} />
+    {source.trim() ? <Paragraph key={JSON.stringify([project, field, source])} project={project} field={field} source={source} apply={apply} />
       : <p>请先填写所选栏目。</p>}
   </section>
 }
@@ -43,14 +44,16 @@ function Paragraph({ project, field, source, apply }: Pick<Props, 'project' | 'a
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
-  // 授权变化时只废弃待核对的输出，用户在复盘中编辑的原文仍由父组件保留。
-  useAIInvalidation(() => {
+  /** 无参数、无返回值或异常。只废弃待核对的输出，用户在复盘中编辑的原文仍由父组件保留。 */
+  function discard() {
     request.current?.abort()
     request.current = null
     setDraft('')
     setBusy(false)
     setError('')
-  })
+  }
+  useAIInvalidation(discard)
+  useResourceSuspension(discard)
 
   /** 接收 approval（仅一次有效的预览回执），返回请求完成的 Promise。用户停止后不接受部分或迟到的候选。 */
   async function send(approval: AIApproval) {

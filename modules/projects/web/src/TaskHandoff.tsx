@@ -1,4 +1,5 @@
 /** 手工代理交接只生成本机文件和任务编辑候选。工作树、简报、回报及确认均不持久化。 */
+import { useResourceSuspension } from './useResourceVisibility'
 import { useAIReviewExpiry } from './AIReview'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BriefTemplates, readTemplates, templateLabel } from './BriefTemplates'
@@ -30,6 +31,7 @@ const changeKinds = { A: '新增', D: '删除', M: '修改', T: '类型变化' }
 /** 接收任务、当前关联与编辑回调（Props），返回手工交接入口，无异常。隐藏助手时不加载仓库。 */
 export function TaskHandoff(props: Props) {
   const hidden = useHiddenFeatures()
+  const notes = useFeatures().enabled('notes')
   const [opened, setOpened] = useState(false)
   const [managing, setManaging] = useState(false)
   if (hidden.has('assist')) return null
@@ -37,7 +39,7 @@ export function TaskHandoff(props: Props) {
     <button type="button" className="ui-btn" onClick={() => setOpened(true)}>手工交接</button>
     <button type="button" className="ui-btn" onClick={() => setManaging(true)}>交接模板</button>
     {managing && <BriefTemplates key={props.task.project_id} root={'/api/projects-hub/' + encodeURIComponent(props.task.project_id)} close={() => setManaging(false)} />}
-    {opened && <HandoffDialog key={props.task.id} {...props} close={() => setOpened(false)} />}
+    {opened && <HandoffDialog key={JSON.stringify([props.task.project_id, props.task.id, notes])} notes={notes} {...props} close={() => setOpened(false)} />}
   </>
 }
 
@@ -45,7 +47,7 @@ export function TaskHandoff(props: Props) {
  * 接收任务、已选引用、采纳回调及关闭函数，返回简报和回报核对对话框。
  * 网络和格式错误只在本窗口显示，关闭与授权撤销中断请求，任何路径都不会直接更改仓库。
  */
-function HandoffDialog({ task, selected, change, close }: Props & { close: () => void }) {
+function HandoffDialog({ task, selected, change, close, notes }: Props & { notes: boolean; close: () => void }) {
   const root = '/api/projects-hub/' + encodeURIComponent(task.project_id)
   const [workspace, setWorkspace] = useState<TaskWorkspace>()
   const [path, setPath] = useState('')
@@ -62,7 +64,6 @@ function HandoffDialog({ task, selected, change, close }: Props & { close: () =>
   const [preview, setPreview] = useState<{ body: string; confirmation: string }>()
   const [pages, setPages] = useState<Material[]>([])
   const [materialVersion, setMaterialVersion] = useState(0)
-  const notes = useFeatures().enabled('notes')
   const handoff = root + '/tasks/' + encodeURIComponent(task.id) + '/handoff'
   const attachments = pages.map(({ id, at }) => ({ id, at }))
   const [base, setBase] = useState('')
@@ -80,6 +81,18 @@ function HandoffDialog({ task, selected, change, close }: Props & { close: () =>
     setError('简报预览已过期，请重新核对')
   }, [])
   useAIReviewExpiry(preview, expire)
+
+  // 用户可能切到外部代理复制回报。保留可编辑简报和粘贴区，只废弃临时授权与本机核对结果。
+  // 先同步中止下载和采纳，避免后台完成的异步操作创建文件或把提交加入任务。
+  useResourceSuspension(() => {
+    controller.current?.abort()
+    setBusy(false)
+    setMaterialVersion(value => value + 1)
+    setPages([])
+    setPreview(undefined)
+    discardReview()
+    if (busy || preview || pages.length || review) setError('页面已离开前台或网络中断，请重新选择资料并核对结果')
+  })
 
   /** 接收宿主事件，撤权、任务变化和工作区重置时关闭窗口，无返回值或异常。 */
   useLiveEvent(event => {
@@ -102,7 +115,7 @@ function HandoffDialog({ task, selected, change, close }: Props & { close: () =>
   /** 无参读取当前设备的候选。返回卸载取消函数，失败时不允许用自行输入的目录替代。 */
   useEffect(() => {
     const ctrl = new AbortController()
-    controller.current = ctrl
+    // 工作树和模板的初始化独立于导出操作。切换标签页不会让尚未打开选择器的窗口永久卡在加载中。
     /** 无参异步加载，返回 Promise<void>，限制或网络错误只显示给当前会话。 */
     async function load() {
       try {
@@ -248,7 +261,7 @@ function HandoffDialog({ task, selected, change, close }: Props & { close: () =>
         body: JSON.stringify({ tree, body: draft, template, template_id: templateID, directories, instructions, pages: attachments, confirmation: preview.confirmation,
           task_version: workspace.base.task_version, project_version: workspace.base.project_version }),
       })
-      if (ctrl.signal.aborted) return
+      if (ctrl.signal.aborted || document.hidden) return
       if (data.body !== preview.body) throw new Error('内容已变化，请重新预览')
       const url = URL.createObjectURL(new Blob([data.body], { type: 'text/markdown;charset=utf-8' }))
       const link = document.createElement('a')
@@ -281,7 +294,7 @@ function HandoffDialog({ task, selected, change, close }: Props & { close: () =>
   }
 
   return <Dialog title={'交接任务 #' + task.number} wide="xl" onClose={close}
-    description="仅使用已保存的任务。不会启动代理、运行命令或自动验收。关闭后清空草稿和核对结果。"
+    description="仅使用已保存的任务。不会启动代理、运行命令或自动验收。切换标签页后需重新核对，关闭后清空草稿和核对结果。"
     footer={<button type="button" className="ui-btn" onClick={close}>关闭</button>}>
     <fieldset className="space-y-3 text-[13px]" disabled={busy}>
       {error && <Notice tone="error">{error}</Notice>}

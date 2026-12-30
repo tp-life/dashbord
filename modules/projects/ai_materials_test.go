@@ -30,7 +30,7 @@ func TestAssistantSelectedPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewWithStore(st)
-	client := &captureAI{model: "fixture"}
+	client := &answerFixture{captureAI: captureAI{model: "fixture"}}
 	m.AI = client
 	// 两个开关分别允许内置提供者和关闭受限模式，测试不依赖外部宿主配置。
 	m.Broker = broker.New(func(string) bool { return true }, func() bool { return false })
@@ -81,9 +81,87 @@ func TestAssistantSelectedPages(t *testing.T) {
 	if w := aiPost(t, m, route, in); w.Code != 200 || client.calls != 1 || !strings.Contains(client.last.Messages[0].Content, "第一篇") || strings.Contains(client.last.Messages[0].Content, "private-example") {
 		t.Fatal("实际模型请求与预览不符", w.Code)
 	}
+	// 模型已拿到正文，随后笔记上锁。只在最终复核时拒绝能力，确保已生成的文字和旧摘录都不会交付。
+	// after 无参数、返回值或错误，顺序执行，不使用休眠来猜测处理器的进度。
+	client.after = func() { withdraw.Store(reads.Load() + 1) }
+	in.Confirmation = approve()
+	if w := aiPost(t, m, route, in); w.Code != http.StatusConflict || client.calls != 2 ||
+		strings.Contains(w.Body.String(), "第一篇") || strings.Contains(w.Body.String(), "交付日期缺失") {
+		t.Fatal("模型完成后未重新核对资料权限", w.Code)
+	}
+	withdraw.Store(0)
+
+	// stop 在最后一个模型增量之后同步送达，模拟提供方无视取消并返回成功。停止后禁止再次调取笔记。
+	// after 无参数、无返回值，停止接口失败时直接终止测试。
+	var stoppedAt int32
+	client.after = func() {
+		stoppedAt = reads.Load()
+		if reply := aiPost(t, m, p.ID+"/ai/stop", struct{}{}); reply.Code != http.StatusOK {
+			t.Fatal("未确认停止", reply.Code)
+		}
+	}
+	in.Confirmation = approve()
+	if w := aiPost(t, m, route, in); w.Code == http.StatusOK || client.calls != 3 || stoppedAt == 0 || reads.Load() != stoppedAt ||
+		strings.Contains(w.Body.String(), "第一篇") || strings.Contains(w.Body.String(), "交付日期缺失") {
+		t.Fatal("停止后仍有资料读取或向窗口交付了迟到回答", w.Code)
+	}
+	if w := aiPost(t, m, route, in); w.Code != http.StatusConflict || reads.Load() != stoppedAt || client.calls != 3 {
+		t.Fatal("停止后重放了旧确认", w.Code)
+	}
 	in.Pages[1] = in.Pages[0]
 	if w := aiPost(t, m, route+"/preview", in); w.Code != 409 {
 		t.Fatal("允许重复资料")
+	}
+}
+
+// TestAssistantDisabledTools 接收 t（隔离测试上下文），无返回值。禁用项目外发后，规则报告和普通资料检索应独立可用。
+// 模拟模型刻意保持已配置，确保界面确实根据项目规则隐藏润色，而非因为缺少模型而降级。
+func TestAssistantDisabledTools(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "手动复盘"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "main"
+	p, err = st.UpdateProjectMeta(p.ID, ProjectMeta{NoteID: &root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "核实交付", Status: TaskDone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	client := &captureAI{model: "fixture"}
+	m.AI = client
+	// 只注册普通目录查询，故意不提供任何模型取材能力。两个开关分别允许内置提供者并关闭受限模式。
+	m.Broker = broker.New(func(string) bool { return true }, func() bool { return false })
+	// query 接收上下文、调用方和本地协议参数，返回已授权资料的标题投影。请求扩大范围时拒绝服务。
+	query := func(_ context.Context, caller broker.Caller, arg any) (any, error) {
+		raw, ok := arg.(json.RawMessage)
+		var scope activityNotes
+		if !ok || caller.ID != "projects" || json.Unmarshal(raw, &scope) != nil || scope.Query != "交付" ||
+			len(scope.Roots) != 1 || scope.Roots[0] != root || len(scope.Pages) != 0 {
+			return nil, broker.ErrCapabilityDenied
+		}
+		return json.Marshal([]map[string]any{{"id": "child", "title": "交付清单", "at": task.CreatedAt}})
+	}
+	if err := m.Broker.ProvideWithLocal("notes", module.CapabilitySpec{ID: capKnowledgeQuery, Visibility: "compiled_only", Effect: "read"}, nil, query); err != nil {
+		t.Fatal(err)
+	}
+	if w := aiPost(t, m, p.ID+"/ai/policy", aiPolicySnapshot{Policy: "disabled", Updated: p.UpdatedAt}); w.Code != http.StatusOK {
+		t.Fatal("禁止外发失败", w.Code)
+	}
+	day := task.CreatedAt.UTC().Format(time.DateOnly)
+	var report reportPreview
+	w := aiPost(t, m, p.ID+"/reports/preview", reportRequest{Kind: "day", Day: day, End: day, Zone: "UTC"})
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &report) != nil || report.CanPolish || !strings.Contains(report.Body, task.Title) {
+		t.Fatal("禁用后无法独立生成规则报告或仍显示润色", w.Code)
+	}
+	var hits activityPage
+	w = aiPost(t, m, p.ID+"/activity/query", activityRequest{Scope: "project", Source: "note", Query: "交付"})
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &hits) != nil || len(hits.Items) != 1 || hits.Items[0].ID != "child" || client.calls != 0 {
+		t.Fatal("禁用后普通资料范围错误或意外调用模型", w.Code)
 	}
 }
 
