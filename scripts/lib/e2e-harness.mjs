@@ -194,7 +194,13 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
           await mouse('mouseMoved', { x: start.x + 10, y: start.y }, 1)
           // 延迟定位依赖真实拖起事件。越过阈值后再移动一次，让浏览器先处理起点附近的悬停。
           if (typeof end === 'function') await mouse('mouseMoved', { x: start.x + 14, y: start.y }, 1)
-          const point = typeof end === 'function' ? await end() : end
+          /** 接收 next（视口像素坐标对象），返回按住主键移动的完成信号，坐标无效或协议失败时抛错。
+           * 让定位函数在松手前驱动原生边缘滚动。失败时仍由外层在页面外释放，避免提交旧的悬停位置。 */
+          async function moveHeld(next) {
+            if (!Number.isFinite(next?.x) || !Number.isFinite(next?.y)) throw new Error('拖动路径坐标不可用')
+            await mouse('mouseMoved', { x: next.x, y: next.y }, 1)
+          }
+          const point = typeof end === 'function' ? await end(moveHeld) : end
           if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw new Error('拖动落点不可用')
           await mouse('mouseMoved', { x: point.x, y: point.y - 1 }, 1)
           await mouse('mouseMoved', point, 1)

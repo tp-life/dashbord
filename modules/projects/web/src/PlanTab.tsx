@@ -37,6 +37,7 @@ import { quickTaskEnter } from './projectShortcuts'
 import { useQuickTask } from './useQuickTask'
 import { acceptCandidates, candidate, type Candidate } from './taskRequests'
 import { taskKey } from './taskSessions'
+import { watchBoardDrag } from './boardEdgeScroll'
 import { TaskWindows, useBoardFocus } from './TaskWindow'
 import { developmentEventKey, type DevelopmentFocus } from './taskDevelopmentRefs'
 import { planReference } from './projectVisits'
@@ -547,16 +548,10 @@ function Board({
     }
   }, [drag, activeDrag, choosing, menu, endDrag])
 
-  // 只在拖动时监听祖先的原生滚动，删除过时指示线。下一次悬停和松手都重新命中，不主动滚动宿主页面。
+  // 拖动期间以当前看板为边界。远端刷新替换快照时，旧拖动必须在下一次绘制前停止滚动。
   useLayoutEffect(() => {
-    if (!activeDrag) return
-    window.addEventListener('scroll', clearMarker, true)
-    window.addEventListener('resize', clearMarker)
-    return () => {
-      window.removeEventListener('scroll', clearMarker, true)
-      window.removeEventListener('resize', clearMarker)
-    }
-  }, [activeDrag, clearMarker])
+    if (activeDrag && root.current) return watchBoardDrag(root.current, clearMarker)
+  }, [activeDrag, clearMarker, root])
   useResourceSuspension(() => {
     if (!drag && !choosing) return
     endDrag()

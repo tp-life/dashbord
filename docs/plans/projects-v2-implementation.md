@@ -435,6 +435,12 @@ node scripts/e2e-projects-sync.mjs bin/dashbord --legacy=bin/dashbord-a6a89d1 > 
 
 阶段末先运行[列与落点规则](../../modules/projects/web/tests/boardColumns.test.mjs)，核对同一视口坐标在滚动前后对应的不同边界。原生拖动另查指针贴近边缘持续滚动、固定栏遮挡目标以及另一窗口删除目标列。菜单和拖动都应撤销失效位置，不能沿用上次悬停结果。
 
+[边缘滚动演练](../../scripts/e2e-projects-edge.mjs)使用 120 张待办卡。先将首卡经过空列拖到侧边释放，核对提示消失且原顺序不变。再次拖起首卡，保持指针在视口底部，跨过第一段后回到中央释放。脚本只发鼠标输入，按落点所在卡片核对界面和整列持久顺序。该演练检查交互正确性，万卡性能单独采样。
+
+```sh
+node scripts/e2e-projects-edge.mjs bin/dashbord
+```
+
 [看板脚本](../../scripts/e2e-projects-board.mjs)与目录采样使用相同的独立工作台、Node.js 和 Chrome 环境。下列命令留待阶段联验。建库经公开接口逐项写入，可能耗时较长。标准输出只写最终报告，建库耗时在 `prepareMs` 单列。
 
 ```sh

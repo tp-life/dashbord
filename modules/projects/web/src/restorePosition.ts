@@ -27,17 +27,22 @@ export function positionTop(node: HTMLElement): number {
   return top
 }
 
-/** 接收 node（原生按钮）与 top（离开前相对视口的纵坐标数值），无返回值。
- * 宿主可能使用内部滚动容器。只移动最近的可滚动父级，找不到时回退到窗口，尺寸改变后将目标限制在可见范围内。
- */
-export function restorePosition(node: HTMLButtonElement, top: number) {
-  node.focus({ preventScroll: true })
+/** 接收 node（起始元素），返回最近的可纵向滚动父元素。仅支持横向滚动的看板不拦截查找，窗口滚动时返回 null，无异常。 */
+export function verticalScroller(node: HTMLElement) {
   let parent = node.parentElement
   while (parent && parent !== document.body) {
     if (/(auto|scroll)/.test(getComputedStyle(parent).overflowY) && parent.scrollHeight > parent.clientHeight) break
     parent = parent.parentElement
   }
-  const frame = parent && parent !== document.body ? parent : null
+  return parent && parent !== document.body ? parent : null
+}
+
+/** 接收 node（原生按钮）与 top（离开前相对视口的纵坐标数值），无返回值。
+ * 宿主可能使用内部滚动容器。只移动最近的可滚动父级，找不到时回退到窗口，尺寸改变后将目标限制在可见范围内。
+ */
+export function restorePosition(node: HTMLButtonElement, top: number) {
+  node.focus({ preventScroll: true })
+  const frame = verticalScroller(node)
   // 恢复与记录使用同一坐标系，一次完成定位。不能等动画结束再滚动，以免覆盖用户随后的操作。
   const frameTop = frame ? positionTop(frame) : 0
   const min = Math.max(0, frameTop)
