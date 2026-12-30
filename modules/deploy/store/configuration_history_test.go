@@ -73,6 +73,12 @@ func TestConfigurationHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 同一回执号和范围不代表内容仍可信。篡改传入的副本不能落库，也不能额外登记一次出站。
+	altered := prior
+	altered.Overrides = []EnvVar{{Key: "API_KEY", Value: "secret-unreviewed"}}
+	if _, err = f.st.CopyConfigurationDraft(*d, altered); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("接受了与历史密文不一致的配置", err)
+	}
 	saved, err := f.st.CopyConfigurationDraft(*d, prior)
 	if err != nil {
 		t.Fatal(err)

@@ -49,6 +49,30 @@ func TestRecoveryInhibitors(t *testing.T) {
 	}
 }
 
+// TestRecoveryAfterHostInterruption 接收 t（*testing.T），无返回值。离线前后各一次故障不得触发启动，迟到样本不能补足次数。
+func TestRecoveryAfterHostInterruption(t *testing.T) {
+	start := time.Unix(100000, 0)
+	r, _ := AuthorizeRecovery(start, time.Minute, 2*time.Hour, true)
+	first := start.Add(time.Minute)
+	r.Observe(first, failureAt(first))
+	cutoff := first.Add(30 * time.Second)
+	second := first.Add(time.Minute)
+	sample := failureAt(second)
+	sample.InterruptedAt = cutoff
+	if r.Observe(second, sample) || r.Claim(second) || r.Failures != 1 {
+		t.Fatal("离线前的故障被累计", r)
+	}
+	if r.Observe(second, failureAt(first)) || r.Failures != 1 {
+		t.Fatal("晚到样本改变了计数", r)
+	}
+	third := second.Add(time.Minute)
+	sample = failureAt(third)
+	sample.InterruptedAt = cutoff
+	if !r.Observe(third, sample) || !r.Claim(third) || r.Attempts != 1 {
+		t.Fatal("重新上线后的两次独立故障无法使用许可", r)
+	}
+}
+
 // TestRecoveryBudget 接收 t（测试上下文），无返回值。重复占用、提前重试、超过次数或过期后执行时失败。
 func TestRecoveryBudget(t *testing.T) {
 	start := time.Unix(100000, 0)

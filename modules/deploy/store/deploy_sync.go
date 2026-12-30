@@ -192,8 +192,13 @@ func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets
 		return err
 	}
 
+	// 本机编辑不允许更换实例的项目与主机。同步和恢复同样不能把历史回执及保留的本机凭据交给另一目标。
+	// 只核对本模块已保存的稳定标识，首次合入仍允许项目、主机档案按任意顺序到达。
+	if existing != nil && (existing.ProjectID != r.ProjectID || existing.HostID != r.HostID) {
+		return errors.New("部署标识已属于其他项目或主机，请核对实例来源")
+	}
 	if !validCurrentDigest(r.CurrentRelease, r.CurrentArtifactSHA256) {
-		return errors.New("部署版本的产物摘要无效")
+		return errors.New("部署版本或产物摘要无效")
 	}
 	if r.EnvironmentID != nil && *r.EnvironmentID != "" && !validEnvironmentID(*r.EnvironmentID) {
 		return errEnvironmentChanged
@@ -265,6 +270,8 @@ func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets
 		lastDeployed = r.LastDeployedAt.UTC()
 	}
 
+	// 恢复或接收后必须重新巡检，不能用本机先前的运行说明证明新配置已经生效。
+	// 旧设备没有摘要时只在同一目录、同一版本下沿用已有摘要，不把不同站点的同名目录视为同一制品。
 	_, err = tx.Exec(`
 		INSERT INTO deployments (
 			id, project_id, host_id, instance_name, remote_dir, process_mode, service_name, exec_start,
@@ -275,8 +282,7 @@ func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets
 			last_deployed_at, created_at, updated_at, environment_id,current_artifact_sha256
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'unknown', '', ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			project_id=excluded.project_id, host_id=excluded.host_id,
-   environment_id=CASE WHEN deployments.project_id=excluded.project_id THEN COALESCE(excluded.environment_id,deployments.environment_id) ELSE excluded.environment_id END,
+			environment_id=COALESCE(excluded.environment_id,deployments.environment_id),
 			instance_name=excluded.instance_name, remote_dir=excluded.remote_dir,
 			process_mode=excluded.process_mode, service_name=excluded.service_name,
 			exec_start=excluded.exec_start, run_user=excluded.run_user, auto_start=excluded.auto_start,
@@ -288,8 +294,9 @@ func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets
 			health_check_type=excluded.health_check_type, health_check_target=excluded.health_check_target,
 			health_check_timeout=excluded.health_check_timeout,
 			caddy_enabled=excluded.caddy_enabled, caddy_config_json=excluded.caddy_config_json,
+			runtime_status='unknown',last_status_msg='',
 			current_artifact_sha256=CASE WHEN excluded.current_artifact_sha256='' AND deployments.current_release=excluded.current_release
-    AND deployments.project_id=excluded.project_id AND deployments.host_id=excluded.host_id
+    AND deployments.remote_dir=excluded.remote_dir
     THEN deployments.current_artifact_sha256 ELSE excluded.current_artifact_sha256 END,
    current_release=excluded.current_release, last_deployed_at=excluded.last_deployed_at,
 			updated_at=excluded.updated_at
@@ -334,6 +341,10 @@ func deleteSyncedDeployment(tx *sql.Tx, id string) error {
 // validCurrentDigest 接收 version（已确认版本）、digest（SHA-256 字符串），返回格式是否有效，无异常。
 // 旧版和无归档交付允许缺失摘要。有摘要时必须能关联实际版本，禁止把未知数据当作包体来源。
 func validCurrentDigest(version, digest string) bool {
+	// 无摘要的旧端同样只能提交单个版本目录名，避免把路径或控制字符带入巡检与后续发布。
+	if version == "." || version == ".." || version != strings.TrimSpace(version) || strings.ContainsAny(version, "/\\\x00\r\n") {
+		return false
+	}
 	if digest == "" {
 		return true
 	}

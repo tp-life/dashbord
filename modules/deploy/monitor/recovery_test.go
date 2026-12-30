@@ -39,8 +39,13 @@ func (p *unitProbe) Run(cmd string) (string, error) {
 
 // RunSudoStream 接收上下文、脚本字符串和可空日志回调，只记录固定启动动作，错误脚本返回拒绝。
 func (p *unitProbe) RunSudoStream(_ context.Context, cmd string, _ func(string)) (string, error) {
-	if !strings.Contains(cmd, "systemctl start ") || !strings.Contains(cmd, "dashbord-example.service") {
+	// 发送前的只读核对与实际启动之间可能发生切换，必须在同一目标脚本中再次比较目录与链接。
+	if !strings.Contains(cmd, "systemctl start ") || !strings.Contains(cmd, "dashbord-example.service") ||
+		!strings.Contains(cmd, "test ! -L") || !strings.Contains(cmd, "readlink") || !strings.Contains(cmd, "/srv/example/releases/v1") {
 		return "", errors.New("非预期指令")
+	}
+	if p.release != "v1" {
+		return "", errors.New("模拟许可复核期间目标已切换")
 	}
 	p.starts++
 	return "", nil
@@ -55,10 +60,18 @@ func TestStartFailedUnit(t *testing.T) {
 		want            int
 	}{
 		{false, true, "v1", 0}, {true, false, "v1", 0}, {true, true, "v2", 0}, {true, true, "v1", 1},
+		{true, true, "changed", 0},
 	} {
 		p := &unitProbe{failed: tc.failed, release: tc.release}
-		// 无参回调模拟发送前的最后许可，无错误，返回当前表项的授权结果。
-		claim := func() bool { return tc.allowed }
+		// 先提供正确指向，确保这个样本可以走到许可回调。
+		if tc.release == "changed" {
+			p.release = "v1"
+		}
+		// 无参数，返回本机是否放行。故障样本在最后一次只读核对之后撤换链接。
+		claim := func() bool {
+			p.release = tc.release
+			return tc.allowed
+		}
 		ok := startFailedUnit(context.Background(), p, d, claim)
 		if p.starts != tc.want || ok != (tc.want == 1) {
 			t.Fatal(tc, p.starts, ok)

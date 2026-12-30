@@ -230,7 +230,7 @@ func decodeDeployment(payload json.RawMessage, allow bool) (deploymentSyncPayloa
 		return deploymentSyncPayload{}, errors.New("部署同步数据无效或目标属于本机")
 	}
 	if !validCurrentDigest(p.CurrentRelease, p.CurrentArtifactSHA256) {
-		return deploymentSyncPayload{}, errors.New("部署版本的产物摘要无效")
+		return deploymentSyncPayload{}, errors.New("部署版本或产物摘要无效")
 	}
 	if p.EnvironmentID != nil && *p.EnvironmentID != "" && !validEnvironmentID(*p.EnvironmentID) {
 		return deploymentSyncPayload{}, errEnvironmentChanged

@@ -39,13 +39,18 @@ export function inspectionViews(data: OverviewData | null, now: number, localID:
     const hostTTL = remaining(now, host?.last_checked_at)
     for (const ttl of [instanceTTL, healthTTL, hostTTL]) if (ttl) wait = Math.min(wait, ttl)
     // 同一主机上的后续离线检查使先前实例结果失效。新的主机在线记录不能证明该实例也已恢复。
-    const hostNewer = !!hostTTL && host?.status !== 'unknown' && (!instanceTTL || Date.parse(host?.last_checked_at || '') > Date.parse(signal?.checked_at || ''))
+    // 浏览器按毫秒解析。并列时间不能拿在线覆盖离线，保留任一方的连接失败证据。
+    const hostTime = Date.parse(host?.last_checked_at || '')
+    const instanceTime = Date.parse(signal?.checked_at || '')
+    const hostNewer = !!hostTTL && (host?.status === 'online' || host?.status === 'offline')
+      && (!instanceTTL || hostTime > instanceTime || (hostTime === instanceTime && host.status === 'offline'))
     const connectionFailed = hostNewer ? host?.status === 'offline' : !!instanceTTL && !signal?.reachable
     const reachable = !unavailable && !connectionFailed && (!!instanceTTL && !!signal?.reachable || !!hostTTL && host?.status === 'online')
     const current = reachable && !!instanceTTL && !!signal?.reachable
     const status = current ? signal?.status || 'unknown' : 'unknown'
     const pointer = current ? signal?.pointer : undefined
-    const health = current && healthTTL ? signal?.health : undefined
+    // 同一地址可能已改由另一个版本提供服务，漂移时不能继续展示旧版本的通过结论。
+    const health = current && healthTTL && !(pointer === 'drift' && signal?.health === 'passed') ? signal?.health : undefined
     const configured = !!d.health_check_type && d.health_check_type !== 'none'
     const problem = unavailable || connectionFailed || status === 'failed' || status === 'stopped'
       || health === 'failed' || health === 'invalid' || pointer === 'drift'

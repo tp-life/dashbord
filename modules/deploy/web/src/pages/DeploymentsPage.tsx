@@ -173,32 +173,44 @@ export function DeploymentsPage({
   const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving && !sharedPickerOpen)
   useEscape(Boolean(historyDep), () => setHistoryDep(null))
 
-  // 外部导航和项目巡检共用定位逻辑。每次选中都递增序号，重复定位同一实例也会清除旧筛选并重新滚动。
-  const [location, setLocation] = useState<{ id: string; seq: number }>()
+  // 外部导航和项目巡检共用定位逻辑。每次选中都生成独立请求，重复定位同一实例也会清除旧筛选并重新滚动。
+  const [location, setLocation] = useState<{ id: string }>()
+  const focusedRow = useRef<HTMLTableRowElement>(null)
+  // 项目插槽与全局列表可能同时挂载。只关注本页的数据和行引用，等待异步清单到达后再滚动。
+  const locationReady = !!location && deployments.some(d => d.id === location.id)
   /** 接收 id（实例标识），无返回值和错误。只切换当前列表的可见范围，不加载其他项目。 */
   function locate(id: string) {
-    setLocation(previous => ({ id, seq: (previous?.seq || 0) + 1 }))
+    setLocation({ id })
   }
   useEffect(() => {
     if (focusId) locate(focusId)
   }, [focusId, focusSeq])
   useEffect(() => {
-    if (!location) return
+    if (!location || !locationReady) return
     setHostId(null)
     setSearch('')
     setStatusFilter('all')
     setHighlight(location.id)
-    const raf = requestAnimationFrame(() => document.getElementById(`dep-${location.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
-    const t = setTimeout(() => setHighlight(null), 2500)
-    return () => {
-      cancelAnimationFrame(raf)
-      clearTimeout(t)
-    }
-  }, [location])
+  }, [location, locationReady])
+  // 等筛选清空并提交行引用后再移动焦点。即使重复定位同一行，筛选变化也要触发一次重新定位。
+  useEffect(() => {
+    if (!locationReady || !location || highlight !== location.id || hostId || search || statusFilter !== 'all' || !focusedRow.current) return
+    focusedRow.current.focus({ preventScroll: true })
+    focusedRow.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    // 定位成功后消费请求，避免用户修改筛选或刷新列表时，旧请求再次抢占焦点。
+    setLocation(undefined)
+  }, [location, locationReady, highlight, hostId, search, statusFilter])
+  // 高亮独立于定位请求，在列表变化或重新筛选后仍按时撤销。卸载时取消定时器。
+  useEffect(() => {
+    if (!highlight) return
+    const timer = setTimeout(() => setHighlight(null), 2500)
+    return () => clearTimeout(timer)
+  }, [highlight, location])
 
-  // Jumped here from a machine: show only its instances.
+  // 从主机页跳入时，优先显示该主机的实例，丢弃仍在等待数据的旧定位请求。
   useEffect(() => {
     if (!hostFilter) return
+    setLocation(undefined)
     setHostId(hostFilter.hostId)
     setSearch('')
     setStatusFilter('all')
@@ -703,7 +715,8 @@ export function DeploymentsPage({
           ? `docker · ${d.docker_config?.deploy_mode || 'dockerfile'}`
           : d.process_mode
     return (
-      <tr key={d.id} id={`dep-${d.id}`} className={highlight === d.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
+      <tr key={d.id} id={`dep-${d.id}`} tabIndex={-1} ref={highlight === d.id ? focusedRow : undefined}
+        className={highlight === d.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
         <td className="w-28">
           <StatusBadge status={runtimeStatus(d)} />
         </td>

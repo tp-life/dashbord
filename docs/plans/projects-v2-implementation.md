@@ -175,6 +175,13 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 配置历史与运行恢复
+
+1. 阶段末执行[配置历史](../../modules/deploy/store/configuration_history_test.go)。替换待复制的内容、改动草稿、删除旧记录，核对未覆盖新草稿。浏览器另验切换版本、窗口和断网使未提交的确认失效。
+2. 执行[主机中断](../../modules/deploy/store/inspections_test.go)和[运行概览](../../modules/deploy/web/tests/inspection.test.mjs)。检查离线后重连、重启和旧请求迟到，再从带筛选的项目页定位异常实例，核对焦点留在本页。
+3. 执行[故障计数](../../modules/deploy/domain/delivery/recovery_test.go)、[设备许可](../../modules/deploy/recovery_permission_test.go)和[启动条件](../../modules/deploy/monitor/recovery_test.go)。在两次巡检之间断网，轮换跳板凭据，在许可复核时切换版本。模拟目标不执行真实服务命令，真实 systemd 仍需隔离环境验证。
+4. 执行[元数据合入和恢复](../../modules/deploy/store/portable_delivery_test.go)及[目标机占用](../../modules/deploy/targetguard/guard_test.go)。核对同号异主机、异项目、同版本换目录和两端同号并发。临时目录模拟只验证同一文件系统内的受理互斥。
+
 ### 分批发布与故障恢复
 
 1. 阶段末执行[批次调度](../../modules/deploy/tasks/waves_test.go)与[确认绑定](../../modules/deploy/deployer/confirmation_test.go)。让首批第二台在构建期间失去跳板密钥，确认全批未开始。再核对同级巡检刷新、磁盘告警、巡检过期和后续批次 CI 变更。

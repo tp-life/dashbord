@@ -52,6 +52,66 @@ func TestLocalProcessInspection(t *testing.T) {
 	}
 }
 
+// TestHostInterruptionInvalidatesInspection 接收 t（*testing.T），无返回值。模拟单独探测主机时离线、恢复及重启，旧探活不得复活。
+func TestHostInterruptionInvalidatesInspection(t *testing.T) {
+	f := openFixture(t)
+	f.projects["p"] = Project{ID: "p", Name: "服务", Slug: "site", ServiceType: "frontend"}
+	h, err := f.st.CreateHost(HostInput{Name: "server", Host: "192.0.2.2", Username: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.st.CreateDeployment(Deployment{ProjectID: "p", HostID: h.ID, ProcessMode: "static"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 接收状态和启动标识（字符串），无返回值。每轮只更新主机，不附带实例巡检，写入失败终止用例。
+	probe := func(status, boot string) {
+		t.Helper()
+		if _, err := f.st.UpdateHostProbe(h.ID, "", "", boot, "", 0, 0, 0, InstalledTools{}, status, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe("online", "boot1")
+	at := time.Now().UTC().Add(-time.Minute)
+	sample := delivery.Inspection{Started: at, Status: "running", Reachable: true, Pointer: "matched", Health: "passed", HealthAt: at}
+	if err := f.st.RecordInspection(*d, sample, "运行中"); err != nil {
+		t.Fatal(err)
+	}
+	d, err = f.st.GetDeployment(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe("offline", "")
+	probe("online", "boot1")
+	// 无参数，返回当前实例的本机证据；读取错误直接终止，避免误把查询失败当作已失效。
+	read := func() delivery.RuntimeSignal {
+		t.Helper()
+		signals, err := f.st.RuntimeSignals(t.Context(), []Deployment{*d}, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signals[d.ID]
+	}
+	if got := read(); got.CheckedAt != nil || got.Health != "" || got.InterruptedAt.IsZero() {
+		t.Fatal("重新在线后旧探活重新出现", got)
+	}
+	sample.Started = at.Add(time.Second)
+	if err := f.st.RecordInspection(*d, sample, "迟到"); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("迟到探活未被拒绝", err)
+	}
+	sample.Started, sample.Health, sample.HealthAt = time.Now().UTC(), "", time.Time{}
+	if err := f.st.RecordInspection(*d, sample, "新巡检"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got.Status != "running" || got.Health != "" {
+		t.Fatal("恢复后混用了上次探活", got)
+	}
+	probe("online", "boot2")
+	if got := read(); got.CheckedAt != nil {
+		t.Fatal("重启后保留旧运行状态", got)
+	}
+}
+
 // TestInstanceInspection 接收 t（*testing.T，数据库夹具），无返回值。
 // 迟到检查覆盖新版本、写入同步待办、过期后仍显示在线、实例串用历史或错误累计均报告失败。
 func TestInstanceInspection(t *testing.T) {

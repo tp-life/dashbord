@@ -50,15 +50,29 @@ func (r *Recovery) Observe(now time.Time, sample RuntimeSignal) bool {
 	if !r.Active(now) || r.State == "starting" {
 		return false
 	}
+	// 两次定时巡检之间也可能有单独的主机巡检。即使主机现在已经在线，断线或重启之前的失败也不能凑数。
+	if sample.InterruptedAt.After(r.last) {
+		r.Failures, r.State = 0, "unknown"
+		if sample.InterruptedAt.After(now) {
+			return false
+		}
+		r.last = sample.InterruptedAt
+	}
 	if sample.CheckedAt != nil && !sample.CheckedAt.After(r.last) {
 		return false
 	}
 	if sample.CheckedAt == nil || !RecentInspection(now, *sample.CheckedAt) || !sample.Reachable {
+		// 已明确中断的轮次同时推进时间边界，避免迟到的旧失败样本在恢复在线后被重新计数。
+		r.last = now
 		r.Failures, r.State = 0, "unknown"
 		return false
 	}
 	at := *sample.CheckedAt
 	gap := at.Sub(r.last)
+	// 过密的重复失败不能把上一次有效采样的时间向后推，更不能延长可发送命令的窗口。
+	if sample.Status == "failed" && sample.Pointer == "matched" && r.Failures > 0 && gap < r.interval/2 {
+		return false
+	}
 	r.last = at
 	// 正常停止视为人工意图，即使处于维护窗内也要撤销。不能把自启选项当作继续运行的授权。
 	if sample.Status == "stopped" {
@@ -88,9 +102,6 @@ func (r *Recovery) Observe(now time.Time, sample RuntimeSignal) bool {
 	// 允许同一批主机先后完成带来的调度偏差，间隔过短的重复事件不能凑齐条件。
 	if gap > r.interval+50*time.Second {
 		r.Failures = 0
-	}
-	if r.Failures > 0 && gap < r.interval/2 {
-		return false
 	}
 	r.Failures++
 	r.State = "suspect"

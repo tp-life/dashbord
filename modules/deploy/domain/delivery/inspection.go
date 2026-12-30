@@ -52,14 +52,16 @@ func RecentInspection(now, at time.Time) bool {
 
 // RuntimeSignal 是项目部署面板可见的最小投影。没有凭据、原始错误、探测地址、文件路径或日志输出。
 type RuntimeSignal struct {
-	CheckedAt  *time.Time `json:"checked_at,omitempty"`
-	Status     string     `json:"status,omitempty"`
-	Reachable  bool       `json:"reachable"`
-	Pointer    string     `json:"pointer,omitempty"`
-	Health     string     `json:"health,omitempty"`
-	HealthAt   *time.Time `json:"health_at,omitempty"`
-	Failed     int        `json:"failed"`
-	Unverified int        `json:"unverified"`
+	// 主机曾离线或重启的时间只供本机恢复决策使用，不进入概览、同步与模块备份。
+	InterruptedAt time.Time  `json:"-"`
+	CheckedAt     *time.Time `json:"checked_at,omitempty"`
+	Status        string     `json:"status,omitempty"`
+	Reachable     bool       `json:"reachable"`
+	Pointer       string     `json:"pointer,omitempty"`
+	Health        string     `json:"health,omitempty"`
+	HealthAt      *time.Time `json:"health_at,omitempty"`
+	Failed        int        `json:"failed"`
+	Unverified    int        `json:"unverified"`
 }
 
 // Signal 接收 now（设备时间），按证据时效投影实例状态和健康检查结果，返回可公开的摘要，无错误。

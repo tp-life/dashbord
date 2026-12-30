@@ -50,6 +50,10 @@ func RecoverSystemd(ctx context.Context, st records.Records, h *deploymodel.Host
 // startFailedUnit 接收 ctx（命令期限）、client（已认证目标）、d（实例）和 claim（最后一道本机许可检查）。
 // 返回命令是否成功，读取和执行错误均拒绝后续动作。只使用固定的受管单元名和固定子命令。
 func startFailedUnit(ctx context.Context, client sshkit.Target, d *deploymodel.Deployment, claim func() bool) bool {
+	version := d.CurrentRelease
+	if version == "" || version == "." || version == ".." || strings.ContainsAny(version, "/\\\x00\r\n") {
+		return false
+	}
 	if !d.AutoStart || client.IsLocal() || client.Host().IsDarwin() || d.ProcessMode != "systemd" || !strings.HasPrefix(d.ServiceName, "dashbord-") || ctx.Err() != nil {
 		return false
 	}
@@ -62,6 +66,13 @@ func startFailedUnit(ctx context.Context, client sshkit.Target, d *deploymodel.D
 	if _, err := client.Run(guard); err != nil || inspectPointer(client, d) != "matched" || ctx.Err() != nil || !claim() {
 		return false
 	}
+	// 最后一次许可核对可能等待读库。启动脚本必须重新验证同一目录，允许已登记的绝对链接或等价相对链接，
+	// 拒绝软链形式的版本目录和临时人工切换。此时预算已经消耗，条件失效也不补发命令。
+	relative := path.Join("releases", version)
+	expected := sshkit.ShellQuote(path.Join(d.EffectiveRemoteDir(), relative))
+	guard += " && test -d " + expected + " && test ! -L " + expected +
+		" && actual=$(readlink " + sshkit.ShellQuote(current) + ") && { test \"$actual\" = " + expected +
+		" || test \"$actual\" = " + sshkit.ShellQuote(relative) + "; }"
 	_, err := client.RunSudoStream(ctx, guard+" && systemctl start "+unit, nil)
 	return err == nil
 }

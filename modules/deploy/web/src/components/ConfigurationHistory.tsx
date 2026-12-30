@@ -1,4 +1,5 @@
 /** 配置历史只传递本机回执索引和脱敏差异。复制动作要求二次确认，保存的草稿仍需独立预览并确认发布。 */
+import { usePendingConfirmation } from '../usePendingConfirmation'
 import { useEffect, useRef, useState } from 'react'
 import { api, formatTime } from '../runtime'
 import { deploymentPendingNotice } from '../deploymentVersion'
@@ -51,7 +52,8 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
   const [revision, setRevision] = useState('')
   const [generation, setGeneration] = useState(0)
   const [history, setHistory] = useState<History>()
-  const [confirming, setConfirming] = useState(false)
+  const [confirmed, setConfirmed] = usePendingConfirmation()
+  const confirming = !!confirmed && confirmed === history?.selected
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const copying = useRef(false)
@@ -59,24 +61,25 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
 
   // 开始预览或交付时作废上一轮确认，退出后用户必须重新核对覆盖范围。
   useEffect(() => {
-    if (blocked) setConfirming(false)
-  }, [blocked])
+    if (blocked) setConfirmed('')
+  }, [blocked, setConfirmed])
 
   // 页码、选中回执或外部版本改变都会撤销复制确认。迟到的旧查询不得覆盖新的选择。
   useEffect(() => {
     let current = true
     setHistory(undefined)
     setError('')
-    setConfirming(false)
+    setConfirmed('')
     const query = new URLSearchParams({ offset: String(offset), revision })
     api<History>(endpoint + '?' + query, { cache: 'no-store' })
       .then(result => { if (current) setHistory(result) })
       .catch(reason => { if (current) setError(reason instanceof Error ? reason.message : '无法读取本机配置历史') })
     return () => { current = false }
-  }, [endpoint, offset, revision, generation, expected])
+  }, [endpoint, offset, revision, generation, expected, setConfirmed])
 
   /** 接收 next（number，历史列表偏移量），无返回值和错误。翻页时重新读取当页首个版本，防止复制上一页内容。 */
   function page(next: number) {
+    setConfirmed('')
     setRevision('')
     setOffset(next)
     setGeneration(value => value + 1)
@@ -85,11 +88,16 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
   /** 无参数，返回 Promise<void>。只传回执与草稿版本，密钥始终由服务端解密。发生冲突或响应不明时不自动重发。 */
   async function copy() {
     if (!history?.selected || !history.copyable || history.draft !== expected || blocked || !confirming || copying.current) return
+    if (document.hidden || !navigator.onLine || (revision && history.selected !== revision)) {
+      setConfirmed('')
+      setError('确认已失效，请刷新历史后重新核对。')
+      return
+    }
     copying.current = true
     busy(true)
     setError('')
     setNotice('')
-    setConfirming(false)
+    setConfirmed('')
     try {
       const result = await api<{ updated_at: string; sync_pending: boolean }>(endpoint + '/copy', {
         method: 'POST', body: JSON.stringify({ draft: history.draft, revision: history.selected, confirm: true }),
@@ -127,7 +135,11 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
         </details>
         <div className="flex flex-wrap items-center gap-2">
           {history.versions.length > 0 && <select className="ui-select min-w-0 flex-1" aria-label="对照的发布版本"
-            disabled={blocked} value={history.selected} onChange={event => setRevision(event.target.value)}>
+            disabled={blocked} value={history.selected} onChange={event => {
+              // 切换回执的同一轮渲染就撤销覆盖确认，不能等下一页请求完成才隐藏旧按钮。
+              setConfirmed('')
+              setRevision(event.target.value)
+            }}>
             {history.versions.map(item => (
               <option key={item.id} value={item.id}>
                 {formatTime(item.applied_at)} · {item.action === 'config_sync' ? '配置' : '发布'} · {item.version || item.id.slice(0, 8)}{item.available ? '' : ' · 无快照'}
@@ -145,11 +157,11 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
           <div className="space-y-2">
             <p className="text-tone-warn">将覆盖草稿的全部实例变量和内联文件，包括密钥。项目默认值、共享路径、代理和进程设置保持不变。保存后按现有同步设置处理。</p>
             <div className="flex gap-2">
-              <button type="button" className="ui-btn ui-btn-sm" disabled={blocked} onClick={() => setConfirming(false)}>取消</button>
+              <button type="button" className="ui-btn ui-btn-sm" disabled={blocked} onClick={() => setConfirmed('')}>取消</button>
               <button type="button" className="ui-btn ui-btn-sm ui-btn-primary" disabled={blocked} onClick={() => void copy()}>确认覆盖草稿</button>
             </div>
           </div>
-        ) : <button type="button" className="ui-btn ui-btn-sm" disabled={blocked} onClick={() => setConfirming(true)}>复制历史变量和文件到草稿</button>)}
+        ) : <button type="button" className="ui-btn ui-btn-sm" disabled={blocked} onClick={() => setConfirmed(history.selected || '')}>复制历史变量和文件到草稿</button>)}
       </>}
     </section>
   )

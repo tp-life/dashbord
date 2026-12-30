@@ -43,4 +43,21 @@ test('本机探活与配置漂移可以独立标记异常', () => {
   assert.equal(inspectionViews(data, now, 'local').views.get('app').problem, false)
   app.pointer = 'drift'
   assert.equal(inspectionViews(data, now, 'local').views.get('app').problem, true)
+  assert.equal(inspectionViews(data, now, 'local').views.get('app').check, '未知')
+})
+
+/** 无参数、无返回值。两个时间落在同一毫秒时，只有一方可达不能当作实例恢复，否则断言失败。 */
+test('同一毫秒的离线证据优先于在线标记', () => {
+  const host = { id: 'host', status: 'offline', last_checked_at: at }
+  const app = { checked_at: at, reachable: true, status: 'running', health_at: at, health: 'passed' }
+  const data = { hosts: [host], deployments: [{ id: 'app', host_id: 'host', health_check_type: 'http' }], signals: { app } }
+  for (const online of [false, true]) {
+    host.status = online ? 'online' : 'offline'
+    app.reachable = !online
+    const view = inspectionViews(data, now, 'local').views.get('app')
+    assert.equal(view.problem, true)
+    assert.equal(view.reach, '不可达')
+    assert.equal(view.check, '未知')
+    assert.equal(view.status, 'unknown')
+  }
 })

@@ -1,4 +1,5 @@
 /** 有限恢复授权只属于当前执行设备。预览刷新时丢弃旧勾选，防止用户确认了另一个版本。 */
+import { usePendingConfirmation } from '../usePendingConfirmation'
 import { useEffect, useRef, useState } from 'react'
 import { api, Dialog, formatTime, Notice, useLiveEvent, type Deployment } from '../runtime'
 import type { RecoveryPermit } from '../hostTypes'
@@ -23,7 +24,7 @@ const states: Record<string, string> = {
 export function RecoveryDialog({ dep, close, refresh }: Props) {
   const [preview, setPreview] = useState<Preview>()
   const [minutes, setMinutes] = useState(30)
-  const [confirmed, setConfirmed] = useState('')
+  const [confirmed, setConfirmed] = usePendingConfirmation()
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -35,7 +36,8 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
 
   /** 接收实时通知，相关变更仅刷新本机状态，无返回值。提交期间由请求收尾统一刷新，防止乱序。 */
   useLiveEvent(event => {
-    if (!sending.current && ['deploy.inspected', 'projects.changed', 'deploy.environments.changed', 'reset'].includes(event.type)) {
+    if (!sending.current && ['deploy.inspected', 'projects.changed', 'deploy.environments.changed', 'deploy.configuration.changed', 'reset'].includes(event.type)) {
+      setConfirmed('')
       setRevision(n => n + 1)
     }
   })
@@ -51,12 +53,13 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
       if (!ctl.signal.aborted) setError('无法核对设备许可，可直接撤销后重新查看。')
     })
     return () => ctl.abort()
-  }, [url, revision])
+  }, [url, revision, setConfirmed])
 
   /** 接收 action（授权、维护或撤销），返回 Promise<void>。超时后只重读最新状态，防止请求重放。 */
   async function change(action: 'grant' | 'maintenance' | 'disable') {
-    if (sending.current || (action === 'grant' && !eligible)) return
+    if (sending.current || (action === 'grant' && (!eligible || document.hidden || !navigator.onLine))) return
     sending.current = true
+    setConfirmed('')
     setBusy(true)
     setError('')
     try {

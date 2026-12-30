@@ -52,7 +52,7 @@ func (s *Server) processRecovery(ctx context.Context, summary *monitor.InspectSu
 		var err error
 		if ctx.Err() == nil {
 			target, err = s.recoveryTarget(job.id)
-			if err == nil && target.host.Status != "online" {
+			if err == nil && !target.online(time.Now()) {
 				sample = delivery.RuntimeSignal{}
 			}
 		}
@@ -115,7 +115,7 @@ func (s *Server) recoverOne(ctx context.Context, job scheduledRecovery, target r
 	// 无参复核返回是否允许发送一次启动命令，无错误。慢连接期间发生的手动检查、停服和目标变化全部优先。
 	claim := func() bool {
 		current, err := s.recoveryTarget(job.id)
-		if err != nil || current.binding != job.binding || current.host.Status != "online" {
+		if err != nil || current.binding != job.binding || !current.online(time.Now()) {
 			return false
 		}
 		signals, err := s.Store.RuntimeSignals(run, []deploymodel.Deployment{*current.dep}, time.Now())
@@ -125,7 +125,7 @@ func (s *Server) recoverOne(ctx context.Context, job scheduledRecovery, target r
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if run.Err() != nil || b.entries[job.id] != job.entry || b.controls[target.unit] != 0 {
+		if run.Err() != nil || b.entries[job.id] != job.entry || b.controls[target.unit] != 0 || !current.online(time.Now()) {
 			return false
 		}
 		claimed = job.entry.permit.Claim(time.Now())

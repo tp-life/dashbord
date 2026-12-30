@@ -13,6 +13,67 @@ import (
 	"dashbord/modules/deploy/domain/delivery"
 )
 
+// TestPortableDeliveryScope 接收 t（*testing.T），无返回值。相同标识的远端合入和恢复不能将保留的密钥与旧运行结果转交另一目标。
+func TestPortableDeliveryScope(t *testing.T) {
+	f := openFixture(t)
+	ctx := t.Context()
+	adapter := NewDeploymentSyncV1(f.wb)
+	row := DeploymentSyncRow{ID: "instance", ProjectID: "project", HostID: "remote", RemoteDir: "/srv/one",
+		CurrentRelease: "v1", CurrentArtifactSHA256: strings.Repeat("a", 64), CreatedAt: time.Now().UTC().Truncate(time.Second),
+		EnvVars: []EnvVar{{Key: "TOKEN", Value: "private-token"}}}
+	if err := f.st.SyncUpsertDeployment(row, true); err != nil {
+		t.Fatal(err)
+	}
+	// 单条更新模拟目的端已有的运行状态，不改便携配置、不产生待办。其后的恢复操作各自使用独立事务。
+	if _, err := f.wb.DB().Exec("UPDATE deployments SET runtime_status='running',last_status_msg='old' WHERE id=?", row.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"host", "project", "version"} {
+		other := row
+		switch change {
+		case "host":
+			other.HostID = "another-host"
+		case "project":
+			other.ProjectID = "another-project"
+		case "version":
+			other.CurrentRelease, other.CurrentArtifactSHA256 = "../other", ""
+		}
+		rec, err := deploymentRecord(other, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := adapter.ApplyRemote(ctx, rec, nil, syncer.ApplyOpts{}); err == nil {
+			t.Fatal("同步接受了目标替换或非法版本", change)
+		}
+		if n, err := adapter.RestoreSnapshot(ctx, []syncer.ChangeRecord{rec}, syncer.ApplyOpts{}); err == nil || n != 0 {
+			t.Fatal("快照接受了目标替换或非法版本", change)
+		}
+	}
+	// 同一主机同名版本在另一个目录并不证明包体相同。旧设备缺少摘要时，不能套用前一目录的摘要。
+	row.RemoteDir, row.CurrentArtifactSHA256 = "/srv/two", ""
+	row.EnvVars = nil
+	rec, err := deploymentRecord(row, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := adapter.RestoreSnapshot(ctx, []syncer.ChangeRecord{rec}, syncer.ApplyOpts{}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	got, err := f.st.GetDeploymentForSync(row.ID)
+	if err != nil || got.RemoteDir != row.RemoteDir || got.CurrentArtifactSHA256 != "" ||
+		len(got.EnvVars) != 1 || got.EnvVars[0].Value != "private-token" {
+		t.Fatal("保留凭据或版本范围错误", err)
+	}
+	var status, message string
+	// 项目能力故意缺席，直接核对部署自己拥有的两列本机状态。只读快照无需写锁。
+	if err := f.wb.DB().QueryRow("SELECT runtime_status,last_status_msg FROM deployments WHERE id=?", row.ID).Scan(&status, &message); err != nil || status != "unknown" || message != "" {
+		t.Fatal("恢复后仍显示上一目标的本机状态", err)
+	}
+	if n, err := f.wb.PendingOutboxCount(SyncModProjects); err != nil || n != 0 {
+		t.Fatal("接收或恢复产生了回环", n, err)
+	}
+}
+
 // TestPortableDeliveryMetadata 接收 t（测试上下文），无返回值。摘要丢失、运行数据泄漏、二次导出不一致或额外出站时失败。
 // 设备都缺少项目和主机提供者，悬空引用仍须支持协议合入与快照恢复，不能为了恢复元数据创建执行端口。
 func TestPortableDeliveryMetadata(t *testing.T) {

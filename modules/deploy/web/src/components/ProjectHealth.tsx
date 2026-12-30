@@ -1,5 +1,5 @@
 /** 项目运行概览使用已有插槽和同一组实例。查看与定位只改变页面状态，主动检查必须由用户点选。 */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { RecoveryDialog } from './RecoveryDialog'
 import type { InspectionView } from '../inspection'
 import { environmentLabel } from '../environments'
@@ -29,6 +29,11 @@ export function ProjectHealth({ deployments, views, localAllowed, locate, refres
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const inFlight = useRef(false)
+  // 实例被改绑、删除或同步更新后，关闭依赖旧快照的授权面板。重新打开时必须使用当前版本重新核对。
+  useEffect(() => {
+    if (recovery && !deployments.some(d => d.id === recovery.id && d.project_id === recovery.project_id
+      && d.host_id === recovery.host_id && d.updated_at === recovery.updated_at)) setRecovery(undefined)
+  }, [deployments, recovery])
   if (!deployments.length) return null
 
   // 分开展示当前异常和近期交付记录，旧的失败不能替代本次状态。缺失的查询结果不能参与成功计数。

@@ -33,7 +33,7 @@ type configurationView struct {
 func (s *Server) handleConfigurationHistory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	d, err := s.Store.GetDeployment(chi.URLParam(r, "id"))
-	if err != nil || d == nil {
+	if err != nil || d == nil || d.ID != chi.URLParam(r, "id") {
 		writeErr(w, 404, errors.New("实例不可用"))
 		return
 	}
@@ -41,7 +41,7 @@ func (s *Server) handleConfigurationHistory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	p, err := s.Store.GetProject(d.ProjectID)
-	if err != nil || p == nil {
+	if err != nil || p == nil || p.ID != d.ProjectID {
 		writeErr(w, 409, errors.New("项目配置不可用"))
 		return
 	}
@@ -92,7 +92,7 @@ func (s *Server) handleConfigurationHistory(w http.ResponseWriter, r *http.Reque
 			break
 		}
 		prior, readErr := s.Store.ReadConfiguration(d.ID, item.ID)
-		if readErr != nil || !prior.Matches(d) {
+		if readErr != nil || prior.ReleaseID != item.ID || !prior.Matches(d) {
 			view.Note = "配置无法解密或目标范围已变化，已停用对照和复制"
 			break
 		}
@@ -102,6 +102,12 @@ func (s *Server) handleConfigurationHistory(w http.ResponseWriter, r *http.Reque
 	}
 	if revision != "" && view.Selected == "" {
 		writeErr(w, 409, errors.New("历史列表已变化，请刷新后重新选择"))
+		return
+	}
+	// 历史分页和解密不跨查询持锁。读取期间若切换了草稿或目标，不能把旧变量名与新的生效版本拼成一份对照。
+	current, err := s.Store.GetDeployment(d.ID)
+	if err != nil || current == nil || !current.UpdatedAt.Equal(d.UpdatedAt) || !draft.Matches(current) || current.CurrentRelease != d.CurrentRelease {
+		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
 	writeJSON(w, 200, view)
@@ -126,7 +132,7 @@ func (s *Server) handleCopyConfiguration(w http.ResponseWriter, r *http.Request)
 	}
 	defer done()
 	d, err := s.Store.GetDeployment(chi.URLParam(r, "id"))
-	if err != nil || d == nil || !d.UpdatedAt.Equal(in.Draft) || d.HostMissing {
+	if err != nil || d == nil || d.ID != chi.URLParam(r, "id") || !d.UpdatedAt.Equal(in.Draft) || d.HostMissing {
 		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
@@ -134,16 +140,16 @@ func (s *Server) handleCopyConfiguration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	p, err := s.Store.GetProject(d.ProjectID)
-	if err != nil || p == nil || p.Recycled {
+	if err != nil || p == nil || p.ID != d.ProjectID || p.Recycled {
 		writeErr(w, 409, errors.New("当前项目不允许修改草稿"))
 		return
 	}
-	if _, err = s.Store.GetHost(d.HostID); err != nil {
+	if host, err := s.Store.GetHost(d.HostID); err != nil || host == nil || host.ID != d.HostID {
 		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
 	previous, err := s.Store.ReadConfiguration(d.ID, in.Revision)
-	if err != nil || !previous.Matches(d) {
+	if err != nil || previous.ReleaseID != in.Revision || !previous.Matches(d) {
 		writeErr(w, 409, errors.New("本机版本不可用或部署目标已变化"))
 		return
 	}

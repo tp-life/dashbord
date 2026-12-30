@@ -2,8 +2,6 @@
 package deployer
 
 import (
-	"time"
-
 	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
@@ -13,21 +11,15 @@ import (
 func (e *Engine) ReserveRecovery(id string) (func(), error) { return e.lockDeployment(id) }
 
 // BindRecoveryTarget 接收 d（实例）、p（项目投影）、h（主机），返回当前授权摘要或目标失效错误。
-// 机器巡检每轮刷新更新时间，复制连接链再去掉该时间，仍然绑定实际地址、账号、指纹及实例配置版本。
+// 与交付共用连接摘要，仅绑定实际配置和内存凭据。机器巡检刷新时间不撤权，连接凭据轮换必须重新授权。
 func BindRecoveryTarget(d *deploymodel.Deployment, p *records.Project, h *deploymodel.Host) (TargetBinding, error) {
-	if h == nil || p == nil || !p.AutomationAllowed {
+	if h == nil || h.KeyFileMissing || p == nil || !p.AutomationAllowed {
 		return TargetBinding{}, delivery.ErrTargetChanged
 	}
-	route := *h
-	route.UpdatedAt = time.Time{}
-	route.JumpChain = nil
 	for _, jump := range h.JumpChain {
-		if jump == nil {
+		if jump == nil || jump.KeyFileMissing {
 			return TargetBinding{}, delivery.ErrTargetChanged
 		}
-		node := *jump
-		node.UpdatedAt = time.Time{}
-		route.JumpChain = append(route.JumpChain, &node)
 	}
-	return BindTarget(d, p, &route)
+	return bindTarget(d, p, h, true)
 }

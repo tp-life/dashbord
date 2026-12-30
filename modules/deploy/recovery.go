@@ -24,12 +24,13 @@ type recoveryUnit struct{ host, name string }
 
 // recoveryEntry 保存已核对目标的一次预览或许可，二者不能同时有效。所有字段均在名册锁下读写。
 type recoveryEntry struct {
-	unit     recoveryUnit
-	binding  deployer.TargetBinding
-	permit   delivery.Recovery
-	ticket   string
-	deadline time.Time
-	done     chan struct{}
+	unit          recoveryUnit
+	binding       deployer.TargetBinding
+	permit        delivery.Recovery
+	ticket        string
+	deadline      time.Time
+	interruptedAt time.Time
+	done          chan struct{}
 }
 
 // recoveryBook 只保护内存名册。任何网络、查询、等待命令收尾都在解锁后进行。
@@ -138,6 +139,11 @@ func (s *Server) recoveryTarget(id string) (recoveryTarget, error) {
 	return recoveryTarget{d, host, recoveryUnit{d.HostID, d.ServiceName}, binding}, nil
 }
 
+// online 接收 now（本机当前时间），返回是否具备近期在线证据，无错误。旧在线标记与未来采样都不能授权自动动作。
+func (t recoveryTarget) online(now time.Time) bool {
+	return t.host != nil && t.host.Status == "online" && t.host.LastCheckedAt != nil && delivery.RecentInspection(now, *t.host.LastCheckedAt)
+}
+
 // recoveryView 只报告当前设备运行现场和短期确认号。原因仅取自本地固定文案，避免泄露连接错误。
 type recoveryView struct {
 	Permit  delivery.Recovery `json:"permit"`
@@ -191,7 +197,7 @@ func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryReq
 	d := target.dep
 	signals, err := s.Store.RuntimeSignals(ctx, []deploymodel.Deployment{*d}, time.Now())
 	sample := signals[id]
-	if err != nil || sample.CheckedAt == nil || !sample.Reachable || sample.Status != "running" || sample.Pointer != "matched" || target.host.Status != "online" {
+	if err != nil || sample.CheckedAt == nil || !sample.Reachable || sample.Status != "running" || sample.Pointer != "matched" || !target.online(time.Now()) {
 		return v, errors.New("请先巡检主机并确认服务运行中、版本指向匹配")
 	}
 	v.Service, v.Host, v.Release = d.ServiceName, d.HostAddress, d.CurrentRelease
@@ -199,21 +205,22 @@ func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryReq
 	defer b.mu.Unlock()
 	now = time.Now()
 	entry = b.entries[id]
-	if epoch != b.epoch || b.controls[target.unit] != 0 || !delivery.RecentInspection(now, *sample.CheckedAt) || entry != nil && (entry.done != nil || entry.permit.Active(now)) {
+	if epoch != b.epoch || b.controls[target.unit] != 0 || !target.online(now) || !delivery.RecentInspection(now, *sample.CheckedAt) || entry != nil && (entry.done != nil || entry.permit.Active(now)) {
 		return v, delivery.ErrTargetChanged
 	}
 	if in == nil {
-		if entry == nil || entry.binding != target.binding || entry.ticket == "" || !now.Before(entry.deadline) {
+		// 即使两次打开时机器都在线，中间的离线或重启也要求使用新的预览，不能借用旧的运行确认。
+		if entry == nil || entry.binding != target.binding || !entry.interruptedAt.Equal(sample.InterruptedAt) || entry.ticket == "" || !now.Before(entry.deadline) {
 			if b.entries == nil {
 				b.entries = make(map[string]*recoveryEntry)
 			}
-			entry = &recoveryEntry{unit: target.unit, binding: target.binding, ticket: uuid.NewString(), deadline: now.Add(2 * time.Minute), permit: v.Permit}
+			entry = &recoveryEntry{unit: target.unit, binding: target.binding, ticket: uuid.NewString(), deadline: now.Add(2 * time.Minute), interruptedAt: sample.InterruptedAt, permit: v.Permit}
 			b.entries[id] = entry
 		}
 		v.Ticket = entry.ticket
 		return v, nil
 	}
-	if in.Project != d.ProjectID || !in.Updated.Equal(d.UpdatedAt) || entry == nil || entry.binding != target.binding || in.Ticket == "" || entry.ticket != in.Ticket || !now.Before(entry.deadline) {
+	if in.Project != d.ProjectID || !in.Updated.Equal(d.UpdatedAt) || entry == nil || entry.binding != target.binding || !entry.interruptedAt.Equal(sample.InterruptedAt) || in.Ticket == "" || entry.ticket != in.Ticket || !now.Before(entry.deadline) {
 		return v, delivery.ErrTargetChanged
 	}
 	// 限制整数输入后再换算时长，避免溢出绕过确认。一个服务只能对应一份有效预算。

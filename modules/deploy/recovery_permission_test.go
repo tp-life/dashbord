@@ -15,9 +15,10 @@ import (
 // permissionSource 模拟已巡检实例和本机可用的项目能力。每次提供独立副本以便调整目标。
 type permissionSource struct {
 	records.Records
-	dep      deploymodel.Deployment
-	host     deploymodel.Host
-	archived bool
+	dep           deploymodel.Deployment
+	host          deploymodel.Host
+	archived      bool
+	interruptedAt time.Time
 }
 
 // GetDeployment 接收实例标识字符串，返回单实例副本，无错误。
@@ -36,7 +37,7 @@ func (p *permissionSource) GetProject(id string) (*records.Project, error) {
 
 // RuntimeSignals 接收上下文、实例列表及 now（本机时间），返回当前可达的运行证据，无错误。
 func (p *permissionSource) RuntimeSignals(_ context.Context, _ []deploymodel.Deployment, now time.Time) (map[string]delivery.RuntimeSignal, error) {
-	return map[string]delivery.RuntimeSignal{p.dep.ID: {CheckedAt: &now, Status: "running", Reachable: true, Pointer: "matched"}}, nil
+	return map[string]delivery.RuntimeSignal{p.dep.ID: {CheckedAt: &now, Status: "running", Reachable: true, Pointer: "matched", InterruptedAt: p.interruptedAt}}, nil
 }
 
 // TestRecoveryTicketScope 接收 t（测试上下文），无返回值。旧确认号重放、指纹变化、停服后续期或归档仍可授权时失败。
@@ -46,13 +47,20 @@ func TestRecoveryTicketScope(t *testing.T) {
 	p := &permissionSource{
 		dep: deploymodel.Deployment{ID: "i", ProjectID: "p", HostID: "h", UpdatedAt: now, ServiceName: "dashbord-demo", AutoStart: true,
 			ProcessMode: "systemd", EnvironmentID: "test", EnvironmentName: "测试", EnvironmentRisk: "test", CurrentRelease: "v1"},
-		host: deploymodel.Host{ID: "h", HostKeyFP: "known", Status: "online"},
+		host: deploymodel.Host{ID: "h", HostKeyFP: "known", Status: "online", LastCheckedAt: &now},
 	}
 	s := NewServer(p, &deployer.Engine{})
 	if _, err := s.recoveryPreview(ctx, "i", nil); err == nil {
 		t.Fatal("巡检关闭时发出了许可")
 	}
 	s.recovery.reset(time.Minute)
+	// 离线前的在线标记即使搭配刚返回的实例采样，也不能替代近期机器巡检。
+	old := now.Add(-delivery.InspectionLifetime)
+	p.host.LastCheckedAt = &old
+	if _, err := s.recoveryPreview(ctx, "i", nil); err == nil {
+		t.Fatal("使用过期主机证据签发了许可")
+	}
+	p.host.LastCheckedAt = &now
 	// 无参获取预览，返回已明确确认的请求，缺少预览号时直接报告场景失败。
 	preview := func() recoveryRequest {
 		t.Helper()
@@ -63,9 +71,19 @@ func TestRecoveryTicketScope(t *testing.T) {
 		return recoveryRequest{Project: "p", Updated: now, Minutes: 30, Desired: true, Ticket: v.Ticket}
 	}
 	request := preview()
+	p.interruptedAt = time.Now()
+	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
+		t.Fatal("离线后重新上线仍沿用旧预览")
+	}
+	request = preview()
 	p.host.JumpChain = []*deploymodel.Host{{ID: "jump", HostKeyFP: "jump-known"}}
 	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
 		t.Fatal("跳板变化仍可确认")
+	}
+	request = preview()
+	p.host.JumpChain[0].Password = "rotated"
+	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
+		t.Fatal("跳板凭据轮换后仍可确认")
 	}
 	request = preview()
 	p.host.HostKeyFP = "changed"

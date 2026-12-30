@@ -212,6 +212,8 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	return s.hostForDisplay(id)
 }
 
+// UpdateHostProbe 接收主机标识、系统和启动信息（字符串）、资源使用率（浮点数）、工具清单、状态与错误说明。
+// 返回更新后的主机或读写错误。单条更新只写本机巡检列，地址已变化时拒绝旧结果，无需跨网络持有事务。
 func (s *Store) UpdateHostProbe(id string, osInfo, arch, bootTime, uptimeText string, cpu, mem, disk float64, tools InstalledTools, status, lastErr string) (*Host, error) {
 	existing, err := s.GetHost(id)
 	if err != nil {
@@ -230,16 +232,23 @@ func (s *Store) UpdateHostProbe(id string, osInfo, arch, bootTime, uptimeText st
 
 	toolsJSON, _ := json.Marshal(tools)
 	now := time.Now().UTC()
-	_, err = s.db.Exec(`
+	// 先撤销旧证据。即使主机行并发变更或数据库写入失败，也不能把离线前的健康结论留给自动恢复。
+	if status != "online" || bootTime != "" && existing.LastBootTime != "" && existing.LastBootTime != bootTime {
+		s.inspections.interruptHost(id, now)
+	}
+	result, err := s.db.Exec(`
 		UPDATE hosts SET
 			os_info=?, arch=?, last_boot_time=?, previous_boot_time=?, rebooted_recently=?, uptime_text=?,
 			cpu_usage=?, mem_usage=?, disk_usage=?, installed_tools_json=?, status=?, last_error=?,
 			last_checked_at=?, updated_at=?
-		WHERE id=?
+		WHERE id=? AND host=? AND updated_at=?
 	`, osInfo, arch, bootTime, prevBoot, boolToInt(rebooted), uptimeText,
-		cpu, mem, disk, string(toolsJSON), status, lastErr, now, now, id)
+		cpu, mem, disk, string(toolsJSON), status, lastErr, now, now, id, existing.Host, existing.UpdatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return nil, ErrDeploymentChanged
 	}
 	return s.GetHost(id)
 }

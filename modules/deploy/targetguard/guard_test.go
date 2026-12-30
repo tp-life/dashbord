@@ -44,6 +44,37 @@ func (s *simulatedHost) RunSudoStream(ctx context.Context, script string, _ func
 	return string(out), err
 }
 
+// TestConcurrentSameRequest 接收 t（*testing.T），无返回值。两个设备同时提交同号请求时，只允许一个进入执行阶段。
+func TestConcurrentSameRequest(t *testing.T) {
+	root := t.TempDir()
+	request := uuid.NewString()
+	ctx := WithRequest(t.Context(), request)
+	start := make(chan struct{})
+	results := make(chan *Claim, 2)
+	for range 2 {
+		// 无参数、无返回值。两个逻辑设备各用独立连接，通过屏障同时争用目标目录，拒绝方返回空占用。
+		go func() {
+			<-start
+			owner, _ := Acquire(ctx, &simulatedHost{root: root}, "instance", true)
+			results <- owner
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if (a == nil) == (b == nil) {
+		t.Fatal("同号并发请求未得到唯一受理")
+	}
+	if a == nil {
+		a = b
+	}
+	if err := a.Finish("failed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Acquire(ctx, &simulatedHost{root: root}, "instance", true); err == nil {
+		t.Fatal("失败终态释放后同号重入")
+	}
+}
+
 // TestCrossDeviceClaim 接收 t（测试上下文），无返回值。跨设备重入、重复受理或其他所有者误释放都使测试失败。
 func TestCrossDeviceClaim(t *testing.T) {
 	root := t.TempDir()
