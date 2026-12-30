@@ -3,7 +3,7 @@ import { useCallback, useLayoutEffect, useReducer, useRef } from 'react'
 import type { Milestone, Task, TaskInput } from './api'
 import type { DevelopmentFocus } from './taskDevelopmentRefs'
 import { TaskDialog } from './PlanDialogs'
-import { restorePosition } from './restorePosition'
+import { positionTop, restorePosition } from './restorePosition'
 import { operationId } from './taskRequests'
 import { changeSession, taskKey, taskReturnKey, type TaskSession } from './taskSessions'
 
@@ -50,7 +50,7 @@ function useTaskReturn({ root, state: { current } }: Editors, rows: Task[]) {
       const order = page.querySelector('[data-task-board]') ? shown.current.map(taskKey) : [...buttons.keys()]
       const key = current.task && taskKey(current.task)
       const node = key ? buttons.get(key) : page.querySelector<HTMLButtonElement>('[data-task-detail]')
-      anchor.current = { source: current, order, index: key ? order.indexOf(key) : -1, top: node?.getBoundingClientRect().top }
+      anchor.current = { source: current, order, index: key ? order.indexOf(key) : -1, top: node ? positionTop(node) : undefined }
       return
     }
     const previous = anchor.current
@@ -67,7 +67,7 @@ function useTaskReturn({ root, state: { current } }: Editors, rows: Task[]) {
         return
       }
       const node = previous.source.task ? key && buttons.get(key) : page.querySelector<HTMLButtonElement>('[data-task-detail]')
-      if (node) restorePosition(node, previous.top ?? node.getBoundingClientRect().top)
+      if (node) restorePosition(node, previous.top ?? positionTop(node))
       else (page.querySelector<HTMLElement>('[data-project-quick], [data-project-search] input') ?? page).focus()
     })
     return () => cancelAnimationFrame(frame)

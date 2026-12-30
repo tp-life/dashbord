@@ -9,7 +9,7 @@ import { ProjectWindow } from './ProjectWindow'
 import { projectWindows, type WindowEntry, changes, groupOf, lastActivity, returnTarget, toggleValue, stageLabel, releaseOf, releaseStates, type Releases,
   type Directory, type ListSection, type ListSession, type ListView, type ProjectActivity } from './projectList'
 
-import { restorePosition } from './restorePosition'
+import { positionTop, restorePosition } from './restorePosition'
 
 /** 接收 p（项目）、view（显示配置）、task（可选进行中任务）、releases（发布索引）、group（组标签）、stats（可选实例汇总）、
  * selecting、checked（选择状态）及 activate（触发回调），返回单个项目按钮。未知数据明确标记，不推算为正常。
@@ -179,7 +179,7 @@ export function ProjectListRows({ sections, shown, session, view, groups, stats,
   function activate(p: ProjectSummary, node: HTMLButtonElement) {
     if (selecting) return toggle(p.id)
     const index = shown.indexOf(p)
-    session.anchor = { id: p.id, index, before: shown[index - 1]?.id, after: shown[index + 1]?.id, top: node.getBoundingClientRect().top }
+    session.anchor = { id: p.id, index, before: shown[index - 1]?.id, after: shown[index + 1]?.id, top: positionTop(node) }
     open(p.id)
   }
 

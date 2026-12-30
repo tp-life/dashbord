@@ -21,8 +21,8 @@
 | Q6 | 集中版 | [groups](../../modules/projects/groups_test.go) · 解散组保留成员，恢复不覆盖后续改组 | 成员离线改组后的界面提示 |
 | Q7 | 集中版 | [bind_remote](../../modules/projects/bind_remote_test.go) · 先建计划再绑定远端，任务和里程碑不变 | 本地绑定、重复目录的界面操作 |
 | Q8 | 集中版 | [development](../../modules/projects/development_test.go) · 研发摘要、归档隐藏和旧数据迁移 | 无部署模块时的完整页面 |
-| Q9 | 集中版 | [plan](../../modules/projects/web/tests/plan.test.mjs) · 最近访问只恢复有效页签和计划项 | 固定项、折叠和后台刷新后的访问次序 |
-| Q10 | 集中版 | [组合筛选及千行分段](../../modules/projects/web/tests/projectList.test.mjs)，[批量操作排除隐藏项](../../modules/projects/web/tests/batch.test.mjs) | 返回页面恢复原滚动位置 |
+| Q9 | 集中版 | [有效页签和计划项](../../modules/projects/web/tests/plan.test.mjs)，[最近五项去重、置顶排除、折叠、刷新与重载](../../scripts/e2e-projects-return.mjs) | 窄屏侧栏实机核对 |
+| Q10 | 集中版及本地定位修复 | [组合筛选及千行分段](../../modules/projects/web/tests/projectList.test.mjs)，[批量操作排除隐藏项](../../modules/projects/web/tests/batch.test.mjs)，[返回定位与焦点接管](./projects-v2-implementation.md#项目目录返回与最近访问) | Phase 收尾用新构建复测返回偏移 |
 | Q11 | 集中版 | [plan](../../modules/projects/web/tests/plan.test.mjs) · 八区顺序、空项目和远端入口限制、撤销部署后保留版本入口 | 裁剪版实际展示和切换 |
 | Q12 | 集中版 | [opener_target](../../modules/projects/opener_target_test.go) · 打开时拒绝已改绑的本地路径 | 实际编辑器和分支上下文恢复 |
 | Q13 | 集中版 | [weekly](../../modules/projects/weekly_test.go) · 项目周统计与无效区间校验 | 日程时间块和周报联合去重 |
@@ -2641,3 +2641,11 @@ git diff --check
 原始轮次与汇总保存在本机 `.omx/audits/projects-v2/cda783e9/board-comparison.json`。已按每版原始序列独立复算表中各项，目录与看板的 12 项脚本测试通过。建库与移动使用临时工作台的项目接口和原有出站机制，未新增持久化字段。临时库与采样报告仅用于本机验证，按第 3 类排除同步和备份。
 
 本次未覆盖后续 v38 索引及同步修复。父子任务、跨项目依赖和过期锚点复位沿用新版单独演练。长距离滚动、跨列、筛选、移动真机及空闲后台 CPU 仍需验证。
+
+### Phase 9 · Q9、Q10 目录返回与最近访问
+
+在集中版 `7777f18c`（程序摘要 `9bf310b8`）上执行[目录往返](./projects-v2-implementation.md#项目目录返回与最近访问)。Chromium 149、1440 × 900 下，最近访问顺序、置顶排除、折叠刷新、重载、主动接管焦点及归档后定位相邻项目均通过。原行重新获得焦点，但入场动画结束后向上偏移 8 个 CSS 像素，超过 2 像素容差。
+
+记录和恢复位置时统一扣除祖先入场动画尚未消退的纵向平移，保留虚拟列表的静态定位。浏览器中分别检查正向、反向、无动画、动画中记录、横向平移和静态变换，六组最终偏移均为 0。再通过浏览器临时替换集中版的定位函数和调用点，禁用缓存并绕过服务工作线程，确认重载后仍使用新函数。目录返回偏移为 0，页面错误为零。[任务抽屉](../../scripts/e2e-projects-input.mjs)在 360、768 像素宽触控模拟及 1366 像素宽键盘操作下均能恢复焦点。
+
+原始结果位于本机 `.omx/audits/projects-v2/68065c9b/` 的 `return-before.json`、`return-functions.json`、`return-local-override.json` 与 `input-local-override.json`。后两项沿用旧程序摘要，仅作局部修复验证。Phase 收尾仍需在新构建上直接复测。焦点、动画坐标和临时报告仅供本机使用，按第 3 类排除同步和备份。样本通过现有项目接口写入临时库，未变更同步数据结构。
