@@ -12,10 +12,18 @@ const practiceHistorySQL = `SELECT EXISTS(SELECT 1 FROM practice_preferences)
  OR EXISTS(SELECT 1 FROM practice_decks WHERE id!='default' OR name!='默认牌组' OR suspended!=0 OR sort!=0)`
 
 // firstVisit 无参数，返回是否可展示首个目标入口。查询错误保守地隐藏提示，不阻止读取其他计划。
-// 本次判断仅影响引导文案，没有写入。旧设置走内核接口，避免在单连接事务内重入数据库。
+// 首访专用查询只检查用户内容是否存在，不读取正文。单语句使用同一快照，无需写事务或显式锁。
+// 新增领域的记录不能参与旧算法选择，故不扩展上方公用查询。内置题库、缓存、设备授权与布局偏好不代表学过。
 func (s *Store) firstVisit() bool {
 	var known bool
 	err := s.db().QueryRow(practiceHistorySQL + `
+ OR EXISTS(SELECT 1 FROM practice_materials)
+ OR EXISTS(SELECT 1 FROM practice_relations)
+ OR EXISTS(SELECT 1 FROM practice_lab)
+ OR EXISTS(SELECT 1 FROM practice_research)
+ OR EXISTS(SELECT 1 FROM practice_language)
+ OR EXISTS(SELECT 1 FROM practice_subject)
+ OR EXISTS(SELECT 1 FROM practice_library)
  OR EXISTS(SELECT 1 FROM practice_reports)
  OR EXISTS(SELECT 1 FROM practice_report_edits)
  OR EXISTS(SELECT 1 FROM practice_memories)

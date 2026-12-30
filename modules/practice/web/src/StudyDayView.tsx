@@ -20,6 +20,15 @@ import { FocusInk } from './FocusInk'
 import { StudyFocus } from './StudyFocus'
 import { clockText, focusNames as modes, saveStudy, type Change, type Day, type Focus, type Plan, type Session, type StudyData, type Task } from './study'
 
+// 只有后端确认来源状态后才展示具体原因。缺失字段不能推断会员权限或当日无任务。
+const emptyHints = {
+  review_pending: '休假记录尚未完整，暂缓自动派题。请在复习中心核对。',
+  paused: '休假期间不自动派题。你仍可自行安排学习。',
+  no_catalog: '本机尚无题库目录。可以先自由练习，或到题库同步目录。',
+  paid_only: '当前目录只有会员题，未自动加入。可在题库选取其他题目。',
+  unavailable: '暂时无法读取题库，请稍后重试。',
+  empty: '当前没有待安排的任务。可添加自由学习或选择其他目标。',
+}
 const budgets = [5, 15, 30, 45, 60, 90, 120, 0]
 /** 草案绑定原规划日及操作号，处理跨日刷新和同一次提交重发。 */
 type Draft = { id: string; day: Day; plan: Plan }
@@ -51,6 +60,7 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
   const taskList = useRef<HTMLOListElement>(null)
+  const freeTitle = useRef<HTMLInputElement>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -279,6 +289,29 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
   const shortBudget = Math.min(plan.budget || 15, 15)
   const canSwitch = !preview && plan.items.some(t => !a.done[t.id] && t.id !== (current?.task.id ?? next?.id))
 
+  const activeTask = current?.task ?? next
+  const activeGoal = activeTask?.goal ? data.goals.find(g => g.id === activeTask.goal) : undefined
+  const emptySource = !draft && preview ? data.empty_source : undefined
+
+  /** previewShort 无参数，按五分钟重新请求可核对的建议，无返回值。读取失败保留原日计划，手改中不覆盖用户草稿。 */
+  function previewShort() {
+    if (disabled || draft || a.merged) return
+    quick.current = true
+    setBudget(5)
+    refresh(n => n + 1)
+  }
+
+  /** enterFree 无参数，打开自由任务输入框，不写库也不确认预算。切页后引用失效时静默退出。 */
+  function enterFree() {
+    if (disabled || a.merged) return
+    if (!preview) adjust()
+    setExpanded(true)
+    requestAnimationFrame(() => {
+      freeTitle.current?.focus({ preventScroll: true })
+      freeTitle.current?.scrollIntoView({ block: 'center' })
+    })
+  }
+
   /** revealTasks 无参数，展开并定位可替换任务列表。等折叠区渲染后再聚焦，切页后引用为空时无需处理。 */
   function revealTasks() {
     setExpanded(true)
@@ -426,7 +459,7 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
       {!draft && !a.merged && createPortal(<div className="fixed inset-x-0 z-10 flex justify-center gap-2 border-t border-hairline bg-surface py-1 pl-2 pr-16 sm:hidden"
         style={{ bottom: 'calc(var(--mobile-nav-h, env(safe-area-inset-bottom)) + var(--ticker-h, 0px) + 3rem)' }}>
         <button className="ui-btn min-h-11 flex-1" onClick={revealTasks}>今日任务 · {plan.items.length}</button>
-        <button className="ui-btn min-h-11 flex-1" disabled={disabled} onClick={() => { quick.current = true; setBudget(5); refresh(n => n + 1) }}>5 分钟练习</button>
+        <button className="ui-btn min-h-11 flex-1" disabled={disabled} onClick={previewShort}>5 分钟练习</button>
       </div>, document.body)}
       {action.kind === 'start' && showSuggestion && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-subtle p-4">
         <div className="min-w-0 space-y-1">
@@ -474,7 +507,8 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
         <div className="min-w-0 space-y-1 break-words">
           <div className="text-xs text-muted">{current ? '上次停在 · ' + current.day.date : '下一项'} · 预计还需 {Math.max(0, (current?.task ?? next!).minutes - Math.floor((current?.seconds ?? 0) / 60))} 分钟</div>
           <span className="text-xs text-muted">{modes[current?.mode ?? selectedMode]}{!current && selectedMode === 'timed' && ' · 限时 ' + interval(next, selectedMode) + ' 分钟，开始后暂停不延时'}</span>
-          <strong className="block text-base text-ink">{(current?.task ?? next!).title}</strong>
+          <strong className="block text-base text-ink">{activeTask?.title}</strong>
+          {activeGoal && <p className="text-xs text-muted">{activeGoal.title} · 已完成 {activeGoal.done}/{activeGoal.total} 步</p>}
           <p className="text-muted">{(current?.task ?? next!).source || (current?.task ?? next!).reason}</p>
           {current?.note && <p className="whitespace-pre-wrap text-ink">{current.note}</p>}
         </div>
@@ -482,6 +516,7 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
         <button className={urgent ? 'ui-btn' : 'ui-btn ui-btn-primary'} disabled={disabled || blocked} onClick={() => current ? setRunning({ session: current, offset }) : begin(next!)}>
           <Play className="h-4 w-4"/>{blocked ? current?.done ? '完成待确认' : '停点待核对' : current ? '继续学习' : '开始学习'}
         </button>
+        {!draft && <button className="ui-btn hidden sm:inline-flex" disabled={disabled} onClick={previewShort}>5 分钟练习</button>}
         {canSwitch && <button className="ui-btn" onClick={revealTasks}>换任务</button>}
         {!urgent && <a className="ui-btn" href="#practice/review">快速复习</a>}
         </div>
@@ -527,7 +562,23 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
         : <p className="text-xs text-muted">{modeNames[rules.mode]} · {plan.reason}</p>}
       {preview && !granted && <Notice tone="warn">请为全自动调度勾选至少一个正权重目标。</Notice>}
       {over > 0 && <Notice tone="warn">超出预算 {over} 分钟。{preview && <label><input type="checkbox" disabled={disabled} checked={plan.allow_over} onChange={e => edit({ ...plan, allow_over: e.target.checked })}/> 允许本次超时</label>}</Notice>}
-      {!plan.items.length && <p className="text-muted">{data.proposal.deferred.length ? '有任务暂未排入，请核对预算和前置步骤。' : '暂无可排任务，可以添加自由学习。'} <a href="#practice/training" className="underline">自由练习</a></p>}
+      {!plan.items.length && !a.merged && <div className="space-y-2 rounded-lg bg-surface-subtle p-3">
+        <p className="break-words text-muted" role="status">
+          {draft ? '当前草案没有任务，可添加自由学习或取消预览。' :
+            !preview ? '已采纳的计划没有任务，可调整计划或自由练习。' :
+            data.proposal.deferred.length ? '暂缓 ' + data.proposal.deferred.length + ' 项 · ' + data.proposal.deferred[0].reason :
+            emptySource ? emptyHints[emptySource] : '暂无可排任务，可以添加自由学习。'}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button className={action.kind === 'choose' && !draft ? 'ui-btn ui-btn-primary' : 'ui-btn'} disabled={disabled} onClick={enterFree}>安排自由学习</button>
+          {!draft && <>
+            {action.kind !== 'start' && <a href="#practice/training" className="ui-btn">自由练习</a>}
+            {(emptySource === 'no_catalog' || emptySource === 'paid_only') && <a href="#practice/problems" className="ui-btn">查看题库</a>}
+            {emptySource === 'unavailable' && <button className="ui-btn" disabled={loading} onClick={() => refresh(n => n + 1)}>重试读取题库</button>}
+            {!current && <button className="ui-btn hidden sm:inline-flex" disabled={disabled} onClick={previewShort}>5 分钟练习</button>}
+          </>}
+        </div>
+      </div>}
       {density === 'pro' && !preview && plan.items.length > 0 && <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(14rem,1fr)]">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm tabular-nums">
@@ -586,7 +637,7 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
           replace([...plan.items, { id: '', kind: 'manual', ref: newID(), title: title.trim(), reason: '自由学习', minutes, locked: false }])
           setTitle('')
         }}>
-          <input className="ui-input min-w-0 flex-1" aria-label="自由学习内容" placeholder="添加一项自由学习" maxLength={180} value={title} onChange={e => setTitle(e.target.value)}/>
+          <input ref={freeTitle} className="ui-input min-w-0 flex-1" aria-label="自由学习内容" placeholder="添加一项自由学习" maxLength={180} value={title} onChange={e => setTitle(e.target.value)}/>
           <label><input type="number" min={1} max={1440} required className="ui-input w-20" value={minutes} onChange={e => setMinutes(+e.target.value)}/> 分</label>
           <button className="ui-btn" disabled={disabled || !title.trim()}>加入计划</button>
         </form>

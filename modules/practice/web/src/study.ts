@@ -34,6 +34,8 @@ export type Change = { id: string; day: Day } & (
 /** 后端已将当天完成和跨日未完成的会话投影到当前视图。 */
 export type StudyData = {
   records?: Record<string, RecordRef>
+  // 仅用于解释本次空建议。离线副本或旧服务可以缺省，不能作为权限或评分依据。
+  empty_source?: 'review_pending' | 'paused' | 'no_catalog' | 'paid_only' | 'unavailable' | 'empty'
   action: { kind: 'compare' | 'resume' | 'start' | 'return' | 'review' | 'begin' | 'summary' | 'choose'; previous?: string; review?: number; remaining?: number }
   now: number; end: number; calendar: boolean
   goals: { id: string; title: string; version?: string; minutes: number; done: number; total: number; focus_mode?: Focus['mode'] | '' }[]

@@ -1,5 +1,5 @@
 // 桌面侧栏和手机更多共用同一导航投影。隐藏只影响浏览列表，命令、旧书签和搜索仍通过宿主批准的入口进入页面。
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Pin, PinOff, Search, Settings2 } from 'lucide-react'
 import { api, Dialog, SidebarNav, useShell, type NavItem } from './runtime'
 import { errText, newID } from './shared'
@@ -166,6 +166,8 @@ export function StudyNavigation<T extends string>({ items, active, select, navig
 }) {
   const { closeSidebar } = useShell()
   const [query, setQuery] = useState('')
+  const search = useRef<HTMLInputElement>(null)
+  const results = useRef<HTMLDivElement>(null)
   const [editing, setEditing] = useState(false)
   const [temporary, setTemporary] = useState<Values>({})
   const [failure, setFailure] = useState('')
@@ -182,6 +184,32 @@ export function StudyNavigation<T extends string>({ items, active, select, navig
     if (!data) { setTemporary({ ...temporary, [key]: value }); return }
     setFailure('')
     if (!await navigation.save(data.fields, { [key]: value }, newID())) setFailure('未保存分组状态，请重新操作。')
+  }
+
+  /** moveResult 接收当前导航内的键盘事件 e（KeyboardEvent），在搜索框和结果间移动焦点，无返回值。
+   * 中文输入法选词或快捷键组合时不接管方向键。只处理当前面板的可见结果，缺少匹配时保留输入框原生行为。
+   */
+  function moveResult(e: KeyboardEvent<HTMLDivElement>) {
+    if (!keyword || e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 ||
+        e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return
+    const buttons = Array.from(results.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+    const index = buttons.findIndex(b => b === e.target)
+    if (index < 0 && e.target !== search.current) return
+    // 先回到搜索框，再交还原生清除和关闭浮层的语义，避免按一次就退出手机的更多面板。
+    if (e.key === 'Escape' && index >= 0) {
+      e.preventDefault()
+      e.stopPropagation()
+      search.current?.focus()
+      return
+    }
+    if (!buttons.length || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+    e.preventDefault()
+    e.stopPropagation()
+    // 搜索框按上键从最后一项开始。结果按原生按钮处理 Enter，避免一次回车重复导航。
+    const next = e.key === 'ArrowDown' ? index + 1 : index < 0 ? buttons.length - 1 : index - 1
+    const destination = buttons[next] ?? search.current
+    destination?.focus({ preventScroll: true })
+    destination?.scrollIntoView({ block: 'nearest' })
   }
 
   /** renderList 接收当前分组或搜索结果，返回可切页的列表。搜索不会写入隐藏状态或折叠偏好，隐藏项标识只在搜索中出现。 */
@@ -202,17 +230,20 @@ export function StudyNavigation<T extends string>({ items, active, select, navig
   }
 
   const available = items.filter(item => !shortcuts?.includes(item.id))
-  return <div className="space-y-2" data-study-nav={shortcuts ? 'more' : 'sidebar'}>
+  return <div className="space-y-2" onKeyDown={moveResult} data-study-nav={shortcuts ? 'more' : 'sidebar'}>
     <div className="flex items-center gap-1">
       <label className="relative min-w-0 flex-1">
         <Search className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-        <input type="search" className="ui-input w-full pl-8 text-sm" aria-label="搜索学习入口" placeholder="搜索学习入口" value={query} onChange={e => setQuery(e.target.value)} />
+        <input ref={search} type="search" className="ui-input w-full pl-8 text-sm" aria-label="搜索学习入口" aria-keyshortcuts="ArrowDown ArrowUp" placeholder="搜索学习入口" value={query} onChange={e => setQuery(e.target.value)} />
       </label>
       <button className="ui-icon-btn h-9 w-9 shrink-0" title="整理导航" aria-label="整理导航" disabled={!data || busy} onClick={() => setEditing(true)}><Settings2 className="h-4 w-4" /></button>
     </div>
     {(failure || navigation.error) && <div role="status" className="text-xs text-muted">{navigation.error || failure}
       <button className="ml-1 text-primary" onClick={() => { setFailure(''); navigation.refresh() }}>重新读取</button></div>}
-    {keyword ? matches.length ? renderList(matches) : <p className="py-2 text-sm text-muted">没有匹配的入口</p> :
+    {keyword ? <div ref={results}>
+      <p role="status" className="px-2 py-1 text-xs text-muted">{matches.length ? matches.length + ' 个入口 · ↑ ↓ 选择，回车打开' : '没有匹配的入口'}</p>
+      {matches.length > 0 && renderList(matches)}
+    </div> :
       sections.map(group => {
         const list = arrange(available, group, values, false)
         if (!list.length) return null

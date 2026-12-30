@@ -82,6 +82,32 @@ func (m *Module) studyLoad(now time.Time) ([]domain.Task, []domain.Task, error) 
 	return tasks, review, nil
 }
 
+// emptyStudySource 接收规划时刻 now（time.Time），返回空建议的来源状态码，无外部错误。
+// 仅在确实没有候选或暂缓项时调用。它不改变调度权限、已采纳版本或评分，状态可重算，不参与同步与备份。
+func (m *Module) emptyStudySource(now time.Time) string {
+	window := m.reviewWindow(now)
+	if window.Incomplete {
+		return "review_pending"
+	}
+	if window.Paused {
+		return "paused"
+	}
+	// 单语句只检查题库是否有公开条目，不读取题面和用户作答。并发同步至多使提示短暂过时，无需事务和锁。
+	var anyProblem, free bool
+	err := m.Store.db().QueryRow(`SELECT EXISTS(SELECT 1 FROM practice_problems),
+		EXISTS(SELECT 1 FROM practice_problems WHERE paid_only=0)`).Scan(&anyProblem, &free)
+	switch {
+	case err != nil:
+		return "unavailable"
+	case !anyProblem:
+		return "no_catalog"
+	case !free:
+		return "paid_only"
+	default:
+		return "empty"
+	}
+}
+
 // handleStudyDay 接收响应写入器 w 与请求 r，无返回值。事务冲突可刷新重试，读取失败不以空计划覆盖客户端状态。
 func (m *Module) handleStudyDay(w http.ResponseWriter, r *http.Request) {
 	// 设备密钥只在用户打开受保护的今日视图时下发。重发先核对原工作区，再解析正文和匹配操作号，避免切换账户后串写。
@@ -240,6 +266,10 @@ func (m *Module) handleStudyDay(w http.ResponseWriter, r *http.Request) {
 	}
 	first := len(history) == 0 && len(goals) == 0 && m.Store.firstVisit()
 	result := map[string]any{"action": agenda.NextAction(first, budget, review, history), "agenda": agenda, "proposal": proposal, "records": refs, "goals": choices, "calendar": broker.Available(m.Broker, previewStudySlot) && broker.Available(m.Broker, reserveStudySlot), "now": now.Unix(), "end": end.Unix()}
+	// 已采纳的空计划代表明确选择。只给没有可安排内容的新建议附加诊断，不能据此覆盖已有计划。
+	if len(proposal.Plan.Items) == 0 && len(proposal.Deferred) == 0 && (agenda.Plan == nil || q.Has("budget")) {
+		result["empty_source"] = m.emptyStudySource(now)
+	}
 	if protect && access != nil {
 		// 只有已核对工作区的今日视图需要区间去重。普通接口和已完成任务不额外暴露行为时间线。
 		for _, session := range agenda.Sessions {
