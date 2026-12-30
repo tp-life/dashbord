@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Phase 9 多工作台联验。默认验证双端恢复，追加 --lifecycle 验证四端回收与清理。
+/** Phase 9 多工作台联验。默认验证双端恢复，追加 --lifecycle 验证四端清理，--objection=类型 验证回执后的离线异议。
  * 使用公开协议，独立进程各自维护数据库、设备身份和同步账本。
  * 便携内容沿用 projects 通道。临时凭据和模拟对象存储随用例销毁，脱敏计数只作本机证据，不加入同步和备份。 */
 import assert from 'node:assert/strict'
@@ -8,7 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { startDashbord } from './lib/e2e-harness.mjs'
-import { exerciseLifecycle } from './lib/project-lifecycle.mjs'
+import { exerciseLifecycle, exerciseObjection } from './lib/project-lifecycle.mjs'
 import { recoverDevice, recoverPlans } from './lib/project-recovery.mjs'
 import { openObjectStore } from './lib/e2e-object-store.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
@@ -138,8 +138,9 @@ async function recycled(api, project) {
   return bin.items[0].batch
 }
 
-/** 接收 a、b（两个独立宿主的请求函数）、store（临时对象服务）和可选 startCold（新设备启动函数），返回分轮统计。任何不满足预期的合并都中止。 */
-async function exercise(a, b, store, startCold) {
+/** 接收 a、b（两个独立宿主的请求函数）、store（临时对象服务）、可选 startCold（新设备启动函数）
+ * 和 objection（可选异议类型）。返回分轮统计。任何不满足预期的合并都中止。 */
+async function exercise(a, b, store, startCold, objection) {
   const passphrase = randomUUID()
   const left = await configure(a, store.endpoint, passphrase)
   const right = await configure(b, store.endpoint, passphrase)
@@ -151,6 +152,10 @@ async function exercise(a, b, store, startCold) {
   const { path } = sample
   assert.equal((await run(a, 'seed-a')).pushed, 4)
   assert.equal((await run(b, 'initial-b')).pulled, 4)
+  if (objection) {
+    const result = await exerciseObjection(a, b, sample, objection, { run, edit, changeProject, stats: store.stats })
+    return { log, objection: result }
+  }
   if (startCold) {
     const identities = new Set([left, right])
     /** 无参数，返回同一同步集合中的新工作台请求函数，身份复用或初始化失败时拒绝继续。 */
@@ -208,7 +213,8 @@ async function exercise(a, b, store, startCold) {
 
 const binary = resolve(process.argv[2] || 'bin/dashbord')
 const lifecycle = process.argv[3] === '--lifecycle'
-assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle), '未知联验选项')
+const objection = /^--objection=(task|milestone|project)$/.exec(process.argv[3] ?? '')?.[1]
+assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle || objection), '未知联验选项')
 const build = await fingerprint(binary)
 const root = await mkdtemp(join(tmpdir(), 'projects-sync-'))
 const children = []
@@ -219,7 +225,7 @@ try {
   const b = await startDashbord(binary, join(root, 'right'), children)
   /** 接收 index（设备序号），返回独立空目录中新进程的请求函数。失败由外层统一清理进程和目录。 */
   const startCold = async index => (await startDashbord(binary, join(root, 'cold-' + index), children)).api
-  const result = await exercise(a.api, b.api, store, lifecycle ? startCold : undefined)
+  const result = await exercise(a.api, b.api, store, lifecycle ? startCold : undefined, objection)
   console.log(JSON.stringify({ version: 1, build, ...result }))
 } finally {
   await Promise.all(children.map(stop))

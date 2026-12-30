@@ -246,6 +246,12 @@ func splitDeletions(incoming [][]byte) ([]lifecycle.PlanDeletion, []lifecycle.Pr
 	return plans, projects, nil
 }
 
+// IsDatasetBaselineConflictV1 接收 err（合入错误），返回是否已确认本机状态与永久清理冲突，无副作用。
+// 只认领域错误及其包装。格式不兼容、账本不可读和提交结果不明时，不能承诺已经保留本机内容。
+func (a *registeredProjectsAdapter) IsDatasetBaselineConflictV1(err error) bool {
+	return errors.Is(err, lifecycle.ErrDeletionConflict)
+}
+
 // MergeDatasetBaselinesV1 接收 ctx（同步请求）及 incoming（本机尚未持有的已认证消息），返回是否更新正文及错误。
 // 在业务事务外读取账本，事务内复查记录与版本。存在未上传的计划项、冲突副本或无法确认的本机内容时整批停止。
 // 远端处理不登记出站，也不触发部署或其他业务模块的删除流程。
@@ -283,8 +289,12 @@ func (a *registeredProjectsAdapter) MergeDatasetBaselinesV1(ctx context.Context,
 		if err != nil {
 			return false, err
 		}
-		if !recycled || !a.owner.canPurgeProject(ctx, d.Project) {
+		if !recycled {
 			return false, lifecycle.ErrDeletionConflict
+		}
+		// 无法读取部署摘要时同样停止清理，但不能据此断言设备上确有冲突。
+		if err := a.owner.checkProjectPurge(ctx, d.Project); err != nil {
+			return false, err
 		}
 	}
 	blocked := map[[2]string]bool{}

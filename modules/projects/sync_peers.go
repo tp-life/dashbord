@@ -4,6 +4,7 @@ package projects
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"dashbord/modules/projects/domain/lifecycle"
@@ -47,19 +48,26 @@ func (s *Store) peerPort() projectPeerPort {
 	return s.peers
 }
 
-// canPurgeProject 接收 ctx（同步请求）和 id（项目标识），返回当前部署及本机任务是否均已清空。
-// 仅在项目已回收后调用。能力缺失、查询失败或关联正在创建时都不能为当前设备出具许可。
-func (m *Module) canPurgeProject(ctx context.Context, id string) bool {
+// checkProjectPurge 接收 ctx（context.Context，同步请求）和 id（string，已回收项目标识）。
+// 返回 nil 表示允许清理。关联或作业仍存在时返回领域冲突，未装配、无权或超时只表示无法核实。
+// 先请求外部摘要，再短暂锁定运行器检查本机操作，避免等待能力响应期间阻塞项目任务结束。
+func (m *Module) checkProjectPurge(ctx context.Context, id string) error {
 	if m == nil {
-		return false
+		return errors.New("项目模块未装配，无法核对清理条件")
 	}
 	impact := m.deploymentSummary(ctx, id)
-	if impact == nil || impact.Instances != 0 || impact.Jobs != 0 {
-		return false
+	if impact == nil {
+		return errors.New("无法核对项目关联的部署实例和作业")
+	}
+	if impact.Instances != 0 || impact.Jobs != 0 {
+		return lifecycle.ErrDeletionConflict
 	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	return m.activeProjectOps(id) == 0
+	if m.activeProjectOps(id) != 0 {
+		return lifecycle.ErrDeletionConflict
+	}
+	return nil
 }
 
 // receiptBody 接收 ctx（同步上下文）和 records（当前按同步权限规范化的记录），返回协议声明或格式、摘要错误。
@@ -166,7 +174,7 @@ func (a *registeredProjectsAdapter) receiptBody(ctx context.Context, records []s
 		body.Groups[id] = hash
 		// 只为整批项目核对实例和运行状态，单项计划无需部署能力。回执中不携带部署身份与配置。
 		if projects[id] {
-			body.Clear[id] = a.owner.canPurgeProject(ctx, id)
+			body.Clear[id] = a.owner.checkProjectPurge(ctx, id) == nil
 		}
 	}
 	return json.Marshal(body)

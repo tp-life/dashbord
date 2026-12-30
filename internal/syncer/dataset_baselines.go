@@ -18,9 +18,25 @@ type datasetBaselineOwner interface {
 	CheckRestoreBaselinesV1(context.Context, []wb.ChangeRecord, [][]byte) error
 }
 
+// datasetBaselineConflictReporter 是可选的错误分类端口。只允许所有者确认本机状态与远端清理不符，
+// 不向宿主传递冲突正文、凭据或设备标识。旧适配器仍按原协议停止本轮同步。
+type datasetBaselineConflictReporter interface {
+	IsDatasetBaselineConflictV1(error) bool
+}
+
 const baselineRoot = "datasets/baselines/v1/"
 
 var errDatasetBaseline = errors.New("无法核对设备删除基线，已停止本模块同步，请检查连接、客户端版本和离线修改")
+var errDatasetBaselineConflict = errors.New("远端删除基线与本机状态冲突，本模块同步已停止，本机内容已保留。请先另存离线修改，再核对回收批次、待同步记录和本机关联")
+
+// baselineMergeError 接收 owner（基线所有者）及 cause（合入失败原因），返回可显示的固定错误。
+// 仅在已认证的基线交给所有者且事务未提交时调用。网络、存储和协议错误不能伪装成已保护的离线异议。
+func baselineMergeError(owner datasetBaselineOwner, cause error) error {
+	if reporter, ok := owner.(datasetBaselineConflictReporter); ok && reporter.IsDatasetBaselineConflictV1(cause) {
+		return errDatasetBaselineConflict
+	}
+	return errDatasetBaseline
+}
 
 // baselineKey 接收 prefix（模块专属前缀）及 raw（不含凭据的规范消息），返回稳定对象键，无错误。
 // 消息本身含随机操作标识。对象名不暴露任务或项目标识，独立事件之间没有共享索引的最后写入者竞争。
@@ -95,7 +111,7 @@ func (b *datasetBackend) reconcileBaselines(ctx context.Context, be wb.Backend, 
 	if len(incoming) > 0 {
 		changed, err := owner.MergeDatasetBaselinesV1(ctx, incoming)
 		if err != nil {
-			return errDatasetBaseline
+			return baselineMergeError(owner, err)
 		}
 		if changed {
 			e.notify(wb.Notice{Kind: wb.NoticeModuleChanged, Module: id})

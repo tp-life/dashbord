@@ -140,7 +140,8 @@ export async function exerciseLifecycle(a, b, sample, run, edit, cold) {
   // 新工作台仍关闭自动同步。手动触发不得跳过删除基线；先验证没有写入，再由临时设备显式开启。
   const failed = await request(c, 'POST', '/api/sync/run', { modules: ['projects'] })
   const denied = failed.modules.projects
-  assert.ok(denied.error?.includes('删除基线') && !denied.pushed && !denied.pulled, '未授权设备读入旧记录')
+  assert.ok(denied.error?.includes('删除基线') && denied.error.includes('启用多端同步') &&
+    !denied.error.includes('本机内容') && denied.pushed === 0 && denied.pulled === 0, '未授权设备读入旧记录或误报清理冲突')
   await absent(c)
   await enableReceipts(c)
   const snapshot = await rejectHistory(c)
@@ -251,4 +252,102 @@ async function purgeProject(a, b, c, sample, run, cold, snapshot) {
     await absent(api)
   }
   return { affected: ready.affected, behind: lag.peers.behind, bound: blocked.peers.unsafe, known: ready.peers.known }
+}
+
+/** 接收 api（临时设备请求函数），返回项目通道尚未送出的条数。设备未启用、正在交换或没有队列信息时中止。 */
+async function pendingCount(api) {
+  const status = await request(api, 'GET', '/api/sync/status')
+  const row = status.modules.find(item => item.module === 'projects')
+  assert.ok(status.enabled && !status.running && row?.enabled && Number.isInteger(row.pending_count), '无法确认本机待同步范围')
+  return row.pending_count
+}
+
+/** 接收 a、b（临时宿主请求函数）、sample（固定样本）、kind（回收类别字符串）及 tools（联验函数集合）。
+ * 返回脱敏的离线异议结果。先让甲取得可执行的清理确认，再让乙在不交换日志的情况下恢复或编辑。
+ * 甲看不到乙尚未发布的操作。乙重入时必须保留本机原件及待办，不能覆盖甲、复活原身份或静默推进进度。
+ * 清理范围、保护结果或提示与预期不符时抛出断言错误。 */
+export async function exerciseObjection(a, b, sample, kind, { run, edit, changeProject, stats }) {
+  const base = sample.path + 'recycle/'
+  const id = kind === 'task' ? sample.child : sample[kind]
+  // 乙先贡献一条独立变更，令已知设备数不依赖仅拉取过数据的设备是否已经发布回执。
+  await edit(b, await current(b, sample, 'task', sample.parent), { priority: 2 })
+  await run(b, 'before-b')
+  await run(a, 'before-a')
+  await enableReceipts(a)
+  await enableReceipts(b)
+  if (kind === 'project') await changeProject(a, sample, '')
+  else await recycle(a, sample, kind, id)
+  await run(a, 'recycled-a')
+  await run(b, 'received-b')
+  await run(a, 'receipt-a')
+  await run(b, 'receipt-b')
+  const item = kind === 'project' ? await request(b, 'GET', base + 'preview') : await hidden(b, sample, id)
+  const batch = kind === 'project' ? item.batch : item.lifecycle.batch
+  const target = { kind, id, batch }
+  const query = base + 'cleanup?' + new URLSearchParams(target)
+  const ready = await request(a, 'GET', query)
+  const affected = { task: 1, milestone: 3, project: 4 }[kind]
+  assert.ok(batch && ready.confirmation && ready.peers.known === 2 && ready.peers.verified &&
+    !ready.blockers.length && ready.affected === affected, '异议前没有收齐清理许可或范围异常')
+  assert.equal(await pendingCount(b), 0, '乙在发布回执时尚有待办')
+
+  // 单任务恢复后继续修改，整批恢复后编辑成员，里程碑则保留回收状态，仅修改即将解绑的任务。
+  // 这三个分支分别保护原身份、聚合成员以及清理事务的间接写入。
+  const before = stats()
+  if (kind === 'project') await changeProject(b, sample, batch)
+  if (kind === 'task') await restore(b, sample, item)
+  const taskID = kind === 'task' ? sample.child : sample.parent
+  const task = await current(b, sample, 'task', taskID)
+  const original = await edit(b, task, { title: '回执后离线修改', work: task.work })
+  const pending = await pendingCount(b)
+  // 任务恢复及编辑按同一身份合并。整批恢复另有一条项目待办，缺少其中任一条都不能继续验证清理。
+  assert.ok(pending === (kind === 'project' ? 2 : 1) && original.id === taskID && original.updated_at &&
+    original.title === '回执后离线修改' && stats().puts === before.puts, '未能隔离乙端离线修改')
+  const result = await request(a, 'POST', base + 'cleanup', { ...target, confirmation: ready.confirmation })
+  assert.ok(result.ok && !result.warning, '甲未完成已确认批次的清理')
+  assert.equal((await run(a, 'purge-a')).pushed, affected, '甲的墓碑或解绑更新数不符')
+
+  const attempts = []
+  for (let n = 0; n < 2; n++) {
+    const start = stats()
+    const response = await request(b, 'POST', '/api/sync/run', { modules: ['projects'] })
+    const row = response.modules?.projects
+    const end = stats()
+    assert.ok(row?.error?.includes('删除基线') && row.pulled === 0 && row.pushed === 0 && row.conflicts === 0 &&
+      end.puts === start.puts && end.bytes === start.bytes, '删除基线未拦截离线异议或仍向云端发布数据')
+    assert.equal(await pendingCount(b), pending, '受阻后丢失或重复登记了原待办')
+    const local = await current(b, sample, 'task', taskID)
+    assert.ok(local.updated_at === original.updated_at && local.title === original.title &&
+      local.number === task.number && local.milestone_id === task.milestone_id, '受阻后任务正文、版本或里程碑变化')
+    const child = await current(b, sample, 'task', sample.child)
+    assert.ok(child.work?.parent_task_id === sample.parent && (kind === 'milestone' ? !child.milestone_id : child.milestone_id === sample.milestone),
+      '本机父子关系或里程碑可见性发生变化')
+    if (kind === 'milestone') assert.ok((await hidden(b, sample, id)).lifecycle.batch === batch, '原回收批次丢失')
+    else await current(b, sample, 'milestone', sample.milestone)
+    // 报告只记录计数和分类。原始同步错误可能含对象键，禁止在失败现场直接输出。
+    attempts.push({
+      puts: end.puts - start.puts, bytes: end.bytes - start.bytes, pending,
+      pulled: row.pulled, pushed: row.pushed, conflicts: row.conflicts,
+      specific: row.error.includes('本机内容已保留') && row.error.includes('另存离线修改'),
+    })
+  }
+  // 回收期间活动列表刻意隐藏里程碑，即使底层已错误解绑，列表也会显示空值。
+  // 在两次失败均已核对后，只在乙恢复原始批次，再核实两条真实关联和离线正文，不向甲同步这次操作。
+  if (kind === 'milestone') {
+    await restore(b, sample, item)
+    const local = await current(b, sample, 'task', sample.parent)
+    const child = await current(b, sample, 'task', sample.child)
+    assert.ok(local.milestone_id === sample.milestone && child.milestone_id === sample.milestone &&
+      local.title === original.title && child.work?.parent_task_id === sample.parent, '恢复原批次后丢失任务关联或离线修改')
+  }
+  const idle = await run(a, 'unchanged-a')
+  assert.ok(!idle.pushed && !idle.pulled && !idle.puts && !idle.bytes, '乙受阻后甲出现额外变更')
+  if (kind === 'project') await absent(a)
+  else {
+    const plan = await request(a, 'GET', sample.path + 'plan')
+    if (kind === 'task') assert.ok(plan.tasks.length === 1 && plan.tasks[0].id === sample.parent, '已清理任务复活')
+    else assert.ok(!plan.milestones.length && plan.tasks.length === 2 && plan.tasks.every(row => !row.milestone_id), '已清理里程碑复活')
+  }
+  assert.ok(attempts.every(row => row.specific), '离线异议被混报为连接或版本错误')
+  return { kind, affected, pending, attempts }
 }

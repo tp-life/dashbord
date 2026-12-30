@@ -4,12 +4,29 @@ package projects
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"dashbord/modules/projects/domain/lifecycle"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )
+
+// TestDeletionConflictClassification 接收 t（*testing.T，独立测试上下文），无返回值。
+// 未装配部署能力仍必须拒绝整批清理。只有领域明确报告的冲突才允许宿主提示已保留本机内容，误判即失败。
+func TestDeletionConflictClassification(t *testing.T) {
+	adapter := &registeredProjectsAdapter{}
+	unavailable := (&Module{}).checkProjectPurge(t.Context(), "offline")
+	if unavailable == nil || adapter.IsDatasetBaselineConflictV1(unavailable) {
+		t.Fatal("部署状态无法核实时允许清理或误报离线冲突")
+	}
+	// 文案相同的普通错误不能冒充领域判定，包装后的领域错误仍应识别。
+	conflict := lifecycle.ErrDeletionConflict
+	if adapter.IsDatasetBaselineConflictV1(errors.New(conflict.Error())) ||
+		!adapter.IsDatasetBaselineConflictV1(fmt.Errorf("合入失败：%w", conflict)) {
+		t.Fatal("清理冲突分类未按领域错误身份判断")
+	}
+}
 
 // TestTaskDeletionAtomicity 接收 t（独立测试环境），无返回值。验证基线、正文与补登记在同一提交边界。
 // 故意使基线写入静默失败，然后使出站失败。前者必须保留正文，后者必须允许启动补登。
