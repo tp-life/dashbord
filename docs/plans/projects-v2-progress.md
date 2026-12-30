@@ -11,7 +11,7 @@
 - **兼容版**　旧端 `a6a89d1` 与 `211a9fa8` 加 `be9b9982` 所含的同步修复，见[新旧程序交错写入](#phase-9--q72q73-新旧程序交错写入)。
 - **本轮**　以 `7eb226f5` 加本批修改复核回收、恢复、显示偏好及跨模块入口，见[本轮集中检查](#本轮集中检查)。
 - **落点修复版**　以 `9e0f3958` 加入拖放修复，程序摘要为 `dd6a738e`。见[看板落点与空闲对照](#phase-9--q69-看板落点与空闲对照)。
-- **续办演练**　复用 Q70 的完整宿主 `f1b0b0c2`，见[工作流中断与接管](#phase-9--q35q38-工作流中断与接管)和[并行续办与服务清理](#phase-9--q36q38-并行续办与服务清理)。
+- **续办演练**　复用 Q70 的完整宿主 `f1b0b0c2`，见[工作流中断与接管](#phase-9--q35q38-工作流中断与接管)、[并行续办与服务清理](#phase-9--q36q38-并行续办与服务清理)和[四端同步与恢复](#phase-9--运行配置与工作流四端同步)。
 - **对照**　目录和看板比较 `a6a89d1` 与 `7777f18c`。单条同步另测 v38，详见本文末尾的 Q69 数据。**方案** 指 `9da6c86d` 建立的文档，在本次更新时核对索引和阶段结构。
 
 | 决策 | 依据 | 已核对范围 | 待验或后续核对 |
@@ -50,10 +50,10 @@
 | Q32 | 集中版、本轮 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移，[图片、双栏和统一视图](../../scripts/e2e-projects-source.mjs) | 真实编辑器 |
 | Q33 | 集中版 | [collab_review](../../modules/projects/collab_review_test.go) · 评审身份、版本与合并状态核对 | [读取期间改版与写后回执](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验各平台实际权限 |
 | Q34 | 集中版 | [environment](../../modules/projects/environment_test.go) · 环境检查、创建审批和单次票据 | [缺失提示和乱序检查](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验不同系统实机 |
-| Q35 | 集中版、续办演练 | [运行授权与变量隔离](../../modules/projects/run_profiles_test.go)，重启后旧批准失效，接管服务继续运行 | 运行窗口切换与断线恢复 |
-| Q36 | 集中版、续办演练 | [工作流检查点](../../modules/projects/workflow_runner_test.go)，[进程组、产物链接、并行分支部分复用与汇合重算](../../scripts/e2e-projects-workflow.mjs) | 启动后尚未写入进程号时中断的现场复核 |
+| Q35 | 集中版、续办演练 | [运行授权与变量隔离](../../modules/projects/run_profiles_test.go)，重启后旧批准失效，接管服务继续运行，跨端批准被拒绝 | 运行窗口切换与断线恢复 |
+| Q36 | 集中版、续办演练 | [工作流检查点](../../modules/projects/workflow_runner_test.go)，[进程组、产物链接、并行分支部分复用与汇合重算](../../scripts/e2e-projects-workflow.mjs)，引用配置更新使旧工作流批准失效 | 启动后尚未写入进程号时中断的现场复核 |
 | Q37 | 集中版、续办演练 | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，服务超时、独立步骤退避、逆序清理、收尾期间拒绝取消和登记版本变化 | [服务启动回执丢失](../../modules/projects/workflow_service_test.go)与实际撤权 |
-| Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离 | 跨设备同步与切网、窗口暂存值清除 |
+| Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离，[四个独立工作台的输入隔离](../../scripts/lib/project-workflow-sync.mjs) | 物理设备切网、窗口暂存值清除 |
 | Q39 | 集中版、本轮 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs) | 项目归属和字节游标专项复核 |
 | Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)待执行，包含隐藏入口与部署后端缺席 |
 | Q41 | 集中版 | [运行尝试及链接](../../modules/projects/ci_action_test.go)、[手动触发与重放保护](../../modules/projects/ci_dispatch_test.go) | [确认恢复](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
@@ -87,8 +87,8 @@
 | Q69 | 对照、落点修复版 | [千项目目录与万卡看板](../../scripts/e2e-projects-board.mjs)分开对照，[四组拖动和宿主空闲实测](#phase-9--q69-看板落点与空闲对照)，单条同步另见 A18 | 浏览器原生边缘滚动、整站冷启动与隔离负载下的内存复核 |
 | Q70 | 集中版、`f1b0b0c2` | [草稿保留和隔离](../../scripts/e2e-projects-drafts.mjs)、[会话注销后重连](../../scripts/e2e-projects-access.mjs)、[整站停机与原址重启](#phase-9--q70-整站停机与原址重启) | 物理设备切换网络、真实多用户切换 |
 | Q71 | 本轮 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝，[本地文件保留](../../modules/projects/project_recycle_test.go) | 真实远端资源保留 |
-| Q72 | 兼容版 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，空轮零上传 | 物理设备乱序和删改并发 |
-| Q73 | 修复版 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复 | 真实旧库和真实对象存储的故障演练 |
+| Q72 | 兼容版、续办演练 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，运行配置与流程离线删改后合并，四端空轮零上传 | 物理设备乱序和删改并发 |
+| Q73 | 修复版、续办演练 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复，工作流历史和接收端本机输入保留 | 真实旧库和真实对象存储的故障演练 |
 | Q74 | 修复版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查 | 最终发行版重跑边界、宿主与全仓检查 |
 | Q75 | 本轮 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席)，[会话和模块撤权](./projects-v2-implementation.md#项目访问撤回与恢复)，[服务器受限入口复测](../../scripts/e2e-projects-access.mjs) | 完整裁剪版 |
 | Q76 | 方案 | [projects-v2-implementation](./projects-v2-implementation.md) · 十个阶段均有退出条件和回退说明 | 各阶段是否退出见实施清单 |
@@ -2919,3 +2919,13 @@ git diff --check
 - **清理次序**　接管的两个服务都未收到停止信号。重新启动的网关收到停止信号后暂缓退出，此时记录处于收尾中，取消返回 409，基础服务仍存活。放行后基础服务才收到停止信号，两者均退出。
 - **超时和失效回执**　网关进程存活但不监听，等待超时后被清理，后继跳过。独立幂等步骤首次返回 75，至少等待一秒后第二次成功。另一次在下游运行时更改网关登记版本再取消，作业提示 `cleanup_required`，失去有效回执的网关保留，基础服务和下游任务退出。网关由临时样本自行结束。此项未模拟启动应答丢失或撤销模块权限。
 - **工作树与输入**　主树和附属树共用同一提交。使用另一棵树的有效基线确认旧预览，两类批准均被拒绝，切回也无法重放。替换附属树的私有登记目录同样使基线失效。显式空值覆盖树级设置，重启后主树仍继承设备默认，附属树保留自身覆盖，查询结果未回显模拟值。仅使用临时库与模拟值，本机执行状态和验收产物排除同步及备份。
+
+### Phase 9 · 运行配置与工作流四端同步
+
+2026-12-31，在同一台 macOS 机器上复用阶段构建 `f1b0b0c2`，通过[工作流同步演练](../../scripts/lib/project-workflow-sync.mjs)的 32 轮手动同步。四个进程使用独立设备身份、目录、数据库和账本，共用临时回环对象服务。脱敏结果保存在本机 `.omx/audits/projects-v2/f1b0b0c2/workflow-sync.out`。原有双端恢复和四端清理也通过。本批未重新编译或运行竞态测试。
+
+- **配置与授权**　甲乙开启凭据同步，分别绑定设备级和工作树级模拟值。乙未取得甲的目录、输入或运行历史，不能使用甲的批准。甲只修改引用的任务超时，乙收取后，短任务和工作流的旧批准均返回 409。
+- **离线分支**　甲编辑、乙移除同一配置与工作流。两端均保留双分支，拒绝直接运行及缺少父版本的提交。乙合并配置、甲合并工作流。随后相同修改只发布一次。最终主配置有 6 个版本，主工作流有 4 个版本，另有服务配置、服务工作流和项目各 1 条。
+- **恢复与执行**　丙从快照恢复 5 条，绑定本机目录与输入，再从整机备份恢复项目的 13 条记录。旧批准失效，本机目录、输入与已完成记录保留。丁关闭凭据同步，从空库恢复同一备份的 13 条，重新绑定后才能运行。甲乙丙丁分别执行 2、2、2、1 次，运行回执和实际启动次数一致。
+- **同步流量**　丁首次发布前重新开启凭据同步。按[恢复账本规则](../../internal/store/restore_ledger.go)，丙丁恢复后首次各发布 13 条。甲乙各接收 26 条，丙接收 13 条，均无回传。接着仅关闭丁的凭据同步，[项目导出](../../modules/projects/sync_adapter.go)的 `has_secrets` 标记随之改变，丁发布 1 条，甲按自身设置补发 1 条。四端最终空轮收发、对象写入和上传字节数均为 0。
+- **范围**　定义和版本沿用 projects 同步和备份。设备绑定、模拟变量值、授权、执行历史及验收记录属于第 3 类本机数据，不进入同步或备份。本批只改验收脚本和文档，未连接真实对象存储或第二台物理设备。

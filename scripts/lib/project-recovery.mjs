@@ -33,8 +33,9 @@ async function rejectMovedSource(api, input, preview, apply, stats) {
 }
 
 /** 接收 api（设备请求函数）、input（来源与选择）、scope（恢复粒度字符串）、count（预期记录数）及 stats（对象请求计数函数）。
+ * change（预期差异类型字符串）默认要求存在替换，空工作台恢复不可变历史时要求新增。
  * 返回已还原记录数。先验证缺少确认会拒绝，再检查实际差异、一次性确认及重放保护。失败不尝试扩大范围。 */
-async function restore(api, input, scope, count, stats) {
+export async function restore(api, input, scope, count, stats, change = 'replace') {
   const local = scope === 'local'
   const full = scope === 'device'
   const partial = !!input.choice
@@ -47,7 +48,7 @@ async function restore(api, input, scope, count, stats) {
   const item = report.modules[0]
   assert.ok(report.preview_token && report.modules.length === 1 && item.id === 'projects' &&
     !item.missing && item.records === count && item.detail && !item.detail.blockers?.length &&
-    item.detail.rows.some(row => row.replace > 0), scope + ' 预览范围或差异不符')
+    item.detail.rows.some(row => row[change] > 0), scope + ' 预览范围或差异不符')
   const confirmed = { ...input, preview_token: report.preview_token }
   const reply = await request(api, 'POST', sync + apply, confirmed)
   if (full) assert.ok(reply.ok && Object.keys(reply.results).length === 1, '整机恢复范围超出选择')

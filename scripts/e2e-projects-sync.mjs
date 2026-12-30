@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 /** Phase 9 多工作台联验。--delivery=旧版程序路径 验证升级交付，--legacy=旧版程序路径 验证新旧客户端交错写入。
- * 默认验证双端恢复，追加 --lifecycle 验证四端清理，--objection=类型 验证回执后的离线异议。
+ * 默认验证双端恢复，追加 --lifecycle 验证四端清理，--objection=类型 验证回执后的离线异议，--workflows 验证执行定义与设备隔离。
  * 使用公开协议，独立进程各自维护数据库、设备身份和同步账本。
  * 便携内容沿用 projects 通道。临时凭据和模拟对象存储随用例销毁，脱敏计数只作本机证据，不加入同步和备份。 */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { startDashbord } from './lib/e2e-harness.mjs'
 import { importDelivery, exerciseDelivery } from './lib/project-delivery.mjs'
 import { exerciseLegacy } from './lib/project-legacy.mjs'
 import { exerciseLifecycle, exerciseObjection } from './lib/project-lifecycle.mjs'
 import { recoverDevice, recoverPlans } from './lib/project-recovery.mjs'
+import { exerciseWorkflowSync } from './lib/project-workflow-sync.mjs'
 import { openObjectStore } from './lib/e2e-object-store.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
 
@@ -154,8 +155,9 @@ async function recycled(api, project) {
 }
 
 /** 接收 a、b（两个独立宿主的请求函数）、store（临时对象服务）、可选 startCold（新设备启动函数）、
- * objection（可选异议类型）和 delivery（可选旧版导入样本对象）。返回分轮统计。任何不满足预期的合并都中止。 */
-async function exercise(a, b, store, startCold, objection, delivery) {
+ * objection（可选异议类型）、delivery（可选旧版导入样本对象）和 workflowRoot（可选工作流样本目录）。
+ * 返回分轮统计。任何不满足预期的合并都中止。 */
+async function exercise(a, b, store, startCold, objection, delivery, workflowRoot) {
   const passphrase = randomUUID()
   const left = await configure(a, store.endpoint, passphrase, delivery?.project)
   const right = await configure(b, store.endpoint, passphrase)
@@ -167,6 +169,19 @@ async function exercise(a, b, store, startCold, objection, delivery) {
     const result = await exerciseDelivery(a, b, delivery, { run, changeProject, recycled, edit })
     return { log, delivery: result }
   }
+  const identities = new Set([left, right])
+  /** 无参数，返回同一同步集合中的新工作台请求函数，身份复用或初始化失败时拒绝继续。 */
+  async function cold() {
+    const api = await startCold(identities.size)
+    const id = await configure(api, store.endpoint, passphrase)
+    assert.ok(!identities.has(id), '冷启动设备复用了已有身份')
+    identities.add(id)
+    return api
+  }
+  if (workflowRoot) {
+    const workflows = await exerciseWorkflowSync(a, b, workflowRoot, { run, cold, stats: store.stats })
+    return { log, workflows }
+  }
   const sample = await seed(a)
   const { path } = sample
   assert.equal((await run(a, 'seed-a')).pushed, 4)
@@ -176,15 +191,6 @@ async function exercise(a, b, store, startCold, objection, delivery) {
     return { log, objection: result }
   }
   if (startCold) {
-    const identities = new Set([left, right])
-    /** 无参数，返回同一同步集合中的新工作台请求函数，身份复用或初始化失败时拒绝继续。 */
-    async function cold() {
-      const api = await startCold(identities.size)
-      const id = await configure(api, store.endpoint, passphrase)
-      assert.ok(!identities.has(id), '冷启动设备复用了已有身份')
-      identities.add(id)
-      return api
-    }
     return { log, lifecycle: await exerciseLifecycle(a, b, sample, run, edit, cold) }
   }
   const originalA = await verify(a, path, sample)
@@ -232,10 +238,11 @@ async function exercise(a, b, store, startCold, objection, delivery) {
 
 const binary = resolve(process.argv[2] || 'bin/dashbord')
 const lifecycle = process.argv[3] === '--lifecycle'
+const workflows = process.argv[3] === '--workflows'
 const objection = /^--objection=(task|milestone|project)$/.exec(process.argv[3] ?? '')?.[1]
 const legacy = /^--delivery=(.+)$/.exec(process.argv[3] ?? '')?.[1]
 const mixed = /^--legacy=(.+)$/.exec(process.argv[3] ?? '')?.[1]
-assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle || objection || legacy || mixed), '未知联验选项')
+assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle || objection || legacy || mixed || workflows), '未知联验选项')
 const build = await fingerprint(binary)
 const root = await mkdtemp(join(tmpdir(), 'projects-sync-'))
 const children = []
@@ -247,10 +254,13 @@ try {
   const delivery = previous ? await importDelivery(resolve(previous), build, root, left, children) : undefined
   store = await openObjectStore()
   const first = children.length
-  const a = await startDashbord(mixed ? resolve(mixed) : binary, left, children, delivery?.env)
-  const b = await startDashbord(binary, join(root, 'right'), children, delivery?.env)
+  // 工作流只运行本轮 Node 样本，屏蔽调用方的程序注入参数和同名变量，避免本地环境掩盖缺失输入。
+  const env = workflows ? { PATH: dirname(process.execPath) + delimiter + process.env.PATH,
+    NODE_OPTIONS: undefined, NODE_PATH: undefined, SYNC_SAMPLE_INPUT: undefined, SYNC_SAMPLE_SOURCE: undefined } : delivery?.env
+  const a = await startDashbord(mixed ? resolve(mixed) : binary, left, children, env)
+  const b = await startDashbord(binary, join(root, 'right'), children, env)
   /** 接收 index（设备序号），返回独立空目录中新进程的请求函数。失败由外层统一清理进程和目录。 */
-  const startCold = async index => (await startDashbord(binary, join(root, 'cold-' + index), children, delivery?.env)).api
+  const startCold = async index => (await startDashbord(binary, join(root, 'cold-' + index), children, env)).api
   /** 无参数。旧程序完全退出后才让新版接管原库，返回请求函数。停机或启动失败均中断升级。 */
   async function upgrade() {
     await stop(children[first])
@@ -258,7 +268,7 @@ try {
   }
   const result = mixed
     ? await exerciseLegacy(a.api, b.api, delivery, store, { upgrade, startCold, connect, configure, exchange, edit, conflicts })
-    : await exercise(a.api, b.api, store, lifecycle ? startCold : undefined, objection, delivery)
+    : await exercise(a.api, b.api, store, lifecycle || workflows ? startCold : undefined, objection, delivery, workflows ? root : undefined)
   console.log(JSON.stringify({ version: 1, build, ...result }))
 } finally {
   await Promise.all(children.map(stop))
