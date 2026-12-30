@@ -49,7 +49,7 @@ export function MemoryPermissions() {
         <p>已授予 {summary.grants} 条依据许可。引用时还需核对原记录和有效期。</p>
         <p className="text-xs text-muted">{last ? ['最近使用记忆', new Date(last.at * 1000).toLocaleString(), scopes[last.purpose] || last.purpose, last.model, last.state === 'done' ? '已收到回复' : '可能已发送，请核对调用记录'].join(' · ') : '本机暂无使用记忆的调用记录'}</p>
       </> : error ? <p role="alert">暂时无法核对记忆权限，请进入管理页重试。</p> : <p>正在核对本机许可…</p>}
-      <a className="ui-btn" href="#practice/memories">管理导师记忆与权限</a>
+      <a className="ui-btn" href="#practice/memories" target="_blank" rel="noopener noreferrer">管理导师记忆与权限（新标签页）</a>
     </div>
   </Card>
 }

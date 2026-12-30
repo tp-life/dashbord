@@ -1141,6 +1141,9 @@ func maxInt64(a, b int64) int64 {
 	return b
 }
 
+// errCardPrivacy 表示同号卡片的授权分类冲突，错误信息不携带任何一端的卡面或标题。
+var errCardPrivacy = errors.New("同一张卡片不能跨面试授权范围合并，请核对记录来源")
+
 // DeletePracticeCard 接收 id（string，记录标识），移除卡片及其评分。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeCard(id string) error {
 	return s.write(func(s *Store) error {
@@ -1194,7 +1197,9 @@ func (s *Store) SyncUpsertPracticeCard(c PracticeCard) error {
 	if c.DeckID == "" {
 		c.DeckID = DefaultPracticeDeckID
 	}
-	_, err := s.db().Exec(`
+	// 远端直接覆盖和冲突裁决也会走此入口。把归属比较放进同一条写语句，避免读后被另一连接换版。
+	// 同一标识若跨越面试边界，继续写入会让私人卡面或历史评分流入普通备份，因此整项拒绝。
+	result, err := s.db().Exec(`
 		INSERT INTO practice_cards (id, deck_id, kind, front, back, tags, source_kind, source_id, source_url, status, field_ts, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -1203,7 +1208,15 @@ func (s *Store) SyncUpsertPracticeCard(c PracticeCard) error {
 			source_url=excluded.source_url, status=excluded.status, field_ts=excluded.field_ts,
    created_at=CASE WHEN practice_cards.source_kind='card_pack' AND excluded.source_kind='card_pack' THEN min(practice_cards.created_at,excluded.created_at) ELSE practice_cards.created_at END,
    updated_at=excluded.updated_at
+		WHERE (practice_cards.source_kind='interview') = (excluded.source_kind='interview')
 	`, c.ID, c.DeckID, c.Kind, c.Front, c.Back, string(tagsRaw), c.SourceKind, c.SourceID, c.SourceURL, c.Status, string(ftsRaw), c.CreatedAt, c.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return errCardPrivacy
+	}
 	return err
 }
 

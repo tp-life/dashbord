@@ -97,6 +97,8 @@ export function CardsView({ quickCard, cardID, rev, onReload, initialDraft }: { 
     if (quickCard) setEditing(current => current ?? { deck_id: deckId || 'default', kind: 'qa', front: '', back: '', tags: [], status: 'active' })
   }, [quickCard, deckId])
   const [transfer, setTransfer] = useState<CardTransfer>()
+  // 只在本页筛选衍生记录，不保存为账号偏好。清理沿用现有逐卡删除与同步墓碑。
+  const [interviewsOnly, filterInterviews] = useState(false)
   const [scope, setScope] = useState<Set<string>>()
   const [q, setQ] = useState('')
   const [shown, setShown] = useState(PAGE)
@@ -126,18 +128,19 @@ export function CardsView({ quickCard, cardID, rev, onReload, initialDraft }: { 
   useEffect(() => {
     setShown(PAGE)
     setSelected(new Set())
-  }, [deckId, status, q, scope])
+  }, [deckId, status, q, scope, interviewsOnly])
 
   const found = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean)
 
     return (cards || []).filter((c) => {
+      if (interviewsOnly && c.source_kind !== 'interview') return false
       if (scope && !scope.has(c.id)) return false
       if (!words.length) return true
       const text = [c.front, c.back, ...(c.tags || [])].join('\n').toLowerCase()
       return words.every((w) => text.includes(w))
     })
-  }, [cards, q, scope])
+  }, [cards, q, scope, interviewsOnly])
   // 异步刷新可能移除已勾选的卡片，所有批量操作都先与当前列表取交集。
   const picked = found.filter((c) => selected.has(c.id)).map((c) => c.id)
 
@@ -170,7 +173,7 @@ export function CardsView({ quickCard, cardID, rev, onReload, initialDraft }: { 
 
   /** locate 接收批次普通卡编号，切换到本批视图。缺失或已删除的卡片自动忽略，无返回值和额外写入。 */
   function locate(ids: string[]) {
-    setTransfer(undefined); setScope(new Set(ids)); setQ(''); setDeckId(''); setStatus('')
+    setTransfer(undefined); filterInterviews(false); setScope(new Set(ids)); setQ(''); setDeckId(''); setStatus('')
   }
 
   /** closeEditor 无参数、无返回值。请求进行中防止误关，结束后同时清理原卡和核对内容，无异常。 */
@@ -344,6 +347,10 @@ export function CardsView({ quickCard, cardID, rev, onReload, initialDraft }: { 
                 { value: 'withdrawn', label: '已收回' },
               ]}
             />
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={interviewsOnly} onChange={e => filterInterviews(e.target.checked)} />
+              仅面试衍生卡片
+            </label>
             <SearchField value={q} onChange={setQ} placeholder="搜索正面、背面或标签…" className="w-full sm:w-64" />
           </Toolbar>
 
@@ -404,7 +411,9 @@ export function CardsView({ quickCard, cardID, rev, onReload, initialDraft }: { 
                     onClick={() =>
                       confirm({
                         title: `删除选中的 ${picked.length} 张卡片？`,
-                        description: '卡片和它们的复习记录会一起删除，并同步到其他设备。',
+                        description: found.some(c => selected.has(c.id) && c.source_kind === 'interview')
+                          ? '将删除所选卡片和对应复习记录，保留面试原文。请另行核对其他设备及历史备份。'
+                          : '卡片和它们的复习记录会一起删除，并同步到其他设备。',
                         confirmLabel: '删除',
                         danger: true,
                         onConfirm: () => batch({ action: 'delete' }, '删除'),

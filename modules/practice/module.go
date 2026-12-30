@@ -388,6 +388,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/settings", m.handleGetSettings)
 		r.Put("/settings", m.handlePutSettings)
 		r.Post("/settings/retry-sync", m.handleRetrySync)
+		r.Get("/settings/personal", m.handlePersonalExport)
+		r.Post("/settings/personal", m.handlePersonalExport)
 
 		// Problems & Catalog
 		r.Get("/problems", m.handleListProblems)

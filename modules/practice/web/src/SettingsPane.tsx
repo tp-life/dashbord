@@ -1,4 +1,5 @@
 // 学习设置区分随账号保存的便携配置和本机授权。
+import { PersonalExport } from './PersonalExport'
 import { PermissionChanges } from './PermissionChanges'
 import { MemoryPermissions } from './MemoryView'
 import { AdviceSettings } from './Advice'
@@ -214,6 +215,14 @@ export function PracticeSettingsPane() {
                 { label: '备份模拟面试', saved: baseline.interview_backup, selected: privacy.interview_backup },
               ]} />}
             </fieldset>
+            <div className="space-y-2 py-3 text-xs leading-relaxed text-muted">
+              <p>模型读取与外发须在每次请求中确认。撤回记忆许可、删除记忆或清理面试衍生卡片不会收回已经发出的内容。</p>
+              {/* 宿主把学习设置放在模态窗口中，页内锚点只会改变背后的页面。新标签可保留尚未保存的授权表单。 */}
+              <a className="ui-btn ui-btn-sm" href="#practice/cards" target="_blank" rel="noopener noreferrer">管理面试衍生卡片（新标签页）</a>
+            </div>
+            {baseline && !saving && privacy.interview_backup === baseline.interview_backup && privacy.interview_sync === baseline.interview_sync
+              ? <PersonalExport />
+              : <p className="text-xs text-muted">请先保存本机授权变更，再核对个人数据导出范围。</p>}
           </Card>
 
           <Card title="本机 Go 路径（兼容信息）" description="仅检测旧配置，不参与同步。题库和实验室使用本机隔离镜像，不会直接运行这个路径。">

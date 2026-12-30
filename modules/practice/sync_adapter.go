@@ -1238,6 +1238,11 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 		var localRaw json.RawMessage
 		var localHash, localLabel string
 		if local != nil {
+			// 逐字段合并沿用本机来源。若分类不同，先拒绝整条消息，避免把对端面试正文合入普通卡片。
+			// 删除消息没有正文，仍由外层按本机归属及有效许可判断。
+			if !rec.Deleted && (local.SourceKind == "interview") != (remote.SourceKind == "interview") {
+				return syncer.ApplyResult{}, errCardPrivacy
+			}
 			lp := toCardPayload(*local)
 			localRaw, localHash = marshalAndHash(lp)
 			localLabel = local.Front
