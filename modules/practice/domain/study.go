@@ -96,8 +96,19 @@ type Span struct {
 	Rest bool  `json:"rest"`
 }
 
+// InkStroke 保留笔划所属操作号与交替排列的横纵坐标，设备像素和手写笔型号不进入投影。
+type InkStroke struct {
+	ID string `json:"id"`
+	XY []int  `json:"xy"`
+}
+
 // Checkpoint 按会话保存停点。空指针表示不修改笔记，显式空字符串表示清除。
 type Checkpoint struct {
+	// 页面可见区间独立于有效学习和休息。旧版没有该字段，不从笔记或心跳间隔推算停留时长。
+	Visible *Span `json:"visible,omitempty"`
+	// 每次落笔独立登记；撤销只指向看过的笔划，不能覆盖另一台设备的批注。
+	Ink     []int   `json:"ink,omitempty"`
+	Erase   string  `json:"erase,omitempty"`
 	Session string  `json:"session"`
 	Spans   []Span  `json:"spans,omitempty"`
 	Note    *string `json:"note,omitempty"`
@@ -190,6 +201,18 @@ func (e StudyEvent) Validate() error {
 		if p.Session == "" || p.Session == e.ID || len(p.Spans) > 128 || p.Note != nil && len(*p.Note) > 16384 {
 			return errors.New("停点或笔记无效，笔记最多 16 KB")
 		}
+		// 画布固定为 1000 × 500，限制点数避免离线重放生成无界路径，新增、撤销不可混在同一个操作。
+		if len(p.Ink) > 2048 || len(p.Ink)%2 != 0 || len(p.Erase) > 128 || p.Erase == e.ID || (p.Erase != "" && len(p.Ink) > 0) {
+			return errors.New("手写批注或撤销编号无效")
+		}
+		for i, v := range p.Ink {
+			if v < 0 || v > 1000 || i%2 == 1 && v > 500 {
+				return errors.New("手写批注超出画布")
+			}
+		}
+		if v := p.Visible; v != nil && (v.Rest || v.From <= 0 || v.To <= v.From || v.To-v.From > 86400) {
+			return errors.New("前台停留区间无效")
+		}
 		for _, s := range p.Spans {
 			if s.From <= 0 || s.To <= s.From || s.To-s.From > 86400 {
 				return errors.New("专注区间无效")
@@ -201,6 +224,9 @@ func (e StudyEvent) Validate() error {
 
 // Session 为可恢复的会话投影。有效时长由事件重建，停点按会话保留，不能用最远进度覆盖回读位置。
 type Session struct {
+	VisibleSeconds int64 `json:"visible_seconds,omitempty"`
+	visible        []Span
+	Ink            []InkStroke `json:"ink,omitempty"`
 	Focus
 	ID      string   `json:"id"`
 	Day     Day      `json:"day"`
@@ -307,7 +333,16 @@ func replayAgenda(d Day, events []StudyEvent, all bool) (Agenda, error) {
 		return a, err
 	}
 	byID := map[string]*Session{}
+	// 先收集撤销目标。按会话、规划日与原操作号共同限定范围，乱序收到撤销也不能复活已擦除笔划。
+	type inkRef struct {
+		day         Day
+		session, id string
+	}
+	erased := map[inkRef]bool{}
 	for _, e := range events {
+		if p := e.Point; p != nil && p.Erase != "" {
+			erased[inkRef{e.Day, p.Session, p.Erase}] = true
+		}
 		if e.Plan != nil {
 			for _, t := range e.Plan.Items {
 				if t.Goal != "" {
@@ -343,12 +378,18 @@ func replayAgenda(d Day, events []StudyEvent, all bool) (Agenda, error) {
 		if s == nil || s.Day != e.Day {
 			continue
 		}
+		if len(p.Ink) > 0 && !erased[inkRef{e.Day, p.Session, e.ID}] {
+			s.Ink = append(s.Ink, InkStroke{ID: e.ID, XY: p.Ink})
+		}
 		if p.Note != nil {
 			// 离线设备可能同时写下不同停点。保留旧内容供核对，最新操作仅决定续学默认显示。
 			if s.Note != "" && s.Note != *p.Note {
 				s.Notes = append(s.Notes, s.Note)
 			}
 			s.Note = *p.Note
+		}
+		if p.Visible != nil {
+			s.visible = append(s.visible, *p.Visible)
 		}
 		s.Done = s.Done || p.Done
 		s.Last = e.Seq
@@ -370,6 +411,8 @@ func replayAgenda(d Day, events []StudyEvent, all bool) (Agenda, error) {
 	a.TaskSeconds = map[string]int64{}
 	for _, s := range a.Sessions {
 		t := s.Task
+		// 前台暂停仍计停留，后台实际播放只计有效学习。各自求区间并集，不相加、不互相抵扣。
+		s.VisibleSeconds, _ = measure(s.visible, s.Started, 1<<62)
 		s.Seconds, s.Break = measure(s.Spans, s.Started, 1<<62)
 		if s.Day.Zone == d.Zone {
 			spans = append(spans, s.Spans...)
@@ -504,6 +547,9 @@ func (e *StudyEvent) Prepare(a Agenda, now time.Time) error {
 	for _, s := range a.Sessions {
 		if s.ID != e.Point.Session || s.Day != e.Day {
 			continue
+		}
+		if v := e.Point.Visible; v != nil && (v.From < s.Started || v.To > now.Unix()+2) {
+			return errors.New("前台停留超出会话范围，请核对设备时间")
 		}
 		for _, v := range e.Point.Spans {
 			if v.From < s.Started || v.To > now.Unix()+2 {

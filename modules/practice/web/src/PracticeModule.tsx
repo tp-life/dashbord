@@ -1,7 +1,7 @@
 // 学习导航、命令和入口恢复，仅通过宿主能力和插槽访问外部内容。
 import { createPortal } from 'react-dom'
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { Network, Library, Share2, FileText, BarChart3, Award, BookOpen, Flame, FolderGit2, Layers, ListChecks, MessageSquare, Plus, RotateCcw, Settings, Sparkles, Target, Timer, Shuffle } from 'lucide-react'
+import { CalendarDays, Network, Library, Share2, FileText, BarChart3, Award, BookOpen, Flame, FolderGit2, Layers, ListChecks, MessageSquare, Plus, RotateCcw, Settings, Sparkles, Target, Timer, Shuffle } from 'lucide-react'
 import { Dialog, ShellLayout, SidebarNav } from './runtime'
 import { readHash, writeHash } from './runtime'
 import { useRegisterCommands, type CommandItem } from './runtime'
@@ -13,6 +13,9 @@ import { ResearchView } from './ResearchView'
 import { LibraryView } from './LibraryView'
 import { SubjectsView } from './SubjectsView'
 import { EnglishView } from './EnglishView'
+import { PracticeHeatmapWidget } from './PracticeHomeWidgets'
+import { ReviewCalendar } from './ReviewCalendar'
+import { Page, PageHeader } from './runtime'
 import { LabView } from './LabView'
 import type { Pattern } from './algorithmTrace'
 import { ProblemSolver } from './ProblemSolver'
@@ -39,6 +42,11 @@ import { StatsView } from './StatsViews'
 // 源码视图由宿主通过运行时插槽注入，学习模块不直接依赖源码模块。
 
 export type Tab =
+  | 'calendar'
+  | 'lab'
+  | 'architecture'
+  | 'exam'
+  | 'diagnosis'
   | 'today'
   | 'tutor'
   | 'memories'
@@ -76,6 +84,11 @@ const NAV: (Entry<Tab> & { feature?: 'practice' | 'codelab' })[] = [
   { id: 'today', label: '今日计划', icon: Flame, group: 'workspace', aliases: '今日学习 专注', feature: 'practice' },
   { id: 'tutor', label: '私人导师', icon: Sparkles, group: 'intelligence', aliases: 'AI 导师', feature: 'practice' },
   { id: 'goals', label: '学习目标', icon: Target, group: 'workspace', feature: 'practice' },
+  { id: 'calendar', label: '学习日历', icon: CalendarDays, group: 'workspace', aliases: '复习日历 热力图 到期', feature: 'practice' },
+  { id: 'diagnosis', label: '学习诊断', icon: Target, group: 'intelligence', aliases: '起点诊断 测评', feature: 'practice' },
+  { id: 'exam', label: '模拟考试', icon: Timer, group: 'training', aliases: '限时考试 组卷', feature: 'practice' },
+  { id: 'lab', label: '编程实验室', icon: FileText, group: 'specialty', aliases: '代码 多语言 运行器', feature: 'practice' },
+  { id: 'architecture', label: '系统设计', icon: Network, group: 'specialty', aliases: '架构 画板 容量估算 Mermaid', feature: 'practice' },
   { id: 'review', label: '复习队列', icon: RotateCcw, group: 'training', aliases: '复习中心', feature: 'practice' },
   { id: 'training', label: '专项训练', icon: ListChecks, group: 'training', feature: 'practice' },
   { id: 'mistakes', label: '错题本', icon: ListChecks, group: 'training', feature: 'practice' },
@@ -130,7 +143,7 @@ function MobileStudyNav({ active, items, select, navigation }: { navigation: Nav
 /** 当前页面、可恢复的站内定位与一次性草稿分开保存，避免将个人文字放入地址。 */
 interface View {
   // 一次性的命令仅负责打开确认面板。恢复地址或实时刷新不能重复新建、抽题或开计时。
-  shortcut?: 'focus' | 'card' | 'random' | 'knowledge' | 'job' | 'architecture'
+  shortcut?: 'focus' | 'card' | 'random' | 'knowledge' | 'job'
   // 导师草案只交付一次，不进入地址、持久导航或同步。离开编辑器后不再自动恢复模型输出。
   cardDraft?: { front: string; back: string }
   memoryDraft?: MemoryDraft
@@ -151,7 +164,6 @@ interface View {
   reportSession?: string
   reportID?: string
   growthDay?: string
-  lab?: boolean
   labPattern?: Pattern
   englishQuestion?: string
   dictation?: boolean
@@ -171,11 +183,11 @@ export type ReviewFilter = 'cards' | 'problems' | 'all'
 
 /** parseView 接收地址片段，返回可识别的学习入口。未知地址返回空，交由外层导航处理。 */
 function parseView(raw: string): View | null {
-  if (/^lab:(dp|binary|sort|window|bfs|list|tree)$/.test(raw)) return { tab: 'problems', lab: true, labPattern: raw.slice(4) as Pattern }
-  if (raw === 'interview:architecture') return { tab: 'interview', shortcut: 'architecture' }
+  if (/^lab:(dp|binary|sort|window|bfs|list|tree)$/.test(raw)) return { tab: 'lab', labPattern: raw.slice(4) as Pattern }
+  if (raw === 'interview:architecture') return { tab: 'architecture' }
   if (raw === 'interview:job') return { tab: 'interview', shortcut: 'job' }
   if (raw === 'english:dictation') return { tab: 'english', dictation: true }
-  if (raw === 'lab') return { tab: 'problems', lab: true }
+  if (raw === 'lab') return { tab: 'lab' }
   if (/^cards:[a-z0-9_.-]{1,128}$/i.test(raw)) return { tab: 'cards', cardID: raw.slice(6) }
   if (/^paper:[0-9a-f-]{36}$/i.test(raw)) return { tab: 'training', paperID: raw.slice(6) }
   if (/^weak:[0-9a-f-]{36}$/i.test(raw)) return { tab: 'training', weakID: raw.slice(5) }
@@ -208,7 +220,8 @@ function parseView(raw: string): View | null {
 
 /** viewHash 接收当前页面，返回可重新打开的地址。全部复习沿用原地址，兼容历史书签。 */
 function viewHash(v: View): string {
-  if (v.lab) return v.labPattern ? 'lab:' + v.labPattern : 'lab'
+  if (v.tab === 'lab') return v.labPattern ? 'lab:' + v.labPattern : 'lab'
+  if (v.tab === 'architecture') return 'interview:architecture'
   if (v.cardID) return 'cards:' + v.cardID
   if (v.tab === 'english' && v.dictation) return 'english:dictation'
   if (v.paperID) return 'paper:' + v.paperID
@@ -347,7 +360,7 @@ export function PracticeModule({ active }: { active: boolean }) {
         id: 'practice.interview.architecture', category: '页面跳转', title: '系统设计自练', sub: '学习 · 容量估算、架构画板与故障推演',
         keywords: ['系统设计', '架构', 'QPS', 'Mermaid', '故障推演'], icon: FileText, module: 'practice',
         // 无参数，进入本地推演，不自动保存面试。
-        run: () => setView({ tab: 'interview', shortcut: 'architecture' }),
+        run: () => setTab('architecture'),
       }, {
         id: 'practice.interview.job', category: '页面跳转', title: '定制岗位面试', sub: '学习 · 本机多轮问答与自评',
         keywords: ['面试', '技术面试', '岗位训练', '复盘'], icon: MessageSquare, module: 'practice',
@@ -357,13 +370,14 @@ export function PracticeModule({ active }: { active: boolean }) {
         id: 'practice.problems.lab', category: '页面跳转', title: '编程实验室', sub: '学习 · 多语言编程与版本对比',
         keywords: ['代码', '实验', '多语言'], icon: FileText, module: 'practice',
         // 无参数，仅展示编辑器，不执行代码。
-        run: () => setView({ tab: 'problems', lab: true }),
+        run: () => setTab('lab'),
       }, {
         id: 'practice.problems.random', category: '页面跳转', title: '随机题', sub: '学习 · 从本地题库抽取一题',
         keywords: ['随机一题', '刷题', '抽题'], icon: Shuffle, module: 'practice',
         run: () => setView({ tab: 'problems', shortcut: 'random' }),
       }] : []),
-      ...nav.map((item) => ({
+      // 保留实验室和系统设计原有的命令号，避免同一入口在命令面板重复展示。
+      ...nav.filter(item => item.id !== 'lab' && item.id !== 'architecture').map((item) => ({
         id: `practice.page.${item.id}`,
         category: '页面跳转',
         title: item.id === 'settings' || item.id === 'stats' ? `学习 · ${item.label}` : item.feature === 'codelab' ? `源码 · ${item.label}` : item.label,
@@ -425,9 +439,23 @@ export function PracticeModule({ active }: { active: boolean }) {
                 rev={rev} initial={view.concept} mastery={openMastery} draft={(goalDraft, goalMaterials) => setView({ tab: 'goals', goalDraft, goalMaterials })} openPoint={concept => setView({ tab: 'knowledge', concept })}
                 openGoal={goalID => setView({ tab: 'goals', goalID })} />}
               {view.tab === 'goals' && <GoalsView goalID={view.goalID} clearGoal={() => setTab('goals')} session={workspace} lookup={view.shortcut === 'knowledge'} key={view.guided ? 'start' : 'goals'} finishGuide={view.guided ? () => setTab('today') : undefined} initialDraft={view.goalDraft} initialMaterials={view.goalMaterials} rev={rev} onReload={reload} onMastery={openMastery} />}
-              {view.tab === 'training' && <TrainingView initialScene={view.scene} paperID={view.paperID} pattern={view.pattern} weakID={view.weakID} fromMistakes={view.mistakeGroups} retrySelection={view.retrySelection} feedbackID={view.feedbackID} initialDraft={view.questionDraft} key={view.paperID ? 'paper:' + view.paperID : view.pattern ? 'pattern:' + view.pattern : view.weakID ? 'weak:' + view.weakID : view.feedbackID ?? view.concept} initial={view.concept} rev={rev} reload={reload} mastery={openMastery} />}
+              {(view.tab === 'training' || view.tab === 'exam' || view.tab === 'diagnosis') && <TrainingView
+                preset={view.tab === 'exam' ? 'exam' : view.tab === 'diagnosis' ? 'diagnose' : undefined} initialScene={view.scene} paperID={view.paperID} pattern={view.pattern} weakID={view.weakID} fromMistakes={view.mistakeGroups} retrySelection={view.retrySelection} feedbackID={view.feedbackID} initialDraft={view.questionDraft} key={view.tab !== 'training' ? view.tab : view.paperID ? 'paper:' + view.paperID : view.pattern ? 'pattern:' + view.pattern : view.weakID ? 'weak:' + view.weakID : view.feedbackID ?? view.concept} initial={view.concept} rev={rev} reload={reload} mastery={openMastery} />}
               {view.tab === 'mastery' && <MasteryView train={trainInScene} rev={rev} reload={reload} concept={view.concept} scene={view.scene} select={openMastery} goals={() => setTab('goals')} retest={slug => openProblem(slug, 'retest')} />}
-              {view.tab === 'problems' && (view.lab ? <LabView key={view.labPattern} pattern={view.labPattern} rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} /> : <ProblemsView draw={view.shortcut === 'random'} rev={rev} onOpen={openProblem} />)}
+              {view.tab === 'calendar' && <Page>
+                <PageHeader title="学习日历" description="回看十周内的学习活动，按规划日核对未来复习量。本机待提交的评分尚未计入。" />
+                <div className="grid min-w-0 gap-4">
+                  <PracticeHeatmapWidget />
+                  <ReviewCalendar rev={rev} filter="all" pending={false} expanded />
+                  <div className="flex flex-wrap gap-2">
+                    <button className="ui-btn" onClick={() => setTab('today')}>今日计划</button>
+                    <button className="ui-btn" onClick={() => setTab('review')}>进入复习</button>
+                    <button className="ui-btn" onClick={() => setTab('reports')}>按日查看报告</button>
+                  </div>
+                </div>
+              </Page>}
+              {view.tab === 'lab' && <LabView key={view.labPattern} pattern={view.labPattern} rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} />}
+              {view.tab === 'problems' && <ProblemsView draw={view.shortcut === 'random'} rev={rev} onOpen={openProblem} />}
               {view.tab === 'lists' && <ListsView rev={rev} onOpen={(s) => openProblem(s, 'list')} />}
               {view.tab === 'cards' && <CardsView quickCard={view.shortcut === 'card'} key={view.cardID} cardID={view.cardID} initialDraft={view.cardDraft} rev={rev} onReload={reload} />}
               {view.tab === 'review' && <ReviewView filter={view.reviewFilter ?? 'all'} setFilter={openReview} rev={rev} onOpenProblem={(s) => openProblem(s, 'review')} onReload={reload} />}
@@ -436,7 +464,9 @@ export function PracticeModule({ active }: { active: boolean }) {
               {view.tab === 'english' && <EnglishView key={view.dictation ? 'dictation' : 'english'} blind={view.dictation} rev={rev} ask={englishQuestion => setView({ tab: 'tutor', englishQuestion })} />}
               {view.tab === 'workshop' && <LabView workshop rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} />}
               {view.tab === 'research' && <ResearchView rev={rev} enabled={codelabOn} reload={reload} />}
-              {view.tab === 'interview' && <InterviewView shortcut={view.shortcut} rev={rev} onReload={reload} />}
+              {(view.tab === 'interview' || view.tab === 'architecture') && <InterviewView
+                shortcut={view.tab === 'architecture' ? 'architecture' : view.shortcut}
+                leaveDesign={view.tab === 'architecture' ? () => setTab('interview') : undefined} rev={rev} onReload={reload} />}
               {view.tab === 'share' && <ShareView rev={rev} />}
               {view.tab === 'growth' && <GrowthView key={view.growthDay} initialDay={view.growthDay} rev={rev} />}
               {view.tab === 'stats' && <StatsView rev={rev} />}

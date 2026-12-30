@@ -20,12 +20,14 @@ export const focusNames = { free: '自由专注', pomodoro: '番茄钟', timed: 
 /** 开始时刻由服务端决定，倒计时无法通过本地暂停延长。 */
 export type Focus = { task: Task; mode: 'free' | 'pomodoro' | 'timed' | 'deep'; work: number; rest: number; started: number }
 /** 同一任务可能有多处停点，保留独立会话号。 */
-export type Session = Focus & { id: string; day: Day; note: string; notes?: string[]; done: boolean; seconds: number; break: number }
+export type Session = Focus & { ink?: InkStroke[]; visible_seconds?: number; id: string; day: Day; note: string; notes?: string[]; done: boolean; seconds: number; break: number }
+/** 笔划用停点操作号标识。固定坐标使不同尺寸的平板和桌面可以共用同一组数据。 */
+export type InkStroke = { id: string; xy: number[] }
 /** 时间段是半开区间，按服务端时间轴提交整数秒。 */
 export type Span = { from: number; to: number; rest: boolean }
 /** 操作号绑定一次保存的全部内容，网络重发时原样使用。 */
 export type Change = { id: string; day: Day } & (
-  { plan: Plan } | { focus: Focus } | { point: { session: string; spans: Span[]; note?: string; done: boolean } }
+  { plan: Plan } | { focus: Focus } | { point: { session: string; spans: Span[]; visible?: Span; ink?: number[]; erase?: string; note?: string; done: boolean } }
 )
 /** 后端已将当天完成和跨日未完成的会话投影到当前视图。 */
 export type StudyData = {

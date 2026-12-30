@@ -1,5 +1,8 @@
 // 专注视图提交前台观察和已核对的后台课程播放区间。长时间无交互、挂起和切换模块均不能自动获得有效时长。
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { FocusInput } from './FocusTools'
+import { FocusAmbient } from './FocusAmbient'
+import { FocusInk } from './FocusInk'
 import { useFocusTutor } from './FocusTutor'
 import { backgroundPlayback, focusPlayer } from './focusPlayback'
 import { FocusRoute, type FocusPlan } from './FocusRoute'
@@ -28,13 +31,27 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
   save: (point: Point, title: string) => Promise<boolean>; waiting: number; offline: boolean; protectedCopy: boolean; open?: () => void; lock?: () => void
 }) {
   const [, redraw] = useState(0)
+  const [ink, setInk] = useState(session.ink ?? [])
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [help, showHelp] = useState(false)
   const [immersed, immerse] = useState(startImmersed ?? session.mode === 'deep')
   const [showText, read] = useState(false)
   const [showNote, edit] = useState(true)
-  const [split, resize] = useState(60)
+  // 面板比例只和本机屏幕有关，不随账号同步或备份。浏览器禁用存储时仍可在当前会话调整。
+  const [split, resize] = useState(() => {
+    try {
+      const value = Number(localStorage.getItem('practice.focus.split'))
+      if (value >= 35 && value <= 75) return value
+    } catch { /* 存储不可用时用默认比例。 */ }
+    return 60
+  })
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      try { localStorage.setItem('practice.focus.split', String(split)) } catch { /* 不影响继续阅读。 */ }
+    }, 200)
+    return () => window.clearTimeout(id)
+  }, [split])
   const panel = useRef<HTMLDivElement>(null)
   const background = useRef<ReturnType<typeof backgroundPlayback> | undefined>(undefined)
   const note = useRef<HTMLTextAreaElement>(null)
@@ -71,6 +88,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
   /** now 无参数，返回校正后的服务器秒数，后台计时器节流不会影响限时截止点。 */
   const now = () => Math.floor((Date.now() + offset) / 1000)
   const deadline = session.mode === 'timed' ? session.started + session.work * 60 : Infinity
+  const foreground = useRef({ from: document.hidden ? 0 : now(), last: now(), seconds: session.visible_seconds ?? 0 }).current
   const timer = useRef<Timer>({
     running: !document.hidden && now() < deadline, from: now(), last: now(), rest: false, activity: now(),
     workSeconds: session.seconds, restSeconds: session.break, note: session.note, savedNote: session.note,
@@ -141,6 +159,18 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
     }
   }
 
+  /** annotate 接收一笔坐标或待撤销编号，无返回值。先入与文本相同的待交队列，连续落笔由同一个发送循环串行处理。
+   * 笔划只表示批注，不生成有效时长、评分或已完成记录。请求失败后保留原操作号供重试。
+   */
+  function annotate(change: { ink?: number[]; erase?: string }) {
+    const id = newID()
+    const xy = change.ink
+    setInk(old => xy ? [...old, { id, xy }] : old.filter(v => v.id !== change.erase))
+    timer.activity = now()
+    timer.pending.push({ id, day: session.day, point: { session: session.id, spans: [], done: false, ...change } })
+    void flush()
+  }
+
   /** checkpoint 接收是否完成和观察截止秒，截取上一次未提交的部分，无返回值。休眠导致的长跳跃最多计到上次观察。 */
   function checkpoint(done = false, until = now()) {
     // 后台退出、另存笔记与卸载可能发生在两次采样之间，只结算已经核对的部分。
@@ -153,8 +183,15 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
     }
     timer.from = to
     const note = timer.note === timer.savedNote ? undefined : timer.note
-    if (!spans.length && note === undefined && !done) return
-    timer.pending.push({ id: newID(), day: session.day, point: { session: session.id, note, spans, done } })
+    // 只计已观察到的前台秒数。挂起、后台和不连续的时钟间隔由采样器断开，不能把中间空档算成停留。
+    const visible = foreground.from && foreground.last > foreground.from
+      ? { from: foreground.from, to: foreground.last, rest: false } : undefined
+    if (visible) {
+      foreground.seconds += visible.to - visible.from
+      foreground.from = visible.to
+    }
+    if (!visible && !spans.length && note === undefined && !done) return
+    timer.pending.push({ id: newID(), day: session.day, point: { session: session.id, note, spans, visible, done } })
     timer.savedNote = timer.note
   }
 
@@ -249,24 +286,22 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
     /** hide 无参数，按可见性切换一次观察方式，无返回值。前台与后台以同一停点分界，未验证的尾段不并入前台。 */
     function hide() {
       const at = now()
+      if (!document.hidden) foreground.last = foreground.from = at
       if (document.hidden) {
+        if (foreground.from && at >= foreground.last && at - foreground.last <= 10) foreground.last = at
         if (background.current) return
-        if (!timer.running) {
-          // 已暂停时仍允许手写笔记。切后台必须立即提交，不能依赖被浏览器节流的定时器。
-          checkpoint()
-          if (timer.pending.length) void flush()
-          return
-        }
-        // 在分割前检查番茄钟和截止点，防止恰好切后台时把已经结束的一轮延长。
-        tick()
+        // 先处理计时到期，再封存页面可见区间。只要转入后台，下一轮都不能重复结算这段前台时间。
+        if (timer.running) tick()
+        checkpoint(false, at)
+        foreground.from = 0
+        if (timer.pending.length) void flush()
         if (!timer.running) return
         const media = focusPlayer(panel.current)
         if (!media || timer.rest || at >= deadline) {
           pause('已切到后台，返回后可继续。')
           return
         }
-        // 切换时先固化前台学习。共用同一轮番茄钟与截止点，切后台不能重置轮次。
-        checkpoint(false, at)
+        // 前台已固化，共用同一轮番茄钟与截止点，切后台不能重置轮次。
         timer.last = at
         background.current = backgroundPlayback(media, at, stopPlayback)
         if (timer.pending.length) void flush()
@@ -294,6 +329,19 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
     /** tick 无参数，根据绝对秒采样。番茄钟到点后等待确认，不把离开的时间归为休息。 */
     const tick = () => {
       const current = now()
+      if (!document.hidden && foreground.from) {
+        if (current < foreground.last || current - foreground.last > 10) {
+          // 时钟跳变不补算未观察到的秒数，暂停中的停留也需要交给同一发送队列。
+          checkpoint(false, foreground.last)
+          if (timer.pending.length) void flush()
+          foreground.from = current
+        }
+        foreground.last = current
+        if (!timer.running && current - foreground.from >= 60 && !timer.sending) {
+          checkpoint()
+          void flush()
+        }
+      }
       const observed = background.current?.through(panel.current, current)
       if (background.current && (!timer.running || observed === undefined || current - timer.last > 10)) {
         stopPlayback()
@@ -308,7 +356,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
         void flush()
       }
       if (timer.running) {
-        if (at - timer.last > 10 || at - timer.activity >= 300) {
+        if (at < timer.last || at - timer.last > 10 || at - timer.activity >= 300) {
           pause('已暂停计时。还在学习吗？')
         } else {
           timer.last = at
@@ -387,7 +435,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
       <div className="@container/desk space-y-4">
         <div className={'flex flex-wrap items-center gap-4 ' + (immersed ? 'sticky top-0 z-10 bg-surface py-2' : '')}>
           <strong className="text-4xl font-semibold tabular-nums text-ink">{clockText(display)}</strong>
-          <div className="text-sm text-muted">{timer.running ? timer.rest ? '正在休息' : '正在专注' : '已暂停'} · 已学习 {clockText(seconds)} · 休息 {clockText(rest)}
+          <div className="text-sm text-muted">{timer.running ? timer.rest ? '正在休息' : '正在专注' : '已暂停'} · 页面停留 {clockText(foreground.seconds + (foreground.from ? foreground.last - foreground.from : 0))} · 已学习 {clockText(seconds)} · 休息 {clockText(rest)}
             {session.mode === 'timed' && <div>限时训练 · 暂停和切换页面不会延长时限</div>}
           </div>
         </div>
@@ -402,6 +450,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
           </div>}
           <button className="ui-btn ui-btn-sm" aria-expanded={help} onClick={() => showHelp(v => !v)}>快捷键 ?</button>
         </div>
+        <FocusAmbient session={session.id} />
         {help && <p className="text-sm text-muted">按 ? 显示或隐藏帮助。左右方向键预选上一步或下一步，确认后才切换。Esc 依次关闭帮助、取消切换或另存、收起导师、退出沉浸、保存停点并退出。输入时请使用页面按钮。</p>}
         {idle && <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-hairline p-3 text-sm">
           还在学习吗？无操作将在五分钟时暂停计时。
@@ -433,6 +482,8 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
                     <textarea ref={note} className="ui-textarea mt-2 w-full" rows={showText ? 10 : 4} maxLength={4000} placeholder="读到哪一节？还没弄清什么？下次先做哪一步？"
                       value={timer.note} disabled={moving || busy || publication.busy} onChange={e => { timer.note = e.target.value; timer.activity = now(); redraw(v => v + 1) }} />
                   </label>
+                  <FocusInput photo append={append} disabled={!showNote || moving || !!error || publication.busy} />
+                  <FocusInk ink={ink} save={annotate} disabled={moving || !!error || publication.busy} />
                   {publication.panel}
                 </div>
               </div>

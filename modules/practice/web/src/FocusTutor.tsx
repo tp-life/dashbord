@@ -1,5 +1,6 @@
 /** 专注内的单次辅导。草稿、选段、模型回执和许可仅保留在本页，禁止离线重发。用户明确加入停点的文字沿用学习同步与备份。 */
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { FocusInput, SpeakReply } from './FocusTools'
 import { modes } from './Advice'
 import { QuoteLine, type Quote } from './TutorBudget'
 import { api, Notice } from './runtime'
@@ -210,6 +211,12 @@ export function useFocusTutor({ goal, session, offset, editor, note, access, rea
         </label>
         <textarea className="ui-textarea w-full" aria-label="专注提问" ref={questionBox} rows={4} maxLength={4000}
           placeholder="写下卡住的地方，或试着用自己的话解释一遍。" value={question} onChange={e => ask(e.target.value)} />
+        <FocusInput disabled={!!busy || disabled || !open} append={text => {
+          const next = [question, text].filter(Boolean).join('\n')
+          if (next.length > 4000) return false
+          ask(next)
+          return true
+        }} />
         <p className="text-xs text-muted">默认只用手写问题。预览会把所选文字交给当前工作台，确认后才发给模型。请移除隐私信息，确保有权提供。退出或切换任务将清除辅导。</p>
         <label className="flex items-start gap-2"><input type="checkbox" checked={title} onChange={e => { detach(); include(e.target.checked) }} />
           附上任务名「{session.task.title}」</label>
@@ -242,6 +249,7 @@ export function useFocusTutor({ goal, session, offset, editor, note, access, rea
     </> : <div className="space-y-2 whitespace-pre-wrap">
       <p className="text-xs text-muted">{modes[mode]} · 模型建议，不计入成绩和掌握度</p>
       <p>{answer.answer}</p>
+      <SpeakReply key={answer.answer} text={answer.answer} />
       <p>原文引用 · {answer.basis || '没有直接引用'}</p>
       {answer.inference && <p>推断 · {answer.inference}</p>}
       {answer.next && <p>下一步 · {answer.next}</p>}

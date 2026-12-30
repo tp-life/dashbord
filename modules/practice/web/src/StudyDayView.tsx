@@ -16,6 +16,7 @@ import { ReviewDownloads } from './ReviewDownloads'
 import { OfflineSetup } from './OfflineSetup'
 import { StudyDownloads } from './StudyDownloads'
 import { useFocusLibrary } from './FocusReading'
+import { FocusInk } from './FocusInk'
 import { StudyFocus } from './StudyFocus'
 import { clockText, focusNames as modes, saveStudy, type Change, type Day, type Focus, type Plan, type Session, type StudyData, type Task } from './study'
 
@@ -612,8 +613,9 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
         data={data} offset={offset} progress={progress} />}
       {a.sessions.length > 0 && <details><summary className="cursor-pointer text-muted">专注记录与停点笔记（{a.sessions.length}）</summary>
         {a.sessions.map(s => <div className="space-y-1 border-b border-hairline py-2" key={s.id}>
-          <div>{s.task.title} · {s.day.date} · {modes[s.mode]} · {clockText(s.seconds)} {s.done && '· 已完成'} <a href={'#practice/reports:' + s.id} className="underline">查看会话报告</a></div>
+          <div>{s.task.title} · {s.day.date} · {modes[s.mode]} · 有效学习 {clockText(s.seconds)} · 休息 {clockText(s.break)} · 前台停留 {s.visible_seconds ? clockText(s.visible_seconds) : '无记录'} {s.done && '· 已完成'} <a href={'#practice/reports:' + s.id} className="underline">查看会话报告</a></div>
           {s.note && <p className="whitespace-pre-wrap break-words text-muted">{s.note}</p>}
+          {!!s.ink?.length && <FocusInk ink={s.ink} />}
           {s.notes && <details><summary className="cursor-pointer">之前保存的停点</summary>
             {s.notes.map((note, i) => <p className="whitespace-pre-wrap break-words py-1 text-muted" key={i}>{note}</p>)}
           </details>}

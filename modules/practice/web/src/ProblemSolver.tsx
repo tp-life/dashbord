@@ -50,6 +50,10 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
   const [loading, setLoading] = useState(true)
+  // 代码展示与题面阅读独立。本页调整不修改解题草稿、运行依据和账号偏好。
+  const [editorSize, setEditorSize] = useState(13)
+  const [editorFace, setEditorFace] = useState('inherit')
+  const [editorTone, setEditorTone] = useState('auto')
   const [mobilePane, setMobilePane] = useState<'statement' | 'code'>('statement')
   const [problem, setProblem] = useState<PracticeProblem | null>(null)
   const [html, setHtml] = useState('')
@@ -689,7 +693,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
           </div>
         </div>
 
-        {/* Right: Code Editor + Runner Output */}
+        {/* 右侧编辑与运行区在手机切换题面时保持挂载，保留尚未提交的作答。 */}
         <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col gap-3 overflow-y-auto [&>*]:shrink-0 p-3 sm:p-4 lg:col-span-7 lg:flex`}>
           {!runSupported && (
             <Notice tone="warn" icon={AlertTriangle}>
@@ -718,13 +722,35 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             <button className="ui-btn ui-btn-sm" onClick={() => replaceCode(copy.code, '载入这个本机副本？')}>载入副本</button>
             <button className="ui-btn ui-btn-sm" onClick={() => draft.remove(copy)}>移除副本</button>
           </details>)}
-          <div className="flex min-h-0 flex-1 flex-col" onKeyDown={editorKey}>
+          <details className="text-xs text-muted">
+            <summary className="cursor-pointer">代码显示 · {editorSize} px</summary>
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <label>字号 <input type="range" min={12} max={22} value={editorSize} onChange={e => setEditorSize(Number(e.target.value))} /></label>
+              <label>字体 <select className="ui-select" value={editorFace} onChange={e => setEditorFace(e.target.value)}>
+                <option value="inherit">默认等宽</option><option value="Menlo, Consolas, monospace">Menlo / Consolas</option>
+                <option value="'Courier New', monospace">Courier New</option>
+              </select></label>
+              <label>配色 <select className="ui-select" value={editorTone} onChange={e => setEditorTone(e.target.value)}>
+                <option value="auto">跟随主题</option><option value="light">浅色高对比</option><option value="dark">深色高对比</option>
+              </select></label>
+            </div>
+          </details>
+          {/* 输入层与高亮层必须共用字号和等宽字族，否则放大后光标偏离实际代码。 */}
+          <div className="flex min-h-0 flex-1 flex-col" onKeyDown={editorKey}
+            style={{ fontSize: editorSize, fontFamily: editorFace === 'inherit' ? 'var(--font-mono, monospace)' : editorFace }}>
+            <style>{`
+              .practice-code-view, .practice-code-view pre, .practice-code-view textarea,
+              .practice-code-view [aria-hidden] > div { font-size: inherit !important; font-family: inherit !important; }
+              .practice-code-light { --color-canvas: #ffffff; --color-ink: #162337; }
+              .practice-code-dark { --color-canvas: #121c29; --color-ink: #ecf4fb; }
+              :is(.practice-code-light,.practice-code-dark) pre, :is(.practice-code-light,.practice-code-dark) pre * { color: var(--color-ink) !important; }
+            `}</style>
             <CodeEditor
               value={code}
               onChange={handleCodeChange}
               errorLines={errLines}
               minHeight={360}
-              className="min-h-0 flex-1"
+              className={'min-h-0 flex-1 practice-code-view practice-code-' + editorTone}
             />
           </div>
 

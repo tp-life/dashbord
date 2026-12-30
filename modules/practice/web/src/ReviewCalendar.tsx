@@ -115,9 +115,9 @@ function CalendarBody({ data, filter, view, change }: {
   </div>
 }
 
-/** ReviewCalendar 接收队列刷新序号、筛选和本机待交标志，返回按需展开的日历。刷新、收起和注销时取消旧请求，读取失败不干扰评分。 */
-export function ReviewCalendar({ rev, filter, pending }: { rev: number; filter: ReviewFilter; pending: boolean }) {
-  const [open, expand] = useState(false)
+/** ReviewCalendar 接收队列刷新序号（数字）、题卡筛选（字符串）、本机待交与默认展开标志（布尔值），返回按需展开的日历。刷新、收起和注销时取消旧请求，读取失败不干扰评分。 */
+export function ReviewCalendar({ rev, filter, pending, expanded = false }: { expanded?: boolean; rev: number; filter: ReviewFilter; pending: boolean }) {
+  const [open, expand] = useState(expanded)
   // 选择留在加载器，刷新期间不因临时卸载日历内容而丢失。退出复习页即释放，避免把临时对照存成长期偏好。
   const [view, change] = useState<CalendarView>({ range: 7, date: '', balanced: false })
   const [snapshot, setSnapshot] = useState<Outlook>()
@@ -134,7 +134,7 @@ export function ReviewCalendar({ rev, filter, pending }: { rev: number; filter: 
       .catch(e => { if (!controller.signal.aborted) warn(errText(e, '日历加载失败')) })
     return () => controller.abort()
   }, [open, rev, reload])
-  return <details className="min-w-0 rounded-xl border border-hairline bg-surface px-3 py-2.5"
+  return <details open={open} className="min-w-0 rounded-xl border border-hairline bg-surface px-3 py-2.5"
     onToggle={e => expand(e.currentTarget.open)}>
     <summary className="cursor-pointer text-sm font-medium"><CalendarDays className="mr-1 inline-block align-text-bottom" size={16} />复习日历</summary>
     {open && <>

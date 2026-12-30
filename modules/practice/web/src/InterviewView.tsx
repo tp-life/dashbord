@@ -23,14 +23,15 @@ function parseScores(raw: string): [string, number][] {
   }
 }
 
-/** InterviewView 接收自练入口 shortcut、刷新序号 rev 与变更通知 onReload，返回面试与复盘界面。操作失败保留输入并提示。 */
-export function InterviewView({ shortcut, rev, onReload }: { shortcut?: string; rev: number; onReload: () => void }) {
+/** InterviewView 接收自练入口 shortcut（字符串）、刷新序号 rev（数字）、变更与退出回调 onReload 和 leaveDesign，返回面试与复盘界面。操作失败保留输入并提示。 */
+export function InterviewView({ shortcut, rev, onReload, leaveDesign }: { leaveDesign?: () => void; shortcut?: string; rev: number; onReload: () => void }) {
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
-  const [mode, change] = useState(shortcut)
+  // 独立设计页由导航控制。侧栏切回面试时不沿用设计状态，岗位面试的一次性命令仍由本页接管。
+  const [mode, change] = useState(leaveDesign ? undefined : shortcut)
   const [seed, copy] = useState<PracticeInterview>()
   useEffect(() => {
-    if (shortcut) { copy(undefined); change(shortcut) }
+    if (shortcut) { copy(undefined); change(shortcut === 'architecture' ? undefined : shortcut) }
   }, [shortcut])
   const listRequest = useRef(0)
   const [list, setList] = useState<PracticeInterview[]>([])
@@ -171,13 +172,13 @@ export function InterviewView({ shortcut, rev, onReload }: { shortcut?: string; 
     return () => { window.removeEventListener(lockEvent, reset); window.removeEventListener('dashbord:logout', reset) }
   }, [reset])
   /** back 无参数，离开自练并释放复制所持有的历史，保留原有会话，无网络操作。 */
-  function back() { change(undefined); copy(undefined) }
+  function back() { change(undefined); copy(undefined); leaveDesign?.() }
   /** saved 接收刚保存的自练记录并在历史中展示，无返回值。先切换选中编号，丢弃此前点击其他记录的迟到结果。 */
   function saved(iv: PracticeInterview) {
     wanted.current = iv.id
     back(); setActive(iv); load(); onReload()
   }
-  if (mode === 'architecture') return <DesignStudy seed={seed} back={back} topics={topics} saved={saved} />
+  if (leaveDesign || mode === 'architecture') return <DesignStudy seed={seed} back={back} topics={topics} saved={saved} />
   if (mode === 'job') return <JobInterview weak={[...new Set(list.flatMap(iv => iv.weak_tags ?? []).filter(v => v.length <= 40 && v.trim()))]} back={back} saved={saved} />
   return (
     <Page>

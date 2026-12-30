@@ -13,6 +13,10 @@ export function pendingSession(session: Session, entries: PointEntry[]): Session
     const point = entry.ticket.change.point
     if (point.session !== session.id || entry.ticket.rejected) continue
     if (point.note !== undefined) result.note = point.note
+    // 回执丢失时服务端可能已经含有这笔批注。按原操作号去重，并按本机写入顺序应用撤销。
+    const id = entry.ticket.change.id
+    if (point.ink && !result.ink?.some(v => v.id === id)) result.ink = [...result.ink ?? [], { id, xy: point.ink }]
+    if (point.erase) result.ink = result.ink?.filter(v => v.id !== point.erase)
     if (point.done) result.done = true
   }
   return result
@@ -29,7 +33,7 @@ function RefusedPoint({ entry, progress }: { entry: PointEntry; progress: Progre
     <summary className="cursor-pointer">{ticket.title} · 补交失败 · {ticket.rejected}</summary>
     <p>{point.done ? '完成任务' : '保存进度'} · {point.spans.length} 段计时</p>
     <textarea className="ui-textarea w-full" aria-label="待核对笔记" maxLength={4000} value={note} onChange={e => setNote(e.target.value)} />
-    {point.spans.length > 0 && <label className="block">
+    {(point.spans.length > 0 || !!point.visible) && <label className="block">
       <input type="checkbox" checked={omitTime} onChange={e => setOmitTime(e.target.checked)} /> 此次不补交计时区间
     </label>}
     <button className="mr-3 underline" disabled={progress.saving}

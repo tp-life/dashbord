@@ -281,7 +281,7 @@ export function useStudyProgress(workspace: StudyWorkspace, refresh: () => void,
       // 用户主动修改后分配新操作号，保留原始会话与排序。先完整写入新密文，写失败不能丢失旧笔记。
       const edited = typeof action === 'object' ? { ...change, id: newID(), point: {
         ...change.point, note: action.note || change.point.note !== undefined ? action.note : undefined,
-        spans: action.omitTime ? [] : change.point.spans,
+        spans: action.omitTime ? [] : change.point.spans, visible: action.omitTime ? undefined : change.point.visible,
       } } : change
       const name = prefix(owner) + edited.id
       const next = action === 'discard' ? '' : await seal(owner.key, name, { ...entry.ticket, change: edited, rejected: undefined })

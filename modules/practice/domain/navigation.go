@@ -9,11 +9,11 @@ import (
 
 // 导航只持有学习定义的稳定入口号。源码入口是宿主插槽的导航标识，不读取提供方目录、权限或仓库数据。
 var navigationGroups = map[string][]string{
-	"workspace":    {"today", "goals"},
+	"workspace":    {"today", "goals", "calendar"},
 	"knowledge":    {"knowledge", "materials", "cards", "library", "mastery"},
-	"training":     {"review", "mistakes", "training", "problems", "lists"},
-	"specialty":    {"interview", "english", "workshop", "subjects", "research", "repos", "recommended"},
-	"intelligence": {"tutor", "memories"},
+	"training":     {"review", "mistakes", "training", "exam", "problems", "lists"},
+	"specialty":    {"lab", "architecture", "interview", "english", "workshop", "subjects", "research", "repos", "recommended"},
+	"intelligence": {"tutor", "diagnosis", "memories"},
 	"management":   {"stats", "growth", "reports", "share", "settings"},
 }
 

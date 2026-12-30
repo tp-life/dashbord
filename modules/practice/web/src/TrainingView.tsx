@@ -32,7 +32,7 @@ type VariationGroup = { concept: string; scene: string; cause: string; ready: bo
 type WeakFocus = { id: string; active: string[]; choices: { cause: string; ids: string[] }[] }
 type ReadingReference = { title?: string; edition?: string; status: 'current' | 'changed' | 'unavailable' }
 type Board = { weekly?: AlgorithmPaper; patterns?: AlgorithmPool[]; reading_refs?: Record<string, ReadingReference>; weak?: WeakFocus; packs?: PackHistory[]; spot_pools: SpotPool[]; variations: VariationGroup[]; weaknesses: Weakness[]; catalog: Question[]; starter: string[]; sessions: Session[]; attempts: Record<string, Attempt>; incomplete: boolean; targets: { id: string; name: string; scenes: string[] }[] }
-type Props = { paperID?: string; pattern?: Pattern; weakID?: string; fromMistakes?: boolean; retrySelection?: RetrySelection; feedbackID?: string; initialDraft?: Question; initial?: string; initialScene?: string; rev: number; reload: () => void; mastery: (id: string, scene?: string) => void }
+type Props = { preset?: 'exam' | 'diagnose'; paperID?: string; pattern?: Pattern; weakID?: string; fromMistakes?: boolean; retrySelection?: RetrySelection; feedbackID?: string; initialDraft?: Question; initial?: string; initialScene?: string; rev: number; reload: () => void; mastery: (id: string, scene?: string) => void }
 
  /** Deadline 接收服务端截止秒数 at，返回当前设备的倒计时提示。页面重新激活后按绝对时间补偿，实际成绩由服务端核对。 */
 function Deadline({ at }: { at: number }) {
@@ -215,8 +215,8 @@ function Feedback({ a, save, mastery, retry, source, reference }: { reference?: 
   </article>
 }
 
-/** TrainingView 接收可选训练场次、专题、作答编号、知识点与初始场景（字符串）、刷新序号和导航回调，返回组卷、接续与反馈页面。失败保留上次快照和请求号。 */
-export function TrainingView({ paperID, pattern, weakID, fromMistakes, retrySelection, feedbackID, initial, initialScene, initialDraft, rev, reload, mastery }: Props) {
+/** TrainingView 接收初始模式预设（考试或诊断，只预选规则，绝不自动开考）、可选训练场次、专题、作答编号、知识点与初始场景（字符串）、刷新序号和导航回调，返回组卷、接续与反馈页面。失败保留上次快照和请求号。 */
+export function TrainingView({ preset, paperID, pattern, weakID, fromMistakes, retrySelection, feedbackID, initial, initialScene, initialDraft, rev, reload, mastery }: Props) {
   const [board, setBoard] = useState<Board>()
   // 预选来自错题本，关闭、退出或开启训练后不再自动弹出。刷新地址不会重放任何写操作。
   const [selection, preview] = useState(retrySelection)
@@ -225,7 +225,7 @@ export function TrainingView({ paperID, pattern, weakID, fromMistakes, retrySele
   const initialized = useRef(false)
   const [concept, setConcept] = useState(initial ?? '')
   const [scene, setScene] = useState(initialScene ?? '')
-  const [mode, setMode] = useState<Paper['mode']>('strict')
+  const [mode, setMode] = useState<Paper['mode']>(preset ?? 'strict')
   const [minutes, setMinutes] = useState(15)
   const [title, setTitle] = useState('')
   const [material, selectMaterial] = useState('')
@@ -469,7 +469,7 @@ export function TrainingView({ paperID, pattern, weakID, fromMistakes, retrySele
   const group = mistakes.filter(a => a.scene === mistakes[0].scene && a.concept === mistakes[0].concept)
     .filter((a, i, all) => all.findIndex(b => b.question.id === a.question.id) === i).slice(0, 50)
   return <Page>
-    <PageHeader title="专项训练" description="按题目版本保存进度，复盘回答和辅助记录。无需配置模型。" />
+    <PageHeader title={preset === 'exam' ? '模拟考试' : preset === 'diagnose' ? '学习诊断' : '专项训练'} description="按题目版本保存进度，复盘回答和辅助记录。无需配置模型。" />
     {error && <Notice tone="error">{error} <button className="underline" onClick={() => { setError(''); setSignedOut(false); setRefresh(x => x + 1) }}>重新读取</button></Notice>}
     {board && <TicketPanel sessions={board.sessions} queue={queue} restore={(ticket, target) => {
       if (!window.confirm('将本机回答带回此分支的编辑区？当前未保存的输入会被替换，已保存的记录保持不变。')) return
@@ -571,9 +571,9 @@ export function TrainingView({ paperID, pattern, weakID, fromMistakes, retrySele
       }} /> : <>
         {pattern && (board.patterns?.length ? <AlgorithmLab weekly={board.weekly} challenge={startChallenge} selected={pattern} pools={board.patterns} targets={board.targets} start={startPattern}
           pending={board.sessions} resume={open} /> : <Notice>考试中或记录不完整，暂不能进入算法专题。</Notice>)}
-        <Card title="Go Channel 起点诊断" description="4 道题覆盖缓冲、关闭、nil 通道与生产者协作。全程无提示，只建议起点。">
+        {preset !== 'exam' && <Card title="Go Channel 起点诊断" description="4 道题覆盖缓冲、关闭、nil 通道与生产者协作。全程无提示，只建议起点。">
           <button className="ui-btn ui-btn-primary" onClick={() => start({ title: 'Go Channel 起点诊断', mode: 'diagnose', scene: 'Go 并发', items: board.starter })}>开始诊断</button> <a className="ui-btn" href="#practice/tutor:diagnose">对话诊断其他主题</a>
-        </Card>
+        </Card>}
         <Card title="组建训练" actions={!pattern && <a href="#practice/pattern:dp" className="ui-btn ui-btn-sm">算法专题</a>} description="按勾选顺序作答，最多 50 题。可先自由练习，日后再关联知识点。">
           <div className="grid gap-3 text-sm sm:grid-cols-2">
             <Field label="知识点"><select className="ui-select w-full" value={concept} onChange={e => { setConcept(e.target.value); setScene(''); narrow('') }}>
