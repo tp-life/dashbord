@@ -35,8 +35,8 @@
 | Q20 | 集中版 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试 | [跨窗口修改与丢失回执](./projects-v2-implementation.md#迭代结转与三种进度)待集中执行，另需实际迭代复核 |
 | Q21 | 集中版 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态 | [结转前后进度联验](./projects-v2-implementation.md#迭代结转与三种进度)待集中执行，另需大项目实测 |
 | Q22 | 集中版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态 | [多块释放和重开](./projects-v2-implementation.md#甘特图改期与今日安排)待集中执行，另需双端交错验证 |
-| Q23 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开 | 真实分支、评审、流水线、验收全链 |
-| Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | 跨仓库同号任务的实地操作 |
+| Q23 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开 | [手工关联与回执](./projects-v2-implementation.md#双仓库同号任务交付)待集中执行，另需真实平台评审与流水线联验 |
+| Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | [同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)待集中执行，另需实地操作 |
 | Q25 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护 | 离线双方改同一字段的真实平台确认 |
 | Q26 | 集中版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入 | [改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)待集中执行 |
 | Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs) | 写权限修复复测、高级历史操作的退出与恢复 |
@@ -2724,3 +2724,10 @@ git diff --check
 - **页面**　[今日安排](../../modules/projects/web/src/TodayPlan.tsx)失效后清除旧空档，不自动补发确认。[甘特图](../../modules/projects/web/src/PlanTimeline.tsx)逐项比对提案和写入回执。快照读取失败或审批结果未知时要求重新核对。
 - **同步归属**　任务计划及估时沿用 projects，执行时间块及释放历史沿用 schedule。没有新表、同步实体、协议或持久化偏好。临时选择、只读快照和本机请求状态按第 3 类排除同步和备份。
 - **待验**　已编写[宿主三块时间联验](./projects-v2-implementation.md#甘特图改期与今日安排)和两侧回归用例，阶段末集中执行。跨设备并发和乱序仍待单独验证。
+
+### Phase 9 · Q23、Q24 任务交付归属
+
+- **核实**　[交付入口](../../modules/projects/task_delivery.go)只读取目标分支，预览和写事务复查编号归属。同一项目出现离线同号时保留人工关联。不同项目即使共用提交和分支头，也要分别核对仓库和任务。
+- **回执**　[看板](../../modules/projects/web/src/TaskDelivery.tsx)清除失效的预览与勾选。[回执核对](../../modules/projects/web/src/deliveryReceipt.ts)区分待验证与关闭，结果未知时不自动重发。
+- **同步归属**　已采纳的交付记录沿用 projects 任务的出站、刷新、快照和恢复。工作树摘要、目录和临时预览按第 3 类排除同步及备份，无新增持久字段。
+- **待验**　已编写[双仓库与离线同号用例](./projects-v2-implementation.md#双仓库同号任务交付)，阶段末集中执行。真实托管平台与浏览器操作仍待验证。

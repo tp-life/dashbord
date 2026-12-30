@@ -5,12 +5,42 @@ import { changeSession, taskKey, taskReturnKey } from '../src/taskSessions.ts'
 import { acceptCandidates, candidate } from '../src/taskRequests.ts'
 import { availableTabs, detailAreas, readVisits, recordVisit, referenceTab } from '../src/projectVisits.ts'
 import { verifyTimelineReceipt } from '../src/timelineReceipt.ts'
+import { verifyDeliveryPreview, verifyDeliveryReceipt } from '../src/deliveryReceipt.ts'
 import { positionForDrop } from '../src/taskPosition.ts'
 
 /** 接收 id（string）并返回独立模拟任务，版本用于核对锚点，无异常。 */
 function task(id) {
   return { id, project_id: 'p', status: 'todo', updated_at: 'version-' + id }
 }
+
+/** 无参数与返回值。同号项目串用、错误列、缺少验收及提交与分支不符时仍提示成功则断言失败。 */
+test('交付预览和回执必须对应选中的任务、仓库、动作和提交', () => {
+  const row = { ...task('one'), number: 1, work: { acceptance: '已复核' } }
+  const sha = 'a'.repeat(40)
+  const proof = {
+    task_id: row.id, number: 1, project_id: row.project_id, task_version: row.updated_at, project_version: 'p1',
+    workspace_version: 'b'.repeat(64), sha, head: 'c'.repeat(40), choice: { intent: 'closes', branch: 'main' },
+    column: { id: 'complete', name: '完成', semantic: 'done' },
+  }
+  verifyDeliveryPreview(row, sha, proof)
+  for (const change of [{ number: 2 }, { project_id: 'clone' }, { workspace_version: '' }, { head: 'short' },
+    { column: { ...proof.column, semantic: 'verify' } }]) {
+    assert.throws(() => verifyDeliveryPreview(row, sha, { ...proof, ...change }), /交付依据/)
+  }
+  assert.throws(() => verifyDeliveryPreview({ ...row, work: {} }, sha, proof), /交付依据/)
+  const saved = { ...row, status: 'done', column_id: 'complete', closed_by_commit: sha, work: { deliveries: { [sha]: proof.choice } } }
+  verifyDeliveryReceipt(proof, saved)
+  for (const change of [{ project_id: 'clone' }, { number: 2 }, { status: 'doing' }, { closed_by_commit: proof.head },
+    { work: { deliveries: { [sha]: { ...proof.choice, branch: 'topic' } } } }]) {
+    assert.throws(() => verifyDeliveryReceipt(proof, { ...saved, ...change }), /交付回执/)
+  }
+  // 待验证允许尚未填写验收结果，但不能带出任何关闭依据。
+  const fix = { ...proof, choice: { intent: 'fixes', branch: 'main' }, column: { id: 'qa', name: '待验证', semantic: 'verify' } }
+  const waiting = { ...row, status: 'doing', column_id: 'qa', work: { deliveries: { [sha]: fix.choice } } }
+  verifyDeliveryPreview({ ...row, work: {} }, sha, fix)
+  verifyDeliveryReceipt(fix, waiting)
+  assert.throws(() => verifyDeliveryReceipt(fix, { ...waiting, closed_by_commit: sha }), /交付回执/)
+})
 
 /** 无参数与返回值。取消切换改变原窗口、草稿实例被复用或迟到回执关闭其他窗口时断言失败。 */
 test('提醒切换允许取消、保留和恢复，迟到回执只移除对应会话', () => {
