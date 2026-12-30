@@ -1,7 +1,7 @@
 /** 项目批量操作的纯函数回归，使用合成目标，无需宿主、网络及真实用户配置。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { batchCounts, batchOutcome, retryPulls, batchTarget, canPull, previewStillCurrent, sameTargets, visibleSelection } from '../src/batchTargets.ts'
+import { batchCounts, batchOutcome, pullReport, retryPulls, batchTarget, canPull, previewStillCurrent, sameTargets, visibleSelection } from '../src/batchTargets.ts'
 
 /** 无参数。返回独立的模拟项目对象，可安全改动版本及工作区状态，不抛异常。 */
 function project() {
@@ -69,13 +69,19 @@ test('确认时仍需核对当前可见目标及分支状态', () => {
 test('批次仅重试同版本、相同工作区基线且仍可见的明确失败项', () => {
   const outcomes = ['success', 'skipped', 'pending_sync', 'unconfirmed', 'failed', 'failed']
   const projects = outcomes.map((_, i) => ({ ...project(), id: String(i) }))
-  const entries = projects.map((p, i) => ({ target: batchTarget('pull_behind', p), name: p.id, outcome: outcomes[i] }))
+  const entries = projects.map((p, i) => ({ target: batchTarget('pull_behind', p), name: p.id, outcome: outcomes[i], directory: p.local_dir, group: p.id }))
   const report = { action: 'pull_behind', entries }
   assert.equal(batchCounts(entries).counts.failed, 2)
   assert.equal(batchOutcome({ ok: false }), 'unconfirmed')
   assert.equal(batchOutcome({ ok: true, outcome: 'failed' }), 'unconfirmed')
   assert.equal(batchOutcome({ ok: false, outcome: 'pending_sync' }), 'pending_sync')
   assert.deepEqual(retryPulls(report, projects.slice(0, 5)), [projects[4]])
+  assert.deepEqual(retryPulls(report, [{ ...projects[4], local_dir: '/other' }]), [])
+  const merged = pullReport(report, [entries[0], { ...entries[4], outcome: 'success' }])
+  assert.deepEqual(merged.entries.map(e => e.outcome), [...outcomes.slice(0, 4), 'success', 'failed'])
+  entries[5].group = entries[3].group
+  assert.deepEqual(retryPulls(report, projects), [projects[4]])
+  entries[5].group = '5'
   projects[4].git.branch = 'other'
   projects[5].updated_at = 'v2'
   assert.deepEqual(retryPulls(report, projects), [])

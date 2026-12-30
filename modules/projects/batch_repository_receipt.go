@@ -14,6 +14,8 @@ import (
 
 // repoBatchResult 只展示执行状态与本应用的运行标识，不保存命令输出、凭据或工作树路径。
 type repoBatchResult struct {
+	// 同一项目可以同时拥有多个未认领预览。轮询回执只匹配原票据，不凭项目标识推断操作。
+	Ticket  string `json:"ticket"`
 	ID      string `json:"id"`
 	Outcome string `json:"outcome"`
 	Message string `json:"message,omitempty"`
@@ -58,7 +60,7 @@ func (l *repoBatchLedger) issue(id string, choice repoBatchChoice, digest string
 	if len(l.entries) >= 4096 {
 		return "", errors.New("本机批量预览过多，请稍后再试")
 	}
-	l.entries[key] = repoBatchEntry{choice: choice, digest: digest, expires: now.Add(15 * time.Minute), result: repoBatchResult{ID: id, Outcome: "ready"}}
+	l.entries[key] = repoBatchEntry{choice: choice, digest: digest, expires: now.Add(15 * time.Minute), result: repoBatchResult{ID: id, Ticket: key, Outcome: "ready"}}
 	return key, nil
 }
 
@@ -88,6 +90,7 @@ func (l *repoBatchLedger) record(key string, result repoBatchResult) {
 	if !ok || entry.result.ID != result.ID || entry.result.Outcome != "running" {
 		return
 	}
+	result.Ticket = key
 	entry.result = result
 	entry.expires = time.Now().Add(time.Hour)
 	l.entries[key] = entry
@@ -182,12 +185,13 @@ func (m *Module) applyRepoBatch(w http.ResponseWriter, r *http.Request, p *Proje
 	plan, err := m.inspectRepoBatch(ctx, p, entry.choice)
 	digest, digestErr := plan.fingerprint(p, entry.choice)
 	if err != nil || digestErr != nil || digest != entry.digest || ctx.Err() != nil {
-		res := repoBatchResult{ID: p.ID, Outcome: "skipped", Message: "项目、工作树或操作内容已变化，请重新预览"}
+		res := repoBatchResult{ID: p.ID, Ticket: key, Outcome: "skipped", Message: "项目、工作树或操作内容已变化，请重新预览"}
 		m.repoBatches.record(key, res)
 		writeJSON(w, 200, res)
 		return
 	}
 	res := m.runRepoBatch(context.WithoutCancel(r.Context()), p, entry.choice, plan, key)
+	res.Ticket = key
 	m.repoBatches.record(key, res)
 	m.changed("批量仓库操作已更新")
 	writeJSON(w, 200, res)

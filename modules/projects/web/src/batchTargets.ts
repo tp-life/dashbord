@@ -72,6 +72,9 @@ export function previewStillCurrent(action: BatchAction, frozen: ReturnType<type
 export type BatchOutcome = 'success' | 'skipped' | 'failed' | 'pending_sync' | 'unconfirmed'
 export type BatchEntry = {
   target: ReturnType<typeof batchTarget>
+  /** 只保留在当前页面，防止重试时换绑路径或与失联的同仓操作重叠。 */
+  directory?: string
+  group?: string
   name: string
   outcome: BatchOutcome
   reason?: string
@@ -101,9 +104,20 @@ export function batchCounts(entries: BatchEntry[]) {
  * 归档是项目整体事务，待同步只需要补登记。快进重试必须重新预览，不得把已成功、跳过、结果未知或重新绑定的目标带入。 */
 export function retryPulls(report: BatchReport, visible: ProjectSummary[]): ProjectSummary[] {
   if (report.action !== 'pull_behind') return []
-  const failed = new Map(report.entries.filter(entry => entry.outcome === 'failed').map(entry => [entry.target.id, entry.target]))
+  const unknown = new Set(report.entries.filter(entry => entry.outcome === 'unconfirmed').map(entry => entry.group))
+  const failed = new Map(report.entries.filter(entry => entry.outcome === 'failed' && entry.group && !unknown.has(entry.group))
+    .map(entry => [entry.target.id, entry]))
   return visible.filter(project => {
-    const target = failed.get(project.id)
-    return !!target && previewStillCurrent('pull_behind', [target], [project])
+    const entry = failed.get(project.id)
+    return !!entry && entry.directory === project.local_dir && previewStillCurrent('pull_behind', [entry.target], [project])
   })
+}
+
+/** 接收 previous（可选的原回执）及 entries（本轮已勾选的快进结果），返回按原项目顺序合并的报告。
+ * 重新确认只覆盖曾经失败的条目。取消预览、未再勾选、已完成及状态未知的项目仍可逐项核查，无异常。 */
+export function pullReport(previous: BatchReport | undefined, entries: BatchEntry[]): BatchReport {
+  if (previous?.action !== 'pull_behind') return { action: 'pull_behind', entries }
+  const updates = new Map(entries.map(entry => [entry.target.id, entry]))
+  return { action: previous.action, entries: previous.entries.map(entry =>
+    entry.outcome === 'failed' ? updates.get(entry.target.id) ?? entry : entry) }
 }

@@ -42,7 +42,7 @@
 | Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs) | [合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验撤权和中断恢复 |
 | Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复) | [同路径替换](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验两个真实服务并行运行 |
 | Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | [自动储藏、抓取期间修改与回执](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验真实撤权与中断恢复 |
-| Q30 | 集中版 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[只重试同版本且可见的失败项](../../modules/projects/web/tests/batch.test.mjs) | 真实多仓取消后续办 |
+| Q30 | 集中版 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[五仓取消与失败项重新确认](../../modules/projects/web/tests/batchRepositories.test.mjs) | 阶段末运行，浏览器撤权与切网待验 |
 | Q31 | 集中版 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源 | 移除阅读扩展后在界面继续使用 |
 | Q32 | 集中版 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移 | 图片及两种差异视图实机操作 |
 | Q33 | 集中版 | [collab_review](../../modules/projects/collab_review_test.go) · 评审身份、版本与合并状态核对 | 各平台实际评论、批准及合并权限 |
@@ -2745,3 +2745,10 @@ git diff --check
 - **评审检出**　[服务端](../../modules/projects/collab_checkout.go)抓取后重新核对账号、提交和工作树。[检出弹窗](../../modules/projects/web/src/CheckoutDialog.tsx)改名后重新预览。旧客户端需按[分支切换与检出预览](./projects-v2-development.md#分支切换与检出预览)升级。
 - **同步归属**　目录身份、确认摘要、Git 引用和储藏均属本机状态，按第 3 类排除同步及备份。未新增持久字段。
 - **待验**　已补[仓库替换、抓取期间修改和回执用例](./projects-v2-implementation.md#git-操作与工作树身份)，阶段末集中执行。外部进程仍可能在最后核对后改动仓库。真实双服务、撤权和中断恢复待联验。
+
+### Phase 9 · Q30 多仓库取消与重试
+
+- **执行范围**　[快进队列](../../modules/projects/web/src/pullQueue.ts)和[多仓库操作](../../modules/projects/web/src/RepoBatchPanel.tsx)逐项复核可见范围、路径及授权。取消保留在途结果，回执丢失时暂停同仓后续项。重新预览只列出明确失败的目标，关闭预览可返回原报告。
+- **本机确认**　[工作树核对](../../modules/projects/batch_workspace.go)覆盖根目录、公共目录、私有目录及所用项目账号的版本。快进按轮次核对摘要，其他动作按原票据查询。写后仅刷新原项目的 Git 状态，保留手工设置的远端。
+- **同步归属**　目录、批准、临时队列和回执按第 3 类排除同步及备份。已有任务提交关联沿用原流程，无新增持久字段。
+- **待验**　已编写[多仓库取消与重试](./projects-v2-implementation.md#多仓库取消与重试)用例，阶段末集中执行。临时仓库用例模拟传输层，浏览器中途撤权、切网和恢复仍待联验。

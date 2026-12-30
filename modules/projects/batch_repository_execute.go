@@ -29,12 +29,10 @@ func (m *Module) runRepoBatch(ctx context.Context, p *Project, choice repoBatchC
 		} else if status.Status != "success" {
 			res.Outcome, res.Message = "failed", "命令退出码 "+strconv.Itoa(status.ExitCode)+"，请在项目命令页查看输出"
 		}
-		return res
 	case repository.BatchOpen:
 		if err := launchDetached(plan.opener, plan.Root); err != nil {
 			res.Outcome, res.Message = "unconfirmed", "未能确认应用是否打开，请在本机核对"
 		}
-		return res
 	case repository.BatchSwitch:
 		// 固定到已有本地分支，不覆盖忽略文件。外部工具可能在最后一刻移动引用，结束后仍须检查目标提交。
 		_, err := runGit(ctx, plan.Root, plan.gitArgs...)
@@ -42,7 +40,7 @@ func (m *Module) runRepoBatch(ctx context.Context, p *Project, choice repoBatchC
 		switch {
 		case readErr != nil || checked.Dirty():
 			res.Outcome, res.Message = "unconfirmed", "切换后状态不可核实，请检查本机改动"
-		case checked.Branch == plan.Target && checked.HeadSHA == plan.To:
+		case err == nil && checked.Branch == plan.Target && checked.HeadSHA == plan.To:
 			res.Message = "已切换到 " + plan.Target
 		case err != nil && checked.Branch == plan.Branch && checked.HeadSHA == plan.Head:
 			res.Outcome, res.Message = "failed", "未切换分支，请检查本机文件和其他工作树"
@@ -54,14 +52,18 @@ func (m *Module) runRepoBatch(ctx context.Context, p *Project, choice repoBatchC
 	default:
 		return repoBatchResult{ID: p.ID, Outcome: "skipped", Message: "不支持的操作"}
 	}
-	// 只更新本机 Git 投影。批量动作不能顺便重绑项目远端或替用户选择新的默认分支。
-	fresh, err := m.st.GetProject(p.ID)
-	if err == nil && fresh.LocalDir == p.LocalDir && fresh.UpdatedAt.Equal(p.UpdatedAt) {
-		refresh, cancel := context.WithTimeout(ctx, readTimeout)
-		defer cancel()
-		if status, err := gitStatus(refresh, plan.Root); err == nil {
-			m.store(refresh, fresh, &status.GitSnapshot, plan.Root)
-		}
+	// 仓库或账号在命令期间换绑后，旧操作可能已经生效。此时只保留运行号供核对，不允许按失败重试。
+	refresh, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	remote := choice.Action == repository.BatchPush || choice.Action == repository.BatchFetch
+	fresh := m.batchCurrent(refresh, p.ID, plan.identity, remote)
+	if fresh == nil {
+		res.Outcome, res.Message = "unconfirmed", "项目、账号或工作树已变化，请核对原仓库和运行记录"
+		return res
+	}
+	// 只更新本机 Git 投影，不改绑远端或选择默认分支。脚本和打开目录不依赖额外的状态扫描。
+	if !choice.Action.Script() && choice.Action != repository.BatchOpen && m.batchStatus(refresh, fresh) == nil {
+		res.Outcome, res.Message = "unconfirmed", "无法核对写后状态，请刷新并检查原工作树"
 	}
 	return res
 }
@@ -103,6 +105,12 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 		return res
 	}
 	defer cfg.cleanup()
+	// 代理或凭据准备可能等待。真正连接远端前重新读取账号版本与实际地址，防止按旧授权访问新目标。
+	address, addressErr := runGit(ctx, plan.Root, "remote", "get-url", "--all", "--", plan.remote)
+	if addressErr != nil || strings.TrimSuffix(string(address), "\n") != plan.address || m.batchCurrent(ctx, p.ID, plan.identity, true) == nil {
+		res.Outcome, res.Message = "skipped", "仓库或账号已变化，请重新预览"
+		return res
+	}
 	if choice.Action == repository.BatchFetch {
 		_, err = runRemoteArgs(ctx, plan.Root, "fetch", cfg, plan.gitArgs)
 		if err == nil {

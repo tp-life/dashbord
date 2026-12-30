@@ -157,7 +157,7 @@ func TestProjectBatchPull(t *testing.T) {
 		t.Fatal("准备本地上游", err, g)
 	}
 	_, st := openTestProjectsStore(t)
-	p, err := st.CreateProject(Project{Name: "Local", Slug: "local", LocalDir: dir})
+	p, err := st.CreateProject(Project{Name: "Local", Slug: "local", LocalDir: dir, RepoRemote: "https://example.invalid/team/local.git"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +174,11 @@ func TestProjectBatchPull(t *testing.T) {
 	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &reply) != nil || len(reply.Results) != 1 || reply.Results[0].Pull == nil || reply.Results[0].Pull.To != next || fixtureGit(t, dir, "rev-parse", "HEAD") != target.Head {
 		t.Fatal("预览失败或执行了拉取", preview.Body.String())
 	}
+	// 同一项目连续预览时，分支和目标完全相同也应能区分两份回执。
+	again := submitBatch(t, m, body)
+	if again.Code != 200 || strings.Contains(again.Body.String(), reply.Results[0].Pull.Proof) {
+		t.Fatal("同一仓库复用了旧预览摘要")
+	}
 	body["preview"] = false
 	if w := submitBatch(t, m, body); !strings.Contains(w.Body.String(), `"outcome":"skipped"`) {
 		t.Fatal("未提供预览凭据仍执行", w.Body.String())
@@ -186,8 +191,13 @@ func TestProjectBatchPull(t *testing.T) {
 		t.Fatal("未拦截实际分支漂移", w.Body.String())
 	}
 	fixtureGit(t, dir, "switch", "main")
-	if w := submitBatch(t, m, body); w.Code != 200 || !strings.Contains(w.Body.String(), `"outcome":"success"`) || fixtureGit(t, dir, "rev-parse", "HEAD") != next {
+	if w := submitBatch(t, m, body); w.Code != 200 || !strings.Contains(w.Body.String(), `"outcome":"success"`) || !strings.Contains(w.Body.String(), `"pull_proof":"`+target.PullProof+`"`) || fixtureGit(t, dir, "rev-parse", "HEAD") != next {
 		t.Fatal("本地快进失败", w.Body.String())
+	}
+	// 本地分支快进只更新本机缓存，不能因仓库未配置远端而清除项目手工登记的远端。
+	saved, err := st.GetProject(p.ID)
+	if err != nil || saved.Git == nil || saved.Git.HeadSHA != next || saved.RepoRemote != p.RepoRemote || !saved.UpdatedAt.Equal(p.UpdatedAt) {
+		t.Fatal("写后刷新覆盖了项目配置或未保存新提交", err)
 	}
 	if w := submitBatch(t, m, body); w.Code != http.StatusConflict {
 		t.Fatal("未拒绝重复提交", w.Body.String())
@@ -268,7 +278,8 @@ func TestBatchPullUpstreamReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := batchTarget{ID: p.ID, UpdatedAt: p.UpdatedAt, Branch: g.Branch, Head: g.HeadSHA, Upstream: g.Upstream, Behind: g.Behind}
-	preview, err := inspectPull(t.Context(), p, target)
+	m := NewWithStore(st)
+	preview, err := m.inspectPull(t.Context(), p, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +287,7 @@ func TestBatchPullUpstreamReplacement(t *testing.T) {
 	fixtureGit(t, dir, "switch", "topic")
 	fixtureGit(t, dir, "commit", "--amend", "--allow-empty", "-m", "second")
 	fixtureGit(t, dir, "switch", "main")
-	result := NewWithStore(st).batchPullOne(t.Context(), target, p.Name)
+	result := m.batchPullOne(t.Context(), target, p.Name)
 	if result.Outcome != "skipped" || fixtureGit(t, dir, "rev-parse", "HEAD") != base {
 		t.Fatal("合入了未经批准的上游", result)
 	}

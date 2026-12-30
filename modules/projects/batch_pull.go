@@ -3,22 +3,28 @@ package projects
 
 import (
 	"context"
+	"crypto/rand"
+	"path/filepath"
 	"strings"
+
+	"dashbord/modules/projects/domain/repository"
 )
 
 // pullPreview 只返回可核对的本机目录、目标提交、仓库分组和预览摘要。远端原始地址可能含凭据，不能出现在回执。
 type pullPreview struct {
-	Root   string `json:"root"`
-	To     string `json:"to"`
-	Group  string `json:"group"`
-	Proof  string `json:"proof"`
-	remote string
-	ref    string
+	Root     string `json:"root"`
+	To       string `json:"to"`
+	Group    string `json:"group"`
+	Proof    string `json:"proof"`
+	identity string
+	address  string
+	remote   string
+	ref      string
 }
 
 // inspectPull 接收 ctx（取消上下文）、p（项目快照）和 t（列表基线），返回真实工作树计划或状态变化错误。
 // 只读本地 Git，不连接远端。相同的落后数量仍可能对应不同提交，因此必须解析完整上游及其传输配置。
-func inspectPull(ctx context.Context, p *Project, t batchTarget) (*pullPreview, error) {
+func (m *Module) inspectPull(ctx context.Context, p *Project, t batchTarget) (*pullPreview, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	root, common, err := gitWriteScope(ctx, expandHome(p.LocalDir))
@@ -58,10 +64,23 @@ func inspectPull(ctx context.Context, p *Project, t batchTarget) (*pullPreview, 
 	if remote == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, "\r\n") || !strings.HasPrefix(ref, "refs/heads/") || strings.ContainsAny(ref, "\r\n:") {
 		return nil, errBatchChanged
 	}
-	var address []byte
+	identity, err := m.batchIdentity(p, root, common, meta, remote != ".")
+	if err != nil {
+		return nil, err
+	}
+	var address string
 	if remote != "." {
-		address, err = runGit(ctx, root, "remote", "get-url", remote)
-		if err != nil {
+		raw, err := runGit(ctx, root, "remote", "get-url", "--all", "--", remote)
+		address = strings.TrimSuffix(string(raw), "\n")
+		if err != nil || address == "" || strings.ContainsAny(address, "\r\n") {
+			return nil, errBatchChanged
+		}
+		// 只有与项目绑定匹配的远端才可使用项目账号。本地分支上游不准备凭据，也不访问网络。
+		binding, err := repository.ParseBinding(address)
+		if err != nil && (!filepath.IsAbs(address) || p.GitAccountID != "") {
+			return nil, errBatchChanged
+		}
+		if p.GitAccountID != "" && !binding.Matches(p.RepoRemote, "") {
 			return nil, errBatchChanged
 		}
 	}
@@ -69,11 +88,18 @@ func inspectPull(ctx context.Context, p *Project, t batchTarget) (*pullPreview, 
 	if err != nil {
 		return nil, err
 	}
-	proof, err := partialDigest(p.ID, p.UpdatedAt, p.GitAccountID, root, common, t.Branch, t.Upstream, t.Head, t.Behind, to, remote, ref, address)
+	// 项目和上游未变时，不同轮次的预览也必须能区分。确认和抓取后只复用本轮随机标识，重新计算整个摘要。
+	round, _, supplied := strings.Cut(t.PullProof, ".")
+	if !supplied {
+		round = rand.Text()
+	} else if len(round) < 16 || len(round) > 64 {
+		return nil, errBatchChanged
+	}
+	proof, err := partialDigest(round, identity, t.Branch, t.Upstream, t.Head, t.Behind, to, remote, ref, address)
 	if err != nil {
 		return nil, err
 	}
-	return &pullPreview{Root: root, To: to, Group: group, Proof: proof, remote: remote, ref: ref}, nil
+	return &pullPreview{Root: root, To: to, Group: group, Proof: round + "." + proof, identity: identity, address: address, remote: remote, ref: ref}, nil
 }
 
 // fastForwardPull 接收 ctx（执行上下文）、p（已锁项目）、t（批准目标）、plan（预览）与 cfg（可选认证），返回抓取、状态漂移或快进错误。
@@ -82,7 +108,12 @@ func (m *Module) fastForwardPull(ctx context.Context, p *Project, t batchTarget,
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
 	if plan.remote != "." {
-		_, err := runRemoteArgs(ctx, plan.Root, "fetch", cfg, []string{"fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--", plan.remote, plan.ref})
+		// 代理和凭据准备期间可能切换仓库或改绑账号，重新核对后再让 Git 连接实际远端。
+		address, err := runGit(ctx, plan.Root, "remote", "get-url", "--all", "--", plan.remote)
+		if err != nil || strings.TrimSuffix(string(address), "\n") != plan.address || m.batchCurrent(ctx, p.ID, plan.identity, true) == nil {
+			return errBatchChanged
+		}
+		_, err = runRemoteArgs(ctx, plan.Root, "fetch", cfg, []string{"fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--", plan.remote, plan.ref})
 		if err != nil {
 			return err
 		}
@@ -96,7 +127,7 @@ func (m *Module) fastForwardPull(ctx context.Context, p *Project, t batchTarget,
 	if err != nil || fresh.LocalDir != p.LocalDir {
 		return errBatchChanged
 	}
-	current, err := inspectPull(ctx, fresh, t)
+	current, err := m.inspectPull(ctx, fresh, t)
 	if err != nil || current.Proof != plan.Proof {
 		return errBatchChanged
 	}

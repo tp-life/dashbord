@@ -175,6 +175,14 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 多仓库取消与重试
+
+阶段末集中执行[五个临时仓库](../../modules/projects/web/tests/batchRepositories.test.mjs)、[快进调度](../../modules/projects/web/tests/pullQueue.test.mjs)、[失败项筛选](../../modules/projects/web/tests/batch.test.mjs)、[多仓票据](../../modules/projects/web/tests/repoBatch.test.mjs)、[快进接口](../../modules/projects/batch_test.go)及[仓库操作接口](../../modules/projects/batch_repository_test.go)。
+
+1. 五个独立仓库分别跟踪本地上游。三项派发后取消，模拟一项索引被锁、一项已合入但回执丢失。解除锁后仅重新批准失败项。核对四次派发的顺序、五个实际分支头及完整报告。该用例用真实 Git 操作模拟接口返回，不依赖公网。
+2. 在同一项目两次预览之间交换回执，替换 Git 管理目录，或在排队时撤销可见性。旧批准不能用于新仓库。若某工作树结果不明，同一公共仓库的其他项暂停，独立仓库照常执行。
+3. 在浏览器逐项核对取消读取、关闭重试预览、筛选变化、断网、后台恢复及撤权。确认没有新增写请求，已发送的命令可用原票据查询。旧版缺少轮次或票据的响应不能当作成功。真实平台推送、凭据切换与代理中断仍须单独验收。
+
 ### Git 操作与工作树身份
 
 阶段末集中执行[分支和储藏](../../modules/projects/git_stash_test.go)、[序列和历史](../../modules/projects/git_sequence_test.go)、[工作树操作](../../modules/projects/worktree_actions_test.go)、[模拟评审抓取](../../modules/projects/collab_safety_test.go)和[前端检出回执](../../modules/projects/web/tests/checkoutReceipt.test.mjs)。

@@ -1,9 +1,11 @@
 /** 归档、取消归档和快进拉取共用的预览确认流程。目标与回执仅存在于当前操作期间，不入离线队列。 */
 import { canApprove, runPullQueue, type PullProgress, type PullReview } from './pullQueue'
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { useExecutionScope } from './useExecutionScope'
+import { useResourceSuspension, useResourceWindow } from './useResourceVisibility'
 import { CAP, useCapability, useShell } from './runtime'
 import { projectsApi, type BatchItemResult, type ProjectSummary } from './api'
-import { batchCounts, batchLabels, batchOutcome, batchTarget, sameTargets, previewStillCurrent, type BatchAction, type BatchReport } from './batchTargets'
+import { batchCounts, batchLabels, batchOutcome, batchTarget, pullReport, sameTargets, previewStillCurrent, type BatchAction, type BatchReport } from './batchTargets'
 
 /**
  * 无参数。返回占用状态、操作入口、快进预览及进度、停止排队方法和本页回执。预览与执行错误在页面提示。
@@ -15,9 +17,21 @@ export function useProjectBatch() {
   const pending = useRef(false)
   const [review, setReview] = useState<PullReview>()
   const [progress, setProgress] = useState<PullProgress>()
+  const reading = useRef<AbortController | null>(null)
   const queue = useRef<AbortController | null>(null)
-  // 离开页面后停止新的派发，保留已经发出的写请求，不把断开页面当作服务端回滚。
-  useEffect(() => () => queue.current?.abort(), [])
+  const page = useResourceWindow()
+  const authorized = useExecutionScope('batch-pull', canPull)
+  // 页面卸载后禁止调用旧列表刷新。后台、断网或撤权期间停止排队，已派发的请求仍可收取本轮回执。
+  useLayoutEffect(() => () => { reading.current?.abort(); queue.current?.abort(); queue.current = null }, [])
+
+  /** 无参数和返回值。取消快进预览读取和旧批准，写入仅停止派发。普通归档的确认范围独立处理。 */
+  function invalidate() {
+    reading.current?.abort()
+    review?.close()
+    stopQueue()
+  }
+  useResourceSuspension(invalidate)
+  useLayoutEffect(() => { invalidate() }, [canPull, page.visibility])
 
   /** 无参数、无返回值。只通知调度器停止出队，不取消任何在途的 HTTP 写入。 */
   function stopQueue() {
@@ -40,21 +54,30 @@ export function useProjectBatch() {
   /**
    * action（BatchAction）指定操作，projects（ProjectSummary[]）是发起时的目标，
    * done（回执回调）仅在服务端响应后调用。current（最新目标读取函数）在确认前核对实际可见范围，scope（可选文本）说明筛选排除情况。
+   * previous（BatchReport，可选）只在失败项重新预览时保留上次回执。
    * 返回 Promise<void>，网络错误提示后结束。
    */
   async function run(action: BatchAction, projects: ProjectSummary[], done: (items: BatchItemResult[]) => void | Promise<void>,
-    current: () => ProjectSummary[], scope?: string) {
-    if (pending.current || !projects.length || (action === 'pull_behind' && !canPull)) return
+    current: () => ProjectSummary[], scope?: string, previous?: BatchReport) {
+    if (pending.current || !projects.length || (action === 'pull_behind' && (!authorized() || !page.isCurrent()))) return
     pending.current = true
     setBusy(true)
     const targets = projects.map((p) => batchTarget(action, p))
+    const directories = new Map(projects.map(p => [p.id, p.local_dir]))
     const label = batchLabels[action]
     /** 无参数、无返回值。离开列表或预览期间范围变化时抛错，避免确认旧弹窗误操作已隐藏目标。 */
     function ensureCurrent() {
-      if (!previewStillCurrent(action, targets, current())) throw new Error('列表范围或项目状态已变化，请重新预览')
+      const visible = current()
+      if (action === 'pull_behind' && (!authorized() || !page.isCurrent() || visible.some(p => directories.get(p.id) !== p.local_dir))) {
+        throw new Error('授权、窗口或工作树已变化，请重新预览')
+      }
+      if (!previewStillCurrent(action, targets, visible)) throw new Error('列表范围或项目状态已变化，请重新预览')
     }
+    const preview = action === 'pull_behind' ? new AbortController() : null
+    reading.current = preview
     try {
-      const { results } = await projectsApi.batch(action, targets, true)
+      const { results } = await projectsApi.batch(action, targets, true, preview?.signal)
+      if (preview?.signal.aborted) { finish(); return }
       if (!sameTargets(targets, results)) throw new Error('预览范围与所选项目不一致，请刷新后重新选择')
       ensureCurrent()
       if (action === 'pull_behind') {
@@ -86,11 +109,17 @@ export function useProjectBatch() {
               const reply = await projectsApi.batch('pull_behind', [{ ...item.target, pull_proof: item.preview.pull!.proof }], false)
               if (!sameTargets([item.target], reply.results)) throw new Error('项目回执不匹配')
               return reply.results[0]
-            }, setProgress)
+            }, setProgress, item => {
+              if (!authorized() || !page.isCurrent()) return false
+              const now = current().find(p => p.id === item.target.id)
+              return !!now && directories.get(now.id) === now.local_dir && previewStillCurrent('pull_behind', [item.target], [now])
+            })
+            if (queue.current !== ctl) return
             const entries = receipts.map((item, i) => ({
               target: chosen[i].target, name: item.name, outcome: batchOutcome(item), reason: item.error,
+              group: chosen[i].preview.pull!.group, directory: directories.get(item.id),
             }))
-            setReport({ action: 'pull_behind', entries })
+            setReport(pullReport(previous, entries))
             const { counts, summary } = batchCounts(entries)
             notify('快进拉取 · ' + summary, counts.success !== entries.length)
             try { await done(receipts) } catch { notify('回执已保留，请手动刷新项目列表', true) }
@@ -171,7 +200,9 @@ export function useProjectBatch() {
       })
     } catch (error) {
       finish()
-      notify(error instanceof Error ? error.message : '无法预览操作范围', true)
+      if (!preview?.signal.aborted) notify(error instanceof Error ? error.message : '无法预览操作范围', true)
+    } finally {
+      if (reading.current === preview) reading.current = null
     }
   }
   return { run, busy, report, dismiss, review, progress, stopQueue, canPull }

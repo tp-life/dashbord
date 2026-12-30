@@ -62,7 +62,7 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 // batchPullOne 按 t（batchTarget，已确认目标）核实工作区，name（string）仅用于回执。
 // ctx（context.Context）控制取消。返回 batchItemResult，状态漂移、占用或命令错误均只影响当前目标。
 func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) batchItemResult {
-	res := batchItemResult{ID: t.ID, Name: name, UpdatedAt: t.UpdatedAt, Outcome: "skipped"}
+	res := batchItemResult{PullProof: t.PullProof, ID: t.ID, Name: name, UpdatedAt: t.UpdatedAt, Outcome: "skipped"}
 	// 与单仓操作共用互斥标记。排队期间仓库可能已切换，获取执行权后再检查实际工作区。
 	m.opMu.Lock()
 	if cur := m.busy[t.ID]; cur != "" {
@@ -91,20 +91,20 @@ func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) b
 		return res
 	}
 	defer release()
-	plan, err := inspectPull(ctx, p, t)
+	plan, err := m.inspectPull(ctx, p, t)
 	if err != nil || plan.Proof != t.PullProof {
 		res.Error = errBatchChanged.Error()
 		return res
 	}
 	var execCfg *gitExecConfig
-	if p.GitAccountID != "" {
+	if plan.remote != "." && p.GitAccountID != "" {
 		viaProxy := false
 		if p.GitAccountID != BuiltinGitHubAccountID {
 			if acct, aerr := m.st.GetGitAccount(p.GitAccountID); aerr == nil {
 				viaProxy = acct.ViaProxy
 			}
 		}
-		execCfg, err = m.prepareGitExec(ctx, p.RepoRemote, p.GitAccountID, "", viaProxy)
+		execCfg, err = m.prepareGitExec(ctx, plan.address, p.GitAccountID, "", viaProxy)
 		if execCfg != nil {
 			defer execCfg.cleanup()
 		}
@@ -114,12 +114,22 @@ func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) b
 	}
 	// 快进可能先写入再因钩子或超时返回错误。仅在复查仍是原来的干净分支和提交时提供重新预览入口。
 	// 回执不直接暴露远端命令输出、凭据或本机目录。结果无法确认的仓库必须由用户单独核对。
-	checked := m.Refresh(ctx, p)
+	// 普通刷新会同步项目远端资料。批量快进只登记原目录的 Git 状态，换绑或失去回执时不写入新项目视图。
+	fresh := m.batchCurrent(ctx, p.ID, plan.identity, plan.remote != ".")
+	if fresh == nil {
+		res.Outcome, res.Error = "unconfirmed", "仓库或绑定已变化，请核对原目录的实际提交"
+		return res
+	}
+	checked := m.batchStatus(ctx, fresh)
+	if checked == nil {
+		res.Outcome, res.Error = "unconfirmed", "无法读取快进后的状态，请核对本机仓库"
+		return res
+	}
 	if errors.Is(err, errBatchChanged) {
 		res.Error = "上游、提交或工作目录已变化，请刷新后重新预览"
 		return res
 	}
-	if err == nil && (checked == nil || checked.Error != "" || checked.Branch != t.Branch || checked.HeadSHA != plan.To || checked.Dirty()) {
+	if err == nil && (checked.Error != "" || checked.Branch != t.Branch || checked.HeadSHA != plan.To || checked.Dirty()) {
 		res.Outcome = "unconfirmed"
 		res.Error = "命令已结束，实际提交或工作区状态与预期不同，请单独核对"
 		return res

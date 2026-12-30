@@ -1,9 +1,11 @@
 /** 项目组及当前筛选共用多仓库操作。预览按项目展示，用户勾选后才派发，回执与本机批准始终只保存在当前页。 */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { CAP, useCapability, useShell } from './runtime'
+import { useResourceSuspension, useResourceWindow } from './useResourceVisibility'
+import { useExecutionScope } from './useExecutionScope'
 import { runGroupedQueue, type PullProgress } from './pullQueue'
 import { inspectRepo, repoResult } from './repoBatch'
-import { repoActions, repoReady, repoVisible, retryRepos, type RepoAction, type RepoResult, type RepoRow, type RepoTarget } from './repoBatchState'
+import { repoActions, repoReady, repoVisible, repoReportRows, retryRepos, type RepoAction, type RepoResult, type RepoRow, type RepoTarget } from './repoBatchState'
 
 const results: Record<RepoResult['outcome'], string> = {
   failed: '失败', success: '成功', skipped: '跳过', unconfirmed: '待核对', running: '运行中',
@@ -24,17 +26,41 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   const [progress, setProgress] = useState<PullProgress>()
   const active = useRef<AbortController | null>(null)
   const latest = useRef(visible)
+  const page = useResourceWindow()
+  const authorized = useExecutionScope('repo-batch', scripts.available)
+  // 重新预览时暂存完整回执。取消、改选或撤权都不能丢失此前成功、失败与尚待核对的结果。
+  const prior = useRef<RepoRow[]>([])
   const unavailable = blocked || !scripts.available
   useLayoutEffect(() => { latest.current = unavailable ? [] : visible }, [visible, unavailable])
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     active.current?.abort()
     active.current = null
     setBusy(false)
   }, [setBusy])
 
+  /** 无参数和返回值。只中止读请求与后续派发，保留已发送命令的结果。恢复权限后仍须重新预检。 */
+  function invalidate() {
+    active.current?.abort()
+    if (phase !== 'review' && phase !== 'preview') return
+    active.current = null
+    setProgress(undefined)
+    setRows(prior.current)
+    setPhase(prior.current.length ? 'report' : 'idle')
+    setBusy(false)
+  }
+  useResourceSuspension(invalidate)
+  // 恢复联网可能没有先发出离线事件。每次窗口周期改变都释放旧批准，不能在新连接上继续派发。
+  useLayoutEffect(() => { invalidate() }, [scripts.available, page.visibility])
+
+  /** 无参数，返回发起请求时的授权与窗口是否仍然有效，页面失效时禁止补查本机回执。 */
+  function canQuery() {
+    return authorized() && page.isCurrent()
+  }
+
   /** 接收 initial（新预览的目标行）及 keep（是否保留其他项目的结果），返回预览结束通知。取消时不保留部分选中的旧计划。 */
   async function preview(initial: RepoRow[], keep = false) {
-    if (active.current || unavailable || !initial.length) return
+    if (active.current || unavailable || !page.isCurrent() || !authorized() || !initial.length) return
+    if (phase === 'report') prior.current = rows
     const ctl = new AbortController()
     active.current = ctl
     setBusy(true)
@@ -47,14 +73,15 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
         next[i] = await inspectRepo(action, next[i], ctl.signal)
       }, setProgress)
       if (active.current !== ctl) return
-      if (ctl.signal.aborted) {
-        setPhase(keep ? phase : 'idle')
-        if (!keep) setRows([])
-        setBusy(keep && phase === 'review')
+      if (ctl.signal.aborted || !canQuery()) {
+        setRows(prior.current)
+        setPhase(prior.current.length ? 'report' : 'idle')
+        setBusy(false)
         return
       }
       const changes = new Map(next.map(row => [row.source.id, row]))
-      setRows(keep ? rows.map(row => changes.get(row.source.id) ?? row) : next)
+      // 失败重试只展示本轮候选。切换某一行的命令选项时才合并同一份预览。
+      setRows(keep && phase === 'review' ? rows.map(row => changes.get(row.source.id) ?? row) : next)
       setPhase('review')
     } finally {
       if (active.current === ctl) { active.current = null; setProgress(undefined) }
@@ -64,9 +91,11 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   /** 无参数或返回值。释放当前选择，不撤销已完成项目，未完成写入不允许关闭回执。 */
   function close() {
     if (active.current) return
-    setRows([])
+    const restore = phase === 'review' ? prior.current : []
+    prior.current = []
+    setRows(restore)
     setBusy(false)
-    setPhase('idle')
+    setPhase(restore.length ? 'report' : 'idle')
   }
 
   /** 接收 id（项目）及 patch（仅界面状态），按稳定标识合并单行结果，无返回值。避免并行回执覆盖其他仓库。 */
@@ -80,7 +109,9 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
 
   /** 无参数，返回本轮执行结束通知。仅使用确认时冻结的目标，后续筛选变化不能扩大范围。同仓上一步未知时停止该仓后续步骤。 */
   async function execute() {
-    if (active.current || unavailable || stale || !chosen.length) return
+    if (active.current || unavailable || !page.isCurrent() || !authorized() || stale || !chosen.length) return
+    setRows(repoReportRows(prior.current.length ? prior.current : rows, chosen))
+    prior.current = []
     const ctl = new AbortController()
     active.current = ctl
     setPhase('writing')
@@ -94,7 +125,7 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
         const plan = row.plan!
         const id = row.source.id
         waiting.delete(id)
-        if (uncertain.has(plan.group) || !repoVisible(row.source, latest.current)) {
+        if (!authorized() || !page.isCurrent() || uncertain.has(plan.group) || !repoVisible(row.source, latest.current)) {
           update(id, { result: { id, outcome: 'skipped', message: '项目已不在确认范围内，或同仓上一项待核对' } })
           return
         }
@@ -106,14 +137,14 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
         }
         dispatched.add(signature)
         update(id, { result: { id, outcome: 'running' } })
-        let result = await repoResult(plan, action)
+        let result = await repoResult(plan, canQuery, action)
         // 长命令或超时后只轮询原票据，直到终态。离开页面后放弃轮询，服务端保留当前回执。
-        while (result.outcome === 'running' && active.current === ctl) {
+        while (result.outcome === 'running' && active.current === ctl && authorized() && page.isCurrent()) {
           update(id, { result })
           await new Promise(resolve => setTimeout(resolve, 1500))
-          if (active.current === ctl) result = await repoResult(plan)
+          if (active.current === ctl && authorized() && page.isCurrent()) result = await repoResult(plan, canQuery)
         }
-        if (result.outcome === 'unconfirmed') uncertain.add(plan.group)
+        if (result.outcome === 'unconfirmed' || result.outcome === 'running') uncertain.add(plan.group)
         if (active.current === ctl) update(id, { result })
       }, setProgress)
       if (active.current !== ctl) return
@@ -132,13 +163,14 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   /** 输入 row（原回执行），返回查询完成通知。仅查询原票据，无法确认时继续保留待核对状态。 */
   async function refresh(row: RepoRow) {
     const plan = row.plan
-    if (!plan || !row.result) return
-    const result = await repoResult(plan)
+    if (!plan || !row.result || !authorized() || !page.isCurrent() || active.current) return
+    const result = await repoResult(plan, canQuery)
+    if (!authorized() || !page.isCurrent() || active.current) return
     setRows(old => old.map(item => item.plan?.ticket === plan.ticket && item.result === row.result ? { ...item, result } : item))
   }
 
   const locked = phase === 'preview' || phase === 'writing'
-  if (!scripts.available && phase === 'idle') return null
+  if (!scripts.available) return null
   return <section className="space-y-2 rounded-lg border border-hairline bg-surface p-3 text-[13px]" aria-label="多仓库操作">
     <div className="flex flex-wrap items-center gap-2">
       <strong>多仓库操作</strong>
@@ -179,7 +211,7 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
               {result && <span className={result.outcome === 'success' ? 'text-ink' : 'text-tone-warn'}>{results[result.outcome]} {result.message}</span>}
               {phase === 'report' && !result && <span className="text-muted">未执行</span>}
               {phase === 'report' && (result?.outcome === 'unconfirmed' || result?.outcome === 'running') &&
-                <button type="button" className="ui-btn ui-btn-sm" onClick={() => void refresh(row)}>查询回执</button>}
+                <button type="button" className="ui-btn ui-btn-sm" disabled={!scripts.available} onClick={() => void refresh(row)}>查询回执</button>}
             </div>
             {plan?.root && <div className="select-text break-all font-mono text-xs text-muted">
               {plan.root} · {plan.head}

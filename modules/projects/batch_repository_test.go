@@ -38,7 +38,7 @@ func repoBatchApprove(t *testing.T, m *Module, p *Project, action repository.Bat
 	t.Helper()
 	var plan repoBatchPlan
 	in := repoBatchChoice{Action: action, Target: target, Version: p.UpdatedAt}
-	if repoBatchRequest(t, m, p.ID, "batch/preview", in, &plan) != 200 || plan.Ticket == "" || plan.ID != p.ID || plan.Group == "" {
+	if repoBatchRequest(t, m, p.ID, "batch/preview", in, &plan) != 200 || plan.Ticket == "" || plan.ID != p.ID || plan.Group == "" || plan.Action != action || !plan.Version.Equal(p.UpdatedAt) {
 		t.Fatal("未取得确认", plan)
 	}
 	return repoBatchChoice{Ticket: plan.Ticket}
@@ -157,5 +157,28 @@ func TestRepoBatchTicketScope(t *testing.T) {
 	ledger.record(ticket, repoBatchResult{ID: "one", Outcome: "failed"})
 	if row, first, err := ledger.read("one", ticket, &script); first || err != nil || row.result.Outcome != "success" {
 		t.Fatal("回执终态被改变")
+	}
+}
+
+// TestRepoBatchDirectoryReplacement 接收 t（*testing.T，临时工作树上下文），无返回值。
+// 原地替换私有目录时，分支、路径和文件内容都可以不变。旧批准必须失效，新批准的成功不能改写旧回执。
+func TestRepoBatchDirectoryReplacement(t *testing.T) {
+	p, st, ws := treeFixture(t)
+	m := NewWithStore(st)
+	fixtureGit(t, ws.Base.Root, "branch", "topic")
+	old := repoBatchApprove(t, m, p, repository.BatchSwitch, "topic")
+	replaceFixtureDirectory(t, filepath.Join(ws.Base.Root, ".git"))
+	var skipped, success, previous repoBatchResult
+	if repoBatchRequest(t, m, p.ID, "batch/apply", old, &skipped) != 200 ||
+		skipped.Ticket != old.Ticket || skipped.Outcome != "skipped" || fixtureGit(t, ws.Base.Root, "branch", "--show-current") != "main" {
+		t.Fatal("目录替换后仍使用旧批准")
+	}
+	fresh := repoBatchApprove(t, m, p, repository.BatchSwitch, "topic")
+	if fresh.Ticket == old.Ticket || repoBatchRequest(t, m, p.ID, "batch/apply", fresh, &success) != 200 ||
+		success.Ticket != fresh.Ticket || success.Outcome != "success" || fixtureGit(t, ws.Base.Root, "branch", "--show-current") != "topic" {
+		t.Fatal("重新预览后未取得对应的成功回执")
+	}
+	if repoBatchRequest(t, m, p.ID, "batch/result", old, &previous) != 200 || previous != skipped {
+		t.Fatal("同一项目的不同批次串用了回执")
 	}
 }

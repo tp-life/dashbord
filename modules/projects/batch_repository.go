@@ -29,6 +29,9 @@ type repoBatchOption struct {
 
 // repoBatchPlan 描述本次可见影响。执行对象与私有配置摘要只在本机重建，回执不包含凭据。
 type repoBatchPlan struct {
+	Action                         repository.BatchAction `json:"action"`
+	Version                        time.Time              `json:"updated_at"`
+	identity                       string
 	ID                             string            `json:"id"`
 	Name                           string            `json:"name"`
 	Root                           string            `json:"root"`
@@ -56,14 +59,14 @@ type repoBatchPlan struct {
 // 可选项顺序、应用列表和无关分支不属于批准范围。批准票据每次随机生成，不参与二次摘要。
 func (plan repoBatchPlan) fingerprint(p *Project, in repoBatchChoice) (string, error) {
 	plan.Ticket, plan.Options = "", nil
-	return partialDigest(p.ID, p.UpdatedAt, p.GitAccountID, in.Action, plan, plan.remote, plan.ref, plan.address, plan.manifest, plan.gitArgs, plan.opener, plan.script.ID)
+	return partialDigest(p.ID, p.UpdatedAt, p.GitAccountID, in.Action, plan, plan.identity, plan.remote, plan.ref, plan.address, plan.manifest, plan.gitArgs, plan.opener, plan.script.ID)
 }
 
 // inspectRepoBatch 接收 ctx（限时请求）、p（已绑定项目）及 in（用户选择），返回工作树预览和阻断原因。
 // 数据库读取与 Git 读取分开，不持有 SQLite 事务等待文件系统。实际执行必须在项目和公共仓库锁内再次调用。
 func (m *Module) inspectRepoBatch(ctx context.Context, p *Project, in repoBatchChoice) (repoBatchPlan, error) {
-	plan := repoBatchPlan{ID: p.ID, Name: p.Name, Target: in.Target}
-	if p.Archived || p.LocalDir == "" || !p.UpdatedAt.Equal(in.Version) {
+	plan := repoBatchPlan{Action: in.Action, Version: p.UpdatedAt, ID: p.ID, Name: p.Name, Target: in.Target}
+	if !standardGitWorkspace() || p.Archived || p.LocalDir == "" || !p.UpdatedAt.Equal(in.Version) {
 		return plan, errBatchChanged
 	}
 	root, common, err := gitWriteScope(ctx, expandHome(p.LocalDir))
@@ -84,6 +87,10 @@ func (m *Module) inspectRepoBatch(ctx context.Context, p *Project, in repoBatchC
 	meta, err := workspacePath(ctx, root, "--absolute-git-dir")
 	if err != nil {
 		return plan, errors.New("工作树私有目录不可用")
+	}
+	plan.identity, err = m.batchIdentity(p, root, common, meta, in.Action == repository.BatchPush || in.Action == repository.BatchFetch)
+	if err != nil {
+		return plan, err
 	}
 	state := repository.BatchState{Branch: plan.Branch, Upstream: plan.Upstream, Ahead: plan.Ahead, Behind: plan.Behind, Dirty: status.Dirty(), Conflict: status.Conflicted != 0, InProgress: checkGitSequence(meta) != nil}
 	if err = in.Action.Check(state); err != nil {
@@ -274,7 +281,7 @@ func (plan *repoBatchPlan) inspectRemote(ctx context.Context, p *Project, action
 		plan.Destination = plan.address
 	}
 	if action == repository.BatchFetch {
-		plan.gitArgs = []string{"fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--refmap=", "--", plan.remote, "refs/heads/*:refs/remotes/" + plan.remote + "/*"}
+		plan.gitArgs = []string{"fetch", "--atomic", "--no-tags", "--no-prune", "--no-recurse-submodules", "--refmap=", "--", plan.remote, "refs/heads/*:refs/remotes/" + plan.remote + "/*"}
 		return nil
 	}
 	push, err := runGit(ctx, plan.Root, "remote", "get-url", "--push", "--all", "--", plan.remote)

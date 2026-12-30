@@ -156,6 +156,8 @@ export interface ProjectNoteTree {
 
 /** 批量预览与执行共用的项目回执，数量仅包含本模块保留的子项。 */
 export interface BatchItemResult {
+  /** 写入回执核对本轮批准，不能使用另一项目或前一次快进的响应。 */
+  pull_proof?: string
   /** 仅快进预览可见，执行时只回传确认摘要。 */
   pull?: { root: string; to: string; group: string; proof: string }
   outcome?: BatchOutcome
@@ -241,9 +243,9 @@ export const projectsApi = {
   importLocal: (input: ImportLocalInput) =>
     api<{ project: HubProject; existed?: boolean }>('/api/projects-hub/import-local', { method: 'POST', body: JSON.stringify(input) }),
   meta: (id: string, m: ProjectMeta) => api<HubProject>(`${base(id)}/meta`, { method: 'PUT', body: JSON.stringify(m) }),
-  /** 将 action（BatchAction）、targets（目标快照数组）和 preview（boolean）提交给宿主，返回回执 Promise，网络或版本错误向上抛出。 */
-  batch: (action: BatchAction, targets: (ReturnType<typeof batchTarget> & { expected_tasks?: number; expected_milestones?: number; pull_proof?: string })[], preview: boolean) =>
-    api<{ results: BatchItemResult[] }>(action === 'pull_behind' ? '/api/projects-hub/batch/pull' : '/api/projects-hub/batch/v2', { method: 'POST', body: JSON.stringify({ action, targets, preview }), timeoutMs: action === 'pull_behind' ? (preview ? 60000 : 240000) : undefined }),
+  /** 将 action（BatchAction）、targets（目标快照数组）和 preview（boolean）提交给宿主。signal（AbortSignal，可选）只取消预览。返回回执 Promise，网络或版本错误向上抛出。 */
+  batch: (action: BatchAction, targets: (ReturnType<typeof batchTarget> & { expected_tasks?: number; expected_milestones?: number; pull_proof?: string })[], preview: boolean, signal?: AbortSignal) =>
+    api<{ results: BatchItemResult[] }>(action === 'pull_behind' ? '/api/projects-hub/batch/pull' : '/api/projects-hub/batch/v2', { method: 'POST', signal: preview ? signal : undefined, body: JSON.stringify({ action, targets, preview }), timeoutMs: action === 'pull_behind' ? (preview ? 60000 : 240000) : undefined }),
   /** 接收 id（项目标识）和 signal（可选取消信号），返回本次授权的目录。权限变化、取消及读取错误由界面处理。 */
   noteTree: (id: string, signal?: AbortSignal) => api<ProjectNoteTree>(`${base(id)}/note-tree`, { cache: 'no-store', signal }),
   refresh: (id: string) => api<HubProject>(`${base(id)}/refresh`, { method: 'POST' }),

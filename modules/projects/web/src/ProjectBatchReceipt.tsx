@@ -14,6 +14,8 @@ export function ProjectBatchReceipt({ batch, visible, current, reload, disabled 
   current: () => ProjectSummary[]
   reload: () => Promise<void>
 }) {
+  // 撤权后隐藏带目录和分支信息的本机视图。普通归档回执不受执行权限影响。
+  if (!batch.canPull && (batch.review || batch.progress || batch.report?.action === 'pull_behind')) return null
   if (batch.review) return <PullApproval review={batch.review} />
   if (batch.progress) {
     const { completed, total, running, stopping } = batch.progress
@@ -32,7 +34,7 @@ export function ProjectBatchReceipt({ batch, visible, current, reload, disabled 
   /** 无参数，返回重新预览任务。只在同一回执的失败项中重新取交集，筛选和分支变化会令确认失效。 */
   const previewFailed = () => {
     return batch.run('pull_behind', retry, reload, () => retryPulls(report, current()),
-      `原失败 ${counts.failed} 个 · 本次重试 ${retry.length} 个 · 排除 ${counts.failed - retry.length} 个`)
+      `原失败 ${counts.failed} 个 · 本次重试 ${retry.length} 个 · 排除 ${counts.failed - retry.length} 个`, report)
   }
 
   return (
@@ -44,8 +46,8 @@ export function ProjectBatchReceipt({ batch, visible, current, reload, disabled 
         </button>}
         <button type="button" className="ui-btn ui-btn-sm ml-auto" onClick={batch.dismiss}>收起回执</button>
       </div>
-      {counts.failed > retry.length && <p className="mt-1 text-[12px] text-muted">
-        有 {counts.failed - retry.length} 个失败项已不可见、状态已变或暂不可操作，请重新核对。
+      {report.action === 'pull_behind' && counts.failed > retry.length && <p className="mt-1 text-[12px] text-muted">
+        有 {counts.failed - retry.length} 个失败项已不可见、状态已变或同仓仍有待核对项，请重新核对。
       </p>}
       {!!counts.pending_sync && <p className="mt-1 text-[12px] text-tone-warn">本机写入已完成，等待补登记同步，无需重复提交。</p>}
       <ReceiptRows report={report} />

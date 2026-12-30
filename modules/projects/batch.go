@@ -34,7 +34,9 @@ type batchRequest struct {
 
 // batchItemResult 按请求顺序返回目标、归档保留的子项数量和操作结果。
 type batchItemResult struct {
-	Pull *pullPreview `json:"pull,omitempty"`
+	// 只回传本次快进批准的摘要，供客户端排除同一项目的另一轮响应。
+	PullProof string       `json:"pull_proof,omitempty"`
+	Pull      *pullPreview `json:"pull,omitempty"`
 	// 预览没有执行结果。保留旧版 ok，新增结果区分未启动、明确失败、无法确认和已在本机写入的待登记操作。
 	Outcome    string    `json:"outcome,omitempty"`
 	ID         string    `json:"id"`
@@ -80,6 +82,11 @@ func (m *Module) serveBatch(w http.ResponseWriter, r *http.Request, pull bool) {
 	}
 	seen := make(map[string]bool, len(in.Targets))
 	for _, target := range in.Targets {
+		// 快进回执会回显本轮批准。限制为最多 64 字节轮次、一个分隔符和 64 字节摘要，预览与归档禁止携带旧批准。
+		if len(target.PullProof) > 129 || (target.PullProof != "" && (*in.Preview || !pull)) {
+			writeErr(w, http.StatusBadRequest, errBatchChanged)
+			return
+		}
 		if strings.TrimSpace(target.ID) == "" || target.UpdatedAt.IsZero() || seen[target.ID] {
 			writeErr(w, http.StatusBadRequest, errors.New("目标缺少标识、版本或存在重复项"))
 			return
@@ -222,7 +229,7 @@ func (m *Module) pullBatch(ctx context.Context, in batchRequest) ([]batchItemRes
 				item := &results[i]
 				p, err := m.st.GetProject(t.ID)
 				if err == nil {
-					item.Pull, err = inspectPull(ctx, p, t)
+					item.Pull, err = m.inspectPull(ctx, p, t)
 				}
 				if err != nil {
 					item.OK = false
