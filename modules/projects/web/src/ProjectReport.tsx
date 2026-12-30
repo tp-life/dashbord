@@ -137,6 +137,8 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
   useEffect(() => {
     if (kind !== 'release') return
     const controller = new AbortController()
+    // 项目与同步版本变化后先撤下旧选项，读取失败时不能继续使用上一批提交。
+    setPlans([])
     // 只请求已保存的计划摘要。没有本机 Git 或读取失败时仍可选择按日期复盘。
     void releaseApi.center(project, '', controller.signal).then(result => {
       if (!controller.signal.aborted) setPlans(result.entries)

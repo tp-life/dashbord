@@ -266,6 +266,7 @@ type scriptRuns struct {
 	list map[string][]*ScriptRun // project id → newest first
 }
 
+// projectRuns 接收 projectID（项目标识），返回本机运行快照列表，无错误。只在索引锁内复制指针，逐项读取时使用任务自身的锁。
 func (m *Module) projectRuns(projectID string) []RunInfo {
 	m.runs.mu.Lock()
 	list := append([]*ScriptRun(nil), m.runs.list[projectID]...)
@@ -562,7 +563,7 @@ func (m *Module) stopScript(id string) bool {
 	return true
 }
 
-// stopAllScripts is called on shutdown.
+// stopAllScripts 无参数和返回值。仅在模块关闭时收回自有活动进程，面板卸载不能走此路径。
 func (m *Module) stopAllScripts() {
 	m.runs.mu.Lock()
 	all := make([]*ScriptRun, 0, len(m.runs.byID))
@@ -796,24 +797,46 @@ func (m *Module) handleRunScript(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, errors.New("没有这个命令（项目文件可能已变化，请刷新）"))
 }
 
-// handleScriptRun 接收 w（响应）和 r（运行标识和脱敏偏移），返回同一时刻的状态与安全输出，无 Go 返回值。已回收项目不可读。
-func (m *Module) handleScriptRun(w http.ResponseWriter, r *http.Request) {
+// consoleRun 接收 r（含项目和运行标识的请求），返回可见项目自己的内存任务。未提供项目、错位或已回收时返回空。
+// 运行标识不能代替项目归属。只在索引锁内复制指针，随后单独只读查询项目可见性，避免持锁等待数据库。
+func (m *Module) consoleRun(r *http.Request) *ScriptRun {
+	project := r.URL.Query().Get("project")
 	m.runs.mu.Lock()
 	run := m.runs.byID[chi.URLParam(r, "rid")]
 	m.runs.mu.Unlock()
+	if run == nil || project == "" || run.ProjectID != project || !m.st.projectVisible(project) {
+		return nil
+	}
+	return run
+}
+
+// handleScriptRun 接收 w（响应）和 r（运行标识和脱敏偏移），返回同一时刻的状态与安全输出，无 Go 返回值。已回收项目不可读。
+func (m *Module) handleScriptRun(w http.ResponseWriter, r *http.Request) {
+	run := m.consoleRun(r)
 	w.Header().Set("Cache-Control", "private, no-store")
-	if run == nil || !m.st.projectVisible(run.ProjectID) || r.URL.Query().Get("project") != "" && r.URL.Query().Get("project") != run.ProjectID {
+	if run == nil {
 		writeErr(w, http.StatusNotFound, errors.New("运行记录不存在（只保留在内存里，重启后清空）"))
 		return
 	}
-	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	// 首次读取可省略游标。非法数值不能静默退回零，否则客户端会把整段日志当成增量重复拼接。
+	var since int64
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			writeErr(w, 400, errors.New("日志位置无效，请重新读取"))
+			return
+		}
+		since = value
+	}
 	info, out, next, trunc := run.consoleOutput(since)
 	writeJSON(w, http.StatusOK, map[string]any{"run": info, "output": out, "next": next, "truncated": trunc})
 }
 
 // handleStopScript 接收 w（响应）与 r（被选中的运行标识），无返回值。只显式停止对应进程组，折叠面板从不调用。
 func (m *Module) handleStopScript(w http.ResponseWriter, r *http.Request) {
-	if !m.stopScript(chi.URLParam(r, "rid")) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	run := m.consoleRun(r)
+	if run == nil || !m.stopScript(run.ID) {
 		writeErr(w, http.StatusNotFound, errors.New("运行记录不存在"))
 		return
 	}

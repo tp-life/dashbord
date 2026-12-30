@@ -26,6 +26,7 @@ type releaseEntry struct {
 
 // releaseCenter 区分没有计划、证据损坏和某一条计划的详情。未选中的说明不下发，避免历史正文放大列表载荷。
 type releaseCenter struct {
+	ProjectID  string         `json:"project_id"`
 	Entries    []releaseEntry `json:"entries"`
 	Unreadable int            `json:"unreadable"`
 	Selected   string         `json:"selected,omitempty"`
@@ -88,7 +89,7 @@ func scanReleaseCenters(ctx context.Context, db releaseRows, filter, arg, select
 		if result.Entries == nil || owner != project {
 			flush()
 			project, name = owner, label
-			result = releaseCenter{Entries: []releaseEntry{}}
+			result = releaseCenter{ProjectID: owner, Entries: []releaseEntry{}}
 			versions = map[string]string{}
 			conflicts = map[string]bool{}
 		}

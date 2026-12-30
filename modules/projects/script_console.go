@@ -40,7 +40,8 @@ func (c *consoleTail) appendChunk(chunk []byte) {
 		if !complete {
 			return
 		}
-		text := consoleANSI.ReplaceAllString(strings.TrimSuffix(string(c.pending), "\r"), "")
+		// 命令可能输出非 UTF-8 字节。先规范化再计数，避免 JSON 编码替换坏字节后浏览器与设备的字节位置不一致。
+		text := consoleANSI.ReplaceAllString(strings.TrimSuffix(strings.ToValidUTF8(string(c.pending), "�"), "\r"), "")
 		if c.oversized || strings.Contains(text, "-----BEGIN") || strings.Contains(text, "-----END") {
 			// 密钥正文可能跨越日志保留窗口，禁止在缺少开头的情况下把后半段作为普通文本展示。
 			c.hidden = true
@@ -53,7 +54,7 @@ func (c *consoleTail) appendChunk(chunk []byte) {
 		c.data = append(c.data, '\n')
 		if over := len(c.data) - maxScriptOutput; over > 0 {
 			// 按完整行淘汰，避免丢失半个中文字符或把路径残片识别为新文件。
-			drop := over + bytes.IndexByte(c.data[over:], '\n') + 1
+			drop := over + bytes.IndexByte(c.data[over-1:], '\n')
 			c.data = c.data[drop:]
 			c.start += int64(drop)
 		}
@@ -190,6 +191,16 @@ func (m *Module) handleConsoleFile(w http.ResponseWriter, r *http.Request) {
 // 无返回值。拒绝将流程步骤和工作树命令降级为普通执行，也不允许将已删除的配置或历史文本当作新的命令。
 func (m *Module) replayConsole(w http.ResponseWriter, r *http.Request, p *Project, dir, id, token string) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	// 先取走重跑批准再读本机清单。目录暂时失联、重绑或删除定义时也不得留下可以重放的确认。
+	var claimed actionApproval
+	if token != "" {
+		var ok bool
+		claimed, ok = m.replays.claim(token, [32]byte{}, time.Now())
+		if !ok {
+			writeErr(w, 409, errScriptChanged)
+			return
+		}
+	}
 	m.runs.mu.Lock()
 	run := m.runs.byID[id]
 	m.runs.mu.Unlock()
@@ -259,13 +270,18 @@ func (m *Module) replayConsole(w http.ResponseWriter, r *http.Request, p *Projec
 			writeErr(w, 409, errScriptChanged)
 			return
 		}
-		approval := m.replays.check(token, sha256.Sum256([]byte(scope)), time.Now())
-		if approval == "" {
-			writeErr(w, 409, errScriptChanged)
+		digest := sha256.Sum256([]byte(scope))
+		if token == "" {
+			approval := m.replays.check("", digest, time.Now())
+			if approval == "" {
+				writeErr(w, 409, errScriptChanged)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"token": approval, "command": candidate.Command, "directory": wd, "has_env": candidate.HasEnv})
 			return
 		}
-		if token == "" {
-			writeJSON(w, 200, map[string]any{"token": approval, "command": candidate.Command, "directory": wd, "has_env": candidate.HasEnv})
+		if claimed.fingerprint != digest || !time.Now().Before(claimed.expires) {
+			writeErr(w, 409, errScriptChanged)
 			return
 		}
 		if r.Context().Err() != nil {

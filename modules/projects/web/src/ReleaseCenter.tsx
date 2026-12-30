@@ -1,10 +1,11 @@
 /** 项目内发布中心。版本计划、历史回执和当前部署摘要分别展示，切换计划只读本机记录。 */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { CAP, Card, Notice, useCapability, useLiveEvent, useSettingsChanged } from './runtime'
 import { releaseApi, shortSha, type GitStatus, type ReleaseCenterData, type ReleaseEntry, type ReleaseIntent } from './api'
 import { ProjectVersion } from './ProjectSections'
 import { releaseStates } from './projectList'
-import { releaseGoal } from './releaseIntent'
+import { releaseGoal, ReleaseSnapshotError } from './releaseIntent'
+import { useResourceWindow, useResourceSuspension } from './useResourceVisibility'
 import type { ProjectRunStats } from './contract'
 
 /** 宿主通过导航回调提供当前可用入口。统计缺失时不能推断实例数量为零。 */
@@ -37,6 +38,7 @@ function ReconcileRelease({ project, plan, reload }: { project: string; plan: st
     setProblem('')
   }
   useSettingsChanged('git', invalidate)
+  useResourceSuspension(invalidate)
   useLiveEvent(event => {
     if (event.type === 'features.changed' || event.type === 'reset') invalidate()
   })
@@ -47,7 +49,7 @@ function ReconcileRelease({ project, plan, reload }: { project: string; plan: st
 
   /** 无参数，返回 Promise<void>。当前请求成功后只刷新本机记录，异常时保留核对入口并显示人工处理建议。 */
   async function reconcile() {
-    if (!permission.available || current.current) return
+    if (!permission.available || current.current || document.hidden) return
     const request = new AbortController()
     current.current = request
     setBusy(true)
@@ -104,7 +106,8 @@ function PlanEvidence({ project, entry, preview, reload }: {
           {entry.platform === 'pending' && (preview
             ? <ReconcileRelease project={project} plan={entry.id} reload={reload} />
             : <Notice tone="warn">平台请求结果未知。请先刷新记录，在具备权限的设备上核对本机仓库。</Notice>)}
-          {entry.local && <p className="text-muted">本机核实记录时间 · {entry.verified_at ? new Date(entry.verified_at).toLocaleString() : '旧回执未记录时间'}</p>}
+          {entry.local && <p className="text-muted">本机核实记录时间 · {!entry.verified_at ? '旧回执未记录时间'
+            : Number.isFinite(Date.parse(entry.verified_at)) ? new Date(entry.verified_at).toLocaleString() : '回执时间无效'}</p>}
         </div>
       )}
       <p className="whitespace-pre-wrap break-all">{p.notes || '未填写版本说明'}</p>
@@ -119,49 +122,72 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
   const [data, setData] = useState<ReleaseCenterData>()
   const [selected, setSelected] = useState(selectedPlan || '')
   // 深链只选择不可变计划，消费导航后保留用户正在核对的条目，绝不自动打开执行预览。
-  useEffect(() => { if (selectedPlan) setSelected(selectedPlan) }, [selectedPlan])
+  useLayoutEffect(() => {
+    if (selectedPlan) {
+      setQuery('')
+      setSelected(selectedPlan)
+    }
+  }, [selectedPlan])
   const [query, setQuery] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const { visibility } = useResourceWindow()
+  const [observed, setObserved] = useState('')
+  // 保留选择以便恢复后只读重查。旧正文、回执和核对时间不能跨项目或可见周期使用。
+  useLayoutEffect(() => {
+    setData(undefined)
+    setObserved('')
+  }, [projectId, visibility])
 
   /** 无参数、无返回值。通知只触发本机记录重读，不打开执行预览或访问平台。 */
   const reload = () => setRefresh(value => value + 1)
+  useSettingsChanged('git', reload)
   useLiveEvent(event => {
-    if (event.type === 'projects.changed' || event.type === 'reset') reload()
+    if (event.type === 'projects.changed' || event.type === 'reset' || event.type === 'features.changed') reload()
   })
-  useEffect(() => {
+  useLayoutEffect(() => {
     // 计划切换、同步与手动刷新可能交错。取消旧请求，并在完成时再检查信号，避免旧正文覆盖新选择。
-    const request = new AbortController()
     setLoading(true)
     setError('')
+    if (!visibility) return
+    const request = new AbortController()
     void releaseApi.center(projectId, selected, request.signal).then(
       result => {
         if (request.signal.aborted) return
         setData(result)
+        setObserved(new Date().toLocaleString())
         setLoading(false)
       },
       failure => {
         if (request.signal.aborted) return
+        // 已撤权或项目消失时不能把历史正文当作离线副本。短时断连可保留当前窗口已核对的快照供只读查看。
+        if (failure instanceof ReleaseSnapshotError || [401, 403, 404, 410].includes(failure?.status)) {
+          setData(undefined)
+          setObserved('')
+        }
         setError(failure.message || '版本记录读取失败')
         setLoading(false)
       },
     )
     return () => request.abort()
-  }, [projectId, selected, refresh, seq])
+  }, [projectId, selected, refresh, seq, visibility])
 
   const filter = query.trim().toLowerCase()
   const shown = data?.entries.filter(({ plan }) =>
     [plan.version, plan.sha, plan.target].some(text => text.toLowerCase().includes(filter))) ?? []
   const active = selected && data?.selected === selected ? data.entries.find(item => item.id === selected) : undefined
+  const ready = !!visibility && !loading && !error && !!data
   return (
     <div className="space-y-4">
       <Card title="版本计划" actions={<button type="button" className="ui-btn ui-btn-sm" onClick={reload}>刷新记录</button>}>
         <div className="space-y-3 text-[13px]">
           <p className="text-muted">计划随项目同步。本机回执只反映历史核实结果，实际运行版本请在部署中查看。</p>
           {loading && <p role="status">正在读取计划…</p>}
-          {error && <Notice tone="warn">{error}{data && '。以下为上次读取的记录，暂时不能续办。'}</Notice>}
+          {error && <Notice tone="warn">{error}{data && '。以下为 ' + observed + ' 读取的本机记录，暂时不能续办。'}</Notice>}
           {!!data?.unreadable && <Notice tone="warn">有 {data.unreadable} 条记录无法核对归属或内容，已跳过。</Notice>}
+          {selected && ready && !active && <Notice tone="warn" action={<button type="button" className="ui-btn ui-btn-sm"
+            onClick={() => setSelected('')}>清除选择</button>}>所选计划已不可用，请重新选择。</Notice>}
           {data && !data.entries.length && !data.unreadable && <p>还没有已确认的版本计划。</p>}
           {data && data.entries.length > 0 && (
             <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(14rem,2fr)_minmax(0,3fr)]">
@@ -181,8 +207,8 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
                 </div>
               </div>
               {active ? <PlanEvidence key={active.id} project={projectId} entry={active} reload={reload}
-                preview={!loading && !error && status?.head_sha ? preview : undefined} />
-                : <p className="text-muted">{selected && !loading && !error ? '所选计划已不可用，请重新选择。' : '选择计划查看完整提交、版本说明及分步回执。'}</p>}
+                preview={ready && status?.head_sha ? preview : undefined} />
+                : <p className="text-muted">选择计划查看完整提交、版本说明及分步回执。</p>}
             </div>
           )}
         </div>
@@ -194,7 +220,8 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
         <div className="space-y-3 text-[13px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{openCI ? '在 CI 中核对运行对应的完整提交。' : '当前未提供 CI 入口。'}</span>
-            {openCI && <button type="button" className="ui-btn ui-btn-sm" onClick={() => openCI(active?.plan)}>{active ? `查看 ${shortSha(active.plan.sha)} 的 CI` : '查看 CI'}</button>}
+            {openCI && <button type="button" className="ui-btn ui-btn-sm" disabled={!!selected && (!ready || !active)}
+              onClick={() => openCI(active?.plan)}>{active ? `查看 ${shortSha(active.plan.sha)} 的 CI` : '查看 CI'}</button>}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{!openDeploy ? '部署入口未启用或已隐藏，版本计划仍可独立查看。'

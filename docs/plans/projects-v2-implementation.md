@@ -175,6 +175,12 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 控制台与发布计划
+
+1. 执行[运行记录与停止范围](../../modules/projects/script_console_test.go)和[日志游标](../../modules/projects/web/tests/consoleModel.test.mjs)。核对跨项目读取和停止、错位游标、无效编码、恰好淘汰一行及旧批准重放。
+2. 用阶段末构建执行 `node scripts/e2e-projects-console.mjs bin/dashbord`。在临时仓库中同时运行两个命令，切换日志、暂停跟随、折叠并关闭面板，确认任务继续执行。重新打开后核对两条结束记录及日志隔离。另在图形设备上检查关闭终端页后迟到的预览不会弹出确认。
+3. 执行[发布中心归属与恢复](../../modules/projects/release_center_test.go)和[计划快照](../../modules/projects/web/tests/releaseIntent.test.mjs)。模拟已删除的计划、错误项目与其他计划的正文。用[能力切换脚本](../../scripts/e2e-projects-capabilities.mjs)分别在完整包和缺少运维模块的包中复测隐藏入口、计划深链和部署缺席。恢复页面后不自动执行发布。
+
 ### 运行授权与流程续办
 
 1. 阶段末集中执行[单次授权与服务交接](../../modules/projects/run_profiles_test.go)和[工作树登记与变量隔离](../../modules/projects/profile_inputs_test.go)。确认时暂时移走目录，还原后重放请求应失败。保持分支、提交和路径不变，仅替换工作树私有登记目录，检查旧输入基线和旧批准均失效。宿主重启后需重新预览。

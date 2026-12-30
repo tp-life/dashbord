@@ -1,5 +1,29 @@
 /** 发布中心与仓库预览间只传递已选计划。目标摘要、提交和平台选项共同决定身份，不使用版本号猜测。 */
-import type { ReleaseIntent, ReleasePlan } from './api'
+import type { ReleaseCenterData, ReleaseIntent, ReleasePlan } from './api'
+
+/** 计划快照校验失败后必须丢弃旧正文。单独标识协议错误，以便与临时网络中断区分。 */
+export class ReleaseSnapshotError extends Error {}
+
+/** 接收 project（项目标识）、selected（选中计划或空串）和 data（本机计划列表），返回核实后的同一份快照。
+ * 空列表也必须匹配项目。计划删除时允许不返回正文，归属、重复身份或正文错位则拒绝整批数据，防止误用另一提交。
+ */
+export function checkReleaseCenter(project: string, selected: string, data: ReleaseCenterData): ReleaseCenterData {
+  const keys = new Set<string>()
+  const digest = /^[0-9a-f]{64}$/
+  const mismatch = new ReleaseSnapshotError('版本计划与所选项目不一致，请刷新记录')
+  if (!project || data?.project_id !== project || !Array.isArray(data.entries)) throw mismatch
+  for (const entry of data.entries) {
+    if (!entry?.plan) throw mismatch
+    const { id, plan } = entry
+    if (!digest.test(id) || keys.has(id) || plan?.project_id !== project ||
+        !digest.test(plan.target) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(plan.sha) ||
+        typeof plan.version !== 'string' || !validReleaseVersion(plan.version) ||
+        typeof plan.notes !== 'string' || (id !== selected && plan.notes !== '')) throw mismatch
+    keys.add(id)
+  }
+  if ((data.selected ?? '') !== (keys.has(selected) ? selected : '')) throw mismatch
+  return data
+}
 
 /** 接收 saved（用户选中的完整计划）和 preview（刚取得的仓库预览），返回不可复用原因或空串。无异常或自动写入。 */
 export function resumeProblem(saved: ReleaseIntent, preview: ReleasePlan): string {

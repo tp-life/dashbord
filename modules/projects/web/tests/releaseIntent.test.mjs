@@ -1,7 +1,23 @@
 /** 版本预览只接受同仓库、相同提交和所有选项均未变化的完整计划。 */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { nextPrerelease, resumeProblem, releaseGoal, validReleaseVersion } from '../src/releaseIntent.ts'
+import { checkReleaseCenter, nextPrerelease, resumeProblem, releaseGoal, validReleaseVersion, ReleaseSnapshotError } from '../src/releaseIntent.ts'
+
+/** 无参数和返回值。计划删除允许回到空列表，跨项目、重复计划或其他计划携带正文均须中断读取。 */
+test('版本计划快照必须对应项目及所选正文', () => {
+  const id = 'f'.repeat(64)
+  const plan = { project_id: 'p', target: 'a'.repeat(64), sha: 'b'.repeat(40), version: 'v1.2.3', notes: '说明' }
+  const row = { id, plan }
+  const data = { project_id: 'p', selected: id, entries: [row], unreadable: 0 }
+  const empty = { project_id: 'p', entries: [], unreadable: 0 }
+  assert.equal(checkReleaseCenter('p', id, empty), empty)
+  assert.equal(checkReleaseCenter('p', id, data), data)
+  for (const invalid of [
+    { ...empty, project_id: 'q' }, { ...data, selected: '' }, { ...empty, selected: id },
+    { ...data, entries: [row, row] }, { ...data, entries: [row, { ...row, id: 'd'.repeat(64) }] },
+    ...[{ project_id: 'q' }, { sha: 'abc' }, { target: '' }].map(change => ({ ...data, entries: [{ id, plan: { ...plan, ...change } }] })),
+  ]) assert.throws(() => checkReleaseCenter('p', id, invalid), ReleaseSnapshotError)
+})
 
 /** 无参数、无返回值。缺失目标、同名版本被替换或平台无法保留选项仍可续办时断言失败。 */
 test('续办需匹配完整计划，不能静默退回默认版本或正式发布', () => {

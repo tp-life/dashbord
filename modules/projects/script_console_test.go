@@ -2,12 +2,89 @@
 package projects
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
+
+// TestConsoleRunScope 接收 t（*testing.T），无返回值。用独立取消信号代替进程，归属错位、日志泄漏或误停时失败。
+func TestConsoleRunScope(t *testing.T) {
+	_, s := openTestProjectsStore(t)
+	a, err := s.CreateProject(Project{Name: "当前项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateProject(Project{Name: "另一个项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(s)
+	defer m.Close()
+	router := chi.NewRouter()
+	m.Mount(router)
+	first, stop := context.WithCancel(t.Context())
+	defer stop()
+	second, other := context.WithCancel(t.Context())
+	defer other()
+	// 未启动后台协程，直接装配内存索引。退出前移除模拟任务，关闭模块时无需等待不存在的进程。
+	m.runs.byID["a"] = &ScriptRun{RunInfo: RunInfo{ID: "a", ProjectID: a.ID, Status: "running"}, cancel: stop}
+	m.runs.byID["b"] = &ScriptRun{RunInfo: RunInfo{ID: "b", ProjectID: b.ID, Status: "running"}, cancel: other}
+	defer clear(m.runs.byID)
+	_, _ = m.runs.byID["a"].Write([]byte("第一条日志\n"))
+	// 接收 method（HTTP 方法）、suffix（运行路径后缀）、code（预期响应码），无返回值。失败时不得夹带日志正文。
+	check := func(method, suffix string, code int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, "/projects-hub/script-runs/a"+suffix, nil))
+		if w.Code != code || strings.Contains(w.Body.String(), "第一条日志") != (code == 200 && method == http.MethodGet) {
+			t.Fatalf("%s %s 意外响应 %d", method, suffix, w.Code)
+		}
+	}
+	for _, query := range []string{"", "?project=" + b.ID} {
+		check(http.MethodGet, query, 404)
+		check(http.MethodPost, "/stop"+query, 404)
+	}
+	for _, offset := range []string{"-1", "abc", "9223372036854775808"} {
+		check(http.MethodGet, "?project="+a.ID+"&since="+offset, 400)
+	}
+	check(http.MethodGet, "?project="+a.ID, 200)
+	if first.Err() != nil || second.Err() != nil {
+		t.Fatal("读取或错位请求误停了任务")
+	}
+	check(http.MethodPost, "/stop?project="+a.ID, 200)
+	if first.Err() == nil || second.Err() != nil {
+		t.Fatal("没有只停止所选任务")
+	}
+	// 预览后任务被淘汰，即使随后重新出现同名定义，第一次失败也必须已经消费重跑票据。
+	token := m.replays.check("", [32]byte{1}, time.Now())
+	w := httptest.NewRecorder()
+	m.replayConsole(w, httptest.NewRequest(http.MethodPost, "/", nil), a, "", "missing", token)
+	if token == "" || w.Code != 409 || m.replays.check(token, [32]byte{1}, time.Now()) != "" {
+		t.Fatal("任务失效后仍可复用重跑批准")
+	}
+}
+
+// TestConsoleTailBoundary 接收 t（*testing.T），无返回值。淘汰恰好一行时不能丢失下一行，坏字节替换后位置必须一致。
+func TestConsoleTailBoundary(t *testing.T) {
+	tail := consoleTail{data: []byte("abc\n" + strings.Repeat("x\n", (maxScriptOutput-4)/2))}
+	tail.appendChunk([]byte("def\n"))
+	if tail.start != 4 || len(tail.data) != maxScriptOutput {
+		t.Fatal("恰好达到保留上限时多丢了一行")
+	}
+	run := &ScriptRun{}
+	_, _ = run.Write([]byte{0xff, '\n'})
+	_, text, cursor, cut := run.consoleOutput(0)
+	if cut || text != "�\n" || cursor != int64(len(text)) {
+		t.Fatal("无效编码破坏了字节游标")
+	}
+}
 
 // TestConsoleLogIsolation 接收 t（测试上下文），无返回值。跨块敏感字段未隐藏、切换丢失游标、输出超限或影响任务时失败。
 func TestConsoleLogIsolation(t *testing.T) {

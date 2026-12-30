@@ -5,6 +5,8 @@ import { CAP, COPY_FAILED, Notice, copyText, useCapability, useLiveEvent, useShe
 import { openApi, scriptsApi, fmtDuration, relTime, type Opener, type ScriptRun, type HubProject } from './api'
 import { AIDiagnosePanel, AIDiagnoseTrigger, useAIDiagnose } from './AIDiagnoseBox'
 import { ConsoleReplay } from './ConsoleReplay'
+import { useExecutionScope } from './useExecutionScope'
+import { useResourceSuspension, useResourceWindow } from './useResourceVisibility'
 import { appendLog, consoleLines, consolePages, emptyLog, inConsolePage, type ConsoleLog, type ConsolePage } from './consoleModel'
 
 /** focus 表示一次显式定位，重复点击同一运行也可再次展开。普通后台状态更新不抢占当前任务。 */
@@ -15,7 +17,7 @@ const statuses = { running: '运行中', error: '失败', success: '成功', can
 export function ProjectConsole(props: Props) {
   const capability = useCapability(CAP.projectScripts)
   if (!capability.available) return null
-  return <ConsoleBody key={props.project.id} {...props} />
+  return <ConsoleBody key={JSON.stringify([props.project.id, props.project.local_dir])} {...props} />
 }
 
 /** 接收项目及可选定位请求，返回项目内共用的任务列表和单一活动日志。网络失败保留上次结果供核对，不自动重发写操作。 */
@@ -29,26 +31,36 @@ function ConsoleBody({ project, focus }: Props) {
   const [replay, setReplay] = useState<ScriptRun>()
   const [stopping, setStopping] = useState('')
   const [refresh, setRefresh] = useState(0)
-  const logs = useRef(new Map<string, ConsoleLog>())
-  const request = useRef(0)
+  const windowScope = useResourceWindow()
+  const { visibility } = windowScope
+  const logs = useMemo(() => new Map<string, ConsoleLog>(), [visibility])
+  const request = useRef<AbortController | null>(null)
+  const live = useRef(0)
+  const consumed = useRef<Props['focus']>(undefined)
   const id = project.id
   const open = mode === 'open'
   const running = runs.filter((run) => run.status === 'running').length
 
-  /** 无参读取本项目的任务索引，返回完成信号。序号防止旧响应覆盖刚启动的任务，淘汰时一并删除相应日志缓存。 */
+  /** 无参读取本项目的任务索引，返回完成信号。新请求取消旧读取，淘汰时一并删除日志。失败不改变已启动的任务。 */
   const load = useCallback(async () => {
-    const seq = ++request.current
+    if (!visibility || visibility !== live.current || document.hidden) return
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     try {
-      const result = await scriptsApi.runs(id)
-      if (seq !== request.current) return
-      const current = result.runs.filter((item) => item.project_id === id)
+      const result = await scriptsApi.runs(id, controller.signal)
+      if (controller.signal.aborted) return
+      const current = result.runs
+      if (current.some(item => !item.id || item.project_id !== id)) throw new Error('运行记录归属变化')
       setRuns(current)
       setReadError('')
-      for (const key of logs.current.keys()) if (!current.some((item) => item.id === key)) logs.current.delete(key)
+      for (const key of logs.keys()) if (!current.some((item) => item.id === key)) logs.delete(key)
     } catch (cause) {
-      if (seq === request.current) setReadError(cause instanceof Error ? cause.message : '运行记录不可用')
+      if (!controller.signal.aborted) setReadError(cause instanceof Error ? cause.message : '运行记录不可用')
+    } finally {
+      if (request.current === controller) request.current = null
     }
-  }, [id])
+  }, [id, visibility, logs])
 
   /** 接收 run（本机运行标识），展开对应任务的日志，无返回值。只刷新索引，禁止在定位时启动脚本。 */
   const show = useCallback((run: string) => {
@@ -58,32 +70,49 @@ function ConsoleBody({ project, focus }: Props) {
     void load()
   }, [load])
 
-  useEffect(() => {
+  // 恢复后只重新读取索引和当前任务，切网或隐藏时销毁旧日志、定位和待确认操作，不触发进程停止。
+  useLayoutEffect(() => {
+    live.current = visibility
+    setRuns([])
+    setReplay(undefined)
+    setReadError('')
     void load()
-    return () => { request.current++ }
-  }, [load])
+    return () => { live.current = 0; request.current?.abort() }
+  }, [visibility, load])
   useEffect(() => {
-    if (focus?.project === id && focus.id) show(focus.id)
-  }, [focus, id, show])
+    if (!visibility || focus?.project !== id || !focus.id || consumed.current === focus) return
+    consumed.current = focus
+    show(focus.id)
+  }, [focus, id, show, visibility])
   useLiveEvent((event) => {
     if (event.type === 'reset' || (event.task?.module === 'projects' && event.task.kind === 'script')) void load()
   })
   // 断线期间只有展开的面板补读轻量索引。折叠后停止轮询，后台执行器不受浏览器生命周期影响。
   useEffect(() => {
-    if (!open) return
+    if (!open || !visibility) return
     const timer = setInterval(() => { if (!document.hidden) void load() }, 12000)
     return () => clearInterval(timer)
-  }, [open, load])
+  }, [open, load, visibility])
 
   const visible = runs.filter((run) => inConsolePage(run, page))
   const active = visible.find((run) => run.id === selected) ?? (!selected || page === '测试' || page === '构建' ? visible[0] : undefined)
+  // 首次查看日志时固定默认任务，避免新任务插入列表首位时覆盖正在阅读的输出。
+  useLayoutEffect(() => {
+    if (open && active && active.id !== selected && page !== '运行' && page !== '终端') setSelected(active.id)
+  }, [active, selected, open, page])
+  const canStop = useExecutionScope(JSON.stringify([id, active?.id, page, visibility]), open && active?.status === 'running' && !readError)
+  // 折叠后即使再次打开同一任务，也必须由用户重新发起重跑预览。
+  useLayoutEffect(() => { if (!open) setReplay(undefined) }, [open])
 
   /** 以 run（确认时选定的运行）请求停止，无返回值。确认弹窗持有原运行标识，切换任务不会把停止指令发给另一任务。 */
   function stop(run: ScriptRun) {
+    if (!canStop() || !windowScope.isCurrent()) return
     confirm({ title: '停止 ' + run.name + '？', description: '将终止本次命令的进程组。关闭或折叠控制台会保留进程。', confirmLabel: '停止命令',
+      // 确认框可能比任务面板活得更久。只有当前运行和授权都未改变时才发送一次请求。
       onConfirm: async () => {
+        if (!canStop() || !windowScope.isCurrent()) return
         setStopping(run.id)
-        try { await scriptsApi.stop(run.id) }
+        try { await scriptsApi.stop(id, run.id) }
         catch (cause) { notify(cause instanceof Error ? cause.message : '停止请求失败', true) }
         finally { setStopping(''); void load() }
       } })
@@ -106,7 +135,7 @@ function ConsoleBody({ project, focus }: Props) {
     </div>
     {open && <div className="flex h-[min(42vh,430px)] min-h-48 min-w-0 flex-col overflow-auto border-t border-hairline-soft">
       {readError && <Notice tone="error">{readError}</Notice>}
-      {page === '终端' ? <TerminalPage project={project} /> : <>
+      {page === '终端' ? (visibility > 0 && <TerminalPage key={visibility} project={project} />) : <>
         <div className="flex shrink-0 items-center gap-2 overflow-x-auto px-3 py-1.5">
           <button type="button" className="ui-btn ui-btn-ghost h-7 px-2" title="重新读取任务和日志"
             onClick={() => { void load(); setRefresh((n) => n + 1) }}><RefreshCw size={13} /></button>
@@ -119,8 +148,8 @@ function ConsoleBody({ project, focus }: Props) {
             <span className="shrink-0 text-muted">{fmtDuration(active.started_at, active.finished_at)} {active.timed_out && ' · 超时'}
               {active.status !== 'running' && ' · 退出码 ' + active.exit_code}
               {active.matches != null && ' · ' + (active.match_truncated ? '保留部分' : '') + '匹配 ' + active.matches + ' 行'}</span>
-            {active.status === 'running' ? <button type="button" className="ui-btn h-7 shrink-0" disabled={!!stopping} onClick={() => stop(active)}>
-              <Square size={12} /> 停止</button> : active.local_ci ? <span className="text-xs text-muted">请从本地 CI 或 Git 重新检查</span> : <button type="button" className="ui-btn h-7 shrink-0" disabled={!project.local_dir}
+            {active.status === 'running' ? <button type="button" className="ui-btn h-7 shrink-0" disabled={!!stopping || !!readError} onClick={() => stop(active)}>
+              <Square size={12} /> 停止</button> : active.local_ci ? <span className="text-xs text-muted">请从本地 CI 或 Git 重新检查</span> : <button type="button" className="ui-btn h-7 shrink-0" disabled={!project.local_dir || !!readError || project.archived}
                 onClick={() => setReplay(active)}><RotateCcw size={12} />{active.workflow ? '回到工作流' : '重新运行'}</button>}
           </>}
         </div>
@@ -133,11 +162,11 @@ function ConsoleBody({ project, focus }: Props) {
             <span>{relTime(run.started_at)}</span>
           </button>)}
           <p className="py-2 text-muted">保留运行中的任务和最近 10 条结束记录。重启宿主后清空，折叠和关闭不影响执行。</p>
-        </div> : active ? <LogView key={active.id} run={active} page={page} logs={logs.current} refresh={refresh} reload={load} />
+        </div> : active && visibility > 0 ? <LogView key={active.id} run={active} page={page} logs={logs} refresh={refresh} reload={load} />
           : <p className="p-4 text-muted">{selected && !runs.some((row) => row.id === selected) ? '该任务已被清理或暂时不可用，请选择其他任务。' : '没有匹配的运行记录。测试和构建按任务名与命令关键字筛选。'}</p>}
       </>}
     </div>}
-    {replay && <ConsoleReplay key={replay.id} run={replay} select={show} close={() => setReplay(undefined)} />}
+    {open && replay && <ConsoleReplay key={replay.id} run={replay} select={show} close={() => setReplay(undefined)} />}
   </section>
 }
 
@@ -147,22 +176,28 @@ function TerminalPage({ project }: { project: HubProject }) {
   const [ready, setReady] = useState(false)
   const [reason, setReason] = useState('正在探测本机终端…')
   const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    let mounted = true
-    void openApi.openers().then(({ display, openers }) => {
-      if (!mounted) return
+  const pending = useRef<AbortController | null>(null)
+  useResourceSuspension(() => pending.current?.abort())
+  // 探测与预览共用面板生命周期。离开终端页立即取消，迟到的目录不能再弹出系统确认。
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    pending.current = controller
+    void openApi.openers(controller.signal).then(({ display, openers }) => {
+      if (controller.signal.aborted) return
       if (!display || !openers.some((item) => item.kind === 'terminal')) setReason('执行设备没有图形会话或可用的终端程序。')
       else setReady(true)
-    }, () => { if (mounted) setReason('无法读取本机终端，请检查设备连接。') })
-    return () => { mounted = false }
+    }, () => { if (!controller.signal.aborted) setReason('无法读取本机终端，请检查设备连接。') })
+    return () => { controller.abort(); pending.current = null }
   }, [])
 
   /** 无参数，返回一次独立终端授权完成信号。拒绝或失败后不自动重开。 */
   async function launch() {
+    const signal = pending.current?.signal
+    if (!signal || signal.aborted || busy || !ready || document.hidden) return
     setBusy(true)
     try {
-      if (await openApi.terminal(project.id, project.local_dir)) notify('已在执行设备打开终端')
-    } catch (cause) { notify(cause instanceof Error ? cause.message : '终端启动失败', true) }
+      if (await openApi.terminal(project.id, project.local_dir, undefined, signal) && !signal.aborted) notify('已在执行设备打开终端')
+    } catch (cause) { if (!signal.aborted) notify(cause instanceof Error ? cause.message : '终端启动失败', true) }
     finally { setBusy(false) }
   }
   return <div className="grid justify-items-start gap-3 break-all p-4">
@@ -196,12 +231,14 @@ function LogView({ run, page, logs, refresh, reload }: LogProps) {
     setLog(next)
   }, [logs, run.id])
 
-  useEffect(() => {
+  // 布局清理早于新任务绘制，避免旧请求在切换或关闭后写回已被淘汰的缓存。
+  useLayoutEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     /** 无参数，返回一次增量读取的完成信号。只在前次请求结束后再排队，失败停止并等待显式重读。 */
     async function read() {
       try {
+        if (document.hidden || controller.signal.aborted) return
         const response = await scriptsApi.output(run.id, state.current.offset, run.project_id, controller.signal)
         if (controller.signal.aborted) return
         if (response.run.id !== run.id || response.run.project_id !== run.project_id) throw new Error('运行记录归属变化')

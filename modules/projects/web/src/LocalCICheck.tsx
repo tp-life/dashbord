@@ -152,7 +152,7 @@ function CheckSession({ project, purpose, history, change }: Props) {
   /** 无参数，异步请求停止当前运行。取消操作失败只展示错误，最终以进程退出回执为准。 */
   async function stop() {
     if (!runID) return
-    try { await scriptsApi.stop(runID) } catch (reason) {
+    try { await scriptsApi.stop(id, runID) } catch (reason) {
       setError(reason instanceof Error ? reason.message : '停止状态未知')
     }
   }

@@ -20,9 +20,12 @@ export function emptyLog(): ConsoleLog {
   return { text: '', offset: 0, truncated: false, search: '', paused: false, scroll: 0 }
 }
 
-/** 接收前一视图和脱敏增量。返回有界文本尾部、游标和截断提示，游标错误时抛错，禁止拼接错位日志。 */
+/** 接收 old（前一视图）和 part（脱敏增量）。返回有界文本尾部、游标和截断提示，游标错误时抛错，禁止拼接错位日志。 */
 export function appendLog(old: ConsoleLog, part: { next: number; output: string; truncated: boolean; run: Pick<ScriptRun, 'status'> }): ConsoleLog {
-  if (!Number.isSafeInteger(part.next) || part.next < 0 || (!part.truncated && part.next < old.offset)) throw new Error('日志位置已失效，请重新读取')
+  // 服务端按完整行输出。只有明确标记截断才允许跳过缺口，重置时不能把旧视图与新的保留窗口拼接。
+  const bytes = new TextEncoder().encode(part.output).length
+  if (!Number.isSafeInteger(part.next) || part.next < bytes || (bytes && !part.output.endsWith('\n')) ||
+      (!part.truncated && part.next !== old.offset + bytes)) throw new Error('日志位置已失效，请重新读取')
   const combined = (part.truncated ? '' : old.text) + part.output
   const over = combined.length - 400_000
   const split = over > 0 ? combined.indexOf('\n', over - 1) : -1

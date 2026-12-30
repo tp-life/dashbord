@@ -51,8 +51,8 @@
 | Q36 | 集中版 | [workflow_runner](../../modules/projects/workflow_runner_test.go) · 核验产物、输入变化和丢失的进程回执 | [串并行中断与产物复核](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验宿主真实退出 |
 | Q37 | 集中版 | [workflow](../../modules/projects/domain/script/workflow_test.go) · 并发上限、关键步骤失败、停止与重试条件 | [逆序收尾与回执丢失](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验本机服务现场清理 |
 | Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | [切换工作树与重新授权](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验跨设备同步与切网 |
-| Q39 | 集中版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位 | 关闭和切换控制台时任务持续运行 |
-| Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | 发布入口收起及部署后端缺席时的整包复测 |
+| Q39 | 集中版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位 | 新增项目归属、字节游标及[切换与关闭面板](../../scripts/e2e-projects-console.mjs)用例待执行 |
+| Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)待执行，包含隐藏入口与部署后端缺席 |
 | Q41 | 集中版 | [ci_action](../../modules/projects/ci_action_test.go) · 重试确认绑定运行尝试，日志证据限制 | [手动触发与重放保护](../../modules/projects/ci_dispatch_test.go)待集中执行，真实平台重试、制品访问与跳转待验 |
 | Q42 | 集中版 | [local_ci](../../modules/projects/local_ci_test.go) · 本地检查、提交和推送授权，输入漂移失效 | 实际仓库不同钩子组合 |
 | Q43 | 集中版 | [release_safety](../../modules/projects/release_safety_test.go) · 标签续办、目标漂移与回执丢失 | 平台预发布和网络中断续办 |
@@ -2773,3 +2773,10 @@ git diff --check
 - **续办与收尾**　[调度器](../../modules/projects/workflow_runner.go)按依赖复查复用项，拒绝把过期的跳过批准变成执行。预检检查产物链接和物理冲突。[服务交接](../../modules/projects/workflow_service.go)区分未取得回执、复用和本轮持有的实例，收尾开始后拒绝新的取消请求。
 - **同步归属**　便携定义继续随 projects 同步。物理身份、临时变量、运行批准、检查点和服务收尾提示按第 3 类排除同步、快照和整机备份。没有新增表、设置项、出站记录或首页块。
 - **待验**　已编写[运行授权与流程续办](./projects-v2-implementation.md#运行授权与流程续办)用例，阶段末集中执行。模拟中断及服务回执仍需真机联验，外部进程也可能在最终检查后改写文件。
+
+### Phase 9 · Q39、Q40 控制台与发布计划
+
+- **控制台**　[读取和停止](../../modules/projects/scripts.go)同时检查项目及运行标识。日志按完整行及脱敏字节位置续读。切换或折叠作废停止确认，离开终端页取消预览。旧调用方必须补充项目参数。
+- **发布中心**　[版本列表](../../modules/projects/release_center.go)返回项目标识，[界面](../../modules/projects/web/src/ReleaseCenter.tsx)核对选中计划及正文，刷新时暂停依赖所选提交的操作。旧服务缺少项目标识时暂停展示。
+- **同步归属**　版本计划继续通过 projects 同步。运行、日志、批准、窗口缓存和本机核实记录按第 3 类排除同步、快照及整机备份。没有新增表、持久偏好、出站记录或首页块。
+- **待验**　[控制台与发布计划](./projects-v2-implementation.md#控制台与发布计划)列出本轮用例与图形设备联验步骤，留到阶段末集中执行。

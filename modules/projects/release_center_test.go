@@ -69,7 +69,7 @@ func TestReleaseCenterSaveOnly(t *testing.T) {
 	}
 	var restored releaseCenter
 	w := taskRequest(t, remote, http.MethodGet, path+"/center?plan="+input.Plan.ID(), nil)
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &restored) != nil || restored.Selected != input.Plan.ID() || len(restored.Entries) != 1 {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &restored) != nil || restored.ProjectID != p.ID || restored.Selected != input.Plan.ID() || len(restored.Entries) != 1 {
 		t.Fatal(w.Body.String())
 	}
 	row := restored.Entries[0]
@@ -130,7 +130,9 @@ func TestReleaseCenterScope(t *testing.T) {
 	if items, err := s.localActivity(t.Context(), p.ID, activityRequest{Source: "receipt", Scope: "project", Query: a.SHA}); err != nil || len(items) != 0 {
 		t.Fatal("搜索条件掩盖了发布冲突", err)
 	}
-	if w := taskRequest(t, s, http.MethodGet, q.ID+"/release/center?plan="+a.ID(), nil); w.Code != 200 || strings.Contains(w.Body.String(), a.ID()) || strings.Contains(w.Body.String(), a.Notes) {
+	var empty releaseCenter
+	if w := taskRequest(t, s, http.MethodGet, q.ID+"/release/center?plan="+a.ID(), nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &empty) != nil ||
+		empty.ProjectID != q.ID || empty.Selected != "" || empty.Entries == nil || len(empty.Entries) != 0 || strings.Contains(w.Body.String(), a.ID()) || strings.Contains(w.Body.String(), a.Notes) {
 		t.Fatal("跨项目泄漏计划")
 	}
 	if w := taskRequest(t, s, http.MethodGet, "missing/release/center", nil); w.Code != 404 {

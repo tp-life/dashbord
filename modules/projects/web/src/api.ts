@@ -2,6 +2,7 @@
 import type { CheckoutTarget, CheckoutPreview, CheckoutReceipt } from './checkoutReceipt'
 import { COMMIT_PAGE } from './graph'
 import { workMatches } from './taskDraftVault'
+import { checkReleaseCenter } from './releaseIntent'
 import { loadProjectPages, projectSummary, type ProjectPage } from './projectPages'
 import type { TaskType } from './taskTypes'
 import type { BoardColumn, ColumnCommand, ColumnReceipt, Semantic } from './boardColumns'
@@ -1077,8 +1078,8 @@ export const scriptsApi = {
   replay: (project: string, replay: string, approval?: string) =>
     api<{ run?: ScriptRun; profile?: string; version?: string; token?: string; command?: string; directory?: string; has_env?: boolean }>(
       `${base(project)}/scripts/run`, { method: 'POST', body: JSON.stringify({ replay, approval }) }),
-  /** 按项目读取内存运行索引，返回任务列表。不会扫描仓库或取回命令变量，离线时拒绝。 */
-  runs: (project: string) => api<{ runs: ScriptRun[] }>(`${base(project)}/console`, { cache: 'no-store' }),
+  /** 按 project（项目标识）和 signal（取消信号）读取内存运行索引，返回任务列表。离线或取消时拒绝，不影响执行。 */
+  runs: (project: string, signal: AbortSignal) => api<{ runs: ScriptRun[] }>(`${base(project)}/console`, { cache: 'no-store', signal }),
   /** 按运行、脱敏字节位置和所属项目读取完整行。切换任务只取消读取，不影响后台进程。 */
   output: (runId: string, since: number, project: string, signal: AbortSignal) =>
     api<{ run: ScriptRun; output: string; next: number; truncated: boolean }>(
@@ -1086,7 +1087,8 @@ export const scriptsApi = {
   /** 用指定编辑器定位仍在本任务日志中的相对文件与行号，返回启动回执。路径变化或应用不支持时拒绝。 */
   locate: (project: string, run: string, editor: string, path: string, line: number) =>
     api(`${base(project)}/console/file`, { method: 'POST', body: JSON.stringify({ run, editor, path, line }) }),
-  stop: (runId: string) => api(`/api/projects-hub/script-runs/${runId}/stop`, { method: 'POST' }),
+  /** 接收 project（当前项目）与 runId（本机运行标识），返回本次停止请求的回执。归属不明时拒绝，不自动重发。 */
+  stop: (project: string, runId: string) => api(`/api/projects-hub/script-runs/${encodeURIComponent(runId)}/stop?project=${encodeURIComponent(project)}`, { method: 'POST' }),
 }
 
 export interface Opener {
@@ -1096,14 +1098,17 @@ export interface Opener {
 }
 
 export const openApi = {
-  /** 按项目、可选绑定和相对目标预览本机终端，单独确认才消费一次性票据。返回是否已打开，错误不自动重发。 */
-  terminal: async (id: string, expected_local_dir?: string, path?: string) => {
+  /** 按项目、可选绑定和相对目标预览终端，signal（窗口取消信号）只控制预览。返回是否已打开，失败不重发。 */
+  terminal: async (id: string, expected_local_dir?: string, path?: string, signal?: AbortSignal) => {
+    if (signal?.aborted || document.hidden) return false
     const target = { opener: 'terminal', expected_local_dir, path }
     const url = `${base(id)}/open`
     const review = await api<{ dir: string; project: string; token: string }>(url, {
-      method: 'POST', body: JSON.stringify({ ...target, terminal_preview: true }),
+      method: 'POST', signal, body: JSON.stringify({ ...target, terminal_preview: true }),
     })
+    if (signal?.aborted || document.hidden || !review.token || !review.dir) return false
     if (!window.confirm('单独授权打开本机终端？\n项目 ' + review.project + '\n目录 ' + review.dir + '\n仅打开终端，不会填入或执行命令。')) return false
+    if (signal?.aborted || document.hidden) return false
     await api(url, { method: 'POST', body: JSON.stringify({ ...target, terminal_token: review.token }) })
     return true
   },
@@ -1128,7 +1133,7 @@ export interface ReleaseIntent {
 /** 列表只带版本和目标等摘要，只有 selected 指向的条目携带完整说明。核实时间仅适用于本机回执。 */
 export interface ReleaseEntry {
   id: string
-  plan: ReleaseIntent
+  plan: ReleaseIntent & { project_id: string }
   state: import('./projectList').ReleaseState
   local: boolean
   remote: boolean
@@ -1136,7 +1141,7 @@ export interface ReleaseEntry {
   verified_at?: string
   conflict?: boolean
 }
-export type ReleaseCenterData = { entries: ReleaseEntry[]; unreadable: number; selected?: string }
+export type ReleaseCenterData = { project_id: string; entries: ReleaseEntry[]; unreadable: number; selected?: string }
 type ReleaseInput = ReleaseIntent & { source_key: string; head_sha: string }
 
 /** 新字段缺失表示旧服务端。列表仍可查看，无法固定目标时禁止发布。 */
@@ -1181,8 +1186,8 @@ export const releaseApi = {
   changes: (id: string, input: { source_key: string; target: string; from: string; to: string }, signal: AbortSignal) =>
     api<ReleaseChanges>(`${base(id)}/release/changes?${new URLSearchParams(input)}`, { signal, cache: 'no-store', timeoutMs: 25000 }),
   /** 接收 id（项目标识）、selected（计划标识）与 signal（取消信号），返回只读列表 Promise。请求中止或项目已回收时拒绝。 */
-  center: (id: string, selected: string, signal: AbortSignal) =>
-    api<ReleaseCenterData>(`${base(id)}/release/center?plan=${encodeURIComponent(selected)}`, { signal }),
+  center: async (id: string, selected: string, signal: AbortSignal) =>
+    checkReleaseCenter(id, selected, await api<ReleaseCenterData>(`${base(id)}/release/center?plan=${encodeURIComponent(selected)}`, { signal, cache: 'no-store' })),
   /** 接收 id（项目）、plan（待核实计划标识）、signal（取消信号），返回本机更新结果。旧接口、超时或不匹配均拒绝，不调用执行接口。 */
   reconcile: (id: string, plan: string, signal: AbortSignal) =>
     api<{ id: string; platform: 'done' }>(`${base(id)}/release/reconcile`, {

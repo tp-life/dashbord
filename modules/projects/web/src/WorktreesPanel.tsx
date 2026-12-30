@@ -86,7 +86,7 @@ function TreeManager({ writable, id, seq, onRun, onBumped }: Props) {
     }
   }
 
-  /** 接收可选 run（已登记的命令），返回一次确认的完成通知。停止只传运行标识，禁止把进程号作为授权。 */
+  /** 接收可选 run（已登记的命令），返回一次确认的完成通知。停止核对当前项目和运行标识，禁止把进程号作为授权。 */
   async function execute(run?: ScriptRun) {
     const ctl = request.current
     if (!writable || document.hidden || writing.current || (!run && !preview) || !ctl || ctl.signal.aborted) return
@@ -94,7 +94,7 @@ function TreeManager({ writable, id, seq, onRun, onBumped }: Props) {
     setBusy(true)
     setPreview(undefined)
     try {
-      if (run) await scriptsApi.stop(run.id)
+      if (run) await scriptsApi.stop(id, run.id)
       else if (preview) {
         // 显式启动成功后仅定位新任务，切换页签不改变服务端进程生命周期。
         const started = await applyTree(id, preview)

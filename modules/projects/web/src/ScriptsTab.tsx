@@ -98,7 +98,7 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
   /** 接收 id（本机运行标识），返回停止请求或在撤权后直接退出。失败仅提示，不重复停止。 */
   const stop = (id: string) => {
     if (!isCurrent()) return
-    return scriptsApi.stop(id).catch((e) => notify(e.message, true))
+    return scriptsApi.stop(project.id, id).catch((e) => notify(e.message, true))
   }
 
   if (err && !editing) return <Notice tone="error">{err} <button type="button" className="ui-btn" onClick={load}>重新读取</button></Notice>

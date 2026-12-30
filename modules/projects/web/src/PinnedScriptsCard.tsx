@@ -4,6 +4,8 @@ import { Loader2, Pin, Play, Square, Terminal } from 'lucide-react'
 import { useShell } from './runtime'
 import { CAP, useCapability } from './runtime'
 import { useProjectScripts } from './useProjectScripts'
+import { useExecutionScope } from './useExecutionScope'
+import { useResourceWindow } from './useResourceVisibility'
 import { Card } from './runtime'
 import { StateIcon } from './CITab'
 import { scriptsApi, type HubProject, type Script, type ScriptRun } from './api'
@@ -20,6 +22,8 @@ export function PinnedScriptsCard({
 }) {
   const { notify } = useShell()
   const scriptCap = useCapability(CAP.projectScripts)
+  const current = useExecutionScope(JSON.stringify([project.id, project.local_dir]), scriptCap.available)
+  const page = useResourceWindow()
   const { data, err, load } = useProjectScripts(project.id, 'overview', !!project.local_dir)
   const scripts = data?.scripts.filter(s => s.pinned) ?? []
   const runs = data?.runs ?? []
@@ -35,9 +39,11 @@ export function PinnedScriptsCard({
 
   /** 接收 s（置顶命令），异步打开运行记录，无返回值。失败刷新版本，禁止自动重新执行。 */
   const start = async (s: Script) => {
+    if (!current() || !page.isCurrent()) return
     setStarting(s.id)
     try {
       const r = await scriptsApi.run(project.id, s, data?.custom_version)
+      if (!current() || !page.isCurrent() || r.project_id !== project.id) return
       notify(`已启动命令：${s.name}`)
       onOpenRun(r.id)
     } catch (e: any) {
@@ -48,8 +54,11 @@ export function PinnedScriptsCard({
     }
   }
 
-  const stop = (id: string) =>
-    scriptsApi.stop(id).then(() => void load(), (e) => notify(e.message, true))
+  /** 接收 id（本机运行标识），只停止当前项目的置顶任务，返回完成信号。撤权时退出，失败不重发。 */
+  const stop = (id: string) => {
+    if (!current() || !page.isCurrent()) return
+    return scriptsApi.stop(project.id, id).then(() => void load(), (e) => notify(e.message, true))
+  }
 
   return (
     <Card

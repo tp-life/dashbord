@@ -3,6 +3,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { appendLog, consoleLines, consoleLocation, emptyLog, inConsolePage } from '../src/consoleModel.ts'
 
+/** 无参数和返回值。拒绝半行、错误的字节边界和非安全整数，裁剪时必须完整保留下一行。 */
+test('增量日志按字节核对位置，浏览窗口按完整行裁剪', () => {
+  const part = { output: '中\n', next: 4, truncated: false, run: { status: 'running' } }
+  for (const invalid of [{ next: 2 }, { next: 5 }, { output: 'abcd' }, { next: 2 ** 53, truncated: true }]) {
+    assert.throws(() => appendLog(emptyLog(), { ...part, ...invalid }), /日志位置/)
+  }
+  const old = { ...emptyLog(), text: 'x\n'.repeat(200000), offset: 400000 }
+  const result = appendLog(old, { ...part, next: 400004 })
+  assert.equal(result.text, old.text.slice(2) + part.output)
+  assert.equal(result.truncated, true)
+})
+
 /** 无参数与返回值，中文字符游标误算、重连拼接重复或覆盖暂停状态时失败。 */
 test('切换后按服务端位置接续，截断替换旧片段', () => {
   const a = appendLog({ ...emptyLog(), search: '错', paused: true }, { output: '错\n', next: 4, truncated: false, run: { status: 'running' } })
