@@ -3,6 +3,7 @@ import { useContext } from 'react'
 import { ExtensionLimits } from './StudyExtensions'
 import { DesignStudy, DesignHistory } from './DesignStudy'
 import { JobInterview } from './JobInterview'
+import type { Pattern } from './algorithmTrace'
 import { lockEvent } from './studyWorkspace'
 import { InterviewPractice } from './TopicPractice'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -25,8 +26,8 @@ function parseScores(raw: string): [string, number][] {
   }
 }
 
-/** InterviewView 接收自练入口 shortcut（字符串）、刷新序号 rev（数字）、变更与退出回调 onReload 和 leaveDesign，返回面试与复盘界面。操作失败保留输入并提示。 */
-export function InterviewView({ shortcut, rev, onReload, leaveDesign }: { leaveDesign?: () => void; shortcut?: string; rev: number; onReload: () => void }) {
+/** InterviewView 接收可选的本机算法专题 initialPattern（Pattern）、自练入口 shortcut（字符串）、刷新序号 rev（数字）、变更与退出回调 onReload 和 leaveDesign，返回面试与复盘界面。操作失败保留输入并提示。 */
+export function InterviewView({ initialPattern, shortcut, rev, onReload, leaveDesign }: { initialPattern?: Pattern; leaveDesign?: () => void; shortcut?: string; rev: number; onReload: () => void }) {
   const limits = useContext(ExtensionLimits)
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
@@ -182,7 +183,7 @@ export function InterviewView({ shortcut, rev, onReload, leaveDesign }: { leaveD
     back(); setActive(iv); load(); onReload()
   }
   if (!limits.architecture && (leaveDesign || mode === 'architecture')) return <DesignStudy seed={seed} back={back} topics={topics} saved={saved} />
-  if (!limits.job && mode === 'job') return <JobInterview weak={[...new Set(list.flatMap(iv => iv.weak_tags ?? []).filter(v => v.length <= 40 && v.trim()))]} back={back} saved={saved} />
+  if (!limits.job && mode === 'job') return <JobInterview initialPattern={limits.algorithm ? undefined : initialPattern} weak={[...new Set(list.flatMap(iv => iv.weak_tags ?? []).filter(v => v.length <= 40 && v.trim()))]} back={back} saved={saved} />
   return (
     <Page>
       <PageHeader title="模拟面试" description="可发起算法或系统设计文字面试，并查看历史复盘。" actions={

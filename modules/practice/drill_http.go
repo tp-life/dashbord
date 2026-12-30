@@ -55,7 +55,7 @@ func (s *Store) drills(now time.Time) (drillReport, error) {
 	out.DrillBoard = board
 	// 暂停中的考试仍可能有效，训练历史缺失时同样不提供专题演算入口。
 	if board.CheckTopicAccess(now) == nil {
-		out.Patterns = board.AlgorithmPools()
+		out.Patterns = board.AlgorithmPools(now)
 		week := board.AlgorithmWeek(now)
 		out.Weekly = &week
 	}

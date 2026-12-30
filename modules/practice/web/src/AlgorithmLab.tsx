@@ -5,7 +5,7 @@ import { Card, Notice } from './runtime'
 import { guides, trace, type Frame, type Pattern, type Trace } from './algorithmTrace'
 
 /** 题库预览只包含已保留的题号与当前设备未用的题号，避免把答案写入前端题库或下载到浏览器。 */
-export type AlgorithmPool = { key: Pattern; name: string; items: string[]; fresh: string[]; completed: number; independent: number }
+export type AlgorithmPool = { key: Pattern; name: string; items: string[]; fresh: string[]; completed: number; independent: number; proofs?: string[] }
 /** 周赛由服务端按统一日期给出固定题序。混合抽题只在本页暂存，开卷时统一核对。 */
 export type AlgorithmPaper = { title: string; scene: string; mode: 'exam' | 'strict'; minutes?: number; items: string[] }
 type Props = {
@@ -202,7 +202,10 @@ export function AlgorithmLab({ selected, pools, targets, start, pending, resume,
           <h3 className="font-semibold">换个场景独立练习</h3>
           <p className="text-muted">本机记录中还有 {pool.fresh.length} / {pool.items.length} 题未开卷。确认后进入严格训练，先作答再看提示。专项成绩与原题复测分别计算。</p>
           <p>首练已交 {pool.completed} 题 · 独立通过 {pool.independent} 题</p>
-          <p className="text-xs text-muted">只统计首次开卷的首次提交。须正确、无辅助且自评至少基本掌握。离线记录合并后重算，不直接提升掌握等级。</p>
+          {!!pool.proofs?.length && <div className="flex flex-wrap gap-2">
+            {pool.proofs.map((id, index) => <a key={id} className="ui-btn ui-btn-sm" href={'#practice/feedback:' + id}>核对首练依据 · {index + 1}</a>)}
+          </div>}
+          <p className="text-xs text-muted">交卷后只统计首次开卷的首次提交。须正确、无辅助且自评至少基本掌握。离线记录合并后重算，不直接提升掌握等级。</p>
           <label className="block">知识点
             <select className="ui-select ml-2 max-w-[70%]" value={concept} onChange={e => choose(e.target.value)}>
               <option value="">自由练习</option>{targets.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}

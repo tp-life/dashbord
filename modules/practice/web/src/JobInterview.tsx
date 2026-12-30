@@ -7,14 +7,17 @@ import { JobCandidates, type JobCandidate } from './JobCandidates'
 import { JobPlayback, JobVoice } from './JobVoice'
 import { JobTutor } from './JobTutor'
 import { JobSetup } from './JobSetup'
+import type { Pattern } from './algorithmTrace'
 import { dimensions, followJob, jobTime, type JobSession, type JobTurn, type JobAccess } from './jobModel'
 
 const endpoint = '/api/practice/interviews/job-review'
-type Props = { weak: string[]; back: () => void; saved: (value: PracticeInterview) => void }
+type Props = { initialPattern?: Pattern; weak: string[]; back: () => void; saved: (value: PracticeInterview) => void }
 type Closing = { turns: JobTurn[]; seconds: number; end: string }
 
-/** JobInterview 接收弱项、退出和保存回调，返回独立面试页。工作区锁定或注销时卸载所有私密输入，身份变更时禁止把旧复盘写入新账号。 */
-export function JobInterview({ weak, back, saved }: Props) {
+/** JobInterview 接收初始专题 initialPattern（Pattern）、弱项、退出和保存回调，返回独立面试页。工作区锁定或注销时卸载所有私密输入，身份变更时禁止把旧复盘写入新账号。 */
+export function JobInterview({ initialPattern, weak, back, saved }: Props) {
+  // 导航命令在首次渲染后即被消费。先留住静态专题号，等本机工作区核对完成再展示选题。
+  const [pattern] = useState(initialPattern)
   const [access, setAccess] = useState<JobAccess>()
   const identity = useRef('')
   const [session, start] = useState<JobSession>()
@@ -37,7 +40,7 @@ export function JobInterview({ weak, back, saved }: Props) {
     {access && session ? <JobRounds session={session} access={access} saved={saved} back={back} refresh={() => refresh(rev + 1)} /> :
       <div className="space-y-3">
         <button className="ui-btn" onClick={back}>返回模拟面试</button>
-        {access && <JobSetup scope={access.scope} weak={weak} start={start} />}
+        {access && <JobSetup pattern={pattern} scope={access.scope} weak={weak} start={start} />}
       </div>}
   </Page>
 }

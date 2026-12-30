@@ -154,6 +154,8 @@ interface View {
   // 只传递本模块训练场次号，原件、字幕和工作区授权不进入地址栏。
   paperID?: string
   weakID?: string
+  // 只在组件内传递七种固定专题之一。面试入口不携带原作答、代码、模型授权或自动开始指令。
+  jobPattern?: Pattern
   pattern?: Pattern
   feedbackID?: string
   retrySelection?: RetrySelection
@@ -462,6 +464,7 @@ export function PracticeModule({ active }: { active: boolean }) {
                 openGoal={goalID => setView({ tab: 'goals', goalID })} />}
               {view.tab === 'goals' && <GoalsView goalID={view.goalID} clearGoal={() => setTab('goals')} session={workspace} lookup={view.shortcut === 'knowledge'} key={view.guided ? 'start' : 'goals'} finishGuide={view.guided ? () => setTab('today') : undefined} initialDraft={view.goalDraft} initialMaterials={view.goalMaterials} rev={rev} onReload={reload} onMastery={openMastery} />}
               {(view.tab === 'training' || view.tab === 'exam' || view.tab === 'diagnosis') && <TrainingView
+                interview={jobPattern => setView({ tab: 'interview', shortcut: 'job', jobPattern })}
                 preset={view.tab === 'exam' ? 'exam' : view.tab === 'diagnosis' ? 'diagnose' : undefined} initialScene={view.scene} paperID={view.paperID} pattern={view.pattern} weakID={view.weakID} fromMistakes={view.mistakeGroups} retrySelection={view.retrySelection} feedbackID={view.feedbackID} initialDraft={view.questionDraft} key={view.tab !== 'training' ? view.tab : view.paperID ? 'paper:' + view.paperID : view.pattern ? 'pattern:' + view.pattern : view.weakID ? 'weak:' + view.weakID : view.feedbackID ?? view.concept} initial={view.concept} rev={rev} reload={reload} mastery={openMastery} />}
               {view.tab === 'mastery' && <MasteryView train={trainInScene} rev={rev} reload={reload} concept={view.concept} scene={view.scene} select={openMastery} goals={() => setTab('goals')} retest={slug => openProblem(slug, 'retest')} />}
               {view.tab === 'calendar' && <Page>
@@ -486,7 +489,7 @@ export function PracticeModule({ active }: { active: boolean }) {
               {view.tab === 'english' && <EnglishView key={view.dictation ? 'dictation' : 'english'} blind={view.dictation} rev={rev} ask={englishQuestion => setView({ tab: 'tutor', englishQuestion })} />}
               {view.tab === 'workshop' && <LabView workshop draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} />}
               {view.tab === 'research' && <ResearchView draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} enabled={codelabOn} reload={reload} />}
-              {(view.tab === 'interview' || view.tab === 'architecture') && <InterviewView
+              {(view.tab === 'interview' || view.tab === 'architecture') && <InterviewView initialPattern={view.jobPattern}
                 shortcut={view.tab === 'architecture' ? 'architecture' : view.shortcut}
                 leaveDesign={view.tab === 'architecture' ? () => setTab('interview') : undefined} rev={rev} onReload={reload} />}
               {view.tab === 'share' && <ShareView rev={rev} />}

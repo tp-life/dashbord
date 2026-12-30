@@ -33,7 +33,7 @@ type VariationGroup = { concept: string; scene: string; cause: string; ready: bo
 type WeakFocus = { id: string; active: string[]; choices: { cause: string; ids: string[] }[] }
 type ReadingReference = { title?: string; edition?: string; status: 'current' | 'changed' | 'unavailable' }
 type Board = { weekly?: AlgorithmPaper; patterns?: AlgorithmPool[]; reading_refs?: Record<string, ReadingReference>; weak?: WeakFocus; packs?: PackHistory[]; spot_pools: SpotPool[]; variations: VariationGroup[]; weaknesses: Weakness[]; catalog: Question[]; starter: string[]; sessions: Session[]; attempts: Record<string, Attempt>; incomplete: boolean; targets: { id: string; name: string; scenes: string[] }[] }
-type Props = { preset?: 'exam' | 'diagnose'; paperID?: string; pattern?: Pattern; weakID?: string; fromMistakes?: boolean; retrySelection?: RetrySelection; feedbackID?: string; initialDraft?: Question; initial?: string; initialScene?: string; rev: number; reload: () => void; mastery: (id: string, scene?: string) => void }
+type Props = { interview: (pattern: Pattern) => void; preset?: 'exam' | 'diagnose'; paperID?: string; pattern?: Pattern; weakID?: string; fromMistakes?: boolean; retrySelection?: RetrySelection; feedbackID?: string; initialDraft?: Question; initial?: string; initialScene?: string; rev: number; reload: () => void; mastery: (id: string, scene?: string) => void }
 
  /** Deadline 接收服务端截止秒数 at，返回当前设备的倒计时提示。页面重新激活后按绝对时间补偿，实际成绩由服务端核对。 */
 function Deadline({ at }: { at: number }) {
@@ -174,8 +174,8 @@ function ReadingOrigin({ q, reference }: { q: Question; reference?: ReadingRefer
     {reference?.status === 'changed' && ' · 书目已更新，请核对原定位'}</span>
 }
 
-/** Feedback 接收来源定位 reference、原始作答 a、保存与导航函数，返回可核对的评分明细。归因只追加修订，失败保留上次确认值。 */
-function Feedback({ a, save, mastery, retry, source, reference, active, submitted = true }: { submitted?: boolean; active: boolean; reference?: ReadingReference; source?: Attempt; a: Attempt; save: Save; mastery: Props['mastery']; retry: (rows: Attempt[]) => void }) {
+/** Feedback 接收可选的专题面试入口 oral（无参回调）、来源定位 reference、原始作答 a、保存与导航函数，返回可核对的评分明细。归因只追加修订，失败保留上次确认值。 */
+function Feedback({ oral, a, save, mastery, retry, source, reference, active, submitted = true }: { oral?: () => void; submitted?: boolean; active: boolean; reference?: ReadingReference; source?: Attempt; a: Attempt; save: Save; mastery: Props['mastery']; retry: (rows: Attempt[]) => void }) {
   const q = a.question
   const [studio, setStudio] = useState(false)
   /** classify 接收全部已选分类，返回保存后的修订号。明确携带已见分支，陈旧编辑须刷新后重试。 */
@@ -192,6 +192,12 @@ function Feedback({ a, save, mastery, retry, source, reference, active, submitte
     {q.options && <p>{q.options.map((x, i) => String.fromCharCode(65 + i) + '. ' + x).join('　')}</p>}
     <p className="whitespace-pre-wrap">我的回答 · {a.answer}{'\n'}参考答案 · {q.key}{'\n'}依据 · {q.reason}</p>
     {a.check && <ObjectiveFeedback check={a.check} />}
+    {submitted && oral && <Extension name="algorithm"><Extension name="job">
+      <div className="flex flex-wrap items-center gap-2">
+        <span>陌生变式首练独立通过 · 仅核对数值结果</span>
+        <button className="ui-btn ui-btn-sm" onClick={oral}>用本专题练面试</button>
+      </div>
+    </Extension></Extension>}
     {a.resolved && a.resolution && <p className="text-muted">
       已通过独立复测{a.resolved_at ? ' · ' + new Date(a.resolved_at * 1000).toLocaleString() : ''}
       <a className="ml-2 underline" href={'#practice/feedback:' + a.resolution}>查看复测依据</a>
@@ -223,8 +229,8 @@ function Feedback({ a, save, mastery, retry, source, reference, active, submitte
   </article>
 }
 
-/** TrainingView 接收初始模式预设（考试或诊断，只预选规则，绝不自动开考）、可选训练场次、专题、作答编号、知识点与初始场景（字符串）、刷新序号和导航回调，返回组卷、接续与反馈页面。失败保留上次快照和请求号。 */
-export function TrainingView({ preset, paperID, pattern, weakID, fromMistakes, retrySelection, feedbackID, initial, initialScene, initialDraft, rev, reload, mastery }: Props) {
+/** TrainingView 接收面试导航 interview（专题号回调）、初始模式预设（考试或诊断，只预选规则，绝不自动开考）、可选训练场次、专题、作答编号、知识点与初始场景（字符串）、刷新序号和导航回调，返回组卷、接续与反馈页面。失败保留上次快照和请求号。 */
+export function TrainingView({ interview, preset, paperID, pattern, weakID, fromMistakes, retrySelection, feedbackID, initial, initialScene, initialDraft, rev, reload, mastery }: Props) {
   const [board, setBoard] = useState<Board>()
   // 预选来自错题本，关闭、退出或开启训练后不再自动弹出。刷新地址不会重放任何写操作。
   const [selection, preview] = useState(retrySelection)
@@ -464,6 +470,11 @@ export function TrainingView({ preset, paperID, pattern, weakID, fromMistakes, r
     const id = await save({ action: 'start', set, check_cause: selection.cause })
     if (id) open(id)
   }
+  /** oralFor 接收作答号 id（字符串），仅对服务端核定的独立首练返回导航回调，资料不全时没有入口，无写入或异常。 */
+  function oralFor(id: string) {
+    const pool = board?.patterns?.find(p => p.proofs?.includes(id))
+    return pool ? () => interview(pool.key) : undefined
+  }
   /** sourceFor 接收一次作答，返回可制作变式的交卷来源。诊断、未交卷和缺失引用在下一次同步前不开放。 */
   function sourceFor(a: Attempt) {
     if (a.diagnostic || !finished.has(a.id) || board?.incomplete) return
@@ -541,7 +552,7 @@ export function TrainingView({ preset, paperID, pattern, weakID, fromMistakes, r
         </div>
       </Card>}
       {feedbackID && !focus && <Card title="关联的专项作答" actions={<a className="ui-btn ui-btn-sm" href={fromMistakes ? '#practice/mistakes:groups' : '#practice/goals'}>{fromMistakes ? '返回错题本' : '返回目标'}</a>}>
-        {linked && !linked.diagnostic ? <Feedback active={active.has(linked.id)} key={linked.id} reference={board.reading_refs?.[linked.question.id]} source={sourceFor(linked)} a={linked} save={save} mastery={mastery} retry={retry} /> :
+        {linked && !linked.diagnostic ? <Feedback oral={oralFor(linked.id)} active={active.has(linked.id)} key={linked.id} reference={board.reading_refs?.[linked.question.id]} source={sourceFor(linked)} a={linked} save={save} mastery={mastery} retry={retry} /> :
           <p className="text-sm text-muted">作答尚未交卷、不可用或尚未同步。</p>}
       </Card>}
       {/* 只向下载面板传递选择范围，题面和首题进度由服务端重新核对。 */}
@@ -568,7 +579,7 @@ export function TrainingView({ preset, paperID, pattern, weakID, fromMistakes, r
             </Card>}
           {deferFeedback && s.results.length > 0 && <p className="text-sm text-muted">已保存 {s.results.length} 题，交卷后统一查看判分、参考答案与复测结果。</p>}
           {!deferFeedback && results.length > 0 && <Card title="作答反馈" description="最近提交排在前面。主观题自评不计为独立通过。">
-            <div className="divide-y divide-hairline">{[...results].reverse().map(a => <Feedback submitted={!s.current} active={active.has(a.id)} key={a.id} reference={board.reading_refs?.[a.question.id]} source={sourceFor(a)} a={a} save={save} mastery={mastery} retry={retry} />)}</div>
+            <div className="divide-y divide-hairline">{[...results].reverse().map(a => <Feedback submitted={!s.current} oral={oralFor(a.id)} active={active.has(a.id)} key={a.id} reference={board.reading_refs?.[a.question.id]} source={sourceFor(a)} a={a} save={save} mastery={mastery} retry={retry} />)}</div>
           </Card>}
         </>}
       </> : byTopic && queue.scope ? <TopicPractice key={queue.scope} workspace={{ scope: queue.scope, lock: clear }}
@@ -648,7 +659,7 @@ export function TrainingView({ preset, paperID, pattern, weakID, fromMistakes, r
             return <details key={w.sample + w.cause} className="mt-3 text-sm">
               <summary className="cursor-pointer break-words">{w.state} · {w.cause || '未归因'} · {a.scene} · {w.history.length} 次 · {a.question.prompt}</summary>
               <p className="my-2 text-xs text-muted">首次 {new Date(w.first * 1000).toLocaleString()} · 最近 {new Date(w.last * 1000).toLocaleString()}</p>
-              {w.history.map(id => <Feedback active={active.has(id)} key={id} reference={board.reading_refs?.[board.attempts[id].question.id]} source={sourceFor(board.attempts[id])} a={board.attempts[id]} save={save} mastery={mastery} retry={retry} />)}
+              {w.history.map(id => <Feedback oral={oralFor(id)} active={active.has(id)} key={id} reference={board.reading_refs?.[board.attempts[id].question.id]} source={sourceFor(board.attempts[id])} a={board.attempts[id]} save={save} mastery={mastery} retry={retry} />)}
             </details>
           })}
         </Card>

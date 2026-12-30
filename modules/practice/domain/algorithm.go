@@ -16,6 +16,8 @@ type AlgorithmPool struct {
 	Fresh       []string `json:"fresh"`
 	Completed   int      `json:"completed"`
 	Independent int      `json:"independent"`
+	// 只返回已交卷且符合独立首练条件的作答号。客户端据此定位首练并选择口述题，无须从自评或题名猜测。
+	Proofs []string `json:"proofs,omitempty"`
 }
 
 // algorithmSet 是内置版本的私有定义，题号与题目逐一固定，调整显示顺序不应改变历史题义。
@@ -79,9 +81,9 @@ func DrillSeeds() []DrillEvent {
 	return all
 }
 
-// AlgorithmPools 无参数，返回本机当前快照的可选题。题目在开卷时落库，即使未交卷、只看过题面也不能再当作陌生题。
+// AlgorithmPools 接收报告时刻 now（time.Time），返回本机可选题与已交卷的首练依据，无外部错误。题目在开卷时落库，即使未交卷、只看过题面也不能再当作陌生题。
 // 离线另一端可能同时开卷，因此不以未见状态推断独立掌握；乱序同步未齐时禁止开启。
-func (b DrillBoard) AlgorithmPools() []AlgorithmPool {
+func (b DrillBoard) AlgorithmPools(now time.Time) []AlgorithmPool {
 	// 只认最早开卷的会话及其首份提交。重练、提示后答对和复测均不补记为首次独立通过。
 	// 双端离线并发开卷或同一作答分叉时以时间、稳定编号排序，保证回放与恢复不受消息到达次序影响。
 	first := make(map[string]DrillEvent)
@@ -107,15 +109,19 @@ func (b DrillBoard) AlgorithmPools() []AlgorithmPool {
 			answers[id] = row
 		}
 	}
+	// 必须先确定首份作答，随后再核对交卷。前缀分叉时，不能因为另一条分支先交卷就跳过较早的失败。
+	submitted := b.Submitted(now.Unix())
 	var pools []AlgorithmPool
 	for _, set := range algorithmSets() {
 		pool := AlgorithmPool{Key: set.key, Name: set.name, Fresh: []string{}}
 		for _, q := range set.questions {
 			pool.Items = append(pool.Items, q.ID)
-			if a := answers[q.ID]; a != nil && !b.Incomplete {
+			if a := answers[q.ID]; a != nil && submitted[a.ID] != nil && !a.Diagnostic && !b.Incomplete {
 				pool.Completed++
-				if a.Status == "passed" && !a.Previewed && !a.Retest && (a.Grade == "good" || a.Grade == "easy") {
-					pool.Independent++
+				// 参考答案、辅助、不确定和超时均不能形成迁移依据。后续复测仍可解决错题，但不追补首练通过。
+				if a.Status == "passed" && !a.Previewed && !a.Retest && a.Help == 0 && !a.Unsure && !a.Overtime && (a.Grade == "good" || a.Grade == "easy") {
+					pool.Proofs = append(pool.Proofs, a.ID)
+					pool.Independent = len(pool.Proofs)
 				}
 			}
 			if _, seen := b.Events[q.ID]; !seen && !b.Incomplete {
@@ -146,7 +152,7 @@ func (b DrillBoard) CheckPattern(key string, cmd DrillCommand, now time.Time) er
 	if key == "mixed" && cmd.Set.Mode == "strict" && cmd.Set.Concept == "" && len(cmd.Set.Items) == 3 {
 		// 只核对用户抽出的三个不同模式，不接受同一专题的多道题或其他题库的编号。
 		count := 0
-		for _, p := range b.AlgorithmPools() {
+		for _, p := range b.AlgorithmPools(now) {
 			if len(p.Fresh) > 0 && slices.Contains(cmd.Set.Items, p.Fresh[0]) {
 				count++
 			}
@@ -156,7 +162,7 @@ func (b DrillBoard) CheckPattern(key string, cmd DrillCommand, now time.Time) er
 		}
 	}
 	if cmd.Set.Mode == "strict" {
-		for _, p := range b.AlgorithmPools() {
+		for _, p := range b.AlgorithmPools(now) {
 			if p.Key == key && len(cmd.Set.Items) <= len(p.Fresh) && slices.Equal(cmd.Set.Items, p.Fresh[:len(cmd.Set.Items)]) {
 				return nil
 			}
