@@ -71,6 +71,19 @@ jobs:
   return sample
 }
 
+/** 接收 sample（本轮新建的临时交付仓库），返回同提交附属工作树路径与已核实的私有登记目录。
+ * 只允许在原始无远端样本创建已知名称的分支，目录已存在或登记位置异常时终止，避免后续演练操作其他路径。 */
+export async function createDeliveryWorktree(sample) {
+  assert.ok(!(await git(sample, 'remote')) && await git(sample, 'rev-parse', 'HEAD') === sample.before)
+  const root = join(sample.repo, '..', 'workflow-tree')
+  await mkdir(root)
+  await git(sample, 'worktree', 'add', '-b', 'workflow-tree', root, 'HEAD')
+  const meta = await git(sample, '-C', root, 'rev-parse', '--absolute-git-dir')
+  assert.ok(meta === join(sample.repo, '.git', 'worktrees', 'workflow-tree') && await realpath(meta) === meta,
+    '附属工作树的登记目录不属于本轮样本')
+  return { root, meta }
+}
+
 /** 接收 sample（createDeliveryRepository 创建的独立样本），准备分支、储藏和同一文件的两层改动。
  * 返回只读核对函数。必须先在干净样本上保存版本计划，已有远端、分支、改动或储藏时停止，避免覆盖非样本内容。
  */
