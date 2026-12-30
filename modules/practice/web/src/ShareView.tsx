@@ -57,11 +57,11 @@ export function ShareView({rev}:{rev:number}){
 function exercises(raw:string):string {
   if(!raw)return ''
   try {
-    const pack=JSON.parse(raw) as {format:string;items:{kind:string;exercise?:{kind:string;prompt:string;options?:string[];key?:string;hint?:string;reason?:string}}[]}
+    const pack=JSON.parse(raw) as {format:string;items:{kind:string;exercise?:{subject?:string;kind:string;prompt:string;options?:string[];key?:string;hint?:string;reason?:string}}[]}
     if(pack.format!=='practice.share.v1'||!pack.items.length||pack.items.length>50||pack.items.some(item=>item.kind!=='exercise'||!item.exercise))return ''
     const items=pack.items.map(item=>{
-      const {kind,prompt,options,key,hint,reason}=item.exercise!
-      return {kind,prompt,options,key,hint,reason}
+      const {subject,kind,prompt,options,key,hint,reason}=item.exercise!
+      return {subject,kind,prompt,options,key,hint,reason}
     })
     return JSON.stringify({format:'practice.exercises.v1',items})
   }catch{return ''}

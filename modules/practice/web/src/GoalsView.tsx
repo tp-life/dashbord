@@ -173,7 +173,7 @@ export function GoalForm({ diagnosisScope, standalone, rev, edit, concepts, busy
           <option value="">跳过自评</option><option value="beginner">刚入门</option><option value="familiar">了解基础</option><option value="experienced">有实践经验</option>
         </select></Field>
       </div>
-      {!standalone && diagnosisScope && <GoalDiagnosis key={diagnosisScope} scope={diagnosisScope} rev={rev}
+      {!standalone && diagnosisScope && <GoalDiagnosis key={diagnosisScope} scope={diagnosisScope} subject={g.subject} rev={rev}
         value={g.assessment} choose={assessment => patch({ assessment })} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-ink">学习路线</h3>

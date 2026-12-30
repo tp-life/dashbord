@@ -190,7 +190,7 @@ function Answer({ copy, queue, draft, protect }: { protect: (dirty: boolean) => 
     finally { wait(false) }
   }
   return <fieldset disabled={busy || queue.sending} className="min-w-0 space-y-3 break-words">
-    <strong>{copy.title} · {kinds[copy.question.kind]} · 第 {copy.question.version} 版</strong>
+    <strong>{copy.title} · {copy.question.subject && copy.question.subject + ' · '}{kinds[copy.question.kind]} · 第 {copy.question.version} 版</strong>
     {!!copy.position && <div className="text-xs text-muted">试卷共 {copy.total} 题 · 本批还可作答 {(copy.next?.length ?? 0)+1} 题 · 未下载 {(copy.total ?? 0)-copy.position-(copy.next?.length ?? 0)} 题</div>}
     <p className="whitespace-pre-wrap">{copy.question.prompt}</p>
     <div onKeyDown={submitKey}><ResponseInput q={copy.question} value={answer} change={change} /></div>

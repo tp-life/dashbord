@@ -11,7 +11,7 @@ export type Variation = { step: string; difficulty: string; minutes: number } & 
   | { detached?: false; reading?: ReadingLines; merge_heads?: string[]; origin: string; head: string }
 )
 export const kinds = { single: '单选', multi: '多选', judge: '判断', blank: '填空', short: '简答', teach: '费曼讲解' }
-export type Question = { variation?: Variation; id: string; version: number; kind: keyof typeof kinds; prompt: string; options?: string[]; hint?: string; key?: string; reason?: string }
+export type Question = { subject?: string; variation?: Variation; id: string; version: number; kind: keyof typeof kinds; prompt: string; options?: string[]; hint?: string; key?: string; reason?: string }
 export type Save = (command: { action: string; base?: string; [key: string]: unknown }) => Promise<string | undefined>
 
 /** ExerciseEditor 接收原题 q、保存函数 save、可选本页试做回调 tryDraft 与关闭回调 close，返回发布表单。未通过校验时保留未发布的输入。 */
@@ -28,7 +28,7 @@ export function ExerciseEditor({ q, save, tryDraft, close }: { q?: Question; try
     const form = new FormData(event.currentTarget)
     /** value 接收字段名，返回去掉首尾空白的文本，缺失返回空串，无异常。 */
     const value = (name: string) => String(form.get(name) ?? '').trim()
-    const exercise = { kind, prompt: value('prompt'), options: choice ? value('options').split('\n').map(x => x.trim()) : undefined,
+    const exercise = { subject: value('subject') || undefined, kind, prompt: value('prompt'), options: choice ? value('options').split('\n').map(x => x.trim()) : undefined,
       key: choice ? value('key').toUpperCase() : value('key'), hint: value('hint'), reason: value('reason') }
     // 试做和发布分别处理。即使浏览器没有提供提交按钮，也只能进入试做，不能把回车解释为入库许可。
     if (tryDraft && draft && (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') !== 'publish') {
@@ -44,6 +44,9 @@ export function ExerciseEditor({ q, save, tryDraft, close }: { q?: Question; try
       // 许可只覆盖本人看过的这一版。修改答案、选项或题干后重新确认，临时试做始终不要求发布授权。
       if (approved && (event.target as HTMLElement).getAttribute('name') !== 'publishConsent') allow(false)
     }} className="space-y-3 text-sm">
+      <Field label="学科（可选）" hint="随本版题目同步，导出题包时一并分享。">
+        <input className="ui-input w-full" name="subject" maxLength={40} defaultValue={q?.subject} placeholder="例如，英语或离散数学" />
+      </Field>
       <Field label="题型"><select className="ui-select" value={kind} onChange={e => setKind(e.target.value as Question['kind'])}>
         {Object.entries(kinds).map(([k, text]) => <option key={k} value={k}>{text}</option>)}
       </select></Field>

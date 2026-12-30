@@ -229,6 +229,11 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "未能确认当前身份，仍可使用手动学习"})
 		return
 	}
+	// 目标编辑中的对话携带打开草稿时的工作区。切换身份后，旧页不得借新身份读取配置、
+	// 预览草稿、发送或撤销。未绑定草稿的旧版普通辅导仍按原有身份和用途校验。
+	if r.Header.Get("X-Practice-Scope") != "" && m.studyPrivateAccess(w, r) == "" {
+		return
+	}
 	if r.Method == http.MethodGet && r.URL.Query().Has("media_receipt") {
 		m.handleMediaReceipt(w, r, owner)
 		return

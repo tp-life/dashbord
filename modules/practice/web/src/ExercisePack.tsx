@@ -6,12 +6,12 @@ import { errText } from './shared'
 import { kinds } from './ExerciseFields'
 
 const sample = JSON.stringify({ format: 'practice.exercises.v1', items: [
-  { kind: 'single', prompt: '下列哪个数是偶数？', options: ['3', '4'], key: 'B', hint: '用 2 去除。', reason: '4 除以 2 的余数为 0。' },
+  { subject: '数学', kind: 'single', prompt: '下列哪个数是偶数？', options: ['3', '4'], key: 'B', hint: '用 2 去除。', reason: '4 除以 2 的余数为 0。' },
   { kind: 'blank', prompt: '一周有几天？', key: '7\n七', hint: '从周一数到周日。', reason: '一个完整星期有七天。' },
 ] }, null, 2)
 
 const names = { new: '新增', duplicate: '内容重复，跳过', conflict: '题面相同，勾选后另存', invalid: '格式错误，跳过' }
-type Row = { kind: string; prompt: string; options?: string[]; status: keyof typeof names; detail?: string }
+type Row = { subject?: string; kind: string; prompt: string; options?: string[]; status: keyof typeof names; detail?: string }
 type Result = { rows: Row[]; added: string[] }
 type Props = { scope?: string; close: (added?: string[]) => void; remaining: number }
 
@@ -99,7 +99,7 @@ export function ExercisePack({ scope, close, remaining }: Props) {
         <a className="underline" download="practice-exercises.json" href={'data:application/json;charset=utf-8,' + encodeURIComponent(sample)}>下载示例</a>
         <Extension name="share"><a className="underline" href="#practice/share">导出题包</a></Extension>
       </div>
-      <p className="text-xs text-muted">导出时在学习分享包中只选「练习题」，预览并核对后下载专项训练题包。离开本页前请保留尚未导入的内容。</p>
+      <p className="text-xs text-muted">可选字段 subject 用于按学科组卷，最多 40 字。导出时在学习分享包中只选「练习题」，预览并核对后下载专项训练题包。离开本页前请保留尚未导入的内容。</p>
       <details>
         <summary className="cursor-pointer">格式说明与样例</summary>
         <p className="my-2">UTF-8 JSON，每包 1 至 50 题，最多 1 MiB。题型为 single 单选、multi 多选、judge 判断、blank 填空、short 简答或 teach 费曼讲解。仅选择题填写 2 至 8 个选项，答案按升序写字母，如 AC。判断题填“对”或“错”。填空题的等价答案按行分隔。</p>
@@ -121,7 +121,7 @@ export function ExercisePack({ scope, close, remaining }: Props) {
             <input type="checkbox" className="mt-1" disabled={r.status === 'invalid' || r.status === 'duplicate'} checked={picks.includes(i)}
               onChange={e => setPicks(e.target.checked ? [...picks, i] : picks.filter(n => n !== i))} />
             <span className="min-w-0 whitespace-pre-wrap break-all">
-              <span className="text-muted">{i + 1} · {Object.hasOwn(kinds, r.kind) ? kinds[r.kind as keyof typeof kinds] : '未知题型'} · {names[r.status]} {r.detail}</span>
+              <span className="text-muted">{i + 1} · {r.subject && r.subject + ' · '}{Object.hasOwn(kinds, r.kind) ? kinds[r.kind as keyof typeof kinds] : '未知题型'} · {names[r.status]} {r.detail}</span>
               <br />{r.prompt}{r.options?.length ? '\n' + r.options.join(' / ') : ''}
             </span>
           </label>)}</div>

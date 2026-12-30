@@ -8,6 +8,7 @@ import (
 
 // OfflineQuestion 仅允许渲染题目需要的字段。显式白名单可防后续新增解析、变式来源或评分字段随下载泄露。
 type OfflineQuestion struct {
+	Subject string   `json:"subject,omitempty"`
 	ID      string   `json:"id"`
 	Version int      `json:"version"`
 	Kind    string   `json:"kind"`
@@ -53,7 +54,7 @@ func (b DrillBoard) DownloadPaper(head string, count int) (OfflinePaper, error) 
 				return OfflinePaper{}, errors.New("试卷版本尚未同步完整，请稍后再下载")
 			}
 			q := e.Exercise
-			paper.Questions = append(paper.Questions, OfflineQuestion{ID: id, Version: e.Seq, Kind: q.Kind, Prompt: q.Prompt, Options: slices.Clone(q.Options)})
+			paper.Questions = append(paper.Questions, OfflineQuestion{ID: id, Version: e.Seq, Subject: q.Subject, Kind: q.Kind, Prompt: q.Prompt, Options: slices.Clone(q.Options)})
 		}
 		return paper, nil
 	}

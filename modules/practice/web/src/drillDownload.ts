@@ -4,7 +4,7 @@ import type { DrillTicket } from './drillOutbox'
 import type { StudyIdentity } from './studyWorkspace'
 import { seal, unseal } from './localCopy'
 
-type Face = Pick<Question, 'id' | 'version' | 'kind' | 'prompt' | 'options'>
+type Face = Pick<Question, 'id' | 'version' | 'subject' | 'kind' | 'prompt' | 'options'>
 export type DrillPaper = { session: string; head: string; title: string; position: number; total: number; questions: Face[]
   answer: string; raw?: string; unsure?: boolean }
 export type DrillRange = { session: string; head: string; position: number; total: number; question: string }
@@ -23,8 +23,8 @@ export function drillName(scope: string) {
 /** face 接收题目投影，返回可落盘的最小字段。缺失题面或版本时拒绝替换旧下载，不透传答案、提示或来源。 */
 function face(q: Face): Face {
   if (!q?.id || !q.prompt || !q.version) throw new Error('题面副本异常')
-  const { id, version, kind, prompt, options } = q
-  return { id, version, kind, prompt, options }
+  const { id, version, subject, kind, prompt, options } = q
+  return { id, version, subject, kind, prompt, options }
 }
 
 /** paperCopy 接收派发结果、原页面范围和所选题数，返回校验过的本机首题和后续队列。版本错配或题目缺失时抛错。 */

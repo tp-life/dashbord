@@ -11,6 +11,7 @@ import type { Pattern } from './algorithmTrace'
 import { SpotCheck, type SpotPool } from './SpotCheck'
 import { TopicPractice } from './TopicPractice'
 import { VariationStudio } from './VariationStudio'
+import { allQuestions, paperSelection, QuestionFilters, SelectedPaper, subjectLabel } from './PaperSelection'
 import { ExercisePack, PackRecords, type PackHistory } from './ExercisePack'
 import { ExerciseEditor, ResponseInput, kinds, useSubmitKey, type Question, type Save } from './ExerciseFields'
 import { TutorFeedback } from './TutorFeedback'
@@ -99,7 +100,7 @@ function Workbench({ s, save, open, changed, protectedCopy, pendingDraft }: { pr
     const id = await save({ action, guide, marks: action === 'submit' && marks.some(Boolean) ? marks : undefined, base: s.head, answer: action === 'resume' ? undefined : answer, ...(action === 'resume' ? {} : { raw, unsure }) })
     if (id) open(action === 'pause' ? '' : id)
   }
-  return <Card title={s.set.title + ' · ' + (s.results.length + 1) + ' / ' + s.set.items.length} description={modes[s.set.mode] + ' · ' + kinds[q.kind] + ' · 第 ' + q.version + ' 版'}>
+  return <Card title={s.set.title + ' · ' + (s.results.length + 1) + ' / ' + s.set.items.length} description={modes[s.set.mode] + ' · ' + (q.subject ? q.subject + ' · ' : '') + kinds[q.kind] + ' · 第 ' + q.version + ' 版'}>
     {s.deadline && <Deadline at={s.deadline} />}
     {protectedCopy && <p className="mb-3 text-xs text-muted">离线可保存、暂停和提交当前题。确认后才能查看反馈或进入下一题。{s.deadline && '考试以服务器收到作答的时间为准，离线不会延长时限。'}</p>}
     {s.paused ? <button className="ui-btn ui-btn-primary" onClick={() => act('resume')}>恢复训练</button> :
@@ -185,7 +186,7 @@ function Feedback({ oral, a, save, mastery, retry, source, reference, active, su
   const weak = !a.diagnostic && (a.status === 'failed' || a.status === 'assisted')
   return <article className="space-y-2 break-words py-3 text-sm">
     <div className="flex flex-wrap justify-between gap-2">
-      <strong>{kinds[q.kind]} · {a.diagnostic && a.status === 'pending' ? '对照参考自查' : outcomes[a.status]}{a.resolved && ' · 已解决'}</strong>
+      <strong>{q.subject && q.subject + ' · '}{kinds[q.kind]} · {a.diagnostic && a.status === 'pending' ? '对照参考自查' : outcomes[a.status]}{a.resolved && ' · 已解决'}</strong>
       <span className="text-xs text-muted">第 {q.version} 版 · {a.scene} · {new Date(a.at * 1000).toLocaleString()}</span>
     </div>
     <p className="whitespace-pre-wrap">{q.prompt}</p>
@@ -243,6 +244,7 @@ export function TrainingView({ interview, preset, paperID, pattern, weakID, from
   const [minutes, setMinutes] = useState(15)
   const [title, setTitle] = useState('')
   const [material, selectMaterial] = useState('')
+  const [paperFilter, filterPaper] = useState(allQuestions)
   const [picked, setPicked] = useState<string[]>([])
   const [byTopic, selectTopic] = useState(false)
   const [importing, setImporting] = useState(false)
@@ -284,6 +286,7 @@ export function TrainingView({ interview, preset, paperID, pattern, weakID, from
       setFocus('')
       setBaseline(undefined)
       setPicked([])
+      filterPaper(allQuestions)
       setTitle('')
       setScene('')
       setConcept('')
@@ -488,7 +491,8 @@ export function TrainingView({ interview, preset, paperID, pattern, weakID, from
   // 独立题有意不保留私人出处，跨端只按通用标志集合展示。资料号固定为 UUID，不会与该筛选值重合。
   const hasIndependent = board?.catalog.some(q => q.variation?.detached)
   const selectedBook = books.has(material) || material === 'independent' && hasIndependent ? material : ''
-  const candidates = (board?.catalog ?? []).filter(q => selectedBook === 'independent'
+  const paper = paperSelection(board?.catalog ?? [], board?.starter ?? [], picked, paperFilter)
+  const candidates = paper.candidates.filter(q => selectedBook === 'independent'
     ? q.variation?.detached : !selectedBook || q.variation?.reading && q.variation.origin === selectedBook)
   const variations = (board?.variations ?? []).filter(g => (!concept || g.concept === concept) && (!issueScene || g.scene === issueScene) && (!filter || g.cause === filter))
   // 不同目标、场景和错因不能混用同一份成绩。按最前一条的场景组卷，同一版本仅取最近的一份，保留其他历史供单独复测。
@@ -586,6 +590,7 @@ export function TrainingView({ interview, preset, paperID, pattern, weakID, from
         close={() => selectTopic(false)} saved={id => {
           // 独立变式不属于任何资料。回到全库以便立即核对新题，已有的五十题不能被新发布挤掉。
           selectMaterial('')
+          filterPaper(allQuestions)
           setPicked(ids => ids.length < 50 && !ids.includes(id) ? [...ids, id] : ids)
           setRefresh(n => n + 1)
         }} /> : importing ? <ExercisePack remaining={50 - picked.length} scope={queue.scope} close={ids => {
@@ -593,7 +598,11 @@ export function TrainingView({ interview, preset, paperID, pattern, weakID, from
         setImporting(false)
         setRefresh(n => n + 1)
       }} /> : editor ? <ExerciseEditor q={editor === 'new' ? undefined : editor} save={save} close={id => {
-        if (id) setPicked(ids => [...ids.filter(v => editor === 'new' || v !== editor.id), id])
+        // 修订只原位替换当前草稿中的对应版本；已满时保留新发布的题目，不能挤掉用户核对过的题序。
+        if (id) setPicked(ids => {
+          if (editor !== 'new' && ids.includes(editor.id)) return ids.map(old => old === editor.id ? id : old)
+          return ids.length < 50 ? [...ids, id] : ids
+        })
         setEditor(undefined)
       }} /> : <>
         {pattern && (board.patterns?.length ? <AlgorithmLab weekly={board.weekly} challenge={startChallenge} selected={pattern} pools={board.patterns} targets={board.targets} start={startPattern}
@@ -613,6 +622,7 @@ export function TrainingView({ interview, preset, paperID, pattern, weakID, from
             </select></Field>
             {mode === 'exam' && <Field label="限时分钟数（1 至 240）"><input type="number" className="ui-input" value={minutes || ''} min={1} max={240} onChange={e => setMinutes(Number(e.target.value))} /></Field>}
           </div>
+          <QuestionFilters filter={paperFilter} subjects={paper.subjects} count={candidates.length} change={filterPaper} />
           {(!!books.size || hasIndependent) && <div className="mt-3 flex flex-wrap items-end gap-2 text-sm">
             <label className="min-w-0 flex-1">按出题来源筛选
               <select className="ui-select block w-full" value={selectedBook} onChange={e => selectMaterial(e.target.value)}>
@@ -623,17 +633,18 @@ export function TrainingView({ interview, preset, paperID, pattern, weakID, from
             </label>
             {selectedBook && <button className="ui-btn ui-btn-sm" onClick={() => setPicked(candidates.slice(0, 50).map(q => q.id))}>
               {selectedBook === 'independent' ? '仅选独立命题' : '仅选本资料'}{candidates.length > 50 ? '前 50' : ' ' + candidates.length} 题</button>}
-            {!!picked.length && <button className="ui-btn ui-btn-sm" onClick={() => setPicked([])}>清空已选</button>}
           </div>}
+          {!candidates.length && <p className="mt-2 text-sm text-muted">没有匹配的题目。可调整筛选、自建题目或导入题包。</p>}
           <div className="my-3 max-h-80 divide-y divide-hairline overflow-y-auto">{candidates.map(q => <div className="flex items-center gap-2 py-2 text-sm" key={q.id}>
             <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2"><input className="mt-1" type="checkbox" checked={picked.includes(q.id)} disabled={picked.length >= 50 && !picked.includes(q.id)}
               onChange={e => setPicked(e.target.checked ? [...picked, q.id] : picked.filter(v => v !== q.id))} />
-              <span className="min-w-0 break-words"><span className="text-muted">{q.variation?.detached && '独立命题 · 建议 ' + q.variation.minutes + ' 分钟 · '}{q.variation && q.variation.step + '变式 · ' + q.variation.difficulty + ' · '}{kinds[q.kind]} · 第 {q.version} 版　</span>{q.prompt}<ReadingOrigin q={q} reference={board.reading_refs?.[q.id]} /></span>
+              <span className="min-w-0 break-words"><span className="text-muted">{subjectLabel(paper.keys.get(q.id)!)} · {q.variation?.detached && '独立命题 · 建议 ' + q.variation.minutes + ' 分钟 · '}{q.variation && q.variation.step + '变式 · ' + q.variation.difficulty + ' · '}{kinds[q.kind]} · 第 {q.version} 版　</span>{q.prompt}<ReadingOrigin q={q} reference={board.reading_refs?.[q.id]} /></span>
             </label>
             {!board.starter.includes(q.id) && !board.patterns?.some(p => p.items.includes(q.id)) && <button className="ui-btn ui-btn-sm" onClick={() => setEditor(q)}>修订</button>}
           </div>)}</div>
+          <SelectedPaper selection={paper} linked={!!concept && mode !== 'diagnose'} change={setPicked} />
           <div className="flex flex-wrap gap-2">
-            <button className="ui-btn ui-btn-primary" disabled={!picked.length || !!concept && !target} onClick={() => start({ title: title.trim() || '自选练习', mode, minutes: mode === 'exam' ? minutes : undefined, scene: selectedScene, concept, items: picked })}>开始训练 · {picked.length} 题</button>
+            <button className="ui-btn ui-btn-primary" disabled={!picked.length || paper.stale || !!concept && !target} onClick={() => start({ title: title.trim() || '自选练习', mode, minutes: mode === 'exam' ? minutes : undefined, scene: selectedScene, concept, items: picked })}>开始训练 · {picked.length} 题</button>
             <button className="ui-btn" onClick={() => setEditor('new')}>自建题目</button>
             {queue.scope && <button className="ui-btn" disabled={board.incomplete} onClick={() => selectTopic(true)}>自定考察点出题</button>}
             <button className="ui-btn" disabled={board.incomplete} onClick={() => setImporting(true)}>批量导入题目</button>

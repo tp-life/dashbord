@@ -12,6 +12,9 @@ import (
 
 // Exercise 是不可变试题内容。选择题答案用大写选项编号，填空可列多个等价答案，主观题参考文本不参与自动判分。
 type Exercise struct {
+	// 学科属于不可变题目版本，随练习事件同步、备份与导出。旧版留空不改变原始摘要；
+	// 仅用于筛题，不能由分类推断作答场景、关联知识点或提升成绩。
+	Subject string   `json:"subject,omitempty"`
 	Kind    string   `json:"kind"`
 	Prompt  string   `json:"prompt"`
 	Options []string `json:"options,omitempty"`
@@ -106,8 +109,11 @@ func (q Exercise) answerOK(a string) bool {
 	return true
 }
 
-// validate 无参数，校验题型、选项及参考文本，返回格式错误。无答案、重复选项和不完整提示无法发布。
+// validate 无参数，校验可选学科、题型、选项及参考文本，返回格式错误。无答案、重复选项和不完整提示无法发布。
 func (q Exercise) validate() error {
+	if q.Subject != "" && !validLabels([]string{q.Subject}, 1, 40) {
+		return errors.New("学科名称须为不超过 40 字的单行文字，首尾不能有空白")
+	}
 	if !slices.Contains([]string{"single", "multi", "judge", "blank", "short", "teach"}, q.Kind) || strings.TrimSpace(q.Prompt) == "" || len(q.Prompt) > 8192 || strings.TrimSpace(q.Hint) == "" || len(q.Hint) > 2048 || strings.TrimSpace(q.Reason) == "" || len(q.Reason) > 4096 || !q.answerOK(q.Key) {
 		return errors.New("请检查题型、题面、提示、参考答案与依据")
 	}

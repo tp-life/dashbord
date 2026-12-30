@@ -15,6 +15,7 @@ type ExercisePack struct {
 
 // PackRow 只向预览返回公开题面与判断。Event 是服务端内部的待写记录，禁止借重复检查读取历史答案。
 type PackRow struct {
+	Subject string     `json:"subject,omitempty"`
 	Kind    string     `json:"kind"`
 	Prompt  string     `json:"prompt"`
 	Options []string   `json:"options,omitempty"`
@@ -49,7 +50,7 @@ func (b DrillBoard) InspectPack(pack ExercisePack, identify func(Exercise) strin
 	rows := make([]PackRow, len(pack.Items))
 	for i, q := range pack.Items {
 		row := &rows[i]
-		row.Kind, row.Prompt, row.Options = q.Kind, q.Prompt, q.Options
+		row.Subject, row.Kind, row.Prompt, row.Options = q.Subject, q.Kind, q.Prompt, q.Options
 		if err := q.validate(); err != nil {
 			row.Status, row.Detail = "invalid", err.Error()
 			continue
@@ -59,7 +60,8 @@ func (b DrillBoard) InspectPack(pack ExercisePack, identify func(Exercise) strin
 		}
 		row.Status = "new"
 		for _, old := range known[strings.Join(strings.Fields(q.Prompt), " ")] {
-			if old.Kind == q.Kind && old.Prompt == q.Prompt && slices.Equal(q.Options, old.Options) && old.Key == q.Key && old.Hint == q.Hint && old.Reason == q.Reason {
+			// 同一题面在不同学科可能有不同语境。保留冲突提示，由用户决定是否另存，禁止静默覆盖原分类。
+			if old.Subject == q.Subject && old.Kind == q.Kind && old.Prompt == q.Prompt && slices.Equal(q.Options, old.Options) && old.Key == q.Key && old.Hint == q.Hint && old.Reason == q.Reason {
 				row.Status = "duplicate"
 				break
 			}

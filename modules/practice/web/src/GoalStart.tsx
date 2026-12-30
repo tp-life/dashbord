@@ -90,7 +90,7 @@ export function GoalStart({ scope, rev, proceed }: { scope?: string; rev: number
             <option value="">暂不评估</option><option value="beginner">刚入门</option><option value="familiar">了解基础</option><option value="experienced">有实践经验</option>
           </select>
         </Field>
-        {scope && <GoalDiagnosis key={scope} scope={scope} rev={rev} value={assessment} choose={setAssessment} />}
+        {scope && <GoalDiagnosis key={scope} scope={scope} subject={name} rev={rev} value={assessment} choose={setAssessment} />}
       </> : step === 1 ? <>
         <div className="flex flex-wrap items-center gap-2">
           <span>每天可用时间</span>
