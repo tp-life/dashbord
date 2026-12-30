@@ -1485,12 +1485,10 @@ export interface RemoteImportResponse {
   results?: RemoteImportRefResult[]
 }
 
-export interface ManagedSSHKey {
+/** 本机克隆密钥候选仅传递显示名称与稳定标识。执行时交由宿主解析，不保存凭据或口令状态。 */
+export interface SSHKeyChoiceV1 {
   id: string
   name: string
-  fingerprint: string
-  has_private_key: boolean
-  has_passphrase: boolean
 }
 
 /** 查重只返回已有项目的导航信息。绝不将另一个项目的路径或运行配置带到当前表单。 */
@@ -1535,7 +1533,8 @@ export const remoteApi = {
   /** 接收项目、路径与选取开始时的版本（均为 string），返回已绑定项目。版本或仓库已变更时拒绝。 */
   bindLocal: (id: string, local_dir: string, expected_updated_at: string) =>
     api<HubProject>(`${base(id)}/bind-local`, { method: 'POST', body: JSON.stringify({ local_dir, expected_updated_at }) }),
-  sshKeys: () => api<{ ssh_keys: ManagedSSHKey[] }>('/api/deploy/ssh-keys').then((r) => r.ssh_keys || []),
+  /** 接收 signal（AbortSignal，当前读取的取消信号），返回候选数组。权限、端口或响应错误交由选择器区分。 */
+  sshKeyChoices: (signal: AbortSignal) => api<SSHKeyChoiceV1[]>('/api/projects-hub/ssh-key-choices/v1', { signal }),
 }
 
 export function isRemoteRef(p: Pick<HubProject, 'local_dir' | 'repo_remote' | 'github_repo'>): boolean {

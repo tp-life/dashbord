@@ -715,12 +715,35 @@ func (m *Module) annotateManagedRepos(repos []RemoteRepo, provider string) {
 
 // ---------------------------------------------------------------- HTTP handlers
 
+// mountGitAccounts 接收 r（chi.Router，项目路由），登记全局账号和只读密钥候选接口，无返回值或运行时错误。
+// 全局账号设置独立于项目开关，候选仍需通过宿主的本机文件权限校验，不能放行受限会话。
 func (m *Module) mountGitAccounts(r chi.Router) {
+	r.Get("/projects-hub/ssh-key-choices/v1", m.handleSSHKeyChoicesV1)
 	r.Get("/projects-hub/git-accounts", m.handleListGitAccounts)
 	r.Post("/projects-hub/git-accounts", m.handleCreateGitAccount)
 	r.Put("/projects-hub/git-accounts/{id}", m.handleUpdateGitAccount)
 	r.Delete("/projects-hub/git-accounts/{id}", m.handleDeleteGitAccount)
 	r.Get("/projects-hub/git-accounts/{id}/repos", m.handleListAccountRepos)
+}
+
+// handleSSHKeyChoicesV1 接收 w（http.ResponseWriter）和 r（*http.Request），返回候选数组，无函数返回值。
+// 文件权限由宿主在进入路由前核对。未装配或查询异常时保留错误语义，禁止把底层错误、目录或凭据带到页面。
+func (m *Module) handleSSHKeyChoicesV1(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	list := m.st.hooks.SSHKeyChoicesV1
+	if list == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("当前宿主未提供托管 SSH 密钥候选"))
+		return
+	}
+	choices, err := list(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("暂时无法读取托管 SSH 密钥候选"))
+		return
+	}
+	if choices == nil {
+		choices = []SSHKeyChoiceV1{}
+	}
+	writeJSON(w, http.StatusOK, choices)
 }
 
 func (m *Module) builtinGitHubAccountView(ctx context.Context) GitAccountView {

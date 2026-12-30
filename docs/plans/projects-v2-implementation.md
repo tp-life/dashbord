@@ -404,6 +404,19 @@ node scripts/e2e-projects-binding.mjs "$trimmed" --without-operations > binding-
 3. 从导入面板输入本机路径并按回车。项目通过受文件浏览权限保护的 `POST /api/projects-hub/scan` 发送 `mode=preview` 和 `path`。单路径预览不传递递归扫描的 `root`，不创建项目。若没有可选识别能力，显示项目自己的基本配置供核对。
 4. [路径绑定用例](../../modules/projects/local_binding_test.go)在探测中插入另一次绑定，核对旧路径集合、符号链接、回执、计划与同步载荷。文件系统别名在事务前解析，事务内复核有无新路径。新增路径尚未核实，使用者须重新选择。工作台不会自动重放旧绑定。
 
+### SSH 克隆密钥候选
+
+Q7、Q74 沿用本阶段完整和裁剪宿主，设置 `CHROME` 后运行[候选演练](../../scripts/e2e-projects-ssh-choices.mjs)。
+
+```sh
+node scripts/e2e-projects-ssh-choices.mjs "$full" > choices.json
+node scripts/e2e-projects-ssh-choices.mjs "$trimmed" > choices-trimmed.json
+```
+
+1. 使用临时主目录和空库，登记一个无效域名的远端引用。仅登记引用、浏览账号列表期间不应请求密钥。切换到 SSH 克隆、打开已有项目的克隆弹窗或编辑账号时，核对 `GET /api/projects-hub/ssh-key-choices/v1`。
+2. 真实路由必须先返回空数组。浏览器随后注入一个只有标识和名称的样本。选择后依次模拟删除、候选服务故障、原标识恢复。删除和故障期间提交按钮保持禁用，恢复后仍选中同一标识。演练阻止实际克隆、导入写入和旧的部署密钥请求。
+3. [候选接口用例](../../modules/projects/ssh_choices_test.go)核对缺失能力、错误脱敏、空数组、返回字段、缓存策略以及执行时再次解析密钥。[宿主查询](../../internal/store/ssh_choices_test.go)排除只有元数据的记录。[服务器模式](../../internal/apphost/capgate_contract_test.go)关闭本机文件权限后必须返回 403。全局账号配置沿用原有独立于项目开关的路由组。
+
 ### 项目访问撤回与恢复
 
 在整个阶段完成编码后，使用同一次构建的工作台运行[项目访问联验](../../scripts/e2e-projects-access.mjs)。沿用上节的浏览器环境。宿主契约检查负责验证受限请求返回 403，浏览器检查只观察入口、切换页面和读回记录。

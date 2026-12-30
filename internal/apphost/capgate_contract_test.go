@@ -86,6 +86,7 @@ func TestServerModeCapGateContract403(t *testing.T) {
 		{"POST", "/projects-hub/import"},
 		{"POST", "/projects-hub/import-local"},
 		{"POST", "/projects-hub/remote/import"},
+		{"GET", "/projects-hub/ssh-key-choices/v1"},
 		{"POST", "/projects-hub/demo/bind-local"},
 		{"POST", "/projects-hub/demo/clone"},
 		{"POST", "/projects-hub/demo/open"},

@@ -1,7 +1,8 @@
+/** 宿主 Git 账号设置只在编辑时请求本机密钥候选。同步留下的旧标识必须可以保留或明确解绑。 */
 import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Globe, KeyRound, Loader2, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { Field, Switch, Notice, Pill, Segmented } from '@workbench/ui'
-import { useLiveEvent, emitSettingsChanged, useShellChrome } from '@workbench/shell'
+import { useLiveEvent, emitSettingsChanged, useSettingsChanged, useShellChrome } from '@workbench/shell'
 import {
   BUILTIN_GITHUB_ACCOUNT_ID,
   ciApi,
@@ -10,7 +11,6 @@ import {
   type GitAccountInput,
   type GitHubStatus,
   type GitProvider,
-  type ManagedSSHKey,
 } from '@workbench-modules/projects/api'
 
 const PROVIDER_META: Record<GitProvider, { label: string; placeholder: string; tokenHint: string }> = {
@@ -42,12 +42,15 @@ const EMPTY_FORM: GitAccountInput = {
   via_proxy: false,
 }
 
-/** Global GitHub default credentials + custom GitLab / Gitea / GitHub accounts manager. */
+/** 接收 open（boolean，设置页是否打开）与 onJumpSSHKeys（可选密钥管理导航），返回全局 Git 账号表单。
+ * 账号读取失败显示错误。候选不可用时仍允许保留原绑定编辑其他字段，不自动更换凭据。 */
 export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJumpSSHKeys?: () => void }) {
   const { notify, confirm } = useShellChrome()
   const [accounts, setAccounts] = useState<GitAccount[]>([])
   const [ghStatus, setGhStatus] = useState<GitHubStatus | null>(null)
-  const [sshKeys, setSshKeys] = useState<ManagedSSHKey[]>([])
+  const [sshKeys, setSshKeys] = useState<{ id: string; name: string }[]>([])
+  const [keyRevision, setKeyRevision] = useState(0)
+  const [keyError, setKeyError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -59,16 +62,32 @@ export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJum
   const [builtinToken, setBuiltinToken] = useState('')
   const [builtinPrefer, setBuiltinPrefer] = useState(false)
 
+  /** 无参数，通知正在编辑的表单重读候选，无返回值或错误。账号刷新与候选刷新不互相覆盖。 */
+  const refreshKeys = useCallback(() => setKeyRevision(revision => revision + 1), [])
+  useSettingsChanged(['ssh-keys'], refreshKeys)
+  useEffect(() => {
+    setSshKeys([])
+    setKeyError(false)
+    if (!open || !editing) return
+    // 关闭或切换账号后，旧请求即使稍后才返回也不能重新展示上个账号看到的候选。
+    const control = new AbortController()
+    void remoteApi.sshKeyChoices(control.signal).then(keys => {
+      if (!control.signal.aborted) setSshKeys(keys)
+    }).catch(() => {
+      if (!control.signal.aborted) setKeyError(true)
+    })
+    return () => control.abort()
+  }, [open, editing, keyRevision])
+
+  /** 无参数，返回账号与平台状态的刷新任务。平台状态独立降级，账号读取错误在面板内报告。 */
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [accts, keys, st] = await Promise.all([
+      const [accts, st] = await Promise.all([
         remoteApi.accounts(),
-        remoteApi.sshKeys().catch(() => []),
         ciApi.status().catch(() => null),
       ])
       setAccounts(accts)
-      setSshKeys(keys)
       setGhStatus(st)
       setError('')
     } catch (e: any) {
@@ -87,7 +106,10 @@ export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJum
   }, [open, load])
 
   useLiveEvent((ev) => {
-    if (open && ev.type === 'preferences.changed') load()
+    if (open && (ev.type === 'preferences.changed' || ev.type === 'reset')) {
+      refreshKeys()
+      void load()
+    }
   })
 
   const startCreate = () => {
@@ -262,12 +284,20 @@ export function GitAccountsPanel({ open, onJumpSSHKeys }: { open: boolean; onJum
             >
               <select className="ui-select" value={form.ssh_key_id} onChange={(e) => setForm((f) => ({ ...f, ssh_key_id: e.target.value }))}>
                 <option value="">使用本机默认 ~/.ssh</option>
+                {form.ssh_key_id && !sshKeys.some(key => key.id === form.ssh_key_id) && (
+                  <option disabled value={form.ssh_key_id}>原密钥未核实（保留绑定）</option>
+                )}
                 {sshKeys.map((k) => (
                   <option key={k.id} value={k.id}>
                     {k.name}
                   </option>
                 ))}
               </select>
+              {keyError && (
+                <span role="alert" className="text-tone-warn">
+                  无法读取托管密钥。<button type="button" className="text-primary" onClick={refreshKeys}>重试读取</button>
+                </span>
+              )}
             </Field>
           </div>
 

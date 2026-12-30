@@ -5,6 +5,7 @@ import { FolderOpen, GitBranch, Loader2 } from 'lucide-react'
 import { Dialog, Field, Switch } from './runtime'
 import { Notice } from './runtime'
 import { FolderPickerModal } from './hostLinks'
+import { SSHKeySelect, useSSHKeyChoices } from './SSHKeySelect'
 import {
   parseGitUrlMeta,
   projectsApi,
@@ -12,7 +13,6 @@ import {
   type CloneTask,
   type GitAccount,
   type HubProject,
-  type ManagedSSHKey,
 } from './api'
 import { CloneProgressView } from './CloneProgressView'
 
@@ -55,30 +55,42 @@ export function CloneProjectDialog({
   const [viaProxy, setViaProxy] = useState(false)
 
   const [accounts, setAccounts] = useState<GitAccount[]>([])
-  const [sshKeys, setSshKeys] = useState<ManagedSSHKey[]>([])
   const [picker, setPicker] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [task, setTask] = useState<CloneTask | null>(null)
 
-  useEffect(() => {
-    Promise.all([remoteApi.accounts().catch(() => []), remoteApi.sshKeys().catch(() => [])]).then(([accts, keys]) => {
-      setAccounts(accts)
-      setSshKeys(keys)
-      if (project.git_account_id) {
-        const matched = accts.find((a) => a.id === project.git_account_id)
-        if (matched) {
-          setViaProxy(matched.via_proxy)
-          if (matched.ssh_key_id) setSshKeyId(matched.ssh_key_id)
-        }
-      }
-    })
-  }, [project.git_account_id])
-
+  const [accountReady, setAccountReady] = useState(!project.git_account_id)
+  const accountKey = accounts.find(item => item.id === project.git_account_id)?.ssh_key_id
   const meta = parseGitUrlMeta(repoUrl)
+  const keys = useSSHKeyChoices(meta.isSSH)
+  const blocked = meta.isSSH && (!accountReady || keys.blocked(sshKeyId))
+
+  useEffect(() => {
+    let alive = true
+    // 只在原项目仍挂载时应用账号建议。等待期间不允许提交尚未核对的账号默认密钥。
+    void remoteApi.accounts().then(accts => {
+      if (!alive) return
+      setAccounts(accts)
+      const matched = accts.find(item => item.id === project.git_account_id)
+      if (matched) {
+        setViaProxy(matched.via_proxy)
+        setSshKeyId(matched.ssh_key_id || '')
+      }
+      if (project.git_account_id && !matched) setError('原 Git 账号不可用，请先检查项目的账号关联。')
+      else setAccountReady(true)
+    }).catch(() => {
+      if (alive && project.git_account_id) setError('未能核对原 Git 账号，请重新打开克隆面板。')
+    })
+    return () => { alive = false }
+  }, [project.git_account_id])
 
   /** 无参数，返回克隆任务或失败时的空值。重试仍使用原始版本，禁止旧窗口关联新的仓库。 */
   const startClone = async (): Promise<CloneTask | null> => {
+    if (blocked) {
+      setError('账号或 SSH 密钥尚未核实，请重新核对后再克隆。')
+      return null
+    }
     setSubmitting(true)
     setError('')
     try {
@@ -155,7 +167,7 @@ export function CloneProjectDialog({
               <button
                 type="button"
                 className="ui-btn ui-btn-primary"
-                disabled={submitting || !repoUrl.trim() || !targetRoot.trim() || !dirName.trim()}
+                disabled={submitting || blocked || !repoUrl.trim() || !targetRoot.trim() || !dirName.trim()}
                 onClick={startClone}
               >
                 {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -227,14 +239,9 @@ export function CloneProjectDialog({
               </Field>
               {meta.isSSH ? (
                 <Field label="SSH 鉴权密钥">
-                  <select className="ui-select" value={sshKeyId} onChange={(e) => setSshKeyId(e.target.value)}>
-                    <option value="">本机默认 ~/.ssh</option>
-                    {sshKeys.map((k) => (
-                      <option key={k.id} value={k.id}>
-                        托管密钥：{k.name}
-                      </option>
-                    ))}
-                  </select>
+                  {accountReady
+                    ? <SSHKeySelect model={keys} value={sshKeyId} onChange={setSshKeyId} accountKey={accountKey} />
+                    : <span className="text-muted">待核对原 Git 账号</span>}
                 </Field>
               ) : (
                 <Field label="HTTPS 鉴权账号（私有库）">

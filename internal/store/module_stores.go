@@ -315,6 +315,30 @@ func (b flagshipGitAccountBridge) DeleteGitAccount(id string) error {
 	return err
 }
 
+// projectSSHKeyChoicesV1 接收 ctx（context.Context，候选请求），返回项目需要的标识和名称或查询错误。
+// 密钥由宿主偏好持有。只同步了元数据的设备没有可用私钥，不能列为候选。查询不读取密钥正文，也不触碰磁盘私钥。
+// 一条只读语句使用 SQLite 语句快照，无需写锁或额外事务。并发删除后由执行端重新解析，不沿用列表中的授权。
+func (s *Store) projectSSHKeyChoicesV1(ctx context.Context) ([]modprojects.SSHKeyChoiceV1, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM ssh_keys
+		WHERE private_key_enc <> '' ORDER BY name COLLATE NOCASE, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	choices := []modprojects.SSHKeyChoiceV1{}
+	for rows.Next() {
+		var choice modprojects.SSHKeyChoiceV1
+		if err := rows.Scan(&choice.ID, &choice.Name); err != nil {
+			return nil, err
+		}
+		choices = append(choices, choice)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return choices, nil
+}
+
 // ProjectsStoreHooks 无参数，返回项目仓储的宿主端口，内核未就绪时沿用宿主错误。
 // 从工厂创建项目仓储不代表部署已安装。只有工作台完成注册时才可装配实际存在的历史分区。
 func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
@@ -323,7 +347,8 @@ func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 		OpenConflictsV1: func(ctx context.Context, summaries bool) ([]wbstore.SyncConflict, error) {
 			return s.openSyncConflictIndex(ctx, SyncModProjects, summaries)
 		},
-		GitAccounts: flagshipGitAccountBridge{st: s},
+		GitAccounts:     flagshipGitAccountBridge{st: s},
+		SSHKeyChoicesV1: s.projectSSHKeyChoicesV1,
 		// 接收 id（托管密钥标识），返回授权操作需要的密钥材料或读取错误，不读取磁盘私钥。
 		GetSSHKey: func(id string) (*modprojects.SSHKeyMaterial, error) {
 			k, err := s.GetSSHKey(id)

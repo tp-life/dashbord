@@ -22,6 +22,8 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodPost, "/projects-hub/import", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/import-local", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/remote/import", features.CapFileBrowser),
+	// 密钥候选与克隆共用本机文件权限。即使只返回名称，也不能向受限会话枚举托管标识。
+	capRule(http.MethodGet, "/projects-hub/ssh-key-choices/v1", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/clone", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/bind-local", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/open", features.CapProjectScripts),

@@ -21,6 +21,7 @@ import { Dialog, Field, Switch } from './runtime'
 import { useSettingsChanged, useShell } from './runtime'
 import { Notice, Pill, Segmented, Tag } from './runtime'
 import { FolderPickerModal } from './hostLinks'
+import { SSHKeySelect, useSSHKeyChoices } from './SSHKeySelect'
 import {
   BUILTIN_GITHUB_ACCOUNT_ID,
   parseGitUrlMeta,
@@ -31,7 +32,6 @@ import {
   type CloneTask,
   type GitAccount,
   type HubProject,
-  type ManagedSSHKey,
   type RemoteImportItem,
   type RemoteRepo,
 } from './api'
@@ -95,13 +95,12 @@ export function ImportDialog({
 
   // Shared remote resources
   const [accounts, setAccounts] = useState<GitAccount[]>([])
-  const [sshKeys, setSshKeys] = useState<ManagedSSHKey[]>([])
 
   // Shared clone destination & active background clone tasks
   const [cloneRoot, setCloneRoot] = useState(getDefaultCloneRoot)
   const [clonePicker, setClonePicker] = useState(false)
   const [activeTasks, setActiveTasks] = useState<CloneTask[] | null>(null)
-  const [retryMap, setRetryMap] = useState<Record<string, { item: RemoteImportItem; target_root: string; ssh_key_id?: string; via_proxy: boolean; depth?: number }>>({})
+  const [retryMap, setRetryMap] = useState<Record<string, { item: RemoteImportItem; target_root: string; protocol?: 'https' | 'ssh'; ssh_key_id?: string; via_proxy: boolean; depth?: number }>>({})
   const [cloneErrors, setCloneErrors] = useState<string[]>([])
 
   // ---------------- Tab 1: Local scan ----------------
@@ -145,24 +144,24 @@ export function ImportDialog({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
-  const loadAccountsAndKeys = useCallback(async () => {
-    const [accts, keys] = await Promise.all([remoteApi.accounts().catch(() => []), remoteApi.sshKeys().catch(() => [])])
+  /** 无参数，返回账号刷新任务。读取失败回到内置账号，密钥事件不重设用户手动选择的协议和密钥。 */
+  const loadAccounts = useCallback(async () => {
+    const accts = await remoteApi.accounts().catch(() => [])
     setAccounts(accts)
-    setSshKeys(keys)
     setSelectedAcctId((cur) => (accts.some((a) => a.id === cur) ? cur : accts[0]?.id || BUILTIN_GITHUB_ACCOUNT_ID))
   }, [])
 
   useEffect(() => {
-    loadAccountsAndKeys()
-  }, [loadAccountsAndKeys])
+    loadAccounts()
+  }, [loadAccounts])
 
-  useSettingsChanged(['git', 'ssh-keys'], () => {
-    void loadAccountsAndKeys()
+  useSettingsChanged(['git'], () => {
+    void loadAccounts()
   })
 
   const selectedAccount = useMemo(() => accounts.find((a) => a.id === selectedAcctId), [accounts, selectedAcctId])
 
-  // Apply selected account's protocol / ssh_key / proxy defaults when switching account
+  // 切换账号后使用新账号绑定，避免跨账号沿用前一把托管密钥。
   useEffect(() => {
     if (!selectedAccount) return
     setProtocol(selectedAccount.default_protocol || 'https')
@@ -219,6 +218,9 @@ export function ImportDialog({
 
   // Auto-fill URL project name when user types URL
   const urlMeta = useMemo(() => parseGitUrlMeta(gitUrl), [gitUrl])
+  const urlSSH = tab === 'url' && !urlRefOnly && urlMeta.isSSH
+  const platformSSH = tab === 'platform' && !platRefOnly && protocol === 'ssh'
+  const keys = useSSHKeyChoices(urlSSH || platformSSH)
   useEffect(() => {
     if (!urlNameTouched) setUrlName(urlMeta.name)
   }, [urlMeta.name, urlNameTouched])
@@ -339,10 +341,15 @@ export function ImportDialog({
     }
   }
 
+  /** 接收 items（引用数组）和 opts（导入选项），返回完成任务。提交前核对所选密钥，引用模式不发送本机凭据标识。 */
   const runRemoteImport = async (
     items: RemoteImportItem[],
     opts: { mode: 'clone' | 'reference'; target_root?: string; protocol?: 'https' | 'ssh'; ssh_key_id?: string; via_proxy: boolean; depth?: number },
   ) => {
+    if (opts.mode === 'clone' && opts.protocol === 'ssh' && keys.blocked(opts.ssh_key_id || '')) {
+      setError('请先核对 SSH 密钥选择。')
+      return
+    }
     setSubmitting(true)
     setError('')
     setCloneErrors([])
@@ -355,7 +362,7 @@ export function ImportDialog({
         mode: opts.mode,
         target_root: opts.mode === 'clone' ? opts.target_root : undefined,
         protocol: opts.protocol,
-        ssh_key_id: opts.ssh_key_id || undefined,
+        ssh_key_id: opts.mode === 'clone' ? opts.ssh_key_id || undefined : undefined,
         via_proxy: opts.via_proxy,
         depth: opts.depth || undefined,
       })
@@ -381,6 +388,7 @@ export function ImportDialog({
           nextRetry[t.id] = {
             item: matchedItem,
             target_root: opts.target_root || cloneRoot,
+            protocol: opts.protocol,
             ssh_key_id: opts.ssh_key_id,
             via_proxy: opts.via_proxy,
             depth: opts.depth,
@@ -451,14 +459,20 @@ export function ImportDialog({
     }
   }
 
+  /** 接收 failedTask（失败任务），返回新任务或空值。重试继续使用原密钥，引用失效时要求重新打开表单。 */
   const handleRetryClone = async (failedTask: CloneTask): Promise<CloneTask | null> => {
     const cfg = retryMap[failedTask.id]
     if (!cfg) return null
+    if (cfg.protocol === 'ssh' && keys.blocked(cfg.ssh_key_id || '')) {
+      setError('原 SSH 密钥尚未核实或已失效，请返回导入面板重新选择。')
+      return null
+    }
     try {
       const res = await remoteApi.import({
         items: [cfg.item],
         mode: 'clone',
         target_root: cfg.target_root,
+        protocol: cfg.protocol,
         ssh_key_id: cfg.ssh_key_id || undefined,
         via_proxy: cfg.via_proxy,
         depth: cfg.depth || undefined,
@@ -520,7 +534,7 @@ export function ImportDialog({
       )
     }
     if (tab === 'url') {
-      const canSubmit = !!gitUrl.trim() && (urlRefOnly || (!!cloneRoot.trim() && !!(urlName.trim() || urlMeta.name)))
+      const canSubmit = (!urlSSH || !keys.blocked(urlSshKeyId)) && !!gitUrl.trim() && (urlRefOnly || (!!cloneRoot.trim() && !!(urlName.trim() || urlMeta.name)))
       return (
         <>
           <button type="button" className="ui-btn" onClick={onClose}>
@@ -533,7 +547,7 @@ export function ImportDialog({
         </>
       )
     }
-    const canSubmitPlat = pickedRepos.size > 0 && (platRefOnly || !!cloneRoot.trim())
+    const canSubmitPlat = (!platformSSH || !keys.blocked(platSshKeyId)) && pickedRepos.size > 0 && (platRefOnly || !!cloneRoot.trim())
     return (
       <>
         <button type="button" className="ui-btn" onClick={onClose}>
@@ -925,14 +939,7 @@ export function ImportDialog({
                 <div className="grid gap-3 sm:grid-cols-2">
                   {urlMeta.isSSH ? (
                     <Field label="SSH 密钥">
-                      <select className="ui-select" value={urlSshKeyId} onChange={(e) => setUrlSshKeyId(e.target.value)}>
-                        <option value="">本机默认 ~/.ssh</option>
-                        {sshKeys.map((k) => (
-                          <option key={k.id} value={k.id}>
-                            托管密钥：{k.name}
-                          </option>
-                        ))}
-                      </select>
+                      <SSHKeySelect model={keys} value={urlSshKeyId} onChange={setUrlSshKeyId} />
                     </Field>
                   ) : (
                     <Field label="HTTPS 鉴权账号（私有库）">
@@ -1152,14 +1159,7 @@ export function ImportDialog({
                   </Field>
                   {protocol === 'ssh' ? (
                     <Field label="SSH 密钥">
-                      <select className="ui-select" value={platSshKeyId} onChange={(e) => setPlatSshKeyId(e.target.value)}>
-                        <option value="">本机默认 ~/.ssh</option>
-                        {sshKeys.map((k) => (
-                          <option key={k.id} value={k.id}>
-                            托管密钥：{k.name}
-                          </option>
-                        ))}
-                      </select>
+                      <SSHKeySelect model={keys} value={platSshKeyId} onChange={setPlatSshKeyId} accountKey={selectedAccount?.ssh_key_id} />
                     </Field>
                   ) : (
                     <div className="flex flex-col justify-end gap-2 pb-1">

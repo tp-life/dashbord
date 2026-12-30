@@ -133,13 +133,21 @@ type PlanCalendarItem struct {
 	LinkRef       string     `json:"link_ref"`
 }
 
+// SSHKeyChoiceV1 是项目对托管密钥候选的只读投影。只允许展示名称和选择标识，不承载指纹、密文或口令状态。
+type SSHKeyChoiceV1 struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // StoreHooks 绑定项目可选的宿主能力。项目不读取其他模块或宿主的私有表。
 type StoreHooks struct {
 	// OpenConflictsV1 以请求上下文和是否需要展示摘要为参数，返回当前分区完整索引或错误，不返回冲突正文。
 	OpenConflictsV1 func(context.Context, bool) ([]wbstore.SyncConflict, error)
 	// GitAccounts bridges global git_accounts (flagship) instead of standalone projects_git_accounts.
 	GitAccounts GitAccountStore
-	// GetSSHKey resolves an optional managed SSH private key by ID for SSH git clone/fetch/push.
+	// SSHKeyChoicesV1 接收请求上下文，返回本机有托管材料的候选或查询错误。缺席时不访问其他模块的路由。
+	SSHKeyChoicesV1 func(context.Context) ([]SSHKeyChoiceV1, error)
+	// GetSSHKey 在实际执行时按标识读取单把密钥。候选列表不代表执行授权，也不能用缓存代替本次解析。
 	GetSSHKey func(id string) (*SSHKeyMaterial, error)
 	// DeploymentSync 仅在部署所有者已注册时装配。空端口表示无法取得历史实例，不能解释为实例已删除。
 	DeploymentSync DeploymentSyncV1

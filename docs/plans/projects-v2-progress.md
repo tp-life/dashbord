@@ -93,7 +93,7 @@
 | Q71 | 本轮、阶段复测 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝，[本地文件保留](../../modules/projects/project_recycle_test.go) | 真实远端资源保留 |
 | Q72 | 兼容版、续办演练、阶段复测 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，运行配置与流程离线删改后合并，四端空轮零上传 | 物理设备乱序和删改并发 |
 | Q73 | 修复版、续办演练、阶段复测 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复，工作流历史和接收端本机输入保留 | 真实旧库和真实对象存储的故障演练 |
-| Q74 | 修复版、阶段复测、运维裁剪版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查，[实际裁剪构建](../../scripts/build-projects-trimmed.mjs) | 最终发行版重跑边界、宿主与全仓检查 |
+| Q74 | 修复版、阶段复测、运维裁剪版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查，[实际裁剪构建](../../scripts/build-projects-trimmed.mjs)及[克隆候选](#phase-9-ssh-克隆密钥候选) | 最终发行版重跑边界、宿主与全仓检查 |
 | Q75 | 本轮、阶段复测、运维裁剪版 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席)，[会话和模块撤权](./projects-v2-implementation.md#项目访问撤回与恢复)，[服务器受限入口复测](../../scripts/e2e-projects-access.mjs) | 已核对四种显示配置与旧书签 |
 | Q76 | 方案 | [projects-v2-implementation](./projects-v2-implementation.md) · 十个阶段均有退出条件和回退说明 | 各阶段是否退出见实施清单 |
 | Q77 | 方案 | [projects-v2-overview](./projects-v2-overview.md) · 决策编号、专题索引与术语入口 | 随文档变更运行[方案检查](../../scripts/check-projects-plan.mjs) |
@@ -3176,4 +3176,12 @@ git diff --check
 
 [路径用例](../../modules/projects/local_binding_test.go)和[远端关联用例](../../modules/projects/bind_remote_test.go)共 4 项通过，包括探测期间被抢先绑定、预检后出现新路径、符号链接别名、单文件与目录预览。仅本地路径变化不登记出站，项目导出不含该路径。可携带的构建配置仍随原项目实体登记、同步和恢复。选择器输入、预览、占用清单和验收报告仅留本机，不新增表、备份字段或同步实体。报告存放在 `.omx/audits/projects-v2/83e22b92/`。
 
-剩余边界整改涉及[远端凭据候选](../../modules/projects/web/src/api.ts)的存量 `/api/deploy/ssh-keys` 请求。导入面板和克隆面板仍依赖这一路由，应改为经授权的候选读取端口，只提供界面需要的非敏感字段。此次未连接真实远端或验证跨设备克隆。
+当时待整改的边界涉及[远端凭据候选](../../modules/projects/web/src/api.ts)的存量 `/api/deploy/ssh-keys` 请求。导入面板和克隆面板仍依赖这一路由，应改为经授权的候选读取端口，只提供界面需要的非敏感字段。此次未连接真实远端或验证跨设备克隆。
+
+### Phase 9 SSH 克隆密钥候选
+
+2026-12-31，Q7、Q74、A15。项目导入、已有项目克隆和全局 Git 账号编辑已移除上节的部署密钥列表依赖。宿主偏好库通过[只读端口](../../internal/store/module_stores.go)查询本机有密文的标识与名称。查询不解密，实际使用仍须重新解析。接口随全局 Git 账号路由装配，独立于项目开关，受本机文件权限限制。已有的 [SSH 密钥管理页](../../web/src/components/settings/SSHKeysPanel.tsx)增删改查仍需部署模块，未迁移密钥库管理功能。
+
+初次集中检查发现全局账号编辑仍使用旧接口，且项目用例只挂载了受项目开关控制的路由。补齐设置页并按全局账号组挂载用例后，从 `181ec21e` 加本批代码导出隔离树 `0538dd62`，沿用 Workbench v0.6.1。项目候选、宿主投影、服务器模式 403、路由匹配共 4 项通过。完整程序 `a17144e8` 与移除部署和本机服务的程序 `59c963df` 均构建成功。两版分别通过[浏览器演练](./projects-v2-implementation.md#ssh-克隆密钥候选)的 26 项检查，无浏览器异常。两版使用同一份补充了账号编辑场景的脚本，报告保存在 `.omx/audits/projects-v2/0538dd62/`。
+
+账户和密钥仍归 `preferences`，凭据开关、出站、快照及整机恢复协议不变。候选、故障和重试状态只留在弹窗内存，不新增表、持久偏好或同步实体。浏览器只在真实空列表上注入合成候选，不验证真实私钥、远端克隆或跨设备操作。
