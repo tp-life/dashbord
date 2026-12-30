@@ -1,27 +1,20 @@
 /** 议题交换。每次打开都重新读平台，离线意图与可自动提交的任务草稿使用不同命名空间。 */
-import { useEffect, useRef, useState } from 'react'
-import { api, Dialog, Notice } from './runtime'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { api, Dialog, Notice, useLiveEvent, useSettingsChanged } from './runtime'
 import { draftAccess, type DraftAccess } from './taskDraftVault'
 import type { Task } from './api'
+import { useResourceSuspension } from './useResourceVisibility'
+import {
+  changes, keys, selectedIntent, titles, verifyIssuePreview, verifyIssueReceipt,
+  type Choices, type Direction, type Fields, type IssueTarget, type Key, type Preview,
+} from './issueReceipts'
 
-const titles = { title: '标题', body: '正文', labels: '标签', state: '状态' }
-const changes = { same: '两端一致', unknown: '无共同版本', local: '本地已改', remote: '平台已改', both: '双方都改过' }
-type Key = keyof typeof titles
-type Direction = 'pull' | 'push'
-type Choices = Partial<Record<Key, Direction>>
-const keys = Object.keys(titles) as Key[]
-type Fields = { title: string; body: string; labels: string[]; state: 'open' | 'closed' | 'cancelled' }
-type Preview = {
-  token: string; provider: string; account: string; writable: boolean; url: string
-  local?: Fields; remote: Fields; task_number?: number; acceptance?: string
-  changes?: Record<Key, keyof typeof changes>
-}
-export type IssueTarget = { number: number; import_id: string; candidate?: number }
+export type { IssueTarget } from './issueReceipts'
 type Intent = { project: string; target: IssueTarget; choices: Choices }
 type Entry = Intent & { name: string; ciphertext: string }
 type Props = {
   project: string; target?: IssueTarget; select: (target?: IssueTarget) => void
-  saved: (task: Task, existed: boolean) => void
+  saved: (task: Task) => void
 }
 
 /** 接收 access（当前页面密钥）和 intent（仅含标识及方向）。返回已写入的密文记录，空间不足或加密失败时抛错。
@@ -70,6 +63,12 @@ export function IssueExchange({ project, target, select, saved }: Props) {
   const [access, setAccess] = useState<DraftAccess>()
   const [entries, setEntries] = useState<Entry[]>([])
   const [warning, setWarning] = useState('')
+  const active = useRef<IssueTarget | undefined>(undefined)
+  // 加密存储可能在用户切换项目后才完成。新记录仍保存在原项目，迟到的保存不能关闭新窗口。
+  useLayoutEffect(() => {
+    active.current = target
+    return () => { active.current = undefined }
+  }, [target])
   useEffect(() => {
     const ctl = new AbortController()
     /** 无参数，返回加载本机意图的异步结果。失败只影响本机保存能力。 */
@@ -98,28 +97,31 @@ export function IssueExchange({ project, target, select, saved }: Props) {
       setEntries(rows => rows.filter(row => row.name !== entry.name))
     } catch { setWarning('无法删除本机选择。它不会自动执行。') }
   }
-  const pending = entries.find(row => row.target === target) ?? entries.find(row => row.target.import_id === target?.import_id)
+  const pending = selectedIntent(entries, target)
   /** 接收 choices（逐字段方向），返回保存结果。先写后删，断电或写满时不丢弃之前的选择。 */
   async function remember(choices: Choices) {
     if (!target || !access) throw new Error('当前无法加密保存，请保留本页')
-    const next = await storeIntent(access, { project, target, choices })
+    // 密文只保存本次选择与两项来源标识。列表候选和关闭版本均需下次在线重读。
+    const next = await storeIntent(access, { project, target: { number: target.number, import_id: target.import_id }, choices })
     if (pending) discard(pending)
     setEntries(rows => [next, ...rows])
-    select()
+    if (active.current === target) select()
   }
-  /** 接收 task（服务器确认的任务）和 existed（是否为重复导入）。回执已核验后才删除本次选择，无返回值。 */
-  function finish(task: Task, existed: boolean) {
+  /** 接收 task（Task，核实过所选字段的任务），无返回值。过期窗口忽略回执，删除失败仍保留本机选择。 */
+  function finish(task: Task) {
+    if (active.current !== target) return
     if (pending) discard(pending)
-    saved(task, existed)
+    saved(task)
   }
   return <>
     {warning && <p className="text-xs text-muted">{warning}</p>}
     {entries.map(entry => <div className="flex flex-wrap items-center gap-2 text-sm" key={entry.name}>
-      <span>议题 #{entry.target.number} · 本机选择待核对</span>
+      <span>议题 #{entry.target.number} · 本机选择待核对 · {keys.filter(key => entry.choices[key])
+        .map(key => titles[key] + (entry.choices[key] === 'push' ? '写回' : '拉取')).join('、')}</span>
       <button type="button" className="ui-btn" onClick={() => select(entry.target)}>重新比较</button>
       <button type="button" className="ui-btn ui-btn-ghost" onClick={() => discard(entry)}>移除选择</button>
     </div>)}
-    {target && <ExchangeDialog key={target.import_id} project={project} target={target} select={select} saved={finish}
+    {target && <ExchangeDialog key={pending?.name ?? target.import_id + '/' + target.number} project={project} target={target} select={select} saved={finish}
       pending={pending} remember={access ? remember : undefined} />}
   </>
 }
@@ -145,24 +147,32 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
   const [confirmRemote, setConfirmRemote] = useState(false)
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
-  // 断网之后即使很快重连，也要丢弃已经显示过的确认。只保留方向，下一次按用户操作重新读取。
-  useEffect(() => {
-    /** 无参数或返回值。断线时撤销当前页面的外部写入与验收勾选，不主动重新提交。 */
-    function disconnected() {
-      setConfirmRemote(false)
-      setAccepted(false)
-      setView(undefined)
-      setError('网络已断开。可以先保存本机选择，联网后重新比较')
-    }
-    window.addEventListener('offline', disconnected)
-    return () => window.removeEventListener('offline', disconnected)
-  }, [])
+  const reading = useRef<AbortController | null>(null)
   const dirty = useRef(false)
-  useEffect(() => {
-    if (pending && !dirty.current) setChoices(pending.choices)
-  }, [pending])
-  useEffect(() => {
+
+  /** 无参数、无返回值或异常。失效时先取消读取，再撤销确认。写入已发出时保留方向，必须重读才能判断结果。 */
+  function invalidate() {
+    reading.current?.abort()
+    setConfirmRemote(false)
+    setAccepted(false)
+    setView(undefined)
+    setError(writing.current ? '操作结果尚未确认，请核对最新状态' : '页面、网络或账号已变化。可以先保存本机选择，稍后重新比较')
+  }
+  useResourceSuspension(invalidate)
+  useSettingsChanged('git', invalidate)
+  useLiveEvent(event => {
+    // 保存本身也会发出项目刷新通知。写入中等待本次回执，不能将自己的变更当成其他窗口的修改。
+    if (event.type === 'reset' || event.type === 'features.changed' ||
+      (event.type === 'projects.changed' && !writing.current)) invalidate()
+  })
+
+  useLayoutEffect(() => {
     const ctl = new AbortController()
+    reading.current = ctl
+    if (document.hidden || !navigator.onLine) {
+      invalidate()
+      return
+    }
     setError('')
     setView(undefined)
     setAccepted(false)
@@ -173,15 +183,16 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
         const next = await api<Preview>(url, { method: 'POST', signal: ctl.signal, timeoutMs: 20000,
           body: JSON.stringify({ import_id: target.import_id }) })
         if (ctl.signal.aborted) return
+        verifyIssuePreview(target, next)
         setView(next)
-        if (!dirty.current && !pending && !next.local) setChoices({ title: 'pull' })
+        if (!dirty.current && !pending) setChoices(next.local ? {} : { title: 'pull' })
       } catch (reason) {
         if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '无法核对来源，请检查访问权限')
       }
     }
     void inspect()
     return () => ctl.abort()
-  }, [reload, target.import_id, url, pending])
+  }, [reload, target, url, pending])
   const pushes = keys.filter(key => choices[key] === 'push')
   const pulls = keys.filter(key => choices[key] === 'pull')
   const closing = choices.state === 'pull' && view?.remote.state === 'closed' && view.local?.state !== 'closed'
@@ -189,7 +200,7 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
     : pushes.length && (!view?.writable || !view.local) ? '写回需要已有任务和已认证的平台账号。'
     : pushes.length > 1 && pushes.includes('labels') && view?.provider === 'gitea' ? 'Gitea 标签请单独写回。'
     : choices.state && view?.local?.state === 'cancelled' ? '取消任务不能映射议题状态，请跳过状态。'
-    : closing && !view?.acceptance ? '请跳过状态，先在任务中填写验收标准。'
+    : closing && !view?.acceptance?.trim() ? '请跳过状态，先在任务中填写验收标准。'
     : !view?.local && choices.title !== 'pull' ? '新建任务需要拉取标题。' : ''
   const empty = !pushes.length && !pulls.length
 
@@ -206,6 +217,11 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
   /** 接收 offline（是否仅保存本机选择），返回异步执行结果。写入失败后废弃预览，禁止原样重发。 */
   async function apply(offline: boolean) {
     if (writing.current || empty) return
+    const session = reading.current
+    if (!offline && (!session || session.signal.aborted || document.hidden || !navigator.onLine)) {
+      invalidate()
+      return
+    }
     writing.current = true
     setBusy(true)
     try {
@@ -217,8 +233,10 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
       const result = await api<{ task: Task; existed: boolean }>(url, { method: 'POST', timeoutMs: 45000,
         body: JSON.stringify({ import_id: target.import_id, token: view.token, creating: !view.local,
           choices, accepted, confirm_remote: confirmRemote }) })
-      if (result.task.id !== target.import_id || result.task.project_id !== project) throw new Error('未收到匹配的任务回执')
-      saved(result.task, result.existed)
+      // 窗口切换或断网不能撤销平台上已发送的操作。迟到回执不得消费离线选择或关闭另一个弹窗。
+      if (session?.signal.aborted || session !== reading.current) return
+      verifyIssueReceipt(project, view, choices, result)
+      saved(result.task)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '操作结果未知，请重新核对')
       if (!offline) setView(undefined)
@@ -230,7 +248,7 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
     }
   }
   return <Dialog title={'核对议题 #' + target.number} onClose={() => { if (!writing.current) select() }}
-    description={view?.local ? '已匹配任务 #' + view.task_number : view ? '未找到同源任务，确认后新建' : '正在核对议题身份'}
+    description={view?.local ? '已匹配任务 #' + view.task_number : view ? '未找到同源任务，确认后新建' : error ? '请重新核对议题身份' : '正在核对议题身份'}
     footer={<>
       <button type="button" className="ui-btn" disabled={busy} onClick={() => select()}>取消</button>
       {remember && !empty && <button type="button" className="ui-btn" disabled={busy} onClick={() => void apply(true)}>仅保存本机选择</button>}

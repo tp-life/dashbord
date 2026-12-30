@@ -37,7 +37,7 @@
 | Q22 | 集中版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态 | [多块释放和重开](./projects-v2-implementation.md#甘特图改期与今日安排)待集中执行，另需双端交错验证 |
 | Q23 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开 | [手工关联与回执](./projects-v2-implementation.md#双仓库同号任务交付)待集中执行，另需真实平台评审与流水线联验 |
 | Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | [同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)待集中执行，另需实地操作 |
-| Q25 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护 | 离线双方改同一字段的真实平台确认 |
+| Q25 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护 | [离线双方修改与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)待集中执行，另需真实平台确认 |
 | Q26 | 集中版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入 | [改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)待集中执行 |
 | Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs) | 写权限修复复测、高级历史操作的退出与恢复 |
 | Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复) | 受限入口修复复测、两个真实服务并行运行 |
@@ -2731,3 +2731,10 @@ git diff --check
 - **回执**　[看板](../../modules/projects/web/src/TaskDelivery.tsx)清除失效的预览与勾选。[回执核对](../../modules/projects/web/src/deliveryReceipt.ts)区分待验证与关闭，结果未知时不自动重发。
 - **同步归属**　已采纳的交付记录沿用 projects 任务的出站、刷新、快照和恢复。工作树摘要、目录和临时预览按第 3 类排除同步及备份，无新增持久字段。
 - **待验**　已编写[双仓库与离线同号用例](./projects-v2-implementation.md#双仓库同号任务交付)，阶段末集中执行。真实托管平台与浏览器操作仍待验证。
+
+### Phase 9 · Q25 议题核对与回执
+
+- **平台写入**　[独立关闭](../../modules/projects/collab_issue_close.go)和[字段交换](../../modules/projects/collab_exchange.go)共用固定账号及同源回读。原先只带编号的关闭请求会被拒绝。直接关闭平台议题不修改任务。
+- **本机选择**　[议题弹窗](../../modules/projects/web/src/IssueExchange.tsx)按用户选中的记录恢复方向，撤销失效预览。[回执核对](../../modules/projects/web/src/issueReceipts.ts)检查来源和所选字段，重复导入或回执不符时保留选择。
+- **同步归属**　议题绑定、标签和共同版本沿用 projects 任务出站、刷新、快照和恢复。关闭版本、账号核验结果和临时预览按第 3 类排除同步及备份。本机方向沿用原加密草稿，不保存授权，无新增持久字段。
+- **待验**　已补[模拟平台及离线选择用例](./projects-v2-implementation.md#议题双向修改与独立关闭)，阶段末统一执行。未向真实平台发送请求。

@@ -37,22 +37,24 @@ type issueRequest struct {
 
 // issuePreview 只含用户核对所需的字段。凭据、数字长 ID 和平台响应头均不返回浏览器。
 type issuePreview struct {
-	Token      string            `json:"token"`
-	Provider   string            `json:"provider"`
-	Account    string            `json:"account"`
-	Writable   bool              `json:"writable"`
-	URL        string            `json:"url"`
-	Local      *issue.Fields     `json:"local,omitempty"`
-	Remote     issue.Fields      `json:"remote"`
-	Number     int               `json:"task_number,omitempty"`
-	Acceptance string            `json:"acceptance,omitempty"`
-	Changes    map[string]string `json:"changes"`
+	ImportID    string            `json:"import_id"`
+	IssueNumber int               `json:"issue_number"`
+	Token       string            `json:"token"`
+	Provider    string            `json:"provider"`
+	Account     string            `json:"account"`
+	Writable    bool              `json:"writable"`
+	URL         string            `json:"url"`
+	Local       *issue.Fields     `json:"local,omitempty"`
+	Remote      issue.Fields      `json:"remote"`
+	Number      int               `json:"task_number,omitempty"`
+	Acceptance  string            `json:"acceptance,omitempty"`
+	Changes     map[string]string `json:"changes"`
 }
 
 // exchangeView 接收 p（当前项目）、rr（解析后的来源）、item（平台值）、task（可空的原任务），
 // 返回比较结果，无外部错误。版本摘要绑定当前账号和任务版本，任意一方变化均需重新预览。
 func exchangeView(p *Project, rr ResolvedRemote, item RemoteIssue, task *Task) issuePreview {
-	view := issuePreview{Provider: rr.Provider, Account: rr.AccountName, Writable: rr.Authed && rr.Token != "", URL: item.WebURL,
+	view := issuePreview{ImportID: item.ImportID, IssueNumber: item.Number, Provider: rr.Provider, Account: rr.AccountName, Writable: rr.Authed && rr.Token != "", URL: item.WebURL,
 		Remote: issue.Fields{Title: item.Title, Body: item.Body, Labels: item.Labels, State: item.State}}
 	var version time.Time
 	if task != nil {
@@ -74,7 +76,7 @@ func exchangeView(p *Project, rr ResolvedRemote, item RemoteIssue, task *Task) i
 		view.Changes = work.Issue.Compare(*view.Local, view.Remote)
 	}
 	// 摘要只作为过期保护，权限来自当前平台连接。账号密钥仅在内存参与版本比较，换密钥必须重新预览。
-	data, _ := json.Marshal([]any{p.ID, p.UpdatedAt, version, item.ImportID, item.Number, item.UpdatedAt, rr.AccountID, rr.Username, rr.TokenSource, rr.Token, rr.RepoPath, view})
+	data, _ := json.Marshal([]any{p.ID, p.UpdatedAt, version, item.UpdatedAt, rr.AccountID, rr.Username, rr.TokenSource, rr.Token, rr.BaseURL, rr.ViaProxy, rr.RepoPath, view})
 	hash := sha256.Sum256(data)
 	view.Token = hex.EncodeToString(hash[:])
 	return view
@@ -101,6 +103,7 @@ func (m *Module) exchangeOrigin(ctx context.Context, project string, rr Resolved
 // handleIssueExchange 接收 w（响应流）、r（预览或确认请求），无返回值。失败仅返回脱敏提示，不重放外部写操作。
 // 项目操作锁只协调本机协作动作。平台访问不占数据库连接，最终持久化在单一事务内校验项目和任务版本。
 func (m *Module) handleIssueExchange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var in issueRequest
 	if !decode(w, r, &in) {
 		return
@@ -133,7 +136,12 @@ func (m *Module) handleIssueExchange(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
-	task, err := m.st.readTaskRow(in.ImportID, true)
+	// 项目引用的账号配置可以独立于项目版本变化。读取期间若改绑，不能再显示旧账号的正文或用它创建任务。
+	if !m.issueConnectionCurrent(ctx, p, rr) {
+		writeErr(w, 409, errIssueConnection)
+		return
+	}
+	task, err := m.st.readTaskRowContext(ctx, in.ImportID, true)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		storeErr(w, err)
 		return
@@ -143,7 +151,6 @@ func (m *Module) handleIssueExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := exchangeView(p, rr, item, task)
-	w.Header().Set("Cache-Control", "no-store")
 	if in.Token == "" {
 		writeJSON(w, 200, view)
 		return
@@ -202,24 +209,18 @@ func (m *Module) handleIssueExchange(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, err)
 			return
 		}
-		current, err := m.st.GetProject(p.ID)
-		if err != nil {
-			storeErr(w, err)
-			return
-		}
-		live, err := m.st.taskRow(task.ID)
-		if err != nil || live.ProjectID != p.ID || current.Archived || exchangeView(current, m.resolveProjectRemote(ctx, current), fresh, live).Token != in.Token {
+		live, err := m.st.readTaskRowContext(ctx, task.ID, false)
+		if err != nil || live.ProjectID != p.ID || exchangeView(p, rr, fresh, live).Token != in.Token {
 			writeErr(w, 409, errors.New("写回前发现版本已变化，请重新比较"))
 			return
 		}
-		_, status, err := m.platformRequest(ctx, rr, method, target, payload, true)
-		if err != nil || status < 200 || status >= 300 {
-			writeErr(w, 502, errors.New("无法确认平台是否已更新，请重新比较后决定是否写回"))
-			return
-		}
-		_, saved, err := m.exchangeOrigin(ctx, p.ID, rr, num, in.ImportID)
+		saved, err := m.sendIssueUpdate(ctx, p, rr, fresh, method, target, payload)
 		if err != nil {
-			writeErr(w, 502, errors.New("已发送写回请求，平台回读失败，请重新比较"))
+			if errors.Is(err, errIssueConnection) {
+				writeErr(w, 409, err)
+			} else {
+				writeErr(w, 502, err)
+			}
 			return
 		}
 		link.URL = saved.WebURL

@@ -175,36 +175,43 @@ export function CollabTab({
     }
   }
 
-  /** 取 iss（RemoteIssue）请求关闭确认，无返回值。平台错误保留列表并提示。 */
+  /** 接收 iss（RemoteIssue，当前议题行），无返回值。列表变化后旧确认失效，平台回执未知时仅刷新列表。 */
   const closeIssue = (iss: RemoteIssue) => {
+    if (!iss.import_id || !iss.close_version || writing.current) return
+    const seq = request.current
     confirm({
       title: `关闭 Issue #${iss.number}？`,
-      description: iss.title,
+      description: `${caps?.repo_path || '当前仓库'} · ${iss.title}。仅关闭平台议题，关联任务仍需单独验收。`,
       danger: true,
       confirmLabel: '关闭 Issue',
+      /** 无参数，返回 Promise<void>。同一窗口只允许一次写入，过期弹窗不会对重载后的仓库发起操作。 */
       onConfirm: async () => {
+        if (seq !== request.current || writing.current) return
+        writing.current = true
         setBusyKey(`close-iss:${iss.number}`)
         try {
-          await collabApi.closeIssue(project.id, iss.number)
-          notify(`已关闭 Issue #${iss.number}`)
-          void load()
-        } catch (e: any) {
-          notify('关闭失败：' + e.message, true)
+          await collabApi.closeIssue(project.id, iss)
+          if (seq === request.current) notify(`已关闭 Issue #${iss.number}`)
+        } catch (reason) {
+          if (seq === request.current) notify(reason instanceof Error ? reason.message : '关闭结果未知，请核对议题状态', true)
         } finally {
+          writing.current = false
           setBusyKey('')
+          if (seq === request.current) void load()
         }
       },
     })
   }
 
   const [matching, setMatching] = useState<IssueTarget>()
-  // 切换项目后旧议题编号可能指向另一个仓库，必须重新选择。
-  useEffect(() => { setMatching(undefined); setReviewTarget(undefined); setCreating(undefined) }, [project.id])
+  // 改绑后旧议题编号可能指向另一个仓库，绘制新列表前撤下旧弹窗。本机已保存的方向仍按原稳定键保留。
+  useLayoutEffect(() => { setMatching(undefined) }, [project.id, project.repo_remote, project.github_repo, project.git_account_id])
+  useEffect(() => { setReviewTarget(undefined); setCreating(undefined) }, [project.id])
 
-  /** 接收 task（任务回执）和 existed（是否重复导入），更新匹配状态并提供看板入口，无返回值。 */
-  function exchanged(task: Task, existed: boolean) {
+  /** 接收 task（Task，已确认字段的任务），更新匹配状态并提供看板入口，无返回值，列表失败由加载回调提示。 */
+  function exchanged(task: Task) {
     setMatching(undefined)
-    notify((existed ? '已关联现有任务 #' : '已核对任务 #') + task.number, { actionLabel: '查看计划', onClick: onOpenPlan })
+    notify('已核对任务 #' + task.number, { actionLabel: '查看计划', onClick: onOpenPlan })
     onBumped()
     void load()
   }
@@ -446,7 +453,8 @@ export function CollabTab({
                         <button
                           type="button"
                           className="ui-btn ui-btn-ghost h-7 px-2 text-[12px] text-muted hover:text-tone-error"
-                          disabled={busyKey === `close-iss:${iss.number}`}
+                          disabled={!!busyKey || !iss.close_version}
+                          title={iss.close_version ? '只关闭平台议题' : '无法核对议题身份，请刷新列表'}
                           onClick={() => closeIssue(iss)}
                         >
                           <XCircle className="h-3.5 w-3.5" /> 关闭

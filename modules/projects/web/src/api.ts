@@ -1229,6 +1229,8 @@ export interface RemotePR {
 /** import_id 是当前来源对应的稳定任务键，candidate 只提示历史任务编号。 */
 export interface RemoteIssue {
   import_id?: string
+  /** 仅当前列表能使用的关闭依据，账号、来源或议题内容变化后须刷新。 */
+  close_version?: string
   candidate?: number
   number: number
   title: string
@@ -1319,7 +1321,17 @@ export const collabApi = {
     api<ReviewReceipt>(`${base(id)}/collab/prs/${num}/review/receipt`, { method: 'POST', body: JSON.stringify({ ticket }) }),
   issues: (id: string, state: 'open' | 'closed' | 'all' = 'open') =>
     api<{ provider: string; provider_label: string; issues: RemoteIssue[] }>(`${base(id)}/collab/issues?state=${state}`),
-  closeIssue: (id: string, num: number) => api<{ ok: boolean }>(`${base(id)}/collab/issues/${num}/close`, { method: 'POST' }),
+  /** 接收 id（string，项目）和 item（RemoteIssue，已确认列表行），返回 Promise<void>。
+   * 仅传稳定键及关闭版本。回读身份或状态不符时抛错，调用方须刷新列表，不能直接重试。 */
+  closeIssue: async (id: string, item: RemoteIssue) => {
+    if (!item.import_id || !item.close_version || item.state !== 'open') throw new Error('请刷新议题列表后重新确认')
+    const saved = await api<{ ok: boolean; import_id: string; number: number; state: string }>(
+      `${base(id)}/collab/issues/${item.number}/close`, { method: 'POST', timeoutMs: 45000,
+        body: JSON.stringify({ import_id: item.import_id, close_version: item.close_version }) })
+    if (saved?.ok !== true || saved.import_id !== item.import_id || saved.number !== item.number || saved.state !== 'closed') {
+      throw new Error('未收到相符的议题关闭回执，请刷新后核对')
+    }
+  },
   /** 按项目 id（string）、议题 num（number）和 import_id（string）请求导入。返回任务回执，来源过期时拒绝。 */
   importIssue: (id: string, num: number, import_id: string) =>
     api<{ task: Task; existed: boolean }>(`${base(id)}/collab/issues/${num}/import-task/v2`, { method: 'POST', body: JSON.stringify({ import_id }) }),

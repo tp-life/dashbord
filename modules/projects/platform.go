@@ -472,20 +472,22 @@ type RemotePR struct {
 }
 
 // RemoteIssue 仅将派生的任务键发送给界面，避免大整数议题 ID 在浏览器中损失精度。
+// 关闭版本只在本机已授权的开放议题列表中生成，不进入任务和备份。
 type RemoteIssue struct {
-	ID        int64     `json:"-"`
-	ImportID  string    `json:"import_id,omitempty"`
-	Candidate int       `json:"candidate,omitempty"`
-	Number    int       `json:"number"`
-	Title     string    `json:"title"`
-	Body      string    `json:"body,omitempty"`
-	State     string    `json:"state"` // open | closed
-	Labels    []string  `json:"labels"`
-	Author    string    `json:"author"`
-	Comments  int       `json:"comments"`
-	WebURL    string    `json:"web_url"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Imported  bool      `json:"imported,omitempty"`
+	CloseVersion string    `json:"close_version,omitempty"`
+	ID           int64     `json:"-"`
+	ImportID     string    `json:"import_id,omitempty"`
+	Candidate    int       `json:"candidate,omitempty"`
+	Number       int       `json:"number"`
+	Title        string    `json:"title"`
+	Body         string    `json:"body,omitempty"`
+	State        string    `json:"state"` // 平台状态统一为开放或关闭。
+	Labels       []string  `json:"labels"`
+	Author       string    `json:"author"`
+	Comments     int       `json:"comments"`
+	WebURL       string    `json:"web_url"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	Imported     bool      `json:"imported,omitempty"`
 }
 
 // listPlatformPRs 按 ctx（context.Context）、rr（ResolvedRemote）及 state（string）查询合并请求。
@@ -753,28 +755,6 @@ func (m *Module) listPlatformIssues(ctx context.Context, rr ResolvedRemote, stat
 		return out, nil
 	}
 	return nil, errors.New("未识别到支持的远端平台")
-}
-
-func (m *Module) closePlatformIssue(ctx context.Context, rr ResolvedRemote, num int) error {
-	switch rr.Provider {
-	case GitProviderGitHub:
-		rp, err := ghRepoPath(rr.RepoPath)
-		if err != nil {
-			return err
-		}
-		u := fmt.Sprintf("%s%s/issues/%d", m.githubAPIBase(rr), rp, num)
-		_, _, err = m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
-		return err
-	case GitProviderGitLab:
-		u := fmt.Sprintf("%s/api/v4/projects/%s/issues/%d", rr.BaseURL, url.PathEscape(rr.RepoPath), num)
-		_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPut, u, map[string]any{"state_event": "close"})
-		return err
-	case GitProviderGitea:
-		u := fmt.Sprintf("%s/api/v1/repos/%s/issues/%d", rr.BaseURL, rr.RepoPath, num)
-		_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
-		return err
-	}
-	return errors.New("未识别到支持的远端平台")
 }
 
 // ---------------------------------------------------------------- GitLab & Gitea CI adapters
@@ -1085,8 +1065,9 @@ func (m *Module) handleCollabPRs(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCollabIssues 解析 r（*http.Request），向 w（http.ResponseWriter）返回议题及已绑定状态。
-// 无返回值。来源无法确认时仍允许查看，数据库故障必须明确报告。
+// 无返回值。平台或仓储失败时返回错误，缺少数字身份时只展示内容，不能据编号发起关闭。
 func (m *Module) handleCollabIssues(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
@@ -1109,30 +1090,15 @@ func (m *Module) handleCollabIssues(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	// 列表与仓库标识分两次读取。期间切换账号或项目时丢弃旧数据，不向新连接展示旧账号的内容。
+	if !m.issueConnectionCurrent(r.Context(), p, rr) {
+		writeErr(w, http.StatusConflict, errIssueConnection)
+		return
+	}
+	for i := range issues {
+		issues[i].CloseVersion = issueCloseVersion(p, rr, issues[i])
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"provider": rr.Provider, "provider_label": providerLabel(rr.Provider), "issues": issues})
-}
-
-func (m *Module) handleCollabCloseIssue(w http.ResponseWriter, r *http.Request) {
-	p, err := m.st.GetProject(chi.URLParam(r, "id"))
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	num, err := strconv.Atoi(chi.URLParam(r, "number"))
-	if err != nil || num <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("无效的 Issue 编号"))
-		return
-	}
-	rr := m.resolveProjectRemote(r.Context(), p)
-	if !rr.Authed {
-		writeErr(w, http.StatusUnauthorized, fmt.Errorf("未配置 %s 访问凭据", providerLabel(rr.Provider)))
-		return
-	}
-	if err := m.closePlatformIssue(r.Context(), rr, num); err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func runGitWithExec(ctx context.Context, dir string, execCfg *gitExecConfig, args ...string) (string, error) {

@@ -16,6 +16,15 @@ import (
 
 // TestIssueExchange 接收 t（测试上下文），无返回值。重复创建、越权写入、未选正文泄露或恢复丢失时终止。
 func TestIssueExchange(t *testing.T) {
+	// 接收 t（*testing.T），无返回值。保留成功回读路径，避免只覆盖异常恢复。
+	t.Run("正常回读", func(t *testing.T) { exerciseIssueExchange(t, false) })
+	// 接收 t（*testing.T），无返回值。平台已写入后更换密钥，回执失效应保留原共同版本。
+	t.Run("写后换密钥", func(t *testing.T) { exerciseIssueExchange(t, true) })
+}
+
+// exerciseIssueExchange 接收 t（*testing.T）和 rotate（bool，写入后是否立即更换凭据）。
+// 无返回值。两条路径最终应得到相同的共同版本与备份，重复写入、撤权后访问或恢复丢失时终止。
+func exerciseIssueExchange(t *testing.T, rotate bool) {
 	const base = "https://forge.invalid"
 	st, p := collabFixture(t, "", base)
 	if _, err := st.UpdateGitAccount(p.GitAccountID, GitAccountInput{Name: "模拟平台", Provider: GitProviderGitea, BaseURL: base, Token: "fixture-only"}); err != nil {
@@ -43,6 +52,13 @@ func TestIssueExchange(t *testing.T) {
 			}
 			writes++
 			title = fields["title"]
+			// 平台已经完成更新，但应用还没有收到回执。此刻换密钥，原连接必须停止访问，
+			// 不能把未回读的结果登记为共同版本，用户下一次重新比较时也不能重复发送相同字段。
+			if rotate {
+				if _, err := st.UpdateGitAccount(p.GitAccountID, GitAccountInput{Name: "模拟平台", Provider: GitProviderGitea, BaseURL: base, Token: "fixture-only-new"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 		} else if r.Method != "GET" {
 			t.Fatal(r.Method)
 		}
@@ -68,6 +84,9 @@ func TestIssueExchange(t *testing.T) {
 		return view
 	}
 	first := post(issueRequest{}, 200)
+	if first.ImportID != key || first.IssueNumber != 12 || first.Local != nil {
+		t.Fatal("首次预览没有准确的议题身份", first)
+	}
 	create := issueRequest{Token: first.Token, Creating: true, Choices: issue.Choices{"title": "pull", "labels": "pull"}}
 	post(create, 200)
 	task, err := st.GetTask(key)
@@ -93,8 +112,23 @@ func TestIssueExchange(t *testing.T) {
 		t.Fatal(view, writes)
 	}
 	push.Token = view.Token
-	post(push, 200)
-	post(push, 409)
+	if rotate {
+		post(push, 502)
+		unconfirmed, err := st.GetTask(key)
+		if err != nil || unconfirmed.details().Issue == nil || unconfirmed.details().Issue.Base["title"].Revision != 1 || writes != 1 {
+			t.Fatal("失去回执后推进共同版本或自动重试", unconfirmed, writes, err)
+		}
+		post(push, 409)
+		aligned := post(issueRequest{}, 200)
+		if aligned.Changes["title"] != "same" || aligned.Token == view.Token {
+			t.Fatal("未重新读取两端和新账号", aligned)
+		}
+		// 一致的标题只需确认共同版本，无需再次发起平台写入。
+		post(issueRequest{Token: aligned.Token, Choices: issue.Choices{"title": "pull"}}, 200)
+	} else {
+		post(push, 200)
+		post(push, 409)
+	}
 	denied = true
 	post(issueRequest{}, 409)
 	if writes != 1 {

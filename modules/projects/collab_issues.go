@@ -194,9 +194,14 @@ func (m *Module) issueDetails(ctx context.Context, rr ResolvedRemote, endpoint s
 // handleCollabImportIssue 将 r（*http.Request）的预览标识与当前平台重新核对，向 w（http.ResponseWriter）返回任务。
 // 无返回值。来源变更返回 409，平台访问失败返回 502，不可写时保留原任务。仅首次创建发布刷新事件。
 func (m *Module) handleCollabImportIssue(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
+		return
+	}
+	if p.Archived {
+		writeErr(w, 409, errors.New("请先恢复已归档的项目"))
 		return
 	}
 	var in struct {
@@ -222,7 +227,7 @@ func (m *Module) handleCollabImportIssue(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := repository.IssueTaskID(p.ID, rr.Provider, rr.BaseURL, repo, item.ID)
-	if id != in.ImportID {
+	if id != in.ImportID || !m.issueConnectionCurrent(r.Context(), p, rr) {
 		writeErr(w, http.StatusConflict, errors.New("议题或仓库已变化，请刷新列表后重新确认"))
 		return
 	}
