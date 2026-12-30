@@ -2,6 +2,7 @@
 import { environmentLabel, needsEnvironmentReview } from '../environments'
 import { ArchiveRunField } from './ArchiveRunField'
 import { useDeploySubmission } from '../deploySubmission'
+import { checkedArtifacts } from '../deliveryImpact'
 import { updateProjectConfig } from '../projectConfig'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -57,6 +58,7 @@ export function DeployModal({
 }: Props) {
   const [tab, setTab] = useState<'build' | 'artifact' | 'config' | 'rollback'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
+  const [archiveError, setArchiveError] = useState('')
   const [ciRun, setCIRun] = useState('')
   const [selectedArtifactId, setSelectedArtifactId] = useState('')
   const [remoteVersions, setRemoteVersions] = useState<string[]>([])
@@ -139,14 +141,17 @@ export function DeployModal({
     const request = new AbortController()
     setCIRun('')
     setArtifacts([])
+    setArchiveError('')
     setSelectedArtifactId('')
     api<Artifact[]>(`/api/projects/${deployment.project_id}/artifacts`, { signal: request.signal })
       .then((list) => {
         if (request.signal.aborted) return
-        setArtifacts(list)
+        setArtifacts(checkedArtifacts(deployment.project_id, list))
         if (list.length > 0) setSelectedArtifactId(list[0].id)
       })
-      .catch(() => { if (!request.signal.aborted) setArtifacts([]) })
+      .catch(() => {
+        if (!request.signal.aborted) setArchiveError('无法核对本项目的归档列表，请重新打开发布窗口。')
+      })
 
     if (deployment.process_mode !== 'legacy') {
       fetchSharedStatus(deployment.id)
@@ -210,6 +215,7 @@ export function DeployModal({
     await submit({
       kind: 'single',
       ...payload,
+      project_id: deployment.project_id,
       deployment_id: deployment.id,
       expected_versions: { [deployment.id]: draftVersion },
     })
@@ -558,7 +564,7 @@ export function DeployModal({
 
           {tab === 'artifact' && (
             <div className="space-y-3">
-              {artifacts.length === 0 ? (
+              {archiveError ? <p role="alert" className="text-xs text-tone-warn">{archiveError}</p> : artifacts.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-hairline p-4 text-center text-xs text-muted">
                   当前服务的本地产物库暂无归档包。请先使用「本地目录部署」，或在项目的「部署」标签里构建、上传产物。
                 </div>
@@ -609,6 +615,7 @@ export function DeployModal({
                           mode: 'deploy',
                           build_now: false,
                           artifact_id: selectedArtifactId,
+                          artifact_sha256: artifacts.find(item => item.id === selectedArtifactId)?.sha256,
                           ci_run: ciRun || undefined,
                           incremental,
                           override_configs: overrideConfigs,

@@ -43,6 +43,10 @@ type DeliveryReview struct {
 	Confirmation  string             `json:"confirmation"`
 	Expires       time.Time          `json:"expires_at"`
 	Level         delivery.Level     `json:"level"`
+	ProjectID     string             `json:"project_id"`
+	ArtifactID    string             `json:"artifact_id,omitempty"`
+	BuildDigest   string             `json:"build_digest,omitempty"`
+	InputSHA256   string             `json:"input_sha256,omitempty"`
 	Project       string             `json:"project"`
 	Action        string             `json:"action"`
 	Source        string             `json:"source"`
@@ -131,6 +135,9 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 	if req.CIRun != "" && (req.ArtifactID == "" || m.Checks == nil) {
 		return view, permit, delivery.ErrRunEvidence
 	}
+	if req.ArtifactSHA256 != "" && req.ArtifactID == "" {
+		return view, permit, delivery.ErrReviewRequired
+	}
 	if req.ArtifactID != "" && (req.BuildNow || req.OverridePath != "" || view.Action != "deploy") {
 		return view, permit, errors.New("不能混用已有归档、构建或其他交付动作")
 	}
@@ -190,6 +197,7 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 			platforms[h.TargetPlatform()] = req.ArtifactID
 		}
 	}
+	view.ProjectID = projectID
 	build := len(platforms) > 0 && req.ArtifactID == ""
 	if permit.session != nil {
 		view.Level = delivery.Conditional
@@ -212,25 +220,31 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 		}
 		view.Source = "使用实例现有服务或镜像配置"
 	case build:
-		permit.source, err = deployer.ReviewBuildSource(localDir, req.OverridePath)
+		permit.source, err = deployer.ReviewBuildSource(ctx, localDir, req.OverridePath)
 		if err != nil {
 			return view, permit, err
 		}
 		view.Source = "构建并打包本机项目"
+		view.InputSHA256 = permit.source.SHA256
 		if req.SkipBuild || req.OverridePath != "" {
 			view.Source = "直接打包本机文件，跳过构建"
 		}
 	default:
-		a, err := m.store.GetArtifact(req.ArtifactID)
-		if err != nil || a == nil || m.deployer == nil {
+		if m.deployer == nil {
 			return view, permit, errors.New("所选本机归档不可用")
 		}
-		if err = m.deployer.CheckBatchPackages(projectID, platforms); err != nil {
+		// 展示和确认都取自同一次校验，不能先查询元数据、再按相同编号检查另一份包。
+		verified, err := m.deployer.CheckBatchPackages(ctx, projectID, platforms)
+		if err != nil {
 			return view, permit, err
 		}
+		a, ok := verified[req.ArtifactID]
+		if !ok || (req.ArtifactSHA256 != "" && req.ArtifactSHA256 != a.SHA256) {
+			return view, permit, delivery.ErrReviewRequired
+		}
 		view.Source = "归档 " + a.Version + " · " + a.Arch
-		view.SHA256 = a.SHA256
-		permit.source = deployer.ReviewedSource{ArtifactID: a.ID, SHA256: a.SHA256, Commit: a.GitCommit}
+		view.ArtifactID, view.SHA256, view.BuildDigest = a.ArtifactID, a.SHA256, a.BuildDigest
+		permit.source = a
 	}
 	if view.Action == "deploy" {
 		for i := range view.Targets {
@@ -307,6 +321,9 @@ func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest
 	}
 	m.admission.Lock()
 	defer m.admission.Unlock()
+	if err := ctx.Err(); err != nil {
+		return DeliveryReview{}, err
+	}
 	now := time.Now().UTC()
 	if permit.session != nil && (permit.session != m.session || permit.plan.CheckScheduled(now) != nil || req.AuthorizeOnce) {
 		return DeliveryReview{}, errors.New("请在当前设备选择未来 24 小时内的开始时间并重新预览")
@@ -331,6 +348,17 @@ func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest
 	permit.expires = view.Expires
 	m.reviews[view.Confirmation] = permit
 	return view, nil
+}
+
+// DiscardReview 接收 confirmation（本机预览号），无返回值。空号和已消费的号码可重复撤销。
+// 与受理共用短锁，只清除未受理的许可。已受理任务仍通过持久回执查询，不会被重复请求或断线取消。
+func (m *DeployManager) DiscardReview(confirmation string) {
+	if confirmation == "" {
+		return
+	}
+	m.admission.Lock()
+	defer m.admission.Unlock()
+	delete(m.reviews, confirmation)
 }
 
 // confirmReview 接收 ctx（请求上下文）和 req（本次确认），返回可传入执行器的只读许可或失效错误。

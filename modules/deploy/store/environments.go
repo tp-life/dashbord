@@ -202,21 +202,27 @@ func (s *Store) AssignEnvironment(ctx context.Context, d Deployment, e delivery.
 		return nil, err
 	}
 	defer tx.Rollback()
-	if e.ID != "" {
-		rows, err := environmentList(tx, d.ProjectID)
-		if err != nil {
-			return nil, err
+	if d.EnvironmentID == e.ID || (e.ID == "" && e != (delivery.Environment{})) {
+		return nil, errEnvironmentChanged
+	}
+	rows, err := environmentList(tx, d.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	// 原定义可能独立更名、消失或刚刚从远端到达。在更新实例的同一事务中读取两端，防止页面核对后发生变更。
+	// 旧悬空引用仍可人工替换或解除，只有它在两次读取时均未解析为具体名称及风险才允许继续。
+	var previous delivery.Environment
+	found := e.ID == ""
+	for _, row := range rows {
+		if row.ID == d.EnvironmentID {
+			previous = row
 		}
-		found := false
-		for _, row := range rows {
-			if row == e {
-				found = true
-				break
-			}
+		if row == e {
+			found = true
 		}
-		if !found {
-			return nil, errEnvironmentChanged
-		}
+	}
+	if !found || previous.Name != d.EnvironmentName || previous.Risk != d.EnvironmentRisk {
+		return nil, errEnvironmentChanged
 	}
 	at := time.Now().UTC()
 	result, err := tx.ExecContext(ctx, `UPDATE deployments SET environment_id=?,updated_at=?,

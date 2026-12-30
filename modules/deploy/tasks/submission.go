@@ -37,6 +37,9 @@ func (req DeployTaskRequest) inputDigest() (string, error) {
 // StartAuthorized 接收 ctx（受理上下文）、req（DeployTaskRequest，用户确认的原始输入）和 authorized（delivery.TargetVersions，授权时的目标版本）。
 // 返回新任务、同一请求的已有状态或权限版本、标识、存储错误。后台执行只能由成功占用标识的一方发起。
 func (m *DeployManager) StartAuthorized(ctx context.Context, req DeployTaskRequest, authorized delivery.TargetVersions) (*DeployTaskSnapshot, error) {
+	// 在受理锁内由获胜者消费。参数、权限、取证或排队检查提前失败也要撤销许可，避免恢复旧条件后重放。
+	// 迟到的同号请求仍可优先读取原回执，不能因撤销许可启动第二次任务。
+	defer m.DiscardReview(req.Confirmation)
 	batch := req.Kind == "batch" || len(req.DeploymentIDs) > 0
 	if err := delivery.ValidateIntent(req.Kind, req.Mode, req.Action, req.Strategy, batch); err != nil {
 		return nil, err
@@ -128,7 +131,7 @@ func (m *DeployManager) replay(req DeployTaskRequest) (*DeployTaskSnapshot, erro
 func (m *DeployManager) admit(req DeployTaskRequest, t *deployTask) (*DeployTaskSnapshot, error) {
 	m.admission.Lock()
 	defer m.admission.Unlock()
-	// 包括仍在队列中的滚动批次。冲突时保留确认和请求号，不能为未受理请求创建回执。
+	// 包括仍在队列中的滚动批次。冲突不创建回执，交还控制权后由调用方撤销未用的确认。
 	if m.recovering[t.deploymentID] {
 		return nil, deployer.ErrDeploymentBusy
 	}

@@ -1,5 +1,33 @@
 /** 交付确认的影响范围只来自本次冻结的请求和服务端预览。相同名称不代表同一台主机。 */
 import type { ReviewPlan } from './components/DeliveryReview'
+import type { Artifact } from './hostTypes'
+
+/** 接收 project（项目编号）和 rows（归档列表），归属和编号唯一时返回原数组，否则抛错。
+ * 不过滤异常条目再默认选首项，以免用户无意中改用另一个版本。摘要在选中后独立核对。
+ */
+export function checkedArtifacts(project: string, rows: Artifact[]): Artifact[] {
+  const ids = new Set<string>()
+  for (const row of rows) {
+    if (!project || row.project_id !== project || typeof row.id !== 'string' || !row.id || ids.has(row.id)) {
+      throw new Error('归档列表与项目不匹配或编号重复，请刷新后核对')
+    }
+    ids.add(row.id)
+  }
+  return rows
+}
+
+/** 接收 plan（预览）与 body（冻结的选包请求），返回是否属于同一项目和归档。
+ * 已登记归档必须回显原编号及列表中的内容摘要。即时构建只能展示输入文件摘要，不能以它冒充最终包体。
+ */
+export function matchesSource(plan: ReviewPlan, body: Record<string, unknown>): boolean {
+  const hash = /^[0-9a-f]{64}$/i
+  if (typeof plan.project_id !== 'string' || !plan.project_id || plan.project_id !== body.project_id) return false
+  if (!body.artifact_id) return !plan.artifact_id && !plan.sha256 && !plan.build_digest && !body.artifact_sha256 &&
+    (!plan.input_sha256 || (plan.action === 'deploy' && hash.test(plan.input_sha256)))
+  return plan.action === 'deploy' && !plan.input_sha256 && !body.build_now && !body.override_path &&
+    typeof plan.artifact_id === 'string' && plan.artifact_id === body.artifact_id && typeof plan.sha256 === 'string' && hash.test(plan.sha256) && plan.sha256 === body.artifact_sha256 &&
+    (!plan.build_digest || hash.test(plan.build_digest))
+}
 
 /** 接收 plan（交付预览）和 body（原请求），返回运行及归档是否一致，无错误。
  * 旧服务可能忽略运行号，缺少同号回执时禁止继续。运行号始终保持字符串，避免长整数丢失精度。 */
@@ -75,7 +103,7 @@ export function deliveryImpact(plan: ReviewPlan, body: Record<string, unknown>) 
   const validWaves = matchesWaves(plan, body)
   const groups = validWaves ? plan.waves?.batches ?? [ids] : []
   const action = body.mode === 'rollback' ? 'rollback' : body.action || 'deploy'
-  const mismatch = !validWaves || !matchesWindow(plan, body) || !matchesRun(plan, body) || !ids.length || !['single', 'batch'].includes(String(body.kind)) ||
+  const mismatch = !validWaves || !matchesSource(plan, body) || !matchesWindow(plan, body) || !matchesRun(plan, body) || !ids.length || !['single', 'batch'].includes(String(body.kind)) ||
     batch !== !!plan.waves || action !== plan.action || plan.level !== body.level ||
     (action === 'rollback' && (!plan.target_version || plan.target_version !== body.target_version)) ||
     expected.size !== requested.length || expected.size !== ids.length || new Set(ids).size !== ids.length ||

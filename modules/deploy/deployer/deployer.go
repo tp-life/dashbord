@@ -237,20 +237,15 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *record
 
 	// 只为本项目工作目录记录提交。临时导入路径可能来自另一个仓库，不能借用项目的提交号。
 	gitCommit := ""
-	if !workDirIsFile && overridePath == "" {
-		gitCommit = detectGitCommit(workDir)
-	}
 	// 预览、受理、构建之间可能跨越队列等待期。执行命令前最后核对一次，发生变化须重新确认。
 	if approved, ok := ctx.Value(reviewedSourceKey{}).(ReviewedSource); ok {
-		if !approved.Build || approved.Commit != gitCommit {
+		current, err := ReviewBuildSource(ctx, project.LocalDir, opts.OverridePath)
+		if err != nil || !approved.Build || !approved.Matches(current) {
 			return nil, delivery.ErrReviewRequired
 		}
-		if !approved.Modified.IsZero() || workDirIsFile || overridePath != "" {
-			current, err := ReviewBuildSource(project.LocalDir, opts.OverridePath)
-			if err != nil || current != approved {
-				return nil, delivery.ErrReviewRequired
-			}
-		}
+		gitCommit = current.Commit
+	} else if !workDirIsFile && overridePath == "" {
+		gitCommit = detectGitCommit(workDir)
 	}
 	// 命令运行后还会重新核对提交，避免等待构建时工作区切换造成错误溯源。
 	if !opts.SkipBuild && overridePath == "" && strings.TrimSpace(project.BuildCommand) != "" {
@@ -429,7 +424,17 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *record
 		_ = os.Remove(archivePath)
 		return nil, fmt.Errorf("封存产物摘要失败: %w", err)
 	}
-	if !workDirIsFile && overridePath == "" && gitCommit != detectGitCommit(workDir) {
+	// 构建命令可能替换整个工作目录，直接导入文件也可能在压缩时改变。来源失效时丢弃尚未登记的临时包。
+	if approved, ok := ctx.Value(reviewedSourceKey{}).(ReviewedSource); ok {
+		current, readErr := ReviewBuildSource(ctx, project.LocalDir, opts.OverridePath)
+		// 默认单文件映射的目标名固定，额外比对实际写入压缩包的字节，防止读文件时被短暂替换又恢复。
+		directFile := approved.SHA256 != "" && (overridePath != "" || len(project.ArtifactMappings) == 0)
+		if readErr != nil || !approved.Matches(current) ||
+			directFile && !strings.HasPrefix(manifest[mappings[0].Target], approved.SHA256+":") {
+			_ = os.Remove(archivePath)
+			return nil, delivery.ErrReviewRequired
+		}
+	} else if !workDirIsFile && overridePath == "" && gitCommit != detectGitCommit(workDir) {
 		_ = os.Remove(archivePath)
 		return nil, errors.New("构建期间工作目录的提交已变化，请重新核对后打包")
 	}
@@ -701,6 +706,9 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			if err != nil {
 				return finishFail(fmt.Errorf("找不到指定的本地产物包: %w", err))
 			}
+			if artifact == nil || artifact.ID != opts.ArtifactID {
+				return finishFail(delivery.ErrReviewRequired)
+			}
 
 			if err = verifyReviewedPackage(ctx, artifact); err != nil {
 				return finishFail(err)
@@ -749,7 +757,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	resolved := *rel
 	if artifact != nil {
 		stage = "artifact"
-		if err := verifyPackage(artifact, proj.ID, host.TargetPlatform()); err != nil {
+		if err := verifyPackage(ctx, artifact, proj.ID, host.TargetPlatform()); err != nil {
 			return finishFail(err)
 		}
 		relVersion = uniqueReleaseName(artifact.Version)

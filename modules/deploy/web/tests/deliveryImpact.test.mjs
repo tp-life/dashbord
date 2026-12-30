@@ -1,11 +1,12 @@
 /** 发布确认仅基于本模块构造的原始请求与预览，无网络、凭据或真实主机。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deliveryImpact } from '../src/deliveryImpact.ts'
+import { checkedArtifacts, deliveryImpact, matchesSource } from '../src/deliveryImpact.ts'
 
-const body = { kind: 'batch', level: 'L2', deployment_ids: ['a', 'b', 'c'], strategy: 'canary',
+const body = { project_id: 'p', kind: 'batch', level: 'L2', deployment_ids: ['a', 'b', 'c'], strategy: 'canary',
   rollout: { max_unavailable: 2, observe_seconds: 10, canary_id: 'b' } }
 const plan = {
+  project_id: 'p',
   action: 'deploy', level: 'L2', waves: { batches: [['b'], ['a', 'c']], limit: 2, observe_seconds: 10, failure_threshold: 1 },
   targets: [
     { id: 'a', host_id: '1', host: '同名', environment: '测试', risk: 'production' },
@@ -33,8 +34,8 @@ test('拒绝丢项、重复、异机替换和授权变化', () => {
 
 /** 无参数、无返回值。不能根据相同提交接受错误回滚目录，目标版本未核实时断言失败。 */
 test('回滚确认要求精确目标版本', () => {
-  const request = { kind: 'single', mode: 'rollback', target_version: 'v1', deployment_id: 'a', level: 'L1' }
-  const preview = { action: 'rollback', target_version: 'v1', targets: [plan.targets[0]], level: 'L1' }
+  const request = { project_id: 'p', kind: 'single', mode: 'rollback', target_version: 'v1', deployment_id: 'a', level: 'L1' }
+  const preview = { project_id: 'p', action: 'rollback', target_version: 'v1', targets: [plan.targets[0]], level: 'L1' }
   assert.equal(deliveryImpact(preview, request).mismatch, false)
   assert.ok(deliveryImpact({ ...preview, target_version: 'v2' }, request).mismatch)
 })
@@ -42,9 +43,9 @@ test('回滚确认要求精确目标版本', () => {
 /** 无参数、无返回值。旧服务忽略运行号、混合使用归档和镜像、长编号变形或重试误认同包时断言失败。 */
 test('指定 CI 运行必须覆盖同包的每个目标', () => {
   const commit = 'a'.repeat(40)
-  const request = { ...body, artifact_id: 'one', ci_run: '9007199254740993' }
+  const request = { ...body, artifact_id: 'one', artifact_sha256: 'b'.repeat(64), ci_run: '9007199254740993' }
   const ci = { provider: 'github', run: request.ci_run, workflow: '12', attempt: 1, branch: 'main', commit, updated: '2026-12-30T00:00:00Z', matched: true }
-  const result = { ...plan, ci, sha256: 'b'.repeat(64), targets: plan.targets.map(item => ({ ...item, destination: commit })) }
+  const result = { ...plan, artifact_id: 'one', ci, sha256: 'b'.repeat(64), targets: plan.targets.map(item => ({ ...item, destination: commit })) }
   assert.equal(deliveryImpact(result, request).mismatch, false)
   assert.equal(deliveryImpact(plan, request).mismatch, true)
   assert.equal(deliveryImpact(result, body).mismatch, true)
@@ -57,10 +58,12 @@ test('指定 CI 运行必须覆盖同包的每个目标', () => {
 /** 无参数、无返回值。旧端遗漏时段、过期证据、风险升级或误用立即执行请求时必须拒绝确认，否则断言失败。 */
 test('定时发布必须返回原时段、原目标与当前分支的同包证据', () => {
   const from = '2026-12-30T01:00:00.000Z'
-  const request = { kind: 'single', mode: 'deploy', action: 'deploy', level: 'L3', deployment_id: 'a', artifact_id: 'archive', ci_run: '123', incremental: false, start_at: from }
+  const request = { project_id: 'p', kind: 'single', mode: 'deploy', action: 'deploy', level: 'L3', deployment_id: 'a', artifact_id: 'archive',
+    artifact_sha256: 'b'.repeat(64), ci_run: '123', incremental: false, start_at: from }
   const ci = { provider: 'github', run: '123', attempt: 1, workflow: '22', branch: 'main', commit: 'a'.repeat(40), updated: from, matched: true, branch_head: true }
   const target = { ...plan.targets[0], risk: 'test', destination: ci.commit }
   const preview = {
+    project_id: 'p', artifact_id: 'archive',
     level: 'L3', action: 'deploy', request_id: '01234567-1234-8abc-9abc-0123456789ab', expires_at: from,
     schedule: { from: '2026-12-30T01:00:00Z', until: '2026-12-30T01:05:00Z' },
     targets: [target], sha256: 'b'.repeat(64), ci,
@@ -73,6 +76,25 @@ test('定时发布必须返回原时段、原目标与当前分支的同包证�
   ]) assert.ok(deliveryImpact({ ...preview, ...changed }, request).mismatch)
   assert.ok(deliveryImpact(preview, { ...request, start_at: undefined }).mismatch)
   assert.ok(deliveryImpact(preview, { ...request, level: 'L2' }).mismatch)
+})
+
+/** 无参数或返回值。归档跨项目、重复编号、摘要错配或把本机输入当作已封存包时断言失败。 */
+test('预览绑定选包时的项目、编号和内容摘要', () => {
+  const row = { project_id: 'p', id: 'one', sha256: 'b'.repeat(64) }
+  assert.deepEqual(checkedArtifacts('p', [row]), [row])
+  assert.throws(() => checkedArtifacts('other', [row]))
+  assert.throws(() => checkedArtifacts('p', [row, row]))
+  const request = { ...body, artifact_id: row.id, artifact_sha256: row.sha256 }
+  const preview = { ...plan, artifact_id: row.id, sha256: row.sha256, build_digest: 'a'.repeat(64) }
+  assert.equal(deliveryImpact(preview, request).mismatch, false)
+  for (const changes of [
+    { project_id: 'other' }, { artifact_id: 'two' }, { sha256: 'c'.repeat(64) },
+    { build_digest: 'partial' }, { input_sha256: row.sha256 },
+  ]) assert.ok(deliveryImpact({ ...preview, ...changes }, request).mismatch)
+  assert.equal(matchesSource(preview, { ...request, artifact_sha256: undefined }), false)
+  assert.equal(matchesSource(preview, { ...request, build_now: true }), false)
+  assert.equal(matchesSource({ ...plan, input_sha256: row.sha256 }, body), true)
+  assert.equal(matchesSource({ ...plan, sha256: row.sha256 }, body), false)
 })
 
 /** 无参数，无返回值。即使所有实例都在，首发替换、批内换位或观察条件变化也必须阻止确认。 */

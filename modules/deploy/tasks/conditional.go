@@ -126,7 +126,7 @@ func (p *reviewPermit) bindSchedule(req DeployTaskRequest, view *DeliveryReview)
 // 会话指针同时约束启停代际；用户重新启用模块不能复活旧计划。
 func (p reviewPermit) sameReview(current reviewPermit) bool {
 	return p.session == current.session && p.plan == current.plan && p.ciSnapshot == current.ciSnapshot &&
-		p.preflight == current.preflight && p.source == current.source && maps.Equal(p.targets, current.targets)
+		p.preflight == current.preflight && p.source.Matches(current.source) && maps.Equal(p.targets, current.targets)
 }
 
 // awaitSchedule 接收 ctx（已受理任务上下文）和 req（冻结参数），返回可进入执行器的上下文或取消、超时及证据变化错误。

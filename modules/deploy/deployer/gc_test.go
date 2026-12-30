@@ -2,12 +2,13 @@
 package deployer
 
 import (
-	"dashbord/modules/deploy/deploytest"
-	"dashbord/modules/deploy/model"
-	"dashbord/modules/deploy/records"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"dashbord/modules/deploy/deploytest"
+	"dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/records"
 )
 
 // TestArchiveRetention 验证保留数、钉选、使用中的包和未登记文件的隔离。
@@ -77,16 +78,76 @@ func TestBatchPackagePreflight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = engine.CheckBatchPackages(p.ID, map[string]string{"amd64": saved.ID}); err != nil {
+	verified, err := engine.CheckBatchPackages(t.Context(), p.ID, map[string]string{"amd64": saved.ID})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err = engine.CheckBatchPackages(p.ID, map[string]string{"amd64": saved.ID, "darwin/amd64": saved.ID}); err == nil {
+	// 占用、钉选和备注不会改变执行内容，增量清单却决定哪些文件需要上传，必须纳入原包核对。
+	ctx := WithReviewedSource(t.Context(), verified[saved.ID])
+	altered := *saved
+	altered.Pinned, altered.Notes, altered.References, altered.Protection = true, "保留", 2, "正在使用"
+	if err = verifyReviewedPackage(ctx, &altered); err != nil {
+		t.Fatal("仅修改归档标签导致预览失效", err)
+	}
+	altered.Manifest = map[string]string{"app": "替换"}
+	if verifyReviewedPackage(ctx, &altered) == nil {
+		t.Fatal("清单变化后仍可沿用原确认")
+	}
+	altered.Manifest = nil
+	if verifyPackage(ctx, &altered, p.ID, "amd64") == nil {
+		t.Fatal("损坏的归档清单被当成空清单")
+	}
+	if _, err = engine.CheckBatchPackages(t.Context(), p.ID, map[string]string{"amd64": saved.ID, "darwin/amd64": saved.ID}); err == nil {
 		t.Fatal("混合系统未拦截不兼容包")
 	}
 	if err = os.WriteFile(path, []byte("xyz"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = engine.CheckBatchPackages(p.ID, map[string]string{"amd64": saved.ID}); err == nil {
+	if _, err = engine.CheckBatchPackages(t.Context(), p.ID, map[string]string{"amd64": saved.ID}); err == nil {
 		t.Fatal("相同大小的归档被替换后仍通过预检")
+	}
+}
+
+// TestReviewedBuildSource 接收 t（*testing.T，独占临时目录），无返回值。相同路径指向新目录或同长度文件被改写时应失效。
+func TestReviewedBuildSource(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "source")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	original, err := ReviewBuildSource(ctx, "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "app")
+	if err = os.WriteFile(path, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// 在原目录内写入构建输出不改变目录身份。直接选定单文件时则需要核对实际字节。
+	if current, err := ReviewBuildSource(ctx, "", dir); err != nil || !original.Matches(current) {
+		t.Fatal("新增普通文件导致原目录失效", err)
+	}
+	file, err := ReviewBuildSource(ctx, "", path)
+	if err != nil || file.SHA256 == "" {
+		t.Fatal("未记录单文件摘要", err)
+	}
+	if err = os.WriteFile(path, []byte("xyz"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chtimes(path, file.Modified, file.Modified); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := ReviewBuildSource(ctx, "", path); err != nil || file.Matches(current) {
+		t.Fatal("恢复时间后仍认可另一份内容", err)
+	}
+	// 保持旧目录存在，避免文件系统立即复用已删除目录的标识。
+	if err = os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := ReviewBuildSource(ctx, "", dir); err != nil || original.Matches(current) {
+		t.Fatal("相同路径的新目录沿用旧许可", err)
 	}
 }

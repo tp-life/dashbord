@@ -53,6 +53,17 @@ func TestEnvironmentAssignment(t *testing.T) {
 	if _, err = f.st.AssignEnvironment(ctx, *d, rows[1]); err == nil {
 		t.Fatal("旧弹窗覆盖已分配的环境")
 	}
+	// 更名不会更新实例版本。即使新环境本身没有变化，旧弹窗也不能再解除生产环境或将其替换为测试。
+	changed := renamed
+	changed.Name = "主站二期"
+	if _, err = f.st.SaveEnvironment(ctx, changed, renamed.Name); err != nil {
+		t.Fatal(err)
+	}
+	for _, next := range []delivery.Environment{{}, rows[1]} {
+		if _, err = f.st.AssignEnvironment(ctx, *assigned, next); err == nil {
+			t.Fatal("原环境已更名，旧分配仍生效")
+		}
+	}
 	if err = f.st.SyncUpsertDeployment(legacy, false); err != nil {
 		t.Fatal(err)
 	}

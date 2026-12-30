@@ -56,9 +56,9 @@
 | Q41 | 集中版 | [运行尝试及链接](../../modules/projects/ci_action_test.go)、[手动触发与重放保护](../../modules/projects/ci_dispatch_test.go) | [确认恢复](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
 | Q42 | 集中版 | [本地检查](../../modules/projects/local_ci_test.go)覆盖启动授权和上游还原后的回执失效 | [窗口恢复及钩子组合](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
 | Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
-| Q44 | 集中版 | [environment](../../modules/deploy/store/environment_test.go) · 旧实例未分配，生产环境改名不降级 | 历史实例真实迁移 |
-| Q45 | 集中版 | [artifact_retention](../../modules/deploy/store/artifact_retention_test.go) · 回滚后保护所需制品及历史清理 | 真实多目标制品来源追溯 |
-| Q46 | 集中版 | [authorization](../../modules/deploy/domain/delivery/authorization_test.go) · 默认 L2、风险判定和跨设备授权边界 | 生产及预发实际确认流程 |
+| Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除 | 历史实例真实迁移 |
+| Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)与[来源核对](../../modules/deploy/deployer/gc_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
+| Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、跨设备边界及拒绝后失效 | 生产及预发实际确认流程 |
 | Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消及运行变化 | 多主机滚动、并行和观察窗口 |
 | Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、动作替换、预览过期和重启失效 | 真实目标更换及配置漂移 |
 | Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | 远端激活、代理与健康恢复故障注入 |
@@ -2788,3 +2788,11 @@ git diff --check
 - **版本发布**　[预览](../../modules/projects/web/src/ProjectTools.tsx)在窗口恢复后保留编辑内容，核对来源与回执归属。[续办规则](../../modules/projects/domain/release/progress.go)阻止将推送结果转给仅本机标签的计划。
 - **同步归属**　已确认计划沿用 projects 通道。第 3 类本机授权、运行、日志与回执排除同步和备份，无新表、偏好或首页块。
 - **待验**　[CI 确认与版本续办](./projects-v2-implementation.md#ci-确认与版本续办)用例已编写，编译、回归和竞态检查留到 Phase 9 编码完成后。
+
+### Phase 9 · Q44–Q46 部署环境与归档授权
+
+- **环境**　[分配事务](../../modules/deploy/store/environments.go)同时复核原定义、目标定义和实例版本。[环境窗口](../../modules/deploy/web/src/components/DeploymentEnvironments.tsx)在清单缺失或归属变化时阻止误解除。
+- **来源**　[本机预检](../../modules/deploy/deployer/preflight.go)核对单文件内容、目录身份及归档记录。[批量发布](../../modules/deploy/tasks/deploy_manager.go)按包复用核对结果，每台执行前仍比对原包。目录不递归核查未提交文件。
+- **授权**　[发布窗口](../../modules/deploy/web/src/deploySubmission.tsx)绑定项目和选包摘要，切换窗口或离线后丢弃待确认预览。[服务端受理](../../modules/deploy/tasks/submission.go)拒绝提交后撤销许可，同号已受理回执仍可读。
+- **同步归属**　第 1 类环境定义、远端实例分配与当前版本内容摘要沿用原部署同步和备份通道。第 3 类本机实例分配、归档文件、文件身份、预览和执行回执只留本机。无新增表、出站实体、偏好或首页块。
+- **待验**　[部署环境与归档授权](./projects-v2-implementation.md#部署环境与归档授权)用例已编写，编译、回归和竞态检查留到 Phase 9 编码完成后。

@@ -13,7 +13,11 @@ export type ReviewPlan = {
   confirmation: string
   expires_at: string
   level: ReviewLevel
+  project_id: string
   project: string
+  artifact_id?: string
+  build_digest?: string
+  input_sha256?: string
   source: string
   target_version?: string
   action: 'deploy' | 'config_sync' | 'rollback'
@@ -121,7 +125,10 @@ export function DeliveryReview({ plan, body, cancel, confirm }: ReviewProps) {
           本机回执按下方批次和批内序号展示，请保留任务号和对应顺序。
         </p>
       )}
-      {plan.sha256 && <p className="break-all font-mono">SHA-256 {plan.sha256}</p>}
+      {plan.input_sha256 && <p className="break-all font-mono">输入文件 SHA-256 {plan.input_sha256}</p>}
+      {plan.artifact_id && <p className="break-all font-mono">归档标识 {plan.artifact_id}</p>}
+      {plan.sha256 && <p className="break-all font-mono">归档 SHA-256 {plan.sha256}</p>}
+      {plan.build_digest && <p className="break-all font-mono">构建配置摘要 {plan.build_digest}</p>}
       {plan.ci && !mismatch && (
         <section aria-label="指定 CI 运行" className="space-y-1 rounded-lg border border-hairline bg-surface p-2">
           <p className="font-medium text-ink">

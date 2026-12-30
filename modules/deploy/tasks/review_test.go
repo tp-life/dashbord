@@ -59,6 +59,15 @@ func TestDeliveryReviewScope(t *testing.T) {
 	if _, err = m.Start(changed); !errors.Is(err, delivery.ErrReviewRequired) {
 		t.Fatalf("替换动作后仍有效 %v", err)
 	}
+	if _, ok := m.reviews[req.Confirmation]; ok {
+		t.Fatal("拒绝提交后仍能使用原确认号")
+	}
+	// 为重启和过期情形重新申请有效许可，防止误用上一步已撤销的确认，导致两个失败场景无条件通过。
+	view, err = m.PrepareReview(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = view.Confirmation
 	if _, err = NewDeployManager(st, nil).Start(req); !errors.Is(err, delivery.ErrReviewRequired) {
 		t.Fatal("本机重启未清除许可")
 	}
@@ -81,6 +90,12 @@ func TestDeliveryReviewScope(t *testing.T) {
 	}
 	if _, err = m.Start(req); !errors.Is(err, delivery.ErrReviewRequired) {
 		t.Fatalf("改名后仍认可旧计划 %v", err)
+	}
+	if _, err = st.SaveEnvironment(t.Context(), envs[3], renamed.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.confirmReview(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) {
+		t.Fatal("恢复环境原名后旧确认重新生效")
 	}
 	if receipt, err := st.DeliveryReceipt(req.RequestID); err != nil || receipt != nil || len(m.List(false)) != 0 {
 		t.Fatal("预览或拒绝不应留下执行记录")

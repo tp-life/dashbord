@@ -2,6 +2,7 @@
 import { environmentLabel, needsEnvironmentReview } from '../environments'
 import { ArchiveRunField } from './ArchiveRunField'
 import { useDeploySubmission } from '../deploySubmission'
+import { checkedArtifacts } from '../deliveryImpact'
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Layers, Loader2, Minimize2, MinusCircle, Rocket, Square, X, XCircle } from 'lucide-react'
 import { api } from '../runtime'
@@ -41,6 +42,7 @@ export function BatchDeployModal({
   const [incremental, setIncremental] = useState(true)
   const [mode, setMode] = useState<'build' | 'skip_build' | 'artifact' | 'config_sync'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
+  const [archiveError, setArchiveError] = useState('')
   const [ciRun, setCIRun] = useState('')
   const [artifactId, setArtifactId] = useState('')
   const [notes, setNotes] = useState('')
@@ -73,14 +75,17 @@ export function BatchDeployModal({
     const request = new AbortController()
     setCIRun('')
     setArtifacts([])
+    setArchiveError('')
     setArtifactId('')
     api<Artifact[]>(`/api/projects/${project.id}/artifacts`, { signal: request.signal })
       .then((list) => {
         if (request.signal.aborted) return
-        setArtifacts(list)
+        setArtifacts(checkedArtifacts(project.id, list))
         if (list.length > 0) setArtifactId(list[0].id)
       })
-      .catch(() => { if (!request.signal.aborted) setArtifacts([]) })
+      .catch(() => {
+        if (!request.signal.aborted) setArchiveError('无法核对本项目的归档列表，如需分发已有包，请重新打开发布窗口。')
+      })
 
     const existing = deployTasks.find((t) => t.status === 'running' && t.kind === 'batch' && t.project_id === project.id)
     if (existing) {
@@ -117,7 +122,8 @@ export function BatchDeployModal({
     max = limit,
     windowSeconds = seconds,
   ) => {
-    if (ids.length === 0) return
+    // 空编号代表从头构建。已有包模式缺少选择时不能隐式改成执行构建命令。
+    if (ids.length === 0 || (runMode === 'artifact' && !chosenArtId)) return
     // 仅提交选中实例的版本。清单缺项由服务端拒绝，不能让部分选择静默回退到当前版本。
     const versions: Record<string, string> = Object.create(null)
     const selection = new Set(ids)
@@ -141,6 +147,7 @@ export function BatchDeployModal({
       skip_build: runMode === 'skip_build',
       incremental,
       artifact_id: runMode === 'artifact' ? chosenArtId : '',
+      artifact_sha256: runMode === 'artifact' ? artifacts.find(item => item.id === chosenArtId)?.sha256 : undefined,
       ci_run: runMode === 'artifact' && ciRun ? ciRun : undefined,
       notes: notes.trim(),
     })
@@ -309,6 +316,7 @@ export function BatchDeployModal({
                 {artifacts.length > 0 && <option value="artifact">分发已有本地产物包</option>}
                 <option value="config_sync">仅同步环境变量 / 配置并重启</option>
               </select>
+              {archiveError && <p role="alert" className="text-xs text-tone-warn">{archiveError}</p>}
             </div>
             <div className="sm:col-span-3">
               <label className="ui-label">发布策略</label>
@@ -379,7 +387,7 @@ export function BatchDeployModal({
               )}
               <button
                 type="button"
-                disabled={blocked || selectedIds.length === 0 || invalidWindow || missingCanary}
+                disabled={blocked || selectedIds.length === 0 || invalidWindow || missingCanary || (mode === 'artifact' && !artifactId)}
                 onClick={() => startBatch()}
                 className="ui-btn ui-btn-primary"
               >

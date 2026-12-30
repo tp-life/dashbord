@@ -23,6 +23,14 @@ func (s *Server) environmentChanged() {
 // 项目身份只经宿主装配的公开能力解析，部署仓储不持有跨模块事务。
 func (s *Server) handleEnvironments(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	// 从项目核对到环境写入共用恢复窗口，避免恢复前取得的项目绑定在恢复后继续使用。
+	if r.Method != http.MethodGet {
+		finish := s.beginInstanceChange(w)
+		if finish == nil {
+			return
+		}
+		defer finish()
+	}
 	project := chi.URLParam(r, "id")
 	p, err := s.Store.GetProject(project)
 	if err != nil || p == nil || p.ID != project || p.Recycled {
@@ -60,6 +68,7 @@ func (s *Server) handleEnvironments(w http.ResponseWriter, r *http.Request) {
 // handleAssignEnvironment 接收 w（响应）、r（实例标识、页面版本与完整目标），无返回值。空对象须显式提供空标识才能解除分配。
 // 仓储锁内再次核对项目、主机、时间和目标风险。本机权限与现有实例编辑一致，恢复或同步不会调用此入口。
 func (s *Server) handleAssignEnvironment(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	// 先取得恢复窗口许可，避免请求在核对权限和写入之间跨过整个恢复过程。
 	finish := s.beginInstanceChange(w)
 	if finish == nil {
@@ -67,19 +76,24 @@ func (s *Server) handleAssignEnvironment(w http.ResponseWriter, r *http.Request)
 	}
 	defer finish()
 	var in struct {
-		UpdatedAt   time.Time             `json:"updated_at"`
-		Project     string                `json:"project_id"`
-		Host        string                `json:"host_id"`
-		Previous    string                `json:"previous"`
-		Environment *delivery.Environment `json:"environment"`
-		Clear       bool                  `json:"clear"`
+		UpdatedAt    time.Time             `json:"updated_at"`
+		Project      string                `json:"project_id"`
+		Host         string                `json:"host_id"`
+		Previous     string                `json:"previous"`
+		PreviousName string                `json:"previous_name"`
+		PreviousRisk string                `json:"previous_risk"`
+		Environment  *delivery.Environment `json:"environment"`
+		Clear        bool                  `json:"clear"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil || in.Environment == nil || in.Clear != (in.Environment.ID == "") {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil || in.Environment == nil ||
+		in.Clear != (in.Environment.ID == "") || (in.Clear && *in.Environment != (delivery.Environment{})) {
 		writeErr(w, 400, errors.New("请确认要分配或解除的环境"))
 		return
 	}
 	d, err := s.Store.GetDeployment(chi.URLParam(r, "id"))
-	if err != nil || d == nil || d.ProjectID != in.Project || d.HostID != in.Host || !d.UpdatedAt.Equal(in.UpdatedAt) || d.EnvironmentID != in.Previous {
+	// 环境定义独立同步，更名和延迟到达不会触及实例更新时间。解除分配同样要核实原环境。
+	if err != nil || d == nil || d.ID != chi.URLParam(r, "id") || d.ProjectID != in.Project || d.HostID != in.Host ||
+		!d.UpdatedAt.Equal(in.UpdatedAt) || d.EnvironmentID != in.Previous || d.EnvironmentName != in.PreviousName || d.EnvironmentRisk != in.PreviousRisk {
 		writeErr(w, 409, errors.New("实例已变化，请刷新后重新选择"))
 		return
 	}

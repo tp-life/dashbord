@@ -102,15 +102,17 @@ type DeployTaskRequest struct {
 	Rollout          *delivery.Rollout       `json:"rollout,omitempty"`
 	StopOnError      bool                    `json:"stop_on_error"`
 	ArtifactID       string                  `json:"artifact_id"`
-	BuildNow         bool                    `json:"build_now"`
-	SkipBuild        bool                    `json:"skip_build"`
-	Incremental      bool                    `json:"incremental"`
-	OverridePath     string                  `json:"override_path"`
-	OverrideConfigs  []string                `json:"override_configs"`
-	FillMissingPaths []string                `json:"fill_missing_paths"`
-	ReinitPaths      []string                `json:"reinit_paths"`
-	TargetVersion    string                  `json:"target_version"`
-	Notes            string                  `json:"notes"`
+	// 本次选包时页面所见的内容摘要。旧请求未携带时省略，保持已有回执的输入摘要兼容。
+	ArtifactSHA256   string   `json:"artifact_sha256,omitempty"`
+	BuildNow         bool     `json:"build_now"`
+	SkipBuild        bool     `json:"skip_build"`
+	Incremental      bool     `json:"incremental"`
+	OverridePath     string   `json:"override_path"`
+	OverrideConfigs  []string `json:"override_configs"`
+	FillMissingPaths []string `json:"fill_missing_paths"`
+	ReinitPaths      []string `json:"reinit_paths"`
+	TargetVersion    string   `json:"target_version"`
+	Notes            string   `json:"notes"`
 }
 
 // deployTask 只持有当前进程中的执行状态，后台协程结束前写入终态回执。
@@ -652,7 +654,13 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 				selected[t.host.TargetPlatform()] = artifactByArch[t.arch]
 			}
 		}
-		if err := m.deployer.CheckBatchPackages(proj.ID, selected); err != nil {
+		verified, err := m.deployer.CheckBatchPackages(ctx, proj.ID, selected)
+		if err != nil {
+			// 大文件校验期间可以取消，此时还没触及任何目标，不能把用户中止误报成归档损坏。
+			if ctx.Err() != nil {
+				task.finish("cancelled", "批量发布已在产物预检阶段中止", "用户手动中止")
+				return
+			}
 			task.finish("error", "产物预检失败", err.Error())
 			return
 		}
@@ -664,8 +672,19 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		runOne := func(id string) waveResult {
 			t := byID[id]
 			task.emitLog(id, t.label, "deploy", "开始发布实例 "+t.label)
-			release, runErr := m.deployer.Deploy(ctx, id, deployer.DeployOptions{
-				ExpectedUpdatedAt: t.dep.UpdatedAt, ArtifactID: artifactByArch[t.arch], Incremental: req.Incremental,
+			// 同批构建的包也须绑定到核实过的归档记录，防止观察期间被替换为同一提交下的另一份产物。
+			execution := ctx
+			artifactID := ""
+			if deployer.UsesPackage(proj, t.dep, action) {
+				artifactID = artifactByArch[t.arch]
+				proof, ok := verified[artifactID]
+				if !ok {
+					return waveResult{"failed", "本机归档未通过整批核对"}
+				}
+				execution = deployer.WithReviewedSource(ctx, proof)
+			}
+			release, runErr := m.deployer.Deploy(execution, id, deployer.DeployOptions{
+				ExpectedUpdatedAt: t.dep.UpdatedAt, ArtifactID: artifactID, Incremental: req.Incremental,
 				OverrideConfigs: req.OverrideConfigs, FillMissingPaths: req.FillMissingPaths, ReinitPaths: req.ReinitPaths, Action: action, Notes: req.Notes,
 				// 阶段和消息由引擎产生，无返回值。按实例隔离日志以便并行时回查。
 			}, func(stage, msg string) { task.emitLog(id, t.label, stage, msg) })

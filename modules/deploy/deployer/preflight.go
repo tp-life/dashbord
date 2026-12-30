@@ -3,7 +3,11 @@ package deployer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -17,13 +21,69 @@ import (
 type ReviewedSource struct {
 	Build                      bool
 	Commit, ArtifactID, SHA256 string
-	Modified                   time.Time
-	Size                       int64
+	Version, Arch, BuildDigest string
+	// 文件身份和记录摘要仅在进程内使用，不包含在网页预览、回执、同步或备份中。
+	identity os.FileInfo
+	record   [sha256.Size]byte
+	Modified time.Time
+	Size     int64
 }
 
-// ReviewBuildSource 接收 local、override（string，项目工作目录、临时导入路径），返回提交或文件元数据及本机访问错误。
-// 文件夹只追踪项目提交，不递归读取工作区和凭据。缺少提交证据的临时导入必须由页面单独提示。
-func ReviewBuildSource(local, override string) (ReviewedSource, error) {
+// Matches 接收 next（复查时的来源快照），返回是否仍在使用同一份输入，无异常。
+// 目录内的普通构建会更改目录时间，不能因此废弃整个批次。路径重绑或单文件可执行位变化则必须重新预览。
+func (s ReviewedSource) Matches(next ReviewedSource) bool {
+	a, b := s.identity, next.identity
+	s.identity, next.identity = nil, nil
+	if s != next {
+		return false
+	}
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Mode() == b.Mode()
+}
+
+// reviewedFileDigest 接收 ctx（取证期限）、path（本机文件路径）与 before（首次检查的文件），返回内容摘要或取消、漂移、读取错误。
+// 按固定大小分块读取以便取消大包预检。前后均核对打开的文件与目录项，拒绝读到另一个同名文件。
+func reviewedFileDigest(ctx context.Context, path string, before os.FileInfo) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	first, err := f.Stat()
+	if err != nil || !first.Mode().IsRegular() || !os.SameFile(before, first) {
+		return "", delivery.ErrReviewRequired
+	}
+	hash := sha256.New()
+	buf := make([]byte, 128*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, readErr := f.Read(buf)
+		hash.Write(buf[:n])
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return "", readErr
+		}
+	}
+	after, err := os.Lstat(path)
+	if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() ||
+		after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return "", delivery.ErrReviewRequired
+	}
+	return hex.EncodeToString(hash.Sum(nil)), ctx.Err()
+}
+
+// ReviewBuildSource 接收 ctx（预检上下文）与 local、override（项目路径、临时导入路径），返回来源证据或读取错误。
+// 目录核对物理身份及项目提交，不递归读取凭据。直接导入文件同时核对内容，防止保留时间和长度的替换。
+func ReviewBuildSource(ctx context.Context, local, override string) (ReviewedSource, error) {
 	source := ReviewedSource{Build: true}
 	path := strings.TrimSpace(local)
 	if strings.TrimSpace(override) != "" {
@@ -37,13 +97,37 @@ func ReviewBuildSource(local, override string) (ReviewedSource, error) {
 	if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
 		return source, errors.New("构建来源不存在或不可读取，请重新选择本机文件或目录")
 	}
+	source.identity = info
 	if !info.IsDir() {
+		source.SHA256, err = reviewedFileDigest(ctx, path, info)
+		if err != nil {
+			if ctx.Err() != nil {
+				return source, ctx.Err()
+			}
+			return source, errors.New("无法核对本机文件内容，请重新选择后预览")
+		}
 		source.Modified = info.ModTime()
 		source.Size = info.Size()
 	} else if strings.TrimSpace(override) == "" {
 		source.Commit = detectGitCommit(path)
 	}
-	return source, nil
+	return source, ctx.Err()
+}
+
+// reviewedArchive 接收 a（同一次读取且已核对的归档记录），返回可比较的执行证据或清单编码错误。
+// 版本、架构、构建参数、路径与增量清单都会影响实际交付。备注、钉选及动态引用数不参与确认。
+func reviewedArchive(a *deploymodel.Artifact) (ReviewedSource, error) {
+	if a == nil || a.ID == "" || a.SHA256 == "" || a.Manifest == nil {
+		return ReviewedSource{}, delivery.ErrReviewRequired
+	}
+	snapshot := *a
+	snapshot.Pinned, snapshot.Notes, snapshot.Protection, snapshot.References = false, "", "", 0
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return ReviewedSource{}, delivery.ErrReviewRequired
+	}
+	return ReviewedSource{ArtifactID: a.ID, SHA256: a.SHA256, Commit: a.GitCommit, Version: a.Version,
+		Arch: a.Arch, BuildDigest: a.BuildDigest, record: sha256.Sum256(raw)}, nil
 }
 
 // reviewedSourceKey 仅由后台任务写入，避免客户端字段替换已核实的证据。
@@ -87,8 +171,14 @@ func verifyReviewedPackage(ctx context.Context, a *deploymodel.Artifact) error {
 	if !ok {
 		return nil
 	}
-	if a == nil || source.Commit != a.GitCommit || !source.Build && (source.ArtifactID != a.ID || source.SHA256 != a.SHA256) {
+	if a == nil || source.Commit != a.GitCommit {
 		return delivery.ErrReviewRequired
+	}
+	if !source.Build {
+		current, err := reviewedArchive(a)
+		if err != nil || !source.Matches(current) {
+			return delivery.ErrReviewRequired
+		}
 	}
 	return nil
 }

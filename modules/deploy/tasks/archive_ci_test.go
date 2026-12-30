@@ -65,14 +65,22 @@ func TestArchiveCIReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewDeployManager(st, &deployer.Engine{Store: st, ArtifactsDir: dir})
-	req := DeployTaskRequest{Kind: "single", RequestID: uuid.NewString(), DeploymentID: d.ID, ExpectedVersions: delivery.TargetVersions{d.ID: d.UpdatedAt}, Action: "deploy", ArtifactID: a.ID, CIRun: "123"}
+	req := DeployTaskRequest{Kind: "single", RequestID: uuid.NewString(), ProjectID: p.ID, DeploymentID: d.ID,
+		ExpectedVersions: delivery.TargetVersions{d.ID: d.UpdatedAt}, Action: "deploy", ArtifactID: a.ID, ArtifactSHA256: a.SHA256, CIRun: "123"}
 	if _, err = m.PrepareReview(t.Context(), req); !errors.Is(err, delivery.ErrRunEvidence) {
 		t.Fatal("缺少能力时继续发布", err)
 	}
 	f := &runFixture{project: p.ID, digest: a.SHA256, run: delivery.CheckRun{Provider: "github", Run: 123, Workflow: 99, Attempt: 1, Branch: "main", Updated: time.Now().UTC(), Commit: a.GitCommit, Revision: strings.Repeat("b", 64)}}
 	m.Checks = f
+	// 列表和预览之间若发生归档替换，应在访问外部平台之前中止，不能用新包的证据替换用户原选择。
+	wrong := req
+	wrong.ArtifactSHA256 = strings.Repeat("f", 64)
+	if _, err = m.PrepareReview(t.Context(), wrong); !errors.Is(err, delivery.ErrReviewRequired) || f.queries != 0 {
+		t.Fatal("所选归档摘要变化仍进入平台核对", err)
+	}
 	plan, err := m.PrepareReview(t.Context(), req)
-	if err != nil || plan.CI == nil || plan.CI.Matched || f.queries != 1 {
+	if err != nil || plan.CI == nil || plan.CI.Matched || f.queries != 1 ||
+		plan.ProjectID != p.ID || plan.ArtifactID != a.ID || plan.SHA256 != a.SHA256 || plan.InputSHA256 != "" {
 		t.Fatal("未按原包查询", err)
 	}
 	raw, err := json.Marshal(plan)

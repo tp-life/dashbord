@@ -1,9 +1,9 @@
 /** 部署模块的单次确认与只读跟踪。页面只在用户确认时提交一次，断线、重连或重查都不会重新发布。 */
 import { restoreBatchStates } from './receiptSteps'
-import { matchesRun, matchesWaves, matchesWindow } from './deliveryImpact'
+import { deliveryImpact, matchesRun, matchesSource, matchesWaves, matchesWindow } from './deliveryImpact'
 import { DeliveryReview, type ReviewPlan, type ReviewLevel } from './components/DeliveryReview'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { api, wsUrl, type DeployTask, type DeployInstanceState, type DeployLogEntry } from './runtime'
+import { api, useLiveEvent, wsUrl, type DeployTask, type DeployInstanceState, type DeployLogEntry } from './runtime'
 
 /** 任务跟踪回调仅作用于当前弹窗目标，切换目标后旧请求的迟到响应不能更新新表单。 */
 interface Observers {
@@ -38,12 +38,14 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
   const current = useRef('')
   const mounted = useRef(false)
   const sending = useRef(false)
+  // 仅在读取和展示未提交的预览时持有。写入发出前移除，避免事件通知误取消已受理任务的跟踪。
+  const review = useRef<AbortController | null>(null)
   // 原确认页关闭或切换项目后销毁位置映射。只保留任务号和实例标识，不持有确认值、参数或主机配置。
   const confirmedBatch = useRef<{ id: string; groups: string[][] } | undefined>(undefined)
   // 预览阶段不占用交付回执。双击、快速切换实例和迟到的响应都不能替换当前待确认的计划。
   const [startAt, setStartAt] = useState('')
   const [level, setLevel] = useState<ReviewLevel>('L2')
-  const [preview, setPreview] = useState<{ plan: ReviewPlan; body: Record<string, unknown> }>()
+  const [preview, setPreview] = useState<{ plan: ReviewPlan; body: Record<string, unknown>; signal: AbortSignal }>()
   const [preparing, setPreparing] = useState(false)
   const [reviewError, setReviewError] = useState('')
   const [activeTaskId, setActiveTaskId] = useState('')
@@ -59,13 +61,51 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
   // 关闭后不再调用旧弹窗的回调，后台任务由服务端继续管理。模拟卸载不能释放正在提交的确认号。
   useLayoutEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      if (review.current) {
+        review.current.abort()
+        review.current = null
+        current.current = ''
+      }
+    }
+  }, [])
+
+  /** 接收 message（撤销原因，可为空），只清理未提交的预览，无返回值或外部写入。原任务的只读跟踪不受影响。 */
+  function discard(message: string) {
+    if (!review.current || sending.current) return
+    review.current.abort()
+    review.current = null
+    current.current = ''
+    setPreparing(false)
+    setPreview(undefined)
+    setReviewError(message)
+  }
+
+  useLiveEvent(event => {
+    if (['deploy.configuration.changed', 'deploy.environments.changed', 'hosts.changed', 'projects.changed', 'features.changed', 'reset'].includes(event.type)) {
+      discard('发布目标或权限可能已变化，请重新预览。')
+    }
+  })
+  useLayoutEffect(() => {
+    /** 无参数或返回值。离开可见窗口或网络中断后只可重新预览，恢复页面不会自动再次申请授权。 */
+    function leave() { discard('窗口已切换或连接中断，请重新预览。') }
+    document.addEventListener('visibilitychange', leave)
+    window.addEventListener('pagehide', leave)
+    window.addEventListener('offline', leave)
+    return () => {
+      document.removeEventListener('visibilitychange', leave)
+      window.removeEventListener('pagehide', leave)
+      window.removeEventListener('offline', leave)
+    }
   }, [])
 
   // 同一目标重复挂载副作用时保留同步占位，避免自动启动在首次响应前多提交一次。
   useLayoutEffect(() => {
     callbacks.current = observers
     if (previous.current === scope) return
+    review.current?.abort()
+    review.current = null
     previous.current = scope
     confirmedBatch.current = undefined
     sending.current = false
@@ -89,6 +129,8 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
   // 退出归档页或清空运行号时撤销未提交的定时意图，丢弃在途响应。已受理的任务只能通过取消接口中止。
   useLayoutEffect(() => {
     if (level !== 'L3' || canSchedule || running || pending || sending.current) return
+    review.current?.abort()
+    review.current = null
     current.current = ''
     setPreview(undefined)
     setPreparing(false)
@@ -171,7 +213,9 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
 
   /** 接收 body（本次发布参数），返回 Promise<void>。快捷入口和按钮只申请预览，读取失败时不查询回执也不创建任务。 */
   async function submit(body: Record<string, unknown>) {
-    if (!mounted.current || current.current || !scope || previous.current !== scope) return
+    if (!mounted.current || document.hidden || current.current || !scope || previous.current !== scope) return
+    const ctl = new AbortController()
+    review.current = ctl
     let id = ''
     setReviewError('')
     setPreparing(true)
@@ -180,6 +224,9 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
       current.current = id
       // 固化用户选择的数组与版本，防止预览后表单变化被带入确认请求。
       const intent: Record<string, unknown> = { ...body, level, request_id: id }
+      if (body.artifact_id && (typeof body.artifact_sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(body.artifact_sha256))) {
+        throw new Error('未取得原归档的完整摘要，请重新选包。')
+      }
       if (level === 'L3') {
         const from = Date.parse(startAt)
         if (!canSchedule || !body.ci_run || !body.artifact_id) throw new Error('请选择开发或测试实例的已有归档，填写 CI 运行号，并取消覆盖配置。')
@@ -187,33 +234,44 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
         intent.start_at = new Date(from).toISOString()
         intent.incremental = false
       }
+      // 预览与确认均基于已序列化的深拷贝，表单数组变化不得污染正在等待的请求。
       const raw = JSON.stringify(intent)
+      const frozen = JSON.parse(raw)
       const plan = await api<ReviewPlan>('/api/deploy-tasks/review', {
-        method: 'POST', timeoutMs: 30000, cache: 'no-store', body: raw,
+        method: 'POST', timeoutMs: 30000, cache: 'no-store', body: raw, signal: ctl.signal,
       })
-      if (!mounted.current || current.current !== id) return
+      if (ctl.signal.aborted || !mounted.current || current.current !== id) return
       if ((level !== 'L3' && plan.request_id !== id) || !plan.confirmation || plan.level !== level || !plan.targets?.length || !Array.isArray(plan.findings) || plan.targets.some(target => !Array.isArray(target.findings)) || (body.kind === 'batch' && !plan.waves)) throw new Error('未收到完整的发布预览')
-      if (!matchesWaves(plan, intent)) throw new Error('批次、首发目标或观察条件与所选策略不一致，请重新预览。')
-      if (!matchesWindow(plan, intent)) throw new Error('未收到匹配的定时窗口和授权范围，请返回重新预览。')
-      if (!matchesRun(plan, intent)) throw new Error('未收到与选包一致的 CI 核对结果，请确认服务端支持指定运行核对。')
+      if (!matchesSource(plan, frozen)) throw new Error('项目、归档标识或内容摘要与所选来源不一致，请刷新后重新预览。')
+      if (!matchesWaves(plan, frozen)) throw new Error('批次、首发目标或观察条件与所选策略不一致，请重新预览。')
+      if (!matchesWindow(plan, frozen)) throw new Error('未收到匹配的定时窗口和授权范围，请返回重新预览。')
+      if (!matchesRun(plan, frozen)) throw new Error('未收到与选包一致的 CI 核对结果，请确认服务端支持指定运行核对。')
       // 首次请求号只标识在途预览。授权、断线核对和撤销均使用服务端派生的稳定任务号。
       current.current = plan.request_id
       id = plan.request_id
-      setPreview({ plan, body: { ...JSON.parse(raw), request_id: id } })
+      // 同一条定时计划再次预览仍有相同请求号，额外绑定本次读取，隔离旧对话框的确认和取消回调。
+      setPreview({ plan, body: { ...frozen, request_id: id }, signal: ctl.signal })
     } catch (error) {
-      if (!mounted.current || current.current !== id) return
+      if (ctl.signal.aborted || !mounted.current || current.current !== id) return
+      review.current = null
       current.current = ''
       setReviewError(error instanceof Error ? error.message : '无法预览本次发布')
     } finally {
-      if (mounted.current && previous.current === scope && (!current.current || current.current === id)) setPreparing(false)
+      if (!ctl.signal.aborted && mounted.current && previous.current === scope && (!current.current || current.current === id)) setPreparing(false)
     }
   }
 
   /** 接收 acknowledged（boolean，是否已核对警告），返回 Promise<void>。仅在明确确认时提交一次，响应不明时沿用原任务号核对，禁止自动重发。 */
   async function confirm(acknowledged: boolean) {
-    if (!preview || current.current !== preview.plan.request_id || previous.current !== scope || sending.current) return
-    sending.current = true
+    if (!mounted.current || !preview || preview.signal !== review.current?.signal ||
+        current.current !== preview.plan.request_id || previous.current !== scope || sending.current) return
     const { plan, body } = preview
+    if (document.hidden || !(Date.parse(plan.expires_at) > Date.now()) || deliveryImpact(plan, body).mismatch) {
+      discard('确认已过期或目标已变化，请重新预览。')
+      return
+    }
+    review.current = null
+    sending.current = true
     const id = plan.request_id
     confirmedBatch.current = plan.waves ? { id, groups: plan.waves.batches.map(group => [...group]) } : undefined
     setPreview(undefined)
@@ -302,7 +360,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
   // 只有当前预览允许确认。取消后必须生成新请求，不能把旧确认号套到新选择上。
   const notice = preview ? (
     <DeliveryReview key={preview.plan.confirmation} plan={preview.plan} body={preview.body} confirm={acknowledged => void confirm(acknowledged)}
-      cancel={() => { current.current = ''; setPreview(undefined) }} />
+      cancel={() => { if (preview.signal === review.current?.signal) discard('') }} />
   ) : preparing ? (
     <p role="status" className="px-5 py-3 text-xs text-muted">正在核对目标与发布参数，尚未开始执行…</p>
   ) : pending ? (

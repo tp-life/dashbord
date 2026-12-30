@@ -175,6 +175,12 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 部署环境与归档授权
+
+1. 阶段末执行[环境仓储](../../modules/deploy/store/environment_test.go)和[环境清单](../../modules/deploy/web/tests/environments.test.mjs)用例。旧实例不自动分配环境。打开改绑窗口后更名原环境、延迟同步定义或截断清单，确认改绑和解除均受阻。重新读取后允许人工处理仍悬空的标识。
+2. 执行[来源核对](../../modules/deploy/deployer/gc_test.go)与[选包和 CI](../../modules/deploy/tasks/archive_ci_test.go)。替换等长文件并恢复修改时间、重建同名目录、改变清单或混入不兼容平台。首台发布前应停止，选包摘要不符时不得向平台查询。另验同包改备注或钉选后仍能用原预览。
+3. 执行[一次性授权](../../modules/deploy/tasks/review_test.go)与[确认范围](../../modules/deploy/web/tests/deliveryImpact.test.mjs)。提交被拒后恢复原环境，原确认号应失效，不能留下任务。图形设备另验切换窗口、断网、同一定时任务再次预览、受理后断线按原号读回。实际多主机和真实平台核对仍需联验。
+
 ### CI 确认与版本续办
 
 1. 阶段末集中执行[远端操作](../../modules/projects/ci_action_test.go)、[手动触发](../../modules/projects/ci_dispatch_test.go)与[运行比较](../../modules/projects/web/tests/ciComparison.test.mjs)。预览后切换尝试、代理、分页或账号，再切回并确认，检查平台没有收到旧操作。平台链接不得跳转至其他仓库。

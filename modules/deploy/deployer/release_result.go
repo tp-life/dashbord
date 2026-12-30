@@ -16,9 +16,12 @@ import (
 	"dashbord/modules/hostkit/sshkit"
 )
 
-// verifyPackage 用 a（*deploymodel.Artifact）、project 和 platform（string）核对选中的归档。
+// verifyPackage 在 ctx（任务期限）内用 a（归档记录）、project 和 platform（项目及平台）核对选中的归档。
 // 返回归属、平台、本机文件或内容校验错误。旧归档缺少可信摘要时必须重新打包。
-func verifyPackage(a *deploymodel.Artifact, project, platform string) error {
+func verifyPackage(ctx context.Context, a *deploymodel.Artifact, project, platform string) error {
+	if a == nil || a.ID == "" || a.SizeBytes < 0 || a.Manifest == nil {
+		return errors.New("本机归档记录不完整，请重新打包")
+	}
 	if err := delivery.ValidateArtifact(project, platform, a.ProjectID, a.Arch, a.Version); err != nil {
 		return err
 	}
@@ -27,9 +30,12 @@ func verifyPackage(a *deploymodel.Artifact, project, platform string) error {
 	if err != nil || !info.Mode().IsRegular() || a.SizeBytes > 0 && info.Size() != a.SizeBytes {
 		return errors.New("本机产物缺失、文件类型或大小不匹配，请重新打包")
 	}
-	digest, err := fileSHA256(a.FilePath)
+	digest, err := reviewedFileDigest(ctx, a.FilePath, info)
 	if err != nil {
-		return fmt.Errorf("读取本机产物失败: %w", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("读取本机产物失败，请核对归档后重试")
 	}
 	if digest == "" || !strings.EqualFold(digest, a.SHA256) {
 		return errors.New("本机产物摘要不匹配，请重新打包")

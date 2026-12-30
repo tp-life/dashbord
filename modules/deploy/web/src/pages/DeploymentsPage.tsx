@@ -854,7 +854,8 @@ export function DeploymentsPage({
       {controlDialog}
       {projectId && inspections && <ProjectHealth key={projectId} deployments={deployments} views={inspections}
         localAllowed={canDeployLocal} locate={locate} refresh={onRefresh} />}
-      {environmentEditor && <DeploymentEnvironments {...environmentEditor} changed={onRefresh} close={() => setEnvironmentEditor(undefined)} />}
+      {environmentEditor && <DeploymentEnvironments key={JSON.stringify([environmentEditor.project, environmentEditor.instance?.id])}
+        {...environmentEditor} changed={onRefresh} close={() => setEnvironmentEditor(undefined)} />}
       {scoped ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

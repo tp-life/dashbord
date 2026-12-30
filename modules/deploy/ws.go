@@ -93,6 +93,8 @@ func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool
 		fail(err)
 		return
 	}
+	// 第二帧缺失、断线或权限变化时撤销这条连接的预览。已受理的任务只保留独立回执。
+	defer s.DeployTasks.DiscardReview(review.Confirmation)
 	if err = out.SendJSON(map[string]any{"type": "review", "review": review}); err != nil {
 		return
 	}

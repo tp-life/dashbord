@@ -134,9 +134,9 @@ func scanArtifact(sc scanner) (*Artifact, error) {
 		return nil, err
 	}
 	a.Pinned = pinned == 1
-	_ = json.Unmarshal([]byte(manifestJSON), &a.Manifest)
-	if a.Manifest == nil {
-		a.Manifest = map[string]string{}
+	// 解析失败可能只填入半份清单。保留记录用于人工核对与清理，执行器拒绝缺失清单，不能把它当成空项目复用。
+	if err := json.Unmarshal([]byte(manifestJSON), &a.Manifest); err != nil {
+		a.Manifest = nil
 	}
 	return &a, nil
 }

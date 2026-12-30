@@ -39,7 +39,7 @@ func (s *Server) deliveryAccess(req tasks.DeployTaskRequest) (delivery.TargetVer
 	authorized := make(delivery.TargetVersions, len(ids))
 	for _, id := range ids {
 		d, err := s.Store.GetDeployment(id)
-		if err != nil || d == nil || d.HostMissing {
+		if err != nil || d == nil || d.ID != id || d.HostMissing {
 			return nil, delivery.ErrTargetChanged
 		}
 		if model.IsLocalHostID(d.HostID) {
@@ -64,6 +64,10 @@ func (s *Server) submitDeployment(w http.ResponseWriter, r *http.Request, previe
 	}
 	authorized, err := s.deliveryAccess(req)
 	if err != nil {
+		// 入口授权拒绝发生在任务管理器之前，也必须让此前领取的预览失效。
+		if !preview {
+			s.DeployTasks.DiscardReview(req.Confirmation)
+		}
 		if errors.Is(err, delivery.ErrTargetChanged) {
 			writeErr(w, http.StatusConflict, err)
 		} else {

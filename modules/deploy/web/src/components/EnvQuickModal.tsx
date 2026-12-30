@@ -92,13 +92,16 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
       })
 
       // 对刚保存的版本做预检，任务受理和取得实例锁时仍要复核。任务正文没有环境变量或凭据。
+      if (saved.id !== target.deployment.id || saved.project_id !== target.deployment.project_id || saved.host_id !== target.deployment.host_id) {
+        throw new Error('保存回执与所选实例不匹配，请先核对实例配置')
+      }
       const confirmedVersion = saved.updated_at
       await confirmDeploymentVersion(target.deployment, confirmedVersion)
       syncPending.current = !!saved.sync_pending
       // 即使随后失联也要刷新已经保存的实例版本，防止用户继续使用过期表单。
       onSaved()
       await submit({
-        kind: 'single', mode: 'deploy', action: 'config_sync', deployment_id: saved.id,
+        kind: 'single', mode: 'deploy', action: 'config_sync', project_id: saved.project_id, deployment_id: saved.id,
         expected_versions: { [saved.id]: confirmedVersion },
       })
     } catch (e: any) {

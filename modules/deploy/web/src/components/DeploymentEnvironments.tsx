@@ -1,7 +1,7 @@
 /** 环境管理与分配分开提交，创建环境不会隐式改绑实例。每次写入核对编辑开始时的环境或实例版本。 */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice, useLiveEvent, type Deployment } from '../runtime'
-import { environmentLabel, risks, type Environment, type Risk } from '../environments'
+import { checkedEnvironments, environmentLabel, risks, sameEnvironment, type Environment, type Risk } from '../environments'
 
 type Props = { project: string; instance?: Deployment; close: () => void; changed: () => void }
 
@@ -17,29 +17,57 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
   const [loading, setLoading] = useState(true)
   const [refresh, setRefresh] = useState(0)
   const [error, setError] = useState('')
+  const [readError, setReadError] = useState('')
   const [busy, setBusy] = useState(false)
   const saving = useRef(false)
+  const active = useRef(false)
   const url = '/api/deployment-environments/' + encodeURIComponent(project)
   const selected = list.find(e => e.id === selection)
   const dirty = selection !== (instance?.environment_id || '')
   const stale = dirty && !!selection && (!selected || !confirmed || selected.id !== confirmed.id || selected.name !== confirmed.name || selected.risk !== confirmed.risk)
-  const invalid = busy || loading || edit !== undefined || !dirty || stale
+  const currentChanged = instance && !loading && !readError && (instance.project_id !== project ||
+    !sameEnvironment(instance, list.find(row => row.id === instance.environment_id)))
+  const blocked = loading || !!readError || !!currentChanged
+  const invalid = busy || blocked || edit !== undefined || !dirty || stale
+
+  // 关闭或切换实例后仍允许服务端完成已经发出的写入，迟到的回执不得关闭新弹窗。
+  useLayoutEffect(() => {
+    active.current = true
+    /** 无参数或返回值。页面离开或从后台恢复时重读环境，保留未提交的编辑内容。 */
+    function refreshWindow() { setRefresh(value => value + 1) }
+    document.addEventListener('visibilitychange', refreshWindow)
+    window.addEventListener('pageshow', refreshWindow)
+    return () => {
+      active.current = false
+      document.removeEventListener('visibilitychange', refreshWindow)
+      window.removeEventListener('pageshow', refreshWindow)
+    }
+  }, [])
 
   useLiveEvent(event => {
-    if (event.type === 'deploy.environments.changed' || event.type === 'projects.changed' || event.type === 'reset') {
+    if (['deploy.environments.changed', 'deploy.configuration.changed', 'hosts.changed', 'features.changed', 'projects.changed', 'reset'].includes(event.type)) {
       setRefresh(value => value + 1)
     }
   })
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ctl = new AbortController()
     setLoading(true)
+    if (document.hidden) return
     api<Environment[]>(url, { signal: ctl.signal, cache: 'no-store' }).then(items => {
-      if (!ctl.signal.aborted) setList(items)
+      if (ctl.signal.aborted) return
+      const rows = checkedEnvironments(project, items)
+      setList(rows)
+      setReadError('')
+      // 所选环境一度消失或被更名后，即使再次恢复也要求主动重选。
+      setConfirmed(old => old && rows.some(row => row.id === old.id && row.name === old.name && row.risk === old.risk) ? old : undefined)
     }).catch(reason => {
-      if (!ctl.signal.aborted) { setList([]); setError(reason instanceof Error ? reason.message : '无法读取部署环境') }
+      if (ctl.signal.aborted) return
+      setConfirmed(undefined)
+      setList([])
+      setReadError(reason instanceof Error ? reason.message : '无法读取部署环境')
     }).finally(() => { if (!ctl.signal.aborted) setLoading(false) })
     return () => ctl.abort()
-  }, [url, refresh])
+  }, [url, project, refresh])
 
   /** 接收 row（当前定义，空值表示新增），切换草稿，无返回值或外部写入。风险必须由用户主动选择。 */
   function begin(row: Environment | null) {
@@ -51,7 +79,7 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
 
   /** 接收 assign（是否确认实例分配），返回异步完成状态。未收到匹配回执时保留草稿，禁止自动重放服务端写入。 */
   async function save(assign: boolean) {
-    if (saving.current || loading || (assign ? invalid : !risk || !name.trim() || edit === undefined)) return
+    if (!active.current || document.hidden || saving.current || blocked || (assign ? !instance || invalid : !risk || !name.trim() || edit === undefined)) return
     saving.current = true
     setBusy(true)
     setError('')
@@ -60,10 +88,13 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
         const result = await api<Deployment>('/api/deployments/' + encodeURIComponent(instance.id) + '/environment', {
           method: 'PUT', body: JSON.stringify({
             updated_at: instance.updated_at, project_id: project, host_id: instance.host_id, previous: instance.environment_id || '',
+            previous_name: instance.environment_name || '', previous_risk: instance.environment_risk || '',
             environment: selected || { id: '' }, clear: !selection,
           }),
         })
-        if (result.id !== instance.id || (result.environment_id || '') !== selection) throw new Error('实例分配结果未知，请刷新核对')
+        if (!active.current) return
+        if (result.id !== instance.id || result.project_id !== project || result.host_id !== instance.host_id ||
+            (result.environment_id || '') !== selection || !sameEnvironment(result, selected)) throw new Error('实例分配结果未知，请刷新核对')
         changed()
         if (result.sync_pending) setError('已保存到本机，待补登同步记录，请关闭后刷新。')
         else close()
@@ -71,12 +102,17 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
         const result = await api<Environment>(url, { method: 'POST', body: JSON.stringify({
           id: edit?.id || '', previous: edit?.name || '', name: name.trim(), risk,
         }) })
-        if (result.project_id !== project || !result.id) throw new Error('环境保存结果未知，请刷新核对')
+        if (!active.current) return
+        if (result.project_id !== project || !result.id || result.risk !== risk || result.name !== name.trim() ||
+            (edit ? result.id !== edit.id || result.builtin !== edit.builtin : result.builtin || list.some(row => row.id === result.id))) {
+          throw new Error('环境保存结果未知，请刷新核对')
+        }
         setEdit(undefined)
         setRefresh(value => value + 1)
         changed()
       }
     } catch (reason) {
+      if (!active.current) return
       setError(reason instanceof Error ? reason.message : '保存失败，请刷新核对')
       setRefresh(value => value + 1)
       changed()
@@ -96,11 +132,15 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
     </>}>
     <div className="space-y-3 text-sm">
       {error && <Notice tone="error">{error}</Notice>}
+      {readError && <Notice tone="error">{readError}
+        <button type="button" className="ui-btn ml-2" disabled={loading} onClick={() => setRefresh(value => value + 1)}>重新读取</button>
+      </Notice>}
+      {currentChanged && <Notice tone="warn">原环境已变化，请关闭后重新选择实例。</Notice>}
       {instance && <p>当前环境 · {environmentLabel(instance)}</p>}
       <p className="text-xs text-muted">预发、生产和未分类实例须人工确认。更名将影响该项目下引用此环境的所有实例，不会触发部署。</p>
       {stale && !loading && <p role="alert">所选环境已变化，请重新选择并确认。</p>}
       {loading && <p role="status">正在读取环境…</p>}
-      <fieldset className="space-y-2" disabled={loading || busy || edit !== undefined}>
+      <fieldset className="space-y-2" disabled={blocked || busy || edit !== undefined}>
         {instance && <label className="flex items-center gap-2">
           <input type="radio" name="deploy-environment" checked={!selection} onChange={() => setSelection('')} />未分配
         </label>}
@@ -114,7 +154,7 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
         </div>)}
         <button type="button" className="ui-btn" onClick={() => begin(null)}>新增环境</button>
       </fieldset>
-      {edit !== undefined && <fieldset disabled={busy || loading} className="space-y-2 rounded border border-hairline p-3">
+      {edit !== undefined && <fieldset disabled={busy || blocked} className="space-y-2 rounded border border-hairline p-3">
         <label className="block">环境名称
           <input className="ui-input mt-1 w-full" maxLength={48} value={name} onChange={e => setName(e.target.value)} />
         </label>
