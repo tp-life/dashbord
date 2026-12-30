@@ -373,10 +373,13 @@ go test ./cmd/dashbord -run 'TestModuleMigrationsMatchFlagshipSchema|TestFlagshi
 
 ### 项目详情与运维扩展缺席
 
-使用 Node.js 22 或更新版本、Git 和 `CHROME` 指定的浏览器。准备完整程序和未注册部署、本机服务前端的程序。以下命令分别运行[项目能力脚本](../../scripts/e2e-projects-capabilities.mjs)与[旧书签脚本](../../scripts/e2e-projects-navigation.mjs)。`--without-operations` 只切换预期结果，不会停用模块，不能用显示预设代替裁剪。
+使用 Node.js 22 或更新版本、Git 和 `CHROME` 指定的浏览器。将 `full` 设为完整程序路径，`trimmed` 设为未占用的输出路径。[裁剪构建](../../scripts/build-projects-trimmed.mjs)通过 Git 导出当前提交，物理排除部署与本机服务源码及专属宿主适配器，再在临时目录撤下装配点，核对 Go 依赖并执行一次 `make build`。需要与完整构建相同的 Go、pnpm 和 tar 环境。脚本不包含未提交的业务改动，装配位置发生变化时会中止。只需在整阶段编码完成后构建一次，后续演练可直接复用程序。
+
+以下命令分别运行[项目能力脚本](../../scripts/e2e-projects-capabilities.mjs)与[旧书签脚本](../../scripts/e2e-projects-navigation.mjs)。`--without-operations` 只切换预期结果，不会停用模块。
 
 ```sh
-node scripts/e2e-projects-capabilities.mjs "$full" --release-recovery > capabilities.json
+node scripts/build-projects-trimmed.mjs "$trimmed" > trimmed-build.json
+node scripts/e2e-projects-capabilities.mjs "$full" --cycle="$trimmed" --release-recovery > capabilities.json
 node scripts/e2e-projects-capabilities.mjs "$trimmed" --without-operations > capabilities-trimmed.json
 node scripts/e2e-projects-navigation.mjs "$trimmed" --without-operations > navigation-trimmed.json
 ```
@@ -384,7 +387,7 @@ node scripts/e2e-projects-navigation.mjs "$trimmed" --without-operations > navig
 1. 在临时工作台为无仓库项目创建今日和逾期任务。延后风险提醒，整页重载后恢复，分别从风险和今日卡片进入详情，检查两个抽屉对应不同任务。
 2. 未克隆的远端引用应拒绝工作树深链。通过项目接口绑定地址相符的临时仓库，核对原项目展开八个区域。另一项目重复绑定相同路径应返回 409，项目版本及绑定不变。切换到纯本地仓库和空项目，核对区域随之收起。
 3. 在同一库依次使用默认完整、轻量、标准隐藏部署、标准显示部署且隐藏 CI 四种配置，分别冷启动页面。以计划标识重开发布中心，核对版本、说明、完整提交和本机状态。隐藏入口时应明确提示，未装配扩展时显式显示也不能进入。最终回读 Git 标签和发布中心，确认浏览行为没有执行发布。
-4. 将前端缺席、后端缺席、授权撤回分别记录。需要验证同一计划跨版本切换时，保留本轮临时库和本机目录，按完整、裁剪、完整的次序重新打开同一计划，每次核对后再切换。独立执行上述三条命令会分别建库。
+4. `--cycle` 从完整程序的自定义预设开始，保留临时库和仓库，依次停止旧进程、启动裁剪程序、恢复完整程序。每次用独立浏览器上下文重开同一计划，核对显示偏好及其版本不变。机器和本机服务能力路由均须依次返回 200、404、200。授权拒绝、服务异常和前端隐藏分别记录。另两条单独运行裁剪程序的命令各自建库，覆盖首次安装。
 5. `--release-recovery` 在完整预设下模拟页面进入后台和恢复，再依次替换浏览器收到的计划查询响应。503 时原记录应标明读取时间并只读，计划删除时可清除选择，403、错误项目、额外正文或回执矛盾时清空旧记录。每次恢复真实响应后核对计划、预览入口及 CI 跳转，期间不得发出发布写请求。此项只检查页面处理，不代替服务端授权检查。
 
 ### 项目访问撤回与恢复

@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
 import { createDeliveryRepository, prepareReleasePlan, verifyUnreleased } from './lib/project-delivery.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
@@ -187,13 +187,13 @@ async function releaseRecovery(act, check) {
   }
 }
 
-/** 接收 tab（独立浏览器标签）、mode（场景名）、report（脱敏报告对象）和 bind（临时仓库绑定函数），无业务返回值。
+/** 接收 tab（独立浏览器标签）、mode（预设名）、report（脱敏报告对象）、bind（临时仓库绑定函数）和 stage（阶段名字符串），无业务返回值。
  * 每个预设独立冷启动，同一次启动内切换项目。任何导航异常或超时均按步骤名中止，绝不重复派发动作。 */
-async function exercise(tab, mode, report, bind) {
+async function exercise(tab, mode, report, bind, stage = mode) {
   const q = JSON.stringify
   /** 接收 step（步骤名）和 expr（只读布尔表达式），返回等待完成信号。页面错误和超时均不能通过。 */
   async function check(step, expr) {
-    const key = mode + '.' + step
+    const key = stage + '.' + step
     report.checks[key] = await tab.until('((p) => !!p && (' + expr + '))(window.capabilityProbe)', 8000) === true
     if (!report.checks[key]) throw new Error(key)
   }
@@ -264,31 +264,71 @@ async function exercise(tab, mode, report, bind) {
     ') && !document.body.innerText.includes(p.sample.sha)')
 }
 
+/** 接收 api（临时宿主请求函数）、missing（布尔值，是否裁剪）、saved（切换前偏好对象）。无返回值。
+ * 只有已知运维路由均返回 404 才认定后端缺席。授权拒绝、服务异常、站点回退和偏好被重置均应停止验收。 */
+async function checkAssembly(api, missing, saved) {
+  for (const path of ['/api/hosts', '/api/local/capabilities']) {
+    const { status, json } = await api('GET', path)
+    if (missing ? status !== 404 : status !== 200 || json == null) throw new Error('运维路由状态不符 ' + path + ' ' + status)
+  }
+  const current = await request(api, 'GET', '/api/projects-hub/display-options')
+  if (current.pending || !isDeepStrictEqual(current.values, saved.values) || !isDeepStrictEqual(current.revisions, saved.revisions)) {
+    throw new Error('切换程序改变了显示偏好或版本')
+  }
+}
+
 const binary = resolve(process.argv[2] || 'bin/dashbord')
 const report = { version: 1, build: await fingerprint(binary), withoutOperations: process.argv.includes('--without-operations'), checks: {} }
+// 缺少等号、拼错选项或误传额外程序都不能降级成单程序通过，避免归档一份缺少切换证据的报告。
+const cycle = process.argv.slice(3).filter(arg => !['--without-operations', '--release-recovery'].includes(arg))
+const trimmed = cycle[0]?.slice('--cycle='.length)
+if (cycle.length) {
+  if (cycle.length !== 1 || !cycle[0].startsWith('--cycle=') || !trimmed || report.withoutOperations) {
+    throw new Error('请在完整程序路径后使用 --cycle=裁剪程序路径')
+  }
+  report.trimmedBuild = await fingerprint(resolve(trimmed))
+  if (report.trimmedBuild === report.build) throw new Error('两个阶段不能使用相同程序')
+}
 const dir = await mkdtemp(join(tmpdir(), 'projects-capabilities-'))
 const children = []
 let browser
 try {
   const repo = await createDeliveryRepository(dir)
-  const app = await startDashbord(binary, join(dir, 'data'), children, { ...repo.env, GIT_ALLOW_PROTOCOL: '' })
+  const data = join(dir, 'data')
+  const env = { ...repo.env, GIT_ALLOW_PROTOCOL: '' }
+  let app = await startDashbord(binary, data, children, env)
+  let host = children.at(-1)
   const { sample, confirmed } = await seed(app.api, repo)
   const original = await request(app.api, 'GET', '/api/projects-hub/display-options')
   if (original.values.preset !== 'full' || Object.keys(original.revisions).length || original.pending) throw new Error('初始显示配置不符')
   let previous = original
   browser = await startChrome(process.env.CHROME || 'google-chrome-stable', dir, children)
-  for (const [mode, changes] of [
+  for (const [stage, changes, restart] of [
     ['full', null], ['light', { preset: 'light' }],
     ['standard', { preset: 'standard', deploy: 'hide' }], ['custom', { preset: 'standard', deploy: 'show', ci: 'hide' }],
+    ...(trimmed ? [['trimmed', null, resolve(trimmed)], ['restored', null, binary]] : []),
   ]) {
+    // 同一数据目录只有一个写入者。先回读计划再释放进程锁，使用隔离标签避免浏览器缓存掩盖程序切换。
+    if (restart) {
+      await verifyUnreleased(app.api, confirmed)
+      await stop(host)
+      app = await startDashbord(restart, data, children, env)
+      host = children.at(-1)
+    }
+    const mode = restart ? 'custom' : stage
+    const withoutOperations = report.withoutOperations || stage === 'trimmed'
     if (changes) previous = await configure(app.api, original, previous, changes)
+    if (trimmed && mode === 'custom') {
+      await checkAssembly(app.api, withoutOperations, previous)
+      report.checks[stage + '.assembly'] = true
+    }
     const tab = await browser.tab(app.base + '/#projects/' + (mode === 'full' ? 'development' : sample.local), {
       wait: 0, isolated: true, before: '(' + install.toString() + ')(' + JSON.stringify(sample) + ')',
     })
     try {
-      await exercise(tab, mode, report, () => bindCheckout(app.api, dir, sample))
+      await exercise(tab, mode, { checks: report.checks, withoutOperations }, () => bindCheckout(app.api, dir, sample), stage)
     } catch (error) {
-      report.failure = Object.hasOwn(report.checks, error.message) ? error.message : mode + '.unexpected'
+      report.failure = Object.hasOwn(report.checks, error.message) ? error.message : stage + '.unexpected'
       break
     } finally {
       await tab.close()

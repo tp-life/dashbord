@@ -14,6 +14,7 @@
 - **续办演练**　复用 Q70 的完整宿主 `f1b0b0c2`，见[工作流中断与接管](#phase-9--q35q38-工作流中断与接管)、[并行续办与服务清理](#phase-9--q36q38-并行续办与服务清理)和[四端同步与恢复](#phase-9--运行配置与工作流四端同步)。
 - **阶段复测**　2026-12-31 在工作区临时副本构建，程序摘要为 `d826f38f`。独立构建、浏览器和多工作台各自的验证范围见[阶段末集中检查](#phase-9-阶段末集中检查)。
 - **看板修复版**　`90ac89d0` 的程序 `ccd5f5e2`，见[边缘滚动](#phase-9-看板边缘滚动与锁定版本复核)和[进程冷启动](#phase-9-千项目进程冷启动)。
+- **运维裁剪版**　从 `1825b68b` 导出，程序摘要为 `fac5171f`。见[运维裁剪与同库恢复](#phase-9-运维裁剪与同库恢复)。
 - **锁定版**　`b08dd4ad` 的隔离工作树，使用 Workbench v0.6.1。[阶段末模块复核](#phase-9-阶段末模块复核)按通过的包和用例列出本机范围。
 - **对照**　目录和看板比较 `a6a89d1` 与 `7777f18c`。单条同步另测 v38，详见本文末尾的 Q69 数据。**方案** 指 `9da6c86d` 建立的文档，在本次更新时核对索引和阶段结构。
 
@@ -26,7 +27,7 @@
 | Q5 | 方案 | [projects-v2-audit](./projects-v2-audit.md) · 风险与分阶段计划已列出 | 风险关闭情况见分项记录 |
 | Q6 | 集中版 | [groups](../../modules/projects/groups_test.go) · 解散组保留成员，恢复不覆盖后续改组 | 成员离线改组后的界面提示 |
 | Q7 | 集中版 | [先建计划再绑定远端](../../modules/projects/bind_remote_test.go)，[本地绑定后刷新及重复路径拒绝](../../scripts/e2e-projects-capabilities.mjs) | 目录选择器与重复占用提示 |
-| Q8 | 集中版 | [摘要、归档与迁移](../../modules/projects/development_test.go)，[移除运维前端后从今日及风险进入任务](../../scripts/e2e-projects-capabilities.mjs) | 前后端一同裁剪的发行版 |
+| Q8 | 集中版、运维裁剪版 | [摘要、归档与迁移](../../modules/projects/development_test.go)，[移除运维模块后从今日及风险进入任务](../../scripts/e2e-projects-capabilities.mjs) | 已核对前后端一同裁剪 |
 | Q9 | 集中版 | [有效页签和计划项](../../modules/projects/web/tests/plan.test.mjs)，[最近五项去重、置顶排除、折叠、刷新与重载](../../scripts/e2e-projects-return.mjs) | 窄屏侧栏实机核对 |
 | Q10 | 集中版、本轮 | [组合筛选及千行分段](../../modules/projects/web/tests/projectList.test.mjs)，[批量操作排除隐藏项](../../modules/projects/web/tests/batch.test.mjs)，[目录返回](../../scripts/e2e-projects-return.mjs)实测偏移 0 像素，接管焦点时取消恢复 | 已复测返回偏移 |
 | Q11 | 集中版 | [八区规则](../../modules/projects/web/tests/plan.test.mjs)，[浏览器切换空项目、远端、绑定后项目和本地仓库](../../scripts/e2e-projects-capabilities.mjs) | 窄屏切换与[受限入口修复复测](./projects-v2-implementation.md#项目访问撤回与恢复) |
@@ -58,7 +59,7 @@
 | Q37 | 集中版、续办演练 | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，服务超时、独立步骤退避、逆序清理、收尾期间拒绝取消和登记版本变化 | [服务启动回执丢失](../../modules/projects/workflow_service_test.go)与实际撤权 |
 | Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离，[四个独立工作台的输入隔离](../../scripts/lib/project-workflow-sync.mjs) | 物理设备切网、[窗口输入清除复测](../../scripts/lib/project-run-windows.mjs) |
 | Q39 | 集中版、本轮、续办演练、阶段复测、看板修复版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs)，[双项目日志](../../scripts/e2e-projects-output.mjs)在看板修复版拒绝全部 9 个歧义请求 | 实际运行环境下重跑、停止和断线恢复 |
-| Q40 | 集中版、续办演练、看板修复版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划，[页面恢复与异常回执](../../scripts/e2e-projects-capabilities.mjs)在看板修复版通过 | 部署前后端均缺席时的计划归属及恢复 |
+| Q40 | 集中版、续办演练、看板修复版、运维裁剪版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署模块后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划，[页面恢复与异常回执](../../scripts/e2e-projects-capabilities.mjs)在看板修复版通过 | 已核对同库计划与恢复 |
 | Q41 | 集中版、锁定版 | [来源与预览](../../modules/projects/web/tests/ciComparison.test.mjs) 5 项通过，[读取期间换号](../../modules/projects/ci_action_test.go)及[无效引用重放](../../modules/projects/ci_dispatch_test.go)用例通过 | 浏览器复用旧预览、真实平台重试、制品访问与跳转 |
 | Q42 | 集中版、锁定版 | [回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs) 2 项通过，[钩子和远端漂移](../../modules/projects/local_ci_test.go)用例通过 | [窗口恢复与实际交付路径](./projects-v2-implementation.md#ci-确认与版本续办) |
 | Q43 | 集中版、锁定版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属。分支校验通过，[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
@@ -92,8 +93,8 @@
 | Q71 | 本轮、阶段复测 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝，[本地文件保留](../../modules/projects/project_recycle_test.go) | 真实远端资源保留 |
 | Q72 | 兼容版、续办演练、阶段复测 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，运行配置与流程离线删改后合并，四端空轮零上传 | 物理设备乱序和删改并发 |
 | Q73 | 修复版、续办演练、阶段复测 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复，工作流历史和接收端本机输入保留 | 真实旧库和真实对象存储的故障演练 |
-| Q74 | 修复版、阶段复测 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查 | 最终发行版重跑边界、宿主与全仓检查 |
-| Q75 | 本轮、阶段复测 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席)，[会话和模块撤权](./projects-v2-implementation.md#项目访问撤回与恢复)，[服务器受限入口复测](../../scripts/e2e-projects-access.mjs) | 完整裁剪版 |
+| Q74 | 修复版、阶段复测、运维裁剪版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查，[实际裁剪构建](../../scripts/build-projects-trimmed.mjs) | 最终发行版重跑边界、宿主与全仓检查 |
+| Q75 | 本轮、阶段复测、运维裁剪版 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席)，[会话和模块撤权](./projects-v2-implementation.md#项目访问撤回与恢复)，[服务器受限入口复测](../../scripts/e2e-projects-access.mjs) | 已核对四种显示配置与旧书签 |
 | Q76 | 方案 | [projects-v2-implementation](./projects-v2-implementation.md) · 十个阶段均有退出条件和回退说明 | 各阶段是否退出见实施清单 |
 | Q77 | 方案 | [projects-v2-overview](./projects-v2-overview.md) · 决策编号、专题索引与术语入口 | 随文档变更运行[方案检查](../../scripts/check-projects-plan.mjs) |
 
@@ -3150,3 +3151,17 @@ git diff --check
 | 宿主常驻内存（MiB） | 90.05 / 92.77 / 95.09 | 98.88 / 100.86 / 102.09 |
 
 启动至首条可操作的 P95 降低 30.75%，到完整目录降低 19.67%。目录请求由 1 次变为 8 次，解码后合计从 1,296,017 字节降到 601,910 字节。宿主常驻内存 P95 增加 8.09 MiB，累计 CPU P95 增加 30 毫秒。资源读数取回页面结果后采集，包含轮询等待期间的后台工作，CPU 计量精度 10 毫秒。没有清理文件缓存或测量瞬时内存峰值。整机其他负载、依赖版本和模块逻辑均可能影响结果。冷盘与隔离负载下的内存增量仍待复核。
+
+### Phase 9 运维裁剪与同库恢复
+
+2026-12-31，Q8、Q40、Q74、Q75 及 A15、A20。在 Darwin arm64 上使用 Node.js 26、Chrome Headless Shell 149 和 Workbench v0.6.1。[构建脚本](../../scripts/build-projects-trimmed.mjs)从 `1825b68b` 导出临时源码，排除 `modules/deploy`、`modules/localsvc` 及专属适配器，撤下宿主装配点。Go 依赖树保留项目模块且不含两个被裁剪模块，前后端集中构建一次通过。复用 `90ac89d0` 的完整程序 `ccd5f5e2`，两次提交间只有文档和脚本变化。
+
+按[运维扩展缺席步骤](./projects-v2-implementation.md#项目详情与运维扩展缺席)执行。三个报告的检查数分别统计，包含重复场景。
+
+| 场景 | 通过 | 实测 |
+|---|---:|---|
+| 完整 → 裁剪 → 完整 | 66/66 | 使用同一临时库和无远端的仓库。机器与本机服务能力路由均依次返回 200、404、200。自定义显示值及版本保持不变。按同一标识重开计划，版本、说明、提交与计划状态一致，未产生标签或发布回执。恢复完整程序后部署与本机服务入口重新可用。 |
+| 裁剪程序首次建库 | 36/36 | 从今日和风险进入各自任务。完整、轻量、标准隐藏部署、自定义显示部署四种配置均可回读计划。显式显示无法恢复缺席的提供者。 |
+| 裁剪程序旧书签 | 15/15 | 9 个旧地址均定位到缺席提示或项目筛选，项目详情误读为 0。切换项目后的晚到引用未覆盖当前页面。 |
+
+本机报告保存在 `.omx/audits/projects-v2/fac5171f/` 下的 `build.json`、`cycle.json`、`trimmed.json` 和 `navigation.json`。本次只改验收工具，项目、任务、显示偏好及版本计划沿用现有同步与备份归属。临时程序、仓库、浏览器配置和报告属于本机验收产物，排除同步及备份。本次覆盖两个模块一同缺席及恢复，未执行远端部署、真实发布或跨物理设备操作。全仓边界及最终发行版仍需另行核对。
