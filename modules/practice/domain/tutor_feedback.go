@@ -23,6 +23,11 @@ type TutorSource struct {
 	Heads     []string      `json:"heads"`
 }
 
+// BoundCoach 无参数，返回是否按本人选中的单个不可变记录限定辅导范围，无外部错误。
+func (s TutorSource) BoundCoach() bool {
+	return s.Kind == "lab" || s.Kind == "english"
+}
+
 // TutorFeedback 将建议与正式量表分开，不接受复核人、确认标记和写入命令。错因可提供多个独立假设。
 type TutorFeedback struct {
 	Causes []string     `json:"causes,omitempty"`

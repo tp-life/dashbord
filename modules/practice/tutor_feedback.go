@@ -28,6 +28,19 @@ func (s *Store) CheckTutorSource(src domain.TutorSource) error {
 	var events []domain.Evidence
 	var fact *domain.AttemptFact
 	switch src.Kind {
+	case "english":
+		// 归档和正在考试都会使旧许可失效。只读快照在核对后立即释放，不向提示补入释义、录音或同词其他作答。
+		if src.ID == "" {
+			return errors.New("请选择原词条")
+		}
+		rows, err := u.LanguageRows(src.ID, "")
+		if err != nil {
+			return err
+		}
+		if err = src.CheckLanguage(rows); err != nil {
+			return err
+		}
+		return board.CheckTopicAccess(time.Now())
 	case "lab":
 		// 与读取考试状态共享只读快照。新版本、离线分叉或上游缺失均须重新选取，绝不向提示追加仓储中的源码。
 		if src.ID == "" || len(src.Heads) != 1 {

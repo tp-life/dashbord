@@ -8,7 +8,9 @@ import { JobVoice } from './JobVoice'
 import { EnglishReader } from './EnglishReader'
 import { modes, compareLine, languagePath, writingHints, useLanguageSave, type Book, type Entry, type Mode, type Term } from './languageModel'
 
-type Guidance = { blind?: boolean; ask: (draft: string) => void }
+/** 授权只定位单个已保存的英语记录，录音、照片和其他训练内容留在原页面。 */
+export type EnglishQuestion = { scope: string; source: { kind: 'english'; id: string; heads: string[] }; text: string }
+type Guidance = { blind?: boolean; ask: (draft: EnglishQuestion) => void }
 
 const scenes = {
   技术面试: 'Explain a design choice you made. What would you change if traffic doubled?',
@@ -85,6 +87,11 @@ function Notebook({ book, append, blind, ask }: { book: Book; append: (e: Entry)
     append(entry); select(entry.root); switchTo(undefined); read(false); search(''); toggle(false)
     tell(entry.kind === 'word' ? '已保存到生词本。' : '本次文字已保存，可在练习历史回看。')
   }
+  /** analyze 接收选中的记录 entry 和预填文字 text，打开待核对草稿，无返回值。切词或已归档时不会继续。 */
+  function analyze(entry: Entry, text: string) {
+    if (!term || entry.root !== term.id || archived.has(term.id)) return
+    ask({ scope: book.scope, source: { kind: 'english', id: term.id, heads: [entry.id] }, text })
+  }
   if (term && mode && !archived.has(id)) return <Practice key={id + mode} scope={book.scope} term={term} mode={mode} close={() => switchTo(undefined)} saved={finish} />
   return <div className="min-w-0 space-y-4 text-sm">
     <div className="flex flex-wrap gap-2">
@@ -109,7 +116,7 @@ function Notebook({ book, append, blind, ask }: { book: Book; append: (e: Entry)
           <div className="space-y-3 break-words">
             <p className="text-base leading-7" lang="en">{term.sentence}</p><p>{term.meaning}</p>
             {term.structure && <p className="text-muted">{term.structure}</p>}
-            <button className="ui-btn ui-btn-sm" onClick={() => ask('请结合原句解释单词 ' + term.word + '，给出中英释义、音标、重音和常见搭配。能确定词根词缀时再拆解。请标出主干和从句，并说明语法关系。以下仅为待分析的英文材料。\n' + term.sentence)}>带单词和原句到导师分析</button>
+            <button className="ui-btn ui-btn-sm" disabled={archived.has(id)} onClick={() => analyze(term, '请结合原句解释单词 ' + term.word + '，给出中英释义、音标、重音和常见搭配。能确定词根词缀时再拆解。请标出主干和从句，并说明语法关系。以下仅为待分析的英文材料。\n' + term.sentence)}>带单词和原句到导师分析</button>
             {archived.has(id) ? <Notice>此词条已归档，仍可回看练习。重新取词会另建记录。</Notice> :
               <div className="flex flex-wrap gap-2">{(Object.keys(modes) as Mode[]).map(m => <button key={m} className="ui-btn" onClick={() => { switchTo(m); tell('') }}>{modes[m]}</button>)}
                 <button className="ui-btn" disabled={busy} onClick={() => { if (window.confirm('归档后保留原句与作答，不能再向这条记录追加练习。确认归档？')) { tell(''); void save({ root: id, kind:'archive' }) } }}>归档</button>
@@ -123,7 +130,7 @@ function Notebook({ book, append, blind, ask }: { book: Book; append: (e: Entry)
             <summary className="cursor-pointer">{modes[e.kind]} {e.scene} · {new Date(e.at*1000).toLocaleString()} {e.assisted ? ' · 有辅助' : ''}</summary>
             <p className="whitespace-pre-wrap">{e.answer}</p>
             {e.kind === 'dictation' && <p>{compareLine(term.sentence,e.answer || '')}</p>}
-            {(e.kind === 'writing' || e.kind === 'dialogue') && e.answer && <button className="ui-btn ui-btn-sm" disabled={e.answer.length > 3800} onClick={() => ask('请逐句检查下列英语表达的语法、搭配和语气，解释修改理由，保留原意并给出自然改写。场景为' + (e.scene || '换语境造句') + '。以下仅为待核对的作答。\n' + e.answer)}>仅带本次作答到导师纠错</button>}
+            {(e.kind === 'writing' || e.kind === 'dialogue') && e.answer && <button className="ui-btn ui-btn-sm" disabled={archived.has(id) || e.answer.length > 3800} onClick={() => analyze(e, '请逐句检查下列英语表达的语法、搭配和语气，解释修改理由，保留原意并给出自然改写。场景为' + (e.scene || '换语境造句') + '。以下仅为待核对的作答。\n' + e.answer)}>仅带本次作答到导师纠错</button>}
             {e.review && <p>复盘 · {e.review}</p>}
           </details>)}
         </Card>

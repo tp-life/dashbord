@@ -147,8 +147,8 @@ type tutorGrant struct {
 type tutorScope struct {
 	report                                 domain.ReportLink
 	purpose, mode, goal, version, memories string
-	// 题内和实验回执不能移作其他训练或实验版本的上下文。同一会话切题、继续作答及离线分叉都会产生新版本。
-	session, head string
+	// 题内、英语和实验回执不能移作其他训练或实验版本的上下文。同一会话切题、继续作答及离线分叉都会产生新版本。
+	kind, session, head string
 }
 
 // scopeOf 接收导师输入 in，返回不含正文的可比较范围，无错误。报告和记忆独立绑定各自所见的版本。
@@ -157,8 +157,8 @@ func scopeOf(in domain.TutorInput) tutorScope {
 	if in.Report != nil {
 		scope.report = *in.Report
 	}
-	if src := in.Source; src != nil && (in.Purpose == "guidance" || src.Kind == "lab") && len(src.Heads) == 1 {
-		scope.session, scope.head = src.ID, src.Heads[0]
+	if src := in.Source; src != nil && (in.Purpose == "guidance" || src.BoundCoach()) && len(src.Heads) == 1 {
+		scope.kind, scope.session, scope.head = src.Kind, src.ID, src.Heads[0]
 	}
 	if len(in.Memories) > 0 {
 		raw, _ := json.Marshal(in.Memories)
@@ -225,8 +225,8 @@ type TutorGate struct {
 func tutorMaterial(repo TutorRepository, owner string, in domain.TutorInput) (domain.TutorPrompt, tutorDigest, time.Time, error) {
 	expires := time.Now().Add(5 * time.Minute)
 	// 报告摘要由本人核对和删改。重读只验证版本，不得用原文替换用户缩减后的片段。
-	if in.Source != nil && in.Source.Kind == "lab" && (len(in.Compare) > 0 || in.Purpose != "coach") {
-		return domain.TutorPrompt{}, tutorDigest{}, expires, errors.New("请单独确认实验点评")
+	if in.Source != nil && in.Source.BoundCoach() && (len(in.Compare) > 0 || in.Purpose != "coach") {
+		return domain.TutorPrompt{}, tutorDigest{}, expires, errors.New("请单独确认专项点评")
 	}
 	if in.Report != nil {
 		if err := checkReportInput(repo, in); err != nil {

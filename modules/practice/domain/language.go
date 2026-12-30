@@ -98,3 +98,30 @@ func (e LanguageEntry) CheckOrigin(origin LanguageEntry) error {
 	}
 	return nil
 }
+
+// CheckLanguage 接收本词条的全部不可变记录 rows，返回来源缺失、归档或练习类型不符的错误。
+// 生词分析只核对原词条，纠错只能绑定该词条下明确选中的写作或对话。并发归档优先于练习，不依赖设备时钟。
+func (s TutorSource) CheckLanguage(rows []LanguageEntry) error {
+	if s.Kind != "english" || len(s.Heads) != 1 || !studyRecordUUID.MatchString(s.ID) {
+		return errors.New("请重新选择英语词条或作答")
+	}
+	var origin, chosen LanguageEntry
+	for _, r := range rows {
+		if r.Root != s.ID {
+			continue
+		}
+		if r.Kind == "archive" {
+			return errors.New("词条已归档，请重新取词后再分析")
+		}
+		if r.Kind == "word" && r.ID == s.ID {
+			origin = r
+		}
+		if r.ID == s.Heads[0] {
+			chosen = r
+		}
+	}
+	if origin.ID == "" || chosen.ID == "" || chosen.ID != origin.ID && (chosen.Kind != "writing" && chosen.Kind != "dialogue" || chosen.CheckOrigin(origin) != nil) {
+		return errors.New("英语词条或所选作答不可用，请核对后重新选择")
+	}
+	return nil
+}

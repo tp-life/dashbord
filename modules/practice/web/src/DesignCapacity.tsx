@@ -29,7 +29,11 @@ export function DesignCapacity({ input, other }: { input: Inputs; other?: Inputs
     { title: '基准', data: estimate(input, 1, false) }, { title: '流量十倍', data: estimate(input, 10, false) },
     { title: '缓存失效', data: estimate(input, 1, true) }, { title: '十倍且缓存失效', data: estimate(input, 10, true) },
   ]
-  if (other) columns.push({ title: '对照基准', data: estimate(other, 1, false) })
+  // 对照方案也要承受同一组故障。仅有基准列容易把不同负载下的回源压力直接比较。
+  if (other) columns.push(
+    { title: '对照基准', data: estimate(other, 1, false) }, { title: '对照十倍', data: estimate(other, 10, false) },
+    { title: '对照缓存失效', data: estimate(other, 1, true) }, { title: '对照十倍且缓存失效', data: estimate(other, 10, true) },
+  )
   return <div className="min-w-0 space-y-2">
     <div className="overflow-x-auto">
       <table aria-label="容量与故障推演" className="w-full whitespace-nowrap text-right text-xs tabular-nums">

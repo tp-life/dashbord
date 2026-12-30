@@ -13,7 +13,7 @@ import { useModuleSettingsTab, CodelabView } from './runtime'
 import { ResearchView } from './ResearchView'
 import { LibraryView } from './LibraryView'
 import { SubjectsView } from './SubjectsView'
-import { EnglishView } from './EnglishView'
+import { EnglishView, type EnglishQuestion } from './EnglishView'
 import { PracticeHeatmapWidget } from './PracticeHomeWidgets'
 import { ReviewCalendar } from './ReviewCalendar'
 import { Page, PageHeader } from './runtime'
@@ -170,7 +170,7 @@ interface View {
   reportID?: string
   growthDay?: string
   labPattern?: Pattern
-  englishQuestion?: string
+  englishQuestion?: EnglishQuestion
   dictation?: boolean
   labQuestion?: LabQuestion
   reportQuestion?: ReportQuestion

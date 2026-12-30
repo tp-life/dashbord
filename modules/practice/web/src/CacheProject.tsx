@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Notice } from './runtime'
 import { errText } from './shared'
+import { cacheProgress } from './cacheProgress'
 import { projectPlan, type DraftGoal } from './reusePlan'
 import type { CacheWork, History, Source } from './labModel'
 
@@ -28,12 +29,7 @@ export function CacheProject({ course, work, history, change }: {
   course: Course; work: CacheWork; history?: History; change: (next: CacheWork) => void
 }) {
   const stage = course.stages[work.stage - 1]
-  const accepted = new Set(history?.accepted)
-  const completed = history?.rows?.filter(row => accepted.has(row.id) && row.work?.mode === work.mode) || []
-  const done = new Set(completed.map(row => row.work?.stage))
-  // 进度以服务端核定的版本为准。仅对照当前模式下同一阶段的最后一次保存，旧版通过不能覆盖后来失败的结果。
-  const attempts = (history?.rows || []).filter(row => row.work?.mode === work.mode)
-    .sort((a, b) => b.seq - a.seq || b.at - a.at || b.id.localeCompare(a.id))
+  const { accepted, latest, previous, done } = cacheProgress(work.mode, history)
   const next = course.stages.findIndex((_, i) => !done.has(i + 1))
   return <Card title={'缓存服务 · ' + work.mode + '模式'} description={'已验收 ' + done.size + ' / 8 个阶段 · 可以分段练习，每次验收都会重跑之前的用例。'}>
     <div className="min-w-0 space-y-3">
@@ -50,21 +46,25 @@ export function CacheProject({ course, work, history, change }: {
       </div>
       <details className="space-y-2 rounded-lg border border-hairline p-3">
         <summary>分段验收与复盘 · {work.mode}模式</summary>
-        {history?.missing && <Notice tone="warn">部分版本尚未到达，暂按本机收到的证据列出。</Notice>}
+        {history?.missing && <Notice tone="warn">部分版本尚未到达，暂不计算当前通过阶段，历史证据仍可查看。</Notice>}
         {course.stages.map((item, index) => {
-          const row = attempts.find(r => r.work?.stage === index + 1)
-          const passed = completed.find(r => r.work?.stage === index + 1)
+          const branches = latest.get(index + 1) ?? []
+          const row = branches.length === 1 ? branches[0] : undefined
+          const passed = previous.get(index + 1)
           const evidence = row?.evidence
           return <section key={item.title} className="space-y-1 border-t border-hairline pt-2 text-sm">
-            <strong>{index + 1} · {item.title} · {passed ? '有验收记录' : '待验收'}</strong>
-            {row ? <>
+            <strong>{index + 1} · {item.title} · {done.has(index + 1) ? '当前已验收' : branches.length > 1 ? '多端版本待核对' : '待验收'}</strong>
+            {branches.length > 1 ? <>
+              <p>请核对并在本阶段保存合并版本，再确认进度。</p>
+              {branches.map(v => <p key={v.id}>第 {v.seq} 版 · {v.id.slice(0, 8)} · {accepted.has(v.id) ? '此分支已验收' : '此分支未验收'}</p>)}
+            </> : row ? <>
               <p>最近保存版本 {row.seq} · {evidence ? '累计用例 ' + evidence.passed + '/' + evidence.total + ' · ' + evidence.runner : '未附运行摘要'}</p>
               {!accepted.has(row.id) && <p>{evidence?.status === 'passed' ? '核对评阅和复盘是否完整，再保存本阶段版本。' : '本版本尚未通过累计验收，需重新运行。'}</p>}
-              {passed && <details><summary>查看已验收版本 {passed.seq} 的评阅与复盘</summary>
+            </> : <p>尚无保存版本</p>}
+              {passed && <details><summary>查看历史已验收版本 {passed.seq} 的评阅与复盘</summary>
                 <p className="whitespace-pre-wrap break-words">{passed.notes}</p>
                 <p className="whitespace-pre-wrap break-words">{passed.work?.reflection}</p>
               </details>}
-            </> : <p>尚无保存版本</p>}
           </section>
         })}
         {next >= 0 && work.stage !== next + 1 && <button className="ui-btn ui-btn-sm" onClick={() => change({ ...work, stage: next + 1 })}>继续首个待验收阶段 · {course.stages[next].title}</button>}

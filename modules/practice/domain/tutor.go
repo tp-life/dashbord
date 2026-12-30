@@ -59,11 +59,11 @@ var tutorModes = map[string]string{
 // 只列举标题、学科和验收条件，未授权的路线、资料位置、作答、面试及个人记忆均不进入请求。
 func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 	var out TutorPrompt
-	// 实验点评只允许本人核对后的代码文字。混入别的来源会改变本轮授权，必须在所有专用提示分支前拒绝。
-	lab := in.Source != nil && in.Source.Kind == "lab"
-	if lab && (in.Purpose != "coach" || !labID.MatchString(in.Source.ID) || len(in.Source.Heads) != 1 || !labID.MatchString(in.Source.Heads[0]) ||
-		in.Goal != "" || in.Version != "" || p != nil || len(in.Memories) > 0 || in.Access != "" || in.Job != nil || in.Speech != nil || in.Captions != nil || in.Focus != nil || in.Legacy != nil || in.Passage != nil || in.Report != nil || len(in.Compare) > 0) {
-		return out, errors.New("实验点评仅允许核对当前已保存版本")
+	// 实验和英语分析只允许本人核对的文字。先排除其他来源，避免在专项提示中扩大本轮授权。
+	bound := in.Source != nil && in.Source.BoundCoach()
+	if bound && (in.Purpose != "coach" || !studyRecordUUID.MatchString(in.Source.ID) || len(in.Source.Heads) != 1 || !studyRecordUUID.MatchString(in.Source.Heads[0]) ||
+		in.Goal != "" || in.Version != "" || p != nil || len(in.Memories) > 0 || in.Access != "" || in.Job != nil || in.Speech != nil || in.Captions != nil || in.Focus != nil || in.Legacy != nil || in.Passage != nil || in.Report != nil || in.Variants != nil || in.LocalBatch != "" || len(in.Compare) > 0) {
+		return out, errors.New("专项点评仅允许核对当前已保存版本")
 	}
 	if in.Legacy != nil {
 		if in.Passage != nil || in.Legacy.Speech || in.Legacy.Limit != 4096 || len(in.Legacy.System)+len(in.Legacy.User) > 65536 || in.Legacy.User == "" {
@@ -106,7 +106,7 @@ func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 	if in.Source != nil && (in.Source.Kind == "reading" || in.Source.Reading != nil) && in.Purpose != "variation" {
 		return out, errors.New("阅读行号只用于本次资料出题")
 	}
-	if in.Source != nil && !lab && in.Purpose != "variation" && in.Purpose != "cause" && in.Purpose != "critique" && in.Purpose != "project_review" && in.Purpose != "guidance" && in.Purpose != "hint" {
+	if in.Source != nil && !bound && in.Purpose != "variation" && in.Purpose != "cause" && in.Purpose != "critique" && in.Purpose != "project_review" && in.Purpose != "guidance" && in.Purpose != "hint" {
 		return out, errors.New("所选作答只能用于单次点评")
 	}
 	out.User = in.Text + passage

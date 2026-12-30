@@ -1,4 +1,5 @@
 /** 私人导师的手动授权与草案页面。输入和模型结果只属于本次会话，用户逐次预览并确认用途，正式保存交给原编辑器。 */
+import type { EnglishQuestion } from './EnglishView'
 import type { LabQuestion } from './LabView'
 import type { ReportQuestion } from './ReportsView'
 import { WorkspaceTutor } from './PassageTutor'
@@ -22,11 +23,11 @@ const examples: Record<TutorPurpose, string> = {
 }
 type Choice = { id: string; version: string; goal: Goal }
 type Selection = { id: string; version: string }
-type Input = { source?: LabQuestion['source']; report?: ReportQuestion['report']; memories?: Selection[]; access?: string; previous?: string; quote?: string; text: string; purpose: TutorPurpose; mode?: string; goal?: string; version?: string }
+type Input = { source?: LabQuestion['source'] | EnglishQuestion['source']; report?: ReportQuestion['report']; memories?: Selection[]; access?: string; previous?: string; quote?: string; text: string; purpose: TutorPurpose; mode?: string; goal?: string; version?: string }
 type Preview = { quote?: Quote; id: string; expires: number; route: Route; prompt: { system: string; user: string; limit: number } }
 type Reply = { answer: string; basis: string; inference: string; next: string }
 type Result = { goal?: Goal; reply?: Reply; exercise?: Omit<Question, 'id' | 'version'> }
-type Props = { englishQuestion?: string; labQuestion?: LabQuestion; reportQuestion?: ReportQuestion; draftMemory: (m: MemoryDraft) => void; initial?: TutorPurpose; rev: number; draftCard: (card: { front: string; back: string }) => void; draftGoal: (g: Goal) => void; draftQuestion: (q: Question) => void }
+type Props = { englishQuestion?: EnglishQuestion; labQuestion?: LabQuestion; reportQuestion?: ReportQuestion; draftMemory: (m: MemoryDraft) => void; initial?: TutorPurpose; rev: number; draftCard: (card: { front: string; back: string }) => void; draftGoal: (g: Goal) => void; draftQuestion: (q: Question) => void }
 
 /** 目标内的对话只接收学科名称与草稿回调，不能导航、保存笔记或读取本人的其他学习内容。 */
 type Diagnosis = { scope: string; subject: string; choose: (value: string) => void }
@@ -76,9 +77,10 @@ function TutorSession({ rev, editor, diagnosis }: { rev: number } & (
   const initial = editor ? editor.initial ?? 'coach' : 'diagnose'
   // 路由在交接草稿后立即清空参数。保留原工作区和版本，避免重渲染后降级为普通无来源提问。
   const [fromReport] = useState(reportQuestion)
+  const [fromEnglish] = useState(englishQuestion)
   const [fromLab] = useState(labQuestion)
-  const scope = diagnosis?.scope ?? fromReport?.scope ?? fromLab?.scope
-  const bound = !!fromLab || !!fromReport
+  const scope = diagnosis?.scope ?? fromReport?.scope ?? fromLab?.scope ?? fromEnglish?.scope
+  const bound = !!fromLab || !!fromReport || !!fromEnglish
   const [info, setInfo] = useState<Info>()
   const [pending, setPending] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -90,9 +92,8 @@ function TutorSession({ rev, editor, diagnosis }: { rev: number } & (
   const [purpose, setPurpose] = useState<TutorPurpose>(initial)
   const [mode, setMode] = useState(fromLab ? 'source' : 'socratic')
   const [goal, setGoal] = useState('')
-  const [text, setText] = useState(englishQuestion ?? labQuestion?.text ?? reportQuestion?.text ?? (diagnosis?.subject ? '我想学习' + diagnosis.subject + '，请先问一个问题，听完我的回答再建议学习起点。' : ''))
+  const [text, setText] = useState(englishQuestion?.text ?? labQuestion?.text ?? reportQuestion?.text ?? (diagnosis?.subject ? '我想学习' + diagnosis.subject + '，请先问一个问题，听完我的回答再建议学习起点。' : ''))
   // 父页面在挂载后清除一次性导航载荷，仅保留来源标记，避免依赖已经撤回的属性。
-  const [fromEnglish] = useState(!!englishQuestion)
   const [preview, setPreview] = useState<{ data: Preview; input: Input }>()
   const [output, setOutput] = useState<Result>()
   const [error, setError] = useState('')
@@ -204,7 +205,7 @@ function TutorSession({ rev, editor, diagnosis }: { rev: number } & (
     const controller = new AbortController()
     request.current = controller
     setBusy(action); setError(''); setNotice('')
-    const input: Input = { source: fromLab?.source, report: fromReport?.report, memories: picks.length ? picks : undefined, access: picks.length ? memories?.access.revision : undefined, previous: previous.current || undefined, quote: quote || undefined, purpose, mode: purpose === 'coach' ? mode : undefined, text, goal: selected?.id, version: selected?.version }
+    const input: Input = { source: fromLab?.source ?? fromEnglish?.source, report: fromReport?.report, memories: picks.length ? picks : undefined, access: picks.length ? memories?.access.revision : undefined, previous: previous.current || undefined, quote: quote || undefined, purpose, mode: purpose === 'coach' ? mode : undefined, text, goal: selected?.id, version: selected?.version }
     try {
       if (action === 'preview') {
         const data = await api<Preview>(path, { headers: scopeHeaders(scope), method: 'POST', signal: controller.signal, body: JSON.stringify({ action, input }) })
@@ -271,7 +272,7 @@ function TutorSession({ rev, editor, diagnosis }: { rev: number } & (
     {editor && enabled && info?.scope && <WorkspaceTutor key={info.scope} scope={info.scope} />}
     {enabled && <Card title={diagnosis ? '对话诊断 · 只使用本次输入' : '选择本次用途'} description="默认只使用手填文字。不会自动读取历史对话、笔记、仓库、作答或面试内容。">
       <fieldset disabled={!!busy || !!preview} className="min-w-0 space-y-3 text-sm">
-        {editor && <>{fromLab ? <Notice>只发送下方确认的代码片段。实验版本变化后，请回到实验室重新核对。</Notice> : fromReport ? <Notice>报告追问只发送核对后的文字，不包含批注。原报告回收或恢复后需重新选择。</Notice> : <div className="flex flex-wrap gap-2">{Object.entries(purposes).map(([key, label]) =>
+        {editor && <>{fromEnglish ? <Notice>只发送核对后的原句或本次作答。词条归档后停止分析，其他练习和录音不会随附。</Notice> : fromLab ? <Notice>只发送下方确认的代码片段。实验版本变化后，请回到实验室重新核对。</Notice> : fromReport ? <Notice>报告追问只发送核对后的文字，不包含批注。原报告回收或恢复后需重新选择。</Notice> : <div className="flex flex-wrap gap-2">{Object.entries(purposes).map(([key, label]) =>
           <button className={'ui-btn ui-btn-sm ' + (purpose === key ? 'ui-btn-primary' : '')} key={key} aria-pressed={purpose === key} onClick={() => { if (key !== purpose) { detach(); setPicks([]) } setPurpose(key as TutorPurpose) }}>{label}</button>)}</div>}
         <div className="grid gap-3 sm:grid-cols-2">
           {purpose === 'coach' && <Field label="教学方式"><select className="ui-select w-full" value={mode} onChange={e => { detach(); setMode(e.target.value) }}>
