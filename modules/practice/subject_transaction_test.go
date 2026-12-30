@@ -58,12 +58,13 @@ func TestSubjectWriteSnapshot(t *testing.T) {
 	}
 }
 
-// snapshotConnector 只在测试库首次开启事务时插入另一个写者，复现读取后主库被推进的 WAL 状态。
+// snapshotConnector 在临时库复现旧快照，或令首次开启事务遇到已占用的写锁。
 type snapshotConnector struct {
 	base   driver.Driver
 	path   string
 	other  *sql.DB
 	opened atomic.Int32
+	held   *sql.Tx
 }
 
 // Driver 无参数，返回测试库使用的 SQLite 驱动，无错误。连接实际由 Connect 控制。
@@ -74,8 +75,18 @@ func (c *snapshotConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	n := c.opened.Add(1)
+	if c.held != nil {
+		// 首次连接不等待锁。只有第二次真实建连时才释放另一事务，确保换连接而非复用冲突的连接。
+		if n == 2 {
+			if err := c.held.Rollback(); err != nil {
+				return nil, err
+			}
+		}
+		return c.base.Open(c.path)
+	}
 	conn, err := c.base.Open(c.path)
-	if err != nil || c.opened.Add(1) != 1 {
+	if err != nil || n != 1 {
 		return conn, err
 	}
 	return &snapshotConnection{Conn: conn, other: c.other}, nil
@@ -134,5 +145,44 @@ func TestSubjectStaleConnection(t *testing.T) {
 	var count int
 	if err = tx.QueryRow("SELECT count(*) FROM practice_pending").Scan(&count); err != nil || count != 1 || pool.opened.Load() != 2 {
 		t.Fatal("未切换到最新快照", err, count, pool.opened.Load())
+	}
+}
+
+// TestLibraryBusyBeforeWrite 接收测试上下文 t（*testing.T），无返回值。
+// 用真实即时事务制造普通忙错误，换连接后仅写入一行；锁未释放、写入重复或未换连接时报告失败。
+func TestLibraryBusyBeforeWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "busy.db")
+	dsn := "file:" + path + "?_txlock=immediate&_pragma=busy_timeout(0)"
+	other, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err = other.Exec("PRAGMA journal_mode=WAL; CREATE TABLE practice_pending(deleted INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	pool := &snapshotConnector{base: other.Driver(), path: dsn, held: held}
+	db := sql.OpenDB(pool)
+	defer db.Close()
+	conn, tx, err := beginLocalWrite(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	defer tx.Rollback()
+	if _, err = tx.Exec("INSERT INTO practice_pending VALUES (0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = other.QueryRow("SELECT count(*) FROM practice_pending").Scan(&count); err != nil || count != 1 || pool.opened.Load() != 2 {
+		t.Fatal("瞬时写锁冲突未按预期恢复", err, count, pool.opened.Load())
 	}
 }

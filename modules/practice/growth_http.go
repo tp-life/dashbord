@@ -185,7 +185,12 @@ func (s *Store) growthView(scope string, cmd growthCommand, at time.Time, source
 			count[r.Group]++
 		}
 	}
-	offset := max(0, min(cmd.Offset, len(rows)))
+	// 其他设备可能刚移除了末页最后一条。刷新时保留原页，越界则回到最后一个有记录的分页起点。
+	// 空集合仍从零开始，避免出现汇总非空而时间线为空的结果。
+	offset := max(0, cmd.Offset)
+	if offset >= len(rows) {
+		offset = max(0, len(rows)-1) / 40 * 40
+	}
 	page := rows[offset:min(offset+40, len(rows))]
 	groups := map[string]int{}
 	for _, r := range page {

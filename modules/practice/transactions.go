@@ -25,7 +25,7 @@ type practiceDB interface {
 var dispatchMu sync.Mutex
 
 // beginLocalWrite 接收本机主库 db（*sql.DB），返回独占连接、已取得写权限的事务或原始数据库错误。
-// 只在业务尚未执行时处理 SQLite 的旧快照。正常锁竞争按宿主的 busy_timeout 等待，不额外叠加超时。
+// 业务尚未执行时才处理旧快照和立即返回的写锁冲突。已按宿主超时等待的普通锁竞争直接返回。
 func beginLocalWrite(db *sql.DB) (*sql.Conn, *sql.Tx, error) {
 	ctx := context.Background()
 	for attempt := 0; ; attempt++ {
@@ -33,6 +33,7 @@ func beginLocalWrite(db *sql.DB) (*sql.Conn, *sql.Tx, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		started := time.Now()
 		tx, err := conn.BeginTx(ctx, nil)
 		if err == nil {
 			// 延迟事务必须在首个查询前取得写权限。恒假条件不修改任何行，也不产生同步事件。
@@ -43,15 +44,16 @@ func beginLocalWrite(db *sql.DB) (*sql.Conn, *sql.Tx, error) {
 			_ = tx.Rollback()
 		}
 		// WAL 上过期的读快照不能升级。立即事务在 BeginTx 就可能返回该错误，仅重试同一连接没有意义。
-		// 只淘汰本次出错的连接，最多换一次。其他错误、业务回调及提交结果一律不重放。
+		// 部分连接在锁升级时直接返回普通 SQLITE_BUSY，不会执行宿主的等待策略。只在快速失败时换一次连接，
+		// 防止再次等待完整的 busy_timeout。此处尚未读取业务状态，不会重复执行版本写入、回调或同步登记。
 		var sqlite interface{ Code() int }
-		stale := errors.As(err, &sqlite) && sqlite.Code() == 517
-		if stale {
+		retry := errors.As(err, &sqlite) && (sqlite.Code() == 517 || (sqlite.Code() == 5 && time.Since(started) < 100*time.Millisecond))
+		if retry {
 			// Raw 回调不访问底层驱动对象，返回标准错误让连接池移除失效连接。
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 		_ = conn.Close()
-		if !stale || attempt != 0 {
+		if !retry || attempt != 0 {
 			return nil, nil, err
 		}
 	}

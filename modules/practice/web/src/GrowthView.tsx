@@ -130,15 +130,28 @@ export function GrowthView({rev,initialDay}:{rev:number; initialDay?:string}){
   const [version,reload]=useState(0)
   const active=useRef<AbortController | undefined>(undefined)
   const current=useRef<Archive | undefined>(undefined)
+  // 最近一次主动查询和当前展示的快照可能处在不同年份。刷新只沿用已提交的查询，未应用的筛选单独留在表单。
+  const target=useRef<{filter?:Filter;offset:number}>({offset:0})
+  const draft=useRef<Filter | undefined>(undefined)
+  const removing=useRef(false)
   const removal=useRef<HTMLDivElement>(null)
   const comparison=useRef<HTMLDivElement>(null)
   /** clear 无参数，取消任何在途操作并清除当前账号的页面数据，无返回值，重复调用安全。 */
   function clear(){
-    active.current?.abort();current.current=undefined
+    active.current?.abort();current.current=undefined;target.current={offset:0};draft.current=undefined;removing.current=false
     show(undefined);edit(undefined);compare(undefined);inspect(undefined);lock(true);wait(false);warn('')
   }
-  /** request 接收动作、筛选条件及可选操作参数，返回异步完成信号。每个动作重新核对工作区，网络异常只提示用户，绝不自动重试删除。 */
-  async function request(action:string,f?:(Filter & {key?:string}),options:{group?:string;mode?:Mode;token?:string;offset?:number}={}){
+  /** request 接收动作名 action（字符串）、范围 f（Filter）、操作参数 options 与自动刷新标志 refresh（布尔值）。
+   * 返回异步完成信号。每个动作重新核对工作区，网络异常只提示用户，绝不自动重试删除。
+   */
+  async function request(action:string,f?:(Filter & {key?:string}),options:{group?:string;mode?:Mode;token?:string;offset?:number}={},refresh=false){
+    // 移除提交时可能先收到自己的变更通知。先等回执，再由成功分支统一重读，避免中止已经提交的事务或重放写操作。
+    if(removing.current)return
+    removing.current=action==='remove'
+    if(action==='query'&&!refresh){
+      target.current={filter:f,offset:options.offset??0}
+      draft.current=undefined
+    }
     active.current?.abort()
     const ctl=new AbortController()
     active.current=ctl
@@ -151,7 +164,11 @@ export function GrowthView({rev,initialDay}:{rev:number; initialDay?:string}){
         ...(scope?{method:'POST',headers:{'X-Practice-Scope':scope},body:JSON.stringify({action,filter:f,zone,...options})}:{})
       })
       if(ctl.signal.aborted)return
-      if('rows' in result){current.current=result;show(result);edit(result.filter)}
+      if('rows' in result){
+        current.current=result
+        target.current={filter:result.filter,offset:result.offset}
+        show(result);edit(draft.current??result.filter)
+      }
       else if('first' in result){compare(result)}
       else if('token' in result&&options.mode){inspect({...result,mode:options.mode,key:f?.key})}
       else if('removed' in result){reload(n=>n+1)}
@@ -159,9 +176,13 @@ export function GrowthView({rev,initialDay}:{rev:number; initialDay?:string}){
       if(ctl.signal.aborted)return
       const status=(e as {status?:number}).status
       if(status===401||status===403){clear();return}
-      if(status===409||action==='query'){show(undefined);current.current=undefined;edit(undefined)}
+      if(status===409||action==='query'){
+        // 范围失效后必须从工作区重新取值，不能把旧设备或上一个账号的筛选带入新的身份。
+        target.current={offset:0};draft.current=undefined
+        show(undefined);current.current=undefined;edit(undefined)
+      }
       warn(errText(e,'无法读取当前档案，请刷新核对'))
-    }finally{if(!ctl.signal.aborted)wait(false)}
+    }finally{if(!ctl.signal.aborted){removing.current=false;wait(false)}}
   }
   useEffect(()=>{
     window.addEventListener(lockEvent,clear)
@@ -169,13 +190,20 @@ export function GrowthView({rev,initialDay}:{rev:number; initialDay?:string}){
     return ()=>{window.removeEventListener(lockEvent,clear);window.removeEventListener('dashbord:logout',clear);active.current?.abort()}
   },[])
   useEffect(()=>{
-    if(!locked)void request('query',current.current?.filter)
-    return ()=>active.current?.abort()
+    // 由 request 作废可替换的在途读取。卸载与锁定仍会主动取消全部请求，普通刷新不能取消移除操作。
+    const query=target.current
+    if(!locked)void request('query',query.filter,{offset:query.offset},true)
   },[rev,version,locked])
   useEffect(()=>{if(preview)removal.current?.scrollIntoView({block:'nearest'})},[preview])
   useEffect(()=>{if(pair)comparison.current?.scrollIntoView({block:'nearest'})},[pair])
-  /** change 接收局部筛选变更，撤下已经不再对应当前范围的预览，无返回值。 */
-  function change(patch:Partial<Filter>){if(filter)edit({...filter,...patch});inspect(undefined);compare(undefined)}
+  /** change 接收局部筛选 patch（Partial<Filter>），暂存表单并撤下不再对应当前范围的预览，无返回值或异常。 */
+  function change(patch:Partial<Filter>){
+    if(filter){
+      draft.current={...filter,...patch}
+      edit(draft.current)
+    }
+    inspect(undefined);compare(undefined)
+  }
   /** annual 接收目标年份，保留目标和知识点范围后查询完整日历年，无返回值，越界年份不发请求。 */
   function annual(year:number){if(filter&&year>=1970&&year<=9999)void request('query',{...filter,from:year+'-01-01',to:year+'-12-31'})}
   const dirty=!!filter&&!!data&&(['from','to','kind','concept','goal'] as const).some(k=>(filter[k]||'')!==(data.filter[k]||''))

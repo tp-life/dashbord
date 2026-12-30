@@ -15,10 +15,12 @@ export function LibraryView({rev,draftGoal}:{rev:number;draftGoal:DraftGoal}){
   const [error,warn]=useState('')
   const [locked,lock]=useState(false)
   const [version,reload]=useState(0)
-  const reading=useRef<AbortController|undefined>(undefined)
+  const reading=useRef(0)
+  const acknowledged=useRef<{scope:string;id:string}|undefined>(undefined)
   /** accept 接收已提交操作的工作区和可选回执，无返回值。先作废旧查询再切换到新版本，防止旧快照移除刚确认的场次。 */
   function accept(scope:string,record?:Shelf['records'][number]){
-    reading.current?.abort()
+    reading.current++
+    acknowledged.current=record ? {scope,id:record.id} : undefined
     show(current=>{
       if(!record||current?.scope!==scope||current.records.some(row=>row.id===record.id))return current
       return {...current,records:[...current.records,record]}
@@ -28,23 +30,35 @@ export function LibraryView({rev,draftGoal}:{rev:number;draftGoal:DraftGoal}){
   }
   useEffect(()=>{
     /** clear 无参数，丢弃工作区及其未提交草案，无返回值。 */
-    function clear(){reading.current?.abort();show(undefined);lock(true);warn('')}
+    function clear(){reading.current++;acknowledged.current=undefined;show(undefined);lock(true);warn('')}
     window.addEventListener(lockEvent,clear)
     window.addEventListener('dashbord:logout',clear)
     return ()=>{window.removeEventListener(lockEvent,clear);window.removeEventListener('dashbord:logout',clear)}
   },[])
   useEffect(()=>{
     if(locked)return
-    const ctl=reading.current=new AbortController()
-    api<Shelf>(path,{signal:ctl.signal,cache:'no-store'}).then(data=>{
-      if(!ctl.signal.aborted){show(data);warn('')}
-    }).catch(e=>{
-      if(ctl.signal.aborted)return
-      if([401,403,409].includes(e?.status))show(undefined)
+    // 与模板目录一致，只撤销旧响应的展示资格。保存回执与实时通知常连续到达，不能在只读事务取行时反复断开连接。
+    const ticket=++reading.current
+    /** load 无参数，异步读取当前账号的目录。仅在首次快照缺少刚确认的版本时重读一次，权限或读取异常交由页面处理。 */
+    async function load(){
+      let data=await api<Shelf>(path,{cache:'no-store'})
+      if(ticket!==reading.current)return
+      const ack=acknowledged.current
+      if(ack && data.scope===ack.scope && !data.records.some(r=>r.id===ack.id)){
+        // 旧快照不得盖过刚落库的收藏或学习进度。第二次仍缺失时以服务端为准，避免把恢复点之外的内容补回。
+        data=await api<Shelf>(path,{cache:'no-store'})
+        if(ticket!==reading.current)return
+      }
+      acknowledged.current=undefined
+      show(data);warn('')
+    }
+    void load().catch(e=>{
+      if(ticket!==reading.current)return
+      if([401,403,409].includes(e?.status)){acknowledged.current=undefined;show(undefined)}
       if([401,403].includes(e?.status))lock(true)
       warn(errText(e,'暂时无法载入内容库'))
     })
-    return ()=>ctl.abort()
+    return ()=>{reading.current++}
   },[rev,version,locked])
   return <Page>
     <PageHeader title="学习内容库" description="收藏可反复使用的学习材料。每次重新学习都有独立进度，旧版本和复述随时可回看。"
