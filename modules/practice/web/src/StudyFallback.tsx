@@ -2,16 +2,19 @@
 import { useState } from 'react'
 import { Card, Notice } from './runtime'
 import { clockText, type Session } from './study'
-import type { PointEntry, useStudyProgress } from './studyProgress'
+import { previewClock } from './focusClock'
+import type { Point, PointEntry, useStudyProgress } from './studyProgress'
 
 type Progress = ReturnType<typeof useStudyProgress>
 
-/** pendingSession 接收服务端会话和本机有序停点，返回带最近笔记和待确认完成状态的副本。未确认时长交给服务端取并集，避免重复计入。 */
+/** pendingSession 接收服务端会话和本机有序停点，返回带最近笔记和待确认完成状态的副本。未确认时长与已知区间去重，仅供本机显示。 */
 export function pendingSession(session: Session, entries: PointEntry[]): Session {
   const result = { ...session }
+  const points: Point['point'][] = []
   for (const entry of entries) {
     const point = entry.ticket.change.point
     if (point.session !== session.id || entry.ticket.rejected) continue
+    points.push(point)
     if (point.note !== undefined) result.note = point.note
     // 回执丢失时服务端可能已经含有这笔批注。按原操作号去重，并按本机写入顺序应用撤销。
     const id = entry.ticket.change.id
@@ -19,7 +22,7 @@ export function pendingSession(session: Session, entries: PointEntry[]): Session
     if (point.erase) result.ink = result.ink?.filter(v => v.id !== point.erase)
     if (point.done) result.done = true
   }
-  return result
+  return { ...result, ...previewClock(session, points) }
 }
 
 /** RefusedPoint 接收被拒记录和队列操作接口，返回核对表单。手动去掉异常区间须明确勾选，不允许编辑原始时间戳。 */
@@ -74,7 +77,11 @@ export function StudyFallback({ progress, resume, reload }: {
         const rejected = entries.some(e => e.ticket.rejected && e.ticket.change.point.session === session.id)
         return <div key={session.id} className="space-y-2 rounded-xl bg-surface-subtle p-3">
           <strong>{session.task.title}</strong>
-          <p className="text-muted">{session.day.date} · 已确认 {clockText(session.seconds)}</p>
+          <p className="text-muted">{session.day.date} · 已确认 {clockText(original.seconds)}</p>
+          {entries.some(e => !e.ticket.rejected && e.ticket.change.point.session === session.id) &&
+            <p className="text-xs text-muted">{original.clock || !(original.seconds || original.break || original.visible_seconds) ?
+              `含待交停点 · 学习 ${clockText(session.seconds)} · 休息 ${clockText(session.break)} · 前台停留 ${clockText(session.visible_seconds ?? 0)}` :
+              '旧副本缺少计时区间，待联网核对时长。'}</p>}
           {session.note && <p className="whitespace-pre-wrap break-words">{session.note}</p>}
           {rejected ? '请先核对被拒停点' : session.done ? '完成待确认' :
             <button className="ui-btn ui-btn-primary" onClick={() => resume(session, copy.offset)}>离线继续学习</button>}

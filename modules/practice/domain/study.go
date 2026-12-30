@@ -224,7 +224,9 @@ func (e StudyEvent) Validate() error {
 
 // Session 为可恢复的会话投影。有效时长由事件重建，停点按会话保留，不能用最远进度覆盖回读位置。
 type Session struct {
-	VisibleSeconds int64 `json:"visible_seconds,omitempty"`
+	// 只在受保护的续学响应中按需组装，不进入原始同步事件和报告。
+	Clock          *ResumeClock `json:"clock,omitempty"`
+	VisibleSeconds int64        `json:"visible_seconds,omitempty"`
 	visible        []Span
 	Ink            []InkStroke `json:"ink,omitempty"`
 	Focus

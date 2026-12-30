@@ -85,12 +85,33 @@ func TestStudyReceipt(t *testing.T) {
 		body["id"] = uuid.NewString()
 		from := start + int64(30*i)
 		point["spans"] = []domain.Span{{From: from, To: from + 60}}
+		point["visible"] = domain.Span{From: from, To: from + 72}
 		point["done"] = i == 1
 		if i == 1 {
 			delete(point, "note")
 		}
 		if !bytes.Equal(request("", scope, body, 200), request("", scope, body, 200)) {
 			t.Fatal("时间段重发不一致")
+		}
+		// 普通查询和已结束会话只返回时长。跨日会话仍可用当前身份获取续学区间。
+		if bytes.Contains(request("", "", nil, 200), []byte(`"clock":`)) {
+			t.Fatal("普通请求泄露续学区间")
+		}
+		protected := request("?protect=1", scope, nil, 200)
+		if i == 0 {
+			var result struct {
+				Agenda domain.Agenda `json:"agenda"`
+			}
+			if json.Unmarshal(protected, &result) != nil || len(result.Agenda.Sessions) != 1 {
+				t.Fatal("无法读取跨日续学区间")
+			}
+			clock := result.Agenda.Sessions[0].Clock
+			if clock == nil || len(clock.Work) != 1 || clock.Work[0] != [2]int64{from, from + 60} ||
+				len(clock.Visible) != 1 || clock.Visible[0] != [2]int64{from, from + 72} {
+				t.Fatalf("跨日回执计时有误 %+v", clock)
+			}
+		} else if bytes.Contains(protected, []byte(`"clock":`)) {
+			t.Fatal("结束后仍暴露续学区间")
 		}
 	}
 	history, err := st.StudyHistory()

@@ -14,10 +14,21 @@ export function FocusAmbient({ session }: { session: string }) {
   function release() {
     const player = getAudioMediaApi()
     const previous = prior.current
-    prior.current = null
-    if (!previous || !player || getAudioMediaSnapshot().ambientTrack?.id !== previous.id) return
-    if (previous.track) player.playAmbient(previous.track)
-    else player.stopAmbient()
+    const state = getAudioMediaSnapshot()
+    if (!previous || !player || state.ambientTrack?.id !== previous.id) {
+      prior.current = null
+      return
+    }
+    try {
+      // 用户在宿主暂停后不可重新发声。播放器没有静默换轨能力，此时释放专注音轨并保持静音。
+      if (previous.track && state.ambientPlaying) player.playAmbient(previous.track)
+      else player.stopAmbient()
+      prior.current = null
+      warn('')
+    } catch {
+      // 音频设备断开不能阻断停点保存。保留原始音轨，页面仍打开时可以手动重试。
+      warn('未能恢复原播放状态，请在宿主播放器检查。')
+    }
   }
 
   useEffect(() => {
@@ -31,14 +42,19 @@ export function FocusAmbient({ session }: { session: string }) {
     const state = getAudioMediaSnapshot()
     if (!player || state.muted || !state.ambientVolume) return
     const id = 'practice/focus/' + session + '/' + name
-    if (!prior.current || state.ambientTrack?.id !== prior.current.id) {
+    const previous = prior.current
+    if (!previous || state.ambientTrack?.id !== previous.id) {
       // 宿主不能无声地还原一条暂停的音轨，保留暂停状态并提示用户先在原播放器做决定。
       if (state.ambientTrack && !state.ambientPlaying) return
       prior.current = { id, track: state.ambientTrack }
-    } else prior.current.id = id
+    } else prior.current = { id, track: previous.track }
     warn('')
     try { player.playAmbient({ id, title: sounds[name], synthPreset: name, subtitle: '专注学习' }) }
-    catch { warn('暂时无法播放，请检查设备声音权限。') }
+    catch {
+      // 切换失败时原专注音轨可能仍在播放，退出时必须仍能认出它。
+      if (getAudioMediaSnapshot().ambientTrack?.id !== id) prior.current = previous
+      warn('暂时无法播放，请检查设备声音权限。')
+    }
   }
 
   if (!getAudioMediaApi()) return null

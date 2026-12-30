@@ -1,6 +1,8 @@
 // 专注视图提交前台观察和已核对的后台课程播放区间。长时间无交互、挂起和切换模块均不能自动获得有效时长。
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FocusInput } from './FocusTools'
+import { cycleLeft } from './focusClock'
+import { usePanelSize } from './focusPanels'
 import { FocusAmbient } from './FocusAmbient'
 import { FocusInk } from './FocusInk'
 import { useFocusTutor } from './FocusTutor'
@@ -38,20 +40,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
   const [immersed, immerse] = useState(startImmersed ?? session.mode === 'deep')
   const [showText, read] = useState(false)
   const [showNote, edit] = useState(true)
-  // 面板比例只和本机屏幕有关，不随账号同步或备份。浏览器禁用存储时仍可在当前会话调整。
-  const [split, resize] = useState(() => {
-    try {
-      const value = Number(localStorage.getItem('practice.focus.split'))
-      if (value >= 35 && value <= 75) return value
-    } catch { /* 存储不可用时用默认比例。 */ }
-    return 60
-  })
-  useEffect(() => {
-    const id = window.setTimeout(() => {
-      try { localStorage.setItem('practice.focus.split', String(split)) } catch { /* 不影响继续阅读。 */ }
-    }, 200)
-    return () => window.clearTimeout(id)
-  }, [split])
+  const [split, resize] = usePanelSize('split', 60, 35, 75)
   const panel = useRef<HTMLDivElement>(null)
   const background = useRef<ReturnType<typeof backgroundPlayback> | undefined>(undefined)
   const note = useRef<HTMLTextAreaElement>(null)
@@ -174,14 +163,23 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
   /** checkpoint 接收是否完成和观察截止秒，截取上一次未提交的部分，无返回值。休眠导致的长跳跃最多计到上次观察。 */
   function checkpoint(done = false, until = now()) {
     // 后台退出、另存笔记与卸载可能发生在两次采样之间，只结算已经核对的部分。
-    const to = Math.min(deadline, background.current || until - timer.last > 10 ? timer.last : until, until)
+    // 按钮保存与定时采样可能交错。统一在记账入口截断本轮，避免到点后的一次点击把尾秒挪到下一轮。
+    const accrued = timer.rest ? timer.restSeconds : timer.workSeconds
+    const roundEnd = timer.from + cycleLeft(session, timer.rest, accrued)
+    const idleEnd = timer.rest ? Infinity : timer.activity + 300
+    const observed = background.current || until < timer.last || until - timer.last > 10 ? timer.last : until
+    const to = Math.min(deadline, roundEnd, idleEnd, observed)
     const spans: Span[] = []
     if (timer.running && to > timer.from) {
       spans.push({ from: timer.from, to, rest: timer.rest })
       if (timer.rest) timer.restSeconds += to - timer.from
       else timer.workSeconds += to - timer.from
     }
-    timer.from = to
+    if (timer.running && to === roundEnd) {
+      timer.running = false
+      setNotice(timer.rest ? '休息结束，准备开始下一轮。' : '本轮已完成，建议休息。')
+    }
+    timer.from = Math.max(timer.from, to)
     const note = timer.note === timer.savedNote ? undefined : timer.note
     // 只计已观察到的前台秒数。挂起、后台和不连续的时钟间隔由采样器断开，不能把中间空档算成停留。
     const visible = foreground.from && foreground.last > foreground.from
@@ -205,7 +203,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
 
   /** resume 接收是否进入休息段，重置观察起点，无返回值。休息只在用户明确开始后计入。 */
   function resume(rest: boolean) {
-    if (now() >= deadline || timer.pending.length) return
+    if (now() >= deadline || timer.pending.length || now() < timer.from) return
     timer.rest = rest
     timer.from = timer.activity = timer.last = now()
     timer.running = true
@@ -286,7 +284,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
     /** hide 无参数，按可见性切换一次观察方式，无返回值。前台与后台以同一停点分界，未验证的尾段不并入前台。 */
     function hide() {
       const at = now()
-      if (!document.hidden) foreground.last = foreground.from = at
+      if (!document.hidden) foreground.last = foreground.from = Math.max(at, foreground.last)
       if (document.hidden) {
         if (foreground.from && at >= foreground.last && at - foreground.last <= 10) foreground.last = at
         if (background.current) return
@@ -334,9 +332,10 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
           // 时钟跳变不补算未观察到的秒数，暂停中的停留也需要交给同一发送队列。
           checkpoint(false, foreground.last)
           if (timer.pending.length) void flush()
-          foreground.from = current
+          // 回拨期间等待时钟追上最近一次采样，避免重复累计已结算的前台时间。
+          foreground.from = Math.max(current, foreground.last)
         }
-        foreground.last = current
+        foreground.last = Math.max(current, foreground.last)
         if (!timer.running && current - foreground.from >= 60 && !timer.sending) {
           checkpoint()
           void flush()
@@ -356,20 +355,18 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
         void flush()
       }
       if (timer.running) {
-        if (at < timer.last || at - timer.last > 10 || at - timer.activity >= 300) {
-          pause('已暂停计时。还在学习吗？')
+        if (at < timer.last || at - timer.last > 10) {
+          pause('时钟变化或设备挂起，已暂停计时，请核对时间后继续。')
         } else {
           timer.last = at
-          const duration = (timer.rest ? session.rest : session.work) * 60
-          const accrued = timer.rest ? timer.restSeconds : timer.workSeconds
-          const remaining = duration - (accrued % duration)
+          const remaining = cycleLeft(session, timer.rest, timer.rest ? timer.restSeconds : timer.workSeconds)
+          // 正常休息本来就不要求持续操作。同秒到达轮次终点和空闲上限时优先显示轮次结果。
           if (at >= deadline) pause('限时已到，可整理停点或结束任务。')
-          else if (session.mode === 'pomodoro' && at - timer.from >= remaining) {
-            checkpoint(false, timer.from + remaining)
-            timer.running = false
-            setNotice(timer.rest ? '休息结束，准备开始下一轮。' : '本轮已完成，建议休息。')
+          else if (at - timer.from >= remaining && (timer.rest || timer.from + remaining <= timer.activity + 300)) {
+            checkpoint(false, at)
             void flush()
-          } else if (at - timer.from >= 60 || (timer.note !== timer.savedNote && at - timer.activity >= 3)) {
+          } else if (!timer.rest && at - timer.activity >= 300) pause('已暂停计时。还在学习吗？')
+          else if (at - timer.from >= 60 || (timer.note !== timer.savedNote && at - timer.activity >= 3)) {
             checkpoint()
             void flush()
           }
@@ -424,9 +421,12 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
   const delta = timer.running ? Math.max(0, Math.min(deadline, timer.last) - timer.from) : 0
   const seconds = timer.workSeconds + (timer.rest ? 0 : delta)
   const rest = timer.restSeconds + (timer.rest ? delta : 0)
-  const duration = (timer.rest ? session.rest : session.work) * 60
+  const elapsed = timer.rest ? rest : seconds
+  const roundLeft = cycleLeft(session, timer.rest, elapsed)
+  const restLeft = cycleLeft(session, true, rest)
+  const finished = !timer.running && elapsed > 0 && roundLeft === (timer.rest ? session.rest : session.work) * 60
   const display = session.mode === 'timed' ? deadline - now() : session.mode === 'pomodoro'
-    ? duration - ((timer.rest ? rest : seconds) % duration) : seconds
+    ? finished ? 0 : roundLeft : seconds
   // 在现有五分钟阈值之前预留半分钟。未确认时按原规则暂停，限时截止点始终取开卷时间。
   const idle = timer.running && !timer.rest && timer.last - timer.activity >= 270 && now() < deadline
   return <div ref={panel} tabIndex={-1} aria-label="专注学习" role="region"
@@ -493,8 +493,10 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
         {error && <Notice tone="error">{error} · 请保留此页，<button className="underline" disabled={busy} onClick={() => void retry()}>重新保存</button></Notice>}
         <div className="flex flex-wrap gap-2">
           {timer.running ? <button className="ui-btn" onClick={() => pause('暂停期间不计学习时长。')}>暂停</button> :
-            now() < deadline && <button className="ui-btn ui-btn-primary" disabled={blocked} onClick={() => resume(false)}>继续学习</button>}
-          {session.mode === 'pomodoro' && !timer.running && <button className="ui-btn" disabled={blocked} onClick={() => resume(true)}>休息 {session.rest} 分钟</button>}
+            now() < deadline && <button className="ui-btn ui-btn-primary" disabled={blocked || now() < timer.from} onClick={() => resume(false)}>继续学习</button>}
+          {session.mode === 'pomodoro' && !timer.running && <button className="ui-btn" disabled={blocked || now() < timer.from} onClick={() => resume(true)}>
+            {restLeft < session.rest * 60 ? '继续休息 · ' + clockText(restLeft) : '休息 ' + session.rest + ' 分钟'}
+          </button>}
           {lock && <button className="ui-btn" disabled={blocked} onClick={() => void leave(false, lock)}>保存并锁定</button>}
           {open && <button className="ui-btn" disabled={blocked} onClick={() => void leave(false, open)}>保存并打开练习</button>}
           <button className="ui-btn" disabled={blocked} onClick={() => void leave(false)}>保存并退出</button>

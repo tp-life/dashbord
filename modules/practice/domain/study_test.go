@@ -2,6 +2,7 @@
 package domain
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -164,5 +165,20 @@ func TestInitialPreferences(t *testing.T) {
 	g.Goal.FocusMode = "unknown"
 	if g.Goal.Validate() == nil {
 		t.Fatal("无效专注配置进入目标修订")
+	}
+}
+
+// TestResumeIntervals 接收测试上下文 t，无返回值。模拟两端乱序学习与休息，压缩结果与正式统计不一致时失败。
+func TestResumeIntervals(t *testing.T) {
+	s := Session{Focus: Focus{Started: 100}, Spans: []Span{
+		{From: 130, To: 150, Rest: true}, {From: 105, To: 125}, {From: 120, To: 140}, {From: 105, To: 125},
+		{From: 150, To: 160}, {From: 165, To: 171, Rest: true},
+	}, visible: []Span{{From: 105, To: 180}, {From: 92, To: 105}}}
+	original := slices.Clone(s.Spans)
+	c := s.ResumeIntervals()
+	if !slices.Equal(c.Work, [][2]int64{{105, 140}, {150, 160}}) ||
+		!slices.Equal(c.Counted, [][2]int64{{105, 160}, {165, 171}}) ||
+		!slices.Equal(c.Visible, [][2]int64{{100, 180}}) || !slices.Equal(original, s.Spans) {
+		t.Fatalf("重叠或乱序区间处理错误 %+v", c)
 	}
 }

@@ -1,5 +1,6 @@
 /** 专注路线只投影当前已采纳的计划，展开与预选状态仅保留在页面。任务顺序、会话和停点的同步及恢复仍由学习日负责。 */
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { usePanelSize } from './focusPanels'
 import { acceptsStudyKey } from './studyKeys'
 import type { Session, Task } from './study'
 
@@ -17,8 +18,8 @@ export function FocusRoute({ plan, session, disabled, shortcuts, choose }: {
   plan: FocusPlan; session: Session; disabled: boolean; shortcuts: boolean; choose: (task: Task) => void
 }) {
   const [expanded, expand] = useState(false)
-  // 宽度仅随本次会话保留。以实际内容区宽度决定是否并排，避免宿主侧栏展开后挤压正文。
-  const [width, resize] = useState(232)
+  // 像素宽度仅在本机保留。以实际内容区宽度决定是否并排，避免宿主侧栏展开后挤压正文。
+  const [width, resize] = usePanelSize('route', 232, 192, 304)
   const [selected, select] = useState('')
   const { items, done, move } = plan
   const index = items.findIndex(item => item.id === session.task.id)
@@ -57,7 +58,7 @@ export function FocusRoute({ plan, session, disabled, shortcuts, choose }: {
   }, [shortcuts, move, disabled, index, previous, next, target])
   if (index < 0 || items.length < 2) return null
   return <nav aria-label="专注任务路线" style={{ '--route-width': width + 'px' } as CSSProperties}
-    className={'w-full min-w-0 space-y-2 text-sm ' + (expanded ? '@min-[64rem]/desk:w-[var(--route-width)] @min-[64rem]/desk:border-r @min-[64rem]/desk:border-hairline @min-[64rem]/desk:pr-3' : '')}>
+    className={'relative w-full min-w-0 space-y-2 text-sm ' + (expanded ? '@min-[64rem]/desk:w-[var(--route-width)] @min-[64rem]/desk:border-r @min-[64rem]/desk:border-hairline @min-[64rem]/desk:pr-3' : '')}>
     <div className="flex flex-wrap items-center gap-2">
       <button className="ui-btn ui-btn-sm" ref={heading} aria-expanded={expanded} onClick={() => expand(!expanded)}>
         {expanded ? '收起路线' : '任务路线'} · {index + 1}/{items.length}
@@ -68,6 +69,15 @@ export function FocusRoute({ plan, session, disabled, shortcuts, choose }: {
       </>}
     </div>
     {expanded && <div className="hidden flex-wrap items-center gap-2 text-xs text-muted @min-[64rem]/desk:flex">
+      {/* 滑块负责键盘与辅助技术，分隔线允许直接拖动。捕获指针使快速拖出边缘时仍能连续调整。 */}
+      <div aria-hidden="true" title="拖动调整路线宽度，双击恢复"
+        className="absolute inset-y-0 -right-1.5 w-3 touch-none cursor-col-resize hover:bg-primary/10"
+        onPointerDown={e => { if (e.button === 0) e.currentTarget.setPointerCapture(e.pointerId) }}
+        onPointerMove={e => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+          const nav = e.currentTarget.closest('nav')
+          if (nav) resize(e.clientX - nav.getBoundingClientRect().left)
+        }} onDoubleClick={() => resize(232)} />
       <label className="flex items-center gap-1">路线宽度
         <input type="range" min={192} max={304} value={width} aria-label="路线面板宽度" className="w-20"
           onChange={e => resize(Number(e.target.value))} />

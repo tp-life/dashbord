@@ -19,8 +19,10 @@ export type Plan = { dispatch?: Dispatch; parent?: string; budget: number; reaso
 export const focusNames = { free: '自由专注', pomodoro: '番茄钟', timed: '限时训练', deep: '深度学习' }
 /** 开始时刻由服务端决定，倒计时无法通过本地暂停延长。 */
 export type Focus = { task: Task; mode: 'free' | 'pomodoro' | 'timed' | 'deep'; work: number; rest: number; started: number }
+/** 只读区间来自受保护的今日视图，用于合并本机未确认停点。旧缓存不要求具有此字段。 */
+export type SessionClock = { work: [number, number][]; counted: [number, number][]; visible: [number, number][] }
 /** 同一任务可能有多处停点，保留独立会话号。 */
-export type Session = Focus & { ink?: InkStroke[]; visible_seconds?: number; id: string; day: Day; note: string; notes?: string[]; done: boolean; seconds: number; break: number }
+export type Session = Focus & { clock?: SessionClock; ink?: InkStroke[]; visible_seconds?: number; id: string; day: Day; note: string; notes?: string[]; done: boolean; seconds: number; break: number }
 /** 笔划用停点操作号标识。固定坐标使不同尺寸的平板和桌面可以共用同一组数据。 */
 export type InkStroke = { id: string; xy: number[] }
 /** 时间段是半开区间，按服务端时间轴提交整数秒。 */

@@ -241,6 +241,12 @@ func (m *Module) handleStudyDay(w http.ResponseWriter, r *http.Request) {
 	first := len(history) == 0 && len(goals) == 0 && m.Store.firstVisit()
 	result := map[string]any{"action": agenda.NextAction(first, budget, review, history), "agenda": agenda, "proposal": proposal, "records": refs, "goals": choices, "calendar": broker.Available(m.Broker, previewStudySlot) && broker.Available(m.Broker, reserveStudySlot), "now": now.Unix(), "end": end.Unix()}
 	if protect && access != nil {
+		// 只有已核对工作区的今日视图需要区间去重。普通接口和已完成任务不额外暴露行为时间线。
+		for _, session := range agenda.Sessions {
+			if !session.Done && !agenda.Done[session.Task.ID] {
+				session.Clock = session.ResumeIntervals()
+			}
+		}
 		result["access"] = access
 	}
 	writeJSON(w, 200, result)
