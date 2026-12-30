@@ -55,6 +55,8 @@ type Server struct {
 	// integration); nil means keys must be typed in.
 	TailnetKey TailnetKeyFunc
 
+	// 草稿复制和进程控制使用独立的确认集合，同一实例的两种操作不能互相领取许可。
+	copies          controlReviews
 	controls        controlReviews
 	recovery        recoveryBook
 	inspectMu       sync.Mutex
@@ -154,6 +156,7 @@ func (s *Server) SetEvents(bus *events.Bus) {
 func (s *Server) Start() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = true
+	s.copies.setEnabled(true)
 	if s.DeployTasks != nil {
 		s.DeployTasks.SetDeliveryEnabled(true)
 	}
@@ -169,6 +172,7 @@ func (s *Server) Start() {
 func (s *Server) Stop() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = false
+	s.copies.setEnabled(false)
 	if s.DeployTasks != nil {
 		s.DeployTasks.SetDeliveryEnabled(false)
 	}

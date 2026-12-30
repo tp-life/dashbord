@@ -22,6 +22,8 @@ type History = {
   changes: Change[] | null
   overrides: Change[]
   copyable: boolean
+  confirmation?: string
+  expires_at?: string
 }
 type Props = {
   id: string
@@ -53,7 +55,8 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
   const [generation, setGeneration] = useState(0)
   const [history, setHistory] = useState<History>()
   const [confirmed, setConfirmed] = usePendingConfirmation()
-  const confirming = !!confirmed && confirmed === history?.selected
+  // 同号回执重新读取后会收到新的确认号，前一轮点击不能用来提交新的历史内容。
+  const confirming = !!confirmed && confirmed === history?.confirmation
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const copying = useRef(false)
@@ -63,6 +66,22 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
   useEffect(() => {
     if (blocked) setConfirmed('')
   }, [blocked, setConfirmed])
+
+  // 到期仅清除本页的复制入口，历史仍可阅读。服务端领取时独立核对有效期，浏览器计时不参与授权。
+  useEffect(() => {
+    if (!history?.confirmation || !history.expires_at) return
+    const expires = Date.parse(history.expires_at)
+    /** 无参数、无返回值。只使对应确认号过期，延迟到达的定时器不得清除下一页签发的新许可。 */
+    const expire = () => {
+      /** 接收 current（History 或空值，当前页面），返回当前历史或撤销复制后的副本，不产生异常。 */
+      setHistory(current => current?.confirmation === history.confirmation
+        ? { ...history, copyable: false, confirmation: undefined, note: '复制确认已过期，请刷新历史后重新核对。' }
+        : current)
+    }
+    const timer = window.setTimeout(expire, Number.isFinite(expires) ? Math.max(0, expires - Date.now()) : 0)
+    /** 无参数和返回值，切换历史或卸载时取消旧定时器。 */
+    return () => window.clearTimeout(timer)
+  }, [history])
 
   // 页码、选中回执或外部版本改变都会撤销复制确认。迟到的旧查询不得覆盖新的选择。
   useEffect(() => {
@@ -79,16 +98,17 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
 
   /** 接收 next（number，历史列表偏移量），无返回值和错误。翻页时重新读取当页首个版本，防止复制上一页内容。 */
   function page(next: number) {
+    setHistory(undefined)
     setConfirmed('')
     setRevision('')
     setOffset(next)
     setGeneration(value => value + 1)
   }
 
-  /** 无参数，返回 Promise<void>。只传回执与草稿版本，密钥始终由服务端解密。发生冲突或响应不明时不自动重发。 */
+  /** 无参数，返回 Promise<void>。只传回执、草稿版本与一次性确认号，密钥始终由服务端解密。发生冲突或响应不明时不自动重发。 */
   async function copy() {
-    if (!history?.selected || !history.copyable || history.draft !== expected || blocked || !confirming || copying.current) return
-    if (document.hidden || !navigator.onLine || (revision && history.selected !== revision)) {
+    if (!history?.selected || !history.confirmation || !history.copyable || history.draft !== expected || blocked || !confirming || copying.current) return
+    if (document.hidden || !navigator.onLine || !(Date.parse(history.expires_at ?? '') > Date.now()) || (revision && history.selected !== revision)) {
       setConfirmed('')
       setError('确认已失效，请刷新历史后重新核对。')
       return
@@ -100,7 +120,7 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
     setConfirmed('')
     try {
       const result = await api<{ updated_at: string; sync_pending: boolean }>(endpoint + '/copy', {
-        method: 'POST', body: JSON.stringify({ draft: history.draft, revision: history.selected, confirm: true }),
+        method: 'POST', body: JSON.stringify({ draft: history.draft, revision: history.selected, confirmation: history.confirmation, confirm: true }),
       })
       if (!result.updated_at) throw new Error('保存结果不明，请重新打开核实草稿')
       setNotice(result.sync_pending ? deploymentPendingNotice : '变量和内联文件已复制到草稿，尚未发布。')
@@ -125,8 +145,8 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
       {!history && !error && <p className="text-muted">正在读取本机回执…</p>}
       {history && <>
         <p>草稿 · {formatTime(history.draft)}</p>
-        <p>本机最近生效 · {history.latest ? formatTime(history.latest.applied_at) + ' · ' + (history.latest.version || '仅配置') : '暂无成功发布记录'}</p>
-        <p className="text-muted">这里只对照本机成功回执。实时文件和独立站点操作请通过“预演配置变更”核对。</p>
+        <p>本机最近成功回执 · {history.latest ? formatTime(history.latest.applied_at) + ' · ' + (history.latest.version || '仅配置') : '暂无成功发布记录'}</p>
+        <p className="text-muted">本机回执记录上次发布时使用的配置。当前环境变量和代理配置请通过“预演配置变更”核对。</p>
         {history.note && <p className="text-tone-warn">{history.note}</p>}
         {history.draft !== expected && <p className="text-tone-warn">草稿已变化，请重新打开实例再操作。</p>}
         <details>
@@ -137,6 +157,7 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
           {history.versions.length > 0 && <select className="ui-select min-w-0 flex-1" aria-label="对照的发布版本"
             disabled={blocked} value={history.selected} onChange={event => {
               // 切换回执的同一轮渲染就撤销覆盖确认，不能等下一页请求完成才隐藏旧按钮。
+              setHistory(undefined)
               setConfirmed('')
               setRevision(event.target.value)
             }}>
@@ -153,15 +174,19 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
           <p>所选版本 → 当前草稿 · 已隐藏配置值及文件名</p>
           <Changes items={history.changes} />
         </>}
-        {history.copyable && history.draft === expected && (confirming ? (
+        {history.copyable && (!history.confirmation || !history.expires_at) && (
+          <p className="text-tone-warn">缺少有效的复制确认，请刷新历史。</p>
+        )}
+        {history.copyable && history.selected && history.confirmation && history.expires_at && history.draft === expected && (confirming ? (
           <div className="space-y-2">
+            <p>本次确认有效至 {formatTime(history.expires_at)}，过期后请刷新历史。</p>
             <p className="text-tone-warn">将覆盖草稿的全部实例变量和内联文件，包括密钥。项目默认值、共享路径、代理和进程设置保持不变。保存后按现有同步设置处理。</p>
             <div className="flex gap-2">
               <button type="button" className="ui-btn ui-btn-sm" disabled={blocked} onClick={() => setConfirmed('')}>取消</button>
               <button type="button" className="ui-btn ui-btn-sm ui-btn-primary" disabled={blocked} onClick={() => void copy()}>确认覆盖草稿</button>
             </div>
           </div>
-        ) : <button type="button" className="ui-btn ui-btn-sm" disabled={blocked} onClick={() => setConfirmed(history.selected || '')}>复制历史变量和文件到草稿</button>)}
+        ) : <button type="button" className="ui-btn ui-btn-sm" disabled={blocked} onClick={() => setConfirmed(history.confirmation || '')}>复制历史变量和文件到草稿</button>)}
       </>}
     </section>
   )

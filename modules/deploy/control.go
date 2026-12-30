@@ -28,10 +28,24 @@ type controlPermit struct {
 
 // controlReviews 的锁只保护领取与签发，不在锁内执行数据库、能力查询或网络请求。
 type controlReviews struct {
-	mu      sync.Mutex
-	pending map[string]controlPermit
-	active  map[string]bool
-	epoch   uint64
+	mu       sync.Mutex
+	pending  map[string]controlPermit
+	active   map[string]bool
+	epoch    uint64
+	disabled bool
+}
+
+// setEnabled 接收 enabled（bool，是否允许签发和领取新确认），无返回值或错误。
+// 每次启停切换时递增代次并清空未用许可，跨越启停的慢查询不能补签。已领取的操作仍由原调用方负责释放。
+func (b *controlReviews) setEnabled(enabled bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.disabled == !enabled {
+		return
+	}
+	b.disabled = !enabled
+	b.epoch++
+	clear(b.pending)
 }
 
 // generation 无参数，返回当前手动控制代次，无错误。预览可能跨越另一窗口的整次操作，不能事后再签发旧决定。
@@ -54,7 +68,7 @@ func (b *controlReviews) issue(p controlPermit, epoch uint64, now time.Time) str
 			delete(b.pending, key)
 		}
 	}
-	if epoch != b.epoch || b.active[p.id] || len(b.pending) >= 512 {
+	if b.disabled || epoch != b.epoch || b.active[p.id] || len(b.pending) >= 512 {
 		return ""
 	}
 	key := uuid.NewString()
@@ -69,7 +83,7 @@ func (b *controlReviews) take(key, id, action string, now time.Time) (controlPer
 	defer b.mu.Unlock()
 	p, ok := b.pending[key]
 	delete(b.pending, key)
-	if !ok || p.id != id || p.action != action || !now.Before(p.expires) || b.active[id] {
+	if b.disabled || !ok || p.id != id || p.action != action || !now.Before(p.expires) || b.active[id] {
 		return controlPermit{}, nil
 	}
 	if b.active == nil {

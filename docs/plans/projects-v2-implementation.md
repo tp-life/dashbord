@@ -198,7 +198,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 
 ### 配置历史与运行恢复
 
-1. 阶段末执行[配置历史](../../modules/deploy/store/configuration_history_test.go)。替换待复制的内容、改动草稿、删除旧记录，核对未覆盖新草稿。浏览器另验切换版本、窗口和断网使未提交的确认失效。
+1. 阶段末执行[配置复制确认](../../modules/deploy/configuration_history_test.go)与[配置历史](../../modules/deploy/store/configuration_history_test.go)。替换同号历史、保留时间戳改动变量或文件、修改默认值、换主机、停用后重启、删除旧记录，核对旧确认不会覆盖新草稿。两窗口先后提交只允许写入一次。浏览器另验切换版本、窗口和断网使未提交的确认失效。
 2. 执行[主机中断](../../modules/deploy/store/inspections_test.go)和[运行概览](../../modules/deploy/web/tests/inspection.test.mjs)。检查离线后重连、重启和旧请求迟到，再从带筛选的项目页定位异常实例，核对焦点留在本页。
 3. 执行[故障计数](../../modules/deploy/domain/delivery/recovery_test.go)、[设备许可](../../modules/deploy/recovery_permission_test.go)和[启动条件](../../modules/deploy/monitor/recovery_test.go)。在两次巡检之间断网，轮换跳板凭据，在许可复核时切换版本。模拟目标不执行真实服务命令，真实 systemd 仍需隔离环境验证。
 4. 执行[元数据合入和恢复](../../modules/deploy/store/portable_delivery_test.go)及[目标机占用](../../modules/deploy/targetguard/guard_test.go)。核对同号异主机、异项目、同版本换目录和两端同号并发。临时目录模拟只验证同一文件系统内的受理互斥。

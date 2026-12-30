@@ -79,6 +79,17 @@ func TestConfigurationHistory(t *testing.T) {
 	if _, err = f.st.CopyConfigurationDraft(*d, altered); !errors.Is(err, ErrDeploymentChanged) {
 		t.Fatal("接受了与历史密文不一致的配置", err)
 	}
+	// 模拟同一时间戳对应的另一份离线草稿。变量与文件分别变化时，均不得覆盖数据库中的当前值。
+	stale := *d
+	stale.EnvVars = []EnvVar{{Key: "API_KEY", Value: "secret-stale"}}
+	if _, err = f.st.CopyConfigurationDraft(stale, prior); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("接受相同时间戳但内容不同的变量", err)
+	}
+	stale = *d
+	stale.ConfigFiles = []ConfigFile{{Path: "other.conf", Content: "secret-stale"}}
+	if _, err = f.st.CopyConfigurationDraft(stale, prior); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("接受相同时间戳但内容不同的文件", err)
+	}
 	saved, err := f.st.CopyConfigurationDraft(*d, prior)
 	if err != nil {
 		t.Fatal(err)

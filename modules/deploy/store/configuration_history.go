@@ -4,6 +4,7 @@ package deploystore
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,6 +86,17 @@ func (s *Store) CopyConfigurationDraft(d Deployment, previous records.ReleaseCon
 	if err != nil || !reflect.DeepEqual(previous, verified) {
 		return nil, ErrDeploymentChanged
 	}
+	// 离线合并和备份恢复可能保留相同的 updated_at。先核对实际草稿内容，再用读到的两列原文约束最终写入。
+	// 不在解密期间占用事务。数组按原顺序比较，兼容旧库的空值和实例投影归一化后的空切片。
+	var envStored, filesStored string
+	var currentEnv []EnvVar
+	var currentFiles []ConfigFile
+	err = s.db.QueryRow(`SELECT env_vars_json,config_files_json FROM deployments WHERE id=? AND updated_at=?`,
+		d.ID, d.UpdatedAt).Scan(&envStored, &filesStored)
+	if err != nil || !sealjson.ReadLegacy(s.cipher, envStored, &currentEnv) || !sealjson.ReadLegacy(s.cipher, filesStored, &currentFiles) ||
+		!slices.Equal(currentEnv, d.EnvVars) || !slices.Equal(currentFiles, d.ConfigFiles) {
+		return nil, ErrDeploymentChanged
+	}
 	env, err := sealjson.Marshal(s.cipher, verified.Overrides)
 	if err != nil {
 		return nil, errors.New("无法加密草稿变量")
@@ -97,10 +109,11 @@ func (s *Store) CopyConfigurationDraft(d Deployment, previous records.ReleaseCon
 	res, err := s.db.Exec(`UPDATE deployments SET env_vars_json=?,config_files_json=?,updated_at=?,
  sync_pending_at=CASE WHEN trim(host_id)=? THEN NULL ELSE ? END
  WHERE id=? AND project_id=? AND host_id=? AND updated_at=? AND remote_dir=? AND COALESCE(environment_id,'')=?
+ AND env_vars_json=? AND config_files_json=?
  AND (trim(host_id)=? OR EXISTS(SELECT 1 FROM hosts WHERE id=deployments.host_id))
  AND EXISTS(SELECT 1 FROM releases WHERE id=? AND deployment_id=deployments.id AND status='success'
  AND action IN ('deploy','config_sync') AND finished_at IS NOT NULL AND config_snapshot_enc=?)`,
-		env, files, now, LocalHostID, now, d.ID, d.ProjectID, d.HostID, d.UpdatedAt, d.RemoteDir, d.EnvironmentID, LocalHostID, verified.ReleaseID, sealed)
+		env, files, now, LocalHostID, now, d.ID, d.ProjectID, d.HostID, d.UpdatedAt, d.RemoteDir, d.EnvironmentID, envStored, filesStored, LocalHostID, verified.ReleaseID, sealed)
 	if err != nil {
 		return nil, errors.New("无法保存配置草稿")
 	}
