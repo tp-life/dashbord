@@ -1144,6 +1144,9 @@ export interface ReleaseEntry {
 export type ReleaseCenterData = { project_id: string; entries: ReleaseEntry[]; unreadable: number; selected?: string }
 type ReleaseInput = ReleaseIntent & { source_key: string; head_sha: string }
 
+/** 保存和执行均回显项目、目标、标签和完整提交，计划编号来自服务端规范化后的内容。 */
+export type ReleaseReceipt = { project_id: string; target: string; sha: string; tag: string }
+
 /** 新字段缺失表示旧服务端。列表仍可查看，无法固定目标时禁止发布。 */
 /** 变更范围是当前仓库的只读快照。候选任务标题仅供本机选择，不能自动写入发布说明。 */
 export interface ReleaseChanges {
@@ -1195,12 +1198,12 @@ export const releaseApi = {
     }),
   /** 接收 id（项目标识）和 body（固定预览），返回保存的标识 Promise。权限、仓库或同步登记异常时拒绝，绝不改发执行请求。 */
   save: (id: string, body: ReleaseInput) =>
-    api<{ id: string }>(`${base(id)}/release/plans`, { method: 'POST', body: JSON.stringify(body) }),
-  /** 按 id（string，项目标识）返回预览 Promise，读取失败时拒绝。 */
-  plan: (id: string) => api<ReleasePlan>(`${base(id)}/release`),
+    api<ReleaseReceipt & { id: string }>(`${base(id)}/release/plans`, { method: 'POST', body: JSON.stringify(body) }),
+  /** 按 id（项目标识）与 signal（可选取消信号）读取本机预览，返回完整快照。换页和网络失败时拒绝。 */
+  plan: (id: string, signal?: AbortSignal) => api<ReleasePlan>(`${base(id)}/release`, { signal, cache: 'no-store' }),
   /** 提交 id（string）与 body（版本计划和本机预览），返回分步结果 Promise。权限或网络错误时拒绝。 */
   create: (id: string, body: ReleaseInput) =>
-    api<{ ok: boolean; error?: string; steps: string[]; tag: string; release_url?: string }>(`${base(id)}/release/v2`, { method: 'POST', body: JSON.stringify(body) }),
+    api<ReleaseReceipt & { plan_id: string; ok: boolean; error?: string; steps: string[]; release_url?: string }>(`${base(id)}/release/v2`, { method: 'POST', body: JSON.stringify(body) }),
 }
 
 /** 可用入口仅表示服务端已接入对应平台。写权限由当前用户和目标请求共同决定。 */

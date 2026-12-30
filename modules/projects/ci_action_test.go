@@ -70,6 +70,10 @@ func TestCICommandScope(t *testing.T) {
 	command.Approval = reply.Approval
 	at = at.Add(time.Minute)
 	send("actions/confirm", 409)
+	// 即使平台随后返回旧尝试，也不能恢复已经领取过的确认。
+	at = at.Add(-time.Minute)
+	send("actions/confirm", 409)
+	at = at.Add(time.Minute)
 	if posts != 0 {
 		t.Fatal("旧尝试仍触发重试")
 	}
@@ -117,7 +121,8 @@ func TestCIEvidence(t *testing.T) {
 		t.Fatal("密钥块起始标识被截断", err)
 	}
 	rr := ResolvedRemote{WebURL: "https://git.example.org/team/demo"}
-	if ciWebLink(rr, rr.WebURL+"-other/actions") != rr.WebURL || ciWebLink(rr, rr.WebURL+"/actions?token=x") != rr.WebURL+"/actions" {
+	if ciWebLink(rr, rr.WebURL+"-other/actions") != rr.WebURL || ciWebLink(rr, rr.WebURL+"/actions?token=x") != rr.WebURL+"/actions" ||
+		ciWebLink(rr, rr.WebURL+"/%2e%2e/other") != rr.WebURL || ciWebLink(rr, rr.WebURL+"/..%5cother") != rr.WebURL {
 		t.Fatal("平台跳转越界或含签名")
 	}
 }

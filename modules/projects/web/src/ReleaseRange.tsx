@@ -1,5 +1,5 @@
 /** 指定提交的更新说明先预览再采纳。切换项目、历史计划或目标提交时销毁候选，不改动原始表单。 */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { releaseApi, shortSha, type ReleaseChanges, type ReleasePlan } from './api'
 import { Notice } from './runtime'
 
@@ -21,7 +21,7 @@ export function ReleaseRange({ project, plan, sha, apply }: Props) {
   // 任务标题和内部标识可能涉及未公开事项，说明只附上用户明确选择的项目编号，避免生成平台自动关单语法。
   const text = [preview?.notes, selectedTasks.length ? '关联项目任务 · ' + selectedTasks.map(task => task.number).join('、') : '']
     .filter(Boolean).join('\n\n')
-  useEffect(() => () => inflight.current?.abort(), [])
+  useLayoutEffect(() => () => inflight.current?.abort(), [])
 
   /** 接收 value（新的起点），无返回值。撤销旧读取，避免旧范围晚到覆盖当前选择。 */
   function reset(value: string) {

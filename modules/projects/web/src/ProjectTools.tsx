@@ -1,8 +1,9 @@
 /** 本机项目工具。发布表单只在用户明确确认后发起写请求，历史计划不自动执行。 */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, Code2, ExternalLink, FolderOpen, Loader2, Tag as TagIcon, TerminalSquare } from 'lucide-react'
-import { CAP, useCapability, useLiveEvent, useShell } from './runtime'
-import { nextPrerelease, resumeProblem, validReleaseVersion } from './releaseIntent'
+import { CAP, useCapability, useLiveEvent, useSettingsChanged, useShell } from './runtime'
+import { useResourceWindow } from './useResourceVisibility'
+import { checkReleaseReceipt, refreshedReleaseProblem, nextPrerelease, resumeProblem, validReleaseVersion } from './releaseIntent'
 import { ReleaseRange } from './ReleaseRange'
 import { Dialog, Field } from './runtime'
 import { Notice, RowMenu, Segmented, Tag } from './runtime'
@@ -107,6 +108,13 @@ export function OpenButton({ project }: { project: HubProject }) {
 export function ReleaseDialog({ project, initial, onClose, onDone }: { project: HubProject; initial?: ReleaseIntent; onClose: () => void; onDone: () => void }) {
   const { notify } = useShell()
   const capability = useCapability(CAP.projectScripts)
+  const page = useResourceWindow()
+  const baseline = useRef<ReleasePlan | null>(null)
+  const selected = useRef<ReleaseIntent | undefined>(initial)
+  const sending = useRef(false)
+  const [refresh, setRefresh] = useState(0)
+  const [checking, setChecking] = useState(true)
+  const [readError, setReadError] = useState('')
   const [sha, setSha] = useState('')
   const [plan, setPlan] = useState<ReleasePlan | null>(null)
   const [err, setErr] = useState('')
@@ -126,6 +134,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
     const problem = resumeProblem(saved, preview)
     setErr(problem)
     if (problem) return false
+    selected.current = saved
     setVersion(saved.version)
     setSha(saved.sha)
     setNotes(saved.notes)
@@ -139,39 +148,57 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
     return true
   }
 
-  // 首次读取默认值。组件卸载后丢弃迟到的响应，避免把旧项目内容带到新的发布请求。
-  useEffect(() => {
-    let active = true
-    releaseApi.plan(project.id).then(
-      (p) => {
-        if (!active) return
-        // 恢复计划时若来源已失效，不能悄悄退回 HEAD 或默认推送选项。
-        if (initial) {
-          if (loadSaved(initial, p)) setPlan(p)
-          return
-        }
-        setPlan(p)
-        setVersion(p.suggested)
-        setSha(p.head_sha || '')
-        setNotes(p.changelog)
-        setNotesSHA(p.head_sha || '')
-        setPush(!!p.remote && !p.push_error)
-        // 自动工作流可能自行创建平台版本，默认避免同时启动两条发布路径。
-        setGhRelease(!!p.can_release && p.tag_workflows.length === 0)
-      },
-      (e) => { if (active) setErr(e.message) },
-    )
-    return () => { active = false }
-  }, [project.id, initial])
-
-  // 同步和重连只刷新候选，保留正在核对的提交、账号和说明。刷新失败时沿用原预览，提交时服务端会再次核验。
-  useLiveEvent((event) => {
-    if (!plan || (event.type !== 'projects.changed' && event.type !== 'reset')) return
-    void releaseApi.plan(project.id).then(
-      (fresh) => setPlan((old) => old && { ...old, history: fresh.history }),
-      () => setErr('历史计划刷新失败，请重新打开发布窗口核对'),
-    )
+  /** 无参数或返回值。立即关停旧预览的确认入口，合并同一轮刷新，写入期间由结束后的读取接管。 */
+  function reload() {
+    setChecking(true)
+    setRefresh(value => value + 1)
+  }
+  useSettingsChanged('git', reload)
+  useLiveEvent(event => {
+    if (['projects.changed', 'features.changed', 'reset'].includes(event.type)) reload()
   })
+
+  // 只有初次成功读取才填入默认值。窗口恢复、重连或账号变动只刷新同一来源的候选，不能改变用户已编辑的目标。
+  useLayoutEffect(() => {
+    if (!page.visibility || busy || result?.ok) return
+    const ctl = new AbortController()
+    setChecking(true)
+    /** 无参数，返回 Promise<void>。读失败保留草稿并阻断提交，已失效窗口不接收前一轮的成功或错误。 */
+    async function read() {
+      try {
+        const fresh = await releaseApi.plan(project.id, ctl.signal)
+        if (ctl.signal.aborted || !page.isCurrent()) return
+        if (baseline.current) {
+          const problem = refreshedReleaseProblem(baseline.current, fresh, selected.current)
+          if (problem) throw new Error(problem)
+        } else {
+          if (initial) {
+            if (!loadSaved(initial, fresh)) {
+              setReadError('无法载入原计划，请重新核对或返回发布中心。')
+              return
+            }
+          } else {
+            setVersion(fresh.suggested)
+            setSha(fresh.head_sha || '')
+            setNotes(fresh.changelog)
+            setNotesSHA(fresh.head_sha || '')
+            setPush(!!fresh.remote && !fresh.push_error)
+            // 自动工作流可能自行创建平台版本，默认避免同时启动两条发布路径。
+            setGhRelease(!!fresh.can_release && fresh.tag_workflows.length === 0)
+          }
+          baseline.current = fresh
+        }
+        setPlan(fresh)
+        setReadError('')
+      } catch (error: any) {
+        if (!ctl.signal.aborted && page.isCurrent()) setReadError(error.message || '预览读取失败，请重新核对')
+      } finally {
+        if (!ctl.signal.aborted && page.isCurrent()) setChecking(false)
+      }
+    }
+    void read()
+    return () => ctl.abort()
+  }, [project.id, project.local_dir, project.repo_remote, project.git_account_id, initial, refresh, page.visibility, busy, result?.ok])
 
   const level = plan && (Object.entries(plan.suggestions).find(([, v]) => v === version)?.[0] as 'patch' | 'minor' | 'major' | undefined)
   const validVersion = validReleaseVersion(version)
@@ -186,12 +213,15 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
   const canRelease = !!plan?.can_release
   const platformName = plan?.provider_label || '平台'
   const history = plan?.history?.filter((entry) => entry.target === plan.target) || []
-  const disabled = !capability.available || !plan?.source_key || !plan.head_sha || !plan.target || busy || staleNotes || !validVersion || !validSHA || conflict || planConflict ||
+  const blocked = !page.visibility || checking || !!readError
+  const disabled = blocked || !capability.available || !plan?.source_key || !plan.head_sha || !plan.target || busy || staleNotes || !validVersion || !validSHA || conflict || planConflict ||
     (push && (!!plan.push_error || (ghRelease && !canRelease)))
 
   /** 接收 saveOnly（是否仅登记计划），返回 Promise<void>。保存和执行使用不同端点，超时或失败均保留输入，禁止自动重试。 */
   const submit = async (saveOnly: boolean) => {
-    if (disabled || !plan?.source_key || !plan.head_sha || !plan.target) return
+    if (disabled || sending.current || !page.isCurrent() || !plan?.source_key || !plan.head_sha || !plan.target) return
+    sending.current = true
+    setErr('')
     setBusy(true)
     try {
       const input = {
@@ -208,22 +238,33 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
       }
       // 独立保存请求即使发给旧服务端，也不能被解释成已确认执行。
       if (saveOnly) {
-        await releaseApi.save(project.id, input)
+        const receipt = await releaseApi.save(project.id, input)
+        if (!page.isCurrent()) return
+        checkReleaseReceipt(project.id, input, receipt, receipt.id)
         notify('版本计划已保存，未创建标签或推送')
         onDone()
         onClose()
         return
       }
       const r = await releaseApi.create(project.id, input)
-      setResult({ ok: !!r.ok, steps: r.steps || [], error: r.error, url: r.release_url })
+      if (!page.isCurrent()) return
+      checkReleaseReceipt(project.id, input, r, r.plan_id)
+      if (typeof r.ok !== 'boolean' || !Array.isArray(r.steps) || !r.steps.every(step => typeof step === 'string')) {
+        throw new Error('发布步骤不完整，请刷新发布中心核对')
+      }
+      setResult({ ok: r.ok, steps: r.steps, error: r.error, url: r.release_url })
       if (r.ok) {
-        notify(push && ghRelease ? (draft ? '已核实平台草稿' : `已发布 ${version}`) : `已核实标签 ${version}`)
+        notify(input.create_release ? (input.draft ? '已核实平台草稿' : input.prerelease ? `已核实预发布 ${version}` : `已发布 ${version}`) : `已核实标签 ${version}`)
         onDone()
       }
     } catch (e: any) {
+      if (!page.isCurrent()) return
       if (saveOnly) setErr(e.message || '计划保存结果未知，请刷新核对')
-      else setResult({ ok: false, steps: result?.steps || [], error: e.message })
+      else setResult({ ok: false, steps: result?.steps || [], error: e.message || '发布结果未知，请刷新核对' })
     } finally {
+      // 已发出的请求可能已经写入。跨窗口只提示核对，既不宣告成功也不自动重发。
+      if (!page.isCurrent()) setErr('操作期间窗口已切换，请到发布中心核对最新进度。')
+      sending.current = false
       setBusy(false)
     }
   }
@@ -263,7 +304,10 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
           <div>{push ? `推送至 ${plan.remote} · ${plan.destination || '本机配置的远端'}` : '仅在本机创建标签'}{push && ghRelease && ` · ${platformName} ${draft ? '草稿' : 'Release'}`}</div>
         </div>
       )}
-      {!plan && !err && <div className="text-[13px] text-muted">分析提交…</div>}
+      {checking && !busy && !result?.ok && <div className="text-[13px] text-muted">正在核对仓库和提交…</div>}
+      {readError && <Notice tone="error">{readError}
+        <button type="button" className="ui-btn ml-2" disabled={checking} onClick={reload}>重新核对</button>
+      </Notice>}
       {result && (
         <Notice tone={result.ok ? 'ok' : 'error'}>
           {result.steps.map((s) => (
@@ -278,7 +322,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
         </Notice>
       )}
       {plan && !result && (
-        <fieldset disabled={busy} className="min-w-0 space-y-4">
+        <fieldset disabled={busy || blocked} className="min-w-0 space-y-4">
           {history.length > 0 && (
             <Field label="历史计划" hint="选择后只填入表单。请核对目标与说明后再确认。">
               <select className="ui-input" value="" onChange={(e) => loadSaved(history[Number(e.target.value)], plan)}>
@@ -298,7 +342,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
             现有说明来自另一提交。请重新生成，或核对后保留当前文字。
             <button type="button" className="ui-btn ml-2" onClick={() => setNotesSHA(sha)}>已核对，保留说明</button>
           </Notice>}
-          {validSHA && <ReleaseRange key={draftRevision + '/' + sha} project={project.id} plan={plan} sha={sha}
+          {validSHA && !!page.visibility && !readError && <ReleaseRange key={draftRevision + '/' + sha} project={project.id} plan={plan} sha={sha}
             apply={text => { setNotes(text); setNotesSHA(sha) }} />}
           {planConflict && <Notice tone="warn">该仓库的同名计划指向其他提交，请更换版本号。</Notice>}
           {plan.push_error && <Notice tone="warn">{plan.push_error}</Notice>}

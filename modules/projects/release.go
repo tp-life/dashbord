@@ -273,6 +273,7 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 // handleReleasePlan 读取 r（*http.Request）的项目并将预览写入 w（http.ResponseWriter）。
 // 无返回值。读取历史失败时不能把未完成的发布显示为空，目标不唯一时仅允许本地建标签。
 func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	p, dir, ok := m.project(w, r)
 	if !ok {
 		return
@@ -291,6 +292,10 @@ func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
 	plan.Provider = rr.Provider
 	plan.ProviderLabel = providerLabel(rr.Provider)
 	dest := releaseTarget(r.Context(), dir, p, info, rr)
+	if dest.source == "" {
+		writeErr(w, http.StatusConflict, errors.New(dest.problem))
+		return
+	}
 	plan.Remote = info.RemoteName
 	plan.Source, plan.Target, plan.Destination, plan.PushError = dest.source, dest.target, info.Remote, dest.problem
 	plan.CanRelease = rr.Capabilities().Releases && matchesReviewRemote(rr, info.Remote) && dest.problem == ""

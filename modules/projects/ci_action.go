@@ -123,6 +123,15 @@ type ciCommand struct {
 	Approval string `json:"approval,omitempty"`
 }
 
+// claimCI 接收 token（预览票据）与 now（当前时间），返回本次独占的批准及是否有效。空票据表示只读预览。
+// 只在确认表锁内取走一次，之后即使仓库失联、账号被撤销或运行状态变化，恢复后也必须重新预览。
+func (a *actionApprovals) claimCI(token string, now time.Time) (actionApproval, bool) {
+	if token == "" {
+		return actionApproval{}, true
+	}
+	return a.claim(token, [32]byte{}, now)
+}
+
 // handleCICommand 接收响应 w 和请求 r，无返回值。任一前置条件变化即停止；互斥只覆盖当前项目，不在网络等待期间持有数据库事务。
 func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -136,9 +145,18 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("需要明确的运行及确认步骤"))
 		return
 	}
+	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
+	if !ok {
+		writeErr(w, 409, errors.New("操作确认已失效，请重新预览"))
+		return
+	}
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
+		return
+	}
+	if p.Archived {
+		writeErr(w, 409, errors.New("归档项目不能操作远端 CI"))
 		return
 	}
 	if step == "confirm" {
@@ -175,7 +193,7 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 票据绑定数字仓库、当前密钥、项目和操作。凭据只参与内存摘要计算，不写回响应或持久化。
-	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.command.v1", fmt.Sprint(repoID), rr.Token, in.Source, in.Action, in.Revision)))
+	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.command.v2", fmt.Sprint(repoID), rr.Token, fmt.Sprint(rr.ViaProxy), in.Source, in.Action, in.Revision)))
 	if step == "preview" {
 		token := m.ciApprovals.check("", digest, time.Now())
 		if token == "" {
@@ -191,7 +209,9 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, err := m.ciTarget(ctx, latest, in.Source)
-	if err != nil || current.Token != rr.Token || m.ciApprovals.check(in.Approval, digest, time.Now()) == "" {
+	// 远端读取可能耗尽批准的剩余时间。最终发送前再核对当前凭据和网络路径，禁止沿用旧代理。
+	if err != nil || latest.Archived || current.Token != rr.Token || current.ViaProxy != rr.ViaProxy ||
+		ctx.Err() != nil || !approval.accepts(digest, time.Now()) {
 		writeErr(w, 409, errors.New("仓库、账号或确认已失效，请重新预览"))
 		return
 	}

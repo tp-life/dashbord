@@ -45,7 +45,8 @@ func (v platformVersion) verify(rr ResolvedRemote, p release.Plan) (string, erro
 	if !match || v.Tag != p.Version || v.Name != p.Version || strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n")) != strings.ReplaceAll(p.Notes, "\r\n", "\n") {
 		return "", errors.New("平台已有同名版本，但提交、说明或发布选项与计划不符，请人工核对")
 	}
-	return collabWebURL(link), nil
+	// 版本内容核对成功也不能信任平台返回的任意跳转地址。没有本仓库下的详情链接时只展示已核实步骤。
+	return repositoryWebLink(rr, link), nil
 }
 
 // lookupRelease 在 ctx（context.Context）下按 rr（ResolvedRemote）、base（string，发布集合）及 p（release.Plan）查询。

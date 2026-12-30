@@ -1,12 +1,14 @@
 /** 项目本地 CI 按次选择。选择状态由当前对话框持有，关闭后不保存授权，不修改用户的 Git 钩子。 */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { api, CAP, Dialog, Notice, useCapability } from './runtime'
 import { scriptsApi, type HubProject, type Script, type ScriptRun } from './api'
+import { useResourceWindow } from './useResourceVisibility'
+import { appendLog, emptyLog } from './consoleModel'
 
 type Purpose = 'manual' | 'commit' | 'amend' | 'push'
 type View = {
   script: Script; root: string; branch: string; head: string; target?: string; destination?: string
-  files: number; digest: string; token?: string
+  files: number; digest: string; token?: string; run_id?: string
 }
 type Props = {
   project: HubProject; purpose: Purpose; history?: string; busy?: boolean
@@ -26,6 +28,10 @@ export function LocalCICheck(props: Props) {
   const cap = useCapability(CAP.projectScripts)
   const manual = props.purpose === 'manual'
   const enabled = manual || props.value !== undefined
+  // 勾选检查后撤权仍应阻断 Git 操作。清除上次通过的运行号，保留勾选，避免恢复权限时直接沿用。
+  useLayoutEffect(() => {
+    if (!cap.available && props.value) props.change?.('')
+  }, [cap.available, props.value, props.change])
   if (!props.project.local_dir && manual) return <p className="text-xs text-muted">绑定本机 Git 工作树后可运行本地检查。</p>
   return <fieldset disabled={props.busy} className="min-w-0 space-y-2 rounded-lg border border-line p-3 text-sm">
     {manual ? <strong>本地 CI</strong> : <label className="flex items-center gap-2">
@@ -34,7 +40,8 @@ export function LocalCICheck(props: Props) {
       本次{props.purpose === 'push' ? '推送' : '提交'}前运行本地检查
     </label>}
     {!cap.available ? <span className="text-xs text-muted">{cap.reason || '需要项目脚本权限'}</span>
-      : enabled && <CheckSession key={[props.project.id, props.history, props.purpose].join('/')} {...props} />}
+      : enabled && <CheckSession key={JSON.stringify([props.project.id, props.project.local_dir, props.project.git_account_id,
+        props.project.repo_remote, props.history, props.purpose])} {...props} />}
   </fieldset>
 }
 
@@ -54,10 +61,25 @@ function CheckSession({ project, purpose, history, change }: Props) {
   const sending = useRef(false)
   const running = run?.status === 'running'
   const id = project.id
+  const runID = run?.id
+  const page = useResourceWindow()
+  const { visibility } = page
 
-  useEffect(() => {
+  // 窗口恢复后只复查仍在控制台的运行。先撤销旧放行结果，不能在轮询完成前提交，也不重发启动请求。
+  useLayoutEffect(() => {
+    change?.('')
+    setPassed(false)
+    setView(undefined)
+    setPending(false)
+    setOutput('')
+    setError('')
+  }, [change, visibility])
+  useLayoutEffect(() => {
+    if (!visibility) return
     const ctl = new AbortController()
     lifetime.current = ctl
+    // 运行复核与脚本列表共享服务端仓库锁，恢复同一运行时不并发请求列表。
+    if (runID) return () => ctl.abort()
     setError('')
     request<Script[]>(id, 'list', {}, ctl.signal).then(list => {
       if (!ctl.signal.aborted) setRows(list)
@@ -65,7 +87,8 @@ function CheckSession({ project, purpose, history, change }: Props) {
       if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '无法读取脚本')
     })
     return () => ctl.abort()
-  }, [id, retry])
+    // 运行号变化时沿用当前窗口的请求信号。列表只在首次进入、恢复或手动重读时加载，避免抢占预览的仓库锁。
+  }, [id, retry, visibility])
 
   /** 接收 next（脚本标识），清除所有旧结果，无返回值。切换选择和重试先关闭 Git 确认按钮。 */
   function reset(next: string) {
@@ -80,54 +103,65 @@ function CheckSession({ project, purpose, history, change }: Props) {
 
   /** 接收 launch（是否批准预览），返回异步完成状态。关闭窗口后忽略旧响应，已启动的进程仍在控制台可见。 */
   async function review(launch: boolean) {
-    if (sending.current || running || !selected || (launch && !view?.token)) return
-    sending.current = true
     const signal = lifetime.current?.signal
+    if (!signal || signal.aborted || !page.isCurrent() || sending.current || running || !selected || (launch && !view?.token)) return
+    sending.current = true
     const body = { purpose, history, script_id: selected, token: launch ? view?.token : undefined }
     setPending(true)
+    // 预览失败也不能再轮询旧的成功运行，否则会重新放行之前的提交。
     reset(selected)
     try {
       if (launch) {
         const started = await request<ScriptRun>(id, 'launch', body)
-        if (!signal?.aborted) { setView(view); setRun(started) }
+        if (signal.aborted || !page.isCurrent()) return
+        if (!started.id || started.project_id !== id || started.local_ci !== purpose || started.script_id !== selected) {
+          throw new Error('启动记录与所选检查不一致')
+        }
+        setView(view)
+        setRun(started)
       } else {
         const plan = await request<View>(id, 'preview', body, signal)
-        if (!signal?.aborted) setView(plan)
+        if (signal.aborted || !page.isCurrent()) return
+        if (!plan.token || plan.script.id !== selected) throw new Error('预览与所选脚本不一致')
+        setView(plan)
       }
     } catch (reason) {
-      if (!signal?.aborted) setError((reason instanceof Error ? reason.message : '请求未完成') + (launch ? '。请先核对项目控制台。' : ''))
+      if (!signal.aborted && page.isCurrent()) setError((reason instanceof Error ? reason.message : '请求未完成') + (launch ? '。请先核对项目控制台。' : ''))
     } finally {
       sending.current = false
-      if (!signal?.aborted) setPending(false)
+      if (!signal.aborted) setPending(false)
     }
   }
 
-  const runID = run?.id
-  useEffect(() => {
-    if (!runID) return
+  useLayoutEffect(() => {
+    if (!runID || !visibility) return
     const ctl = new AbortController()
     const { signal } = ctl
     let timer: ReturnType<typeof setTimeout> | undefined
-    let offset = 0
+    let log = emptyLog()
     /** 无参数，异步读取增量脱敏日志。运行结束只核实一次文件内容，失败保留阻断状态，禁止轮询重新执行脚本。 */
     async function poll() {
       if (!runID || signal.aborted) return
       try {
-        const page = await scriptsApi.output(runID, offset, id, signal)
-        if (signal.aborted) return
-        offset = page.next
-        setOutput(old => ((page.truncated ? '…早期输出已截断\n' : old) + page.output).slice(-5000))
-        setRun(page.run)
-        if (page.run.status === 'running') {
+        const part = await scriptsApi.output(runID, log.offset, id, signal)
+        if (signal.aborted || !page.isCurrent()) return
+        if (part.run.id !== runID || part.run.project_id !== id || part.run.local_ci !== purpose || part.run.script_id !== selected) {
+          throw new Error('日志与所选检查不一致')
+        }
+        log = appendLog(log, part)
+        setOutput((log.truncated || log.text.length > 5000 ? '…早期输出已截断\n' : '') + log.text.slice(-5000))
+        setRun(part.run)
+        if (part.run.status === 'running') {
           timer = setTimeout(poll, 1200)
           return
         }
-        if (page.run.status !== 'success') {
-          setError(page.run.timed_out ? '检查超时' : page.run.status === 'cancelled' ? '已停止检查' : '检查失败，退出码 ' + page.run.exit_code)
+        if (part.run.status !== 'success') {
+          setError(part.run.timed_out ? '检查超时' : part.run.status === 'cancelled' ? '已停止检查' : '检查失败，退出码 ' + part.run.exit_code)
           return
         }
         const current = await request<View>(id, 'result', { run_id: runID, purpose, history }, signal)
-        if (!signal.aborted) {
+        if (!signal.aborted && page.isCurrent()) {
+          if (current.run_id !== runID || current.script.id !== selected) throw new Error('回执与所选检查不一致')
           setView(current)
           setPassed(true)
           setError('')
@@ -139,7 +173,7 @@ function CheckSession({ project, purpose, history, change }: Props) {
     }
     void poll()
     return () => { ctl.abort(); clearTimeout(timer) }
-  }, [id, runID, purpose, history, change, retry, revision])
+  }, [id, runID, selected, purpose, history, change, retry, revision, visibility])
 
   /** 无参数，重新读取当前输入以复核已有回执，无返回值。等待期间暂时关闭 Git 写入，不重复执行命令。 */
   function recheck() {
@@ -151,7 +185,7 @@ function CheckSession({ project, purpose, history, change }: Props) {
 
   /** 无参数，异步请求停止当前运行。取消操作失败只展示错误，最终以进程退出回执为准。 */
   async function stop() {
-    if (!runID) return
+    if (!runID || !page.isCurrent()) return
     try { await scriptsApi.stop(id, runID) } catch (reason) {
       setError(reason instanceof Error ? reason.message : '停止状态未知')
     }
@@ -182,7 +216,10 @@ function CheckSession({ project, purpose, history, change }: Props) {
       <button type="button" className="ui-btn ml-2" onClick={recheck}>复核结果</button></p>}
     {run?.status === 'success' && !passed && !error && <p role="status">正在复核工作树…</p>}
     {error && <Notice tone="error">{error}</Notice>}
-    {error && (!rows || running) && <button type="button" className="ui-btn" onClick={() => setRetry(v => v + 1)}>重新读取</button>}
+    {error && (!rows || running || run?.status === 'success') && <button type="button" className="ui-btn" onClick={() => {
+      setError('')
+      setRetry(v => v + 1)
+    }}>重新读取</button>}
     {output && <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs">{output}</pre>}
   </>
 }

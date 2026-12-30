@@ -3,6 +3,8 @@ package projects
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -13,6 +15,9 @@ import (
 
 // releaseDestination 分离便携的目标仓库标识和只在本次确认中使用的本机路径、账号摘要。
 type releaseDestination struct{ source, target, problem string }
+
+// 发布预览只在当前进程有效。独立随机密钥不写入配置、备份或同步，浏览器不能据返回值离线推断凭据。
+var releasePreviewKey = []byte(rand.Text())
 
 // releaseDigest 对 parts（...string，按位置区分的目标字段）计算摘要，返回十六进制字符串，无异常。
 func releaseDigest(parts ...string) string {
@@ -39,7 +44,23 @@ func releaseTarget(ctx context.Context, dir string, p *Project, info *RepoInfo, 
 	if info.Remote == "" && fetch != "" {
 		d.target = releaseDigest("projects.release.local.v1", p.ID, fetch)
 	}
-	d.source = releaseDigest("projects.release.preview.v1", d.target, dir, info.RemoteName, fetch, push, p.GitAccountID, rr.AccountID, rr.Provider, rr.BaseURL, rr.RepoPath)
+	// 便携仓库标识保持不变。即使同一路径换成相同提交的另一份克隆，旧的本机执行预览也必须过期。
+	root, common, err := gitWriteScope(ctx, dir)
+	if err != nil {
+		d.problem = "无法核对本机工作树，请重新绑定后预览"
+		return d
+	}
+	ids, err := gitDirectoryIDs(root, common)
+	if err != nil {
+		d.problem = "无法核对本机目录身份，请刷新后预览"
+		return d
+	}
+	// 本机账号的凭据、代理与仓库地址均可能独立变化。只向页面发送带密钥的摘要，不回显认证信息。
+	mac := hmac.New(sha256.New, releasePreviewKey)
+	mac.Write([]byte(releaseDigest("projects.release.preview.v2", d.target, dir, root, common, fmt.Sprint(ids),
+		info.RemoteName, fetch, push, p.GitAccountID, rr.AccountID, rr.Provider, rr.BaseURL, rr.RepoPath,
+		rr.Username, rr.TokenSource, rr.Token, fmt.Sprint(rr.ViaProxy))))
+	d.source = fmt.Sprintf("%x", mac.Sum(nil))
 	return d
 }
 
@@ -55,7 +76,7 @@ func localReleaseTag(ctx context.Context, dir, ref string) (string, string, erro
 		if name != ref {
 			continue
 		}
-		commit, err := runGit(ctx, dir, "rev-parse", "--verify", oid+"^{commit}")
+		commit, err := runGit(ctx, dir, "--no-replace-objects", "rev-parse", "--verify", oid+"^{commit}")
 		if err != nil {
 			return "", "", errors.New("本地标签不能解析为提交")
 		}
@@ -104,8 +125,14 @@ func remoteReleaseTag(ctx context.Context, dir, remote, ref string, cfg *gitExec
 		}
 		switch name {
 		case ref:
+			if object != "" {
+				return "", errors.New("远端返回了重复的标签对象，请人工核对")
+			}
 			object = oid
 		case ref + "^{}":
+			if peeled != "" {
+				return "", errors.New("远端返回了重复的标签提交，请人工核对")
+			}
 			peeled = oid
 		default:
 			return "", errors.New("远端返回了意外的标签引用")

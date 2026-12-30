@@ -60,10 +60,19 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
+	if !ok {
+		writeErr(w, 409, errors.New("运行确认已失效，请重新预览"))
+		return
+	}
 	// 项目和账号都可能在平台请求期间变化。只读快照不跨网络持有数据库事务，写入阶段另用项目互斥防止并发启动。
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
+		return
+	}
+	if p.Archived {
+		writeErr(w, 409, errors.New("归档项目不能触发远端 CI"))
 		return
 	}
 	if step == "confirm" {
@@ -111,14 +120,15 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 再读绑定后才允许消费票据。消费在平台写入之前完成，即使超时或响应丢失，同一确认也不能再次运行。
+	// 票据已在平台读取之前取走。发送前再读绑定并复核时限，防止在等待期间切换账号或项目。
 	latest, err := m.st.GetProject(p.ID)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	current, err := m.ciTarget(ctx, latest, in.Source)
-	if err != nil || current.Token != rr.Token || current.ViaProxy != rr.ViaProxy || m.ciApprovals.check(in.Approval, digest, time.Now()) == "" {
+	if err != nil || latest.Archived || current.Token != rr.Token || current.ViaProxy != rr.ViaProxy ||
+		ctx.Err() != nil || !approval.accepts(digest, time.Now()) {
 		writeErr(w, 409, errors.New("仓库、账号、引用、输入或确认已变化，请重新预览"))
 		return
 	}

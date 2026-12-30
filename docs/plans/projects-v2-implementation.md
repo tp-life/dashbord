@@ -175,6 +175,12 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### CI 确认与版本续办
+
+1. 阶段末集中执行[远端操作](../../modules/projects/ci_action_test.go)、[手动触发](../../modules/projects/ci_dispatch_test.go)与[运行比较](../../modules/projects/web/tests/ciComparison.test.mjs)。预览后切换尝试、代理、分页或账号，再切回并确认，检查平台没有收到旧操作。平台链接不得跳转至其他仓库。
+2. 执行[本机检查](../../modules/projects/local_ci_test.go)。在临时库更换目录、修改再恢复上游，并从隐藏窗口返回。只有重新核对通过的原运行可放行，不能重复启动脚本。实际仓库另验已有钩子与按次检查的组合。
+3. 执行[版本续办](../../modules/projects/release_safety_test.go)与[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)。验证相同提交更换工作树、代理切换、已推送标签改为仅本机、平台应答丢失。图形设备另验保留说明、服务重启后旧预览失效、过期回执不关闭新窗口。真实平台预发布和断线恢复仍需联验。
+
 ### 控制台与发布计划
 
 1. 执行[运行记录与停止范围](../../modules/projects/script_console_test.go)和[日志游标](../../modules/projects/web/tests/consoleModel.test.mjs)。核对跨项目读取和停止、错位游标、无效编码、恰好淘汰一行及旧批准重放。

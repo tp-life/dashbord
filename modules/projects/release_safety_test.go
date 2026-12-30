@@ -45,8 +45,8 @@ func TestReleaseResume(t *testing.T) {
 	tag := fixtureGit(t, dir, "rev-parse", "refs/tags/v1.2.3")
 	fixtureGit(t, dir, "clone", "--bare", "--no-tags", dir, origin)
 	w := taskRequest(t, st, http.MethodPost, path, in)
-	var got struct{ OK bool }
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.OK {
+	var got releaseResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.OK || got.ProjectID != p.ID || got.Target != plan.Target || got.SHA != plan.HeadSHA {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if fixtureGit(t, dir, "rev-parse", "refs/tags/v1.2.3") != tag {
@@ -58,6 +58,50 @@ func TestReleaseResume(t *testing.T) {
 	if w := taskRequest(t, st, "GET", p.ID+"/release", nil); json.Unmarshal(w.Body.Bytes(), &plan) != nil || len(plan.History) != 1 || plan.History[0].Notes != "发布说明" {
 		t.Fatal(w.Body.String())
 	}
+	// 同一提交可以从本机步骤扩展到推送。反向操作会转移远端回执，必须在登记新计划之前拒绝。
+	in["push"] = false
+	w = taskRequest(t, st, http.MethodPost, path, in)
+	var denied releaseResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &denied) != nil || denied.OK || denied.Error == "" {
+		t.Fatal("远端回执降级为本机计划", w.Body.String())
+	}
+	rec, err := st.releaseReceipt(releaseDigest("projects.release.receipt.v1", plan.Target, got.Tag))
+	if err != nil || !rec.Remote || rec.PlanID != got.PlanID || rec.PlanID != plan.History[0].ID() {
+		t.Fatal("原推送计划的回执已变化", rec, err)
+	}
+}
+
+// TestReleasePreviewScope 接收 t（*testing.T），无返回值。账号凭据、代理或目录身份变化必须撤销预览且不能改变便携计划标识。
+func TestReleasePreviewScope(t *testing.T) {
+	dir := newFixtureRepo(t)
+	p, info := &Project{ID: "preview"}, &RepoInfo{}
+	rr := ResolvedRemote{AccountID: "a", Token: "first"}
+	before := releaseTarget(t.Context(), dir, p, info, rr)
+	if before.source == "" || before != releaseTarget(t.Context(), dir, p, info, rr) {
+		t.Fatal("相同来源的预览不稳定")
+	}
+	// 接收 current（本机连接）并核对新旧预览。无返回值，来源未失效或便携标识改变即失败。
+	check := func(current ResolvedRemote) {
+		t.Helper()
+		after := releaseTarget(t.Context(), dir, p, info, current)
+		if after.source == "" || before.source == after.source || before.target != after.target {
+			t.Fatal("本机预览与便携目标未隔离")
+		}
+	}
+	changed := rr
+	changed.Token = "second"
+	check(changed)
+	changed = rr
+	changed.ViaProxy = true
+	check(changed)
+	meta, old := filepath.Join(dir, ".git"), filepath.Join(dir, ".git-old")
+	if err := os.Rename(meta, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(meta, os.DirFS(old)); err != nil {
+		t.Fatal(err)
+	}
+	check(rr)
 }
 
 // TestReleaseConflict 用 t（*testing.T）验证同名异提交、陈旧预览和本机推送地址切换。
@@ -158,7 +202,7 @@ func TestReleaseLostResponse(t *testing.T) {
 			if moveLocalTag {
 				fixtureGit(t, dir, "tag", "-f", "-a", in.Version, "-m", "另一份说明")
 			}
-			return jsonResp(200, []any{map[string]any{"tag_name": in.Version, "name": in.Version, "body": "原始说明", "draft": true, "prerelease": true, "html_url": server.URL + "/v?secret=fake-token"}}), nil
+			return jsonResp(200, []any{map[string]any{"tag_name": in.Version, "name": in.Version, "body": "原始说明", "draft": true, "prerelease": true, "html_url": server.URL + "/team/demo/releases/v?secret=fake-token"}}), nil
 		}
 		return jsonResp(200, []any{}), nil
 	})
@@ -231,7 +275,7 @@ func TestReleaseLostResponse(t *testing.T) {
 	reconcile(saved.ID(), 200, "done")
 	reconcile(saved.ID(), 409, "done")
 	for range 2 {
-		if got := submit(); !got.OK || len(got.Steps) != 3 || posts != 1 || got.URL != server.URL+"/v" {
+		if got := submit(); !got.OK || len(got.Steps) != 3 || posts != 1 || got.URL != server.URL+"/team/demo/releases/v" {
 			t.Fatal(got, posts)
 		}
 	}
@@ -249,8 +293,10 @@ func TestReleasePlatformEvidence(t *testing.T) {
 		rr := ResolvedRemote{Provider: provider, WebURL: "https://example.invalid/team/demo"}
 		v := platformVersion{Tag: p.Version, Name: p.Version, Body: p.Notes, Description: p.Notes, Draft: new(bool), Prerelease: new(bool)}
 		v.Commit.ID = p.SHA
-		if _, err := v.verify(rr, p); err != nil {
-			t.Fatal(provider, err)
+		v.URL = rr.WebURL + "-other/releases/v1.0.0"
+		v.Links.Self = v.URL
+		if link, err := v.verify(rr, p); err != nil || link != "" {
+			t.Fatal(provider, "误用其他仓库的版本链接", err)
 		}
 		v.Commit.ID = strings.Repeat("b", 40)
 		*v.Draft = true

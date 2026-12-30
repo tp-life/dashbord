@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -28,12 +29,30 @@ type ciArtifact struct {
 
 // ciWebLink 接收 rr（已绑定平台）和 raw（平台提供的网页），返回去除签名及认证信息的同仓库地址，异常链接回退到仓库首页。
 func ciWebLink(rr ResolvedRemote, raw string) string {
-	base := strings.TrimRight(collabWebURL(rr.WebURL), "/")
-	link := collabWebURL(raw)
-	if base != "" && strings.HasPrefix(link, base+"/") {
+	if link := repositoryWebLink(rr, raw); link != "" {
 		return link
 	}
-	return base
+	return strings.TrimRight(collabWebURL(rr.WebURL), "/")
+}
+
+// repositoryWebLink 接收 rr（已绑定仓库）与 raw（平台返回的详情网址），返回净化后链接，无法确认归属时返回空串。
+// 浏览器先解释编码过的点路径再导航。同名仓库前缀、上级路径和反斜线都不能作为本仓库下的证据链接。
+func repositoryWebLink(rr ResolvedRemote, raw string) string {
+	base := strings.TrimRight(collabWebURL(rr.WebURL), "/")
+	link := collabWebURL(raw)
+	if base == "" || !strings.HasPrefix(link, base+"/") {
+		return ""
+	}
+	u, err := url.Parse(link)
+	if err != nil || strings.Contains(u.Path, "\\") {
+		return ""
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		if segment == "." || segment == ".." {
+			return ""
+		}
+	}
+	return link
 }
 
 // readCILog 接收 body（远端响应流），返回已过滤文本、是否截断和读取错误。限制上游读取和页面行数，

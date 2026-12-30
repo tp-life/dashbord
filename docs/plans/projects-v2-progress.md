@@ -53,9 +53,9 @@
 | Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | [切换工作树与重新授权](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验跨设备同步与切网 |
 | Q39 | 集中版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位 | 新增项目归属、字节游标及[切换与关闭面板](../../scripts/e2e-projects-console.mjs)用例待执行 |
 | Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)待执行，包含隐藏入口与部署后端缺席 |
-| Q41 | 集中版 | [ci_action](../../modules/projects/ci_action_test.go) · 重试确认绑定运行尝试，日志证据限制 | [手动触发与重放保护](../../modules/projects/ci_dispatch_test.go)待集中执行，真实平台重试、制品访问与跳转待验 |
-| Q42 | 集中版 | [local_ci](../../modules/projects/local_ci_test.go) · 本地检查、提交和推送授权，输入漂移失效 | 实际仓库不同钩子组合 |
-| Q43 | 集中版 | [release_safety](../../modules/projects/release_safety_test.go) · 标签续办、目标漂移与回执丢失 | 平台预发布和网络中断续办 |
+| Q41 | 集中版 | [运行尝试及链接](../../modules/projects/ci_action_test.go)、[手动触发与重放保护](../../modules/projects/ci_dispatch_test.go) | [确认恢复](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
+| Q42 | 集中版 | [本地检查](../../modules/projects/local_ci_test.go)覆盖启动授权和上游还原后的回执失效 | [窗口恢复及钩子组合](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
+| Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
 | Q44 | 集中版 | [environment](../../modules/deploy/store/environment_test.go) · 旧实例未分配，生产环境改名不降级 | 历史实例真实迁移 |
 | Q45 | 集中版 | [artifact_retention](../../modules/deploy/store/artifact_retention_test.go) · 回滚后保护所需制品及历史清理 | 真实多目标制品来源追溯 |
 | Q46 | 集中版 | [authorization](../../modules/deploy/domain/delivery/authorization_test.go) · 默认 L2、风险判定和跨设备授权边界 | 生产及预发实际确认流程 |
@@ -2780,3 +2780,11 @@ git diff --check
 - **发布中心**　[版本列表](../../modules/projects/release_center.go)返回项目标识，[界面](../../modules/projects/web/src/ReleaseCenter.tsx)核对选中计划及正文，刷新时暂停依赖所选提交的操作。旧服务缺少项目标识时暂停展示。
 - **同步归属**　版本计划继续通过 projects 同步。运行、日志、批准、窗口缓存和本机核实记录按第 3 类排除同步、快照及整机备份。没有新增表、持久偏好、出站记录或首页块。
 - **待验**　[控制台与发布计划](./projects-v2-implementation.md#控制台与发布计划)列出本轮用例与图形设备联验步骤，留到阶段末集中执行。
+
+### Phase 9 · Q41–Q43 CI 确认与版本续办
+
+- **远端 CI**　[运行确认](../../modules/projects/ci_action.go)和[手动触发](../../modules/projects/ci_dispatch.go)在查询前领取批准。运行尝试、账号、代理及仓库变化后旧操作失效。
+- **本地 CI**　[启动与复核](../../modules/projects/local_ci.go)核对目录身份。[检查窗口](../../modules/projects/web/src/LocalCICheck.tsx)恢复后只复核原运行，明确观测到输入变化后旧结果不再放行。
+- **版本发布**　[预览](../../modules/projects/web/src/ProjectTools.tsx)在窗口恢复后保留编辑内容，核对来源与回执归属。[续办规则](../../modules/projects/domain/release/progress.go)阻止将推送结果转给仅本机标签的计划。
+- **同步归属**　已确认计划沿用 projects 通道。第 3 类本机授权、运行、日志与回执排除同步和备份，无新表、偏好或首页块。
+- **待验**　[CI 确认与版本续办](./projects-v2-implementation.md#ci-确认与版本续办)用例已编写，编译、回归和竞态检查留到 Phase 9 编码完成后。

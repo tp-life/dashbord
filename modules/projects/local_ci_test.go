@@ -55,10 +55,35 @@ func runFixtureCI(t *testing.T, m *Module, p *Project, in localCIRequest) string
 		t.Fatal("重复消费了检查授权")
 	}
 	in.Run, in.Token = started.ID, ""
-	if repoBatchRequest(t, m, p.ID, "ci/check/result", in, &view) != 200 {
+	if repoBatchRequest(t, m, p.ID, "ci/check/result", in, &view) != 200 || view.Run != started.ID || view.Script.ID != in.Script {
 		t.Fatal("未识别通过的检查")
 	}
 	return started.ID
+}
+
+// TestLocalCILaunchOnce 接收 t（*testing.T），在临时工作树移走元数据后尝试启动，无返回值。
+// 取证失败时必须消耗授权，否则同一路径恢复后迟到的请求会启动用户以为已经失败的检查。
+func TestLocalCILaunchOnce(t *testing.T) {
+	p, m, dir, id := ciFixture(t)
+	in := localCIRequest{Purpose: "manual", Script: id}
+	var view localCIView
+	if repoBatchRequest(t, m, p.ID, "ci/check/preview", in, &view) != 200 || view.Token == "" {
+		t.Fatal("无法预览检查")
+	}
+	in.Token = view.Token
+	meta, old := filepath.Join(dir, ".git"), filepath.Join(dir, ".git-saved")
+	if err := os.Rename(meta, old); err != nil {
+		t.Fatal(err)
+	}
+	if repoBatchRequest(t, m, p.ID, "ci/check/launch", in, nil) == 200 {
+		t.Fatal("缺少仓库时启动了脚本")
+	}
+	if err := os.Rename(old, meta); err != nil {
+		t.Fatal(err)
+	}
+	if repoBatchRequest(t, m, p.ID, "ci/check/launch", in, nil) != 409 {
+		t.Fatal("恢复仓库后旧确认仍有效")
+	}
 }
 
 // TestLocalCIInputDrift 接收 t（临时仓库），无返回值。同路径同长度未跟踪内容改变、用途混用或运行历史重放被放行时失败。
@@ -157,6 +182,9 @@ func TestLocalCIPush(t *testing.T) {
 		t.Fatal("更换上游后检查仍有效")
 	}
 	fixtureGit(t, dir, "config", "branch.main.merge", "refs/heads/main")
+	if _, err := m.verifyLocalCI(t.Context(), p, run, "push", "", false); err == nil {
+		t.Fatal("还原上游后复用了失效的检查结果")
+	}
 	run = runFixtureCI(t, m, p, localCIRequest{Purpose: "push", Script: id})
 	var result struct {
 		OK bool `json:"ok"`

@@ -80,6 +80,14 @@ func TestCIDispatchScope(t *testing.T) {
 			}
 			send("", 410)
 			send("/confirm", 400)
+			// 来源核对失败早于平台取证。恢复原参数也不得凭同一票据触发工作流。
+			input.Approval = send("/preview", 200)
+			original := input.Source
+			input.Source = "stale"
+			send("/confirm", 409)
+			input.Source = original
+			send("/confirm", 409)
+			input.Approval = ""
 			input.Approval = send("/preview", 200)
 			repoID++
 			send("/confirm", 409)

@@ -22,11 +22,15 @@ type releaseRequest struct {
 
 // releaseResult 区分已核实步骤与总结果。执行中途停止时保留已完成部分，避免客户端把部分成功视为发布完成。
 type releaseResult struct {
-	OK    bool     `json:"ok"`
-	Tag   string   `json:"tag"`
-	Steps []string `json:"steps"`
-	Error string   `json:"error,omitempty"`
-	URL   string   `json:"release_url,omitempty"`
+	ProjectID string   `json:"project_id"`
+	PlanID    string   `json:"plan_id"`
+	Target    string   `json:"target"`
+	SHA       string   `json:"sha"`
+	OK        bool     `json:"ok"`
+	Tag       string   `json:"tag"`
+	Steps     []string `json:"steps"`
+	Error     string   `json:"error,omitempty"`
+	URL       string   `json:"release_url,omitempty"`
 }
 
 // verifyReleaseTarget 在 ctx（context.Context）下核对 dir（string）、project（*Project）及 in（releaseRequest）。
@@ -42,7 +46,7 @@ func (m *Module) verifyReleaseTarget(ctx context.Context, dir string, project *P
 	}
 	rr := m.resolveProjectRemote(ctx, p)
 	dest := releaseTarget(ctx, dir, p, info, rr)
-	if p.LocalDir != project.LocalDir || dest.source != in.Source || dest.target != in.Target {
+	if p.Archived || p.LocalDir != project.LocalDir || dest.source == "" || dest.source != in.Source || dest.target != in.Target {
 		return nil, rr, errors.New("发布目标或账号已变化，请刷新后重新确认")
 	}
 	if in.Push && dest.problem != "" {
@@ -65,11 +69,11 @@ func (m *Module) prepareReleaseIntent(ctx context.Context, dir string, project *
 	if err != nil {
 		return nil, ResolvedRemote{}, releaseReceipt{}, err
 	}
-	head, err := runGit(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
+	head, err := runGit(ctx, dir, "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil || strings.TrimSpace(string(head)) != in.Head {
 		return nil, ResolvedRemote{}, releaseReceipt{}, errors.New("预览后 HEAD 已变化，请刷新并重新确认目标提交")
 	}
-	commit, err := runGit(ctx, dir, "rev-parse", "--verify", p.SHA+"^{commit}")
+	commit, err := runGit(ctx, dir, "--no-replace-objects", "rev-parse", "--verify", p.SHA+"^{commit}")
 	if err != nil || strings.TrimSpace(string(commit)) != p.SHA {
 		return nil, ResolvedRemote{}, releaseReceipt{}, errors.New("指定的完整提交在本机仓库中不可用")
 	}
@@ -78,11 +82,11 @@ func (m *Module) prepareReleaseIntent(ctx context.Context, dir string, project *
 	if err != nil {
 		return nil, ResolvedRemote{}, releaseReceipt{}, err
 	}
-	if before.PlanID != "" && before.PlanID != p.ID() {
-		// 允许在同一提交上从本地建标签扩展为推送。即使两处标签都被外部移动，也不能把旧回执套给新提交。
+	if before.PlanID != "" {
+		// 即使标签指向相同提交，也要检查原计划的归属、版本和目标。允许扩展本机步骤，禁止把远端证据转给仅本机计划。
 		prior, err := getReleasePlan(m.st.db, before.PlanID)
-		if err != nil || prior.SHA != p.SHA || before.Platform != "" {
-			return nil, ResolvedRemote{}, releaseReceipt{}, errors.New("同一版本已有其他提交或平台记录，请选择原计划核对")
+		if err != nil || !p.CanContinue(prior, before.Local, before.Remote, before.Platform) {
+			return nil, ResolvedRemote{}, releaseReceipt{}, errors.New("同一版本已有其他提交或发布记录，请选择原计划核对")
 		}
 	}
 	// 先拒绝已知冲突，避免将无法执行的同名异提交请求当作合法的待办计划。
@@ -210,6 +214,7 @@ func readReleaseRequest(w http.ResponseWriter, r *http.Request, projectID string
 // handleRelease 接收 r（*http.Request）中用户确认的发布计划，向 w（http.ResponseWriter）写入步骤结果。
 // 无返回值。输入错误、并发冲突使用 HTTP 错误，执行中失败返回带步骤和错误的明确失败结果。
 func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	project, dir, ok := m.project(w, r)
 	if !ok {
 		return
@@ -228,7 +233,7 @@ func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
 	// 浏览器断开时允许已确认的操作写回回执，整体仍受远端超时约束。没有后台重试或重启重放。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), remoteTimeout)
 	defer cancel()
-	res := releaseResult{Tag: in.Version, Steps: []string{}}
+	res := releaseResult{ProjectID: project.ID, PlanID: in.Plan.ID(), Target: in.Target, SHA: in.SHA, Tag: in.Version, Steps: []string{}}
 	err := m.executeRelease(ctx, dir, project, in, &res)
 	fin := time.Now().UTC()
 	task.FinishedAt = &fin

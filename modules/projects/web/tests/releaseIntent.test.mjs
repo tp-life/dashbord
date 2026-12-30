@@ -1,7 +1,24 @@
 /** 版本预览只接受同仓库、相同提交和所有选项均未变化的完整计划。 */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkReleaseCenter, nextPrerelease, resumeProblem, releaseGoal, validReleaseVersion, ReleaseSnapshotError } from '../src/releaseIntent.ts'
+import { checkReleaseCenter, checkReleaseReceipt, nextPrerelease, refreshedReleaseProblem, resumeProblem, releaseGoal, validReleaseVersion, ReleaseSnapshotError } from '../src/releaseIntent.ts'
+
+/** 无参数和返回值。可见周期恢复只接受相同来源及仍存在的计划，写回执必须与本次确认的目标一致。 */
+test('版本预览恢复及回执不会移交给不同仓库或提交', () => {
+  const saved = { version: 'v1.0.0', sha: 'a'.repeat(40), target: 'b'.repeat(64), notes: '说明', push: true }
+  const before = { source_key: 'first', target: saved.target, head_sha: saved.sha, branch: 'main', history: [saved] }
+  assert.equal(refreshedReleaseProblem(before, { ...before, tags: [] }, saved), '')
+  for (const change of [{ source_key: 'second' }, { head_sha: 'c'.repeat(40) }, { branch: 'next' }, { history: [] }]) {
+    assert.ok(refreshedReleaseProblem(before, { ...before, ...change }, saved))
+  }
+  const id = 'e'.repeat(64)
+  const receipt = { project_id: 'p', target: saved.target, sha: saved.sha, tag: saved.version }
+  checkReleaseReceipt('p', saved, receipt, id)
+  assert.throws(() => checkReleaseReceipt('p', saved, receipt, ''))
+  for (const change of [{ project_id: 'q' }, { target: 'other' }, { sha: 'other' }, { tag: 'v1.1.0' }]) {
+    assert.throws(() => checkReleaseReceipt('p', saved, { ...receipt, ...change }, id))
+  }
+})
 
 /** 无参数和返回值。计划删除允许回到空列表，跨项目、重复计划或其他计划携带正文均须中断读取。 */
 test('版本计划快照必须对应项目及所选正文', () => {

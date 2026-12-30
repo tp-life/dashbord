@@ -1,5 +1,21 @@
 /** 发布中心与仓库预览间只传递已选计划。目标摘要、提交和平台选项共同决定身份，不使用版本号猜测。 */
-import type { ReleaseCenterData, ReleaseIntent, ReleasePlan } from './api'
+import type { ReleaseCenterData, ReleaseIntent, ReleasePlan, ReleaseReceipt } from './api'
+
+/** 接收 project（项目）、input（本次提交的意图）、receipt（响应）与 id（服务端计划标识）。
+ * 无返回值。旧宿主或响应错位时结果未明，只能刷新核对，不能把另一个版本的步骤显示为当前成功。
+ */
+export function checkReleaseReceipt(project: string, input: ReleaseIntent, receipt: ReleaseReceipt, id: string) {
+  if (!/^[0-9a-f]{64}$/.test(id) || receipt.project_id !== project || receipt.target !== input.target ||
+      receipt.sha !== input.sha || receipt.tag !== input.version) throw new Error('发布回执与当前计划不一致，请先刷新发布中心核对')
+}
+
+/** 接收原始预览 baseline、最新快照 fresh 与可选的续办计划 saved。返回必须阻断的原因或空串，绝不改写草稿。 */
+export function refreshedReleaseProblem(baseline: ReleasePlan, fresh: ReleasePlan, saved?: ReleaseIntent): string {
+  if (!baseline.source_key || baseline.source_key !== fresh.source_key || baseline.target !== fresh.target ||
+      baseline.provider !== fresh.provider) return '仓库或账号已变化，请保留需要的说明并重新打开预览。'
+  if (baseline.head_sha !== fresh.head_sha || baseline.branch !== fresh.branch) return '当前分支或 HEAD 已变化，请重新打开预览并确认目标提交。'
+  return saved ? resumeProblem(saved, fresh) : ''
+}
 
 /** 计划快照校验失败后必须丢弃旧正文。单独标识协议错误，以便与临时网络中断区分。 */
 export class ReleaseSnapshotError extends Error {}

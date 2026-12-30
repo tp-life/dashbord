@@ -78,7 +78,7 @@ func readReleasePlans(db projectRows, project string) ([]release.Plan, error) {
 // readProjectPlans 以 db（连接或事务）、project（可选项目标识）及 hidden（包含回收项目）读取计划，返回完整记录或错误。
 // 只有核对删除基线时按隐藏项目查询，防止把日常视图中不可见的版本计划当成不存在。
 func readProjectPlans(db projectRows, project string, hidden bool) ([]release.Plan, error) {
-	query := "SELECT id,payload FROM projects_release_plans"
+	query := "SELECT id,project_id,payload FROM projects_release_plans"
 	var args []any
 	if project != "" {
 		query += " WHERE project_id=?"
@@ -94,14 +94,18 @@ func readProjectPlans(db projectRows, project string, hidden bool) ([]release.Pl
 	defer rows.Close()
 	plans := []release.Plan{}
 	for rows.Next() {
-		var id string
+		var id, owner string
 		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
+		if err := rows.Scan(&id, &owner, &raw); err != nil {
 			return nil, err
 		}
 		p, err := decodeReleasePlan(id, raw)
 		if err != nil {
 			return nil, err
+		}
+		// 内容摘要只能证明计划本身未变。索引归属损坏时禁止把其他项目正文带入预览或整机导出。
+		if p.ProjectID != owner {
+			return nil, errors.New("版本计划的项目归属不一致")
 		}
 		plans = append(plans, p)
 	}

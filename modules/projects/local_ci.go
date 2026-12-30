@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -32,10 +33,14 @@ type localCIRequest struct {
 type localCISnapshot struct {
 	check ci.LocalCheck
 	used  atomic.Bool
+	// 期限只限制启动，不限制进程正常运行。目录身份用于等待启动锁后的最后检查，不写入日志。
+	expires time.Time
+	workdir [2]uint64
 }
 
 // localCIView 是启动前的可读依据，包含脚本及实际工作树。账号、带认证的地址和环境变量均不进入回执。
 type localCIView struct {
+	Run         string `json:"run_id,omitempty"`
 	Script      Script `json:"script"`
 	Root        string `json:"root"`
 	Head        string `json:"head"`
@@ -47,6 +52,7 @@ type localCIView struct {
 	Token       string `json:"token,omitempty"`
 	check       ci.LocalCheck
 	push        repoBatchPlan
+	workdir     [2]uint64
 }
 
 var errLocalCIRun = errors.New("找不到匹配的本机检查，请重新运行")
@@ -99,6 +105,13 @@ func (m *Module) inspectLocalCI(ctx context.Context, p *Project, in localCIReque
 	if view.Script.ID == "" {
 		return view, errScriptChanged
 	}
+	// 相同路径和相同提交也可能来自另一份克隆。工作树、公共目录、脚本目录必须在取证前后保持同一物理身份。
+	wd := filepath.Join(root, filepath.FromSlash(view.Script.Dir))
+	identity, err := gitDirectoryIDs(root, common, wd)
+	if err != nil {
+		return view, err
+	}
+	view.workdir = identity[2]
 	status, err := gitStatus(ctx, root)
 	if err != nil || status.Conflicted != 0 {
 		return view, errors.New("请确认 Git 状态可读并解决冲突")
@@ -149,7 +162,11 @@ func (m *Module) inspectLocalCI(ctx context.Context, p *Project, in localCIReque
 	if err != nil {
 		return view, err
 	}
-	tree, err := partialDigest(view.Digest, view.Head, view.Branch)
+	after, err := gitDirectoryIDs(root, common, wd)
+	if err != nil || !slices.Equal(identity, after) {
+		return view, errCITree
+	}
+	tree, err := partialDigest(view.Digest, view.Head, view.Branch, identity)
 	if err != nil {
 		return view, err
 	}
@@ -173,6 +190,11 @@ func (m *Module) verifyLocalCI(ctx context.Context, p *Project, id, purpose, his
 	}
 	view, err := m.inspectLocalCI(ctx, p, localCIRequest{Purpose: purpose, History: history, Script: info.ScriptID})
 	if err != nil {
+		// 上游消失、工作树不再干净等情况会在生成摘要前被拦截。不能在还原输入后恢复这份旧回执。
+		// 请求被浏览器取消或核对超时没有给出漂移证据，允许稍后再次核对，但本次绝不放行。
+		if ctx.Err() == nil {
+			evidence.used.Store(true)
+		}
 		return view, err
 	}
 	if err = evidence.check.Accept(view.check, info.Status, info.ExitCode, evidence.used.Load()); err != nil {
@@ -190,12 +212,23 @@ func (m *Module) verifyLocalCI(ctx context.Context, p *Project, id, purpose, his
 // 预览与启动分别占用项目和公共仓库锁，脚本运行期间释放锁。结束后和真正写入时重新取证，绝不自动提交或推送。
 func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	p, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
 	var in localCIRequest
 	if !decode(w, r, &in) {
+		return
+	}
+	// 先消费启动票据再查目录。即使本次取证失败、未取得仓库锁或目录已改绑，也不能复用此次确认。
+	step := chi.URLParam(r, "step")
+	if (step == "launch") != (in.Token != "") {
+		writeErr(w, 409, errScriptChanged)
+		return
+	}
+	approval, ok := m.localCIApprovals.claimCI(in.Token, time.Now())
+	if !ok {
+		writeErr(w, 409, errScriptChanged)
+		return
+	}
+	p, dir, ok := m.project(w, r)
+	if !ok {
 		return
 	}
 	release, ok := m.acquireGitOperation(w, r, p, "本地 CI")
@@ -205,7 +238,6 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
-	step := chi.URLParam(r, "step")
 	switch step {
 	case "list":
 		root, _, err := gitWriteScope(ctx, dir)
@@ -226,13 +258,12 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, err)
 			return
 		}
+		// 返回已核对的运行身份，避免页面把另一任务的成功结果用于当前提交。
+		view.Run = in.Run
 		writeJSON(w, 200, view)
 		return
 	case "preview", "launch":
-		if (step == "launch") != (in.Token != "") {
-			writeErr(w, 409, errScriptChanged)
-			return
-		}
+		// 两个阶段共用下方的取证流程，启动时不得直接信任浏览器所见的命令。
 	default:
 		writeErr(w, 400, errors.New("未知的检查操作"))
 		return
@@ -247,18 +278,22 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
-	token := m.localCIApprovals.check(in.Token, sha256.Sum256(raw), time.Now())
-	if token == "" {
-		writeErr(w, 409, errors.New("批准已过期或检查内容变化，请重新预览"))
-		return
-	}
+	digest := sha256.Sum256(raw)
 	if step == "preview" {
-		view.Token = token
+		view.Token = m.localCIApprovals.check("", digest, time.Now())
+		if view.Token == "" {
+			writeErr(w, 429, errors.New("未完成的检查确认较多，请稍后再试"))
+			return
+		}
 		writeJSON(w, 200, view)
 		return
 	}
+	if ctx.Err() != nil || !approval.accepts(digest, time.Now()) {
+		writeErr(w, 409, errors.New("批准已过期或检查内容变化，请重新预览"))
+		return
+	}
 	sc := view.Script
-	sc.ci = &localCISnapshot{check: view.check}
+	sc.ci = &localCISnapshot{check: view.check, expires: approval.expires, workdir: view.workdir}
 	run, err := m.startScript(p, view.Root, sc)
 	if err != nil {
 		writeErr(w, 409, err)

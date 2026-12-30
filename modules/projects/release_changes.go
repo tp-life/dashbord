@@ -135,5 +135,10 @@ func (m *Module) handleReleaseChanges(w http.ResponseWriter, r *http.Request) {
 	groups, level := groupCommits(commits)
 	view.Count, view.Level, view.Notes = len(commits), level, changelog(groups)
 	view.Tasks = releaseHints(tasks, commits)
+	// 读取历史与任务可能跨过仓库重绑。返回任务标题前重新核对来源，避免将旧仓库的候选采纳到新计划。
+	if _, _, err := m.verifyReleaseTarget(ctx, dir, p, in); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
 	writeJSON(w, 200, view)
 }

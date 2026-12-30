@@ -380,7 +380,10 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		// 等待启动锁期间同步可能重绑项目或替换自定义脚本。只读重查项目版本，不在启动锁内重新扫描整个工作树。
 		latest, e := m.st.GetProject(p.ID)
 		actual, pathErr := filepath.EvalSymlinks(wd)
-		if e != nil || latest.Archived || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) || pathErr != nil || actual != wd {
+		// 目录可能被同路径的新目录替换。核对刚取得的句柄身份与批准时的物理目录，等待期间过期也必须重新预览。
+		current, statErr := os.Stat(wd)
+		if e != nil || latest.Archived || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) || pathErr != nil || actual != wd ||
+			statErr != nil || !os.SameFile(directory, current) || workflowIdentity(current) != sc.ci.workdir || !time.Now().Before(sc.ci.expires) {
 			m.opMu.Unlock()
 			cancel()
 			return nil, errScriptChanged
