@@ -461,11 +461,11 @@ export function PracticeModule({ active }: { active: boolean }) {
               {view.tab === 'lists' && <ListsView rev={rev} onOpen={(s) => openProblem(s, 'list')} />}
               {view.tab === 'cards' && <CardsView quickCard={view.shortcut === 'card'} key={view.cardID} cardID={view.cardID} initialDraft={view.cardDraft} rev={rev} onReload={reload} />}
               {view.tab === 'review' && <ReviewView filter={view.reviewFilter ?? 'all'} setFilter={openReview} rev={rev} onOpenProblem={(s) => openProblem(s, 'review')} onReload={reload} />}
-              {view.tab === 'library' && <LibraryView rev={rev} />}
+              {view.tab === 'library' && <LibraryView draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} />}
               {view.tab === 'subjects' && <SubjectsView key={view.goalID} initial={view.goalID} rev={rev} />}
               {view.tab === 'english' && <EnglishView key={view.dictation ? 'dictation' : 'english'} blind={view.dictation} rev={rev} ask={englishQuestion => setView({ tab: 'tutor', englishQuestion })} />}
-              {view.tab === 'workshop' && <LabView workshop rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} />}
-              {view.tab === 'research' && <ResearchView rev={rev} enabled={codelabOn} reload={reload} />}
+              {view.tab === 'workshop' && <LabView workshop draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} />}
+              {view.tab === 'research' && <ResearchView draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} enabled={codelabOn} reload={reload} />}
               {(view.tab === 'interview' || view.tab === 'architecture') && <InterviewView
                 shortcut={view.tab === 'architecture' ? 'architecture' : view.shortcut}
                 leaveDesign={view.tab === 'architecture' ? () => setTab('interview') : undefined} rev={rev} onReload={reload} />}

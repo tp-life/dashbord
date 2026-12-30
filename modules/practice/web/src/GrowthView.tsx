@@ -210,6 +210,15 @@ export function GrowthView({rev,initialDay}:{rev:number; initialDay?:string}){
             {preview.key&&<p className="break-words">仅移除所选记录 · {data.rows.find(row=>row.key===preview.key)?.title}</p>}
             <strong>{preview.from} 至 {preview.to} · 共 {preview.before.count-preview.after.count} 条</strong>
             <p>全部档案的学习天数从 {preview.before.days} 天变为 {preview.after.days} 天。时间线、月度图、年度总结和个人纪录都会重新计算，已保存报告保持原样。</p>
+            <div className="grid gap-2 rounded-lg bg-surface-subtle p-3 text-sm sm:grid-cols-2" aria-label="移除影响预览">
+              <p>有效专注（秒） · {preview.before.seconds} → {preview.after.seconds}</p>
+              <p>通过验证 · {preview.before.verified} → {preview.after.verified}</p>
+              <p>已解决薄弱点 · {preview.before.resolved} → {preview.after.resolved}</p>
+              <p>项目数 · {preview.before.projects} → {preview.after.projects}</p>
+              {Object.keys(preview.before.kind).filter(k=>preview.before.kind[k]!==preview.after.kind[k]).map(k=>
+                <p key={k}>{kinds[k]} · {preview.before.kind[k]} → {preview.after.kind[k] || 0}</p>)}
+            </div>
+            {preview.before.resolved !== preview.after.resolved && <p>复测结果会影响更早作答的解决状态，以上数值已按剩余记录重算。</p>}
             <Notice>{preview.mode==='archive'?'仅从成长档案移除，原作答、项目和复习排期保留。移除标记随学习同步，页面内无法撤销。':'将删除所选算法作答、代码、笔记和评语，同步到其他设备。做题统计、热力图、复习排期和知识点评估也会重算，操作无法撤销。'}</Notice>
             <div className="flex flex-wrap gap-2"><button className="ui-btn" onClick={()=>inspect(undefined)}>取消</button>
               <button className="ui-btn text-red-600" onClick={()=>request('remove',{...filter,key:preview.key},{mode:preview.mode,token:preview.token})}>{preview.mode==='archive'?'确认从档案移除':'确认删除算法原记录'}</button>

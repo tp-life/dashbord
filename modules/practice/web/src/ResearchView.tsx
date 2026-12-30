@@ -3,15 +3,16 @@ import { useEffect, useRef, useState } from 'react'
 import { api, Card, codelabApi, Notice, Page, PageHeader, type CodelabRepo } from './runtime'
 import { lockEvent } from './studyWorkspace'
 import { errText, newID } from './shared'
+import { researchPlan, type DraftGoal } from './reusePlan'
 import { ResearchBuilder } from './ResearchBuilder'
 import { ResearchReview } from './ResearchReview'
 import { studyPath, type ResearchBoard, type ResearchGoal, type ResearchEvent, type ResearchTask, type SubmitResearch } from './researchModel'
 
-type Props = { rev: number; enabled: boolean; reload: () => void }
+type Props = { draftGoal: DraftGoal; rev: number; enabled: boolean; reload: () => void }
 type View = { page: 'list' } | { page: 'create'; initial?: ResearchTask } | { page: 'detail'; id: string; blind: boolean }
 
 /** ResearchView 接收刷新序号、源码功能状态和刷新回调，返回当前身份的任务页面。请求取消和身份切换后旧结果不会覆盖页面。 */
-export function ResearchView({ rev, enabled, reload }: Props) {
+export function ResearchView({ draftGoal, rev, enabled, reload }: Props) {
   const [board, show] = useState<ResearchBoard>()
   const [error, fail] = useState('')
   const [locked, lock] = useState(false)
@@ -34,12 +35,12 @@ export function ResearchView({ rev, enabled, reload }: Props) {
     <PageHeader title="源码研究" description="追踪一次调用，记录数据变化，再合上源码独立还原。" actions={<button className="ui-btn" onClick={() => { lock(false); reload() }}>刷新研究记录</button>} />
     {error && <Notice tone="error">{error}</Notice>}
     {locked ? <Notice>工作区已锁定。请在原账号重新加载。</Notice> : board ?
-      <ResearchSpace key={board.scope} board={board} rev={rev} enabled={enabled} reload={reload} /> : !error && <Notice>正在读取研究任务…</Notice>}
+      <ResearchSpace draftGoal={draftGoal} key={board.scope} board={board} rev={rev} enabled={enabled} reload={reload} /> : !error && <Notice>正在读取研究任务…</Notice>}
   </Page>
 }
 
 /** ResearchSpace 接收当前任务投影及来源状态，返回列表、编辑器或闭卷页面。实时刷新保留未交内容，所有写入按操作号幂等重试。 */
-function ResearchSpace({ board, rev, enabled, reload }: Props & { board: ResearchBoard }) {
+function ResearchSpace({ draftGoal, board, rev, enabled, reload }: Props & { board: ResearchBoard }) {
   const [view, go] = useState<View>({ page: 'list' })
   const [repos, setRepos] = useState<CodelabRepo[]>([])
   const [goals, setGoals] = useState<ResearchGoal[]>([])
@@ -113,6 +114,7 @@ function ResearchSpace({ board, rev, enabled, reload }: Props & { board: Researc
           {!rows.length && <Card title={search || archived ? '没有匹配的研究任务' : '从一次请求开始'} ><p className="text-muted">选择入口、追踪分支，写下每个节点改变的数据。也可用 Redis SET 手写示例体验闭卷复述。</p></Card>}
           {rows.map(r => <Card key={r.id} title={r.task.title} description={(r.task.head ? '提交 ' + r.task.head.slice(0, 12) : '手填路径') + ' · ' + (r.history ?? []).filter(e => e.kind === 'recall').length + ' 次复述 · ' + new Date(r.at * 1000).toLocaleDateString('zh-CN')}>
             <div className="flex flex-wrap gap-2">
+              {!r.archived && <button className="ui-btn" disabled={busy} onClick={() => draftGoal(researchPlan(r))}>按标题与调用符号起草学习目标</button>}
               {!r.archived && <button className="ui-btn ui-btn-primary" onClick={() => navigate({ page: 'detail', id: r.id, blind: true })}>直接闭卷复述</button>}
               <button className="ui-btn" onClick={() => navigate({ page: 'detail', id: r.id, blind: false })}>查看路径与笔记</button>
             </div>

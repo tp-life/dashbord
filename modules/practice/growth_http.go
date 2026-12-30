@@ -72,9 +72,9 @@ func (s *Store) growthCompare(rows []domain.GrowthRow, group string) (any, error
 	return map[string]any{"first": pair[1], "latest": pair[0]}, nil
 }
 
-// growthRemove 接收已验证身份、范围、档案和时钟，返回影响预览或已移除数量，校验失败不写入。
+// growthRemove 接收已验证身份、操作命令、事实快照、当前档案、所选行与时钟，返回影响预览或已移除数量，校验失败不写入。
 // 原记录删除只开放已有独立删除能力的算法作答。链式历史只能移出档案，不能破坏其他设备的引用及重放顺序。
-func (s *Store) growthRemove(scope string, cmd growthCommand, a domain.GrowthArchive, rows []domain.GrowthRow, now time.Time) (any, error) {
+func (s *Store) growthRemove(scope string, cmd growthCommand, in domain.GrowthInput, a domain.GrowthArchive, rows []domain.GrowthRow, now time.Time) (any, error) {
 	if len(rows) == 0 || len(rows) > 500 || cmd.Mode != "archive" && cmd.Mode != "attempts" || cmd.Mode == "attempts" && cmd.Filter.Kind != "attempt" {
 		return nil, errors.New("请选择 1 至 500 条活动，删除算法原记录需先限定为算法作答")
 	}
@@ -84,9 +84,7 @@ func (s *Store) growthRemove(scope string, cmd growthCommand, a domain.GrowthArc
 	if err := enc.Encode([]any{"growth-v1", scope, cmd.Mode, cmd.Filter, now.Location().String()}); err != nil {
 		return nil, err
 	}
-	selected := map[string]bool{}
 	for _, r := range rows {
-		selected[r.Key] = true
 		if err := enc.Encode(r); err != nil {
 			return nil, err
 		}
@@ -100,16 +98,13 @@ func (s *Store) growthRemove(scope string, cmd growthCommand, a domain.GrowthArc
 			}
 		}
 	}
+	// 确认时从写事务内的当前快照重新推演。即使选中行未改，其他设备新增证据造成汇总变化也须重新预览。
+	before, after := in.RemovalImpact(a, rows, now)
+	if err := enc.Encode([]domain.GrowthTotals{before, after}); err != nil {
+		return nil, err
+	}
 	token := hex.EncodeToString(h.Sum(nil))
 	if cmd.Action == "preview" {
-		var keep []domain.GrowthRow
-		for _, r := range a.Rows {
-			if !selected[r.Key] {
-				keep = append(keep, r)
-			}
-		}
-		before, _ := domain.GrowthStats(a.Rows, now)
-		after, _ := domain.GrowthStats(keep, now)
 		return map[string]any{"token": token, "before": before, "after": after, "from": rows[len(rows)-1].Date, "to": rows[0].Date}, nil
 	}
 	if cmd.Token != token {
@@ -141,7 +136,16 @@ func (s *Store) growthView(scope string, cmd growthCommand, at time.Time, source
 	if err != nil {
 		return nil, err
 	}
-	a, err := s.growthArchive(now)
+	var a domain.GrowthArchive
+	var in domain.GrowthInput
+	if cmd.Action == "preview" || cmd.Action == "remove" {
+		in, err = s.growthInput(now)
+		if err == nil {
+			a = in.Archive(now)
+		}
+	} else {
+		a, err = s.growthArchive(now)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +166,7 @@ func (s *Store) growthView(scope string, cmd growthCommand, at time.Time, source
 	case "compare":
 		return s.growthCompare(rows, cmd.Group)
 	case "preview", "remove":
-		return s.growthRemove(scope, cmd, a, rows, now)
+		return s.growthRemove(scope, cmd, in, a, rows, now)
 	case "query", "open":
 	default:
 		return nil, errors.New("无法识别成长档案操作")

@@ -17,6 +17,7 @@
 | [专业学习](./practice-v2-specialties.md) | 编程、面试、系统设计、英语及学科模板 |
 | [同步与离线](./practice-v2-sync.md) | 实体键、并发、授权矩阵、恢复测试 |
 | [存量审计与迁移](./practice-v2-migration.md) | 兼容检查、上线顺序、回退与数据保护 |
+| [逐项验收记录](./practice-v2-acceptance.md) | 64 项决策的版本、验证方法、结果、风险与修复责任 |
 | [分阶段任务](./practice-v2-implementation.md) | Phase 0–8 的前置条件、交付与退出标准 |
 
 术语以[项目术语表](../../GLOSSARY.md)为准。三项长期决策分别记录了[保留模块身份](../adr/0001-practice-identity.md)、[从证据重算评价](../adr/0002-practice-evidence.md)和[区分数据用途](../adr/0003-practice-data-purposes.md)的原因。

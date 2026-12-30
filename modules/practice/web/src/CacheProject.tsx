@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Notice } from './runtime'
 import { errText } from './shared'
+import { projectPlan, type DraftGoal } from './reusePlan'
 import type { CacheWork, History, Source } from './labModel'
 
 type Stage = {
@@ -92,7 +93,7 @@ type Lookup = {
 }
 
 /** CacheLink 接收工作区、已有目标和选中回调，返回真实项目只读对照区。切换实验后卸载，不从已有标识自动查询项目。 */
-export function CacheLink({ scope, target, link }: { scope: string; target?: string; link: (id?: string) => void }) {
+export function CacheLink({ scope, target, link, draftGoal }: { draftGoal?: DraftGoal; scope: string; target?: string; link: (id?: string) => void }) {
   const [options, setOptions] = useState<Lookup['items']>()
   const [selected, select] = useState(target || '')
   const [result, show] = useState<Lookup>()
@@ -140,6 +141,10 @@ export function CacheLink({ scope, target, link }: { scope: string; target?: str
       {error && <Notice tone="warn">{error}</Notice>}
       {result && <div className="space-y-2">
         <strong>{result.items?.[0]?.name}</strong>
+        {draftGoal && !!result.tasks?.length && <div className="space-y-1">
+          <p>仅按任务顺序和有无验收条件生成学习步骤。请在目标页自行命名，不带入项目原文或完成状态。</p>
+          <button className="ui-btn ui-btn-sm" onClick={() => draftGoal(projectPlan((result.tasks || []).map(t => !!t.work.acceptance?.trim())))}>按项目任务起草学习目标</button>
+        </div>}
         {target !== selected && <button className="ui-btn ui-btn-sm" onClick={() => link(selected)}>将此项目关联到当前编辑版本</button>}
         <div className="max-h-64 overflow-auto">
           {result.tasks?.length ? result.tasks.map((task, i) => <div className="border-t border-hairline py-2" key={i}>

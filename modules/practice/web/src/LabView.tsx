@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, Card, Notice, Page, PageHeader } from './runtime'
 import { newID, errText } from './shared'
 import { lockEvent } from './studyWorkspace'
+import { workshopPlan, type DraftGoal } from './reusePlan'
 import { CacheProject, CacheLink, firstWork, projectSource, type Course } from './CacheProject'
 import { LabEditor } from './LabEditor'
 import { Cases, RunLog, VersionDiff } from './LabResults'
@@ -11,11 +12,11 @@ import type { Pattern } from './algorithmTrace'
 import { labels, languages, starter, exercise, type Source, type Directory, type Revision, type History, type Language, type Result, type CacheWork } from './labModel'
 
 const path = '/api/practice/lab'
-type Props = { workshop?: boolean; pattern?: Pattern; rev: number; review: (draft: string) => void }
+type Props = { draftGoal?: DraftGoal; workshop?: boolean; pattern?: Pattern; rev: number; review: (draft: string) => void }
 type Snapshot = { input: number; result: Result }
 
 /** LabView 接收同步序号与按次点评入口，返回当前工作区。每次探测都能撤销，旧账号和过期查询不能重新显示文件内容。 */
-export function LabView({ rev, review, pattern, workshop }: Props) {
+export function LabView({ draftGoal, rev, review, pattern, workshop }: Props) {
   const [directory, show] = useState<Directory & { course?: Course }>()
   const [error, fail] = useState('')
   const [refresh, reload] = useState(0)
@@ -44,12 +45,12 @@ export function LabView({ rev, review, pattern, workshop }: Props) {
       actions={<button className="ui-btn" onClick={() => { lock(false); reload(n => n + 1) }}>刷新运行环境</button>} />
     {error && <Notice tone="error">{error}</Notice>}
     {locked ? <Notice>工作区已锁定。回到原账号后请重新加载。</Notice> : directory ?
-      <Workspace course={directory.course} pattern={pattern} key={directory.scope} directory={directory} review={review} refresh={() => reload(n => n + 1)} /> : !error && <Notice>正在读取实验目录和本机环境…</Notice>}
+      <Workspace draftGoal={draftGoal} course={directory.course} pattern={pattern} key={directory.scope} directory={directory} review={review} refresh={() => reload(n => n + 1)} /> : !error && <Notice>正在读取实验目录和本机环境…</Notice>}
   </Page>
 }
 
 /** Workspace 接收已核对目录、刷新与评审回调，返回一份独立编辑区。版本请求失败不清空草稿，保存超时重试同一个操作号。 */
-function Workspace({ directory, review, refresh, pattern, course }: { course?: Course; pattern?: Pattern; directory: Directory; review: Props['review']; refresh: () => void }) {
+function Workspace({ directory, review, refresh, pattern, course, draftGoal }: { draftGoal?: DraftGoal; course?: Course; pattern?: Pattern; directory: Directory; review: Props['review']; refresh: () => void }) {
   const [work, assign] = useState<CacheWork | undefined>(course ? firstWork : undefined)
   const [source, setSource] = useState(() => course ? projectSource(course, firstWork) : pattern ? exercise(pattern) : starter('go'))
   const [notes, note] = useState('')
@@ -188,6 +189,8 @@ function Workspace({ directory, review, refresh, pattern, course }: { course?: C
     {changed && <Notice tone="warn">目录与已打开的版本数不同。请先核对最新版本，当前输入会保留。</Notice>}
     {history?.missing && <Notice tone="warn">实验历史尚未同步完整，请补齐上游修订后再保存。</Notice>}
     <fieldset disabled={!!busy && !executing} className="min-w-0 space-y-4">
+      {course && work && draftGoal && <button className="ui-btn" disabled={!!busy || dirty}
+        onClick={() => draftGoal(workshopPlan(course, work.mode))}>按八个实战阶段起草学习目标{dirty ? '（请先保存当前修改）' : ''}</button>}
       {course && work && <CacheProject course={course} work={work} history={history} change={changeWork} />}
       <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(295px,1fr)]">
         <div className="min-w-0 space-y-4">
@@ -232,7 +235,7 @@ function Workspace({ directory, review, refresh, pattern, course }: { course?: C
               </details>
             </div>
           </Card>
-          {work ? <CacheLink key={generation} scope={scope} target={work.target} link={target => { assign({ ...work, target }); mark(true); tell('') }} />
+          {work ? <CacheLink draftGoal={busy || dirty ? undefined : draftGoal} key={generation} scope={scope} target={work.target} link={target => { assign({ ...work, target }); mark(true); tell('') }} />
             : <Cases key={generation} source={source} update={edit} />}
           <Card title="构建与运行" description={work ? '固定用例按阶段累计，运行日志仅在本页保留。' : '自定义用例通过只说明本次结果，不能替代题库验收。'}>
             <div className="space-y-3">

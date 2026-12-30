@@ -522,7 +522,11 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
       </Card>}
       {!goalID && scope === 'current' && !selected && <Card title="规划学习目标" description="从已有学习记录或模板开始。可先调整时间、学习顺序和验收条件。">
         <div className="flex flex-wrap gap-2"><button className="ui-btn" disabled={!items || busy} onClick={() => setPicking(true)}>整理历史记录</button>
-          <a className="ui-btn" href="#practice/goals:start">学习引导</a><a className="ui-btn" href="#practice/subjects">学科模板</a><a className="ui-btn" href="#practice/tutor:route">用自然语言规划</a>{(['go', 'english'] as const).map(k =>
+          <a className="ui-btn" href="#practice/goals:start">学习引导</a>
+          <a className="ui-btn" href="#practice/materials">从学习资料起草</a>
+          <a className="ui-btn" href="#practice/research">从源码研究起草</a>
+          <a className="ui-btn" href="#practice/workshop">从项目实战起草</a>
+          <a className="ui-btn" href="#practice/library">从内容库起草</a><a className="ui-btn" href="#practice/subjects">学科模板</a><a className="ui-btn" href="#practice/tutor:route">用自然语言规划</a>{(['go', 'english'] as const).map(k =>
           <button className="ui-btn" key={k} disabled={!ready || busy} onClick={() => open(createEdit(k))}><Target size={15} />{templates[k].title}</button>)}</div>
       </Card>}
       {!ready && !loadError && <div className="ui-skeleton h-32 rounded-xl" />}

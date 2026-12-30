@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -306,4 +307,19 @@ func (v LabRevision) GrowthText() string {
 		code.WriteString("—— " + file.Name + " ——\n" + file.Text + "\n")
 	}
 	return code.String()
+}
+
+// RemovalImpact 接收当前投影、已选活动及规划时钟，返回全部档案在移除前后的汇总。仅读取快照，无存储错误。
+// 删除的是复测记录时，更早的错题可能重新变成待解决。须重新计算保留活动的状态，不能只扣减选中行。
+func (in GrowthInput) RemovalImpact(current GrowthArchive, selected []GrowthRow, now time.Time) (GrowthTotals, GrowthTotals) {
+	in.Hidden = maps.Clone(in.Hidden)
+	if in.Hidden == nil {
+		in.Hidden = map[string]bool{}
+	}
+	for _, row := range selected {
+		in.Hidden[row.Key] = true
+	}
+	before, _ := GrowthStats(current.Rows, now)
+	after, _ := GrowthStats(in.Archive(now).Rows, now)
+	return before, after
 }

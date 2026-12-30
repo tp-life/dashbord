@@ -72,8 +72,17 @@ func (s *Store) applyGrowthMarker(r syncer.ChangeRecord) (syncer.ApplyResult, er
 
 // growthArchive 接收规划时区下的时间，返回当前事务中的完整档案或来源读取错误。所有来源使用同一快照，不在数据库锁内调用外部模块。
 func (s *Store) growthArchive(now time.Time) (domain.GrowthArchive, error) {
-	var in domain.GrowthInput
-	var empty domain.GrowthArchive
+	in, err := s.growthInput(now)
+	if err != nil {
+		return domain.GrowthArchive{}, err
+	}
+	return in.Archive(now), nil
+}
+
+// growthInput 接收规划时区的当前时间 now（time.Time），返回一个事务内的事实及排除清单，查询失败返回错误。
+// 预览和模拟移除共用这份快照，在内存重放，既不重复扫描版本表也不写临时标记。
+func (s *Store) growthInput(now time.Time) (domain.GrowthInput, error) {
+	var in, empty domain.GrowthInput
 	var err error
 	in.ReportInput, err = s.reportInput(domain.Day{Date: now.Format(time.DateOnly), Zone: now.Location().String()})
 	if err != nil {
@@ -122,7 +131,7 @@ func (s *Store) growthArchive(now time.Time) (domain.GrowthArchive, error) {
 	if err = rows.Err(); err != nil {
 		return empty, err
 	}
-	return in.Archive(now), nil
+	return in, nil
 }
 
 // growthDays 接收服务器时钟，返回规划日界、每日活动数与请假记录，或任意查询错误。使用只读快照且不将正文交给今日页。

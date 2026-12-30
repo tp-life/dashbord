@@ -1,4 +1,5 @@
 /** 私有学习内容库按来源版本保存回忆进度。视图只使用学习自有接口，查询、草稿与一次性授权不写本机持久存储。 */
+import { editionPlan, type DraftGoal } from './reusePlan'
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Notice, Page, PageHeader } from './runtime'
 import { lockEvent } from './studyWorkspace'
@@ -9,7 +10,7 @@ import { grades, libraryKinds, newest, privacy, type Draft, type Edition, type P
 const path='/api/practice/library'
 
 /** LibraryView 接收学习刷新序号，返回当前账号的独立内容库。锁定、权限失效或考试开始时撤下整个工作区，不让旧响应重新显示内容。 */
-export function LibraryView({rev}:{rev:number}){
+export function LibraryView({rev,draftGoal}:{rev:number;draftGoal:DraftGoal}){
   const [shelf,show]=useState<Shelf>()
   const [error,warn]=useState('')
   const [locked,lock]=useState(false)
@@ -49,12 +50,12 @@ export function LibraryView({rev}:{rev:number}){
     <PageHeader title="学习内容库" description="收藏可反复使用的学习材料。每次重新学习都有独立进度，旧版本和复述随时可回看。"
       actions={<button className="ui-btn" onClick={()=>{lock(false);reload(n=>n+1)}}>刷新内容库</button>}/>
     {error&&<Notice tone="error">{error}</Notice>}
-    {locked?<Notice>工作区已锁定，请回到原账号刷新。</Notice>:shelf?<Library key={shelf.scope} shelf={shelf} refresh={accept}/>:!error&&<Notice>正在读取内容库…</Notice>}
+    {locked?<Notice>工作区已锁定，请回到原账号刷新。</Notice>:shelf?<Library draftGoal={draftGoal} key={shelf.scope} shelf={shelf} refresh={accept}/>:!error&&<Notice>正在读取内容库…</Notice>}
   </Page>
 }
 
 /** Library 接收工作区和刷新回调，返回检索、版本编辑与开练入口。写操作互斥，重试同一请求时沿用原操作号。 */
-function Library({shelf,refresh}:{shelf:Shelf;refresh:(scope:string,record?:Shelf['records'][number])=>void}){
+function Library({shelf,refresh,draftGoal}:{shelf:Shelf;draftGoal:DraftGoal;refresh:(scope:string,record?:Shelf['records'][number])=>void}){
   const [draft,edit]=useState<Draft>()
   const [selected,choose]=useState('')
   const [run,resume]=useState('')
@@ -145,7 +146,7 @@ function Library({shelf,refresh}:{shelf:Shelf;refresh:(scope:string,record?:Shel
             </button>)}
           </div>
         </div>
-        {current?<Detail key={current.id} e={current} versions={editions.filter(e=>e.root===current.root)} starts={starts} answers={answers}
+        {current?<Detail draftGoal={draftGoal} key={current.id} e={current} versions={editions.filter(e=>e.root===current.root)} starts={starts} answers={answers}
           choose={choose} preview={send} edit={edit} save={save} resume={resume} perform={perform} shelf={shelf}/>:
           <Notice>{selected?'目标版本尚未到达，请刷新。':'没有匹配内容，请修改筛选条件。'}</Notice>}
       </div>}
@@ -155,8 +156,8 @@ function Library({shelf,refresh}:{shelf:Shelf;refresh:(scope:string,record?:Shel
 }
 
 /** Detail 接收固定版本、家族历史、已有学习场次和操作回调，返回正文预览与版本操作。旧场次始终按实际来源展示，避免混淆修订前后的成绩。 */
-function Detail({e,versions,starts,answers,choose,preview,edit,save,resume,perform,shelf}:{
-  e:Edition;versions:Edition[];starts:Start[];answers:Recall[];choose:(id:string)=>void;preview:Preview;edit:(draft:Draft)=>void
+function Detail({draftGoal,e,versions,starts,answers,choose,preview,edit,save,resume,perform,shelf}:{
+  draftGoal:DraftGoal;e:Edition;versions:Edition[];starts:Start[];answers:Recall[];choose:(id:string)=>void;preview:Preview;edit:(draft:Draft)=>void
   save:(d:Draft,archived?:boolean)=>void;resume:(id:string)=>void;perform:Perform;shelf:Shelf
 }){
   const c=e.content
@@ -173,6 +174,8 @@ function Detail({e,versions,starts,answers,choose,preview,edit,save,resume,perfo
         {!e.archived&&<><button className="ui-btn ui-btn-primary" onClick={()=>perform({action:'start',parent:e.id},resume)}>开始独立学习</button>
           <button className="ui-btn" onClick={()=>edit(draft)}>修订内容</button>
           <button className="ui-btn" onClick={()=>save({...draft,favorite:!e.favorite})}>{e.favorite?'取消收藏':'收藏'}</button></>}
+        {!e.archived && e.kind !== 'interview' && e.kind !== 'design' &&
+          <button className="ui-btn" onClick={()=>draftGoal(editionPlan(e))}>用标题与单元问题起草目标</button>}
         <button className="ui-btn" onClick={()=>edit({content:{...c,title:c.title.slice(0,110)+' · 副本'}})}>复制内容</button>
         <button className="ui-btn" onClick={()=>save(draft,!e.archived)}>{e.archived?'恢复内容':'归档内容'}</button>
       </div>

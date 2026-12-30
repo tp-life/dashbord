@@ -72,6 +72,60 @@ function ReportBody({ report: r, saved, reference }: { report: Report; saved: bo
   </div>
 }
 
+// 对照只保留存档的统计字段。批注可能含有私人复盘，不能经由对照进入导出或导师上下文。
+type Snapshot = Pick<Report, 'id' | 'title' | 'scope' | 'through' | 'stats' | 'version'>
+const metrics: [keyof Stats, string][] = [
+  ['seconds', '有效专注'], ['sessions', '会话'], ['finished', '完成会话'], ['attempts', '作答'],
+  ['passed', '独立通过'], ['weak', '首次需补弱'], ['pending', '待核对'], ['recalls', '卡片复习'], ['forgotten', '忘记'],
+]
+
+/** snapshot 接收存档编号字符串，返回经重新授权的只读统计快照。回收、编号失配或请求失败时向对照区抛错。 */
+async function snapshot(id: string): Promise<Snapshot> {
+  const { report, saved } = await request<View>('read', { id })
+  if (!saved || report.id !== id) throw new Error('存档已失效，请重新选择。')
+  const { title, scope, through, stats, version } = report
+  return { id, title, scope, through, stats, version }
+}
+
+/** Comparison 接收基准与对照编号字符串，返回两份存档及有方向的差值。任一份不可用时整组失败，避免混入上一次的数字。 */
+function Comparison({ left, right }: { left: string; right: string }) {
+  const [data, setData] = useState<[Snapshot, Snapshot]>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let stale = false
+    // 父级按两份编号和目录版本重新挂载。切换顺序、注销或回收后丢弃旧响应，不改动正在编辑的报告。
+    Promise.all([snapshot(left), snapshot(right)]).then(pair => {
+      if (!stale) setData(pair)
+    }).catch(e => { if (!stale) setError(errText(e, '无法读取两份报告，请刷新目录。')) })
+    return () => { stale = true }
+  }, [left, right])
+  if (error) return <Notice tone="error">{error}</Notice>
+  if (!data) return <p role="status">正在核对两份存档…</p>
+  const [a, b] = data
+  const fields = ['goal', 'node', 'section', 'session', 'drill'] as const
+  const different = a.scope.day.zone !== b.scope.day.zone || fields.some(key => a.scope[key] !== b.scope[key])
+  return <div className="space-y-2 text-sm">
+    {data.map((item, i) => <p key={item.id} className="break-words">
+      <strong>{i ? '对照' : '基准'} · {item.title}</strong>　{item.scope.day.date} 至 {item.through} · {item.scope.day.zone}
+      <span className="text-xs text-muted"> · 版本 {item.version.slice(0, 12)} · {item.id.slice(0, 10)}</span>
+    </p>)}
+    {different && <Notice tone="warn">两份报告的对象或时区不同，请先核对统计范围。</Notice>}
+    <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
+      <caption className="py-2 text-left text-muted">变化量为对照减去基准。时段和练习量可能不同，次数变化不代表能力变化。</caption>
+      <thead><tr><th className="text-left">指标</th><th>基准</th><th>对照</th><th>变化量</th></tr></thead>
+      <tbody>{metrics.map(([key, label]) => {
+        const delta = b.stats[key] - a.stats[key]
+        const format = key === 'seconds' ? duration : String
+        return <tr className="border-t border-hairline" key={key}>
+          <th scope="row" className="py-2 text-left font-normal">{label}</th>
+          <td>{format(a.stats[key])}</td><td>{format(b.stats[key])}</td>
+          <td>{delta > 0 ? '+' : delta < 0 ? '−' : ''}{format(Math.abs(delta))}</td>
+        </tr>
+      })}</tbody>
+    </table></div>
+  </div>
+}
+
 /** ReportsView 接收刷新序号、可选会话或存档编号及站内导航回调，返回六类报告和版本目录。异步变化保留未提交批注，版本冲突由服务端拒绝。 */
 export function ReportsView({ rev, reportID, session, open, ask }: Props) {
   const { notify } = useShell()
@@ -88,6 +142,8 @@ export function ReportsView({ rev, reportID, session, open, ask }: Props) {
   const [note, setNote] = useState<Note>()
   const [cycle, setCycle] = useState<Cycle>()
   const [trash, setTrash] = useState(false)
+  const [search, setSearch] = useState('')
+  const [pair, setPair] = useState<string[]>([])
   const [filter, setFilter] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -117,7 +173,15 @@ export function ReportsView({ rev, reportID, session, open, ask }: Props) {
   const p = index?.schedule
   const chosen = p?.choices.length === 1 ? p.choices[0] : undefined
   const r = view?.report
-  const history = index?.reports.filter(v => v.trashed === trash && (!filter || filter === v.kind)) ?? []
+  const query = search.trim().toLowerCase()
+  const history = index?.reports.filter(v => v.trashed === trash && (!filter || filter === v.kind) &&
+    (!query || [v.title, v.date, v.through, v.id].some(text => text.toLowerCase().includes(query)))) ?? []
+  // 搜索可以跨日期保留基准。同步回收后，立即从可读目录剔除；不能用日期相同的其他版本静默替换。
+  const base = index?.reports.find(v => !v.trashed && v.id === pair[0])
+  const target = base && index?.reports.find(v => !v.trashed && v.id === pair[1] && v.kind === base.kind)
+  useEffect(() => {
+    if (index && pair.length && (!base || (pair.length === 2 && !target))) setPair([])
+  }, [index, pair, base, target])
   const dirty = memo !== undefined
   const savedMemo = view?.memo.choices.length === 1 ? view.memo.choices[0].value : ''
 
@@ -292,14 +356,30 @@ export function ReportsView({ rev, reportID, session, open, ask }: Props) {
           <select className="ui-select" aria-label="筛选报告" value={filter} onChange={e => setFilter(e.target.value)}>
             <option value="">全部报告</option>{Object.entries(names).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
           </select>
-          <button className="ui-btn ui-btn-sm" onClick={() => setTrash(!trash)}>{trash ? '返回历史' : '回收站'}</button>
+          <input type="search" className="ui-input min-w-0 flex-1" aria-label="搜索报告历史" placeholder="标题、日期或报告编号"
+            value={search} onChange={e => setSearch(e.target.value)} />
+          <span className="text-xs text-muted" role="status">{history.length} 份</span>
+          <button className="ui-btn ui-btn-sm" onClick={() => { setPair([]); setTrash(!trash) }}>{trash ? '返回历史' : '回收站'}</button>
         </div>
-        {!history.length && <p className="py-3 text-sm text-muted">{trash ? '回收站为空。' : '还没有保存此类报告。'}</p>}
+        {base && !trash && <section aria-label="存档对照" className="mb-3 space-y-2 rounded-xl bg-surface-2 p-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <strong className="min-w-0 flex-1 break-words">基准 · {base.title} · {base.id.slice(0, 10)}</strong>
+            {target && <button className="ui-btn ui-btn-sm" onClick={() => setPair([target.id, base.id])}>交换顺序</button>}
+            <button className="ui-btn ui-btn-sm" onClick={() => setPair([])}>取消对照</button>
+          </div>
+          {target ? <Comparison left={base.id} right={target.id} key={[base.id, target.id, rev, refresh].join(':')} />
+            : <p className="text-xs text-muted">请选择另一份{names[base.kind]}报告。可更换搜索条件查找其他日期。</p>}
+        </section>}
+        {!history.length && <p className="py-3 text-sm text-muted">{query ? '没有匹配的存档。' : trash ? '回收站为空。' : '还没有保存此类报告。'}</p>}
         <div className="max-h-96 divide-y divide-hairline overflow-y-auto">{history.map(v => <div key={v.id} className="flex flex-wrap items-center gap-2 py-2">
           <button className="min-w-0 flex-1 break-words text-left text-sm" disabled={trash || dirty} onClick={() => run(async () => {
             show(await request<View>('read', { id: v.id }))
             document.getElementById('practice-report-start')?.scrollIntoView({ block: 'start' })
           })}>{v.title}<span className="block text-xs text-muted">{v.kind === 'stage' || v.kind === 'goal' ? '截至 ' + v.through : v.date === v.through ? v.date : v.date + ' 至 ' + v.through} · {v.id.slice(0, 10)}</span></button>
+          {!trash && <button className="ui-btn ui-btn-sm" disabled={v.id === base?.id || v.id === target?.id}
+            onClick={() => setPair(base?.kind === v.kind ? [base.id, v.id] : [v.id])}>
+            {v.id === base?.id ? '当前基准' : v.id === target?.id ? '已对照' : base?.kind === v.kind ? '与基准对照' : base ? '更换基准' : '选作基准'}
+          </button>}
           <button className="ui-btn ui-btn-sm" disabled={dirty && v.id === r?.id} onClick={() => run(() => edit('visibility', trash ? 'restore' : 'trash', v.heads, v.id))}>
             {trash ? '恢复报告' : <><Trash2 className="size-3.5" />移入回收站</>}</button>
         </div>)}</div>
