@@ -1,4 +1,5 @@
 // 今日学习、题库与题单入口。首页使用同一份偏好控制附加内容和日计划密度。
+import { Extension } from './StudyExtensions'
 import { SolutionComparison } from './SolutionComparison'
 import { HomeAdvice } from './Advice'
 import { useReviewRollover } from './useReviewRollover'
@@ -317,8 +318,8 @@ export function ProblemsView({ draw, rev, onOpen }: { draw?: boolean; rev: numbe
         description="按题号、中文标题或 slug 检索本地题库，可从力扣拉取全部题目；输入关键词后只拉取匹配的题目。"
         actions={
           <div className="flex flex-wrap gap-2">
-            <a className="ui-btn" href="#practice/pattern:dp">算法专题</a>
-            <a className="ui-btn" href="#practice/lab">编程实验室</a>
+            <Extension name="algorithm"><a className="ui-btn" href="#practice/pattern:dp">算法专题</a></Extension>
+            <Extension name="lab"><a className="ui-btn" href="#practice/lab">编程实验室</a></Extension>
             <button type="button" disabled={!ready} onClick={() => setDrawing(true)} className="ui-btn">随机题</button>
             <button type="button" disabled={syncing} onClick={syncLC} className="ui-btn">
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />

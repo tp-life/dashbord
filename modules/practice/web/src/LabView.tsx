@@ -1,4 +1,5 @@
 /** 编程实验室只在本人确认时保存整份修订。切换身份立即清空页面，跨端刷新只重新读取目录，不替换正在编辑的文件。 */
+import { Extension } from './StudyExtensions'
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Notice, Page, PageHeader } from './runtime'
 import { newID, errText } from './shared'
@@ -182,7 +183,7 @@ function Workspace({ directory, review, refresh, pattern, course, draftGoal }: {
       </select>
       <button className="ui-btn" disabled={!!busy} onClick={() => create(source.language)}>{course ? '新建实战' : '新建实验'}</button>
       {project && <button className="ui-btn" disabled={!!busy} onClick={() => open(project, true)}>核对最新版本</button>}
-      {course ? <a className="ui-btn" href="#practice/lab">自由实验</a> : <a className="ui-btn" href="#practice/problems">返回题库</a>}
+      {course ? <Extension name="lab"><a className="ui-btn" href="#practice/lab">自由实验</a></Extension> : <a className="ui-btn" href="#practice/problems">返回题库</a>}
     </div>
     {error && <Notice tone="error">{error}</Notice>}
     {status && <Notice>{status}</Notice>}

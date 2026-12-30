@@ -9,7 +9,7 @@ export const groups = { pinned: '置顶', workspace: '工作台', knowledge: '�
 type Group = keyof typeof groups
 const sections = Object.keys(groups) as Group[]
 export type Fields = Record<string, { base: string; value: string }>
-type Snapshot = { fields: Fields; specialty?: boolean }
+type Snapshot = { fields: Fields; specialty?: boolean; disabled?: Record<string, boolean> }
 type Values = Record<string, string>
 const path = '/api/practice/navigation'
 

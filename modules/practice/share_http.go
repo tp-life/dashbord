@@ -133,6 +133,10 @@ func (m *Module) handleShare(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "请检查文件大小、字段和选项数量"})
 			return
 		}
+		// 停用分享后仍允许撤销和查看已导入批次，用户不能因此失去恢复保护点。
+		if cmd.Action != "undo" && m.disabled.reject(w, "share") {
+			return
+		}
 		switch cmd.Action {
 		case "export", "undo":
 		case "preview", "import":
@@ -140,6 +144,16 @@ func (m *Module) handleShare(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				writeJSON(w, 400, map[string]string{"error": err.Error()})
 				return
+			}
+			// 同一包可包含多种内容。分享仍开放但学科模板关闭时，允许预览并显式跳过模板。
+			// 在进入写事务前整包拒绝违规选择，避免留下部分内容。选择的键与位置仍由用例复验。
+			if cmd.Action == "import" && m.disabled["subjects"] {
+				for i, item := range p.Items {
+					if item.Subject != nil && (i >= len(cmd.Choices) || cmd.Choices[i].Mode != "skip") {
+						writeJSON(w, 409, map[string]string{"error": "本机已停用学科模板，请跳过模板后再导入。"})
+						return
+					}
+				}
 			}
 			in = application.ShareImport{Pack: p, Deck: cmd.Deck, Choices: cmd.Choices, Token: cmd.Token}
 		default:

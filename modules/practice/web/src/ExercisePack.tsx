@@ -1,4 +1,5 @@
 /** 专项题包只在当前页面暂存。预览与确认使用同一份原始文本，输入改变后必须重新核对，不将文件写入离线作答队列。 */
+import { Extension } from './StudyExtensions'
 import { useRef, useState } from 'react'
 import { api, Card, Notice } from './runtime'
 import { errText } from './shared'
@@ -96,7 +97,7 @@ export function ExercisePack({ scope, close, remaining }: Props) {
         <input className="max-w-full" aria-label="选择 JSON 题包" type="file" accept=".json,application/json"
           onChange={e => { void load(e.target.files?.[0]); e.target.value = '' }} />
         <a className="underline" download="practice-exercises.json" href={'data:application/json;charset=utf-8,' + encodeURIComponent(sample)}>下载示例</a>
-        <a className="underline" href="#practice/share">导出题包</a>
+        <Extension name="share"><a className="underline" href="#practice/share">导出题包</a></Extension>
       </div>
       <p className="text-xs text-muted">导出时在学习分享包中只选「练习题」，预览并核对后下载专项训练题包。离开本页前请保留尚未导入的内容。</p>
       <details>

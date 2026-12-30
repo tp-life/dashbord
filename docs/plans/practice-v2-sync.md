@@ -2,6 +2,10 @@
 
 [决策索引](./practice-v2-overview.md) · Q46、Q56–58、Q61。执行[项目同步规范](../../AGENTS.md)及[用途分离决策](../adr/0003-practice-data-purposes.md)。沿用 [PracticeAdapter](../../modules/practice/sync_adapter.go) 与[默认关闭的学习开关](../../modules/practice/sync_meta.go)，不新增平行同步模块。以下为目标协议，新增名称为候选，首写前冻结样本。
 
+## 本机扩展可用范围
+
+`DASHBORD_PRACTICE_DISABLED` 由[学习模块](../../modules/practice/rollout.go)在进程启动时读取，描述本机发行环境，明确排除于同步、模块快照和整机备份。它不写入用户导航偏好，不生成出站记录。停用期间保留已有学习实体，按原稳定键和授权规则继续合入、备份和恢复。其他设备不继承本机停用项。重新开放不需要迁移或重建历史。
+
 ## 恢复预览与中断保护
 
 同步归属为现有 `practice`。正式记录的稳定键、授权和 `practice.changed` 不变。迁移 v31 的 `practice_restore_guard` 只保存本机加密副本编号和尝试编号，仅代表当前设备恢复中断的运行状态，明确排除于同步、时间点和整机备份。宿主掌管加密文件和本机密钥，学习模块不跨库读取同步账本。

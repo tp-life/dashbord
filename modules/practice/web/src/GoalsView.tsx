@@ -1,4 +1,5 @@
 /** 学习目标页面。表单与远端投影分离，刷新只更新列表，用户确认前不会写入路线或成绩。 */
+import { Extension } from './StudyExtensions'
 import { useEffect, useRef, useState } from 'react'
 import { GoalDiagnosis } from './GoalDiagnosis'
 import { GoalComparison, GoalRecovery, RevisionReview } from './GoalRecovery'
@@ -524,9 +525,9 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
         <div className="flex flex-wrap gap-2"><button className="ui-btn" disabled={!items || busy} onClick={() => setPicking(true)}>整理历史记录</button>
           <a className="ui-btn" href="#practice/goals:start">学习引导</a>
           <a className="ui-btn" href="#practice/materials">从学习资料起草</a>
-          <a className="ui-btn" href="#practice/research">从源码研究起草</a>
-          <a className="ui-btn" href="#practice/workshop">从项目实战起草</a>
-          <a className="ui-btn" href="#practice/library">从内容库起草</a><a className="ui-btn" href="#practice/subjects">学科模板</a><a className="ui-btn" href="#practice/tutor:route">用自然语言规划</a>{(['go', 'english'] as const).map(k =>
+          <Extension name="research"><a className="ui-btn" href="#practice/research">从源码研究起草</a></Extension>
+          <Extension name="workshop"><a className="ui-btn" href="#practice/workshop">从项目实战起草</a></Extension>
+          <a className="ui-btn" href="#practice/library">从内容库起草</a><Extension name="subjects"><a className="ui-btn" href="#practice/subjects">学科模板</a></Extension><a className="ui-btn" href="#practice/tutor:route">用自然语言规划</a>{(['go', 'english'] as const).map(k =>
           <button className="ui-btn" key={k} disabled={!ready || busy} onClick={() => open(createEdit(k))}><Target size={15} />{templates[k].title}</button>)}</div>
       </Card>}
       {!ready && !loadError && <div className="ui-skeleton h-32 rounded-xl" />}
@@ -542,7 +543,7 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
         const change = (fields: Partial<Goal>) => save(revise(item, fields))
         return <Card key={item.id} title={g.title} description={[g.subject, labels[g.status], '每天 ' + g.minutes + ' 分钟', g.deadline && '截至 ' + g.deadline, ({ beginner: '刚入门', familiar: '了解基础', experienced: '有实践经验' } as Record<string,string>)[g.assessment] || '未评估'].filter(Boolean).join(' · ')}>
           <fieldset disabled={busy} className="min-w-0 space-y-3">
-            {g.status !== 'trashed' && g.template?.startsWith('subject:') && <a className="ui-btn" href={'#practice/subjects:'+item.id}>查看学科训练进度</a>}
+            {g.status !== 'trashed' && g.template?.startsWith('subject:') && <Extension name="subjects"><a className="ui-btn" href={'#practice/subjects:'+item.id}>查看学科训练进度</a></Extension>}
             {g.status !== 'trashed' && g.nodes.some(n => n.concept_id) && <div className="flex flex-wrap items-center gap-2 text-xs text-muted">掌握度
               {g.nodes.filter(n => n.concept_id).map(n => <button key={n.id} className="ui-btn ui-btn-sm" onClick={() => onMastery(n.concept_id!, g.subject)}>{n.concept}</button>)}
             </div>}

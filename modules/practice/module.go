@@ -14,6 +14,7 @@ import (
 	"html"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -61,10 +62,11 @@ type PlannerSummary struct {
 // Module implements the Learning (Practice) built-in module:
 // 组合题库、运行器、复习调度、知识卡片和模拟面试。
 type Module struct {
-	Store  *Store
-	Events *events.Bus
-	AI     LLMStreamer
-	Tutor  application.TutorModel
+	disabled rollout
+	Store    *Store
+	Events   *events.Bus
+	AI       LLMStreamer
+	Tutor    application.TutorModel
 	// Speech 独立绑定宿主语音配置，未提供时仍可载入字幕，不能回退到文本模型。
 	Speech    application.SpeechModel
 	tutorGate application.TutorGate
@@ -101,9 +103,11 @@ func New(wb *wbstore.Store, dataDir string) *Module {
 	return NewWithStore(NewStore(wb), dataDir)
 }
 
-// NewWithStore creates the practice module using a pre-configured *Store.
+// NewWithStore 接收已配置仓储 st（*Store）和数据目录 dataDir（string），返回初始化后的学习模块。
+// 启动时冻结本机开放范围，避免一次操作中途变更权限。无额外返回错误，存储初始化沿用宿主处理。
 func NewWithStore(st *Store, dataDir string) *Module {
 	m := &Module{
+		disabled:    disabledExtensions(os.Getenv("DASHBORD_PRACTICE_DISABLED")),
 		Store:       st,
 		batchWake:   make(chan struct{}, 1),
 		tutorWake:   make(chan struct{}, 1),
@@ -352,8 +356,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/problems/{slug}/solutions", m.handleSolutions)
 		// 环境检测与保存可独立使用。执行入口另受宿主能力及本机隔离核验约束。
 		r.Get("/research", m.handleResearch)
-		r.Post("/research", m.handleResearchSave)
-		r.Post("/research/trace", m.handleResearchTrace)
+		r.Post("/research", m.disabled.guard("research", m.handleResearchSave))
+		r.Post("/research/trace", m.disabled.guard("research", m.handleResearchTrace))
 		// 课程目录仅提供本地模板。项目查询必须由本人按次显式授权。
 		// 分享操作统一确认工作区，GET 只返回候选标签，正文须经显式选择。
 		r.Get("/share", m.handleShare)
@@ -363,11 +367,11 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/library", m.handleLibrary)
 		r.Post("/library", m.handleLibrary)
 		r.Get("/subjects", m.handleSubjects)
-		r.Post("/subjects", m.handleSubjects)
+		r.Post("/subjects", m.disabled.guard("subjects", m.handleSubjects))
 		r.Get("/language", m.handleLanguage)
-		r.Post("/language", m.handleLanguage)
+		r.Post("/language", m.disabled.guard("english", m.handleLanguage))
 		r.Get("/lab/cache", m.handleCacheCourse)
-		r.Post("/lab/targets", m.handleCacheTargets)
+		r.Post("/lab/targets", m.disabled.guard("workshop", m.handleCacheTargets))
 		r.Get("/lab", m.handleLab)
 		r.Post("/lab", m.handleLabSave)
 		r.Post("/lab/run", m.handleLabRun)
@@ -438,9 +442,9 @@ func (m *Module) Mount(r chi.Router) {
 
 		// 两类自练复盘共用本机授权查询，单独保存各自的输入结构。
 		r.Get("/interviews/review-access", m.handleJobReview)
-		r.Post("/interviews/design-review", m.handleDesignReview)
+		r.Post("/interviews/design-review", m.disabled.guard("architecture", m.handleDesignReview))
 		r.Get("/interviews/job-review", m.handleJobReview)
-		r.Post("/interviews/job-review", m.handleJobReview)
+		r.Post("/interviews/job-review", m.disabled.guard("job", m.handleJobReview))
 		r.Get("/interviews/design-topics", m.handleDesignTopics)
 		r.Get("/interviews", m.handleListInterviews)
 		r.Post("/interviews", m.handleStartInterview)

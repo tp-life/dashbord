@@ -131,5 +131,5 @@ func (m *Module) handleNavigation(w http.ResponseWriter, r *http.Request) {
 			suggest = domain.SuggestSpecialty(goals)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"fields": state.Fields, "specialty": suggest})
+	writeJSON(w, 200, map[string]any{"fields": state.Fields, "specialty": suggest, "disabled": m.disabled})
 }

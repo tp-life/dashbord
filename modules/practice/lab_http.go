@@ -137,7 +137,7 @@ func (m *Module) handleLab(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "实验目录读取失败"})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"scope": scope, "items": items, "tools": infrastructure.LabEnvironments(r.Context(), labPermission())})
+	writeJSON(w, 200, map[string]any{"scope": scope, "items": items, "tools": infrastructure.AvailableLabEnvironments(r.Context(), labPermission(), m.disabled.allowTool)})
 }
 
 // readLabCommand 接收响应与请求，返回已核对的工作区与输入。限制总载荷，拒绝未知字段、额外正文和非法源文件，失败写回提示。
@@ -151,6 +151,14 @@ func (m *Module) readLabCommand(w http.ResponseWriter, r *http.Request) (string,
 	d.DisallowUnknownFields()
 	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF {
 		writeJSON(w, 400, map[string]string{"error": "请核对实验内容、字段和大小"})
+		return "", c
+	}
+	// 两类编辑器共享路由，按实际提交的领域类型判断。已有项目不能切换类型，仓储还会核对完整版本链。
+	extension := "lab"
+	if c.Work != nil {
+		extension = "workshop"
+	}
+	if m.disabled.reject(w, extension) {
 		return "", c
 	}
 	if err := c.Source.Validate(); err != nil {
@@ -170,6 +178,10 @@ func (m *Module) readLabCommand(w http.ResponseWriter, r *http.Request) (string,
 func (m *Module) handleLabSave(w http.ResponseWriter, r *http.Request) {
 	scope, c := m.readLabCommand(w, r)
 	if scope == "" {
+		return
+	}
+	// 纯手录版本仍能保存，但关闭的运行器不能依靠旧回执继续签发成绩。
+	if c.Token != "" && m.disabled.reject(w, "lab."+c.Source.Language) {
 		return
 	}
 	proof, err := m.labProof(r.Context(), scope, c)
@@ -196,6 +208,9 @@ func (m *Module) handleLabSave(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleLabRun(w http.ResponseWriter, r *http.Request) {
 	scope, c := m.readLabCommand(w, r)
 	if scope == "" {
+		return
+	}
+	if m.disabled.reject(w, "lab."+c.Source.Language) {
 		return
 	}
 	if reason := labPermission(); reason != "" {

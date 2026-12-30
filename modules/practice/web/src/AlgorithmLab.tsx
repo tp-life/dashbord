@@ -1,4 +1,5 @@
 /** 算法专题入口。演算输入和播放游标只存在于本页，正式开卷仍走原有训练用例，避免一次观看被计作独立通过。 */
+import { Extension } from './StudyExtensions'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Card, Notice } from './runtime'
 import { guides, trace, type Frame, type Pattern, type Trace } from './algorithmTrace'
@@ -196,7 +197,7 @@ export function AlgorithmLab({ selected, pools, targets, start, pending, resume,
       </nav>
       {pool && guides[selected] ? <>
         <Player pattern={selected} key={selected} />
-        <a className="ui-btn" href={'#practice/lab:' + selected}>用专题样例写代码</a>
+        <Extension name="lab"><a className="ui-btn" href={'#practice/lab:' + selected}>用专题样例写代码</a></Extension>
         <section className="space-y-2 border-t border-hairline pt-3 text-sm">
           <h3 className="font-semibold">换个场景独立练习</h3>
           <p className="text-muted">本机记录中还有 {pool.fresh.length} / {pool.items.length} 题未开卷。确认后进入严格训练，先作答再看提示。专项成绩与原题复测分别计算。</p>

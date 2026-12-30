@@ -1,4 +1,5 @@
 // 学习导航、命令和入口恢复，仅通过宿主能力和插槽访问外部内容。
+import { commandExtension, ExtensionLimits, pendingExtensions } from './StudyExtensions'
 import { createPortal } from 'react-dom'
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { CalendarDays, Network, Library, Share2, FileText, BarChart3, Award, BookOpen, Flame, FolderGit2, Layers, ListChecks, MessageSquare, Plus, RotateCcw, Settings, Sparkles, Target, Timer, Shuffle } from 'lucide-react'
@@ -223,6 +224,7 @@ function parseView(raw: string): View | null {
 function viewHash(v: View): string {
   if (v.tab === 'lab') return v.labPattern ? 'lab:' + v.labPattern : 'lab'
   if (v.tab === 'architecture') return 'interview:architecture'
+  if (v.tab === 'interview' && v.shortcut === 'job') return 'interview:job'
   if (v.cardID) return 'cards:' + v.cardID
   if (v.tab === 'english' && v.dictation) return 'english:dictation'
   if (v.paperID) return 'paper:' + v.paperID
@@ -264,11 +266,13 @@ export function PracticeModule({ active }: { active: boolean }) {
   // 子页面初始化编辑器后删除临时导航载荷。更新不能覆盖用户已经切换到的其他页面。
   useEffect(() => {
     if (view.shortcut) {
+      // 岗位面试受本机开放范围约束。导航回执到达前子组件尚未挂载，提前消费会把旧书签改成普通面试。
+      if (view.shortcut === 'job' && (!navigation.data || navigation.data.disabled?.job)) return
       if (active) setView(current => current === view ? { tab: view.tab } : current)
       return
     }
     if (view.englishQuestion || view.labQuestion || view.reportQuestion || view.goalDraft || view.questionDraft || view.cardDraft || view.memoryDraft) setView(current => current === view ? { tab: view.tab } : current)
-  }, [view, active])
+  }, [view, active, navigation.data])
 
   const setTab = useCallback((tab: Tab) => setView({ tab }), [])
   const reload = useCallback(() => setRev((n) => n + 1), [])
@@ -334,7 +338,9 @@ export function PracticeModule({ active }: { active: boolean }) {
     return () => window.removeEventListener(refEv, on)
   }, [])
 
-  const nav = useMemo(() => NAV.filter((n) => !n.feature || (n.feature === 'practice' ? practiceOn : codelabOn)), [practiceOn, codelabOn])
+  // 首次加载未完成时只暂停扩展挂载。通用页、旧版题库和源码提供方均可独立工作。
+  const limits = useMemo(() => navigation.data ? navigation.data.disabled ?? {} : pendingExtensions, [navigation.data])
+  const nav = useMemo(() => NAV.filter(n => !limits[n.id] && (!n.feature || (n.feature === 'practice' ? practiceOn : codelabOn))), [practiceOn, codelabOn, limits])
   const commands = useMemo<CommandItem[]>(
     () => [
       ...(practiceOn ? [{
@@ -376,7 +382,7 @@ export function PracticeModule({ active }: { active: boolean }) {
         id: 'practice.problems.random', category: '页面跳转', title: '随机题', sub: '学习 · 从本地题库抽取一题',
         keywords: ['随机一题', '刷题', '抽题'], icon: Shuffle, module: 'practice',
         run: () => setView({ tab: 'problems', shortcut: 'random' }),
-      }] : []),
+      }].filter(item => !limits[commandExtension[item.id]]) : []),
       // 保留实验室和系统设计原有的命令号，避免同一入口在命令面板重复展示。
       ...nav.filter(item => item.id !== 'lab' && item.id !== 'architecture').map((item) => ({
         id: `practice.page.${item.id}`,
@@ -389,7 +395,7 @@ export function PracticeModule({ active }: { active: boolean }) {
         run: () => setTab(item.id),
       })),
     ],
-    [nav, setTab, practiceOn],
+    [nav, setTab, practiceOn, limits],
   )
   useRegisterCommands('practice', commands)
 
@@ -400,7 +406,11 @@ export function PracticeModule({ active }: { active: boolean }) {
   const feature = view.repo ? 'codelab' : view.problem ? 'practice' : FEATURE_OF.get(view.tab)
   if (feature && !enabled(feature)) return <ModuleDisabled moduleId={feature} nav={sidebar} />
 
+  // 通过旧链接打开已停用的扩展时保留原地址，供恢复开放后再试。分享页仅保留历史与撤销。
+  const target = view.shortcut === 'job' ? 'job' : view.pattern ? 'algorithm' : view.tab
+  const restricted = !view.problem && !view.repo && (limits[target] || (view.labPattern && limits.algorithm))
   return (
+    <ExtensionLimits.Provider value={limits}>
     <StudyReturn.Provider value={points}>
     <ShellLayout
       bleed={Boolean(view.problem || view.repo)}
@@ -421,7 +431,17 @@ export function PracticeModule({ active }: { active: boolean }) {
       nav={sidebar}
     >
       <TutorConsent key={view.tab + (view.problem?.slug ?? "")} />
-      {view.problem ? (
+      {restricted && (target !== 'share' || !navigation.data) ? (
+        <Page>
+          <PageHeader title={!navigation.data ? (navigation.error || '正在确认本机学习能力…') : '本机已停用这项扩展'}
+            description="历史记录和草稿仍然保留。可继续通用训练，或在成长档案中查看已有成果。" />
+          <div className="flex flex-wrap gap-2">
+            <button className="ui-btn ui-btn-primary" onClick={() => setTab('training')}>进入通用训练</button>
+            <button className="ui-btn" onClick={() => setTab('growth')}>查看成长档案</button>
+            <button className="ui-btn" onClick={navigation.refresh}>重新检查</button>
+          </div>
+        </Page>
+      ) : view.problem ? (
         <ProblemSolver key={view.problem.mode + view.problem.slug} slug={view.problem.slug} mode={view.problem.mode} onBack={closeEntry} onSolved={reload} />
       ) : (
         <Suspense fallback={<div className="ui-skeleton m-6 h-40 rounded-xl" />}>
@@ -506,5 +526,6 @@ export function PracticeModule({ active }: { active: boolean }) {
         <MobileStudyNav navigation={navigation} key={view.tab} items={nav} active={view.tab} select={setTab} />}
     </ShellLayout>
     </StudyReturn.Provider>
+    </ExtensionLimits.Provider>
   )
 }

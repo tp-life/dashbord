@@ -1,4 +1,6 @@
 /** 学习分享包只在当前工作区内预览和下载。切换账号、退出或进入考试时销毁文件、确认状态和所有未提交选择。 */
+import { useContext } from 'react'
+import { ExtensionLimits } from './StudyExtensions'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, Card, Notice, Page, PageHeader } from './runtime'
 import { lockEvent } from './studyWorkspace'
@@ -97,7 +99,10 @@ function FileReview({raw}:{raw:string}){
 
 /** Exchange 接收当前工作区及刷新回调，返回制作、预检和撤销视图。用户输入只存在组件内，确认时服务端重新比较完整内容。 */
 function Exchange({shelf,refresh}:{shelf:Shelf;refresh:()=>void}){
-  const [mode,switchMode]=useState<keyof typeof modes>('send')
+  // 禁用新分享后仍可核对和撤销旧导入。按当前服务状态决定显示内容，避免刷新后复用原下载面板。
+  const limits=useContext(ExtensionLimits)
+  const [selectedMode,switchMode]=useState<keyof typeof modes>('send')
+  const mode=limits.share?'history':selectedMode
   const [kind,filter]=useState('')
   const [search,query]=useState('')
   const [selected,select]=useState<string[]>([])
@@ -157,8 +162,8 @@ function Exchange({shelf,refresh}:{shelf:Shelf;refresh:()=>void}){
   const imports=history.filter(r=>!r.undo)
   const undone=new Set(history.map(r=>r.undo))
   return <fieldset disabled={busy} className="min-w-0 space-y-4 text-sm">
-    <div className="flex flex-wrap gap-2">{(Object.keys(modes) as (keyof typeof modes)[]).map(k=>
-      <button key={k} aria-pressed={mode===k} className={'ui-btn '+(mode===k?'ui-btn-primary':'')} onClick={()=>{if(k!==mode){clear();setFile(undefined);switchMode(k)}}}>{modes[k]}</button>)}</div>
+    {limits.share ? <Notice>本机已停用新分享，仍可查看和撤销此前的导入。</Notice> : <div className="flex flex-wrap gap-2">{(Object.keys(modes) as (keyof typeof modes)[]).map(k=>
+      <button key={k} aria-pressed={mode===k} className={'ui-btn '+(mode===k?'ui-btn-primary':'')} onClick={()=>{if(k!==mode){clear();setFile(undefined);switchMode(k)}}}>{modes[k]}</button>)}</div>}
     {error&&<Notice tone="error">{error}</Notice>}
     {message&&<Notice>{message}</Notice>}
     {mode==='send'&&<Card title="选择公开内容" description="最多 50 项，其中路线最多 20 条。只含公开字段，排除学习历史、个人定位、面试及设计资料、附件、导师记忆和凭据。">
@@ -192,6 +197,7 @@ function Exchange({shelf,refresh}:{shelf:Shelf;refresh:()=>void}){
         </>}
       </div>
     </Card>}
+    {mode==='receive' && limits.subjects && <Notice>本机已停用学科模板，请在预检后跳过模板条目。</Notice>}
     {mode==='receive'&&<Card title="预检文件" description="仅接收 2 MiB 以内、无附件的 practice.share.v1 文件。预检不会写入，冲突默认跳过。">
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">

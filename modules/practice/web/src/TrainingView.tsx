@@ -1,4 +1,5 @@
 /** 专项训练使用服务端固定的题目版本。页面仅维护未确认输入和当前导航，不自行计算通过资格。 */
+import { Extension } from './StudyExtensions'
 import { ObjectiveFeedback, trainingGrades as grades, type ObjectiveCheck } from './ObjectiveFeedback'
 import { intervalText } from './mediaTimeline'
 import { ContinuePaper, DrillDownload, OfflineDrill } from './OfflineDrill'
@@ -574,7 +575,7 @@ export function TrainingView({ preset, paperID, pattern, weakID, fromMistakes, r
         {preset !== 'exam' && <Card title="Go Channel 起点诊断" description="4 道题覆盖缓冲、关闭、nil 通道与生产者协作。全程无提示，只建议起点。">
           <button className="ui-btn ui-btn-primary" onClick={() => start({ title: 'Go Channel 起点诊断', mode: 'diagnose', scene: 'Go 并发', items: board.starter })}>开始诊断</button> <a className="ui-btn" href="#practice/tutor:diagnose">对话诊断其他主题</a>
         </Card>}
-        <Card title="组建训练" actions={!pattern && <a href="#practice/pattern:dp" className="ui-btn ui-btn-sm">算法专题</a>} description="按勾选顺序作答，最多 50 题。可先自由练习，日后再关联知识点。">
+        <Card title="组建训练" actions={!pattern && <Extension name="algorithm"><a href="#practice/pattern:dp" className="ui-btn ui-btn-sm">算法专题</a></Extension>} description="按勾选顺序作答，最多 50 题。可先自由练习，日后再关联知识点。">
           <div className="grid gap-3 text-sm sm:grid-cols-2">
             <Field label="知识点"><select className="ui-select w-full" value={concept} onChange={e => { setConcept(e.target.value); setScene(''); narrow('') }}>
               <option value="">自由练习</option>{board.targets.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}

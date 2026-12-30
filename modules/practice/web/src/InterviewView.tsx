@@ -1,4 +1,6 @@
 /** 模拟面试与历史复盘。普通题库只接收本人逐题确认的独立练习，不自动转存对话或报告。 */
+import { useContext } from 'react'
+import { ExtensionLimits } from './StudyExtensions'
 import { DesignStudy, DesignHistory } from './DesignStudy'
 import { JobInterview } from './JobInterview'
 import { lockEvent } from './studyWorkspace'
@@ -25,6 +27,7 @@ function parseScores(raw: string): [string, number][] {
 
 /** InterviewView 接收自练入口 shortcut（字符串）、刷新序号 rev（数字）、变更与退出回调 onReload 和 leaveDesign，返回面试与复盘界面。操作失败保留输入并提示。 */
 export function InterviewView({ shortcut, rev, onReload, leaveDesign }: { leaveDesign?: () => void; shortcut?: string; rev: number; onReload: () => void }) {
+  const limits = useContext(ExtensionLimits)
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
   // 独立设计页由导航控制。侧栏切回面试时不沿用设计状态，岗位面试的一次性命令仍由本页接管。
@@ -178,14 +181,14 @@ export function InterviewView({ shortcut, rev, onReload, leaveDesign }: { leaveD
     wanted.current = iv.id
     back(); setActive(iv); load(); onReload()
   }
-  if (leaveDesign || mode === 'architecture') return <DesignStudy seed={seed} back={back} topics={topics} saved={saved} />
-  if (mode === 'job') return <JobInterview weak={[...new Set(list.flatMap(iv => iv.weak_tags ?? []).filter(v => v.length <= 40 && v.trim()))]} back={back} saved={saved} />
+  if (!limits.architecture && (leaveDesign || mode === 'architecture')) return <DesignStudy seed={seed} back={back} topics={topics} saved={saved} />
+  if (!limits.job && mode === 'job') return <JobInterview weak={[...new Set(list.flatMap(iv => iv.weak_tags ?? []).filter(v => v.length <= 40 && v.trim()))]} back={back} saved={saved} />
   return (
     <Page>
-      <PageHeader title="模拟面试" description="可自行练习岗位面试与系统设计，也可发起算法或系统设计模拟面试。" actions={
+      <PageHeader title="模拟面试" description="可发起算法或系统设计文字面试，并查看历史复盘。" actions={
         <div className="flex flex-wrap gap-2">
-          <button className="ui-btn" disabled={sending || starting} onClick={() => change('architecture')}>系统设计自练</button>
-          <button className="ui-btn ui-btn-primary" disabled={sending || starting} onClick={() => change('job')}>定制岗位面试</button>
+          {!limits.architecture && <button className="ui-btn" disabled={sending || starting} onClick={() => change('architecture')}>系统设计自练</button>}
+          {!limits.job && <button className="ui-btn ui-btn-primary" disabled={sending || starting} onClick={() => change('job')}>定制岗位面试</button>}
         </div>
       } />
 
@@ -254,7 +257,7 @@ export function InterviewView({ shortcut, rev, onReload, leaveDesign }: { leaveD
 
         <div className="min-w-0 lg:col-span-8">
           {active?.kind === 'architecture' ? <DesignHistory key={active.id} active={active} list={list}
-            copy={() => { copy(active); change('architecture') }} /> : active ? (
+            copy={limits.architecture ? undefined : () => { copy(active); change('architecture') }} /> : active ? (
             <Card
               title={active.topic}
               description={active.kind === 'job' ? '岗位面试 · 本人自评' : active.kind === 'design' ? `当前阶段：${active.stage}` : '算法模拟面试'}

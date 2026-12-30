@@ -175,7 +175,7 @@ function DesignSummary({ plan, other }: { plan: DesignPlan; other?: DesignPlan }
 }
 
 /** DesignHistory 接收当前历史、同工作区列表和复制回调，返回只读方案。无法识别的历史格式降级为纯文本，不能通过页面触发脚本或模型。 */
-export function DesignHistory({ active, list, copy }: { active: PracticeInterview; list: PracticeInterview[]; copy: () => void }) {
+export function DesignHistory({ active, list, copy }: { active: PracticeInterview; list: PracticeInterview[]; copy?: () => void }) {
   const [target, select] = useState('')
   const plan = readPlan(active.report)
   const options = list.filter(iv => iv.kind === 'architecture' && iv.id !== active.id)
@@ -183,7 +183,7 @@ export function DesignHistory({ active, list, copy }: { active: PracticeIntervie
   const reference = other && readPlan(other.report)
   return <Card title={active.topic} description="系统设计自练 · 已保存的推演">
     {plan ? <div className="min-w-0 space-y-4 text-sm">
-      <button className="ui-btn" onClick={copy}>基于此方案重新推演</button>
+      {copy && <button className="ui-btn" onClick={copy}>基于此方案重新推演</button>}
       {!!options.length && <label className="block">对照方案
         <select aria-label="对照方案" value={other?.id || ''} className="ui-select w-full" onChange={e => select(e.target.value)}>
           <option value="">不对比</option>

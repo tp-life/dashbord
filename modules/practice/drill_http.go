@@ -122,6 +122,10 @@ func (m *Module) handleDrills(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "请检查训练标识与内容，得分和版本由服务端生成"})
 			return
 		}
+		// 只拦截专题开卷，已确认试卷仍可补交、复习和导出，通用诊断不受影响。
+		if cmd.Pattern != "" && m.disabled.reject(w, "algorithm") {
+			return
+		}
 		// 路线、阅读、复盘和自选范围生成的题目必须在原身份下确认，避免工作区切换后发布私人草稿。
 		if scope == "" && (cmd.Publication != nil || cmd.Variation != nil && (cmd.Variation.Reading != nil || cmd.Variation.Detached)) {
 			writeJSON(w, 403, map[string]string{"error": "请在原学习工作区发布变式"})
@@ -188,6 +192,9 @@ func (m *Module) handleDrills(w http.ResponseWriter, r *http.Request) {
 	}
 	if id := r.URL.Query().Get("weak"); id != "" {
 		report.Weak = report.FocusWeakness(id)
+	}
+	if m.disabled["algorithm"] {
+		report.Patterns, report.Weekly = nil, nil
 	}
 	report.Access = access
 	writeJSON(w, 200, report)

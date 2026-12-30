@@ -1,4 +1,5 @@
 /** 本机文本导入和阅读。只渲染纯文本，不解析 HTML、图片、远程字体或链接，避免离线阅读产生外部请求。 */
+import { Extension } from './StudyExtensions'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { ReadingChoice } from './FocusTutor'
 import { ReadingWord } from './EnglishReader'
@@ -196,8 +197,8 @@ export function ReadingBody({ file, library, live, close, card, focus }: ReaderP
       </>}
       <p>选中第 {line} 行 · {last ? '上次保存第 ' + last + ' 行' : '尚未保存阅读行号'} · 待交 {book.pending.length} 条</p>
       {!focus?.concealed && live && sameEdition(book, live) && library.publication &&
-        <ReadingWord key={JSON.stringify([library.publication.scope, book.material, range.at, line])} scope={library.publication.scope}
-          text={lines[line-range.from] || ''} source={[live.value.title,book.source.edition,'第 ' + line + ' 行'].filter(Boolean).join(' · ')} />}
+        <Extension name="english"><ReadingWord key={JSON.stringify([library.publication.scope, book.material, range.at, line])} scope={library.publication.scope}
+          text={lines[line-range.from] || ''} source={[live.value.title,book.source.edition,'第 ' + line + ' 行'].filter(Boolean).join(' · ')} /></Extension>}
       {!focus?.concealed && live && sameEdition(book, live) && library.publication &&
         <ReadingPractice key={JSON.stringify([library.publication.scope, book.material, range.at])}
           item={live} lines={lines} first={range.from} line={line} workspace={library.publication} />}

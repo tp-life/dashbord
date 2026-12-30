@@ -27,15 +27,17 @@ export function SubjectsView({ rev, initial }: { rev: number; initial?: string }
   },[])
   useEffect(()=>{
     if (locked) return
-    const ctl = new AbortController()
-    api<Shelf>(path,{cache:'no-store',signal:ctl.signal}).then(value=>{
-      if (!ctl.signal.aborted) { show(value); warn('') }
+    // 保存回执与实时刷新常在同一时刻触发。只接纳最后一次读取，不在 SQLite 取行期间反复中断前一次请求。
+    // 退出、锁定和卸载同样撤销展示资格，旧响应不能重新挂载原工作区或清除新请求的错误。
+    let current = true
+    api<Shelf>(path,{cache:'no-store'}).then(value=>{
+      if (current) { show(value); warn('') }
     }).catch(e=>{
-      if (ctl.signal.aborted) return
+      if (!current) return
       if ([401,403].includes(e?.status)) { show(undefined); lock(true) }
       else warn(errText(e,'模板读取失败'))
     })
-    return ()=>ctl.abort()
+    return ()=>{ current = false }
   },[rev,version,locked])
   return <Page>
     <PageHeader title="学科模板" description="用同一套题目和评价标准反复练习，每次开始都建立独立的目标和进度。"

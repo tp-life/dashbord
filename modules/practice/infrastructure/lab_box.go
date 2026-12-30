@@ -161,8 +161,14 @@ func (e labEngine) inspect(ctx context.Context, language string) LabEnvironment 
 	return env
 }
 
-// LabEnvironments 接收请求上下文及可选宿主能力限制，返回每种语言的探测状态。页面预览不会启动任何容器。
+// LabEnvironments 接收请求上下文及宿主限制说明，返回全部语言的探测状态。不可用原因随各项返回，不启动容器。
 func LabEnvironments(ctx context.Context, disabled string) []LabEnvironment {
+	return AvailableLabEnvironments(ctx, disabled, nil)
+}
+
+// AvailableLabEnvironments 接收上下文 ctx、宿主限制 disabled（string）及可选语言判定 allow（func(string) bool）。
+// 返回包括已停用语言在内的编辑器目录。拒绝时不检查该镜像、不签发运行版本，探测错误显示在对应语言下。
+func AvailableLabEnvironments(ctx context.Context, disabled string, allow func(string) bool) []LabEnvironment {
 	var out []LabEnvironment
 	e, err := localEngine()
 	if disabled == "" && err != nil {
@@ -172,6 +178,10 @@ func LabEnvironments(ctx context.Context, disabled string) []LabEnvironment {
 	versions := map[string]LabEnvironment{}
 	for _, tool := range labToolchains {
 		lang := tool.language
+		if allow != nil && !allow(lang) {
+			out = append(out, LabEnvironment{Language: lang, Reason: "本机已停用此运行器，可以继续编辑和保存代码。"})
+			continue
+		}
 		if disabled != "" {
 			out = append(out, LabEnvironment{Language: lang, Image: labImage(lang), Reason: disabled})
 			continue

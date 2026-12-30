@@ -2,7 +2,12 @@
 package practice
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -50,5 +55,84 @@ func TestSubjectWriteSnapshot(t *testing.T) {
 	}
 	if _, err = other.ExecContext(t.Context(), insert); err != nil {
 		t.Fatal("事务结束后未释放写锁", err)
+	}
+}
+
+// snapshotConnector 只在测试库首次开启事务时插入另一个写者，复现读取后主库被推进的 WAL 状态。
+type snapshotConnector struct {
+	base   driver.Driver
+	path   string
+	other  *sql.DB
+	opened atomic.Int32
+}
+
+// Driver 无参数，返回测试库使用的 SQLite 驱动，无错误。连接实际由 Connect 控制。
+func (c *snapshotConnector) Driver() driver.Driver { return c.base }
+
+// Connect 接收连接上下文 ctx（context.Context），返回连接或取消、打开错误。第二次起使用无干扰的真实连接。
+func (c *snapshotConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := c.base.Open(c.path)
+	if err != nil || c.opened.Add(1) != 1 {
+		return conn, err
+	}
+	return &snapshotConnection{Conn: conn, other: c.other}, nil
+}
+
+// snapshotConnection 包装首条真实连接。本测试不直接构造驱动错误，由数据库根据两个版本判定冲突。
+type snapshotConnection struct {
+	driver.Conn
+	other *sql.DB
+}
+
+// Begin 无参数，返回已经读取旧版本的延迟事务。读取或竞争写入失败时回滚并上报实际错误。
+func (c *snapshotConnection) Begin() (driver.Tx, error) {
+	tx, err := c.Conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	// 先在当前事务读取，再让独立连接提交。即便游标关闭，延迟事务仍固定在旧快照。
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(context.Background(), "SELECT count(*) FROM practice_pending", nil)
+	if err == nil {
+		err = rows.Next(make([]driver.Value, 1))
+		_ = rows.Close()
+	}
+	if err == nil {
+		_, err = c.other.Exec("INSERT INTO practice_pending VALUES (1)")
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// TestSubjectStaleConnection 接收测试上下文 t（*testing.T），无返回值。
+// 首次预占写锁应触发真实的 517，再次取得的事务必须能读到另一连接的新版本，且没有重复业务写入。
+func TestSubjectStaleConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stale.db")
+	other, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err = other.Exec("PRAGMA journal_mode=WAL; CREATE TABLE practice_pending(deleted INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	pool := &snapshotConnector{base: other.Driver(), path: path, other: other}
+	db := sql.OpenDB(pool)
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	conn, tx, err := beginLocalWrite(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	defer tx.Rollback()
+	var count int
+	if err = tx.QueryRow("SELECT count(*) FROM practice_pending").Scan(&count); err != nil || count != 1 || pool.opened.Load() != 2 {
+		t.Fatal("未切换到最新快照", err, count, pool.opened.Load())
 	}
 }

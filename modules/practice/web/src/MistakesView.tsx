@@ -1,4 +1,5 @@
 // 错题本只展示服务端从作答事实重算的状态。分类由用户确认，不允许直接把错题勾成已解决。
+import { Extension } from './StudyExtensions'
 import { suggestPattern, guides } from './algorithmTrace'
 import { SolutionComparison } from './SolutionComparison'
 import { MistakeGroups, type MistakeActions } from './MistakeGroups'
@@ -94,7 +95,7 @@ export function MistakesView({ rev, retest, reload, mastery, feedback, retryGrou
           <CauseEditor key={item.latest + item.attribution.heads.join()} current={item.attribution} disabled={busy}
             history={item.facts.find(f => f.id === item.latest)?.assessment?.causes}
             save={kinds => classify(item.latest, kinds, item.attribution.heads)} />
-          <a className="ui-btn ui-btn-sm" href={'#practice/pattern:' + (pattern || 'dp')}>{pattern ? guides[pattern].title + '专题' : '选择算法专题'}</a>
+          <Extension name="algorithm"><a className="ui-btn ui-btn-sm" href={'#practice/pattern:' + (pattern || 'dp')}>{pattern ? guides[pattern].title + '专题' : '选择算法专题'}</a></Extension>
           <button className="ui-btn ui-btn-primary ml-auto" onClick={() => retest(item.slug)}>独立复测</button>
         </div>
         <SolutionComparison slug={item.slug} rev={rev} />
