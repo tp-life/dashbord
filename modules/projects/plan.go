@@ -51,6 +51,7 @@ func (m *Module) mountPlan(r chi.Router) {
 	r.Post("/projects-hub/{id}/requirements", m.handleSaveRequirement)
 	r.Post("/projects-hub/requirements/{rid}/recycle", m.handleRecycleRequirement)
 	r.Get("/projects-hub/{id}/plan", m.handlePlan)
+	r.Post("/projects-hub/{id}/plan/prerequisites", m.handlePrerequisites)
 	r.Get("/projects-hub/{id}/plan/timeline", m.handleTimeline)
 	r.Post("/projects-hub/{id}/plan/timeline", m.handleTimeline)
 	r.Post("/projects-hub/{id}/plan/columns", m.handleBoardColumns)

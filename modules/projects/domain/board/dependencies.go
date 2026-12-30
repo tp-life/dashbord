@@ -117,15 +117,25 @@ type Node struct {
 type Graph map[string]Node
 
 // Unknown 无参数，返回受缺失或循环影响的全部节点集合，无异常。
+func (graph Graph) Unknown() map[string]bool {
+	return graph.UnusablePrerequisites("")
+}
+
+// UnusablePrerequisites 接收 self（string，编辑中的任务标识，新建和普通核对时为空），返回不能作为前置的可见节点集合，无错误。
 // 自前置任务向后逐层移除已证明可判定的节点。剩余节点要么依赖不可见任务，要么位于环上或依赖环。
 // 每条有效边只处理一次，避免长链递归和多个后继反复查询同一祖先。
-func (graph Graph) Unknown() map[string]bool {
+func (graph Graph) UnusablePrerequisites(self string) map[string]bool {
 	unresolved := make(map[string]bool, len(graph))
 	counts := map[string]int{}
 	followers := map[string][]string{}
 	var ready []string
 	for id, node := range graph {
 		unresolved[id] = true
+		// 任何能沿前置链回到当前任务的候选，一旦选中就会闭环。将当前任务留在未决集合，
+		// 让所有依赖它的后继保持未决，无需逐个试加边，也不受当前任务尚未保存的出边影响。
+		if self != "" && id == self {
+			continue
+		}
 		for target, revision := range node.Requires {
 			if revision%2 == 0 {
 				continue

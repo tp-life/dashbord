@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-/** Q66–Q68 通过临时工作台与浏览器协议验证看板的键盘和触控路径。
+/** Q19、Q66–Q68 通过临时工作台与浏览器协议验证看板的键盘和触控路径。
  * 仅使用本轮合成的任务。报告不含正文、身份、存储内容或真实工作台地址。 */
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
+import { cyclePrerequisite } from './lib/project-lifecycle.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
 
 /** 无参数，在页面安装控件定位器，返回空值。原生下拉菜单由系统绘制，仅向页面交付用户选择后的值。
@@ -82,8 +83,9 @@ function install() {
   }
 }
 
-/** 接收 api（临时请求函数）和 root（项目公开路径前缀），返回本轮项目与两条任务。创建失败中止。 */
-async function seed(api, root) {
+/** 接收 api（临时请求函数）、root（项目路径前缀）和 width（视口宽度），返回看板与单独的跨项目前置样本。
+ * 各视口使用不同标题，避免上轮任务造成误判。创建或关联失败中止。 */
+async function seed(api, root, width) {
   const project = await request(api, 'POST', root + 'empty', { name: '输入联验', operation_id: randomUUID() })
   const path = root + encodeURIComponent(project.id) + '/'
   const tasks = []
@@ -92,13 +94,23 @@ async function seed(api, root) {
       title, status: 'todo', remind_minutes: -1, operation_id: randomUUID(),
     }))
   }
-  return { path, project, tasks }
+  const upstream = await request(api, 'POST', root + 'empty', { name: '依赖核对' + width, operation_id: randomUUID() })
+  const owner = { path: root + encodeURIComponent(upstream.id) + '/', project: upstream.id }
+  const ready = await request(api, 'POST', owner.path + 'tasks', {
+    title: '上游验收' + width, status: 'done', remind_minutes: -1, operation_id: randomUUID(),
+  })
+  // 两张卡片都指向同一个后继，任意一张先被打开，反向选择都应禁用。
+  const follower = await request(api, 'POST', owner.path + 'tasks', {
+    title: '后续复核' + width, status: 'todo', remind_minutes: -1, operation_id: randomUUID(),
+    dependency_edit: { task_ids: tasks.map(row => row.id), blocked: false, waiting: false },
+  })
+  return { path, project, tasks, owner, ready, follower }
 }
 
 /** 接收 app（临时宿主）、browser（浏览器）、root（项目路径）以及 size（视口配置），返回本轮固定检查项。
  * 每种视口独用项目与浏览器上下文。任一关键前提失败即停止当前路径，确保不会误改另一张卡片。 */
 async function sample(app, browser, root, size) {
-  const { path, project, tasks } = await seed(app.api, root)
+  const { path, project, tasks, owner, ready, follower } = await seed(app.api, root, size.width)
   const tab = await browser.tab(app.base + '/#projects/' + encodeURIComponent(project.id), {
     ...size, wait: 0, isolated: true, before: '(' + install.toString() + ')()',
   })
@@ -165,6 +177,23 @@ async function sample(app, browser, root, size) {
     if (size.touch) await press('continue', modal + ' button', '继续编辑')
     else await tab.key('Enter', 100)
     await check('retained', '!probe.node("[role=dialog] button","继续编辑") && probe.node(' + JSON.stringify(input) + ')?.value === "输入核对"')
+    // 保持同一份未保存表单，在控制端回收再恢复前置。只靠真实项目事件刷新，不关闭抽屉或重选任务。
+    await press('prerequisites', modal + ' button', '选择前置任务 · 0')
+    const options = 'probe.node(' + JSON.stringify('select[aria-label="添加前置任务"]') + ')?.options'
+    await check('cycleRejected', 'Array.from(' + options + ' || []).some(o => o.disabled && o.value === ' + JSON.stringify(follower.id) + ')')
+    await check('chooseReady', 'probe.choose(' + JSON.stringify(ready.id) + ')')
+    const selectedTask = '!!probe.node("[role=dialog] button","解除") && document.querySelector("[role=dialog]").innerText.includes(' +
+      JSON.stringify(ready.title) + ')'
+    await check('selectedReady', selectedTask)
+    await press('searchPrerequisites', modal + ' input[aria-label="搜索前置任务"]')
+    await tab.type(follower.title)
+    await check('independentSelection', selectedTask + ' && ' + options + '?.length === 2')
+    await cyclePrerequisite(app.api, owner, ready.id, async () => {
+      // 无参数，等待缺失提示和标题清除。原关系仍可手动解除，超时由检查函数中止。
+      await check('removedTarget', '!!probe.node("[role=dialog] button","解除") && ' +
+        'document.querySelector("[role=dialog]").innerText.includes("无法读取前置任务 1") && !(' + selectedTask + ')')
+    })
+    await check('restoredTarget', selectedTask + ' && probe.node(' + JSON.stringify(input) + ')?.value === "输入核对"')
     await press('save', modal + ' button', '保存')
     await check('saved', '!document.querySelector("[role=dialog]") && probe.node(' + JSON.stringify(first) + ')?.textContent === "输入核对"')
     report.checks.focusReturn = await tab.until(selected + ' && probe.focused()', 1800) === true
@@ -182,7 +211,8 @@ async function sample(app, browser, root, size) {
     const saved = (await request(app.api, 'GET', path + 'plan')).tasks
     const other = tasks.find(row => row.id !== target.id)
     report.checks.persisted = saved.length === 2 &&
-      saved.some(row => row.id === target.id && row.title === '输入核对' && row.status === 'doing') &&
+      saved.some(row => row.id === target.id && row.title === '输入核对' && row.status === 'doing' &&
+        row.work?.dependencies?.[ready.id] === 1 && Object.keys(row.work.dependencies).length === 1) &&
       saved.some(row => row.id === other.id && row.title === other.title && row.status === 'todo')
     report.checks.afterMove = await tab.until('probe.focused() && document.activeElement.textContent === "输入核对"', 1500) === true
     report.checks.uniqueAfterMove = await tab.eval('probe.unique()') === true

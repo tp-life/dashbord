@@ -42,6 +42,15 @@ async function restore(api, sample, item) {
   assert.ok(result.ok && !result.sync_pending && !result.warning, '单项恢复未完成登记')
 }
 
+/** 接收 api（临时工作台请求函数）、sample（上游项目样本）、id（任务标识）及 inspect（回收期间异步检查函数）。
+ * 返回恢复完成信号。只恢复本次回收的批次，检查失败或版本不符时中止，本轮临时目录由调用方清理。 */
+export async function cyclePrerequisite(api, sample, id, inspect) {
+  await recycle(api, sample, 'task', id)
+  const item = await hidden(api, sample, id)
+  await inspect()
+  await restore(api, sample, item)
+}
+
 /** 接收 a、b（甲乙请求函数）、sample（样本）、run（交换函数）及 edit（任务编辑函数）。
  * 返回两轮编辑保留情况。两端只执行手动同步，交换首个发布者以覆盖先收到正文和先收到回收两种顺序。 */
 async function mergeRecycles(a, b, sample, run, edit) {

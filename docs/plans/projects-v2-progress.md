@@ -31,7 +31,7 @@
 | Q16 | 集中版 | [task_type](../../modules/projects/task_type_test.go) · 类型筛选、旧表单保留分类及恢复 | 老客户端混用的编辑往返 |
 | Q17 | 集中版 | [task_work](../../modules/projects/task_work_test.go) · 非法父级及未完成事项阻断，清单冲突 | 手机端父子任务确认 |
 | Q18 | 集中版 | [board_layout](../../modules/projects/board_layout_test.go) · 新旧列、重开、移除预览及混合工作列 | 多端同时改列并拖动 |
-| Q19 | 集中版 | [task_dependencies](../../modules/projects/task_dependencies_test.go) · 跨项目阻塞、人工推进依据、排程排除 | 跨项目依赖环和失效引用重查 |
+| Q19 | 集中版 | [task_dependencies](../../modules/projects/task_dependencies_test.go) · 跨项目阻塞、人工推进依据、排程排除 | [跨项目依赖环和失效引用重查](./projects-v2-implementation.md#跨项目前置与抽屉编辑)待集中执行 |
 | Q20 | 集中版 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试 | 真实迭代关闭与里程碑并行使用 |
 | Q21 | 集中版 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态 | 大项目中三种口径联合展示 |
 | Q22 | 集中版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态 | 多时间块释放与真实日程联验 |
@@ -2698,3 +2698,9 @@ git diff --check
 - **源码核对**　[资料窗口](../../modules/projects/web/src/useResourceVisibility.ts)在前台断网、重连和历史恢复时作废原授权。后台不发起重查。检索单个来源超时后拒绝迟到响应。跨周期的创建成功回执不再自动关联或跳转，主笔记可手动核对后继续关联。
 - **数据归属**　窗口周期、回执、页面标题与合成验收报告属于本机临时状态，按第 3 类排除同步和备份。主笔记标识及共享引用沿用项目同步和恢复路径，笔记正文仍由笔记模块独占。无需新增持久字段或迁移。
 - **待验**　已补充[窗口事件用例](../../modules/projects/web/tests/resourceSuspension.test.mjs)和[资料检索与撤权](./projects-v2-implementation.md#资料检索与撤权)脚本，阶段末统一执行。当前未实测浏览器断网、真实网络切换和跨设备撤权。
+
+### Phase 9 · Q19、Q66、Q68、Q69 跨项目前置任务
+
+- **源码核对**　旧选择器请求工作台全部任务明细，截取前 100 个匹配项，抽屉打开期间没有监听其他项目的回收和恢复。现改为[摘要查询](../../modules/projects/prerequisites.go)与[独立分页](../../modules/projects/web/src/TaskDependencies.tsx)。候选和已选项分别读取，单页上限 50。拆分时只在本项目已有计划中翻页。
+- **依赖与同步**　[依赖图](../../modules/projects/domain/board/dependencies.go)把能回到当前任务的前置链标为不可选，不回传路径。已有悬空关联仍可保留或解除。查询、翻页位置、候选摘要和本机判定按第 3 类排除同步及备份。关系版本与人工越过记录仍由项目任务写事务保存，沿用项目同步及恢复协议。
+- **待验**　已编写[分页、离线成环和回收恢复用例](../../modules/projects/prerequisites_test.go)，并扩展[抽屉编辑联验](./projects-v2-implementation.md#跨项目前置与抽屉编辑)。阶段末统一执行。分页限制返回数量，字面搜索和长依赖链的实际耗时仍待采样。

@@ -412,7 +412,7 @@ function TaskEditor({
           </select>
           {iterationError && <button type="button" className="ui-btn ui-btn-sm" onClick={() => setOptionsReload(n => n + 1)}>重新读取迭代</button>}
         </Field>
-        <DependencyFields task={task} value={dependencies} hidden={!!hidden}
+        <DependencyFields project={projectId} task={task} value={dependencies} hidden={!!hidden}
           advancing={status !== 'cancelled' && task?.status !== 'done' && status !== task?.status && status !== 'todo'}
           change={value => { dirty.current = true; setDependencies(value) }} />
         {task && <ProjectAssistant project={projectId} task={task.id} />}

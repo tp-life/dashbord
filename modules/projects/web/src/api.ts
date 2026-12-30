@@ -426,6 +426,11 @@ export interface TaskCommit {
 export type TaskCheck = { text?: string; position?: number; done?: boolean; revision?: number; deleted?: boolean }
 /** 编辑时提交当前可见选择，不允许客户端自行写入关系版本或越过历史。 */
 export type DependencyEdit = { task_ids: string[]; blocked: boolean; waiting: boolean; override_reason?: string }
+/** 只读候选只包含展示字段。不可判定的直接目标仍可解除，提交时只携带 ID。 */
+export type Prerequisite = Pick<Task, 'id' | 'number' | 'title' | 'status' | 'end_reason'> & {
+  project_name: string; unavailable?: boolean
+}
+export type PrerequisitePage = { items: Prerequisite[]; next?: string }
 export type DependencyGate = { unknown?: boolean; pending?: string[]; blocked?: boolean; waiting?: boolean }
 export type TaskWork = Pick<DependencyGate, 'blocked' | 'waiting'> & {
   /** 平台来源由服务端核实，普通表单只能编辑本地标签集合。 */
@@ -597,6 +602,9 @@ export const planApi = {
   development: (signal: AbortSignal) => api<DevelopmentSummary>('/api/projects-hub/development', { signal }),
   /** 接收项目 ID 和可选取消信号，返回项目计划，网络、撤权和取消错误交由当前视图处理。 */
   get: (id: string, signal?: AbortSignal) => api<{ milestones: Milestone[]; tasks: Task[]; iterations?: Iteration[]; requirements?: Requirement[]; columns?: BoardColumn[] }>(`${base(id)}/plan`, { signal }),
+  /** 接收 project（来源项目标识）、body（已序列化的查询或已选页）及 signal（取消信号），返回摘要页。取消或范围失效时拒绝。 */
+  prerequisites: (project: string, body: string, signal: AbortSignal) =>
+    api<PrerequisitePage>(base(project) + '/plan/prerequisites', { method: 'POST', cache: 'no-store', body, signal }),
   /** 接收任务筛选和可选取消信号，返回跨项目任务，旧筛选取消时拒绝该读取。 */
   allTasks: (opts: { include_archived?: boolean; schedulable_only?: boolean; task_type?: TaskType; status?: 'open' | 'done' | 'all'; project_id?: string; priority?: number; overdue?: boolean; q?: string } = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams()
