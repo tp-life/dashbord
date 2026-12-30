@@ -10,6 +10,7 @@ import (
 // RegisterCapabilities and provideContracts bind handlers via Manifest().MustCapability(...)
 // so each capability is declared once and reported identically by GET /api/modules and Broker.
 var codelabCapabilitySpecs = []module.CapabilitySpec{
+	{ID: tutorExcerptID, Title: "按次读取本人克隆的源码选段", Description: "限内置学习模块按本人指定的起始行读取至多五百字脱敏内容并复核版本", Effect: "read", Visibility: "compiled_only", PermissionLabel: "本次讲解所选本人克隆的源码"},
 	{ID: traceID, Title: "核对源码调用路径", Description: "内置学习模块按提交核对本人选定的函数位置、静态关系和版本变化，不返回源码", Effect: "read", Visibility: "compiled_only", PermissionLabel: "核对已选源码位置与调用关系"},
 	{
 		ID:              "codelab.repos.v1",

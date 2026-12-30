@@ -1,13 +1,14 @@
 // 单次划线讲解独立于原件预览和本地自测。授权、文字与回答仅在对话框内存中保留，离线不排队、不自动重发。
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { modes } from './Advice'
 import type { Item } from './materials'
 import { QuoteLine, type Quote } from './TutorBudget'
-import { api, Dialog, Notice, useLiveEvent } from './runtime'
+import { api, Card, Dialog, Notice, useLiveEvent } from './runtime'
 import { errText } from './shared'
 
-type Props = { scope: string; item: Item; close: () => void }
-type Selection = { material: string; heads: string[]; source: Pick<Item['value']['source'], 'format' | 'mark' | 'stamp'>; text: string }
+type Reference = { format: 'notes' | 'projects' | 'codelab'; mark: string; line: number; path: string }
+type Props = { scope: string; close: () => void } & ({ item: Item; reference?: never } | { reference: Reference; item?: never })
+type Selection = { material: string; heads: string[]; source: Pick<Item['value']['source'], 'format' | 'mark' | 'stamp'> | (Reference & { stamp: string }); text: string }
 type Question = { purpose: 'coach'; text: string; mode: string; passage: Selection }
 type Ticket = {
   id: string; expires: number; quote?: Quote
@@ -23,7 +24,9 @@ async function revoke(id: string) {
 }
 
 /** PassageTutor 接收当前资料、工作区与关闭回调，返回只读授权、选段、本次模型核对与回答。版本失效或未配置模型时保留手写问题供复制。 */
-export function PassageTutor({ item, scope, close }: Props) {
+export function PassageTutor({ item, reference, scope, close }: Props) {
+  const [version, setVersion] = useState('')
+  const source = reference ?? item!.value.source
   const [excerpt, showExcerpt] = useState('')
   const [selected, choose] = useState('')
   const [question, ask] = useState('')
@@ -38,11 +41,11 @@ export function PassageTutor({ item, scope, close }: Props) {
 
   // 同一来源发生变更时清掉临时文字，避免已撤销的原件和推断仍显示在旧页面。不主动读取新版本。
   useLiveEvent(event => {
-    const topic = item.value.source.format === 'book' ? 'books.changed' : item.value.source.format === 'bookmark' ? 'collect.changed' : 'rss.changed'
+    const topic = reference ? reference.format + '.changed' : source.format === 'book' ? 'books.changed' : source.format === 'bookmark' ? 'collect.changed' : 'rss.changed'
     if (event.type === 'reset' || event.type === topic) {
       discard()
       showExcerpt(''); choose('')
-      report('来源发生变化，请重新核对划线。已发送的内容无法撤回。')
+      report('来源发生变化，请重新核对选段。已发送的内容无法撤回。')
     }
   })
 
@@ -80,7 +83,7 @@ export function PassageTutor({ item, scope, close }: Props) {
   function narrow() {
     const box = selection.current
     const text = box?.value.slice(box.selectionStart, box.selectionEnd)
-    if (!text?.trim()) { report('请先在上方划线中选中连续文字。'); return }
+    if (!text?.trim()) { report('请先在上方原文中选中连续文字。'); return }
     choose(text); report('')
   }
 
@@ -91,15 +94,16 @@ export function PassageTutor({ item, scope, close }: Props) {
     active.current = controller
     wait(true); report('')
     // 仅向工作台提供核对所需的弱引用，不提交整份书目、其他来源、历史版本或个人进度。
-    const { format, mark, stamp } = item.value.source
-    const passage = { material: item.material, heads: item.heads, source: { format, mark, stamp } }
+    const passage = reference
+      ? { material: '', heads: [], source: { ...reference, stamp: action === 'read' ? '' : version } }
+      : { material: item.material, heads: item.heads, source: { format: item.value.source.format, mark: item.value.source.mark, stamp: item.value.source.stamp } }
     const options = { method: 'POST', cache: 'no-store', headers: { 'X-Practice-Scope': scope }, signal: controller.signal } as const
     try {
       if (action === 'read') {
-        const result = await api<{ text: string }>('/api/practice/materials/tutor-passage', {
+        const result = await api<{ text: string; stamp?: string }>('/api/practice/materials/tutor-passage', {
           ...options, body: JSON.stringify({ passage, allow: true }),
         })
-        if (!controller.signal.aborted) { showExcerpt(result.text); choose(result.text) }
+        if (!controller.signal.aborted) { setVersion(result.stamp ?? ""); showExcerpt(result.text); choose(result.text) }
       } else if (action === 'preview') {
         const input: Question = { purpose: 'coach', mode, text: question, passage: { ...passage, text: selected } }
         const ticket = await api<Ticket>(path, { ...options, body: JSON.stringify({ action, input }) })
@@ -123,12 +127,12 @@ export function PassageTutor({ item, scope, close }: Props) {
     }
   }
 
-  return <Dialog open title="请导师讲解划线" onClose={close}>
+  return <Dialog open title="请导师讲解选段" onClose={close}>
     <div className="space-y-3 text-sm">
       {error && <Notice tone="warn">{error}</Notice>}
       {!excerpt ? <>
-        <p>只读取当前划线的前 500 字。可缩小选段，核对问题、模型与费用后再决定是否发送。书签和整页快照没有划线文字。</p>
-        <button type="button" className="ui-btn" disabled={busy} onClick={() => void perform('read')}>允许本次读取划线</button>
+        <p>{reference ? '从第 ' + reference.line + ' 行读取最多 500 字，自动隐藏疑似凭据，发送前请再次检查。' : '只读取当前划线的前 500 字。书签和整页快照没有划线文字。'} 可缩小选段，核对问题、模型与费用后再决定是否发送。</p>
+        <button type="button" className="ui-btn" disabled={busy} onClick={() => void perform('read')}>允许本次读取选段</button>
       </> : reply ? <>
         <p className="whitespace-pre-wrap">{reply.answer}</p>
         {reply.basis && <p>引用依据 · {reply.basis}</p>}
@@ -144,7 +148,7 @@ export function PassageTutor({ item, scope, close }: Props) {
         <button className="ui-btn ui-btn-primary" type="button" disabled={busy} onClick={() => void perform('run')}>仅授权本次发送</button>
         {!busy && <button className="ui-btn ml-2" type="button" onClick={discard}>返回修改</button>}
       </> : <fieldset className="min-w-0 space-y-2" disabled={busy}>
-        <textarea className="ui-textarea w-full" aria-label="原划线" readOnly rows={4} ref={selection} value={excerpt} />
+        <textarea className="ui-textarea w-full" aria-label="原文" readOnly rows={4} ref={selection} value={excerpt} />
         <div className="flex flex-wrap gap-2">
           <button type="button" className="ui-btn" onClick={narrow}>仅使用选中文字</button>
           <button type="button" className="ui-btn" onClick={() => choose(excerpt)}>使用整段</button>
@@ -161,4 +165,27 @@ export function PassageTutor({ item, scope, close }: Props) {
       <button type="button" className="ui-btn" onClick={close}>关闭并清除</button>
     </div>
   </Dialog>
+}
+
+/** WorkspaceTutor 接收当前工作区 scope（string），返回单条原件定位表单。未授权不枚举来源，关闭后释放临时引用，不持久化路径。 */
+export function WorkspaceTutor({ scope }: { scope: string }) {
+  const [format, setFormat] = useState<Reference['format']>('notes')
+  const [mark, setMark] = useState('')
+  const [file, setFile] = useState('')
+  const [line, setLine] = useState(1)
+  const [reference, open] = useState<Reference>()
+  const close = useCallback(() => { open(undefined); setMark(''); setFile(''); setLine(1) }, [])
+  return <Card title="讲解工作台选段" description="只读指定记录，不搜索其他内容。来源停用、权限不足或原件更新后，请重新选择。">
+    <fieldset className="flex flex-wrap gap-2" disabled={!!reference}>
+      <select className="ui-select" aria-label="来源" value={format} onChange={e => { close(); setFormat(e.target.value as Reference['format']) }}>
+        <option value="notes">笔记正文</option><option value="projects">项目名称与说明</option><option value="codelab">本人克隆的源码</option>
+      </select>
+      <input className="ui-input grow" placeholder="来源记录 ID" aria-label="来源记录 ID" value={mark} onChange={e => setMark(e.target.value)} />
+      {format === 'codelab' && <input className="ui-input grow" aria-label="仓库内相对路径" placeholder="仓库内相对路径，例如 src/main.go" value={file} onChange={e => setFile(e.target.value)} />}
+      <label>起始行 <input className="ui-input w-24" type="number" min={1} max={1000000} value={line} onChange={e => setLine(Number(e.target.value))} /></label>
+      <button type="button" className="ui-btn" disabled={mark.trim().length !== 36 || (format === 'codelab' && !file.trim()) || !Number.isInteger(line) || line < 1 || line > 1000000}
+        onClick={() => open({ format, mark: mark.trim(), path: file.trim(), line })}>核对读取范围</button>
+    </fieldset>
+    {reference && <PassageTutor scope={scope} reference={reference} close={close} />}
+  </Card>
 }

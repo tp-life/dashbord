@@ -10,6 +10,7 @@ import (
 // RegisterCapabilities references these specs via Manifest().MustCapability(...) so each
 // capability is declared once and reported identically by GET /api/modules and Broker.
 var notesCapabilitySpecs = []module.CapabilitySpec{
+	{ID: tutorExcerptID, Title: "按次读取笔记正文选段", Description: "限内置学习模块按本人指定的起始行读取至多五百字脱敏内容并复核版本", Effect: "read", Visibility: "compiled_only", PermissionLabel: "本次讲解所选笔记正文"},
 	{ID: knowledgeSelectionV1, Title: "核对项目助手所选资料", Description: "只读明确选中的页面版本，逐页核对项目目录和继承保护", Effect: "read", Visibility: "compiled_only"},
 	{ID: knowledgeQueryV2, Title: "检索项目资料", Description: "仅供内置项目检索已关联、授权且未排除的页面，不返回正文或总数", Effect: "read", Visibility: "compiled_only"},
 	{ID: knowledgeCreateV1, Title: "创建项目知识页面", Description: "仅供内置项目按固定模板在已授权目录中新建，不能覆盖或采纳决策", Effect: "write", Visibility: "compiled_only"},

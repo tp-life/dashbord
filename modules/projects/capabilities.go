@@ -48,6 +48,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	man := m.Manifest()
+	_ = broker.Cap[tutorQuery, tutorText](tutorExcerptID).Provide(b, m.ID(), m.Manifest().MustCapability(tutorExcerptID), m.tutorExcerpt)
 	for _, id := range []string{todayPreview, todayConfirm, todayPending, todayRelease} {
 		b.DeclareConsumer(m.ID(), id)
 	}

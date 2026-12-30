@@ -55,6 +55,9 @@ func (m *Module) Register(h host.Context) error {
 	bookPassage.Consume(h.Broker(), m.ID())
 	articlePassage.Consume(h.Broker(), m.ID())
 	savedPassage.Consume(h.Broker(), m.ID())
+	for _, name := range []string{"notes", "projects", "codelab"} {
+		broker.Cap[passageQuery, passageText](name+".tutor_excerpt.v1").Consume(h.Broker(), m.ID())
+	}
 	if m.Events != nil {
 		for _, eventType := range passageEvents {
 			m.Events.Subscribe(eventType, m.ID(), m.onPassageChange)
@@ -71,6 +74,8 @@ func (m *Module) Register(h host.Context) error {
 		h.Go("practice.report-batches", func() { m.runBatches(enabled) })
 		// 无参循环独立处理已授权的文本检查点，关闭时退出。失败保留进度，等待使用者核对并重试。
 		h.Go("practice.chapters", func() { m.runChapters(enabled) })
+		// 无参后台执行器仅调度本进程已经逐次授权的请求，退出或重启都不能恢复旧许可。
+		h.Go("practice.tutor-queue", func() { m.runTutorQueue(enabled) })
 	}
 	// 后台工作由宿主托管，注册前不访问表；没有通知能力的发行版无需轮询。
 	if m.NotifyAdviceV1 != nil && m.AdviceAvailable != nil && m.ctx != nil {

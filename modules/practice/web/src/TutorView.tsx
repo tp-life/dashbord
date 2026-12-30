@@ -1,6 +1,7 @@
 /** 私人导师的手动授权与草案页面。输入和模型结果只属于本次会话，用户逐次预览并确认用途，正式保存交给原编辑器。 */
+import { WorkspaceTutor } from './PassageTutor'
 import { TutorBudget, QuoteLine, type Quote } from './TutorBudget'
-import { CallList, purposes, type Info, type Route } from './TutorLedger'
+import { TutorQueue, CallList, purposes, type Info, type Route } from './TutorLedger'
 import { ManualAdvice, modes } from './Advice'
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Field, Notice, Page, PageHeader } from './runtime'
@@ -170,7 +171,7 @@ export function TutorView({ englishQuestion, labQuestion, reportQuestion, initia
   }
 
   /** submit 接收动作 action，异步获取本地预览或确认一次外发。两次请求使用同一输入快照。失败保留用户原文，不自动重试。 */
-  async function submit(action: 'preview' | 'run') {
+  async function submit(action: 'preview' | 'run', queue = false) {
     if (request.current || !enabled || revoked || !info?.route || (action === 'run' && (!preview || !consent || changed))) return
     const controller = new AbortController()
     request.current = controller
@@ -182,6 +183,15 @@ export function TutorView({ englishQuestion, labQuestion, reportQuestion, initia
         if (controller.signal.aborted) { void release(data.id).catch(() => undefined); return }
         ticket.current = data.id
         setPreview({ data, input })
+      } else if (preview && queue && info.scope) {
+        await api(path + '/queue', { method: 'POST', signal: controller.signal, headers: { 'X-Practice-Scope': info.scope },
+          body: JSON.stringify({ action: 'add', id: preview.data.id, input: preview.input, confirm: true }) })
+        // 任务转交服务端后，离开页面不再撤销票据。用户仍可通过账单和任务中心停止。
+        if (!controller.signal.aborted) {
+          ticket.current = ''
+          setConsent(false); setPreview(undefined); setRefresh(v => v + 1)
+          setNotice('已交给本机后台，可在页面下方或任务中心核对。结果仅保留到本次授权到期。')
+        }
       } else if (preview) {
         const result = await api<Result>(path, { method: 'POST', timeoutMs: 100000, signal: controller.signal,
           body: JSON.stringify({ action, id: preview.data.id, input: preview.input, confirm: true }) })
@@ -229,6 +239,7 @@ export function TutorView({ englishQuestion, labQuestion, reportQuestion, initia
         <ManualAdvice rev={rev} choose={enabled && purpose === 'coach' && !preview && !busy && !output ? pickMode : undefined} />
       </div>
     </Card>
+    {enabled && info?.scope && <WorkspaceTutor key={info.scope} scope={info.scope} />}
     {enabled && <Card title="选择本次用途" description="默认只使用手填文字。不会自动读取历史对话、笔记、仓库、作答或面试内容。">
       <fieldset disabled={!!busy || !!preview} className="min-w-0 space-y-3 text-sm">
         <div className="flex flex-wrap gap-2">{Object.entries(purposes).map(([key, label]) =>
@@ -279,6 +290,8 @@ export function TutorView({ englishQuestion, labQuestion, reportQuestion, initia
         <label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={!!busy || changed} onChange={e => setConsent(e.target.checked)} />同意仅本次将上述内容发给 {preview.data.route.model}（{preview.data.route.site}），已了解费用可能未知。</label>
         <div className="flex flex-wrap gap-2">
           <button className="ui-btn ui-btn-primary" disabled={!consent || !!busy || changed || !info?.route} onClick={() => submit('run')}>{busy === 'run' ? '等待模型回应…' : '确认发送一次'}</button>
+          {info?.scope && !!preview.data.quote?.micros && !preview.input.goal && !preview.input.memories && !preview.input.previous &&
+            <button className="ui-btn" disabled={!consent || !!busy || changed || !info.route} onClick={() => submit('run', true)}>授权后台执行一次，离页继续</button>}
           <button className="ui-btn" onClick={() => reset(busy ? '已请求停止。已经发送的内容无法撤回，请核对服务商用量。' : '')}>{busy ? '停止请求' : '返回修改'}</button>
         </div>
       </div>
@@ -307,6 +320,7 @@ export function TutorView({ englishQuestion, labQuestion, reportQuestion, initia
       </Card>}
     </>}
     {output && <button className="ui-btn" onClick={() => reset()}>丢弃结果，修改原需求</button>}
+    {info?.scope && <TutorQueue key={info.scope} scope={info.scope} revision={refresh} />}
     {info && <CallList info={info} pending={pending} filter={setPending} refresh={() => setRefresh(v => v + 1)} />}
   </Page>
 }

@@ -68,6 +68,7 @@ type Module struct {
 	// Speech 独立绑定宿主语音配置，未提供时仍可载入字幕，不能回退到文本模型。
 	Speech    application.SpeechModel
 	tutorGate application.TutorGate
+	tutorWake chan struct{}
 	noteGate  noteGate
 	// 只合并唤醒信号。任务状态保存在本机库，宿主重启时无需从内存恢复队列。
 	batchWake   chan struct{}
@@ -105,6 +106,7 @@ func NewWithStore(st *Store, dataDir string) *Module {
 	m := &Module{
 		Store:       st,
 		batchWake:   make(chan struct{}, 1),
+		tutorWake:   make(chan struct{}, 1),
 		chapterWake: make(chan struct{}, 1),
 		LC:          NewLeetCodeClient(nil),
 		DataDir:     dataDir,
@@ -329,6 +331,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/tutor/advice", m.handleAdvice)
 		r.Get("/tutor/memories", m.handleMemories)
 		r.Post("/tutor/memories", m.handleMemories)
+		r.Get("/tutor/queue", m.handleTutorQueue)
+		r.Post("/tutor/queue", m.handleTutorQueue)
 		r.Get("/tutor", m.handleTutor)
 		r.Post("/tutor", m.handleTutor)
 		r.Get("/goals", m.handleGoals)
@@ -1733,12 +1737,12 @@ func (m *Module) handleReviewAttempt(w http.ResponseWriter, r *http.Request) {
 	prob, cached, _ := m.loadProblemContent(r.Context(), att.Slug)
 	prompt := fmt.Sprintf("题目：%s (%s)\n难度：%s\n题面：%s\n用户 Go 代码：\n```go\n%s\n```\n自评：%s（提示级别：%d，看过答案：%v）\n\n请用中文简明点评：1. 时间与空间复杂度是否最优；2. 遗漏的边界情况；3. Go 写法改进建议；4. 面试官常见追问。",
 		prob.TitleCN, prob.Slug, prob.Difficulty, statementText(cached, 2500), att.Code, att.Grade, att.HintsUsed, att.UsedAnswer)
-	res, err := m.AI.Stream(r.Context(), ai.Request{
+	res, err := (legacyTutor{m, r, "code_review"}).Stream(r.Context(), ai.Request{
 		System:   "你是资深 Go 算法面试官，点评客观精炼。",
 		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		legacyFailure(w, err)
 		return
 	}
 	if err := m.Store.SetPracticeAttemptReview(att.ID, res.Text); err != nil {
@@ -1825,12 +1829,12 @@ func (m *Module) handleHint(w http.ResponseWriter, r *http.Request) {
 	}[body.Level]
 	stmt := statementText(cached, 2500)
 	prompt := fmt.Sprintf("题目：%s (%s)\n题面：%s\n当前代码：\n```go\n%s\n```\n请给出%s", prob.TitleCN, slug, stmt, body.Code, levelDesc)
-	res, err := m.AI.Stream(r.Context(), ai.Request{
+	res, err := (legacyTutor{m, r, "code_hint"}).Stream(r.Context(), ai.Request{
 		System:   "你是算法教练，严格控制提示剧透程度。",
 		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		legacyFailure(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"level": body.Level, "hint": res.Text})
@@ -1861,7 +1865,8 @@ func (m *Module) handleGetOrGenAnswer(w http.ResponseWriter, r *http.Request) {
 		stmt = statementText(cached, 3000)
 	}
 
-	genOnce := func(feedback string) (approach, code, model string, err error) {
+	// 本次生成无参数，返回解法、代码、模型与授权或生成错误。
+	genOnce := func() (approach, code, model string, err error) {
 		p := fmt.Sprintf(`题目：%s (%s)
 题面：%s
 Go 代码模板（请严格保持函数/结构体签名一致，不要写 package main 或 import）：
@@ -1870,10 +1875,7 @@ Go 代码模板（请严格保持函数/结构体签名一致，不要写 packag
 请输出中文解析和最优 Go 代码：
 1. 先用 Markdown 写思路、时间复杂度、空间复杂度；
 2. 然后在一个 `+"```go"+` 代码块中给出完整可运行的函数实现。`, prob.TitleCN, slug, stmt, tpl)
-		if feedback != "" {
-			p += "\n\n上一次生成的代码验证失败，请修正：\n" + feedback
-		}
-		res, e := m.AI.Stream(r.Context(), ai.Request{
+		res, e := (legacyTutor{m, r, "code_answer"}).Stream(r.Context(), ai.Request{
 			System:   "你是资深 Go 算法专家，输出简洁准确的解法。",
 			Messages: []ai.Message{{Role: "user", Content: p}},
 		}, nil)
@@ -1883,13 +1885,13 @@ Go 代码模板（请严格保持函数/结构体签名一致，不要写 packag
 		return res.Text, extractGoCodeBlock(res.Text), res.Model, nil
 	}
 
-	approach, code, model, err := genOnce("")
+	approach, code, model, err := genOnce()
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		legacyFailure(w, err)
 		return
 	}
 
-	// Auto-verify via local Go runner with 1 retry.
+	// 本地验证不附加模型费用，环境不可用时保留未验证状态。
 	verified := false
 	verifyNote := ""
 	meta, metaErr := ParseMetaData(metaStr)
@@ -1908,26 +1910,15 @@ Go 代码模板（请严格保持函数/结构体签名一致，不要写 packag
 			CaseTimeout:  time.Duration(cfg.RunTimeoutSec) * time.Second,
 		}
 		workDir := filepath.Join(m.DataDir, "practice")
-		for attempt := 0; attempt < 2; attempt++ {
-			rr, rerr := RunCases(r.Context(), local.GoBinaryPath, workDir, meta, code, samples, opts)
-			if rerr != nil {
-				verifyNote = "未验证（" + rerr.Error() + "）"
-				break
-			}
-			if rr.PassedAll {
-				verified = true
-				verifyNote = fmt.Sprintf("✓ 已验证（%d/%d 示例通过）", rr.PassedCount, rr.TotalCount)
-				break
-			}
-			fb := summarizeRunFailure(rr)
-			verifyNote = "⚠ 未验证：" + fb
-			if attempt == 0 {
-				if a2, c2, m2, e2 := genOnce(fb); e2 == nil && c2 != "" {
-					approach, code, model = a2, c2, m2
-				} else {
-					break
-				}
-			}
+		// 样例失败只展示本地反馈。修正代码需要新的授权，不能悄悄发出第二次付费请求。
+		rr, rerr := RunCases(r.Context(), local.GoBinaryPath, workDir, meta, code, samples, opts)
+		if rerr != nil {
+			verifyNote = "未验证（" + rerr.Error() + "）"
+		} else if rr.PassedAll {
+			verified = true
+			verifyNote = fmt.Sprintf("✓ 已验证（%d/%d 示例通过）", rr.PassedCount, rr.TotalCount)
+		} else {
+			verifyNote = "⚠ 未验证：" + summarizeRunFailure(rr)
 		}
 	}
 
@@ -2030,13 +2021,13 @@ func (m *Module) handleAskProblem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	msgs = append(msgs, ai.Message{Role: "user", Content: fmt.Sprintf("我当前的代码：\n```go\n%s\n```\n提问：%s", body.Code, body.Question)})
-	res, err := m.AI.Stream(r.Context(), ai.Request{
+	res, err := (legacyTutor{m, r, "code_question"}).Stream(r.Context(), ai.Request{
 		System: fmt.Sprintf("你是耐心的 Go 算法导师，直接、清晰地回答用户对本题的疑问。\n\n题目：%s (%s)\n题面：%s",
 			prob.TitleCN, slug, statementText(cached, 2500)),
 		Messages: msgs,
 	}, nil)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		legacyFailure(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"answer": res.Text})
@@ -2664,9 +2655,9 @@ func (m *Module) handleGenerateCards(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "内容不能为空"})
 		return
 	}
-	candidates, err := GenerateCandidateCards(r.Context(), m.AI, body.Title, body.Text, body.MaxCards)
+	candidates, err := GenerateCandidateCards(r.Context(), legacyTutor{m, r, "card_generation"}, body.Title, body.Text, body.MaxCards)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		legacyFailure(w, err)
 		return
 	}
 	if body.SavePending {
@@ -2840,9 +2831,9 @@ func (m *Module) handleInterviewMessage(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "消息不能为空"})
 		return
 	}
-	if body.Stage != "" && body.Stage != iv.Stage {
+	stageChanged := body.Stage != "" && body.Stage != iv.Stage
+	if stageChanged {
 		iv.Stage = body.Stage
-		_, _ = m.Store.SavePracticeInterview(*iv)
 	}
 	userText := strings.TrimSpace(body.Content)
 	if strings.TrimSpace(body.Code) != "" {
@@ -2863,13 +2854,20 @@ func (m *Module) handleInterviewMessage(w http.ResponseWriter, r *http.Request) 
 		if iv.Kind == "design" {
 			sysPrompt = fmt.Sprintf("你是资深架构师系统设计面试官。题目：%s。当前阶段：%s（全部阶段：%s）。请根据候选人回答追问关键权衡（瓶颈、数据一致性、容错、扩展性），并在合适时引导进入下一阶段；鼓励候选人用 Mermaid 画架构图。", iv.Topic, iv.Stage, strings.Join(designStages, "→"))
 		}
-		res, err := m.AI.Stream(r.Context(), ai.Request{System: sysPrompt, Messages: aiMsgs}, nil)
+		res, err := (legacyTutor{m, r, "interview_turn"}).Stream(r.Context(), ai.Request{System: sysPrompt, Messages: aiMsgs}, nil)
 		if err != nil {
 			// Nothing is stored, so the candidate can simply send the same answer again.
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "面试官没有回复，请重试：" + err.Error()})
+			legacyFailure(w, err)
 			return
 		}
 		reply = res.Text
+	}
+	// 预览不能推进面试阶段，只有确认后或纯手动记录时才提交更改。
+	if stageChanged {
+		if _, err := m.Store.SavePracticeInterview(*iv); err != nil {
+			writeJSON(w, 500, map[string]string{"error": "无法保存面试阶段"})
+			return
+		}
 	}
 	userMsg, err := m.Store.AddInterviewMessage(InterviewMessage{InterviewID: iv.ID, Role: "user", Content: userText, CreatedAt: sentAt})
 	if err != nil {
@@ -2937,12 +2935,12 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 
 %s对话记录：
 %s`, iv.Kind, iv.Topic, dims, tagRule, transcript.String())
-		res, err := m.AI.Stream(r.Context(), ai.Request{
+		res, err := (legacyTutor{m, r, "interview_report"}).Stream(r.Context(), ai.Request{
 			System:   "你是面试评估专家，严格输出合法 JSON。",
 			Messages: []ai.Message{{Role: "user", Content: prompt}},
 		}, nil)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "生成复盘失败，面试仍在进行中，可稍后重试：" + err.Error()})
+			legacyFailure(w, err)
 			return
 		}
 		s := strings.TrimSpace(res.Text)

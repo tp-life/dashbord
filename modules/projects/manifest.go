@@ -9,6 +9,7 @@ import (
 
 // projectsCapabilitySpecs 统一声明项目能力。注册时从清单取得相同的规格，避免宿主展示与实际授权不一致。
 var projectsCapabilitySpecs = []module.CapabilitySpec{
+	{ID: tutorExcerptID, Title: "按次读取项目名称与说明选段", Description: "限内置学习模块按本人指定的起始行读取至多五百字脱敏内容并复核版本", Effect: "read", Visibility: "compiled_only", PermissionLabel: "本次讲解所选项目名称与说明"},
 	{ID: localBindingV1, Title: "核对本机服务关联", Description: "仅返回指定项目能否建立新的服务关联，不读取私有配置", Effect: "read", Visibility: "compiled_only", PermissionLabel: "核对本机服务关联的项目"},
 	{ID: projectNamesV1, Title: "按标识解析项目名称", Description: "仅供素材模块解析关联项目名称，不返回本机路径或账号", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取素材关联的项目名称"},
 	{ID: deploymentCIV1, Title: "核对发布归档的 CI 运行", Description: "仅供部署执行器按项目和运行号核实完整提交及平台产物摘要", Effect: "read", Visibility: "compiled_only", PermissionLabel: "核对单次发布的 CI 运行"},

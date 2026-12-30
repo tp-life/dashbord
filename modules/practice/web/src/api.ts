@@ -1,10 +1,11 @@
 // 学习模块内部的 HTTP 消息和请求适配器。
+import { confirmedPost } from './TutorConsent';
 import { api as rawApi } from './runtime';
 
 const api = {
   get: <T,>(p: string) => rawApi<T>(`/api${p}`),
   post: <T = any,>(p: string, body?: unknown) =>
-    rawApi<T>(`/api${p}`, { method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined }),
+    confirmedPost<T>(p, body),
   put: <T = any,>(p: string, body?: unknown) =>
     rawApi<T>(`/api${p}`, { method: 'PUT', body: body !== undefined ? JSON.stringify(body) : undefined }),
   del: <T = any,>(p: string) => rawApi<T>(`/api${p}`, { method: 'DELETE' }),

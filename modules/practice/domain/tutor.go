@@ -10,6 +10,8 @@ import (
 
 // TutorInput 固定用户选择的用途、教学法和可选资料版本。文字不写入调用日志，追问也要重新确认。
 type TutorInput struct {
+	// 仅供旧入口在服务端构造，普通请求不得提交系统指令。
+	Legacy   *TutorPrompt      `json:"-"`
 	Passage  *TutorPassage     `json:"passage,omitempty"`
 	Speech   *SpeechSelection  `json:"speech,omitempty"`
 	Captions *CaptionSelection `json:"captions,omitempty"`
@@ -52,6 +54,12 @@ var tutorModes = map[string]string{
 // 只列举标题、学科和验收条件，未授权的路线、资料位置、作答、面试及个人记忆均不进入请求。
 func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 	var out TutorPrompt
+	if in.Legacy != nil {
+		if in.Legacy.Speech || in.Legacy.Limit != 4096 || len(in.Legacy.System)+len(in.Legacy.User) > 65536 || in.Legacy.User == "" {
+			return out, errors.New("提示为空或过长，请缩短本次内容")
+		}
+		return *in.Legacy, nil
+	}
 	passage, err := in.passageContext()
 	if err != nil {
 		return out, err

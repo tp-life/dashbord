@@ -337,5 +337,10 @@ CREATE TABLE practice_restore_guard(id INTEGER PRIMARY KEY CHECK(id=1),checkpoin
 		{Version: 33, UpSQL: `ALTER TABLE practice_card_reviews ADD COLUMN original_grade TEXT;
 ALTER TABLE practice_card_reviews ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE practice_review_peers ADD COLUMN rating_changes INTEGER NOT NULL DEFAULT 0;`},
+		// 本机执行检查点与调用流水不参与同步或快照。主键防止重放同一操作，不保存输入、回答或可跨进程恢复的许可。
+		{Version: 34, UpSQL: `CREATE TABLE IF NOT EXISTS practice_tutor_queue(
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, purpose TEXT NOT NULL, expires INTEGER NOT NULL,
+ micros INTEGER NOT NULL, state TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS practice_tutor_queue_pending ON practice_tutor_queue(state,priority,expires);`},
 	}
 }

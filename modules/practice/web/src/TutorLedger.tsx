@@ -7,7 +7,7 @@ import { errText } from './shared'
 
 const path = '/api/practice/tutor'
 export const purposes = { coach: '提问与讲解', diagnose: '起点诊断', route: '规划目标', exercise: '生成练习' }
-const callLabels = { ...purposes, ...feedbackNames, passage_coach: '划线讲解', caption_translation: '字幕翻译', speech: '选段转写', job_speech: '面试转写', english_speech: '英语转写' }
+const callLabels = { code_review: '作答点评', code_hint: '算法提示', code_answer: '算法解答', code_question: '算法提问', card_generation: '提取卡片', interview_turn: '面试追问', interview_report: '面试报告', ...purposes, ...feedbackNames, passage_coach: '来源选段讲解', caption_translation: '字幕翻译', speech: '选段转写', job_speech: '面试转写', english_speech: '英语转写' }
 const states = { unknown: '等待回执或费用待核对', done: '已收到', invalid: '内容未通过校验', discarded: '已停止或丢弃', skipped: '未发送',
   done_free: '已收到 · 已核对未计费', done_charged: '已收到 · 已核对计费',
   invalid_free: '校验失败 · 已核对未计费', invalid_charged: '校验失败 · 已核对计费',
@@ -16,7 +16,7 @@ const states = { unknown: '等待回执或费用待核对', done: '已收到', i
 export type Route = { site: string; model: string; provider: string; proxy: boolean }
 type Call = { micros: number; reserved: number; running?: boolean; id: string; provider: string; model: string; started: number; purpose: keyof typeof callLabels; state: keyof typeof states; duration: number; input_tokens: number; output_tokens: number }
 type Usage = { calls: number; input: number; output: number; missing: number }
-export type Info = { route: Route | null; calls: Call[]; totals: { today: Usage; month: Usage } }
+export type Info = { scope?: string; route: Route | null; calls: Call[]; totals: { today: Usage; month: Usage } }
 
 /** CallList 接收本机用量及流水、待核对筛选状态和刷新回调。返回账单核对控件，更新失败时保留记录，不触发外部请求。 */
 export function CallList({ info, pending, filter, refresh }: { info: Info; pending: boolean; filter: (v: boolean) => void; refresh: () => void }) {
@@ -120,8 +120,74 @@ export function TutorTasks() {
     {shown && <>
       <p className="text-muted">本机可停止在途调用。中断或重启后请先核对账单，系统不会自动重发。</p>
       {error && <Notice tone="warn">{error} <button type="button" className="underline" onClick={reload}>刷新</button></Notice>}
+      {info?.scope && <TutorQueue key={info.scope} scope={info.scope} revision={revision} />}
       {info ? <CallList info={info} pending={pending} filter={value => { display(undefined); filter(value) }} refresh={reload} />
         : !error && <p>正在核对调用状态…</p>}
     </>}
   </section>
+}
+
+const queueStates = { queued: '排队中', running: '正在请求', paused: '已暂停，继续前请核对并发和额度', ready: '等待核对结果', review: '请核对授权和费用，未自动重试', expired: '许可失效，仅保留账单', cancelled: '已取消' }
+type Job = { id: string; state: keyof typeof queueStates; purpose: keyof typeof purposes; priority: boolean; micros: number; receipt?: keyof typeof states; expires: number }
+
+/** TutorQueue 接收工作区标识与刷新序号，返回本机控制和结果面板。列表只轮询元数据，原文结果须手动领取，遇错不重发。 */
+export function TutorQueue({ scope, revision }: { scope: string; revision: number }) {
+  const [jobs, list] = useState<Job[]>([])
+  const [error, report] = useState('')
+  const [version, refresh] = useState(0)
+  const [busy, wait] = useState(false)
+  const [result, show] = useState<{ id: string; text: string }>()
+  // 页面隐藏即清除已读结果，避免后台暂停轮询后跨身份显示旧草稿。
+  useEffect(() => {
+    const hide = () => { if (document.hidden) show(undefined) }
+    document.addEventListener('visibilitychange', hide)
+    return () => document.removeEventListener('visibilitychange', hide)
+  }, [])
+  useEffect(() => {
+    const ctl = new AbortController()
+    let timer: number | undefined
+    /** read 无参数，异步获取任务状态。离开工作区时停止轮询，网络失败交给手动刷新。 */
+    async function read() {
+      try {
+        const rows = await api<Job[]>(path + '/queue', { cache: 'no-store', signal: ctl.signal, headers: { 'X-Practice-Scope': scope } })
+        if (ctl.signal.aborted) return
+        list(rows)
+        show(old => rows.some(j => j.id === old?.id && j.state === 'ready') ? old : undefined)
+        if (rows.some(j => ['queued','running','ready','paused'].includes(j.state))) timer = window.setTimeout(read, 3000)
+      } catch (e) { if (!ctl.signal.aborted) { show(undefined); report(errText(e, '请刷新后台任务')) } }
+    }
+    void read()
+    return () => { ctl.abort(); window.clearTimeout(timer) }
+  }, [scope, version, revision])
+
+  /** act 接收动作 action 与操作号 id（string），异步控制单笔任务。失败时保持原检查点，禁止用另一个编号重发。 */
+  async function act(action: string, id: string) {
+    wait(true); report(''); show(undefined)
+    try {
+      const data = await api<{ reply?: { answer: string; basis: string; inference: string; next: string } }>(path + '/queue', {
+        method: 'POST', cache: 'no-store', headers: { 'X-Practice-Scope': scope }, body: JSON.stringify({ action, id }),
+      })
+      if (action === 'result' && !document.hidden) show({ id, text: data.reply ? Object.values(data.reply).filter(Boolean).join('\n\n') : JSON.stringify(data, null, 2) })
+    } catch (e) { report(errText(e, '操作未确认，请核对用量')) }
+    finally { wait(false); refresh(v => v + 1) }
+  }
+  if (!jobs.length && !error) return null
+  return <details className="space-y-2 text-sm" open>
+    <summary>后台导师任务 · {jobs.filter(j => j.receipt?.startsWith('done')).length} / {jobs.length} 已收到回执</summary>
+    <p>按次执行。取消可丢弃结果，已发送的请求可能计费。许可过期或服务重启后不再提供结果。</p>
+    {error && <Notice tone="warn">{error}</Notice>}
+    <button className="ui-btn ui-btn-sm" onClick={() => { report(''); refresh(v => v + 1) }}>刷新任务</button>
+    {jobs.map(j => <fieldset disabled={busy} key={j.id} className="space-y-1 border-t border-hairline py-2">
+      <p>{purposes[j.purpose]} · {j.id.slice(0, 8)} · {queueStates[j.state]} · {cost(j.micros)} · {j.receipt ? states[j.receipt] : '无调用记录'}</p>
+      <div className="flex flex-wrap gap-2">
+        {['queued','paused'].includes(j.state) && <>
+          <button className="ui-btn ui-btn-sm" onClick={() => act(j.state === 'queued' ? 'pause' : 'resume', j.id)}>{j.state === 'queued' ? '暂停' : '继续'}</button>
+          <button className="ui-btn ui-btn-sm" onClick={() => act('priority', j.id)}>{j.priority ? '恢复普通优先级' : '优先处理'}</button>
+        </>}
+        {j.state === 'ready' && <button className="ui-btn ui-btn-sm" onClick={() => act('result', j.id)}>核对草稿 · {new Date(j.expires * 1000).toLocaleTimeString()} 前可看</button>}
+        {['queued','paused','ready','running'].includes(j.state) && <button className="ui-btn ui-btn-sm" onClick={() => act('cancel', j.id)}>取消并丢弃</button>}
+      </div>
+      {result?.id === j.id && <textarea className="ui-textarea w-full" readOnly rows={8} aria-label="待核对草稿" value={result.text} />}
+    </fieldset>)}
+  </details>
 }

@@ -75,6 +75,16 @@ func (s *Store) BeginTutor(owner string, call application.TutorCall) error {
 	if err != nil {
 		return err
 	}
+	// 后台任务不可借用另一端额度。必须在预留的同一写事务内查询全部未结回执，避免并发任务在未知扣费后继续发出。
+	if call.Background {
+		var pending bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM practice_tutor_calls WHERE " + pendingReceipt + ")").Scan(&pending); err != nil {
+			return err
+		}
+		if pending || rule.Mode != "limited" || call.Quote.Micros <= 0 {
+			return application.BudgetRejected("请核对未结回执、共享预算和模型单价后再继续")
+		}
+	}
 	if err = rule.Check(call.Quote, day, month); err != nil {
 		return application.BudgetRejected(err.Error())
 	}
@@ -208,7 +218,12 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 				route = &dest
 			}
 		}
-		writeJSON(w, 200, map[string]any{"route": route, "calls": calls, "totals": totals})
+		// 仅返回工作区标识用于后续授权，不公开离线加密密钥。无法取到标识时手填辅导仍可使用。
+		scope := ""
+		if a, e := m.accessFor(r); e == nil && a != nil {
+			scope = a.Scope
+		}
+		writeJSON(w, 200, map[string]any{"scope": scope, "route": route, "calls": calls, "totals": totals})
 		return
 	}
 	var cmd struct {

@@ -47,6 +47,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	man := m.Manifest()
+	_ = broker.Cap[tutorQuery, tutorText](tutorExcerptID).Provide(b, m.ID(), m.Manifest().MustCapability(tutorExcerptID), m.tutorExcerpt)
 	b.DeclareConsumer(m.ID(), decisionTasksV1)
 	m.lookupDecision = taskLookup(b)
 	// 周报能力只能在当前进程调用。权限和版本由笔记仓储在实际读取及写入时再次核实。

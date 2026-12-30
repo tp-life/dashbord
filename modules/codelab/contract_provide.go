@@ -11,6 +11,7 @@ import (
 
 // provideContracts 在 b（*broker.Broker）上发布学习活动，无返回值，声明缺失由宿主注册检查报告。
 func (m *Module) provideContracts(b *broker.Broker) {
+	_ = broker.Cap[tutorQuery, tutorText](tutorExcerptID).Provide(b, m.ID(), m.Manifest().MustCapability(tutorExcerptID), m.tutorExcerpt)
 	_ = broker.Cap[traceQuery, traceReply](traceID).Provide(b, m.ID(), m.Manifest().MustCapability(traceID), m.tracePath)
 	_ = contract.ActivityV1.Provide(b, m.ID(), m.Manifest().MustCapability(contract.ActivityV1.ID),
 		// 接收上下文、调用者与空查询参数，返回完成时间列表及只读查询错误，无需写锁。

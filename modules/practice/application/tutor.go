@@ -41,6 +41,8 @@ type TutorPreview struct {
 
 // TutorOutput 没有写入能力。结果仅返回给发起人，正式保存复用现有目标和题目用例。
 type TutorOutput struct {
+	Raw      string                `json:"-"`
+	RawModel string                `json:"-"`
 	Segments []domain.SpeechCue    `json:"segments,omitempty"`
 	Lines    []domain.CaptionLine  `json:"lines,omitempty"`
 	Guide    string                `json:"guide,omitempty"`
@@ -68,20 +70,21 @@ type TutorModel interface {
 
 // TutorCall 仅记录本机服务执行情况，不保留正文、完整地址、访问令牌或原始供应商错误。
 type TutorCall struct {
-	Quote    domain.TutorQuote  `json:"-"`
-	Micros   int64              `json:"micros"`
-	Reserved int64              `json:"reserved"`
-	Memories []domain.MemoryRef `json:"-"`
-	ID       string             `json:"id"`
-	Purpose  string             `json:"purpose"`
-	Model    string             `json:"model"`
-	Provider string             `json:"provider"`
-	State    string             `json:"state"`
-	Started  int64              `json:"started"`
-	Duration int64              `json:"duration"`
-	Running  bool               `json:"running,omitempty"`
-	Input    int                `json:"input_tokens"`
-	Output   int                `json:"output_tokens"`
+	Background bool               `json:"-"`
+	Quote      domain.TutorQuote  `json:"-"`
+	Micros     int64              `json:"micros"`
+	Reserved   int64              `json:"reserved"`
+	Memories   []domain.MemoryRef `json:"-"`
+	ID         string             `json:"id"`
+	Purpose    string             `json:"purpose"`
+	Model      string             `json:"model"`
+	Provider   string             `json:"provider"`
+	State      string             `json:"state"`
+	Started    int64              `json:"started"`
+	Duration   int64              `json:"duration"`
+	Running    bool               `json:"running,omitempty"`
+	Input      int                `json:"input_tokens"`
+	Output     int                `json:"output_tokens"`
 }
 
 // tutorPassageReader 是本轮请求单独装配的外部来源端口。普通本地仓储没有跨来源读取权限。
@@ -118,8 +121,10 @@ type tutorDigest struct {
 	focus   string
 }
 
-// tutorGrant 只在内存保留摘要。结果用于处理回执丢失，过期、手动停止及关闭时销毁。
+// tutorGrant 仅在内存保留摘要与已确认的排队输入。结果用于处理回执丢失，过期、手动停止及关闭时销毁。
 type tutorGrant struct {
+	// 排队后仅在许可期内保留手填输入，避免重启时从任务流水恢复私密提示或再次扣费。
+	queued *domain.TutorInput
 	// 外部选文只保留来源类别。来源模块的变更事件不能可靠定位到单一划线，按类别停止尚未交付的许可。
 	passageFormat string
 	// 仅持有复查所需的标识，不能在通知回调中保留原始提问、摘录或推断。
@@ -225,15 +230,10 @@ func tutorMaterial(repo TutorRepository, owner string, in domain.TutorInput) (do
 			return p, tutorDigest{}, expires, err
 		}
 	}
-	// 面试及口语录音没有课程来源可供核验。预览、发送和结果交付均独立核对考试状态，避免用语音入口绕开训练限制。
-	if in.Speech != nil && (in.Speech.Job != nil || in.Speech.Oral != nil) {
-		board, e := repo.DrillBoard()
-		if e != nil {
-			return p, tutorDigest{}, expires, errors.New("暂时无法核对考试状态")
-		}
-		if e = board.CheckTopicAccess(time.Now()); e != nil {
-			return p, tutorDigest{}, expires, e
-		}
+	// 手填问题、后台任务和旧版入口同样不能绕过考试限制。预览、预留后、外发前及交付时重新读取现状。
+	board, e := repo.DrillBoard()
+	if e != nil || board.CheckTopicAccess(time.Now()) != nil {
+		return p, tutorDigest{}, expires, errors.New("考试中或训练记录不完整，暂不可调用导师")
 	}
 	var focus string
 	if in.Focus != nil {
@@ -466,6 +466,12 @@ func CheckTutorSend(ctx context.Context) error {
 // Run 接收可取消请求、存储与模型端口、身份、操作号、确认内容和本地 ID 生成器。
 // 返回同一操作的临时结果。预览变化、重复并发、超时或回执未知均停止，不因重试或刷新重复扣费。
 func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model TutorModel, owner, id string, in domain.TutorInput, next func() string) (TutorOutput, error) {
+	return g.execute(parent, repo, model, owner, id, in, next, false)
+}
+
+// execute 接收父上下文、仓储、模型、身份与票据字符串、输入、编号工厂及后台标志。返回已核对结果或授权、预算、模型错误。
+// 转交后台的票据禁止前台执行，避免用户在暂停后从旧页面绕开任务控制。
+func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model TutorModel, owner, id string, in domain.TutorInput, next func() string, background bool) (TutorOutput, error) {
 	var zero TutorOutput
 	if parent.Err() != nil || owner == "" || model == nil {
 		return zero, errors.New("导师请求不可用")
@@ -482,6 +488,14 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 	}
 	g.mu.Lock()
 	v := g.grants[id]
+	if v != nil && (v.queued != nil) != background {
+		g.mu.Unlock()
+		return zero, errors.New("请在原入口核对任务状态")
+	}
+	if v != nil && v.owner != owner {
+		g.mu.Unlock()
+		return zero, errors.New("操作身份无效")
+	}
 	if v == nil || v.owner != owner || v.route != route || v.digest != digest || !time.Now().Before(v.expires) || v.result == nil && !g.allowsQuote(owner, route, in, digest.focus) {
 		g.mu.Unlock()
 		g.Stop(owner, id)
@@ -501,13 +515,17 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 	v.cancel = cancel
 	g.active[owner] = id
 	g.mu.Unlock()
+	// 只有本机预算明确拒绝且尚未登记调用时才能暂停保留许可。回执不明或已经发出时永远不走该路径。
+	pause := false
 	// 无参数清理函数保证任一失败路径都释放名额。仅成功且未撤销的回执可在授权期内重读。
 	defer func() {
 		cancel()
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		delete(g.active, owner)
-		if v.result == nil {
+		if pause && g.grants[id] == v {
+			v.cancel = nil
+		} else if v.result == nil {
 			delete(g.grants, id)
 		}
 	}()
@@ -516,7 +534,7 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 	if err != nil || rule.Quote(prompt, route.PriceKey()) != v.quote {
 		return zero, errors.New("导师预算已变化，请重新预览")
 	}
-	call := TutorCall{Quote: v.quote, Reserved: v.quote.Reserved, Memories: in.Memories, ID: id, Purpose: in.Purpose, Model: route.Model, Provider: route.Provider, Started: started.Unix(), State: "unknown"}
+	call := TutorCall{Background: background, Quote: v.quote, Reserved: v.quote.Reserved, Memories: in.Memories, ID: id, Purpose: in.Purpose, Model: route.Model, Provider: route.Provider, Started: started.Unix(), State: "unknown"}
 	// 账本区分外部划线与手填讲解，只记录用途，不保留来源标识、标题、选文或个人问题。
 	if in.Passage != nil {
 		call.Purpose = "passage_coach"
@@ -524,6 +542,7 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 	if err = repo.BeginTutor(owner, call); err != nil {
 		var rejected BudgetRejected
 		if errors.As(err, &rejected) {
+			pause = background
 			return zero, rejected
 		}
 		return zero, errors.New("无法登记本次操作，已停止发送。请先核对调用记录")
@@ -558,7 +577,14 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 	var out TutorOutput
 	if sendErr == nil {
 		// 语音接口返回的相对时间只能由本次授权区间解释，不能进入文本模型的提示、批改或出题分支。
-		if prompt.Speech {
+		if in.Legacy != nil {
+			if strings.TrimSpace(response.Text) == "" || len(response.Text) > 65536 {
+				err = errors.New("未收到有效回复")
+			} else {
+				out.Raw = response.Text
+				out.RawModel = route.Model
+			}
+		} else if prompt.Speech {
 			out.Segments, err = in.Transcript(response.Segments)
 		} else {
 			out, err = decodeTutor(response.Text, in, prompt, next)
@@ -598,7 +624,7 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 		return zero, errors.New("授权已撤销，结果已丢弃")
 	}
 	// 划线、转写和翻译不提供后续对话引用。交付后立即销毁授权，不缓存私有结果，也不允许重复提交同一票据。
-	if in.Speech == nil && in.Captions == nil && in.Passage == nil {
+	if in.Legacy == nil && in.Speech == nil && in.Captions == nil && in.Passage == nil {
 		v.result = &out
 	}
 	return out, nil

@@ -25,6 +25,7 @@ import { InterviewView } from './InterviewView'
 import type { Question } from './ExerciseFields'
 import { TrainingView } from './TrainingView'
 import { MemoryView, type MemoryDraft } from './MemoryView'
+import { TutorConsent } from './TutorConsent'
 import { TutorView, type TutorPurpose } from './TutorView'
 import { KnowledgeView } from './KnowledgeView'
 import { MasteryView } from './MasteryView'
@@ -419,6 +420,7 @@ export function PracticeModule({ active }: { active: boolean }) {
       }
       nav={sidebar}
     >
+      <TutorConsent key={view.tab + (view.problem?.slug ?? "")} />
       {view.problem ? (
         <ProblemSolver key={view.problem.mode + view.problem.slug} slug={view.problem.slug} mode={view.problem.mode} onBack={closeEntry} onSolved={reload} />
       ) : (
