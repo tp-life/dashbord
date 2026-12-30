@@ -1135,7 +1135,7 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	// 旧端推送没有请求体，保持按次自愿启用。带检查的请求只能发送已经核对的单一目标。
 	var push struct {
-		LocalCI string `json:"local_ci,omitempty"`
+		LocalCI localCIRunID `json:"local_ci,omitempty"`
 	}
 	if op == "push" && r.ContentLength != 0 && !decode(w, r, &push) {
 		return
@@ -1151,7 +1151,7 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 	var out string
 	var err error
 	if push.LocalCI != "" {
-		out, err = m.pushWithLocalCI(opCtx, p, push.LocalCI)
+		out, err = m.pushWithLocalCI(opCtx, p, string(push.LocalCI))
 	} else if p.GitAccountID != "" {
 		viaProxy := false
 		if p.GitAccountID != BuiltinGitHubAccountID {

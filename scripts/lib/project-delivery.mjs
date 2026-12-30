@@ -157,7 +157,8 @@ async function runCommitCheck(api, sample) {
   const check = path + 'ci/check/'
   const input = { purpose: 'commit', script_id: 'make:verify', history: history.token }
   const preview = await request(api, 'POST', check + 'preview', input)
-  assert.ok(preview.token && preview.root === repo && preview.head === before && preview.script.command === 'make verify',
+  assert.ok(preview.token && preview.project_id === project && preview.purpose === input.purpose && preview.history === input.history &&
+    preview.root === repo && preview.head === before && preview.script.id === input.script_id && preview.script.command === 'make verify',
     '本地检查未限定到样本仓库和指定目标')
   const run = await request(api, 'POST', check + 'launch', { ...input, token: preview.token })
   assert.ok(run.id && run.project_id === project && run.local_ci === 'commit', '本地检查归属不符')
@@ -175,7 +176,9 @@ async function runCommitCheck(api, sample) {
   }
   const evidence = { ...input, run_id: run.id }
   const result = await request(api, 'POST', check + 'result', evidence)
-  assert.ok(result.digest && result.digest === preview.digest, '检查通过的输入与预览不同')
+  assert.ok(result.digest && result.digest === preview.digest && result.run_id === run.id && !result.token &&
+    result.project_id === project && result.purpose === input.purpose && result.history === input.history &&
+    result.script.id === input.script_id && result.root === preview.root && result.head === preview.head, '检查通过的输入与预览不同')
   return { intent, token: history.token, evidence }
 }
 

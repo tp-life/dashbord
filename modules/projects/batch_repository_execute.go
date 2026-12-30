@@ -108,6 +108,9 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	// 代理或凭据准备可能等待。真正连接远端前重新读取账号版本与实际地址，防止按旧授权访问新目标。
 	address, addressErr := runGit(ctx, plan.Root, "remote", "get-url", "--all", "--", plan.remote)
 	if addressErr != nil || strings.TrimSuffix(string(address), "\n") != plan.address || m.batchCurrent(ctx, p.ID, plan.identity, true) == nil {
+		if ctx.Err() == nil {
+			m.invalidateLocalCI(p.ID, check, "push", "")
+		}
 		res.Outcome, res.Message = "skipped", "仓库或账号已变化，请重新预览"
 		return res
 	}
@@ -128,12 +131,17 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 		return res
 	}
 	if head != plan.To {
+		// 已观测到上游偏离检查时的目标，后续即使远端被移回原提交也必须重新检查。
+		m.invalidateLocalCI(p.ID, check, "push", "")
 		res.Outcome, res.Message = "skipped", "远端已变化，请先抓取并核对"
 		return res
 	}
 	// 远端查询期间本机分支、绑定或账号都可能变化，写入前重新取证。即使外部继续移动 HEAD，也只能发送预览中的提交。
 	fresh, err := m.st.GetProject(p.ID)
 	if err != nil || !fresh.UpdatedAt.Equal(p.UpdatedAt) || fresh.LocalDir != p.LocalDir {
+		if err == nil {
+			m.invalidateLocalCI(p.ID, check, "push", "")
+		}
 		res.Outcome, res.Message = "skipped", "项目已变化，尚未推送"
 		return res
 	}
@@ -141,6 +149,9 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	before, e1 := plan.fingerprint(p, choice)
 	after, e2 := current.fingerprint(fresh, choice)
 	if err != nil || e1 != nil || e2 != nil || before != after {
+		if ctx.Err() == nil {
+			m.invalidateLocalCI(p.ID, check, "push", "")
+		}
 		res.Outcome, res.Message = "skipped", "推送前现场已变化，请重新核对"
 		return res
 	}

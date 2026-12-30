@@ -298,7 +298,7 @@ export const projectsApi = {
   refs: (id: string, signal?: AbortSignal) => api<GitRef[]>(`${base(id)}/git/refs`, { signal }),
   /** 按项目 id 和远端操作 op 异步返回回执。localCI 为本次推送的运行号，检查失败不降级到普通推送。 */
   remote: (id: string, op: RemoteOp, localCI?: string) =>
-    api<{ ok: boolean; output: string; error?: string; project: HubProject }>(`${base(id)}/git/${op}`, { method: 'POST', body: localCI ? JSON.stringify({ local_ci: localCI }) : undefined }),
+    api<{ ok: boolean; output: string; error?: string; project: HubProject }>(`${base(id)}/git/${op}`, { method: 'POST', body: localCI === undefined ? undefined : JSON.stringify({ local_ci: localCI }) }),
   readme: (id: string, refresh = false) =>
     api<ProjectReadme>(`${base(id)}/readme${refresh ? '?refresh=1' : ''}`),
   readmeAssetUrl: (id: string, relPath: string) =>

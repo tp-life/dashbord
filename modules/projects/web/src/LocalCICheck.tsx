@@ -4,14 +4,14 @@ import { api, CAP, Dialog, Notice, useCapability } from './runtime'
 import { scriptsApi, type HubProject, type Script, type ScriptRun } from './api'
 import { useResourceWindow } from './useResourceVisibility'
 import { appendLog, emptyLog, logTail } from './consoleModel'
+import { checkScripts, matchesCheckPreview, matchesCheckResult, matchesCheckRun, type CheckPurpose, type CheckView } from './localCIEvidence'
+import { useGitWriteAccess } from './useGitWriteAccess'
 
-type Purpose = 'manual' | 'commit' | 'amend' | 'push'
-type View = {
-  script: Script; root: string; branch: string; head: string; target?: string; destination?: string
-  files: number; digest: string; token?: string; run_id?: string
-}
+/** 历史预览在窗口隐藏后卸载。只保留已启动的运行和比对依据，禁止把票据、日志或通过状态带入新窗口。 */
+export type CheckResume = { scope: string; run: ScriptRun; original: CheckView; rows: Script[] }
 type Props = {
-  project: HubProject; purpose: Purpose; history?: string; busy?: boolean
+  project: HubProject; purpose: CheckPurpose; history?: string; busy?: boolean
+  resume?: CheckResume; remember?: (info: CheckResume | undefined) => void
   // undefined 表示用户未启用，空串表示已经启用但尚未通过。只有有效的运行标识才能放行写入。
   value?: string; change?: (id: string | undefined) => void
 }
@@ -28,10 +28,15 @@ export function LocalCICheck(props: Props) {
   const cap = useCapability(CAP.projectScripts)
   const manual = props.purpose === 'manual'
   const enabled = manual || props.value !== undefined
+  const scope = JSON.stringify([props.project.id, props.project.local_dir, props.project.git_account_id,
+    props.project.repo_remote, props.history, props.purpose])
   // 勾选检查后撤权仍应阻断 Git 操作。清除上次通过的运行号，保留勾选，避免恢复权限时直接沿用。
   useLayoutEffect(() => {
-    if (!cap.available && props.value) props.change?.('')
-  }, [cap.available, props.value, props.change])
+    if (!cap.available || !enabled || (props.resume && props.resume.scope !== scope)) {
+      if (props.value) props.change?.('')
+      if (props.resume) props.remember?.(undefined)
+    }
+  }, [cap.available, enabled, props.value, props.change, props.resume, props.remember, scope])
   if (!props.project.local_dir && manual) return <p className="text-xs text-muted">绑定本机 Git 工作树后可运行本地检查。</p>
   return <fieldset disabled={props.busy} className="min-w-0 space-y-2 rounded-lg border border-line p-3 text-sm">
     {manual ? <strong>本地 CI</strong> : <label className="flex items-center gap-2">
@@ -40,17 +45,19 @@ export function LocalCICheck(props: Props) {
       本次{props.purpose === 'push' ? '推送' : '提交'}前运行本地检查
     </label>}
     {!cap.available ? <span className="text-xs text-muted">{cap.reason || '需要项目脚本权限'}</span>
-      : enabled && <CheckSession key={JSON.stringify([props.project.id, props.project.local_dir, props.project.git_account_id,
-        props.project.repo_remote, props.history, props.purpose])} {...props} />}
+      : enabled && <CheckSession key={scope} scope={scope} {...props} />}
   </fieldset>
 }
 
-/** 以 Props 的项目、用途和历史摘要创建一次运行会话，返回预览、授权、日志与复核结果。网络失败只允许显式重试。 */
-function CheckSession({ project, purpose, history, change }: Props) {
-  const [rows, setRows] = useState<Script[]>()
-  const [selected, setSelected] = useState('')
-  const [view, setView] = useState<View>()
-  const [run, setRun] = useState<ScriptRun>()
+/** 以 Props 的项目、用途和历史摘要及 scope（string，当前会话范围）创建运行会话，返回预览、授权、日志与复核结果。网络失败只允许显式重试。 */
+function CheckSession({ project, purpose, history, change, scope, resume, remember }: Props & { scope: string }) {
+  // 相同项目重新预览也可能产生不同的历史摘要。仅允许恢复相同用途、绑定和预览下的原进程，仍须重新查询结果。
+  const restored = resume?.scope === scope ? resume : undefined
+  const [rows, setRows] = useState<Script[] | undefined>(restored?.rows)
+  const [selected, setSelected] = useState(restored?.run.script_id ?? '')
+  const [view, setView] = useState<CheckView>()
+  const [original, setOriginal] = useState<CheckView | undefined>(restored?.original)
+  const [run, setRun] = useState<ScriptRun | undefined>(restored?.run)
   const [output, setOutput] = useState('')
   const [pending, setPending] = useState(false)
   const [passed, setPassed] = useState(false)
@@ -80,9 +87,13 @@ function CheckSession({ project, purpose, history, change }: Props) {
     lifetime.current = ctl
     // 运行复核与脚本列表共享服务端仓库锁，恢复同一运行时不并发请求列表。
     if (runID) return () => ctl.abort()
+    setRows(undefined)
     setError('')
     request<Script[]>(id, 'list', {}, ctl.signal).then(list => {
-      if (!ctl.signal.aborted) setRows(list)
+      if (ctl.signal.aborted) return
+      const available = checkScripts(list)
+      setRows(available)
+      setSelected(old => available.some(row => row.id === old) ? old : '')
     }).catch(reason => {
       if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '无法读取脚本')
     })
@@ -93,6 +104,8 @@ function CheckSession({ project, purpose, history, change }: Props) {
   /** 接收 next（脚本标识），清除所有旧结果，无返回值。切换选择和重试先关闭 Git 确认按钮。 */
   function reset(next: string) {
     change?.('')
+    remember?.(undefined)
+    setOriginal(undefined)
     setSelected(next)
     setPassed(false)
     setView(undefined)
@@ -103,8 +116,9 @@ function CheckSession({ project, purpose, history, change }: Props) {
 
   /** 接收 launch（是否批准预览），返回异步完成状态。关闭窗口后忽略旧响应，已启动的进程仍在控制台可见。 */
   async function review(launch: boolean) {
+    const script = rows?.find(row => row.id === selected)
     const signal = lifetime.current?.signal
-    if (!signal || signal.aborted || !page.isCurrent() || sending.current || running || !selected || (launch && !view?.token)) return
+    if (!signal || signal.aborted || !page.isCurrent() || sending.current || running || !rows || !script || (launch && !view?.token)) return
     sending.current = true
     const body = { purpose, history, script_id: selected, token: launch ? view?.token : undefined }
     setPending(true)
@@ -114,15 +128,21 @@ function CheckSession({ project, purpose, history, change }: Props) {
       if (launch) {
         const started = await request<ScriptRun>(id, 'launch', body)
         if (signal.aborted || !page.isCurrent()) return
-        if (!started.id || started.project_id !== id || started.local_ci !== purpose || started.script_id !== selected) {
+        if (!view || !matchesCheckRun(started, view)) {
           throw new Error('启动记录与所选检查不一致')
         }
-        setView(view)
+        const evidence = { ...view, token: undefined }
+        remember?.({ scope, run: started, original: evidence, rows })
+        setOriginal(evidence)
+        setView(evidence)
         setRun(started)
       } else {
-        const plan = await request<View>(id, 'preview', body, signal)
+        const plan = await request<CheckView>(id, 'preview', body, signal)
         if (signal.aborted || !page.isCurrent()) return
-        if (!plan.token || plan.script.id !== selected) throw new Error('预览与所选脚本不一致')
+        if (!matchesCheckPreview(plan, id, purpose, history, script)) {
+          setRows(undefined)
+          throw new Error('预览与项目、脚本或操作不一致，请重新读取并核对宿主版本')
+        }
         setView(plan)
       }
     } catch (reason) {
@@ -141,11 +161,11 @@ function CheckSession({ project, purpose, history, change }: Props) {
     let log = emptyLog()
     /** 无参数，异步读取增量脱敏日志。运行结束只核实一次文件内容，失败保留阻断状态，禁止轮询重新执行脚本。 */
     async function poll() {
-      if (!runID || signal.aborted) return
+      if (!runID || !original || signal.aborted) return
       try {
         const part = await scriptsApi.output(runID, log.offset, id, signal)
         if (signal.aborted || !page.isCurrent()) return
-        if (part.run.id !== runID || part.run.project_id !== id || part.run.local_ci !== purpose || part.run.script_id !== selected) {
+        if (!matchesCheckRun(part.run, original, runID)) {
           throw new Error('日志与所选检查不一致')
         }
         log = appendLog(log, part)
@@ -161,9 +181,9 @@ function CheckSession({ project, purpose, history, change }: Props) {
           setError(part.run.timed_out ? '检查超时' : part.run.status === 'cancelled' ? '已停止检查' : '检查失败，退出码 ' + part.run.exit_code)
           return
         }
-        const current = await request<View>(id, 'result', { run_id: runID, purpose, history }, signal)
+        const current = await request<CheckView>(id, 'result', { run_id: runID, script_id: selected, purpose, history }, signal)
         if (!signal.aborted && page.isCurrent()) {
-          if (current.run_id !== runID || current.script.id !== selected) throw new Error('回执与所选检查不一致')
+          if (!matchesCheckResult(current, original, part.run)) throw new Error('回执与原检查输入不一致，请核对控制台')
           setView(current)
           setPassed(true)
           setError('')
@@ -175,7 +195,7 @@ function CheckSession({ project, purpose, history, change }: Props) {
     }
     void poll()
     return () => { ctl.abort(); clearTimeout(timer) }
-  }, [id, runID, selected, purpose, history, change, retry, revision, visibility])
+  }, [id, runID, original, selected, purpose, history, change, retry, revision, visibility])
 
   /** 无参数，重新读取当前输入以复核已有回执，无返回值。等待期间暂时关闭 Git 写入，不重复执行命令。 */
   function recheck() {
@@ -202,7 +222,7 @@ function CheckSession({ project, purpose, history, change }: Props) {
           <option value="">选择检查脚本</option>
           {rows?.map(sc => <option key={sc.id} value={sc.id}>{sc.name} · {sc.source} · {sc.dir}</option>)}
         </select>
-        <button type="button" disabled={!selected || running || pending} className="ui-btn" onClick={() => void review(false)}>
+        <button type="button" disabled={!rows || !selected || running || pending} className="ui-btn" onClick={() => void review(false)}>
           {pending ? '处理中…' : run ? '重新预览' : '预览检查'}</button>
       </div>}
     {view && <div className="space-y-1 break-all rounded bg-surface-sunken p-2 text-xs">
@@ -229,12 +249,19 @@ function CheckSession({ project, purpose, history, change }: Props) {
 /** 以 project（当前项目）、close（关闭回调）和 push（确认回调）构建单次推送对话框。回执为空时阻断，远端错误由详情页展示。 */
 export function PushReview({ project, close, push }: { project: HubProject; close: () => void; push: (run?: string) => void }) {
   const [check, setCheck] = useState<string>()
+  const access = useGitWriteAccess(project)
+  const sending = useRef(false)
+  /** 无参数和返回值。切换窗口先同步撤销旧回调，避免重绘前的点击或连按向平台重复推送。 */
+  function confirmPush() {
+    if (sending.current || check === '' || !access.isCurrent()) return
+    sending.current = true
+    close()
+    push(check)
+  }
   return <Dialog title={'推送到远端 · ' + project.name} onClose={close}
     footer={<>
       <button type="button" className="ui-btn" onClick={close}>取消</button>
-      <button type="button" className="ui-btn ui-btn-primary" disabled={check === ''} onClick={() => {
-        if (check !== '') { close(); push(check) }
-      }}>确认推送</button>
+      <button type="button" className="ui-btn ui-btn-primary" disabled={!access.available || check === ''} onClick={confirmPush}>确认推送</button>
     </>}>
     <p className="mb-3 break-all">将当前分支「{project.git?.branch || 'HEAD'}」推送到 {project.git?.upstream || '远端仓库'}。</p>
     <LocalCICheck project={project} purpose="push" value={check} change={setCheck} />

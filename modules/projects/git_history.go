@@ -21,7 +21,7 @@ import (
 
 // historyCommand 的 token 只核对预览版本，不接受浏览器提供自定义参数、补丁或恢复引用名称。
 type historyCommand struct {
-	LocalCI string `json:"local_ci,omitempty"`
+	LocalCI localCIRunID `json:"local_ci,omitempty"`
 	repository.HistoryIntent
 	Token string `json:"token"`
 }
@@ -288,12 +288,12 @@ func inspectHistory(ctx context.Context, p *Project, in repository.HistoryIntent
 	return view, err
 }
 
-// saveIndexCommit 接收 ctx（限时请求）和 plan（原索引快照），返回保存暂存内容的本机提交号或错误。
-// 在独立索引上建树，避免写入真实索引的缓存扩展令已批准的版本失效。恢复提交不改变任何用户分支。
-func saveIndexCommit(ctx context.Context, plan historyPlan) (string, error) {
+// historyIndexTree 接收 ctx（context.Context）和 plan（historyPlan，已批准的原索引快照），返回 Git 树号或取证错误。
+// 使用独立临时索引，避免写入真实索引的缓存扩展令批准失效。Git 钩子仍按正常规则运行，不替换或禁用用户配置。
+func historyIndexTree(ctx context.Context, plan historyPlan) (string, error) {
 	tmp, err := os.CreateTemp(plan.meta, "dashbord-save-index-*")
 	if err != nil {
-		return "", errors.New("不能创建暂存区恢复点")
+		return "", errors.New("不能创建暂存区快照")
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
@@ -306,10 +306,21 @@ func saveIndexCommit(ctx context.Context, plan historyPlan) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "-C", plan.root, "write-tree")
 	cmd.Env = append(gitEnv(), "GIT_INDEX_FILE="+name)
 	tree, err := cmd.Output()
-	if err != nil {
-		return "", errors.New("不能完整保存暂存内容，已停止重置")
+	oid := strings.TrimSpace(string(tree))
+	if err != nil || !reviewSHA.MatchString(oid) {
+		return "", errors.New("无法核对完整暂存内容，已停止操作")
 	}
-	out, err := runGit(ctx, plan.root, "-c", "user.name=Dashbord", "-c", "user.email=recovery@localhost", "-c", "commit.gpgSign=false", "commit-tree", strings.TrimSpace(string(tree)), "-p", plan.Head, "-m", "重置前的暂存区")
+	return oid, nil
+}
+
+// saveIndexCommit 接收 ctx（context.Context）和 plan（historyPlan，原索引快照），返回保存暂存内容的本机提交号或错误。
+// 恢复提交不改变用户分支，建树失败时不能继续重置。
+func saveIndexCommit(ctx context.Context, plan historyPlan) (string, error) {
+	tree, err := historyIndexTree(ctx, plan)
+	if err != nil {
+		return "", err
+	}
+	out, err := runGit(ctx, plan.root, "-c", "user.name=Dashbord", "-c", "user.email=recovery@localhost", "-c", "commit.gpgSign=false", "commit-tree", tree, "-p", plan.Head, "-m", "重置前的暂存区")
 	if err != nil {
 		return "", errors.New("不能建立暂存内容的恢复提交，已停止重置")
 	}
@@ -369,10 +380,10 @@ func (m *Module) handleHistoryPreview(w http.ResponseWriter, r *http.Request) {
 // handleGitCommit 接收 w（响应流）、r（旧提交入口的明确批准），无返回值。拒绝旧客户端直接写入和模式混用。
 func (m *Module) handleGitCommit(w http.ResponseWriter, r *http.Request) {
 	var cmd struct {
-		Message string `json:"message"`
-		Amend   bool   `json:"amend"`
-		LocalCI string `json:"local_ci,omitempty"`
-		Token   string `json:"token"`
+		Message string       `json:"message"`
+		Amend   bool         `json:"amend"`
+		LocalCI localCIRunID `json:"local_ci,omitempty"`
+		Token   string       `json:"token"`
 	}
 	if !decode(w, r, &cmd) {
 		return
@@ -436,16 +447,26 @@ func (m *Module) executeHistory(w http.ResponseWriter, r *http.Request, in histo
 	defer cancel()
 	plan, err := inspectHistory(ctx, p, in.HistoryIntent)
 	if err != nil || plan.Token != in.Token {
+		if ctx.Err() == nil {
+			m.invalidateLocalCI(p.ID, string(in.LocalCI), in.Action, in.Token)
+		}
 		writeErr(w, 409, errHistoryDrift)
 		return
 	}
 	// 先阻止不匹配的检查产生恢复引用。修改上次提交还要等恢复点落地后再消费回执。
+	var checkedTree string
 	if in.LocalCI != "" {
 		if in.Action != "commit" && in.Action != "amend" {
 			writeErr(w, 409, errLocalCIRun)
 			return
 		}
-		if _, err = m.verifyLocalCI(ctx, p, in.LocalCI, in.Action, plan.Token, !plan.SaveHead); err != nil {
+		if _, err = m.verifyLocalCI(ctx, p, string(in.LocalCI), in.Action, plan.Token, !plan.SaveHead); err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		// 提交钩子有权改变索引。记录批准时的文件树，不能用钩子执行后的暂存区反向证明本次检查覆盖了实际提交。
+		checkedTree, err = historyIndexTree(ctx, plan)
+		if err != nil {
 			writeErr(w, 409, err)
 			return
 		}
@@ -468,11 +489,14 @@ func (m *Module) executeHistory(w http.ResponseWriter, r *http.Request, in histo
 		}
 		latest, e := inspectHistory(ctx, current, in.HistoryIntent)
 		if e != nil || latest.Token != plan.Token {
+			if ctx.Err() == nil {
+				m.invalidateLocalCI(p.ID, string(in.LocalCI), in.Action, in.Token)
+			}
 			writeErr(w, 409, errHistoryDrift)
 			return
 		}
 		if in.LocalCI != "" {
-			if _, err = m.verifyLocalCI(ctx, current, in.LocalCI, in.Action, plan.Token, true); err != nil {
+			if _, err = m.verifyLocalCI(ctx, current, string(in.LocalCI), in.Action, plan.Token, true); err != nil {
 				writeErr(w, 409, err)
 				return
 			}
@@ -513,6 +537,14 @@ func (m *Module) executeHistory(w http.ResponseWriter, r *http.Request, in histo
 	if !historyResult(ctx, plan, in.HistoryIntent, status) {
 		writeErr(w, 409, errors.New("Git 已返回成功，但最终状态未能核对。请刷新工作树和历史记录，不要重复执行"))
 		return
+	}
+	if checkedTree != "" {
+		// 提交已落地，发现差异只能报告并让用户核对，自动重置会丢失钩子或其他工具产生的合法修改。
+		actual, readErr := runGit(ctx, plan.root, "--no-replace-objects", "rev-parse", "--verify", status.HeadSHA+"^{tree}")
+		if readErr != nil || strings.TrimSpace(string(actual)) != checkedTree {
+			writeErr(w, 409, errors.New("Git 已提交，但无法确认实际文件树与本地检查一致。请核对提交和 Git 钩子，不要重复提交"))
+			return
+		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, 200, map[string]any{"status": status, "project": p, "recovery": refs, "applied": true})

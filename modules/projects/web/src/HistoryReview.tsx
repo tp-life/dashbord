@@ -1,7 +1,7 @@
 /** 历史预览、批准和本机恢复引用只在当前弹窗存活。重新打开必须向仓库查询，禁止从草稿重放命令。 */
 import { useEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice } from './runtime'
-import { LocalCICheck } from './LocalCICheck'
+import { LocalCICheck, type CheckResume } from './LocalCICheck'
 import { useGitWriteAccess } from './useGitWriteAccess'
 import { useResourceSuspension } from './useResourceVisibility'
 import type { GitStatus, HubProject } from './api'
@@ -49,6 +49,7 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [check, setCheck] = useState<string>()
+  const [resume, setResume] = useState<CheckResume>()
   const [understood, setUnderstood] = useState(false)
   const sending = useRef(false)
   const access = useGitWriteAccess(project)
@@ -56,7 +57,8 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
   useResourceSuspension(() => {
     setApproval(undefined)
     setUnderstood(false)
-    setCheck(undefined)
+    // 用户已选择检查时保留阻断。重新预览命中相同历史摘要后才能读取原运行，不能静默降级为普通提交。
+    setCheck(old => old === undefined ? undefined : '')
     if (sending.current || approval) setError('页面已离开，请先核对仓库状态和恢复点，再重新预览')
   })
   const view = approval?.view
@@ -102,11 +104,13 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
         setApproval({ intent, view: data })
         return
       }
+      // 一旦尝试写入，回执可能已经消耗。即使网络中断也不能在下次预览恢复旧运行。
+      setResume(undefined)
       const reply = await api<Receipt>(url, {
         method: 'POST', body: JSON.stringify({ ...approval.intent, token: approval.view.token, local_ci: composing ? check : undefined }), timeoutMs: 25000,
       })
       if (!access.isCurrent()) return
-      if (!reply.applied || reply.project.id !== project.id) throw new Error('未收到匹配的操作回执')
+      if (reply?.applied !== true || reply.project?.id !== project.id) throw new Error('未收到匹配的操作回执')
       changed(reply)
     } catch (reason) {
       if (!access.isCurrent()) return
@@ -193,7 +197,7 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
           {view.staged && <pre className="max-h-40 overflow-auto rounded bg-surface-sunken p-2 text-xs">{view.staged}</pre>}
         </>}
         {composing && <LocalCICheck project={project} purpose={action === 'amend' ? 'amend' : 'commit'}
-          history={view.token} value={check} change={setCheck} busy={busy} />}
+          history={view.token} resume={resume} remember={setResume} value={check} change={setCheck} busy={busy} />}
         {view.changes && <>
           <p>{action === 'recover' ? '所选提交的改动' : '当前提交与目标的差异'}</p>
           <pre className="max-h-40 overflow-auto rounded bg-surface-sunken p-2 text-xs">{view.changes}</pre>

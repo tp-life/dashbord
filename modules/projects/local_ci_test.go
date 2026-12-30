@@ -31,7 +31,8 @@ func ciFixture(t *testing.T) (*Project, *Module, string, string) {
 func runFixtureCI(t *testing.T, m *Module, p *Project, in localCIRequest) string {
 	t.Helper()
 	var view localCIView
-	if repoBatchRequest(t, m, p.ID, "ci/check/preview", in, &view) != 200 || view.Token == "" {
+	if repoBatchRequest(t, m, p.ID, "ci/check/preview", in, &view) != 200 || view.Token == "" ||
+		view.Project != p.ID || view.Purpose != in.Purpose || view.History != in.History || view.Script.ID != in.Script {
 		t.Fatal("无法预览检查")
 	}
 	in.Token = view.Token
@@ -55,7 +56,10 @@ func runFixtureCI(t *testing.T, m *Module, p *Project, in localCIRequest) string
 		t.Fatal("重复消费了检查授权")
 	}
 	in.Run, in.Token = started.ID, ""
-	if repoBatchRequest(t, m, p.ID, "ci/check/result", in, &view) != 200 || view.Run != started.ID || view.Script.ID != in.Script {
+	// 使用新的响应对象，避免 JSON 省略的字段沿用上次预览内容掩盖错位或票据泄漏。
+	var result localCIView
+	if repoBatchRequest(t, m, p.ID, "ci/check/result", in, &result) != 200 || result.Run != started.ID || result.Script.ID != in.Script ||
+		result.Project != p.ID || result.Purpose != in.Purpose || result.History != in.History || result.Token != "" || result.Digest != view.Digest {
 		t.Fatal("未识别通过的检查")
 	}
 	return started.ID
@@ -69,6 +73,15 @@ func TestLocalCILaunchOnce(t *testing.T) {
 	var view localCIView
 	if repoBatchRequest(t, m, p.ID, "ci/check/preview", in, &view) != 200 || view.Token == "" {
 		t.Fatal("无法预览检查")
+	}
+	in.Token = view.Token
+	if repoBatchRequest(t, m, p.ID, "ci/check/list", in, nil) != 409 ||
+		repoBatchRequest(t, m, p.ID, "ci/check/launch", in, nil) != 409 {
+		t.Fatal("提交到错误步骤的批准可以重放")
+	}
+	in.Token = ""
+	if repoBatchRequest(t, m, p.ID, "ci/check/preview", in, &view) != 200 {
+		t.Fatal("无法重新预览检查")
 	}
 	in.Token = view.Token
 	meta, old := filepath.Join(dir, ".git"), filepath.Join(dir, ".git-saved")
@@ -116,6 +129,11 @@ func TestLocalCIInputDrift(t *testing.T) {
 	}
 	in.Token = ""
 	in.Run = runFixtureCI(t, m, p, in)
+	other := in
+	other.Script = "other"
+	if repoBatchRequest(t, m, p.ID, "ci/check/result", other, nil) != 409 {
+		t.Fatal("为其他脚本交付了成功回执")
+	}
 	if repoBatchRequest(t, m, p.ID, "scripts/run", map[string]string{"replay": in.Run}, nil) != 409 {
 		t.Fatal("控制台重放复用了检查")
 	}
@@ -155,7 +173,14 @@ func TestLocalCICommit(t *testing.T) {
 	}
 	in.History = plan.Token
 	run := runFixtureCI(t, m, p, in)
-	cmd := historyCommand{HistoryIntent: intent, Token: plan.Token, LocalCI: run}
+	// 用户勾选了检查但客户端还没收到运行号，不能用空值降级成普通提交。
+	for _, missing := range []any{"", nil} {
+		body := map[string]any{"action": "commit", "message": intent.Message, "token": plan.Token, "local_ci": missing}
+		if repoBatchRequest(t, m, p.ID, "git/history", body, nil) != 400 {
+			t.Fatal("缺少运行号仍能提交")
+		}
+	}
+	cmd := historyCommand{HistoryIntent: intent, Token: plan.Token, LocalCI: localCIRunID(run)}
 	if repoBatchRequest(t, m, p.ID, "git/history", cmd, nil) != 200 || fixtureGit(t, dir, "log", "-1", "--format=%s") != "checked" {
 		t.Fatal("未提交检查通过的内容")
 	}
@@ -167,6 +192,41 @@ func TestLocalCICommit(t *testing.T) {
 	}
 }
 
+// TestLocalCICommitHook 接收 t（*testing.T），无返回值。使用临时仓库的自定义钩子目录，禁止接触开发者仓库。
+// 钩子写入的文件应被 Git 正常提交，但不能报告已通过原始检查，也不能自动回滚或复用回执。
+func TestLocalCICommitHook(t *testing.T) {
+	p, m, dir, id := ciFixture(t)
+	hooks := t.TempDir()
+	fixtureGit(t, dir, "config", "core.hooksPath", hooks)
+	// 仅在该临时仓库中模拟格式化工具，覆盖暂存内容后返回成功。
+	const hook = "#!/bin/sh\n# 模拟在提交前更新生成文件的工具。\nprintf 'formatted\\n' > checked && git add -- checked\n"
+	path := filepath.Join(hooks, "pre-commit")
+	if err := os.WriteFile(path, []byte(hook), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "checked"), []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, dir, "add", "checked")
+	intent := repository.HistoryIntent{Action: "commit", Message: "hook"}
+	var plan historyPlan
+	if repoBatchRequest(t, m, p.ID, "git/history/preview", intent, &plan) != 200 {
+		t.Fatal("无法预览提交")
+	}
+	in := localCIRequest{Purpose: "commit", History: plan.Token, Script: id}
+	in.Run = runFixtureCI(t, m, p, in)
+	cmd := historyCommand{HistoryIntent: intent, Token: plan.Token, LocalCI: localCIRunID(in.Run)}
+	if repoBatchRequest(t, m, p.ID, "git/history", cmd, nil) != 409 || fixtureGit(t, dir, "show", "HEAD:checked") != "formatted" {
+		t.Fatal("未保留钩子行为或把改写后的提交误报为已检查")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != hook {
+		t.Fatal("自定义钩子被替换", err)
+	}
+	if run := m.localCIRun(p.ID, in.Run, "commit"); run == nil || !run.ci.used.Load() {
+		t.Fatal("提交已写入，但原检查未被消费")
+	}
+}
+
 // TestLocalCIPush 接收 t（临时仓库），无返回值。上游或工作树变化时拒绝，成功后要求本地裸仓库指向已审阅的完整提交。
 func TestLocalCIPush(t *testing.T) {
 	p, m, dir, id := ciFixture(t)
@@ -174,6 +234,8 @@ func TestLocalCIPush(t *testing.T) {
 	fixtureGit(t, dir, "init", "--bare", "-b", "main", remote)
 	fixtureGit(t, dir, "remote", "add", "origin", remote)
 	fixtureGit(t, dir, "push", "-u", "origin", "main")
+	// 在生成第一份检查前同步本机远端，避免之后刷新项目时更新绑定版本，掩盖单独的远端漂移。
+	m.syncRemote(t.Context(), p, dir)
 	fixtureGit(t, dir, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "checked")
 	head := fixtureGit(t, dir, "rev-parse", "HEAD")
 	run := runFixtureCI(t, m, p, localCIRequest{Purpose: "push", Script: id})
@@ -189,7 +251,42 @@ func TestLocalCIPush(t *testing.T) {
 	var result struct {
 		OK bool `json:"ok"`
 	}
+	// 直接移动临时裸仓库的引用，本机跟踪分支不动，只有真实远端探测能发现漂移。
+	old := fixtureGit(t, remote, "rev-parse", "refs/heads/main")
+	fixtureGit(t, remote, "config", "user.name", "fixture")
+	fixtureGit(t, remote, "config", "user.email", "fixture@example.invalid")
+	other := fixtureGit(t, remote, "commit-tree", old+"^{tree}", "-p", old, "-m", "concurrent")
+	fixtureGit(t, remote, "update-ref", "refs/heads/main", other, old)
+	if repoBatchRequest(t, m, p.ID, "git/push", map[string]string{"local_ci": run}, &result) != 200 || result.OK {
+		t.Fatal("远端已变化却仍推送")
+	}
+	fixtureGit(t, remote, "update-ref", "refs/heads/main", old, other)
+	if _, err := m.verifyLocalCI(t.Context(), p, run, "push", "", false); err == nil {
+		t.Fatal("远端移回原提交后旧回执仍有效")
+	}
+	// 在仓库外创建独立的测试钩子。第一次拒绝写入，显式放行后只接受重新检查得到的新回执。
+	hooks := t.TempDir()
+	fixtureGit(t, dir, "config", "core.hooksPath", hooks)
+	hook := filepath.Join(hooks, "pre-push")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\n# 记录 Git 实际调用并要求测试显式放行。\necho called >> \"$0.calls\"\ntest -f \"$0.allow\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	run = runFixtureCI(t, m, p, localCIRequest{Purpose: "push", Script: id})
+	if repoBatchRequest(t, m, p.ID, "git/push", map[string]string{"local_ci": run}, &result) != 200 || result.OK ||
+		fixtureGit(t, remote, "rev-parse", "refs/heads/main") != old {
+		t.Fatal("推送绕过了原有钩子")
+	}
+	if err := os.WriteFile(hook+".allow", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.verifyLocalCI(t.Context(), p, run, "push", "", false); err == nil {
+		t.Fatal("钩子拒绝推送后仍可重放旧回执")
+	}
+	run = runFixtureCI(t, m, p, localCIRequest{Purpose: "push", Script: id})
 	if repoBatchRequest(t, m, p.ID, "git/push", map[string]string{"local_ci": run}, &result) != 200 || !result.OK || fixtureGit(t, remote, "rev-parse", "refs/heads/main") != head {
 		t.Fatal("未推送预览中的提交")
+	}
+	if got, err := os.ReadFile(hook + ".calls"); err != nil || string(got) != "called\ncalled\n" {
+		t.Fatal("推送钩子调用次数不符", err)
 	}
 }

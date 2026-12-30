@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,20 @@ import (
 	"dashbord/modules/projects/domain/script"
 	"github.com/go-chi/chi/v5"
 )
+
+// localCIRunID 只用于 Git 写入请求。省略字段表示没有启用检查，显式空值表示已选择但没有有效回执。
+type localCIRunID string
+
+// UnmarshalJSON 接收 raw（[]byte，客户端提交的运行号），返回解码错误或缺失回执错误。
+// 只有字段出现时才会调用。拒绝空串、空值和重复字段，避免已启用的检查降级为普通 Git 写入。
+func (id *localCIRunID) UnmarshalJSON(raw []byte) error {
+	var value string
+	if *id != "" || json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" {
+		return errLocalCIRun
+	}
+	*id = localCIRunID(value)
+	return nil
+}
 
 // localCIRequest 只引用已登记脚本。历史操作提供已有预览的摘要，推送目标始终从实际跟踪分支解析。
 type localCIRequest struct {
@@ -40,6 +55,9 @@ type localCISnapshot struct {
 
 // localCIView 是启动前的可读依据，包含脚本及实际工作树。账号、带认证的地址和环境变量均不进入回执。
 type localCIView struct {
+	Project     string `json:"project_id"`
+	Purpose     string `json:"purpose"`
+	History     string `json:"history,omitempty"`
 	Run         string `json:"run_id,omitempty"`
 	Script      Script `json:"script"`
 	Root        string `json:"root"`
@@ -85,7 +103,7 @@ func (m *Module) localCIScripts(p *Project, root string) ([]Script, string, erro
 // inspectLocalCI 以 ctx（限时请求）、p（已锁定的项目）和 in（脚本与用途）重建预览，返回实际执行依据或阻断原因。
 // 手动检查允许编辑中的文件。写入前检查只允许脚本看到与暂存区或待推送提交一致的 Git 可见内容。
 func (m *Module) inspectLocalCI(ctx context.Context, p *Project, in localCIRequest) (localCIView, error) {
-	var view localCIView
+	view := localCIView{Project: p.ID, Purpose: in.Purpose, History: in.History}
 	root, common, err := gitWriteScope(ctx, expandHome(p.LocalDir))
 	if err != nil {
 		return view, err
@@ -174,13 +192,39 @@ func (m *Module) inspectLocalCI(ctx context.Context, p *Project, in localCIReque
 	return view, view.check.Validate()
 }
 
-// verifyLocalCI 接收 ctx（已持仓库操作权的请求）、p（项目）、id（运行号）、purpose（用途）、history（历史摘要）和 consume（是否即将写入）。
-// 返回经复核的预览或过期错误。取指针后立即释放运行表锁，文件读取不阻塞其他项目停止进程。
-func (m *Module) verifyLocalCI(ctx context.Context, p *Project, id, purpose, history string, consume bool) (localCIView, error) {
+// localCIRun 接收 project、id、purpose（string，当前项目、运行号、用途），返回对应运行或空指针。
+// 在运行表锁内仅取得指针，归属字段创建后只读。后续读取进程状态、工作树和撤销批准均不占用表锁。
+func (m *Module) localCIRun(project, id, purpose string) *ScriptRun {
 	m.runs.mu.Lock()
 	run := m.runs.byID[id]
 	m.runs.mu.Unlock()
-	if run == nil || run.ci == nil || run.ProjectID != p.ID || run.ci.check.Purpose != purpose || run.binding != p.LocalDir {
+	if run == nil || run.ci == nil || run.ProjectID != project || run.ci.check.Purpose != purpose {
+		return nil
+	}
+	return run
+}
+
+// invalidateLocalCI 接收 project、id、purpose、history（string，写入范围及历史预览号），无返回值或异常。
+// Git 在复核脚本之前已发现目标漂移时永久撤销同一回执。无关请求及未选择检查的普通操作不影响其他运行。
+func (m *Module) invalidateLocalCI(project, id, purpose, history string) {
+	if id == "" {
+		return
+	}
+	run := m.localCIRun(project, id, purpose)
+	if run != nil && (purpose == "push" || run.ci.check.Operation == history) {
+		run.ci.used.Store(true)
+	}
+}
+
+// verifyLocalCI 接收 ctx（已持仓库操作权的请求）、p（项目）、id（运行号）、purpose（用途）、history（历史摘要）和 consume（是否即将写入）。
+// 返回经复核的预览或过期错误。目录重绑是明确的输入变化，切回旧目录也不能重新放行。
+func (m *Module) verifyLocalCI(ctx context.Context, p *Project, id, purpose, history string, consume bool) (localCIView, error) {
+	run := m.localCIRun(p.ID, id, purpose)
+	if run == nil {
+		return localCIView{}, errLocalCIRun
+	}
+	if run.binding != p.LocalDir {
+		run.ci.used.Store(true)
 		return localCIView{}, errLocalCIRun
 	}
 	info := run.snapshot()
@@ -218,12 +262,8 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 	}
 	// 先消费启动票据再查目录。即使本次取证失败、未取得仓库锁或目录已改绑，也不能复用此次确认。
 	step := chi.URLParam(r, "step")
-	if (step == "launch") != (in.Token != "") {
-		writeErr(w, 409, errScriptChanged)
-		return
-	}
 	approval, ok := m.localCIApprovals.claimCI(in.Token, time.Now())
-	if !ok {
+	if !ok || (step == "launch") != (in.Token != "") {
 		writeErr(w, 409, errScriptChanged)
 		return
 	}
@@ -253,6 +293,14 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, rows)
 		return
 	case "result":
+		// 旧页面只发送运行号。新页面同时提交所选脚本，错位时不向它交付另一脚本的成功证据。
+		if in.Script != "" {
+			run := m.localCIRun(p.ID, in.Run, in.Purpose)
+			if run == nil || run.ScriptID != in.Script {
+				writeErr(w, 409, errLocalCIRun)
+				return
+			}
+		}
 		view, err := m.verifyLocalCI(ctx, p, in.Run, in.Purpose, in.History, false)
 		if err != nil {
 			writeErr(w, 409, err)

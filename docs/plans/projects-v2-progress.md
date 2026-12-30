@@ -57,7 +57,7 @@
 | Q39 | 集中版、本轮、续办演练 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs)，[双项目日志](../../scripts/e2e-projects-output.mjs)复现歧义请求 | 阶段末复测重跑批准失效、歧义请求拒绝与合法停止 |
 | Q40 | 集中版、续办演练 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划，[页面恢复与异常回执](../../scripts/e2e-projects-capabilities.mjs)旧版复现 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)新构建复测、部署后端缺席 |
 | Q41 | 集中版 | [来源与预览](../../modules/projects/web/tests/ciComparison.test.mjs) 5 项通过，补充[读取期间换号](../../modules/projects/ci_action_test.go)及[无效引用重放](../../modules/projects/ci_dispatch_test.go)用例 | [阶段末联验](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
-| Q42 | 集中版 | [本地检查](../../modules/projects/local_ci_test.go)覆盖启动授权和上游还原后的回执失效 | [窗口恢复及钩子组合](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
+| Q42 | 集中版 | [回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs) 2 项通过，补充[钩子和远端漂移](../../modules/projects/local_ci_test.go)用例 | [窗口恢复、钩子和交付路径](./projects-v2-implementation.md#ci-确认与版本续办)待集中复测 |
 | Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
 | Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除 | 历史实例真实迁移 |
 | Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)与[来源核对](../../modules/deploy/deployer/gc_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
@@ -2962,3 +2962,11 @@ git diff --check
 
 - **页面**　[运行列表](../../modules/projects/web/src/CITab.tsx)核对来源和完整提交。同一行再次预览会撤销先前的确认，旧宿主缺少必要回显时停止提交。票据、窗口状态和远端采样为第 3 类本机临时状态，不同步、不备份，未新增持久字段。
 - **验证**　[运行比较和预览校验](../../modules/projects/web/tests/ciComparison.test.mjs)5 项通过。Go 模拟平台用例、编译、竞态检查和浏览器恢复场景保留到阶段末。本轮没有访问真实平台。
+
+### Phase 9 · Q42 本地检查与 Git 钩子
+
+2026-12-31，[提交窗口](../../modules/projects/web/src/HistoryReview.tsx)隐藏后保留本次检查选择，撤销写入许可。再次预览相同历史时，[检查面板](../../modules/projects/web/src/LocalCICheck.tsx)只重读原运行，核对项目、用途、历史摘要、命令和文件输入。已启用检查的 Git 请求遇到空回执会被拒绝。
+
+- **Git 操作**　[历史写入](../../modules/projects/git_history.go)用已批准的索引副本建树，提交后核对实际树号。钩子改写内容时保留已落地的提交并提示核对。[推送](../../modules/projects/batch_repository_execute.go)发现远端已变化时撤销回执。运行依据、窗口选择与临时索引属于第 3 类本机状态，不同步、不备份，未新增持久字段。
+- **已有证据**　[前端回执逻辑](../../modules/projects/web/tests/localCIEvidence.test.mjs)2 项通过。独立临时 Git 仓库中，执行自定义 `pre-commit` 后，提交保留了钩子改写的正文，树号与原索引快照不同。随后修改提交说明、文件不变时树号相同。该实验只验证 Git 行为。
+- **待验证**　阶段末集中编译和执行[本地检查用例](../../modules/projects/local_ci_test.go)、竞态检查、浏览器恢复及[交付演练](../../scripts/lib/project-delivery.mjs)。本批未运行 Go 和浏览器联验，未操作真实远端或用户钩子。
