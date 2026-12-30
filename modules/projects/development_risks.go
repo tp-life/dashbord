@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"time"
 
@@ -141,6 +142,7 @@ func (s *Store) readPlanRisks(ctx context.Context, now time.Time, selection risk
 // handleDevelopmentRisks 接收 w（响应）与 r（请求），返回本机证据，无函数返回值。任一查询失败都报告读取错误，避免把残缺结果当成风险解除。
 func (m *Module) handleDevelopmentRisks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	owner := m.requestIdentity(r)
 	now := time.Now().In(m.Loc)
 	items, err := m.st.planRisks(r.Context(), now)
 	if err != nil {
@@ -148,6 +150,10 @@ func (m *Module) handleDevelopmentRisks(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	failures, unknown, err := m.cachedFailures(r.Context(), now)
+	if errors.Is(err, errRiskChanged) || owner != m.requestIdentity(r) {
+		writeErr(w, http.StatusConflict, errRiskChanged)
+		return
+	}
 	if err != nil {
 		storeErr(w, err)
 		return

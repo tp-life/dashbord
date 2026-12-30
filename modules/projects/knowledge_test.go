@@ -2,7 +2,9 @@
 package projects
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
@@ -71,8 +73,42 @@ func TestKnowledgeOfflineMerge(t *testing.T) {
 	if result, err := b.ApplyRemote(ctx, merged, stable, syncer.ApplyOpts{LocalDeviceID: "right"}); err != nil || result.NeedsPush {
 		t.Fatal(result, err)
 	}
+	// 同一设备恢复前登记一次授权、一次未完成请求和一条本机回执。它们均不应进入单项或整机导出。
+	generation := right.aiRuns.generation(project.ID)
+	active, release := right.aiRuns.register(ctx, project.ID)
+	defer release()
+	right.aiRuns.record(aiDispatch{Project: project.ID, Owner: "fixture-local-owner", Action: "fixture-local-audit", Level: "L2"}, true)
+	var approvals aiReviews
+	token := approvals.issue(&right.aiRuns, project.ID, generation, [32]byte{1}, [32]byte{2}, time.Now())
+	if token == "" {
+		t.Fatal("未生成临时确认")
+	}
+	all, err := b.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	single := export(b)
+	found := false
+	for _, rec := range all {
+		if rec.EntityType == "project" && rec.EntityID == project.ID {
+			found = rec.Hash == single.Hash
+		}
+		for _, private := range []string{token, "fixture-local-owner", "fixture-local-audit"} {
+			if strings.Contains(string(rec.Payload), private) || strings.Contains(string(single.Payload), private) {
+				t.Fatal("导出携带本机授权或活动")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("整机导出缺少一致的项目记录")
+	}
 	if _, err = b.RestoreSnapshot(ctx, []syncer.ChangeRecord{initial}, syncer.ApplyOpts{}); err != nil {
 		t.Fatal(err)
+	}
+	// 恢复已提交时即使项目标识没有变化，旧代次也失效。再次预览必须使用恢复后的资料重新签发。
+	if active.Err() == nil || right.aiRuns.generation(project.ID) == generation ||
+		approvals.issue(&right.aiRuns, project.ID, generation, [32]byte{1}, [32]byte{2}, time.Now()) != "" {
+		t.Fatal("恢复后仍可沿用本机授权")
 	}
 	row, err = right.GetProjectForSync(project.ID)
 	if err != nil || row.Knowledge["原笔记"] != 3 || row.Knowledge["并行新增"] != 2 || row.Knowledge["替换后"] != 2 {

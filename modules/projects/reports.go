@@ -38,12 +38,14 @@ type reportScriptWindow struct {
 
 // reportPreview 是用户可手动保存到笔记或直接下载的 Markdown。没有任何发布、编辑任务或自动运行权限。
 type reportPreview struct {
-	Title        string           `json:"title"`
-	Body         string           `json:"body"`
-	Root         string           `json:"root"`
-	Local        []reportSource   `json:"local,omitempty"`
-	PlanLinks    []reportPlanLink `json:"plan_links,omitempty"`
-	PlanRevision string           `json:"plan_revision,omitempty"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Root  string `json:"root"`
+	// 仅供本次保存前核对。正文相同不能证明任务和版本来源相同，摘要不进入 Markdown 或同步载荷。
+	SourceRevision string           `json:"source_revision"`
+	Local          []reportSource   `json:"local,omitempty"`
+	PlanLinks      []reportPlanLink `json:"plan_links,omitempty"`
+	PlanRevision   string           `json:"plan_revision,omitempty"`
 	// 只返回本机核对区的首屏，不能参与可携带正文或计划来源版本。
 	RiskReview   *reportRiskPage `json:"risk_review,omitempty"`
 	RiskRevision string          `json:"risk_revision,omitempty"`
@@ -52,9 +54,10 @@ type reportPreview struct {
 	CIRevision   string              `json:"ci_revision,omitempty"`
 	CanPolish    bool                `json:"can_polish,omitempty"`
 	// 窗口与目标只给请求内的本机来源筛选用，不能随 JSON 导出内部对象或目录。
-	window     report.Window
-	target     string
-	targetRepo string
+	window         report.Window
+	projectVersion time.Time
+	target         string
+	targetRepo     string
 }
 
 // 同一任务可同时进入多项对照。所有报告共享只读转义表，不为每一行重复分配和构建匹配器。
@@ -83,7 +86,7 @@ func (s *Store) projectReport(ctx context.Context, id string, req reportRequest)
 	}
 	defer tx.Rollback()
 	var name, iterationTitle string
-	if err = tx.QueryRowContext(ctx, "SELECT name,note_id FROM projects_live_items WHERE id=?", id).Scan(&name, &out.Root); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT name,note_id,updated_at FROM projects_live_items WHERE id=?", id).Scan(&name, &out.Root, &out.projectVersion); err != nil {
 		return out, ErrNotFound
 	}
 	var ending *iteration.Result
@@ -231,12 +234,24 @@ func (s *Store) projectReport(ctx context.Context, id string, req reportRequest)
 		doc.WriteString("\n## 归档核对\n\n资源和资料状态以归档时的人工核实记录为准。\n")
 	}
 	out.Body = doc.String()
+	// 只编码稳定标识和确定的选择范围，不把本机采样、任务描述或用户反思带进版本。
+	// 与报告正文复用同一读事务及编号、标识顺序。是否为保存核对、是否展开证据不会改变版本。
+	taskIDs := make([]string, len(tasks))
+	for i := range tasks {
+		taskIDs[i] = tasks[i].ID
+	}
+	out.SourceRevision = timelineHash([]any{"report-source/v1", id, out.projectVersion.UTC(), out.Root, req.Kind, req.Zone,
+		window.From.UTC(), window.To.UTC(), req.Iteration, req.Plan, req.Base, taskIDs, out.PlanRevision})
+	if out.SourceRevision == "" {
+		return out, errors.New("无法核对报告来源")
+	}
 	return out, tx.Commit()
 }
 
 // handleProjectReport 接收 w（响应）和 r（用户选择的报告区间），无返回值。预览不缓存，失败只提示重新核对可见范围。
 func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	owner := m.requestIdentity(r)
 	var req reportRequest
 	if !decode(w, r, &req) {
 		return
@@ -259,6 +274,13 @@ func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 		}
 		// 入口显隐只反映当前可用性。每次预览和外发仍独立鉴权，模型不可用不阻断规则报告。
 		out.CanPolish = m.aiOwner(r) != "" && m.st.allowsAI(ctx, id) && m.AI != nil && m.AI.Configured()
+	}
+	// 发布与故障核对区会在正文事务之外读取本机记录和账号状态。单次复读不能占用外部能力需要的连接。
+	// 项目已回收、主树或账号已经改绑时整份丢弃，不能把新证据和旧项目正文一同展示。
+	current, err := m.st.readNoteBinding(ctx, id)
+	if err != nil || current.root != out.Root || !current.version.Equal(out.projectVersion) || owner != m.requestIdentity(r) || ctx.Err() != nil {
+		writeErr(w, 409, errors.New("报告范围已变化，请重新生成"))
+		return
 	}
 	writeJSON(w, 200, out)
 }

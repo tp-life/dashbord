@@ -186,14 +186,22 @@ func (s *Store) localActivity(ctx context.Context, id string, req activityReques
 
 // activityNotes 只携带已知笔记标识，不向笔记发送项目标题、描述或范围内的任务。
 type activityNotes struct {
-	From *time.Time `json:"from,omitempty"`
-	To   *time.Time `json:"to,omitempty"`
+	// 仅在请求内按项目顺序比较绑定。未导出的字段不会把项目标识、版本和移除历史发送给笔记。
+	bindings []activityBinding
+	From     *time.Time `json:"from,omitempty"`
+	To       *time.Time `json:"to,omitempty"`
 
 	Roots   []string   `json:"roots"`
 	Pages   []string   `json:"pages"`
 	Query   string     `json:"query"`
 	AfterAt *time.Time `json:"after_at,omitempty"`
 	AfterID string     `json:"after_id,omitempty"`
+}
+
+// activityBinding 保留每个贡献项目的关联状态。去重后的笔记集合相同，不能证明共享关系和项目组成员没有变化。
+type activityBinding struct {
+	project, root, links string
+	version              time.Time
 }
 
 // noteScope 接收 ctx（限时上下文）、id（起点）和 req（请求），返回去重后有序的目标集合或查询错误。
@@ -213,24 +221,30 @@ func (s *Store) noteScope(ctx context.Context, id string, req activityRequest) (
 	if err != nil {
 		return out, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT p.note_id,p.knowledge_json FROM projects_live_items p WHERE "+filter, arg)
+	rows, err := tx.QueryContext(ctx, "SELECT p.id,p.note_id,p.knowledge_json,p.updated_at FROM projects_live_items p WHERE "+filter+" ORDER BY p.id", arg)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var root, raw string
-		if err = rows.Scan(&root, &raw); err != nil {
+		var binding activityBinding
+		if err = rows.Scan(&binding.project, &binding.root, &binding.links, &binding.version); err != nil {
 			return out, err
 		}
-		links, err := decodeKnowledge(raw)
+		links, err := decodeKnowledge(binding.links)
 		if err != nil {
 			return out, err
 		}
-		if root != "" {
-			out.Roots = append(out.Roots, root)
+		if binding.root != "" {
+			out.Roots = append(out.Roots, binding.root)
 		}
-		out.Pages = append(out.Pages, activeKnowledge(links)...)
+		// 无任何可见资料的项目不贡献检索结果，其无关编辑不应令整个工作台的搜索失效。
+		pages := activeKnowledge(links)
+		if binding.root != "" || len(pages) > 0 {
+			binding.version = binding.version.UTC()
+			out.bindings = append(out.bindings, binding)
+		}
+		out.Pages = append(out.Pages, pages...)
 	}
 	if err = rows.Err(); err != nil {
 		return out, err
@@ -266,19 +280,29 @@ func (m *Module) noteActivity(ctx context.Context, id string, req activityReques
 		Title string    `json:"title"`
 		At    time.Time `json:"at"`
 	}
-	if err != nil || !ok || json.Unmarshal(data, &entries) != nil || entries == nil || len(entries) > 21 {
+	if err != nil || ctx.Err() != nil || !ok || json.Unmarshal(data, &entries) != nil || entries == nil || len(entries) > activityPageSize+1 {
 		return nil, errDraftNoteUnavailable
 	}
-	current, err := m.st.noteScope(ctx, id, req)
-	if err != nil || !slices.Equal(current.Roots, scope.Roots) || !slices.Equal(current.Pages, scope.Pages) {
-		return nil, errDraftNoteUnavailable
-	}
-	out := []activityItem{}
+	// 没有主树时只有明确共享的单页可见。主树后代归属由笔记能力核实，项目不持有目录副本。
+	// 整页（含用于探测下页的末项）必须严格位于游标之后，避免重复记录和越界时间泄露下一页的存在。
+	previous := activityItem{ID: scope.AfterID, At: scope.AfterAt}
+	seen := make(map[string]bool, len(entries))
+	out := make([]activityItem, 0, len(entries))
 	for _, item := range entries {
-		if item.ID == "" || item.At.IsZero() {
+		hit := activityItem{ID: item.ID, Title: item.Title, At: &item.At}
+		if item.ID == "" || len(item.ID) > 1024 || strings.ContainsRune(item.ID, 0) || item.At.IsZero() || seen[item.ID] ||
+			len(scope.Roots) == 0 && !slices.Contains(scope.Pages, item.ID) ||
+			scope.From != nil && item.At.Before(*scope.From) || scope.To != nil && !item.At.Before(*scope.To) ||
+			previous.At != nil && compareTimedActivity(previous, hit) >= 0 {
 			return nil, errDraftNoteUnavailable
 		}
-		out = append(out, activityItem{ID: item.ID, Title: item.Title, At: &item.At})
+		seen[item.ID] = true
+		out = append(out, hit)
+		previous = hit
+	}
+	current, err := m.st.noteScope(ctx, id, req)
+	if err != nil || !slices.Equal(current.bindings, scope.bindings) {
+		return nil, errDraftNoteUnavailable
 	}
 	return out, nil
 }
@@ -293,6 +317,7 @@ func (m *Module) handleProjectActivity(w http.ResponseWriter, r *http.Request) {
 // 权限范围由注册的处理函数固定，普通入口即使伪造来源也不能借检索或计数读取受限运行。
 func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	owner := m.requestIdentity(r)
 	var req activityRequest
 	if !decode(w, r, &req) {
 		return
@@ -318,6 +343,10 @@ func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts b
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	id := chi.URLParam(r, "id")
+	if owner != m.requestIdentity(r) {
+		writeErr(w, 409, errors.New("访问范围已变化，请重新检索"))
+		return
+	}
 	var hits []activityItem
 	var err error
 	if scripts != (req.Source == "script") {
@@ -331,7 +360,7 @@ func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts b
 	} else {
 		hits, err = m.st.localActivity(ctx, id, req)
 	}
-	if err != nil || ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil || owner != m.requestIdentity(r) {
 		writeErr(w, 409, errors.New("当前来源暂不可用，请核对范围与权限"))
 		return
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -256,10 +255,7 @@ func (a approvedAI) Stream(parent context.Context, req ai.Request, delta func(st
 
 // aiOwner 接收 r（宿主鉴权请求），返回确认所属身份。显式提供身份解析器却无法确认时返回空串并拒绝签发。
 func (m *Module) aiOwner(r *http.Request) string {
-	if m.DraftOwner == nil {
-		return "local"
-	}
-	return strings.TrimSpace(m.DraftOwner(r))
+	return m.requestIdentity(r)
 }
 
 // aiReference 只描述授权来源的种类与标识。只在内存内区分任务，不向界面返回历史笔记标识。

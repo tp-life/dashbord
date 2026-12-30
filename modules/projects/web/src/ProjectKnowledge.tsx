@@ -39,12 +39,16 @@ function TemplateForm({ project, path, root, isCurrent }: { project: string; pat
     setBusy(true)
     try {
       operation.current ||= operationId()
-      const receipt = await api<{ id: string }>(path + '/create', {
+      const receipt = await api<{ id: string; parent_id: string }>(path + '/create', {
         method: 'POST', body: JSON.stringify({
           parent_id: root.id, parent_version: root.updated_at, kind, title: title.trim(), operation: operation.current,
           tasks: tasks.map(({ id, at }) => ({ id, at })),
         }),
       })
+      // 不完整回执不能证明创建落在原目录。保留操作标识供人工核对，禁止凭父页标识打开错误页面。
+      if (!receipt.id?.trim() || receipt.id === root.id || receipt.parent_id !== root.id) {
+        throw new Error('创建回执与原目录不一致')
+      }
       operation.current = ''
       setTitle('')
       setTasks([])

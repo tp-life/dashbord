@@ -1,7 +1,21 @@
 /** 多来源分页只用事件投影和不透明位置，独立于浏览器、持久存储及服务端。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { orderedActivity, timelinePage } from '../src/activityTimeline.ts'
+import { checkedActivityPage, orderedActivity, timelinePage } from '../src/activityTimeline.ts'
+
+/** 无参数和返回值。跨项目命中、重复游标和末项游标不一致必须拒绝，不得通过计数或前几条泄露部分回执。 */
+test('单来源只接收范围相符且能继续前进的页面', () => {
+  const item = { id: 'a', title: '任务', project: 'p', at: '2026-12-30T10:00:00Z' }
+  const page = { items: [item, { ...item, id: 'b' }], next: 'last', after: ['first', 'last'] }
+  assert.equal(checkedActivityPage(page, 'task', 'p', 'project', 'start'), page)
+  assert.equal(checkedActivityPage(page, 'task', 'other', 'group', 'start'), page)
+  assert.equal(checkedActivityPage(page, 'task', 'other', 'project', 'start'), null)
+  assert.equal(checkedActivityPage(page, 'note', 'p', 'project', 'start'), null)
+  for (const invalid of [
+    { next: 'start' }, { next: 'other' }, { after: ['last', 'last'] }, { after: ['start', 'last'] },
+    { items: [item, { ...item, at: 'invalid' }] }, { items: [item, { ...item, project: 'q' }] },
+  ]) assert.equal(checkedActivityPage({ ...page, ...invalid }, 'task', 'p', 'project', 'start'), null)
+})
 
 /** 接收 prefix（来源代号）与 start（纳秒偏移），返回按时间倒序的二十项及其模拟位置。无外部错误。 */
 function sample(prefix, start) {

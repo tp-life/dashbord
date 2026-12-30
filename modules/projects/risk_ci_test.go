@@ -15,6 +15,43 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// riskAccountChange 只实现测试所需的账号存在性查询，其他端口没有实现，意外读取凭据会使测试失败。
+type riskAccountChange struct {
+	GitAccountStore
+	st      *Store
+	project string
+}
+
+// GitAccountExistsV1 接收 ctx（查询上下文）和 id（账号标识），返回存在性或数据库错误。
+// 模拟查询账号时另一端已改绑默认分支。单条写入独立提交，不与项目查询共用事务。
+func (c riskAccountChange) GitAccountExistsV1(ctx context.Context, id string) (bool, error) {
+	_, err := c.st.db.ExecContext(ctx, "UPDATE projects_items SET default_branch='next' WHERE id=?", c.project)
+	return id == "account", err
+}
+
+// TestRiskSummaryRebind 接收 t（*testing.T），无返回值。即使旧分支没有任何失败，也不能用空应答解除新分支的风险。
+func TestRiskSummaryRebind(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	wb.DB().SetMaxOpenConns(1)
+	p, err := st.CreateProject(Project{Name: "检查期间改绑"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, branch := "owner/project", "main"
+	if _, err = st.UpdateProjectMeta(p.ID, ProjectMeta{GithubRepo: &repo, DefaultBranch: &branch}); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	st.hooks.GitAccounts = riskAccountChange{st: st, project: p.ID}
+	now := time.Now()
+	// 测试不启动观察器，模拟缓存只在读取前设置一次，避免依赖定时器或真实平台。
+	m.ci.by[p.ID] = &ciState{repo: repo, resolved: "account", fetched: now}
+	rows, missing, err := m.cachedFailures(t.Context(), now)
+	if !errors.Is(err, errRiskChanged) || rows != nil || missing != nil {
+		t.Fatal("改绑期间交付了旧快照", err)
+	}
+}
+
 // TestFailureRiskPages 接收 t（测试上下文），无返回值。跨页混入旧版本、越权展示或输出原始平台资料即失败。
 func TestFailureRiskPages(t *testing.T) {
 	_, st := openTestProjectsStore(t)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"dashbord/modules/projects/domain/attention"
@@ -85,27 +86,35 @@ func (m *Module) failureSample(ctx context.Context, p Project, now time.Time, ac
 	return groups, uncertain
 }
 
-// cachedFailures 接收 ctx（请求上下文）和 now（本机观测时间），返回各工作流的失败汇总、待核实项目及读取错误。
-// 绑定来自同一条只读查询，无需额外事务或锁。不把各次运行、仓库地址和账号标识附在首页响应里。
-func (m *Module) cachedFailures(ctx context.Context, now time.Time) ([]attention.Evidence, []string, error) {
-	rows, err := m.st.db.QueryContext(ctx, ciRiskProjects+" ORDER BY id")
+// ciRiskBindings 接收 ctx（请求上下文），返回按项目排序的仓库绑定或读取错误。每次只读一条查询，无需显式事务。
+// 只取可见且已接入平台的项目，禁止持有数据库游标调用账号端口，兼容单连接工作台。
+func (s *Store) ciRiskBindings(ctx context.Context) ([]Project, error) {
+	rows, err := s.db.QueryContext(ctx, ciRiskProjects+" ORDER BY id")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	// 单连接 SQLite 必须先释放项目游标，账号存在性端口才可以安全复用该连接。
+	defer rows.Close()
 	var bindings []Project
 	for rows.Next() {
 		p, err := scanCIRiskProject(rows)
 		if err != nil {
-			rows.Close()
-			return nil, nil, err
+			return nil, err
 		}
 		bindings = append(bindings, p)
 	}
-	if err := rows.Close(); err != nil {
-		return nil, nil, err
-	}
-	if err := rows.Err(); err != nil {
+	return bindings, rows.Err()
+}
+
+// sameRiskBinding 接收 a、b（两次查询的项目投影），返回账号、仓库及默认分支是否仍相同，无外部错误。
+func sameRiskBinding(a, b Project) bool {
+	return a.ID == b.ID && a.GithubRepo == b.GithubRepo && a.GitAccountID == b.GitAccountID && a.RepoRemote == b.RepoRemote && a.DefaultBranch == b.DefaultBranch
+}
+
+// cachedFailures 接收 ctx（请求上下文）和 now（观测时间），返回各工作流的失败汇总、待核实项目及读取错误。
+// 账号能力与缓存不参与数据库事务，统一复查绑定，避免每个工作流额外查询一次。改绑时也不能用旧空结果解除新提醒。
+func (m *Module) cachedFailures(ctx context.Context, now time.Time) ([]attention.Evidence, []string, error) {
+	bindings, err := m.st.ciRiskBindings(ctx)
+	if err != nil {
 		return nil, nil, err
 	}
 	var out []attention.Evidence
@@ -118,6 +127,15 @@ func (m *Module) cachedFailures(ctx context.Context, now time.Time) ([]attention
 		}
 		for _, group := range groups {
 			out = append(out, group.Summary)
+		}
+	}
+	if len(bindings) > 0 {
+		latest, err := m.st.ciRiskBindings(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !slices.EqualFunc(bindings, latest, sameRiskBinding) {
+			return nil, nil, errRiskChanged
 		}
 	}
 	return out, missing, ctx.Err()

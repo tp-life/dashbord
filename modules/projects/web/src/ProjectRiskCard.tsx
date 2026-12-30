@@ -7,7 +7,7 @@ import { useHiddenFeatures } from './ProjectDisplaySettings'
 import { referenceTab } from './projectVisits'
 import { PlanRiskDetails } from './PlanRiskDetails'
 import {
-  projectRisks, pruneReminders, readReminders, retainReminders, setReminder, updateReminderStorage, type Reminder, type Risk, type RiskReport,
+  projectRisks, pruneReminders, readReminders, retainReminders, setReminder, updateReminderStorage, type Reminder, type Risk, type RiskReadTimes, type RiskReport,
 } from './projectRisks'
 
 /** 无参数，返回风险快照、失败状态、当前时间和手动重读回调。取消的请求不回写，撤权时立即清除先前的证据。 */
@@ -38,7 +38,8 @@ function useRiskReport() {
     } catch (error) {
       if (current.signal.aborted) return
       const status = (error as { status?: number })?.status
-      if (status === 401 || status === 403) setReport(null)
+      // 改绑与撤权都不能保留之前工作流的摘要。普通网络故障才允许将旧证据标为待核实。
+      if (status === 401 || status === 403 || status === 409) setReport(null)
       setFailed(true)
     }
   }, [])
@@ -75,9 +76,9 @@ function loadLocal(key: string) {
   }
 }
 
-/** 接收 scope（工作台身份摘要）、items（本轮证据）、complete（来源完整性）、now（当前毫秒）、planReadAt（读取起点）和 reload（重读回调），返回提醒索引与操作回调。
+/** 接收 scope（工作台身份摘要）、items（本轮证据）、complete（来源完整性）、now（当前毫秒）、readAt（各来源读取时间）和 reload（重读回调），返回提醒索引与操作回调。
  * 卡片按 scope 重新挂载。只持久化一小时内的本机通知标识，不进入同步、快照和整机备份。 */
-function useReminders(scope: string | null, items: Risk[], complete: (record: Reminder) => boolean, now: number, planReadAt: number, reload: () => Promise<void>) {
+function useReminders(scope: string | null, items: Risk[], complete: (record: Reminder) => boolean, now: number, readAt: RiskReadTimes, reload: () => Promise<void>) {
   const key = scope ? 'dashbord.projects.risks.v1.' + scope : ''
   const [records, setRecords] = useState(() => loadLocal(key))
   const [temporary, setTemporary] = useState(!key)
@@ -113,7 +114,7 @@ function useReminders(scope: string | null, items: Risk[], complete: (record: Re
     return () => window.removeEventListener('storage', sync)
   }, [key, temporary])
   useEffect(() => {
-    const next = retainReminders(records, items, complete, now, planReadAt)
+    const next = retainReminders(records, items, complete, now, readAt)
     if (next.length === records.length) return
     if (temporary) {
       save(next)
@@ -136,7 +137,7 @@ function useReminders(scope: string | null, items: Risk[], complete: (record: Re
       if (merged.length !== latest.length) save(merged)
       else setRecords(latest)
     })
-  }, [records, items, complete, now, save, planReadAt, key, temporary])
+  }, [records, items, complete, now, save, readAt, key, temporary])
   /** 接收 risk（本次证据）和 defer（延后或恢复），无返回值。操作前读取其他页面最新记录，减少覆盖并行修改。 */
   function change(risk: Risk, defer: boolean) {
     if (temporary) {
@@ -157,7 +158,7 @@ function useReminders(scope: string | null, items: Risk[], complete: (record: Re
         setRecords(previous => setReminder(previous, risk, clicked, defer))
         return
       }
-      const updated = setReminder(latest, risk, clicked, defer, planReadAt)
+      const updated = setReminder(latest, risk, clicked, defer, readAt[risk.source])
       if (updated === latest) {
         setRecords(latest)
         superseded = true
@@ -191,7 +192,11 @@ export function ProjectRiskCard({ projects, scope, stale, stats, ready, canDeplo
   const { items, byID, pendingGit, complete } = useMemo(() => projectRisks({
     projects, stale, stats, ready, report, failed, received, now,
   }), [projects, stale, stats, ready, report, failed, received, now])
-  const { deferred, change, temporary } = useReminders(scope, items, complete, now, planReadAt, reload)
+  // 计划轮询不能替旧项目列表或部署统计续期。分别记录收到这些快照的时间，旧标签页不能清掉新窗口的延后。
+  const gitReceived = useMemo(() => stale ? 0 : Date.now(), [projects, stale])
+  const readAt = useMemo<RiskReadTimes>(() => ({ plan: planReadAt, ci: planReadAt, git: gitReceived, deploy: received }),
+    [planReadAt, gitReceived, received])
+  const { deferred, change, temporary } = useReminders(scope, items, complete, now, readAt, reload)
   // 提醒到期只重算页面，无须等待下一次计划轮询。只注册最早的时间点，多个提醒不会创建大量计时器。
   const nextDue = Math.min(...Array.from(deferred.values(), record => record.until))
   useEffect(() => {

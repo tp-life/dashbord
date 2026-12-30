@@ -26,17 +26,19 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 	// 失败响应也禁止复用，避免按旧绑定恢复标题。
 	w.Header().Set("Cache-Control", "private, no-store")
 	project := chi.URLParam(r, "id")
-	id, err := m.st.linkedNoteID(r.Context(), project)
+	owner := m.requestIdentity(r)
+	binding, err := m.st.readNoteBinding(r.Context(), project)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
+	id := binding.root
 	status := "unlinked"
 	var view noteProjection
 	if id != "" {
 		view, err = m.lookupNote(r.Context(), noteLookup{ID: id, Tree: true})
 		// 笔记授权与项目绑定分属两个所有者，查询期间不得持有项目事务。旧根的目录和状态都不能投给新关联。
-		if current, readErr := m.st.linkedNoteID(r.Context(), project); readErr != nil || current != id {
+		if current, readErr := m.st.readNoteBinding(r.Context(), project); readErr != nil || current != binding || owner != m.requestIdentity(r) {
 			writeErr(w, http.StatusConflict, errors.New("项目主笔记已变化，请重新读取"))
 			return
 		}

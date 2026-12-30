@@ -138,7 +138,7 @@ func (m *Module) assistantPages(ctx context.Context, id string, in assistantInpu
 		}
 	}
 	current, err := m.st.noteScope(limited, id, req)
-	if err != nil || !slices.Equal(scope.Roots, current.Roots) || !slices.Equal(scope.Pages, current.Pages) {
+	if err != nil || !slices.Equal(scope.bindings, current.bindings) {
 		return nil, errAIContext
 	}
 	policy, err := m.st.aiPolicy(limited, id)

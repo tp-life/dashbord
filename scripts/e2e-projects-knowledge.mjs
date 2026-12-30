@@ -110,6 +110,56 @@ async function exercise(tab, api, path, checks) {
     restored.children[0].title === '权限样本手册'
 }
 
+/** 接收 api（临时宿主请求函数）、base（项目接口前缀）、project（原项目标识）和 checks（布尔检查表）。
+ * 返回完成信号。只通过项目能力创建一个带任务引用的决策草稿，跨项目重选和解除均不操作笔记私有数据。异常终止，不自动重试。
+ */
+async function sharedDecision(api, base, project, checks) {
+  const original = base + encodeURIComponent(project)
+  const peer = await request(api, 'POST', base + 'empty', { name: '共享资料核验', operation_id: randomUUID() })
+  const other = base + encodeURIComponent(peer.id)
+  const task = await request(api, 'POST', original + '/tasks', {
+    title: '核对目录范围', status: 'todo', priority: 1, remind_minutes: -1, operation_id: randomUUID(),
+  })
+  const tree = await request(api, 'GET', original + '/note-tree')
+  const selection = await request(api, 'POST', original + '/activity/query', { source: 'task', scope: 'project', query: task.title })
+  const pick = selection.items.find(item => item.id === task.id && item.project === project)
+  checks.candidate = !!pick?.at && !!tree.root?.updated_at
+  if (!checks.candidate) throw new Error('candidate')
+  const draft = await request(api, 'POST', original + '/knowledge/create', {
+    kind: 'adr', title: '资料决策核验', parent_id: tree.root.id, parent_version: tree.root.updated_at,
+    operation: randomUUID(), tasks: [{ id: pick.id, at: pick.at }],
+  })
+  checks.decision = !!draft.id && draft.parent_id === tree.root.id && draft.id !== tree.root.id
+  if (!checks.decision) throw new Error('decision')
+
+  /** 接收 add、remove（页面标识或空串），返回同一项目变更后的关联列表。只使用刚读取的版本，写入失败不重放。 */
+  async function change(add, remove) {
+    const path = other + '/knowledge'
+    const page = await request(api, 'GET', path)
+    await request(api, 'POST', path, { expected: page.updated_at, add, remove })
+    return (await request(api, 'GET', path)).items
+  }
+  /** 接收 scope（项目范围字符串），返回笔记来源的首屏。失败中止，不能把来源缺失视为没有命中。 */
+  async function notes(scope) {
+    return (await request(api, 'POST', other + '/activity/query', { source: 'note', scope, query: '', merged: true })).items
+  }
+  // 另一项目仅引用目录页面，应只命中该页。改为引用草稿后，跨项目汇总仍只能出现一次。
+  const linked = await change(tree.root.id, '')
+  const rootOnly = await notes('project')
+  checks.singlePage = linked.length === 1 && linked[0].header?.id === tree.root.id &&
+    rootOnly.length === 1 && rootOnly[0].id === tree.root.id
+  const replaced = await change(draft.id, tree.root.id)
+  const shared = await notes('project')
+  const all = await notes('all')
+  checks.replaced = replaced.length === 1 && replaced[0].header?.id === draft.id && shared.length === 1 &&
+    shared[0].id === draft.id && all.filter(item => item.id === draft.id).length === 1
+  const cleared = await change('', draft.id)
+  const remaining = await notes('project')
+  const after = await request(api, 'GET', original + '/note-tree')
+  checks.detached = !cleared.length && !remaining.length && after.root?.id === tree.root.id &&
+    after.children.filter(item => item.id === draft.id && item.title === '资料决策核验').length === 1
+}
+
 const binary = resolve(process.argv[2] || 'bin/dashbord')
 const report = { version: 1, build: await fingerprint(binary), checks: {} }
 const dir = await mkdtemp(join(tmpdir(), 'projects-knowledge-'))
@@ -127,6 +177,7 @@ try {
   })
   try {
     await exercise(tab, app.api, base + encodeURIComponent(project.id), report.checks)
+    if (report.checks.preserved) await sharedDecision(app.api, base, project.id, report.checks)
   } catch (error) {
     report.failure = Object.hasOwn(report.checks, error.message) ? error.message : 'unexpected'
   } finally {

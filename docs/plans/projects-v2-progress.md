@@ -71,13 +71,13 @@
 | Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 重复字段、取材时工作树变化、外部代理真实回传 |
 | Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 身份切换、编辑后导出及接收方核对 |
 | Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 等级与本机记录一致性、真实代理停止回执 |
-| Q59 | 集中版 | [knowledge](../../modules/projects/knowledge_test.go) · 引用离线合并与恢复，接收无回环 | 真实笔记主树变更与多项目引用 |
-| Q60 | 集中版 | [decision_tasks](../../modules/projects/decision_tasks_test.go) · 任务投影授权与已删除目标拒绝 | 架构决策采纳、替代和追溯全程 |
-| Q61 | 集中版 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料 | [多来源搜索撤权与断网恢复](./projects-v2-implementation.md#资料检索与撤权)待运行，另验祖先锁定 |
-| Q62 | 集中版 | [activityTimeline](../../modules/projects/web/tests/activityTimeline.test.mjs) · 按来源和事件身份去重 | 多端活动范围和隐私核对 |
-| Q63 | 集中版 | [reports](../../modules/projects/reports_test.go) · 报告事实和证据范围，隔离其他项目内容 | 完整周期导出及周报实耗核对 |
-| Q64 | 集中版 | [归档排除、依赖阻塞和停滞风险](../../modules/projects/development_risks_test.go)，[延后与解除](../../modules/projects/web/tests/projectRisks.test.mjs)，[重载后恢复及任务跳转](../../scripts/e2e-projects-capabilities.mjs) | 多端提醒差异 |
-| Q65 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板与离线副本恢复，敏感输入拒绝 | 整机恢复后文档、引用、授权逐项核对 |
+| Q59 | 集中版 | [knowledge](../../modules/projects/knowledge_test.go) · 引用离线合并与恢复，接收无回环 | 主树与共享单页的重选、解除和跨项目去重 |
+| Q60 | 集中版 | [decision_tasks](../../modules/projects/decision_tasks_test.go) · 任务投影授权与已删除目标拒绝 | 创建时任务版本变化、人工采纳、替代与追溯 |
+| Q61 | 集中版 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料 | [多来源搜索撤权与断网恢复](./projects-v2-implementation.md#资料检索与撤权)待运行，另验同页重绑、身份切换及祖先锁定 |
+| Q62 | 集中版 | [activityTimeline](../../modules/projects/web/tests/activityTimeline.test.mjs) · 按来源和事件身份去重 | 逐行游标与项目归属、多端活动范围和隐私核对 |
+| Q63 | 集中版 | [reports](../../modules/projects/reports_test.go) · 报告事实和证据范围，隔离其他项目内容 | 同名任务替换、完整周期导出及周报实耗核对 |
+| Q64 | 集中版 | [归档排除、依赖阻塞和停滞风险](../../modules/projects/development_risks_test.go)，[延后与解除](../../modules/projects/web/tests/projectRisks.test.mjs)，[重载后恢复及任务跳转](../../scripts/e2e-projects-capabilities.mjs) | 分支改绑、跨窗口延后和多端提醒差异 |
+| Q65 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板与离线副本恢复，敏感输入拒绝 | 恢复后旧授权失效，整机文档与引用逐项核对 |
 | Q66 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 任务抽屉保存与焦点返回，三种视口 | 浅深色、双密度、错误重试组合 |
 | Q67 | 集中版 | [projectShortcuts](../../modules/projects/web/tests/projectShortcuts.test.mjs) · 输入法和浏览器保留键不触发命令 | 自定义键位与危险动作联验 |
 | Q68 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 360 和 768 像素宽模拟触控编辑及移动 | 手机和平板实机评审和异常确认 |
@@ -2818,3 +2818,11 @@ git diff --check
 - **手工交接**　[服务端](../../modules/projects/ai_handoff.go)在取材后复查工作树与任务，再签发或核对下载确认。[回报窗口](../../modules/projects/web/src/TaskHandoff.tsx)保留粘贴原文，按任务和起点核对返回结果。简报与本机记录沿用同一[授权等级](../../modules/projects/domain/disclosure/templates.go)，未开放外部代理直接控制。
 - **同步归属**　第 1 类项目策略、模板和明确保存的任务引用沿用 `projects` 的出站、快照与备份。第 3 类会话版本、回报原文、授权和等级记录只留在本机运行期间。无新增表、偏好、同步实体或首页块。
 - **待验**　[任务会话与手工交接](./projects-v2-implementation.md#任务会话与手工交接)用例已编写，编译、回归及竞态检查留到 Phase 9 编码完成后。浏览器多窗口、真实模型及外部交接仍待联验。
+
+### Phase 9 · Q59–Q65 资料、报告与风险
+
+- **资料与决策**　[目录与模板](../../modules/projects/knowledge.go)在交付回执前重新核对身份、主树与决策任务。[资料联验](../../scripts/e2e-projects-knowledge.mjs)增加双项目引用、重选、解除和去重场景。
+- **检索与时间线**　[笔记投影](../../modules/projects/activity.go)按贡献项目复核关联版本和回执顺序。[浏览器](../../modules/projects/web/src/activityTimeline.ts)拒绝归属不符、时间无效或游标停滞的来源。
+- **报告与提醒**　[报告来源](../../modules/projects/reports.go)与正文分别核对。[CI 汇总](../../modules/projects/risk_ci.go)在账号读取后复查仓库和分支。[延后记录](../../modules/projects/web/src/projectRisks.ts)分别按来源核对快照时间。
+- **同步归属**　第 1 类已确认的文档和引用由各自所有者同步。第 3 类查询快照、版本摘要、窗口接收时间和临时授权不单独同步或备份。无新增持久化字段、首页块或跨模块依赖。
+- **待验**　[资料、报告与风险的来源核对](./projects-v2-implementation.md#资料报告与风险的来源核对)与[资料检索及撤权](./projects-v2-implementation.md#资料检索与撤权)均待 Phase 9 编码完成后集中执行。浏览器、真实目录权限、决策采纳与替代、物理设备及整机恢复仍待联验。

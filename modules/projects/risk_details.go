@@ -72,6 +72,7 @@ type riskDetails struct {
 // 通过请求体传递定位信息，避免把设备关注的项目与任务标识写入地址。范围失效与空结果共用同一种回应。
 func (m *Module) handleRiskDetails(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	owner := m.requestIdentity(r)
 	var selection riskSelection
 	if !decode(w, r, &selection) {
 		return
@@ -87,8 +88,8 @@ func (m *Module) handleRiskDetails(w http.ResponseWriter, r *http.Request) {
 	} else {
 		items, err = m.st.readPlanRisks(r.Context(), time.Now().In(m.Loc), selection)
 	}
-	if errors.Is(err, errRiskChanged) {
-		writeErr(w, http.StatusConflict, err)
+	if errors.Is(err, errRiskChanged) || owner != m.requestIdentity(r) {
+		writeErr(w, http.StatusConflict, errRiskChanged)
 		return
 	}
 	if err != nil {

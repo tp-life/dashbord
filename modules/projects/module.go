@@ -1193,3 +1193,12 @@ func (m *Module) publish(ev events.Event) {
 func (m *Module) changed(summary string) {
 	m.publish(events.Event{Type: TypeProjectsChanged, Source: "projects", Summary: summary})
 }
+
+// requestIdentity 接收 r（已由宿主鉴权的 HTTP 请求），返回只在本次请求内比较的身份字符串，无解析器时沿用本机模式。
+// 不赋予访问能力。空身份不能签发助手授权，普通在线表单仍由宿主鉴权，不把身份写入资料、回执或同步记录。
+func (m *Module) requestIdentity(r *http.Request) string {
+	if m.DraftOwner == nil {
+		return "local"
+	}
+	return strings.TrimSpace(m.DraftOwner(r))
+}

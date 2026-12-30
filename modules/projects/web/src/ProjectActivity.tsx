@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import { api, CAP, Card, openLink, useCapability, useFeatures, useLiveEvent } from './runtime'
 import { useResourceVisibility } from './useResourceVisibility'
 import { developmentEventKey } from './taskDevelopmentRefs'
-import { labels, orderedActivity, timelinePage, type Selection, type Page, type Pages, type Positions, type Source } from './activityTimeline'
+import { checkedActivityPage, labels, orderedActivity, timelinePage, type Selection, type Page, type Pages, type Positions, type Source } from './activityTimeline'
 
 type DateRange = { from?: string; to?: string }
 type Request = DateRange & { project: string; scope: string; source: Source; query: string; cursor: string; merged?: boolean }
@@ -47,7 +47,7 @@ function SourceRequest({ request, receive }: { request: Request; receive: (value
     const path = source === 'script' ? '/activity/scripts' : '/activity/query'
     void api<Page>('/api/projects-hub/' + encodeURIComponent(project) + path, {
       method: 'POST', cache: 'no-store', signal: controller.signal, body: JSON.stringify({ source, scope, query, cursor, from, to, merged }),
-    }).then(result => { if (live) receive(Array.isArray(result?.items) ? result : null) }).catch(() => { if (live) receive(null) })
+    }).then(result => { if (live) receive(checkedActivityPage(result, source, project, scope, cursor)) }).catch(() => { if (live) receive(null) })
       .finally(() => window.clearTimeout(timeout))
     return () => { live = false; window.clearTimeout(timeout); controller.abort() }
   }, [project, source, scope, query, cursor, from, to, merged, receive])

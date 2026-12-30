@@ -22,6 +22,8 @@ export type Evidence = {
 }
 export type RiskReport = { observed_at: string; items: Evidence[]; unverified_ci: string[] }
 type Source = 'plan' | 'ci' | 'git' | 'deploy'
+/** 各来源按本机收到数据的时间独立比较。没有外部采样时间时只使用本窗口收到快照的时刻。 */
+export type RiskReadTimes = Record<Source, number>
 export type Risk = {
   key: string
   stamp: string
@@ -215,7 +217,7 @@ export function readReminders(raw: string | null, now: number, cleaning = false)
 export function setReminder(records: Reminder[], risk: Risk, now: number, defer: boolean, readAt = Number.POSITIVE_INFINITY): Reminder[] {
   // 锁只能串行化写入，不能保证拿到锁的页面拥有最新证据。过时快照不可覆盖其他页面已延后的新版本。
   const previous = records.find(entry => entry.key === risk.key && entry.until > now)
-  if (previous && (risk.source === 'plan' || risk.source === 'ci')) {
+  if (previous) {
     const saved = previous.until - hour
     if (saved > now || (previous.stamp !== risk.stamp && (!defer || saved >= readAt || risk.uncertain))) return records
   }
@@ -227,17 +229,18 @@ export function setReminder(records: Reminder[], risk: Risk, now: number, defer:
 
 /**
  * 接收 records（旧提醒）、items（本轮证据）、complete（按项目核对来源的函数）、now（毫秒）及
- * planReadAt（最近成功读取计划与 CI 的客户端发起时间），返回仍应保留的提醒。
+ * readAt（各来源在浏览器中的读取时间，数字表示同一批读取），返回仍应保留的提醒。
  * 来源失效不等于解除。有效来源确认解除后清除延后状态，同样的问题随后再次出现时应立即提示，无异常。
  */
-export function retainReminders(records: Reminder[], items: Risk[], complete: (record: Reminder) => boolean, now: number, planReadAt = Number.POSITIVE_INFINITY): Reminder[] {
+export function retainReminders(records: Reminder[], items: Risk[], complete: (record: Reminder) => boolean, now: number, readAt: number | RiskReadTimes = Number.POSITIVE_INFINITY): Reminder[] {
   const current = new Map(items.map(item => [item.key, item.stamp]))
   return records.filter(entry => {
     if (entry.until <= now) return false
     // 只有在设置提醒后发起且成功的读取才能作废该记录。时间一律来自浏览器，避免混用服务器时钟。
     // 来源不完整时保留存储中的版本；渲染端仍只延后与当前证据完全一致的风险。
-    if ((entry.source === 'plan' || entry.source === 'ci') && (entry.until - hour >= planReadAt || !complete(entry))) return true
-    return current.has(entry.key) ? current.get(entry.key) === entry.stamp : !complete(entry)
+    const observed = typeof readAt === 'number' ? readAt : readAt[entry.source]
+    if (entry.until - hour >= observed || !complete(entry)) return true
+    return current.get(entry.key) === entry.stamp
   })
 }
 

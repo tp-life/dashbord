@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/broker"
@@ -95,6 +96,56 @@ func TestKnowledgeBindingDuringRead(t *testing.T) {
 	for _, path := range []string{"knowledge", "note-tree"} {
 		if strings.Contains(read(path, 409), "旧标题") {
 			t.Fatal("改绑后仍展示原资料")
+		}
+	}
+}
+
+// TestKnowledgeDecisionReceipt 接收 t（*testing.T），无返回值。项目外只发送稳定引用，任务在创建期间变化则不再交付草稿导航。
+func TestKnowledgeDecisionReceipt(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	wb.DB().SetMaxOpenConns(1)
+	p, err := st.CreateProject(Project{Name: "决策复核"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "main"
+	if _, err = st.UpdateProjectMeta(p.ID, ProjectMeta{NoteID: &root}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "内部任务标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	// 隔离总线只测试本机协议。模拟提供者串行回写当前项目任务，不允许调用方跨模块持锁或重复提交。
+	m.Broker = broker.New(func(string) bool { return true }, func() bool { return false })
+	calls := 0
+	// provide 接收请求上下文、内置调用方与原始命令，返回已创建的页面回执。发送任务内容或未按版本化协议选择时失败。
+	provide := func(ctx context.Context, caller broker.Caller, arg any) (any, error) {
+		calls++
+		raw, ok := arg.(json.RawMessage)
+		var cmd struct {
+			Kind    string   `json:"kind"`
+			Project string   `json:"project"`
+			IDs     []string `json:"ids"`
+		}
+		if !ok || caller.ID != "projects" || json.Unmarshal(raw, &cmd) != nil || cmd.Kind != "adr_tasks" || cmd.Project != p.ID ||
+			len(cmd.IDs) != 1 || cmd.IDs[0] != task.ID || strings.Contains(string(raw), task.Title) || strings.Contains(string(raw), `"tasks"`) {
+			t.Fatal("模板请求越过任务引用范围")
+		}
+		if _, err := wb.DB().ExecContext(ctx, "UPDATE projects_tasks SET updated_at=? WHERE id=?", task.UpdatedAt.Add(time.Second), task.ID); err != nil {
+			return nil, err
+		}
+		return []byte(`{"id":"created-draft","parent_id":"main"}`), nil
+	}
+	if err = m.Broker.ProvideWithLocal("notes", module.CapabilitySpec{ID: capKnowledgeCreate, Visibility: "compiled_only", Effect: "write"}, nil, provide); err != nil {
+		t.Fatal(err)
+	}
+	request := map[string]any{"kind": "adr", "parent_id": root, "parent_version": p.UpdatedAt, "operation": "a78a873a-0281-4d45-bb67-eb031cff310a", "title": "决策", "tasks": []decisionPick{{ID: task.ID, At: task.UpdatedAt}}}
+	for range 2 {
+		got := aiPost(t, m, p.ID+"/knowledge/create", request)
+		if got.Code != 409 || calls != 1 || strings.Contains(got.Body.String(), "created-draft") || !strings.Contains(got.Body.String(), "关联任务已变化") {
+			t.Fatal(got.Code, calls, got.Body.String())
 		}
 	}
 }

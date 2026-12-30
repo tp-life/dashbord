@@ -14,6 +14,25 @@ import (
 
 const capNotesSubtreeV1 = "notes.subtree.v1"
 
+// noteBinding 只在请求内保存项目主树和项目版本。先解绑再绑回相同目录也会推进版本，不能沿用之前读取的内容。
+type noteBinding struct {
+	root    string
+	version time.Time
+}
+
+// readNoteBinding 接收 ctx（请求上下文）与 project（项目 ID 字符串），返回同一行的主树快照或读取错误。
+// 单次只读查询不持有跨模块事务。时间归一到 UTC，避免数据库驱动为同一时刻创建不同的时区指针。
+func (s *Store) readNoteBinding(ctx context.Context, project string) (noteBinding, error) {
+	var binding noteBinding
+	err := s.db.QueryRowContext(ctx, "SELECT note_id,updated_at FROM projects_live_items WHERE id=?", project).Scan(&binding.root, &binding.version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return noteBinding{}, ErrNotFound
+	}
+	binding.root = strings.TrimSpace(binding.root)
+	binding.version = binding.version.UTC()
+	return binding, err
+}
+
 // noteLookup 由消费方定义，默认只核对标识，详情页才显式申请目录。
 type noteLookup struct {
 	ID     string `json:"id"`
@@ -42,12 +61,8 @@ type noteProjection struct {
 // linkedNoteID 按 ctx（请求上下文）、projectID（string，项目标识）读取当前主笔记标识。
 // 单条只读查询无需写锁，返回标识或项目不存在、读取错误。先释放连接再请求笔记，避免单连接死锁。
 func (s *Store) linkedNoteID(ctx context.Context, projectID string) (string, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx, "SELECT note_id FROM projects_live_items WHERE id=?", projectID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return strings.TrimSpace(id), err
+	binding, err := s.readNoteBinding(ctx, projectID)
+	return binding.root, err
 }
 
 // lookupNote 按 ctx（请求上下文）和 req（noteLookup，目标与用途）返回目录投影或可公开的引用错误。

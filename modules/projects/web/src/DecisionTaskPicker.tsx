@@ -1,6 +1,7 @@
 /** 决策草稿复用当前项目时间线，跨页只保留人工选择，关闭模板后清空本机候选。 */
 import { useEffect, useState } from 'react'
 import { api } from './runtime'
+import { checkedActivityPage } from './activityTimeline'
 
 /** 任务的标题供当前视图辨认。创建时只提交标识与读取版本，避免将标题复制到笔记。 */
 export type DecisionPick = { id: string; title: string; at: string }
@@ -20,7 +21,7 @@ export function DecisionTaskPicker({ project, selected, busy, onChange }: Props)
         method: 'POST', signal: controller.signal, cache: 'no-store',
         body: JSON.stringify({ scope: 'project', source: 'task', query, cursor: history[history.length - 1] }),
       }).then(result => {
-        if (!controller.signal.aborted) setPage(result)
+        if (!controller.signal.aborted) setPage(checkedActivityPage(result, 'task', project, 'project', history[history.length - 1]))
       }).catch(() => { if (!controller.signal.aborted) setPage(null) })
     }, 220)
     return () => { window.clearTimeout(timer); controller.abort() }

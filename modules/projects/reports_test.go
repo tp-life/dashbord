@@ -43,6 +43,60 @@ func TestProjectReportFacts(t *testing.T) {
 	}
 }
 
+// TestReportSourceRevision 接收 t（*testing.T），无返回值。各周期预览与复读必须同版，替换任务即使正文未变也要使原确认失效。
+func TestReportSourceRevision(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "来源核对"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "同名任务"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := task.CreatedAt.UTC().Format(time.DateOnly)
+	other, err := st.CreateTask(Task{ProjectID: p.ID, Title: task.Title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 两张同名卡片交换编号后，显示内容与清单顺序不变，但实际对应任务已经调换。
+	before := map[string]reportPreview{}
+	for _, kind := range []string{"day", "week", "month", "incident", "release", "archive"} {
+		req := reportRequest{Kind: kind, Zone: "UTC", Day: date, End: date}
+		view, err := st.projectReport(t.Context(), p.ID, req)
+		if err != nil || view.SourceRevision == "" {
+			t.Fatal(kind, err)
+		}
+		req.VerifyOnly = true
+		verified, err := st.projectReport(t.Context(), p.ID, req)
+		if err != nil || view.SourceRevision != verified.SourceRevision || view.Body != verified.Body {
+			t.Fatal(kind, err)
+		}
+		before[kind] = view
+	}
+	// 隔离库只含两项，用同一事务先移到空闲编号，再交换原编号，保留所有引用和主键。
+	tx, err := st.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("UPDATE projects_tasks SET number=number+100 WHERE project_id=?", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("UPDATE projects_tasks SET number=CASE WHEN id=? THEN ? ELSE ? END WHERE project_id=?", task.ID, other.Number, task.Number, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for kind, prior := range before {
+		view, err := st.projectReport(t.Context(), p.ID, reportRequest{Kind: kind, Zone: "UTC", Day: date, End: date, VerifyOnly: true})
+		if err != nil || view.Body != prior.Body || view.SourceRevision == prior.SourceRevision {
+			t.Fatal("同名替换未使报告确认失效", kind, err)
+		}
+	}
+}
+
 // TestReportEvidenceScope 接收 t（*testing.T 隔离环境），无返回值。
 // 校验单版本只使用用户确认的关联；跨项目、已解除的需求边或本机检查点进入便携正文时立即失败。
 func TestReportEvidenceScope(t *testing.T) {

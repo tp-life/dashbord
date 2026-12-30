@@ -11,6 +11,25 @@ export type Pages = Partial<Record<Source, Page | null>>
 /** 空字符串从来源首页读取。未登记的来源已经读完或由用户明确跳过，不保留它的任何旧结果。 */
 export type Positions = Partial<Record<Source, string>>
 
+/** 接收 page（单来源回执）、source（来源）、project 与 scope（项目及范围）、cursor（本页起点）。
+ * 返回可展示的页或空值。拒绝跨项目行、损坏的时间及不前进的游标，不能用部分有效行推断被拒绝范围的数量。
+ * 旧服务没有逐项游标时允许阅读，由统一翻页逻辑判断能否继续，项目组成员与笔记后代仍由服务端核权。
+ */
+export function checkedActivityPage<T extends Page>(page: T, source: Source, project: string, scope: string, cursor: string): T | null {
+  if (!Array.isArray(page?.items) || page.items.length > 20) return null
+  for (const item of page.items) {
+    if (typeof item?.id !== 'string' || !item.id.trim() || typeof item.title !== 'string') return null
+    if (source === 'note' ? item.project || item.name || item.task || item.milestone
+      : typeof item.project !== 'string' || !item.project.trim() || (scope === 'project' && item.project !== project)) return null
+    if (source === 'release' ? item.at != null : typeof item.at !== 'string' || !Number.isFinite(Date.parse(item.at))) return null
+  }
+  if (page.next != null && (typeof page.next !== 'string' || !page.next || page.next === cursor || !page.items.length)) return null
+  if (page.after != null && (!Array.isArray(page.after) || page.after.length !== page.items.length ||
+    page.after.some(value => typeof value !== 'string' || !value || value === cursor) ||
+    new Set(page.after).size !== page.after.length || (page.next && page.next !== page.after[page.after.length - 1]))) return null
+  return page
+}
+
 /** 接收 at（带时区的时间字符串），返回秒内纳秒数。无小数补零，避免按毫秒排序时覆盖更精确的先后关系。 */
 function fraction(at: string) {
   return Number((/\.(\d{1,9})/.exec(at)?.[1] || '').padEnd(9, '0'))

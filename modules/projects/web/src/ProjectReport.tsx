@@ -17,7 +17,7 @@ const kinds = {
   day: '日报', week: '周报', month: '月报', iteration: '迭代报告',
   release: '版本报告', incident: '故障复盘', archive: '归档报告',
 }
-type Preview = { risk_revision?: string; risk_review?: RiskReview; plan_links?: PlanSource[]; plan_revision?: string; title: string; body: string; root: string; local?: Evidence[]; script_window?: { from: string; to: string }; can_polish?: boolean; ci_revision?: string }
+type Preview = { source_revision?: string; risk_revision?: string; risk_review?: RiskReview; plan_links?: PlanSource[]; plan_revision?: string; title: string; body: string; root: string; local?: Evidence[]; script_window?: { from: string; to: string }; can_polish?: boolean; ci_revision?: string }
 type Draft = { risk?: AdoptedRisk; next: string; reflection: string; details?: Record<string, string> }
 
 // 仅用户手写或逐条采纳的事实进入下列栏目。未填写时明确标记，不能从缓存和产物推断发布、恢复或回退结果。
@@ -210,6 +210,15 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
     }
   }
 
+  /** 接收 latest（再次生成的规则报告），返回与当前预览的来源及正文是否一致，无外部错误。
+   * 旧服务缺少来源版本，允许阅读及普通本地下载，不能替用户确认同名任务或同文异源的报告。
+   */
+  function matchesPreview(latest: Preview) {
+    return !!preview?.source_revision && latest.source_revision === preview.source_revision &&
+      latest.root === preview.root && latest.title === preview.title && latest.body === preview.body &&
+      latest.plan_revision === preview.plan_revision
+  }
+
   /** 无参数，返回下载处理的 Promise。普通报告沿用本地下载，保留原样摘要时先核对正文和来源。
    * 核对期间锁定草稿，撤权或切换后丢弃结果，失败保留手写处置。临时地址在触发下载后释放。
    */
@@ -221,7 +230,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
       try {
         const latest = await read(true)
         if (sequence.current !== current) return
-        if (latest.risk_revision !== retained.revision || latest.body !== preview.body || latest.plan_revision !== preview.plan_revision) {
+        if (latest.risk_revision !== retained.revision || !matchesPreview(latest)) {
           return expireRisks()
         }
       } catch {
@@ -249,7 +258,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
       const [latest, tree] = await Promise.all([read(true), projectsApi.noteTree(project)])
       if (current !== sequence.current) return
       if (retained && latest.risk_revision !== retained.revision) return expireRisks()
-      if (latest.body !== preview.body || latest.root !== preview.root || latest.plan_revision !== preview.plan_revision ||
+      if (!matchesPreview(latest) ||
         tree.status !== 'linked' || tree.root?.id !== preview.root) {
         invalidate()
         notify('项目资料已变化，请重新生成并确认', true)
@@ -342,7 +351,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
           apply={(field, text) => editDraft({ [field]: text })} />}
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" className="ui-btn" disabled={staleRisk} onClick={() => void download()}>下载 Markdown</button>
-          {notes && preview.root ? <>
+          {!preview.source_revision ? <span className="text-muted">当前服务缺少来源版本，请更新服务后再保存到笔记。</span> : notes && preview.root ? <>
             <label><input type="checkbox" disabled={staleRisk} checked={approved} onChange={event => setApproved(event.target.checked)} /> 确认保存正文、人工补充和反思</label>
             <button type="button" className="ui-btn" disabled={!approved || staleRisk} onClick={() => void save()}>保存到主笔记</button>
           </> : <span className="text-muted">关联主笔记后可保存到笔记目录</span>}

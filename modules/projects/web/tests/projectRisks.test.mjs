@@ -45,6 +45,23 @@ test('归档和暂停保留部署提醒，未就绪不能确认解除', () => {
   assert.deepEqual(retainReminders(saved, resolved.items, resolved.complete, now), [])
 })
 
+/** 无参数及返回值。计划重新轮询时仓库和部署可能没有刷新，旧页不能误清或覆盖别的窗口刚延后的新证据。 */
+test('部署与仓库延后按各自收到快照的时间独立清理', () => {
+  const git = { is_repo: true, conflicted: 1, changed: 1, untracked: 0, checked_at: new Date(now).toISOString() }
+  const stats = new Map([['a', { total: 3, running: 1, bad: 2 }]])
+  const base = { ...input, projects: [{ ...project, git }], stats, ready: true, report: null }
+  const current = projectRisks(base)
+  const records = current.items.map(item => setReminder([], item, now + 15, true)[0])
+  assert.equal(records.length, 2)
+  const old = { plan: now + 60, ci: now + 60, git: now, deploy: now }
+  assert.deepEqual(retainReminders(records, [], current.complete, now + 80, old), records)
+  for (const item of current.items) {
+    assert.equal(setReminder(records, { ...item, stamp: 'older' }, now + 80, true, old[item.source]), records)
+  }
+  const remaining = retainReminders(records, [], current.complete, now + 80, { ...old, deploy: now + 70 })
+  assert.deepEqual(remaining.map(item => item.source), ['git'])
+})
+
 /** 无参数与返回值。零时间、冲突优先级及项目之间的来源隔离错误时断言失败。 */
 test('长期改动不读取零时间，其他仓库未检查不影响本仓库解除', () => {
   const git = { is_repo: true, changed: 3, untracked: 0, checked_at: new Date(now).toISOString(), dirty_since: '0001-01-01T00:00:00Z' }
