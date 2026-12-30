@@ -218,8 +218,11 @@ func (m *Module) builtinSeedMap() map[string]BuiltinProblemSeed {
 // Summary 接收宿主上下文，返回学习摘要与可选错误。休假仅显示状态，原始训练记录继续保留。
 func (m *Module) Summary(_ context.Context) (module.Summary, error) {
 	now := m.now()
-	today := m.buildTodayPlan(now)
-	dueProbs, dueCards := m.countDue(now)
+	today, err := m.confirmedToday(now)
+	if err != nil {
+		return module.Summary{}, err
+	}
+	dueProbs, dueCards := today.DueProblems, today.DueCards
 	cfg, _ := m.Store.GetPracticeSettings()
 	doneToday := 0
 	for _, it := range today.Items {
@@ -269,8 +272,11 @@ func (m *Module) CalendarItems(from, to time.Time) ([]CalendarItem, error) {
 	if !dayStart.Before(to) || !dayEnd.After(from) {
 		return nil, nil
 	}
-	plan := m.buildTodayPlan(now)
-	dueProbs, dueCards := m.countDue(now)
+	plan, err := m.confirmedToday(now)
+	if err != nil {
+		return nil, err
+	}
+	dueProbs, dueCards := plan.DueProblems, plan.DueCards
 	done := 0
 	for _, it := range plan.Items {
 		if it.DoneToday {
@@ -465,6 +471,7 @@ type TodayItem struct {
 
 // TodayPlan 只公开是否暂停，不公开返学日期和休假版本。
 type TodayPlan struct {
+	Accepted     bool        `json:"accepted,omitempty"`
 	ReviewPaused bool        `json:"review_paused,omitempty"`
 	Date         string      `json:"date"`
 	Streak       int         `json:"streak"`
@@ -669,9 +676,9 @@ func (m *Module) skippedSlugs() map[string]bool {
 	return skip
 }
 
-// dailyProblems 接收规划时间和按提交顺序排列的作答，返回推荐题目。题面缓存缺失时使用标识占位，未配置来源时回退到本地题池。
+// dailyProblems 接收规划时间、按提交顺序排列的作答和可选的已采纳题目，返回当日题目。题面缓存缺失时使用标识占位，未配置来源时回退到本地题池。
 // 只根据今天之前的记录选题，今天的成绩仅标记进度。切换预算时不重复拉取源码活动或计算连续学习天数。
-func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []TodayItem {
+func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt, accepted []domain.Task) []TodayItem {
 	w := m.reviewWindow(now)
 	if w.Paused {
 		return []TodayItem{}
@@ -686,11 +693,12 @@ func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []Toda
 
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	doneTodaySet := map[string]bool{}
-	var earlier []PracticeAttempt
+	var earlier, visible []PracticeAttempt
 	for _, a := range attempts {
 		if a.FinishedAt.After(now) {
 			continue
 		}
+		visible = append(visible, a)
 		if a.FinishedAt.Before(dayStart) {
 			earlier = append(earlier, a)
 		} else {
@@ -698,7 +706,22 @@ func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []Toda
 		}
 	}
 	policy := m.reviewPolicy()
-	current := schedulesOf(attempts, policy, now)
+	current := schedulesOf(visible, policy, now)
+	// 采纳后不重抽题目。远端每日题晚到、不同设备的题库差异和新偏好仅影响下一次建议。
+	// 完成标志仍取真实作答，不接受专注计时或日程完成作为成绩。没有本地题面时保留采纳时的标题。
+	if accepted != nil {
+		items := make([]TodayItem, 0, len(accepted))
+		for _, t := range accepted {
+			p := probMap[t.Ref]
+			item := TodayItem{Slug: t.Ref, FrontendID: p.FrontendID, Title: t.Title, Difficulty: p.Difficulty, Tags: p.Tags, DoneToday: doneTodaySet[t.Ref], Schedule: current[t.Ref], Reason: "planned"}
+			if t.Kind == "review" {
+				item.Reason = "review"
+				item.OverdueDays = item.Schedule.OverdueDays(now)
+			}
+			items = append(items, item)
+		}
+		return items
+	}
 	scheds := schedulesOf(earlier, policy, now)
 	skip := m.skippedSlugs()
 	// 把今日仍应等待的积压题从所有自动来源剔除，防止每日题、题单和薄弱标签绕过恢复上限。
@@ -769,12 +792,26 @@ func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []Toda
 		fallback = next(listSlugs(defaultDailyList))
 	}
 	if fallback == "" && len(freePool) > 0 {
-		fallback = freePool[deterministicIndex("daily:"+dateStr, len(freePool))].Slug
+		// 固定起点循环一周，先找未作答的题。全都做过时沿用第一道可用题，不能因起点已暂停而放弃整池。
+		start := deterministicIndex("daily:"+dateStr, len(freePool))
+		for i := range freePool {
+			slug := freePool[(start+i)%len(freePool)].Slug
+			if skip[slug] || slug == "" {
+				continue
+			}
+			if fallback == "" {
+				fallback = slug
+			}
+			if _, seen := scheds[slug]; !seen {
+				fallback = slug
+				break
+			}
+		}
 	}
 	daily := fallback
-	if off, err := m.Store.GetPracticeDailyCache(beijingDate(now)); err == nil && !off.PaidOnly {
+	if off, err := m.Store.GetPracticeDailyCache(beijingDate(now)); err == nil && off.Slug != "" && !off.PaidOnly && !probMap[off.Slug].PaidOnly && !skip[off.Slug] {
 		solvedBefore := false // 官方题晚到时保留已经完成的替代题。
-		for _, a := range attempts {
+		for _, a := range visible {
 			solvedBefore = solvedBefore || (a.Slug == fallback && !a.FinishedAt.Before(dayStart) && a.FinishedAt.Unix() < off.FetchedAt)
 		}
 		if !solvedBefore || doneTodaySet[off.Slug] {
@@ -785,7 +822,12 @@ func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []Toda
 	// 不改写已有排期，关闭复习后仍沿用每日题及题单回退。
 	reserveReview := cfg.IncludeReview && cfg.DailyCount == 1
 	if daily != "" && !reserveReview && !skip[daily] {
-		addItem(daily, "daily", 0)
+		// 每日题与到期题重合时只占一格。保留复习身份，短时预算与自动调度都能识别该任务。
+		if st, ok := scheds[daily]; cfg.IncludeReview && ok && st.IsDue(now) {
+			addItem(daily, "review", st.OverdueDays(now))
+		} else {
+			addItem(daily, "daily", 0)
+		}
 	}
 
 	// 复习开启后优先选择最早到期的题，同日按题目标识稳定排序。
@@ -797,7 +839,7 @@ func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []Toda
 		}
 		var dues []dueCandidate
 		for slug, st := range scheds {
-			if skip[slug] || picked[slug] || !st.IsDue(now) {
+			if skip[slug] || picked[slug] || probMap[slug].PaidOnly || !st.IsDue(now) {
 				continue
 			}
 			dues = append(dues, dueCandidate{slug: slug, overdue: st.OverdueDays(now), dueAt: *st.DueAt})
@@ -881,9 +923,26 @@ func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []Toda
 
 // buildTodayPlan 接收当前时间，返回旧版今日题目与统计。沿用原入口的容错规则，未读取到记录时按空集合展示。
 func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
+	// 公开能力和其他消费方保留原有推荐范围，不能通过摘要间接读取用户采纳时保存的标题。
+	return m.todayWithProblems(now, nil)
+}
+
+// confirmedToday 接收已按规划时区换算的 now（time.Time），返回与今日页一致的计划或读取错误。
+// 宿主摘要与日历只发布数量，不能把已采纳的私有任务标题和学习记录传递给外部调用方。
+func (m *Module) confirmedToday(now time.Time) (TodayPlan, error) {
+	accepted, err := m.Store.acceptedProblems(now)
+	if err != nil {
+		return TodayPlan{}, err
+	}
+	return m.todayWithProblems(now, accepted), nil
+}
+
+// todayWithProblems 接收规划时刻 now 和可选的采纳任务 accepted，返回当日题目及统计，无写入。
+// 与旧版摘要共用进度计算，辅助统计读取失败时沿用旧接口空值。采纳记录读取失败由私有入口显式处理。
+func (m *Module) todayWithProblems(now time.Time, accepted []domain.Task) TodayPlan {
 	dateStr := now.Format(time.DateOnly)
 	attempts, _ := m.Store.ListPracticeAttempts("")
-	items := m.dailyProblems(now, attempts)
+	items := m.dailyProblems(now, attempts, accepted)
 	dueProbs, dueCards := m.countDue(now)
 	pendingCards, _ := m.Store.ListPracticeCards("", "pending")
 	dailyDone := 0
@@ -893,6 +952,7 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		}
 	}
 	return TodayPlan{
+		Accepted:     accepted != nil,
 		ReviewPaused: m.reviewWindow(now).Paused,
 		Date:         dateStr,
 		Streak:       m.computeStreak(now),
@@ -1132,9 +1192,20 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // handleToday 接收响应写入器和今日请求，无返回值。仅本模块的页面需要显示偏好，避免将它们加入公开的今日摘要。
 // 偏好与统计互不依赖，分别读取，无需事务或写锁。读取偏好失败时保留练习入口并采用标准密度。
 func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	// 提供工作区身份的宿主必须检查当前用户，纯在线部署沿用路由认证。
+	if (m.DraftOwner != nil || r.Header.Get("X-Practice-Scope") != "") && m.studyPrivateAccess(w, r) == "" {
+		return
+	}
 	now := m.now()
+	plan, err := m.confirmedToday(now)
+	if err != nil {
+		// 查询失败与没有采纳记录必须区分，否则暂时的读取故障会使用户误以为计划被新题覆盖。
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "无法核对已采纳的题目，请重新读取"})
+		return
+	}
 	window := m.reviewWindow(now)
-	if !window.Paused {
+	if !plan.Accepted && !window.Paused {
 		m.refreshDaily(now)
 	}
 	cfg, _ := m.Store.GetPracticeSettings()
@@ -1143,7 +1214,7 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 		Density      string `json:"density,omitempty"`
 		HideStreak   bool   `json:"hide_streak,omitempty"`
 		RefreshAfter int64  `json:"refresh_after"`
-	}{m.buildTodayPlan(now), cfg.Density, cfg.HideStreak, reviewRefreshAfter(now, window)})
+	}{plan, cfg.Density, cfg.HideStreak, reviewRefreshAfter(now, window)})
 }
 
 // handleRetrySync 接收响应写入器 w 与当前工作区的请求 r，无返回值。只重试已提交的本机意图，不修改设置或调用网络同步。

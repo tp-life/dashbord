@@ -51,7 +51,7 @@ export function PracticeDailyWidget({ active = true }: Props) {
     meta={data && <span className="text-xs tabular-nums text-muted">{data.date}</span>}>
     {!data ? <Pending {...state} /> : data.review_paused ?
       <a href="#practice/review" className="p-4 text-sm text-muted">复习派题已暂停 · 管理休假</a> :
-      !row ? <div className="p-4 text-sm text-muted">今天没有可派发的题目。<a href="#practice/lists" className={accent}>查看题单</a></div> :
+      !row ? <div className="p-4 text-sm text-muted">今天没有可派发的题目。{data.accepted && <a href="#practice/today" className={accent}>查看已采纳计划 · </a>}<a href="#practice/lists" className={accent}>查看题单</a></div> :
       <a className="flex min-w-0 flex-col gap-3 p-4 hover:bg-primary/5" href={'#practice/daily:' + row.slug}>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           {difficulty && <Pill tone={difficulty.tone}>{difficulty.label}</Pill>}

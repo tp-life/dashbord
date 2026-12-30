@@ -32,7 +32,10 @@ func (m *Module) studyLoad(now time.Time) ([]domain.Task, []domain.Task, error) 
 	}
 	latest := map[string]PracticeAttempt{}
 	for _, a := range attempts {
-		latest[a.Slug] = a
+		// 其他设备的时钟可能提前。未来的辅助记录不能改变今天的任务类型和独立复测提示。
+		if !a.FinishedAt.After(now) {
+			latest[a.Slug] = a
+		}
 	}
 	var tasks []domain.Task
 	if queue := m.dailyCardQueue(now); len(queue) > 0 {
@@ -46,7 +49,7 @@ func (m *Module) studyLoad(now time.Time) ([]domain.Task, []domain.Task, error) 
 			review = append(review, card)
 		}
 	}
-	for _, p := range m.dailyProblems(now, attempts) {
+	for _, p := range m.dailyProblems(now, attempts, nil) {
 		if p.DoneToday || p.Slug == "" {
 			continue
 		}

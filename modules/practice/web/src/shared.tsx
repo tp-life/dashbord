@@ -2,6 +2,7 @@ import { type Tone } from './runtime'
 
 export const REASON_LABEL: Record<string, string> = {
   daily: '每日一题',
+  planned: '已采纳',
   review: '到期复习',
   list: '题单推进',
   weak_tag: '薄弱题型',

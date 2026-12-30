@@ -147,10 +147,10 @@ export function TodayView({
             </Notice>
         ),
         problems: daily && (
-          <Card title={`今日推荐（${plan.date}）`} description="力扣每日一题、到期复习，其余按设置中的推荐来源选取" flush>
+          <Card title={`${plan.accepted ? '已采纳题目' : '今日推荐'}（${plan.date}）`} description={plan.accepted ? '按已采纳的计划排列，可在今日学习中重新规划' : '力扣每日一题、到期复习，其余按设置中的推荐来源选取'} flush>
             {plan.items.length === 0 ? (
               <div className="p-6">
-                <EmptyState icon={Flame} title="今日暂无推荐题目" description="可前往「题库」同步力扣题库或自选题单开始练习。" />
+                <EmptyState icon={Flame} title={plan.accepted ? "已采纳的计划中没有题目" : "今日暂无推荐题目"} description={plan.accepted ? "可在今日学习中调整任务。" : "可前往「题库」同步力扣题库或自选题单开始练习。"} />
               </div>
             ) : (
               <div className="divide-y divide-hairline-soft">

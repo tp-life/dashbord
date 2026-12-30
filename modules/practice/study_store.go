@@ -9,6 +9,7 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"github.com/tp-life/workbench/syncer"
+	"time"
 )
 
 // StudyHistory 无参数，按因果序和操作号读取学习事件，返回记录或查询、解码错误。单游标读取避免并发插入切开历史。
@@ -25,7 +26,29 @@ func (s *Store) studyEvents(session string) ([]domain.StudyEvent, error) {
 		q += " WHERE id=? OR json_extract(body,'$.point.session')=?"
 		args = []any{session, session}
 	}
-	rows, err := s.db().Query(q+" ORDER BY seq,id", args...)
+	return s.readStudyEvents(q, args...)
+}
+
+// acceptedProblems 接收当前规划时区下的时刻 now（time.Time），返回该日已采纳的题目任务或读取、重放错误。
+// 只取计划修订，不加载专注笔记和笔迹。单条查询固定本次修订集合，不另开事务，避免并发同步把两版计划拼接到一起。
+func (s *Store) acceptedProblems(now time.Time) ([]domain.Task, error) {
+	day := domain.Day{Date: now.Format(time.DateOnly), Zone: now.Location().String()}
+	history, err := s.readStudyEvents(`SELECT body FROM practice_study_events
+		WHERE json_type(body,'$.plan')='object' AND json_extract(body,'$.day.date')=? AND json_extract(body,'$.day.zone')=?`, day.Date, day.Zone)
+	if err != nil || len(history) == 0 {
+		return nil, err
+	}
+	agenda, err := domain.ReplayStudy(day, history)
+	if err != nil || agenda.Plan == nil {
+		return nil, err
+	}
+	return agenda.Plan.ProblemTasks(), nil
+}
+
+// readStudyEvents 接收模块内固定查询 query（string）和绑定值 args，按因果顺序返回完整事件集。
+// 不接收客户端 SQL。单游标复用当前连接，解码或读取失败时不返回半份计划。
+func (s *Store) readStudyEvents(query string, args ...any) ([]domain.StudyEvent, error) {
+	rows, err := s.db().Query(query+" ORDER BY seq,id", args...)
 	if err != nil {
 		return nil, err
 	}

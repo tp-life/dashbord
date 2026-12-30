@@ -51,7 +51,7 @@ export function PracticeTodayWidget({ active = true }: { active?: boolean }) {
             <div className="ui-skeleton h-7" />
           </div>
         ) : (plan.items?.length ?? 0) === 0 ? (
-          <div className="py-4 text-center text-[12px] text-muted">今日暂无推荐题目</div>
+          <div className="py-4 text-center text-[12px] text-muted">{plan.accepted ? '已采纳的计划中没有题目' : '今日暂无推荐题目'}</div>
         ) : (
           <div className="divide-y divide-hairline-soft">
             {plan.items.map((it) => {
@@ -67,9 +67,9 @@ export function PracticeTodayWidget({ active = true }: { active?: boolean }) {
                     <Pill tone="ok">已完成</Pill>
                   ) : dm ? (
                     <Tag>{dm.label}</Tag>
-                  ) : (
+                  ) : it.difficulty ? (
                     <Tag>{it.difficulty}</Tag>
-                  )}
+                  ) : null}
                 </a>
               )
             })}

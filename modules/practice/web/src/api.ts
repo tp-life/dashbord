@@ -195,7 +195,7 @@ export interface TodayItem {
   title_cn: string;
   difficulty: string;
   tags: string[];
-  reason: 'daily' | 'review' | 'list' | 'weak_tag';
+  reason: 'daily' | 'review' | 'list' | 'weak_tag' | 'planned';
   overdue_days?: number;
   done_today: boolean;
   schedule: ScheduleState;
@@ -218,6 +218,7 @@ export type BreakProgress = {
 }
 
 export interface TodayPlan extends TodayDisplay {
+  accepted?: boolean;
   review_paused?: boolean;
   refresh_after?: number;
   date: string;

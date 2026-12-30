@@ -257,3 +257,20 @@ func InitialBudget(goals []Projection) int {
 	}
 	return minutes
 }
+
+// ProblemTasks 无参数，返回已采纳的算法题与复习题快照，保持用户排序，无外部读取或错误。
+// 工作台和今日页只消费题号与当时标题，笔记、手填任务、目标资料和来源说明不能进入推荐列表。
+// 同一题可能在两台设备分别被安排为新题和复习，按稳定题号只展示第一次出现的位置。
+func (p Plan) ProblemTasks() []Task {
+	// 已采纳但只有卡片或路线时必须返回空切片。空指针专用于当天从未采纳计划。
+	out := []Task{}
+	seen := map[string]bool{}
+	for _, t := range p.Items {
+		if (t.Kind != "problem" && t.Kind != "review") || t.Ref == "" || seen[t.Ref] {
+			continue
+		}
+		seen[t.Ref] = true
+		out = append(out, Task{Kind: t.Kind, Ref: t.Ref, Title: t.Title})
+	}
+	return out
+}
