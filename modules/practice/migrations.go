@@ -333,5 +333,9 @@ CREATE TABLE practice_restore_guard(id INTEGER PRIMARY KEY CHECK(id=1),checkpoin
 `},
 		// 仅保存可丢弃的本机加密基线，不进入同步、快照或整机备份。无独立缓存库时由内核在主库幂等建表。
 		{Version: 32, CacheUpSQL: `CREATE TABLE IF NOT EXISTS practice_draft_ancestor(slug TEXT PRIMARY KEY,wrapped TEXT NOT NULL);`},
+		// 更正与原始评分同生命周期，旧评分默认无修订。迁移由内核串行执行，不改写旧分数、时间或复习单元。
+		{Version: 33, UpSQL: `ALTER TABLE practice_card_reviews ADD COLUMN original_grade TEXT;
+ALTER TABLE practice_card_reviews ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE practice_review_peers ADD COLUMN rating_changes INTEGER NOT NULL DEFAULT 0;`},
 	}
 }

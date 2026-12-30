@@ -119,6 +119,20 @@ func (a *PracticeAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts)
 	if err != nil {
 		return nil, err
 	}
+	// 快照与备份不经过此过滤。仅网络同步对旧端隐藏已有更正的事件，避免被旧端降级导出。
+	legacy, err := a.st.legacyRatings()
+	if err != nil {
+		return nil, err
+	}
+	if legacy {
+		kept := records[:0]
+		for _, r := range records {
+			if !correctedRating(r) {
+				kept = append(kept, r)
+			}
+		}
+		records = kept
+	}
 	if blocked {
 		// 不把新策略发给已知不兼容的客户端。保留真实修订并利用部分导出保护避免墓碑，升级后按完整摘要补传。
 		kept := records[:0]
@@ -272,6 +286,13 @@ func (a *PracticeAdapter) ExportEntity(ctx context.Context, kind, id string, opt
 	rec, err := a.exportOne(ctx, kind, id, opts)
 	if err != nil || rec == nil {
 		return rec, err
+	}
+	if correctedRating(*rec) {
+		if legacy, e := a.st.legacyRatings(); e != nil {
+			return nil, e
+		} else if legacy {
+			return nil, errors.New("其他设备尚未支持评分更正，请升级后重新同步学习设置")
+		}
 	}
 	local, err := a.st.GetPracticeLocalSettings()
 	if err != nil {
@@ -585,6 +606,10 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 			if r.EntityType == "card_review" {
 				var rating practiceCardReviewPayload
 				if err = json.Unmarshal(r.Payload, &rating); err != nil {
+					return false, err
+				}
+				// 原评分用于核对重练起点，更正仅影响排期。在清理原库之前拒绝断链或同号异文。
+				if _, err = rating.Changes.Merge(nil); err != nil {
 					return false, err
 				}
 				ratings[r.EntityID] = rating

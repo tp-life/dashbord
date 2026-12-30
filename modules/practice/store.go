@@ -136,13 +136,16 @@ type PracticeCard struct {
 	UpdatedAt  int64            `json:"updated_at"`
 }
 
-// PracticeCardReview is an append-only flashcard review event (synced).
+// PracticeCardReview 以原始操作号同步。首次评分和更正链独立保存，业务读取时只使用重放得到的一次有效评分。
 type PracticeCardReview struct {
-	ID         string    `json:"id"`
-	CardID     string    `json:"card_id"`
-	Cloze      int       `json:"cloze"` // 0 for qa/concept, 1..N for cloze deletions
-	Grade      string    `json:"grade"` // again | hard | good | easy
-	ReviewedAt time.Time `json:"reviewed_at"`
+	Original   string               `json:"original,omitempty"`
+	Changes    domain.RatingChanges `json:"changes,omitempty"`
+	Heads      []string             `json:"heads,omitempty"`
+	ID         string               `json:"id"`
+	CardID     string               `json:"card_id"`
+	Cloze      int                  `json:"cloze"` // 0 for qa/concept, 1..N for cloze deletions
+	Grade      string               `json:"grade"` // again | hard | good | easy
+	ReviewedAt time.Time            `json:"reviewed_at"`
 }
 
 // PracticeSettings 保存随学习模块同步和备份的便携偏好。窗口与面板尺寸绑定具体设备，不进入该结构。
@@ -1312,7 +1315,7 @@ func (s *Store) commitCardReview(r PracticeCardReview, version string, now time.
 		if r.ID == "" {
 			r.ID = uuid.NewString()
 		} else if prev, err := s.GetPracticeCardReview(r.ID); err == nil {
-			if prev.CardID != r.CardID || prev.Cloze != r.Cloze || prev.Grade != r.Grade || version != "" && prev.ReviewedAt.Unix() != r.ReviewedAt.Unix() {
+			if prev.CardID != r.CardID || prev.Cloze != r.Cloze || prev.firstGrade() != r.Grade || version != "" && prev.ReviewedAt.Unix() != r.ReviewedAt.Unix() {
 				return nil, errReuse
 			}
 			return prev, nil
@@ -1359,10 +1362,20 @@ func (s *Store) commitCardReview(r PracticeCardReview, version string, now time.
 
 // SyncUpsertPracticeCardReview 接收 r PracticeCardReview，按稳定标识写入复习评分。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeCardReview(r PracticeCardReview) error {
-	_, err := s.db().Exec(`
-		INSERT INTO practice_card_reviews (id, card_id, cloze, grade, reviewed_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET grade=excluded.grade
-	`, r.ID, r.CardID, r.Cloze, r.Grade, r.ReviewedAt.UTC())
+	changes, err := r.Changes.Merge(nil)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(changes)
+	if err != nil {
+		return err
+	}
+	// 保留首次自评。更新可重建的生效等级，确保目标、证据和排期的读取在同一提交后同时变化。
+	effective, _ := changes.Effective(r.firstGrade())
+	_, err = s.db().Exec(`
+        INSERT INTO practice_card_reviews (id, card_id, cloze, grade, reviewed_at,changes_json,original_grade) VALUES (?, ?, ?, ?, ?,?,?)
+        ON CONFLICT(id) DO UPDATE SET changes_json=excluded.changes_json,grade=excluded.grade,original_grade=excluded.original_grade
+    `, r.ID, r.CardID, r.Cloze, effective, r.ReviewedAt.UTC(), string(raw), r.firstGrade())
 	return err
 }
 
@@ -1407,7 +1420,7 @@ func (s *Store) DeletePracticeCardReview(id string) error {
 
 // ListPracticeCardReviews 接收卡片标识 cardID（string），空值不过滤卡片。返回复习评分列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeCardReviews(cardID string) ([]PracticeCardReview, error) {
-	q := `SELECT id, card_id, cloze, grade, reviewed_at FROM practice_card_reviews`
+	q := `SELECT id, card_id, cloze, COALESCE(original_grade,grade), reviewed_at, changes_json FROM practice_card_reviews`
 	var args []any
 	if cardID != "" {
 		q += ` WHERE card_id=?`
@@ -1422,7 +1435,7 @@ func (s *Store) ListPracticeCardReviews(cardID string) ([]PracticeCardReview, er
 	out := []PracticeCardReview{}
 	for rows.Next() {
 		var r PracticeCardReview
-		if err := rows.Scan(&r.ID, &r.CardID, &r.Cloze, &r.Grade, &r.ReviewedAt); err != nil {
+		if err := r.loadChanges(rows); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -1433,8 +1446,7 @@ func (s *Store) ListPracticeCardReviews(cardID string) ([]PracticeCardReview, er
 // GetPracticeCardReview 按 id string 读取复习评分，返回记录、ErrNotFound 或查询错误。单行读取无需额外加锁。
 func (s *Store) GetPracticeCardReview(id string) (*PracticeCardReview, error) {
 	var r PracticeCardReview
-	err := s.db().QueryRow(`SELECT id, card_id, cloze, grade, reviewed_at FROM practice_card_reviews WHERE id=?`, id).
-		Scan(&r.ID, &r.CardID, &r.Cloze, &r.Grade, &r.ReviewedAt)
+	err := r.loadChanges(s.db().QueryRow(`SELECT id, card_id, cloze, COALESCE(original_grade,grade), reviewed_at, changes_json FROM practice_card_reviews WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

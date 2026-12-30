@@ -416,6 +416,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Put("/cards/{id}", m.handleUpdateCard)
 		r.Delete("/cards/{id}", m.handleDeleteCard)
 		r.Post("/cards/{id}/review", m.handleReviewCard)
+		r.Get("/cards/{id}/ratings", m.handleRatings)
+		r.Post("/cards/{id}/ratings", m.handleRatings)
 		r.Delete("/card-reviews/{id}", m.handleUndoCardReview)
 		r.Post("/cards/batch", m.handleBatchCards)
 		r.Post("/cards/generate", m.handleGenerateCards)

@@ -1,4 +1,5 @@
 // 卡片管理与复习队列。复习筛选随学习导航保存，翻面状态仅留在页面，已确认的重练可跨端接续。
+import { RatingHistory } from './RatingHistory'
 import { ClozeEdit } from './ClozeEdit'
 import { CardExchange, type CardTransfer, type CardFile } from './CardExchange'
 import { CardCitations } from './CardCitations'
@@ -470,7 +471,7 @@ export function CardsView({ quickCard, cardID, rev, onReload, initialDraft }: { 
                             </span>
                           ))}
                           <CardSource card={c} />
-                          {c.source_kind !== 'interview' && c.status !== 'withdrawn' && <CardCitations card={c.id} rev={rev} />}
+                          {c.source_kind !== 'interview' && c.status !== 'withdrawn' && <><CardCitations card={c.id} rev={rev} /><RatingHistory card={c.id} rev={rev} refresh={onReload} /></>}
                         </div>
                         <div className="flex items-center gap-1.5">
                           {(c.status === 'pending' || c.status === 'withdrawn') && (

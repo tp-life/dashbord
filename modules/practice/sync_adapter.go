@@ -111,10 +111,11 @@ type practiceCardPayload struct {
 }
 
 type practiceCardReviewPayload struct {
-	CardID     string `json:"card_id"`
-	Cloze      int    `json:"cloze"`
-	Grade      string `json:"grade"`
-	ReviewedAt int64  `json:"reviewed_at"`
+	Changes    domain.RatingChanges `json:"changes,omitempty"`
+	CardID     string               `json:"card_id"`
+	Cloze      int                  `json:"cloze"`
+	Grade      string               `json:"grade"`
+	ReviewedAt int64                `json:"reviewed_at"`
 }
 
 // toAttemptPayload 接收作答 v（PracticeAttempt），返回不含本地删除状态的同步值。统一为秒级时间，无错误。
@@ -279,7 +280,7 @@ func (a *PracticeAdapter) collect(cfg PracticeSettings, sensitive bool) ([]synce
 				continue
 			}
 			out = append(out, makeRec("card_review", r.ID, practiceCardReviewPayload{
-				CardID: r.CardID, Cloze: r.Cloze, Grade: r.Grade, ReviewedAt: r.ReviewedAt.UTC().Unix(),
+				CardID: r.CardID, Cloze: r.Cloze, Grade: r.firstGrade(), Changes: r.Changes, ReviewedAt: r.ReviewedAt.UTC().Unix(),
 			}))
 		}
 	}
@@ -425,7 +426,7 @@ func (a *PracticeAdapter) collect(cfg PracticeSettings, sensitive bool) ([]synce
 	for _, e := range evidence {
 		out = append(out, makeRec("evidence", e.ID, e))
 	}
-	out = append(out, makeRec("settings", "practice", settingsWire{cfg, 1}))
+	out = append(out, makeRec("settings", "practice", ratingSettings(cfg)))
 	policies, err := a.st.policyRecords("")
 	if err != nil {
 		return nil, err
@@ -708,7 +709,7 @@ func (a *PracticeAdapter) exportOne(_ context.Context, entityType, entityID stri
 			return nil, err
 		}
 		r := makeRec("card_review", rv.ID, practiceCardReviewPayload{
-			CardID: rv.CardID, Cloze: rv.Cloze, Grade: rv.Grade, ReviewedAt: rv.ReviewedAt.UTC().Unix(),
+			CardID: rv.CardID, Cloze: rv.Cloze, Grade: rv.firstGrade(), Changes: rv.Changes, ReviewedAt: rv.ReviewedAt.UTC().Unix(),
 		})
 		return &r, nil
 	case "settings":
@@ -719,7 +720,7 @@ func (a *PracticeAdapter) exportOne(_ context.Context, entityType, entityID stri
 		if err != nil {
 			return nil, err
 		}
-		r := makeRec("settings", "practice", settingsWire{cfg, 1})
+		r := makeRec("settings", "practice", ratingSettings(cfg))
 		return &r, nil
 	default:
 		return nil, fmt.Errorf("不支持的学习实体 %q", entityType)
@@ -793,7 +794,7 @@ func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 		if err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		if rating.CardID != e.Card || rating.Cloze != e.Cloze || rating.Grade != "again" {
+		if rating.CardID != e.Card || rating.Cloze != e.Cloze || rating.firstGrade() != "again" {
 			return syncer.ApplyResult{}, errReuse
 		}
 		if _, err = unit.GetPracticeCard(e.Card); errors.Is(err, ErrNotFound) {
@@ -1368,21 +1369,7 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		if cur, err := a.st.GetPracticeCardReview(rec.EntityID); err == nil && cur != nil {
-			curP := practiceCardReviewPayload{CardID: cur.CardID, Cloze: cur.Cloze, Grade: cur.Grade, ReviewedAt: cur.ReviewedAt.UTC().Unix()}
-			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			return syncer.ApplyResult{}, errReuse
-		} else if err != nil && !errors.Is(err, ErrNotFound) {
-			return syncer.ApplyResult{}, err
-		}
-		if err := a.st.SyncUpsertPracticeCardReview(PracticeCardReview{
-			ID: rec.EntityID, CardID: p.CardID, Cloze: p.Cloze, Grade: p.Grade, ReviewedAt: time.Unix(p.ReviewedAt, 0).UTC(),
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return a.applyRating(rec, p)
 
 	case "settings":
 		var cfg PracticeSettings
@@ -1398,7 +1385,7 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 				if err != nil {
 					return false, "", nil, "学习模块设置", err
 				}
-				raw, h := marshalAndHash(settingsWire{cur, 1})
+				raw, h := marshalAndHash(ratingSettings(cur))
 				return true, h, raw, "学习模块设置", nil
 			},
 			RemoteLabel: func() string { return "学习模块设置" },

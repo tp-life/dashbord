@@ -229,13 +229,29 @@ type settingsWire struct {
 	Protocol int `json:"review_protocol"`
 }
 
+// ratingWire 在原协议上单独声明评分更正能力。旧设备仍可交换普通评分与既有策略。
+type ratingWire struct {
+	settingsWire
+	RatingChanges int `json:"rating_changes"`
+}
+
+// ratingSettings 接收当前偏好，返回包含本机能力的同步载荷，无错误。协议不能由偏好表单写入。
+func ratingSettings(cfg PracticeSettings) ratingWire { return ratingWire{settingsWire{cfg, 1}, 1} }
+
+// legacyRatings 无参数，返回是否存在未声明更正能力的设备或查询错误。仅查询本机协议状态，复用当前事务。
+func (s *Store) legacyRatings() (bool, error) {
+	var blocked bool
+	err := s.db().QueryRow("SELECT EXISTS(SELECT 1 FROM practice_review_peers WHERE rating_changes!=1)").Scan(&blocked)
+	return blocked, err
+}
+
 // observeReviewPeer 接收同步记录 rec 和本机标识 local，返回协议解析或存储错误。
 // 仅在远端合入事务内更新本机运行态。记录较新声明可解除旧端限制，迟到的历史日志不能使新版本倒退。
 func (s *Store) observeReviewPeer(rec syncer.ChangeRecord, local string) error {
 	if rec.DeviceID == "" || rec.DeviceID == local || rec.EntityType != "settings" || rec.Deleted {
 		return nil
 	}
-	var wire settingsWire
+	var wire ratingWire
 	if err := json.Unmarshal(rec.Payload, &wire); err != nil {
 		return err
 	}
@@ -247,7 +263,7 @@ func (s *Store) observeReviewPeer(rec syncer.ChangeRecord, local string) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	_, err = s.db().Exec("INSERT OR REPLACE INTO practice_review_peers(device,hlc,compatible) VALUES(?,?,?)", rec.DeviceID, rec.HLC, wire.Protocol == 1)
+	_, err = s.db().Exec("INSERT OR REPLACE INTO practice_review_peers(device,hlc,compatible,rating_changes) VALUES(?,?,?,?)", rec.DeviceID, rec.HLC, wire.Protocol == 1, wire.Protocol == 1 && wire.RatingChanges == 1)
 	return err
 }
 
