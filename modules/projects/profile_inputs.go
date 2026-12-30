@@ -31,6 +31,33 @@ type profileLocation struct {
 	Choices []taskTree `json:"choices"`
 	Port    int        `json:"port"`
 	scope   string
+	binding profileBinding
+}
+
+// profileBinding 只在本机请求及执行计划中保留。持久密文沿用物理工作树键，
+// 编辑与运行还要核对仓库登记，防止原路径被另一份同提交的仓库占用后沿用旧批准。
+type profileBinding struct {
+	paths  []string
+	digest string
+}
+
+// current 无参数，返回原目录及仓库登记是否仍有效。锁内只查文件身份，不运行 Git 或读取用户文件。
+// 普通目录变成仓库时也要重新预览，避免跳过分支和提交检查。路径丢失或无法读取均视为失效。
+func (b profileBinding) current() bool {
+	if len(b.paths) == 0 {
+		return false
+	}
+	if len(b.paths) == 1 {
+		if _, err := os.Lstat(filepath.Join(b.paths[0], ".git")); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	ids, err := gitDirectoryIDs(b.paths...)
+	if err != nil {
+		return false
+	}
+	digest, err := partialDigest(b.paths, ids)
+	return err == nil && b.digest == digest
 }
 
 // resolveProfileLocation 接收 ctx（时限）、p（当前项目）、selected（目标工作树，可空），返回核实后的目录与身份或错误。
@@ -50,13 +77,12 @@ func resolveProfileLocation(ctx context.Context, p *Project, selected string) (p
 		}
 		out.Tree = taskTree{Path: root}
 		out.Choices = []taskTree{out.Tree}
+		out.binding.paths = []string{root}
 	} else {
-		for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
-			if os.Getenv(key) != "" {
-				return out, errors.New("请清除宿主的 Git 目录或索引覆盖")
-			}
+		if !standardGitWorkspace() {
+			return out, errors.New("请清除宿主的 Git 目录或索引覆盖")
 		}
-		ws, err := readProjectWorkspace(ctx, p)
+		ws, err := readProjectTrees(ctx, p)
 		if err != nil {
 			// 尚无首个提交时没有可切换的版本，只允许已绑定根目录。其他 Git 失败不能退化为普通目录。
 			if selected != root || ws.Base.Root != root || ws.Base.Head == "" || strings.Trim(ws.Base.Head, "0") != "" {
@@ -78,17 +104,22 @@ func resolveProfileLocation(ctx context.Context, p *Project, selected string) (p
 				return out, err
 			}
 			out.Tree = tree
+			out.binding.paths = []string{tree.Path, root, ws.Base.Common, meta}
 			break
 		}
 		if out.Tree.Path == "" {
 			return out, errors.New("选定工作树已移除或不属于此项目")
 		}
 	}
-	info, err := os.Stat(out.Tree.Path)
-	if err != nil || !info.IsDir() {
+	ids, err := gitDirectoryIDs(out.binding.paths...)
+	if err != nil {
 		return out, errScriptChanged
 	}
-	out.scope, err = partialDigest("worktree", out.Tree.Path, workflowIdentity(info))
+	out.binding.digest, err = partialDigest(out.binding.paths, ids)
+	if err != nil {
+		return out, err
+	}
+	out.scope, err = partialDigest("worktree", out.Tree.Path, ids[0])
 	return out, err
 }
 
@@ -132,7 +163,7 @@ func (s *Store) loadProfileInputs(db projectRows, project, id, scope string) (pr
 
 // stamp 按 version（便携定义版本）、where（已核实的工作树）生成不含变量内容的编辑基线，返回摘要或编码错误。
 func (v profileLocalValues) stamp(version string, where profileLocation) (string, error) {
-	return partialDigest(v.Device.Project, v.Device.Profile, version, where.Tree, where.Port, v.Tree.Scope, v.Device.Revision, v.Tree.Revision)
+	return partialDigest(v.Device.Project, v.Device.Profile, version, where.Tree, where.binding.digest, where.Port, v.Tree.Scope, v.Device.Revision, v.Tree.Revision)
 }
 
 // patchProfileLayer 接收 tx（本机写事务）、def（当前定义）、entry（已核对的本层值）、changes（空指针删除，空字符串显式覆盖）。
@@ -205,7 +236,7 @@ func (s *Store) saveProfileInputs(p *Project, where profileLocation, in profileI
 		return err
 	}
 	base, err := local.stamp(in.Version, where)
-	if err != nil || base != in.Base {
+	if err != nil || base != in.Base || !where.binding.current() {
 		return errors.New("本机变量或工作树已变化，请重新读取")
 	}
 	if err := s.patchProfileLayer(tx, *def, local.Device, in.Device); err != nil {

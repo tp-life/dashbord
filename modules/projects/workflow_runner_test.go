@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dashbord/modules/projects/domain/script"
+	"github.com/google/uuid"
 )
 
 // TestWorkflowResume 接收 t（测试上下文），无返回值。覆盖输入与产物改变、重复批准和无进程回执的异常中断。
@@ -61,34 +62,27 @@ func TestWorkflowResume(t *testing.T) {
 	if _, err := m.workflows.authorize(plan, token); err == nil {
 		t.Fatal("重复批准")
 	}
-	id, err := m.startWorkflow(plan)
-	if err != nil {
-		t.Fatal(err)
+	record := runFixtureWorkflow(t, m, plan)
+	if record.State != "success" || record.Steps["复制"].Attempts != 1 {
+		t.Fatal(record)
 	}
-	m.workflows.mu.Lock()
-	job, active := m.workflows.jobs[id]
-	m.workflows.mu.Unlock()
-	if active {
-		select {
-		case <-job.done:
-		case <-time.After(9 * time.Second):
-			t.Fatal("未完成")
-		}
-	}
-	record, err := m.workflowHistory(p.ID, id)
-	if err != nil || record.State != "success" || record.Steps["复制"].Attempts != 1 {
-		t.Fatal(record, err)
-	}
-	req.Previous = id
+	req.Previous = record.ID
 	reuse := prepare()
 	if !reuse.Reuse["复制"] {
 		t.Fatal("应复用已核实产物")
+	}
+	if again := runFixtureWorkflow(t, m, reuse); again.ID == record.ID || again.State != "success" || again.Steps["复制"].State != "reused" || again.Steps["复制"].Attempts != 0 {
+		t.Fatal("复核成功应写新记录且不启动任务", again)
 	}
 	ticket, err := m.workflows.authorize(reuse, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	write("output", "已修改")
+	// 模拟确认至实际调度之间有外部写入。即使所有步骤都候选复用，也要再核对，不能直接成功或重新执行复制。
+	if stale := runFixtureWorkflow(t, m, reuse); stale.State != "error" || stale.Steps["复制"].Attempts != 0 {
+		t.Fatal("错误接受过期的续办范围", stale)
+	}
 	next := prepare()
 	if next.Reuse["复制"] {
 		t.Fatal("错误复用被改写的产物")
@@ -110,5 +104,131 @@ func TestWorkflowResume(t *testing.T) {
 	req.Previous = record.ID
 	if _, err := m.prepareWorkflow(t.Context(), p.ID, req); err == nil {
 		t.Fatal("不能将丢失的进程回执当作已退出")
+	}
+}
+
+// TestWorkflowOutputAliases 接收 t（测试上下文），无返回值。临时文件覆盖父目录链接、同一物理产物及未生成路径。
+func TestWorkflowOutputAliases(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "one")
+	if err := os.WriteFile(first, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(first, filepath.Join(dir, "two")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflowOutputKeys(dir, []string{"link/result"}); err == nil {
+		t.Fatal("接受链接目录")
+	}
+	a, err := workflowOutputKeys(dir, []string{"one", "build/result"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := workflowOutputKeys(dir, []string{"two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow := script.Workflow{Name: "输出", Failure: "stop", Parallel: 2, Steps: []script.Step{
+		{Key: "甲", Profile: "0bb6fbb4-d2f4-4d23-9009-300c64785053"},
+		{Key: "乙", Profile: "bd83862e-f234-4545-b62c-8b5206c92c98"},
+	}}
+	resources := map[string]script.Resource{"甲": {Profile: "one", Outputs: a}, "乙": {Profile: "two", Outputs: b}}
+	if _, err := flow.Layers(resources); err == nil {
+		t.Fatal("同一产物的两个硬链接不能并行写")
+	}
+	flow.Steps[1].Needs = []string{"甲"}
+	if _, err := flow.Layers(resources); err != nil {
+		t.Fatal("明确串行时允许交接产物", err)
+	}
+}
+
+// runFixtureWorkflow 接收 t（测试上下文）、m（本机模块）和 plan（冻结范围），返回终态记录，启动失败或等待超时则终止用例。
+// 调度可能在取得锁前完成，因此不能等待已删除的作业。只读历史前先释放调度锁，避免与回写检查点互相等待。
+func runFixtureWorkflow(t *testing.T, m *Module, plan workflowPlan) workflowRecord {
+	t.Helper()
+	id, err := m.startWorkflow(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.workflows.mu.Lock()
+	job, active := m.workflows.jobs[id]
+	m.workflows.mu.Unlock()
+	if active {
+		select {
+		case <-job.done:
+		case <-time.After(9 * time.Second):
+			t.Fatal("未完成")
+		}
+	}
+	record, err := m.workflowHistory(plan.owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// TestWorkflowInterruptedBranches 接收 t（临时工作台），无返回值。使用两个可并行的复制命令和一个汇合步骤。
+// 模拟宿主丢失运行内存后部分产物失效，要求只重跑失效分支和依赖它的后继，并保留旧检查点供人工比对。
+func TestWorkflowInterruptedBranches(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	dir := t.TempDir()
+	p, err := st.CreateProject(Project{Name: "续办", LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	defer m.Close()
+	if err := os.WriteFile(filepath.Join(dir, "input"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	flow := script.Revision{ProjectID: p.ID, WorkflowID: uuid.NewString(), Flow: &script.Workflow{Name: "并行构建", Parallel: 2, Failure: "stop"}}
+	for _, name := range []string{"first", "second", "finish"} {
+		v := script.Revision{ProjectID: p.ID, ProfileID: uuid.NewString(), Definition: &script.Profile{
+			Name: name, Kind: "task", Program: "cp", Args: []string{"input", name}, Files: []string{"input"}, Dir: ".", Timeout: 5, Success: []int{0},
+		}}
+		if err := st.saveRunProfile(v); err != nil {
+			t.Fatal(err)
+		}
+		step := script.Step{Key: name, Profile: v.ProfileID, Outputs: []string{name}}
+		if name == "finish" {
+			step.Needs = []string{"first", "second"}
+		}
+		flow.Flow.Steps = append(flow.Flow.Steps, step)
+	}
+	if err := st.saveRunProfile(flow); err != nil {
+		t.Fatal(err)
+	}
+	req := workflowRequest{ID: flow.WorkflowID, Version: flow.ID()}
+	plan, err := m.prepareWorkflow(t.Context(), p.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := runFixtureWorkflow(t, m, plan)
+	if prior.State != "success" {
+		t.Fatal(prior)
+	}
+	// 单写者已完成，复制一份独立检查点模拟最后一次状态提交前中断，不修改第一次真实运行的历史。
+	prior.ID, prior.State = uuid.NewString(), "running"
+	if err := st.checkpoint(prior); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "second")); err != nil {
+		t.Fatal(err)
+	}
+	req.Previous = prior.ID
+	resume, err := m.prepareWorkflow(t.Context(), p.ID, req)
+	if err != nil || !resume.Reuse["first"] || resume.Reuse["second"] || resume.Reuse["finish"] {
+		t.Fatal("复用范围没有沿依赖传播", err)
+	}
+	result := runFixtureWorkflow(t, m, resume)
+	if result.State != "success" || result.Steps["first"].State != "reused" || result.Steps["second"].Attempts != 1 || result.Steps["finish"].Attempts != 1 {
+		t.Fatal(result)
+	}
+	old, err := m.workflowHistory(p.ID, prior.ID)
+	if err != nil || old.State != "interrupted" || old.Steps["first"].State != "success" {
+		t.Fatal("续办覆盖了原始记录", err)
 	}
 }

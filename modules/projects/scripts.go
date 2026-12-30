@@ -45,6 +45,7 @@ type Script struct {
 	flowContext    context.Context // 工作流取消后，等待启动锁的排队任务不得再创建进程。
 	profileVersion string
 	profile        *script.Profile
+	permit         *profilePermit // 只随启动请求携带，不进入日志、检查点或同步数据。
 	program        string
 	processEnv     []string
 	// 仅保留本机范围和随机版本，启动锁内重查，不能将凭据明文写入公开运行记录。
@@ -422,6 +423,12 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		m.opMu.Unlock()
 		cancel()
 		return nil, sc.flowContext.Err()
+	}
+	// 工作流可能等待前驱探测或其他任务释放启动锁，此时初次预检的目录、程序和任务时限均可能失效。
+	if sc.profile != nil && (ctx.Err() != nil || sc.permit == nil || !sc.permit.current(wd, sc.program)) {
+		m.opMu.Unlock()
+		cancel()
+		return nil, errScriptChanged
 	}
 	if err := cmd.Start(); err != nil {
 		m.opMu.Unlock()

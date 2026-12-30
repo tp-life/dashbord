@@ -102,9 +102,16 @@ func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 			if current == nil || current.ProjectID != row.Project {
 				row.Run = ""
 			}
+			if result.State == "interrupted" && row.State == "checking" {
+				row.State = "skipped"
+				row.Message = "复核期间中断，未启动命令"
+			}
 			if result.State == "interrupted" && row.State == "running" {
 				row.State = "unknown"
 				row.Message = "宿主中断，续办时重新核对进程"
+				if row.Cleanup != "" {
+					row.Message = "宿主中断，请先到本机服务核对实例"
+				}
 			}
 			result.Steps[key] = row
 		}
@@ -159,6 +166,14 @@ func (m *Module) handleLaunchWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	if req.Token != "" {
+		// 预检可能因临时文件缺失提前返回。确认失败也要销毁票据，不能等文件恢复后重放原请求。
+		defer func() {
+			m.workflows.mu.Lock()
+			delete(m.workflows.tickets, req.Token)
+			m.workflows.mu.Unlock()
+		}()
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	owner := chi.URLParam(r, "id")
@@ -194,14 +209,18 @@ func (m *Module) handleLaunchWorkflow(w http.ResponseWriter, r *http.Request) {
 // handleCancelWorkflow 接收 w（响应）、r（项目和运行标识），无返回值。只向内存中归属一致的作业提交取消。
 // 已结束或重启后的作业不得按历史 PID 操作，调用方需刷新并检查剩余步骤。
 func (m *Module) handleCancelWorkflow(w http.ResponseWriter, r *http.Request) {
+	// 取消只关闭本次作业上下文，不在锁内等待进程或服务退出。进入收尾后不再受理，以免对已交回的实例作出停止承诺。
 	m.workflows.mu.Lock()
 	job, ok := m.workflows.jobs[chi.URLParam(r, "run")]
+	accepted := ok && job.owner == chi.URLParam(r, "id") && !job.finishing
+	if accepted {
+		job.cancel()
+	}
 	m.workflows.mu.Unlock()
-	if !ok || job.owner != chi.URLParam(r, "id") {
-		writeErr(w, 409, errors.New("运行已结束或不属于当前项目"))
+	if !accepted {
+		writeErr(w, 409, errors.New("运行已结束、正在收尾或不属于当前项目"))
 		return
 	}
-	job.cancel()
 	writeJSON(w, 202, map[string]bool{"requested": true})
 }
 

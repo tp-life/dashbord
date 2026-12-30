@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"dashbord/modules/projects/domain/script"
@@ -114,6 +115,12 @@ func (s *Store) workflowVersion(owner, id, version string) (script.Workflow, err
 	if owner == "" || id == "" || version == "" {
 		return script.Workflow{}, errScriptChanged
 	}
+	// 流程可能仅引用其他项目，逐步读取配置无法发现所属项目被归档。
+	// 每次派发前独立只读查询，不持事务等待 Git 或外部命令，归档和回收都阻断后续步骤。
+	var archived bool
+	if err := s.db.QueryRow("SELECT archived FROM projects_live_items WHERE id=?", owner).Scan(&archived); err != nil || archived {
+		return script.Workflow{}, errScriptChanged
+	}
 	rows, err := readRevisions(s.db, owner, id, "workflow")
 	if err != nil {
 		return script.Workflow{}, err
@@ -126,6 +133,36 @@ func (s *Store) workflowVersion(owner, id, version string) (script.Workflow, err
 		}
 	}
 	return script.Workflow{}, errors.New("工作流已变化或存在多个版本，请先核对")
+}
+
+// workflowOutputKeys 接收 dir（规范目录）和 files（已校验的相对产物名），返回路径和已有文件的设备身份键。
+// 允许尚未创建的子目录，拒绝已有的链接或特殊文件。两个名字可能是同一文件的硬链接，单靠路径无法隔离并行写入。
+func workflowOutputKeys(dir string, files []string) ([]string, error) {
+	var keys []string
+	for _, file := range files {
+		path := filepath.Join(dir, file)
+		keys = append(keys, path)
+		// 从已知根逐级检查，不能跟随指向工作区外的父目录链接。未创建部分只能用路径参与冲突检测。
+		current := dir
+		for _, part := range strings.Split(filepath.FromSlash(file), string(filepath.Separator)) {
+			current = filepath.Join(current, part)
+			info, err := os.Lstat(current)
+			if os.IsNotExist(err) {
+				break
+			}
+			if err != nil || current != path && !info.IsDir() || current == path && !info.Mode().IsRegular() {
+				return nil, errors.New("产物路径不可用、含链接或目标不是普通文件")
+			}
+			if current == path {
+				id := workflowIdentity(info)
+				if id == [2]uint64{} {
+					return nil, errScriptChanged
+				}
+				keys = append(keys, fmt.Sprintf("inode:%d:%d", id[0], id[1]))
+			}
+		}
+	}
+	return keys, nil
 }
 
 // workflowArtifacts 接收 ctx（取消信号）、dir（物理目录）、files（声明的相对文件），返回内容摘要或检查错误。
@@ -277,8 +314,9 @@ func (m *Module) prepareWorkflow(ctx context.Context, owner string, req workflow
 		plan.Tasks[step.Key], plan.inputs[step.Key] = view, input
 		steps[step.Key] = step
 		resource := script.Resource{Profile: choice.Project + "/" + choice.Profile, Port: view.Port, Service: choice.Kind == "service"}
-		for _, file := range step.Outputs {
-			resource.Outputs = append(resource.Outputs, filepath.Join(view.Dir, file))
+		resource.Outputs, err = workflowOutputKeys(view.Dir, step.Outputs)
+		if err != nil {
+			return plan, fmt.Errorf("步骤 %s：%w", step.Key, err)
 		}
 		resources[step.Key] = resource
 	}

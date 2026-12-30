@@ -4,6 +4,7 @@ package projects
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +77,51 @@ func TestWorkflowServiceReceipt(t *testing.T) {
 		}
 		if m.finishWorkflowServices(plan, &record, tc.abort) || released != tc.want || record.Steps[step.Key].Cleanup == "" {
 			t.Fatal(tc, released)
+		}
+	}
+}
+
+// TestWorkflowCleanupOrder 接收 t（测试上下文），无返回值。模拟启动回执丢失、外部复用和两个自有实例。
+// 无凭证时必须提示核对，不能让一条未知结果中断其他资源的逆序收尾。重复收尾不能再次发送停止。
+func TestWorkflowCleanupOrder(t *testing.T) {
+	// 夹具只接受内置调用，不访问外部网络或服务数据。
+	bus := broker.New(func(string) bool { return true }, func() bool { return false })
+	m := &Module{Broker: bus}
+	var stopped []string
+	// 处理器接收请求上下文、调用方和 JSON 消息，返回匹配的停止结果。只接受与本轮实例对应的凭证。
+	err := bus.ProvideWithLocal("local", module.CapabilitySpec{ID: localWorkflowProcessV1, Effect: "write", Visibility: "compiled_only"}, nil,
+		func(_ context.Context, caller broker.Caller, arg any) (any, error) {
+			var in workflowServiceRequest
+			raw, ok := arg.(json.RawMessage)
+			if !ok || caller.ID != "projects" || json.Unmarshal(raw, &in) != nil || in.Action != "stop" || in.Lease != "owned-"+in.Instance {
+				return nil, broker.ErrCapabilityDenied
+			}
+			stopped = append(stopped, in.Instance)
+			return json.Marshal(workflowServiceReply{Project: in.Project, Target: in.Target, Version: in.Version, Name: "测试", State: "stopped", Instance: in.Instance})
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := workflowPlan{workflowPreview: workflowPreview{Layers: [][]string{{"基础"}, {"复用", "后继"}, {"缺失"}}}}
+	record := workflowRecord{Steps: map[string]workflowStepRecord{}}
+	for _, key := range []string{"基础", "后继", "复用", "缺失"} {
+		step := script.Step{Key: key, ReadySeconds: 5}
+		plan.Definition.Steps = append(plan.Definition.Steps, step)
+		req := workflowServiceRequest{Project: "p", Version: strings.Repeat("b", 64), Target: strings.Repeat("a", 64), Instance: key, Lease: "owned-" + key}
+		if key == "复用" {
+			req.Lease = ""
+		}
+		if key == "缺失" {
+			// 模拟服务所有者未返回启动回执，不构造任何可恢复的实例标识。
+			req.Instance, req.Lease = "", ""
+			record.Steps[key] = m.executeWorkflowService(t.Context(), step, req, workflowStepRecord{Key: key}, make(chan workflowStepRecord, 1))
+		} else {
+			record.Steps[key] = workflowStepRecord{Key: key, State: "success", service: &req}
+		}
+	}
+	for range 2 {
+		if !m.finishWorkflowServices(plan, &record, true) || record.Steps["缺失"].Cleanup == "" || !slices.Equal(stopped, []string{"后继", "基础"}) {
+			t.Fatal("未知实例应待核对，仅停止本次持有的两个实例各一次", stopped)
 		}
 	}
 }

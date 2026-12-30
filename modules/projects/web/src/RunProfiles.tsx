@@ -1,6 +1,7 @@
 /** 项目运行配置编辑、并发版本核对与本机执行确认。编辑或收到同步事件均不启动任务。 */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useExecutionScope } from './useExecutionScope'
+import { useResourceWindow } from './useResourceVisibility'
 import { ProfileInputs, ProfileScope } from './ProfileInputs'
 import { Dialog, Notice } from './runtime'
 import { scriptsApi, type HubProject, type ProfileGroup, type ProfilePreview, type ProfileRuntime, type RunProfile } from './api'
@@ -134,14 +135,25 @@ export function RunProfiles({ project, groups, enabled, onRunLocal, onSelect, re
   const [error, setError] = useState('')
   const active = useRef(false)
   const mounted = useRef(true)
-  const isCurrent = useExecutionScope(project.id, enabled && !!project.local_dir)
-  // 仅撤销运行时输入和确认，不丢弃正在编辑的便携定义。恢复权限也须重新预览。
+  const page = useResourceWindow()
+  const binding = JSON.stringify([project.id, project.local_dir, project.updated_at, project.archived, !!onRunLocal])
+  const isCurrent = useExecutionScope(binding, enabled && !!project.local_dir && !project.archived)
+  // 仅撤销运行时输入和确认，不丢弃正在编辑的便携定义。切网或恢复窗口也须重新预览。
   useLayoutEffect(() => {
-    if (!enabled) {
+    setInputs(undefined)
+    setPreview(undefined)
+  }, [binding, enabled, page.visibility])
+  // 只核对正在操作的配置。同步产生分支、删除或替换定义时，旧预检即使晚到也不能恢复确认按钮。
+  useLayoutEffect(() => {
+    const id = inputs?.id ?? preview?.id
+    if (!id) return
+    const group = groups.find(row => row.id === id)
+    if (group?.heads.length !== 1 || group.heads[0] !== (inputs?.version ?? preview?.data.version)) {
       setInputs(undefined)
       setPreview(undefined)
+      setError('运行配置已变化，请重新选择并核对本机输入')
     }
-  }, [enabled])
+  }, [groups, inputs, preview])
   // 切换项目或设备绑定后，旧请求不能再打开新项目的服务编辑器或切换当前任务。
   useEffect(() => {
     mounted.current = true
@@ -183,10 +195,10 @@ export function RunProfiles({ project, groups, enabled, onRunLocal, onSelect, re
 
   /** 接收 id（配置身份）、version（所选版本）、token（可选单次批准）及 runtime（单次设备输入）。返回异步操作结果，缺少托管入口或回执时报错。 */
   async function launch(id: string, version: string, token?: string, runtime?: ProfileRuntime) {
-    if (!isCurrent()) return
+    if (!isCurrent() || !page.isCurrent()) return
     if (token) setPreview(undefined)
     const result = await scriptsApi.launchProfile(project.id, id, version, token, runtime)
-    if (!isCurrent()) return
+    if (!isCurrent() || !page.isCurrent()) return
     if (result.preview) {
       setInputs(undefined)
       setPreview({ id, data: result.preview, runtime })
@@ -209,7 +221,7 @@ export function RunProfiles({ project, groups, enabled, onRunLocal, onSelect, re
         const value = item?.definition
         const name = value?.name ?? group.versions.find((row) => row.definition)?.definition?.name ?? '未命名'
         const service = value?.kind === 'service'
-        const reason = !project.local_dir ? '请先绑定本机目录' : !enabled ? '本机无执行权限' : service && !onRunLocal ? '本机服务托管不可用' : ''
+        const reason = project.archived ? '已归档项目不能运行' : !project.local_dir ? '请先绑定本机目录' : !enabled ? '本机无执行权限' : service && !onRunLocal ? '本机服务托管不可用' : ''
         return (
           <div key={group.id} className="grid gap-1">
             <div className="flex items-center gap-2">

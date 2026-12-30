@@ -108,6 +108,10 @@ func (m *Module) executeWorkflowService(ctx context.Context, step script.Step, r
 	if err != nil {
 		row.State = "unknown"
 		row.Message = "服务启动回执无法核实，请到本机服务确认"
+		// 新启动可能已生效但回执丢失，不能凭名称补发停止。复用目标原本就在运行，用户不曾批准停止它。
+		if req.Instance == "" {
+			row.Cleanup = "未取得停止凭证，请在本机服务核对是否已启动"
+		}
 		return row
 	}
 	req.Instance, req.Lease = reply.Instance, reply.Lease
@@ -115,6 +119,10 @@ func (m *Module) executeWorkflowService(ctx context.Context, step script.Step, r
 	row.Attempts = 1
 	row.State = "running"
 	row.Message = "正在核对服务监听端口"
+	row.Cleanup = "本次服务尚未交回，中断后请核对本机实例"
+	if req.Lease == "" {
+		row.Cleanup = "复用原服务，未取得停止权"
+	}
 	updates <- row
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -187,6 +195,10 @@ func (m *Module) finishWorkflowServices(plan workflowPlan, record *workflowRecor
 			row := record.Steps[key]
 			ref := row.service
 			if ref == nil {
+				// 启动回执丢失且可能新建了实例。保留人工处理提示，不能借历史记录重新取得停止权。
+				if row.State == "unknown" && row.Cleanup != "" {
+					failed = true
+				}
 				continue
 			}
 			if ref.Lease == "" {

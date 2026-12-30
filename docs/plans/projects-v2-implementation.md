@@ -175,6 +175,13 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 运行授权与流程续办
+
+1. 阶段末集中执行[单次授权与服务交接](../../modules/projects/run_profiles_test.go)和[工作树登记与变量隔离](../../modules/projects/profile_inputs_test.go)。确认时暂时移走目录，还原后重放请求应失败。保持分支、提交和路径不变，仅替换工作树私有登记目录，检查旧输入基线和旧批准均失效。宿主重启后需重新预览。
+2. 执行[串并行步骤及中断恢复](../../modules/projects/workflow_runner_test.go)。两个独立分支汇合，模拟宿主在最终回写前中断。移走一侧产物，续办只复用另一侧，汇合步骤重新执行。批准复用后改写产物，不得静默重跑或报告成功。另验同一产物的硬链接、目录链接和缺少进程号的在途任务。
+3. 执行[服务回执与逆序清理](../../modules/projects/workflow_service_test.go)和[退避与停止策略](../../modules/projects/domain/script/workflow_test.go)。用隔离的本机服务演练新建、复用、超时、撤权和丢失回执。核对收尾期间不能再取消，只停止持有本轮凭证的实例，无凭证时保留逐项提示。
+4. 在运行配置、工作流和控制台重跑窗口输入临时值，切换标签、断网恢复或同步所选配置的新分支，确认旧输入与预检不能再次提交。无关配置的刷新不应清空当前工作流输入。真实宿主退出后复查进程组和本机服务，模拟检查点不能代替现场验证。
+
 ### 平台评审与开发环境复核
 
 1. 阶段末集中执行[平台回执](../../modules/projects/collab_review_test.go)、[建单](../../modules/projects/collab_proposal_test.go)、[行内定位](../../modules/projects/collab_review_inline_test.go)及[预览归属](../../modules/projects/web/tests/reviewNavigation.test.mjs)。模拟 GitLab 在读取批准数时推进目标，期望写入零次。模拟平台拒绝、写后推送及合并后发现改投，分别核对拒绝和未知回执，查询与重复确认不得再次写入。

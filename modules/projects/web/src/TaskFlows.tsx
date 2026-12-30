@@ -1,6 +1,7 @@
-/** 工作流编排属于项目模块。草稿与一次批准仅存在于本窗口，跨设备事件只刷新列表。 */
+/** 工作流编排属于项目模块。草稿与一次批准仅存在于本窗口，跨设备事件刷新列表并核对正在使用的配置版本。 */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useExecutionScope } from './useExecutionScope'
+import { useResourceWindow } from './useResourceVisibility'
 import { api, Dialog, Notice, useLiveEvent } from './runtime'
 import type { ProfilePreview, ProfileRuntime } from './api'
 import { ProfileInputs, ProfileScope } from './ProfileInputs'
@@ -25,7 +26,7 @@ interface Choice { kind: 'task' | 'service'; port: number; project: string; proj
 interface Result { key: string; project: string; state: string; attempts: number; message?: string; run?: string; cleanup?: string }
 interface Run {
   id: string; flow: string; version: string; name: string; at: string
-  state: string; active: boolean; steps: Record<string, Result>
+  state: string; active: boolean; finishing?: boolean; steps: Record<string, Result>
 }
 interface Catalog { items: Item[]; choices: Choice[]; runs: Run[] }
 /** 每步临时输入只跟随当前预检与批准。续办从空输入开始，避免历史记录变成凭据存储。 */
@@ -38,8 +39,16 @@ interface Preview {
 }
 interface Props { project: string; enabled: boolean; select: (id: string) => void }
 
+/** 接收 project（所属项目标识）、flow（流程定义）与 choices（当前可用配置），返回按步骤排列的版本键。
+ * 只比较实际引用的配置，缺席以空位表示。无异常，运行记录轮询和无关配置变更不会清除用户输入。
+ */
+function workflowInputsKey(project: string, flow: Flow, choices: Choice[]) {
+  return JSON.stringify(flow.steps.map(step => choices.find(choice =>
+    choice.project === (step.project || project) && choice.profile === step.profile)?.version))
+}
+
 const labels: Record<string, string> = {
-  running: '执行中', pending: '等待', success: '完成', error: '失败', skipped: '已跳过',
+  running: '执行中', checking: '复核中', pending: '等待', success: '完成', error: '失败', skipped: '已跳过',
   cancelled: '已取消', reused: '已复用', interrupted: '已中断', unknown: '待核实', cleanup_required: '服务收尾待核实',
 }
 
@@ -165,7 +174,7 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
   const path = '/api/projects-hub/' + encodeURIComponent(project) + '/workflows'
   const [data, setData] = useState<Catalog>()
   const [draft, setDraft] = useState<{ item: Item; flow: Flow; remove?: boolean }>()
-  const [setup, setSetup] = useState<{ scope: Scope; flow: Flow }>()
+  const [setup, setSetup] = useState<{ scope: Scope; flow: Flow; versions: string }>()
   const [target, setTarget] = useState<{ key: string; choice: Choice }>()
   const [review, setReview] = useState<{ scope: Scope; preview: Preview }>()
   const [busy, setBusy] = useState(false)
@@ -174,16 +183,30 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
   const pending = useRef(false)
   const seq = useRef(0)
   const isCurrent = useExecutionScope(project, enabled)
-  // 权限变化时销毁整个运行输入和批准，不能把多步骤的临时变量带到下一次授权中。定义草稿独立保留。
+  const page = useResourceWindow()
+  // 权限或窗口周期变化时销毁整个运行输入和批准，不能把多步骤的临时变量带到下一次授权中。定义草稿独立保留。
   useLayoutEffect(() => {
-    if (!enabled) {
+    setTarget(undefined)
+    setSetup(undefined)
+    setReview(undefined)
+  }, [project, enabled, page.visibility])
+
+  // 同步可在任意步骤编辑或预检请求期间改变同组配置。核对设置时冻结的版本或服务端实际预览，避免新名称配上旧输入。
+  useLayoutEffect(() => {
+    const scope = setup?.scope ?? review?.scope
+    const flow = setup?.flow ?? review?.preview.definition
+    if (!scope || !flow || !data) return
+    const heads = data.items.find(item => item.id === scope.id)?.heads
+    const versions = setup?.versions ?? workflowInputsKey(project, flow, Object.values(review?.preview.choices ?? {}))
+    if (heads?.length !== 1 || heads[0] !== scope.version || versions !== workflowInputsKey(project, flow, data.choices)) {
       setTarget(undefined)
       setSetup(undefined)
       setReview(undefined)
+      setError('工作流或引用配置已变化，请重新选择并核对本机输入')
     }
-  }, [enabled])
+  }, [project, data, setup, review])
 
-  /** 无参数，只采纳最后一次读取，返回异步完成信号。同步刷新不修改编辑基线或批准范围。 */
+  /** 无参数，只采纳最后一次读取，返回异步完成信号。失败提示重新读取，刷新不改写定义草稿。 */
   const load = useCallback(async () => {
     const n = ++seq.current
     try {
@@ -238,12 +261,12 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
 
   /** 接收 scope（所选版本和可选来源）、token（单次批准），返回异步完成信号。发送前移除旧批准，缺失回执需人工核对。 */
   async function launch(scope: Scope, token?: string) {
-    if (!isCurrent()) return
+    if (!isCurrent() || !page.isCurrent()) return
     setReview(undefined)
     const response = await api<{ preview?: Preview; run?: string }>(path + '/launch', {
       method: 'POST', body: JSON.stringify({ ...scope, token }), timeoutMs: 30000,
     })
-    if (!isCurrent()) return
+    if (!isCurrent() || !page.isCurrent()) return
     if (!token && response.preview) {
       setSetup(undefined)
       setReview({ scope, preview: response.preview })
@@ -263,7 +286,7 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
 
   /** 接收 scope（用户选择的流程版本及续办来源），冻结步骤清单并打开本机设置，无返回值。旧版本只能查看。 */
   function configure(scope: Scope) {
-    if (!isCurrent()) return
+    if (!isCurrent() || !page.isCurrent() || !data) return
     const item = data?.items.find((candidate) => candidate.id === scope.id)
     const flow = item?.versions.find((row) => row.id === scope.version)?.flow
     if (!flow || item?.heads.length !== 1 || item.heads[0] !== scope.version) {
@@ -271,7 +294,7 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
       return
     }
     setError('')
-    setSetup({ scope, flow })
+    setSetup({ scope, flow, versions: workflowInputsKey(project, flow, data.choices) })
   }
 
   // 每次只挂载一个弹窗，防止隐藏的密码输入框继续保留上一步的临时内容。
@@ -357,7 +380,7 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
           <div className="flex flex-wrap items-center gap-2">
             <strong>{run.name} · {labels[run.state] ?? run.state}</strong>
             <span className="mr-auto text-xs text-muted">{new Date(run.at).toLocaleString()}</span>
-            {run.active ? <button type="button" disabled={busy || !enabled} className="ui-btn"
+            {run.finishing ? <span>正在收尾，等待服务回执</span> : run.active ? <button type="button" disabled={busy || !enabled} className="ui-btn"
               onClick={() => void perform(async () => { await api(path + '/' + encodeURIComponent(run.id) + '/cancel', { method: 'POST' }) })}>取消本次运行</button>
               : <button type="button" className="ui-btn" disabled={busy || !enabled}
                 onClick={() => configure({ id: run.flow, version: run.version, previous: run.id })}>核对后续办</button>}

@@ -100,7 +100,26 @@ type profilePermit struct {
 	key                   string
 	review                profileReview
 	root, dir, executable os.FileInfo
+	binding               profileBinding
 	expires               time.Time
+}
+
+// current 按 dir（规范工作目录）、program（已解析的程序路径）复核等待启动锁期间的文件变化。
+// 返回是否仍能执行，路径变成链接、程序被覆盖或目录身份不可读时一律拒绝，不向浏览器返回系统路径错误。
+func (p profilePermit) current(dir, program string) bool {
+	if !p.binding.current() {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || real != dir {
+		return false
+	}
+	wd, err := os.Stat(dir)
+	if err != nil || !os.SameFile(p.dir, wd) {
+		return false
+	}
+	file, err := os.Stat(program)
+	return err == nil && os.SameFile(p.executable, file) && file.Size() == p.executable.Size() && file.ModTime().Equal(p.executable.ModTime())
 }
 
 // profilePermits 控制设备内的短期授权。并发检查可共存，重复确认至多成功一次。
@@ -156,7 +175,7 @@ func (m *Module) resolveProfile(ctx context.Context, p *Project, id, version str
 	if err != nil {
 		return view, permit, command, err
 	}
-	if def.Kind == "service" && (options.Root != "" || len(options.Temporary) > 0) {
+	if def.Kind == "service" && (options.Root != "" || options.Base != "" || len(options.Temporary) > 0) {
 		return view, permit, command, errors.New("常驻服务由本机服务管理工作目录和变量")
 	}
 	where, err := resolveProfileLocation(ctx, p, options.Root)
@@ -164,6 +183,7 @@ func (m *Module) resolveProfile(ctx context.Context, p *Project, id, version str
 		return view, permit, command, err
 	}
 	root := where.Tree.Path
+	permit.binding = where.binding
 	wd := filepath.Join(root, filepath.FromSlash(def.Dir))
 	real, err := filepath.EvalSymlinks(wd)
 	if err != nil || real != wd || !treeContains(root, real) {
@@ -232,7 +252,7 @@ func (m *Module) resolveProfile(ctx context.Context, p *Project, id, version str
 	if port > 0 {
 		parts = append([]string{"PORT=" + strconv.Itoa(port)}, parts...)
 	}
-	command = Script{ID: "profile:" + id, Source: "profile", Name: def.Name, Dir: def.Dir, Command: strings.Join(parts, " "), treeRoot: root, treePort: port, inputScope: where.scope, inputRevisions: revisions, profile: def, profileVersion: version, program: executable, processEnv: env}
+	command = Script{ID: "profile:" + id, Source: "profile", Name: def.Name, Dir: def.Dir, Command: strings.Join(parts, " "), treeRoot: root, treePort: port, inputScope: where.scope, inputRevisions: revisions, profile: def, profileVersion: version, program: executable, processEnv: env, permit: &permit}
 	return view, permit, command, nil
 }
 
@@ -249,6 +269,19 @@ func (m *Module) handleLaunchProfile(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	if in.Token != "" {
+		// 确认时目录失联、变量缺失等会提前返回。无参收尾在这些路径也注销票据，重试必须重新预览。
+		defer func() {
+			m.profilePermits.mu.Lock()
+			delete(m.profilePermits.entries, in.Token)
+			m.profilePermits.mu.Unlock()
+		}()
+	}
+	// 兼容未选择工作树的默认运行。显式输入必须成对提交设备基线与路径，不能把旧窗口的临时值交给新绑定。
+	if (in.Root != "" || in.Base != "" || len(in.Temporary) > 0) && (in.Root == "" || in.Base == "") {
+		writeErr(w, 409, errScriptChanged)
+		return
+	}
 	p, _, ok := m.project(w, r)
 	if !ok {
 		return
@@ -258,6 +291,10 @@ func (m *Module) handleLaunchProfile(w http.ResponseWriter, r *http.Request) {
 	view, permit, command, err := m.resolveProfile(ctx, p, in.ID, in.Version, in.profileRuntime, false)
 	if err != nil {
 		writeErr(w, 409, err)
+		return
+	}
+	if ctx.Err() != nil || !permit.current(view.Dir, view.Executable) {
+		writeErr(w, 409, errScriptChanged)
 		return
 	}
 	token, err := m.profilePermits.authorize(in.Token, permit)

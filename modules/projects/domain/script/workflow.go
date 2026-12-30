@@ -33,7 +33,7 @@ type Step struct {
 	Cleanup      bool `json:"cleanup,omitempty"`
 }
 
-// Resource 是提交前解析的本机独占资源。相对输出已由适配器映射至规范的绝对路径。
+// Resource 是提交前解析的本机独占资源。适配器将产物映射为路径及已有文件的身份键，领域层只比较相等性。
 type Resource struct {
 	Profile string
 	Port    int

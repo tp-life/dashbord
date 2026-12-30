@@ -62,6 +62,26 @@ func TestRunProfileConsent(t *testing.T) {
 	if token == "" || len(m.projectRuns(p.ID)) != 0 {
 		t.Fatal("预览不应启动任务")
 	}
+	// 宿主重启后即使项目和程序仍相同，也不能在另一个进程的空票据簿中找回批准。
+	_, permit, _, err := m.resolveProfile(t.Context(), p, v.ProfileID, v.ID(), profileRuntime{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restarted profilePermits
+	if _, err := restarted.authorize(token, permit); err == nil {
+		t.Fatal("重启后沿用旧批准")
+	}
+	// 暂时移走目录使确认在读取阶段失败。还原同一物理目录后重放原请求仍须拒绝，且不创建任何进程。
+	moved := filepath.Join(t.TempDir(), "away")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	launch(token, 409)
+	if err := os.Rename(moved, dir); err != nil {
+		t.Fatal(err)
+	}
+	launch(token, 409)
+	token = launch("", 200).Preview.Token
 	result := launch(token, 200)
 	launch(token, 409)
 	m.runs.mu.Lock()

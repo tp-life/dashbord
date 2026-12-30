@@ -36,15 +36,16 @@ type workflowStepRecord struct {
 
 // workflowRecord 属于本机工作台，历史只持有流程标识、版本与结果，不复制程序参数、环境或日志。
 type workflowRecord struct {
-	ID      string                        `json:"id"`
-	Owner   string                        `json:"owner"`
-	Flow    string                        `json:"flow"`
-	Version string                        `json:"version"`
-	Name    string                        `json:"name"`
-	State   string                        `json:"state"`
-	Steps   map[string]workflowStepRecord `json:"steps"`
-	At      time.Time                     `json:"at"`
-	Active  bool                          `json:"active"`
+	ID        string                        `json:"id"`
+	Owner     string                        `json:"owner"`
+	Flow      string                        `json:"flow"`
+	Version   string                        `json:"version"`
+	Name      string                        `json:"name"`
+	State     string                        `json:"state"`
+	Steps     map[string]workflowStepRecord `json:"steps"`
+	At        time.Time                     `json:"at"`
+	Active    bool                          `json:"active"`
+	Finishing bool                          `json:"finishing,omitempty"`
 }
 
 // workflowTicket 绑定预检摘要，有效期内也只能消费一次。
@@ -55,9 +56,10 @@ type workflowTicket struct {
 
 // workflowJob 保存取消权与受影响项目，关闭时只等待本模块调度的作业。
 type workflowJob struct {
-	owner  string
-	cancel context.CancelFunc
-	done   chan struct{}
+	owner     string
+	cancel    context.CancelFunc
+	done      chan struct{}
+	finishing bool
 }
 
 // workflowEngine 保护批准和运行索引。不会跨数据库写入、文件检查、进程等待或消息发布持有互斥锁。
@@ -160,7 +162,8 @@ func (m *Module) workflowHistory(owner, id string) (workflowRecord, error) {
 		return record, errors.New("本机运行记录不存在或已损坏")
 	}
 	m.workflows.mu.Lock()
-	_, record.Active = m.workflows.jobs[id]
+	job, active := m.workflows.jobs[id]
+	record.Active, record.Finishing = active, active && job.finishing
 	m.workflows.mu.Unlock()
 	if !record.Active && record.State == "running" {
 		record.State = "interrupted"
@@ -176,11 +179,12 @@ func (m *Module) closeWorkflows() {
 	jobs := make([]workflowJob, 0, len(e.jobs))
 	for _, job := range e.jobs {
 		jobs = append(jobs, job)
+		// 关闭通知与收尾决策共享互斥锁。已选定收尾策略的作业只等待完成，不能再切换为停止服务。
+		if !job.finishing {
+			job.cancel()
+		}
 	}
 	e.mu.Unlock()
-	for _, job := range jobs {
-		job.cancel()
-	}
 	timer := time.NewTimer(28 * time.Second)
 	defer timer.Stop()
 	for _, job := range jobs {
@@ -201,11 +205,7 @@ func (m *Module) startWorkflow(plan workflowPlan) (string, error) {
 		project := plan.Choices[step.Key].Project
 		projects[project] = true
 		row := workflowStepRecord{Key: step.Key, Project: project, State: "pending", Input: plan.inputs[step.Key]}
-		if plan.Reuse[step.Key] {
-			row.State = "reused"
-			row.Output = plan.outputs[step.Key]
-			row.Message = "已核对输入与产物"
-		}
+		// 复用也要排队。批准后到实际轮到该步骤之间可能有其他程序改写文件，不能提前释放后继。
 		record.Steps[step.Key] = row
 	}
 	m.opMu.Lock()
@@ -228,7 +228,7 @@ func (m *Module) startWorkflow(plan workflowPlan) (string, error) {
 		m.opMu.Unlock()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	job := workflowJob{plan.owner, cancel, make(chan struct{})}
+	job := workflowJob{owner: plan.owner, cancel: cancel, done: make(chan struct{})}
 	engine := &m.workflows
 	engine.mu.Lock()
 	if engine.closed {
@@ -276,7 +276,9 @@ func (m *Module) scheduleWorkflow(ctx context.Context, cancel context.CancelFunc
 		failed := false
 		for key, row := range record.Steps {
 			states[key] = row.State
-			if row.State == "running" {
+			// 复核只读文件也占并发名额。检查点单独标记，宿主中断后不能把无进程的复核误判成失联命令。
+			if row.State == "running" || row.State == "checking" {
+				states[key] = "running"
 				running++
 			}
 			if row.State == "error" || row.State == "cancelled" || row.State == "unknown" {
@@ -296,10 +298,19 @@ func (m *Module) scheduleWorkflow(ctx context.Context, cancel context.CancelFunc
 			}
 			row := record.Steps[step.Key]
 			row.State = "running"
+			if plan.Reuse[step.Key] {
+				row.State = "checking"
+				row.Message = "正在复核历史输入与产物"
+			} else if step.ReadySeconds > 0 {
+				// 宿主可能在调用所有者后、取得回执前退出。检查点只保存核对提示，不能持久化停止权。
+				row.Message = "正在核对本机服务"
+				row.Cleanup = "服务交接未完成，中断后请核对本机实例"
+			}
 			record.Steps[step.Key] = row
 			if err := m.st.checkpoint(record); err != nil {
 				row.State = "error"
 				row.Message = "检查点写入失败，未启动"
+				row.Cleanup = ""
 				record.Steps[step.Key] = row
 				failedWrite = true
 				cancel()
@@ -318,19 +329,27 @@ func (m *Module) scheduleWorkflow(ctx context.Context, cancel context.CancelFunc
 			if len(skip) > 0 || len(ready) > 0 {
 				continue
 			}
+			// 收尾策略只决定一次。与取消入口串行，避免已经交回服务后仍向用户报告取消已受理。
+			m.workflows.mu.Lock()
+			if job, ok := m.workflows.jobs[record.ID]; ok {
+				job.finishing = true
+				m.workflows.jobs[record.ID] = job
+			}
+			aborted := ctx.Err() != nil
+			m.workflows.mu.Unlock()
 			switch {
 			case failedWrite:
 				record.State = "interrupted"
 			case stoppedOnError:
 				record.State = "error"
-			case ctx.Err() != nil:
+			case aborted:
 				record.State = "cancelled"
 			case failed:
 				record.State = "error"
 			default:
 				record.State = "success"
 			}
-			if m.finishWorkflowServices(plan, &record, ctx.Err() != nil) {
+			if m.finishWorkflowServices(plan, &record, aborted) {
 				record.State = "cleanup_required"
 			}
 			if err := m.st.checkpoint(record); err != nil {
@@ -373,6 +392,7 @@ func (m *Module) executeWorkflowStep(ctx context.Context, plan workflowPlan, ste
 	// 无参回调只投递最后状态，无返回值。若预检失败则阻止后继步骤，取消只终止本次实际创建的运行。
 	defer func() { updates <- row }()
 	row.State = "error"
+	row.Cleanup = ""
 	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
 			row.State = "cancelled"
@@ -438,7 +458,26 @@ func (m *Module) executeWorkflowStep(ctx context.Context, plan workflowPlan, ste
 			return
 		}
 		if step.ReadySeconds > 0 {
+			if !command.permit.current(view.Dir, view.Executable) {
+				row.Message = "服务目录或程序已变化，请重新核对"
+				return
+			}
 			row = m.executeWorkflowService(ctx, step, plan.services[step.Key], row, updates)
+			return
+		}
+		if plan.Reuse[step.Key] {
+			// 用户只批准跳过此步，复用依据丢失时不得自动改为启动命令。空摘要代表没有声明产物。
+			output, err := workflowArtifacts(ctx, view.Dir, step.Outputs)
+			if err != nil || output == "" || output != plan.outputs[step.Key] || !command.permit.current(view.Dir, view.Executable) {
+				row.Message = "历史产物或目录已变化，请重新核对续办范围"
+				return
+			}
+			row.State, row.Output, row.Message = "reused", output, "已核对输入与产物"
+			return
+		}
+		// 排队期间产物目录可能被换成符号链接，首次派发和重试均须拒绝继续。
+		if _, err := workflowOutputKeys(view.Dir, step.Outputs); err != nil {
+			row.Message = "产物路径已变化，请重新核对"
 			return
 		}
 		command.flowOwner = plan.owner

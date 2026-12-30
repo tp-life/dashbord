@@ -68,7 +68,7 @@ func reviewProfile(p *Project, id string, view profilePreview, permit *profilePe
 	permit.key = p.ID + "/" + id
 	permit.review = profileReview{}
 	groups := map[string][]any{
-		"工作树或目录":    {view.Root, view.Dir, view.Branch, view.Head, workflowIdentity(permit.root), workflowIdentity(permit.dir)},
+		"工作树或目录":    {view.Root, view.Dir, view.Branch, view.Head, permit.binding.digest, workflowIdentity(permit.root), workflowIdentity(permit.dir)},
 		"程序":        {view.Executable, workflowIdentity(permit.executable), permit.executable.Size(), permit.executable.ModTime()},
 		"参数":        {view.Definition.Args},
 		"变量来源、值或端口": {view.Variables, view.Definition.Refs, env, view.Port, base},

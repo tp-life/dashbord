@@ -47,10 +47,10 @@
 | Q32 | 集中版 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移 | [图片、双栏和统一视图](./projects-v2-implementation.md#独立源码浏览与多来源比较)待集中执行，另验真实编辑器 |
 | Q33 | 集中版 | [collab_review](../../modules/projects/collab_review_test.go) · 评审身份、版本与合并状态核对 | [读取期间改版与写后回执](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验各平台实际权限 |
 | Q34 | 集中版 | [environment](../../modules/projects/environment_test.go) · 环境检查、创建审批和单次票据 | [缺失提示和乱序检查](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验不同系统实机 |
-| Q35 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 运行授权、变量隔离及常驻服务交接限制 | 重启后重新授权与托管状态 |
-| Q36 | 集中版 | [workflow_runner](../../modules/projects/workflow_runner_test.go) · 核验产物、输入变化和丢失的进程回执 | 真实串并行流程中断恢复 |
-| Q37 | 集中版 | [workflow](../../modules/projects/domain/script/workflow_test.go) · 并发上限、关键步骤失败、停止与重试条件 | 仅清理本轮资源的现场演练 |
-| Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | 同步与切换工作树后的再次授权 |
+| Q35 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 运行授权、变量隔离及常驻服务交接限制 | [重启与确认失败](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验重启后托管状态 |
+| Q36 | 集中版 | [workflow_runner](../../modules/projects/workflow_runner_test.go) · 核验产物、输入变化和丢失的进程回执 | [串并行中断与产物复核](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验宿主真实退出 |
+| Q37 | 集中版 | [workflow](../../modules/projects/domain/script/workflow_test.go) · 并发上限、关键步骤失败、停止与重试条件 | [逆序收尾与回执丢失](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验本机服务现场清理 |
+| Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | [切换工作树与重新授权](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验跨设备同步与切网 |
 | Q39 | 集中版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位 | 关闭和切换控制台时任务持续运行 |
 | Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | 发布入口收起及部署后端缺席时的整包复测 |
 | Q41 | 集中版 | [ci_action](../../modules/projects/ci_action_test.go) · 重试确认绑定运行尝试，日志证据限制 | [手动触发与重放保护](../../modules/projects/ci_dispatch_test.go)待集中执行，真实平台重试、制品访问与跳转待验 |
@@ -2766,3 +2766,10 @@ git diff --check
 - **环境检查**　[工具提示](../../modules/projects/web/src/environmentHints.ts)区分宿主系统、工具未找到、未执行、查询失败和约束未知。[本机创建](../../modules/projects/environment_venv.go)只接受最近一次检查的单次票据，解释器和目录变化时停止。页面隐藏或断网后清除报告，创建结果未确认时手动复检。
 - **同步归属**　上述平台快照、宿主系统、探测原因、检查编号和单次票据均按第 3 类排除同步、快照和整机备份。没有新增表、持久偏好、出站记录或首页块。
 - **待验**　已编写[平台评审与开发环境复核](./projects-v2-implementation.md#平台评审与开发环境复核)相关用例，阶段末集中执行。未使用真实账号写入，实平台权限和跨系统环境仍待核对。外部进程仍可能在最后核对后改动分支或本机文件。
+
+### Phase 9 · Q35–Q38 运行授权与流程续办
+
+- **本机输入**　[工作树核对](../../modules/projects/profile_inputs.go)保留密文原键，批准与编辑基线另核对 Git 登记身份。确认时目录丢失也注销票据，窗口隐藏和相关配置改版时清除临时输入。操作范围见[运行配置和工作流的分层输入](./projects-v2-development.md#运行配置和工作流的分层输入)。
+- **续办与收尾**　[调度器](../../modules/projects/workflow_runner.go)按依赖复查复用项，拒绝把过期的跳过批准变成执行。预检检查产物链接和物理冲突。[服务交接](../../modules/projects/workflow_service.go)区分未取得回执、复用和本轮持有的实例，收尾开始后拒绝新的取消请求。
+- **同步归属**　便携定义继续随 projects 同步。物理身份、临时变量、运行批准、检查点和服务收尾提示按第 3 类排除同步、快照和整机备份。没有新增表、设置项、出站记录或首页块。
+- **待验**　已编写[运行授权与流程续办](./projects-v2-implementation.md#运行授权与流程续办)用例，阶段末集中执行。模拟中断及服务回执仍需真机联验，外部进程也可能在最终检查后改写文件。

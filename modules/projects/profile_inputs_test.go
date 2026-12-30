@@ -111,4 +111,41 @@ func TestProfileLocalConsent(t *testing.T) {
 	if _, err := resolveProfileLocation(t.Context(), p, t.TempDir()); err == nil {
 		t.Fatal("接受未登记路径")
 	}
+	// 目录、分支和提交都不变，只替换附属工作树的私有登记目录。原设备密文键保留，旧编辑和运行授权同时失效。
+	before, err := resolveProfileLocation(t.Context(), p, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, err := st.loadProfileInputs(st.db, p.ID, v.ProfileID, before.scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := linked.stamp(v.ID(), before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := prepare(profileRuntime{Root: other})
+	token, err = m.profilePermits.authorize("", previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := workspacePath(t.Context(), other, "--absolute-git-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceFixtureDirectory(t, meta)
+	after, err := resolveProfileLocation(t.Context(), p, other)
+	if err != nil || before.scope != after.scope || before.binding.current() || !after.binding.current() {
+		t.Fatal("未区分密文范围与登记目录身份", err)
+	}
+	if next, err := linked.stamp(v.ID(), after); err != nil || next == stamp {
+		t.Fatal("工作树重新登记后仍使用旧编辑基线", err)
+	}
+	patch.Base, patch.Root = stamp, other
+	if err := st.saveProfileInputs(p, before, patch); err == nil {
+		t.Fatal("允许等待写锁期间已经失效的工作树修改本机变量")
+	}
+	if _, err := m.profilePermits.authorize(token, prepare(profileRuntime{Root: other})); err == nil {
+		t.Fatal("同路径替换工作树登记后仍接受旧批准")
+	}
 }

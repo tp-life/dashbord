@@ -5,6 +5,7 @@ import { scriptsApi, type ProfilePreview, type ProfileRuntime, type ScriptRun } 
 import { ProfileInputs, ProfileScope } from './ProfileInputs'
 import { ProfileSummary } from './RunProfiles'
 import { FlowDialog } from './TaskFlows'
+import { useResourceSuspension, useResourceWindow } from './useResourceVisibility'
 import { listTrees, previewTree, applyTree, type TreePreview } from './worktrees'
 
 /** 运行回执由父级按项目切换。审批窗口不能直接操作旧任务。 */
@@ -20,6 +21,9 @@ export function ConsoleReplay({ run, close, select }: Props) {
   const sending = useRef(false)
   const project = run.project_id
   const managed = run.workflow && (run.workflow_owner || project)
+  const page = useResourceWindow()
+  // 仅关闭重跑确认。工作流自己清除临时变量，保留便携定义的编辑草稿。后台已有任务仍由宿主负责。
+  useResourceSuspension(() => { if (!managed) close() })
 
   // 重挂载仅重新申请预览，任何真正的执行都必须经过下方独立的确认按钮。
   useEffect(() => {
@@ -48,7 +52,7 @@ export function ConsoleReplay({ run, close, select }: Props) {
 
   /** 接收 runtime（仅在配置预检时传入）。返回异步完成信号，首次预检不能启动，重复确认和网络重发均不允许。 */
   async function submit(runtime?: ProfileRuntime) {
-    if (sending.current) return
+    if (sending.current || !page.isCurrent()) return
     sending.current = true
     setBusy(true)
     setError('')
@@ -56,6 +60,7 @@ export function ConsoleReplay({ run, close, select }: Props) {
       let id: string | undefined
       if (scope?.profile && scope.version) {
         const result = await scriptsApi.launchProfile(project, scope.profile, scope.version, review?.data.token, runtime ?? review?.runtime)
+        if (!page.isCurrent()) return
         if (runtime && result.preview) {
           setReview({ data: result.preview, runtime })
           return
@@ -63,6 +68,7 @@ export function ConsoleReplay({ run, close, select }: Props) {
         id = result.run?.id
       } else if (tree) id = await applyTree(project, tree)
       else if (scope?.token) id = (await scriptsApi.replay(project, run.id, scope.token)).run?.id
+      if (!page.isCurrent()) return
       if (!id) throw new Error('未取得启动回执，请刷新运行列表核对')
       select(id)
       close()
