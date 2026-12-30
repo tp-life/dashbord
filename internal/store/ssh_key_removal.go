@@ -36,7 +36,7 @@ func (s *Store) checkAccountKey(old, next string) error {
 	return nil
 }
 
-// deleteManagedKey 接收 id（已经由部署端核对的密钥标识），返回缺失、事务或提交后登记错误。
+// deleteManagedKey 接收 id（string，已经由部署端核对的密钥标识），返回缺失、事务或提交后登记错误。
 // 仅作为密钥库删除端口装配。调用者持有 managedKeyMu，此处再串行 Git 账号写入，不反向调用部署。
 func (s *Store) deleteManagedKey(id string) error {
 	if strings.TrimSpace(id) == "" {
@@ -90,8 +90,8 @@ func (s *Store) deleteManagedKey(id string) error {
 		return err
 	}
 	// 复用账号更新的出站恢复协议。解绑不是删除账号，不能产生项目解绑事件。
-	for _, change := range accounts {
-		if err = s.saveGitChange(tx, change); err != nil {
+	for i := range accounts {
+		if err = s.saveGitChange(tx, &accounts[i]); err != nil {
 			return err
 		}
 	}

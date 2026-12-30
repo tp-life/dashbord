@@ -22,7 +22,7 @@ func (s *Store) GitAccountRemovedV2(eventID, id string, removedAt time.Time) err
 	return s.unlinkAccount(id, eventID, removedAt, false)
 }
 
-// unlinkAccount 按 id（账号标识）、eventID（可空的宿主事件标识）、removedAt（删除时间）和 local（独立版标记）处理解绑。
+// unlinkAccount 按 id（string，账号标识）、eventID（string，可空的宿主事件标识）、removedAt（time.Time，删除时间）和 local（bool，独立版标记）处理解绑。
 // 返回不存在、事务、扫描或出站错误。回执、解绑和待登记记录同一事务提交，不在事务中调用内核或发布事件。
 func (s *Store) unlinkAccount(id, eventID string, removedAt time.Time, local bool) error {
 	if err := s.beginProjectWrite(); err != nil {
@@ -57,6 +57,10 @@ func (s *Store) unlinkAccount(id, eventID string, removedAt time.Time, local boo
 		if local {
 			return ErrNotFound
 		}
+		// 忽略写入和事件冲突都会影响零行。只有库内确有回执才允许跳过解绑。
+		if err := confirmAccountRemoval(tx, id, eventID, false); err != nil {
+			return err
+		}
 		// 主库可能只允许一个连接，必须先释放事务再访问内核账本。
 		if err := tx.Rollback(); err != nil {
 			return err
@@ -83,6 +87,23 @@ func (s *Store) unlinkAccount(id, eventID string, removedAt time.Time, local boo
 			return err
 		}
 	}
+	// 全部写完后再核对，后续项目触发的清理也可能使早先写入的待办失效。
+	// 任意一项不完整都要连同删除回执回滚，否则宿主重投会跳过这一整批。
+	if err = confirmAccountRemoval(tx, id, eventID, local); err != nil {
+		return err
+	}
+	for _, pid := range ids {
+		var confirmed bool
+		if err = tx.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM projects_items p JOIN projects_pending_unlinks u ON u.project_id=p.id
+ WHERE p.id=? AND p.git_account_id='' AND p.account_bound_at IS NULL AND p.updated_at=? AND u.changed_at=?
+)`, pid, changed, changed).Scan(&confirmed); err != nil {
+			return err
+		}
+		if !confirmed {
+			return errors.New("项目账号解绑与待登记版本不一致")
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -94,6 +115,23 @@ func (s *Store) unlinkAccount(id, eventID string, removedAt time.Time, local boo
 		s.publish(events.Event{Type: TypeProjectsChanged, Source: "projects", Summary: "已解除失效的 Git 账号关联"})
 	}
 	return failed
+}
+
+// confirmAccountRemoval 在 tx（*sql.Tx，已持写锁）内核对 id（string，账号）或 eventID（string，宿主事件）。
+// local（bool）为真时检查独立版账号已删除，否则仅检查本模块的事件回执。返回查询或持久化不完整错误。
+func confirmAccountRemoval(tx *sql.Tx, id, eventID string, local bool) error {
+	query, key := "SELECT EXISTS(SELECT 1 FROM projects_account_events WHERE event_id=?)", eventID
+	if local {
+		query, key = "SELECT NOT EXISTS(SELECT 1 FROM projects_git_accounts WHERE id=?)", id
+	}
+	var confirmed bool
+	if err := tx.QueryRow(query, key).Scan(&confirmed); err != nil {
+		return err
+	}
+	if !confirmed {
+		return errors.New("未能确认 Git 账号删除或事件回执")
+	}
+	return nil
 }
 
 // linkedProjects 接收 tx（已持写锁的事务）、id（账号标识）、before（本机删除时间，独立版为零值）。
@@ -167,11 +205,18 @@ func (s *Store) recoverUnlinks() error {
 	return failed
 }
 
-// recordUnlink 接收 id（项目标识）、changed（解绑版本）与 receipts（可空的恢复回执快照）。
+// pendingUnlink 查询 id（string，项目标识）在 changed（time.Time，本机解绑版本）下的待办。
+// 返回该版本是否仍待登记及查询错误。单条只读查询无需写锁，改绑或新版本取代旧待办均视为旧版本已失效。
+func (s *Store) pendingUnlink(id string, changed time.Time) (bool, error) {
+	var pending bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM projects_pending_unlinks WHERE project_id=? AND changed_at=?)", id, changed).Scan(&pending)
+	return pending, err
+}
+
+// recordUnlink 接收 id（string，项目标识）、changed（time.Time，解绑版本）与 receipts（*syncledger.Receipts，可空的恢复回执快照）。
 // 返回登记或清理错误。先核对待办仍存在，成功后按版本删除，不能清除新一轮解绑产生的记录。
 func (s *Store) recordUnlink(id string, changed time.Time, receipts *syncledger.Receipts) error {
-	var current int
-	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM projects_pending_unlinks WHERE project_id=? AND changed_at=?)", id, changed).Scan(&current); err != nil || current == 0 {
+	if current, err := s.pendingUnlink(id, changed); err != nil || !current {
 		return err
 	}
 	recorded, err := receipts.Contains("project", id, false, changed)
@@ -183,6 +228,14 @@ func (s *Store) recordUnlink(id string, changed time.Time, receipts *syncledger.
 			return fmt.Errorf("项目解绑已保存，等待补登记：%w", err)
 		}
 	}
-	_, err = s.db.Exec("DELETE FROM projects_pending_unlinks WHERE project_id=? AND changed_at=?", id, changed)
-	return err
+	// 清理被静默跳过时仍须报告失败。按原版本回读，避免把并发改绑产生的新待办当作失败重删。
+	if _, err = s.db.Exec("DELETE FROM projects_pending_unlinks WHERE project_id=? AND changed_at=?", id, changed); err != nil {
+		return err
+	}
+	if pending, err := s.pendingUnlink(id, changed); err != nil {
+		return err
+	} else if pending {
+		return errors.New("项目解绑已登记，未能清除对应版本的待办")
+	}
+	return nil
 }

@@ -159,3 +159,82 @@ func TestUnlinkFailurePausesOnlySync(t *testing.T) {
 		t.Fatal("启动失败后丢失待办", err)
 	}
 }
+
+// TestAccountUnlinkReceipts 接收 t（*testing.T，独占项目库的测试上下文），无返回值。
+// 依次模拟删除事件未落库、同批早先的待办被清除、部分登记后确认丢失。误报成功、部分提交或重复出站均失败。
+func TestAccountUnlinkReceipts(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	var ids []string
+	for _, name := range []string{"甲", "乙"} {
+		project, err := st.CreateProject(Project{Name: name, GitAccountID: "shared"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, project.ID)
+	}
+	removed := time.Now().UTC()
+	// 两种故障的 SQL 都返回成功。调用方必须回滚整批，重投同一事件才能重新领取全部项目。
+	for _, trigger := range []string{
+		`CREATE TRIGGER missing_receipt BEFORE INSERT ON projects_account_events
+ BEGIN SELECT RAISE(IGNORE); END`,
+		`CREATE TRIGGER missing_receipt AFTER INSERT ON projects_pending_unlinks
+ BEGIN DELETE FROM projects_pending_unlinks WHERE project_id<>NEW.project_id; END`,
+	} {
+		if _, err := st.db.Exec(trigger); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.GitAccountRemovedV2("delivery", "shared", removed); err == nil {
+			t.Fatal("缺少事务回执仍然确认删除")
+		}
+		for _, id := range ids {
+			if p, err := st.GetProject(id); err != nil || p.GitAccountID != "shared" {
+				t.Fatal("同批项目未完整回滚", err)
+			}
+		}
+		if _, err := st.db.Exec("DROP TRIGGER missing_receipt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 仅拦截一个项目的确认。其出站已经存在，重投应复用原逻辑时钟，另一个项目不受影响。
+	if _, err := st.db.Exec(`CREATE TRIGGER missing_ack BEFORE DELETE ON projects_pending_unlinks
+ WHEN OLD.project_id=(SELECT MAX(id) FROM projects_items) BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GitAccountRemovedV2("delivery", "shared", removed); err == nil {
+		t.Fatal("遗漏解绑确认失败")
+	}
+	var count int
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM projects_pending_unlinks").Scan(&count); err != nil || count != 1 {
+		t.Fatal("未保留唯一失败项", count, err)
+	}
+	if _, err := st.db.Exec("DROP TRIGGER missing_ack"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := st.GitAccountRemovedV2("delivery", "shared", removed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM projects_pending_unlinks").Scan(&count); err != nil || count != 0 {
+		t.Fatal("重投后仍有未确认项", count, err)
+	}
+	rows, err := wb.ListSyncOutbox(SyncModProjects)
+	if err != nil || len(rows) != 4 {
+		t.Fatal("两次创建和两次解绑应各登记一次", len(rows), err)
+	}
+	updates := make(map[string]int)
+	for _, row := range rows[2:] {
+		if row.EntityType != "project" || row.Deleted {
+			t.Fatal("解绑应登记为项目更新")
+		}
+		updates[row.EntityID]++
+	}
+	for _, id := range ids {
+		if p, err := st.GetProject(id); err != nil || p.GitAccountID != "" {
+			t.Fatal("重试后仍有关联", err)
+		}
+		if updates[id] != 1 {
+			t.Fatal("解绑出站缺失或重复", id)
+		}
+	}
+}

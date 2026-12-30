@@ -250,7 +250,7 @@ func (s *Store) DeleteGitAccount(id string) error {
 	return s.writeGitAccount(id, true, "DELETE FROM git_accounts WHERE id=?", id)
 }
 
-// SyncUpsertGitAccount 接收 a（远端账号）和 includeSecrets（是否接收凭据），返回读取、加密或保存错误。
+// SyncUpsertGitAccount 接收 a（GitAccount，远端账号）和 includeSecrets（bool，是否接收凭据），返回读取、加密或保存错误。
 // 禁用凭据时保留本机令牌，读取失败时拒绝覆盖。远端合入同时取消被取代的本机待办，不回写出站。
 func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
 	s.gitChangeMu.Lock()
@@ -277,7 +277,7 @@ func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
 	if a.CreatedAt.IsZero() {
 		a.CreatedAt = now
 	}
-	return s.applyGitAccount(a.ID, `
+	return s.applyGitAccount(a.ID, false, `
 		INSERT INTO git_accounts (id, name, provider, base_url, username, token_enc, default_protocol, ssh_key_id, via_proxy, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -290,10 +290,10 @@ func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
 		tokenEnc, proto, strings.TrimSpace(a.SSHKeyID), boolToInt(a.ViaProxy), a.CreatedAt.UTC(), now)
 }
 
-// SyncDeleteGitAccount 接收 id（远端墓碑的账号标识），返回事务错误。未命中视作已删除。
+// SyncDeleteGitAccount 接收 id（string，远端墓碑的账号标识），返回事务错误。未命中视作已删除。
 // 偏好恢复没有项目写权限，不能把远端墓碑当作本机解绑命令。项目通过自己的同步记录收敛。
 func (s *Store) SyncDeleteGitAccount(id string) error {
 	s.gitChangeMu.Lock()
 	defer s.gitChangeMu.Unlock()
-	return s.applyGitAccount(id, "DELETE FROM git_accounts WHERE id=?", id)
+	return s.applyGitAccount(id, true, "DELETE FROM git_accounts WHERE id=?", id)
 }

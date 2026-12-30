@@ -21,30 +21,100 @@ const gitChangePrefix = "local.git_account_change.v1."
 type gitChange struct {
 	id       string
 	at       time.Time
+	encoded  string // 仅在内存中保留读到的密文版本，不进入待办载荷。
 	Event    string `json:"event,omitempty"`
 	Queued   bool   `json:"queued"`
 	Notified bool   `json:"notified"`
 }
 
-// saveGitChange 接收 db（事务或主库执行器）和 c（本机变更），返回编码、加密或数据库错误。
-// 调用方持有账号互斥锁。新操作与业务 SQL 共用事务，后续两步进度只需原子替换一行。
-func (s *Store) saveGitChange(db interface {
-	Exec(string, ...any) (sql.Result, error)
-}, c gitChange) error {
+// encodeGitChange 接收 c（gitChange，本机账号待办），返回仅含事件和进度的密文或序列化、加密错误。
+// 每次实际推进都生成新的密文，便于区分同一时间戳下不同的进度。
+func (s *Store) encodeGitChange(c gitChange) (string, error) {
 	data, err := json.Marshal(c)
 	if err != nil {
-		return err
+		return "", err
 	}
-	enc, err := s.cipher.Encrypt(string(data))
+	return s.cipher.Encrypt(string(data))
+}
+
+// current 接收 db（*sql.DB 或 *sql.Tx），返回本次账号操作是否仍是当前版本以及读取错误。
+// 在写事务内用于核对持久化结果，外部调用之前只做单次查询，不占用连接等待通知。
+func (c gitChange) current(db interface {
+	QueryRow(string, ...any) *sql.Row
+}) (bool, error) {
+	var ok bool
+	err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM app_settings WHERE key=? AND value_enc=? AND updated_at=?)",
+		gitChangePrefix+c.id, c.encoded, c.at).Scan(&ok)
+	return ok, err
+}
+
+// confirmGitChange 接收 tx（*sql.Tx，持有写锁）及 c（gitChange，预期结果），返回查询或版本不符错误。
+// 空密文表示该账号不应再有待办，删除被触发器忽略时不能让远端恢复与旧通知同时生效。
+func confirmGitChange(tx *sql.Tx, c gitChange) error {
+	var ok bool
+	var err error
+	if c.encoded == "" {
+		err = tx.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM app_settings WHERE key=?)", gitChangePrefix+c.id).Scan(&ok)
+	} else {
+		ok, err = c.current(tx)
+	}
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`INSERT INTO app_settings(key,value_enc,updated_at) VALUES(?,?,?)
- ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc,updated_at=excluded.updated_at`, gitChangePrefix+c.id, enc, c.at)
-	return err
+	if !ok {
+		return errors.New("未能确认 Git 账号待办版本")
+	}
+	return nil
 }
 
-// writeGitAccount 接收 id（账号标识）、deleted（是否删除）、query（单账号写语句）及 args（绑定参数）。
+// saveGitChange 接收 tx（*sql.Tx，账号业务事务）和 c（*gitChange，新操作），返回编码、加密或写入错误。
+// 只有新业务操作可以覆盖旧意图。回读密文后再允许提交，供事务外的登记和通知按原版本确认。
+func (s *Store) saveGitChange(tx *sql.Tx, c *gitChange) error {
+	enc, err := s.encodeGitChange(*c)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO app_settings(key,value_enc,updated_at) VALUES(?,?,?)
+ ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc,updated_at=excluded.updated_at`, gitChangePrefix+c.id, enc, c.at); err != nil {
+		return err
+	}
+	c.encoded = enc
+	return confirmGitChange(tx, *c)
+}
+
+// acknowledgeGitChange 接收 c（gitChange，带原密文和最新进度），返回加密、事务或回执冲突错误。
+// 外部通知期间其他仓储可能已恢复账号或更新待办。推进只修改原行，禁止通过插入复活已取消的通知。
+func (s *Store) acknowledgeGitChange(c gitChange) error {
+	before := c.encoded
+	c.encoded = ""
+	if !c.Queued || !c.Notified {
+		enc, err := s.encodeGitChange(c)
+		if err != nil {
+			return err
+		}
+		c.encoded = enc
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 比较原版本和写后核对使用同一写事务。已被取代的回执不能通过放宽条件重新尝试。
+	if c.encoded == "" {
+		_, err = tx.Exec("DELETE FROM app_settings WHERE key=? AND value_enc=? AND updated_at=?", gitChangePrefix+c.id, before, c.at)
+	} else {
+		_, err = tx.Exec("UPDATE app_settings SET value_enc=? WHERE key=? AND value_enc=? AND updated_at=?", c.encoded, gitChangePrefix+c.id, before, c.at)
+	}
+	if err != nil {
+		return err
+	}
+	if err = confirmGitChange(tx, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// writeGitAccount 接收 id（string，账号标识）、deleted（bool，是否删除）、query（string，单账号写语句）及 args（...any，绑定参数）。
 // 返回不存在、事务或提交后的同步与通知错误。调用方串行账号写操作，事务确保业务结果与恢复意图同时可见。
 func (s *Store) writeGitAccount(id string, deleted bool, query string, args ...any) error {
 	tx, err := s.db.Begin()
@@ -67,7 +137,7 @@ func (s *Store) writeGitAccount(id string, deleted bool, query string, args ...a
 	if deleted {
 		c.Event = uuid.NewString()
 	}
-	if err = s.saveGitChange(tx, c); err != nil {
+	if err = s.saveGitChange(tx, &c); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -76,24 +146,43 @@ func (s *Store) writeGitAccount(id string, deleted bool, query string, args ...a
 	return s.finishGitChange(c, nil)
 }
 
-// applyGitAccount 接收 id（账号标识）、query（已获准的远端写语句）和 args（绑定参数），返回事务错误。
+// applyGitAccount 接收 id（string，账号标识）、deleted（bool，远端墓碑）、query（string，远端写语句）和 args（...any，绑定参数），返回事务错误。
 // 调用方已持账号锁。远端恢复取代原本机操作，必须同事务作废待办，防止重启后误发墓碑或通知。
-func (s *Store) applyGitAccount(id, query string, args ...any) error {
+func (s *Store) applyGitAccount(id string, deleted bool, query string, args ...any) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(query, args...); err != nil {
+	result, err := tx.Exec(query, args...)
+	if err != nil {
 		return err
+	}
+	// 幂等墓碑允许账号已经不存在。写入被忽略时不得撤销仍然有效的本机待办。
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if !deleted && n != 1 {
+		return errors.New("远端 Git 账号未写入")
 	}
 	if _, err = tx.Exec("DELETE FROM app_settings WHERE key=?", gitChangePrefix+id); err != nil {
 		return err
 	}
+	if err = confirmGitChange(tx, gitChange{id: id}); err != nil {
+		return err
+	}
+	var exists bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM git_accounts WHERE id=?)", id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == deleted {
+		return errors.New("远端 Git 账号状态不一致")
+	}
 	return tx.Commit()
 }
 
-// finishGitChange 接收 c（已提交变更）和 receipts（可空的启动回执快照），返回出站、通知或进度保存错误。
+// finishGitChange 接收 c（gitChange，已提交变更）和 receipts（*syncledger.Receipts，可空的启动回执快照），返回出站、通知或进度保存错误。
 // 账号互斥锁维持同标识操作顺序。两步可独立失败，任何外部调用前都要释放数据库连接与发布器锁。
 func (s *Store) finishGitChange(c gitChange, receipts *syncledger.Receipts) error {
 	deleted := c.Event != ""
@@ -101,6 +190,9 @@ func (s *Store) finishGitChange(c gitChange, receipts *syncledger.Receipts) erro
 	initial := c
 	var failed error
 	if !c.Queued {
+		if current, err := c.current(s.db); err != nil || !current {
+			return err
+		}
 		recorded, err := receipts.Contains("git_account", c.id, deleted, c.at)
 		if err == nil && !recorded {
 			err = s.SyncTables.RecordSyncChange(SyncModPreferences, "git_account", c.id, deleted)
@@ -115,6 +207,10 @@ func (s *Store) finishGitChange(c gitChange, receipts *syncledger.Receipts) erro
 		}
 	}
 	if deleted && !c.Notified {
+		// 登记可能同步调用外部钩子。再次核对，避免在已发现账号被恢复后仍发出删除通知。
+		if current, err := c.current(s.db); err != nil || !current {
+			return errors.Join(failed, err)
+		}
 		s.pubMu.RLock()
 		notify := s.gitAccountRemovedV2
 		s.pubMu.RUnlock()
@@ -127,11 +223,8 @@ func (s *Store) finishGitChange(c gitChange, receipts *syncledger.Receipts) erro
 			}
 		}
 	}
-	if c.Queued && c.Notified {
-		_, err := s.db.Exec("DELETE FROM app_settings WHERE key=?", gitChangePrefix+c.id)
-		failed = errors.Join(failed, err)
-	} else if initial != c {
-		failed = errors.Join(failed, s.saveGitChange(s.db, c))
+	if (c.Queued && c.Notified) || initial != c {
+		failed = errors.Join(failed, s.acknowledgeGitChange(c))
 	}
 	if failed == nil {
 		return nil
@@ -162,6 +255,7 @@ func (s *Store) RecoverGitAccountChanges() error {
 			return err
 		}
 		c.id = strings.TrimPrefix(key, gitChangePrefix)
+		c.encoded = enc
 		data, err := s.cipher.Decrypt(enc)
 		if err != nil || json.Unmarshal([]byte(data), &c) != nil || c.id == "" || c.at.IsZero() || (c.Event == "" && !c.Notified) {
 			failed = errors.Join(failed, errors.New("Git 账号待办损坏，已保留原记录"))
