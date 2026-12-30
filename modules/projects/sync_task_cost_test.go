@@ -3,10 +3,12 @@ package projects
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,11 +112,32 @@ func applyTaskPair(t testing.TB, a *ProjectsAdapter, pair *taskSyncPair) {
 	}
 }
 
+// measure 接收 t（测试上下文）、db（观测库）和 action（单次适配器操作），返回当前版本的查询成本。
+// 按本版仓储的完整查询识别主键读取，拒绝表扫描和覆盖索引全扫。旧版没有这条按键查询，另做原始对照。
+func (p *syncProbe) measure(t testing.TB, db *sql.DB, action func()) syncCost {
+	t.Helper()
+	cost := p.inspect(t, db, action)
+	if cost.scans != 0 {
+		t.Errorf("单条同步出现 %d 个非常量扫描节点", cost.scans)
+	}
+	for _, q := range p.queries {
+		if strings.HasPrefix(q.sql, taskSelect(true)+" WHERE id=?") {
+			cost.taskReads++
+		}
+	}
+	return cost
+}
+
 // taskSyncBudget 接收 t（测试或基准）、st（独占样本库）和 pairs（交替版本），返回导出和合入的观测值。
 // 先记录适配器实际执行的 SQL，再从原连接独立核对提交结果。复位在计时外完成，观测或回读不一致则终止。
 func taskSyncBudget(t testing.TB, st *Store, pairs [2]taskSyncPair) (syncCost, syncCost) {
 	t.Helper()
 	observed, probe := observeSyncStore(t, st)
+	// 观测连接也预先解析写保护路径，避免把仅首轮出现的路径查询计入每次合入。
+	if err := observed.beginProjectWrite(); err != nil {
+		t.Fatal(err)
+	}
+	observed.endProjectWrite()
 	a := NewProjectsAdapter(observed)
 	// 无参操作只导出指定任务，摘要不符或任何错误均终止本组，不把未找到算作导出成功。
 	export := probe.measure(t, observed.db, func() {

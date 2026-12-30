@@ -190,13 +190,29 @@ node scripts/e2e-projects-board.mjs bin/dashbord > projects-board.json
 4. 正常轮发送原位置请求。冲突轮在临时页面把锚点版本换为固定的过期时间，等待 200 毫秒后提交，要求服务端返回 409。记录请求发出至读到回执的 `submit`、释放至回执的 `receipt`、冲突回执至原位绘制的 `rollback` 和释放至重读稳定的 `settled`。人工等待计入 `receipt`，不计入 `submit`。计时结束再单独读取完整计划，核对持久化顺序。此场景覆盖过期版本，真实双端并发仍需独立验证。
 5. [统计规则](../../scripts/lib/project-board-samples.mjs)保留分场景原始轮次、分位数、最大值、超时与错误分类。按本地反馈上限逐轮核对 100 毫秒，超限次数单列。每组少于一百轮、错位、未看见临时位置即发生回退、重复写入或未成功核对持久化结果均不能通过。当前覆盖桌面同列拖动。跨列、滚动到远端、筛选后拖放及手机操作单独验收。
 
-### 单条任务导出与合入采样
+### 单条任务跨版本对照
 
-[同步基准](../../modules/projects/sync_task_cost_test.go)固定同一项目、一个任务及两个检查项，将同一项目内的任务总量依次设为 1、1,000、10,000 和 100,000。每个规模独立建库，导出按稳定标识读取，合入交替写入两个等长标题。每次合入必须产生实际更新。重复投递单独核对零写入、零回推。以下命令留待阶段验收。
+[对照采样](../../modules/projects/sync_comparison_test.go)只使用两版都有的字段和公开仓储操作。固定项目和任务身份、编号、创建时间以及两个等长标题。两份独立库分别使用各自版本的迁移和同步协议。两个版本的 SQLite 版本、正文大小和两个版本摘要必须逐一相同，才能对照耗时。原版使用 `a6a89d1` 的独立源码目录，仅加入采样和查询观测两个测试文件。
 
 ```sh
-go test -count=1 -v ./modules/projects -run '^Test(TaskSyncQueryBudget|TaskNumberOrderAcrossDevices|NumberCollisionKeepsIdentity)$'
-go test -v ./modules/projects -run '^$' -bench '^BenchmarkProjectTaskSync$' -benchmem -count=3
+old=$(mktemp -d)
+git archive a6a89d1 | tar -xf - -C "$old"
+cp modules/projects/sync_comparison_test.go modules/projects/sync_query_probe_test.go "$old/modules/projects/"
+(cd "$old" && PROJECTS_SYNC_COMPARE=baseline go test -timeout=12m -count=1 -v ./modules/projects -run '^TestTaskSyncComparison$') > baseline.log
+PROJECTS_SYNC_COMPARE=current go test -timeout=12m -count=1 -v ./modules/projects -run '^TestTaskSyncComparison$' > current.log
+```
+
+每个规模先预热观测连接，单独记录一次导出和合入的查询计划与实际变更。正式连接再预热三轮，连续测一百轮。每轮导出先前写入的版本并逐字节核对，合入另一份正文并要求实际更新，末轮独立回读。核对和账本提交均不计入时长。保存按时间排列的纳秒数、P50、P95 和最大值。失败即中止，禁止合并不完整批次。保留报告后可移除临时源码目录。
+
+旧版须观测到全量任务读取，当前版拒绝非常量扫描及随总量增长的读写开销。另用 `TestBoardMoveQueryBudget` 在有位置间隙的列中分别测量移到末尾、移到第二张卡前。计入移动事务和登记，另行读取出站并导出对应正文。只允许遍历列筛选的 JSON 参数，不允许扫描业务表或临时排序。
+
+### 单条任务导出与合入采样
+
+[同步基准](../../modules/projects/sync_task_cost_test.go)固定同一项目、一个任务及两个检查项，将同一项目内的任务总量依次设为 1、1,000、10,000 和 100,000。每个规模独立建库，导出按稳定标识读取，合入交替写入两个等长标题。每次合入必须产生实际更新。重复投递单独核对零写入、零回推。阶段验收时一并核对看板移动和索引升级，基准每组固定一百次，重复三组。
+
+```sh
+go test -count=1 -v ./modules/projects -run '^Test(BoardIndexUpgrade|BoardMoveQueryBudget|TaskSyncQueryBudget|TaskNumberOrderAcrossDevices|NumberCollisionKeepsIdentity)$'
+go test -v ./modules/projects -run '^$' -bench '^Benchmark(ProjectTaskSync|BoardMove)$' -benchmem -benchtime=100x -count=3
 ```
 
 [查询观测](../../modules/projects/sync_query_probe_test.go)在同一测试库上另开单连接，沿用内核驱动及事务模式。先解析写保护路径，等每次适配器操作释放事务后，再用原语句与绑定值执行 `EXPLAIN QUERY PLAN`。计划日志只输出节点说明和返回行数。正式计时使用原连接池，排除建库、观测和解释成本。各指标按以下口径记录。

@@ -25,6 +25,7 @@ type probeQuery struct {
 	sql  string
 	args []any
 	rows int
+	plan []string
 }
 
 // probeConn 沿用内核实际驱动的事务与取消语义，拦截普通查询和写入以核对调用范围。
@@ -71,12 +72,43 @@ func (p *syncProbe) Connect(ctx context.Context) (driver.Conn, error) {
 	return &probeConn{Conn: c, ConnBeginTx: tx, probe: p}, nil
 }
 
-// Prepare 接收 query（预编译语句），返回原语句或驱动错误。计量中不允许静默切换到未观测的预编译执行路径。
+// probeStmt 保留原语句的关闭和参数数量约束。计量时以每次实际执行为单位，未执行的预编译不计入读写。
+type probeStmt struct {
+	driver.Stmt
+	conn *probeConn
+	sql  string
+}
+
+// Prepare 接收 query（预编译语句），返回观测语句或驱动错误。数据库连接由独占测试库管理。
+// 看板批量登记会复用 INSERT RETURNING，必须在执行时才能得到各卡片的实际参数与返回行数。
 func (c *probeConn) Prepare(query string) (driver.Stmt, error) {
-	if c.probe.active {
-		return nil, errors.New("同步基准出现未覆盖的预编译语句")
+	stmt, err := c.Conn.Prepare(query)
+	if err != nil {
+		return nil, err
 	}
-	return c.Conn.Prepare(query)
+	_, queryOK := stmt.(driver.StmtQueryContext)
+	_, execOK := stmt.(driver.StmtExecContext)
+	if !queryOK || !execOK {
+		_ = stmt.Close()
+		return nil, errors.New("测试驱动无法观测预编译语句")
+	}
+	return &probeStmt{Stmt: stmt, conn: c, sql: query}, nil
+}
+
+// QueryContext 接收 ctx（请求上下文）和 args（本次参数），返回计行游标或底层错误。写入带返回值时也只执行一次。
+func (s *probeStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	q := s.conn.capture(s.sql, args)
+	rows, err := s.Stmt.(driver.StmtQueryContext).QueryContext(ctx, args)
+	if q == nil || err != nil {
+		return rows, err
+	}
+	return &probeRows{Rows: rows, query: q}, nil
+}
+
+// ExecContext 接收 ctx（请求上下文）和 args（本次参数），返回原执行结果或错误。变更行数由同连接统一核算。
+func (s *probeStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	s.conn.capture(s.sql, args)
+	return s.Stmt.(driver.StmtExecContext).ExecContext(ctx, args)
 }
 
 // capture 接收 query（参数化 SQL）和 args（位置参数），返回本轮记录。采样关闭时直接跳过，不改动驱动参数。
@@ -125,18 +157,12 @@ func observeSyncStore(t testing.TB, st *Store) (*Store, *syncProbe) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	observed := NewStore(wb)
-	// 生产计时库创建样本时已解析写保护文件。观测连接也预先解析，避免把仅首轮出现的路径查询计入每次合入。
-	if err := observed.beginProjectWrite(); err != nil {
-		t.Fatal(err)
-	}
-	observed.endProjectWrite()
-	return observed, p
+	return NewStore(wb), p
 }
 
-// syncCost 汇总调用中返回的行数、任务主键读取次数、数据库实际变更行数和执行语句数。
+// syncCost 汇总调用中返回的行数、任务主键读取次数、数据库实际变更行数、执行语句数和非常量扫描节点数。
 type syncCost struct {
-	rows, taskReads, writes, statements int
+	rows, taskReads, writes, statements, scans int
 }
 
 // countChanges 接收 t（测试上下文）和 db（单连接库），返回包含触发器写入在内的总变更数。读取失败立即终止。
@@ -149,9 +175,9 @@ func countChanges(t testing.TB, db *sql.DB) int {
 	return n
 }
 
-// measure 接收 t（测试上下文）、db（观测库）及 action（单次适配器操作），返回实际开销。数据库读取或计划异常时失败。
+// inspect 接收 t（测试上下文）、db（观测库）及 action（单次适配器操作），返回实际开销。数据库读取或计划异常时失败。
 // 结束原事务后再解释捕获的原语句，避免独占连接自锁。解释写语句不会再次执行写入，不向日志打印任何绑定值。
-func (p *syncProbe) measure(t testing.TB, db *sql.DB, action func()) syncCost {
+func (p *syncProbe) inspect(t testing.TB, db *sql.DB, action func()) syncCost {
 	t.Helper()
 	before := countChanges(t, db)
 	p.queries = nil
@@ -161,9 +187,6 @@ func (p *syncProbe) measure(t testing.TB, db *sql.DB, action func()) syncCost {
 	cost := syncCost{writes: countChanges(t, db) - before, statements: len(p.queries)}
 	for i, q := range p.queries {
 		cost.rows += q.rows
-		if strings.HasPrefix(q.sql, taskSelect(true)+" WHERE id=?") {
-			cost.taskReads++
-		}
 		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(q.sql)), "PRAGMA ") {
 			continue
 		}
@@ -179,9 +202,10 @@ func (p *syncProbe) measure(t testing.TB, db *sql.DB, action func()) syncCost {
 				t.Fatal(err)
 			}
 			t.Logf("语句 %d，返回 %d 行，计划 %s", i+1, q.rows, detail)
-			// 常量子查询不随项目规模增长。实体表和同步账本必须按键查找，覆盖索引全扫也算退化。
+			q.plan = append(q.plan, detail)
+			// 常量子查询不随项目规模增长。旧版对照需要保留扫描次数，新版由预算用例拒绝任何非常量扫描。
 			if strings.HasPrefix(detail, "SCAN ") && detail != "SCAN CONSTANT ROW" {
-				t.Errorf("单条同步出现扫描 %s", detail)
+				cost.scans++
 			}
 		}
 		if err := rows.Err(); err != nil {

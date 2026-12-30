@@ -819,6 +819,11 @@ CREATE INDEX projects_activity_plans ON projects_release_plans(project_id,id);`}
 		{Version: 36, UpSQL: planActivitySchema},
 		// 交接模板归属项目，迁移事务只增加空集合，不补造用户模板和出站。旧项目首次明确保存后再同步。
 		{Version: 37, UpSQL: `ALTER TABLE projects_items ADD COLUMN brief_templates_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(brief_templates_json) AND json_type(brief_templates_json)='object');`},
+		// v38 由内核在模块迁移事务内建立本机索引。混合工作列允许待办和进行中交错，
+		// 按完成与否分区后才能直接按位置、编号寻找邻居。表达式须与 columnFilter 的判断一致。
+		// 只索引未回收任务，不改卡片正文、版本或出站。索引随数据库重建，不进入同步和备份载荷。
+		{Version: 38, UpSQL: `CREATE INDEX projects_board_neighbors
+ ON projects_tasks(project_id, (status='done'), sort_order, number) WHERE recycled_at IS NULL;`},
 	}
 }
 
