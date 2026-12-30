@@ -93,3 +93,108 @@ func TestAssistantAnswerEvidence(t *testing.T) {
 		t.Fatal("旧身份的候选被交给新会话", got.Code)
 	}
 }
+
+// deliveryFixture 在两段合法的任务数据之间执行身份或项目变更，模拟忽略取消信号的提供方。
+type deliveryFixture struct {
+	captureAI
+	between func()
+	stopped bool
+}
+
+// Stream 接收 ctx（context.Context，本次请求）、req（ai.Request，已确认内容）和 delta（字符串增量回调）。
+// 同步返回成功结果和空错误，即使已被取消也继续回调，检查调用方能否自行阻止迟到内容。
+func (f *deliveryFixture) Stream(ctx context.Context, req ai.Request, delta func(string)) (ai.Result, error) {
+	f.calls++
+	f.last = req
+	delta(`[{"title":"前段`)
+	f.between()
+	f.stopped = ctx.Err() != nil
+	delta(`迟到内容"}]`)
+	return ai.Result{Model: f.model}, nil
+}
+
+// TestProjectAIDelivery 接收 t（*testing.T，测试上下文），无返回值。
+// 不依赖计时或网络，按顺序模拟撤权、目标版本变化和回收。部分回答被标为完成或失效任务仍能交付时失败。
+func TestProjectAIDelivery(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "交付边界"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.CreateMilestone(Milestone{ProjectID: p.ID, Title: "一期"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	client := &deliveryFixture{captureAI: captureAI{model: "fixture"}}
+	m.AI = client
+	owner := ""
+	// DraftOwner 接收当前 HTTP 请求，返回串行模拟的身份，空串表示暂时无法识别用户，无错误。
+	m.DraftOwner = func(*http.Request) string { return owner }
+	base := p.ID + "/ai/"
+	if got := aiPost(t, m, base+"policy", aiPolicySnapshot{Policy: "disabled", Updated: p.UpdatedAt}); got.Code != http.StatusForbidden {
+		t.Fatal("身份缺失时未拒绝修改授权", got.Code)
+	}
+	owner = "first"
+	if got := aiPost(t, m, base+"decompose-plan/preview", map[string]string{"prompt": "拆分需求", "milestone_id": "missing"}); got.Code != http.StatusConflict {
+		t.Fatal("里程碑失效后仍返回预览", got.Code)
+	}
+
+	// send 接收 action（string，操作）、in（请求字段）及 between（无参模拟变更），返回状态码和响应正文。
+	// 预览必须成功，且确认只调用一次模型，防止用取材阶段的失败冒充交付阶段的拦截。
+	send := func(action string, in map[string]any, between func()) (int, string) {
+		t.Helper()
+		owner = "first"
+		client.between = between
+		before := client.calls
+		got := aiPost(t, m, base+action+"/preview", in)
+		var view struct{ Confirmation string }
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &view) != nil || view.Confirmation == "" || client.calls != before {
+			t.Fatal("预览不符合预期", got.Code, got.Body)
+		}
+		in["confirmation"] = view.Confirmation
+		got = aiPost(t, m, base+action, in)
+		if client.calls != before+1 {
+			t.Fatal("模型调用次数异常", client.calls)
+		}
+		return got.Code, got.Body.String()
+	}
+	// switchOwner 无参数和返回值，在模型完成前更换身份，模拟同一请求失去原授权。
+	switchOwner := func() { owner = "second" }
+	// checkStream 接收 between（两段响应间的操作），无返回值。已发出的增量无法撤回，必须阻止后续增量并显式通知失败。
+	checkStream := func(between func()) {
+		t.Helper()
+		code, body := send("summary", map[string]any{"days": 7}, between)
+		if code != http.StatusOK || !strings.Contains(body, "前段") || !strings.Contains(body, `"error"`) ||
+			strings.Contains(body, "迟到内容") || strings.Contains(body, `"done"`) {
+			t.Fatal("撤权后的流仍可交付", code, body)
+		}
+	}
+	checkStream(switchOwner)
+	// changeTarget 无参数和返回值。仅修改里程碑说明，确保标题相同时也检查版本，写入失败立即终止测试。
+	changeTarget := func() {
+		ms.Description = "范围变更"
+		if _, err := st.UpdateMilestone(ms.ID, *ms); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []func(){switchOwner, changeTarget} {
+		code, body := send("decompose-plan", map[string]any{"prompt": "拆分需求", "milestone_id": ms.ID}, change)
+		if code != http.StatusConflict || strings.Contains(body, "前段") || strings.Contains(body, "迟到内容") {
+			t.Fatal("仍可取得失效候选", code, body)
+		}
+	}
+	// 无参数及返回值。回收使用独立于模型的请求上下文，提交失败时立即停止，不能靠后续身份复核代替主动取消。
+	checkStream(func() {
+		impact, _, err := m.previewProject(t.Context(), p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.changeProject(t.Context(), p.ID, impact.Token, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !client.stopped {
+		t.Fatal("回收后在途模型仍未取消")
+	}
+}

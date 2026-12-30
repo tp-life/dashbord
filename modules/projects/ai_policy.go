@@ -91,9 +91,19 @@ func (s *Store) setAIPolicy(ctx context.Context, id string, next aiPolicySnapsho
 func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	w.Header().Set("Cache-Control", "private, no-store")
+	// 独立宿主可能暂时无法解析已登录身份。此时不能读取规则，更不能把已禁用的项目重新开放给模型。
+	owner := m.aiOwner(r)
+	if owner == "" {
+		writeErr(w, http.StatusForbidden, errAIContext)
+		return
+	}
 	if r.Method == http.MethodPost {
 		var next aiPolicySnapshot
 		if !decode(w, r, &next) {
+			return
+		}
+		if owner != m.aiOwner(r) {
+			writeErr(w, http.StatusForbidden, errAIContext)
 			return
 		}
 		committed, err := m.st.setAIPolicy(r.Context(), id, next)
@@ -112,6 +122,10 @@ func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 	v, err := m.st.aiPolicy(r.Context(), id)
 	if err != nil {
 		writeErr(w, 404, errors.New("项目不可用"))
+		return
+	}
+	if owner != m.aiOwner(r) {
+		writeErr(w, http.StatusForbidden, errAIContext)
 		return
 	}
 	writeJSON(w, 200, v)
@@ -201,6 +215,7 @@ type approvedAI struct {
 	expires    time.Time
 	generation uint64
 	dispatch   aiDispatch
+	sameOwner  func() bool
 	recheck    func(context.Context) bool
 }
 
@@ -213,9 +228,15 @@ func (a approvedAI) Stream(parent context.Context, req ai.Request, delta func(st
 	if err != nil || !time.Now().Before(a.expires) || a.store.aiRuns.generation(a.project) != a.generation || !current.Updated.Equal(a.version) || !disclosure.Reviewable(current.Policy) || ctx.Err() != nil {
 		return ai.Result{}, errors.New("项目授权已变化")
 	}
-	// 外部资料不受项目数据库版本保护。在登记可撤销请求之后复核来源，期间不持有调度锁。
-	// 资料复核可能需要额外网络往返，确认只允许在原始有效期内启动模型，已启动的流仍由停止信号控制。
-	if (a.recheck != nil && !a.recheck(ctx)) || !time.Now().Before(a.expires) || ctx.Err() != nil || a.store.aiRuns.generation(a.project) != a.generation {
+	// 所有动作都要检查身份，包括没有外部来源回调的提交说明、项目摘要和任务拆解。
+	if a.sameOwner == nil || !a.sameOwner() {
+		return ai.Result{}, errAIContext
+	}
+	// 外部资料不受项目数据库版本保护。复核期间不持有调度锁，返回后再次检查身份和原始有效期。
+	if a.recheck != nil && (!a.recheck(ctx) || !a.sameOwner()) {
+		return ai.Result{}, errAIContext
+	}
+	if !time.Now().Before(a.expires) || ctx.Err() != nil || a.store.aiRuns.generation(a.project) != a.generation {
 		return ai.Result{}, errAIContext
 	}
 	// 接收 text（模型增量字符串），无返回值和错误。取消后即使提供方继续回调也不再投递。

@@ -1,9 +1,8 @@
 /** 项目失败诊断只展示本次已确认请求的增量，不持久化日志或模型结果。 */
 import { useResourceSuspension } from './useResourceVisibility'
-import { AIReviewButton, useAIInvalidation } from './AIReview'
+import { AIReviewButton, streamProjectAI, useAIInvalidation } from './AIReview'
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Sparkles, X } from 'lucide-react'
-import { streamSSE } from './runtime'
 import { projectAiApi } from './api'
 
 /** 无参数，返回本机模型是否就绪（boolean）。查询失败时隐藏入口。 */
@@ -66,20 +65,14 @@ export function useAIDiagnose() {
     setBusy(true)
     setText('')
     setErr('')
-    let acc = ''
     try {
-      await streamSSE(
-        url,
-        body,
-        (delta) => {
-          if (ctrl.signal.aborted) return
-          acc += delta
-          setText(acc)
-        },
-        ctrl.signal,
-      )
+      await streamProjectAI(url, body, setText, ctrl.signal)
     } catch (e: any) {
-      if (!ctrl.signal.aborted && e.name !== 'AbortError') setErr(e.message || '诊断失败')
+      // 失败后丢弃未完成的内容，不能只用错误提示遮住仍可复制或保存的正文。
+      if (!ctrl.signal.aborted && abortRef.current === ctrl) {
+        setText('')
+        setErr(e.message || '诊断失败')
+      }
     } finally {
       if (abortRef.current === ctrl && !ctrl.signal.aborted) {
         abortRef.current = null

@@ -129,7 +129,8 @@ func (m *Module) reviewAI(w http.ResponseWriter, r *http.Request, id string, sco
 	}
 	if scope.preview {
 		token := m.aiReviews.issue(&m.st.aiRuns, id, generation, digest, scope.binding, time.Now())
-		if generation != m.st.aiRuns.generation(id) || r.Context().Err() != nil {
+		// 签发等待确认表锁期间可能发生撤权，不能把旧身份预览交给后续会话。
+		if !scope.current(r, m) {
 			writeErr(w, 409, errAIContext)
 			return nil
 		}
@@ -144,9 +145,11 @@ func (m *Module) reviewAI(w http.ResponseWriter, r *http.Request, id string, sco
 		writeErr(w, http.StatusConflict, errors.New("来源或模型已变化，或确认已失效，请重新预览"))
 		return nil
 	}
-	// 内核 Stream 会再次读取设置。沿用宿主注入的提供方和代理解析器，固定这一笔请求的目标与凭据。
-	approved := approvedAI{LLMStreamer: m.AI, store: m.st, project: id, version: policy.Updated, generation: generation, expires: scope.approval.expires,
+	// sameOwner 无参数，返回本次确认是否仍属于当前请求身份。身份解析失败时返回 false，不保存请求到会话表。
+	sameOwner := func() bool { return m.aiOwner(r) == owner }
+	approved := approvedAI{LLMStreamer: m.AI, store: m.st, project: id, version: policy.Updated, generation: generation, expires: scope.approval.expires, sameOwner: sameOwner,
 		recheck: scope.recheck, dispatch: aiDispatch{Project: id, Task: scope.taskID, Owner: owner, Action: scope.action, Sources: scope.references, Files: len(scope.selected)}}
+	// 内核 Stream 会再次读取设置。沿用宿主注入的提供方和代理解析器，固定这一笔请求的目标与凭据。
 	if service, ok := m.AI.(*ai.Service); ok {
 		client := ai.New(fixedAISettings{cfg: cfg})
 		client.Providers = service.Providers
@@ -157,7 +160,7 @@ func (m *Module) reviewAI(w http.ResponseWriter, r *http.Request, id string, sco
 }
 
 // streamAI 接收 HTTP 响应和请求、项目 ID、来源和模型请求值。无返回值，校验失败时不启动流。
-// SSE 一旦开始无法更改状态码，因此在发送事件头前完成全部校验。
+// 发送事件头前核对确认，启动模型和交付时再次检查授权。流启动后的错误通过事件传递。
 func (m *Module) streamAI(w http.ResponseWriter, r *http.Request, id string, scope aiScope, req ai.Request) {
 	client := m.reviewAI(w, r, id, scope, &req)
 	if client == nil {
@@ -167,7 +170,23 @@ func (m *Module) streamAI(w http.ResponseWriter, r *http.Request, id string, sco
 	if sse == nil {
 		return
 	}
-	res, err := client.Stream(r.Context(), req, sse.Delta)
+	// 模型按顺序回调。每段只核对内存中的身份与撤权代次，项目变更由取消信号中断，避免逐字访问数据库。
+	// 一旦发现身份变化就取消上游，即使同一身份随后重新登录，也不能接着写入旧会话。
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	// relay 接收 text（string，提供方增量），无返回值。撤权后丢弃本段及迟到的所有增量。
+	relay := func(text string) {
+		if !scope.valid(ctx, m, m.aiOwner(r), id, scope.policy) {
+			cancel()
+			return
+		}
+		sse.Delta(text)
+	}
+	res, err := client.Stream(ctx, req, relay)
+	// 流已开始，不能再返回 HTTP 409。仅核对成功才发送完成事件，客户端据此决定能否保存或提交。
+	if ctx.Err() != nil || (scope.recheck != nil && !scope.recheck(ctx)) || !scope.current(r, m) {
+		err = errAIContext
+	}
 	sse.Finish(res, err)
 }
 

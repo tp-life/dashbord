@@ -73,6 +73,16 @@ func (p *aiReadPermit) valid(ctx context.Context, m *Module, owner, id string, p
 		p.policy.Policy == policy.Policy && p.policy.Updated.Equal(policy.Updated)
 }
 
+// current 接收 r（*http.Request，原始取材请求）和 m（*Module，项目模块），返回交付时授权是否仍有效。
+// 先拦截已取消的上下文，再以单次只读查询核对项目可见性和版本，不持有模型锁。身份或数据库不可用时拒绝交付。
+func (p *aiReadPermit) current(r *http.Request, m *Module) bool {
+	if p == nil || r.Context().Err() != nil {
+		return false
+	}
+	policy, err := m.st.aiPolicy(r.Context(), p.project)
+	return err == nil && p.valid(r.Context(), m, m.aiOwner(r), chi.URLParam(r, "id"), policy)
+}
+
 // accepts 接收 digest（重建的完整内容摘要）与 now（复核时间），返回是否仍在本次许可时限内且内容相同，无异常。
 // 读取外部资料可能跨过有效期，不能只根据开始读取的时间放行。
 func (a actionApproval) accepts(digest [32]byte, now time.Time) bool {

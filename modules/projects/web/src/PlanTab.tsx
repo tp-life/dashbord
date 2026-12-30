@@ -1,5 +1,6 @@
 /** 项目计划与编辑会话。只有用户实际看到的已存计划项可以成为本机续办位置。 */
 import { AIReviewButton, useAIInvalidation, type AIApproval } from './AIReview'
+import { useResourceSuspension } from './useResourceVisibility'
 import { memo, type DragEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, Circle, Flag, FolderUp, GitCommitHorizontal, Loader2, Plus, Sparkles } from 'lucide-react'
 import { useShell } from './runtime'
@@ -856,12 +857,14 @@ function AIDecomposeDialog({
       generation.current = null
     }
   }, [projectId])
-  // 只作废本次生成，不回滚已采纳的任务，也不影响正在编辑和保存的候选。
-  useAIInvalidation(() => {
+  /** 无参数及返回值。暂停或撤权只中止在途拆解，不回滚已采纳的任务，也不影响正在编辑和保存的候选。 */
+  const stopGeneration = () => {
     generation.current?.abort()
     generation.current = null
     setLoading(false)
-  })
+  }
+  useAIInvalidation(stopGeneration)
+  useResourceSuspension(stopGeneration)
 
   /** 接收 item（候选任务）并返回同名提示。名称不是唯一键，允许明确选择同名的不同工作。 */
   function duplicate(item: Candidate) {

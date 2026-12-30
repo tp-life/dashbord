@@ -30,7 +30,7 @@ func startAISSE(w http.ResponseWriter) *aiSSE {
 		return nil
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	f.Flush()
@@ -50,6 +50,10 @@ func (e *aiSSE) Delta(s string) { e.Send(map[string]string{"delta": s}) }
 // Finish 接收模型结果与可空错误，发送完成状态，无返回值。取消时静默结束，禁止回显上游错误正文。
 func (e *aiSSE) Finish(res ai.Result, err error) {
 	if err != nil {
+		if errors.Is(err, errAIContext) {
+			e.Send(map[string]string{"error": "授权或资料已变化，本次生成已停止，请重新预览"})
+			return
+		}
 		if errors.Is(err, context.Canceled) {
 			return
 		}
@@ -326,7 +330,11 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
-	existingTasks, _ := m.st.ListTasks(TaskFilter{ProjectID: p.ID, Open: true})
+	existingTasks, err := m.st.ListTasks(TaskFilter{ProjectID: p.ID, Open: true})
+	if err != nil {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return
+	}
 	var existingTitles []string
 	for _, t := range existingTasks {
 		if len(existingTitles) >= 20 {
@@ -334,20 +342,21 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 		}
 		existingTitles = append(existingTitles, fmt.Sprintf("#%d %s", t.Number, t.Title))
 	}
+	scope := aiScope{aiReadPermit: permit, source: in.MilestoneID}
 	msTitle := ""
 	if in.MilestoneID != "" {
-		// 列表查询本身不接收请求上下文，上一项取材被停止时不得再开始下一项。
-		if r.Context().Err() != nil {
-			writeErr(w, 409, errAIContext)
+		// 指定的里程碑不可见时不能擅自改为项目级拆解。仅读取当前项目的目标标题与版本，避免遍历无关里程碑。
+		title, version, err := m.st.aiMilestone(r.Context(), p.ID, in.MilestoneID)
+		if err != nil {
+			writeErr(w, http.StatusConflict, errAIContext)
 			return
 		}
-		if ms, merr := m.st.ListMilestones(p.ID); merr == nil {
-			for _, mi := range ms {
-				if mi.ID == in.MilestoneID {
-					msTitle = mi.Title
-					break
-				}
-			}
+		msTitle = title
+		scope.source = timelineHash([]string{in.MilestoneID, version.UTC().Format(time.RFC3339Nano)})
+		// recheck 接收 ctx（context.Context，模型请求），返回目标是否仍可用。回收、重建和读取失败都使候选失效。
+		scope.recheck = func(ctx context.Context) bool {
+			current, at, err := m.st.aiMilestone(ctx, p.ID, in.MilestoneID)
+			return err == nil && current == title && at.Equal(version)
 		}
 	}
 
@@ -364,7 +373,6 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	fmt.Fprintf(&sb, "\n需求描述：\n%s\n", prompt)
 
-	var buf strings.Builder
 	req := ai.Request{
 		System: `你是资深研发项目经理。请把用户的需求拆解为 3-10 个可执行、粒度适中的看板任务，严格只输出 JSON 数组，不要输出任何额外文字或 Markdown 围栏。
 每个元素结构：
@@ -373,24 +381,38 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 		Messages:  []ai.Message{{Role: "user", Content: sb.String()}},
 		MaxTokens: 1400,
 	}
-	scope := aiScope{aiReadPermit: permit, source: in.MilestoneID}
 	client := m.reviewAI(w, r, p.ID, scope, &req)
 	if client == nil {
 		return
 	}
-	// 仅收集模型的字符串增量，解析完成前不展示半条任务，也不执行任何写入。
-	_, err = client.Stream(r.Context(), req, func(delta string) { buf.WriteString(delta) })
+	// 使用与问答相同的本机等待和字节上限。模型可能忽略取消，只有原身份与项目版本仍然有效时才能交付候选。
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	result, err := completedAIText(ctx, client, req, 64000)
+	if (scope.recheck != nil && !scope.recheck(ctx)) || !permit.current(r, m) {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, errors.New("模型请求失败，请稍后重试"))
 		return
 	}
 
-	tasks, perr := parseDecomposedTasks(buf.String())
+	tasks, perr := parseDecomposedTasks(result)
 	if perr != nil {
 		writeErr(w, http.StatusBadGateway, errors.New("AI 返回格式解析失败，请重试"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+// aiMilestone 按 ctx（context.Context，取材请求）、project 和 id（string，项目与里程碑标识）读取标题及版本。
+// 单次主键查询使用当前可见视图，不跨模型请求持锁。缺失、跨项目、回收、取消或数据库不可读均返回错误。
+func (s *Store) aiMilestone(ctx context.Context, project, id string) (string, time.Time, error) {
+	var title string
+	var updated time.Time
+	err := s.db.QueryRowContext(ctx, "SELECT title,updated_at FROM projects_live_milestones WHERE project_id=? AND id=?", project, id).Scan(&title, &updated)
+	return title, updated, err
 }
 
 // parseDecomposedTasks 接收模型原文（string），返回整理后的建议任务切片。格式错误或无可用任务时返回错误。

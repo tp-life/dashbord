@@ -1,5 +1,5 @@
 /** 进展摘要仅在当前对话框内生成与编辑。用户明确保存后才提交给笔记能力，临时请求和版本不随项目同步。 */
-import { AIReviewButton, useAIInvalidation, type AIApproval } from './AIReview'
+import { AIReviewButton, streamProjectAI, useAIInvalidation, type AIApproval } from './AIReview'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { BookPlus, Copy, FilePlus2, Loader2, Sparkles } from 'lucide-react'
 import { useShell } from './runtime'
@@ -8,7 +8,7 @@ import { openLink } from './runtime'
 import { copyText, COPY_FAILED } from './runtime'
 import { Dialog } from './runtime'
 import { Segmented } from './runtime'
-import { streamSSE } from './runtime'
+import { useResourceSuspension } from './useResourceVisibility'
 import { notesLink } from './notesLink'
 import { operationId } from './taskRequests'
 import { projectsApi, projectAiApi, type HubProject } from './api'
@@ -56,6 +56,8 @@ export function ProjectSummaryDialog({
     setErr('')
   }
   useAIInvalidation(discard)
+  // 后台可能错过撤权事件，只中断正在生成的摘要，不重置用户已经编辑或正在保存的笔记。
+  useResourceSuspension(() => { if (abortRef.current) discard() })
 
   /** 接收已核对的授权并返回 Promise<void>，仅显示当前项目与时间区间的请求错误。 */
   const run = async (approval: AIApproval) => {
@@ -66,22 +68,19 @@ export function ProjectSummaryDialog({
     setBusy(true)
     setErr('')
     setText('')
-    let acc = ''
     try {
-      await streamSSE(
-        projectAiApi.summaryUrl(project.id),
-        { days: Number(days), ...approval },
-        (delta) => {
-          if (ctrl.signal.aborted) return
-          acc += delta
-          setText(acc)
-        },
-        ctrl.signal,
-      )
+      await streamProjectAI(projectAiApi.summaryUrl(project.id), { days: Number(days), ...approval }, setText, ctrl.signal)
     } catch (e: any) {
-      if (!ctrl.signal.aborted && e.name !== 'AbortError') setErr(e.message || '生成失败')
+      // 失败后丢弃未完成的内容，不能只用错误提示遮住仍可复制或保存的正文。
+      if (!ctrl.signal.aborted && abortRef.current === ctrl) {
+        setText('')
+        setErr(e.message || '生成失败')
+      }
     } finally {
-      if (!ctrl.signal.aborted) setBusy(false)
+      if (abortRef.current === ctrl) {
+        abortRef.current = null
+        setBusy(false)
+      }
     }
   }
 

@@ -335,6 +335,8 @@ func (m *Module) changeProject(ctx context.Context, id, token, batch string) err
 	if err != nil {
 		return err
 	}
+	// 生命周期变更已经落库。立即使本机在途取材和旧确认失效，即使后续同步登记失败或项目马上恢复也不续传。
+	s.aiRuns.cancel(id)
 	if err = s.flushRecycle(item, nil); err != nil {
 		return errors.Join(errRecyclePending, err)
 	}

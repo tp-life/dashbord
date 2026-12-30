@@ -1,6 +1,6 @@
-import { AIReviewButton, useAIInvalidation, type AIApproval } from './AIReview'
 /** 项目工作区变更、暂存与提交操作。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AIReviewButton, streamProjectAI, useAIInvalidation, type AIApproval } from './AIReview'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   Check,
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { useShell } from './runtime'
 import { Card, EmptyState, Notice } from './runtime'
-import { streamSSE } from './runtime'
+import { useResourceSuspension } from './useResourceVisibility'
 import { FileHeader, PatchBody } from './DiffView'
 import { SequencePanel } from './SequencePanel'
 import { HistoryReview } from './HistoryReview'
@@ -86,6 +86,7 @@ export function ChangesTab({
   useEffect(() => { setHistory(undefined); setSavedRefs([]) }, [project.id, project.local_dir])
   const [amend, setAmend] = useState(false)
   const [aiReady, setAiReady] = useState(false)
+  const [aiPreview, setAiPreview] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
   const [aiStyle, setAiStyle] = useState<'conventional' | 'plain'>('conventional')
   const [aiLang, setAiLang] = useState<'zh' | 'en'>('zh')
@@ -126,20 +127,21 @@ export function ChangesTab({
     projectAiApi.status().then((r) => setAiReady(r.configured), () => setAiReady(false))
   }, [loadStashes])
 
-  // 更换项目后旧生成请求不能继续写新项目的说明。
-  useEffect(() => {
-    setAiBusy(false)
-    return () => {
-      aiAbort.current?.abort()
-      aiAbort.current = null
-    }
-  }, [project.id])
-  // 消息框由用户与生成器共用。撤权只断开写入流，保留用户已手工调整的提交说明。
-  useAIInvalidation(() => {
+  /** 无参数及返回值。丢弃仍在生成的临时内容，保留已编辑的提交说明。多次撤权无需重复请求。 */
+  const discardAI = () => {
     aiAbort.current?.abort()
     aiAbort.current = null
+    setAiPreview('')
     setAiBusy(false)
-  })
+  }
+  useAIInvalidation(discardAI)
+  useResourceSuspension(discardAI)
+  // 在新项目首次绘制前清除上个项目的说明。迟到的回调不能再写入新的编辑框。
+  useLayoutEffect(() => {
+    discardAI()
+    setMsg('')
+    return () => { aiAbort.current?.abort() }
+  }, [project.id, project.local_dir])
 
   const files = status?.files || []
   const groups = useMemo(() => {
@@ -249,30 +251,27 @@ export function ChangesTab({
     } finally { setBusy(false) }
   }
 
-  /** 接收本次差异授权，返回 Promise<void>。只有确认后才清空草稿，模型失败时提示原因。 */
+  /** 接收 approval（AIApproval，已核对的授权），返回 Promise<void>。只在收到完整回答后替换草稿，失败保留原文。 */
   const generateAI = async (approval: AIApproval) => {
     aiAbort.current?.abort()
     const ctrl = new AbortController()
     aiAbort.current = ctrl
     setAiBusy(true)
-    setMsg('')
-    let acc = ''
+    setAiPreview('')
     try {
-      await streamSSE(
+      const result = await streamProjectAI(
         projectAiApi.commitMessageUrl(project.id),
         { style: aiStyle, lang: aiLang, ...approval },
-        (delta) => {
-          if (ctrl.signal.aborted) return
-          acc += delta
-          setMsg(acc)
-        },
+        setAiPreview,
         ctrl.signal,
       )
+      if (!ctrl.signal.aborted && aiAbort.current === ctrl) setMsg(result)
     } catch (e: any) {
       if (!ctrl.signal.aborted && e.name !== 'AbortError') notify('AI 生成失败：' + e.message, true)
     } finally {
       if (aiAbort.current === ctrl) {
         aiAbort.current = null
+        setAiPreview('')
         setAiBusy(false)
       }
     }
@@ -568,7 +567,8 @@ export function ChangesTab({
                 <textarea
                   className="ui-textarea min-h-[84px] font-mono text-[12.5px] leading-relaxed"
                   placeholder="输入提交说明（用 task:12 关联任务，完成状态需手动更新）"
-                  value={msg}
+                  value={aiBusy ? aiPreview : msg}
+                  readOnly={aiBusy}
                   onChange={(e) => setMsg(e.target.value)}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">

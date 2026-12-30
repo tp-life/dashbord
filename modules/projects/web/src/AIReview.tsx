@@ -1,10 +1,28 @@
 /** 项目助手统一预览入口。输入和短期确认只保留在当前组件，关闭后丢弃，不写入偏好、同步或备份。 */
 import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes } from 'react'
 import { useResourceSuspension } from './useResourceVisibility'
-import { api, Dialog, Notice, useLiveEvent } from './runtime'
+import { api, Dialog, Notice, streamSSE, useLiveEvent } from './runtime'
 
 /** 确认标识与选择必须一起提交。服务端会重新读取来源、验证模型与正文。 */
 export type AIApproval = { confirmation: string; files: string[] }
+
+/** 接收 url（项目模型接口字符串）、body（已确认请求）、preview（临时正文回调）和 signal（AbortSignal，中止信号）。
+ * 返回完整正文的 Promise<string>。通道异常、撤权、空回答或缺失完成事件时拒绝，调用者必须丢弃预览。
+ * 内核只在收到 done 事件时返回模型名，单纯读到连接末尾也可能是网络中断，不能据此放行保存。
+ */
+export async function streamProjectAI(url: string, body: unknown, preview: (text: string) => void, signal: AbortSignal): Promise<string> {
+  let text = ''
+  /** 接收 delta（string，模型增量），仅更新当前窗口的临时预览，无返回值。已取消的回调静默丢弃。 */
+  const receive = (delta: string) => {
+    if (signal.aborted) return
+    text += delta
+    preview(text)
+  }
+  const result = await streamSSE(url, body, receive, signal)
+  if (signal.aborted || !result.model?.trim() || !text.trim()) throw new Error('未收到完整的生成结果，请重新预览')
+  return text
+}
+
 type Preview = { confirmation: string; content: string; system: string; model: string; versions?: string[]; files?: string[] }
 type ReviewProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'> & {
   url: string
