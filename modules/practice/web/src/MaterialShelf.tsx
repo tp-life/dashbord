@@ -230,7 +230,7 @@ export function MaterialShelf({ rev, goalID, draft, concepts, seed, clearSeed, o
             <h3 className="font-semibold">{v.title}</h3>
             {item.status === 'active' && <button className="ui-btn ui-btn-sm" onClick={() => setCard(item)}>从资料制卡</button>}
             {item.status === 'active' && group(v.source.format) === 'media' && <div className="flex flex-wrap items-center gap-2">
-              <MediaStudy item={item} scope={scope} reload={reload} />
+              <MediaStudy owner={owner ?? undefined} item={item} scope={scope} reload={reload} />
               {v.outline && <span className="text-xs text-muted">课程目录 · {v.outline.chapters.length} 章</span>}
               {v.progress.point && <span className="text-xs text-muted">媒体停点 · {clockText(v.progress.point.at_ms)} {v.progress.point.note}</span>}
             </div>}

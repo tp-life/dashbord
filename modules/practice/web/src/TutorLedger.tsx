@@ -1,14 +1,15 @@
 // 私人导师与任务中心共用同一份本机回执。核账只更新调用状态，不读取问题、回答、私有资料或重新请求模型。
 import { useEffect, useState } from 'react'
 import { api, Notice } from './runtime'
+import { MediaBatchList } from './MediaBatchView'
 import { feedbackNames } from './TutorFeedback'
 import { cost } from './TutorBudget'
 import { errText } from './shared'
 
 const path = '/api/practice/tutor'
 export const purposes = { coach: '提问与讲解', diagnose: '起点诊断', route: '规划目标', exercise: '生成练习' }
-const callLabels = { job_focus: "岗位材料分析", job_follow: "单轮追问", code_review: '作答点评', code_hint: '算法提示', code_answer: '算法解答', code_question: '算法提问', card_generation: '提取卡片', interview_turn: '面试追问', interview_report: '面试报告', ...purposes, ...feedbackNames, passage_coach: '来源选段讲解', caption_translation: '字幕翻译', speech: '选段转写', job_speech: '面试转写', english_speech: '英语转写' }
-const states = { unknown: '等待回执或费用待核对', done: '已收到', invalid: '内容未通过校验', discarded: '已停止或丢弃', skipped: '未发送',
+const callLabels = { material_compare: "书目语义比对", job_focus: "岗位材料分析", job_follow: "单轮追问", code_review: '作答点评', code_hint: '算法提示', code_answer: '算法解答', code_question: '算法提问', card_generation: '提取卡片', interview_turn: '面试追问', interview_report: '面试报告', ...purposes, ...feedbackNames, passage_coach: '来源选段讲解', caption_translation: '字幕翻译', speech: '选段转写', job_speech: '面试转写', english_speech: '英语转写' }
+const states = { local: '本机处理完成', unknown: '等待回执或费用待核对', done: '已收到', invalid: '内容未通过校验', discarded: '已停止或丢弃', skipped: '未发送',
   done_free: '已收到 · 已核对未计费', done_charged: '已收到 · 已核对计费',
   invalid_free: '校验失败 · 已核对未计费', invalid_charged: '校验失败 · 已核对计费',
   unknown_free: '回执未知 · 已核对未计费', unknown_charged: '回执未知 · 已核对计费',
@@ -64,7 +65,7 @@ export function CallList({ info, pending, filter, refresh }: { info: Info; pendi
     {!info.calls.length && <p>暂无记录</p>}
     {info.calls.map(c => <div className="space-y-1 border-t border-hairline py-2" key={c.id}>
       <div className="flex flex-wrap justify-between gap-2"><span>{callLabels[c.purpose]} · {c.provider} / {c.model}</span><span>{c.running ? '调用中' : states[c.state]}</span></div>
-      <div className="text-xs text-muted">{new Date(c.started * 1000).toLocaleString()} · {c.duration} ms · {(c.purpose === 'speech' || c.purpose === 'job_speech' || c.purpose === 'english_speech') ? '按次转写' : c.input_tokens || c.output_tokens ? '输入 ' + (c.input_tokens || '未知') + ' / 输出 ' + (c.output_tokens || '未知') + ' tokens' : '用量未提供'} · {c.state.endsWith('_free') || c.state === 'skipped' ? '不占额度' : cost(c.micros)} · {c.id.slice(0, 8)}</div>
+      <div className="text-xs text-muted">{new Date(c.started * 1000).toLocaleString()} · {c.duration} ms · {(c.purpose === 'speech' || c.purpose === 'job_speech' || c.purpose === 'english_speech') ? '按次转写' : c.input_tokens || c.output_tokens ? '输入 ' + (c.input_tokens || '未知') + ' / 输出 ' + (c.output_tokens || '未知') + ' tokens' : '用量未提供'} · {c.state === 'local' ? '本机不计费' : c.state.endsWith('_free') || c.state === 'skipped' ? '不占额度' : cost(c.micros)} · {c.id.slice(0, 8)}</div>
       {c.running && <div className="flex flex-wrap items-center gap-2">
         <span>{c.reserved > 0 ? `已预留 ${c.reserved} tokens，` : ''}停止后仍可能计费。</span>
         {selected === 'stop:' + c.id ? <>
@@ -120,6 +121,7 @@ export function TutorTasks() {
     {shown && <>
       <p className="text-muted">本机可停止在途调用。中断或重启后请先核对账单，系统不会自动重发。</p>
       {error && <Notice tone="warn">{error} <button type="button" className="underline" onClick={reload}>刷新</button></Notice>}
+      {info?.scope && <MediaBatchList scope={info.scope} />}
       {info?.scope && <TutorQueue key={info.scope} scope={info.scope} revision={revision} />}
       {info ? <CallList info={info} pending={pending} filter={value => { display(undefined); filter(value) }} refresh={reload} />
         : !error && <p>正在核对调用状态…</p>}

@@ -1,10 +1,11 @@
 /** 资料查重只展示工作台已授权的书目。用户逐对核对，不根据标题自动替换定位、进度或关联。 */
+import { ScopedTutor } from './ScopedTutor'
 import { useRef, useState } from 'react'
 import { api, Dialog, Notice } from './runtime'
 import { errText } from './shared'
 import { formats, keyOf, locationOf, progress, targetTitle, type Item, type Shelf } from './materials'
 
-type Pair = { keep: Item; other: Item }
+type Pair = { keep: Item; other: Item; manual?: boolean }
 type Props = { scope: string; shelf: Shelf; close: () => void; reload: () => void }
 
 /** CompareSource 接收书目快照和侧栏标题，返回版本、个人进度、定位及引用概览。链接作为普通文本展示，不发起网络请求。 */
@@ -24,6 +25,9 @@ function CompareSource({ item, label }: { item: Item; label: string }) {
 
 /** MaterialMatch 接收当前工作区范围、目录、关闭与重载回调，返回跨来源对照和撤销面板。失败保留已选的两个版本，禁止静默切换新内容。 */
 export function MaterialMatch({ scope, shelf, close, reload }: Props) {
+  const [left, first] = useState('')
+  const [right, second] = useState('')
+  const [checked, confirm] = useState(false)
   const [pair, setPair] = useState<Pair>()
   const [mode, setMode] = useState<'review' | 'history'>('review')
   const [undo, setUndo] = useState('')
@@ -52,7 +56,7 @@ export function MaterialMatch({ scope, shelf, close, reload }: Props) {
 
   /** choose 接收可选的一对资料快照，重置所有字段授权，无返回值。交换主次或变更其中一份都须再次勾选。 */
   function choose(next?: Pair) {
-    setPair(next); setTags(false); setLinks(false); setSubject(false); setRemove(false)
+    confirm(false); setPair(next); setTags(false); setLinks(false); setSubject(false); setRemove(false)
     setError(''); setMessage(''); setUndo('')
   }
   /** submit 无参数，异步确认核对或撤销，返回空。同步锁避免连点，失败刷新目录，版本已变化时只允许重新选择。 */
@@ -60,7 +64,7 @@ export function MaterialMatch({ scope, shelf, close, reload }: Props) {
     if (lock.current || (!pending && (!pair || stale))) return
     lock.current = true; setBusy(true); setError(''); setMessage('')
     try {
-      const body = pending ? { undo: pending.id } : pair && { keep: pair.keep.material, heads: pair.keep.heads,
+      const body = pending ? { undo: pending.id } : pair && { keep: pair.keep.material, heads: pair.keep.heads, manual: !!pair.manual && checked,
         choice: { source: pair.other.material, heads: pair.other.heads, tags, links, subject, remove } }
       const result = await api<{ saved: number }>('/api/practice/materials/match', {
         method: 'POST', headers: { 'X-Practice-Scope': scope }, body: JSON.stringify({ ...body, confirm: true }),
@@ -71,10 +75,10 @@ export function MaterialMatch({ scope, shelf, close, reload }: Props) {
     } catch (e) { setError(errText(e, '资料核对失败，请重新核对版本')) }
     finally { lock.current = false; setBusy(false); reload() }
   }
-  return <Dialog open wide mobileFullscreen title="核对相似资料" description="只比较已登记的标题、书名别名、链接、标记和仓库定位。相同线索可能对应不同版本或不同内容。"
+  return <Dialog open wide mobileFullscreen title="核对相似资料" description="只比较已登记的标题、学科标签、书名别名、链接、标记和仓库定位。相同线索可能对应不同版本或不同内容。"
     onClose={() => { if (!busy) close() }} footer={<>
       <button className="ui-btn" disabled={busy} onClick={close}>关闭</button>
-      {pair && <button className="ui-btn ui-btn-primary" disabled={busy || stale || !(tags || links || subject || remove) || (links && invalid) || (remove && missing)} onClick={submit}>确认整理</button>}
+      {pair && <button className="ui-btn ui-btn-primary" disabled={busy || stale || (!!pair.manual && !checked) || !(tags || links || subject || remove) || (links && invalid) || (remove && missing)} onClick={submit}>确认整理</button>}
       {pending && <button className="ui-btn ui-btn-primary" disabled={busy} onClick={submit}>确认撤销整理</button>}
     </>}>
     <fieldset className="min-w-0 space-y-3 break-words text-sm" disabled={busy}>
@@ -96,8 +100,11 @@ export function MaterialMatch({ scope, shelf, close, reload }: Props) {
       </> : pair && a && b ? <>
         <div className="flex flex-wrap gap-2">
           <button className="ui-btn ui-btn-sm" onClick={() => choose()}>返回线索</button>
-          <button className="ui-btn ui-btn-sm" onClick={() => choose({ keep:pair.other, other:pair.keep })}>交换主次</button>
+          <button className="ui-btn ui-btn-sm" onClick={() => choose({ keep:pair.other, other:pair.keep, manual:pair.manual })}>交换主次</button>
         </div>
+        {!stale && <ScopedTutor key={JSON.stringify([pair.keep.material, pair.other.material, pair.keep.heads, pair.other.heads])}
+          scope={scope} input={{ purpose: 'material_compare', compare: [pair.keep, pair.other].map(({ material, heads }) => ({ material, heads })) }} />}
+        {pair.manual && <label><input type="checkbox" checked={checked} onChange={e => confirm(e.target.checked)} /> 我已独立核对这两份资料的出处和版次，确认可以整理。</label>}
         {stale && <Notice tone="warn">资料已变化，请返回线索重新核对。</Notice>}
         <div className="grid min-w-0 gap-2 sm:grid-cols-2">
           <CompareSource item={pair.keep} label="主资料"/><CompareSource item={pair.other} label="另一份资料"/>
@@ -111,6 +118,13 @@ export function MaterialMatch({ scope, shelf, close, reload }: Props) {
           <label className="flex gap-2"><input type="checkbox" disabled={missing} checked={remove} onChange={e => setRemove(e.target.checked)}/>将另一份移至「已移除」{missing && '（需先保留全部学科、标签和目标关联）'}</label>}
         {remove && <Notice tone="warn">另一份的定位和历史留在已移除目录。依赖该资料的原有入口可能暂时不可用。请确认不是不同版本或位置。</Notice>}
       </> : <>
+        <details className="space-y-2"><summary>手动选择任意两份书目，按需请导师比对语义</summary>
+          {[left, right].map((value, i) => <select key={i} aria-label={i ? '另一份资料' : '保留资料'} value={value} className="ui-select w-full" onChange={e => (i ? second : first)(e.target.value)}>
+            <option value="">{i ? '选择另一份资料' : '选择保留的资料'}</option>
+            {shelf.items.filter(s => s.status === 'active').map(item => <option key={item.material} value={item.material}>{item.value.title} · {item.value.source.edition} · {item.material.slice(0, 8)}</option>)}
+          </select>)}
+          <button className="ui-btn" disabled={left === right || !books.has(left) || !books.has(right)} onClick={() => choose({ keep: books.get(left)!, other: books.get(right)!, manual: true })}>核对这两份资料</button>
+        </details>
         {!groups.length && <p>当前可用书目中没有相同线索。</p>}
         {groups.slice(0,limit).map(group => <MatchGroup key={group.reason + group.members.join()} items={group.members.map(id => books.get(id)!)} reason={group.reason} choose={choose}/>)}
         {groups.length > limit && <button className="ui-btn" onClick={() => setLimit(n => n + 20)}>更多线索</button>}

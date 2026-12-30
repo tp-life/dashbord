@@ -1,5 +1,6 @@
 // 课程字幕选择器。字幕是临时文件，在本次阅读器中解析和对齐，只有另行预览并同意的选文才能交给模型翻译。
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { MediaBatchView } from './MediaBatchView'
 import { CaptionTranslation, type CaptionContext } from './CaptionTranslation'
 import { SpeechPanel } from './SpeechPanel'
 import { Notice } from './runtime'
@@ -143,6 +144,7 @@ export function MediaCaptions({ at, bounds, fixed, chosen, choose, clear, origin
       <CaptionPicker label="原文字幕" track={track} change={replace} fixed={fixed} />
       {track && <CaptionPicker key={track.version} label="对照字幕" track={translation} change={translate} />}
     </div>
+    {context && !fixed && <MediaBatchView source={context} bounds={bounds} track={track} cues={cues} replace={replace} translate={translate} />}
     {track && !cues.length && <Notice tone="warn">没有完整落在当前播放范围内的字幕，请核对时间和文件。</Notice>}
     {!!cues.length && <>
       {context && track && <>

@@ -139,7 +139,7 @@ func FindMaterialCandidates(states []MaterialState) []MaterialCandidates {
 			result = append(result, MaterialCandidates{Reason: reason, Members: ids})
 		}
 	}
-	return result
+	return append(result, subjectCandidates(states)...)
 }
 
 // MaterialMatch 是一次明确确认的书目整理。选择和双方父版本决定回执号，跨设备独立确认相同选择只产生同一对修订。
@@ -191,6 +191,12 @@ func (r MaterialRevision) validMatch() bool {
 // Plan 接收保留资料、核对时的版本、另一份资料和目标投影，返回待追加修订或冲突原因。空修订表示原样重试。
 // 只有显式勾选的字段可以补齐。两端离线做出相反移除选择时，两份资料都保留各自的编辑分支，避免静默消失。
 func (c MaterialMatch) Plan(keep MaterialState, heads []string, other MaterialState, goals []Projection) ([]MaterialRevision, error) {
+	return c.PlanConfirmed(keep, heads, other, goals, false)
+}
+
+// PlanConfirmed 接收双方资料状态、当前保留版本、目标集合和人工核对标志 manual（bool）。返回整理修订或冲突错误。
+// 人工核对只补足名称线索，不能覆盖版本校验、进度保护、引用保护和撤销约束。模型输出不能设置此标志。
+func (c MaterialMatch) PlanConfirmed(keep MaterialState, heads []string, other MaterialState, goals []Projection, manual bool) ([]MaterialRevision, error) {
 	id := c.key(keep.Material, heads)
 	for _, r := range keep.History {
 		if r.ID == id && r.Match != nil {
@@ -210,8 +216,8 @@ func (c MaterialMatch) Plan(keep MaterialState, heads []string, other MaterialSt
 		return nil, ExchangeIssue("资料版本已变化，请重新核对双方内容")
 	}
 	a, b := keep.Value, other.Value
-	if !sharedClue(materialClues(a), materialClues(b)) {
-		return nil, ExchangeIssue("两份资料没有共同的标题、书名别名、原件标记、链接或仓库定位")
+	if !manual && !sharedClue(materialClues(a), materialClues(b)) && !similarSubjects(subjectTerms(a), subjectTerms(b)) {
+		return nil, ExchangeIssue("两份资料没有足够的主题线索或共同定位")
 	}
 	if c.Subject && a.Subject == "" {
 		a.Subject = b.Subject

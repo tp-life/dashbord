@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Dialog, Notice } from './runtime'
 import { errText, newID } from './shared'
-import { lockEvent } from './studyWorkspace'
+import { MediaCache } from './MediaCache'
+import { lockEvent, type StudyIdentity } from './studyWorkspace'
 import { MaterialCard } from './MaterialCard'
 import type { Item } from './materials'
 import { MediaFrame } from './MediaFrame'
@@ -16,7 +17,7 @@ import { useMediaPlayback } from './mediaPlayback'
 import { clockText, fileVersion, intervalText, type Cue, type MediaClip, type PlaybackPoint } from './mediaTimeline'
 
 type Access = { input: File; url: string; version: string; audio: boolean }
-type Props = { item: Item; scope: string; fixed?: MediaClip; reload?: () => void }
+type Props = { owner?: StudyIdentity; item: Item; scope: string; fixed?: MediaClip; reload?: () => void }
 
 /** MediaStudy 接收已核对的资料、工作区、可选只读片段和刷新回调，返回按次启动入口。出处更换时旧播放器卸载，不在另一份资料重用许可。 */
 export function MediaStudy(props: Props) {
@@ -35,7 +36,7 @@ export function MediaStudy(props: Props) {
 type InlineStudy = { visible: boolean; disabled: boolean; append: (text: string) => boolean }
 
 /** MediaRoom 接收资料、授权范围、引用、关闭回调及可选专注面板配置，返回一次性媒体学习弹窗或内嵌播放器。文件不兼容或原件变化时只显示错误，不退回在线链接。 */
-export function MediaRoom({ item, scope, fixed, reload, close, inline }: Props & { close: () => void; inline?: InlineStudy }) {
+export function MediaRoom({ owner, item, scope, fixed, reload, close, inline }: Props & { close: () => void; inline?: InlineStudy }) {
   const { source, progress, outline } = item.value
   const [frame, setFrame] = useState<{ video: HTMLVideoElement; at: number }>()
   const [panel, openPanel] = useState<'speech' | 'translation'>()
@@ -221,7 +222,7 @@ export function MediaRoom({ item, scope, fixed, reload, close, inline }: Props &
   const body = (
     <div className="min-w-0 space-y-3 break-words text-sm">
       <p className="font-medium">{item.value.title} {source.edition}</p>
-      <p className="text-xs text-muted">文件只在本机播放，关闭后需重新选择。保存章节、停点或制卡会同步时间与版本指纹。{inline ? '专注中只使用本机字幕，转写、自测和制卡请在资料库打开。' : '转写和翻译分别授权。只有确认转写才会上传试听选段。'}</p>
+      <p className="text-xs text-muted">文件只在本机播放，关闭后需重新选择或核验已保存的本机附件。保存章节、停点或制卡会同步时间与版本指纹。{inline ? '专注中只使用本机字幕，转写、自测和制卡请在资料库打开。' : '转写和翻译分别授权。只有确认转写才会上传试听选段。'}</p>
       {fixed && <p>原片段 · {intervalText(fixed)}{fixed.cue && ' · 字幕第 ' + fixed.cue + ' 段'}</p>}
       {!fixed && progress.point && <p>上次停点 · {clockText(progress.point.at_ms)} {progress.point.note}</p>}
       <div className="flex flex-wrap items-center gap-2">
@@ -236,6 +237,7 @@ export function MediaRoom({ item, scope, fixed, reload, close, inline }: Props &
         {loading !== undefined && <span role="status">正在核对版本 {loading}%</span>}
         {(file || loading !== undefined) && <button type="button" className="ui-btn" disabled={saving} onClick={clear}>停止并释放文件</button>}
       </div>
+      {owner && owner.scope === scope && !inline && !fixed && <MediaCache key={scope + item.material} owner={owner} material={item.material} file={file} open={authorize} />}
       {error && <Notice tone="warn">{error}</Notice>}
       {file && <div className={inline ? "min-w-0 space-y-3" : "grid min-w-0 items-start gap-4 sm:grid-cols-2"}>
         <div className="min-w-0 space-y-3">

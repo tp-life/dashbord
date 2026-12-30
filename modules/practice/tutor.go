@@ -81,7 +81,7 @@ func (s *Store) BeginTutor(owner string, call application.TutorCall) error {
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM practice_tutor_calls WHERE " + pendingReceipt + ")").Scan(&pending); err != nil {
 			return err
 		}
-		if pending || rule.Mode != "limited" || call.Quote.Micros <= 0 {
+		if pending || rule.Mode != "limited" || !call.LocalMedia && call.Quote.Micros <= 0 {
 			return application.BudgetRejected("请核对未结回执、共享预算和模型单价后再继续")
 		}
 	}
@@ -194,6 +194,28 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "未能确认当前身份，仍可使用手动学习"})
 		return
 	}
+	if purpose := r.URL.Query().Get("media"); r.Method == http.MethodGet && purpose != "" {
+		if m.studyPrivateAccess(w, r) == "" {
+			return
+		}
+		rule, e := m.Store.CurrentBudget()
+		var dest application.TutorRoute
+		if e == nil {
+			switch {
+			case purpose == "speech" && m.Speech != nil:
+				dest, e = m.Speech.Destination()
+			case purpose == "caption_translation" && m.Tutor != nil:
+				dest, e = m.Tutor.Destination()
+			}
+		}
+		binding := dest.MediaBinding(owner, purpose, rule)
+		if e != nil || binding == "" {
+			writeJSON(w, 409, map[string]string{"error": "需启用共享预算并直连本机回环地址的非计费服务，或改为按段手动处理"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"route": dest, "binding": binding})
+		return
+	}
 	if r.URL.Query().Get("budget") == "1" {
 		m.handleBudget(w, r)
 		return
@@ -251,7 +273,7 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 原件划线、专注提问、字幕翻译与按来源出题绑定当前工作区。重新登录后旧页面的预览和确认均不能借用新身份，普通导师入口沿用原身份规则。
-	if cmd.Input != nil && (cmd.Input.Job != nil || cmd.Input.Passage != nil || cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
+	if cmd.Input != nil && (len(cmd.Input.Compare) > 0 || cmd.Input.Job != nil || cmd.Input.Passage != nil || cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
 		access, err := m.accessFor(r)
 		if err != nil || access == nil || access.Scope == "" || access.Scope != r.Header.Get("X-Practice-Scope") {
 			writeJSON(w, 403, map[string]string{"error": "请在原学习工作区核对导师请求"})

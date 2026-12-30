@@ -5,6 +5,7 @@ import "dashbord/modules/practice/domain"
 
 // MatchRequest 的正向操作必须指定双方版本，撤销只接收之前的主操作号。两者均由外层请求取得明确确认。
 type MatchRequest struct {
+	Manual  bool                 `json:"manual,omitempty"`
 	Keep    string               `json:"keep"`
 	Heads   []string             `json:"heads"`
 	Choice  domain.MaterialMatch `json:"choice"`
@@ -57,7 +58,7 @@ func ApplyMaterialMatch(repo MaterialRepository, req MatchRequest) (int, error) 
 		if err != nil {
 			return 0, err
 		}
-		changes, err = req.Choice.Plan(a, req.Heads, b, goals)
+		changes, err = req.Choice.PlanConfirmed(a, req.Heads, b, goals, req.Manual)
 		if err != nil {
 			return 0, err
 		}

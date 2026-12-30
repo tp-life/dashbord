@@ -70,6 +70,7 @@ type TutorModel interface {
 
 // TutorCall 仅记录本机服务执行情况，不保留正文、完整地址、访问令牌或原始供应商错误。
 type TutorCall struct {
+	LocalMedia bool               `json:"-"`
 	Background bool               `json:"-"`
 	Quote      domain.TutorQuote  `json:"-"`
 	Micros     int64              `json:"micros"`
@@ -216,7 +217,26 @@ func tutorMaterial(repo TutorRepository, owner string, in domain.TutorInput) (do
 		}
 		goal = &p
 	}
-	p, err := domain.BuildTutorPrompt(in, goal)
+	var p domain.TutorPrompt
+	var err error
+	if len(in.Compare) > 0 || in.Purpose == "material_compare" {
+		// 单次目录查询取得一致快照。每次调用都重算双方版本，不重用上一轮的书目权限。
+		reader, ok := repo.(MaterialRepository)
+		if !ok {
+			return p, tutorDigest{}, expires, errors.New("暂时无法核对资料")
+		}
+		rows, e := reader.MaterialRevisions("")
+		if e != nil {
+			return p, tutorDigest{}, expires, errors.New("资料不可用")
+		}
+		states, e := domain.MaterialHistory(rows)
+		if e != nil {
+			return p, tutorDigest{}, expires, errors.New("目录暂不可用")
+		}
+		p, err = in.ComparisonPrompt(states)
+	} else {
+		p, err = domain.BuildTutorPrompt(in, goal)
+	}
 	if err != nil {
 		return p, tutorDigest{}, expires, err
 	}
@@ -286,6 +306,12 @@ func (g *TutorGate) Preview(repo TutorRepository, model TutorModel, owner, id st
 	p, digest, expires, err := tutorMaterial(repo, owner, in)
 	if err != nil {
 		return zero, err
+	}
+	if in.LocalBatch != "" {
+		rule, e := repo.CurrentBudget()
+		if e != nil || route.MediaBinding(owner, in.Purpose, rule) != in.LocalBatch {
+			return zero, errors.New("本机服务或预算已变化，请重新授权整轨处理")
+		}
 	}
 	quote, err := repo.PreviewBudget(p, route.PriceKey())
 	if err != nil {
@@ -437,7 +463,7 @@ func decodeTutor(text string, in domain.TutorInput, p domain.TutorPrompt, next f
 			out.Reply = &reply
 			return out, nil
 		}
-	case "coach", "diagnose", "guidance":
+	case "coach", "diagnose", "guidance", "material_compare":
 		var v domain.TutorReply
 		if decode(&v) {
 			if answer, err := v.Verified(p); err == nil {
@@ -540,7 +566,11 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 	if err != nil || rule.Quote(prompt, route.PriceKey()) != v.quote {
 		return zero, errors.New("导师预算已变化，请重新预览")
 	}
-	call := TutorCall{Background: background, Quote: v.quote, Reserved: v.quote.Reserved, Memories: in.Memories, ID: id, Purpose: in.Purpose, Model: route.Model, Provider: route.Provider, Started: started.Unix(), State: "unknown"}
+	// 逐片校验配置和预算。预览与调度间发生开关变化时不能把本地批次切到外部服务。
+	if in.LocalBatch != "" && route.MediaBinding(owner, in.Purpose, rule) != in.LocalBatch {
+		return zero, errors.New("已停止本次本机媒体处理")
+	}
+	call := TutorCall{LocalMedia: in.LocalBatch != "", Background: background || in.LocalBatch != "", Quote: v.quote, Reserved: v.quote.Reserved, Memories: in.Memories, ID: id, Purpose: in.Purpose, Model: route.Model, Provider: route.Provider, Started: started.Unix(), State: "unknown"}
 	// 账本区分外部划线与手填讲解，只记录用途，不保留来源标识、标题、选文或个人问题。
 	if in.Passage != nil {
 		call.Purpose = "passage_coach"
@@ -605,6 +635,10 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 			}
 		}
 		call.State = "done"
+		// 对明确选择的不计费本机服务，成功回执即结算。请求失败、丢弃或无法核对仍进入人工核查。
+		if call.LocalMedia {
+			call.State = "local"
+		}
 		if err != nil {
 			call.State = "invalid"
 		}
@@ -630,7 +664,7 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 		return zero, errors.New("授权已撤销，结果已丢弃")
 	}
 	// 划线、转写和翻译不提供后续对话引用。交付后立即销毁授权，不缓存私有结果，也不允许重复提交同一票据。
-	if in.Job == nil && in.Legacy == nil && in.Speech == nil && in.Captions == nil && in.Passage == nil {
+	if len(in.Compare) == 0 && in.Job == nil && in.Legacy == nil && in.Speech == nil && in.Captions == nil && in.Passage == nil {
 		v.result = &out
 	}
 	return out, nil
