@@ -1,7 +1,7 @@
-/** 评分的本机待提交队列。只保留加密操作，不保存卡面、答案、密钥或登录凭据。服务端回执确认后由学习模块同步。 */
+/** 评分、标疑及重练的本机待提交队列。只保留加密操作，不保存卡面、答案、密钥或登录凭据。服务端回执确认后由学习模块同步。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { authLostEvent } from '@workbench/shell'
-import { practiceApi, type CardUnit, type RelearnUnit, type RelearnStep, type RatingBaseline, type ReviewAccess } from './api'
+import { practiceApi, type CardUnit, type RelearnUnit, type RelearnStep, type RatingBaseline, type ReviewAccess, type ReviewDoubt } from './api'
 import { alignOffline } from './offlineAccess'
 import { localKey, seal, unseal } from './localCopy'
 import { acknowledgeCard, type DownloadUnit } from './reviewDownload'
@@ -9,12 +9,20 @@ import type { StudyIdentity } from './studyWorkspace'
 import { newID } from './shared'
 
 type Grade = 'again' | 'hard' | 'good' | 'easy'
-export type RatingOperation = { step?: RelearnStep; rejected?: string; id: string; card: string; cloze: number; grade: Grade; base: RatingBaseline; order: number; undo: boolean }
-type Entry = { op: RatingOperation; name: string; sealed: string }
+/** 评分和疑问共用加密存储，疑问没有分值，不能误走评分或撤销分支。 */
+type Operation = { rejected?: string; id: string; card: string; cloze: number; base: RatingBaseline; order: number }
+export type RatingOperation = Operation & { doubt?: never; step?: RelearnStep; grade: Grade; undo: boolean }
+type PendingOperation = RatingOperation | (Operation & { doubt: ReviewDoubt; step?: never; grade?: never; undo: false })
+type Entry = { op: PendingOperation; name: string; sealed: string }
 type Session = { scope: string; key: CryptoKey; prefix: string; offset: number }
 type Issue = { entry: Entry; reason: string }
 type Pending = { entries: Entry[]; broken: number }
 const empty: Pending = { entries: [], broken: 0 }
+
+/** entryName 接收身份会话和复习操作，返回加密键，无异常。单独的后缀防止旧版按正式评分误投，解决也不会覆盖在途标记。 */
+function entryName(session: Session, op: PendingOperation) {
+  return session.prefix + op.id + (op.doubt ? op.doubt.solved ? '.solved' : '.doubt' : op.undo ? '.undo' : '')
+}
 
 /** read 接收当前身份会话，异步返回按本机顺序排列的操作及损坏数量。单条损坏不删除原文，不妨碍独立操作。 */
 async function read(session: Session): Promise<Pending> {
@@ -24,15 +32,17 @@ async function read(session: Session): Promise<Pending> {
     const sealed = localStorage.getItem(name)
     if (!sealed) continue
     try {
-      const op = await unseal<RatingOperation>(session.key, name, sealed)
-      if (op.base.scope !== session.scope || name !== session.prefix + op.id + (op.undo ? '.undo' : '') ||
+      const op = await unseal<PendingOperation>(session.key, name, sealed)
+      if (op.doubt && (op.id !== op.doubt.id || op.card !== op.doubt.card_id || op.cloze !== op.doubt.cloze ||
+          op.base.version !== op.doubt.version)) throw new Error('疑问副本格式异常')
+      if (op.base.scope !== session.scope || name !== entryName(session, op) ||
           !op.card || !op.base.version || !Number.isSafeInteger(op.order)) throw new Error('评分副本格式异常')
       entries.push({ op, name, sealed })
     } catch { broken++ }
   }
   // 离线时先确认正式评分，再交重练及其撤销，最后撤销正式评分。分层排序避免跨标签时钟回拨造成依赖错序。
   /** rank 接收操作 op，返回依赖层级，纯计算无错误。 */
-  const rank = (op: RatingOperation) => op.undo ? 3 : !op.step ? 0 : op.step.action === 'undo' ? 2 : 1
+  const rank = (op: PendingOperation) => op.doubt ? Number(op.doubt.solved) : op.undo ? 3 : !op.step ? 0 : op.step.action === 'undo' ? 2 : 1
   entries.sort((a, b) => rank(a.op) - rank(b.op) || a.op.order - b.op.order || a.op.id.localeCompare(b.op.id))
   return { entries, broken }
 }
@@ -50,11 +60,11 @@ async function sendStep(op: RatingOperation) {
 }
 
 /** depends 接收待提交操作 op 和拒绝的原号 id，返回是否应随原件一起清理，不触碰其他卡片，无错误。 */
-function depends(op: RatingOperation, id: string) {
+function depends(op: PendingOperation, id: string) {
   return op.id === id || op.step?.review_id === id || op.step?.target === id
 }
 
-/** useReviewOutbox 接收重读回调 reload、清空当前页回调 reset、可选联网授权检查，返回登录、评分、撤销与恢复状态。
+/** useReviewOutbox 接收重读回调 reload、清空当前页回调 reset、可选联网授权检查，返回登录、标疑、评分、撤销与恢复状态。
  * 每个标签可以独立补交，服务端按稳定评分号去重。未知结果继续保留，明确拒绝的操作交给用户处理。
  */
 export function useReviewOutbox(reload: () => void, reset: () => void, authorized?: () => boolean) {
@@ -112,7 +122,11 @@ export function useReviewOutbox(reload: () => void, reset: () => void, authorize
         if ([...rejected].some(id => depends(op, id)) || localStorage.getItem(entry.name) !== entry.sealed) continue
         try {
           // 身份和卡面版本在服务端落库前再次核对。收到撤销标记也属于最终回执，迟到重试不再投递。
-          if (op.step) {
+          if (op.doubt) {
+            // 标疑无需移除下载单元。重连时沿用原号，不能因评分回执先到而跳过疑问。
+            const reply = await practiceApi.reviewDoubt(op.doubt, current.scope)
+            if (reply.id !== op.id) throw new Error('疑问回执不匹配')
+          } else if (op.step) {
             await sendStep(op)
           } else if (op.undo) {
             const reply = await practiceApi.undoCardReview(op.id, current.scope)
@@ -217,15 +231,35 @@ export function useReviewOutbox(reload: () => void, reset: () => void, authorize
     }
   }, [clear, flush])
 
-  /** save 接收评分或撤销操作 op，异步写入当前身份的加密副本后开始补交。落盘失败向调用页抛错，不能翻到下一张。 */
-  async function save(current: Session, op: RatingOperation) {
-    const name = current.prefix + op.id + (op.undo ? '.undo' : '')
+  /** save 接收当前会话 current 和复习操作 op，异步写入当前身份的加密副本后开始补交。落盘失败向调用页抛错，不能翻到下一张。 */
+  async function save(current: Session, op: PendingOperation) {
+    const name = entryName(current, op)
     const sealed = await seal(current.key, name, op)
     if (current !== session.current) throw new Error('复习身份已变化')
     localStorage.setItem(name, sealed)
     setPending(prev => ({ ...prev, entries: [...prev.entries.filter(e => e.name !== name), { name, op, sealed }] }))
     attempts.current = 0
     void flush()
+  }
+
+  /** mark 接收复习单元和疑问原因，异步落盘。无身份或本机不可写时抛错，不翻卡、不消费评分额度。 */
+  async function mark(unit: CardUnit | DownloadUnit, reason: ReviewDoubt['reason']) {
+    const current = session.current
+    if (!current || !unit.version) throw new Error('请先解锁本机复习记录')
+    const order = lastOrder.current = Math.max(Date.now(), lastOrder.current + 1)
+    const doubt: ReviewDoubt = { id: newID(), card_id: unit.card.id, cloze: unit.cloze, version: unit.version,
+      order: order + current.offset, reason, solved: false }
+    await save(current, { id: doubt.id, card: doubt.card_id, cloze: doubt.cloze, order, undo: false, doubt,
+      base: { scope: current.scope, at: Math.floor(doubt.order / 1000), version: doubt.version } })
+  }
+
+  /** solve 接收原疑问及读取时的工作区，异步追加解决操作。只发送原始字段，防止界面派生标题写入本机或跨账户提交。 */
+  async function solve({ id, card_id, cloze, version, reason, order }: ReviewDoubt, scope: string) {
+    const current = session.current
+    if (!current || current.scope !== scope) throw new Error('请返回原工作区处理疑问')
+    await save(current, { id, card: card_id, cloze, undo: false, order: Date.now(),
+      doubt: { id, card_id, cloze, version, reason, order, solved: true },
+      base: { scope, at: Math.floor(order / 1000), version } })
   }
 
   /** rate 接收卡片单元和等级，异步返回可撤销的操作。无本机保护能力时等待在线回执，丢失回执只允许原操作重试。 */
@@ -288,7 +322,7 @@ export function useReviewOutbox(reload: () => void, reset: () => void, authorize
   /** replace 接收已核对的当前单元和新等级。新操作先加密落盘，成功后再清理被拒绝的副本，失败时仍可恢复原件。 */
   async function replace(unit: CardUnit, grade: Grade) {
     const old = issue?.entry.op
-    if (!old || old.step || old.undo || old.card !== unit.card.id || old.cloze !== unit.cloze || old.base.scope !== session.current?.scope) {
+    if (!old || old.doubt || old.step || old.undo || old.card !== unit.card.id || old.cloze !== unit.cloze || old.base.scope !== session.current?.scope) {
       throw new Error('待处理的卡片已经变化，请重新核对')
     }
     const next = await rate(unit, grade)
@@ -309,5 +343,5 @@ export function useReviewOutbox(reload: () => void, reset: () => void, authorize
     } catch { setMessage('清理失败，请检查浏览器存储权限。') }
   }
 
-  return { connect, resume, rate, step, replace, undo, pending, issue, message, discard, flush, clear }
+  return { connect, resume, rate, mark, solve, step, replace, undo, pending, issue, message, discard, flush, clear }
 }

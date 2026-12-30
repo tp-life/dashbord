@@ -49,7 +49,7 @@ export function ReviewDownloads({ owner }: { owner: StudyIdentity }) {
     try {
       const value = localStorage.getItem(name)
       const count = Object.keys(localStorage).filter(key => key.startsWith(ratings)).length
-      if (!window.confirm('清理离线卡片和答案？' + count + ' 条评分、重练或撤销操作仍会保留。')) return
+      if (!window.confirm('清理离线卡片和答案？' + count + ' 条评分、标疑、重练或撤销操作仍会保留。')) return
       if (localStorage.getItem(name) !== value) { report('其他页面已更新，请重新核对。'); return }
       localStorage.removeItem(name); report('本机离线卡片已清理。'); reload(n => n + 1)
     } catch { report('清理失败，请检查本机存储权限。') }

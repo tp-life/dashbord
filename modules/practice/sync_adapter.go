@@ -284,6 +284,17 @@ func (a *PracticeAdapter) collect(cfg PracticeSettings, sensitive bool) ([]synce
 			}))
 		}
 	}
+	// 疑问只能出自普通卡片，按父卡实际归属过滤，不能靠子项自行声明权限。
+	doubts, err := a.st.doubtRows("", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range doubts {
+		if !includedCards[d.Card] {
+			return nil, errors.New("疑问缺少普通原卡")
+		}
+		out = append(out, makeRec(doubtKind, d.ID, d))
+	}
 	steps, err := a.st.relearnRows("", "", "")
 	if err != nil {
 		return nil, err
@@ -463,6 +474,13 @@ func (a *PracticeAdapter) exportOne(_ context.Context, entityType, entityID stri
 		return &rec, nil
 	}
 	switch entityType {
+	case doubtKind:
+		rows, err := a.st.doubtRows(entityID, "")
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(doubtKind, entityID, rows[0])
+		return &rec, nil
 	case "relearn":
 		events, err := a.st.relearnRows(entityID, "", "")
 		if err != nil || len(events) == 0 {
@@ -780,6 +798,26 @@ func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 			return syncer.ApplyResult{Deferred: true}, nil
 		}
 	}
+	// 疑问与评分无依赖。父卡未到先暂缓，已删除的操作号不能复活，即使允许面试同步也禁止把面试卡挂到普通疑问。
+	if rec.EntityType == doubtKind && !rec.Deleted {
+		if base != nil && base.Deleted {
+			return syncer.ApplyResult{}, nil
+		}
+		d, err := decodeDoubt(rec)
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		c, err := unit.GetPracticeCard(d.Card)
+		if errors.Is(err, ErrNotFound) {
+			return syncer.ApplyResult{Deferred: true}, nil
+		}
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if c.SourceKind == "interview" {
+			return syncer.ApplyResult{}, errCardPrivacy
+		}
+	}
 	// 卡片尚未到达时无法判断隐私归属。暂缓该消息，让本轮其余父项继续处理，避免丢失乱序重练。
 	if rec.EntityType == "relearn" && !rec.Deleted {
 		// 步骤号永不复用。已删除的步骤不必再等已移除的父卡，避免历史重放长期卡住同步游标。
@@ -874,6 +912,8 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 	switch rec.EntityType {
 	case "tutor_memory":
 		return a.st.applyMemory(rec, false)
+	case doubtKind:
+		return a.st.applyDoubt(rec)
 	case "relearn":
 		return a.st.applyRelearn(rec)
 	case "review_void":

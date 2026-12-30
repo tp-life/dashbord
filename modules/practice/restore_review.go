@@ -37,7 +37,7 @@ func restoreGroup(kind string) string {
 		return "归档清单"
 	case "goal", "revision", "study_day", "plan_revision", "session", "resume":
 		return "目标、日计划与专注"
-	case "card", "deck", "card_review", "review_void", "relearn", "review_policy", "review_break", "card_receipt":
+	case doubtKind, "card", "deck", "card_review", "review_void", "relearn", "review_policy", "review_break", "card_receipt":
 		return "卡片与复习"
 	case "material", "material_batch", "relation", "share_receipt":
 		return "资料、关系与分享"
@@ -83,7 +83,7 @@ func protectedRecords(local []syncer.ChangeRecord) (map[restoreKey]bool, error) 
 	}
 	for _, r := range local {
 		switch r.EntityType {
-		case "card_review", "review_void", "relearn":
+		case doubtKind, "card_review", "review_void", "relearn":
 			var ref struct {
 				Card string `json:"card_id"`
 			}

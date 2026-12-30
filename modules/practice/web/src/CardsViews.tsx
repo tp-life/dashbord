@@ -1,4 +1,5 @@
 // 卡片管理与复习队列。复习筛选随学习导航保存，翻面状态仅留在页面，已确认的重练可跨端接续。
+import { DoubtButton, DoubtList, doubtReasons } from './ReviewDoubts'
 import { RatingHistory } from './RatingHistory'
 import { ClozeEdit } from './ClozeEdit'
 import { CardExchange, type CardTransfer, type CardFile } from './CardExchange'
@@ -7,7 +8,7 @@ import { useReviewRollover } from './useReviewRollover'
 import { useReviewOutbox, type RatingOperation } from './reviewOutbox'
 import { Widget } from './runtime'
 import { ReviewBreakCard } from './ReviewBreakCard'
-import type { BreakProgress, ClozePreview, ScheduleState } from './api'
+import type { OpenDoubt, BreakProgress, ClozePreview, ScheduleState } from './api'
 import { ReviewCalendar, ReviewRisk } from './ReviewCalendar'
 import { useReviewSwipe } from './reviewSwipe'
 import { acceptsStudyKey } from './studyKeys'
@@ -67,7 +68,7 @@ function OriginCard({ cardID, cards, rev }: { rev: number; cardID: string; cards
   const card = cards?.find(item => item.id === cardID && item.source_kind !== 'interview')
   // 回看入口不复用队列的当前挖空编号。首次展示遮住全部挖空，揭晓时再还原内容，不能提前展示答案。
   const front = card?.front.replace(/\{\{c\d+::([\s\S]*?)(?:\}\}(?!\})|$)/g, (_, value: string) => shown ? value.split('::')[0] : '［…］')
-  return <Card title="关联的知识卡片" description="仅核对原卡，不改变复习计划。" actions={<a className="ui-btn ui-btn-sm" href="#practice/goals">返回目标</a>}>
+  return <Card title="关联的知识卡片" description="仅核对原卡，不改变复习计划。" actions={<><a className="ui-btn ui-btn-sm" href="#practice/review:cards">返回复习</a><a className="ui-btn ui-btn-sm" href="#practice/goals">返回目标</a></>}>
     {card ? <div className="space-y-3 break-words text-sm">
       <p className="whitespace-pre-wrap">{front}</p>
       <button className="ui-btn" aria-expanded={shown} onClick={() => reveal(!shown)}>{shown ? '收起背面' : '查看背面'}</button>
@@ -656,6 +657,7 @@ export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, co
   const { notify } = useShell()
   const [progress, setProgress] = useState<BreakProgress>()
   const [problems, setProblems] = useState<{ slug: string; frontend_id: string; title: string; title_cn: string; difficulty: string; overdue_days: number; schedule: ScheduleState }[]>([])
+  const [doubts, setDoubts] = useState<{ scope: string; items: OpenDoubt[] }>()
   const [queue, setCards] = useState<CardUnit[]>([])
   const [relearn, setRelearn] = useState<RelearnUnit[]>([])
   const [history, setHistory] = useState<Undo[]>([])
@@ -671,6 +673,7 @@ export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, co
   const reset = useCallback(() => {
     seq.current++
     setRepair('')
+    setDoubts(undefined)
     currentRef.current = ''
     setCards([])
     setProblems([])
@@ -682,24 +685,24 @@ export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, co
   }, [])
   /** confirmed 无参数，服务端收到操作后废弃确认前的旧请求并刷新队列，无返回值及错误。 */
   const confirmed = useCallback(() => { seq.current++; onReload() }, [onReload])
-  const { connect, rate, step, replace, undo: undoRating, pending, issue, message, discard, flush, clear } = useReviewOutbox(confirmed, reset)
+  const { connect, rate, mark, solve, step, replace, undo: undoRating, pending, issue, message, discard, flush, clear } = useReviewOutbox(confirmed, reset)
   const pendingRef = useRef(pending)
   pendingRef.current = pending
   // 服务器尚未收到的评分不能被后台刷新重新派发。已排队撤销的卡片仍可再次作答，新作答拥有独立操作号。
   const cancelled = new Set(pending.entries.filter(e => e.op.undo).map(e => e.op.id))
-  const cards = queue.filter(u => !pending.entries.some(({ op }) => !op.step && !op.undo && !cancelled.has(op.id) &&
+  const cards = queue.filter(u => !pending.entries.some(({ op }) => !op.doubt && !op.step && !op.undo && !cancelled.has(op.id) &&
     op.card === u.card.id && op.cloze === u.cloze && op.base.version === u.version))
   const rejected = issue?.entry.op
-  const latest = rejected && !rejected.step && !rejected.undo && !cancelled.has(rejected.id) && !progress?.window.paused
+  const latest = rejected && !rejected.doubt && !rejected.step && !rejected.undo && !cancelled.has(rejected.id) && !progress?.window.paused
     ? queue.find(u => u.card.id === rejected.card && u.cloze === rejected.cloze) : undefined
   const repairing = !!latest && repair === rejected?.id
   const notice = (pending.entries.length > 0 || pending.broken > 0 || message || issue) && (
     <div role="status" className="space-y-2 rounded-lg border border-tone-warn-line bg-tone-warn-soft p-3 text-xs text-tone-warn">
-      {pending.entries.length > 0 && <p>本机有 {pending.entries.length} 项评分、重练或撤销待确认，清理浏览器数据会丢失未提交记录。
+      {pending.entries.length > 0 && <p>本机有 {pending.entries.length} 项评分、标疑、重练或撤销待确认，清理浏览器数据会丢失未提交记录。
         <button type="button" className="ml-2 underline" onClick={() => void flush()}>重试补交</button></p>}
       {pending.broken > 0 && <p>{pending.broken} 份本机记录无法解密，已保留原副本。</p>}
       {message && <p>{message}</p>}
-      {issue && <p>{new Date(issue.entry.op.base.at * 1000).toLocaleString()} · {issue.entry.op.step ? '重练' : issue.entry.op.undo ? '撤销' : GRADE_BUTTONS.find(b => b.g === issue.entry.op.grade)?.label} · {issue.reason}
+      {issue && <p>{new Date(issue.entry.op.base.at * 1000).toLocaleString()} · {issue.entry.op.doubt ? <a className="underline" href={'#practice/cards:' + encodeURIComponent(issue.entry.op.card)}>核对标疑原卡 · {doubtReasons[issue.entry.op.doubt.reason]}{issue.entry.op.cloze > 0 && " · 空 " + issue.entry.op.cloze}</a> : issue.entry.op.step ? '重练' : issue.entry.op.undo ? '撤销' : GRADE_BUTTONS.find(b => b.g === issue.entry.op.grade)?.label} · {issue.reason}
         {latest && <button type="button" disabled={rating} className="ml-2 underline" onClick={() => {
           setRevealedKey('')
           setRepair(repairing ? '' : issue.entry.op.id)
@@ -718,6 +721,7 @@ export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, co
         if (mine !== seq.current) return
         await connect(r.access, r.server_time)
         if (mine !== seq.current) return
+        setDoubts(!compact && r.access && r.doubts ? { scope: r.access.scope, items: r.doubts } : undefined)
         // 工作台只展示普通卡片，面试衍生卡保留在完整复习页，避免在首页曝光私密内容。
         const next = (r.cards || []).filter(u => !compact || u.card.source_kind !== 'interview')
         const at = next.findIndex((u) => unitKey(u) === currentRef.current)
@@ -727,6 +731,7 @@ export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, co
           const inflight = new Set<string>()
           const blocked = new Set<string>()
           for (const { op } of pendingRef.current.entries) {
+            if (op.doubt) continue
             const review = op.step?.review_id || op.id
             if (op.rejected) blocked.add(review)
             else inflight.add(review)
@@ -873,6 +878,8 @@ export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, co
           </div>
         )}
       </div>
+      {doubts && activeCard.card.source_kind !== 'interview' && <DoubtButton key={unitKey(activeCard)}
+        unit={activeCard} mark={mark} pending={pending} open={doubts.items} />}
       {revealed && !compact && activeCard.card.source_kind !== 'interview' && <CardCitations key={activeCard.card.id} card={activeCard.card.id} rev={rev} readOnly />}
       {revealed && <p className="hidden text-center text-xs text-muted [@media(pointer:coarse)]:block">在卡面左滑忘了，右滑想起，可撤销</p>}
       {!revealed ? (
@@ -933,6 +940,7 @@ export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, co
       />
 
       {notice}
+      {doubts && filter !== 'problems' && <DoubtList {...doubts} solve={solve} pending={pending} />}
       {progress && <ReviewBreakCard progress={progress} reload={onReload} busy={rating} />}
       {loadErr && paused && <button className="ui-btn" onClick={load}>刷新失败，点击重试</button>}
       {!paused && <Toolbar>

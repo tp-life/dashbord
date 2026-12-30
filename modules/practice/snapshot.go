@@ -178,9 +178,13 @@ func (a *PracticeAdapter) snapshot(ctx context.Context, sensitive bool, purpose 
 		if err != nil {
 			return nil, err
 		}
-		if blocked || legacy {
+		oldDoubts, err := reader.st.legacyDoubts()
+		if err != nil {
+			return nil, err
+		}
+		if blocked || legacy || oldDoubts {
 			out = slices.DeleteFunc(out, func(r syncer.ChangeRecord) bool {
-				return (blocked && !legacySyncEntity(r.EntityType)) || (legacy && correctedRating(r))
+				return (oldDoubts && r.EntityType == doubtKind) || (blocked && !legacySyncEntity(r.EntityType)) || (legacy && correctedRating(r))
 			})
 		}
 	}
@@ -335,6 +339,13 @@ func (a *PracticeAdapter) syncRecord(ctx context.Context, kind, id string, opts 
 	if err != nil || rec == nil {
 		return rec, err
 	}
+	if kind == doubtKind {
+		if blocked, err := a.st.legacyDoubts(); err != nil {
+			return nil, err
+		} else if blocked {
+			return nil, errors.New("其他设备尚未支持复习标疑，请升级后重新同步学习设置")
+		}
+	}
 	if correctedRating(*rec) {
 		if legacy, e := a.st.legacyRatings(); e != nil {
 			return nil, e
@@ -399,6 +410,8 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 	routeImports := map[string]domain.Revision{}
 	var routeUndos []domain.Revision
 	private := false
+	doubtCards := map[string]bool{}
+	interviewCards := map[string]bool{}
 	reportFields := map[[2]string][]domain.ReportEdit{}
 	var budgets []domain.BudgetRule
 	var advice []domain.AdviceRule
@@ -554,6 +567,15 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 			if r.Deleted {
 				return false, errors.New("休假安排不允许物理删除")
 			}
+		case doubtKind:
+			if !r.Deleted {
+				d, err := decodeDoubt(r)
+				if err != nil {
+					return false, err
+				}
+				doubtCards[d.Card] = true
+				parents[[2]string{"card", d.Card}] = true
+			}
 		case "relearn":
 			if !r.Deleted {
 				e, err := decodeRelearn(r)
@@ -663,6 +685,7 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 			parents[[2]string{"interview", ref.Interview}] = true
 		case "card":
 			if ref.Source == "interview" {
+				interviewCards[r.EntityID] = true
 				private = true
 			}
 			if ref.Deck != "" && ref.Deck != DefaultPracticeDeckID {
@@ -723,6 +746,12 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 	}
 	if err := checkShareRefs(shares, seen); err != nil {
 		return false, err
+	}
+	// 先收齐所有父项再核对，归档记录顺序不应影响授权结果。
+	for id := range doubtCards {
+		if interviewCards[id] {
+			return false, errCardPrivacy
+		}
 	}
 	for k := range parents {
 		if !seen[k] {
@@ -882,7 +911,7 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	statements := []string{
 		// 本机任务不能在恢复后继续处理已替换的材料。与恢复同事务取消未结束任务，失败回滚则保留原进度。
 		// 原库的临时执行许可不得带到恢复后的资料，清理与正式恢复在同一事务，失败时一并回滚。
-		"DELETE FROM practice_chapter_jobs",
+		"DELETE FROM practice_chapter_jobs", "DELETE FROM practice_review_doubts",
 		`UPDATE practice_report_jobs SET body=json_set(body,'$.state','cancelled','$.reason','恢复学习数据后已取消') WHERE json_extract(body,'$.state') NOT IN ('done','cancelled')`,
 		// 恢复旧记录不能恢复旧的来源许可，即使原修订号恰好相同也必须逐项重新授权。
 		"DELETE FROM practice_memory_grants", "DELETE FROM practice_navigation", "DELETE FROM practice_relations", "DELETE FROM practice_share_receipts", "DELETE FROM practice_growth_removed", "DELETE FROM practice_subject", "DELETE FROM practice_language", "DELETE FROM practice_lab", "DELETE FROM practice_research", "DELETE FROM practice_card_receipts", "DELETE FROM practice_material_batches", "DELETE FROM practice_materials",
@@ -908,7 +937,7 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			continue
 		}
 		// 同步协议中的先后决策不适用于快照。复用底层写入，但先核对实体没有撞上内置或保留记录。
-		if r.EntityType == libraryEntity || r.EntityType == "relearn" || r.EntityType == "review_void" || r.EntityType == "list" || r.EntityType == "card" || r.EntityType == "card_review" {
+		if r.EntityType == doubtKind || r.EntityType == libraryEntity || r.EntityType == "relearn" || r.EntityType == "review_void" || r.EntityType == "list" || r.EntityType == "card" || r.EntityType == "card_review" {
 			if cur, e := writer.exportOne(ctx, r.EntityType, r.EntityID, syncer.ExportOpts{}); e != nil {
 				return zero, e
 			} else if cur != nil {

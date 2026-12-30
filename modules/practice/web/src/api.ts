@@ -294,6 +294,13 @@ export interface ParsedCard {
 
 /** 评分只在当前工作区获得解密权限。仅主动开启离线启动时，允许保存以独立口令加密的密钥。 */
 export interface ReviewAccess { scope: string; key: string }
+/** 普通卡片疑问只携带预设原因和原卡版本。时间用于跨端排序，解决状态单向合并。 */
+export interface ReviewDoubt {
+  id: string; card_id: string; cloze: number; version: string; order: number
+  reason: 'explain' | 'answer' | 'source'; solved: boolean
+}
+/** 标题和改版提示来自本次查询，不进入本机补交和同步载荷。 */
+export type OpenDoubt = ReviewDoubt & { title: string; changed: boolean }
 export interface RatingBaseline { scope: string; version: string; at: number }
 export interface CardUnit {
   version?: string;
@@ -464,6 +471,7 @@ export const practiceApi = {
       problems: { slug: string; frontend_id: string; title: string; title_cn: string; difficulty: string; overdue_days: number; schedule: ScheduleState }[];
       cards: CardUnit[];
       relearn?: RelearnUnit[];
+      doubts?: OpenDoubt[];
       server_time: number;
       access?: ReviewAccess | null;
       progress: BreakProgress;
@@ -495,6 +503,10 @@ export const practiceApi = {
   reviewCard: (id: string, cloze: number, grade: 'again' | 'hard' | 'good' | 'easy', operation: string, base?: RatingBaseline) =>
     rawApi<{ review: { id: string }; voided?: boolean; schedule?: ScheduleState }>(`/api/practice/cards/${encodeURIComponent(id)}/review`,
       { method: 'POST', timeoutMs: 12000, body: JSON.stringify({ cloze, grade, operation, relearn: grade === 'again', ...base }) }),
+  /** 接收疑问 body 和工作区 scope，返回原操作号回执。网络、授权和版本错误交给加密队列处理。 */
+  reviewDoubt: (body: ReviewDoubt, scope: string) =>
+    rawApi<{ id: string }>('/api/practice/review/doubts', { method: 'POST', timeoutMs: 12000,
+      headers: { 'X-Practice-Scope': scope }, body: JSON.stringify(body) }),
   /** 接收重练步骤 body 与工作区 scope，返回操作号回执。超时重用原号，避免重复计数。 */
   relearn: (body: RelearnStep & { id: string; card_id: string; cloze: number; version: string }, scope: string) =>
     rawApi<{ id: string }>('/api/practice/review/relearn', { method: 'POST', timeoutMs: 12000,

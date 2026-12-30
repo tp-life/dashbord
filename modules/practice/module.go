@@ -416,6 +416,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/review/outlook", m.handleReviewOutlook)
 		r.Post("/review/break", m.handleReviewBreak)
 		r.Post("/review/relearn", m.handleRelearn)
+		r.Post("/review/doubts", m.handleReviewDoubt)
 		r.Get("/review-policy", m.handleReviewPolicy)
 		r.Get("/review-policy/retention", m.handleRetentionAdvice)
 		r.Post("/review-policy/preview", m.handleReviewPolicy)
@@ -2211,6 +2212,11 @@ func (m *Module) handleReviewQueue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "无法确认当前复习身份"})
 		return
 	}
+	doubts, err := m.Store.openDoubts()
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "无法读取复习疑问"})
+		return
+	}
 	for i := range cards {
 		cards[i].Version = cardBaseline(cards[i].Card)
 	}
@@ -2219,6 +2225,7 @@ func (m *Module) handleReviewQueue(w http.ResponseWriter, r *http.Request) {
 		"problems": dueProbs,
 		"cards":    cards,
 		"relearn":  relearn,
+		"doubts":   doubts,
 		"progress": batchProgress{RefreshAfter: reviewRefreshAfter(now, window), Window: window, CardBacklog: backlog, CardHeld: held, ProblemBacklog: batch.Backlog, ProblemHeld: batch.Held},
 	})
 }

@@ -87,7 +87,7 @@ func (s *Store) CardInventory(deck string) ([]domain.CardHead, []domain.CardRece
 	}
 	used := map[string]bool{}
 	if deck == "" && len(receipts) > 0 {
-		ids, err := s.db().Query(`SELECT card_id FROM practice_card_reviews UNION SELECT card_id FROM practice_review_voids UNION SELECT card_id FROM practice_relearn
+		ids, err := s.db().Query(`SELECT card_id FROM practice_card_reviews UNION SELECT card_id FROM practice_review_voids UNION SELECT card_id FROM practice_relearn UNION SELECT card_id FROM practice_review_doubts
  UNION SELECT json_extract(body,'$.citation.card') FROM practice_materials WHERE json_extract(body,'$.citation.card') IS NOT NULL`)
 		if err != nil {
 			return nil, nil, err

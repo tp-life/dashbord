@@ -1151,6 +1151,14 @@ func (s *Store) DeletePracticeCard(id string) error {
 		if err != nil {
 			return err
 		}
+		// 与原卡一起登记子项墓碑，评分撤销则不触碰疑问。
+		doubts, err := s.doubtRows("", id)
+		if err != nil {
+			return err
+		}
+		for _, d := range doubts {
+			s.recordSyncChange(doubtKind, d.ID, true)
+		}
 		steps, err := s.relearnRows("", "", id)
 		if err != nil {
 			return err
@@ -1222,6 +1230,9 @@ func (s *Store) SyncUpsertPracticeCard(c PracticeCard) error {
 
 // SyncDeletePracticeCard 接收 id string，删除对应知识卡片。同时移除所属评分，由调用方的事务保障原子性。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeCard(id string) error {
+	if _, err := s.db().Exec("DELETE FROM practice_review_doubts WHERE card_id=?", id); err != nil {
+		return err
+	}
 	if _, err := s.db().Exec("DELETE FROM practice_relearn WHERE card_id=?", id); err != nil {
 		return err
 	}

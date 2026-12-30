@@ -342,5 +342,12 @@ ALTER TABLE practice_review_peers ADD COLUMN rating_changes INTEGER NOT NULL DEF
  id TEXT PRIMARY KEY, owner TEXT NOT NULL, purpose TEXT NOT NULL, expires INTEGER NOT NULL,
  micros INTEGER NOT NULL, state TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS practice_tutor_queue_pending ON practice_tutor_queue(state,priority,expires);`},
+		// 疑问归学习模块所有，与评分独立。迁移事务串行建表，按卡清理由仓储与原卡同事务处理。
+		// 设备声明仅限本机，避免旧设备把未识别的疑问当作已删除记录。
+		{Version: 35, UpSQL: `CREATE TABLE practice_review_doubts(
+ id TEXT PRIMARY KEY,card_id TEXT NOT NULL,cloze INTEGER NOT NULL,version TEXT NOT NULL,
+ reason TEXT NOT NULL,marked_ms INTEGER NOT NULL,solved INTEGER NOT NULL);
+ CREATE INDEX practice_doubts_card ON practice_review_doubts(card_id);
+ ALTER TABLE practice_review_peers ADD COLUMN doubts INTEGER NOT NULL DEFAULT 0;`},
 	}
 }
