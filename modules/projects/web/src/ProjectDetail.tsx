@@ -2,6 +2,7 @@
 import { ProjectAssistant } from './ProjectAssistant'
 import { PushReview } from './LocalCICheck'
 import { ProjectBatchDialog } from './ProjectRecycle'
+import { useResourceVisibility } from './useResourceVisibility'
 import { useProjectBatch } from './useProjectBatch'
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -968,15 +969,18 @@ function RepositoryHistory({ project, seq, head }: { project: HubProject; seq: n
   const files = useCapability(CAP.fileBrowser)
   const enabled = !!project.local_dir && files.available
   const active = enabled ? view : 'log'
-  const key = JSON.stringify([project.local_dir, project.updated_at, seq, head])
-  return <div className="space-y-3">
+  const visibility = useResourceVisibility()
+  // 文件读取权限恢复后由用户重新选择源码或比较，避免旧页面重新打开正文。切网或后台恢复只允许从新基线读取。
+  useLayoutEffect(() => { if (!enabled) setView('log') }, [enabled])
+  const key = JSON.stringify([project.id, project.local_dir, project.updated_at, seq, head, visibility])
+  return <div data-project-history={project.id} className="space-y-3">
     {enabled && <div className="flex flex-wrap gap-2">
       <button type="button" className="ui-btn ui-btn-sm" aria-pressed={active === 'log'} onClick={() => setView('log')}>提交记录</button>
       <button type="button" className="ui-btn ui-btn-sm" aria-pressed={active === 'source'} onClick={() => setView('source')}>浏览源码</button>
       <button type="button" className="ui-btn ui-btn-sm" aria-pressed={active === 'compare'} onClick={() => setView('compare')}>比较</button>
     </div>}
     {active === 'log' ? <CommitsTab key={project.local_dir} projectId={project.id} githubRepo={project.github_repo} seq={seq} head={head} /> :
-      <Suspense fallback={<p>正在载入…</p>}>
+      !visibility ? null : <Suspense fallback={<p>正在载入…</p>}>
         {active === 'compare' ? <CompareBrowser key={key} project={project} /> :
           <SourceBrowser key={key} project={project} renderCommit={sha => <CommitView key={sha} projectId={project.id} sha={sha} />} />}
       </Suspense>}

@@ -40,22 +40,24 @@ type sourceOrigin struct {
 
 // sourcePageView 绑定完整提交、相对路径及分页基线。历史、目录和正文分页互相独立。
 type sourcePageView struct {
-	Maximum  int          `json:"maximum"`
-	Deferred bool         `json:"deferred,omitempty"`
-	Image    *sourceImage `json:"image,omitempty"`
-	large    bool
-	Head     string         `json:"head"`
-	Path     string         `json:"path"`
-	Limit    int            `json:"limit"`
-	Entry    *sourceEntry   `json:"entry,omitempty"`
-	Children []sourceEntry  `json:"children,omitempty"`
-	Skip     int            `json:"skip"`
-	More     bool           `json:"more"`
-	Lines    []string       `json:"lines,omitempty"`
-	Origins  []sourceOrigin `json:"origins,omitempty"`
-	Count    int            `json:"count"`
-	Reason   string         `json:"reason,omitempty"`
-	History  []Commit       `json:"history,omitempty"`
+	Workspace string       `json:"workspace"`
+	Mode      string       `json:"mode"`
+	Maximum   int          `json:"maximum"`
+	Deferred  bool         `json:"deferred,omitempty"`
+	Image     *sourceImage `json:"image,omitempty"`
+	large     bool
+	Head      string         `json:"head"`
+	Path      string         `json:"path"`
+	Limit     int            `json:"limit"`
+	Entry     *sourceEntry   `json:"entry,omitempty"`
+	Children  []sourceEntry  `json:"children,omitempty"`
+	Skip      int            `json:"skip"`
+	More      bool           `json:"more"`
+	Lines     []string       `json:"lines,omitempty"`
+	Origins   []sourceOrigin `json:"origins,omitempty"`
+	Count     int            `json:"count"`
+	Reason    string         `json:"reason,omitempty"`
+	History   []Commit       `json:"history,omitempty"`
 }
 
 // sourceGit 接收 ctx（限时上下文）、root（项目根目录）和 args（只读 Git 参数），返回有上限的原始输出或错误。
@@ -269,7 +271,7 @@ func sourceOrigins(raw []byte, skip int, lines []string) ([]sourceOrigin, error)
 // 数据库只取项目快照，不持有事务等待 Git。跨页核对绑定版本与 HEAD，避免重绑目录后把新仓库内容放到旧页面。
 func (m *Module) handleSource(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	p, dir, ok := m.project(w, r)
+	p, _, ok := m.project(w, r)
 	if !ok {
 		return
 	}
@@ -281,16 +283,24 @@ func (m *Module) handleSource(w http.ResponseWriter, r *http.Request) {
 	}
 	skip, err := strconv.Atoi(q.Get("skip"))
 	mode := q.Get("mode")
-	v := sourcePageView{Path: q.Get("path"), Skip: skip, Limit: sourceLimit, Maximum: sourceMaximum, large: q.Get("large") == "1"}
+	v := sourcePageView{Mode: mode, Path: q.Get("path"), Skip: skip, Limit: sourceLimit, Maximum: sourceMaximum, large: q.Get("large") == "1"}
 	if err != nil || skip < 0 || skip > sourceMaximum || repository.CheckSourcePath(v.Path) != nil || (mode != "browse" && mode != "blame" && mode != "history") {
 		writeErr(w, 400, errors.New("源码路径、模式或页码无效"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
+	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), isolatedGitRead{}, true), readTimeout)
 	defer cancel()
-	root, _, err := gitWriteScope(ctx, dir)
+	root, scope, err := sourceWorkspace(ctx, p)
 	if err != nil {
 		writeErr(w, 400, err)
+		return
+	}
+	// 新页面从最新根目录建立基线，后续请求必须原样传回。旧版省略该参数时保留只读入口，
+	// 仍核对项目版本、完整提交和单次读取前后的目录。显式发送空摘要不能冒充省略参数。
+	v.Workspace = scope
+	start := v.Path == "" && skip == 0 && mode == "browse" && q.Get("head") == "" && q.Get("workspace") == ""
+	if !start && (q.Get("head") == "" || q.Has("workspace") && q.Get("workspace") != scope) {
+		writeErr(w, 409, errSourceChanged)
 		return
 	}
 	raw, err := sourceGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}")
@@ -299,12 +309,16 @@ func (m *Module) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.Head = strings.TrimSpace(string(raw))
-	if validSHA(v.Head) != nil || ((v.Path != "" || skip > 0 || q.Get("head") != "") && q.Get("head") != v.Head) {
+	if validSHA(v.Head) != nil || (!start && q.Get("head") != v.Head) {
 		writeErr(w, 409, errSourceChanged)
 		return
 	}
 	if err = v.load(ctx, root, mode); err != nil {
 		writeErr(w, 409, err)
+		return
+	}
+	if !m.sourceCurrent(ctx, p.ID, scope, v.Head) {
+		writeErr(w, 409, errSourceChanged)
 		return
 	}
 	writeJSON(w, 200, v)

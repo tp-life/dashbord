@@ -1107,10 +1107,10 @@ export const openApi = {
     await api(url, { method: 'POST', body: JSON.stringify({ ...target, terminal_token: review.token }) })
     return true
   },
-  /** 无参数，返回宿主当前可用的图形程序列表，断线或鉴权失效时拒绝请求。 */
-  openers: () => api<{ openers: Opener[]; display: boolean }>('/api/projects-hub/openers', { cache: 'no-store' }),
-  /** 接收项目、应用、相对路径及可选的本机绑定基线、行号、完整提交或比较侧内容摘要，返回启动回执。路径变更或程序不可用时拒绝请求。 */
-  open: (id: string, opener: string, path?: string, expected_local_dir?: string, line?: number, head?: string, digest?: string) => api(`${base(id)}/open`, { method: 'POST', body: JSON.stringify({ opener, path, expected_local_dir, line, head, digest }) }),
+  /** 接收 signal（可选取消信号），返回宿主当前可用的图形程序列表，取消、断线或鉴权失效时拒绝请求。 */
+  openers: (signal?: AbortSignal) => api<{ openers: Opener[]; display: boolean }>('/api/projects-hub/openers', { cache: 'no-store', signal }),
+  /** 接收项目、应用、相对路径及可选的本机绑定基线、行号、完整提交或比较侧内容摘要及 workspace（工作树摘要字符串），返回启动回执。路径变更或程序不可用时拒绝请求。 */
+  open: (id: string, opener: string, path?: string, expected_local_dir?: string, line?: number, head?: string, digest?: string, workspace?: string) => api(`${base(id)}/open`, { method: 'POST', body: JSON.stringify({ opener, path, expected_local_dir, line, head, digest, workspace }) }),
 }
 
 /** 已确认的版本计划允许重新填入表单，不携带设备执行权限或完成标记。 */

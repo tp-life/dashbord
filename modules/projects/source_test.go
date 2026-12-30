@@ -30,10 +30,11 @@ func TestProjectSourceSnapshot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, path), []byte("working tree"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	var workspace string
 	// read 输入 name（相对路径）、mode（读取方式）、base（基线提交）和 status（预期状态）。返回成功页，状态或缓存策略不符时失败。
 	read := func(name, mode, base string, status int) sourcePageView {
 		t.Helper()
-		q := url.Values{"updated_at": {p.UpdatedAt.Format(time.RFC3339Nano)}, "head": {base}, "skip": {"0"}, "path": {name}, "mode": {mode}}
+		q := url.Values{"workspace": {workspace}, "updated_at": {p.UpdatedAt.Format(time.RFC3339Nano)}, "head": {base}, "skip": {"0"}, "path": {name}, "mode": {mode}}
 		res := taskRequest(t, st, "GET", p.ID+"/git/source?"+q.Encode(), nil)
 		if res.Code != status || !strings.Contains(res.Header().Get("Cache-Control"), "no-store") {
 			t.Fatal(name, mode, res.Code, res.Body.String())
@@ -44,9 +45,17 @@ func TestProjectSourceSnapshot(t *testing.T) {
 		}
 		return page
 	}
-	if page := read("", "browse", "", 200); page.Head != head || len(page.Children) != 2 {
+	page := read("", "browse", "", 200)
+	if page.Head != head || page.Mode != "browse" || page.Workspace == "" || len(page.Children) != 2 {
 		t.Fatal(page)
 	}
+	read(path, "history", head, 409)
+	// 旧客户端未发送工作树字段，保留已有只读入口，但不能省略完整提交或项目版本。
+	legacy := url.Values{"updated_at": {p.UpdatedAt.Format(time.RFC3339Nano)}, "head": {head}, "skip": {"0"}, "path": {path}, "mode": {"history"}}
+	if res := taskRequest(t, st, "GET", p.ID+"/git/source?"+legacy.Encode(), nil); res.Code != 200 {
+		t.Fatal("旧版只读历史不可用", res.Code)
+	}
+	workspace = page.Workspace
 	if page := read("source", "browse", head, 200); len(page.Children) != 4 {
 		t.Fatal(page)
 	}
@@ -71,6 +80,15 @@ func TestProjectSourceSnapshot(t *testing.T) {
 	}
 	read("source/*", "browse", head, 409)
 	read(path, "history", "", 409)
+	// 保留同一提交和目录内容，只替换 Git 管理目录。旧基线既不能翻页，也不能启动编辑器。
+	replaceFixtureDirectory(t, filepath.Join(root, ".git"))
+	read(path, "history", head, 409)
+	if NewWithStore(st).sourceCurrent(t.Context(), p.ID, workspace, head) {
+		t.Fatal("旧目录仍可用于行号定位")
+	}
+	workspace = ""
+	workspace = read("", "browse", "", 200).Workspace
+	read(path, "history", head, 200)
 	fixtureGit(t, root, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "another")
 	read(path, "history", head, 409)
 }

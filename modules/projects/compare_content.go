@@ -32,6 +32,7 @@ const (
 
 // compareObject 属于左侧或右侧的单份文件。不存在和零字节文件必须区分，只有普通文件允许提取内容。
 type compareObject struct {
+	fileID   [2]uint64
 	Mode     string       `json:"mode"`
 	Object   string       `json:"object,omitempty"`
 	Modified int64        `json:"modified,omitempty"`
@@ -86,8 +87,14 @@ func compareStat(root, name string) (os.FileInfo, error) {
 // readCompareWorktree 接收 root 和 name（项目内文件）、size 和 modified（清单字节数和修改时刻）。
 // 返回受限的本机内容，读取前后任一状态变化、路径替换、链接或超限均拒绝。只读磁盘，不依赖数据库锁。
 func readCompareWorktree(root, name string, size, modified int64) ([]byte, error) {
+	return readComparedFile(root, name, size, modified, [2]uint64{})
+}
+
+// readComparedFile 接收 root、name（string，根目录和相对文件）、size、modified（int64，文件长度和纳秒时间）
+// 及 expected（设备号与文件号，零值表示没有跨请求基线），返回文件字节或漂移错误。用同一文件句柄核对打开前后的身份。
+func readComparedFile(root, name string, size, modified int64, expected [2]uint64) ([]byte, error) {
 	before, err := compareStat(root, name)
-	if err != nil || size < 0 || size > sourceMaximum || before.Size() != size || before.ModTime().UnixNano() != modified {
+	if err != nil || expected != [2]uint64{} && workflowIdentity(before) != expected || size < 0 || size > sourceMaximum || before.Size() != size || before.ModTime().UnixNano() != modified {
 		return nil, errCompareChanged
 	}
 	f, err := os.OpenInRoot(root, filepath.FromSlash(name))
@@ -165,7 +172,7 @@ func (o *compareObject) content(ctx context.Context, root, path string) ([]byte,
 	var raw []byte
 	var err error
 	if o.Object == "" {
-		raw, err = readCompareWorktree(root, path, o.Size, o.Modified)
+		raw, err = readComparedFile(root, path, o.Size, o.Modified, o.fileID)
 	} else {
 		raw, err = sourceGit(ctx, root, "cat-file", "blob", o.Object)
 	}

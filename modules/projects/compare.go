@@ -14,6 +14,8 @@ import (
 
 // compareRequest 的文件选择必须携带同一轮清单的版本。允许加载大文件只对当前文件和版本生效。
 type compareRequest struct {
+	// 仅由服务端现场取证，客户端不能指定本次清单所属的仓库。
+	workspace string
 	UpdatedAt time.Time             `json:"updated_at"`
 	Base      repository.CompareEnd `json:"base"`
 	Target    repository.CompareEnd `json:"target"`
@@ -32,13 +34,14 @@ type compareItem struct {
 
 // compareView 首次返回轻量清单，选择文件后只返回该文件的详情。完整提交号独立于前端标签，供用户核对基准。
 type compareView struct {
-	Base    string         `json:"base"`
-	Target  string         `json:"target"`
-	Version string         `json:"version"`
-	Items   []compareItem  `json:"items,omitempty"`
-	Detail  *compareDetail `json:"detail,omitempty"`
-	Limit   int            `json:"limit"`
-	Maximum int            `json:"maximum"`
+	Workspace string         `json:"workspace"`
+	Base      string         `json:"base"`
+	Target    string         `json:"target"`
+	Version   string         `json:"version"`
+	Items     []compareItem  `json:"items,omitempty"`
+	Detail    *compareDetail `json:"detail,omitempty"`
+	Limit     int            `json:"limit"`
+	Maximum   int            `json:"maximum"`
 }
 
 var errCompareChanged = errors.New("比较来源或文件发生变化，请重新比较")
@@ -71,7 +74,7 @@ func resolveCompareEnd(ctx context.Context, root string, end repository.CompareE
 // compareInventory 接收 ctx、root（限时本机读取）、p（项目快照）和 in（比较方向），返回清单与基线摘要或错误。
 // 只要求 Git 给出对象、模式和路径。关闭重命名推断以免清单阶段打开所有大文件，改名按旧路径删除、新路径新增展示。
 func compareInventory(ctx context.Context, root string, p *Project, in compareRequest) (compareView, error) {
-	v := compareView{Limit: sourceLimit, Maximum: sourceMaximum}
+	v := compareView{Workspace: in.workspace, Limit: sourceLimit, Maximum: sourceMaximum}
 	reverse, err := repository.CompareDirection(in.Base, in.Target)
 	if err != nil {
 		return v, err
@@ -104,7 +107,18 @@ func compareInventory(ctx context.Context, root string, p *Project, in compareRe
 	if err != nil {
 		return v, err
 	}
-	v.Version, err = partialDigest(p.ID, p.UpdatedAt, root, in.Base, in.Target, v.Base, v.Target, v.Items)
+	// 同路径原子替换可以保留大小和修改时间。额外绑定本机文件身份，不把设备号或文件号传给浏览器。
+	var files [][2]uint64
+	if b == "worktree" {
+		files = make([][2]uint64, len(v.Items))
+		for i, item := range v.Items {
+			files[i] = item.Right.fileID
+			if reverse {
+				files[i] = item.Left.fileID
+			}
+		}
+	}
+	v.Version, err = partialDigest(p.ID, p.UpdatedAt, root, v.Workspace, in.Base, in.Target, v.Base, v.Target, v.Items, files)
 	return v, err
 }
 
@@ -145,6 +159,10 @@ func compareRows(ctx context.Context, root string, raw []byte, working, reverse 
 				return nil, err
 			}
 			item.Right.Size, item.Right.Modified = info.Size(), info.ModTime().UnixNano()
+			item.Right.fileID = workflowIdentity(info)
+			if item.Right.fileID == [2]uint64{} {
+				return nil, errCompareChanged
+			}
 		}
 		if reverse {
 			item.Left, item.Right = item.Right, item.Left
@@ -177,7 +195,7 @@ func (m *Module) handleCompare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("请从当前比较清单选择文件"))
 		return
 	}
-	p, dir, ok := m.project(w, r)
+	p, _, ok := m.project(w, r)
 	if !ok {
 		return
 	}
@@ -187,11 +205,12 @@ func (m *Module) handleCompare(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), isolatedGitRead{}, true), readTimeout)
 	defer cancel()
-	root, _, err := gitWriteScope(ctx, dir)
+	root, scope, err := sourceWorkspace(ctx, p)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
+	in.workspace = scope
 	v, err := compareInventory(ctx, root, p, in)
 	if err != nil {
 		writeErr(w, 409, err)
@@ -223,8 +242,7 @@ func (m *Module) handleCompare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	fresh, err := m.st.GetProject(p.ID)
-	if err != nil || fresh.LocalDir != p.LocalDir || !fresh.UpdatedAt.Equal(p.UpdatedAt) {
+	if !m.sourceCurrent(ctx, p.ID, scope, "") {
 		writeErr(w, 409, errCompareChanged)
 		return
 	}

@@ -1,8 +1,10 @@
 /** 项目内只读比较。方向和文件选择仅在当前组件有效，不提供暂存、应用补丁或自动写入入口。 */
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { api, useShell } from './runtime'
 import { openApi, projectsApi, type GitRef, type HubProject } from './api'
 import { useNarrowPanel } from './useNarrowPanel'
+import { compareViewMatches } from './sourceSnapshots'
+import { useExecutionScope } from './useExecutionScope'
 import { compareRows, type CompareLine } from './compareRows'
 import { CompareImages, useLineEditors, type SourceImage } from './SourceMedia'
 
@@ -12,7 +14,7 @@ type End = { kind: keyof typeof kinds; ref: string }
 type Side = { mode: string; object?: string; size: number; image?: SourceImage; digest?: string; kind?: string }
 type Item = { path: string; status: string; left: Side; right: Side }
 type Detail = Item & { deferred?: boolean; patch?: string; reason?: string; truncated?: boolean }
-type View = { base: string; target: string; version: string; items?: Item[]; detail?: Detail; limit: number; maximum: number }
+type View = { workspace: string; base: string; target: string; version: string; items?: Item[]; detail?: Detail; limit: number; maximum: number }
 type Options = { refs: GitRef[]; commits: { sha: string; subject: string }[] }
 
 /** 接收 ref（Git 引用），返回包含完整命名空间的名字。同名分支与标签必须分开，不能按列表顺序猜测。 */
@@ -68,7 +70,7 @@ export function CompareBrowser({ project }: { project: HubProject }) {
   const { id, updated_at } = project
 
   // 引用和最近提交独立读取，缺少一组不阻断另一组；只在本机 Git 上读取，不刷新远端。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ctl = new AbortController()
     void Promise.allSettled([projectsApi.refs(id, ctl.signal), projectsApi.commitPage(id, { skip: 0, all: true, q: '', author: '', path: '' }, ctl.signal)]).then(([refs, commits]) => {
       if (ctl.signal.aborted) return
@@ -77,7 +79,7 @@ export function CompareBrowser({ project }: { project: HubProject }) {
     })
     return () => ctl.abort()
   }, [id, refresh])
-  useEffect(() => () => pending.current?.abort(), [])
+  useLayoutEffect(() => () => pending.current?.abort(), [])
 
   /** 接收 a（基准）和 b（目标），无返回值。方向改变立即清除旧结果，防止旧请求迟到覆盖新方向。 */
   function select(a: End, b: End) {
@@ -109,11 +111,17 @@ export function CompareBrowser({ project }: { project: HubProject }) {
         body: JSON.stringify({ updated_at, base, target, path, version: path ? view?.version : undefined, large }),
       })
       if (ctl.signal.aborted || pending.current !== ctl) return
-      if (!result.version || (path && (result.version !== view?.version || result.detail?.path !== path))) throw new Error('文件版本已变化，请重新比较')
+      if (!compareViewMatches(base, target, path, view, result)) {
+        setView(undefined)
+        throw new Error('文件版本已变化，请重新比较')
+      }
       if (path) setDetail(result.detail)
       else setView(result)
     } catch (reason) {
-      if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '比较失败，请重新选择')
+      if (ctl.signal.aborted || pending.current !== ctl) return
+      // 授权或版本失效时连同路径清单一并撤下。普通连接错误仍可在当前清单重新选择。
+      if ([401, 403, 404, 409].includes((reason as { status?: number })?.status ?? 0)) setView(undefined)
+      setError(reason instanceof Error ? reason.message : '比较失败，请重新选择')
     } finally {
       if (pending.current === ctl) { setLoading(false); pending.current = null }
     }
@@ -168,7 +176,7 @@ export function CompareBrowser({ project }: { project: HubProject }) {
           {detail.reason && <p className="text-muted">{detail.reason} · 按需上限 {view.maximum / 1048576} MiB</p>}
           {detail.truncated && <p role="status" className="text-tone-warn">差异超过 1 MiB 或 12000 行，仅显示完整行。请在本机核对，不能用于完整补丁。</p>}
           {(detail.left.image || detail.right.image) && <CompareImages left={detail.left.image} right={detail.right.image} />}
-          {detail.patch && <TextComparison project={project} detail={detail} split={split} setSplit={setSplit} />}
+          {detail.patch && <TextComparison project={project} workspace={view.workspace} detail={detail} split={split} setSplit={setSplit} />}
         </>}
       </div>
     </div>}
@@ -185,10 +193,11 @@ function Metadata({ label, side }: { label: string; side: Side }) {
   </div>
 }
 
-/** 接收 project（项目）、detail（只读差异）、split（是否双栏）及 setSplit（显示切换）。返回限制渲染量的行视图，定位失败保留原页。 */
-function TextComparison({ project, detail, split, setSplit }: { project: HubProject; detail: Detail; split: boolean; setSplit: (value: boolean) => void }) {
+/** 接收 project（项目）、workspace（工作树摘要字符串）、detail（只读差异）、split（是否双栏）及 setSplit（显示切换）。返回限制渲染量的行视图，定位失败保留原页。 */
+function TextComparison({ project, workspace, detail, split, setSplit }: { project: HubProject; workspace: string; detail: Detail; split: boolean; setSplit: (value: boolean) => void }) {
   const { notify } = useShell()
   const { editor, chooser } = useLineEditors()
+  const canLocate = useExecutionScope(editor, !!editor)
   const [limit, setLimit] = useState(500)
   const [opening, setOpening] = useState(false)
   // 依据比较区而非整窗宽度决定布局。侧栏挤窄时暂用统一视图，恢复宽度后沿用用户本次选择。
@@ -198,18 +207,19 @@ function TextComparison({ project, detail, split, setSplit }: { project: HubProj
 
   /** 输入 side（点击行所属的版本）和 line（准确的单侧行号），返回启动结束通知。工作树与所选侧不一致时拒绝，不降级到其他文件。 */
   async function locate(side: Side, line: CompareLine) {
-    if (opening || !editor || !side.digest) return
+    if (opening || !canLocate() || !side.digest) return
     setOpening(true)
     try {
-      await openApi.open(project.id, editor, detail.path, project.local_dir, line.no, undefined, side.digest)
-    } catch (reason) { notify(reason instanceof Error ? reason.message : '编辑器定位失败', true) }
+      await openApi.open(project.id, editor, detail.path, project.local_dir, line.no, undefined, side.digest, workspace)
+    } catch (reason) { if (canLocate()) notify(reason instanceof Error ? reason.message : '编辑器定位失败', true) }
     finally { setOpening(false) }
   }
 
   /** 接收 side（基准或目标）、line（可选行），返回独立行号按钮。缺行或缺少编辑器时禁止触发定位，无异常。 */
   function number(side: 'left' | 'right', line?: CompareLine) {
     return <button type="button" className={'shrink-0 select-none break-all pr-1 text-right text-muted enabled:hover:text-tone-info ' + (narrow ? 'w-11 enabled:min-h-11' : 'w-14')}
-      disabled={!line || !editor || opening} title={(side === 'left' ? '基准' : '目标') + '行号'}
+      aria-label={line ? (side === 'left' ? '基准' : '目标') + '第 ' + line.no + ' 行' : undefined}
+      disabled={!line || !editor || !detail[side].digest || opening} title={(side === 'left' ? '基准' : '目标') + '行号'}
       onClick={() => { if (line) void locate(detail[side], line) }}>{line?.no}</button>
   }
 
@@ -222,7 +232,7 @@ function TextComparison({ project, detail, split, setSplit }: { project: HubProj
     </code>
   }
 
-  return <div ref={ref} className="min-w-0 space-y-2">
+  return <div ref={ref} role="region" aria-label="文本差异" className="min-w-0 space-y-2">
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className="ui-btn ui-btn-sm" disabled={narrow} aria-pressed={paired} onClick={() => setSplit(true)}>双栏</button>
       <button type="button" className="ui-btn ui-btn-sm" aria-pressed={!paired} onClick={() => setSplit(false)}>统一</button>

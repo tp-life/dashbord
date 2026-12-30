@@ -64,7 +64,7 @@ func TestCompareSnapshots(t *testing.T) {
 	for _, tc := range cases {
 		in := compareRequest{Base: tc.a, Target: tc.b}
 		v := request(in, 200)
-		if len(v.Items) != 1 || v.Items[0].Status != tc.status || v.Items[0].Path != name || v.Detail != nil || v.Version == "" {
+		if len(v.Items) != 1 || v.Items[0].Status != tc.status || v.Items[0].Path != name || v.Detail != nil || v.Version == "" || v.Workspace == "" {
 			t.Fatal(tc, v)
 		}
 		in.Version, in.Path = v.Version, name
@@ -78,6 +78,27 @@ func TestCompareSnapshots(t *testing.T) {
 	in.Path = ".gitignore"
 	request(in, 409)
 	in.Path = name
+	// 文件大小、修改时间和可见差异可以保持相同。以另一文件原子替换后，旧清单不得交付新正文。
+	path := filepath.Join(dir, name)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(dir, "replacement")
+	if err := os.WriteFile(replacement, []byte("changed\n"), info.Mode().Perm()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	request(in, 409)
+	in.Version = request(compareRequest{Base: index, Target: work}, 200).Version
+	replaceFixtureDirectory(t, filepath.Join(dir, ".git"))
+	request(in, 409)
+	in.Version = request(compareRequest{Base: index, Target: work}, 200).Version
 	write("new working content")
 	request(in, 409)
 	in.Path = "../other"

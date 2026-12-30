@@ -43,8 +43,8 @@
 | Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复) | [同路径替换](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验两个真实服务并行运行 |
 | Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | [自动储藏、抓取期间修改与回执](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验真实撤权与中断恢复 |
 | Q30 | 集中版 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[五仓取消与失败项重新确认](../../modules/projects/web/tests/batchRepositories.test.mjs) | 阶段末运行，浏览器撤权与切网待验 |
-| Q31 | 集中版 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源 | 移除阅读扩展后在界面继续使用 |
-| Q32 | 集中版 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移 | 图片及两种差异视图实机操作 |
+| Q31 | 集中版 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源 | [停用阅读扩展后的浏览](./projects-v2-implementation.md#独立源码浏览与多来源比较)待集中执行，另验运行中移除 |
+| Q32 | 集中版 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移 | [图片、双栏和统一视图](./projects-v2-implementation.md#独立源码浏览与多来源比较)待集中执行，另验真实编辑器 |
 | Q33 | 集中版 | [collab_review](../../modules/projects/collab_review_test.go) · 评审身份、版本与合并状态核对 | 各平台实际评论、批准及合并权限 |
 | Q34 | 集中版 | [environment](../../modules/projects/environment_test.go) · 环境检查、创建审批和单次票据 | 不同操作系统缺工具时的提示 |
 | Q35 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 运行授权、变量隔离及常驻服务交接限制 | 重启后重新授权与托管状态 |
@@ -2752,3 +2752,10 @@ git diff --check
 - **本机确认**　[工作树核对](../../modules/projects/batch_workspace.go)覆盖根目录、公共目录、私有目录及所用项目账号的版本。快进按轮次核对摘要，其他动作按原票据查询。写后仅刷新原项目的 Git 状态，保留手工设置的远端。
 - **同步归属**　目录、批准、临时队列和回执按第 3 类排除同步及备份。已有任务提交关联沿用原流程，无新增持久字段。
 - **待验**　已编写[多仓库取消与重试](./projects-v2-implementation.md#多仓库取消与重试)用例，阶段末集中执行。临时仓库用例模拟传输层，浏览器中途撤权、切网和恢复仍待联验。
+
+### Phase 9 · Q31、Q32 源码与差异视图
+
+- **读取范围**　[源码和比较](../../modules/projects/source_workspace.go)复核本机目录、项目版本和工作树身份。源码历史独立于可选阅读扩展。比较清单纳入工作树文件身份，同路径替换文件会使旧清单失效。兼容只读入口及定位限制见[提交源码浏览](./projects-v2-development.md#提交源码浏览)。
+- **界面**　[页面核对](../../modules/projects/web/src/sourceSnapshots.ts)拒绝错位的来源、页码、目标和方向。权限变化或页面隐藏时清除原内容。损坏的图片保留元信息，缺少图形会话时不提供本机定位。
+- **同步归属**　工作树摘要、文件身份、临时查看位置及图片显示方式均按第 3 类排除同步、快照和整机备份，无新增表、偏好或出站记录。
+- **待验**　已编写[独立源码浏览与多来源比较](./projects-v2-implementation.md#独立源码浏览与多来源比较)的接口与两种视口联验，阶段末集中执行。尚未验证真实编辑器、运行中移除扩展和外部进程并发写入。

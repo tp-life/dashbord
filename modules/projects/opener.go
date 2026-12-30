@@ -290,6 +290,7 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 		Line            int     `json:"line"`
 		Head            string  `json:"head"`
 		Digest          string  `json:"digest"`
+		Workspace       string  `json:"workspace"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -313,8 +314,9 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	// 源码入口必须核对提交和相对路径，普通目录打开继续走原协议。
 	var argv []string
-	if in.Line != 0 || in.Head != "" || in.Digest != "" {
-		if in.ExpectedDir == nil || in.Path == "" || target != filepath.Join(workDir, filepath.FromSlash(in.Path)) {
+	locating := in.Line != 0 || in.Head != "" || in.Digest != "" || in.Workspace != ""
+	if locating {
+		if in.Workspace == "" || in.ExpectedDir == nil || in.Path == "" || target != filepath.Join(workDir, filepath.FromSlash(in.Path)) {
 			writeErr(w, 400, errSourceChanged)
 			return
 		}
@@ -368,6 +370,15 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 	} else if in.TerminalPreview || in.TerminalToken != "" {
 		writeErr(w, 400, errors.New("终端批准不能用于其他操作"))
 		return
+	}
+	// 查找编辑器和比对正文可能耗时。启动前最后检查本机绑定，防止相同路径的新仓库沿用旧行号。
+	if locating {
+		ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
+		defer cancel()
+		if !m.sourceCurrent(ctx, p.ID, in.Workspace, in.Head) {
+			writeErr(w, 409, errSourceChanged)
+			return
+		}
 	}
 	if err := launchDetached(argv, workDir); err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("启动失败：%w", err))

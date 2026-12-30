@@ -1,15 +1,16 @@
 /** 以提交为基线浏览项目。目录、行号、来源和选中的提交只保留在当前页面，不写入访问历史或同步设置。 */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useCapabilityAvailable } from '@workbench/shell'
 import { openApi, type Commit, type HubProject } from './api'
 import { Raster, useLineEditors, type SourceImage } from './SourceMedia'
 import { getProjectsContext } from './setup'
 import { api, useShell } from './runtime'
+import { sourcePageMatches, type SourceLocation as Location } from './sourceSnapshots'
+import { useExecutionScope } from './useExecutionScope'
 
-type Mode = 'browse' | 'history' | 'blame'
-type Location = { path: string; head: string; mode: Mode; skip: number; large?: string }
 type Entry = { name: string; size: number; object: string; mode: string }
 type SourcePage = {
+  workspace: string; mode: string
   path: string; head: string; entry?: Entry; children?: Entry[]; skip: number; more: boolean; limit: number
   lines?: string[]; origins?: { sha: string; author: string }[]; count: number; maximum: number; deferred?: boolean; image?: SourceImage; reason?: string; history?: Commit[]
 }
@@ -31,17 +32,20 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
   const [opening, setOpening] = useState(false)
   const detail = useRef<HTMLDivElement>(null)
   const { id, updated_at, local_dir } = project
+  const canRead = useExecutionScope(id, available)
+  const canLocate = useExecutionScope(editor, !!editor)
 
   // 每次导航只接受当前请求的响应。不能在读取新目录期间继续使用旧文件的行号或外部打开入口。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const request = new AbortController()
     const query = new URLSearchParams({ path: location.path, head: location.head, mode: location.mode, skip: String(location.skip), updated_at })
+    query.set('workspace', location.workspace ?? '')
     if (location.large) query.set('large', '1')
     void api<SourcePage>('/api/projects-hub/' + encodeURIComponent(id) + '/git/source?' + query, {
       signal: request.signal, cache: 'no-store', timeoutMs: 24000,
     }).then(result => {
       if (request.signal.aborted) return
-      if (!result.head || (location.head && result.head !== location.head) || location.path !== result.path || location.skip !== result.skip) {
+      if (!sourcePageMatches(location, result)) {
         throw new Error('提交或文件已变化，请返回根目录')
       }
       setPage(result)
@@ -66,11 +70,12 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
 
   /** 接收 deep（是否使用可选深读能力），返回打开完成通知。权限缺失、绑定失效和本机内容变化均保留当前预览。 */
   async function open(deep: boolean) {
-    if (!page || opening) return
+    const allowed = deep ? canRead : canLocate
+    if (!page || opening || !allowed()) return
     setOpening(true)
     try {
       if (!deep) {
-        await openApi.open(id, editor, page.path, local_dir, line, page.head)
+        await openApi.open(id, editor, page.path, local_dir, line, page.head, undefined, page.workspace)
         return
       }
       const context = getProjectsContext()
@@ -80,7 +85,7 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
       }, { timeoutMs: 20000 })
       if (!result.opened) throw new Error('未找到匹配的本机源码仓库，请先在源码阅读中导入该项目')
     } catch (reason) {
-      notify(reason instanceof Error ? reason.message : '打开失败，请核对本机文件与权限', true)
+      if (allowed()) notify(deep ? '源码阅读未能打开此文件，可继续查看本页内容和文件历史' : reason instanceof Error ? reason.message : '打开失败，请核对本机文件与权限', true)
     } finally { setOpening(false) }
   }
 
@@ -88,7 +93,8 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
   const file = page?.entry && page.entry.mode !== '040000'
   const parts = location.path ? location.path.split('/') : []
   const size = history ? 30 : 200
-  const fixed = { ...location, head: page?.head ?? location.head }
+  const baseline = { head: page?.head ?? location.head, workspace: page?.workspace ?? location.workspace }
+  const fixed = { ...location, ...baseline }
   return <section className="min-w-0 space-y-3 text-[13px]" aria-label="提交源码">
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className="ui-btn ui-btn-sm" onClick={() => go(root)}>刷新至最新提交</button>
@@ -99,9 +105,9 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
     {!error && !page && <p role="status">正在读取…</p>}
     {page && <>
       <nav aria-label="源码路径" className="flex flex-wrap gap-2 break-all">
-        <button type="button" className="text-tone-info" onClick={() => go({ ...root, head: page.head })}>根目录</button>
+        <button type="button" className="text-tone-info" onClick={() => go({ ...root, ...baseline })}>根目录</button>
         {parts.map((part, i) => <span key={i}>/ <button type="button" className="whitespace-pre-wrap text-tone-info"
-          onClick={() => go({ ...root, head: page.head, path: parts.slice(0, i + 1).join('/') })}>{part}</button></span>)}
+          onClick={() => go({ ...root, ...baseline, path: parts.slice(0, i + 1).join('/') })}>{part}</button></span>)}
       </nav>
       {!file && <div className="divide-y divide-hairline rounded-lg border border-hairline">
         {(page.children ?? []).map(child => {
@@ -109,7 +115,7 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
           const regular = child.mode === '100644' || child.mode === '100755'
           return <button key={child.name} type="button" disabled={!folder && !regular}
             className="flex w-full items-center justify-between gap-3 p-2 text-left enabled:hover:bg-surface-sunken disabled:text-muted"
-            onClick={() => go({ ...root, head: page.head, path: [...parts, child.name].join('/') })}>
+            onClick={() => go({ ...root, ...baseline, path: [...parts, child.name].join('/') })}>
             <span className="whitespace-pre-wrap break-all font-mono">{child.name}{folder && '/'}</span>
             <span className="shrink-0 text-xs text-muted">{folder ? '目录' : regular ? child.size + ' B' : child.mode === '160000' ? '子模块' : '链接'}</span>
           </button>
@@ -135,6 +141,7 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
           <div className="flex flex-wrap items-center gap-2">
             <span>已选第 {line} 行，共 {page.count} 行</span>
             {editor && <>{chooser}<button type="button" className="ui-btn ui-btn-sm" disabled={opening} onClick={() => void open(false)}>定位到本机文件</button></>}
+            {!available && <span className="text-xs text-muted">源码阅读未启用，可在此查看文件历史和逐行来源</span>}
             {available && !location.large && <button type="button" className="ui-btn ui-btn-sm" disabled={opening} onClick={() => void open(true)}>在源码阅读中打开</button>}
           </div>
           <div className="max-h-[60vh] overflow-auto rounded-lg border border-hairline bg-surface p-2 font-mono text-xs leading-6">

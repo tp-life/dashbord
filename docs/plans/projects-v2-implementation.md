@@ -175,6 +175,19 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 独立源码浏览与多来源比较
+
+阶段末集中执行[源码读取](../../modules/projects/source_test.go)、[比较接口](../../modules/projects/compare_test.go)、[页面快照](../../modules/projects/web/tests/sourceSnapshots.test.mjs)及[行号和换行](../../modules/projects/web/tests/compareRows.test.mjs)。在包含本轮前端的桌面构建上运行[浏览器联验](../../scripts/e2e-projects-source.mjs)。
+
+```sh
+node scripts/e2e-projects-source.mjs bin/dashbord
+```
+
+1. 在临时空工作台关闭可选阅读扩展，未安装时记录缺席。使用带方括号的已重命名文件，核对提交内容、重命名前的历史、逐行来源和选中行。未提交的索引与工作树内容不能进入源码页。
+2. 以 1680 像素宽度核对基准、目标、行号、末尾换行和交换方向，显式切换双栏与统一视图。再用 420 像素宽度核对窄栏自动使用统一视图。两轮不得启动编辑器，最终核对分支、提交、索引条目和工作文件未变。
+3. 观察浏览器解码两张不同尺寸的 PNG，核对并排、叠加、左上对齐、等比例显示及目标不透明度。大文件须先展示说明，点击后才允许一次按需请求。报告只包含构建摘要、扩展状态、检查结果和错误计数。
+4. 接口用例覆盖管理目录替换、文件被同大小同时间的新文件替换及编辑器定位失效。真实编辑器跳转、打开期间撤权、阅读扩展运行中移除和外部程序并发改写仍需实机核对。脚本仅验证启动时停用或缺席。
+
 ### 多仓库取消与重试
 
 阶段末集中执行[五个临时仓库](../../modules/projects/web/tests/batchRepositories.test.mjs)、[快进调度](../../modules/projects/web/tests/pullQueue.test.mjs)、[失败项筛选](../../modules/projects/web/tests/batch.test.mjs)、[多仓票据](../../modules/projects/web/tests/repoBatch.test.mjs)、[快进接口](../../modules/projects/batch_test.go)及[仓库操作接口](../../modules/projects/batch_repository_test.go)。
