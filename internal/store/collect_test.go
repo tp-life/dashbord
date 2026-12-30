@@ -9,7 +9,7 @@ import (
 	"dashbord/internal/store"
 	modcollect "dashbord/modules/collect"
 	modrss "dashbord/modules/rss"
-	rsscontract "dashbord/modules/rss/contract"
+	"encoding/json"
 )
 
 func TestNormalizeCollectURL(t *testing.T) {
@@ -117,15 +117,22 @@ func TestCollectStoreLifecycle(t *testing.T) {
 	}
 }
 
-// articleSource returns an article's collect source key the way collect derives it from
-// rss.article_ref.v1.
-func articleSource(t *testing.T, st *store.Store, aid string) (string, *rsscontract.ArticleRef) {
+// articleSource 接收测试上下文、宿主仓储和文章号，按协议序列化后返回收藏来源键及消费方消息。读取或解码失败时终止。
+func articleSource(t *testing.T, st *store.Store, aid string) (string, *modcollect.ReadingArticle) {
 	t.Helper()
 	ref, err := st.RSSStore().ArticleRef(aid, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return modcollect.CollectRSSSource(ref.FeedKind, ref.FeedURL, ref.GUID), ref
+	raw, err := json.Marshal(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var article modcollect.ReadingArticle
+	if err = json.Unmarshal(raw, &article); err != nil {
+		t.Fatal(err)
+	}
+	return modcollect.CollectRSSSource(article.FeedKind, article.FeedURL, article.GUID), &article
 }
 
 // findArticle resolves an "rss:<natural id>" collect source to the local article like collect does

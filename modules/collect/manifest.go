@@ -5,7 +5,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/collect/contract"
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // 清单和总线注册使用同一份能力说明，保证宿主展示的协议与运行时核对的权限一致。
@@ -77,7 +76,7 @@ var collectSlots = []module.SlotSpec{
 	},
 }
 
-// Manifest 无参数，返回本模块提供与消费的协议，无外部错误。
+// Manifest 无参数，返回本模块声明的能力和可选依赖。读取静态元数据不发起请求，无外部错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -95,15 +94,15 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: capNotesCreateV1, Optional: true, Degradation: "无法直接将收藏条目保存为新笔记"},
 			{ID: capNotesMetaV1, Optional: true, Degradation: "收藏条目不展示反向引用它的笔记标题"},
 			{ID: capNotesScanContentV1, Optional: true, Degradation: "无法重建收藏在笔记中的内嵌引用索引"},
-			{ID: rsscontract.ArticleRefV1.ID, Optional: true, Degradation: "无法从阅读文章直接生成带出处的收藏条目"},
-			{ID: rsscontract.FindArticleV1.ID, Optional: true, Degradation: "无法从收藏条目跳回对应的本机阅读文章"},
-			{ID: rsscontract.StarredArticlesV1.ID, Optional: true, Degradation: "禁用一键迁入阅读星标文章"},
-			{ID: rsscontract.ClearLaterV1.ID, Optional: true, Degradation: "收藏稍后读文章后不自动移出稍后读"},
-			{ID: rsscontract.ExtractPageV1.ID, Optional: true, Degradation: "无法抓取网页并生成可读正文快照"},
-			{ID: rsscontract.ExtractHTMLV1.ID, Optional: true, Degradation: "浏览器扩展提交的网页 HTML 不做可读性提取"},
-			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true, Degradation: "HTML 摘抄降级为纯文本保存"},
-			{ID: rsscontract.SanitizeHTMLV1.ID, Optional: true, Degradation: "无法净化扩展提取的 HTML 片段"},
-			{ID: rsscontract.HTTPClientV1, Optional: true, Degradation: "链接元数据与快照图片抓取直连，不复用阅读代理分流"},
+			{ID: readerArticleRefV1.ID, Optional: true, Degradation: "无法从阅读文章直接生成带出处的收藏条目"},
+			{ID: readerFindArticleV1.ID, Optional: true, Degradation: "无法从收藏条目跳回对应的本机阅读文章"},
+			{ID: readerStarredArticlesV1.ID, Optional: true, Degradation: "禁用一键迁入阅读星标文章"},
+			{ID: readerClearLaterV1.ID, Optional: true, Degradation: "收藏稍后读文章后不自动移出稍后读"},
+			{ID: readerExtractPageV1.ID, Optional: true, Degradation: "无法抓取网页并生成可读正文快照"},
+			{ID: readerExtractHTMLV1.ID, Optional: true, Degradation: "浏览器扩展提交的网页 HTML 不做可读性提取"},
+			{ID: readerHTMLToMarkdownV1.ID, Optional: true, Degradation: "HTML 摘抄降级为纯文本保存"},
+			{ID: readerSanitizeHTMLV1.ID, Optional: true, Degradation: "无法净化扩展提取的 HTML 片段"},
+			{ID: readerHTTPClientV1, Optional: true, Degradation: "链接元数据与快照图片抓取直连，不复用阅读代理分流"},
 		},
 		Subscribes: []string{eventNotesPurged, eventNotesRefsChanged},
 		RequiresHost: []module.HostRequirement{

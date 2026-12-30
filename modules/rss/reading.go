@@ -1,3 +1,4 @@
+// 阅读只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package rss
 
 import (
@@ -16,8 +17,6 @@ import (
 	"github.com/tp-life/workbench/httpx"
 
 	"github.com/go-chi/chi/v5"
-
-	bookscontract "dashbord/modules/books/contract"
 )
 
 // Highlights in articles, the review of article + book highlights, subscription rules, saved
@@ -120,8 +119,7 @@ func (m *Module) handleHighlights(w http.ResponseWriter, r *http.Request) {
 
 const reviewCount = 5
 
-// listHighlights returns the highlights of articles and (through books.highlights.v1) books,
-// newest first. Book highlights are left out while the shelf is unavailable.
+// listHighlights 接收请求上下文与划线筛选，返回按时间排序的阅读标记或查询错误。书籍能力未提供时仍可查看文章划线。
 func (m *Module) listHighlights(ctx context.Context, f HighlightFilter) ([]ReadingHighlight, error) {
 	out := []ReadingHighlight{}
 	if f.Kind != "book" {
@@ -132,7 +130,7 @@ func (m *Module) listHighlights(ctx context.Context, f HighlightFilter) ([]Readi
 		out = append(out, list...)
 	}
 	if f.Kind != "article" {
-		res, err := bookscontract.HighlightsV1.Invoke(ctx, m.Broker, m.ID(), bookscontract.HighlightsReq{Color: f.Color, Query: f.Query, Limit: f.Limit})
+		res, err := shelfHighlightsV1.Invoke(ctx, m.Broker, m.ID(), shelfHighlightsReq{Color: f.Color, Query: f.Query, Limit: f.Limit})
 		if err != nil && !broker.IsUnavailable(err) {
 			return nil, err
 		}

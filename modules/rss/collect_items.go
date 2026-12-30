@@ -1,3 +1,4 @@
+// 阅读只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package rss
 
 import (
@@ -6,15 +7,13 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
-
-	collectcontract "dashbord/modules/collect/contract"
 )
 
 var errCollectUnavailable = errors.New("收藏模块未启用")
 
-// collectItem reads a collect item's metadata through collect.get_item.v1.
-func (m *Module) collectItem(ctx context.Context, id string) (*collectcontract.Item, error) {
-	res, err := collectcontract.GetItemV1.Invoke(ctx, m.Broker, m.ID(), collectcontract.GetItemReq{ID: id})
+// collectItem 接收上下文与编号字符串，返回学习媒体需要的元数据，来源停用或条目失效时返回错误。
+func (m *Module) collectItem(ctx context.Context, id string) (*savedItem, error) {
+	res, err := savedGetItemV1.Invoke(ctx, m.Broker, m.ID(), savedGetItemReq{ID: id})
 	if broker.IsUnavailable(err) || errors.Is(err, module.ErrModuleDisabled) {
 		return nil, errCollectUnavailable
 	}
@@ -27,9 +26,9 @@ func (m *Module) collectItem(ctx context.Context, id string) (*collectcontract.I
 	return res.Item, nil
 }
 
-// collectLocalFile locates a collected file on this device through collect.local_file.v1.
+// collectLocalFile 接收上下文与文件摘要字符串，返回本机路径、是否存在与服务错误，路径不参与同步。
 func (m *Module) collectLocalFile(ctx context.Context, sha string) (string, bool, error) {
-	res, err := collectcontract.LocalFileV1.Invoke(ctx, m.Broker, m.ID(), collectcontract.LocalFileReq{SHA: sha})
+	res, err := savedLocalFileV1.Invoke(ctx, m.Broker, m.ID(), savedLocalFileReq{SHA: sha})
 	if err != nil {
 		return "", false, errCollectUnavailable
 	}

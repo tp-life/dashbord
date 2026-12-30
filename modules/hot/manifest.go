@@ -1,9 +1,8 @@
+// 热点只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package hot
 
 import (
 	"github.com/tp-life/workbench/module"
-
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // hotCapabilitySpecs is the single source of truth for hot's backend capabilities.
@@ -28,6 +27,7 @@ var hotCapabilitySpecs = []module.CapabilitySpec{
 	},
 }
 
+// Manifest 无参数，返回本模块声明的能力和可选依赖。读取静态元数据不发起请求，无外部错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -43,8 +43,8 @@ func (m *Module) Manifest() module.Manifest {
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将热点话题及 AI 解读一键存为笔记"},
 			{ID: capScheduleCreateTodoV1, Optional: true, Degradation: "禁用将热点话题加入日程稍后读待办"},
-			{ID: rsscontract.ExtractPageV1.ID, Optional: true, Degradation: "AI 解读不抓取热点链接网页正文，仅基于标题与摘要分析"},
-			{ID: rsscontract.HTMLToMarkdownV1.ID, Optional: true, Degradation: "无法将抓取的热点正文转换为 Markdown 供 AI 阅读"},
+			{ID: readerExtractPageV1.ID, Optional: true, Degradation: "AI 解读不抓取热点链接网页正文，仅基于标题与摘要分析"},
+			{ID: readerHTMLToMarkdownV1.ID, Optional: true, Degradation: "无法将抓取的热点正文转换为 Markdown 供 AI 阅读"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭热点「为什么火」与社区讨论 AI 总结"},

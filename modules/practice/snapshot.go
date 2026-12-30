@@ -769,6 +769,19 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	if err != nil {
 		return zero, err
 	}
+	guard := a.restoreRequest(ctx)
+	var cfg PracticeSettings
+	if guard != nil {
+		// 宿主队列使用自己的连接，必须在开启业务事务前完成核对，避免单连接模式互相等待。
+		if guard.checkQueue != nil {
+			if err = guard.checkQueue(ctx); err != nil {
+				return zero, err
+			}
+		}
+		if cfg, err = a.st.GetPracticeSettings(); err != nil {
+			return zero, err
+		}
+	}
 	dispatchMu.Lock()
 	defer dispatchMu.Unlock()
 	tx, err := a.st.wb.DB().BeginTx(ctx, nil)
@@ -782,6 +795,11 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	}
 	if pending > 0 {
 		return zero, errors.New("学习记录尚未完成同步登记，请稍后恢复")
+	}
+	writer := NewPracticeAdapter(&Store{wb: a.st.wb, tx: tx})
+	records, original, err := guard.planWrite(writer.st, cfg, records, private)
+	if err != nil {
+		return zero, err
 	}
 	// 恢复不携带通知权限，也不重置本机限频流水，避免回滚导致同一条通知再次发送。
 	statements := []string{
@@ -807,7 +825,6 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			return zero, err
 		}
 	}
-	writer := NewPracticeAdapter(&Store{wb: a.st.wb, tx: tx})
 	count := 0
 	for _, r := range records {
 		if r.Deleted || r.EntityType == "archive" {
@@ -848,6 +865,9 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	}
 	// 恢复本身不代表重新授权，旧页面的版本也必须失效。保留身份绑定，避免换账号接管历史。
 	if _, err = tx.Exec("UPDATE practice_memory_access SET enabled=0,exchange=0,backup=0,revision=lower(hex(randomblob(16)))"); err != nil {
+		return zero, err
+	}
+	if err = guard.registerLocal(writer.st, original); err != nil {
 		return zero, err
 	}
 	if err = tx.Commit(); err != nil {

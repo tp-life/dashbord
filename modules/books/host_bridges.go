@@ -1,3 +1,4 @@
+// 书架只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package books
 
 import (
@@ -9,8 +10,6 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
 	wbsyncer "github.com/tp-life/workbench/syncer"
-
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // syncModule is books' sync module ID (its blob channel is blobs/books/…).
@@ -79,11 +78,12 @@ func (s sealedBlobs) Usage(ctx context.Context) (int64, int64) {
 	return rep.TotalBytes, int64(cfg.QuotaMB) << 20
 }
 
-// rssChats is ChatStore over rss.get_chat.v1 / rss.save_chat.v1 (the shared reading_chats table).
+// rssChats 只通过主题读写伴读消息，存储与并发策略由公开能力提供者负责。
 type rssChats struct{ m *Module }
 
+// GetReadingChat 接收书籍主题字符串，返回本机伴读轮次切片或读取错误，不交付其他主题。
 func (c rssChats) GetReadingChat(subject string) ([]ChatTurn, error) {
-	res, err := rsscontract.GetChatV1.Invoke(context.Background(), c.m.Broker, c.m.ID(), rsscontract.GetChatReq{Subject: subject})
+	res, err := readerGetChatV1.Invoke(context.Background(), c.m.Broker, c.m.ID(), readerGetChatReq{Subject: subject})
 	if err != nil {
 		return nil, err
 	}
@@ -94,24 +94,24 @@ func (c rssChats) GetReadingChat(subject string) ([]ChatTurn, error) {
 	return out, nil
 }
 
+// SaveReadingChat 接收主题字符串及本机轮次切片，返回保存错误。按协议发送整份对话，失败不盲目覆盖重试。
 func (c rssChats) SaveReadingChat(subject string, turns []ChatTurn) error {
-	in := rsscontract.Chat{Subject: subject, Turns: make([]rsscontract.ChatTurn, len(turns))}
+	in := readerChat{Subject: subject, Turns: make([]readerChatTurn, len(turns))}
 	for i, t := range turns {
-		in.Turns[i] = rsscontract.ChatTurn{Role: t.Role, Content: t.Content, Quote: t.Quote}
+		in.Turns[i] = readerChatTurn{Role: t.Role, Content: t.Content, Quote: t.Quote}
 	}
-	_, err := rsscontract.SaveChatV1.Invoke(context.Background(), c.m.Broker, c.m.ID(), in)
+	_, err := readerSaveChatV1.Invoke(context.Background(), c.m.Broker, c.m.ID(), in)
 	return err
 }
 
 var fallbackBookHTTPClient = &http.Client{Timeout: 60 * time.Second}
 
-// rssClient returns 阅读's proxy-aware HTTP client for rawURL (rss.http_client.v1), falling back
-// to a bounded-timeout client (never nil).
+// rssClient 接收请求上下文和目标地址字符串，返回代理客户端。来源不可用或响应类型不符时使用限时客户端。
 func (m *Module) rssClient(ctx context.Context, rawURL string) *http.Client {
 	if m.Broker == nil {
 		return fallbackBookHTTPClient
 	}
-	res, err := m.Broker.CallLocal(ctx, broker.BuiltinCaller(m.ID()), rsscontract.HTTPClientV1, rawURL)
+	res, err := m.Broker.CallLocal(ctx, broker.BuiltinCaller(m.ID()), readerHTTPClientV1, rawURL)
 	if err != nil {
 		return fallbackBookHTTPClient
 	}

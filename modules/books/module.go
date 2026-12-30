@@ -35,8 +35,6 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	collectcontract "dashbord/modules/collect/contract"
 )
 
 const capNotesCreateV1 = "notes.create.v1"
@@ -353,8 +351,9 @@ func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": out})
 }
 
+// handleFromCollect 接收响应写入器和 HTTP 请求，无返回值。分别确认收藏仍存在、文件已落地，缺少授权或原件时返回错误。
 func (m *Module) handleFromCollect(w http.ResponseWriter, r *http.Request) {
-	res, err := collectcontract.GetItemV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.GetItemReq{ID: chi.URLParam(r, "itemID")})
+	res, err := savedGetItemV1.Invoke(r.Context(), m.Broker, m.ID(), savedGetItemReq{ID: chi.URLParam(r, "itemID")})
 	if broker.IsUnavailable(err) || errors.Is(err, module.ErrModuleDisabled) {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("收藏模块不可用"))
 		return
@@ -372,7 +371,7 @@ func (m *Module) handleFromCollect(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("这条收藏没有文件"))
 		return
 	}
-	lf, err := collectcontract.LocalFileV1.Invoke(r.Context(), m.Broker, m.ID(), collectcontract.LocalFileReq{SHA: it.FileSHA256})
+	lf, err := savedLocalFileV1.Invoke(r.Context(), m.Broker, m.ID(), savedLocalFileReq{SHA: it.FileSHA256})
 	if err != nil {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("收藏模块不可用"))
 		return

@@ -1,3 +1,4 @@
+// 阅读只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package rss
 
 import (
@@ -8,8 +9,6 @@ import (
 	"github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/apitokens"
 	"github.com/tp-life/workbench/host"
-
-	collectcontract "dashbord/modules/collect/contract"
 )
 
 // capPrivateNet is the host capability allowing outbound requests to private addresses.
@@ -17,9 +16,7 @@ const capPrivateNet = "net.private"
 
 var _ host.Registrar = (*Module)(nil)
 
-// Register implements host.Registrar: rss takes its platform services (event bus, capability
-// broker, AI with speech-to-text, API tokens, proxy routing, capability state) from the host and
-// publishes its capabilities. Notes are written through notes.create.v1 on the broker.
+// Register 接收宿主上下文，装配可选能力并返回注册错误。后台清理须区分未安装收藏与暂时读取失败。
 func (m *Module) Register(h host.Context) error {
 	m.Events = h.Bus()
 	m.Broker = h.Broker()
@@ -35,10 +32,10 @@ func (m *Module) Register(h host.Context) error {
 	}
 	if b := h.Broker(); b != nil && m.st.CollectedSources == nil {
 		m.st.CollectedSources = func() (map[string]bool, error) {
-			res, err := collectcontract.RSSSourcesV1.Invoke(context.Background(), b, m.ID(), collectcontract.RSSSourcesReq{})
+			res, err := savedRSSSourcesV1.Invoke(context.Background(), b, m.ID(), savedRSSSourcesReq{})
 			if err != nil {
-				if _, _, _, registered := b.LookupCapability(collectcontract.RSSSourcesV1.ID); !registered {
-					return nil, nil // no 收藏 in this host: nothing to keep
+				if _, _, _, registered := b.LookupCapability(savedRSSSourcesV1.ID); !registered {
+					return nil, nil // 仅当宿主未注册该能力时，才按没有收藏来源处理。
 				}
 				return nil, err
 			}

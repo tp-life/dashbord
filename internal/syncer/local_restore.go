@@ -276,6 +276,14 @@ func (e *Engine) handleRecordRestore(w http.ResponseWriter, r *http.Request, act
 	}
 	g := ctx.Value(restoreIntent{}).(*restoreGuard)
 	g.local, g.choice = in.Local, in.Choice
+	// 本机恢复保留来源以外的记录。让所有者在预览和正式写入时都能辨认该用途，避免按远端整份覆盖展示差异。
+	if in.Local {
+		if owner, ok := p.(interface {
+			WithLocalRestoreV1(context.Context) context.Context
+		}); ok {
+			ctx = owner.WithLocalRestoreV1(ctx)
+		}
+	}
 	var raw []byte
 	if in.Local {
 		raw, err = e.st.LoadRestoreGuard(e.guardDir, in.Key)

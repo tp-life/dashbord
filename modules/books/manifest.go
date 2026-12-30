@@ -5,8 +5,6 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/books/contract"
-	collectcontract "dashbord/modules/collect/contract"
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // booksCapabilitySpecs is the single source of truth for books' backend capabilities.
@@ -41,7 +39,7 @@ var booksCapabilitySpecs = []module.CapabilitySpec{
 	},
 }
 
-// Manifest 无参数，返回当前模块的能力及可选依赖，不读取原件，无错误。
+// Manifest 无参数，返回本模块声明的能力和可选依赖。读取静态元数据不发起请求，无外部错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -56,11 +54,11 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities:    booksCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将读书划线与批注一键导出为新笔记"},
-			{ID: collectcontract.GetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接导入电子书"},
-			{ID: collectcontract.LocalFileV1.ID, Optional: true, Degradation: "无法读取收藏中缓存的本地电子书文件"},
-			{ID: rsscontract.GetChatV1.ID, Optional: true, Degradation: "无法读取保存的书籍 AI 伴读对话历史"},
-			{ID: rsscontract.SaveChatV1.ID, Optional: true, Degradation: "无法保存书籍 AI 伴读对话历史"},
-			{ID: rsscontract.HTTPClientV1, Optional: true, Degradation: "通过 URL 导入电子书时直连，不复用阅读代理分流"},
+			{ID: savedGetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接导入电子书"},
+			{ID: savedLocalFileV1.ID, Optional: true, Degradation: "无法读取收藏中缓存的本地电子书文件"},
+			{ID: readerGetChatV1.ID, Optional: true, Degradation: "无法读取保存的书籍 AI 伴读对话历史"},
+			{ID: readerSaveChatV1.ID, Optional: true, Degradation: "无法保存书籍 AI 伴读对话历史"},
+			{ID: readerHTTPClientV1, Optional: true, Degradation: "通过 URL 导入电子书时直连，不复用阅读代理分流"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭书籍 AI 伴读对话与章节摘要功能"},

@@ -1,3 +1,4 @@
+// 收藏只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package collect
 
 import (
@@ -10,15 +11,12 @@ import (
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/module"
-
-	rsscontract "dashbord/modules/rss/contract"
 )
 
-// rssBridge reaches the reader (rss) through its contract capabilities.
+// rssBridge 以收藏自己的消息访问阅读公开能力，不持有阅读仓储。
 type rssBridge struct{ m *Module }
 
-// call runs fn under a timeout; a reader that is not installed reads as switched off (409), as
-// before the bridge went through the broker.
+// call 接收带上下文及代理的能力函数，最多等待三十秒。返回调用错误，不重试有副作用的操作。
 func (b rssBridge) call(fn func(ctx context.Context, brk *broker.Broker) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -29,10 +27,11 @@ func (b rssBridge) call(fn func(ctx context.Context, brk *broker.Broker) error) 
 	return err
 }
 
-func (b rssBridge) article(articleID string, body bool) (*rsscontract.ArticleRef, error) {
-	var res rsscontract.ArticleRefRes
+// article 接收文章编号字符串与是否需要正文的布尔标志，返回来源或读取错误。找不到记录时拒绝生成空收藏。
+func (b rssBridge) article(articleID string, body bool) (*ReadingArticle, error) {
+	var res readerArticleRefRes
 	err := b.call(func(ctx context.Context, brk *broker.Broker) (err error) {
-		res, err = rsscontract.ArticleRefV1.Invoke(ctx, brk, b.m.ID(), rsscontract.ArticleRefReq{ID: articleID, IncludeBody: body})
+		res, err = readerArticleRefV1.Invoke(ctx, brk, b.m.ID(), readerArticleRefReq{ID: articleID, IncludeBody: body})
 		return err
 	})
 	if err != nil {
@@ -44,15 +43,14 @@ func (b rssBridge) article(articleID string, body bool) (*rsscontract.ArticleRef
 	return res.Article, nil
 }
 
-// MigrateStarred moves every starred reader article into collect, once per device. It does nothing
-// (and retries on a later start) while the reader is unavailable.
+// MigrateStarred 无参数，返回本次迁入数量或读取错误。阅读不可用时保留迁移标志，待下一次启动重试。
 func (b rssBridge) MigrateStarred() (int, error) {
 	if b.m.st.RSSStarsMigrated() {
 		return 0, nil
 	}
-	var res rsscontract.StarredArticlesRes
+	var res readerStarredArticlesRes
 	err := b.call(func(ctx context.Context, brk *broker.Broker) (err error) {
-		res, err = rsscontract.StarredArticlesV1.Invoke(ctx, brk, b.m.ID(), rsscontract.StarredArticlesReq{})
+		res, err = readerStarredArticlesV1.Invoke(ctx, brk, b.m.ID(), readerStarredArticlesReq{})
 		return err
 	})
 	if broker.IsUnavailable(err) {
@@ -64,6 +62,7 @@ func (b rssBridge) MigrateStarred() (int, error) {
 	return b.m.st.ImportRSSStars(res.Articles)
 }
 
+// ArticleSource 接收文章编号字符串，返回跨设备稳定的来源键或查询错误，不读取正文。
 func (b rssBridge) ArticleSource(articleID string) (string, error) {
 	a, err := b.article(articleID, false)
 	if err != nil {
@@ -72,14 +71,15 @@ func (b rssBridge) ArticleSource(articleID string) (string, error) {
 	return CollectRSSSource(a.FeedKind, a.FeedURL, a.GUID), nil
 }
 
+// ArticleForSource 接收来源、链接及标题字符串，返回本机文章号或解析错误。链接与标题只用于缩小检索范围。
 func (b rssBridge) ArticleForSource(source, rawURL, title string) (string, error) {
 	syncID, ok := strings.CutPrefix(source, "rss:")
 	if !ok || syncID == "" {
 		return "", ErrNotFound
 	}
-	var res rsscontract.FindArticleRes
+	var res readerFindArticleRes
 	err := b.call(func(ctx context.Context, brk *broker.Broker) (err error) {
-		res, err = rsscontract.FindArticleV1.Invoke(ctx, brk, b.m.ID(), rsscontract.FindArticleReq{SyncID: syncID, URL: rawURL, Title: title})
+		res, err = readerFindArticleV1.Invoke(ctx, brk, b.m.ID(), readerFindArticleReq{SyncID: syncID, URL: rawURL, Title: title})
 		return err
 	})
 	if err != nil {
@@ -91,6 +91,7 @@ func (b rssBridge) ArticleForSource(source, rawURL, title string) (string, error
 	return res.ID, nil
 }
 
+// ArticleCollect 接收文章编号字符串，返回收藏输入、正文及查询错误。正文按次请求，不缓存能力结果。
 func (b rssBridge) ArticleCollect(articleID string) (CollectItemInput, string, error) {
 	a, err := b.article(articleID, true)
 	if err != nil {
@@ -99,6 +100,7 @@ func (b rssBridge) ArticleCollect(articleID string) (CollectItemInput, string, e
 	return RSSArticleInput(*a), a.Body, nil
 }
 
+// ArticleExcerptCollect 接收文章编号与选段字符串，返回摘抄输入或无效来源错误，不读取其他段落。
 func (b rssBridge) ArticleExcerptCollect(articleID, content string) (CollectItemInput, error) {
 	if strings.TrimSpace(content) == "" {
 		return CollectItemInput{}, fmt.Errorf("%w: 摘抄内容不能为空", ErrCollectInvalid)
@@ -110,23 +112,23 @@ func (b rssBridge) ArticleExcerptCollect(articleID, content string) (CollectItem
 	return RSSExcerptInput(*a, content)
 }
 
+// ClearLater 接收文章编号字符串，返回公开能力操作错误。调用不确定时不重试，避免覆盖并发设置。
 func (b rssBridge) ClearLater(articleID string) error {
 	return b.call(func(ctx context.Context, brk *broker.Broker) error {
-		_, err := rsscontract.ClearLaterV1.Invoke(ctx, brk, b.m.ID(), rsscontract.ClearLaterReq{ID: articleID})
+		_, err := readerClearLaterV1.Invoke(ctx, brk, b.m.ID(), readerClearLaterReq{ID: articleID})
 		return err
 	})
 }
 
-// RSSStarsMigrated reports whether this device already moved its reader stars into collect.
+// RSSStarsMigrated 无参数，返回本机是否完成星标迁移，缺少标志时允许重试，不持有写锁。
 func (s *Store) RSSStarsMigrated() bool {
 	var done bool
 	ok, _ := s.getSettingJSON(collectRSSMigratedKey, &done)
 	return ok && done
 }
 
-// ImportRSSStars collects every starred reader article not collected yet (deterministic IDs, so
-// devices converge) with its starred snapshot, then marks the move done on this device.
-func (s *Store) ImportRSSStars(list []rsscontract.StarredArticle) (int, error) {
+// ImportRSSStars 接收星标消息切片，返回新增条数与写入错误。逐项按稳定来源键防重，不用长事务锁住整个迁移批次。
+func (s *Store) ImportRSSStars(list []ReadingStar) (int, error) {
 	n := 0
 	for _, sa := range list {
 		a := sa.Article
@@ -149,13 +151,13 @@ func (s *Store) ImportRSSStars(list []rsscontract.StarredArticle) (int, error) {
 	return n, s.saveSettingJSON(collectRSSMigratedKey, true)
 }
 
-// RSSArticleInput maps a reader article to a collect create payload (deterministic source).
-func RSSArticleInput(a rsscontract.ArticleRef) CollectItemInput {
+// RSSArticleInput 接收 ReadingArticle，返回按稳定来源键构造的收藏输入。纯转换，无数据库写入或错误。
+func RSSArticleInput(a ReadingArticle) CollectItemInput {
 	kind := CollectKindLink
 	meta := map[string]any{}
 	switch {
-	case a.MediaKind == "video" || a.VideoID != "" || a.FeedKind == rsscontract.FeedKindYouTube ||
-		a.FeedKind == rsscontract.FeedKindBilibili || a.FeedKind == rsscontract.FeedKindVideoInbox:
+	case a.MediaKind == "video" || a.VideoID != "" || a.FeedKind == "youtube" ||
+		a.FeedKind == "bilibili" || a.FeedKind == "video_inbox":
 		kind = CollectKindVideo
 		if a.VideoID != "" {
 			meta["video_id"] = a.VideoID
@@ -199,9 +201,8 @@ func RSSArticleInput(a rsscontract.ArticleRef) CollectItemInput {
 	}
 }
 
-// RSSExcerptInput builds a text-excerpt collect payload quoted from a reader article (random ID:
-// one article may yield several excerpts).
-func RSSExcerptInput(a rsscontract.ArticleRef, content string) (CollectItemInput, error) {
+// RSSExcerptInput 接收文章消息及选段字符串，返回独立摘抄或空内容错误。同一篇文章可产生多条摘抄。
+func RSSExcerptInput(a ReadingArticle, content string) (CollectItemInput, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return CollectItemInput{}, fmt.Errorf("%w: 摘抄内容不能为空", ErrCollectInvalid)

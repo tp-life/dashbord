@@ -1,3 +1,4 @@
+// 收藏只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package collect
 
 import (
@@ -11,8 +12,6 @@ import (
 	"github.com/tp-life/workbench/host"
 	"github.com/tp-life/workbench/module"
 	wbsyncer "github.com/tp-life/workbench/syncer"
-
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // syncModule is collect's sync module ID (its blob channel is blobs/collect/…).
@@ -74,8 +73,9 @@ func hostDeviceName(h host.Context) func() string {
 // proxy-aware HTTP client (rss.http_client.v1).
 type rssPages struct{ m *Module }
 
+// ExtractPage 接收上下文和地址字符串，返回可读网页或能力调用错误。取消请求时不另行抓取。
 func (p rssPages) ExtractPage(ctx context.Context, pageURL string) (string, error) {
-	res, err := rsscontract.ExtractPageV1.Invoke(ctx, p.m.Broker, p.m.ID(), rsscontract.PageReq{URL: pageURL})
+	res, err := readerExtractPageV1.Invoke(ctx, p.m.Broker, p.m.ID(), readerPageReq{URL: pageURL})
 	if err != nil {
 		if p.m.Broker == nil {
 			return "", module.ErrModuleDisabled
@@ -85,8 +85,9 @@ func (p rssPages) ExtractPage(ctx context.Context, pageURL string) (string, erro
 	return res.HTML, nil
 }
 
+// ExtractHTML 接收已捕获的网页正文及地址字符串，返回处理后的内容或服务错误。
 func (p rssPages) ExtractHTML(pageHTML, pageURL string) (string, error) {
-	res, err := rsscontract.ExtractHTMLV1.Invoke(context.Background(), p.m.Broker, p.m.ID(), rsscontract.PageReq{URL: pageURL, HTML: pageHTML})
+	res, err := readerExtractHTMLV1.Invoke(context.Background(), p.m.Broker, p.m.ID(), readerPageReq{URL: pageURL, HTML: pageHTML})
 	if err != nil {
 		if p.m.Broker == nil {
 			return "", module.ErrModuleDisabled
@@ -96,16 +97,18 @@ func (p rssPages) ExtractHTML(pageHTML, pageURL string) (string, error) {
 	return res.HTML, nil
 }
 
+// HTMLToMarkdown 接收片段与地址字符串，返回转换结果。服务不可用时返回空串，不直接使用未经净化的输入。
 func (p rssPages) HTMLToMarkdown(fragment, pageURL string) string {
-	res, err := rsscontract.HTMLToMarkdownV1.Invoke(context.Background(), p.m.Broker, p.m.ID(), rsscontract.PageReq{URL: pageURL, HTML: fragment})
+	res, err := readerHTMLToMarkdownV1.Invoke(context.Background(), p.m.Broker, p.m.ID(), readerPageReq{URL: pageURL, HTML: fragment})
 	if err != nil {
 		return ""
 	}
 	return res.Markdown
 }
 
+// SanitizeHTML 接收片段及地址字符串，返回安全正文或空串。能力调用失败时禁止透传原文。
 func (p rssPages) SanitizeHTML(fragment, pageURL string) string {
-	res, err := rsscontract.SanitizeHTMLV1.Invoke(context.Background(), p.m.Broker, p.m.ID(), rsscontract.PageReq{URL: pageURL, HTML: fragment})
+	res, err := readerSanitizeHTMLV1.Invoke(context.Background(), p.m.Broker, p.m.ID(), readerPageReq{URL: pageURL, HTML: fragment})
 	if err != nil {
 		return ""
 	}
@@ -114,12 +117,12 @@ func (p rssPages) SanitizeHTML(fragment, pageURL string) string {
 
 var fallbackCollectHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
-// ClientFor returns 阅读's proxy-aware client for rawURL, falling back to a bounded-timeout client.
+// ClientFor 接收请求上下文与地址字符串，返回代理客户端。无可用代理能力时退回限时客户端。
 func (p rssPages) ClientFor(ctx context.Context, rawURL string) *http.Client {
 	if p.m.Broker == nil {
 		return fallbackCollectHTTPClient
 	}
-	res, err := p.m.Broker.CallLocal(ctx, broker.BuiltinCaller(p.m.ID()), rsscontract.HTTPClientV1, rawURL)
+	res, err := p.m.Broker.CallLocal(ctx, broker.BuiltinCaller(p.m.ID()), readerHTTPClientV1, rawURL)
 	if err != nil {
 		return fallbackCollectHTTPClient
 	}

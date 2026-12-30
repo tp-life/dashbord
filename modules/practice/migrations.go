@@ -327,5 +327,9 @@ CREATE TABLE practice_growth_removed(id TEXT PRIMARY KEY);
 		{Version: 30, UpSQL: `
 CREATE TABLE practice_share_receipts(id TEXT PRIMARY KEY,body TEXT NOT NULL);
 `},
+		// 恢复中断标志绑定本机加密副本，不能随业务同步或备份。单行随覆盖事务提交，旧请求不能解除新请求的暂停。
+		{Version: 31, UpSQL: `
+CREATE TABLE practice_restore_guard(id INTEGER PRIMARY KEY CHECK(id=1),checkpoint TEXT NOT NULL,attempt TEXT NOT NULL);
+`},
 	}
 }

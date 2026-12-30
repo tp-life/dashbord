@@ -175,6 +175,7 @@ export function PracticeSettingsPane() {
 
           <MemoryPermissions />
           <Card title="隐私与数据授权" description="关闭学习同步后，普通学习记录仍会进入整机备份。面试授权只在本机生效，关闭后不会移除历史副本。录音和未采用的转写草稿不保存。">
+            <p className="text-xs leading-relaxed text-muted">在同步设置中恢复前可核对覆盖范围。工作台会加密保存本机安全副本，含面试与长期记忆，仅用于本机恢复。恢复中断时请先核对副本，恢复后需重新授权记忆。</p>
             {pending > 0 && <p className="text-sm text-tone-warn">有 {pending} 项修改已保存在本机，正在等待同步登记。</p>}
             <fieldset disabled={saving}>
               <SettingRow title="允许同步模拟面试" description="还需开启学习同步。包含面试对话、报告、设计推演、内容库的面试与设计条目及复述、衍生卡片和复习记录。">

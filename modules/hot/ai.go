@@ -1,3 +1,4 @@
+// 热点只通过已声明的公开能力与可选来源协作，能力不可用时保留本模块操作。
 package hot
 
 import (
@@ -17,8 +18,6 @@ import (
 
 	ai "github.com/tp-life/workbench/ai"
 	"github.com/tp-life/workbench/httpx"
-
-	rsscontract "dashbord/modules/rss/contract"
 )
 
 // All AI output here is generated on request only and cached in cache.db.
@@ -46,10 +45,9 @@ func clipRunes(s string, n int) string {
 	return s
 }
 
-// pageText returns the readable text behind a topic's links, or "" when none can be read. Search pages
-// and videos have no article to read.
+// pageText 接收上下文与热点聚合，返回可用的正文字符串。抓取或转换失败时只使用已有摘要。
 func (m *Module) pageText(ctx context.Context, c *ClusterView) string {
-	if !rsscontract.ExtractPageV1.Available(m.Broker) {
+	if !readerExtractPageV1.Available(m.Broker) {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, pageReadTimeout)
@@ -73,11 +71,11 @@ func (m *Module) pageText(ctx context.Context, c *ClusterView) string {
 		if tried++; tried > 2 {
 			break
 		}
-		page, err := rsscontract.ExtractPageV1.Invoke(ctx, m.Broker, m.ID(), rsscontract.PageReq{URL: raw})
+		page, err := readerExtractPageV1.Invoke(ctx, m.Broker, m.ID(), readerPageReq{URL: raw})
 		if err != nil {
 			continue
 		}
-		md, err := rsscontract.HTMLToMarkdownV1.Invoke(ctx, m.Broker, m.ID(), rsscontract.PageReq{URL: raw, HTML: page.HTML})
+		md, err := readerHTMLToMarkdownV1.Invoke(ctx, m.Broker, m.ID(), readerPageReq{URL: raw, HTML: page.HTML})
 		if err != nil {
 			continue
 		}

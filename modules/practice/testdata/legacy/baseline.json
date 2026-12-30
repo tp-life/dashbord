@@ -1,0 +1,26 @@
+{
+  "source": "c11ed5f7",
+  "module": "practice",
+  "version": 1,
+  "event": "practice.changed",
+  "routes": ["today", "review", "problems", "lists", "interview", "repos", "recommended", "cards", "stats", "settings", "codelab-settings", "problem:two-sum", "repo:missing"],
+  "keys": ["attempt/legacy-a", "draft/two-sum", "answer/two-sum", "flag/two-sum", "list/legacy-list", "interview/legacy-interview", "interview_msg/m1", "interview_msg/m2", "deck/default", "card/legacy-card", "card_review/a", "card_review/b", "settings/practice"],
+  "sm2": {
+    "ordered": ["a", "b"],
+    "expected": {"reps": 1, "lapses": 1, "interval_days": 1, "ease": 2.3, "last_at": "2024-01-01T00:00:00Z", "due_at": "2024-01-02T00:00:00Z", "last_grade": "good", "total_count": 2}
+  },
+  "grade_cap": [
+    {"requested": "easy", "hints": 1, "answer": false, "expected": "hard"},
+    {"requested": "good", "hints": 0, "answer": true, "expected": "again"}
+  ],
+  "pending": {"entity_type": "draft", "entity_id": "two-sum", "deleted": false},
+  "unknown": {"entity_type": "future_learning", "entity_id": "future-1", "expected": "reject"},
+  "reading": {"capabilities": ["books.reading_mark.v1", "rss.reading_mark.v1", "collect.reading_mark.v1"], "request": {"action":"find","query":"空结果"}, "response":{"items":[]}},
+  "boundaries": [
+    {"file":"web/src/view.ts","source":"import type { Source } from '@workbench-modules/books/contract'","allowed":false},
+    {"file":"web/src/generated.ts","source":"export { read } from '@workbench-modules/rss'","allowed":false},
+    {"file":"web/src/run.ts","source":"import('@workbench-modules/hot/contract')","allowed":false},
+    {"file":"record_test.go","source":"import _ \"dashbord/modules/collect/contract\"","allowed":false},
+    {"file":"web/package.json","source":"{\"dependencies\":{\"@workbench-modules/codelab\":\"workspace:*\"}}","allowed":false}
+  ]
+}

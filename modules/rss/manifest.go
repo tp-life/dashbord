@@ -4,8 +4,6 @@ package rss
 import (
 	"github.com/tp-life/workbench/module"
 
-	bookscontract "dashbord/modules/books/contract"
-	collectcontract "dashbord/modules/collect/contract"
 	"dashbord/modules/rss/contract"
 )
 
@@ -119,7 +117,7 @@ var rssSlots = []module.SlotSpec{
 	{ID: contract.SlotArticleInspector, Title: "阅读器右侧伴读卡片槽", Kind: "card", Description: "在文章阅读器宽屏侧栏注入受 Shadow DOM 隔离的上下文辅助卡片"},
 }
 
-// Manifest 无参数，返回当前模块的能力及可选依赖，不读取原件，无错误。
+// Manifest 无参数，返回本模块声明的能力和可选依赖。读取静态元数据不发起请求，无外部错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -135,10 +133,10 @@ func (m *Module) Manifest() module.Manifest {
 		Slots:           rssSlots,
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "文章无法直接一键导出为新笔记"},
-			{ID: collectcontract.GetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接打开精读视频"},
-			{ID: collectcontract.LocalFileV1.ID, Optional: true, Degradation: "无法直接读取收藏中的本地音视频文件"},
-			{ID: collectcontract.RSSSourcesV1.ID, Optional: true, Degradation: "自动清理旧文章时不豁免已收藏来源"},
-			{ID: bookscontract.HighlightsV1.ID, Optional: true, Degradation: "划线汇总视图不合并本地书籍划线"},
+			{ID: savedGetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接打开精读视频"},
+			{ID: savedLocalFileV1.ID, Optional: true, Degradation: "无法直接读取收藏中的本地音视频文件"},
+			{ID: savedRSSSourcesV1.ID, Optional: true, Degradation: "自动清理旧文章时不豁免已收藏来源"},
+			{ID: shelfHighlightsV1.ID, Optional: true, Degradation: "划线汇总视图不合并本地书籍划线"},
 		},
 		RequiresHost: []module.HostRequirement{
 			{Kind: "service", Name: "ai", Optional: true, Degradation: "关闭文章摘要、双语翻译、精读伴读与 AI 章节分析"},

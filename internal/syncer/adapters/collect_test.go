@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,21 @@ import (
 	modrss "dashbord/modules/rss"
 )
 
+// readingPayload 接收测试上下文和提供方消息，按公开协议返回消费方类型 T。编码或解码失败时终止，禁止依赖结构体可直接赋值。
+func readingPayload[T any](t *testing.T, value any) T {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result T
+	if err = json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// newCollectPair 接收测试上下文，返回两台隔离设备和内存后端。设备创建失败时由测试助手终止。
 func newCollectPair(t *testing.T) (*testDevice, *testDevice, *syncer.MemoryBackend) {
 	t.Helper()
 	be := syncer.NewMemoryBackend()
@@ -365,7 +381,7 @@ func TestCollectRSSMigrationConverges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			n, err := d.st.CollectStore().ImportRSSStars(list)
+			n, err := d.st.CollectStore().ImportRSSStars(readingPayload[[]modcollect.ReadingStar](t, list))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -405,10 +421,11 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	aid := added[0].ID
 
 	// Create two excerpts and also collect the whole article on Device A.
-	ref, err := devA.st.RSSStore().ArticleRef(aid, false)
+	message, err := devA.st.RSSStore().ArticleRef(aid, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ref := readingPayload[*modcollect.ReadingArticle](t, message)
 	in1, err := modcollect.RSSExcerptInput(*ref, "第一段划词摘抄")
 	if err != nil {
 		t.Fatal(err)
