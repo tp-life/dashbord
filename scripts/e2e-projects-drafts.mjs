@@ -177,9 +177,70 @@ async function deniedDetails(browser, url) {
   }
 }
 
-/** 接收 app（独立宿主）、browser（专用浏览器）与 replace（同址换库函数），返回回执、重试及身份隔离的脱敏统计。
+/** 无参数，在临时浏览器内检查缓存并移除入口脚本。返回是否确实移除了脚本。
+ * 用真实页面提供的资源地址模拟浏览器回收，只操作本轮临时站点。发现接口缓存或无法读取存储时中止。 */
+async function removeEntry() {
+  const entry = document.querySelector('script[type="module"][src^="/assets/"]')?.src
+  if (!entry) return false
+  let removed = false
+  for (const name of await caches.keys()) {
+    const cache = await caches.open(name)
+    if ((await cache.keys()).some(key => new URL(key.url).pathname.startsWith('/api/'))) {
+      throw new Error('页面缓存中发现接口')
+    }
+    if (await cache.delete(entry)) removed = true
+  }
+  return removed && !(await caches.match(entry)) && !!(await caches.match('/'))
+}
+
+/** 接收 browser（临时浏览器）、url（原项目深链）、pending（合成草稿标题）和 host（临时进程控制器）。
+ * 停机后分三次冷开页面，再从空缓存提示重启并手动连接。返回恢复成功信号，泄露、自动写入或丢失深链均中止。 */
+async function coldHost(browser, url, pending, host) {
+  const options = { wait: 0, width: 360, height: 740, before: '(' + observe.toString() + ')("online")' }
+  const locked = `location.href === ${JSON.stringify(url)} && __draft.keys().length === 1 &&
+    !__draft.writes && !__draft.checks && !__draft.button("核对草稿") &&
+    !document.querySelector("[data-project-detail]") && !document.body.innerText.includes("还没有项目") &&
+    !document.body.innerText.includes(${JSON.stringify(pending)})`
+  // 原页面均已关闭。等待进程完全退出，工作线程也无法从网络取回 HTML、脚本或草稿密钥。
+  await host.stop()
+  const cached = await browser.tab(url, options)
+  try {
+    await ready(cached, '!!navigator.serviceWorker.controller && document.body.innerText.includes("尚未取得项目列表") && ' +
+      'document.body.innerText.includes("本机草稿暂不可用")', '宿主停机后完整缓存未显示连接与身份状态')
+    assert.equal(await cached.eval(locked), true, '冷启动时未锁定草稿或误判为空目录')
+    assert.equal(await cached.eval('(' + removeEntry.toString() + ')()'), true, '未能单独移除启动脚本或发现了接口缓存')
+  } finally {
+    await cached.close()
+  }
+  // 保留已安装的工作线程和本机密文。第一次只缺脚本，第二次连入口文档都已被回收。
+  for (const missing of ['脚本', '全部页面缓存']) {
+    const tab = await browser.tab(url, options)
+    try {
+      await ready(tab, 'document.body.innerText.includes("无法连接工作台") && __draft.button("重新连接")',
+        '缺少' + missing + '时未提供独立重试页')
+      assert.equal(await tab.eval(locked + ' && document.documentElement.scrollWidth <= innerWidth && ' +
+        'performance.getEntriesByType("navigation")[0].responseStatus === 503'), true, '重试页泄露数据、超宽或响应错误')
+      if (missing === '脚本') {
+        assert.equal(await tab.eval('caches.keys().then(async names => { for (const name of names) await caches.delete(name); return !(await caches.keys()).length })'),
+          true, '临时工作台仍有页面缓存')
+        continue
+      }
+      await host.start('data')
+      await ready(tab, '__draft.button("重新连接",true)', '未能手动重新连接')
+      await ready(tab, '__draft.checks > 0 && !!document.querySelector("[data-project-detail]")', '原宿主恢复后未核对身份与项目')
+      await inspect(tab, pending)
+      assert.equal(await tab.eval('location.href === ' + JSON.stringify(url) + ' && !__draft.writes && __draft.keys().length === 1'),
+        true, '重启后丢失深链、草稿或自动重放写入')
+    } finally {
+      await tab.close()
+    }
+  }
+  return true
+}
+
+/** 接收 app（独立宿主）、browser（专用浏览器）与 host（临时进程控制器），返回回执、重试及身份隔离的脱敏统计。
  * 宿主回读独立于页面。涉及失败、重连和跨页通知的场景都不能自动向宿主重放草稿。 */
-async function exercise(app, browser, replace) {
+async function exercise(app, browser, host) {
   const root = await emptyWorkspace(app.api)
   const project = await request(app.api, 'POST', root + 'empty', { name: '断线联验', operation_id: randomUUID() })
   const url = app.base + '/#projects/' + encodeURIComponent(project.id)
@@ -232,6 +293,7 @@ async function exercise(app, browser, replace) {
   await offline.offline(true)
   await submit(offline, pending)
   await inspect(peer, pending)
+  await ready(peer, '!!navigator.serviceWorker.controller', '生产页面未安装工作线程，不能核对冷启动')
   assert.equal((await tasks()).length, 1, '断网期间产生了业务写入')
   await offline.offline(false)
   await inspect(offline, pending)
@@ -247,11 +309,17 @@ async function exercise(app, browser, replace) {
   await peer.close()
   await offline.close()
 
+  const hostRestart = await coldHost(browser, url, pending, host)
+  const recovered = await tasks()
+  assert.ok(recovered.length === 1 && recovered[0].id === saved[0].id && recovered[0].updated_at === saved[0].updated_at,
+    '宿主重启后原任务被更改或出现了未确认的任务')
+
   // 恢复原权限后应能重新解密。旧页面在换库期间断网，确保新标签已取得新身份后才收到旧范围撤权通知。
   const former = await open(browser, url)
   await inspect(former, pending)
   await former.offline(true)
-  const other = await replace()
+  await host.stop()
+  const other = await host.start('replacement')
   await emptyWorkspace(other.api)
   const next = await request(other.api, 'POST', root + 'empty', { name: '另一工作区', operation_id: randomUUID() })
   const fresh = await open(browser, other.base + '/#projects/' + encodeURIComponent(next.id))
@@ -269,7 +337,7 @@ async function exercise(app, browser, replace) {
     '!document.body.innerText.includes(' + JSON.stringify(pending) + ')'), true, '跨工作区读取、删除或发送了原草稿')
   assert.equal((await request(other.api, 'GET', root + encodeURIComponent(next.id) + '/plan')).tasks.length, 0, '旧任务进入了新库')
   return {
-    receipt: true, cold: true, projectOutage: true, deniedDetails: true, retry: true, offline: true, deniedLocked: checks[0], peerLocked: checks[1],
+    receipt: true, cold: true, hostRestart, projectOutage: true, deniedDetails: true, retry: true, offline: true, deniedLocked: checks[0], peerLocked: checks[1],
     workspaceIsolation: true, scopedNotice: delivered === true, planReconnect: true, mismatchedReceipt: true,
   }
 }
@@ -281,14 +349,19 @@ const children = []
 let browser
 try {
   const app = await startDashbord(binary, join(dir, 'data'), children)
-  const original = children[0]
+  let current = children[0]
   browser = await startChrome(process.env.CHROME || 'google-chrome-stable', dir, children)
-  /** 无参数，返回同端口的新临时工作台。先等原进程完全退出以保留浏览器来源边界，启动失败中止。 */
-  async function replace() {
-    await stop(original)
-    return startDashbord(binary, join(dir, 'replacement'), children, {}, Number(new URL(app.base).port))
+  const host = {
+    /** 无参数，等待当前工作台完全退出。无业务返回值，停止异常向外传播，不能误停浏览器。 */
+    stop: () => stop(current),
+    /** 接收 folder（本轮临时库目录名字符串），返回同端口重启的工作台。启动失败中止，禁止改用其他来源。 */
+    async start(folder) {
+      const next = await startDashbord(binary, join(dir, folder), children, {}, Number(new URL(app.base).port))
+      current = children.at(-1)
+      return next
+    },
   }
-  const report = await exercise(app, browser, replace)
+  const report = await exercise(app, browser, host)
   const passed = Object.values(report).every(value => value === true)
   console.log(JSON.stringify({ version: 1, build, ...report, passed }))
   if (!passed) process.exitCode = 1
