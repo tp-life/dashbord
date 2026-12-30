@@ -1,11 +1,11 @@
 /** 发布中心与仓库预览间只传递已选计划。目标摘要、提交和平台选项共同决定身份，不使用版本号猜测。 */
-import type { ReleaseCenterData, ReleaseIntent, ReleasePlan, ReleaseReceipt } from './api'
+import type { ReleaseCenterData, ReleaseEntry, ReleaseIntent, ReleasePlan, ReleaseReceipt } from './api'
 
 /** 接收 project（项目）、input（本次提交的意图）、receipt（响应）与 id（服务端计划标识）。
  * 无返回值。旧宿主或响应错位时结果未明，只能刷新核对，不能把另一个版本的步骤显示为当前成功。
  */
 export function checkReleaseReceipt(project: string, input: ReleaseIntent, receipt: ReleaseReceipt, id: string) {
-  if (!/^[0-9a-f]{64}$/.test(id) || receipt.project_id !== project || receipt.target !== input.target ||
+  if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id) || receipt.project_id !== project || receipt.target !== input.target ||
       receipt.sha !== input.sha || receipt.tag !== input.version) throw new Error('发布回执与当前计划不一致，请先刷新发布中心核对')
 }
 
@@ -20,21 +20,46 @@ export function refreshedReleaseProblem(baseline: ReleasePlan, fresh: ReleasePla
 /** 计划快照校验失败后必须丢弃旧正文。单独标识协议错误，以便与临时网络中断区分。 */
 export class ReleaseSnapshotError extends Error {}
 
+/** 接收 entry（ReleaseEntry，本机发布投影），返回计划选项与回执是否符合协议。字段缺失或互相冲突时返回假，无异常。
+ * 页面只能展示与计划、标签证据相符的历史状态，不能因字符串形式的假值或孤立的平台状态宣告已发布。 */
+function consistentEvidence(entry: ReleaseEntry): boolean {
+  const { plan, local, remote, platform, state, verified_at, conflict } = entry
+  if (typeof local !== 'boolean' || typeof remote !== 'boolean' ||
+      typeof plan.push !== 'boolean' || typeof plan.create_release !== 'boolean' ||
+      typeof plan.draft !== 'boolean' || typeof plan.prerelease !== 'boolean' ||
+      (conflict !== undefined && typeof conflict !== 'boolean') ||
+      (verified_at !== undefined && (typeof verified_at !== 'string' || !local))) return false
+  // 旧设备没有核实时间时可保留回执。服务端发现归属冲突时只发送无步骤证据的 unknown，正文仍允许只读。
+  if ((plan.create_release && !plan.push) || ((plan.draft || plan.prerelease) && !plan.create_release)) return false
+  if (!local) return !remote && platform === undefined && (state === 'planned' || state === 'unknown')
+  if (!remote) return platform === undefined && state === 'local'
+  if (!plan.push) return false
+  if (platform === undefined) return state === 'remote'
+  if (!plan.create_release) return false
+  if (platform === 'pending') return state === 'pending'
+  // 预发布草稿仍是草稿，不能依据预发布标记推断平台已经公开。
+  return platform === 'done' && state === (plan.draft ? 'draft' : plan.prerelease ? 'prerelease' : 'published')
+}
+
 /** 接收 project（项目标识）、selected（选中计划或空串）和 data（本机计划列表），返回核实后的同一份快照。
  * 空列表也必须匹配项目。计划删除时允许不返回正文，归属、重复身份或正文错位则拒绝整批数据，防止误用另一提交。
  */
 export function checkReleaseCenter(project: string, selected: string, data: ReleaseCenterData): ReleaseCenterData {
   const keys = new Set<string>()
   const digest = /^[0-9a-f]{64}$/
-  const mismatch = new ReleaseSnapshotError('版本计划与所选项目不一致，请刷新记录')
-  if (!project || data?.project_id !== project || !Array.isArray(data.entries)) throw mismatch
+  const mismatch = new ReleaseSnapshotError('版本计划归属或回执不一致，请刷新记录')
+  if (!project || data?.project_id !== project || !Array.isArray(data.entries) ||
+      !Number.isSafeInteger(data.unreadable) || data.unreadable < 0 ||
+      (data.selected !== undefined && typeof data.selected !== 'string')) throw mismatch
   for (const entry of data.entries) {
     if (!entry?.plan) throw mismatch
     const { id, plan } = entry
-    if (!digest.test(id) || keys.has(id) || plan?.project_id !== project ||
-        !digest.test(plan.target) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(plan.sha) ||
+    // 正则会把单元素数组自动转成字符串，必须先验证类型，避免校验通过后在筛选或导航时误用。
+    if (typeof id !== 'string' || !digest.test(id) || keys.has(id) || plan.project_id !== project ||
+        typeof plan.target !== 'string' || !digest.test(plan.target) ||
+        typeof plan.sha !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(plan.sha) ||
         typeof plan.version !== 'string' || !validReleaseVersion(plan.version) ||
-        typeof plan.notes !== 'string' || (id !== selected && plan.notes !== '')) throw mismatch
+        typeof plan.notes !== 'string' || (id !== selected && plan.notes !== '') || !consistentEvidence(entry)) throw mismatch
     keys.add(id)
   }
   if ((data.selected ?? '') !== (keys.has(selected) ? selected : '')) throw mismatch

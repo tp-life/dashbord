@@ -15,6 +15,7 @@ test('版本预览恢复及回执不会移交给不同仓库或提交', () => {
   const receipt = { project_id: 'p', target: saved.target, sha: saved.sha, tag: saved.version }
   checkReleaseReceipt('p', saved, receipt, id)
   assert.throws(() => checkReleaseReceipt('p', saved, receipt, ''))
+  assert.throws(() => checkReleaseReceipt('p', saved, receipt, [id]))
   for (const change of [{ project_id: 'q' }, { target: 'other' }, { sha: 'other' }, { tag: 'v1.1.0' }]) {
     assert.throws(() => checkReleaseReceipt('p', saved, { ...receipt, ...change }, id))
   }
@@ -23,17 +24,40 @@ test('版本预览恢复及回执不会移交给不同仓库或提交', () => {
 /** 无参数和返回值。计划删除允许回到空列表，跨项目、重复计划或其他计划携带正文均须中断读取。 */
 test('版本计划快照必须对应项目及所选正文', () => {
   const id = 'f'.repeat(64)
-  const plan = { project_id: 'p', target: 'a'.repeat(64), sha: 'b'.repeat(40), version: 'v1.2.3', notes: '说明' }
-  const row = { id, plan }
+  const plan = { project_id: 'p', target: 'a'.repeat(64), sha: 'b'.repeat(40), version: 'v1.2.3', notes: '说明',
+    push: false, create_release: false, draft: false, prerelease: false }
+  const row = { id, plan, state: 'planned', local: false, remote: false }
   const data = { project_id: 'p', selected: id, entries: [row], unreadable: 0 }
   const empty = { project_id: 'p', entries: [], unreadable: 0 }
   assert.equal(checkReleaseCenter('p', id, empty), empty)
   assert.equal(checkReleaseCenter('p', id, data), data)
   for (const invalid of [
-    { ...empty, project_id: 'q' }, { ...data, selected: '' }, { ...empty, selected: id },
+    { ...empty, project_id: 'q' }, { ...data, selected: '' }, { ...empty, selected: id }, { ...empty, unreadable: -1 },
     { ...data, entries: [row, row] }, { ...data, entries: [row, { ...row, id: 'd'.repeat(64) }] },
-    ...[{ project_id: 'q' }, { sha: 'abc' }, { target: '' }].map(change => ({ ...data, entries: [{ id, plan: { ...plan, ...change } }] })),
+    ...[{ project_id: 'q' }, { sha: 'abc' }, { sha: [plan.sha] }, { target: '' }, { target: [plan.target] },
+      { push: 'false' }, { create_release: true }, { draft: true }].map(change => ({ ...data, entries: [{ ...row, plan: { ...plan, ...change } }] })),
   ]) assert.throws(() => checkReleaseCenter('p', id, invalid), ReleaseSnapshotError)
+})
+
+/** 无参数与返回值。计划、标签和平台进度必须对应，缺少旧核实时间仍允许展示，错报正式发布或接受伪布尔值即失败。 */
+test('发布中心仅展示证据一致的回执', () => {
+  const id = 'e'.repeat(64)
+  const plan = { project_id: 'p', target: 'a'.repeat(64), sha: 'b'.repeat(40), version: 'v1.2.3', notes: '',
+    push: true, create_release: true, draft: true, prerelease: true }
+  const row = { id, plan, state: 'draft', local: true, remote: true, platform: 'done' }
+  /** 接收 change（回执局部替换对象），返回已核实快照，证据矛盾时抛出协议错误。 */
+  function read(change) {
+    return checkReleaseCenter('p', id, { project_id: 'p', selected: id, entries: [{ ...row, ...change }], unreadable: 0 })
+  }
+  for (const valid of [{}, { state: 'pending', platform: 'pending' }, { state: 'remote', platform: undefined },
+    { state: 'local', remote: false, platform: undefined }, { state: 'unknown', local: false, remote: false, platform: undefined },
+    { state: 'prerelease', plan: { ...plan, draft: false } }, { state: 'published', plan: { ...plan, draft: false, prerelease: false } }]) {
+    assert.doesNotThrow(() => read(valid))
+  }
+  for (const bad of [{ state: 'published' }, { platform: 'pending' }, { local: false }, { remote: false }, { local: 'true' },
+    { state: 'unknown' }, { state: 'local', remote: false }, { state: 'planned', local: false, remote: false, platform: undefined, verified_at: '旧回执' }]) {
+    assert.throws(() => read(bad), ReleaseSnapshotError)
+  }
 })
 
 /** 无参数、无返回值。缺失目标、同名版本被替换或平台无法保留选项仍可续办时断言失败。 */

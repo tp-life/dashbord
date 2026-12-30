@@ -130,6 +130,23 @@ func TestReleaseCenterScope(t *testing.T) {
 	if items, err := s.localActivity(t.Context(), p.ID, activityRequest{Source: "receipt", Scope: "project", Query: a.SHA}); err != nil || len(items) != 0 {
 		t.Fatal("搜索条件掩盖了发布冲突", err)
 	}
+	// 即使第一项合法，重复选择、半截摘要或损坏的转义都不能取得任一计划的正文。
+	path := p.ID + "/release/center"
+	for _, query := range []string{a.ID() + "&plan=" + b.ID(), a.ID() + "&%70lan=" + a.ID(), a.ID() + "&plan=%zz", a.SHA, strings.Repeat("z", 64)} {
+		w := taskRequest(t, s, http.MethodGet, path+"?plan="+query, nil)
+		if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), a.Notes) {
+			t.Fatal("有歧义的选择返回了版本详情")
+		}
+	}
+	// 没有选择或所选计划已移除时仍应允许查看其余摘要，不能自动选择另一份说明。
+	for _, suffix := range []string{"", "?plan=", "?plan=" + strings.Repeat("f", 64)} {
+		var list releaseCenter
+		w := taskRequest(t, s, http.MethodGet, path+suffix, nil)
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil || list.Selected != "" ||
+			len(list.Entries) != 2 || strings.Contains(w.Body.String(), a.Notes) {
+			t.Fatal("未选择计划时不能返回其他正文或漏掉现有摘要")
+		}
+	}
 	var empty releaseCenter
 	if w := taskRequest(t, s, http.MethodGet, q.ID+"/release/center?plan="+a.ID(), nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &empty) != nil ||
 		empty.ProjectID != q.ID || empty.Selected != "" || empty.Entries == nil || len(empty.Entries) != 0 || strings.Contains(w.Body.String(), a.ID()) || strings.Contains(w.Body.String(), a.Notes) {
@@ -137,5 +154,19 @@ func TestReleaseCenterScope(t *testing.T) {
 	}
 	if w := taskRequest(t, s, http.MethodGet, "missing/release/center", nil); w.Code != 404 {
 		t.Fatal("不存在的项目被当作空项目")
+	}
+	// 在独占的临时库中模拟一条丢失所有标签标记的历史回执。单条条件更新，无并发写入，无需额外事务或锁。
+	if err := s.recordReleaseReceipt(key, pending, releaseReceipt{PlanID: a.ID()}); err != nil {
+		t.Fatal(err)
+	}
+	damaged, err := s.readReleaseCenter(t.Context(), p.ID, a.ID())
+	if err != nil || damaged.Selected != a.ID() || len(damaged.Entries) != 2 {
+		t.Fatal("一条异常回执影响了计划列表", err)
+	}
+	for _, item := range damaged.Entries {
+		if item.ID == a.ID() && (item.State != "unknown" || item.Verified != "" || item.Plan != a) ||
+			item.ID == b.ID() && item.State != "planned" {
+			t.Fatal("异常回执与无回执没有正确区分")
+		}
 	}
 }

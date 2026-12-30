@@ -55,7 +55,7 @@
 | Q37 | 集中版、续办演练 | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，服务超时、独立步骤退避、逆序清理、收尾期间拒绝取消和登记版本变化 | [服务启动回执丢失](../../modules/projects/workflow_service_test.go)与实际撤权 |
 | Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离，[四个独立工作台的输入隔离](../../scripts/lib/project-workflow-sync.mjs) | 物理设备切网、[窗口输入清除复测](../../scripts/lib/project-run-windows.mjs) |
 | Q39 | 集中版、本轮、续办演练 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs)，[双项目日志](../../scripts/e2e-projects-output.mjs)复现歧义请求 | 阶段末复测重跑批准失效、歧义请求拒绝与合法停止 |
-| Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)待执行，包含隐藏入口与部署后端缺席 |
+| Q40 | 集中版、续办演练 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划，[页面恢复与异常回执](../../scripts/e2e-projects-capabilities.mjs)旧版复现 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)新构建复测、部署后端缺席 |
 | Q41 | 集中版 | [运行尝试及链接](../../modules/projects/ci_action_test.go)、[手动触发与重放保护](../../modules/projects/ci_dispatch_test.go) | [确认恢复](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
 | Q42 | 集中版 | [本地检查](../../modules/projects/local_ci_test.go)覆盖启动授权和上游还原后的回执失效 | [窗口恢复及钩子组合](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
 | Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
@@ -2947,3 +2947,11 @@ git diff --check
 - **旧版复现**　9 个异常请求中只有负数、非数字和溢出游标按预期被拒绝。空值、重复、带正号或转义损坏的游标，以及重复项目标识的读取和停止均返回 200。脚本在此处失败，未执行最后的合法停止。
 - **本批修复**　[运行接口](../../modules/projects/scripts.go)统一检查参数解码和唯一项目，读取只接受省略或单个无符号十进制位置。[控制台](../../modules/projects/web/src/consoleModel.ts)校验增量状态和截断起点，[本地 CI](../../modules/projects/web/src/LocalCICheck.tsx)按整行裁剪。运行日志、位置和临时进程属于第 3 类本机状态，排除同步与备份，未改动持久数据。
 - **复测范围**　新版[前端纯逻辑](../../modules/projects/web/tests/consoleModel.test.mjs)4 项通过。Go 用例、编译和竞态检查留到阶段末，届时以新构建重跑[控制台联验](./projects-v2-implementation.md#控制台与发布计划)，包括歧义请求后任务仍在运行及所属项目可以正常停止。
+
+### Phase 9 · Q40 发布中心归属与回执
+
+2026-12-31，复用 `f1b0b0c2` 执行[能力切换脚本](../../scripts/e2e-projects-capabilities.mjs)的 `--release-recovery` 场景。临时仓库没有远端，浏览器只替换查询响应，未真实删除计划或变更授权。
+
+- **复现**　页面隐藏与恢复、503 暂时不可用、所选计划删除、403 撤权、项目错位、其他计划携带正文及各次只读恢复通过。给未创建标签的计划附加平台完成状态后，旧页面未通过 `full.release.evidence`。回读仓库没有标签，计划仍无执行回执，浏览器异常计数为 0。脚本在此处停止，本次未执行后续预设。
+- **修复**　[发布中心接口](../../modules/projects/release_center.go)拒绝重复或损坏的选择，将已有回执却缺失本地标签证据的条目标为未知。[前端校验](../../modules/projects/web/src/releaseIntent.ts)核对发布选项与本地、远端、平台三步状态，页面在窗口变更后拒收过期响应。便携计划继续使用 projects 同步与备份。本机回执、选择和窗口状态按第 3 类排除，未新增持久字段。
+- **待验**　[前端逻辑](../../modules/projects/web/tests/releaseIntent.test.mjs)5 项通过。阶段末集中编译，运行[归属及恢复用例](../../modules/projects/release_center_test.go)并用新构建复测完整包与裁剪包。本轮未运行 Go、竞态检查或外部平台发布。

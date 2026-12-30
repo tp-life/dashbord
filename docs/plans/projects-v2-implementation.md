@@ -360,7 +360,7 @@ go test ./cmd/dashbord -run 'TestModuleMigrationsMatchFlagshipSchema|TestFlagshi
 使用 Node.js 22 或更新版本、Git 和 `CHROME` 指定的浏览器。准备完整程序和未注册部署、本机服务前端的程序。以下命令分别运行[项目能力脚本](../../scripts/e2e-projects-capabilities.mjs)与[旧书签脚本](../../scripts/e2e-projects-navigation.mjs)。`--without-operations` 只切换预期结果，不会停用模块，不能用显示预设代替裁剪。
 
 ```sh
-node scripts/e2e-projects-capabilities.mjs "$full" > capabilities.json
+node scripts/e2e-projects-capabilities.mjs "$full" --release-recovery > capabilities.json
 node scripts/e2e-projects-capabilities.mjs "$trimmed" --without-operations > capabilities-trimmed.json
 node scripts/e2e-projects-navigation.mjs "$trimmed" --without-operations > navigation-trimmed.json
 ```
@@ -369,6 +369,7 @@ node scripts/e2e-projects-navigation.mjs "$trimmed" --without-operations > navig
 2. 未克隆的远端引用应拒绝工作树深链。通过项目接口绑定地址相符的临时仓库，核对原项目展开八个区域。另一项目重复绑定相同路径应返回 409，项目版本及绑定不变。切换到纯本地仓库和空项目，核对区域随之收起。
 3. 在同一库依次使用默认完整、轻量、标准隐藏部署、标准显示部署且隐藏 CI 四种配置，分别冷启动页面。以计划标识重开发布中心，核对版本、说明、完整提交和本机状态。隐藏入口时应明确提示，未装配扩展时显式显示也不能进入。最终回读 Git 标签和发布中心，确认浏览行为没有执行发布。
 4. 将前端缺席、后端缺席、授权撤回分别记录。需要验证同一计划跨版本切换时，保留本轮临时库和本机目录，按完整、裁剪、完整的次序重新打开同一计划，每次核对后再切换。独立执行上述三条命令会分别建库。
+5. `--release-recovery` 在完整预设下模拟页面进入后台和恢复，再依次替换浏览器收到的计划查询响应。503 时原记录应标明读取时间并只读，计划删除时可清除选择，403、错误项目、额外正文或回执矛盾时清空旧记录。每次恢复真实响应后核对计划、预览入口及 CI 跳转，期间不得发出发布写请求。此项只检查页面处理，不代替服务端授权检查。
 
 ### 项目访问撤回与恢复
 

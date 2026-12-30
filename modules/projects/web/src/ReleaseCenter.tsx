@@ -132,7 +132,7 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
   const [refresh, setRefresh] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const { visibility } = useResourceWindow()
+  const { visibility, isCurrent } = useResourceWindow()
   const [observed, setObserved] = useState('')
   // 保留选择以便恢复后只读重查。旧正文、回执和核对时间不能跨项目或可见周期使用。
   useLayoutEffect(() => {
@@ -147,22 +147,22 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
     if (event.type === 'projects.changed' || event.type === 'reset' || event.type === 'features.changed') reload()
   })
   useLayoutEffect(() => {
-    // 计划切换、同步与手动刷新可能交错。取消旧请求，并在完成时再检查信号，避免旧正文覆盖新选择。
+    // 计划切换、同步与手动刷新可能交错。窗口事件先于 React 清理请求，回执到达时还须同步核对可见周期。
     setLoading(true)
     setError('')
     if (!visibility) return
     const request = new AbortController()
     void releaseApi.center(projectId, selected, request.signal).then(
       result => {
-        if (request.signal.aborted) return
+        if (request.signal.aborted || !isCurrent()) return
         setData(result)
         setObserved(new Date().toLocaleString())
         setLoading(false)
       },
       failure => {
-        if (request.signal.aborted) return
-        // 已撤权或项目消失时不能把历史正文当作离线副本。短时断连可保留当前窗口已核对的快照供只读查看。
-        if (failure instanceof ReleaseSnapshotError || [401, 403, 404, 410].includes(failure?.status)) {
+        if (request.signal.aborted || !isCurrent()) return
+        // 选择无效、已撤权或项目消失时不能把历史正文当作离线副本。短时断连可保留当前窗口已核对的快照供只读查看。
+        if (failure instanceof ReleaseSnapshotError || [400, 401, 403, 404, 410].includes(failure?.status)) {
           setData(undefined)
           setObserved('')
         }
@@ -207,7 +207,7 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
                 </div>
               </div>
               {active ? <PlanEvidence key={active.id} project={projectId} entry={active} reload={reload}
-                preview={ready && status?.head_sha ? preview : undefined} />
+                preview={ready && status?.head_sha && preview ? plan => { if (isCurrent()) preview(plan) } : undefined} />
                 : <p className="text-muted">选择计划查看完整提交、版本说明及分步回执。</p>}
             </div>
           )}
@@ -221,7 +221,7 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{openCI ? '在 CI 中核对运行对应的完整提交。' : '当前未提供 CI 入口。'}</span>
             {openCI && <button type="button" className="ui-btn ui-btn-sm" disabled={!!selected && (!ready || !active)}
-              onClick={() => openCI(active?.plan)}>{active ? `查看 ${shortSha(active.plan.sha)} 的 CI` : '查看 CI'}</button>}
+              onClick={() => { if (isCurrent()) openCI(active?.plan) }}>{active ? `查看 ${shortSha(active.plan.sha)} 的 CI` : '查看 CI'}</button>}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{!openDeploy ? '部署入口未启用或已隐藏，版本计划仍可独立查看。'

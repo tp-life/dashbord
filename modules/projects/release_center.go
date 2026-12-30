@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"dashbord/modules/projects/domain/release"
@@ -108,9 +109,10 @@ func scanReleaseCenters(ctx context.Context, db releaseRows, filter, arg, select
 		}
 		versions[target] = plan.SHA
 		item.State = plan.Progress(item.Local, item.Remote, item.Platform)
-		// 重复关联或归属错误的回执不能靠顺序选出一个赢家，整条计划退回未知，仍允许核对便携正文。
+		// 首次核实本地标签后才会创建回执。已存在但没有本地证据的行与左连接未命中不同，不能显示为从未执行。
+		// 重复关联或归属错误的回执也不能靠顺序决定结果。仅将问题条目退回未知，仍允许核对便携正文。
 		duplicate := len(result.Entries) > 0 && result.Entries[len(result.Entries)-1].ID == item.ID
-		if duplicate || key.Valid && key.String != target || item.State == "unknown" {
+		if duplicate || key.Valid && (key.String != target || !item.Local) || item.State == "unknown" {
 			item.State, item.Local, item.Remote, item.Platform, item.Verified = "unknown", false, false, "", ""
 		}
 		if selected == item.ID {
@@ -131,10 +133,18 @@ func scanReleaseCenters(ctx context.Context, db releaseRows, filter, arg, select
 	return ctx.Err()
 }
 
-// handleReleaseCenter 接收 w（响应）与 r（含项目身份及可选详情），无返回值。历史只依赖可见项目，仓库或部署模块缺失不影响读取。
+// handleReleaseCenter 接收 w（http.ResponseWriter）与 r（*http.Request，含项目身份及可选详情），无返回值。
+// 参数错误、项目不可见、查询失败分别返回 400、404、500。历史只依赖可见项目，仓库或部署模块缺失不影响读取。
 func (m *Module) handleReleaseCenter(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	center, err := m.st.readReleaseCenter(r.Context(), chi.URLParam(r, "id"), r.URL.Query().Get("plan"))
+	// 空选择只读摘要，合法但已删除的计划仍可返回列表。不能丢弃损坏的参数或从多个选择中猜测应下发的正文。
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	selected := query.Get("plan")
+	if err != nil || len(query["plan"]) > 1 || selected != "" && (len(selected) != 64 || !reviewSHA.MatchString(selected)) {
+		writeErr(w, http.StatusBadRequest, errors.New("版本计划标识无效，请重新选择"))
+		return
+	}
+	center, err := m.st.readReleaseCenter(r.Context(), chi.URLParam(r, "id"), selected)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeErr(w, 404, ErrNotFound)

@@ -114,6 +114,79 @@ function install(sample) {
   }
 }
 
+/** 接收 p（当前临时页面的探针对象），无返回值。仅改变本项目版本计划的浏览器读取结果，绝不改写库中原件。
+ * 从已选计划开始观测。异常场景沿用同一个真实计划，只替换待核对的字段，禁止测试期间出现执行或写入请求。 */
+function observeCenter(p) {
+  const base = '/api/projects-hub/' + encodeURIComponent(p.sample.local) + '/release'
+  const send = window.fetch.bind(window)
+  p.mode = ''
+  p.reads = 0
+  p.writes = 0
+  /** 接收 input（地址或请求）和 init（可选参数），返回浏览器响应。真实读取失败原样返回，写请求在发出前拦截。 */
+  window.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href)
+    if (url.origin !== location.origin || !url.pathname.startsWith(base)) return send(input, init)
+    if ((init?.method || input.method || 'GET') !== 'GET') {
+      p.writes++
+      throw new Error('浏览发布记录期间出现写请求')
+    }
+    const mode = p.mode
+    const reply = await send(input, init)
+    if (!reply.ok || url.pathname !== base + '/center' || url.searchParams.get('plan') !== p.sample.plan) return reply
+    p.reads++
+    if (!mode) return reply
+    const data = await reply.json()
+    if (mode === 'unavailable' || mode === 'revoked') {
+      return Response.json({ error: '临时读取失败' }, { status: mode === 'revoked' ? 403 : 503 })
+    }
+    if (mode === 'missing') {
+      data.entries = []
+      delete data.selected
+    }
+    if (mode === 'project') data.project_id = p.sample.empty
+    if (mode === 'body') data.entries.push({ ...data.entries[0], id: 'a'.repeat(64) })
+    if (mode === 'evidence') Object.assign(data.entries[0], { state: 'published', platform: 'done' })
+    return Response.json(data)
+  }
+  /** 接收 label（完整按钮名），返回可见按钮或空值，不触发点击。 */
+  p.action = label => Array.from(document.querySelectorAll('button')).find(node => node.getClientRects().length && node.innerText === label)
+  /** 接收 mode（下一轮读取场景），无返回值。记录请求基线，避免旧页面的相同提示让新检查提前通过。 */
+  p.refresh = mode => {
+    p.mode = mode
+    p.before = p.reads
+    p.action('刷新记录').click()
+  }
+  /** 无参数。仅在读取结束且仍位于发布中心时返回真，页面关闭、自动预览或后台写入均失败。 */
+  p.settled = () => p.reads > p.before && p.writes === 0 && !!p.action('刷新记录') &&
+    !document.body.innerText.includes('正在读取计划') && !document.querySelector('[role=dialog]')
+  /** 无参数，返回发布中心可见的 CI 导航按钮，找不到时返回空值，避免将整个入口丢失当成正确禁用。 */
+  p.ci = () => Array.from(document.querySelectorAll('button')).find(node =>
+    node.getClientRects().length && /^查看.*CI$/.test(node.innerText))
+  /** 无参数。检查已选计划的两个行动入口都不可用，页面离开则不能通过。 */
+  p.locked = () => !p.action('打开预览并核对') && p.ci()?.disabled === true
+}
+
+/** 接收 act（单次操作函数）和 check（等待断言函数），返回验证完成的承诺。切换场景前先确认原件可读，失败立即停止。
+ * 使用浏览器页面事件模拟历史恢复，核对后台清除、恢复重查、暂时断连和撤权的区别，不依赖固定等待时间。 */
+async function releaseRecovery(act, check) {
+  await act('(' + observeCenter.toString() + ')(p)')
+  const ready = 'p.planned() && !!p.action("打开预览并核对") && p.ci()?.disabled === false'
+  const cleared = '!document.body.innerText.includes(p.sample.notes) && !document.body.innerText.includes(p.sample.sha)'
+  await check('ready', ready)
+  await act('p.before = p.reads; window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))')
+  await check('hidden', '!!p.action("刷新记录") && ' + cleared)
+  await act('window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))')
+  await check('restoredPlan', 'p.settled() && ' + ready)
+  for (const mode of ['unavailable', 'missing', 'revoked', 'project', 'body', 'evidence']) {
+    await act('p.refresh(' + JSON.stringify(mode) + ')')
+    const expected = mode === 'unavailable' ? 'p.planned() && document.body.innerText.includes("暂时不能续办")'
+      : cleared + ' && ' + (mode === 'missing' ? '!!p.action("清除选择")' : '!p.action("清除选择")')
+    await check('release.' + mode, 'p.settled() && p.locked() && ' + expected)
+    await act('p.refresh("")')
+    await check('recover.' + mode, 'p.settled() && ' + ready)
+  }
+}
+
 /** 接收 tab（独立浏览器标签）、mode（场景名）、report（脱敏报告对象）和 bind（临时仓库绑定函数），无业务返回值。
  * 每个预设独立冷启动，同一次启动内切换项目。任何导航异常或超时均按步骤名中止，绝不重复派发动作。 */
 async function exercise(tab, mode, report, bind) {
@@ -175,6 +248,7 @@ async function exercise(tab, mode, report, bind) {
   await check('plan', 'p.planned() && document.body.innerText.includes("当前入口已在功能预设中隐藏") === ' + light)
   await check('deployment', 'document.body.innerText.includes("查看实例与巡检") === ' + deploy +
     ' && document.body.innerText.includes("部署入口未启用或已隐藏") === ' + !deploy)
+  if (full && process.argv.includes('--release-recovery')) await releaseRecovery(act, check)
   // 显式显示不能装配缺席模块。此处已核实本地仓库有效，不能把路径无效造成的不可用误归给本机服务模块。
   if (mode === 'custom' && report.withoutOperations) {
     await act('p.open("tab:deploy")')
