@@ -1654,7 +1654,8 @@ func (m *Module) handleSaveFlags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-// handleRunProblem 接收响应写入器 w 与 HTTP 请求 r，执行当前代码并为实际通过的用例生成短期凭据。无返回值，输入及存储错误通过响应反馈。
+// handleRunProblem 接收响应写入器 w 与题目运行请求 r，无返回值。输入或隔离环境不可用返回错误，取消不签发成绩。
+// 缓存只保存可再生的展示结果，不同步、不备份。单次覆盖不与进度共用事务，缓存失败不能使已完成的运行失效。
 func (m *Module) handleRunProblem(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	var body struct {
@@ -1719,6 +1720,10 @@ func (m *Module) handleRunProblem(w http.ResponseWriter, r *http.Request) {
 	res, err := RunCases(r.Context(), local.GoBinaryPath, workDir, meta, body.Code, cases, opts)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	// 容器清理时也可能收到停止请求。放弃本次回执，避免把半途退出写成答错并覆盖上一次的展示缓存。
+	if r.Context().Err() != nil {
 		return
 	}
 	// 失败和编译错误同样是可核对的证据。未运行、环境不可用和输入失效不能被当成失败。

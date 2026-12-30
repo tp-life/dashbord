@@ -642,6 +642,10 @@ func RunCases(ctx context.Context, goBin, workDir string, meta *ProblemMeta, use
 		// 适配旧题型的文件协议，独立名称防止误读上一题的结果。调试打印与最终 JSON 分开，均受容器输出限制。
 		filename := fmt.Sprintf("/tmp/result-%d.json", i)
 		r := box.Work(ctx, opts.CaseTimeout, []byte(tc.Input), "/bin/sh", "-c", `cat > /tmp/input && exec /tmp/program /tmp/input "$1"`, "runner", filename)
+		// 单步超限是可复核的运行结果。用户停止、请求断开和整批截止则没有完整证据，不能签发答错凭据。
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		cr := CaseResult{Name: tc.Name, Input: tc.Input, Expected: strings.TrimSpace(tc.Expected), Stdout: r.Out, DurationMs: r.Millis}
 		if cr.Name == "" {
 			cr.Name = fmt.Sprintf("用例 %d", i+1)
@@ -651,17 +655,24 @@ func RunCases(ctx context.Context, goBin, workDir string, meta *ProblemMeta, use
 			cr.TimedOut = r.Status == "limit"
 			res.Cases = append(res.Cases, cr)
 			// 超限后终止整个容器，避免仍在运行的子进程干扰后续用例。
-			if cr.TimedOut || r.Status == "stopped" {
+			if cr.TimedOut {
 				break
 			}
 			continue
 		}
 		output := box.Execute(ctx, 2*time.Second, nil, "cat", filename)
+		// 取回结果时也可能取消。不能将缺失回执解释为用户程序输出错误。
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var payload struct {
 			Result string `json:"result"`
 			Error  string `json:"error"`
 		}
-		if output.Status != "" || json.Unmarshal([]byte(output.Out), &payload) != nil {
+		if output.Status == "limit" {
+			// 输出读取和执行阶段采用同一超限标记，超限后不再读取下一组输入。
+			cr.Error, cr.TimedOut = output.Err, true
+		} else if output.Status != "" || json.Unmarshal([]byte(output.Out), &payload) != nil {
 			cr.Error = "输出缺失、超限或格式错误"
 		} else if payload.Error != "" {
 			cr.Error = payload.Error
