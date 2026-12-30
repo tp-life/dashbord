@@ -4,6 +4,8 @@ package practice
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"slices"
 	"time"
 
 	"dashbord/modules/practice/application"
@@ -26,6 +28,20 @@ func (s *Store) CheckTutorSource(src domain.TutorSource) error {
 	var events []domain.Evidence
 	var fact *domain.AttemptFact
 	switch src.Kind {
+	case "lab":
+		// 与读取考试状态共享只读快照。新版本、离线分叉或上游缺失均须重新选取，绝不向提示追加仓储中的源码。
+		if src.ID == "" || len(src.Heads) != 1 {
+			return errors.New("请先保存并选择一个实验版本")
+		}
+		rows, err := u.LabRows(src.ID, "")
+		if err != nil {
+			return err
+		}
+		heads, missing, err := domain.LabHeads(rows)
+		if err != nil || missing || !slices.Equal(heads, src.Heads) {
+			return errors.New("实验版本已经变化，请返回实验室核对后重新准备点评")
+		}
+		return board.CheckTopicAccess(time.Now())
 	case "topic", "interview_weak", "goal_step":
 		return application.CheckTopicSource(u, src, board, time.Now())
 	case "reading":

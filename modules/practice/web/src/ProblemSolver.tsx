@@ -707,7 +707,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
           {draft.warning && <Notice tone="warn">{draft.warning}</Notice>}
           {draft.status && <div className="flex flex-wrap items-center gap-2 text-xs text-muted" role="status">
             {draft.status}
-            {!draft.remote && <button type="button" className="underline" onClick={() => void draft.flush()}>立即保存</button>}
+            {!draft.remote && <button type="button" className="underline" onClick={() => void draft.flush(true)}>立即保存</button>}
           </div>}
           {draft.remote && <Card title="服务端草稿" description="编辑器中保留了本机版本。请核对后再选择。">
             <pre className="max-h-44 overflow-auto whitespace-pre-wrap text-xs">{draft.remote.code || '（空代码）'}</pre>

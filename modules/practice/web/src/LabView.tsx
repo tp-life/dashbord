@@ -13,7 +13,9 @@ import type { Pattern } from './algorithmTrace'
 import { labels, languages, starter, exercise, type Source, type Directory, type Revision, type History, type Language, type Result, type CacheWork } from './labModel'
 
 const path = '/api/practice/lab'
-type Props = { draftGoal?: DraftGoal; workshop?: boolean; pattern?: Pattern; rev: number; review: (draft: string) => void }
+/** 已确认实验的本地草稿。版本仅用于本机核验，导师只能收到用户删改后的文字。 */
+export type LabQuestion = { scope: string; source: { kind: 'lab'; id: string; heads: string[] }; text: string }
+type Props = { draftGoal?: DraftGoal; workshop?: boolean; pattern?: Pattern; rev: number; review: (draft: LabQuestion) => void }
 type Snapshot = { input: number; result: Result }
 
 /** LabView 接收同步序号与按次点评入口，返回当前工作区。每次探测都能撤销，旧账号和过期查询不能重新显示文件内容。 */
@@ -219,7 +221,9 @@ function Workspace({ directory, review, refresh, pattern, course, draftGoal }: {
               {heads.length > 1 && <label className="flex items-start gap-2"><input type="checkbox" checked={merge} onChange={e => agree(e.target.checked)} />已核对全部 {heads.length} 个并发版本，以编辑区内容合并。各分支的原文仍保留。</label>}
               <div className="flex flex-wrap items-center gap-2">
                 <button className="ui-btn ui-btn-primary" disabled={!!busy || changed || history?.missing || heads.length > 1 && !merge} onClick={save}>保存版本</button>
-                <button className="ui-btn" disabled={!!busy || !project || dirty} onClick={() => review(Array.from('请评审以下实验代码，指出正确性、复杂度与遗漏的边界，不要执行。\n' + source.task + '\n' + source.files.map(f => f.name + '\n' + f.text).join('\n')).slice(0, 4000).join(''))}>准备导师点评</button>
+                <button className="ui-btn" disabled={!!busy || !project || dirty || changed || history?.missing || heads.length !== 1} onClick={() => review({
+                  scope, source: { kind: 'lab', id: project, heads }, text: Array.from('请评审以下实验代码，指出正确性、复杂度与遗漏的边界，不要执行。\n' + source.task + '\n' + source.files.map(f => f.name + '\n' + f.text).join('\n')).slice(0, 4000).join(''),
+                })}>准备导师点评</button>
                 <span className="text-xs text-muted">{dirty ? '有未保存的修改' : '保存后可带入前 4000 字准备点评，发送需另行授权'}</span>
               </div>
             </div>

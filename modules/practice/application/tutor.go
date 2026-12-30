@@ -147,7 +147,7 @@ type tutorGrant struct {
 type tutorScope struct {
 	report                                 domain.ReportLink
 	purpose, mode, goal, version, memories string
-	// 题内回执不能移作其他训练的上下文。同一会话切题、继续作答及离线分叉都会产生新版本。
+	// 题内和实验回执不能移作其他训练或实验版本的上下文。同一会话切题、继续作答及离线分叉都会产生新版本。
 	session, head string
 }
 
@@ -157,7 +157,7 @@ func scopeOf(in domain.TutorInput) tutorScope {
 	if in.Report != nil {
 		scope.report = *in.Report
 	}
-	if src := in.Source; in.Purpose == "guidance" && src != nil && len(src.Heads) == 1 {
+	if src := in.Source; src != nil && (in.Purpose == "guidance" || src.Kind == "lab") && len(src.Heads) == 1 {
 		scope.session, scope.head = src.ID, src.Heads[0]
 	}
 	if len(in.Memories) > 0 {
@@ -225,6 +225,9 @@ type TutorGate struct {
 func tutorMaterial(repo TutorRepository, owner string, in domain.TutorInput) (domain.TutorPrompt, tutorDigest, time.Time, error) {
 	expires := time.Now().Add(5 * time.Minute)
 	// 报告摘要由本人核对和删改。重读只验证版本，不得用原文替换用户缩减后的片段。
+	if in.Source != nil && in.Source.Kind == "lab" && (len(in.Compare) > 0 || in.Purpose != "coach") {
+		return domain.TutorPrompt{}, tutorDigest{}, expires, errors.New("请单独确认实验点评")
+	}
 	if in.Report != nil {
 		if err := checkReportInput(repo, in); err != nil {
 			return domain.TutorPrompt{}, tutorDigest{}, expires, err

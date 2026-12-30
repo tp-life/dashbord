@@ -42,11 +42,13 @@ export function ResearchReview({ scope, record, linked, goals, busy, rev, reload
   useEffect(() => {
     // 同步仓库或用户关闭功能后重新授权，禁止继续显示上一次查询得到的动态信息。
     request.current?.abort(); setCheck(undefined); wait(false)
-    if (!linked) read(undefined)
+    // 即使仓库仍然可用，新的工作区版本也可能已改变行号或授权。关闭旧阅读器，再次打开前重新核验。
+    read(undefined)
     return () => request.current?.abort()
   }, [linked, rev])
   /** confirmSource 接收可选节点下标，核对版本并按需打开阅读器，返回异步任务。错误只影响阅读入口，保留学习记录。 */
   async function confirmSource(index?: number) {
+    request.current?.abort()
     const ctl = request.current = new AbortController()
     fail(''); wait(true); setCheck(undefined)
     try {

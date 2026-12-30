@@ -33,7 +33,7 @@ export function useSolutionDraft(slug: string, display: (code: string) => void) 
   const [remote, setRemote] = useState<Remote | null>(null)
   const state = useRef({
     version: '', scope: '', name: '', key: null as CryptoKey | null, sequence: 0,
-    code: '', dirty: false, saving: false, protected: true, disposed: false,
+    code: '', dirty: false, failed: false, saving: false, protected: true, disposed: false,
     timer: 0, conflict: false, last: '', generation: 0, recovered: null as Saved | null,
   }).current
 
@@ -83,9 +83,11 @@ export function useSolutionDraft(slug: string, display: (code: string) => void) 
     } catch { setWarning('本机保存失败，离开前请手动复制代码或等待服务端确认。') }
   }
 
-  /** flush 无参数，串行提交当前快照。请求失败保留副本，冲突时暂停补交，旧回执只推进基线。 */
-  async function flush() {
-    if (!state.dirty || state.saving || state.conflict) return
+  /** flush 接收是否本人主动重试 explicit（布尔值），异步串行提交当前快照。失败保留密文，冲突等待选择，旧回执只推进基线。 */
+  async function flush(explicit = false) {
+    // 浏览器关闭离线标签时可能先恢复网络。上次没有回执，不能把网络事件或卸载视为用户重新确认。
+    if (!state.dirty || state.saving || state.conflict || state.failed && !explicit) return
+    state.failed = false
     const sequence = state.sequence
     state.saving = true
     setStatus('正在保存草稿…')
@@ -111,7 +113,10 @@ export function useSolutionDraft(slug: string, display: (code: string) => void) 
         }
       } catch { setWarning('已保存到服务端，本机旧副本清理失败。') }
     } catch (e) {
-      setStatus(e instanceof Error ? '草稿尚未提交，' + e.message : '草稿尚未提交，请重试')
+      if (sequence === state.sequence) {
+        state.failed = true
+        setStatus('草稿尚未提交，请联网后点「立即保存」重试。' + (e instanceof Error ? e.message : ''))
+      }
     } finally {
       state.saving = false
       if (sequence !== state.sequence) void flush()
@@ -122,12 +127,14 @@ export function useSolutionDraft(slug: string, display: (code: string) => void) 
   function edit(code: string) {
     state.code = code
     state.dirty = true
+    // 主动继续编辑产生新版本，重新开始防抖。若已发现服务端冲突，仍须先选择两版之一。
+    state.failed = false
     state.protected = false
     display(code)
     void protect(++state.sequence)
     window.clearTimeout(state.timer)
     setStatus('有未提交的草稿')
-    if (state.key) state.timer = window.setTimeout(flush, 600)
+    if (state.key) state.timer = window.setTimeout(() => void flush(), 600)
     else void flush()
   }
 
@@ -135,6 +142,7 @@ export function useSolutionDraft(slug: string, display: (code: string) => void) 
   function choose(code: string, version: string) {
     state.version = version
     state.conflict = false
+    state.failed = false
     setRemote(null)
     edit(code)
     void flush()
@@ -156,14 +164,16 @@ export function useSolutionDraft(slug: string, display: (code: string) => void) 
       if (state.dirty && !state.protected) { event.preventDefault(); event.returnValue = true }
     }
     window.addEventListener('beforeunload', beforeLeave)
-    window.addEventListener('online', flush)
+    /** reconnect 无参数，无返回值。仅补交尚未尝试的版本，保存失败留在原页等待本人重试。 */
+    function reconnect() { void flush() }
+    window.addEventListener('online', reconnect)
     return () => {
       // 站内路由切换不会触发退出事件，离开时立即提交，失败仍可从已加密的副本找回。
       void flush()
       state.disposed = true
       window.clearTimeout(state.timer)
       window.removeEventListener('beforeunload', beforeLeave)
-      window.removeEventListener('online', flush)
+      window.removeEventListener('online', reconnect)
     }
   }, [state])
   return { initialize, edit, flush, choose, remove, status, warning, copies, remote }

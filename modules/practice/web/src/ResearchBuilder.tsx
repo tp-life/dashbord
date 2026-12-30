@@ -6,6 +6,17 @@ import { inspect, type Analysis, type Point, type ResearchGoal, type ResearchTas
 
 type Props = { scope: string; repos: CodelabRepo[]; goals: ResearchGoal[]; initial?: ResearchTask; busy: boolean; canTrace: boolean; rev: number; reload: () => void; submit: SubmitResearch; cancel: () => void }
 
+/** redisWritePath 接收是否提供候选文件位置 linked（布尔值），返回可修改的教学样例，无网络操作或错误。
+ * 这里仅给出常见的 Redis 7 路径。仓库版本、函数位置和调用关系都必须经本人选择的本机提交核对。 */
+function redisWritePath(linked: boolean): Step[] {
+  const steps = [
+    { symbol: 'setCommand', flow: '解析命令参数和过期选项', file: 'src/t_string.c' },
+    { symbol: 'setGenericCommand', flow: '检查 NX、XX 等条件，区分拒绝写入和成功写入的分支', file: 'src/t_string.c' },
+    { symbol: 'setKey', flow: '更新键空间，核对覆盖旧值时过期时间如何处理', file: 'src/db.c' },
+  ]
+  return linked ? steps : steps.map(({ symbol, flow }) => ({ symbol, flow }))
+}
+
 /** Details 接收单个符号的本机即时解析及可选追踪回调，返回静态候选、动态待查和版本比较。基线缺失时不能断言函数刚刚新增。 */
 export function Details({ point, follow }: { point: Point; follow?: (symbol: string) => void }) {
   const now = point.calls ?? [], prior = point.prior ?? []
@@ -56,6 +67,8 @@ export function ResearchBuilder({ scope, repos, goals, initial, busy, canTrace, 
   }
   /** probe 接收是否实际检索函数，异步返回。版本目录与路径预览分开请求，点核对前不解析源码。 */
   async function probe(resolve: boolean) {
+    // 用户连续核对时只允许最后一次请求更新版本列表，避免迟到的旧提交覆盖新选择。
+    request.current?.abort()
     const ctl = request.current = new AbortController()
     wait(true); fail(''); show(undefined)
     try {
@@ -107,10 +120,17 @@ export function ResearchBuilder({ scope, repos, goals, initial, busy, canTrace, 
         </div>
         {!repo && !initial && !steps.some(s => s.symbol || s.flow) && !title && <button className="ui-btn ui-btn-sm" onClick={() => {
           setTitle('Redis SET 怎样把值写入键空间？')
-          change([{ symbol: 'setCommand', flow: '解析命令参数和过期选项' }, { symbol: 'setGenericCommand', flow: '检查写入条件和过期分支' }, { symbol: 'setKey', flow: '更新键空间中的值' }])
+          change(redisWritePath(false))
         }}>填入 Redis SET 手写示例</button>}
         {repo && repoReady && <div className="space-y-2">
           <p className="text-xs text-muted">读取本机 Git 提交的 Go 或 C 函数。调用按名称静态推测，未运行仓库程序，未展开宏和条件编译。核对不会更改工作树。</p>
+          {!initial && !steps.some(s => s.symbol || s.flow || s.file) && <div className="space-y-1">
+            <button className="ui-btn ui-btn-sm" onClick={() => {
+              if (!title.trim()) setTitle('Redis SET 怎样把值写入键空间？')
+              change(redisWritePath(true))
+            }}>填入 Redis SET 候选路径</button>
+            <p className="text-xs text-muted">按 Redis 7 的相对路径填写，不读取源码。请选择提交基线并核对，文件或符号不同可手动修改。</p>
+          </div>}
           <button className="ui-btn" onClick={() => probe(false)}>读取本机版本</button>
           {!!versions.length && <p className="break-all font-mono text-xs">当前提交 {versions[0]}</p>}
           {versions.length === 1 && <Notice>本机仅有一次提交，浅克隆可能缺少历史。如需对比，请先在本机准备历史版本。</Notice>}

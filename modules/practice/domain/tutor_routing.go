@@ -39,7 +39,7 @@ func (l TutorLimits) ModelFor(in TutorInput) string {
 	case "code_review", "code_hint", "code_answer", "code_question", "project_review":
 		return l.CodeModel
 	}
-	if in.Mode == "source" || in.Source != nil && in.Source.Kind == "algorithm" {
+	if in.Mode == "source" || in.Source != nil && (in.Source.Kind == "algorithm" || in.Source.Kind == "lab") {
 		return l.CodeModel
 	}
 	switch in.Purpose {

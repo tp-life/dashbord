@@ -17,7 +17,7 @@ import { EnglishView } from './EnglishView'
 import { PracticeHeatmapWidget } from './PracticeHomeWidgets'
 import { ReviewCalendar } from './ReviewCalendar'
 import { Page, PageHeader } from './runtime'
-import { LabView } from './LabView'
+import { LabView, type LabQuestion } from './LabView'
 import type { Pattern } from './algorithmTrace'
 import { ProblemSolver } from './ProblemSolver'
 import { TodayView, ProblemsView, ListsView } from './ProblemsViews'
@@ -172,7 +172,7 @@ interface View {
   labPattern?: Pattern
   englishQuestion?: string
   dictation?: boolean
-  labQuestion?: string
+  labQuestion?: LabQuestion
   reportQuestion?: ReportQuestion
   tutorPurpose?: TutorPurpose
   concept?: string

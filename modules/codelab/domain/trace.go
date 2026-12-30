@@ -104,12 +104,32 @@ type cToken struct {
 	ident        bool
 }
 
+// skipCLiteral 接收已读到开引号的扫描器 scan 与引号字符 quote（rune），返回是否找到配对结束符。
+// C 允许一到三位八进制转义，Go 扫描器却要求三位。追踪只需识别字面量边界，不解码其内容，
+// 从而避免合法的空字符使整份文件失效，也避免把常量中的括号和函数名计入调用路径。
+func skipCLiteral(scan *scanner.Scanner, quote rune) bool {
+	for {
+		switch c := scan.Next(); c {
+		case scanner.EOF, '\n', '\r':
+			return false
+		case quote:
+			return true
+		case '\\':
+			// 转义后的引号不结束字面量。续行同时支持 LF 和 CRLF，保留扫描器真实行号及字节偏移。
+			next := scan.Next()
+			if next == scanner.EOF || next == '\r' && scan.Next() != '\n' {
+				return false
+			}
+		}
+	}
+}
+
 // inspectC 接收 C 文件和函数名，返回常见定义内的直接调用候选或无法唯一定位错误。
 // 只扫描一次括号配对。宏与条件编译未展开，函数指针及成员调用必须由学习者在实际路径上验证。
 func inspectC(raw []byte, symbol string) (Function, error) {
 	var scan scanner.Scanner
 	scan.Init(bytes.NewReader(raw))
-	scan.Mode = scanner.ScanIdents | scanner.ScanStrings | scanner.ScanChars | scanner.ScanComments | scanner.SkipComments
+	scan.Mode = scanner.ScanIdents | scanner.ScanComments | scanner.SkipComments
 	// 错误回调接收扫描器与错误文本，无返回值。不得将仓库内容写入宿主日志，解析不完整时拒绝判断。
 	scan.Error = func(*scanner.Scanner, string) {}
 	var tokens []cToken
@@ -122,6 +142,10 @@ func inspectC(raw []byte, symbol string) (Function, error) {
 		i := len(tokens)
 		tokens = append(tokens, cToken{scan.TokenText(), scan.Line, scan.Offset, tok == scanner.Ident})
 		switch tok {
+		case '\'', '"':
+			if !skipCLiteral(&scan, tok) {
+				return Function{}, ErrDefinition
+			}
 		case '(', '{':
 			stack = append(stack, i)
 		case ')', '}':
