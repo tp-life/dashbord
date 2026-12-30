@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, Code2, ExternalLink, FolderOpen, Loader2, Tag as TagIcon, TerminalSquare } from 'lucide-react'
 import { CAP, useCapability, useLiveEvent, useSettingsChanged, useShell } from './runtime'
 import { useResourceWindow } from './useResourceVisibility'
-import { checkReleaseReceipt, refreshedReleaseProblem, nextPrerelease, resumeProblem, validReleaseVersion } from './releaseIntent'
+import { operationId } from './taskRequests'
+import { checkReleaseExecution, checkReleaseReceipt, refreshedReleaseProblem, nextPrerelease, resumeProblem, validReleaseVersion } from './releaseIntent'
 import { ReleaseRange } from './ReleaseRange'
 import { Dialog, Field } from './runtime'
 import { Notice, RowMenu, Segmented, Tag } from './runtime'
@@ -200,7 +201,14 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
     return () => ctl.abort()
   }, [project.id, project.local_dir, project.repo_remote, project.git_account_id, initial, refresh, page.visibility, busy, result?.ok])
 
-  const level = plan && (Object.entries(plan.suggestions).find(([, v]) => v === version)?.[0] as 'patch' | 'minor' | 'major' | undefined)
+  // 缺失历史或升级进位超出标签长度时只保留可执行的建议，手写输入始终可用。
+  const upgrades = plan ? ([
+    { value: 'patch', label: '修订' },
+    { value: 'minor', label: '次版本' },
+    { value: 'major', label: '主版本' },
+  ] as const).filter(item => !!plan.suggestions[item.value])
+    .map(item => ({ value: item.value, label: item.label + ' ' + plan.suggestions[item.value] })) : []
+  const level = upgrades.find(item => plan?.suggestions[item.value] === version)?.value
   const validVersion = validReleaseVersion(version)
   const candidate = nextPrerelease(version)
   const staleNotes = !!notes.trim() && notesSHA !== sha
@@ -224,7 +232,9 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
     setErr('')
     setBusy(true)
     try {
+      // 同一标签可以再次确认不同说明或草稿选项。每次显式点击分配新请求号，迟到的上次响应不能关闭窗口。
       const input = {
+        request_id: operationId(),
         version,
         notes,
         push,
@@ -248,10 +258,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
       }
       const r = await releaseApi.create(project.id, input)
       if (!page.isCurrent()) return
-      checkReleaseReceipt(project.id, input, r, r.plan_id)
-      if (typeof r.ok !== 'boolean' || !Array.isArray(r.steps) || !r.steps.every(step => typeof step === 'string')) {
-        throw new Error('发布步骤不完整，请刷新发布中心核对')
-      }
+      checkReleaseExecution(project.id, input, r)
       setResult({ ok: r.ok, steps: r.steps, error: r.error, url: r.release_url })
       if (r.ok) {
         notify(input.create_release ? (input.draft ? '已核实平台草稿' : input.prerelease ? `已核实预发布 ${version}` : `已发布 ${version}`) : `已核实标签 ${version}`)
@@ -370,17 +377,13 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
             >
               <input className="ui-input font-mono" value={version} onChange={(e) => { setVersion(e.target.value.trim()); setPrerelease(null) }} />
             </Field>
-            <Field label="升级">
+            {upgrades.length > 0 && <Field label="升级">
               <Segmented
-                options={[
-                  { value: 'patch', label: `修订 ${plan.suggestions.patch}` },
-                  { value: 'minor', label: `次版本 ${plan.suggestions.minor}` },
-                  { value: 'major', label: `主版本 ${plan.suggestions.major}` },
-                ]}
-                value={level || ('' as any)}
+                options={upgrades}
+                value={level || ''}
                 onChange={(l) => { setVersion(plan.suggestions[l as 'patch' | 'minor' | 'major']); setPrerelease(null) }}
               />
-            </Field>
+            </Field>}
           </div>
           {!validVersion && <div className="text-[12px] text-tone-error">格式应为 v1.2.3，可带 -beta.1 之类后缀</div>}
           {candidate && <button type="button" className="ui-btn max-w-full break-all" onClick={() => {

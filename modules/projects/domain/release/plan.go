@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"strings"
 )
@@ -34,15 +35,8 @@ func (p Plan) Validate() error {
 	if p.ProjectID == "" || !fullSHA.MatchString(p.SHA) || len(p.Target) != 64 || !fullSHA.MatchString(p.Target) {
 		return errors.New("缺少项目、目标仓库或完整提交")
 	}
-	if len(p.Version) > 240 || !versionPattern.MatchString(p.Version) || strings.HasSuffix(p.Version, ".lock") {
-		return errors.New("版本号格式应为 v1.2.3，可带 -beta.1 等后缀")
-	}
-	core, _, _ := strings.Cut(p.Version, "+")
-	_, pre, _ := strings.Cut(core, "-")
-	for _, part := range strings.Split(pre, ".") {
-		if len(part) > 1 && part[0] == '0' && strings.Trim(part, "0123456789") == "" {
-			return errors.New("预发布数字标识不能有前导零")
-		}
+	if err := validateVersion(p.Version); err != nil {
+		return err
 	}
 	if len(p.Notes) > 64<<10 || strings.ContainsRune(p.Notes, 0) || p.Notes != strings.TrimSpace(p.Notes) {
 		return errors.New("更新说明过长或包含无效字符")
@@ -51,6 +45,66 @@ func (p Plan) Validate() error {
 		return errors.New("平台发布选项与推送计划不一致")
 	}
 	return nil
+}
+
+// validateVersion 接收 version（string，完整标签），返回版本语法或 Git 引用错误，合法时返回 nil。
+// 生成升级建议与实际发布共享规则，避免界面推荐不能创建的标签。
+func validateVersion(version string) error {
+	if len(version) > 240 || !versionPattern.MatchString(version) || strings.HasSuffix(version, ".lock") {
+		return errors.New("版本号格式应为 v1.2.3，可带 -beta.1 等后缀")
+	}
+	core, _, _ := strings.Cut(version, "+")
+	_, pre, _ := strings.Cut(core, "-")
+	for _, part := range strings.Split(pre, ".") {
+		if len(part) > 1 && part[0] == '0' && strings.Trim(part, "0123456789") == "" {
+			return errors.New("预发布数字标识不能有前导零")
+		}
+	}
+	return nil
+}
+
+// NextVersion 根据 tag（string，最近可达标签）和 level（string，升级级别）返回建议版本。
+// 没有历史时从 v0.0.0 起算。非版本标签、未知级别及超长结果返回空串，交由用户指定。
+func NextVersion(tag, level string) string {
+	if tag == "" {
+		tag = "v0.0.0"
+	}
+	if validateVersion(tag) != nil {
+		return ""
+	}
+	indices := map[string]int{"major": 0, "minor": 1, "patch": 2}
+	index, ok := indices[level]
+	if !ok {
+		return ""
+	}
+	// 先去掉构建元数据，避免把构建名中的连字符当作预发布。已有候选版优先转为同号正式版。
+	base, _, _ := strings.Cut(tag, "+")
+	core, _, candidate := strings.Cut(base, "-")
+	if candidate {
+		return core
+	}
+	prefix := ""
+	if strings.HasPrefix(core, "v") {
+		prefix = "v"
+	}
+	parts := strings.Split(strings.TrimPrefix(core, prefix), ".")
+	// 初始开发阶段按原约定提升次版本。合法数字可能超过机器字长，使用十进制任意精度进位。
+	if index == 0 && parts[0] == "0" {
+		index = 1
+	}
+	value, ok := new(big.Int).SetString(parts[index], 10)
+	if !ok {
+		return ""
+	}
+	parts[index] = value.Add(value, big.NewInt(1)).String()
+	for i := index + 1; i < len(parts); i++ {
+		parts[i] = "0"
+	}
+	next := prefix + strings.Join(parts, ".")
+	if validateVersion(next) != nil {
+		return ""
+	}
+	return next
 }
 
 // ID 无参数，返回计划内容的确定性标识（string）。字段仅有字符串和布尔值，编码不会失败。

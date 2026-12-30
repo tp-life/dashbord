@@ -219,7 +219,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 
 1. 阶段末集中执行[远端操作](../../modules/projects/ci_action_test.go)、[手动触发](../../modules/projects/ci_dispatch_test.go)与[运行比较](../../modules/projects/web/tests/ciComparison.test.mjs)。在读取作业与签发预览期间轮换凭据，确认旧内容不再交付。用无效运行号或空引用提交后恢复原值，旧票据必须失效。浏览器另验同一行连续预览、切换尝试、代理、分页或账号后恢复，检查平台没有收到旧操作。平台链接不得跳转至其他仓库。
 2. 执行[本机检查](../../modules/projects/local_ci_test.go)与[回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs)。在临时库更换目录、修改再恢复上游和远端引用。设置独立钩子目录，验证改写暂存内容的提交被保留且提示核对，拒绝推送的钩子不被绕过。浏览器从隐藏窗口返回后重新预览相同提交，检查仍勾选，复核前禁止确认，只能读取原运行。改动提交说明或切换项目后不得沿用原结果。复测[交付演练](../../scripts/lib/project-delivery.mjs)中的项目、用途、历史摘要及工作树回显。
-3. 执行[版本续办](../../modules/projects/release_safety_test.go)与[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)。验证相同提交更换工作树、代理切换、已推送标签改为仅本机、平台应答丢失。图形设备另验保留说明、服务重启后旧预览失效、过期回执不关闭新窗口。真实平台预发布和断线恢复仍需联验。
+3. 执行[版本续办](../../modules/projects/release_safety_test.go)与[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)。验证同一提交切分支、分离 HEAD、更换工作树、代理切换、已推送标签改为仅本机、平台应答丢失。更换 HEAD 后只改表单提交须被拒绝，刷新后允许核对原计划。另验[升级建议](../../modules/projects/domain/release/plan_test.go)的长数字进位和非法预发布编号。图形设备另验保留说明、服务重启后旧预览失效、过期回执不关闭新窗口。真实平台预发布和断线恢复仍需联验。
 
 ### 控制台与发布计划
 

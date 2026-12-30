@@ -58,7 +58,7 @@
 | Q40 | 集中版、续办演练 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划，[页面恢复与异常回执](../../scripts/e2e-projects-capabilities.mjs)旧版复现 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)新构建复测、部署后端缺席 |
 | Q41 | 集中版 | [来源与预览](../../modules/projects/web/tests/ciComparison.test.mjs) 5 项通过，补充[读取期间换号](../../modules/projects/ci_action_test.go)及[无效引用重放](../../modules/projects/ci_dispatch_test.go)用例 | [阶段末联验](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
 | Q42 | 集中版 | [回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs) 2 项通过，补充[钩子和远端漂移](../../modules/projects/local_ci_test.go)用例 | [窗口恢复、钩子和交付路径](./projects-v2-implementation.md#ci-确认与版本续办)待集中复测 |
-| Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
+| Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属。新增分支校验待阶段末运行，[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
 | Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除 | 历史实例真实迁移 |
 | Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)与[来源核对](../../modules/deploy/deployer/gc_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
 | Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、跨设备边界及拒绝后失效 | 生产及预发实际确认流程 |
@@ -2970,3 +2970,11 @@ git diff --check
 - **Git 操作**　[历史写入](../../modules/projects/git_history.go)用已批准的索引副本建树，提交后核对实际树号。钩子改写内容时保留已落地的提交并提示核对。[推送](../../modules/projects/batch_repository_execute.go)发现远端已变化时撤销回执。运行依据、窗口选择与临时索引属于第 3 类本机状态，不同步、不备份，未新增持久字段。
 - **已有证据**　[前端回执逻辑](../../modules/projects/web/tests/localCIEvidence.test.mjs)2 项通过。独立临时 Git 仓库中，执行自定义 `pre-commit` 后，提交保留了钩子改写的正文，树号与原索引快照不同。随后修改提交说明、文件不变时树号相同。该实验只验证 Git 行为。
 - **待验证**　阶段末集中编译和执行[本地检查用例](../../modules/projects/local_ci_test.go)、竞态检查、浏览器恢复及[交付演练](../../scripts/lib/project-delivery.mjs)。本批未运行 Go 和浏览器联验，未操作真实远端或用户钩子。
+
+### Phase 9 · Q43 版本预览与发布回执
+
+2026-12-31，预览绑定分支全名和 HEAD。登记计划后、核实本机标签后及准备远端凭据后重新核对来源。刷新预览后仍可选择历史提交。升级建议与发布共用版本规则，最近标签无法解析时保留手填入口。
+
+- **同步与备份**　已确认计划沿用第 1 类 projects 同步与备份，内容标识不变。请求号与预览均为第 3 类本机临时状态，不写入计划、同步或备份。
+- **已验证**　[前端发布用例](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过。临时 Git 仓库在同一提交下分别返回两个分支全名和分离状态的 HEAD，仅验证 Git 命令输出。
+- **待验证**　阶段末集中编译、执行[保存及续办](../../modules/projects/release_center_test.go)、[分支切换](../../modules/projects/release_safety_test.go)、[版本进位](../../modules/projects/domain/release/plan_test.go)与竞态检查。浏览器恢复、平台预发布和网络中断仍待联验。

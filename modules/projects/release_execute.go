@@ -16,12 +16,15 @@ import (
 // releaseRequest 携带用户选择的完整提交和本机预览。项目归属只能来自当前路由。
 type releaseRequest struct {
 	release.Plan
-	Source string `json:"source_key"`
-	Head   string `json:"head_sha"`
+	// 请求号只关联一次浏览器操作，不作为执行权限或便携计划标识，旧端省略时仍可发起请求。
+	RequestID string `json:"request_id,omitempty"`
+	Source    string `json:"source_key"`
+	Head      string `json:"head_sha"`
 }
 
 // releaseResult 区分已核实步骤与总结果。执行中途停止时保留已完成部分，避免客户端把部分成功视为发布完成。
 type releaseResult struct {
+	RequestID string   `json:"request_id,omitempty"`
 	ProjectID string   `json:"project_id"`
 	PlanID    string   `json:"plan_id"`
 	Target    string   `json:"target"`
@@ -46,8 +49,9 @@ func (m *Module) verifyReleaseTarget(ctx context.Context, dir string, project *P
 	}
 	rr := m.resolveProjectRemote(ctx, p)
 	dest := releaseTarget(ctx, dir, p, info, rr)
-	if p.Archived || p.LocalDir != project.LocalDir || dest.source == "" || dest.source != in.Source || dest.target != in.Target {
-		return nil, rr, errors.New("发布目标或账号已变化，请刷新后重新确认")
+	if p.Archived || p.LocalDir != project.LocalDir || dest.source == "" || dest.source != in.Source || dest.target != in.Target ||
+		(in.Head != "" && dest.head != in.Head) {
+		return nil, rr, errors.New("发布目标、账号、当前分支或 HEAD 已变化，请刷新后重新确认")
 	}
 	if in.Push && dest.problem != "" {
 		return nil, rr, errors.New(dest.problem)
@@ -68,10 +72,6 @@ func (m *Module) prepareReleaseIntent(ctx context.Context, dir string, project *
 	info, rr, err := m.verifyReleaseTarget(ctx, dir, project, in)
 	if err != nil {
 		return nil, ResolvedRemote{}, releaseReceipt{}, err
-	}
-	head, err := runGit(ctx, dir, "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil || strings.TrimSpace(string(head)) != in.Head {
-		return nil, ResolvedRemote{}, releaseReceipt{}, errors.New("预览后 HEAD 已变化，请刷新并重新确认目标提交")
 	}
 	commit, err := runGit(ctx, dir, "--no-replace-objects", "rev-parse", "--verify", p.SHA+"^{commit}")
 	if err != nil || strings.TrimSpace(string(commit)) != p.SHA {
@@ -126,8 +126,17 @@ func (m *Module) executeRelease(ctx context.Context, dir string, project *Projec
 		return err
 	}
 	key := releaseDigest("projects.release.receipt.v1", p.Target, p.Version)
+	// 保存计划涉及同步登记，外部 Git 不受项目锁约束。创建标签前重新核对，避免在已切换的工作树落标签。
+	if _, _, err := m.verifyReleaseTarget(ctx, dir, project, in); err != nil {
+		return err
+	}
 	oid, reused, err := ensureLocalTag(ctx, dir, p, before.Local)
 	if err != nil {
+		return err
+	}
+	// 标签创建或复用后再核对对象身份。本机步骤也必须有证据才能留下成功回执。
+	proof := releaseProof{project: project, in: in, dir: dir, remote: info.RemoteName, oid: oid, rr: rr}
+	if err := m.checkReleaseBinding(ctx, proof); err != nil {
 		return err
 	}
 	if reused {
@@ -152,9 +161,12 @@ func (m *Module) executeRelease(ctx context.Context, dir string, project *Projec
 	}
 	defer cfg.cleanup()
 	// 首次读取和平台回读后复用同一组绑定。不能在中途静默切换凭据去完成原账号发起的请求。
-	proof := releaseProof{project: project, in: in, dir: dir, remote: info.RemoteName, oid: oid, rr: rr, cfg: cfg}
-	// 无参数。远端查询后复查本地绑定和标签对象，冲突时禁止推送。
+	proof.cfg = cfg
+	// 无参数。凭据准备及远端查询后复查本地绑定和标签对象，冲突时返回错误并禁止推送。
 	check := func() error { return m.checkReleaseBinding(ctx, proof) }
+	if err := check(); err != nil {
+		return err
+	}
 	reused, err = ensureRemoteTag(ctx, dir, info.RemoteName, oid, p, current.Remote, cfg, check)
 	if err != nil {
 		return err
@@ -198,6 +210,12 @@ func readReleaseRequest(w http.ResponseWriter, r *http.Request, projectID string
 	if !decode(w, r, &in) {
 		return in, false
 	}
+	if in.RequestID != "" {
+		if id, err := uuid.Parse(in.RequestID); err != nil || id.String() != in.RequestID || id == uuid.Nil {
+			writeErr(w, 400, errors.New("版本请求标识无效，请重新确认"))
+			return in, false
+		}
+	}
 	in.ProjectID = projectID
 	in.Version, in.Notes = strings.TrimSpace(in.Version), strings.TrimSpace(in.Notes)
 	if err := in.Validate(); err != nil {
@@ -233,7 +251,7 @@ func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
 	// 浏览器断开时允许已确认的操作写回回执，整体仍受远端超时约束。没有后台重试或重启重放。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), remoteTimeout)
 	defer cancel()
-	res := releaseResult{ProjectID: project.ID, PlanID: in.Plan.ID(), Target: in.Target, SHA: in.SHA, Tag: in.Version, Steps: []string{}}
+	res := releaseResult{RequestID: in.RequestID, ProjectID: project.ID, PlanID: in.Plan.ID(), Target: in.Target, SHA: in.SHA, Tag: in.Version, Steps: []string{}}
 	err := m.executeRelease(ctx, dir, project, in, &res)
 	fin := time.Now().UTC()
 	task.FinishedAt = &fin

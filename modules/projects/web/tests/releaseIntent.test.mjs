@@ -1,23 +1,54 @@
 /** 版本预览只接受同仓库、相同提交和所有选项均未变化的完整计划。 */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkReleaseCenter, checkReleaseReceipt, nextPrerelease, refreshedReleaseProblem, resumeProblem, releaseGoal, validReleaseVersion, ReleaseSnapshotError } from '../src/releaseIntent.ts'
+import { checkReleaseCenter, checkReleasePreview, checkReleaseExecution, checkReleaseReceipt, nextPrerelease, refreshedReleaseProblem, resumeProblem, releaseGoal, validReleaseVersion, ReleaseSnapshotError } from '../src/releaseIntent.ts'
 
 /** 无参数和返回值。可见周期恢复只接受相同来源及仍存在的计划，写回执必须与本次确认的目标一致。 */
 test('版本预览恢复及回执不会移交给不同仓库或提交', () => {
-  const saved = { version: 'v1.0.0', sha: 'a'.repeat(40), target: 'b'.repeat(64), notes: '说明', push: true }
+  const saved = { request_id: 'first', version: 'v1.0.0', sha: 'a'.repeat(40), target: 'b'.repeat(64), notes: '说明', push: true }
   const before = { source_key: 'first', target: saved.target, head_sha: saved.sha, branch: 'main', history: [saved] }
   assert.equal(refreshedReleaseProblem(before, { ...before, tags: [] }, saved), '')
   for (const change of [{ source_key: 'second' }, { head_sha: 'c'.repeat(40) }, { branch: 'next' }, { history: [] }]) {
     assert.ok(refreshedReleaseProblem(before, { ...before, ...change }, saved))
   }
   const id = 'e'.repeat(64)
-  const receipt = { project_id: 'p', target: saved.target, sha: saved.sha, tag: saved.version }
+  const receipt = { request_id: saved.request_id, project_id: 'p', target: saved.target, sha: saved.sha, tag: saved.version }
   checkReleaseReceipt('p', saved, receipt, id)
   assert.throws(() => checkReleaseReceipt('p', saved, receipt, ''))
   assert.throws(() => checkReleaseReceipt('p', saved, receipt, [id]))
-  for (const change of [{ project_id: 'q' }, { target: 'other' }, { sha: 'other' }, { tag: 'v1.1.0' }]) {
+  for (const change of [{ request_id: undefined }, { request_id: 'second' }, { project_id: 'q' }, { target: 'other' }, { sha: 'other' }, { tag: 'v1.1.0' }]) {
     assert.throws(() => checkReleaseReceipt('p', saved, { ...receipt, ...change }, id))
+  }
+})
+
+/** 无参数和返回值。跨项目预览、原计划选项不完整或缺少服务端来源时必须阻断表单。 */
+test('预览只载入同一项目下的完整计划', () => {
+  const saved = { project_id: 'p', target: 'a'.repeat(64), sha: 'b'.repeat(40), version: 'v1.2.3', notes: '说明',
+    push: true, create_release: true, draft: true, prerelease: false }
+  const plan = { project_id: 'p', source_key: 'c'.repeat(64), target: saved.target, head_sha: saved.sha, branch: '',
+    tags: [], tag_workflows: [], history: [saved], suggestions: {}, suggested: '', changelog: '', can_release: true }
+  assert.equal(checkReleasePreview('p', plan), plan)
+  for (const change of [{ project_id: 'q' }, { source_key: '' }, { head_sha: 'bad' }, { history: null },
+    { history: [{ ...saved, project_id: 'q' }] }, { history: [{ ...saved, draft: 'false' }] },
+    { history: [{ ...saved, push: false }] }]) {
+    assert.throws(() => checkReleasePreview('p', { ...plan, ...change }), ReleaseSnapshotError)
+  }
+})
+
+/** 无参数和返回值。成功必须完成本次确认的全部步骤，失败允许保留已核实的部分结果，链接只能来自平台步骤。 */
+test('执行回执按本机、推送和平台目标核对完成范围', () => {
+  const input = { request_id: 'current', version: 'v1.0.0', sha: 'a'.repeat(40), target: 'b'.repeat(64), push: true, create_release: true }
+  const result = { project_id: 'p', request_id: input.request_id, target: input.target, sha: input.sha, tag: input.version,
+    plan_id: 'e'.repeat(64), ok: true, steps: ['本机', '推送', '平台'] }
+  checkReleaseExecution('p', input, { ...result, release_url: 'https://example.org/release' })
+  checkReleaseExecution('p', input, { ...result, ok: false, error: '平台待核实', steps: ['本机', '推送'] })
+  const local = { ...input, push: false, create_release: false }
+  checkReleaseExecution('p', local, { ...result, steps: ['本机'] })
+  assert.throws(() => checkReleaseExecution('p', local, result))
+  for (const change of [{ request_id: 'previous' }, { steps: [] }, { steps: ['本机', '推送'] },
+    { steps: ['本机', '推送', ' '] }, { ok: 'true' }, { ok: false }, { error: '失败' },
+    { release_url: 'javascript:void(0)' }, { release_url: 'https://user@example.org/' }]) {
+    assert.throws(() => checkReleaseExecution('p', input, { ...result, ...change }))
   }
 })
 

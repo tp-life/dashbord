@@ -28,8 +28,12 @@ func TestReleaseCenterSaveOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := releaseRequest{Source: preview.Source, Head: preview.HeadSHA, Plan: release.Plan{ProjectID: p.ID, Target: preview.Target, Version: "v8.2.1", SHA: preview.HeadSHA, Notes: "交付说明"}}
-	for range 2 {
-		if w := taskRequest(t, s, http.MethodPost, path+"/plans", input); w.Code != 200 || !strings.Contains(w.Body.String(), input.Plan.ID()) {
+	// 同一计划的两次保存返回各自请求号，但只保留一个便携标识和一条出站记录。
+	for _, request := range []string{"ad68dd42-9865-4a81-8b1d-6dfdd908bca1", "60598bb1-558e-48bd-908d-002a5b031038"} {
+		input.RequestID = request
+		var receipt map[string]string
+		if w := taskRequest(t, s, http.MethodPost, path+"/plans", input); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil ||
+			receipt["id"] != input.Plan.ID() || receipt["request_id"] != request {
 			t.Fatal(w.Body.String())
 		}
 	}
@@ -47,12 +51,23 @@ func TestReleaseCenterSaveOnly(t *testing.T) {
 	other := input
 	other.Head = fixtureGit(t, dir, "rev-parse", "HEAD")
 	other.SHA = other.Head
+	// 只修改表单提交不能恢复过期授权。重新读预览后才进入同名版本冲突判断。
+	if w := taskRequest(t, s, http.MethodPost, path+"/plans", other); w.Code != 409 || !strings.Contains(w.Body.String(), "HEAD") {
+		t.Fatal(w.Body.String())
+	}
+	if w := taskRequest(t, s, http.MethodGet, path, nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.HeadSHA != other.Head {
+		t.Fatal(w.Body.String())
+	}
+	other.Source = preview.Source
 	if w := taskRequest(t, s, http.MethodPost, path+"/plans", other); w.Code != 409 || !strings.Contains(w.Body.String(), "不同提交") {
 		t.Fatal(w.Body.String())
 	}
 	// 重新核对当前 HEAD 但保留原始计划提交，验证显式执行才产生本机证据。
-	input.Head = other.Head
-	if w := taskRequest(t, s, http.MethodPost, path+"/v2", input); w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) {
+	input.Head, input.Source = other.Head, other.Source
+	input.RequestID = "d77b37ab-c1e8-4054-833d-9b1dce33f521"
+	var executed releaseResult
+	if w := taskRequest(t, s, http.MethodPost, path+"/v2", input); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &executed) != nil ||
+		!executed.OK || executed.RequestID != input.RequestID || executed.PlanID != input.Plan.ID() {
 		t.Fatal(w.Body.String())
 	}
 	local, err := s.readReleaseCenter(t.Context(), p.ID, input.Plan.ID())

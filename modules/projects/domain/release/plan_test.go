@@ -41,3 +41,22 @@ func TestReleasePlan(t *testing.T) {
 		t.Fatal("无法复用已存在的标签", err)
 	}
 }
+
+// TestNextVersion 接收 t（*testing.T），无返回值。建议丢失精度、绕过格式检查或误升预发布版本时失败。
+func TestNextVersion(t *testing.T) {
+	for _, tc := range []struct{ tag, level, want string }{
+		{"", "patch", "v0.0.1"},
+		{"0.9.1", "major", "0.10.0"},
+		{"v1.2.3-rc.1+build-01", "major", "v1.2.3"},
+		{"1.2.3+build-01", "minor", "1.3.0"},
+		{"v1.2.99999999999999999999", "patch", "v1.2.100000000000000000000"},
+		{"v1.2." + strings.Repeat("9", 235), "patch", ""},
+		{"v01.2.3", "patch", ""},
+		{"v1.2.3-beta.01", "minor", ""},
+		{"v1.2.3", "unknown", ""},
+	} {
+		if got := NextVersion(tc.tag, tc.level); got != tc.want {
+			t.Errorf("NextVersion(%q, %q) = %q, want %q", tc.tag, tc.level, got, tc.want)
+		}
+	}
+}

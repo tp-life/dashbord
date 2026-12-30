@@ -1,12 +1,52 @@
 /** 发布中心与仓库预览间只传递已选计划。目标摘要、提交和平台选项共同决定身份，不使用版本号猜测。 */
-import type { ReleaseCenterData, ReleaseEntry, ReleaseIntent, ReleasePlan, ReleaseReceipt } from './api'
+import type { ReleaseCenterData, ReleaseEntry, ReleaseExecution, ReleaseInput, ReleaseIntent, ReleasePlan, ReleaseReceipt } from './api'
+
+/** 接收 project（string，项目标识）及 plan（ReleasePlan，预览响应），返回同项目快照。
+ * 旧服务端缺少来源证明或历史计划混入其他项目时抛错，禁止将说明填入当前表单。 */
+export function checkReleasePreview(project: string, plan: ReleasePlan): ReleasePlan {
+  const digest = /^[0-9a-f]{64}$/
+  const sha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+  const error = new ReleaseSnapshotError('版本预览不完整或项目不一致，请刷新并核对服务端版本')
+  if (!project || plan?.project_id !== project || typeof plan.source_key !== 'string' || !digest.test(plan.source_key) ||
+      typeof plan.target !== 'string' || !digest.test(plan.target) || typeof plan.head_sha !== 'string' || !sha.test(plan.head_sha) ||
+      typeof plan.branch !== 'string' || !Array.isArray(plan.tags) || !Array.isArray(plan.tag_workflows) ||
+      !Array.isArray(plan.history) || !plan.suggestions || typeof plan.changelog !== 'string' ||
+      typeof plan.suggested !== 'string' || typeof plan.can_release !== 'boolean') throw error
+  for (const item of plan.history) {
+    if (item?.project_id !== project || typeof item.target !== 'string' || !digest.test(item.target) ||
+        typeof item.sha !== 'string' || !sha.test(item.sha) || typeof item.version !== 'string' || !validReleaseVersion(item.version) ||
+        typeof item.notes !== 'string' || !validOptions(item)) throw error
+  }
+  return plan
+}
 
 /** 接收 project（项目）、input（本次提交的意图）、receipt（响应）与 id（服务端计划标识）。
  * 无返回值。旧宿主或响应错位时结果未明，只能刷新核对，不能把另一个版本的步骤显示为当前成功。
  */
-export function checkReleaseReceipt(project: string, input: ReleaseIntent, receipt: ReleaseReceipt, id: string) {
-  if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id) || receipt.project_id !== project || receipt.target !== input.target ||
+export function checkReleaseReceipt(project: string, input: ReleaseInput, receipt: ReleaseReceipt, id: string) {
+  if (!input.request_id || receipt?.request_id !== input.request_id ||
+      typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id) || receipt.project_id !== project || receipt.target !== input.target ||
       receipt.sha !== input.sha || receipt.tag !== input.version) throw new Error('发布回执与当前计划不一致，请先刷新发布中心核对')
+}
+
+/** 接收 project（string，当前项目）、input（ReleaseInput，确认参数）与 result（ReleaseExecution，执行结果）。
+ * 无返回值。步骤数、错误或链接与请求不符时抛错，保留原始输入供用户核对，禁止自动补发。 */
+export function checkReleaseExecution(project: string, input: ReleaseInput, result: ReleaseExecution): void {
+  checkReleaseReceipt(project, input, result, result?.plan_id)
+  const expected = 1 + Number(input.push) + Number(input.create_release)
+  const { ok, steps, error, release_url: link } = result
+  // 最后一个步骤可能已经完成但保存本机回执失败，此时仍要显示失败和服务端给出的全部已核实步骤。
+  if (typeof ok !== 'boolean' || !Array.isArray(steps) || steps.length > expected ||
+      steps.some(step => typeof step !== 'string' || !step.trim()) ||
+      (ok ? steps.length !== expected || error !== undefined : typeof error !== 'string' || !error.trim())) {
+    throw new Error('发布步骤不完整，请刷新发布中心核对')
+  }
+  if (link !== undefined) {
+    const url = typeof link === 'string' && URL.canParse(link) ? new URL(link) : null
+    if (!ok || !input.create_release || !url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('平台链接与发布结果不一致，请刷新发布中心核对')
+    }
+  }
 }
 
 /** 接收原始预览 baseline、最新快照 fresh 与可选的续办计划 saved。返回必须阻断的原因或空串，绝不改写草稿。 */
@@ -20,17 +60,22 @@ export function refreshedReleaseProblem(baseline: ReleasePlan, fresh: ReleasePla
 /** 计划快照校验失败后必须丢弃旧正文。单独标识协议错误，以便与临时网络中断区分。 */
 export class ReleaseSnapshotError extends Error {}
 
+/** 接收 plan（ReleaseIntent，版本选项），返回开关类型及依赖关系是否有效。无异常，缺失开关视为无效。 */
+function validOptions(plan: ReleaseIntent): boolean {
+  return typeof plan.push === 'boolean' && typeof plan.create_release === 'boolean' &&
+    typeof plan.draft === 'boolean' && typeof plan.prerelease === 'boolean' &&
+    (!plan.create_release || plan.push) && (!(plan.draft || plan.prerelease) || plan.create_release)
+}
+
 /** 接收 entry（ReleaseEntry，本机发布投影），返回计划选项与回执是否符合协议。字段缺失或互相冲突时返回假，无异常。
  * 页面只能展示与计划、标签证据相符的历史状态，不能因字符串形式的假值或孤立的平台状态宣告已发布。 */
 function consistentEvidence(entry: ReleaseEntry): boolean {
   const { plan, local, remote, platform, state, verified_at, conflict } = entry
   if (typeof local !== 'boolean' || typeof remote !== 'boolean' ||
-      typeof plan.push !== 'boolean' || typeof plan.create_release !== 'boolean' ||
-      typeof plan.draft !== 'boolean' || typeof plan.prerelease !== 'boolean' ||
+      !validOptions(plan) ||
       (conflict !== undefined && typeof conflict !== 'boolean') ||
       (verified_at !== undefined && (typeof verified_at !== 'string' || !local))) return false
   // 旧设备没有核实时间时可保留回执。服务端发现归属冲突时只发送无步骤证据的 unknown，正文仍允许只读。
-  if ((plan.create_release && !plan.push) || ((plan.draft || plan.prerelease) && !plan.create_release)) return false
   if (!local) return !remote && platform === undefined && (state === 'planned' || state === 'unknown')
   if (!remote) return platform === undefined && state === 'local'
   if (!plan.push) return false

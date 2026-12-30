@@ -14,7 +14,7 @@ import (
 )
 
 // releaseDestination 分离便携的目标仓库标识和只在本次确认中使用的本机路径、账号摘要。
-type releaseDestination struct{ source, target, problem string }
+type releaseDestination struct{ source, target, problem, branch, head string }
 
 // 发布预览只在当前进程有效。独立随机密钥不写入配置、备份或同步，浏览器不能据返回值离线推断凭据。
 var releasePreviewKey = []byte(rand.Text())
@@ -55,9 +55,22 @@ func releaseTarget(ctx context.Context, dir string, p *Project, info *RepoInfo, 
 		d.problem = "无法核对本机目录身份，请刷新后预览"
 		return d
 	}
+	// 两个分支可以指向同一提交。将完整引用与 HEAD 一起绑定本机预览，不能只相信页面传回的提交。
+	// 游离状态的符号名是 HEAD，界面与 Git 状态接口都用空分支名表示。非分支引用或不完整响应一律拒绝。
+	raw, err := runGit(ctx, root, "--no-replace-objects", "rev-parse", "HEAD", "--symbolic-full-name", "HEAD")
+	head, ref, found := strings.Cut(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if err != nil || !found || !reviewSHA.MatchString(head) || strings.ContainsAny(ref, "\r\n") ||
+		(ref != "HEAD" && (!strings.HasPrefix(ref, "refs/heads/") || ref == "refs/heads/")) {
+		d.problem = "无法核对当前分支和 HEAD，请刷新后预览"
+		return d
+	}
+	d.head = head
+	if ref != "HEAD" {
+		d.branch = strings.TrimPrefix(ref, "refs/heads/")
+	}
 	// 本机账号的凭据、代理与仓库地址均可能独立变化。只向页面发送带密钥的摘要，不回显认证信息。
 	mac := hmac.New(sha256.New, releasePreviewKey)
-	mac.Write([]byte(releaseDigest("projects.release.preview.v2", d.target, dir, root, common, fmt.Sprint(ids),
+	mac.Write([]byte(releaseDigest("projects.release.preview.v3", d.target, dir, root, common, fmt.Sprint(ids), head, ref,
 		info.RemoteName, fetch, push, p.GitAccountID, rr.AccountID, rr.Provider, rr.BaseURL, rr.RepoPath,
 		rr.Username, rr.TokenSource, rr.Token, fmt.Sprint(rr.ViaProxy))))
 	d.source = fmt.Sprintf("%x", mac.Sum(nil))

@@ -147,9 +147,26 @@ func TestReleaseConflict(t *testing.T) {
 		t.Fatal("误移远端标签", sha, err)
 	}
 	in.Version = "v2.2.0"
+	// 同一提交切换到另一分支，旧预览不得授权保存或创建标签。重新预览后便携目标仍应相同。
+	fixtureGit(t, dir, "switch", "-c", "same-head")
+	reject("分支")
+	if w := taskRequest(t, st, http.MethodPost, path+"/plans", in); w.Code != 409 || !strings.Contains(w.Body.String(), "分支") {
+		t.Fatal(w.Body.String())
+	}
+	// 无参数及返回值。按当前分支重新授权，预览串用项目、目标变化或来源未更新时终止。
+	refresh := func() {
+		t.Helper()
+		var fresh ReleasePlan
+		if w := taskRequest(t, st, http.MethodGet, path, nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &fresh) != nil ||
+			fresh.ProjectID != p.ID || fresh.Target != in.Target || fresh.Source == in.Source || fresh.Branch != "same-head" {
+			t.Fatal(w.Body.String())
+		}
+		in.Source, in.Head = fresh.Source, fresh.HeadSHA
+	}
+	refresh()
 	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "预览后变更")
 	reject("HEAD")
-	in.Head = fixtureGit(t, dir, "rev-parse", "HEAD")
+	refresh()
 	fixtureGit(t, dir, "remote", "set-url", "--push", "origin", filepath.Join(t.TempDir(), "private"))
 	reject("目标")
 	if fixtureGit(t, dir, "tag", "--list", "v2.2.0") != "" {

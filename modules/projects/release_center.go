@@ -179,5 +179,5 @@ func (m *Module) handleSaveReleaseIntent(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 409, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{"id": in.Plan.ID(), "project_id": p.ID, "target": in.Target, "sha": in.SHA, "tag": in.Version})
+	writeJSON(w, 200, map[string]string{"id": in.Plan.ID(), "request_id": in.RequestID, "project_id": p.ID, "target": in.Target, "sha": in.SHA, "tag": in.Version})
 }

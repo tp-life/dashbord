@@ -16,49 +16,6 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-var semverRe = regexp.MustCompile(`^(v?)(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
-
-type semver struct {
-	prefix              string
-	major, minor, patch int
-	pre                 string
-}
-
-// parseSemver 解析 s（string）用于版本建议，返回 semver 和是否识别。未识别时不抛错，实际发布另行严格校验。
-func parseSemver(s string) (semver, bool) {
-	m := semverRe.FindStringSubmatch(s)
-	if m == nil {
-		return semver{}, false
-	}
-	a, _ := strconv.Atoi(m[2])
-	b, _ := strconv.Atoi(m[3])
-	c, _ := strconv.Atoi(m[4])
-	return semver{prefix: m[1], major: a, minor: b, patch: c, pre: m[5]}, true
-}
-
-// String 无参数，返回版本建议字符串，无错误。
-func (v semver) String() string {
-	return fmt.Sprintf("%s%d.%d.%d%s", v.prefix, v.major, v.minor, v.patch, v.pre)
-}
-
-// bump 按 level（string，升级级别）返回下一个 semver，无异常。预发布版本优先转正式版。
-func (v semver) bump(level string) semver {
-	if v.pre != "" {
-		v.pre = ""
-		return v
-	}
-	switch level {
-	case "major":
-		if v.major == 0 { // 初始开发版本的不兼容改动提升次版本。
-			return semver{prefix: v.prefix, major: 0, minor: v.minor + 1}
-		}
-		return semver{prefix: v.prefix, major: v.major + 1}
-	case "minor":
-		return semver{prefix: v.prefix, major: v.major, minor: v.minor + 1}
-	}
-	return semver{prefix: v.prefix, major: v.major, minor: v.minor, patch: v.patch + 1}
-}
-
 // ChangeGroup 是更新说明中同类变更的分组。
 type ChangeGroup struct {
 	Key     string   `json:"key"`
@@ -177,6 +134,7 @@ func gitTags(ctx context.Context, dir string, limit int) ([]TagInfo, error) {
 
 // ReleasePlan 是一次只读预览，含可供用户重新确认的历史计划，不代表已经授权执行。
 type ReleasePlan struct {
+	ProjectID     string            `json:"project_id"`
 	BaseSHA       string            `json:"base_sha,omitempty"`
 	RangeWarning  string            `json:"range_warning,omitempty"`
 	HeadSHA       string            `json:"head_sha"`
@@ -242,20 +200,15 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 	plan.Groups, plan.Level = groupCommits(commits)
 	plan.Changelog = changelog(plan.Groups)
 
-	base, ok := parseSemver(plan.LastTag)
-	if !ok {
-		base = semver{prefix: "v"}
+	// 历史不全时不提供默认升级选项，仍可手写版本或加载同一目标的历史计划。
+	if plan.RangeWarning == "" {
+		for _, level := range []string{"patch", "minor", "major"} {
+			plan.Suggestions[level] = release.NextVersion(plan.LastTag, level)
+		}
+		plan.Suggested = plan.Suggestions[plan.Level]
 		if plan.LastTag == "" {
 			plan.Suggested = "v0.1.0"
 		}
-	}
-	for _, l := range []string{"patch", "minor", "major"} {
-		plan.Suggestions[l] = base.bump(l).String()
-	}
-	if plan.RangeWarning != "" {
-		plan.Suggested = ""
-	} else if plan.Suggested == "" {
-		plan.Suggested = plan.Suggestions[plan.Level]
 	}
 	for _, w := range localWorkflows(dir) {
 		if len(w.Tags) > 0 {
@@ -296,6 +249,12 @@ func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, errors.New(dest.problem))
 		return
 	}
+	// 读取变更和工作流可能耗时。不能把较早分支的说明与较晚工作树的批准依据拼到一起。
+	if plan.HeadSHA != dest.head || plan.Branch != dest.branch {
+		writeErr(w, http.StatusConflict, errors.New("生成版本预览期间分支或 HEAD 已变化，请重新核对"))
+		return
+	}
+	plan.ProjectID = p.ID
 	plan.Remote = info.RemoteName
 	plan.Source, plan.Target, plan.Destination, plan.PushError = dest.source, dest.target, info.Remote, dest.problem
 	plan.CanRelease = rr.Capabilities().Releases && matchesReviewRemote(rr, info.Remote) && dest.problem == ""
