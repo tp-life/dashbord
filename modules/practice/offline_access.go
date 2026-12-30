@@ -28,3 +28,15 @@ func (m *Module) handleOfflineAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"scope": access.Scope})
 }
+
+// handlePreviewAccess 接收响应流 w 和已认证请求 r，无返回值。只向本机面板提供已有的设备保护材料，
+// 不读取任务或学习记录。工作区切换、密钥缺失或身份过期时返回 403，浏览器不得改用明文或自动恢复任务。
+func (m *Module) handlePreviewAccess(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	access, err := m.accessFor(r)
+	if scope := r.Header.Get("X-Practice-Scope"); err != nil || access == nil || scope != "" && scope != access.Scope {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请回原工作区重新开启任务"})
+		return
+	}
+	writeJSON(w, http.StatusOK, access)
+}

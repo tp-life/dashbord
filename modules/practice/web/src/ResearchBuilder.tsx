@@ -1,4 +1,5 @@
 /** 研究任务编辑器。用户主动核对时才读取仓库定位，未保存的表单不进入路由、持久化缓存或外部服务。 */
+import { PreviewTasks } from './PreviewQueue'
 import { useEffect, useRef, useState } from 'react'
 import { Card, CodelabView, Notice, type CodelabRepo } from './runtime'
 import { errText } from './shared'
@@ -167,6 +168,21 @@ export function ResearchBuilder({ scope, repos, goals, initial, busy, canTrace, 
           {repoReady && <button className="ui-btn" disabled={steps.some(s => !s.file || !s.symbol)} onClick={() => probe(true)}>核对调用与版本</button>}
           {pending && <span>正在读取本机提交…</span>}
         </div>
+        {canTrace && <PreviewTasks kinds={['trace']} scope={scope} disabled={pending || busy}
+          input={repoReady && versions[0] && steps.every(s => s.file && s.symbol) ? {
+            kind:'trace',repo,head:versions[0],base,steps:steps.map(({file,symbol}) => ({ file,symbol })),
+          } : undefined}
+          deliver={value => {
+            if (busy || pending || value.kind !== 'trace' || !repos.some(r => r.id === value.input.repo && r.cloned)) return false
+            // 不恢复此前的私人理解，只有定位完全相同的节点才沿用当前编辑器中的流转说明。
+            selectRepo(value.input.repo)
+            chooseBase(value.input.base)
+            setVersions(value.data.versions)
+            setSteps(value.input.steps.map((s,i) => s.file === steps[i]?.file && s.symbol === steps[i]?.symbol ? steps[i] : s))
+            show(value.data)
+            fail('')
+            return true
+          }} />}
         {problem && <Notice tone="error">{problem}</Notice>}
         <textarea aria-label="路径笔记" className="ui-textarea w-full" rows={3} value={notes} onChange={e => note(e.target.value)} placeholder="记下版本差异、持久化分支、待验证问题或实测依据…" />
         <p className="text-xs text-muted">保存后任务、定位、个人笔记与作答随学习模块同步和备份。请移除凭据和未获授权的内容。</p>

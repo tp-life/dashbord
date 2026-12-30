@@ -1,4 +1,5 @@
-// 卡片交换对话框。原文件、字段选择和预览仅在本次打开期间保留，外部字段只作为文字渲染。
+// 卡片交换对话框。默认仅在本次打开期间保留原文件和预览，只有主动排队才加密暂存输入。外部字段仅渲染为文字。
+import { PreviewTasks } from './PreviewQueue'
 import { useEffect, useRef, useState } from 'react'
 import type { PracticeCard, PracticeDeck } from './api'
 import { api, Dialog, Notice } from './runtime'
@@ -21,7 +22,8 @@ type Row = Entry & {
   matches?: Match[]
 }
 type Batch = { id: string; ids: string[]; created: number; merged: number; reason?: string; undone?: boolean }
-type Result = {
+type Result = CardPreview
+export type CardPreview = {
   id?: string
   replayed?: boolean
   ids?: string[]
@@ -48,9 +50,9 @@ const labels = { front: '正面', back: '背面', tags: '标签' }
 const example =
   '#separator:tab\n#html:true\n#tags column:3\nGo 的通道如何关闭？\t使用 close(ch)\t并发 Go\n{{c1::互斥锁}} 保护临界区\t同一时刻只允许一个持有者\t并发'
 
-/** request 接收本次交换动作及显式范围，异步返回服务器核对结果。网络异常由调用者展示并保留输入。 */
-function request(data: object) {
-  return api<Result>('/api/practice/cards/exchange', { method: 'POST', timeoutMs: 30000, body: JSON.stringify(data) })
+/** request 接收本次交换动作、显式范围及可选的预检工作区 scope，异步返回服务器核对结果。网络异常由调用者展示并保留输入。 */
+function request(data: object, scope?: string) {
+  return api<Result>('/api/practice/cards/exchange', { method: 'POST', headers:scope ? { 'X-Practice-Scope':scope } : {}, timeoutMs: 30000, body: JSON.stringify(data) })
 }
 
 /** saveFile 接收已核对文本及文件格式，触发浏览器下载，无返回值。解码或下载异常由对话框提示重试。 */
@@ -161,6 +163,7 @@ export function CardExchange({ initial, deck, decks, rev, close, refresh, locate
   const [format, setFormat] = useState(initial.format)
   const [target, setTarget] = useState(deck || 'default')
   const [text, setText] = useState('')
+  const [sourceScope, bind] = useState<string>()
   const [fileInfo, setFileInfo] = useState('')
   const [mapping, setMapping] = useState<Columns>()
   const [fields, setFields] = useState<string[]>([])
@@ -194,8 +197,11 @@ export function CardExchange({ initial, deck, decks, rev, close, refresh, locate
     }
   }, [mode, rev, retry])
 
-  /** reset 接收可选的新文本，废弃上一次核对范围，无返回值与外部错误。 */
-  function reset(value = '') {
+  /** reset 接收新文本 value 与可选来源工作区 scope，废弃旧的查重和选择结果，无返回值与外部错误。
+   * 修改接续的卡片文本仍属于同一份私有输入，只有明确换文件或清空后才能释放原工作区约束。
+   */
+  function reset(value = '', scope?: string) {
+    bind(value ? scope : undefined)
     setText(value)
     setFileInfo('')
     setMapping(undefined)
@@ -249,7 +255,13 @@ export function CardExchange({ initial, deck, decks, rev, close, refresh, locate
       mode === 'export'
         ? { action: 'export', format, ids: initial.ids }
         : { action: 'preview', format, deck_id: target, text, mapping },
+      sourceScope,
     )
+    display(r)
+  }
+
+  /** display 接收刚复核的卡包响应 r，设置字段映射和默认选择，无返回值。每次预检都重建选择，不能继承上一文件的导入决定。 */
+  function display(r: Result) {
     setResult(r)
     const rows = r.preview?.rows || []
     setFields(rows.reduce<string[]>((all, row) => ((row.fields?.length ?? 0) > all.length ? row.fields! : all), []))
@@ -267,7 +279,7 @@ export function CardExchange({ initial, deck, decks, rev, close, refresh, locate
       picks: chosen,
       confirm: true,
       digest: result?.preview?.digest,
-    })
+    }, sourceScope)
     reset()
     setResult(r)
     refresh()
@@ -368,7 +380,7 @@ export function CardExchange({ initial, deck, decks, rev, close, refresh, locate
                   className="ui-textarea w-full font-mono text-xs"
                   rows={result ? 2 : 6}
                   value={text}
-                  onChange={(e) => reset(e.target.value)}
+                  onChange={(e) => reset(e.target.value, sourceScope)}
                   placeholder={format === 'tsv' ? '正面\t背面\t标签' : 'Q: 问题\nA: 答案\nTags: 标签\n---'}
                 />
                 {format === 'tsv' && !text && (
@@ -416,6 +428,18 @@ export function CardExchange({ initial, deck, decks, rev, close, refresh, locate
             >
               {result?.preview ? '重新预检' : '预检卡片'}
             </button>
+            <PreviewTasks kinds={['cards']} scope={sourceScope} disabled={busy}
+              input={text.trim() && !tooLong && decks.some(d => d.id === target) ? { kind:'cards',format,deck_id:target,text,mapping } : undefined}
+              deliver={(value,scope) => {
+                if (busy || value.kind !== 'cards' || !decks.some(d => d.id === value.input.deck_id)) return false
+                reset(value.input.text,scope)
+                setFormat(value.input.format)
+                setTarget(value.input.deck_id)
+                setMapping(value.input.mapping)
+                if (value.input.format === 'apkg') setFileInfo('已恢复加密卡包')
+                display(value.data)
+                return true
+              }} />
             {result?.preview && (
               <>
                 {!!result.media && <Notice tone="warn">卡包中有 {result.media} 个媒体文件，本次均不导入。</Notice>}

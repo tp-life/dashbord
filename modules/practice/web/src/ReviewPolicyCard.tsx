@@ -1,4 +1,5 @@
 // 复习策略独立确认，避免普通偏好表单覆盖刚同步的排期参数。
+import { PreviewTasks } from './PreviewQueue'
 import { useEffect, useRef, useState } from 'react'
 import { Card, Field, Notice, useLiveEvent, useShell } from './runtime'
 import { practiceApi, type RetentionAdvice, type PolicyHead, type PolicyPreview, type ReviewPolicy } from './api'
@@ -101,7 +102,8 @@ export function ReviewPolicyCard() {
   const [days, setDays] = useState('1, 3, 7, 14, 30')
   const [failure, setFailure] = useState<'reset' | 'step'>('reset')
   const [advice, setAdvice] = useState<RetentionAdvice>()
-  const [preview, setPreview] = useState<PolicyPreview>()
+  // 工作区仅附在本次候选上，取消或切换策略后立即释放。提交只抽取策略参数和一次预览凭据。
+  const [preview, setPreview] = useState<PolicyPreview & { sourceScope?: string }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const version = useRef(0)
@@ -156,22 +158,25 @@ export function ReviewPolicyCard() {
     } finally { setBusy(false) }
   }
 
+  // 前台预览与后台重算必须使用完全相同的算法版本和参数，否则确认凭据会指向不同的排期。
+  const candidate: ReviewPolicy = algo === 'fsrs'
+    ? { algorithm: algo, version: 'go-fsrs-3.3.1/default-long-term', retention: Number(retention) / 100 }
+    : algo === 'fixed'
+      ? { algorithm: algo, version: '1', days: days.trim().split(/[,，\s]+/).map(Number), failure }
+      : { algorithm: algo, version: '1' }
+
   /** run 接收可选旧策略 restore，异步比较或确认。错误时清空过期凭据，禁止把旧预览重复提交。 */
   async function run(restore?: ReviewPolicy) {
     setBusy(true)
     setError('')
     try {
       if (preview) {
-        const saved = await practiceApi.confirmPolicy(preview)
+        const saved = await practiceApi.confirmPolicy(preview, preview.sourceScope)
         setPreview(undefined)
         notify('复习策略已更新为 ' + describe(saved.policy))
         await load()
       } else {
-        const target: ReviewPolicy = restore ?? (algo === 'fsrs'
-          ? { algorithm: algo, version: 'go-fsrs-3.3.1/default-long-term', retention: Number(retention) / 100 }
-          : algo === 'fixed'
-            ? { algorithm: algo, version: '1', days: days.trim().split(/[,，\s]+/).map(Number), failure }
-            : { algorithm: algo, version: '1' })
+        const target = restore ?? candidate
         // 计算建议、预览和确认分开。预览期间若新评分到达，不能继续展示旧的负担和确认凭据。
         const id = version.current
         const result = await practiceApi.previewPolicy(target)
@@ -235,6 +240,14 @@ export function ReviewPolicyCard() {
           {preview ? <button type="button" className="ui-btn" disabled={busy} onClick={() => setPreview(undefined)}>取消</button>
             : head.before && <button type="button" className="ui-btn" disabled={busy} onClick={() => void run(head.before)}>预览回退至 {describe(head.before)}</button>}
         </div>
+        {!preview && <PreviewTasks kinds={['policy']} disabled={busy}
+          input={unchanged ? undefined : { kind:'policy',target:candidate,head:head.id }}
+          deliver={(value,scope) => {
+            if (value.kind !== 'policy' || busy || value.data.head.id !== head.id) return false
+            setError('')
+            setPreview({ ...value.data,sourceScope:scope })
+            return true
+          }} />}
         {!preview && <PolicyHistory head={head} history={history} busy={busy} compare={run} />}
       </>}
     </div>

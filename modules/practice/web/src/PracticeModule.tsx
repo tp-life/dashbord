@@ -1,4 +1,5 @@
 // 学习导航、命令和入口恢复，仅通过宿主能力和插槽访问外部内容。
+import { PreviewQueue } from './PreviewQueue'
 import { commandExtension, ExtensionLimits, pendingExtensions } from './StudyExtensions'
 import { createPortal } from 'react-dom'
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
@@ -414,6 +415,7 @@ export function PracticeModule({ active }: { active: boolean }) {
   const restricted = !view.problem && !view.repo && (limits[target] || (view.labPattern && limits.algorithm))
   return (
     <ExtensionLimits.Provider value={limits}>
+    <PreviewQueue enabled={active && practiceOn}>
     <StudyReturn.Provider value={points}>
     <ShellLayout
       bleed={Boolean(view.problem || view.repo)}
@@ -530,6 +532,7 @@ export function PracticeModule({ active }: { active: boolean }) {
         <MobileStudyNav navigation={navigation} key={view.tab} items={nav} active={view.tab} select={setTab} />}
     </ShellLayout>
     </StudyReturn.Provider>
+    </PreviewQueue>
     </ExtensionLimits.Provider>
   )
 }

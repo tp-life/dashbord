@@ -334,6 +334,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/navigation", m.handleNavigation)
 		// 离线入口只验证本机工作区，不返回学习内容。
 		r.Get("/offline-access", m.handleOfflineAccess)
+		r.Get("/preview-access", m.handlePreviewAccess)
 		r.Get("/study-day", m.handleStudyDay)
 		r.Post("/study-day", m.handleStudyDay)
 		r.Post("/study-day/preview", m.handleStudyDay)

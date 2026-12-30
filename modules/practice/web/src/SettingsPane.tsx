@@ -1,4 +1,6 @@
 // 学习设置区分随账号保存的便携配置和本机授权。
+import { PreviewQueue } from './PreviewQueue'
+import { useStudyWorkspace } from './studyWorkspace'
 import { PersonalExport } from './PersonalExport'
 import { PermissionChanges } from './PermissionChanges'
 import { MemoryPermissions } from './MemoryView'
@@ -14,6 +16,8 @@ import { practiceApi, type PracticeList, type PracticeLocal, type PracticeSettin
 
 /** PracticeSettingsPane 无参数，返回学习偏好和本机授权表单。读取失败时禁止以默认值覆盖原设置。 */
 export function PracticeSettingsPane() {
+  // 宿主可独立打开设置页，此时没有学习主页代收其他窗口的注销通知。
+  useStudyWorkspace(true)
   const { notify } = useShell()
   const [loadError, setLoadError] = useState('')
   const [cfg, setCfg] = useState<PracticeSettings | null>(null)
@@ -98,7 +102,7 @@ export function PracticeSettingsPane() {
         <div className="space-y-4">
           <AIStatusCard />
           <AdviceSettings />
-          <ReviewPolicyCard />
+          <PreviewQueue enabled><ReviewPolicyCard /></PreviewQueue>
           <Card title="学习偏好" description="以下偏好随学习模块自动多端同步">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="今日页信息密度" hint="简洁模式可随时展开全部安排，专业模式显示每项的预计和实际用时。">

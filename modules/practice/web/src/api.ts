@@ -374,7 +374,12 @@ export const practiceApi = {
   /** 接收目标参数，异步返回比较结果。非法参数或缺少配置基线时拒绝。 */
   previewPolicy: (target: ReviewPolicy) => api.post<PolicyPreview>('/practice/review-policy/preview', { target }),
   /** 接收已预览方案，异步返回新修订；凭据过期或保存失败时需要重新比较。 */
-  confirmPolicy: ({ target, token }: PolicyPreview) => api.post<PolicyHead>('/practice/review-policy/confirm', { target, token }),
+  /** confirmPolicy 接收已核对的策略预览和可选后台工作区 scope，返回新版本；身份或评分变化时拒绝应用。 */
+  confirmPolicy: ({ target, token }: PolicyPreview, scope?: string) => !scope
+    ? api.post<PolicyHead>('/practice/review-policy/confirm', { target, token })
+    : rawApi<PolicyHead>('/api/practice/review-policy/confirm', {
+      method: 'POST', headers: { 'X-Practice-Scope': scope }, body: JSON.stringify({ target, token }),
+    }),
   today: () => api.get<TodayPlan>('/practice/today'),
   stats: () => api.get<PracticeStats>('/practice/stats'),
   /** getSettings 无参数，返回本机授权、可携带偏好和同步状态。读取失败由表单阻止保存。 */

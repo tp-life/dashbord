@@ -115,6 +115,10 @@ func cardExport(ctx context.Context, s *Store, req cardPackRequest) (cardPackRes
 // handleCardExchange 接收响应流与请求，无返回值。旧版导入入口也必须先预览，缺少确认时不再逐行写入。
 // 上传、预览、字段选择均不落库。失败不回传数据库错误、文件名或未授权的原文。
 func (m *Module) handleCardExchange(w http.ResponseWriter, r *http.Request) {
+	// 后台只读预检带入原工作区身份。先核对再解析文件或获取数据库连接，避免切换账号后读取其他人的卡片及评分。
+	if r.Header.Values("X-Practice-Scope") != nil && m.studyPrivateAccess(w, r) == "" {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	var req cardPackRequest
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 24<<20))

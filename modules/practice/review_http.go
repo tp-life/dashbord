@@ -201,6 +201,10 @@ func (s *Store) simulatePolicy(env reviewEnvironment, target domain.ReviewPolicy
 // handleReviewPolicy 接收响应 w 和请求 r，无返回值。读取和预览为只读事务，确认时原子校验、保存修订并登记同步。
 // 回退同样传入旧参数重新预览，绝不把旧排期直接覆盖到已有新评分的单元上。
 func (m *Module) handleReviewPolicy(w http.ResponseWriter, r *http.Request) {
+	// 后台只读预检带入原工作区身份。先核对再解析文件或获取数据库连接，避免切换账号后读取其他人的卡片及评分。
+	if r.Header.Values("X-Practice-Scope") != nil && m.studyPrivateAccess(w, r) == "" {
+		return
+	}
 	var request struct {
 		Target domain.ReviewPolicy `json:"target"`
 		Token  string              `json:"token"`

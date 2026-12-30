@@ -1,9 +1,11 @@
 // 独立资料目录与目标页共用同一投影。筛选、检索和待确认表单仅在本页面保留，离线可用性不根据资料类型或链接猜测。
+import { PreviewTasks } from './PreviewQueue'
 import { useCallback, useEffect, useState } from 'react'
 import { ExternalLink, Plus } from 'lucide-react'
 import { api, Card, Dialog, Notice, useFeatures } from './runtime'
 import type { Goal, Attachment } from './GoalsView'
-import { errText, newID } from './shared'
+import { errText } from './shared'
+import { materialGoal } from './previewWork'
 import { useCitationSave } from './CardCitations'
 import { ChapterTasks } from './ChapterTasks'
 import { ChapterIntake } from './ChapterIntake'
@@ -147,16 +149,8 @@ export function MaterialShelf({ rev, goalID, draft, concepts, seed, clearSeed, o
   function startGoal() {
     if (!draft || !selection.length || outdated) return
     try {
-      const subjects = new Set(selection.map(item => item.value.subject).filter(Boolean))
-      const nodes = selection.map(({ value }) => ({
-        id: newID(), title: value.title, minutes: 15, requires: [], concept: '',
-        source: [value.title, locationOf(value.source)].filter(Boolean).join(' · '),
-      }))
-      const refs = selection.map((item, i) => ({ material: item.material, heads: item.heads, node: nodes[i].id }))
-      draft({ title: '资料研习 · ' + Array.from(nodes[0].title).slice(0, 100).join(''),
-        subject: subjects.size === 1 ? [...subjects][0] : subjects.size ? '跨学科研习' : '自主学习',
-        nodes, status: 'active', assessment: '', minutes: 25, accepted: [], deadline: '', template: '',
-        criteria: '独立解释资料的要点，并用一个新例子验证' }, refs)
+      const { goal, refs } = materialGoal(selection)
+      draft(goal,refs)
     } catch { setError('暂时无法创建步骤，请重试') }
   }
   const editing = edit || seed
@@ -203,6 +197,13 @@ export function MaterialShelf({ rev, goalID, draft, concepts, seed, clearSeed, o
         </select>
         <button className="ui-btn" onClick={reset}>重置资料筛选</button>
       </div>}
+      {draft && scope && <PreviewTasks kinds={['route','links']} scope={scope}
+        input={selection.length && !outdated ? { kind:'route',refs:selection.map(({material,heads}) => ({material,heads})) } : undefined}
+        deliver={proposal => {
+          if (!('goal' in proposal)) return false
+          draft(proposal.goal,proposal.refs)
+          return true
+        }} />}
       {!!selection.length && <div className="space-y-2 rounded-lg bg-canvas p-3 text-sm">
         <p>已选 {selection.length} 份 · 预计 {selection.length * 15} 分钟。可导出书目，或按选择顺序生成步骤，确认目标后才会关联。</p>
         <ol className="max-h-40 list-decimal overflow-y-auto pl-5">{selection.map(item => <li className="break-words" key={item.material}>{item.value.title}</li>)}</ol>

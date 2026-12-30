@@ -1,4 +1,5 @@
 /** 学习报告任务中心。只提交确认范围和控制版本，实际执行由工作台服务负责，离开页面不会产生额外请求。 */
+import { PreviewTasks } from './PreviewQueue'
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Field, Notice } from './runtime'
 import { errText, newID } from './shared'
@@ -114,6 +115,7 @@ export function ReportBatches({ day }: { day: Day }) {
         </section>
       })}</div>
     </fieldset>
+    <PreviewTasks />
     <ChapterTasks />
     <TutorTasks />
   </Card>
