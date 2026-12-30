@@ -97,6 +97,53 @@ func TestDeliveryReviewScope(t *testing.T) {
 	if _, err = m.confirmReview(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) {
 		t.Fatal("恢复环境原名后旧确认重新生效")
 	}
+	// 同一任务号若改为逐步手工确认，旧窗口必须失效。尝试提交旧号不能误删新窗口的确认。
+	first, err := m.PrepareReview(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = first.Confirmation
+	manual := req
+	manual.Level = delivery.Manual
+	next, err := m.PrepareReview(t.Context(), manual)
+	if err != nil || next.Confirmation == first.Confirmation {
+		t.Fatal("未独立签发手工预览", err)
+	}
+	if _, err = m.Start(req); !errors.Is(err, delivery.ErrReviewRequired) {
+		t.Fatal("同号新计划签发后旧确认仍可执行", err)
+	}
+	manual.Confirmation = next.Confirmation
+	manual.digest, err = manual.inputDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.confirmReview(t.Context(), manual); err != nil {
+		t.Fatal("拒绝旧确认误伤新许可", err)
+	}
+	// 不同任务号可同时待确认。停用整个模块必须一起撤销 L1 和 L2，之后只允许重新预览。
+	req.RequestID = uuid.NewString()
+	other, err := m.PrepareReview(t.Context(), req)
+	if err != nil || len(m.reviews) != 2 {
+		t.Fatal("独立任务许可被互相替代", err)
+	}
+	req.Confirmation = other.Confirmation
+	m.SetDeliveryEnabled(false)
+	if _, err = m.PrepareReview(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) || len(m.reviews) != 0 {
+		t.Fatal("停用后仍持有或签发许可", err)
+	}
+	m.SetDeliveryEnabled(true)
+	defer m.SetDeliveryEnabled(false)
+	for _, old := range []DeployTaskRequest{manual, req} {
+		if _, err = m.Start(old); !errors.Is(err, delivery.ErrReviewRequired) {
+			t.Fatal("重新启用后旧许可复活", old.Level, err)
+		}
+		if receipt, err := st.DeliveryReceipt(old.RequestID); err != nil || receipt != nil {
+			t.Fatal("旧许可产生执行回执", err)
+		}
+	}
+	if _, err = m.PrepareReview(t.Context(), req); err != nil {
+		t.Fatal("重新启用后无法重新预览", err)
+	}
 	if receipt, err := st.DeliveryReceipt(req.RequestID); err != nil || receipt != nil || len(m.List(false)) != 0 {
 		t.Fatal("预览或拒绝不应留下执行记录")
 	}

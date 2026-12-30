@@ -24,11 +24,31 @@ type automaticSession struct {
 	stop context.CancelFunc
 }
 
-// SetAutomaticSession 接收 enabled（bool，宿主是否启用交付），无返回值和错误。短锁只切换身份，不跨锁等待协程。
+// SetDeliveryEnabled 接收 enabled（bool，模块是否启用），无返回值和错误。
+// 与受理登记共用短锁，确保停用时同时撤销人工预览和定时许可。保留已受理的人工任务及其回执，
+// 重新启用后只能重新申请许可。此处不等待网络查询，也不在临界区内读取数据库。
+func (m *DeployManager) SetDeliveryEnabled(enabled bool) {
+	m.admission.Lock()
+	defer m.admission.Unlock()
+	m.reviewsDisabled = !enabled
+	if !enabled {
+		m.reviewEpoch++
+		clear(m.reviews)
+	}
+	m.setAutomaticSessionLocked(enabled)
+}
+
+// SetAutomaticSession 接收 enabled（bool，是否单独启用条件发布），无返回值和错误。短锁只切换身份，不跨锁等待协程。
 // 停用时立即使已签发的条件预览失效，即使旧预览随后才完成网络读取，也不能绑定到新会话。
 func (m *DeployManager) SetAutomaticSession(enabled bool) {
 	m.admission.Lock()
 	defer m.admission.Unlock()
+	m.setAutomaticSessionLocked(enabled && !m.reviewsDisabled)
+}
+
+// setAutomaticSessionLocked 接收 enabled（bool，是否允许条件发布），无返回值或错误。
+// 调用者已持有 admission。单独停用条件发布时保留同一模块内仍有效的人工确认。
+func (m *DeployManager) setAutomaticSessionLocked(enabled bool) {
 	if enabled {
 		if m.session == nil {
 			ctx, stop := context.WithCancel(context.Background())

@@ -27,11 +27,17 @@ type runFixture struct {
 	project, digest string
 	run             delivery.CheckRun
 	queries         int
+	// 单次回调用于精准复现读取平台期间的启停或重入，无需睡眠和后台协程。
+	duringRead func()
 }
 
 // ReadCheckRun 接收 ctx（预检上下文）、project、id、commit 和 digest（范围），返回模拟运行或选包不匹配错误。
 func (f *runFixture) ReadCheckRun(ctx context.Context, project string, id int64, commit, digest string) (delivery.CheckRun, error) {
 	f.queries++
+	if run := f.duringRead; run != nil {
+		f.duringRead = nil
+		run()
+	}
 	if ctx.Err() != nil || project != f.project || id != f.run.Run || commit != f.run.Commit || digest != f.digest {
 		return delivery.CheckRun{}, delivery.ErrRunEvidence
 	}
@@ -107,6 +113,37 @@ func TestArchiveCIReview(t *testing.T) {
 		t.Fatal("重跑后仍可确认", err)
 	}
 	f.run = original
+	// 无参、无返回值。模拟慢请求尚未取回 CI 时，另一窗口已为同一任务完成新预览，失败直接终止测试。
+	var latest DeliveryReview
+	f.duringRead = func() {
+		var readErr error
+		latest, readErr = m.PrepareReview(t.Context(), req)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+	}
+	if _, err = m.PrepareReview(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) {
+		t.Fatal("迟到的预览替换了新确认", err)
+	}
+	req.Confirmation = latest.Confirmation
+	if _, err = m.confirmReview(t.Context(), req); err != nil {
+		t.Fatal("新确认无法使用", err)
+	}
+	// 无参、无返回值或错误。在同一次人工预览中关闭并重开模块，验证只检查当前开关值不足以隔离旧响应。
+	f.duringRead = func() {
+		m.SetDeliveryEnabled(false)
+		m.SetDeliveryEnabled(true)
+	}
+	defer m.SetDeliveryEnabled(false)
+	if _, err = m.PrepareReview(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) || len(m.reviews) != 0 {
+		t.Fatal("跨越模块重启的预览仍能签发", err)
+	}
+	// 再次取得有效许可，避免用已经失效的确认号误判下面的包体替换检查。
+	plan, err = m.PrepareReview(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Confirmation = plan.Confirmation
 	if err = os.WriteFile(path, []byte("已替换"), 0600); err != nil {
 		t.Fatal(err)
 	}

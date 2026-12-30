@@ -150,13 +150,12 @@ func (s *Server) SetEvents(bus *events.Bus) {
 	s.DeployTasks.Events = bus
 }
 
-// Start enables the periodic auto-inspection loop (if configured in panel settings).
-// Implements module.Lifecycle so disabling "projects" pauses inspections while keeping host APIs.
+// Start 无参数、返回值或错误。允许新预览并按设置恢复巡检，旧确认和定时任务不会因重新启用而恢复。
 func (s *Server) Start() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = true
 	if s.DeployTasks != nil {
-		s.DeployTasks.SetAutomaticSession(true)
+		s.DeployTasks.SetDeliveryEnabled(true)
 	}
 	s.inspectMu.Unlock()
 	if s.AutoInspectMinutes != nil {
@@ -171,7 +170,7 @@ func (s *Server) Stop() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = false
 	if s.DeployTasks != nil {
-		s.DeployTasks.SetAutomaticSession(false)
+		s.DeployTasks.SetDeliveryEnabled(false)
 	}
 	s.inspectInterval = 0
 	s.recovery.reset(0)

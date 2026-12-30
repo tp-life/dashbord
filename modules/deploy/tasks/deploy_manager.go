@@ -330,13 +330,18 @@ func (t *deployTask) broadcastLocked(ev DeployTaskEvent) {
 type DeployManager struct {
 	// admission 只序列化同进程的受理，跨进程是否首次执行由数据库主键决定。
 	admission sync.Mutex
-	// 恢复与发布共用受理锁，仅保护标识登记，网络调用期间不持有受理锁。
-	recovering map[string]bool
-	session    *automaticSession
-	reviews    map[string]reviewPermit
-	Checks     RunReader
-	store      records.Records
-	deployer   *deployer.Engine
+	// 默认允许独立管理器进行人工预览，L3 仍需显式启用会话。
+	// 预览、恢复和发布共用受理锁，仅保护标识登记，网络调用期间不持有受理锁。
+	// 停用时递增代次，阻止跨越停用和重新启用的慢查询将旧证据签发成新许可。
+	reviewsDisabled bool
+	reviewEpoch     uint64
+	reviewOrder     uint64
+	recovering      map[string]bool
+	session         *automaticSession
+	reviews         map[string]reviewPermit
+	Checks          RunReader
+	store           records.Records
+	deployer        *deployer.Engine
 	// Events 向任务中心发布生命周期事件，未配置时跳过。
 	Events *events.Bus
 

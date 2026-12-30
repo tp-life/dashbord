@@ -213,7 +213,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 
 1. 阶段末执行[环境请求](../../modules/deploy/environments_test.go)、[环境仓储](../../modules/deploy/store/environment_test.go)和[环境清单](../../modules/deploy/web/tests/environments.test.mjs)用例。通过宿主升级部署模块 v4 的样本，旧实例不自动分配环境，也不产生同步待办。篡改内置生产风险后核实实例仍可见且无自动放行依据。打开改绑窗口后更名原环境、延迟同步定义或截断清单，确认改绑和解除均受阻。重新读取后允许人工处理仍悬空的标识。浏览器另验切换项目、隐藏期间保存、仅实例版本改变及原环境名称恢复后不沿用旧确认。
 2. 阶段末执行[传输副本](../../modules/deploy/deployer/package_transfer_test.go)、[来源核对](../../modules/deploy/deployer/gc_test.go)与[选包和 CI](../../modules/deploy/tasks/archive_ci_test.go)。替换等长文件并恢复修改时间、重建同名目录、改变清单或混入不兼容平台。首台发布前应停止，选包摘要不符时不得向平台查询。另验同包改备注或钉选后仍能用原预览。核验后改写原文件和清单，本次传输仍使用核验结果，下一次请求须重新核对。检查并行传输、临时空间不足、取消清理和共享文件上传。
-3. 执行[一次性授权](../../modules/deploy/tasks/review_test.go)与[确认范围](../../modules/deploy/web/tests/deliveryImpact.test.mjs)。提交被拒后恢复原环境，原确认号应失效，不能留下任务。图形设备另验切换窗口、断网、同一定时任务再次预览、受理后断线按原号读回。实际多主机和真实平台核对仍需联验。
+3. 阶段末执行[一次性授权](../../modules/deploy/tasks/review_test.go)、[启停与迟到响应](../../modules/deploy/tasks/archive_ci_test.go)和[确认范围](../../modules/deploy/web/tests/deliveryImpact.test.mjs)。提交被拒后恢复原环境，原确认号应失效，不能留下任务。跨停用周期返回的预览必须失效。同号预览以新签发的确认为准，旧请求后返回也不能替换它。图形设备另验切换窗口、断网、同一定时任务再次预览、受理后断线按原号读回。实际多主机和真实平台核对仍需联验。
 
 ### CI 确认与版本续办
 

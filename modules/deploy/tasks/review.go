@@ -58,6 +58,9 @@ type DeliveryReview struct {
 
 // reviewPermit 保存输入与各实例独立摘要，避免长期持有命令、主机凭据、路径或文件正文。
 type reviewPermit struct {
+	// 同一任务号可能收到不同时段的预览。按开始读取的顺序区分，防止慢响应替换较新的用户选择。
+	requestID  string
+	order      uint64
 	session    *automaticSession
 	plan       delivery.ConditionalPlan
 	input      string
@@ -304,6 +307,16 @@ func (m *DeployManager) checkArchive(ctx context.Context, project, number string
 // PrepareReview 接收 ctx（请求上下文）和 req（带请求号及所见版本的意图），返回五分钟内有效的确认预览或错误。
 // 只在短锁内清除过期项和签发，限制常驻数量。内存属于执行进程，重启失效，永不写同步与备份。
 func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest) (DeliveryReview, error) {
+	// 只在读取证据前后持锁。停用期间直接拒绝，重新启用也不能让旧请求借用新的发布权限。
+	m.admission.Lock()
+	if m.reviewsDisabled {
+		m.admission.Unlock()
+		return DeliveryReview{}, delivery.ErrReviewRequired
+	}
+	m.reviewOrder++
+	epoch, order := m.reviewEpoch, m.reviewOrder
+	m.admission.Unlock()
+
 	view, permit, err := m.inspectReview(ctx, req)
 	if err != nil {
 		return DeliveryReview{}, err
@@ -324,6 +337,9 @@ func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest
 	if err := ctx.Err(); err != nil {
 		return DeliveryReview{}, err
 	}
+	if m.reviewsDisabled || m.reviewEpoch != epoch {
+		return DeliveryReview{}, delivery.ErrReviewRequired
+	}
 	now := time.Now().UTC()
 	if permit.session != nil && (permit.session != m.session || permit.plan.CheckScheduled(now) != nil || req.AuthorizeOnce) {
 		return DeliveryReview{}, errors.New("请在当前设备选择未来 24 小时内的开始时间并重新预览")
@@ -333,6 +349,15 @@ func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest
 	}
 	for key, item := range m.reviews {
 		if !now.Before(item.expires) {
+			delete(m.reviews, key)
+			continue
+		}
+		// 定时任务号由目标和归档派生，不含开始时间。重选时段后旧窗口不能再抢先登记。
+		// 先比较请求顺序再替换，保持同一任务号最多有一个待确认许可，其他任务互不影响。
+		if item.requestID == view.RequestID {
+			if item.order > order {
+				return DeliveryReview{}, delivery.ErrReviewRequired
+			}
 			delete(m.reviews, key)
 		}
 	}
@@ -345,6 +370,7 @@ func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest
 	if permit.session != nil && permit.plan.From.Before(view.Expires) {
 		view.Expires = permit.plan.From
 	}
+	permit.requestID, permit.order = view.RequestID, order
 	permit.expires = view.Expires
 	m.reviews[view.Confirmation] = permit
 	return view, nil

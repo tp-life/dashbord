@@ -1,6 +1,6 @@
 /** 部署模块的单次确认与只读跟踪。页面只在用户确认时提交一次，断线、重连或重查都不会重新发布。 */
 import { restoreBatchStates } from './receiptSteps'
-import { deliveryImpact, matchesRun, matchesSource, matchesWaves, matchesWindow } from './deliveryImpact'
+import { deliveryImpact, matchesRun, matchesSource, matchesWaves, matchesWindow, readablePreflight } from './deliveryImpact'
 import { DeliveryReview, type ReviewPlan, type ReviewLevel } from './components/DeliveryReview'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, useLiveEvent, wsUrl, type DeployTask, type DeployInstanceState, type DeployLogEntry } from './runtime'
@@ -241,7 +241,10 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
         method: 'POST', timeoutMs: 30000, cache: 'no-store', body: raw, signal: ctl.signal,
       })
       if (ctl.signal.aborted || !mounted.current || current.current !== id) return
-      if ((level !== 'L3' && plan.request_id !== id) || !plan.confirmation || plan.level !== level || !plan.targets?.length || !Array.isArray(plan.findings) || plan.targets.some(target => !Array.isArray(target.findings)) || (body.kind === 'batch' && !plan.waves)) throw new Error('未收到完整的发布预览')
+      // 计划和每个目标都必须有可识别的预检结论。未知错误等级不能按提示渲染并放行确认。
+      if (!readablePreflight(plan) || plan.level !== level || (level !== 'L3' && plan.request_id !== id)) {
+        throw new Error('发布预览或预检结论不完整，请重新核对。')
+      }
       if (!matchesSource(plan, frozen)) throw new Error('项目、归档标识或内容摘要与所选来源不一致，请刷新后重新预览。')
       if (!matchesWaves(plan, frozen)) throw new Error('批次、首发目标或观察条件与所选策略不一致，请重新预览。')
       if (!matchesWindow(plan, frozen)) throw new Error('未收到匹配的定时窗口和授权范围，请返回重新预览。')

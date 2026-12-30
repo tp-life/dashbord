@@ -29,6 +29,32 @@ export function matchesSource(plan: ReviewPlan, body: Record<string, unknown>): 
     (!plan.build_digest || hash.test(plan.build_digest))
 }
 
+/** 接收 plan（ReviewPlan，服务端本次预览），返回是否能完整展示授权依据。缺失字段或未知等级返回 false。
+ * 计划级警告始终需要人工核对。实例级警告禁止定时授权，不能按普通文字提示展示后继续。
+ */
+export function readablePreflight(plan: ReviewPlan): boolean {
+  if (!plan || typeof plan.device !== 'string' || !plan.device.trim() ||
+      typeof plan.confirmation !== 'string' || !plan.confirmation.trim() ||
+      typeof plan.expires_at !== 'string' || !Number.isFinite(Date.parse(plan.expires_at)) ||
+      !Array.isArray(plan.targets) || !plan.targets.length) return false
+
+  /** 接收 items（分级结论列表）、allowWarning（boolean，是否允许人工处理警告），返回每条结论是否可用，无异常。 */
+  function valid(items: ReviewPlan['findings'], allowWarning: boolean): boolean {
+    if (!Array.isArray(items) || !items.length) return false
+    for (const item of items) {
+      if (!item || typeof item.message !== 'string' || !item.message.trim() ||
+          (item.level !== 'info' && !(allowWarning && item.level === 'warning'))) return false
+    }
+    return true
+  }
+
+  if (!valid(plan.findings, true)) return false
+  for (const target of plan.targets) {
+    if (!target || !valid(target.findings, plan.level !== 'L3')) return false
+  }
+  return true
+}
+
 /** 接收 plan（交付预览）和 body（原请求），返回运行及归档是否一致，无错误。
  * 旧服务可能忽略运行号，缺少同号回执时禁止继续。运行号始终保持字符串，避免长整数丢失精度。 */
 export function matchesRun(plan: ReviewPlan, body: Record<string, unknown>): boolean {
@@ -47,7 +73,13 @@ export function matchesRun(plan: ReviewPlan, body: Record<string, unknown>): boo
 /** 接收 plan（预览）和 body（原请求），返回是否与用户明确选择的时段及单实例一致，无错误。
  * 旧服务若漏回定时信息，绝不退回立即发布。时间以同一 UTC 瞬间核对，展示层再换算当地时间。 */
 export function matchesWindow(plan: ReviewPlan, body: Record<string, unknown>): boolean {
-  if (body.level !== 'L3') return plan.level !== 'L3' && !plan.schedule && !body.start_at
+  if (body.level !== 'L3') return (body.level === 'L1' || body.level === 'L2') && plan.level === body.level &&
+    (body.level !== 'L1' || body.kind === 'single') && !plan.schedule && !body.start_at
+  // 与服务器单次授权的范围保持一致。覆盖、重置和分批操作均需另行人工预览。
+  if (body.skip_build || body.build_now || body.override_path || body.target_version || body.strategy || body.rollout || body.stop_on_error) return false
+  for (const list of [body.deployment_ids, body.override_configs, body.fill_missing_paths, body.reinit_paths]) {
+    if (list !== undefined && (!Array.isArray(list) || list.length !== 0)) return false
+  }
   const target = plan.targets[0]
   if (body.kind !== 'single' || body.mode !== 'deploy' || body.action !== 'deploy' || !body.artifact_id || !body.ci_run || body.incremental !== false || plan.level !== 'L3' || plan.action !== 'deploy' ||
       !plan.schedule || plan.targets.length !== 1 || target?.id !== body.deployment_id || !target?.environment ||

@@ -1,7 +1,7 @@
 /** 发布确认仅基于本模块构造的原始请求与预览，无网络、凭据或真实主机。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkedArtifacts, deliveryImpact, matchesSource } from '../src/deliveryImpact.ts'
+import { checkedArtifacts, deliveryImpact, matchesSource, readablePreflight } from '../src/deliveryImpact.ts'
 
 const body = { project_id: 'p', kind: 'batch', level: 'L2', deployment_ids: ['a', 'b', 'c'], strategy: 'canary',
   rollout: { max_unavailable: 2, observe_seconds: 10, canary_id: 'b' } }
@@ -74,7 +74,11 @@ test('定时发布必须返回原时段、原目标与当前分支的同包证�
     { ci: { ...ci, branch_head: false } }, { ci: { ...ci, matched: false } },
     { targets: [{ ...target, risk: 'staging' }] }, { request_id: '' },
   ]) assert.ok(deliveryImpact({ ...preview, ...changed }, request).mismatch)
-  assert.ok(deliveryImpact(preview, { ...request, start_at: undefined }).mismatch)
+  assert.equal(deliveryImpact(preview, { ...request, override_configs: [] }).mismatch, false)
+  for (const change of [
+    { start_at: undefined }, { override_configs: ['file'] }, { reinit_paths: ['data'] }, { fill_missing_paths: ['a'] },
+    { skip_build: true }, { target_version: 'v1' }, { deployment_ids: ['a'] }, { strategy: 'serial' },
+  ]) assert.ok(deliveryImpact(preview, { ...request, ...change }).mismatch)
   assert.ok(deliveryImpact(preview, { ...request, level: 'L2' }).mismatch)
 })
 
@@ -110,4 +114,21 @@ test('核对金丝雀位置、观察时间、每批上限和停止条件', () =>
   assert.equal(deliveryImpact({ ...plan, waves }, serial).mismatch, false)
   assert.equal(deliveryImpact({ ...plan, waves: { ...waves, limit: 3, batches: [['a', 'b', 'c']] } },
     { ...body, strategy: 'parallel', rollout: undefined }).mismatch, false)
+})
+
+/** 无参数、无返回值。人工警告应可核对，缺失结论、未知等级或带实例警告的定时许可不得进入确认页。 */
+test('核对预检等级和授权范围', () => {
+  const warning = { level: 'warning', message: '核对发布窗口' }
+  const info = { level: 'info', message: '已有当前版本' }
+  const review = { device: '设备', level: 'L2', confirmation: 'one', expires_at: '2026-12-31T01:00:00Z',
+    findings: [warning], targets: [{ findings: [info, warning] }] }
+  assert.ok(readablePreflight(review))
+  assert.equal(readablePreflight({ ...review, level: 'L3' }), false)
+  assert.ok(readablePreflight({ ...review, level: 'L3', targets: [{ findings: [info] }] }))
+  for (const change of [
+    { device: '' }, { confirmation: ' ' }, { expires_at: 'invalid' }, { findings: [] },
+    { findings: [{ ...info, level: 'error' }] }, { targets: [{ findings: [info] }, { findings: [] }] },
+    { targets: [{ findings: [null] }] }, { targets: [{ findings: [{ ...warning, message: ' ' }] }] },
+  ]) assert.equal(readablePreflight({ ...review, ...change }), false)
+  assert.ok(deliveryImpact({ ...plan, level: 'L1' }, { ...body, level: 'L1' }).mismatch)
 })

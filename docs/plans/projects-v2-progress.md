@@ -61,7 +61,7 @@
 | Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属。新增分支校验待阶段末运行，[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
 | Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除。新增环境快照用例通过，临时库执行 v4 至 v10 迁移 SQL | 宿主旧库升级与浏览器联验 |
 | Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)、[来源核对](../../modules/deploy/deployer/gc_test.go)与[传输副本](../../modules/deploy/deployer/package_transfer_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
-| Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、跨设备边界及拒绝后失效 | 生产及预发实际确认流程 |
+| Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、拒绝与停用失效、同号确认隔离。前端确认范围 8 项通过 | 生产及预发实际确认流程 |
 | Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消及运行变化 | [整批复核与单次采样](./projects-v2-implementation.md#分批发布与故障恢复)、多主机滚动和并行 |
 | Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、动作替换、预览过期和重启失效 | [巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)、真实目标更换及配置漂移 |
 | Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | [代理部分恢复](../../modules/deploy/caddy/recovery_test.go)、回滚期间指向变化及远端故障注入 |
@@ -2993,3 +2993,11 @@ git diff --check
 
 - **同步与备份**　远端实例的版本与摘要沿用第 1 类 projects 兼容分区。临时副本、增量包和复用清单是第 3 类本机可再生文件，不同步、不备份。没有新增表或配置。
 - **待验证**　已补回归用例，阶段末集中编译、执行 Go 用例与竞态检查。真实多目标并发传输、磁盘空间不足与共享文件上传仍需联验。
+
+### Phase 9 · Q46 分级发布确认
+
+2026-12-31，停用部署模块时撤销全部未提交许可，阻止启停前后的慢预览沿用旧权限。同一任务号重新预览后只保留最新确认，其他任务号独立。前端拒绝缺失或无法识别的预检结论、L1 批量请求和带实例警告或覆盖指令的 L3 计划。
+
+- **同步与备份**　确认顺序、启停计数、待确认许可均属于第 3 类本机运行态，只驻留内存，不同步、不备份。已有回执和远端版本的归属不变，无新增表、设置或持久化意图。
+- **已验证**　[确认范围](../../modules/deploy/web/tests/deliveryImpact.test.mjs)8 项通过。新增 Go 场景通过只读运行端口模拟查询期间的重新预览和模块启停，无需连接平台或真实主机。
+- **待验证**　阶段末集中编译、执行 Go 用例和竞态检查。另验双窗口改选时间、预发及生产授权、网络中断和按原号核对。
