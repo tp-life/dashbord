@@ -1,5 +1,5 @@
 /** 议题交换。每次打开都重新读平台，离线意图与可自动提交的任务草稿使用不同命名空间。 */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice, useLiveEvent, useSettingsChanged } from './runtime'
 import { draftAccess, type DraftAccess } from './taskDraftVault'
 import type { Task } from './api'
@@ -12,6 +12,13 @@ import {
 export type { IssueTarget } from './issueReceipts'
 type Intent = { project: string; target: IssueTarget; choices: Choices }
 type Entry = Intent & { name: string; ciphertext: string }
+const prefix = 'dashbord.projects.issue.v1.'
+
+/** 接收 entry（Entry，用户选中的加密记录），返回它是否仍为本机原值。存储失效时拒绝沿用旧方向。 */
+function stillStored(entry: Entry) {
+  try { return localStorage.getItem(entry.name) === entry.ciphertext } catch { return false }
+}
+
 type Props = {
   project: string; target?: IssueTarget; select: (target?: IssueTarget) => void
   saved: (task: Task) => void
@@ -21,7 +28,7 @@ type Props = {
  * 每次显式保存都分配独立键，避免一个窗口覆盖另一窗口尚未确认的方向。密文不包含预览、正文和任何授权。
  */
 async function storeIntent(access: DraftAccess, intent: Intent): Promise<Entry> {
-  const name = 'dashbord.projects.issue.v1.' + access.scope + '.' + crypto.randomUUID()
+  const name = prefix + access.scope + '.' + crypto.randomUUID()
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const encoder = new TextEncoder()
   const raw = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(name) },
@@ -38,7 +45,7 @@ async function readIntents(access: DraftAccess, project: string) {
   const entries: Entry[] = []
   let unreadable = 0
   for (const name of Object.keys(localStorage)) {
-    if (!name.startsWith('dashbord.projects.issue.v1.' + access.scope + '.')) continue
+    if (!name.startsWith(prefix + access.scope + '.')) continue
     try {
       const ciphertext = localStorage.getItem(name)
       if (!ciphertext) continue
@@ -63,6 +70,18 @@ export function IssueExchange({ project, target, select, saved }: Props) {
   const [access, setAccess] = useState<DraftAccess>()
   const [entries, setEntries] = useState<Entry[]>([])
   const [warning, setWarning] = useState('')
+  const [restoring, setRestoring] = useState<IssueTarget>()
+  const scan = useRef(0)
+  const pending = selectedIntent(entries, target)
+  // 一条已移除的本机选择不能悄悄变成普通打开，尤其不能在新建场景下默认勾选拉取标题。
+  const missing = !!target && restoring === target && !pending
+  useLayoutEffect(() => {
+    if (missing) {
+      select()
+      setWarning('这份本机选择已被移除或替换，请重新选择议题。')
+    }
+    if (!target) setRestoring(undefined)
+  }, [missing, target, select])
   const active = useRef<IssueTarget | undefined>(undefined)
   // 加密存储可能在用户切换项目后才完成。新记录仍保存在原项目，迟到的保存不能关闭新窗口。
   useLayoutEffect(() => {
@@ -77,11 +96,7 @@ export function IssueExchange({ project, target, select, saved }: Props) {
         const identity = await api<{ scope: string; key: string }>('/api/projects-hub/drafts/v1',
           { cache: 'no-store', signal: ctl.signal, timeoutMs: 5000 })
         const key = await draftAccess(identity)
-        const result = await readIntents(key, project)
-        if (ctl.signal.aborted) return
-        setAccess(key)
-        setEntries(result.entries)
-        if (result.unreadable) setWarning('部分本机议题选择无法解密，已保留原记录。')
+        if (!ctl.signal.aborted) setAccess(key)
       } catch {
         if (!ctl.signal.aborted) setWarning('本机加密草稿不可用。仍可在线核对议题。')
       }
@@ -90,21 +105,60 @@ export function IssueExchange({ project, target, select, saved }: Props) {
     return () => ctl.abort()
   }, [project])
 
+  /** 无参数，返回本机列表刷新完成通知。多窗口写入会连续发出事件，只有最后一次扫描可更新界面。
+   * 密文未变就保留原对象，避免另一个窗口新增同号选择时重置本窗口已核对的方向和预览。 */
+  const refresh = useCallback(async () => {
+    if (!access) return
+    const seq = ++scan.current
+    try {
+      const result = await readIntents(access, project)
+      if (seq !== scan.current) return
+      setEntries(previous => {
+        const known = new Map(previous.map(entry => [entry.name, entry]))
+        return result.entries.map(entry => {
+          const old = known.get(entry.name)
+          return old?.ciphertext === entry.ciphertext ? old : entry
+        })
+      })
+      if (result.unreadable) setWarning('部分本机议题选择无法解密，已保留原记录。')
+    } catch {
+      if (seq === scan.current) setWarning('无法读取本机议题选择，请核对浏览器的存储权限。')
+    }
+  }, [access, project])
+
+  useEffect(() => {
+    if (!access) return
+    const scope = prefix + access.scope + '.'
+    /** 接收 event（StorageEvent，其他页面的存储变更），无返回值或异常。清空存储时同样撤下旧记录。 */
+    function changed(event: StorageEvent) {
+      if (event.key === null || event.key.startsWith(scope)) void refresh()
+    }
+    window.addEventListener('storage', changed)
+    window.addEventListener('focus', refresh)
+    void refresh()
+    // 离开协作页后不再接收其他窗口通知，已经开始的解密也不得恢复旧列表。
+    return () => {
+      scan.current++
+      window.removeEventListener('storage', changed)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [access, refresh])
+
   /** 接收 entry（已保存的密文快照）。仅移除本次处理的原值，无返回值，存储失败保留核对入口。 */
   function discard(entry: Entry) {
     try {
       if (localStorage.getItem(entry.name) === entry.ciphertext) localStorage.removeItem(entry.name)
-      setEntries(rows => rows.filter(row => row.name !== entry.name))
+      // 当前窗口收不到自己的存储事件。重读也让正在解密的旧扫描失效，防止刚删除的行再次出现。
+      void refresh()
     } catch { setWarning('无法删除本机选择。它不会自动执行。') }
   }
-  const pending = selectedIntent(entries, target)
   /** 接收 choices（逐字段方向），返回保存结果。先写后删，断电或写满时不丢弃之前的选择。 */
   async function remember(choices: Choices) {
     if (!target || !access) throw new Error('当前无法加密保存，请保留本页')
     // 密文只保存本次选择与两项来源标识。列表候选和关闭版本均需下次在线重读。
-    const next = await storeIntent(access, { project, target: { number: target.number, import_id: target.import_id }, choices })
+    await storeIntent(access, { project, target: { number: target.number, import_id: target.import_id }, choices })
     if (pending) discard(pending)
-    setEntries(rows => [next, ...rows])
+    else void refresh()
     if (active.current === target) select()
   }
   /** 接收 task（Task，核实过所选字段的任务），无返回值。过期窗口忽略回执，删除失败仍保留本机选择。 */
@@ -118,10 +172,10 @@ export function IssueExchange({ project, target, select, saved }: Props) {
     {entries.map(entry => <div className="flex flex-wrap items-center gap-2 text-sm" key={entry.name}>
       <span>议题 #{entry.target.number} · 本机选择待核对 · {keys.filter(key => entry.choices[key])
         .map(key => titles[key] + (entry.choices[key] === 'push' ? '写回' : '拉取')).join('、')}</span>
-      <button type="button" className="ui-btn" onClick={() => select(entry.target)}>重新比较</button>
+      <button type="button" className="ui-btn" onClick={() => { setRestoring(entry.target); select(entry.target) }}>重新比较</button>
       <button type="button" className="ui-btn ui-btn-ghost" onClick={() => discard(entry)}>移除选择</button>
     </div>)}
-    {target && <ExchangeDialog key={pending?.name ?? target.import_id + '/' + target.number} project={project} target={target} select={select} saved={finish}
+    {target && !missing && <ExchangeDialog key={pending?.name ?? target.import_id + '/' + target.number} project={project} target={target} select={select} saved={finish}
       pending={pending} remember={access ? remember : undefined} />}
   </>
 }
@@ -217,6 +271,12 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
   /** 接收 offline（是否仅保存本机选择），返回异步执行结果。写入失败后废弃预览，禁止原样重发。 */
   async function apply(offline: boolean) {
     if (writing.current || empty) return
+    // 其他窗口可能已移除选择，而存储通知尚在排队。提交前再次读取原值，不能凭弹窗内的副本写入平台。
+    if (pending && !stillStored(pending)) {
+      invalidate()
+      setError('这份本机选择已被移除或替换，请关闭后重新选择')
+      return
+    }
     const session = reading.current
     if (!offline && (!session || session.signal.aborted || document.hidden || !navigator.onLine)) {
       invalidate()
@@ -230,7 +290,7 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
         return
       }
       if (!view || problem || (closing && !accepted) || (pushes.length && !confirmRemote)) return
-      const result = await api<{ task: Task; existed: boolean }>(url, { method: 'POST', timeoutMs: 45000,
+      const result = await api<{ task: Task; existed: boolean }>(url, { method: 'POST', signal: session?.signal, timeoutMs: 45000,
         body: JSON.stringify({ import_id: target.import_id, token: view.token, creating: !view.local,
           choices, accepted, confirm_remote: confirmRemote }) })
       // 窗口切换或断网不能撤销平台上已发送的操作。迟到回执不得消费离线选择或关闭另一个弹窗。
@@ -238,6 +298,8 @@ function ExchangeDialog({ project, target, select, saved, pending, remember }: P
       verifyIssueReceipt(project, view, choices, result)
       saved(result.task)
     } catch (reason) {
+      // 主动中断等待时保留结果待核对提示，网络层的取消错误不能冒充平台拒绝。
+      if (!offline && session?.signal.aborted) return
       setError(reason instanceof Error ? reason.message : '操作结果未知，请重新核对')
       if (!offline) setView(undefined)
     } finally {

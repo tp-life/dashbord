@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useGitWriteAccess } from './useGitWriteAccess'
+import { useResourceSuspension } from './useResourceVisibility'
 import { CheckoutDialog } from './CheckoutDialog'
 import { useLiveEvent, useSettingsChanged, useShell } from './runtime'
 import { Card, EmptyState, Notice, Pill, Segmented, Tag } from './runtime'
@@ -64,6 +65,10 @@ export function CollabTab({
   const [review, setReview] = useState<RemotePR | null>(null)
   const request = useRef(0)
   const writing = useRef(false)
+  // 关闭平台议题使用宿主确认框。切页或断网后即使列表未刷新，也不能沿用离开前的确认。
+  // 只作废本窗口的关闭意图，不中断同一页面正在加载的列表或评审草稿。
+  const closeEpoch = useRef(0)
+  useResourceSuspension(() => { closeEpoch.current++ })
   // 目录或权限变化时卸载整个预览，切回原项目也必须重新核对。平台评审草稿独立保留。
   useLayoutEffect(() => { setReview(null) }, [project.local_dir, project.archived, capability.available])
 
@@ -124,8 +129,9 @@ export function CollabTab({
 
   /** 接收 iss（RemoteIssue，当前议题行），无返回值。列表变化后旧确认失效，平台回执未知时仅刷新列表。 */
   const closeIssue = (iss: RemoteIssue) => {
-    if (!iss.import_id || !iss.close_version || writing.current) return
+    if (!iss.import_id || !iss.close_version || writing.current || document.hidden) return
     const seq = request.current
+    const epoch = closeEpoch.current
     confirm({
       title: `关闭 Issue #${iss.number}？`,
       description: `${caps?.repo_path || '当前仓库'} · ${iss.title}。仅关闭平台议题，关联任务仍需单独验收。`,
@@ -134,6 +140,10 @@ export function CollabTab({
       /** 无参数，返回 Promise<void>。同一窗口只允许一次写入，过期弹窗不会对重载后的仓库发起操作。 */
       onConfirm: async () => {
         if (seq !== request.current || writing.current) return
+        if (epoch !== closeEpoch.current || document.hidden || !navigator.onLine) {
+          notify('页面或网络状态已变化，请重新核对议题后再关闭。', true)
+          return
+        }
         writing.current = true
         setBusyKey(`close-iss:${iss.number}`)
         try {
@@ -354,7 +364,8 @@ export function CollabTab({
                         >
                           {iss.title}
                         </button>
-                        {iss.labels.map((lb) => (
+                        {/* 列表中的空标签可能被编码为空值，不能让整页失去比较入口。提交前仍逐项检查完整的平台详情。 */}
+                        {(iss.labels ?? []).map((lb) => (
                           <Tag key={lb}>{lb}</Tag>
                         ))}
                         {!iss.import_id && <Tag>来源待核实</Tag>}

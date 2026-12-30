@@ -44,7 +44,7 @@
 | Q22 | 集中版、锁定版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态，[多块释放和重开](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[窗口切换与停用日程](../../scripts/e2e-projects-timeline.mjs) | 两端时钟偏差、确认与任务结束交错 |
 | Q23 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开，[临时仓库关联与回执](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过，[跨窗口撤销验收和重开](../../scripts/e2e-projects-acceptance.mjs) | 真实平台评审与流水线 |
 | Q24 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认，[同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过，[分支头变化与重新确认](../../scripts/e2e-projects-acceptance.mjs) | 临时克隆之外的离线同号与实际交付 |
-| Q25 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护，[字段冲突与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)本机用例通过 | 双窗口选择冲突与真实平台确认 |
+| Q25 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护，[字段冲突与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)本机用例通过，[同源双标签相反选择](../../scripts/e2e-projects-issues.mjs) | 真实平台权限与离线双方修改 |
 | Q26 | 集中版、锁定版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入，[改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[双窗口改期及断线](../../scripts/e2e-projects-timeline.mjs) | 跨设备交错同步 |
 | Q27 | 集中版、锁定版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs)，[合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 浏览器撤权和中断恢复 |
 | Q28 | 集中版、锁定版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复)，[同路径替换](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 两个真实服务并行运行 |
@@ -3127,7 +3127,7 @@ git diff --check
 | 决策 | 已通过的本机范围 | 待补验证 |
 |---|---|---|
 | Q22、Q26 | 宿主 [TestProjectTimelineAndToday](../../internal/contracts/projects_today_test.go)、[日程批次](../../modules/schedule/reference_batch_test.go)和[任务回执](../../modules/projects/today_test.go)检查改期前后时间块、完成后释放及重开，[浏览器演练](../../scripts/e2e-projects-timeline.mjs)覆盖切页、跨窗口修改和断线 | 多端时钟和交错同步 |
-| Q23–Q25 | [双克隆身份与编号冲突](../../modules/projects/task_delivery_identity_test.go)、[议题字段交换](../../modules/projects/collab_exchange_test.go)、[独立关闭](../../modules/projects/collab_issue_close_test.go) | 两窗口相反选择、真实流水线及平台权限 |
+| Q23–Q25 | [双克隆身份与编号冲突](../../modules/projects/task_delivery_identity_test.go)、[议题字段交换](../../modules/projects/collab_exchange_test.go)、[独立关闭](../../modules/projects/collab_issue_close_test.go)、[双标签选择与撤回](../../scripts/e2e-projects-issues.mjs) | 真实流水线及平台权限 |
 | Q27–Q29 | [自动储藏](../../modules/projects/git_stash_test.go)、[合并与重置](../../modules/projects/git_sequence_test.go)、[同路径替换](../../modules/projects/worktree_actions_test.go)、[模拟抓取期间写入](../../modules/projects/collab_safety_test.go) | 真实服务、撤权和中断恢复 |
 | Q33–Q34 | [平台规则及回执](../../modules/projects/collab_review_test.go)、[行内定位](../../modules/projects/collab_review_inline_test.go)、[环境检查与审批](../../modules/projects/environment_test.go) | 真实账号、其他系统及窗口乱序 |
 | Q41–Q43 | [CI 读取和授权范围](../../modules/projects/ci_action_test.go)、[无效引用重放](../../modules/projects/ci_dispatch_test.go)、[钩子及输入漂移](../../modules/projects/local_ci_test.go)、[同提交切分支、分离 HEAD 和推送回执丢失](../../modules/projects/release_safety_test.go) | 平台预发布、断网恢复及浏览器跨窗口操作 |
@@ -3209,3 +3209,11 @@ git diff --check
 使用已有程序 `782b607d` 和从 `7b0b568d` 加本批代码导出的隔离树 `e0ef5cc9`。临时 Vite 服务使用锁定的 Workbench v0.6.1，Node.js 26.15.1、Chrome for Testing 149。交付预览与回执用例通过。[双窗口演练](./projects-v2-implementation.md#双仓库同号任务交付)改为按实际完成标记识别重开、按宿主回读核对最终状态后，44 个检查点通过。另一窗口修改同项目的第二张卡片，第一张卡片版本未变，旧预览与勾选均失效。目标分支追加普通提交后旧确认返回 409，再次明确验收后成功关闭。第二个窗口在首个窗口收到回执前重开，最终关闭依据已清除，交付历史与四项研发关联仍在。两次明确提交之外没有重发。报告位于 `.omx/audits/projects-v2/e0ef5cc9/acceptance.json`。
 
 交付历史和研发引用沿用 `projects` 任务的同步、快照及整机恢复。窗口预览、勾选、请求状态和临时 Git 仓库不纳入同步或备份，无新增持久化字段。本轮未重新编译，未连接真实托管平台或跨物理设备测试。
+
+### Phase 9 议题方向的跨标签保存与撤回
+
+2026-12-31，Q25。[议题选择](../../modules/projects/web/src/IssueExchange.tsx)监听同一工作区的存储变化，重新聚焦时补查本机记录。解密完成顺序不能覆盖更新的列表。未变化的记录保留原对象，另一标签增加同号选择不会替换当前比较。移除已打开的记录会撤下弹窗，提交前也核对密文原值。断线时停止等待平台回执，保留方向供人工核对。[协作列表](../../modules/projects/web/src/CollabTab.tsx)兼容空标签，切页或断线后拒绝旧的独立关闭确认。
+
+使用已有程序 `782b607d` 和从 `f23cd283` 加本批代码导出的隔离树 `6af78d8f`。临时 Vite 服务使用锁定的 Workbench v0.6.1、Node.js 26.15.1 和 Chrome for Testing 149。两项选择与回执用例通过。首次演练发现列表标签缺失会导致页面渲染失败，修复后使用空值样本。读取次数按另一标签操作前后的增量核对，兼容开发环境重复挂载。[双标签演练](./projects-v2-implementation.md#议题双向修改与独立关闭)的 43 个检查点通过。只向模拟接口发送两次明确操作，第一次收到重复导入回执，第二次重新比较后拉取标题。平台写回和独立关闭请求均为零。脱敏记录保存在 `.omx/audits/projects-v2/6af78d8f/`。
+
+议题来源、标签和共同版本沿用 `projects` 任务的同步、快照和整机恢复。本机方向仍受当前浏览器的草稿密钥保护，未确认的方向和临时授权不进入同步或备份。没有新增持久化字段。本轮复用已有程序，未重新编译。两标签共用同一浏览器，未验证真实平台或跨设备并发。
