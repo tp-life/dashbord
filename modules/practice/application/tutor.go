@@ -84,6 +84,12 @@ type TutorCall struct {
 	Output   int                `json:"output_tokens"`
 }
 
+// tutorPassageReader 是本轮请求单独装配的外部来源端口。普通本地仓储没有跨来源读取权限。
+type tutorPassageReader interface {
+	// CheckTutorPassage 接收授权范围，返回原件缺失、版本变化、选文越界或用户撤权错误。不会获得其他资料。
+	CheckTutorPassage(domain.TutorPassage) error
+}
+
 // TutorRepository 只允许核对用户选择的学习资料、授权范围和本机调用流水，模型不能写入正式业务数据。
 type TutorRepository interface {
 	// CurrentBudget 无参数，返回本机生效规则或禁用、缺项、冲突和读取错误。
@@ -114,6 +120,8 @@ type tutorDigest struct {
 
 // tutorGrant 只在内存保留摘要。结果用于处理回执丢失，过期、手动停止及关闭时销毁。
 type tutorGrant struct {
+	// 外部选文只保留来源类别。来源模块的变更事件不能可靠定位到单一划线，按类别停止尚未交付的许可。
+	passageFormat string
 	// 仅持有复查所需的标识，不能在通知回调中保留原始提问、摘录或推断。
 	check    *domain.TutorInput
 	quote    domain.TutorQuote
@@ -140,6 +148,24 @@ func scopeOf(in domain.TutorInput) tutorScope {
 		scope.memories = in.Access + ":" + string(raw)
 	}
 	return scope
+}
+
+// InvalidatePassages 接收来源类别 format（string），撤销该来源尚未交付的划线授权，无返回值或外部错误。
+// 锁内只删除短期许可并通知取消，不等待网络。账本仍由原调用完成结算，已经收到请求的服务商可能计费。
+func (g *TutorGate) InvalidatePassages(format string) {
+	if format == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key, grant := range g.grants {
+		if grant.passageFormat == format {
+			delete(g.grants, key)
+			if grant.cancel != nil {
+				grant.cancel()
+			}
+		}
+	}
 }
 
 // InvalidateMemories 无参数，在本机许可、记忆或恢复变化时取消依赖记忆的请求并删除回执。普通问答不受影响，无外部调用或错误。
@@ -188,6 +214,16 @@ func tutorMaterial(repo TutorRepository, owner string, in domain.TutorInput) (do
 	p, err := domain.BuildTutorPrompt(in, goal)
 	if err != nil {
 		return p, tutorDigest{}, expires, err
+	}
+	// 每次生成或比对授权摘要时都重新核对来源，禁止把本机曾预览的文字当成当前有效许可。
+	if in.Passage != nil {
+		reader, ok := repo.(tutorPassageReader)
+		if !ok {
+			return p, tutorDigest{}, expires, errors.New("当前请求没有划线授权")
+		}
+		if err = reader.CheckTutorPassage(*in.Passage); err != nil {
+			return p, tutorDigest{}, expires, err
+		}
 	}
 	// 面试及口语录音没有课程来源可供核验。预览、发送和结果交付均独立核对考试状态，避免用语音入口绕开训练限制。
 	if in.Speech != nil && (in.Speech.Job != nil || in.Speech.Oral != nil) {
@@ -271,6 +307,9 @@ func (g *TutorGate) Preview(repo TutorRepository, model TutorModel, owner, id st
 		return zero, errors.New("上一轮已过期或范围发生变化，请移除引文后重新预览")
 	}
 	grant := &tutorGrant{quote: quote, previous: in.Previous, owner: owner, route: route, digest: digest, expires: expires, scope: scopeOf(in)}
+	if in.Passage != nil {
+		grant.passageFormat = in.Passage.Source.Format
+	}
 	if len(in.Memories) > 0 {
 		grant.check = &domain.TutorInput{Purpose: in.Purpose, Goal: in.Goal, Access: in.Access, Memories: append([]domain.MemoryRef(nil), in.Memories...)}
 	}
@@ -478,6 +517,10 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 		return zero, errors.New("导师预算已变化，请重新预览")
 	}
 	call := TutorCall{Quote: v.quote, Reserved: v.quote.Reserved, Memories: in.Memories, ID: id, Purpose: in.Purpose, Model: route.Model, Provider: route.Provider, Started: started.Unix(), State: "unknown"}
+	// 账本区分外部划线与手填讲解，只记录用途，不保留来源标识、标题、选文或个人问题。
+	if in.Passage != nil {
+		call.Purpose = "passage_coach"
+	}
 	if err = repo.BeginTutor(owner, call); err != nil {
 		var rejected BudgetRejected
 		if errors.As(err, &rejected) {
@@ -554,8 +597,8 @@ func (g *TutorGate) Run(parent context.Context, repo TutorRepository, model Tuto
 	if g.grants[id] != v || ctx.Err() != nil {
 		return zero, errors.New("授权已撤销，结果已丢弃")
 	}
-	// 选段转写和翻译不提供后续对话引用。交付后立即销毁授权，不在通用回执池保留字幕，也不允许重复提交同一票据。
-	if in.Speech == nil && in.Captions == nil {
+	// 划线、转写和翻译不提供后续对话引用。交付后立即销毁授权，不缓存私有结果，也不允许重复提交同一票据。
+	if in.Speech == nil && in.Captions == nil && in.Passage == nil {
 		v.result = &out
 	}
 	return out, nil

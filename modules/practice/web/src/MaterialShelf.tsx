@@ -246,7 +246,7 @@ export function MaterialShelf({ rev, goalID, draft, concepts, seed, clearSeed, o
             </label>}
             {item.status === 'conflict' ? <p className="text-muted">有 {item.heads.length} 个并发版本，请核对后再继续使用。</p> : <>
               {locationOf(v.source) && <p>{locationOf(v.source)}</p>}
-              {item.status === 'active' && v.source.mark && <OpenMark practice key={item.heads.join()} source={v.source} scope={scope} />}
+              {item.status === 'active' && v.source.mark && <OpenMark practice item={item} key={item.heads.join()} source={v.source} scope={scope} />}
               {v.progress.resume && <p className="text-primary">续学位置 · {v.progress.resume}</p>}
               {!!v.tags.length && <p className="text-xs text-muted">{v.tags.map(tag => '#' + tag).join(' ')}</p>}
               {href && <a className="inline-flex max-w-full items-center gap-1 text-primary hover:underline" href={href} target="_blank" rel="noopener noreferrer">

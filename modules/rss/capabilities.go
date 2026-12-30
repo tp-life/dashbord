@@ -1,3 +1,4 @@
+// 在宿主总线发布阅读划线等读取能力，数据由本模块自行核验。
 package rss
 
 import (
@@ -17,13 +18,15 @@ type (
 	ArticleMarkdown           = contract.ArticleMarkdown
 )
 
-// RegisterCapabilities publishes RSS's readability, HTML-to-Markdown, article Markdown export,
-// collect bridge and reading chat capabilities (declared in manifest.go) onto b.
+// RegisterCapabilities 接收宿主能力总线，无返回值。独立模式没有总线时跳过，注册错误由宿主清单核对。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 	man := m.Manifest()
+	// 导师引用单独登记。已有定位与自测能力不能自动获得向模型提供文字的权限。
+	_ = tutorPassage.Provide(b, m.ID(), man.MustCapability(tutorPassage.ID), m.readTutorPassage)
+	_ = readingMark.Provide(b, m.ID(), man.MustCapability(readingMark.ID), m.readingMarks)
 	m.provideCollectBridge(b, man)
 	m.provideChats(b, man)
 

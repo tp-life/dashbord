@@ -51,6 +51,15 @@ func (m *Module) Register(h host.Context) error {
 	bookMarks.Consume(h.Broker(), m.ID())
 	articleMarks.Consume(h.Broker(), m.ID())
 	collectMarks.Consume(h.Broker(), m.ID())
+	// 单独声明导师用途，旧版定位能力可用并不代表用户能够对外发送选文。
+	bookPassage.Consume(h.Broker(), m.ID())
+	articlePassage.Consume(h.Broker(), m.ID())
+	savedPassage.Consume(h.Broker(), m.ID())
+	if m.Events != nil {
+		for _, eventType := range passageEvents {
+			m.Events.Subscribe(eventType, m.ID(), m.onPassageChange)
+		}
+	}
 	sourceActivity.Consume(h.Broker(), m.ID())
 	m.RegisterCapabilities(h.Broker())
 	if m.ctx != nil {

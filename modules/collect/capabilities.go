@@ -1,3 +1,4 @@
+// 收藏通过宿主总线发布能力，快照定位与正文的权限分开校验。
 package collect
 
 import (
@@ -49,15 +50,16 @@ type CollectLookupResult struct {
 	URLItems []CollectItem     `json:"url_items,omitempty"`
 }
 
-// RegisterCapabilities publishes collect's full-fidelity versioned capabilities
-// (`collect.quick_save.v1`, `collect.lookup_sources.v1`, `collect.get_card.v1`, `collect.local_file.v1`)
-// and extension slots (`collect.item.actions`).
+// RegisterCapabilities 接收宿主总线，发布清单中的能力，无返回值。独立运行无总线时跳过，重复注册由宿主清单检查。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 
 	man := m.Manifest()
+	// 导师引用单独登记。已有定位与自测能力不能自动获得向模型提供文字的权限。
+	_ = tutorPassage.Provide(b, m.ID(), man.MustCapability(tutorPassage.ID), m.readTutorPassage)
+	_ = snapshotMarks.Provide(b, m.ID(), man.MustCapability(snapshotMarks.ID), m.readingLocations)
 	for _, sl := range collectSlots {
 		b.RegisterSlot("collect", sl)
 	}

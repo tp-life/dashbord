@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Field, Notice } from './runtime'
 import { errText, newID } from './shared'
+import { TutorTasks } from './TutorLedger'
 import { ChapterTasks } from './ChapterTasks'
 import type { Day } from './study'
 
@@ -114,5 +115,6 @@ export function ReportBatches({ day }: { day: Day }) {
       })}</div>
     </fieldset>
     <ChapterTasks />
+    <TutorTasks />
   </Card>
 }

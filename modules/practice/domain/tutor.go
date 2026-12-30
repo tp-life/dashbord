@@ -1,4 +1,4 @@
-// 单次辅导只接受用户写下的文本及明确选中的目标摘要。导师输出属于待确认建议，不能拥有成绩或自动写入权限。
+// 单次辅导只接受本人输入与逐项授权的参考内容。导师输出属于待确认建议，不能拥有成绩或自动写入权限。
 package domain
 
 import (
@@ -10,6 +10,7 @@ import (
 
 // TutorInput 固定用户选择的用途、教学法和可选资料版本。文字不写入调用日志，追问也要重新确认。
 type TutorInput struct {
+	Passage  *TutorPassage     `json:"passage,omitempty"`
 	Speech   *SpeechSelection  `json:"speech,omitempty"`
 	Captions *CaptionSelection `json:"captions,omitempty"`
 	Focus    *TutorFocus       `json:"focus,omitempty"`
@@ -51,6 +52,10 @@ var tutorModes = map[string]string{
 // 只列举标题、学科和验收条件，未授权的路线、资料位置、作答、面试及个人记忆均不进入请求。
 func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 	var out TutorPrompt
+	passage, err := in.passageContext()
+	if err != nil {
+		return out, err
+	}
 	// 独立用途必须先于普通文本分支核对，防止在对话、讲解或出题中混入未预览的字幕字段。
 	if in.Speech != nil || in.Purpose == "speech" || in.Purpose == "job_speech" || in.Purpose == "english_speech" {
 		if p != nil {
@@ -82,7 +87,7 @@ func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 	if in.Source != nil && in.Purpose != "variation" && in.Purpose != "cause" && in.Purpose != "critique" && in.Purpose != "project_review" && in.Purpose != "guidance" && in.Purpose != "hint" {
 		return out, errors.New("所选作答只能用于单次点评")
 	}
-	out.User = in.Text
+	out.User = in.Text + passage
 	if in.Focus != nil {
 		context, err := in.Focus.context(in)
 		if err != nil {

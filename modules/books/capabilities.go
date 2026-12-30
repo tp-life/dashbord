@@ -1,3 +1,4 @@
+// 在宿主总线发布书籍书签与划线等读取能力，数据由本模块自行核验。
 package books
 
 import (
@@ -9,14 +10,15 @@ import (
 	"github.com/tp-life/workbench/broker"
 )
 
-// RegisterCapabilities publishes books' shelf query and chapter-grouped annotation Markdown export
-// capabilities (`books.list.v1`, `books.export_annotations.v1`) onto CapabilityBroker.
-// Note: `books` follows the `rss` (阅读) feature switch in `cmd/dashbord/main.go`.
+// RegisterCapabilities 接收宿主能力总线，无返回值。独立模式没有总线时跳过，注册错误由宿主清单核对。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 	man := m.Manifest()
+	// 导师引用单独登记。已有定位与自测能力不能自动获得向模型提供文字的权限。
+	_ = tutorPassage.Provide(b, m.ID(), man.MustCapability(tutorPassage.ID), m.readTutorPassage)
+	_ = readingMark.Provide(b, m.ID(), man.MustCapability(readingMark.ID), m.readingMarks)
 	m.provideHighlights(b)
 
 	_ = b.Provide(

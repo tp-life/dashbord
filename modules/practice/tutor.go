@@ -235,8 +235,8 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "请核对导师请求格式"})
 		return
 	}
-	// 专注提问、字幕翻译与按来源出题绑定当前工作区。重新登录后旧页面的预览和确认均不能借用新身份，普通导师入口沿用原身份规则。
-	if cmd.Input != nil && (cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
+	// 原件划线、专注提问、字幕翻译与按来源出题绑定当前工作区。重新登录后旧页面的预览和确认均不能借用新身份，普通导师入口沿用原身份规则。
+	if cmd.Input != nil && (cmd.Input.Passage != nil || cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
 		access, err := m.accessFor(r)
 		if err != nil || access == nil || access.Scope == "" || access.Scope != r.Header.Get("X-Practice-Scope") {
 			writeJSON(w, 403, map[string]string{"error": "请在原学习工作区核对导师请求"})
@@ -246,6 +246,11 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 	var result any
 	var err error
 	model := m.Tutor
+	// 按次授权仅在带工作区校验的这一轮生效。其他请求继续使用只读本地资料的仓储能力。
+	var repo application.TutorRepository = m.Store
+	if cmd.Input != nil && cmd.Input.Passage != nil {
+		repo = &passageRepository{Store: m.Store, module: m, ctx: r.Context()}
+	}
 	speech := cmd.Input != nil && cmd.Input.Speech != nil
 	if audio != (speech && cmd.Action == "run") || len(cmd.Audio) > 0 && !audio {
 		writeJSON(w, 400, map[string]string{"error": "音频仅用于已确认的转写请求"})
@@ -266,9 +271,9 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 		m.tutorGate.Stop(owner, cmd.ID)
 		result = map[string]bool{"stopped": true}
 	case cmd.Action == "preview" && cmd.ID == "" && cmd.Input != nil && !cmd.Confirm:
-		result, err = m.tutorGate.Preview(m.Store, model, owner, uuid.NewString(), *cmd.Input)
+		result, err = m.tutorGate.Preview(repo, model, owner, uuid.NewString(), *cmd.Input)
 	case cmd.Action == "run" && cmd.Input != nil && cmd.Confirm && uuid.Validate(cmd.ID) == nil:
-		result, err = m.tutorGate.Run(r.Context(), m.Store, model, owner, cmd.ID, *cmd.Input, uuid.NewString)
+		result, err = m.tutorGate.Run(r.Context(), repo, model, owner, cmd.ID, *cmd.Input, uuid.NewString)
 	default:
 		writeJSON(w, 400, map[string]string{"error": "请先核对预览并明确同意本次发送"})
 		return

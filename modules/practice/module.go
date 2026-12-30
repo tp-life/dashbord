@@ -305,6 +305,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/materials", m.handleMaterials)
 		r.Post("/materials", m.handleMaterialChange)
 		r.Post("/materials/original", m.handleReadingMark)
+		r.Post("/materials/tutor-passage", m.handleTutorPassage)
 		r.Post("/materials/marks", m.handleMarkBatch)
 		r.Post("/materials/reading", m.handleReading)
 		r.Post("/materials/card", m.handleMaterialCard)

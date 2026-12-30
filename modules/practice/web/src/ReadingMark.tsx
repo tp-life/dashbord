@@ -1,4 +1,6 @@
-// 原件授权只在用户操作时发起。搜索结果与预览不进资料、草稿、浏览器存储或模型上下文。
+// 只在用户操作时读取原件。检索、自测与独立的划线讲解分别申请授权，禁止沿用自测预览向模型发送。
+import { PassageTutor } from './PassageTutor'
+import type { Item } from './materials'
 import { MarkRecall } from './MarkRecall'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice, useFeatures } from './runtime'
@@ -32,11 +34,12 @@ function request<T>(scope: string, body: object, signal: AbortSignal) {
   return api<T>('/api/practice/materials/original', { method: 'POST', signal, headers: { 'X-Practice-Scope': scope }, body: JSON.stringify(body) })
 }
 
-/** OpenMark 接收资料定位、工作区及可选自测开关，返回按次核验入口。页面离开后禁止迟到的响应触发导航，失败时仍保留自填资料。 */
-export function OpenMark({ source, scope, practice }: { source: Source; scope: string; practice?: boolean }) {
+/** OpenMark 接收资料定位、工作区、可选自测开关与当前书目版本，返回按次核验入口。页面离开后禁止迟到的响应触发导航，失败时仍保留自填资料。 */
+export function OpenMark({ source, scope, practice, item }: { source: Source; scope: string; practice?: boolean; item?: Item }) {
   const [testing, toggle] = useState(false)
+  const [explaining, explain] = useState(false)
   // 使用稳定回调，目录刷新不应误取消正在核对的同版本选文。停用来源后清除入口，下次须再次主动选择。
-  const close = useCallback(() => toggle(false),[])
+  const close = useCallback(() => { toggle(false); explain(false) }, [])
   const active = useFeatures().enabled(source.format === 'bookmark' ? 'collect' : 'rss')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -72,6 +75,9 @@ export function OpenMark({ source, scope, practice }: { source: Source; scope: s
     <button type="button" className="ui-btn ui-btn-sm" disabled={busy || !scope} onClick={open}>{busy ? '正在核对…' : '核对并打开原件'}</button>
     {practice && <button type="button" className="ui-btn ui-btn-sm ml-2" disabled={busy || !scope || !source.stamp}
       onClick={() => toggle(true)}>划线自测</button>}
+    {item && active && scope && source.stamp && <button type="button" className="ui-btn ui-btn-sm ml-2"
+      disabled={busy || testing} onClick={() => explain(true)}>请导师讲解划线</button>}
+    {explaining && item && active && scope && <PassageTutor key={scope + item.material + item.heads.join()} item={item} scope={scope} close={close} />}
     {testing && active && scope && <MarkRecall key={scope + source.mark + source.stamp} source={source} scope={scope} close={close} />}
     {(!scope || error) && <Notice tone="warn">{error || '请回到已授权的工作区打开原件'}</Notice>}
   </div>

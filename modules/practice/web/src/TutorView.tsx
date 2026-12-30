@@ -1,6 +1,6 @@
 /** 私人导师的手动授权与草案页面。输入和模型结果只属于本次会话，用户逐次预览并确认用途，正式保存交给原编辑器。 */
-import { TutorBudget, QuoteLine, cost, type Quote } from './TutorBudget'
-import { feedbackNames } from './TutorFeedback'
+import { TutorBudget, QuoteLine, type Quote } from './TutorBudget'
+import { CallList, purposes, type Info, type Route } from './TutorLedger'
 import { ManualAdvice, modes } from './Advice'
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Field, Notice, Page, PageHeader } from './runtime'
@@ -10,7 +10,6 @@ import type { Goal } from './GoalsView'
 import { ResponseInput, type Question } from './ExerciseFields'
 
 const path = '/api/practice/tutor'
-const purposes = { coach: '提问与讲解', diagnose: '起点诊断', route: '规划目标', exercise: '生成练习' }
 export type TutorPurpose = keyof typeof purposes
 const examples: Record<TutorPurpose, string> = {
   coach: '例如，我能解释通道的缓冲区，但不理解关闭后为什么还可以接收数据。请只追问我一个问题。',
@@ -18,16 +17,6 @@ const examples: Record<TutorPurpose, string> = {
   route: '例如，我希望独立写出一个可取消的 Go 协程池，每天 30 分钟。验收时需要演示如何安全退出。',
   exercise: '例如，出一道关于协程退出的中等难度多选题，考察取消信号与阻塞发送，附带验证方法。',
 }
-const callLabels = { ...purposes, ...feedbackNames, caption_translation: '字幕翻译', speech: '选段转写', job_speech: '面试转写', english_speech: '英语转写' }
-const states = { unknown: '等待回执或费用待核对', done: '已收到', invalid: '内容未通过校验', discarded: '已停止或丢弃', skipped: '未发送',
-  done_free: '已收到 · 已核对未计费', done_charged: '已收到 · 已核对计费',
-  invalid_free: '校验失败 · 已核对未计费', invalid_charged: '校验失败 · 已核对计费',
-  unknown_free: '回执未知 · 已核对未计费', unknown_charged: '回执未知 · 已核对计费',
-  discarded_free: '已丢弃 · 已核对未计费', discarded_charged: '已丢弃 · 已核对计费' }
-type Route = { site: string; model: string; provider: string; proxy: boolean }
-type Call = { micros: number; reserved: number; running?: boolean; id: string; provider: string; model: string; started: number; purpose: keyof typeof callLabels; state: keyof typeof states; duration: number; input_tokens: number; output_tokens: number }
-type Usage = { calls: number; input: number; output: number; missing: number }
-type Info = { route: Route | null; calls: Call[]; totals: { today: Usage; month: Usage } }
 type Choice = { id: string; version: string; goal: Goal }
 type Selection = { id: string; version: string }
 type Input = { memories?: Selection[]; access?: string; previous?: string; quote?: string; text: string; purpose: TutorPurpose; mode?: string; goal?: string; version?: string }
@@ -55,52 +44,6 @@ function Trial({ q, edit }: { q: Question; edit: Props['draftQuestion'] }) {
       </> : <button className="ui-btn" onClick={() => setShow(true)}>核对答案与依据</button>}
     </div>
   </Card>
-}
-
-/** CallList 接收本机用量及流水、待核对筛选状态和刷新回调。返回账单核对控件，更新失败时保留记录，不触发外部请求。 */
-function CallList({ info, pending, filter, refresh }: { info: Info; pending: boolean; filter: (v: boolean) => void; refresh: () => void }) {
-  const [selected, setSelected] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  /** reconcile 接收待确认的操作号及计费结论，返回写入任务。发生并发修改时显示错误，禁止自动重试。 */
-  async function reconcile(id: string, action: 'charged' | 'free') {
-    if (busy) return
-    setBusy(true); setError('')
-    try {
-      await api(path, { method: 'POST', body: JSON.stringify({ action, id, confirm: true }) })
-      setSelected('')
-      refresh()
-    } catch (e) { setError(errText(e, '核对记录保存失败')) }
-    finally { setBusy(false) }
-  }
-
-  return <details className="rounded-lg border border-hairline p-3 text-sm">
-    <summary className="cursor-pointer font-medium">本机调用记录 · 今日 {info.totals.today.calls} 次 · 本月 {info.totals.month.calls} 次</summary>
-    <p className="my-2 text-xs text-muted">按服务端本地时间统计私人导师请求。不含提问和回答。用量缺失不代表免费，费用请以服务商账单为准。</p>
-    {(['today', 'month'] as const).map(key => {
-      const v = info.totals[key]
-      return <p key={key}>{key === 'today' ? '今日' : '本月'} · 输入 {v.input} / 输出 {v.output} tokens · {v.missing} 次用量不完整</p>
-    })}
-    <div className="my-2 flex flex-wrap items-center gap-2">
-      <button className="ui-btn ui-btn-sm" disabled={busy} onClick={() => { setSelected(''); setError(''); filter(!pending) }}>{pending ? '显示所有记录' : '只看待核对记录'}</button>
-      <span className="text-xs text-muted">{pending ? '待核对' : '最近调用'} · 最多显示 20 条</span>
-    </div>
-    {error && <Notice tone="error">{error}</Notice>}
-    {!info.calls.length && <p>暂无记录</p>}
-    {info.calls.map(c => <div className="space-y-1 border-t border-hairline py-2" key={c.id}>
-      <div className="flex flex-wrap justify-between gap-2"><span>{callLabels[c.purpose]} · {c.provider} / {c.model}</span><span>{c.running ? '调用中' : states[c.state]}</span></div>
-      <div className="text-xs text-muted">{new Date(c.started * 1000).toLocaleString()} · {c.duration} ms · {(c.purpose === 'speech' || c.purpose === 'job_speech' || c.purpose === 'english_speech') ? '按次转写' : c.input_tokens || c.output_tokens ? '输入 ' + (c.input_tokens || '未知') + ' / 输出 ' + (c.output_tokens || '未知') + ' tokens' : '用量未提供'} · {c.state.endsWith('_free') || c.state === 'skipped' ? '不占额度' : cost(c.micros)} · {c.id.slice(0, 8)}</div>
-      {!c.running && (c.state === 'unknown' || c.state === 'discarded' || (c.state === 'done' || c.state === 'invalid') && (!c.input_tokens || !c.output_tokens)) && (selected === c.id
-        ? <div className="space-y-2"><p>请先核对服务商账单。确认未计费会释放额度，确认计费时缺少的用量仍按预留占用。核对后不能更改，不会重发请求。</p>
-          <div className="flex flex-wrap gap-2">
-            <button disabled={busy} className="ui-btn ui-btn-sm" onClick={() => reconcile(c.id, 'charged')}>确认已计费</button>
-            <button disabled={busy} className="ui-btn ui-btn-sm" onClick={() => reconcile(c.id, 'free')}>确认未计费</button>
-            <button disabled={busy} className="ui-btn ui-btn-sm" onClick={() => setSelected('')}>暂不确认</button>
-          </div></div>
-        : <button className="ui-btn ui-btn-sm" disabled={busy} onClick={() => setSelected(c.id)}>核对账单</button>)}
-    </div>)}
-  </details>
 }
 
 /** TutorView 接收本地实验点评或报告追问草稿、初始用途、资料刷新序号与草案编辑入口，返回单次辅导页面。关闭、撤销和切换上下文均会废止上一轮。 */

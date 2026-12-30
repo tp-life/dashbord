@@ -1,3 +1,4 @@
+// 书籍书签与划线等能力由清单与总线共用同一份声明。
 package books
 
 import (
@@ -12,6 +13,8 @@ import (
 // RegisterCapabilities and provideHighlights bind handlers via Manifest().MustCapability(...) so
 // each capability is declared once and reported identically by GET /api/modules and Broker.
 var booksCapabilitySpecs = []module.CapabilitySpec{
+	{ID: tutorPassage.ID, Title: "按次提供书籍划线给学习导师", Description: "仅限内置学习核对单条已选划线，须另行确认模型和发送范围", Effect: "read", Visibility: "compiled_only"},
+	{ID: readingMark.ID, Title: "核对书籍书签与划线", Description: "仅供内置学习按次选择标记、确认版本或预览单处摘录", Effect: "read", Visibility: "compiled_only"},
 	{
 		ID:              "books.list.v1",
 		Title:           "查询书架书籍与阅读时长",
@@ -38,6 +41,7 @@ var booksCapabilitySpecs = []module.CapabilitySpec{
 	},
 }
 
+// Manifest 无参数，返回当前模块的能力及可选依赖，不读取原件，无错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,

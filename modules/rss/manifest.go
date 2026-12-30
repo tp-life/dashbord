@@ -1,3 +1,4 @@
+// 阅读划线等能力由清单与总线共用同一份声明。
 package rss
 
 import (
@@ -12,6 +13,8 @@ import (
 // RegisterCapabilities, provideCollectBridge and provideChats bind handlers to these specs via
 // Manifest().MustCapability(...) so each capability is declared once.
 var rssCapabilitySpecs = []module.CapabilitySpec{
+	{ID: tutorPassage.ID, Title: "按次提供文章划线给学习导师", Description: "仅限内置学习核对单条已选划线，须另行确认模型和发送范围", Effect: "read", Visibility: "compiled_only"},
+	{ID: readingMark.ID, Title: "核对阅读划线", Description: "仅供内置学习按次选择标记、确认版本或预览单处摘录", Effect: "read", Visibility: "compiled_only"},
 	{
 		ID:              contract.ExtractPageV1.ID,
 		Title:           "抓取网页并提取可读正文",
@@ -116,6 +119,7 @@ var rssSlots = []module.SlotSpec{
 	{ID: contract.SlotArticleInspector, Title: "阅读器右侧伴读卡片槽", Kind: "card", Description: "在文章阅读器宽屏侧栏注入受 Shadow DOM 隔离的上下文辅助卡片"},
 }
 
+// Manifest 无参数，返回当前模块的能力及可选依赖，不读取原件，无错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,

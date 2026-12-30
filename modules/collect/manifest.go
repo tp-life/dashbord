@@ -1,3 +1,4 @@
+// 收藏模块能力与依赖清单，统一登记按版本核对的只读定位协议。
 package collect
 
 import (
@@ -7,10 +8,10 @@ import (
 	rsscontract "dashbord/modules/rss/contract"
 )
 
-// collectCapabilitySpecs is the single source of truth for collect's backend capabilities.
-// RegisterCapabilities binds handlers to these specs via Manifest().MustCapability(...) so each
-// capability is declared once and reported identically by GET /api/modules and Broker.
+// 清单和总线注册使用同一份能力说明，保证宿主展示的协议与运行时核对的权限一致。
 var collectCapabilitySpecs = []module.CapabilitySpec{
+	{ID: tutorPassage.ID, Title: "按次提供收藏划线给学习导师", Description: "仅限内置学习核对单条已选划线，须另行确认模型和发送范围", Effect: "read", Visibility: "compiled_only"},
+	{ID: snapshotMarks.ID, Title: "核对收藏快照与划线", Description: "仅供内置学习按次查询有正文的快照或核对单条划线，不返回完整快照", Effect: "read", Visibility: "compiled_only"},
 	{
 		ID:              "collect.quick_save.v1",
 		Title:           "完整写入收藏与网页快照",
@@ -76,6 +77,7 @@ var collectSlots = []module.SlotSpec{
 	},
 }
 
+// Manifest 无参数，返回本模块提供与消费的协议，无外部错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
