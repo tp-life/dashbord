@@ -6,6 +6,7 @@ import type { PracticeInterview } from './api'
 import type { JobAccess } from './jobModel'
 import { keys, parameters, questions, readPlan, valid, type DesignPlan, type Key, type Note } from './designModel'
 import { DesignCapacity } from './DesignCapacity'
+import { DiagramPreview } from './DiagramPreview'
 import { DesignGraph, DesignRisks, sampleDiagram } from './DesignGraph'
 
 const phases = ['需求澄清', '容量估算', 'API 与数据', '总体架构', '核心深挖', '总结复盘']
@@ -112,13 +113,14 @@ export function DesignStudy({ seed, topics, saved, back }: Props) {
           </>}
           {step === 2 && <>{note('api')}{note('domain')}{note('aggregate')}{note('events')}</>}
           {step === 3 && <>
-            <p>Mermaid 基础流程图 · 首行 flowchart LR 或 TD，每行可写一个节点或连续箭头，例如 A[网关] --&gt;|下单| B[服务] --&gt; C[数据库]。支持 16 个节点与 32 条边。可拖动节点或聚焦后用方向键移动。</p>
+            <p>时序、类、状态、实体关系和架构等图可按需打开本机 Mermaid 预览。拖拽和自动单点分析适用于基础流程图 · 首行 flowchart LR 或 TD，每行可写一个节点或连续箭头，例如 A[网关] --&gt;|下单| B[服务] --&gt; C[数据库]。支持 16 个节点与 32 条边。可拖动节点或聚焦后用方向键移动。</p>
             <textarea aria-label="Mermaid 架构图" className="ui-textarea w-full font-mono" rows={6} maxLength={4000}
               value={plan.diagram} spellCheck={false} placeholder={sampleDiagram} onChange={e => setPlan({ ...plan, diagram: e.target.value })} />
             <div className="flex flex-wrap gap-2">
               {!plan.diagram.trim() && <button className="ui-btn" onClick={() => setPlan({ ...plan, diagram: sampleDiagram, positions: {} })}>插入订单系统示例</button>}
               <button className="ui-btn" onClick={() => setPlan({ ...plan, positions: {} })}>重置布局</button>
             </div>
+            {!!plan.diagram.trim() && <DiagramPreview key={plan.diagram} source={plan.diagram} />}
             <DesignGraph plan={plan} move={positions => setPlan({ ...plan, positions })} />
           </>}
           {step === 4 && <>
@@ -160,6 +162,7 @@ function DesignSummary({ plan, other }: { plan: DesignPlan; other?: DesignPlan }
             <dd className="break-words">{p.inputs[k] ?? '待补'} {parameters[k][1]}</dd></div>)}
         </dl>
         {p.inputs.price !== undefined && !p.notes.source?.trim() && <Notice tone="warn">价格来源待补，费用仅供试算。</Notice>}
+        {!!p.diagram.trim() && <DiagramPreview key={p.diagram} source={p.diagram} />}
         <DesignGraph plan={p} />
         <DesignRisks plan={p} />
         {!!p.diagram && <details><summary>Mermaid 原文</summary><pre className="whitespace-pre-wrap break-all">{p.diagram}</pre></details>}

@@ -1,8 +1,9 @@
 /** 英语学习工作区。生词以原句为单位，作答在用户确认后追加，当前设备的朗读、照片、录音和未提交草稿均不持久化。 */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, Card, Notice, Page, PageHeader } from './runtime'
 import { errText, newID } from './shared'
 import { lockEvent } from './studyWorkspace'
+import { listeningCues } from './listeningFeedback'
 import { JobVoice } from './JobVoice'
 import { EnglishReader } from './EnglishReader'
 import { modes, compareLine, languagePath, writingHints, useLanguageSave, type Book, type Entry, type Mode, type Term } from './languageModel'
@@ -185,13 +186,15 @@ function Practice({ scope, term, mode, close, saved }: { scope: string; term: Te
   const [assisted, assist] = useState(false)
   const [checked, check] = useState<string>()
   const [single, pick] = useState(false)
+  const [excerpt, select] = useState('')
+  const cues = useMemo(() => checked && (mode === 'shadow' || mode === 'dictation') ? listeningCues(term.sentence, checked) : [], [term.sentence, checked, mode])
   const { save, busy, error } = useLanguageSave(scope,saved)
   const shadow = mode === 'shadow', oral = shadow || mode === 'dialogue'
   const prompt = mode === 'dialogue' ? scenes[scene] : term.sentence
   /** change 接收用户文字，无返回值。对照后改答视为有辅助，避免用答案反向修饰第一次听写。 */
   function change(value: string) {
     if (checked !== undefined || peek) assist(true)
-    check(undefined); write(value)
+    select(''); check(undefined); write(value)
   }
   return <Card title={modes[mode]} description="只保存确认后的文字与辅助标记。识别失败不计错，随时可以改用键盘。">
     <fieldset disabled={busy} className="min-w-0 space-y-4 break-words text-sm">
@@ -201,8 +204,11 @@ function Practice({ scope, term, mode, close, saved }: { scope: string; term: Te
       }}>{Object.keys(scenes).map(k => <option key={k}>{k}</option>)}</select><p lang="en">{prompt}</p></>}
       {mode === 'writing' && <p>用 <strong>{term.word}</strong> 描述一个不同的情境。试着改变人物、目的或因果关系。</p>}
       {shadow && <><p lang="en">{term.sentence}</p><p>{term.structure || '先慢读，再按意群连读。回放时对照重音、词尾和停顿。'}</p>
-        <label><input type="checkbox" checked={single} onChange={e => pick(e.target.checked)} /> 单独听 {term.word}</label></>}
-      {mode !== 'writing' && <LocalVoice text={single ? term.word : prompt} />}
+        <label><input type="checkbox" checked={single} onChange={e => { select(''); pick(e.target.checked) }} /> 单独听 {term.word}</label></>}
+      {mode !== 'writing' && <>
+        {excerpt && <p>正在复听 · <span lang="en">{excerpt}</span> <button className="ui-btn ui-btn-sm" onClick={() => select('')}>恢复整句</button></p>}
+        <LocalVoice text={excerpt || (single ? term.word : prompt)} />
+      </>}
       {!oral && <button className="ui-btn ui-btn-sm" onClick={() => { if (!peek) assist(true); reveal(!peek) }}>{peek ? '遮住原句' : '查看原句并标记辅助'}</button>}
       {peek && <p lang="en">{term.sentence}</p>}
       {oral && <JobVoice key={scene} english session={session} turn={1} scope={scope} allowed={() => !document.hidden}
@@ -215,6 +221,19 @@ function Practice({ scope, term, mode, close, saved }: { scope: string; term: Te
         {(shadow || mode === 'dictation') ? <>
           <p>原句 · {term.sentence}</p>
           {(!shadow || /[a-z]/i.test(checked)) && <p>{compareLine(term.sentence,checked)}</p>}
+          {!!cues.length && <div className="max-h-64 space-y-2 overflow-y-auto" aria-label="逐词回听">
+            <p>共 {cues.length} 处文字差异。选中后用上方本机朗读复听，也可以手动对照。</p>
+            {cues.map((c,i) => <section className="space-y-1 border-t border-hairline pt-2" key={i}>
+              <p>第 {c.position} 词附近 · 原句 {c.expected || '此处无词'} · 作答 {c.heard || '此处缺词'}</p>
+              <p>{c.hint}</p>
+              <div className="flex flex-wrap gap-2">
+                {c.expected && <button className="ui-btn ui-btn-sm" onClick={() => { pick(false); select(c.expected) }}>选词 · {c.expected}</button>}
+                <button className="ui-btn ui-btn-sm" onClick={() => { pick(false); select(c.phrase) }}>选词组 · {c.phrase}</button>
+                <button className="ui-btn ui-btn-sm" disabled={review.length + c.phrase.length + c.hint.length + 10 > 2048}
+                  onClick={() => comment([review, '复听 ' + c.phrase + ' · ' + c.hint].filter(Boolean).join('\n'))}>加入本次复盘</button>
+              </div>
+            </section>)}
+          </div>}
           {shadow && <p>对照只比较文字。先听目标词，再回放录音，留意重音、漏读和连读。转写差异可能来自识别误差。</p>}
         </> : <>
           {writingHints(checked).map(note => <p key={note}>{note}</p>)}

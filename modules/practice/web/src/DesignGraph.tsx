@@ -49,7 +49,7 @@ export function DesignGraph({ plan, move }: { plan: DesignPlan; move?: (position
   const drag = useRef<number | null>(null)
   if (!plan.diagram.trim()) return <p className="text-muted">待补架构图</p>
   let model: ReturnType<typeof graph>
-  try { model = graph(plan.diagram) } catch (e) { return <Notice tone="warn">{(e as Error).message}</Notice> }
+  try { model = graph(plan.diagram) } catch (e) { return <Notice>当前图仅供静态预览。要启用拖拽与自动单点分析，{(e as Error).message}。</Notice> }
   const points = new Map<string, Point>()
   // 先按声明顺序分行或分列。拖动后的坐标按节点标识绑定，改标签、换屏幕都不会打乱已有位置。
   for (const id of model.labels.keys()) {
@@ -118,7 +118,7 @@ export function DesignGraph({ plan, move }: { plan: DesignPlan; move?: (position
 export function DesignRisks({ plan }: { plan: DesignPlan }) {
   if (!plan.diagram.trim()) return null
   let model: ReturnType<typeof graph>
-  try { model = graph(plan.diagram) } catch { return null }
+  try { model = graph(plan.diagram) } catch { return <Notice>此图不支持自动分析，请手动核对单点、替代路径和故障切换条件。</Notice> }
   const risks = singlePoints([...model.labels.keys()], model.edges)
   return <section className="space-y-2 text-sm" aria-label="节点失效推演">
     <strong>候选单点 · {risks.size}</strong>

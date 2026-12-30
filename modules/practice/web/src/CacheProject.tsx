@@ -30,6 +30,10 @@ export function CacheProject({ course, work, history, change }: {
   const accepted = new Set(history?.accepted)
   const completed = history?.rows?.filter(row => accepted.has(row.id) && row.work?.mode === work.mode) || []
   const done = new Set(completed.map(row => row.work?.stage))
+  // 进度以服务端核定的版本为准。仅对照当前模式下同一阶段的最后一次保存，旧版通过不能覆盖后来失败的结果。
+  const attempts = (history?.rows || []).filter(row => row.work?.mode === work.mode)
+    .sort((a, b) => b.seq - a.seq || b.at - a.at || b.id.localeCompare(a.id))
+  const next = course.stages.findIndex((_, i) => !done.has(i + 1))
   return <Card title={'缓存服务 · ' + work.mode + '模式'} description={'已验收 ' + done.size + ' / 8 个阶段 · 可以分段练习，每次验收都会重跑之前的用例。'}>
     <div className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -43,6 +47,27 @@ export function CacheProject({ course, work, history, change }: {
           {index + 1} · {s.title}{done.has(index + 1) ? ' ✓' : ''}
         </button>)}
       </div>
+      <details className="space-y-2 rounded-lg border border-hairline p-3">
+        <summary>分段验收与复盘 · {work.mode}模式</summary>
+        {history?.missing && <Notice tone="warn">部分版本尚未到达，暂按本机收到的证据列出。</Notice>}
+        {course.stages.map((item, index) => {
+          const row = attempts.find(r => r.work?.stage === index + 1)
+          const passed = completed.find(r => r.work?.stage === index + 1)
+          const evidence = row?.evidence
+          return <section key={item.title} className="space-y-1 border-t border-hairline pt-2 text-sm">
+            <strong>{index + 1} · {item.title} · {passed ? '有验收记录' : '待验收'}</strong>
+            {row ? <>
+              <p>最近保存版本 {row.seq} · {evidence ? '累计用例 ' + evidence.passed + '/' + evidence.total + ' · ' + evidence.runner : '未附运行摘要'}</p>
+              {!accepted.has(row.id) && <p>{evidence?.status === 'passed' ? '核对评阅和复盘是否完整，再保存本阶段版本。' : '本版本尚未通过累计验收，需重新运行。'}</p>}
+              {passed && <details><summary>查看已验收版本 {passed.seq} 的评阅与复盘</summary>
+                <p className="whitespace-pre-wrap break-words">{passed.notes}</p>
+                <p className="whitespace-pre-wrap break-words">{passed.work?.reflection}</p>
+              </details>}
+            </> : <p>尚无保存版本</p>}
+          </section>
+        })}
+        {next >= 0 && work.stage !== next + 1 && <button className="ui-btn ui-btn-sm" onClick={() => change({ ...work, stage: next + 1 })}>继续首个待验收阶段 · {course.stages[next].title}</button>}
+      </details>
       <p className="font-medium">{stage.requirement}</p>
       {work.mode === '教程' && <div className="space-y-1 rounded-lg bg-surface-subtle p-3 leading-6">
         <p>目标 · {stage.goal}</p><p>先备知识 · {stage.before}</p><p>阅读 · {stage.reading}</p>

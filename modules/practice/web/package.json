@@ -23,6 +23,7 @@
     "@workbench/ui": "workspace:*",
     "lucide-react": "^0.475.0",
     "mediabunny": "^1.66.8",
+    "mermaid": "^12.4.1",
     "prettier": "3.6.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
