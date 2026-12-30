@@ -66,6 +66,24 @@ type assistantMaterial struct {
 
 var errAIContext = errors.New("项目、任务或选中的资料已不可用，请重新选择")
 
+// aiSessionCurrent 接收 ctx（可取消上下文）、project、task（项目与可选任务标识）和两个 time.Time 版本。
+// 返回本轮会话是否仍有效，任一读取失败均拒绝。一次只读查询检查归属、可见性和版本，不跨外部取材持锁。
+func (s *Store) aiSessionCurrent(ctx context.Context, project, task string, projectVersion, taskVersion time.Time) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if task == "" {
+		current, err := s.aiPolicy(ctx, project)
+		return err == nil && disclosure.Reviewable(current.Policy) && current.Updated.Equal(projectVersion)
+	}
+	var policy string
+	var p, t time.Time
+	err := s.db.QueryRowContext(ctx, `SELECT p.ai_policy,p.updated_at,t.updated_at
+ FROM projects_live_items p JOIN projects_live_tasks t ON t.project_id=p.id
+ WHERE p.id=? AND t.id=?`, project, task).Scan(&policy, &p, &t)
+	return err == nil && disclosure.Reviewable(policy) && p.Equal(projectVersion) && t.Equal(taskVersion)
+}
+
 // assistantMaterial 接收 ctx（请求上下文）、id（项目标识）与 in（当前任务和所选范围），返回快照或授权、读取错误。
 // 候选阶段不读取说明和正文。项目和任务在同一只读事务取样，释放连接后才调用笔记所有者，避免单连接宿主相互等待。
 func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantInput) (assistantMaterial, error) {
@@ -109,22 +127,24 @@ func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantI
 		}
 		add("project", id, name+"\n"+description, v.Updated)
 	}
+	var taskVersion time.Time
 	if in.TaskID != "" {
 		var number int
 		var title, status string
-		var updated time.Time
 		// 即使只选择项目简介，也要校验当前任务归属，防止把另一项目的会话伪装成此项目。
-		err = tx.QueryRowContext(ctx, "SELECT number,title,status,updated_at FROM projects_live_tasks WHERE id=? AND project_id=?", in.TaskID, id).Scan(&number, &title, &status, &updated)
+		err = tx.QueryRowContext(ctx, "SELECT number,title,status,updated_at FROM projects_live_tasks WHERE id=? AND project_id=?", in.TaskID, id).Scan(&number, &title, &status, &taskVersion)
 		if err != nil {
 			return out, errAIContext
 		}
 		v.TaskTitle = fmt.Sprintf("#%d %s", number, safetext.Clean(title))
+		// 会话归属与允许外发的来源分别处理。只选项目简介时也要绑定任务版本，但不能把任务标题或正文发给模型。
+		_ = enc.Encode(taskVersion.UTC().Format(time.RFC3339Nano))
 		if in.Task {
 			var description string
 			if err = tx.QueryRowContext(ctx, "SELECT description FROM projects_live_tasks WHERE id=? AND project_id=?", in.TaskID, id).Scan(&description); err != nil {
 				return out, errAIContext
 			}
-			add("task", in.TaskID, fmt.Sprintf("#%d %s\n状态：%s\n%s", number, title, status, description), updated)
+			add("task", in.TaskID, fmt.Sprintf("#%d %s\n状态：%s\n%s", number, title, status, description), taskVersion)
 		}
 	} else if in.Task {
 		return out, errAIContext
@@ -180,6 +200,10 @@ func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantI
 			add("note", doc.ID, doc.Title+"\n"+*doc.Content, doc.At)
 		}
 	}
+	// 笔记与仓库读取可能跨过任务改动。这里重新核对最初的会话，防止最后一次取材期间改动的任务收到旧回答。
+	if !m.st.aiSessionCurrent(ctx, id, in.TaskID, v.Updated, taskVersion) {
+		return out, errAIContext
+	}
 	_ = enc.Encode([]string{id, in.TaskID, v.Updated.UTC().Format(time.RFC3339Nano), v.Policy})
 	out.version = fmt.Sprintf("%x", hash.Sum(nil))
 	return out, nil
@@ -211,11 +235,10 @@ func (m *Module) handleAIContext(w http.ResponseWriter, r *http.Request) {
 
 // handleAIAsk 接收 w（响应）和 r（单轮询问或预览），无返回值。只发送本人本次选择的资料，缺少来源或确认失效时不执行模型调用。
 func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
+	id := chi.URLParam(r, "id")
 	var in assistantInput
-	if !decode(w, r, &in) {
+	current := m.readAssistantRequest(w, r, &in)
+	if current == nil {
 		return
 	}
 	r, permit := m.beginAIRead(w, r, "ask", &in, &in.Confirmation)
@@ -223,13 +246,16 @@ func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer permit.release()
+	if !current() {
+		writeErr(w, 409, errAIContext)
+		return
+	}
 
 	in.Question = strings.TrimSpace(in.Question)
 	if in.Question == "" || len(in.Question) > 3000 || strings.Count(in.Question, "\n") > 30 || !in.hasSelection() {
 		writeErr(w, 400, errors.New("请填写简短问题，并至少选择一项资料"))
 		return
 	}
-	id := chi.URLParam(r, "id")
 	// 资料查询可能跨过身份切换。每轮只接收最初授权项目、身份及停止代次下产生的材料。
 	session := r.Context()
 	mat, err := m.assistantMaterial(session, id, in)
@@ -272,8 +298,7 @@ func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		if err != nil || current.version != mat.version {
 			return false
 		}
-		policy, err := m.st.aiPolicy(ctx, id)
-		return err == nil && permit.valid(ctx, m, m.aiOwner(r), id, policy)
+		return permit.valid(ctx, m, m.aiOwner(r), id, current.view.aiPolicySnapshot)
 	}
 	client := m.reviewAI(w, r, id, scope, &req)
 	if client == nil {

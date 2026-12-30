@@ -57,6 +57,44 @@ func aiPost(t *testing.T, m *Module, route string, body any) *httptest.ResponseR
 	return w
 }
 
+// interruptedAIInput 在服务端开始读取请求体时模拟另一窗口停止项目。由当前请求串行触发，无共享锁或后台定时器。
+type interruptedAIInput struct {
+	*strings.Reader
+	stop func()
+}
+
+// Read 接收 dst（字节缓冲区），返回写入字节数或底层读取错误。只在第一段请求到达时撤销原代次。
+func (in *interruptedAIInput) Read(dst []byte) (int, error) {
+	if in.stop != nil {
+		in.stop()
+		in.stop = nil
+	}
+	return in.Reader.Read(dst)
+}
+
+// TestAssistantStopWhileDecoding 接收 t（*testing.T），无返回值。在读取请求体前停止后，旧请求不得取得新的确认或提交清单。
+func TestAssistantStopWhileDecoding(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "本轮私有资料", LocalDir: newFixtureRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	m.AI = &captureAI{model: "fixture"}
+	router := chi.NewRouter()
+	m.Mount(router)
+	for _, route := range []string{"ask/preview", "commits"} {
+		// 无参撤销当前项目，无返回值。登记时间早于正文解码完成，不能靠后面的 Git 读取自行发现中断。
+		stop := func() { st.aiRuns.cancel(p.ID) }
+		body := &interruptedAIInput{strings.NewReader(`{"project":true,"question":"列出范围"}`), stop}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/projects-hub/"+p.ID+"/ai/"+route, body))
+		if body.stop != nil || w.Code != http.StatusConflict || strings.Contains(w.Body.String(), p.Name) || strings.Contains(w.Body.String(), "confirmation") {
+			t.Fatal("停止后旧请求获得了新一轮权限", route, w.Code)
+		}
+	}
+}
+
 // TestProjectAIRequiresReview 使用 t（*testing.T）验证旧客户端不得隐式发送代码、日志或跨项目运行记录。
 // 无返回值，任何未经本次确认的模型调用都会失败。
 func TestProjectAIRequiresReview(t *testing.T) {

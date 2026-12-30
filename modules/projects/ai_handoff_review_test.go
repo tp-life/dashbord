@@ -11,6 +11,28 @@ import (
 	"dashbord/modules/projects/domain/disclosure"
 )
 
+// TestHandoffReportInput 接收 t（*testing.T），无返回值。旧端对象与新端粘贴原文须一致拒绝歧义字段、额外对象和伪造结构。
+func TestHandoffReportInput(t *testing.T) {
+	for _, raw := range []string{
+		`{"task_id":"other","task_id":"task"}`,
+		`{"summary":"first","su\u006dmary":"second"}`,
+		`{"base_sha":"first","BASE_SHA":"second"}`,
+		`{"version":1,"tools":[]}`,
+		`{"tests":[{"command":"ignored"}]}`,
+		`{"summary":"first"} {"summary":"second"}`,
+	} {
+		quoted, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, input := range []json.RawMessage{quoted, json.RawMessage(raw)} {
+			if _, err := decodeHandoffResult(input); err == nil {
+				t.Fatal("接收了不唯一或不支持的回报字段")
+			}
+		}
+	}
+}
+
 // TestHandoffEvidence 接收 t（*testing.T），无返回值。出现路径扩展、混淆自报与本机差异、旧范围继续生效或直接改任务时失败。
 func TestHandoffEvidence(t *testing.T) {
 	dir := newFixtureRepo(t)
@@ -64,6 +86,11 @@ func TestHandoffEvidence(t *testing.T) {
 		return view.Revision
 	}
 	in.Revision = reload()
+	// 同一份回报由新版粘贴区再次送达，协议外层发生变化不应改变已核对的内容。
+	in.Result, err = json.Marshal(string(in.Result))
+	if err != nil || reload() != in.Revision {
+		t.Fatal("新旧回报格式核对结果不一致", err)
+	}
 	in.File = "file[1].txt"
 	patch := aiPost(t, m, route+"patch", in)
 	if patch.Code != 200 || !strings.Contains(patch.Body.String(), "核对这一项") || strings.Contains(patch.Body.String(), "fixture-private") || strings.Contains(patch.Body.String(), "另一项修改") {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"dashbord/modules/projects/domain/disclosure"
 	"github.com/go-chi/chi/v5"
@@ -93,14 +94,49 @@ func handoffDraft(ctx context.Context, task *Task, tree taskTree, in handoffInpu
 	return disclosure.BriefText(body)
 }
 
+// decodeHandoffResult 接收 raw（原始回报对象或粘贴的 JSON 字符串），返回唯一且字段名严格匹配的回报，格式错误不回显原文。
+// 保留旧设备直接发送对象的协议。新界面传入未经重新序列化的字符串，避免浏览器先合并重复字段导致审阅内容与原件不符。
+func decodeHandoffResult(raw json.RawMessage) (disclosure.HandoffResult, error) {
+	invalid := errors.New("请提供单个不含重复或未知字段的 JSON 回报，最多 64000 字节")
+	raw = bytes.TrimSpace(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		var pasted string
+		if json.Unmarshal(raw, &pasted) != nil {
+			return disclosure.HandoffResult{}, invalid
+		}
+		raw = []byte(pasted)
+	}
+	if len(raw) > 64000 || !utf8.Valid(raw) || !json.Valid(raw) {
+		return disclosure.HandoffResult{}, invalid
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return disclosure.HandoffResult{}, invalid
+	}
+	var result disclosure.HandoffResult
+	// 版本一只有顶层字段，值限定为标量或字符串数组。按精确名称取一次目标后移除，连转义写法的同名键也不能重放。
+	fields := map[string]any{
+		"version": &result.Version, "task_id": &result.Task, "base_sha": &result.Base, "summary": &result.Summary,
+		"files": &result.Files, "commits": &result.Commits, "tests": &result.Tests, "pending": &result.Pending, "risks": &result.Risks,
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		target := fields[name]
+		if err != nil || !ok || target == nil || decoder.Decode(target) != nil {
+			return disclosure.HandoffResult{}, invalid
+		}
+		delete(fields, name)
+	}
+	return result, nil
+}
+
 // handoffReport 接收 ctx（限时上下文）、task（任务标识）、tree（当前工作树）和 in（原始回报及起点）。
 // 返回代理声明与本机核对结果，协议错误、非后继提交和超限历史均拒绝。只读提交图，不执行回报中的任意文本。
 func handoffReport(ctx context.Context, task string, tree taskTree, in handoffInput) (handoffReview, error) {
-	var result disclosure.HandoffResult
-	decoder := json.NewDecoder(bytes.NewReader(in.Result))
-	decoder.DisallowUnknownFields()
-	if len(in.Result) > 64000 || decoder.Decode(&result) != nil {
-		return handoffReview{}, errors.New("请提供简报约定的单个 JSON 对象，最多 64000 字节")
+	result, err := decodeHandoffResult(in.Result)
+	if err != nil {
+		return handoffReview{}, err
 	}
 	if err := result.Check(task, in.Tree.Head); err != nil {
 		return handoffReview{}, err
@@ -141,7 +177,8 @@ func handoffReport(ctx context.Context, task string, tree taskTree, in handoffIn
 		}
 	}
 	view.Head = tree.Head
-	view.Commits = commits
+	// 只读审阅可能没有任何新提交，仍返回空数组，让界面区分已核对的空范围和缺少核对结果。
+	view.Commits = append([]string{}, commits...)
 	return view, nil
 }
 
@@ -152,12 +189,12 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 	id, tid := chi.URLParam(r, "id"), chi.URLParam(r, "tid")
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	generation := m.st.aiRuns.generation(id)
 	owner := m.aiOwner(r)
 	if owner == "" || !m.st.allowsAI(ctx, id) {
 		writeErr(w, 403, errAIContext)
 		return
 	}
-	generation := m.st.aiRuns.generation(id)
 	// 手工交接也登记为可撤销的本机读取。停止时取消正在读取的 Git 进程，已下载的文件仍由用户自行管理。
 	ctx, release := m.st.aiRuns.register(ctx, id)
 	defer release()
@@ -171,6 +208,11 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	operation := chi.URLParam(r, "operation")
+	// 请求解码也可能等待网络。旧身份或已停止的请求不得读取任务和工作树，未知模板不能借预览或回报入口继续。
+	if ctx.Err() != nil || owner != m.aiOwner(r) || generation != m.st.aiRuns.generation(id) {
+		writeErr(w, 409, errAIContext)
+		return
+	}
 	// 先固定本轮选材，避免过期、跨用户或换页的确认触发工作树检查与笔记重读。
 	// 已领取的确认仅留在该请求中。后续任一步失败都必须重新预览，避免重复访问来源。
 	var binding [32]byte
@@ -190,6 +232,12 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	// 导出请求必须先消费旧确认，再拒绝不支持的模板，避免换回原选项后仍能重用同一确认。
+	level := disclosure.BriefLevel(in.Template)
+	if level == "" {
+		writeErr(w, 400, errors.New("请选择交接模板"))
+		return
 	}
 	p, err := m.st.GetProject(id)
 	if err != nil || !p.UpdatedAt.Equal(in.ProjectVersion) {
@@ -274,7 +322,21 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	// 读取清单和生成补丁期间可能有外部检出或工作树加锁。按最新清单核实原目录、分支与精确终点，不能再次允许向前移动。
+	var document string
+	var digest [32]byte
+	if operation == "preview" || operation == "export" {
+		// 笔记提供者可能等待数秒。先复核当前会话再取材，取材完成后仍须检查工作树，不能导出失效起点。
+		if owner != m.aiOwner(r) || !m.st.aiSessionCurrent(ctx, id, tid, in.ProjectVersion, in.Version) {
+			writeErr(w, 409, errAIContext)
+			return
+		}
+		document, digest, err = m.handoffDocument(ctx, owner, generation, id, tid, tree, in)
+		if err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+	}
+	// 读取清单、笔记和生成补丁期间可能有外部检出或工作树加锁。按最新清单核实原目录、分支与精确终点，不能再次允许向前移动。
 	latestWS, err := readProjectTrees(ctx, p)
 	if err != nil || latestWS.Base.Common != ws.Base.Common || latestWS.Base.Root != ws.Base.Root {
 		writeErr(w, 409, errAIContext)
@@ -284,22 +346,33 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
-	if operation == "preview" || operation == "export" {
-		reply, err = m.handoffDocument(ctx, operation, owner, generation, id, tid, tree, in, binding, claimed)
-		if err != nil {
-			writeErr(w, 409, err)
-			return
-		}
-	}
 	// Git 读取在事务外执行，防止长时间占有数据库连接。交付前再次检查版本和限制，避免读到撤权前的结果。
-	current, err := m.st.aiPolicy(ctx, id)
-	latest, e := m.st.GetTask(tid)
-	if err != nil || e != nil || ctx.Err() != nil || owner != m.aiOwner(r) || generation != m.st.aiRuns.generation(id) || !disclosure.Reviewable(current.Policy) || !current.Updated.Equal(in.ProjectVersion) || latest.ProjectID != id || !latest.UpdatedAt.Equal(in.Version) {
+	if !m.st.aiSessionCurrent(ctx, id, tid, in.ProjectVersion, in.Version) || ctx.Err() != nil || owner != m.aiOwner(r) || generation != m.st.aiRuns.generation(id) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
+	// 确认表只接收已经核实的快照。过期、来源改变或工作树漂移的请求均不补发，必须回到预览。
+	switch operation {
+	case "preview":
+		token := m.handoffExports.issue(&m.st.aiRuns, id, generation, digest, binding, time.Now())
+		if ctx.Err() != nil || generation != m.st.aiRuns.generation(id) || owner != m.aiOwner(r) {
+			writeErr(w, 409, errAIContext)
+			return
+		}
+		if token == "" {
+			writeErr(w, 429, errors.New("待确认的简报过多，请稍后重试"))
+			return
+		}
+		reply = map[string]string{"body": document, "confirmation": token, "targets": strings.Join(in.Directories, "\n")}
+	case "export":
+		if !claimed.accepts(digest, time.Now()) {
+			writeErr(w, 409, errors.New("交接资料已变化或确认已失效，请重新预览"))
+			return
+		}
+		reply = map[string]string{"body": document}
+	}
 	// 只登记交接步骤，不能把预览成功记作下载、发送或采纳。回执不记录分支、路径及回报原文。
-	dispatch := aiDispatch{Project: id, Task: tid, Owner: owner, Action: "handoff-" + operation, Sources: []aiReference{{Kind: "task", ID: tid}}}
+	dispatch := aiDispatch{Project: id, Task: tid, Owner: owner, Action: "handoff-" + operation, Level: level, Sources: []aiReference{{Kind: "task", ID: tid}}}
 	if operation == "preview" || operation == "export" {
 		for _, page := range in.Pages {
 			dispatch.Sources = append(dispatch.Sources, aiReference{Kind: "note", ID: page.ID})

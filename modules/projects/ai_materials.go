@@ -60,7 +60,7 @@ func (m *Module) handleAssistantCandidates(w http.ResponseWriter, r *http.Reques
 	// 与发送共用停止通道。登记之前若已经停止，不能以新代次重新发起旧页面的查询。
 	reading, release := m.st.aiRuns.register(r.Context(), id)
 	defer release()
-	if generation != m.st.aiRuns.generation(id) || reading.Err() != nil {
+	if owner == "" || owner != m.aiOwner(r) || generation != m.st.aiRuns.generation(id) || reading.Err() != nil {
 		writeErr(w, 409, errAIContext)
 		return
 	}

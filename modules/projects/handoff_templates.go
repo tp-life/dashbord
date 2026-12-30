@@ -116,7 +116,8 @@ func (s *Store) changeBriefTemplate(ctx context.Context, id string, cmd briefTem
 // 静态说明可独立维护，生成、预览、导出和回报均由手工交接入口另行核对项目 AI 规则。
 func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	if m.aiOwner(r) == "" {
+	owner := m.aiOwner(r)
+	if owner == "" {
 		writeErr(w, 403, errAIContext)
 		return
 	}
@@ -125,6 +126,11 @@ func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 		var cmd briefTemplateCommand
 		r.Body = http.MaxBytesReader(w, r.Body, 48<<10)
 		if !decode(w, r, &cmd) {
+			return
+		}
+		// 模板可以在关闭模型时维护，但请求体到达期间切换了登录身份就不能代原用户提交便携说明。
+		if r.Context().Err() != nil || owner != m.aiOwner(r) {
+			writeErr(w, 409, errAIContext)
 			return
 		}
 		committed, err := m.st.changeBriefTemplate(r.Context(), id, cmd)
@@ -166,5 +172,10 @@ func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 		}
 		return list[i].ID < list[j].ID
 	})
+	// 排序期间发生身份变化时，不将上一身份可读的项目模板交给新的窗口。
+	if r.Context().Err() != nil || owner != m.aiOwner(r) {
+		writeErr(w, 409, errAIContext)
+		return
+	}
 	writeJSON(w, 200, map[string]any{"items": list, "updated_at": updated})
 }

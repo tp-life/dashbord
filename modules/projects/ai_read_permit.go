@@ -15,6 +15,27 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// readAssistantRequest 接收 w（响应）、r（助手请求）及 input（请求体目标指针）。
+// 返回无参授权复核函数。身份、模型配置或格式无效时写入错误并返回 nil，不允许进入取材步骤。
+func (m *Module) readAssistantRequest(w http.ResponseWriter, r *http.Request, input any) func() bool {
+	id := chi.URLParam(r, "id")
+	generation := m.st.aiRuns.generation(id)
+	owner := m.aiOwner(r)
+	if !m.requireAI(w, r) || !decode(w, r, input) {
+		return nil
+	}
+	// 请求体可能分段到达，实际的 Git 或模型读取会在解码后才登记。请求入口和交付时必须属于同一身份及停止代次。
+	// 无参数，返回当前请求是否仍有效，身份解析失败视为撤销。回调只用于当前请求，不保存会话正文。
+	current := func() bool {
+		return r.Context().Err() == nil && owner != "" && owner == m.aiOwner(r) && generation == m.st.aiRuns.generation(id)
+	}
+	if !current() {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return nil
+	}
+	return current
+}
+
 // aiReadPermit 固定从开始取材到响应结束的项目、使用者和撤销代次，禁止在读取后换用较新的授权。
 type aiReadPermit struct {
 	project, owner, action string
@@ -53,7 +74,7 @@ func (m *Module) beginAIRead(w http.ResponseWriter, r *http.Request, action stri
 	confirmation := *token
 	*token = ""
 	permit.binding, err = aiReadBinding("model-read/v1", permit.owner, id, permit.generation, policy, action, input)
-	valid := err == nil && ctx.Err() == nil && permit.generation == m.st.aiRuns.generation(id)
+	valid := err == nil && ctx.Err() == nil && permit.owner == m.aiOwner(r) && permit.generation == m.st.aiRuns.generation(id)
 	if valid && !permit.preview {
 		// 此时还没有加载 Git、CI 日志、笔记或任务。两个并发确认只有领取成功的请求可以继续取材。
 		permit.approval, valid = m.aiReviews.claim(confirmation, permit.binding, time.Now())

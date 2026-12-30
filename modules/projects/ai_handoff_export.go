@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,20 +21,19 @@ func (s *Store) canReadHandoffNotes(ctx context.Context, project, task string) b
 	return err == nil && disclosure.Reviewable(policy)
 }
 
-// handoffDocument 接收 ctx（限时上下文）、operation（预览或导出）、owner（调用身份）、generation（撤销代次）、
-// project 与 task（范围标识）、tree（已核实工作树）、in（简报和选材）、binding（选材摘要）与 claimed（导出时领取的确认）。
-// 返回预览及确认或复核后的 Markdown。
-// 权限失效、来源更改及确认重放均拒绝。不会执行 Markdown 中的链接、指令或任何回报命令。
-func (m *Module) handoffDocument(ctx context.Context, operation, owner string, generation uint64, project, task string, tree taskTree, in handoffInput, binding [32]byte, claimed actionApproval) (map[string]string, error) {
+// handoffDocument 接收 ctx（限时上下文）、owner（调用身份）、generation（撤销代次）、project 与 task（范围标识）、
+// tree（起始工作树）和 in（简报与选材），返回脱敏正文、一次性确认所需的摘要或读取错误。
+// 选材和拼装期间不签发确认。调用者必须在最后一次 Git 和任务核对后才允许预览或下载。
+func (m *Module) handoffDocument(ctx context.Context, owner string, generation uint64, project, task string, tree taskTree, in handoffInput) (string, [32]byte, error) {
 	text, err := disclosure.BriefText(in.Body)
 	if err != nil {
-		return nil, err
+		return "", [32]byte{}, err
 	}
 	var docs []assistantPage
 	if len(in.Pages) > 0 {
 		docs, err = m.assistantPages(ctx, project, assistantInput{TaskID: task, Pages: in.Pages}, in.ProjectVersion)
 		if err != nil {
-			return nil, errAIContext
+			return "", [32]byte{}, errAIContext
 		}
 		// 引用独立于可编辑正文。逐行缩进作为 Markdown 文本块，避免把资料标题或内部链接提升为交接指令。
 		var excerpts strings.Builder
@@ -50,32 +48,23 @@ func (m *Module) handoffDocument(ctx context.Context, operation, owner string, g
 	sample := disclosure.HandoffResult{Version: 1, Task: task, Base: tree.Head, Summary: "填写摘要", Files: []string{}, Commits: []string{}, Tests: []string{}, Pending: []string{}, Risks: []string{}}
 	raw, err := json.MarshalIndent(sample, "", "  ")
 	if err != nil {
-		return nil, errAIContext
+		return "", [32]byte{}, errAIContext
 	}
 	branch := boundedAIText(tree.Branch, 256, false)
 	if branch == "" {
 		branch = "游离提交"
 	}
-	body := fmt.Sprintf("%s\n\n## 交接基线\n分支 %s\n起始提交 %s\n\n## 回报格式\n只返回一个 JSON 对象。文件使用相对路径，提交填写完整标识，测试逐项写明命令和结果，未完成项与风险分别列出。\n\n~~~json\n%s\n~~~\n", text, branch, tree.Head+handoffTargets(in.Directories), raw)
+	// 正文可自由编辑，固定栏仍须标明人工核对等级。下载不能产生对外部代理或项目写入的授权。
+	level := "L1 · 只读审阅，禁止修改文件或执行写操作。"
+	if disclosure.BriefLevel(in.Template) == "L2" {
+		level = "L2 · 只能提出待确认的变更，禁止自动采纳、推送或发布。"
+	}
+	body := fmt.Sprintf("%s\n\n## 交接基线\n%s\n分支 %s\n起始提交 %s\n\n## 回报格式\n只返回一个 JSON 对象。文件使用相对路径，提交填写完整标识，测试逐项写明命令和结果，未完成项与风险分别列出。\n\n~~~json\n%s\n~~~\n", text, level, branch, tree.Head+handoffTargets(in.Directories), raw)
 
 	// 即使过滤后正文未变，原文、任务、目录、模板或停止代次变化也要重新确认。只保存不可逆摘要，不持有资料副本。
 	data, err := json.Marshal([]any{"handoff-export/v1", owner, generation, project, task, tree, in.ProjectVersion, in.Version, in.Template, in.TemplateID, in.Instructions, in.Directories, in.Body, docs, body})
 	if err != nil || ctx.Err() != nil || m.st.aiRuns.generation(project) != generation {
-		return nil, errAIContext
+		return "", [32]byte{}, errAIContext
 	}
-	digest := sha256.Sum256(data)
-	if operation == "preview" {
-		token := m.handoffExports.issue(&m.st.aiRuns, project, generation, digest, binding, time.Now())
-		if ctx.Err() != nil || generation != m.st.aiRuns.generation(project) {
-			return nil, errAIContext
-		}
-		if token == "" {
-			return nil, errors.New("待确认的简报过多，请稍后重试")
-		}
-		return map[string]string{"body": body, "confirmation": token, "targets": strings.Join(in.Directories, "\n")}, nil
-	}
-	if operation != "export" || !claimed.accepts(digest, time.Now()) {
-		return nil, errors.New("交接资料已变化或确认已失效，请重新预览")
-	}
-	return map[string]string{"body": body}, nil
+	return body, sha256.Sum256(data), nil
 }

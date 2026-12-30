@@ -13,7 +13,7 @@ import type { Task } from './api'
 /** 采纳回调只接受待关联提交，由任务表单沿用原保存与冲突检查。 */
 type Props = { task: Task; selected: string[]; change: (next: string[]) => void }
 type Review = {
-  report: { summary: string; files: string[] | null; commits: string[] | null; tests: string[] | null; pending: string[] | null; risks: string[] | null }
+  report: { version: number; task_id: string; base_sha: string; summary: string; files: string[] | null; commits: string[] | null; tests: string[] | null; pending: string[] | null; risks: string[] | null }
   head: string
   revision: string
   changes: { path: string; kind: 'A' | 'D' | 'M' | 'T'; reported: boolean; readable: boolean; outside?: boolean }[]
@@ -170,7 +170,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     try {
       const body = JSON.stringify({
         tree: { ...tree, head: base.trim() }, template, template_id: templateID, directories, revision: review.revision, file,
-        selected: operation === 'selection' ? picked : undefined, result: JSON.parse(raw),
+        selected: operation === 'selection' ? picked : undefined, result: raw,
         task_version: workspace.base.task_version, project_version: workspace.base.project_version,
       })
       const opts = { method: 'POST', signal: ctrl.signal, timeoutMs: 25000, body }
@@ -217,13 +217,17 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
         task_version: workspace.base.task_version, project_version: workspace.base.project_version,
         template, template_id: templateID, directories, instructions: operation !== 'report' && instructions, body: operation === 'preview' ? draft : undefined,
         pages: operation === 'preview' ? attachments : undefined,
-        result: operation === 'report' ? JSON.parse(raw) : undefined,
+        // 保留原件交由服务端逐字段核对，避免浏览器将重复的任务编号、起点或测试结论静默合并。
+        result: operation === 'report' ? raw : undefined,
       })
       const url = handoff + '/' + operation
       const opts = { method: 'POST', body, signal: ctrl.signal, timeoutMs: 25000 }
       if (operation === 'report') {
         const verified = await api<Review>(url, opts)
-        if (!verified.revision || !Array.isArray(verified.changes) || !Array.isArray(verified.unmatched)) {
+        // 服务端核实提交可达性，窗口还要比对本次选择的任务和起点。旧响应或不完整的回报不能进入可勾选状态。
+        if (!verified.revision || verified.report?.version !== 1 || verified.report.task_id !== task.id ||
+            verified.report.base_sha !== base.trim() || !Array.isArray(verified.commits) ||
+            !Array.isArray(verified.changes) || !Array.isArray(verified.unmatched)) {
           throw new Error('当前服务无法逐项核对，请更新服务后重试')
         }
         if ((verified.directories ?? []).join('\n') !== directories.join('\n')) {
@@ -240,7 +244,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
         else throw new Error('当前服务无法核对简报授权，请更新服务后重试')
       }
     } catch (e) {
-      if (!ctrl.signal.aborted) setError(e instanceof SyntaxError ? '请只粘贴 JSON 对象，不含代码围栏' : e instanceof Error ? e.message : '核对失败')
+      if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : '核对失败')
     } finally {
       if (!ctrl.signal.aborted) setBusy(false)
     }
@@ -293,9 +297,15 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     setError('')
   }
 
-  return <Dialog title={'交接任务 #' + task.number} wide="xl" onClose={close}
+  /** 无参数、无返回值。同步废弃请求，避免关闭动画期间迟到的回执触发下载或把提交加入其他任务。 */
+  function dismiss() {
+    controller.current?.abort()
+    close()
+  }
+
+  return <Dialog title={'交接任务 #' + task.number} wide="xl" onClose={dismiss}
     description="仅使用已保存的任务。不会启动代理、运行命令或自动验收。切换标签页后需重新核对，关闭后清空草稿和核对结果。"
-    footer={<button type="button" className="ui-btn" onClick={close}>关闭</button>}>
+    footer={<button type="button" className="ui-btn" onClick={dismiss}>关闭</button>}>
     <fieldset className="space-y-3 text-[13px]" disabled={busy}>
       {error && <Notice tone="error">{error}</Notice>}
       {!workspace && !error && <p role="status">正在读取工作树…</p>}

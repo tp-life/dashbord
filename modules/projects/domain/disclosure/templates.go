@@ -27,10 +27,22 @@ func (t BriefTemplate) ID() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// BriefLevel 接收 kind（模板类型字符串），返回手工交接的授权等级。未知类型返回空串，不能默认获得编辑候选权限。
+func BriefLevel(kind string) string {
+	switch kind {
+	case "review":
+		return "L1"
+	case "feature", "fix":
+		return "L2"
+	default:
+		return ""
+	}
+}
+
 // Validate 无参数，返回模板类型、大小、规范格式或敏感信息错误。同步、恢复与本地创建使用同一规则。
 // 不把疑似凭据或设备路径替换成占位符后保存，避免另一设备误把缺失的禁止事项当作完整约束。
 func (t BriefTemplate) Validate() error {
-	if t.Kind != "feature" && t.Kind != "fix" && t.Kind != "review" {
+	if BriefLevel(t.Kind) == "" {
 		return errors.New("请选择开发、修复或只读审阅模板")
 	}
 	if t.Name == "" || t.Name != strings.TrimSpace(t.Name) || utf8.RuneCountInString(t.Name) > 60 || strings.IndexFunc(t.Name, unicode.IsControl) >= 0 {

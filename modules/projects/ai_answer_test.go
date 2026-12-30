@@ -94,6 +94,55 @@ func TestAssistantAnswerEvidence(t *testing.T) {
 	}
 }
 
+// TestAssistantTaskContextVersion 接收 t（*testing.T），无返回值。只选项目简介时，任务变动仍应撤销预览和未交付回答。
+func TestAssistantTaskContextVersion(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	project, err := st.CreateProject(Project{Name: "会话归属"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: project.ID, Title: "未选择的任务标题", Description: "不外发的任务详情"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	client := &answerFixture{captureAI: captureAI{model: "fixture"}}
+	m.AI = client
+	route := project.ID + "/ai/ask"
+	in := assistantInput{TaskID: task.ID, Project: true, Question: "请解释项目范围"}
+	// 无参数、无返回值。只许可本次项目简介，不把用于会话校验的任务文字混入正文。
+	preview := func() {
+		t.Helper()
+		in.Confirmation = ""
+		got := aiPost(t, m, route+"/preview", in)
+		var reply struct{ Confirmation, Content string }
+		if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &reply) != nil || reply.Confirmation == "" ||
+			strings.Contains(reply.Content, task.Title) || strings.Contains(reply.Content, task.Description) {
+			t.Fatal("预览包含未选任务或缺少确认", got.Code)
+		}
+		in.Confirmation = reply.Confirmation
+	}
+	// 无参数、无返回值。在模拟模型回调中串行更新任务，不使用定时等待。任何写入失败都应终止用例。
+	edit := func() {
+		t.Helper()
+		task.Description += "（调整）"
+		task, err = st.UpdateTask(task.ID, *task)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	preview()
+	edit()
+	if got := aiPost(t, m, route, in); got.Code != 409 || client.calls != 0 {
+		t.Fatal("沿用旧任务会话发送了项目资料", got.Code)
+	}
+	preview()
+	client.after = edit
+	if got := aiPost(t, m, route, in); got.Code != 409 || client.calls != 1 || strings.Contains(got.Body.String(), "交付日期缺失") {
+		t.Fatal("任务更新后仍返回上一版回答", got.Code)
+	}
+}
+
 // deliveryFixture 在两段合法的任务数据之间执行身份或项目变更，模拟忽略取消信号的提供方。
 type deliveryFixture struct {
 	captureAI

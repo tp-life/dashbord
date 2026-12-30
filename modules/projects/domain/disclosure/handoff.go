@@ -61,7 +61,7 @@ func (r HandoffResult) Check(task, base string) error {
 // CheckSelection 接收 template（交接模板）和 selected（人工勾选的完整提交），返回选择越界或重复错误。
 // 只读审阅永不生成编辑候选。即使本机还有其他提交，也只能从此次已验证的代理声明中逐项选择。
 func (r HandoffResult) CheckSelection(template string, selected []string) error {
-	if template != "feature" && template != "fix" || len(selected) == 0 || len(selected) > len(r.Commits) {
+	if BriefLevel(template) != "L2" || len(selected) == 0 || len(selected) > len(r.Commits) {
 		return errors.New("请选择开发或修复回报中已审阅的提交")
 	}
 	available := map[string]bool{}

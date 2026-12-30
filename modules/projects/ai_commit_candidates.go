@@ -48,15 +48,13 @@ func commitCandidates(items []assistantCommitItem, revision, query, cursor strin
 // handleAssistantCommits 接收 w（HTTP 响应）与 r（项目、任务和检索条件），无返回值。
 // 未授权、仓库不可读或游标失效时不回显仓库路径、Git 诊断或旧标题，用户可从第一页重新选择。
 func (m *Module) handleAssistantCommits(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
 	var in struct {
 		Task   string `json:"task_id"`
 		Query  string `json:"query"`
 		Cursor string `json:"cursor"`
 	}
-	if !decode(w, r, &in) {
+	current := m.readAssistantRequest(w, r, &in)
+	if current == nil {
 		return
 	}
 	if len(in.Query) > 512 || len(in.Task) > 512 || len(in.Cursor) > 64 || strings.ContainsRune(in.Query+in.Task, 0) {
@@ -69,7 +67,7 @@ func (m *Module) handleAssistantCommits(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	page, err := commitCandidates(evidence.items, evidence.revision, in.Query, in.Cursor)
-	if err != nil {
+	if err != nil || !current() {
 		writeErr(w, 409, errAIContext)
 		return
 	}

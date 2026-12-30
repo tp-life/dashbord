@@ -160,20 +160,18 @@ func assistantFileEvidence(ctx context.Context, dir string, items []assistantCom
 // handleAssistantFiles 接收 w（HTTP 响应）和 r（项目、可选任务与单条提交），无返回值。仅返回本机候选，不创建外发确认。
 // 候选也受项目停止代次约束。错误不包含命令、路径、原始文件名或旧版本，防止过期选择探测其他仓库。
 func (m *Module) handleAssistantFiles(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
 	var in struct {
 		Task   string                `json:"task_id"`
 		Commit assistantCommitChoice `json:"commit"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if !decode(w, r, &in) {
+	current := m.readAssistantRequest(w, r, &in)
+	if current == nil {
 		return
 	}
 	id := chi.URLParam(r, "id")
 	evidence, err := m.st.assistantGitSources(r.Context(), id, assistantInput{TaskID: in.Task, Commits: []assistantCommitChoice{in.Commit}}, true)
-	if err != nil || evidence.files == nil {
+	if err != nil || evidence.files == nil || !current() {
 		writeErr(w, 409, errAIContext)
 		return
 	}

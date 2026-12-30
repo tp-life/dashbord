@@ -82,9 +82,11 @@ function Review({ url, source, onClose, onSend }: {
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const sent = useRef(false)
-  /** 无参数或返回值。先阻止排队中的确认点击，卸载时中断预览请求。重复通知不再发送授权。 */
+  const pending = useRef<AbortController | null>(null)
+  /** 无参数或返回值。同步中断预览并阻止排队中的确认点击，重复通知不再发送授权。 */
   const discard = useCallback(() => {
     sent.current = true
+    pending.current?.abort()
     onClose()
   }, [onClose])
   useAIReviewExpiry(preview, discard)
@@ -93,11 +95,19 @@ function Review({ url, source, onClose, onSend }: {
 
   // 独立路由保证旧服务端无法把预览解释为生成。快速切换时，旧请求即使晚返回也不更新当前确认。
   useEffect(() => {
+    if (sent.current) return
     const ctrl = new AbortController()
+    pending.current = ctrl
     const body = JSON.stringify({ ...JSON.parse(source), files })
     api<Preview>(url + '/preview', { method: 'POST', body, signal: ctrl.signal }).then((value) => {
       if (ctrl.signal.aborted) return
-      if (!value?.confirmation || !value?.content) throw new Error('无法核对预览，请检查服务端版本')
+      // 缺少接收模型、系统指令或本轮勾选文件时，用户无法核实外发范围。旧服务返回部分预览也不放行。
+      if (!value?.confirmation?.trim() || !value.content?.trim() || !value.system?.trim() || !value.model?.trim() ||
+          (value.files != null && (!Array.isArray(value.files) || value.files.some(file => typeof file !== 'string' || !file))) ||
+          (value.versions != null && (!Array.isArray(value.versions) || value.versions.some(version => typeof version !== 'string'))) ||
+          files.some(file => !value.files?.includes(file))) {
+        throw new Error('无法核对模型或发送范围，请重新预览并检查服务端版本')
+      }
       setChoices(value.files ?? [])
       setPreview(value)
     }).catch((err: unknown) => {
@@ -108,6 +118,7 @@ function Review({ url, source, onClose, onSend }: {
 
   /** 接收仓库相对路径（string），无返回值。同步作废上一版确认，再重新请求，防止旧预览跨选择提交。 */
   const toggle = (file: string) => {
+    pending.current?.abort()
     setPreview(undefined)
     setError('')
     setFiles(files.includes(file) ? files.filter((name) => name !== file) : [...files, file])
@@ -116,16 +127,20 @@ function Review({ url, source, onClose, onSend }: {
   /** 无参数、无返回值。双击仅交付一次授权，后续生成错误由使用该入口的面板展示。 */
   const confirm = () => {
     if (!preview || sent.current) return
+    if (document.hidden || !navigator.onLine) {
+      discard()
+      return
+    }
     sent.current = true
     onClose()
     onSend({ confirmation: preview.confirmation, files })
   }
 
   return (
-    <Dialog title="核对发送给 AI 的内容" wide="xl" onClose={onClose}
+    <Dialog title="核对发送给 AI 的内容" wide="xl" onClose={discard}
       description="仅本次有效。自动过滤可能遗漏敏感信息，请先核对全文。"
       footer={<>
-        <button type="button" className="ui-btn" onClick={onClose}>取消</button>
+        <button type="button" className="ui-btn" onClick={discard}>取消</button>
         {error && <button type="button" className="ui-btn" onClick={() => { setError(''); setRetry(retry + 1) }}>重新预览</button>}
         <button type="button" className="ui-btn ui-btn-primary" disabled={!preview} onClick={confirm}>确认发送</button>
       </>}>

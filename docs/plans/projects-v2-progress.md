@@ -66,11 +66,11 @@
 | Q51 | 集中版 | [巡检记录](../../modules/deploy/store/inspections_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 离线重连、重启、从项目页定位真实异常实例 |
 | Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 中断后重新计数、跳板变更与实际启动条件 |
 | Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 同号异目标、换目录、真机并发重复提交 |
-| Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 真实模型与多窗口任务切换 |
-| Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 实际授权范围与外发材料核对 |
-| Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 外部代理的真实回传 |
-| Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 实际编辑、导出及接收方核对 |
-| Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 真实代理停止回执、审计与权限等级 |
+| Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 未勾选任务时的版本变化、真实模型与多窗口切换 |
+| Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 解析请求期间撤销、真实外发材料核对 |
+| Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 重复字段、取材时工作树变化、外部代理真实回传 |
+| Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 身份切换、编辑后导出及接收方核对 |
+| Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 等级与本机记录一致性、真实代理停止回执 |
 | Q59 | 集中版 | [knowledge](../../modules/projects/knowledge_test.go) · 引用离线合并与恢复，接收无回环 | 真实笔记主树变更与多项目引用 |
 | Q60 | 集中版 | [decision_tasks](../../modules/projects/decision_tasks_test.go) · 任务投影授权与已删除目标拒绝 | 架构决策采纳、替代和追溯全程 |
 | Q61 | 集中版 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料 | [多来源搜索撤权与断网恢复](./projects-v2-implementation.md#资料检索与撤权)待运行，另验祖先锁定 |
@@ -2811,3 +2811,10 @@ git diff --check
 - **离线与恢复**　[巡检缓存](../../modules/deploy/store/inspections.go)记录离线或重启边界。[故障计数](../../modules/deploy/domain/delivery/recovery.go)不沿用中断前的失败。[设备授权](../../modules/deploy/recovery.go)检查近期在线证据，[启动脚本](../../modules/deploy/monitor/recovery.go)再查版本目录和指向。外部操作仍可能在最后检查后改变现场。
 - **同步归属**　第 1 类远端草稿和版本继续使用 `projects/deployment` 同步、快照和模块备份。[接收与恢复](../../modules/deploy/store/deploy_sync.go)拒绝已有实例改绑项目或主机，清除旧运行状态且不回发。第 3 类临时确认、中断时间、设备许可和目标机回执只属于执行现场。无新增表、偏好、出站实体或首页块。
 - **待验**　[配置历史与运行恢复](./projects-v2-implementation.md#配置历史与运行恢复)用例已编写，编译、回归和竞态检查留到 Phase 9 编码完成后。浏览器、远端服务及两台物理设备联验待做。
+
+### Phase 9 · Q54–Q58 任务会话与手工交接
+
+- **问答**　[会话取材](../../modules/projects/ai_assistant.go)将任务版本与外发内容分开核对。[请求入口](../../modules/projects/ai_read_permit.go)在解析选择前记录身份与停止代次。[确认窗口](../../modules/projects/web/src/AIReview.tsx)拒绝缺少模型、系统指令或已选文件的预览。
+- **手工交接**　[服务端](../../modules/projects/ai_handoff.go)在取材后复查工作树与任务，再签发或核对下载确认。[回报窗口](../../modules/projects/web/src/TaskHandoff.tsx)保留粘贴原文，按任务和起点核对返回结果。简报与本机记录沿用同一[授权等级](../../modules/projects/domain/disclosure/templates.go)，未开放外部代理直接控制。
+- **同步归属**　第 1 类项目策略、模板和明确保存的任务引用沿用 `projects` 的出站、快照与备份。第 3 类会话版本、回报原文、授权和等级记录只留在本机运行期间。无新增表、偏好、同步实体或首页块。
+- **待验**　[任务会话与手工交接](./projects-v2-implementation.md#任务会话与手工交接)用例已编写，编译、回归及竞态检查留到 Phase 9 编码完成后。浏览器多窗口、真实模型及外部交接仍待联验。

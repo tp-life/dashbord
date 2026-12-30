@@ -3,6 +3,7 @@ package projects
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -111,6 +112,20 @@ func TestBriefTemplateHandoff(t *testing.T) {
 		t.Fatal("敏感输入被保存或回显")
 	}
 	cmd.Template = &template
+	// 模拟请求体解析期间宿主切换用户。无参状态由单个请求顺序读取，不依靠并发时序。
+	first := true
+	// 接收当前 HTTP 请求，首次返回原身份，后续返回新身份，无错误。
+	m.DraftOwner = func(*http.Request) string {
+		if first {
+			first = false
+			return "first"
+		}
+		return "second"
+	}
+	if got := aiPost(t, m, path, cmd); got.Code != 409 {
+		t.Fatal("身份切换后仍写入模板", got.Code)
+	}
+	m.DraftOwner = nil
 	if got := aiPost(t, m, path, cmd); got.Code != 200 {
 		t.Fatal(got.Body)
 	}
@@ -141,9 +156,14 @@ func TestBriefTemplateHandoff(t *testing.T) {
 		!strings.Contains(doc["body"], template.Text) || !strings.Contains(doc["body"], "禁止改动文件") {
 		t.Fatal("简报缺少约束或补充文字", got.Body)
 	}
-	in.Body = doc["body"]
+	// 人工修改可编辑区域不能删除导出时附加的只读等级。审计仅展示等级，不记录简报和模板正文。
+	in.Body = "仅保留本次问题"
 	if got := aiPost(t, m, route+"preview", in); got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &doc) != nil || doc["confirmation"] == "" {
 		t.Fatal(got.Body)
+	}
+	history := s.aiRuns.history(p.ID, "local", task.ID)
+	if !strings.Contains(doc["body"], "L1 ·") || len(history) == 0 || history[0].Level != "L1" || history[0].Action != "handoff-preview" {
+		t.Fatal("只读等级未写入简报或本机回执")
 	}
 	in.Confirmation = doc["confirmation"]
 	in.TemplateID = ""

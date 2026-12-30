@@ -274,6 +274,7 @@ type aiDispatch struct {
 	Task    string        `json:"-"`
 	Owner   string        `json:"-"`
 	Action  string        `json:"action"`
+	Level   string        `json:"level,omitempty"`
 	Sources []aiReference `json:"-"`
 	Kinds   []string      `json:"kinds,omitempty"`
 	Files   int           `json:"files,omitempty"`
@@ -325,7 +326,8 @@ func (m *Module) handleAIStop(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
 	owner := m.aiOwner(r)
-	if _, err := m.st.aiPolicy(r.Context(), id); err != nil || owner == "" {
+	// 查询可见性时身份可能已切换。不能将新身份的停止动作登记到旧会话或撤销其他使用者正在核对的材料。
+	if _, err := m.st.aiPolicy(r.Context(), id); err != nil || owner == "" || owner != m.aiOwner(r) || r.Context().Err() != nil {
 		writeErr(w, 403, errAIContext)
 		return
 	}

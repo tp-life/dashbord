@@ -11,7 +11,7 @@ import { api, Dialog, Notice, openLink, useFeatures, useLiveEvent } from './runt
 /** 范围只接受稳定标识，任务编辑器中尚未保存的输入不能自动进入模型。 */
 type Scope = { project: string; task?: string }
 /** 回执仅展示动作和授权种类，始终不带资料内容。 */
-type Dispatch = { action: string; kinds?: Kind[]; files?: number; at: string; success: boolean }
+type Dispatch = { action: string; level?: 'L1' | 'L2'; kinds?: Kind[]; files?: number; at: string; success: boolean }
 const actions: Record<string, string> = {
   stop: '撤销本机确认', 'handoff-draft': '交接草稿', 'handoff-preview': '交接预览', 'handoff-export': '简报导出复核', 'handoff-report': '回报核对',
   'handoff-patch': '交接差异核对', 'handoff-selection': '交接提交复核',
@@ -186,9 +186,15 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
     }
   }
 
-  return <Dialog title={task ? '任务助手' : '项目助手'} wide="xl" onClose={close}
+  /** 无参数、无返回值。关闭只取消本窗口等待，不能当作项目停止回执，已单独发出的停止请求继续执行。 */
+  function dismiss() {
+    pending.current?.abort()
+    close()
+  }
+
+  return <Dialog title={task ? '任务助手' : '项目助手'} wide="xl" onClose={dismiss}
     description="只使用已保存的资料。每轮单独确认，不发送历史问答，关闭、切换标签页或离线会清空会话。"
-    footer={<button type="button" className="ui-btn" onClick={close}>{busy ? '停止并关闭' : '关闭'}</button>}>
+    footer={<button type="button" className="ui-btn" onClick={dismiss}>{busy ? '取消本窗口等待并关闭' : '关闭'}</button>}>
     <div className="space-y-4 text-[13px]">
       {error && <Notice tone="error">{error} <button type="button" className="ui-btn ui-btn-sm" onClick={reset}>重新读取</button></Notice>}
       {state === 'stopping' && <p role="status">正在撤销本机项目 AI 确认…</p>}
@@ -215,6 +221,7 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
         {!!view.recent?.length && <details>
           <summary className="cursor-pointer">打开时的本机调用记录（最近五次）</summary>
           {view.recent.map(item => <p key={item.at}>{new Date(item.at).toLocaleString()} · {actions[item.action] ?? '模型调用'}
+            {item.level && ' · ' + item.level}
             {item.kinds?.map(kind => ' · ' + labels[kind])}{item.files ? ' · ' + item.files + ' 个文件' : ''} · {item.success ? '完成' : '中止或失败'}</p>)}
         </details>}
         {confirmPolicy && <div className="space-y-2 rounded-lg bg-surface-sunken p-3">
@@ -253,7 +260,7 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
           </fieldset>
           <AIReviewButton url={root + '/ask'} input={input} disabled={busy || state !== 'ready' || invalidRange || (!!code && !input.code) || (!chosen.length && !pages.length && !commits.length && !readme) || !question.trim()}
             className="ui-btn ui-btn-primary" onSend={send}>{busy ? '正在生成…' : '预览并核对模型'}</AIReviewButton>
-          {turns.map(turn => <AssistantTurn key={turn.answered_at} turn={turn} project={project} close={close} />)}
+          {turns.map(turn => <AssistantTurn key={turn.answered_at} turn={turn} project={project} close={dismiss} />)}
         </>}
       </>}
     </div>

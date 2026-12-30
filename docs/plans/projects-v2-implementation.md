@@ -175,6 +175,12 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 任务会话与手工交接
+
+1. 阶段末执行[问答范围](../../modules/projects/ai_answer_test.go)和[停止与外发](../../modules/projects/ai_disclosure_test.go)。任务会话只勾选项目简介，分别在预览后和模型返回前修改任务，核对旧确认不能外发、迟到回答不会展示。读取请求体期间停止，旧请求不能获取新预览和提交候选。
+2. 执行[交接导出](../../modules/projects/ai_handoff_export_test.go)、[模板与同步](../../modules/projects/handoff_templates_test.go)。在资料能力返回时移动工作树，检查拒绝旧起点。更换身份后尝试保存模板，编辑正文后核对简报和本机记录的授权等级。
+3. 执行[回报核对](../../modules/projects/ai_handoff_review_test.go)。旧版对象与粘贴原文应得到相同核对版本，重复字段、额外对象及范围变化须拒绝。浏览器另验双窗口切换任务、取消等待、网络中断、模板换版及手工转交。模拟提供者和临时仓库不能证明外部代理已停止。
+
 ### 配置历史与运行恢复
 
 1. 阶段末执行[配置历史](../../modules/deploy/store/configuration_history_test.go)。替换待复制的内容、改动草稿、删除旧记录，核对未覆盖新草稿。浏览器另验切换版本、窗口和断网使未提交的确认失效。
