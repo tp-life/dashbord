@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/ai"
 )
 
@@ -245,5 +248,104 @@ func TestProjectAIDelivery(t *testing.T) {
 	})
 	if !client.stopped {
 		t.Fatal("回收后在途模型仍未取消")
+	}
+}
+
+// TestAssistantWindowBinding 接收 t（*testing.T），无返回值。模拟页面漏收通知，首次预览前切换任务、身份或撤销均须失败。
+// 所有变更均在两个 HTTP 请求之间串行执行，不依赖定时器，失败时不应调用模拟模型。
+func TestAssistantWindowBinding(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "窗口范围"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateProject(Project{Name: "其他项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "未选标题", Description: "未选详情"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	client := &answerFixture{captureAI: captureAI{model: "fixture"}}
+	m.AI = client
+	owner := "first"
+	// 接收当前 HTTP 请求，返回串行测试使用的身份字符串，无错误。不会把真实凭据交给模拟模型。
+	m.DraftOwner = func(*http.Request) string { return owner }
+	router := chi.NewRouter()
+	m.Mount(router)
+	// read 接收项目标识与预期 HTTP 状态码，返回任务窗口快照。拒绝时不能泄露任务标题，成功必须提供完整范围。
+	read := func(project string, status int) assistantContext {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/"+project+"/ai/context?task_id="+task.ID, nil))
+		var v assistantContext
+		if w.Code != status || status != 200 && strings.Contains(w.Body.String(), task.Title) {
+			t.Fatal("窗口可见性错误", w.Code)
+		}
+		if status == 200 && (json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Session.Project != project || v.Session.Task != task.ID || len(v.Session.Revision) != 64) {
+			t.Fatal("未固定项目任务窗口")
+		}
+		return v
+	}
+	view := read(p.ID, 200)
+	route := p.ID + "/ai/ask"
+	in := assistantInput{Session: &view.Session, TaskID: task.ID, Project: true, Question: "项目范围是什么？"}
+	// reject 无参数及返回值。必须在预览阶段拒绝旧窗口，即使只选择项目、未勾选任务。
+	reject := func() {
+		t.Helper()
+		if got := aiPost(t, m, route+"/preview", in); got.Code != 409 || client.calls != 0 {
+			t.Fatal("未拒绝过期窗口", got.Code)
+		}
+	}
+	in.TaskID = ""
+	reject()
+	in.TaskID = task.ID
+	owner = "second"
+	reject()
+	owner = "first"
+	task.Description += "已修改"
+	if _, err = st.UpdateTask(task.ID, *task); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	view = read(p.ID, 200)
+	st.aiRuns.cancel(p.ID)
+	reject()
+	view = read(p.ID, 200)
+	got := aiPost(t, m, route+"/preview", in)
+	var preview struct {
+		Confirmation, Content string
+		Evidence              assistantEvidence
+	}
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &preview) != nil || preview.Confirmation == "" ||
+		preview.Evidence.Session != view.Session || len(preview.Evidence.Sources) != 1 || preview.Evidence.Sources[0].ID != p.ID ||
+		strings.Contains(got.Body.String(), task.Title) || strings.Contains(got.Body.String(), task.Description) {
+		t.Fatal("重新读取后的资料与选择不符", got.Code)
+	}
+	in.Confirmation = preview.Confirmation
+	got = aiPost(t, m, route, in)
+	var answer assistantEvidence
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &answer) != nil || answer.Session != view.Session ||
+		!slices.Equal(answer.Sources, preview.Evidence.Sources) || client.calls != 1 || len(client.last.Messages) != 1 ||
+		client.last.Messages[0].Content != preview.Content || strings.Contains(preview.Content, view.Session.Revision) || strings.Contains(preview.Content, task.ID) {
+		t.Fatal("交付资料与预览不一致或向模型泄露了会话范围", got.Code)
+	}
+	// 两个禁用项目应当采用相同的任务归属检查。允许打开规则入口，但不能借此恢复上次问答记录。
+	for _, id := range []string{p.ID, other.ID} {
+		policy, e := st.aiPolicy(t.Context(), id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		policy.Policy = "disabled"
+		if _, e = st.setAIPolicy(t.Context(), id, policy); e != nil {
+			t.Fatal(e)
+		}
+	}
+	read(other.ID, 404)
+	disabled := read(p.ID, 200)
+	if disabled.Policy != "disabled" || disabled.TaskTitle != "" || disabled.Configured || len(disabled.Recent) != 0 {
+		t.Fatal("禁用项目返回了任务或调用详情")
 	}
 }

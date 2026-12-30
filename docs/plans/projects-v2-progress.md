@@ -69,7 +69,7 @@
 | Q51 | 集中版 | [巡检记录](../../modules/deploy/store/inspections_test.go)、[状态汇总](../../modules/deploy/overview_load_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 离线重连、改绑、常驻过期、从项目页定位真实异常实例 |
 | Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 中断重新计数、一次性确认和停服撤权已编码，阶段末验证 |
 | Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 标识与回执归属校验已编码，待双设备联验 |
-| Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 未勾选任务时的版本变化、真实模型与多窗口切换 |
+| Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 窗口版本与逐项来源核对已编码，待真实模型及多窗口联验 |
 | Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 解析请求期间撤销、真实外发材料核对 |
 | Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 重复字段、取材时工作树变化、外部代理真实回传 |
 | Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 身份切换、编辑后导出及接收方核对 |
@@ -3052,3 +3052,10 @@ git diff --check
 
 - **同步与备份**　远端实例和版本摘要沿用第 1 类 projects 兼容分区及原有快照和模块备份。占用、持有者与步骤标志属于第 3 类目标机本地执行信息，不随设备转移。无新增数据库表、偏好或同步实体。
 - **待验证**　[跨设备元数据与回执用例](./projects-v2-implementation.md#配置历史与运行恢复)已补充。编译、回归和竞态检查留到 Phase 9 整体编码完成后。真实双设备同时交付、连接中断和浏览器换址仍待联验。
+
+### Phase 9 · Q54 项目助手与任务会话
+
+2026-12-31，窗口从打开到首次预览、发送及回答交付均核对项目、任务、身份和停止代次。禁用项目仍检查任务归属，隐藏任务标题和调用记录。切换范围时关闭助手。页面按勾选顺序核对预览，再比对回答的定位目标、版本和摘录，任一不符则丢弃本轮回答。
+
+- **同步与备份**　项目外发规则沿用第 1 类 projects 分区。窗口版本、进程密钥、确认、问答和引用投影属第 3 类本机运行信息，仅留在内存，不同步、不备份。无新增表、偏好或出站登记。
+- **待验证**　已补充[窗口与来源用例](./projects-v2-implementation.md#任务会话与手工交接)。编译、回归和竞态检查留到 Phase 9 整体编码完成后。真实模型、多窗口切换和漏收刷新通知仍待联验。

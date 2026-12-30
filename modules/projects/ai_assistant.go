@@ -3,6 +3,8 @@ package projects
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -18,8 +20,33 @@ import (
 	"github.com/tp-life/workbench/ai"
 )
 
+// assistantSession 是窗口打开时看到的范围。版本只在本机本次进程有效，不作为外发授权、同步数据或备份内容。
+type assistantSession struct {
+	Project  string `json:"project_id"`
+	Task     string `json:"task_id"`
+	Revision string `json:"revision"`
+}
+
+// 随进程更换密钥，避免暴露身份和未选择任务的版本，也让重启前的窗口重新读取候选。
+var assistantSessionKey = []byte(rand.Text())
+
+// session 接收 policy（项目规则与版本）和 taskVersion（任务更新时间，项目会话为零值），返回窗口范围。
+// 仅编码标识、整数和格式化时间，不含可失败的自定义编码器。身份和停止代次来自同一请求开始时的许可。
+func (a assistantAccess) session(policy aiPolicySnapshot, taskVersion time.Time) assistantSession {
+	mac := hmac.New(sha256.New, assistantSessionKey)
+	_ = json.NewEncoder(mac).Encode([]any{a.owner, a.generation, a.project, a.task, policy.Policy, policy.Updated.UTC().Format(time.RFC3339Nano), taskVersion.UTC().Format(time.RFC3339Nano)})
+	return assistantSession{Project: a.project, Task: a.task, Revision: fmt.Sprintf("%x", mac.Sum(nil))}
+}
+
+// assistantAccess 固定本次请求进入时的身份和范围，取材期间不得重新选用较新的停止代次。
+type assistantAccess struct {
+	project, task, owner string
+	generation           uint64
+}
+
 // assistantInput 只允许选择本项目、本次任务及当前授权资料，不能指定授权根、模型消息或工具描述。
 type assistantInput struct {
+	Session      *assistantSession         `json:"session,omitempty"`
 	TaskID       string                    `json:"task_id"`
 	Project      bool                      `json:"project"`
 	Task         bool                      `json:"task"`
@@ -39,6 +66,7 @@ func (in assistantInput) hasSelection() bool {
 
 // assistantContext 是界面显示用的最小投影。主笔记不可用时不透露其标识、标题、保护状态和版本。
 type assistantContext struct {
+	Session assistantSession `json:"session"`
 	aiPolicySnapshot
 	Name       string       `json:"name"`
 	TaskTitle  string       `json:"task_title,omitempty"`
@@ -54,7 +82,14 @@ type assistantSource struct {
 	Updated time.Time `json:"updated_at"`
 	Text    string    `json:"text"`
 	// 相对路径仅供本机预览和引用核对，不能拼入外发文字或审计回执。
-	File string `json:"file,omitempty"`
+	File    string `json:"file,omitempty"`
+	FileKey string `json:"file_key,omitempty"`
+}
+
+// assistantEvidence 仅在预览、回答中回传本轮的脱敏来源，供窗口逐项核对。确认表和模型都不接收此对象。
+type assistantEvidence struct {
+	Session assistantSession  `json:"session"`
+	Sources []assistantSource `json:"sources"`
 }
 
 // assistantMaterial 保存一次询问的界面范围与证据，摘要用于检测脱敏或截断后看不出的原文变化。
@@ -84,12 +119,14 @@ func (s *Store) aiSessionCurrent(ctx context.Context, project, task string, proj
 	return err == nil && disclosure.Reviewable(policy) && p.Equal(projectVersion) && t.Equal(taskVersion)
 }
 
-// assistantMaterial 接收 ctx（请求上下文）、id（项目标识）与 in（当前任务和所选范围），返回快照或授权、读取错误。
+// assistantMaterial 接收 ctx（请求上下文）、access（固定会话归属）与 in（当前任务和所选范围），返回快照或授权、读取错误。
 // 候选阶段不读取说明和正文。项目和任务在同一只读事务取样，释放连接后才调用笔记所有者，避免单连接宿主相互等待。
-func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantInput) (assistantMaterial, error) {
+func (m *Module) assistantMaterial(ctx context.Context, access assistantAccess, in assistantInput) (assistantMaterial, error) {
 	var out assistantMaterial
+	id := access.project
 	// 快速选择主笔记和手动选页互斥，防止两个协议的授权范围或来源身份混用。
-	if in.Code != nil && (len(in.Commits) == 0 || in.Code.Validate() != nil) || len(in.Commits) > 3 || len(in.Pages) > 3 || in.Note && len(in.Pages) > 0 {
+	if access.task != in.TaskID || len(in.Commits) > 3 || len(in.Pages) > 3 || in.Note && len(in.Pages) > 0 ||
+		in.Code != nil && (len(in.Commits) == 0 || in.Code.Validate() != nil) {
 		return out, errAIContext
 	}
 	tx, err := m.st.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -105,10 +142,18 @@ func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantI
 	}
 	name := v.Name
 	v.Name = safetext.Clean(name)
+	var taskVersion time.Time
 	if !disclosure.Reviewable(v.Policy) {
 		if in.hasSelection() {
 			return out, errAIContext
 		}
+		// 禁用时仍需允许从有效任务入口恢复项目规则。只验证所属项目，不加载标题、说明、笔记或历史回执。
+		if in.TaskID != "" {
+			if err = tx.QueryRowContext(ctx, "SELECT updated_at FROM projects_live_tasks WHERE id=? AND project_id=?", in.TaskID, id).Scan(&taskVersion); err != nil {
+				return out, errAIContext
+			}
+		}
+		v.Session = access.session(v.aiPolicySnapshot, taskVersion)
 		return out, nil
 	}
 	v.Configured = m.AI != nil && m.AI.Configured()
@@ -127,7 +172,6 @@ func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantI
 		}
 		add("project", id, name+"\n"+description, v.Updated)
 	}
-	var taskVersion time.Time
 	if in.TaskID != "" {
 		var number int
 		var title, status string
@@ -152,10 +196,15 @@ func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantI
 	if err = tx.Commit(); err != nil {
 		return out, err
 	}
+	// 在访问外部能力前拒绝过期窗口。旧客户端未取候选时仍须通过独立的一次性预览和发送复核。
+	v.Session = access.session(v.aiPolicySnapshot, taskVersion)
+	if in.Session != nil && *in.Session != v.Session {
+		return out, errAIContext
+	}
 	// 只在显式选择后读取历史。提交标识与文件名只在本机核对，正文或差异须本次单独选择。
 	if len(in.Commits) > 0 || in.Readme != nil || in.Code != nil {
 		evidence, e := m.st.assistantGitSources(ctx, id, in, false)
-		if e != nil || len(evidence.items) != len(in.Commits) || evidence.revision == "" {
+		if e != nil || len(evidence.items) != len(in.Commits) || evidence.revision == "" || (evidence.readme != nil) != (in.Readme != nil) {
 			return out, errAIContext
 		}
 		_ = enc.Encode(evidence.revision)
@@ -168,6 +217,7 @@ func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantI
 				return out, errAIContext
 			}
 			// 文件键和行号已随授权版本入摘要，补充绑定实际外发文字，防止差异算法或文本过滤变化后复用旧预览。
+			doc.FileKey = in.Code.File
 			_ = enc.Encode(doc)
 			out.sources = append(out.sources, *doc)
 		}
@@ -212,7 +262,9 @@ func (m *Module) assistantMaterial(ctx context.Context, id string, in assistantI
 // handleAIContext 接收 w（响应）和 r（带可选任务标识的请求），无返回值。候选失败统一拒绝，不区分跨项目和失效引用。
 func (m *Module) handleAIContext(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	owner, id, task := m.aiOwner(r), chi.URLParam(r, "id"), r.URL.Query().Get("task_id")
+	id, task := chi.URLParam(r, "id"), r.URL.Query().Get("task_id")
+	generation := m.st.aiRuns.generation(id)
+	owner := m.aiOwner(r)
 	if owner == "" {
 		writeErr(w, 403, errAIContext)
 		return
@@ -220,13 +272,21 @@ func (m *Module) handleAIContext(w http.ResponseWriter, r *http.Request) {
 	// 即使不读取正文，探测主笔记可用性也会调用外部能力。停止期间不继续查询或向切换后的身份返回回执。
 	ctx, release := m.st.aiRuns.register(r.Context(), id)
 	defer release()
-	mat, err := m.assistantMaterial(ctx, id, assistantInput{TaskID: task})
+	// 身份解析可能跨过停止动作。登记之前发生的撤销不会取消新上下文，须另核对入口代次。
+	if m.aiOwner(r) != owner || ctx.Err() != nil || generation != m.st.aiRuns.generation(id) {
+		writeErr(w, 409, errAIContext)
+		return
+	}
+	access := assistantAccess{project: id, task: task, owner: owner, generation: generation}
+	mat, err := m.assistantMaterial(ctx, access, assistantInput{TaskID: task})
 	if err != nil {
 		writeErr(w, 404, errAIContext)
 		return
 	}
-	mat.view.Recent = m.st.aiRuns.history(id, owner, task)
-	if ctx.Err() != nil || m.aiOwner(r) != owner {
+	if disclosure.Reviewable(mat.view.Policy) {
+		mat.view.Recent = m.st.aiRuns.history(id, owner, task)
+	}
+	if m.aiOwner(r) != owner || ctx.Err() != nil || generation != m.st.aiRuns.generation(id) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
@@ -258,7 +318,8 @@ func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	// 资料查询可能跨过身份切换。每轮只接收最初授权项目、身份及停止代次下产生的材料。
 	session := r.Context()
-	mat, err := m.assistantMaterial(session, id, in)
+	access := assistantAccess{project: id, task: in.TaskID, owner: permit.owner, generation: permit.generation}
+	mat, err := m.assistantMaterial(session, access, in)
 	if err != nil || !permit.valid(session, m, m.aiOwner(r), id, mat.view.aiPolicySnapshot) {
 		writeErr(w, 409, errAIContext)
 		return
@@ -277,7 +338,7 @@ func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		System:   "你是项目助手。仅依据本轮资料，用纯文本先写推断，每条独占一行，句末用[资料1]这样的编号标明依据。多份依据按[资料1][资料2]并列，只能用本轮实际提供的序号。缺少依据时不要编造。另起一行写【证据缺口】，下一行列出仍需核对的信息。再另起一行写【建议】，下一行给出建议。不要生成链接、执行指令或声称做过任何操作。",
 		Messages: []ai.Message{{Role: "user", Content: body.String()}}, MaxTokens: 1500,
 	}
-	scope := aiScope{aiReadPermit: permit, taskID: in.TaskID, source: mat.version}
+	scope := aiScope{aiReadPermit: permit, taskID: in.TaskID, source: mat.version, evidence: &assistantEvidence{Session: mat.view.Session, Sources: mat.sources}}
 	for _, source := range mat.sources {
 		scope.references = append(scope.references, aiReference{Kind: source.Kind, ID: source.ID})
 		// 本机版本单列在预览中，方便核对，但不会拼入模型正文。
@@ -294,7 +355,7 @@ func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		if !permit.valid(ctx, m, m.aiOwner(r), id, mat.view.aiPolicySnapshot) {
 			return false
 		}
-		current, err := m.assistantMaterial(ctx, id, in)
+		current, err := m.assistantMaterial(ctx, access, in)
 		if err != nil || current.version != mat.version {
 			return false
 		}
@@ -318,5 +379,5 @@ func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 来源列表始终来自最初核对的资料。用户界面仅能在这组来源内按编号定位，不接受模型生成的链接或实体标识。
-	writeJSON(w, 200, map[string]any{"sources": mat.sources, "inference": inference, "gaps": gaps, "suggestion": suggestion, "answered_at": time.Now().UTC()})
+	writeJSON(w, 200, map[string]any{"session": mat.view.Session, "sources": mat.sources, "inference": inference, "gaps": gaps, "suggestion": suggestion, "answered_at": time.Now().UTC()})
 }

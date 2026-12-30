@@ -1,5 +1,6 @@
 /** 项目助手统一预览入口。输入和短期确认只保留在当前组件，关闭后丢弃，不写入偏好、同步或备份。 */
 import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes } from 'react'
+import { matchesSelection, type Evidence } from './assistantSession'
 import { useResourceSuspension } from './useResourceVisibility'
 import { api, Dialog, Notice, streamSSE, useLiveEvent } from './runtime'
 
@@ -23,11 +24,11 @@ export async function streamProjectAI(url: string, body: unknown, preview: (text
   return text
 }
 
-type Preview = { confirmation: string; content: string; system: string; model: string; versions?: string[]; files?: string[] }
+type Preview = { evidence?: Evidence; confirmation: string; content: string; system: string; model: string; versions?: string[]; files?: string[] }
 type ReviewProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'> & {
   url: string
   input: object
-  onSend: (approval: AIApproval) => void
+  onSend: (approval: AIApproval, evidence?: Evidence) => void
 }
 
 /** 接收 invalidate（无参清理回调）与 includeNotes（是否包含笔记来源），无返回值。事件未必带项目标识，无法确认当前授权时立即中断临时请求。 */
@@ -48,7 +49,7 @@ export function useAIReviewExpiry(approval: object | undefined, discard: () => v
   }, [approval, discard])
 }
 
-/** 根据 url（接口路径）、input（本次参数）、onSend（确认回调）和按钮属性返回操作入口。
+/** 根据 url（接口路径）、input（本次参数）、onSend（确认及可选问答来源回调）和按钮属性返回操作入口。
  * 变化时卸载旧预览，必须再次点击才允许读取新范围。失败仅显示错误，不触发旧版接口。
  */
 export function AIReviewButton({ url, input, onSend, ...button }: ReviewProps) {
@@ -68,13 +69,13 @@ export function AIReviewButton({ url, input, onSend, ...button }: ReviewProps) {
 
 /**
  * 按 url 和序列化的 source（string）获取服务端外发预览，返回确认弹窗。
- * onClose 负责卸载，onSend 接收一次性授权。取消请求不报错，网络失败时只允许重试或关闭。
+ * onClose 负责卸载，onSend 分开接收一次性授权与可选的本机来源，防止把正文混入请求。取消请求不报错，网络失败时只允许重试或关闭。
  */
 function Review({ url, source, onClose, onSend }: {
   url: string
   source: string
   onClose: () => void
-  onSend: (approval: AIApproval) => void
+  onSend: (approval: AIApproval, evidence?: Evidence) => void
 }) {
   const [files, setFiles] = useState<string[]>([])
   const [choices, setChoices] = useState<string[]>([])
@@ -98,7 +99,8 @@ function Review({ url, source, onClose, onSend }: {
     if (sent.current) return
     const ctrl = new AbortController()
     pending.current = ctrl
-    const body = JSON.stringify({ ...JSON.parse(source), files })
+    const selection = JSON.parse(source)
+    const body = JSON.stringify({ ...selection, files })
     api<Preview>(url + '/preview', { method: 'POST', body, signal: ctrl.signal }).then((value) => {
       if (ctrl.signal.aborted) return
       // 缺少接收模型、系统指令或本轮勾选文件时，用户无法核实外发范围。旧服务返回部分预览也不放行。
@@ -108,10 +110,20 @@ function Review({ url, source, onClose, onSend }: {
           files.some(file => !value.files?.includes(file))) {
         throw new Error('无法核对模型或发送范围，请重新预览并检查服务端版本')
       }
+      // 问答的引用序号直接用于窗口导航，展示前须确认资料与勾选顺序一致。其他动作沿用原预览格式。
+      if (url.endsWith('/ask') && !matchesSelection(selection, value.evidence)) {
+        throw new Error('资料与本轮选择不符，请关闭助手后重新核对')
+      }
       setChoices(value.files ?? [])
       setPreview(value)
     }).catch((err: unknown) => {
-      if (!ctrl.signal.aborted) setError(err instanceof Error ? err.message : '无法获取预览')
+      if (ctrl.signal.aborted) return
+      // 版本冲突时再次提交同一范围仍会失败，提醒用户从入口重新载入，不自动重放上一轮请求。
+      if (url.endsWith('/ask') && (err as { status?: number })?.status === 409) {
+        setError('会话或资料已变化，请关闭助手后重新打开并选择资料')
+      } else {
+        setError(err instanceof Error ? err.message : '无法获取预览')
+      }
     })
     return () => ctrl.abort()
   }, [url, source, files, retry])
@@ -133,7 +145,7 @@ function Review({ url, source, onClose, onSend }: {
     }
     sent.current = true
     onClose()
-    onSend({ confirmation: preview.confirmation, files })
+    onSend({ confirmation: preview.confirmation, files }, preview.evidence)
   }
 
   return (

@@ -1,6 +1,7 @@
 /** 项目和任务共用单次授权入口。会话只在当前窗口内显示，不写入草稿、浏览器存储、同步或备份。 */
 import { useEffect, useRef, useState } from 'react'
 import { useResourceSuspension } from './useResourceVisibility'
+import { matchesAnswer, matchesSession, type Answer, type AssistantSession, type Evidence, type Kind, type Source } from './assistantSession'
 import { citationLines } from './assistantCitations'
 import { AIReviewButton, type AIApproval } from './AIReview'
 import { useHiddenFeatures } from './ProjectDisplaySettings'
@@ -16,10 +17,7 @@ const actions: Record<string, string> = {
   stop: '撤销本机确认', 'handoff-draft': '交接草稿', 'handoff-preview': '交接预览', 'handoff-export': '简报导出复核', 'handoff-report': '回报核对',
   'handoff-patch': '交接差异核对', 'handoff-selection': '交接提交复核',
   ask: '问答', 'report-polish': '复盘润色', 'commit-message': '提交说明', diagnose: '诊断', 'decompose-plan': '任务拆解', summary: '进展摘要' }
-type Context = { recent?: Dispatch[]; name: string; task_title?: string; has_note: boolean; configured: boolean; policy: string; updated_at: string }
-type Kind = 'project' | 'task' | 'note' | 'commit' | 'readme' | 'code' | 'diff'
-type Source = { kind: Kind; file?: string; id: string; updated_at: string; text: string }
-type Answer = { sources: Source[]; inference: string; gaps?: string; suggestion: string; answered_at: string }
+type Context = { session: AssistantSession; recent?: Dispatch[]; name: string; task_title?: string; has_note: boolean; configured: boolean; policy: string; updated_at: string }
 type Turn = Answer & { question: string }
 const labels = { project: '项目简介', task: '任务标题、状态与说明', note: '项目资料', commit: '本机提交摘要', readme: 'README.md 摘录', code: '源码选段', diff: '提交差异' }
 
@@ -30,11 +28,16 @@ const labels = { project: '项目简介', task: '任务标题、状态与说明'
 export function ProjectAssistant(scope: Scope) {
   const hidden = useHiddenFeatures()
   const notes = useFeatures().enabled('notes')
-  const [open, setOpen] = useState(false)
   if (hidden.has('assist')) return null
+  return <AssistantLauncher key={JSON.stringify([scope.project, scope.task, notes])} {...scope} />
+}
+
+/** 接收 scope（当前项目与任务），返回仅对该范围生效的打开按钮。切换范围时连同打开状态一起释放，无异常。 */
+function AssistantLauncher(scope: Scope) {
+  const [open, setOpen] = useState(false)
   return <>
     <button type="button" className="ui-btn" onClick={() => setOpen(true)}>{scope.task ? '询问这项任务' : '项目助手'}</button>
-    {open && <Session key={JSON.stringify([scope.project, scope.task, notes])} {...scope} close={() => setOpen(false)} />}
+    {open && <Session {...scope} close={() => setOpen(false)} />}
   </>
 }
 
@@ -102,7 +105,10 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
     pending.current = ctrl
     const suffix = task ? '?task_id=' + encodeURIComponent(task) : ''
     api<Context>(root + '/context' + suffix, { signal: ctrl.signal }).then(data => {
-      if (!ctrl.signal.aborted) setView(data)
+      if (ctrl.signal.aborted || pending.current !== ctrl) return
+      if (!matchesSession(data?.session, project, task)) throw new Error('项目或任务范围已变化，请重新读取')
+      pending.current = null
+      setView(data)
     }).catch((e: unknown) => {
       if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : '读取资料范围失败')
     })
@@ -110,14 +116,14 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
       ctrl.abort()
       pending.current?.abort()
     }
-  }, [root, task, revision, state])
+  }, [root, project, task, revision, state])
 
   const disabled = !!view && view.policy !== '' && view.policy !== 'review'
   // 保留输入中的空值，等行号完整有效再允许预览，不能把清空的结束行误解为授权剩余全文。
   const range = readme && { from: Number(readme.from), to: Number(readme.to) }
   const invalidRange = !!range && (!Number.isSafeInteger(range.from) || !Number.isSafeInteger(range.to) ||
     range.from < 1 || range.to < range.from || range.to - range.from >= 80)
-  const input = { code: selectedCode(code), readme: range, task_id: task, question, project: chosen.includes('project'), task: chosen.includes('task'), note: chosen.includes('note'),
+  const input = { session: view?.session, code: selectedCode(code), readme: range, task_id: task, question, project: chosen.includes('project'), task: chosen.includes('task'), note: chosen.includes('note'),
     // 只提交用户核对过的身份和版本，标题由服务端从受限历史重新读取。
     commits: commits.map(({ id, at, revision }) => ({ id, at, revision })),
     pages: pages.map(({ id, at }) => ({ id, at })) }
@@ -159,16 +165,17 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
     }
   }
 
-  /** 接收 approval（单次预览回执），返回 Promise<void>。发送只使用当前问题和范围，取消和失败不重放。 */
-  async function send(approval: AIApproval) {
-    if (revoking.current || state !== 'ready' || !view || busy || disabled) return
+  /** 接收 approval（单次预览回执）与 evidence（已核对的本轮来源），返回 Promise<void>。发送只使用当前问题和范围，取消和失败不重放。 */
+  async function send(approval: AIApproval, evidence?: Evidence) {
+    if (revoking.current || pending.current || state !== 'ready' || !view || busy || disabled || !evidence) return
     const ctrl = new AbortController()
     pending.current = ctrl
     setBusy(true)
     setError('')
     try {
       const answer = await api<Answer>(root + '/ask', { method: 'POST', signal: ctrl.signal, timeoutMs: 100000, body: JSON.stringify({ ...input, ...approval }) })
-      if (ctrl.signal.aborted) return
+      if (ctrl.signal.aborted || pending.current !== ctrl) return
+      if (!matchesAnswer(evidence, answer)) throw new Error('回答来源与预览不符，请重新核对资料')
       setTurns(old => [{ ...answer, question }, ...old].slice(0, 8))
       setQuestion('')
       setChosen([])
@@ -182,7 +189,11 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
         setError(e instanceof Error ? e.message : '本次回答未完成')
       }
     } finally {
-      if (!ctrl.signal.aborted) setBusy(false)
+      // 重读或切换期间可能已有另一请求接管会话，迟到的清理不能解锁新请求。
+      if (pending.current === ctrl) {
+        pending.current = null
+        setBusy(false)
+      }
     }
   }
 
@@ -218,7 +229,7 @@ function Session({ project, task, close }: Scope & { close: () => void }) {
             确认停止并撤销
           </button>
         </details>}
-        {!!view.recent?.length && <details>
+        {!disabled && !!view.recent?.length && <details>
           <summary className="cursor-pointer">打开时的本机调用记录（最近五次）</summary>
           {view.recent.map(item => <p key={item.at}>{new Date(item.at).toLocaleString()} · {actions[item.action] ?? '模型调用'}
             {item.level && ' · ' + item.level}
