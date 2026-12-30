@@ -1,6 +1,6 @@
 /** 项目页面拥有研发入口和稳定的项目深链。可选运维页面由已挂载的导航插槽解析。 */
 import { SlotPanels, useCapabilityAvailable } from '@workbench/shell'
-import { PlanSubmission, TaskSubmission, useTaskDrafts } from './TaskDrafts'
+import { PlanSubmission, projectAccessDenied, TaskSubmission, useTaskDrafts } from './TaskDrafts'
 import { ProjectDisplay, useDisplaySettings } from './ProjectDisplaySettings'
 // 明确组件扩展名，避免在大小写不敏感的文件系统误选同名的纯函数文件。
 import { useProjectShortcuts } from './ProjectShortcuts.tsx'
@@ -179,7 +179,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
       // 本地宿主可以在外网断开时正常运行。仅根据项目接口的实际结果区分断连、权限与业务错误。
       const failure = e as { status?: number; timeout?: boolean }
       setPreview([])
-      if (failure?.status === 401 || failure?.status === 403) {
+      if (projectAccessDenied(e)) {
         setDenied(true)
         setList(null)
       }
@@ -188,7 +188,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         : e instanceof Error ? e.message : '项目列表读取失败。')
     }
   }, [])
-  const drafts = useTaskDrafts(list, load)
+  const drafts = useTaskDrafts(list, load, denied)
   const locked = denied || drafts.workspaceScope === ''
   const { host: sectionHost, sections } = useNavSections(navPayload, drafts.workspaceScope, locked)
   // 只刷新已提交渲染的提供方，未完成的并发渲染不能提前替换正在执行的导入回调。
@@ -579,7 +579,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}
           </button>
         )}
-        {!owner && drafts.inbox}
+        {!owner && !locked && drafts.inbox}
         {listFailed && !owner && (
           <div role="alert" className="mb-3 flex items-center gap-3 text-[13px] text-tone-warn">
             {listFailed} {list ? '当前显示上次读取的项目（' + loadedAt + '）。' : '尚未取得项目列表。'}

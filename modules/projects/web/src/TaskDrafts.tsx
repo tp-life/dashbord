@@ -1,5 +1,5 @@
 /** 项目页集中管理资料与计划草稿。重新联网只检查身份，只有用户主动提交才发送计划正文。 */
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { authLostEvent } from '@workbench/shell'
 import { planApi, projectsApi, PRIORITY_LABEL, STATUS_LABEL, type HubProject, type Iteration, type IterationInput, type Requirement, type RequirementInput, type ProjectSummary, type Milestone, type MilestoneInput, type Task, type TaskInput } from './api'
 import { taskTypeLabel } from './taskTypes'
@@ -66,8 +66,17 @@ function message(err: unknown, fallback: string) {
   return err instanceof Error && err.message ? err.message : fallback
 }
 
-/** 接收 projects（当前项目列表或尚未加载）和 reload（资料确认后的重读回调），返回项目内的提交函数及草稿提示。鉴权失败立即隐藏密文内容。 */
-export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => Promise<void>) {
+/** 接收 err（未知请求异常），返回项目授权是否已经失效，无异常。
+ * 模块停用是明确拒绝。普通版本冲突、目标不存在和网络超时均应允许用户继续核对本机草稿。 */
+export function projectAccessDenied(err: unknown): boolean {
+  const failure = err as { status?: number; code?: string; message?: string } | null
+  return failure?.status === 401 || failure?.status === 403 ||
+    (failure?.status === 409 && (failure.code === 'module_disabled' || failure.message === 'module_disabled'))
+}
+
+/** 接收 projects（项目摘要数组或空值）、reload（资料重读回调）及 denied（目录是否拒绝访问）。
+ * 返回项目内的提交函数、身份范围及草稿提示。授权失败锁定本次会话，网络失败保留当前草稿。 */
+export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => Promise<void>, denied: boolean) {
   const { notify, confirm } = useShell()
   const access = useRef<DraftAccess | null>(null)
   // 导航只取得已核对的工作台身份摘要。草稿密钥和加密能力始终留在本组件内。
@@ -108,12 +117,32 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
     setEntries([])
     setOpen(false)
     setError('')
-    setWarning('项目草稿已锁定，请重新登录或刷新页面。')
+    setWarning('')
   }, [])
+
+  /** 接收 logout（布尔值，是否退出整个宿主），无返回值。跨页存储受限不影响本页撤权。
+   * 切库时只通知持有旧范围的页面，避免迟到的拒绝响应锁住已登录的新用户。退出仍兼容旧版全局通知。
+   * 范围摘要只用于匹配，不传密钥和正文。写后即删，接收方只处理写入事件且不再转发。 */
+  const revoke = useCallback((logout = false) => {
+    const scope = access.current?.scope
+    lock()
+    if (!logout && !scope) return
+    try {
+      localStorage.setItem(lockKey, logout ? String(Date.now()) : 'scope:' + scope)
+      localStorage.removeItem(lockKey)
+    } catch { /* 存储禁用或已满时，其他页面仍会在聚焦和提交前复核身份。 */ }
+  }, [lock])
+
+  /** 无参数、无返回值。目录请求独立于草稿身份请求，在绘制前取消旧扫描，防止稍晚完成的解密重新显示正文。 */
+  useLayoutEffect(() => {
+    if (denied) revoke()
+  }, [denied, revoke])
 
   useEffect(() => {
     locked.current = false
     const lost = authLostEvent()
+    // 握手和密钥导入都可能晚于另一页的撤权。先记下被撤销的范围，确认属于本页后才锁定。
+    const revokedScopes = new Set<string>()
     /** 无参数，返回身份查询 Promise。已有密钥时断网仍可保存，权限失效则清除页面内身份。 */
     async function connect() {
       if (locked.current) return
@@ -125,16 +154,18 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
       try {
         const reply = await identity()
         if (seq !== session.current) return
-        if (access.current && access.current.scope !== reply.scope) return lock()
+        if (access.current && access.current.scope !== reply.scope) return revoke()
         const next = access.current ?? await draftAccess(reply)
         if (seq !== session.current) return
+        if (revokedScopes.has(next.scope)) return lock()
+        revokedScopes.clear()
         access.current = next
         setWorkspaceScope(next.scope)
         await refresh()
       } catch (err) {
         if (seq !== session.current) return
         const status = (err as { status?: number })?.status
-        if (status === 401 || status === 403 || (access.current && (status === 404 || status === 501))) lock()
+        if (projectAccessDenied(err) || (access.current && (status === 404 || status === 501))) revoke()
         else if (!access.current && status !== 404 && status !== 501) setWarning('本机草稿暂不可用，未确认的输入仅在当前页面保留。')
       }
     }
@@ -148,13 +179,17 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
           }
         } catch { /* 存储被禁用时仍需立即锁定身份。 */ }
       }
-      lock()
-      try { localStorage.setItem(lockKey, String(Date.now())) } catch { /* 禁用跨页存储时保留本页锁定。 */ }
+      revoke(true)
     }
     /** 以 e（同源存储通知）刷新当前用户的条目或锁定身份，无返回值。 */
     function changed(e: StorageEvent) {
-      if (e.key === lockKey) lock()
-      else if (!e.key || e.key.startsWith(draftPrefix)) void refresh()
+      if (e.key === lockKey) {
+        if (!e.newValue || locked.current) return
+        if (!e.newValue.startsWith('scope:')) return lock()
+        const scope = e.newValue.slice('scope:'.length)
+        if (!access.current) revokedScopes.add(scope)
+        else if (access.current.scope === scope) lock()
+      } else if (!e.key || e.key.startsWith(draftPrefix)) void refresh()
     }
     /** 无参数，无返回值。初次握手期间提交等待同一个身份请求，恢复网络时只重新获取身份。 */
     function reconnect() {
@@ -170,6 +205,7 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
     return () => {
       session.current++
       scan.current++
+      locked.current = true
       access.current = null
       window.removeEventListener('online', reconnect)
       window.removeEventListener('focus', reconnect)
@@ -178,7 +214,7 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
       window.removeEventListener(lost, logout)
       window.removeEventListener('dashbord:auth-lost', logout)
     }
-  }, [lock, refresh])
+  }, [lock, refresh, revoke])
 
   /** 接收 current（授权身份）、draft（固定操作）及 prior（手动续办快照），返回已核对的项目计划记录。失败保留原始密文。 */
   async function send(current: DraftAccess, draft: PlanDraft, prior?: DraftEntry): Promise<Task | Milestone | Requirement | Iteration | PositionReply | ProjectReply> {
@@ -203,10 +239,16 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
       }
       // 先用无正文请求验证当前宿主，避免将原工作区正文发往同地址的新服务。写入口还会复核身份。
       if (access.current !== current) throw new Error('草稿已锁定')
-      const check = await identity()
+      // 已有范围后身份入口消失，可能是地址被旧宿主接管。业务写入的 404 仅表示目标缺失，不能混用。
+      /** 接收 err（未知身份检查异常），仅在当前身份入口失效时撤权，随后向表单传递原错误，无正常返回值。 */
+      const check = await identity().catch((err: unknown) => {
+        const status = (err as { status?: number })?.status
+        if (access.current === current && (status === 404 || status === 501)) revoke()
+        throw err
+      })
       if (access.current !== current) throw new Error('草稿已锁定')
       if (current.scope !== check.scope) {
-        lock()
+        revoke()
         throw new Error('工作区已切换，请返回原工作区')
       }
       if (entry && !hasTaskDraft(entry, localStorage)) throw new Error('草稿已在其他窗口处理，请刷新')
@@ -246,7 +288,7 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
       if ('patch' in saved && (prior || !saved.modified)) void reload()
       return saved
     } catch (e) {
-      if ((e as { status?: number })?.status === 403) lock()
+      if (access.current === current && projectAccessDenied(e)) revoke()
       if (e instanceof TypeError) throw new Error('暂时无法连接宿主，请保留输入，核对项目草稿后再重试。')
       if (e instanceof DOMException) throw new Error('本机草稿无法保存或读取，请检查浏览器存储空间与权限。')
       throw e
