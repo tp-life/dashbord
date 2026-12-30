@@ -201,6 +201,9 @@ func (e *Engine) decodeSource(ctx context.Context, g *restoreGuard, raw []byte) 
 	if err != nil {
 		return nil, zero, errRestoreSource
 	}
+	// 预览设备的本机代次可能尚未初始化。另将已验密的远端代次绑定到确认摘要，
+	// 防止在首次恢复时把远端轮换误判为内核正常回填。
+	g.sourceEpoch = meta.KeyEpoch
 	plain, err := wb.Open(key, g.key, raw)
 	if err != nil {
 		return nil, zero, errRestoreSource
@@ -353,7 +356,7 @@ func (e *Engine) compareRestore(ctx context.Context, g *restoreGuard, raw []byte
 		return out, "", err
 	}
 	// 绑定逐条对象信息及设备位置，移除旧日志又加入同序号的不同文件也会使预览失效。
-	digest, err := wb.CanonicalHash([]any{g.key, g.local, g.choice, sha256.Sum256(raw), g.device, g.credentials, versions, checkpoints, g.outbox, g.heads, g.logs, out})
+	digest, err := wb.CanonicalHash([]any{g.key, g.local, g.choice, sha256.Sum256(raw), g.sourceEpoch, g.device, g.credentials, versions, checkpoints, g.outbox, g.heads, g.logs, out})
 	return out, digest, err
 }
 

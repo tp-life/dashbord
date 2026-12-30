@@ -85,6 +85,7 @@ var projectsSlots = []module.SlotSpec{
 	},
 }
 
+// Manifest 无参数，返回项目模块的能力、事件和宿主依赖声明，不访问外部服务，无错误返回。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -98,6 +99,7 @@ func (m *Module) Manifest() module.Manifest {
 		Enabled:         true,
 		State:           "ok",
 		Emits: []module.EventSpec{
+			{Type: TypeProjectsChanged, Title: "项目数据变更", Description: "本机编辑或同步更新项目与计划后通知订阅方刷新"},
 			{Type: contract.EventDeleted, Title: "项目已删除", Description: "本机删除或远端墓碑删除项目后发出（payload: project_id, from_sync），本机服务与日程可解除关联，部署实例和产物保留"},
 		},
 		Page: &module.PageSpec{

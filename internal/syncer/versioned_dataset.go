@@ -158,12 +158,39 @@ func recoveryKey(key string, live []byte) string {
 	return fmt.Sprintf("%s%s/%x", archiveRoot, key, sha256.Sum256(live))
 }
 
-// Get 用 ctx 和逻辑 key 读取密文，返回字节或底层错误。只有恢复意图可读取独立的完整快照。
+// expectFirstEpoch 接收 g（*restoreGuard，本次内核恢复范围）和 raw（[]byte，内核即将验密的元数据）。
+// 返回配置变化或元数据错误。只读一次本机设置，不持锁等待网络，也不自行保存未经验证的代次。
+func (b *datasetBackend) expectFirstEpoch(g *restoreGuard, raw []byte) error {
+	g.initEpoch = false
+	cfg, err := b.engine.st.GetSyncSettings()
+	if err != nil || !g.matchesSettings(cfg) {
+		return errReviewChanged
+	}
+	if cfg.KeyEpoch != 0 {
+		return nil
+	}
+	var meta wb.MetaFile
+	if json.Unmarshal(raw, &meta) != nil || meta.KeyEpoch <= 0 {
+		return errRestoreSource
+	}
+	// 新设备首次恢复时，内核在验密成功后、下载原件前保存这一代次。只预期这一项变化，
+	// 不接受任意非零值。验密失败不会读取原件，写回失败或其他字段变化会在读取或保护现场前被拒绝。
+	cfg.KeyEpoch = meta.KeyEpoch
+	g.origin = store.RestoreOriginFor(cfg, false)
+	return nil
+}
+
+// Get 用 ctx（context.Context，请求上下文）和逻辑 key（string）读取密文，返回字节或底层错误。只有恢复意图可读取独立的完整快照。
 // 新版快照的原件丢失必须显式报错，不能回退到精简记录并宣称还原完成。
 func (b *datasetBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	g, _ := ctx.Value(restoreIntent{}).(*restoreGuard)
 	restore := g != nil && key == g.key
 	raw, err := b.readObject(ctx, key, restore)
+	if err == nil && g != nil && g.initEpoch && key == "meta.json" {
+		if err := b.expectFirstEpoch(g, raw); err != nil {
+			return nil, err
+		}
+	}
 	// 内核取得恢复互斥后先读密钥元数据，再读取来源。只在完整来源可读时保护一次现场。
 	// 任何保护错误都在来源交给内核前返回，因而不会调用所有者写入或推进基线。
 	if err == nil && restore {

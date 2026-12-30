@@ -1,4 +1,4 @@
-// Package devtools is the standalone reusable "开发" (API / SSE / WebSocket debugger) Workbench module.
+// Package devtools 提供独立的接口调试工作台，支持 HTTP、SSE 和 WebSocket。
 package devtools
 
 import (
@@ -17,11 +17,17 @@ import (
 	"github.com/tp-life/workbench/module"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
-
-	githubcontract "dashbord/modules/github/contract"
 )
 
-// Module implements module.Module, module.Migrator, module.Summarizer, and syncer.Provider.
+// 旧版混合快照只通过可选的版本化能力迁回。消费端仅声明信封，不解释设置或访问其他模块的存储。
+const restoreLegacySettingsV1 = "github.restore_legacy_settings.v1"
+
+// legacySettingsMessage 保留旧记录的原始 JSON，避免中间解码丢失提供方认识的字段。
+type legacySettingsMessage struct {
+	Payload json.RawMessage `json:"payload"`
+}
+
+// Module 负责调试工作台的依赖装配、迁移、摘要和同步入口。
 type Module struct {
 	Store         *Store
 	Events        *events.Bus
@@ -29,8 +35,7 @@ type Module struct {
 	// PublicOnly, when it returns true, restricts the HTTP/WS debugger to public addresses
 	// (server profile without the net.private capability).
 	PublicOnly func() bool
-	// Broker reaches github to restore settings pre-split snapshots still carry
-	// (github.restore_legacy_settings.v1); nil skips those records.
+	// 宿主未注入能力代理时跳过旧版混合快照中的外部记录。
 	Broker *broker.Broker
 }
 
@@ -47,14 +52,14 @@ func NewWithStore(st *Store) *Module {
 func (m *Module) ID() string                     { return "devtools" }
 func (m *Module) Migrations() []module.Migration { return Migrations() }
 
-// SyncAdapter returns the "devtools" sync adapter; legacy github_settings records in old snapshots
-// are handed to github through the broker.
+// SyncAdapter 无参数，返回本模块同步适配器，装配本身无错误。旧版设置只在明确恢复快照时转交。
 func (m *Module) SyncAdapter() syncer.Adapter {
 	a := NewDevtoolsAdapter(m.Store)
 	if b := m.Broker; b != nil {
+		// 接收 payload（json.RawMessage，旧设置），返回协议或提供方错误，由恢复流程计为跳过。
+		// 旧接口没有请求上下文，沿用宿主内置调用身份，不把恢复数据再次写入同步队列。
 		a.LegacyGitHubRestore = func(payload json.RawMessage) error {
-			_, err := githubcontract.RestoreLegacySettingsV1.Invoke(context.Background(), b, m.ID(), githubcontract.RestoreLegacySettingsReq{Payload: payload})
-			return err
+			return broker.InvokeVoid(context.Background(), b, m.ID(), restoreLegacySettingsV1, legacySettingsMessage{Payload: payload})
 		}
 	}
 	return a

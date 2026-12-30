@@ -1,3 +1,4 @@
+// 笔记模块的能力、事件和宿主依赖声明。
 package notes
 
 import (
@@ -129,6 +130,7 @@ var notesSlots = []module.SlotSpec{
 	{ID: contract.SlotEditorSelection, Title: "笔记选区动作", Kind: "selection-action", Description: "选中正文后浮出的跨模块动作"},
 }
 
+// Manifest 无参数，返回模块的静态清单，无外部调用或错误返回。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -167,6 +169,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: capDeployHostDialV1, Optional: true, Degradation: "禁用 SSH/SFTP 一键发布静态站点到远程主机"},
 		},
 		Emits: []module.EventSpec{
+			{Type: TypeNotesChanged, Title: "笔记变更", Description: "本机编辑或同步更新笔记后通知订阅方刷新"},
 			{Type: contract.EventPurged, Title: "笔记已永久删除", Description: "彻底删除、回收站清理或远端墓碑删除笔记后逐条发出（payload: note_id, from_sync）"},
 			{Type: contract.EventRefsChanged, Title: "笔记内嵌引用变化", Description: "未加锁笔记正文写入（本机或同步）后发出，供收藏 / 预警重建本机内嵌索引（payload: note_id, refs, from_sync）"},
 			{Type: EventDigestsChanged, Title: "笔记增量摘要变更", Description: "笔记摘要因删除、AI 排除或远端同步发生变更后发出，供日程模块标记复合画像待重建（payload: note_ids, from_sync）"},

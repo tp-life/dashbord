@@ -76,10 +76,9 @@ type Records interface {
 	FinishRelease(r deploymodel.Release, dep deploymodel.Deployment, runtime *delivery.Runtime) (*deploymodel.Release, error)
 	GetArtifact(id string) (*deploymodel.Artifact, error)
 	GetCloudflareConfig() (*model.CloudflareConfig, error)
-	// BindLocalService 按 id（实例标识）及 previous（旧服务标识）绑定 next（新标识），并发变化或写入失败时返回错误。
-	BindLocalService(id, previous, next string) error
-	// SetDeploymentAutoStart 按 id（实例标识）保存自动启动标志，写入失败返回错误。
-	SetDeploymentAutoStart(id string, autoStart bool) error
+	// UpdateLocalProcess 按 dep（*deploymodel.Deployment，控制前版本）写入服务标识和自启意图。
+	// 成功时回填本次写入的版本，供后续巡检使用。关联、版本变化或写入失败时返回错误。
+	UpdateLocalProcess(dep *deploymodel.Deployment, serviceID string, autoStart bool) error
 	GetDeployment(id string) (*deploymodel.Deployment, error)
 	GetHost(id string) (*deploymodel.Host, error)
 	// GetHostActionsSettings 无参数，返回按当前设备开关解析的菜单及偏好读取错误。

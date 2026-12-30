@@ -163,12 +163,11 @@ func (c *processController) DeployProcess(ctx context.Context, proj *deploymodel
 	}
 	if target.ServiceID == "" {
 		target.ServiceID = reply.ID
-		if err := c.st.BindLocalService(dep.ID, "", reply.ID); err != nil {
+		if err := c.st.UpdateLocalProcess(dep, reply.ID, dep.AutoStart); err != nil {
 			// 并发发布只有一个绑定能成功。补偿仅删除本次新建的未启动服务，独立限时以免原请求取消造成泄漏。
 			_, cleanupErr := c.call(context.WithoutCancel(ctx), "remove", target)
 			return "", errors.Join(err, cleanupErr)
 		}
-		dep.LocalServiceID = reply.ID
 	}
 	target.AutoStart = dep.AutoStart
 	_, err = c.call(ctx, "activate", target)
@@ -202,7 +201,8 @@ func (c *processController) ControlProcess(ctx context.Context, dep *deploymodel
 				return err
 			}
 		}
-		return c.st.SetDeploymentAutoStart(dep.ID, action == "enable")
+		// 巡检继续使用当前副本。交由仓储在确认原绑定后回填写入版本，避免把自己的自启变更判成并发编辑。
+		return c.st.UpdateLocalProcess(dep, q.ServiceID, action == "enable")
 	default:
 		return fmt.Errorf("本机托管进程不支持操作: %s", action)
 	}
@@ -239,11 +239,7 @@ func (c *processController) RemoveProcess(ctx context.Context, dep *deploymodel.
 	if _, err = c.call(ctx, "remove", q); err != nil {
 		return err
 	}
-	if err = c.st.BindLocalService(dep.ID, q.ServiceID, ""); err != nil {
-		return err
-	}
-	dep.LocalServiceID = ""
-	return nil
+	return c.st.UpdateLocalProcess(dep, "", dep.AutoStart)
 }
 
 // ProcessLogs 通过 ctx（流上下文）为 dep（部署实例）读取最后 n（整数）行，follow 表示持续追踪。

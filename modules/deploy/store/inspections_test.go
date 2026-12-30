@@ -12,6 +12,46 @@ import (
 	"dashbord/modules/deploy/domain/delivery"
 )
 
+// TestLocalProcessInspection 接收 t（*testing.T，独立数据库），无返回值。验证刚修改自启的进程能被巡检，
+// 迟到的绑定和自启写入不能覆盖当前配置。各步骤串行模拟旧请求晚到，无需启动真实进程。
+func TestLocalProcessInspection(t *testing.T) {
+	f := openFixture(t)
+	f.projects["p"] = Project{ID: "p", Name: "本机", Slug: "local"}
+	d, err := f.st.CreateDeployment(Deployment{ProjectID: "p", HostID: LocalHostID, ProcessMode: "process", ExecStart: "./local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.wb.ListSyncOutbox(SyncModProjects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unbound := *d
+	if err := f.st.UpdateLocalProcess(d, "service", false); err != nil {
+		t.Fatal(err)
+	}
+	linked := *d
+	if err := f.st.UpdateLocalProcess(d, "service", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.UpdateLocalProcess(&unbound, "other", false); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("过期绑定覆盖了已登记的服务", err)
+	}
+	if err := f.st.UpdateLocalProcess(&linked, "service", false); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("旧配置覆盖了自启意图", err)
+	}
+	sample := delivery.Inspection{Started: time.Now().UTC(), Reachable: true, Status: "running"}
+	if err := f.st.RecordInspection(*d, sample, "运行中"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := f.st.GetDeployment(d.ID)
+	if err != nil || !current.AutoStart || current.LocalServiceID != "service" || !current.UpdatedAt.Equal(d.UpdatedAt) {
+		t.Fatal("进程设置或回执版本不一致", err)
+	}
+	if after, err := f.wb.ListSyncOutbox(SyncModProjects); err != nil || len(after) != len(before) {
+		t.Fatal("本机进程变更不应触发同步", err)
+	}
+}
+
 // TestInstanceInspection 接收 t（*testing.T，数据库夹具），无返回值。
 // 迟到检查覆盖新版本、写入同步待办、过期后仍显示在线、实例串用历史或错误累计均报告失败。
 func TestInstanceInspection(t *testing.T) {

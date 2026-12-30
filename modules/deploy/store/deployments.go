@@ -292,11 +292,37 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	return s.committedDeployment(id, existing.ProjectID, existing.HostID, now)
 }
 
-// BindLocalService 用 id、previous、next（三个字符串）对本机进程绑定作条件更新。
-// 单条语句比较旧值，避免并发发布覆盖他人绑定，不持事务跨越能力调用。设备专属标识不写同步队列。
-// 返回存储错误，或在实例已删除、目标改变、绑定已更新时返回冲突。
+// BindLocalService 兼容按 id、previous、next（三个字符串，实例、旧服务和新服务）调用的绑定入口。
+// 返回读取或条件写入错误。读写之间不持锁，最终写入仍要核对读取到的配置版本与调用方提供的旧绑定。
 func (s *Store) BindLocalService(id, previous, next string) error {
-	result, err := s.db.Exec(`UPDATE deployments SET local_service_id=?, updated_at=? WHERE id=? AND host_id=? AND process_mode='process' AND local_service_id=?`, next, time.Now().UTC(), id, LocalHostID, previous)
+	dep, err := s.GetDeployment(id)
+	if err != nil {
+		return err
+	}
+	if dep.LocalServiceID != previous {
+		return ErrDeploymentChanged
+	}
+	return s.UpdateLocalProcess(dep, next, dep.AutoStart)
+}
+
+// UpdateLocalProcess 接收 dep（*Deployment，本次操作独占的实例副本）、serviceID（string，绑定标识）与 autoStart（bool，自启意图）。
+// 成功时将已提交的版本回填到副本，失败返回恢复占用、版本冲突或存储错误。设备专属的进程绑定与自启不进入同步或备份。
+func (s *Store) UpdateLocalProcess(dep *Deployment, serviceID string, autoStart bool) error {
+	if dep == nil || dep.HostID != LocalHostID || dep.ProcessMode != "process" {
+		return ErrDeploymentChanged
+	}
+	finish, err := s.BeginDeploymentOperation()
+	if err != nil {
+		return err
+	}
+	defer finish()
+	// 进程控制调用期间不能持有 SQLite 写锁。用一条语句核对原项目、绑定、配置和发布版本，
+	// 防止把旧进程的回执写到新目标。直接传递此次写入的时间，重新按标识读取可能误用并发编辑的版本。
+	now := time.Now().UTC()
+	result, err := s.db.Exec(`UPDATE deployments SET local_service_id=?, auto_start=?, updated_at=?
+ WHERE id=? AND project_id=? AND host_id=? AND process_mode='process' AND local_service_id=?
+ AND updated_at=? AND current_release=?`, serviceID, boolToInt(autoStart), now, dep.ID, dep.ProjectID,
+		LocalHostID, dep.LocalServiceID, dep.UpdatedAt, dep.CurrentRelease)
 	if err != nil {
 		return err
 	}
@@ -305,8 +331,9 @@ func (s *Store) BindLocalService(id, previous, next string) error {
 		return err
 	}
 	if n != 1 {
-		return errors.New("本机服务关联已变更，请刷新部署实例")
+		return ErrDeploymentChanged
 	}
+	dep.LocalServiceID, dep.AutoStart, dep.UpdatedAt = serviceID, autoStart, now
 	return nil
 }
 

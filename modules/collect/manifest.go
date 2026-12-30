@@ -89,7 +89,10 @@ func (m *Module) Manifest() module.Manifest {
 		State:           "ok",
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    collectCapabilitySpecs,
-		Slots:           collectSlots,
+		Emits: []module.EventSpec{
+			{Type: TypeCollectChanged, Title: "收藏变更", Description: "本机编辑或同步更新收藏后通知订阅方刷新"},
+		},
+		Slots: collectSlots,
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "无法直接将收藏条目保存为新笔记"},
 			{ID: capNotesMetaV1, Optional: true, Degradation: "收藏条目不展示反向引用它的笔记标题"},

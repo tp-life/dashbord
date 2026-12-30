@@ -52,6 +52,9 @@ func (m *Module) Manifest() module.Manifest {
 		State:           "ok",
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    booksCapabilitySpecs,
+		Emits: []module.EventSpec{
+			{Type: TypeBooksChanged, Title: "书架变更", Description: "本机编辑或同步更新书架后通知订阅方刷新"},
+		},
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将读书划线与批注一键导出为新笔记"},
 			{ID: savedGetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接导入电子书"},

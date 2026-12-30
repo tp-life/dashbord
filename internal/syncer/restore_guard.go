@@ -17,8 +17,11 @@ import (
 
 // restoreGuard 固定单次请求的来源和所有者。注册表只在复制适配器时加锁，不持锁调用模块或文件系统。
 type restoreGuard struct {
-	key          string
-	origin       store.RestoreOrigin
+	key    string
+	origin store.RestoreOrigin
+	// 仅内核兼容路径在首次验密后会写回代次。预览、宿主直管恢复和本机副本均不允许改动来源。
+	initEpoch    bool
+	sourceEpoch  int
 	device       string
 	credentials  bool
 	targets      []wb.Adapter
@@ -70,7 +73,10 @@ func (e *Engine) restoreContext(ctx context.Context, key string, modules []strin
 	}
 	g := ctx.Value(restoreIntent{}).(*restoreGuard)
 	// 旗舰通过版本化对象后端在内核恢复互斥区内保护现场。直接注入的后端没有读取钩子，须提前完成同一检查。
-	if _, ok := e.BackendOverride.(*datasetBackend); !ok {
+	if _, ok := e.BackendOverride.(*datasetBackend); ok {
+		// 此标志只由本次内核恢复顺序消费一次，不跨请求共享。已绑定代次的设备仍须严格核对。
+		g.initEpoch = true
+	} else {
 		if err = e.saveGuard(ctx, g, nil); err != nil {
 			return nil, err
 		}

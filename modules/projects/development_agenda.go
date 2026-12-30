@@ -36,7 +36,7 @@ type agendaPage struct {
 	More       bool         `json:"more"`
 }
 
-// agenda 接收 ctx（请求上下文）、now（工作区时间）和 q（浏览筛选），返回当前页或数据库错误。
+// agenda 接收 ctx（context.Context，请求上下文）、now（time.Time，工作区时间）和 q（agendaQuery，浏览筛选），返回当前页或筛选、数据库错误。
 // 任务与里程碑合并为一条只读语句，使用同一个 SQLite 快照，无需写锁。所有外部参数绑定传入，排序与列名仅取自固定分支。
 func (s *Store) agenda(ctx context.Context, now time.Time, q agendaQuery) (agendaPage, error) {
 	today := attention.Calendar(now).Today
@@ -65,7 +65,8 @@ func (s *Store) agenda(ctx context.Context, now time.Time, q agendaQuery) (agend
 			source = tasks + ` AND t.due_at>=? AND t.due_at<? UNION ALL ` + milestones + ` AND m.due_at>=? AND m.due_at<?`
 			args = append(args, today.UTC(), tomorrow.UTC(), today.UTC(), tomorrow.UTC())
 		}
-		query = `WITH schedule_items AS (` + source + `) SELECT * FROM schedule_items WHERE 1=1`
+		// 临时结果集只包含本模块的两种计划项，使用项目专属名称，避免与日程模块的持久表混淆。
+		query = `WITH project_agenda_rows AS (` + source + `) SELECT * FROM project_agenda_rows WHERE 1=1`
 		if q.Project != "" {
 			query += " AND project_id=?"
 			args = append(args, q.Project)

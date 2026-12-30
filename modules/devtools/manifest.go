@@ -1,14 +1,9 @@
+// 开发模块清单同时声明对外能力和旧版混合备份恢复所需的可选能力。
 package devtools
 
-import (
-	"github.com/tp-life/workbench/module"
+import "github.com/tp-life/workbench/module"
 
-	githubcontract "dashbord/modules/github/contract"
-)
-
-// devtoolsCapabilitySpecs is the single source of truth for devtools' backend capabilities.
-// RegisterCapabilities references these specs via Manifest().MustCapability(...) so each
-// capability is declared once and reported identically by GET /api/modules and Broker.
+// devtoolsCapabilitySpecs 供清单和注册入口共用，确保宿主展示的权限与实际调用一致。
 var devtoolsCapabilitySpecs = []module.CapabilitySpec{
 	{
 		ID:              "devtools.collections.v1",
@@ -20,7 +15,7 @@ var devtoolsCapabilitySpecs = []module.CapabilitySpec{
 	},
 }
 
-// Manifest implements module.Describer.
+// Manifest 无参数，返回开发模块的能力与降级声明，无外部调用或错误返回。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -33,7 +28,7 @@ func (m *Module) Manifest() module.Manifest {
 		State:           "ok",
 		Capabilities:    devtoolsCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
-			{ID: githubcontract.RestoreLegacySettingsV1.ID, Optional: true, Degradation: "恢复早期混合备份快照时跳过旧版 GitHub 设置迁回"},
+			{ID: restoreLegacySettingsV1, Optional: true, Degradation: "恢复早期混合备份快照时跳过旧版 GitHub 设置迁回"},
 		},
 		Emits: []module.EventSpec{
 			{Type: TypeDevtoolsChanged, Title: "接口调试数据变更", Description: "集合、目录、请求、环境或变量变更时发出的实时刷新通知"},

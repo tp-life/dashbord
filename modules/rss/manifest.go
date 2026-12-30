@@ -130,7 +130,10 @@ func (m *Module) Manifest() module.Manifest {
 		State:           "ok",
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    rssCapabilitySpecs,
-		Slots:           rssSlots,
+		Emits: []module.EventSpec{
+			{Type: TypeRSSChanged, Title: "阅读数据变更", Description: "本机编辑或同步更新阅读数据后通知订阅方刷新"},
+		},
+		Slots: rssSlots,
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "文章无法直接一键导出为新笔记"},
 			{ID: savedGetItemV1.ID, Optional: true, Degradation: "无法从收藏条目直接打开精读视频"},

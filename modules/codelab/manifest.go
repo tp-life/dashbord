@@ -1,3 +1,4 @@
+// 源码阅读记录模块的能力、事件和宿主依赖声明。
 package codelab
 
 import (
@@ -30,6 +31,7 @@ var codelabCapabilitySpecs = []module.CapabilitySpec{
 	},
 }
 
+// Manifest 无参数，返回模块的静态清单，无外部调用或错误返回。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -44,6 +46,9 @@ func (m *Module) Manifest() module.Manifest {
 		State:           "ok",
 		HomeBlocks:      m.HomeBlocks(),
 		Capabilities:    codelabCapabilitySpecs,
+		Emits: []module.EventSpec{
+			{Type: TypeCodelabChanged, Title: "源码阅读记录变更", Description: "本机编辑或同步更新源码阅读记录后通知订阅方刷新"},
+		},
 		Consumes: []module.ConsumedCapability{
 			{ID: capNotesCreateV1, Optional: true, Degradation: "禁用将源码导读笔记与 AI 伴读总结一键保存为笔记"},
 			{ID: projectCheckoutsV1, Optional: true, Degradation: "禁用从项目模块直接导入本地仓库目录"},
