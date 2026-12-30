@@ -13,7 +13,8 @@ interface CenterProps {
   selectedPlan?: string
   status: GitStatus | null
   seq: number
-  preview: (saved?: ReleaseIntent) => void
+  /** 仅具备项目执行权限时提供，缺席时保留只读计划、回执与当前提交。 */
+  preview?: (saved?: ReleaseIntent) => void
   openCI?: (saved?: ReleaseIntent) => void
   openDeploy?: () => void
   stats?: ProjectRunStats
@@ -102,7 +103,7 @@ function PlanEvidence({ project, entry, preview, reload }: {
           <p>平台版本 · {entry.platform ? releaseStates[entry.state] : p.create_release ? '本机未核实' : '不在计划内'}</p>
           {entry.platform === 'pending' && (preview
             ? <ReconcileRelease project={project} plan={entry.id} reload={reload} />
-            : <Notice tone="warn">平台请求结果未知。请先刷新记录并核对本机仓库。</Notice>)}
+            : <Notice tone="warn">平台请求结果未知。请先刷新记录，在具备权限的设备上核对本机仓库。</Notice>)}
           {entry.local && <p className="text-muted">本机核实记录时间 · {entry.verified_at ? new Date(entry.verified_at).toLocaleString() : '旧回执未记录时间'}</p>}
         </div>
       )}
@@ -111,7 +112,9 @@ function PlanEvidence({ project, entry, preview, reload }: {
   )
 }
 
-/** 接收 props（项目、仓库状态、刷新序号、预览及授权导航），返回发布中心。失败时标记上次快照并暂停续办，不影响其他面板。 */
+/** 接收 CenterProps（项目、仓库状态、刷新序号、可选预览及授权导航），返回发布中心。
+ * 读取失败时标记上次快照并暂停续办。执行权限与仓库可读性分开判断，避免把权限问题误报为路径失效。
+ */
 export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, openCI, openDeploy, stats }: CenterProps) {
   const [data, setData] = useState<ReleaseCenterData>()
   const [selected, setSelected] = useState(selectedPlan || '')
@@ -184,7 +187,8 @@ export function ReleaseCenter({ projectId, selectedPlan, status, seq, preview, o
           )}
         </div>
       </Card>
-      {status ? <ProjectVersion status={status} preview={() => preview()} />
+      {/* 新建时丢弃按钮点击事件，只有从历史记录续办时才传入已有计划。 */}
+      {status ? <ProjectVersion status={status} preview={preview ? () => preview() : undefined} />
         : <Notice tone="info">本机 Git 仓库尚不可用。仍可查看计划，创建或续办前请在项目设置中核对本机路径。</Notice>}
       <Card title="项目交付">
         <div className="space-y-3 text-[13px]">

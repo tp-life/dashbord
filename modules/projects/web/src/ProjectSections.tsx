@@ -85,11 +85,13 @@ export function ProjectResources({ project, onChanged, edit, seq, stats }: {
   )
 }
 
-/** 接收项目、路径选择状态与各项交互回调，返回设置区。归档和回收必须沿用原有影响预览，不在此处直接修改记录。 */
+/** 接收项目设置参数对象，包括项目、路径选择状态与授权后的交互回调，返回设置区。
+ * 本机能力缺席时仍可查看路径和维护远端引用。归档和回收沿用原有影响预览，错误交由对应操作提示。
+ */
 export function ProjectSettings({ project, binding, bind, clone, edit, pin, archive, recycle, reloadProjects, openExisting }: {
   project: HubProject
   binding: boolean
-  bind: () => void
+  bind?: () => void
   clone?: () => void
   edit: () => void
   pin: () => void
@@ -119,11 +121,13 @@ export function ProjectSettings({ project, binding, bind, clone, edit, pin, arch
           <dt className="text-muted">默认分支</dt><dd className="break-all">{project.default_branch || '未指定'}</dd>
           <dt className="text-muted">本机路径</dt><dd className="break-all">{project.local_dir || '未绑定'}</dd>
         </dl>
-        <p className="my-3 text-[12px] text-muted">本机路径只在当前设备生效。更换路径会保留项目中的任务和里程碑。</p>
+        <p className="my-3 text-[12px] text-muted">
+          {bind ? '本机路径只在当前设备生效。更换路径会保留项目中的任务和里程碑。' : '当前环境不允许绑定本机路径或克隆仓库。'}
+        </p>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="ui-btn" disabled={binding} onClick={bind}>
+          {bind && <button type="button" className="ui-btn" disabled={binding} onClick={bind}>
             <FolderOpen className="h-3.5 w-3.5" aria-hidden /> {project.local_dir ? '更换路径' : '绑定已有路径'}
-          </button>
+          </button>}
           {clone && <button type="button" className="ui-btn" onClick={clone}>
             <Download className="h-3.5 w-3.5" aria-hidden /> 克隆到本机
           </button>}
@@ -148,8 +152,10 @@ export function ProjectSettings({ project, binding, bind, clone, edit, pin, arch
   )
 }
 
-/** 接收 status（已核对的工作树）和 preview（打开版本预览回调），返回发布起点。无提交时不提供创建操作。 */
-export function ProjectVersion({ status, preview }: { status: GitStatus; preview: () => void }) {
+/** 接收 status（GitStatus）和 preview（可选的无参预览回调），返回发布起点。
+ * 未授权或没有可发布提交时仅显示仓库状态及原因，读取失败由发布中心处理。
+ */
+export function ProjectVersion({ status, preview }: { status: GitStatus; preview?: () => void }) {
   return (
     <Card title="版本发布">
       <div className="space-y-3 text-[13px]">
@@ -157,10 +163,12 @@ export function ProjectVersion({ status, preview }: { status: GitStatus; preview
         {status.head_sha ? (
           <>
             <p className="break-words text-muted">{shortSha(status.head_sha)} · {status.head_msg} {relTime(status.head_at)}</p>
-            <p className="text-muted">可仅保存计划，或确认创建标签和推送。未提交的改动不会包含在版本中。</p>
-            <button type="button" className="ui-btn ui-btn-primary" onClick={preview}>
-              <Tag className="h-3.5 w-3.5" aria-hidden /> 新建版本计划
-            </button>
+            {preview ? <>
+              <p className="text-muted">可仅保存计划，或确认创建标签和推送。未提交的改动不会包含在版本中。</p>
+              <button type="button" className="ui-btn ui-btn-primary" onClick={preview}>
+                <Tag className="h-3.5 w-3.5" aria-hidden /> 新建版本计划
+              </button>
+            </> : <Notice tone="info">当前环境只允许查看版本记录，无法创建或续办发布计划。</Notice>}
           </>
         ) : <Notice tone="info">当前仓库还没有可发布的提交。</Notice>}
       </div>

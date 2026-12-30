@@ -13,7 +13,7 @@
 
 | 决策 | 依据 | 已核对范围 | 待验或后续核对 |
 |---|---|---|---|
-| Q1 | 集中版 | [独立装配及历史实例](../../modules/projects/standalone_test.go)，[部署与本机服务前端缺席](../../scripts/e2e-projects-capabilities.mjs) | 其余能力逐一停用、撤权 |
+| Q1 | 集中版 | [独立装配及历史实例](../../modules/projects/standalone_test.go)，[部署与本机服务前端缺席](../../scripts/e2e-projects-capabilities.mjs)，[停用与恢复项目模块](../../scripts/e2e-projects-access.mjs) | 其余能力逐一停用、撤权 |
 | Q2 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 旧项目导入、本地差异审查、CI、标签和复盘 | 从需求开始追溯到平台发布 |
 | Q3 | 修复版 | [e2e-projects-sync](../../scripts/e2e-projects-sync.mjs) · 同机独立工作台交换后空轮零上传 | 跨物理设备接续 |
 | Q4 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 合成旧库升级后核对任务标识和编号 | 真实历史库升级 |
@@ -23,7 +23,7 @@
 | Q8 | 集中版 | [摘要、归档与迁移](../../modules/projects/development_test.go)，[移除运维前端后从今日及风险进入任务](../../scripts/e2e-projects-capabilities.mjs) | 前后端一同裁剪的发行版 |
 | Q9 | 集中版 | [有效页签和计划项](../../modules/projects/web/tests/plan.test.mjs)，[最近五项去重、置顶排除、折叠、刷新与重载](../../scripts/e2e-projects-return.mjs) | 窄屏侧栏实机核对 |
 | Q10 | 集中版及本地定位修复 | [组合筛选及千行分段](../../modules/projects/web/tests/projectList.test.mjs)，[批量操作排除隐藏项](../../modules/projects/web/tests/batch.test.mjs)，[返回定位与焦点接管](./projects-v2-implementation.md#项目目录返回与最近访问) | Phase 收尾用新构建复测返回偏移 |
-| Q11 | 集中版 | [八区规则](../../modules/projects/web/tests/plan.test.mjs)，[浏览器切换空项目、远端、绑定后项目和本地仓库](../../scripts/e2e-projects-capabilities.mjs) | 窄屏切换与权限动态撤回 |
+| Q11 | 集中版 | [八区规则](../../modules/projects/web/tests/plan.test.mjs)，[浏览器切换空项目、远端、绑定后项目和本地仓库](../../scripts/e2e-projects-capabilities.mjs) | 窄屏切换与[受限入口修复复测](./projects-v2-implementation.md#项目访问撤回与恢复) |
 | Q12 | 集中版 | [opener_target](../../modules/projects/opener_target_test.go) · 打开时拒绝已改绑的本地路径 | 实际编辑器和分支上下文恢复 |
 | Q13 | 集中版 | [weekly](../../modules/projects/weekly_test.go) · 项目周统计与无效区间校验 | 日程时间块和周报联合去重 |
 | Q14 | 集中版 | [project_stage](../../modules/projects/project_stage_test.go) · 暂停、归档和恢复保留阶段 | 长期闲置和失败下的状态展示 |
@@ -52,7 +52,7 @@
 | Q37 | 集中版 | [workflow](../../modules/projects/domain/script/workflow_test.go) · 并发上限、关键步骤失败、停止与重试条件 | 仅清理本轮资源的现场演练 |
 | Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | 同步与切换工作树后的再次授权 |
 | Q39 | 集中版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位 | 关闭和切换控制台时任务持续运行 |
-| Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席) | 部署后端缺席时的整包复测 |
+| Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | 发布入口收起及部署后端缺席时的整包复测 |
 | Q41 | 集中版 | [ci_action](../../modules/projects/ci_action_test.go) · 重试确认绑定运行尝试，日志证据限制 | 真实平台重试、制品访问与跳转 |
 | Q42 | 集中版 | [local_ci](../../modules/projects/local_ci_test.go) · 本地检查、提交和推送授权，输入漂移失效 | 实际仓库不同钩子组合 |
 | Q43 | 集中版 | [release_safety](../../modules/projects/release_safety_test.go) · 标签续办、目标漂移与回执丢失 | 平台预发布和网络中断续办 |
@@ -82,12 +82,12 @@
 | Q67 | 集中版 | [projectShortcuts](../../modules/projects/web/tests/projectShortcuts.test.mjs) · 输入法和浏览器保留键不触发命令 | 自定义键位与危险动作联验 |
 | Q68 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 360 和 768 像素宽模拟触控编辑及移动 | 手机和平板实机评审和异常确认 |
 | Q69 | 对照 | [e2e-projects-board](../../scripts/e2e-projects-board.mjs) · 千项目目录及万卡看板分开对照，单条同步另见 A18 | 长距离拖动、跨列筛选及空闲 CPU |
-| Q70 | 集中版 | [e2e-projects-drafts](../../scripts/e2e-projects-drafts.mjs) · 草稿断网保留、重连、撤权和工作区隔离 | 整站冷启动和真实网络切换 |
+| Q70 | 集中版 | [e2e-projects-drafts](../../scripts/e2e-projects-drafts.mjs) · 草稿断网保留、重连、撤权和工作区隔离，[会话注销后重连](../../scripts/e2e-projects-access.mjs) | 整站冷启动和真实网络切换 |
 | Q71 | 集中版 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝 | 真实资源和本地文件保留 |
 | Q72 | 兼容版 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，空轮零上传 | 物理设备乱序和删改并发 |
 | Q73 | 修复版 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复 | 真实旧库和真实对象存储的故障演练 |
 | Q74 | 修复版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查 | 最终发行版重跑边界、宿主与全仓检查 |
-| Q75 | 集中版 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席) | 实际撤权后的访问拒绝及完整裁剪版 |
+| Q75 | 集中版 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席)，[会话和模块撤权](./projects-v2-implementation.md#项目访问撤回与恢复) | 服务器受限入口修复复测及完整裁剪版 |
 | Q76 | 方案 | [projects-v2-implementation](./projects-v2-implementation.md) · 十个阶段均有退出条件和回退说明 | 各阶段是否退出见实施清单 |
 | Q77 | 方案 | [projects-v2-overview](./projects-v2-overview.md) · 决策编号、专题索引与术语入口 | 随文档变更持续核对链接 |
 
@@ -2659,3 +2659,11 @@ git diff --check
 - 另在同一个临时库打开同一版本计划，先启用两项注册，再移除，最后恢复。三次均核对完整提交、版本说明及本机回执，仓库始终没有标签。复用[交付脚本](../../scripts/lib/project-delivery.mjs)的建仓和计划准备步骤后，以旧版 `87605a58` 和修复版 `e417a64b` 的程序摘要复测原交付流程，本地标签校验、两端恢复及双方空轮零上传通过。
 
 报告在本机 `.omx/audits/projects-v2/ab8a274d/` 下的 `capabilities.json`、`capabilities-omitted.json`、`navigation-omitted.json`、`release-transition.json` 和 `delivery.json`。项目、任务、显示配置与版本计划沿用原公开接口和同步归属。临时路径、提醒延后状态、浏览器会话与报告属于本机数据，按第 3 类排除同步及备份。未新增持久化字段。尚需在前后端一同裁剪的发行版和实际撤权场景复测。
+
+### Phase 9 · Q1、Q11、Q40、Q70、Q75 服务器限制与访问撤回
+
+- **环境**　使用集中版程序 `9bf310b8`、macOS、Chromium 149 和[项目访问脚本](../../scripts/e2e-projects-access.mjs)，同一临时库先后以桌面与服务器模式启动。只在回环地址登录，使用临时口令、无远端的 Git 仓库和保留域名引用。报告保存在本机 `.omx/audits/projects-v2/2304c483/access-before.json`。
+- **实测通过的部分**　桌面对照能找到全部目标操作。服务器模式可识别仅远端项目、查看任务及版本计划的完整提交和说明。控制端注销后，旧会话重连收到 401 并清屏。重新登录、停用模块、详情返回 `409 module_disabled`、重新启用均符合预期。浏览器发起项目写入 0 次，任务版本未变，未生成标签或发布回执。
+- **修复前失败**　服务器确认文件、脚本、本机服务均受限，仍有 7 组可用按钮，分别位于侧栏导入、空项目页头和设置、仅远端项目概览和设置、本地 Git 操作与发布中心。脚本按失败退出，未点击这些操作。另在宿主规则表发现批量目录导入缺少文件权限检查。
+- **已改源码，待复测**　批量导入和扫描分别检查文件权限，新增宿主 403 契约用例。项目页面分别按文件、脚本与本机服务能力提供入口，保留空项目创建、远端身份和版本记录。阶段末按[访问联验步骤](./projects-v2-implementation.md#项目访问撤回与恢复)复测新程序，随后再更新结论。单项能力在同一会话中动态变化及整包裁剪仍待验。
+- **数据与回退**　项目、任务和版本计划沿用原同步与备份路径。权限、弹窗意图、临时登录状态及报告均属本机运行态，按第 3 类排除。无新增表、偏好或同步消息。演练恢复项目开关并移除临时库。若界面回退，仍须保留宿主对导入路径的授权检查。

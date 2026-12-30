@@ -17,8 +17,9 @@ var capRules = []wbfeatures.CapRule{
 	// 本机服务: the whole module acts on this host (systemctl, journalctl, docker, sudo config edits).
 	capRule("", "/local/*", features.CapLocalServices),
 
-	// Projects: local scanning, cloning, git write ops, commands and external launchers.
+	// 批量导入直接接收本机目录，不能假设它已经通过了扫描授权。两步必须分别校验文件访问能力。
 	capRule(http.MethodPost, "/projects-hub/scan", features.CapFileBrowser),
+	capRule(http.MethodPost, "/projects-hub/import", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/import-local", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/remote/import", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/clone", features.CapFileBrowser),

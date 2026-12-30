@@ -15,7 +15,7 @@ import { useProjectRecord } from './useProjectRecord'
 import { useProjectVisits } from './useProjectVisits'
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Archive, Trash2, ArrowLeft, CalendarDays, CheckSquare, Cloud, Flag, FolderPlus, FolderTree, FolderGit2, FolderOpen, GitBranch, LayoutDashboard, LayoutList, Loader2, Pin, Plus, Zap } from 'lucide-react'
-import { readHash, writeHash } from './runtime'
+import { CAP, readHash, useCapability, writeHash } from './runtime'
 import { ProjectSidebar } from './ProjectSidebar'
 import { ProjectRecyclePage } from './ProjectRecycle'
 import { ShellLayout, type NavItem } from './runtime'
@@ -62,11 +62,14 @@ function ownerOf(sections: ProjectsNavSection[], key: string): { section: Projec
 
 const RECENT_MAX = 5
 
-/** 接收页面是否激活的标志，返回项目侧栏和当前页面。加载失败时保留可用的入口和重试操作。 */
+/** 接收 active（布尔值，标识页面是否激活），返回项目侧栏和当前页面。
+ * 加载失败时保留可用的入口和重试操作。宿主未授权时不挂载导入表单，仍可新建空项目。
+ */
 export function ProjectsModule({ active }: { active: boolean }) {
   const { notify, setModule, module: shellModule } = useShell()
   const moduleLabel = useModuleLabel()
   const canCreateService = useCapabilityAvailable('deploy.open_service_editor.v1')
+  const canImport = useCapability(CAP.fileBrowser).available
   const [listFailed, setListFailed] = useState('')
   const [loadedAt, setLoadedAt] = useState('')
   const [list, setList] = useState<ProjectSummary[] | null>(null)
@@ -78,6 +81,10 @@ export function ProjectsModule({ active }: { active: boolean }) {
   })
   const [creating, setCreating] = useState(false)
   const [importing, setImporting] = useState(false)
+  // 文件能力同时约束目录扫描、批量导入和远端导入。撤权后清掉打开意图，恢复能力不自动重建表单。
+  useEffect(() => {
+    if (!canImport) setImporting(false)
+  }, [canImport])
   const [viewedCloneTask, setViewedCloneTask] = useState<CloneTask | null>(null)
   // 仅在当前项目计划中消费指定的任务或里程碑引用。
   const [focus, setFocus] = useState<(PlanFocus & { projectId: string }) | null>(null)
@@ -491,14 +498,14 @@ export function ProjectsModule({ active }: { active: boolean }) {
         module: 'projects',
         run: () => setCreating(true),
       },
-      {
+      ...(canImport ? [{
         id: 'projects.import',
         category: '项目',
         title: '导入项目（本地 / Git URL / GitHub / 自建 Git）',
         icon: FolderPlus,
-        module: 'projects',
+        module: 'projects' as const,
         run: () => setImporting(true),
-      },
+      }] : []),
       ...visible.map((p) => ({
         id: 'projects.open.' + p.id,
         category: '项目',
@@ -508,7 +515,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         run: () => select(p.id),
       })),
     ],
-    [locked, visible, select, shortcuts.commands, display.open],
+    [locked, visible, select, shortcuts.commands, display.open, canImport],
   )
   useRegisterCommands('projects', commands)
 
@@ -576,9 +583,9 @@ export function ProjectsModule({ active }: { active: boolean }) {
             <button type="button" onClick={() => setCreating(true)} className="ui-btn" title="新建空项目，无需绑定仓库">
               <Plus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">新建项目</span>
             </button>
-            <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="添加本地目录/二进制文件（无需 Git）、扫描 Git 仓库或从远程平台导入">
+            {canImport && <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="添加本地目录/二进制文件（无需 Git）、扫描 Git 仓库或从远程平台导入">
               <FolderPlus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">导入项目</span>
-            </button>
+            </button>}
             {sideActions.map((a, index) => {
               const Icon = a.icon || Zap
               return (
@@ -726,7 +733,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             stale={!!listFailed}
             onOpen={openProject}
             onCreate={() => setCreating(true)}
-            onImport={() => setImporting(true)}
+            onImport={canImport ? () => setImporting(true) : undefined}
             onCreateService={!canCreateService ? undefined : () =>
               void createService().then((id) => {
                 if (!id) return
@@ -750,7 +757,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             void load()
           }} />
         )}
-        {importing && (
+        {canImport && importing && (
           <Suspense fallback={null}>
             <ImportDialog
               onClose={() => setImporting(false)}

@@ -88,7 +88,10 @@ const ScriptsTab = lazy(() => import('./ScriptsTab').then(module => ({ default: 
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
 
-/** 展示传入的项目、定位信息和扩展面板，返回 JSX.Element。归档与操作错误由宿主提示。 */
+/**
+ * 接收项目详情参数对象，包括 project（HubProject）、可选定位、宿主插槽和更新回调，返回 JSX.Element。
+ * 仓库状态与授权分别核对，读取失败时保留计划和资料。操作错误由宿主提示，恢复授权不重放之前的操作。
+ */
 export function ProjectDetail({
   project,
   suggestedTags = [],
@@ -126,6 +129,9 @@ export function ProjectDetail({
   const { notify } = useShell()
   const hidden = useHiddenFeatures()
   const localCap = useCapability(CAP.localServices)
+  // 目录访问和命令执行分别由宿主授权。它们是本机运行状态，不能从项目同步数据或用户显示偏好推断。
+  const files = useCapability(CAP.fileBrowser)
+  const scripts = useCapability(CAP.projectScripts)
   const remoteRef = isRemoteRef(project)
   const repoless = !project.local_dir && !remoteRef
   const hasLocal = !!project.local_dir
@@ -312,6 +318,7 @@ export function ProjectDetail({
 
   /** 接收 op（已选择的远端操作）和 check（本次检查回执或未启用），返回 Promise<void>。失败保留命令输出，完成后重新核对工作树。 */
   const runOp = async (op: RemoteOp, check?: string) => {
+    if (!scripts.available || !gitReady) return
     setRunning(op)
     setOpOutput(null)
     try {
@@ -332,13 +339,27 @@ export function ProjectDetail({
   const localNonGit = hasLocal && !remoteRef && !!g && !g.is_repo && !g.error
   const dirtyCount = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
   const webUrl = remoteWebUrl(project)
-  const canCloneRemote = !!(project.repo_remote || project.github_repo)
+  const hasRemote = !!(project.repo_remote || project.github_repo)
   // 只有当前绑定已重新核实才允许进入工作树、发布预览和编辑器。缓存仅供展示，不能为写入动作提供授权。
   const pathReady = hasLocal && !!status && !statusErr && !status.error
   const gitReady = pathReady && !!status?.is_repo
-  const canDeployLocal = !hidden.has('deploy') && !!renderDeploy && localCap.available
-  const supported = availableTabs({ git: gitReady, platform: canCloneRemote,
-    services: pathReady && !!local, deploy: !!renderDeploy })
+  // 隐藏部署入口只影响页头显示。已打开的部署面板和深链按实际授权处理，不能因显示预设变化而丢掉确认信息。
+  const canCloneForDeploy = hasRemote && files.available && !!renderDeploy && localCap.available
+  const canDeployLocal = !hidden.has('deploy') && canCloneForDeploy
+  const servicePanel = pathReady && localCap.available ? local : undefined
+  const visibleServices = hidden.has('services') ? undefined : servicePanel
+  const supported = availableTabs({ git: gitReady, platform: hasRemote,
+    services: !!servicePanel, deploy: !!renderDeploy })
+  /** 无参数，记录本次选目录的项目版本，无返回值。缺少授权时不打开选择器，提交时由宿主再次核对版本及权限。 */
+  function chooseLocal() {
+    if (files.available) setBindingVersion(project.updated_at)
+  }
+  /** 无参数，打开仅远端项目的克隆对话框，无返回值。缺少文件权限或项目已绑定时忽略旧入口。 */
+  function cloneRemote() {
+    if (files.available && remoteRef) setCloneIntent('clone')
+  }
+  const bind = files.available ? chooseLocal : undefined
+  const clone = files.available && remoteRef ? cloneRemote : undefined
   // 预设只过滤入口，不撤销已打开的编辑器。旧书签仍按真实权限判断，隐藏提示不能替代未授权提示。
   const navigation = supported.filter(item => !hidden.has(item))
   const tab = supported.includes(requested) ? requested : null
@@ -347,9 +368,14 @@ export function ProjectDetail({
     if (tab === 'release' && selectedPlan && focus) onConsumeFocus?.(focus.seq)
   }, [tab, selectedPlan, focus, onConsumeFocus])
   useEffect(() => {
-    // 目录或权限失效时关闭发布预览，保留只读计划。恢复能力后也不能重新弹出之前的发布预览。
-    if (!gitReady) setReleasing(false)
-  }, [gitReady])
+    // 渲染时立即卸载失效的弹窗，同时清除待确认的意图。恢复权限只恢复入口，不能沿用上次的目录或推送确认。
+    if (!files.available) setBindingVersion(null)
+    if (!files.available || (cloneIntent === 'deploy' && !canCloneForDeploy)) setCloneIntent(null)
+    if (!gitReady || !scripts.available) {
+      setPushReview(false)
+      setReleasing(false)
+    }
+  }, [files.available, canCloneForDeploy, cloneIntent, gitReady, scripts.available])
   const reported = useRef<DetailTab | null>(null)
   useEffect(() => {
     // 深链命中尚未装配的模块时保留目标。只有真正挂载后才登记，后台重读状态不会挤掉其他项目。
@@ -358,11 +384,11 @@ export function ProjectDetail({
     onTab?.(tab)
   }, [tab, onTab, hasLocal, pathReady])
   const checking = hasLocal && !status && !statusErr
-  const localMissing = hasLocal && canCloneRemote && (statusErr.includes('不存在') || statusErr.includes('no such file') || !!g?.error?.includes('本地目录不存在') || !!g?.error?.includes('本地路径不存在'))
+  const localMissing = hasLocal && hasRemote && (statusErr.includes('不存在') || statusErr.includes('no such file') || !!g?.error?.includes('本地目录不存在') || !!g?.error?.includes('本地路径不存在'))
 
   /** 接收 dir（用户选中的本机路径），返回 Promise<void>。由服务端核对路径，失败时保留原项目。 */
   const bindDirectory = async (dir: string) => {
-    if (!bindingVersion) return
+    if (!files.available || !bindingVersion) return
     setBindingVersion(null)
     setBindingBusy(true)
     try {
@@ -488,15 +514,15 @@ export function ProjectDetail({
                 <Sparkles className="h-3.5 w-3.5 text-primary" /> 进展摘要
               </button>
             )}
-            {repoless && (
-              <button type="button" className="ui-btn" disabled={bindingBusy} onClick={() => setBindingVersion(project.updated_at)}>
+            {repoless && bind && (
+              <button type="button" className="ui-btn" disabled={bindingBusy} onClick={bind}>
                 <FolderOpen className="h-3.5 w-3.5" /> 绑定本机路径
               </button>
             )}
             {repoless && !project.archived && requested !== 'settings' && (
               <button type="button" className="ui-btn" onClick={() => handleTabChange('settings')}>关联远端仓库</button>
             )}
-            {remoteRef && (
+            {clone && (
               <>
                 {canDeployLocal && (
                   <button
@@ -511,18 +537,18 @@ export function ProjectDetail({
                 <button
                   type="button"
                   className={canDeployLocal ? 'ui-btn' : 'ui-btn ui-btn-primary'}
-                  onClick={() => setCloneIntent('clone')}
+                  onClick={clone}
                 >
                   <Download className="h-3.5 w-3.5" /> 一键克隆到本地
                 </button>
-                <button type="button" className="ui-btn" disabled={bindingBusy} onClick={() => setBindingVersion(project.updated_at)}>
+                <button type="button" className="ui-btn" disabled={bindingBusy} onClick={bind}>
                   {bindingBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="h-3.5 w-3.5" />}
                   绑定本地目录
                 </button>
               </>
             )}
-            {pathReady && <OpenButton project={project} />}
-            {gitReady && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
+            {pathReady && scripts.available && <OpenButton project={project} />}
+            {gitReady && scripts.available && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
               const Icon = op === 'fetch' ? RefreshCw : op === 'pull' ? Download : Upload
               return (
                 <button
@@ -569,8 +595,8 @@ export function ProjectDetail({
                 {
                   label: '重新绑定本地路径',
                   icon: FolderOpen,
-                  hidden: !hasLocal,
-                  onClick: () => setBindingVersion(project.updated_at),
+                  hidden: !hasLocal || !bind,
+                  onClick: chooseLocal,
                 },
                 {
                   label: reading ? '取消仓库检查' : '重新读取状态',
@@ -586,7 +612,7 @@ export function ProjectDetail({
         }
       />
 
-      {pushReview && <PushReview key={project.id} project={project} close={() => setPushReview(false)}
+      {pushReview && gitReady && scripts.available && <PushReview key={project.id} project={project} close={() => setPushReview(false)}
         push={check => void runOp('push', check)} />}
       {recycling && <ProjectBatchDialog id={project.id} onClose={() => setRecycling(false)} onDone={onRecycled} />}
       {opOutput && (
@@ -599,12 +625,12 @@ export function ProjectDetail({
         <Notice
           tone="error"
           action={
-            localMissing ? (
+            localMissing && bind ? (
               <div className="flex items-center gap-1.5">
                 <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => setCloneIntent('clone')}>
                   <Download className="h-3 w-3" /> 一键克隆到本地
                 </button>
-                <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setBindingVersion(project.updated_at)}>
+                <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={bind}>
                   <FolderOpen className="h-3 w-3" /> 重新绑定目录
                 </button>
               </div>
@@ -646,23 +672,22 @@ export function ProjectDetail({
                 if (runId) showRun(runId)
                 else handleTabChange('scripts')
               }}
-              local={pathReady && !hidden.has('services') ? local : undefined}
+              local={visibleServices}
               canDeploy={!!renderDeploy && !hidden.has('deploy')}
               stats={deploymentStats}
-              onClone={remoteRef ? () => setCloneIntent('clone') : undefined}
-              onBindLocal={() => setBindingVersion(project.updated_at)}
+              onClone={clone}
+              onBindLocal={bind}
             />
           )}
           {tab === 'resources' && <ProjectResources stats={navigation.includes('deploy') ? deploymentStats : undefined} project={project} onChanged={onChanged} edit={() => setEditingMeta(true)} seq={seq} />}
           {tab === 'settings' && (
-            <ProjectSettings project={project} reloadProjects={reloadProjects} openExisting={openExisting} binding={bindingBusy} bind={() => setBindingVersion(project.updated_at)}
-              clone={remoteRef ? () => setCloneIntent('clone') : undefined}
+            <ProjectSettings project={project} reloadProjects={reloadProjects} openExisting={openExisting} binding={bindingBusy} bind={bind} clone={clone}
               edit={() => setEditingMeta(true)} pin={() => void togglePinned()}
               archive={() => void setArchived(!project.archived)} recycle={() => setRecycling(true)} />
           )}
           {tab === 'release' && (
             <ReleaseCenter selectedPlan={selectedPlan} key={project.id} projectId={project.id} status={gitReady ? status : null} seq={seq}
-              preview={intent => setReleasing(intent ?? true)}
+              preview={scripts.available ? intent => setReleasing(intent ?? true) : undefined}
               openCI={navigation.includes('ci') ? saved => {
                 handleTabChange('ci')
                 if (saved) setCISelection({ sha: saved.sha, target: saved.target })
@@ -670,7 +695,7 @@ export function ProjectDetail({
               openDeploy={navigation.includes('deploy') ? () => handleTabChange('deploy') : undefined}
               stats={navigation.includes('deploy') ? deploymentStats : undefined} />
           )}
-          {tab === 'services' && local && <ProjectServices runtime={local} />}
+          {tab === 'services' && servicePanel && <ProjectServices runtime={servicePanel} />}
           {tab === 'plan' && <PlanTab key={project.id} projectId={project.id} panel={panelPayload(project, handleTabChange)} focus={planFocus} onConsumeFocus={onConsumeFocus} onVisit={onTab} />}
           {tab === 'collab' && (
             <CollabTab
@@ -694,9 +719,9 @@ export function ProjectDetail({
               <Notice tone="info" action={<button type="button" className="ui-btn" onClick={() => handleTabChange('settings')}>项目设置</button>}>
                 {checking ? '正在核对命令的工作路径…' : '本机路径不可用，请重新绑定后查看命令。'}
               </Notice>
-            ) : <ScriptsTab project={project} focusRun={consoleFocus?.id} onRun={showRun} onRunLocal={pathReady && !hidden.has('services') ? local?.openRun : undefined} />
+            ) : <ScriptsTab project={project} focusRun={consoleFocus?.id} onRun={showRun} onRunLocal={visibleServices?.openRun} />
           )}
-          {releasing && tab === 'release' && gitReady && (
+          {releasing && tab === 'release' && gitReady && scripts.available && (
             <ReleaseDialog
               initial={releasing === true ? undefined : releasing}
               key={project.id}
@@ -730,8 +755,8 @@ export function ProjectDetail({
           )}
           {tab === 'deploy' && renderDeploy && <DetailExtension renderPanel={() => renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null, {
             isRemoteRef: remoteRef,
-            canCloneRemote,
-            onCloneForDeploy: () => setCloneIntent('deploy'),
+            canCloneRemote: canCloneForDeploy,
+            onCloneForDeploy: () => { if (canCloneForDeploy) setCloneIntent('deploy') },
             autoSetupSeq: autoDeploySetupSeq,
           })} />}
         </Suspense>
@@ -752,7 +777,7 @@ export function ProjectDetail({
         />
       )}
       {summaryOpen && <ProjectSummaryDialog project={project} onClose={() => setSummaryOpen(false)} />}
-      {cloneIntent && (
+      {cloneIntent && files.available && (cloneIntent !== 'deploy' || canCloneForDeploy) && (
         <CloneProjectDialog
           project={project}
           intent={cloneIntent}
@@ -768,10 +793,10 @@ export function ProjectDetail({
         />
       )}
       <FolderPickerModal
-        open={bindingVersion !== null}
+        open={files.available && bindingVersion !== null}
         initialPath={project.local_dir || '~/'}
-        allowFile={!canCloneRemote && !g?.is_repo}
-        title={canCloneRemote ? `绑定本地仓库目录 · ${project.name}` : `绑定本地路径（目录或单文件）· ${project.name}`}
+        allowFile={!hasRemote && !g?.is_repo}
+        title={hasRemote ? `绑定本地仓库目录 · ${project.name}` : `绑定本地路径（目录或单文件）· ${project.name}`}
         onClose={() => setBindingVersion(null)}
         onSelect={bindDirectory}
       />
@@ -800,7 +825,7 @@ function Overview({ project, status, checking, onOpen, onOpenScriptRun, local, c
   canDeploy: boolean
   stats?: ProjectRunStats
   onClone?: () => void
-  onBindLocal: () => void
+  onBindLocal?: () => void
 }) {
   const hidden = useHiddenFeatures()
   const git = status?.is_repo ? status : null
@@ -808,7 +833,9 @@ function Overview({ project, status, checking, onOpen, onOpenScriptRun, local, c
   const running = local?.services.filter(item => item.status.state === 'running').length ?? 0
   const bad = local?.services.some(item => ['failed', 'not-found'].includes(item.status.state))
   const location = project.local_dir || project.repo_remote || project.github_repo
-  const binding = project.local_dir ? checking ? '正在检查…' : status ? '本机路径' : '路径需核对' : onClone ? '仅远端' : '尚未绑定'
+  // 远端身份属于项目资料，缺少克隆权限时仍要准确展示仓库和地址。
+  const remote = isRemoteRef(project)
+  const binding = project.local_dir ? checking ? '正在检查…' : status ? '本机路径' : '路径需核对' : remote ? '仅远端' : '尚未绑定'
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(auto-fit,minmax(210px,1fr))]">
@@ -841,11 +868,13 @@ function Overview({ project, status, checking, onOpen, onOpenScriptRun, local, c
         {git ? (
           !hidden.has('commits') && <RecentCommits key={JSON.stringify([project.id, project.local_dir, git.head_sha, git.branch])} projectId={project.id} onOpen={onOpen} />
         ) : (
-          <Card title={onClone ? '远端仓库' : '项目工作区'}>
-            <p className="break-all text-[13px] text-muted">{location || '尚未关联代码。绑定目录后可以继续使用原有任务和里程碑。'}</p>
+          <Card title={remote ? '远端仓库' : '项目工作区'}>
+            <p className="break-all text-[13px] text-muted">{location || (onBindLocal
+              ? '尚未关联代码。绑定目录后可以继续使用原有任务和里程碑。'
+              : '尚未关联代码。可以直接使用任务和里程碑。')}</p>
             <div className="mt-3 flex flex-wrap gap-2">
               {onClone && <button type="button" className="ui-btn" onClick={onClone}>克隆到本机</button>}
-              <button type="button" className="ui-btn" onClick={onBindLocal}>{project.local_dir ? '更换路径' : '绑定本机路径'}</button>
+              {onBindLocal && <button type="button" className="ui-btn" onClick={onBindLocal}>{project.local_dir ? '更换路径' : '绑定本机路径'}</button>}
               <button type="button" className="ui-btn" onClick={() => onOpen('plan')}>打开计划</button>
             </div>
           </Card>

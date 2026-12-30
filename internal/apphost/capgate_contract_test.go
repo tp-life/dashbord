@@ -82,6 +82,14 @@ func TestServerModeCapGateContract403(t *testing.T) {
 		{"POST", "/local-models/neutts-mini-1/start"},
 		{"GET", "/local/services"},
 		{"POST", "/projects-hub/scan"},
+		// 文件受限时应在解析目录、创建项目或发起克隆前拒绝请求。仅检查路由，不接触真实仓库。
+		{"POST", "/projects-hub/import"},
+		{"POST", "/projects-hub/import-local"},
+		{"POST", "/projects-hub/remote/import"},
+		{"POST", "/projects-hub/demo/bind-local"},
+		{"POST", "/projects-hub/demo/clone"},
+		{"POST", "/projects-hub/demo/open"},
+		{"POST", "/projects-hub/demo/git/push"},
 		{"POST", "/projects-hub/demo/scripts/run"},
 		// 读取本机日志、定位文件和停止命令与运行使用同一宿主权限。
 		{"GET", "/projects-hub/demo/console"},

@@ -47,7 +47,7 @@ function useListIndex<T extends { project_id: string }>(list: ProjectSummary[], 
 }
 
 /**
- * 按列表属性中的项目、筛选与回调展示全部项目，返回 JSX.Element。操作错误由预览流程提示。
+ * 接收列表参数对象中的项目、筛选与授权回调，返回全部项目的 JSX.Element。操作错误由预览流程提示。
  * 选择范围取自本次渲染，不能让异步刷新或隐藏项扩大归档与拉取范围。
  */
 export function AllProjects({
@@ -72,7 +72,7 @@ export function AllProjects({
   statsReady: boolean
   stale: boolean
   onOpen: (id: string) => void
-  onImport: () => void
+  onImport?: () => void
   onCreate: () => void
   onCreateService?: () => void
   onRefresh: () => void
@@ -169,7 +169,7 @@ export function AllProjects({
       <EmptyState
         icon={FolderGit2}
         title="还没有项目"
-        description="只需名称就能开始规划。已有代码可以导入本机目录、登记远端仓库或克隆到本机。"
+        description={onImport ? '只需名称就能开始规划。已有代码可以导入本机目录、登记远端仓库或克隆到本机。' : '只需名称就能开始规划。当前环境不允许从仓库导入项目。'}
         action={
           <div className="flex flex-wrap gap-2">
             <FieldConflicts onReload={onReload} />
@@ -178,9 +178,9 @@ export function AllProjects({
             <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
               <Plus className="h-3.5 w-3.5" /> 新建空项目
             </button>
-            <button type="button" className="ui-btn" onClick={onImport}>
+            {onImport && <button type="button" className="ui-btn" onClick={onImport}>
               <FolderPlus className="h-3.5 w-3.5" /> 导入项目
-            </button>
+            </button>}
             {onCreateService && <button type="button" className="ui-btn" onClick={onCreateService}>
               <Plus className="h-3.5 w-3.5" /> 新建服务
             </button>}
