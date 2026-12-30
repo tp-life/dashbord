@@ -38,6 +38,7 @@ import { acceptCandidates, candidate, type Candidate } from './taskRequests'
 import { taskKey } from './taskSessions'
 import { TaskWindows, useBoardFocus } from './TaskWindow'
 import { developmentEventKey, type DevelopmentFocus } from './taskDevelopmentRefs'
+import { planReference } from './projectVisits'
 import { TaskDrawers, useTaskEditors } from './TaskDrawers'
 import { useTaskSnapshot } from './useTaskSnapshot'
 import { projectColor } from './visual'
@@ -151,6 +152,11 @@ export function PlanTab({
     handled.current = focus.seq
     onConsumeFocus?.(focus.seq)
     const [kind, id] = focus.ref.split(':')
+    // 只有任务允许附带经核对的研发关联。其余计划对象必须完整匹配，不能把多段旧地址截成另一条有效记录。
+    if (kind !== 'task' && !planReference(focus.ref)) {
+      notify('计划定位标识无效，请重新选择', true)
+      return
+    }
     if (kind === 'task') {
       const t = plan.tasks.find((x) => x.id === id)
       if (!t) {

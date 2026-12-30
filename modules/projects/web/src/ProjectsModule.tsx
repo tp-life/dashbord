@@ -28,7 +28,7 @@ import { isLocalNonGit, isRemoteRef, projectsApi, remoteApi, type CloneTask, typ
 import { CloneProgressView } from './CloneProgressView'
 import { createService } from './hostLinks'
 import { SectionPage, sectionNavItem, useNavSections } from './navSections'
-import { invokeSection, localSection, sectionItems, sectionOwner } from './navigationProtocol'
+import { invokeSection, localSection, projectDestination, projectReference, sectionItems, sectionOwner } from './navigationProtocol'
 import type { ProjectsNavSection } from './contract'
 import { TABS as DETAIL_TABS, type DetailTab } from './projectVisits'
 import { useModuleLabel } from './runtime'
@@ -54,7 +54,6 @@ const ARCHIVED = 'archived'
 const RECYCLE = 'recycle'
 // 这些页面由项目模块直接提供。页签、旧书签、贡献区判定与详情读取使用同一个集合，避免把页面键当作项目标识查询。
 const builtinPages = new Set([DEVELOPMENT, ALL, TASKS, TODAY, MILESTONES, GROUPS, ARCHIVED, RECYCLE])
-const deployPages = ['overview', 'deployments', 'hosts', 'init', 'cloudflare']
 
 /** 接收导航分区列表和页面键，返回匹配的分区和标签，未注册或命中内置页时返回空值。 */
 function ownerOf(sections: ProjectsNavSection[], key: string): { section: ProjectsNavSection; nav: string; label: string } | null {
@@ -95,7 +94,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
 
   // 记录一次跳转的来源，支持跨模块链接和项目内的返回操作。
   const [back, setBack] = useState<{ module?: string; sel?: string; tab?: DetailTab } | null>(null)
-  const detailTab = useRef<DetailTab | undefined>(undefined)
+  // 目录直达项目的详情加载可能晚于下一次跳转。返回位置必须来自同一个项目，不能借用上个项目的页签。
+  const detailTab = useRef<{ id: string; tab: DetailTab } | null>(null)
   const here = useRef({ module: shellModule, sel })
   here.current = { module: shellModule, sel }
   // 宿主监听器可能先完成模块切换，本次事件循环内暂存原模块，供随后到达的页面定位事件读取。
@@ -110,7 +110,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     const h = here.current
     const from = h.module !== 'projects' ? h.module : entry.current.from
     if (from) setBack({ module: from })
-    else setBack({ sel: h.sel, tab: detailTab.current })
+    else setBack({ sel: h.sel, tab: detailTab.current?.id === h.sel ? detailTab.current.tab : undefined })
   }, [])
 
   const sectionsRef = useRef<ProjectsNavSection[]>([])
@@ -234,19 +234,18 @@ export function ProjectsModule({ active }: { active: boolean }) {
     navigate(GROUPS)
   }, [sessions, navigate])
   const selected = (list ?? preview).find(p => p.id === sel)
-  const owner = selected ? null : ownerOf(sections, sel)
   // 仅记住当前已经解析过的页面键，不缓存扩展组件、页面标题或业务数据。卸载后避免把原路由误发为项目详情请求。
   const lastPage = useRef<string | null>(null)
-  const declared = sections.some(section => section.items.some(item => item.id === sel))
-  const optionalPage = !selected && !builtinPages.has(sel) && sel !== 'services' &&
-    (deployPages.includes(sel) || declared || lastPage.current === sel)
+  const destination = projectDestination(sel, builtinPages, !!selected, sections, lastPage.current)
+  const owner = destination.kind === 'extension' ? destination.owner : null
   useLayoutEffect(() => {
-    if (locked || selected || builtinPages.has(sel)) lastPage.current = null
-    else if (owner || declared) lastPage.current = sel
-    else if (lastPage.current !== sel) lastPage.current = null
-  }, [locked, sel, selected, owner, declared])
+    lastPage.current = !locked && (destination.kind === 'extension' || destination.kind === 'missing') ? sel : null
+    // 地址栏、后退和宿主切换不会经过 select。离开后不能在下次重访时回放尚未被面板领取的定位。
+    if (focus && (locked || focus.projectId !== sel)) setFocus(null)
+    if (locked || detailTab.current?.id !== sel) detailTab.current = null
+  }, [locked, sel, destination.kind, focus])
   // 旧项目链接与首批入口可直接按标识打开，不等待全目录。旧 services 链接仍可回退到本地项目列表。
-  const projectRoute = !!selected || (!owner && !builtinPages.has(sel) && sel !== 'services' && !optionalPage)
+  const projectRoute = destination.kind === 'project'
   const detail = useProjectRecord(active && projectRoute && !locked ? sel : '', selected, !!list && !selected)
   const current = detail.current
   // 只接收已挂载详情的报告，列表刷新、归档与授权变化本身不算访问。
@@ -255,7 +254,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
   /** 接收 t（详情页签）和 ref（可选计划项标识），无返回值。切走后收到的旧回调不得污染新项目。 */
   const onDetailTab = useCallback((t: DetailTab, ref?: string) => {
     if (here.current.sel !== sel) return
-    detailTab.current = t
+    detailTab.current = { id: sel, tab: t }
     if (trackable.current === sel) visit(sel, t, ref)
   }, [sel, visit])
   useEffect(() => {
@@ -295,23 +294,24 @@ export function ProjectsModule({ active }: { active: boolean }) {
     return () => window.removeEventListener('hashchange', on)
   }, [])
 
-  // 日历、提醒和通知只能通过宿主传入计划引用。
+  // 宿主先改变地址，再异步投递实体引用。只有当前地址可以决定项目，事件不得覆盖后来的导航。
   useEffect(() => {
+    /** 接收 e（Event，宿主定位事件），无返回值。消息格式不符、访问失效或用户已离开目标时静默丢弃。 */
     const on = (e: Event) => {
-      const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
-      if (d.module !== 'projects' || !d.tab) return
-      if (here.current.sel !== d.tab) remember()
-      setSelState(d.tab)
-      setFocus({
-        projectId: d.tab!,
-        ref: d.ref,
-        seq: ++focusSeq.current,
-      })
+      if (locked) return
+      const target = projectReference((e as CustomEvent<unknown>).detail, readHash())
+      if (!target) return
+      // 首次挂载时排队的事件可能比 hashchange 先到，使用已核实的当前地址同步选择。
+      if (here.current.sel !== target.projectId) {
+        remember()
+        setSelState(target.projectId)
+      }
+      setFocus({ ...target, seq: ++focusSeq.current })
     }
     const refEv = openRefEvent()
     window.addEventListener(refEv, on)
     return () => window.removeEventListener(refEv, on)
-  }, [])
+  }, [locked, remember])
 
   // 宿主任务栏仅恢复已有克隆任务窗口，不重新启动克隆。
   useEffect(() => {
@@ -619,8 +619,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
               <SectionPage section={owner.section} pageKey={sel} />
             </Suspense>
           </DetailBoundary>
-        ) : optionalPage ? (
-          <EmptyState icon={LayoutDashboard} title={deployPages.includes(sel) ? '部署页面暂不可用' : '扩展页面暂不可用'}
+        ) : destination.kind === 'missing' ? (
+          <EmptyState icon={LayoutDashboard} title={destination.title}
             description="对应功能未加载、已停用或暂时无法打开。页面就绪后会自动显示，也可以先返回研发概览。"
             action={<button type="button" className="ui-btn" onClick={() => pick(DEVELOPMENT)}>研发概览</button>} />
         ) : current ? (
@@ -692,7 +692,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             key={JSON.stringify([sel, drafts.workspaceScope])}
             list={list}
             archivedOnly={sel === ARCHIVED}
-            session={sel === 'services' ? sessions.services : sel === GROUPS ? sessions.groups : sel === ARCHIVED ? sessions.archived : sessions.all}
+            session={destination.kind === 'services' ? sessions.services : sel === GROUPS ? sessions.groups : sel === ARCHIVED ? sessions.archived : sessions.all}
             instanceStats={deploySection?.projectStats}
             statsReady={!!deploySection?.projectStatsReady}
             stale={!!listFailed}

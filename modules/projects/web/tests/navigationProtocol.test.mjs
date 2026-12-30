@@ -1,7 +1,7 @@
 /** 项目导航只依赖公开协议。用本地构造的分区模拟失效入口、撤权与运行统计，不装配其他业务模块。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { copyStats, invokeSection, localSection, sectionItems, sectionOwner, sectionPublisher } from '../src/navigationProtocol.ts'
+import { copyStats, invokeSection, localSection, projectDestination, projectReference, sectionItems, sectionOwner, sectionPublisher } from '../src/navigationProtocol.ts'
 
 /** 接收 overrides（局部覆盖字段），返回独立的模拟贡献描述。仅通过传入回调模拟异常，不访问宿主。 */
 function section(overrides = {}) {
@@ -12,6 +12,41 @@ function section(overrides = {}) {
     ...overrides,
   }
 }
+
+/** 无参数与返回值。旧书签不能触发项目详情查询，扩展缺失时仍须支持旧服务库和普通项目链接。 */
+test('部署和本机服务旧地址只在扩展可用时解析为扩展页面', () => {
+  const builtins = new Set(['development', 'tasks'])
+  for (const key of ['overview', 'deployments', 'hosts', 'init', 'cloudflare', 'local', 'local-services', 'local-settings']) {
+    const missing = projectDestination(key, builtins, false, [], null)
+    assert.equal(missing.kind, 'missing')
+    assert.match(missing.title, key.startsWith('local') ? /本机服务/ : /部署/)
+    // 模拟覆盖所有键的贡献者。已知项目和内置页面应先于扩展解析。
+    const provider = section({ owns: value => ({ nav: value, label: '旧页面' }) })
+    assert.equal(projectDestination(key, builtins, false, [provider], null).kind, 'extension')
+    assert.equal(projectDestination(key, builtins, true, [provider], null).kind, 'project')
+    assert.equal(projectDestination('development', builtins, false, [provider], null).kind, 'builtin')
+  }
+  assert.equal(projectDestination('services', builtins, false, [], null).kind, 'services')
+  assert.equal(projectDestination('local-project', builtins, false, [], null).kind, 'project')
+  assert.equal(projectDestination('monitor', builtins, false, [section({ owns: () => null })], null).kind, 'missing')
+  assert.equal(projectDestination('monitor', builtins, false, [], 'monitor').kind, 'missing')
+  assert.equal(projectDestination('next', builtins, false, [], 'monitor').kind, 'project')
+})
+
+/** 无参数及返回值。迟到的跨项目引用、其他模块的同名目标和不合法消息不得使原项目重新打开。 */
+test('宿主定位必须匹配当前页面，连续两次打开同一任务仍能定位', () => {
+  const route = { module: 'projects', tab: 'second' }
+  const event = { ...route, ref: 'task:77' }
+  for (const invalid of [null, {}, { ...event, tab: 'first' }, { ...event, module: 'other' },
+    { ...event, ref: 77 }, { ...event, ref: '   ' }]) {
+    assert.equal(projectReference(invalid, route), null)
+  }
+  assert.equal(projectReference(event, { ...route, module: null }), null)
+  assert.equal(projectReference(event, { ...route, module: 'other' }), null)
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(projectReference(event, route), { projectId: 'second', ref: 'task:77' })
+  }
+})
 
 /** 无参数与返回值。重复发布造成额外更新、撤回后仍能执行旧命令或卸载后迟到发布复活入口时断言失败。 */
 test('导航撤回使旧命令和运行入口失效，同名重发不恢复旧回调', () => {

@@ -83,7 +83,7 @@ export function useNavSections(payload: HostPayload, scope: string | null, locke
 
 /** 接收 section（当前页面的提供方）和 pageKey（路由键），返回扩展页。页面工厂在独立组件中调用，异常由外层边界处理。 */
 export function SectionPage({ section, pageKey }: { section: ProjectsNavSection; pageKey: string }) {
-  return <div className="contents" data-project-key-scope="external">{section.page(pageKey)}</div>
+  return <div className="contents" data-project-key-scope="external" data-project-extension-page={pageKey}>{section.page(pageKey)}</div>
 }
 
 /** 接收 item（已核对的分区入口），返回宿主导航项。扩展图标仅作装饰，图标异常和加载延迟都不能隐藏入口文字。 */

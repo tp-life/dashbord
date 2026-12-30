@@ -6,6 +6,40 @@ function text(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+// 宿主会先把旧部署和本机服务地址转换为这些页面键。扩展可能尚未挂载，也可能未随发行版安装。
+// 仅识别已约定的完整键，不能按前缀拦截真实项目。服务库 services 在无扩展时仍可打开项目筛选列表。
+const deploymentPages = new Set(['overview', 'deployments', 'hosts', 'init', 'cloudflare'])
+const localPages = new Set(['local', 'local-services', 'local-settings'])
+
+/** 接收 key（string，宿主解析的页面键）、builtins（内置页集合）、known（是否已有项目摘要）、
+ * sections（当前已授权导航贡献）和 previous（上一已识别扩展键或空值），返回页面类型及有效贡献。
+ * 扩展未就绪时保留原地址。首次遇到没有约定的标识仍按项目读取，避免旧项目深链等待整个目录加载。
+ */
+export function projectDestination(key: string, builtins: ReadonlySet<string>, known: boolean,
+  sections: ProjectsNavSection[], previous: string | null) {
+  if (builtins.has(key)) return { kind: 'builtin' } as const
+  if (known) return { kind: 'project' } as const
+  const owner = sectionOwner(sections, key)
+  if (owner) return { kind: 'extension', owner } as const
+  if (key === 'services') return { kind: 'services' } as const
+  if (localPages.has(key)) return { kind: 'missing', title: '本机服务页面暂不可用' } as const
+  if (deploymentPages.has(key)) return { kind: 'missing', title: '部署页面暂不可用' } as const
+  if (previous === key || sections.some(section => section.items.some(item => item.id === key))) {
+    return { kind: 'missing', title: '扩展页面暂不可用' } as const
+  }
+  return { kind: 'project' } as const
+}
+
+/** 接收 detail（未知宿主事件内容）与 route（当前地址解析结果），返回当下仍匹配的项目定位或空值。
+ * 宿主可能排队等待模块加载。旧事件不能反过来切换页面，引用的对象归属与可见性仍由目标面板核对。
+ */
+export function projectReference(detail: unknown, route: { module: string | null; tab: string }) {
+  if (route.module !== 'projects' || !route.tab || !detail || typeof detail !== 'object') return null
+  const item = detail as { module?: unknown; tab?: unknown; ref?: unknown }
+  if (item.module !== route.module || item.tab !== route.tab || !text(item.ref)) return null
+  return { projectId: route.tab, ref: item.ref }
+}
+
 /** 接收 stats（可选项目统计表），返回脱离贡献者可变对象的本机快照。
  * 缺表、非法计数及读取异常使整份统计退回未知，否则缺少的项目可能被错误补成零实例。运行与故障可以重叠。 */
 export function copyStats(stats?: Map<string, ProjectRunStats>) {
