@@ -42,8 +42,8 @@
 | Q20 | 集中版、本轮 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试，[跨窗口修改与丢失回执](../../scripts/e2e-projects-iterations.mjs) | 实际迭代复核 |
 | Q21 | 集中版、本轮 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态，[结转前后进度](../../scripts/e2e-projects-iterations.mjs) | 大项目实测 |
 | Q22 | 集中版、锁定版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态，[多块释放和重开](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[窗口切换与停用日程](../../scripts/e2e-projects-timeline.mjs) | 两端时钟偏差、确认与任务结束交错 |
-| Q23 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开，[临时仓库关联与回执](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过 | 跨窗口撤销旧验收、真实平台评审与流水线 |
-| Q24 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认，[同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过 | 临时克隆之外的离线同号与实际交付 |
+| Q23 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开，[临时仓库关联与回执](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过，[跨窗口撤销验收和重开](../../scripts/e2e-projects-acceptance.mjs) | 真实平台评审与流水线 |
+| Q24 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认，[同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过，[分支头变化与重新确认](../../scripts/e2e-projects-acceptance.mjs) | 临时克隆之外的离线同号与实际交付 |
 | Q25 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护，[字段冲突与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)本机用例通过 | 双窗口选择冲突与真实平台确认 |
 | Q26 | 集中版、锁定版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入，[改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[双窗口改期及断线](../../scripts/e2e-projects-timeline.mjs) | 跨设备交错同步 |
 | Q27 | 集中版、锁定版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs)，[合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 浏览器撤权和中断恢复 |
@@ -2737,7 +2737,7 @@ git diff --check
 - **核实**　[交付入口](../../modules/projects/task_delivery.go)只读取目标分支，预览和写事务复查编号归属。同一项目出现离线同号时保留人工关联。不同项目即使共用提交和分支头，也要分别核对仓库和任务。
 - **回执**　[看板](../../modules/projects/web/src/TaskDelivery.tsx)清除失效的预览与勾选。[回执核对](../../modules/projects/web/src/deliveryReceipt.ts)区分待验证与关闭，结果未知时不自动重发。
 - **同步归属**　已采纳的交付记录沿用 projects 任务的出站、刷新、快照和恢复。工作树摘要、目录和临时预览按第 3 类排除同步及备份，无新增持久字段。
-- **待验**　已编写[双仓库与离线同号用例](./projects-v2-implementation.md#双仓库同号任务交付)，阶段末集中执行。真实托管平台与浏览器操作仍待验证。
+- **待验**　已编写[双仓库与离线同号用例](./projects-v2-implementation.md#双仓库同号任务交付)，阶段末集中执行。[双窗口交付演练](../../scripts/e2e-projects-acceptance.mjs)已有本机结果，真实托管平台仍待验证。
 
 ### Phase 9 · Q25 议题核对与回执
 
@@ -3201,3 +3201,11 @@ git diff --check
 使用已有程序 `782b607d`，从 `9de5679d` 加本批代码导出隔离树 `3d1082de`，由临时 Vite 服务提供前端。使用锁定的 Workbench v0.6.1、Node.js 26.15.1 和 Chrome for Testing 149。看板 11 项用例通过。[双窗口演练](./projects-v2-implementation.md#甘特图改期与今日安排)首次运行在日程恢复通知到达前发起了预览。改为等页面收到通知后再操作，58 个检查点通过。停用时预览返回 503，另一窗口确认 30 分钟后旧选择撤销。改期回执延迟期间断网，批准只发送一次。计划日期更新，原截止、估时和时间块两端时刻不变，旧版任务预览返回 409。记录位于 `.omx/audits/projects-v2/3d1082de/`。
 
 计划沿用 `projects`，执行块沿用 `schedule` 的同步、快照和整机恢复。预览与在途请求仅存在窗口内存，排除同步和备份。没有新表或持久偏好。本轮未重新编译，未验证两台物理设备的时钟差异、乱序同步或确认与任务结束并发。
+
+### Phase 9 交付验收与跨窗口重开
+
+2026-12-31，Q23、Q24。[核实交付](../../modules/projects/web/src/TaskDelivery.tsx)在窗口挂起、断网、切换提交或项目变化时立即撤销旧预览和勾选。确认只消费当前预览一次。已发出的确认可能先触发项目刷新，单凭刷新通知无法判断写入结果。弹窗卸载后忽略迟到回执，用户仍在弹窗且确认中断时提供关闭并刷新的入口。
+
+使用已有程序 `782b607d` 和从 `7b0b568d` 加本批代码导出的隔离树 `e0ef5cc9`。临时 Vite 服务使用锁定的 Workbench v0.6.1，Node.js 26.15.1、Chrome for Testing 149。交付预览与回执用例通过。[双窗口演练](./projects-v2-implementation.md#双仓库同号任务交付)改为按实际完成标记识别重开、按宿主回读核对最终状态后，44 个检查点通过。另一窗口修改同项目的第二张卡片，第一张卡片版本未变，旧预览与勾选均失效。目标分支追加普通提交后旧确认返回 409，再次明确验收后成功关闭。第二个窗口在首个窗口收到回执前重开，最终关闭依据已清除，交付历史与四项研发关联仍在。两次明确提交之外没有重发。报告位于 `.omx/audits/projects-v2/e0ef5cc9/acceptance.json`。
+
+交付历史和研发引用沿用 `projects` 任务的同步、快照及整机恢复。窗口预览、勾选、请求状态和临时 Git 仓库不纳入同步或备份，无新增持久化字段。本轮未重新编译，未连接真实托管平台或跨物理设备测试。

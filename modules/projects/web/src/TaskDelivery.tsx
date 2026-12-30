@@ -1,5 +1,5 @@
 /** 看板只允许核对已随任务保存的提交。预览与确认分两次发起，不在打开任务、轮询、刷新或离线草稿重放时推进状态。 */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { Task } from './api'
 import { type DeliveryPreview, verifyDeliveryPreview, verifyDeliveryReceipt } from './deliveryReceipt'
 import { api, Dialog, Notice, useLiveEvent, useShell } from './runtime'
@@ -31,30 +31,48 @@ function DeliveryDialog({ task, commits, reload, close }: {
   const [accepted, setAccepted] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [uncertain, setUncertain] = useState(false)
   const reading = useRef<AbortController | null>(null)
-  const writing = useRef(false)
-  useEffect(() => () => reading.current?.abort(), [])
+  const writing = useRef<AbortController | null>(null)
+  const available = useRef<DeliveryPreview | null>(null)
+  // 无参数与返回值。卸载后不再消费旧回执，尤其不能关闭同一任务随后重新打开的弹窗。
+  useLayoutEffect(() => () => {
+    reading.current?.abort()
+    writing.current?.abort()
+    available.current = null
+  }, [])
   const url = '/api/projects-hub/' + encodeURIComponent(task.project_id) + '/tasks/' + encodeURIComponent(task.id) + '/delivery'
 
-  /** 无参数、返回值或异常。其他任务改号也可能影响当前编号，不能只监听本卡片版本。
-   * 已发出的写入可能先触发刷新通知，须等待其独立回执，不能因通知提前解锁确认按钮。 */
+  /** 无参数、返回值或异常。先同步撤销可确认的预览，再清除画面，防止通知与点击落在同一次渲染前。
+   * 中断等待不能撤销已经发出的写入。重复通知也不能把待核对的结果改成可直接重试的读取。 */
   function invalidate() {
-    if (writing.current || (!reading.current && !preview)) return
+    if (!reading.current && !available.current && !writing.current) return
     reading.current?.abort()
     reading.current = null
+    available.current = null
     setPreview(undefined)
     setAccepted(false)
     setBusy(false)
-    setError('项目或页面状态已变化，请重新核对目标分支。')
+    if (writing.current) {
+      writing.current.abort()
+      writing.current = null
+      setUncertain(true)
+      setError('尚未确认交付结果，请刷新任务并核对当前状态。')
+    } else {
+      setError('项目或页面状态已变化，请重新核对目标分支。')
+    }
   }
   useResourceSuspension(invalidate)
   useLiveEvent(event => {
-    if (event.type === 'projects.changed' || event.type === 'features.changed' || event.type === 'reset') invalidate()
+    // 其他任务改号也会影响当前编号。自己的确认同样发布项目通知，可能先于回执到达，不能据此判断写入成败。
+    if (event.type === 'features.changed' || event.type === 'reset' ||
+      (event.type === 'projects.changed' && !writing.current)) invalidate()
   })
 
   /** 无参数，返回预览完成通知。项目或任务变更、目标分支不可达等错误留在弹窗中，不改变任务。 */
   async function inspect() {
-    if (writing.current || document.hidden) return
+    if (writing.current || document.hidden || uncertain) return
+    available.current = null
     reading.current?.abort()
     const ctl = new AbortController()
     reading.current = ctl
@@ -67,6 +85,7 @@ function DeliveryDialog({ task, commits, reload, close }: {
         body: JSON.stringify({ version: task.updated_at, sha }) })
       if (ctl.signal.aborted) return
       verifyDeliveryPreview(task, sha, result)
+      available.current = result
       setPreview(result)
     } catch (reason) {
       if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '无法核实该提交')
@@ -80,37 +99,48 @@ function DeliveryDialog({ task, commits, reload, close }: {
 
   /** 无参数，返回确认完成通知。只接受本任务、本提交的已保存回执，网络中断时提示重读，禁止盲目重试。 */
   async function confirm() {
-    if (!preview || document.hidden || writing.current || (preview.choice.intent === 'closes' && !accepted)) return
-    writing.current = true
+    if (!preview || available.current !== preview || document.hidden || writing.current ||
+      (preview.choice.intent === 'closes' && !accepted)) return
+    // 先消耗资格。断线、重复点击或并发刷新都不能重新提交这份验收。
+    available.current = null
+    const ctl = new AbortController()
+    writing.current = ctl
     setBusy(true)
     setError('')
     try {
-      const saved = await api<Task>(url, { method: 'POST', timeoutMs: 20000,
+      const saved = await api<Task>(url, { method: 'POST', signal: ctl.signal, timeoutMs: 20000,
         body: JSON.stringify({ version: task.updated_at, sha, confirm: preview, accepted }) })
+      if (ctl.signal.aborted) return
       verifyDeliveryReceipt(preview, saved)
       notify('已移至「' + preview.column.name + '」')
       close()
       void reload()
     } catch (reason) {
+      if (ctl.signal.aborted) return
       setPreview(undefined)
+      setAccepted(false)
+      setUncertain(true)
       setError((reason instanceof Error ? reason.message : '确认结果未知') + '。请刷新任务后重新核对。')
     } finally {
-      writing.current = false
-      setBusy(false)
+      if (writing.current === ctl) {
+        writing.current = null
+        setBusy(false)
+      }
     }
   }
 
   return <Dialog title={'核实交付 · #' + task.number} description={task.title} onClose={() => { if (!writing.current) close() }}
     footer={<>
-      <button type="button" disabled={writing.current} className="ui-btn" onClick={close}>取消</button>
-      {preview ? <button type="button" className="ui-btn ui-btn-primary" disabled={busy || (preview.choice.intent === 'closes' && !accepted)}
+      <button type="button" disabled={!!writing.current} className="ui-btn" onClick={close}>取消</button>
+      {uncertain ? <button type="button" className="ui-btn ui-btn-primary" onClick={() => { close(); void reload() }}>关闭并刷新</button> :
+        preview ? <button type="button" className="ui-btn ui-btn-primary" disabled={busy || (preview.choice.intent === 'closes' && !accepted)}
         onClick={() => void confirm()}>确认移至「{preview.column.name}」</button> :
         <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void inspect()}>核对目标分支</button>}
     </>}>
     <div className="min-w-0 space-y-3 text-sm" aria-busy={busy}>
       <label className="block">已关联提交
-        <select className="ui-select w-full font-mono text-xs" value={sha} disabled={busy}
-          onChange={event => { setSha(event.target.value); setAccepted(false); setPreview(undefined); setError('') }}>
+        <select className="ui-select w-full font-mono text-xs" value={sha} disabled={busy || uncertain}
+          onChange={event => { available.current = null; setSha(event.target.value); setAccepted(false); setPreview(undefined); setError('') }}>
           {commits.map(id => <option key={id} value={id}>{id}</option>)}
         </select>
       </label>

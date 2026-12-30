@@ -71,6 +71,15 @@ jobs:
   return sample
 }
 
+/** 接收 sample（本轮隔离仓库对象）与 expected（string，预期分支头），返回新提交标识。
+ * 首次写入显式关闭请求，后续只移动目标头。无远端、分支和提交身份均匹配才追加，异常即停止。 */
+export async function advanceDeliveryHead(sample, expected) {
+  assert.ok(!await git(sample, 'remote') && await git(sample, 'branch', '--show-current') === 'main' &&
+    await git(sample, 'rev-parse', 'HEAD') === expected && !await git(sample, 'status', '--porcelain'))
+  await git(sample, 'commit', '--allow-empty', '-m', expected === sample.before ? 'closes task:1' : '更新目标分支')
+  return git(sample, 'rev-parse', 'HEAD')
+}
+
 /** 接收 sample（本轮新建的临时交付仓库），返回同提交附属工作树路径与已核实的私有登记目录。
  * 只允许在原始无远端样本创建已知名称的分支，目录已存在或登记位置异常时终止，避免后续演练操作其他路径。 */
 export async function createDeliveryWorktree(sample) {
