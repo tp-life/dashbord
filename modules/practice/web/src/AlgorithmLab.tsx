@@ -1,7 +1,7 @@
 /** 算法专题入口。演算输入和播放游标只存在于本页，正式开卷仍走原有训练用例，避免一次观看被计作独立通过。 */
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Card, Notice } from './runtime'
-import { guides, trace, type Frame, type Pattern } from './algorithmTrace'
+import { guides, trace, type Frame, type Pattern, type Trace } from './algorithmTrace'
 
 /** 题库预览只包含已保留的题号与当前设备未用的题号，避免把答案写入前端题库或下载到浏览器。 */
 export type AlgorithmPool = { key: Pattern; name: string; items: string[]; fresh: string[]; completed: number; independent: number }
@@ -38,46 +38,17 @@ function Graph({ edges, frame, tree }: { edges?: number[][]; frame: Frame; tree?
   </svg>
 }
 
-/** Player 接收选定模式，返回可输入、切换算法、暂停和回退的演示。解析错误留在当前表单，不回显上次演算的结论。 */
-function Player({ pattern }: { pattern: Pattern }) {
-  const guide = guides[pattern]
-  const [fast, optimize] = useState(true)
-  const [text, edit] = useState(guide.base)
-  const [param, change] = useState(String(guide.initial ?? ''))
-  const [index, seek] = useState(0)
-  const [playing, play] = useState(false)
-  const data = useMemo(() => {
-    try { return trace(pattern, text, param, fast) }
-    catch (e) { return e instanceof Error ? e.message : '请核对演算输入。' }
-  }, [pattern, text, param, fast])
-  const last = typeof data === 'string' ? 0 : data.frames.length - 1
-  const frame = typeof data === 'string' ? undefined : data.frames[index]
-  /** reset 无参数，改变输入时回到第一个画面，不复用旧数组下标，无返回值或错误。 */
-  function reset() { play(false); seek(0) }
-  useEffect(() => {
-    // 每步只安排一个定时器。手动切换、卸载或退到后台时停止，避免返回页面时错过讲解。
-    if (!playing || index >= last) return
-    const stop = () => play(false)
-    const timer = window.setTimeout(() => { seek(index + 1); if (index + 1 === last) stop() }, 1350)
-    document.addEventListener('visibilitychange', stop)
-    return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', stop) }
-  }, [playing, index, last])
-  return <section className="space-y-3 text-sm">
-    <p>{guide.signal}</p>
-    <div className="flex flex-wrap gap-2">{[false, true].map(value =>
-      <button key={String(value)} className={'ui-btn ui-btn-sm ' + (value === fast ? 'ui-btn-primary' : '')} aria-pressed={value === fast}
-        onClick={() => { reset(); optimize(value) }}>{value ? '优化解法' : '朴素解法'}</button>)}</div>
-    <p className="text-muted">{fast ? guide.fast : guide.simple}</p>
-    <div className="flex flex-wrap items-end gap-2">
-      <label className="min-w-[9rem] flex-1">{pattern === 'bfs' ? '有向边 · 用空格分隔' : pattern === 'tree' ? '完全二叉树层序 · 最多 7 项' : pattern === 'list' ? '从头到尾的节点值 · 最多 9 项' : '输入数组 · 最多 9 项'}
-        <input className="ui-input mt-1 w-full font-mono" aria-label="演算输入" value={text} maxLength={120} onChange={e => { reset(); edit(e.target.value) }} />
-      </label>
-      {guide.param && <label className="w-24">{guide.param}<input className="ui-input mt-1 w-full" value={param} maxLength={4}
-        onChange={e => { reset(); change(e.target.value) }} /></label>}
-      <button className="ui-btn" onClick={() => { reset(); edit(guide.base); change(String(guide.initial ?? '')) }}>恢复示例</button>
-    </div>
-    {typeof data === 'string' ? <Notice tone="warn">{data}</Notice> : frame && <div className="space-y-3 rounded-xl border border-hairline bg-surface-subtle p-3">
-      {(data.edges || pattern === 'tree') && <Graph edges={data.edges} frame={frame} tree={pattern === 'tree'} />}
+/** TraceView 接收专题 Pattern、演算 Trace、共享游标 number 和解法及对照开关 boolean。
+ * 返回该解法当前帧，短轨迹停在尾帧，避免回放另一侧时丢失结果。空轨迹返回空，不产生外部请求。
+ */
+function TraceView({ pattern, data, position, fast, compare }: { pattern: Pattern; data: Trace; position: number; fast: boolean; compare: boolean }) {
+  const last = data.frames.length - 1
+  const index = Math.min(position, last)
+  const frame = data.frames[index]
+  if (!frame) return null
+  return <section className="min-w-0 space-y-3">
+    {compare && <h4 className="font-semibold">{fast ? '优化解法' : '朴素解法'} · {index + 1} / {last + 1}</h4>}
+    {(data.edges || pattern === 'tree') && <Graph edges={data.edges} frame={frame} tree={pattern === 'tree'} />}
       {pattern !== 'tree' && <>
       <div className="flex flex-wrap gap-1.5">{frame.values.map((value, i) =>
         <div key={i} className="relative min-w-9 text-center" style={pattern === 'list' ? { marginRight: 17 } : undefined}>
@@ -100,6 +71,58 @@ function Player({ pattern }: { pattern: Pattern }) {
         {frame.detail && <p className="mt-1 tabular-nums text-muted">{frame.detail}</p>}
         {index === last && <strong className="block pt-1 text-primary-ink">{data.result}</strong>}
       </div>
+  </section>
+}
+
+/** Player 接收选定模式，返回可输入、切换算法、暂停和回退的演示。解析错误留在当前表单，不回显上次演算的结论。 */
+function Player({ pattern }: { pattern: Pattern }) {
+  const guide = guides[pattern]
+  const [fast, optimize] = useState(true)
+  const [text, edit] = useState(guide.base)
+  const [param, change] = useState(String(guide.initial ?? ''))
+  const [index, seek] = useState(0)
+  const [playing, play] = useState(false)
+  const [compare, setCompare] = useState(false)
+  const data = useMemo(() => {
+    // 两侧共享原始输入而非演算中的数组。任何一侧解析失败都停止回放，避免把不同输入的结果放在一起。
+    try { return (compare ? [false, true] : [fast]).map(mode => ({ ...trace(pattern, text, param, mode), fast: mode })) }
+    catch (e) { return e instanceof Error ? e.message : '请核对演算输入。' }
+  }, [pattern, text, param, fast, compare])
+  const last = typeof data === 'string' ? 0 : Math.max(0, ...data.map(run => run.frames.length - 1))
+  /** reset 无参数，改变输入时回到第一个画面，不复用旧数组下标，无返回值或错误。 */
+  function reset() { play(false); seek(0) }
+  useEffect(() => {
+    // 每步只安排一个定时器。手动切换、卸载或退到后台时停止，避免返回页面时错过讲解。
+    if (!playing || index >= last) return
+    const stop = () => play(false)
+    const timer = window.setTimeout(() => { seek(index + 1); if (index + 1 === last) stop() }, 1350)
+    document.addEventListener('visibilitychange', stop)
+    return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', stop) }
+  }, [playing, index, last])
+  return <section className="space-y-3 text-sm">
+    <p>{guide.signal}</p>
+    <div className="flex flex-wrap gap-2">{[false, true].map(value =>
+      <button key={String(value)} className={'ui-btn ui-btn-sm ' + (!compare && value === fast ? 'ui-btn-primary' : '')} aria-pressed={!compare && value === fast}
+        onClick={() => { reset(); setCompare(false); optimize(value) }}>{value ? '优化解法' : '朴素解法'}</button>)}
+      <button className={'ui-btn ui-btn-sm ' + (compare ? 'ui-btn-primary' : '')} aria-pressed={compare}
+        onClick={() => { reset(); setCompare(!compare) }}>并排回放</button>
+    </div>
+    {compare ? <div className="grid gap-2 text-muted lg:grid-cols-2">
+      <p>朴素解法 · {guide.simple}</p><p>优化解法 · {guide.fast}</p>
+    </div> : <p className="text-muted">{fast ? guide.fast : guide.simple}</p>}
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="min-w-[9rem] flex-1">{pattern === 'bfs' ? '有向边 · 用空格分隔' : pattern === 'tree' ? '完全二叉树层序 · 最多 7 项' : pattern === 'list' ? '从头到尾的节点值 · 最多 9 项' : '输入数组 · 最多 9 项'}
+        <input className="ui-input mt-1 w-full font-mono" aria-label="演算输入" value={text} maxLength={120} onChange={e => { reset(); edit(e.target.value) }} />
+      </label>
+      {guide.param && <label className="w-24">{guide.param}<input className="ui-input mt-1 w-full" value={param} maxLength={4}
+        onChange={e => { reset(); change(e.target.value) }} /></label>}
+      <button className="ui-btn" onClick={() => { reset(); edit(guide.base); change(String(guide.initial ?? '')) }}>恢复示例</button>
+    </div>
+    {typeof data === 'string' ? <Notice tone="warn">{data}</Notice> : <div className="space-y-3 rounded-xl border border-hairline bg-surface-subtle p-3">
+      <div className={compare ? 'grid min-w-0 gap-3 lg:grid-cols-2' : ''}>
+        {data.map(run => <TraceView key={String(run.fast)} pattern={pattern} data={run} position={index} fast={run.fast} compare={compare} />)}
+      </div>
+      {compare && <p className="text-xs text-muted">每步推进一个演示画面。先完成的一侧保持结果，画面数量不代表运行耗时。</p>}
       <input className="block w-full" aria-label="演算进度" type="range" value={index} min={0} max={last} onChange={e => { play(false); seek(Number(e.target.value)) }} />
       <div className="flex flex-wrap items-center gap-2">
         <button className="ui-btn ui-btn-sm" disabled={!index} onClick={() => { play(false); seek(index - 1) }}>上一步</button>

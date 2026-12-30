@@ -93,14 +93,17 @@ const markLabel = (kind: string) => MARK_KINDS.find((k) => k.id === kind)?.label
 /** Commits are stored as short SHAs whose length can differ between devices. */
 const sameVersion = (a: string, b: string) => !a || !b || a.startsWith(b) || b.startsWith(a)
 
+/** RepoReader 接收仓库标识、起点、版本通知与可选的研究定位回调，返回阅读器。读取失败保留原有降级提示，不向插槽交付源码。 */
 export function RepoReader({
   repoId,
+  onResearch,
   start,
   rev,
   onBack,
   onReload,
 }: {
   repoId: string
+  onResearch?: (point: { file: string; symbol: string }) => void
   /** Where to open the code; default: where reading stopped on this device. */
   start?: { file: string; line?: number }
   rev: number
@@ -577,6 +580,8 @@ export function RepoReader({
               <Code2 className="h-3 w-3" /> 代码
             </button>
           </div>
+          {onResearch && viewMode === 'code' && /\.(go|c|h)$/.test(curFile) &&
+            <button type="button" className="ui-btn ui-btn-sm" onClick={() => onResearch({ file: curFile, symbol: scope?.name ?? '' })}>选作研究节点</button>}
           <button type="button" onClick={() => setVersionOpen(true)} title="版本与阅读范围" className="ui-btn ui-btn-sm min-w-0 font-mono">
             <GitBranch className="h-3 w-3 shrink-0" />
             <span className="max-w-[140px] truncate">

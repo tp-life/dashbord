@@ -86,7 +86,7 @@ export function setupCodelab(ctx: WorkbenchModuleContext): CleanupFn {
     }),
     view('codelab.repos', 'repos', '源码仓库', (p) => <ReposOverview {...p} />),
     view('codelab.recommended', 'recommended', '推荐仓库', (p) => <RecommendedView onAdded={p.onAdded} />),
-    view('codelab.reader', 'reader', '源码阅读', (p) => <RepoReader repoId={p.repoId} start={p.start} rev={p.rev} onBack={p.onBack} onReload={p.onReload} />),
+    view('codelab.reader', 'reader', '源码阅读', (p) => <RepoReader repoId={p.repoId} onResearch={p.onResearch} start={p.start} rev={p.rev} onBack={p.onBack} onReload={p.onReload} />),
   ]
   return () => {
     cleanups.forEach((fn) => fn())
@@ -98,4 +98,4 @@ export function setupCodelab(ctx: WorkbenchModuleContext): CleanupFn {
 type PracticeCodelabPayload =
   | { view: 'repos'; rev: number; addOpen: boolean; onOpenAdd: () => void; onCloseAdd: () => void; onOpen: (id: string) => void; onOpenSettings: () => void; onReload: () => void }
   | { view: 'recommended'; onAdded: (repo: { id: string; cloned?: boolean }) => void }
-  | { view: 'reader'; repoId: string; start?: { file: string; line?: number }; rev: number; onBack: () => void; onReload: () => void }
+  | { view: 'reader'; repoId: string; onResearch?: (point: { file: string; symbol: string }) => void; start?: { file: string; line?: number }; rev: number; onBack: () => void; onReload: () => void }

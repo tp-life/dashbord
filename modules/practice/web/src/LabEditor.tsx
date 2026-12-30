@@ -1,7 +1,7 @@
 /** 编程工作区只处理纯文本与光标。前端不动态加载或执行提交的程序，文件名由服务端再次核对。 */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { languages, testFile, type Source } from './labModel'
-import { practiceApi } from './api'
+import { formatLabFile } from './labFormat'
 import { errText } from './shared'
 import { Notice } from './runtime'
 
@@ -19,8 +19,18 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
   const suffix=spec.entry.slice(spec.entry.lastIndexOf('.'))
   const extensions=source.language==='cpp'?[suffix,'.h','.hpp']:[suffix]
   const limit = reservedEntry ? 11 : 12
-  const current = useRef(source)
-  current.current = source
+  const [busy, setBusy] = useState(false)
+  const [undo, setUndo] = useState<{ file: Source['files'][number]; before: string }>()
+  const [status, setStatus] = useState('')
+  const current = useRef({ source, index, update })
+  current.current = { source, index, update }
+  const request = useRef(0)
+  const fullFormat = ['go', 'python', 'javascript', 'typescript'].includes(source.language)
+  // 切换文件或项目时令等待中的结果失效。仅课程外壳重绘时保留请求，避免丢失同一个文件的格式化结果。
+  useEffect(() => {
+    setBusy(false); setStatus(''); setUndo(old => old?.file === file ? old : undefined)
+    return () => { request.current++ }
+  }, [file, source.language])
   /** edit 接收新文本，只替换选定文件并撤回旧建议。无返回值，非法尺寸在保存时提示。 */
   function edit(text: string) {
     suggest([]); fail('')
@@ -53,12 +63,25 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
     const items = [...tokens].filter(t => t.startsWith(needle) && t !== needle).slice(0, 12)
     suggest(items); fail(items.length ? '' : '未找到匹配的本地标识符。')
   }
-  /** format 无参数，异步格式化 Go 源码或规范其他语言的换行。失败保留原文，避免改变 Python 缩进和多行字符串语义。 */
+  /** format 无参数，返回 Promise<void>。解析错误显示在当前文件，已经切换或手动修改的文件不接收旧结果。 */
   async function format() {
+    if (busy) return
+    const id = ++request.current
+    setBusy(true); fail(''); setStatus(''); suggest([])
     try {
-      const text = source.language === 'go' ? (await practiceApi.formatGo('lab', file.text)).code : file.text.replace(/\r\n/g, '\n').replace(/\n*$/, '\n')
-      if (current.current === source) edit(text)
-    } catch (e) { fail(errText(e, '格式化失败')) }
+      const text = await formatLabFile(source.language, file.text)
+      const latest = current.current
+      // 编辑标题、用例等操作不会更换文件对象，按最新文件集替换一项，保留同时发生的其他编辑。
+      if (id !== request.current || latest.index !== index || latest.source.files[index] !== file) return
+      if (text === file.text) { setStatus('当前文件无需调整。'); return }
+      const next = { ...file, text }
+      setUndo({ file: next, before: file.text })
+      latest.update({ ...latest.source, files: latest.source.files.map(f => f === file ? next : f) })
+    } catch (e) {
+      if (id === request.current) fail(errText(e, '格式化失败，请检查语法和本机资源。'))
+    } finally {
+      if (id === request.current) setBusy(false)
+    }
   }
   return <div className="min-w-0 space-y-2">
     <div className="flex flex-wrap gap-1">
@@ -89,7 +112,9 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
     {choices.length > 0 && <div className="flex flex-wrap gap-1">{choices.map(t => <button className="ui-btn ui-btn-sm font-mono" key={t} onClick={() => insert(t, prefix().length)}>{t}</button>)}</div>}
     <div className="flex flex-wrap items-center gap-2">
       <button className="ui-btn ui-btn-sm" onClick={complete}>补全 · Ctrl 空格</button>
-      <button className="ui-btn ui-btn-sm" onClick={format}>{source.language === 'go' ? '格式化 Go' : '规范换行'}</button>
+      <button className="ui-btn ui-btn-sm" disabled={busy} onClick={format}>{busy ? '整理中…' : fullFormat ? '格式化 ' + spec.name : '规范换行'}</button>
+      {undo?.file === file && <button className="ui-btn ui-btn-sm" disabled={busy} onClick={() => edit(undo.before)}>撤销整理</button>}
+      {status && <span role="status" className="text-xs text-muted">{status}</span>}
       <span className="ml-auto text-xs text-muted">{file.text.split('\n').length} 行 · {source.files.length} / {limit} 个文件</span>
     </div>
   </div>

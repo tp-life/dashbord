@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@astral-sh/ruff-wasm-web": "0.17.8",
     "@dagrejs/dagre": "^3.1.5",
     "@excalidraw/excalidraw": "0.18.1",
     "@excalidraw/mermaid-to-excalidraw": "2.2.2",
@@ -40,6 +41,7 @@
     "mediabunny": "1.66.8",
     "mermaid": "^12.4.1",
     "pdfjs-dist": "6.5.438",
+    "prettier": "3.6.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tslib": "^2.9.1"

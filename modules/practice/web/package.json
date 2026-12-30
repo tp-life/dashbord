@@ -17,11 +17,13 @@
     "./setup": "./src/setup.tsx"
   },
   "peerDependencies": {
+    "@astral-sh/ruff-wasm-web": "0.17.8",
     "@workbench/sdk": "workspace:*",
     "@workbench/shell": "workspace:*",
     "@workbench/ui": "workspace:*",
     "lucide-react": "^0.475.0",
     "mediabunny": "^1.66.8",
+    "prettier": "3.6.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   }
