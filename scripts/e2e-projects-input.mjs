@@ -9,10 +9,45 @@ import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
 import { cyclePrerequisite } from './lib/project-lifecycle.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
 
-/** 无参数，在页面安装控件定位器，返回空值。原生下拉菜单由系统绘制，仅向页面交付用户选择后的值。
+/** 无参数，在页面安装控件定位器和快捷键读取故障，返回空值。原生下拉菜单由系统绘制，仅向页面交付用户选择后的值。
  * 其他按钮一律通过浏览器命中测试和输入协议触发。元素不可见或被遮挡时不伪造点击。 */
 function install() {
   const ui = window.probe = {}
+  // 让键位接口先返回不完整的成功响应。直到用户重试前都维持故障，避免并发刷新意外解除故障。
+  const original = window.fetch.bind(window)
+  ui.broken = true
+  ui.reads = 0
+  ui.saved = 0
+  /** 接收 input（请求或地址）与 init（请求选项），返回真实响应或损坏的键位表。只计成功的读写，不记录正文。 */
+  window.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href)
+    if (url.origin !== location.origin || url.pathname !== '/api/projects-hub/shortcuts') return original(input, init)
+    const read = (init?.method ?? input.method ?? 'GET') === 'GET'
+    if (read && ui.broken) return Response.json({ items: [], revisions: {}, pending: false })
+    const result = await original(input, init)
+    if (result.ok && read) ui.reads++
+    if (result.ok && !read) ui.saved++
+    return result
+  }
+  /** 接收 key（候选单键），给下一项下拉框派发原生变更，返回控件是否可用。保存仍由用户输入协议触发。 */
+  ui.bindNext = key => {
+    const select = ui.node('select[data-project-binding="next"]')
+    if (!select || select.disabled) return false
+    select.value = key
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  }
+  /** 无参数，返回影子树中按键是否未被项目截获。隐藏输入只用于验证事件路径，随后恢复原页面。 */
+  ui.shadow = () => {
+    const host = document.createElement('div')
+    document.querySelector('[data-project-detail]').append(host)
+    const input = document.createElement('input')
+    host.attachShadow({ mode: 'open' }).append(input)
+    input.focus()
+    const allowed = input.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true, composed: true, cancelable: true }))
+    host.remove()
+    return allowed
+  }
   /** 无参数，仅延迟下一次看板位置的成功回执，无返回值。实际请求仍由宿主核验并落库。
    * 页面没有在十秒内释放时自动解除等待并记录超时，防止故障导致用例误报或长期挂起。 */
   ui.holdMove = () => {
@@ -143,6 +178,21 @@ async function sample(app, browser, root, size) {
       await press('plan', 'button', '计划')
     }
     await check('board', 'document.querySelectorAll(' + JSON.stringify(cards) + ').length === 2')
+    await press('shortcutFailure', 'button', '快捷键设置')
+    await tab.eval('probe.broken = false')
+    await press('retryShortcuts', modal + ' button', '重试')
+    await check('bindings', 'probe.reads > 0 && document.querySelectorAll("select[data-project-binding]").length === 9')
+    if (size.touch) {
+      await check('bindingSize', '[...document.querySelectorAll("select[data-project-binding]")].every(node => node.getBoundingClientRect().height >= 40)')
+      await press('cancelShortcuts', modal + ' button', '取消')
+    } else {
+      await check('collision', 'probe.bindNext("k") && !!document.querySelector("[aria-invalid=true][data-project-binding]") && probe.node("[role=dialog] button","保存")?.disabled')
+      await check('remap', 'probe.bindNext("x") && probe.node("[role=dialog] button","保存")?.disabled === false')
+      await tab.eval('probe.beforeSave = probe.reads')
+      await press('saveKey', modal + ' button', '保存')
+      await check('reloaded', 'probe.saved === 1 && probe.reads > probe.beforeSave')
+    }
+    await check('shortcutClosed', '!document.querySelector("[role=dialog]")')
     report.checks.unique = await tab.eval('probe.unique()') === true
     report.checks.width = await tab.eval('document.documentElement.scrollWidth <= innerWidth + 1 && ' +
       '[...document.querySelectorAll("[data-board-index]")].every(el=>el.getBoundingClientRect().right <= innerWidth + 1)') === true
@@ -154,10 +204,13 @@ async function sample(app, browser, root, size) {
       })`) === true
       await press('open', first)
     } else {
+      await check('editorScope', 'probe.shadow()')
       await tab.eval('document.activeElement.blur()')
       await tab.key('j', 80)
+      await check('oldKeyInactive', '!document.activeElement.closest("[data-board-index]") && !document.querySelector("[role=dialog]")')
+      await tab.key('x', 80)
       await check('first', selected + ' && probe.focused()')
-      await tab.key('j', 80)
+      await tab.key('x', 80)
       await check('next', 'document.activeElement.closest("[data-board-index]")?.dataset.boardIndex === "1" && probe.focused()')
       await tab.key('k', 80)
       await check('previous', selected + ' && probe.focused()')
@@ -269,6 +322,30 @@ async function sample(app, browser, root, size) {
     report.checks.onlyParentDone = family.some(row => row.id === target.id && row.status === 'done' && !row.end_reason) &&
       family.some(row => row.id === child.id && row.title === '子任务版本已更新' && row.status === 'todo' &&
         row.work?.parent_task_id === target.id)
+
+    // 在同一批目录条目上切换主题与密度。只在临时页面设置主题属性，避免写入宿主偏好或触发跨端同步。
+    await tab.eval('location.hash = "#projects/all"')
+    const modes = '[aria-label="项目视图"] button'
+    const row = JSON.stringify('[data-project-row="' + project.id + '"]')
+    await check('directory', '!!probe.node(' + row + ') && !!document.querySelector("[data-project-results][aria-busy=false]")')
+    const colors = new Map()
+    for (const theme of ['light', 'dark']) {
+      await tab.eval('document.documentElement.dataset.theme = ' + JSON.stringify(theme))
+      let regular
+      for (const [mode, label] of [['list', '列表'], ['compact', '紧凑']]) {
+        const name = theme + '-' + mode
+        await press(name + '-tap', modes, label)
+        await check(name, 'probe.node(' + JSON.stringify(modes) + ',' + JSON.stringify(label) + ')?.getAttribute("aria-pressed") === "true" && ' +
+          'document.documentElement.scrollWidth <= innerWidth + 1 && !!probe.point(' + row + ')')
+        // 读取实际行内边距及文字色。仅切换按钮或主题属性但样式未生效时不能通过。
+        const metrics = await tab.eval('(() => { const row = probe.node(' + row + '); return {' +
+          'padding: parseFloat(getComputedStyle(row).paddingTop), color: getComputedStyle(row.querySelector(".text-ink")).color } })()')
+        if (mode === 'list') regular = metrics?.padding
+        else report.checks[theme + '-density'] = Number.isFinite(regular) && metrics?.padding < regular
+        if (theme === 'light') colors.set(mode, metrics?.color)
+        else report.checks[mode + '-theme'] = !!metrics?.color && !!colors.get(mode) && metrics.color !== colors.get(mode)
+      }
+    }
 
   } catch (err) {
     report.failure = Object.hasOwn(report.checks, err.message) ? err.message : 'unexpected'

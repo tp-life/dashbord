@@ -95,7 +95,9 @@ function LogReader({ projectId, source, job, data }: LogProps & { data: Snapshot
       <input type="search" aria-label="搜索日志正文" placeholder="搜索全部日志正文" value={query} maxLength={256}
         className="ui-input min-h-11 min-w-0 flex-1 basis-40" onChange={event => search(event.target.value, filter)}
         onKeyDown={event => {
-          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          // 部分输入法在确认候选词时只保留 229。修饰键交给宿主，避免无意跳过错误位置。
+          if (event.key !== 'Enter' || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+              event.ctrlKey || event.metaKey || event.altKey) return
           event.preventDefault()
           setFocus((event.shiftKey ? prior : next) ?? focus)
         }} />
@@ -128,7 +130,7 @@ function LogReader({ projectId, source, job, data }: LogProps & { data: Snapshot
         return <div key={n} data-focus={focus === n} className={'flex items-start gap-1 border-l-2 ' +
           (chosen ? 'border-primary bg-tone-info-soft' : 'border-transparent') + (matches.has(n) ? ' font-bold underline' : '')}>
           {canSelect ? <button type="button" aria-label={'选择第 ' + n + ' 行'} aria-pressed={chosen}
-            className="min-h-11 min-w-11 shrink-0 text-muted hover:text-ink sm:min-h-7"
+            className="min-h-11 min-w-11 shrink-0 text-muted hover:text-ink sm:pointer-fine:min-h-7"
             onClick={() => select(range && range.from === range.to
               ? { from: Math.min(range.from, n), to: Math.max(range.from, n) } : { from: n, to: n })}>{n}</button>
             : <span className="min-w-11 py-1 text-center text-muted">{n}</span>}

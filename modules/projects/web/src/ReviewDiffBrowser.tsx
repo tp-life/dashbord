@@ -114,7 +114,7 @@ export function ReviewDiffBrowser({ diff, page, previous, selected, disabled, se
           </span>
         </>
         if (!point) return <div key={i} className={style} data-reading={reading}>{content}</div>
-        return <button type="button" key={i} className={style + (narrow ? ' min-h-11' : '')}
+        return <button type="button" key={i} className={style + (narrow ? ' min-h-11' : ' pointer-coarse:min-h-11')}
           data-reading={reading} disabled={disabled} aria-pressed={active}
           onClick={() => { setPosition(point); select(point.anchor) }}>{content}</button>
       })}

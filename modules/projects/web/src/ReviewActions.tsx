@@ -34,15 +34,19 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
   const [action, setAction] = useState<ReviewAction>('comment')
   const [body, setBody] = useState('')
   const [plan, setPlan] = useState<Confirmation>()
+  // 手机双击或键盘长按可能连续命中原地替换的页脚。只认可用户在本次预览末尾勾选过的对象。
+  const [acknowledged, setAcknowledged] = useState<Confirmation>()
   const [receipt, setReceipt] = useState<ReviewReceipt>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
   const pr = plan?.preview
   const pending = !!receipt && receipt.outcome !== 'rejected'
-  const changed = !!latest && (latest.title !== subject.title || latest.head_sha !== subject.head_sha || latest.target_branch !== subject.target_branch ||
+  const replaced = !!latest && (latest.number !== subject.number || latest.source_key !== subject.source_key || latest.object_id !== subject.object_id)
+  const changed = !!latest && (replaced || latest.title !== subject.title || latest.head_sha !== subject.head_sha || latest.target_branch !== subject.target_branch ||
     latest.source_branch !== subject.source_branch || latest.state !== subject.state || latest.draft !== subject.draft)
   const commenting = action === 'comment' || action === 'inline'
+  const needsCheck = !!plan && !commenting && acknowledged !== plan
   const missing = (commenting && !body.trim()) || (action === 'inline' && (!anchor || (!pr && verified !== anchor)))
   const { visibility, isCurrent } = useResourceWindow()
   const supported = !!latest && actions.includes(action) && subject.state === 'open' && !!subject.head_sha && !!subject.source_key && !!subject.object_id
@@ -50,6 +54,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
   const active = useExecutionScope(JSON.stringify([project, subject.source_key, subject.object_id, visibility]), readable)
   // 刷新、撤权或切网立即清除未发送的票据及坐标。已发出的写入仍要保留原票据，只能查询，防止未知结果被误重发。
   useLayoutEffect(() => {
+    setAcknowledged(undefined)
     if (pending) return
     setPlan(undefined)
     setAnchor(undefined)
@@ -87,6 +92,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
   /** 传入 next（更新的同一对象，可选），清除旧确认且保留草稿，无返回值。版本变化时要求重新选择审批动作。 */
   function edit(next?: RemotePR) {
     if (lock.current) return
+    setAcknowledged(undefined)
     setError('')
     setDiscard(false)
     setReceipt(undefined)
@@ -103,12 +109,14 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
    * 请求失败保留正文。提交一旦发出，只能查询原批准，直至得到终态或用户亲自到平台核实。
    */
   async function submit(step: 'preview' | 'confirm' | 'receipt') {
+    if (step === 'confirm' && (!plan || needsCheck || discard)) return
     if (lock.current || (step !== 'receipt' && (!active() || !isCurrent() || pending || missing))) return
     lock.current = true
     setBusy(true)
     setError('')
     try {
       if (step === 'preview') {
+        setAcknowledged(undefined)
         const intent: ReviewIntent = {
           source_key: subject.source_key!, object_id: subject.object_id!, head_sha: subject.head_sha!,
           action, body: commenting ? body : '', anchor: action === 'inline' ? anchor : undefined,
@@ -169,8 +177,8 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
           <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void submit('receipt')}>查询回执</button>
         </> : <>
           <button type="button" className="ui-btn" disabled={busy} onClick={() => pr ? edit() : close()}>{pr ? '返回修改' : body ? '放弃草稿' : '取消'}</button>
-          <button type="button" className="ui-btn ui-btn-primary"
-            disabled={busy || !readable || missing}
+          <button type="button" key={pr ? 'confirm' : 'preview'} className="ui-btn ui-btn-primary min-h-11"
+            disabled={busy || !readable || missing || needsCheck}
             onClick={() => void submit(pr ? 'confirm' : 'preview')}>
             {busy ? '处理中…' : pr ? '确认' + labels[action] : '核对并预览'}
           </button>
@@ -184,7 +192,8 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
         </div>
         {changed && latest && !pending && <Notice tone="warn">
           已过期。原提交 {subject.head_sha?.slice(0, 12)}，当前 {latest.head_sha?.slice(0, 12)} · {latest.source_branch} → {latest.target_branch}。
-          {latest.state === 'open' && <button type="button" disabled={busy} className="underline" onClick={() => edit(latest)}>保留评论并重新核对</button>}
+          {replaced ? <p>请求来源或标识已变化。请复制未发评论，返回列表重新选择。</p> :
+            latest.state === 'open' && <button type="button" disabled={busy} className="underline" onClick={() => edit(latest)}>保留评论并重新核对</button>}
         </Notice>}
         {pending && !readable ? <p>原评审当前不可用，请查询原回执或在平台核对。</p> : pr ? <>
           <div className="space-y-1 rounded border p-3">
@@ -202,13 +211,18 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
           </div>
           {pr.policy && <ReviewRules policy={pr.policy} />}
           {action === 'merge' && <Notice tone="warn">确认后立即请求平台合并到 {pr.target_branch}，不强制跳过检查。</Notice>}
+          {!commenting && !pending && <label className="flex min-h-11 items-center gap-2">
+            <input type="checkbox" checked={!needsCheck} disabled={!readable || busy}
+              onChange={event => setAcknowledged(event.target.checked ? plan : undefined)} />
+            已核对账号、提交和目标分支，准备{labels[action]} #{subject.number}
+          </label>}
           {(action === 'close' || action === 'comment') && <p className="text-muted">此操作作用于整个请求。提交前会再次读取版本，平台写入期间仍可能有新的推送。</p>}
         </> : <>
           {showPolicy && readable && <CurrentReviewRules key={revision + ':' + visibility} project={project} subject={subject} />}
           <div>{subject.source_branch} → {subject.target_branch} · <code>{subject.head_sha?.slice(0, 12)}</code></div>
           <div className="flex flex-wrap gap-2">
             {actions.map(key => <button type="button" key={key} aria-pressed={action === key}
-              className={action === key ? 'ui-btn ui-btn-primary' : 'ui-btn'}
+              className={'ui-btn min-h-11' + (action === key ? ' ui-btn-primary' : '')}
               disabled={busy || (key !== 'comment' && key !== 'inline' && !!body) || (subject.draft && (key === 'merge' || key === 'approve'))}
               onClick={() => { if (action !== key) locate(undefined); setAction(key) }}>{labels[key]}</button>)}
           </div>

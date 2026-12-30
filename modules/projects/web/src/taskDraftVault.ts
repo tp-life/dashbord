@@ -1,6 +1,6 @@
 /** 项目计划草稿只保留在本浏览器。每条密文独立存储，其他标签页完成不同操作时不会覆盖整份待办列表。 */
 import type { TaskPosition } from './taskPosition'
-import type { HubProject, IterationInput, RequirementInput, Milestone, MilestoneInput, ProjectMeta, Task, TaskInput, TaskWork } from './api'
+import type { HubProject, Iteration, IterationInput, Requirement, RequirementInput, Milestone, MilestoneInput, ProjectMeta, Task, TaskInput, TaskWork } from './api'
 
 export type DraftAccess = { scope: string; key: CryptoKey }
 type DraftIdentity = {
@@ -186,10 +186,67 @@ export function workMatches(expected?: TaskWork, saved?: TaskWork, edit?: TaskIn
   return comparable(expected) === comparable(saved)
 }
 
+/** 接收 input（任务或里程碑输入）与 saved（对应记录），返回提交字段是否一致。省略字段兼容旧草稿，
+ * 清空日期必须生效。按同一时刻比较时间，时区表示不同不影响结果，无异常。 */
+function matchesPlanFields(input: TaskInput | MilestoneInput, saved: Task | Milestone): boolean {
+  if (input.title !== undefined && saved.title !== input.title.trim()) return false
+  if (input.description !== undefined && saved.description !== input.description) return false
+  if (input.due_at !== undefined && (input.due_at === null ? saved.due_at != null :
+      !saved.due_at || Date.parse(input.due_at) !== Date.parse(saved.due_at))) return false
+  // 任务清空截止日期后宿主会移除提醒，里程碑保留原提醒设置。
+  const minutes = 'status' in saved && input.due_at === null ? -1 : input.remind_minutes
+  return input.remind_minutes === undefined || saved.remind_minutes === minutes
+}
+
+/** 接收 draft（需求草稿）和 reply（宿主响应），返回已核实的需求。正文或关联不一致抛错保留原稿。
+ * 奇数表示已关联，偶数是历史解除记录。顺序可变，不能只比对关联数量。 */
+export function confirmedRequirement(draft: RequirementDraft, reply: { scope: string; operation_id: string; requirement: Requirement }): Requirement {
+  const row = reply?.requirement
+  const input = draft.input
+  if (!row?.id || !row.updated_at || reply.scope !== draft.scope || reply.operation_id !== draft.operation_id ||
+      row.project_id !== draft.project_id || (draft.requirement_id && row.id !== draft.requirement_id) ||
+      row.title !== input.title.trim() || row.background !== input.background || row.proposal !== input.proposal ||
+      row.criteria !== input.criteria || row.conclusion !== input.conclusion ||
+      !row.task_links || typeof row.task_links !== 'object' || Array.isArray(row.task_links)) throw new Error('无法核对需求回执')
+  const remaining = new Set(input.task_ids)
+  if (remaining.size !== input.task_ids.length) throw new Error('需求关联任务重复')
+  for (const [id, version] of Object.entries(row.task_links)) {
+    if (!id || id.trim() !== id || !Number.isSafeInteger(version) || version <= 0 || version > 0xffffffff ||
+        (version % 2 === 1 && !remaining.delete(id))) throw new Error('无法核对需求关联任务')
+  }
+  if (remaining.size) throw new Error('需求回执遗漏关联任务')
+  return row
+}
+
+/** 接收 draft（迭代草稿）和 reply（本次响应），返回周期和归属均可核对的迭代。不一致抛错。
+ * 固定周期按自然日计算含首尾的末日，使用协调世界时日历运算，避免夏令时和闰月引起偏移。 */
+export function confirmedIteration(draft: IterationDraft, reply: { scope: string; operation_id: string; iteration: Iteration }): Iteration {
+  const row = reply?.iteration
+  const { title, start, end, cadence } = draft.input
+  const last = new Date(start + 'T00:00:00Z')
+  if (!row?.id || !row.updated_at || reply.scope !== draft.scope || reply.operation_id !== draft.operation_id ||
+      row.project_id !== draft.project_id || (draft.iteration_id && row.id !== draft.iteration_id) ||
+      row.title !== title.trim() || row.start !== start || row.cadence !== cadence ||
+      !Number.isFinite(last.getTime()) || last.toISOString().slice(0, 10) !== start ||
+      (cadence === 'month' && last.getUTCDate() !== 1)) throw new Error('无法核对迭代回执')
+  if (cadence === 'month') last.setUTCMonth(last.getUTCMonth() + 1, 0)
+  else if (cadence !== 'custom') last.setUTCDate(last.getUTCDate() + (cadence === 'week' ? 6 : 13))
+  if (row.end !== (cadence === 'custom' ? end : last.toISOString().slice(0, 10)) || row.end < start) {
+    throw new Error('无法核对迭代结束日期')
+  }
+  return row
+}
+
 /** 接收 draft（原操作）和 receipt（宿主回执），返回已保存任务。身份、所属项目或操作号不一致时保留草稿。 */
 export function confirmedTask(draft: TaskDraft, receipt: { scope: string; operation_id: string; task: Task }): Task {
   if (receipt?.scope !== draft.scope || receipt.operation_id !== draft.operation_id ||
-      !receipt.task?.id || receipt.task.project_id !== draft.project_id || !workMatches(draft.input.work, receipt.task.work, draft.input.dependency_edit, draft.input.development_edit) ||
+      !receipt.task?.id || receipt.task.project_id !== draft.project_id || !matchesPlanFields(draft.input, receipt.task) ||
+      (draft.input.status !== undefined && receipt.task.status !== draft.input.status) ||
+      (draft.input.priority !== undefined && receipt.task.priority !== draft.input.priority) ||
+      (draft.input.all_day !== undefined && receipt.task.all_day !== draft.input.all_day) ||
+      (draft.milestone_operation_id ? !receipt.task.milestone_id :
+        draft.input.milestone_id !== undefined && receipt.task.milestone_id !== draft.input.milestone_id) ||
+      !workMatches(draft.input.work, receipt.task.work, draft.input.dependency_edit, draft.input.development_edit) ||
       (receipt.task.end_reason !== draft.input.end_reason || (draft.input.end_reason && receipt.task.status !== 'done')) ||
       (draft.input.iteration_id !== undefined && (receipt.task.work?.iteration_id ?? '') !== draft.input.iteration_id) ||
       (draft.input.task_type && draft.input.task_type !== (receipt.task.task_type ?? 'general')) ||
@@ -212,6 +269,8 @@ export function dependsOn(child: PlanDraft, parent: PlanDraft): boolean {
 export function confirmedMilestone(draft: MilestoneDraft, receipt: { scope: string; operation_id: string; milestone: Milestone }): Milestone {
   if (receipt?.scope !== draft.scope || receipt.operation_id !== draft.operation_id ||
       !receipt.milestone?.id || receipt.milestone.project_id !== draft.project_id ||
+      !matchesPlanFields(draft.input, receipt.milestone) ||
+      (draft.input.done !== undefined && receipt.milestone.done !== draft.input.done) ||
       (draft.input.weight !== undefined && receipt.milestone.weight !== draft.input.weight) ||
       (draft.milestone_id && receipt.milestone.id !== draft.milestone_id)) throw new Error('无法核对里程碑回执')
   return receipt.milestone

@@ -2826,3 +2826,10 @@ git diff --check
 - **报告与提醒**　[报告来源](../../modules/projects/reports.go)与正文分别核对。[CI 汇总](../../modules/projects/risk_ci.go)在账号读取后复查仓库和分支。[延后记录](../../modules/projects/web/src/projectRisks.ts)分别按来源核对快照时间。
 - **同步归属**　第 1 类已确认的文档和引用由各自所有者同步。第 3 类查询快照、版本摘要、窗口接收时间和临时授权不单独同步或备份。无新增持久化字段、首页块或跨模块依赖。
 - **待验**　[资料、报告与风险的来源核对](./projects-v2-implementation.md#资料报告与风险的来源核对)与[资料检索及撤权](./projects-v2-implementation.md#资料检索与撤权)均待 Phase 9 编码完成后集中执行。浏览器、真实目录权限、决策采纳与替代、物理设备及整机恢复仍待联验。
+
+### Phase 9 · Q66–Q70 交互、看板采样与断线恢复
+
+- **输入与触控**　[项目快捷键](../../modules/projects/web/src/ProjectShortcuts.tsx)让出嵌套编辑器的按键。键位读取异常可手动重试。[评审](../../modules/projects/web/src/ReviewActions.tsx)将批准、合并和关闭的勾选绑定到本次预览。扩大触控差异行和日志行号的操作区域。
+- **看板采样**　[完整列核对](../../scripts/lib/project-board-route.mjs)扩展到同列移动及冲突复位。[分组报告](../../scripts/lib/project-board-samples.mjs)补充请求字节分布。此前的性能数据无法证明新脚本通过。
+- **断线恢复**　[任务读快照](../../modules/projects/web/src/useTaskSnapshot.ts)只在连接失败后响应重连。[回执核对](../../modules/projects/web/src/taskDraftVault.ts)覆盖任务、里程碑、需求及迭代。第 1 类用户数据沿用 projects 和 preferences。第 3 类本机密文、待确认预览与临时测量不进入同步或备份。
+- **待验**　[交互与断线恢复](./projects-v2-implementation.md#交互与断线恢复)和[万卡采样](./projects-v2-implementation.md#万任务看板拖动采样)待阶段末集中执行。手机、平板、实际平台权限、整站冷启动及真实网络切换尚未验证。

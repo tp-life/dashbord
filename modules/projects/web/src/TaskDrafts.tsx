@@ -8,7 +8,7 @@ import { operationId } from './taskRequests'
 import type { TaskPosition } from './taskPosition'
 import { api, Dialog, Notice, useShell } from './runtime'
 import {
-  confirmedMilestone, confirmedPosition, confirmedProject, confirmedTask, dependsOn, draftAccess, draftPrefix,
+  confirmedIteration, confirmedRequirement, confirmedMilestone, confirmedPosition, confirmedProject, confirmedTask, dependsOn, draftAccess, draftPrefix,
   forgetTaskDraft, hasTaskDraft, persistTaskDraft, positionBody, projectBody, projectPatch, readTaskDrafts,
   type ProjectPatch, type ProjectReply,
   isNewMilestone, waitingForMilestone, type DraftAccess, type DraftEntry, type MilestoneDraft, type PlanDraft, type PositionReply,
@@ -256,20 +256,9 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
       } else if ('task_id' in draft) {
         saved = confirmedTask(draft, await api<Receipt & { task: Task }>(root + '/tasks', options))
       } else if ('iteration_id' in draft) {
-        const reply = await api<Receipt & { iteration: Iteration }>(root + '/iterations', options)
-        const item = reply.iteration
-        if (reply.scope !== draft.scope || reply.operation_id !== draft.operation_id || !item?.id ||
-            item.project_id !== draft.project_id || (draft.iteration_id && item.id !== draft.iteration_id) ||
-            item.title !== draft.input.title.trim() || item.start !== draft.input.start || item.cadence !== draft.input.cadence ||
-            (item.cadence === 'custom' && item.end !== draft.input.end)) throw new Error('无法核对迭代回执')
-        saved = item
+        saved = confirmedIteration(draft, await api<Receipt & { iteration: Iteration }>(root + '/iterations', options))
       } else if ('requirement_id' in draft) {
-        const reply = await api<Receipt & { requirement: Requirement }>(root + '/requirements', options)
-        // 工作区、操作和原目标均须匹配，错误回执不能触发本机草稿删除。
-        if (reply.scope !== draft.scope || reply.operation_id !== draft.operation_id ||
-            !reply.requirement?.id || reply.requirement.project_id !== draft.project_id ||
-            (draft.requirement_id && reply.requirement.id !== draft.requirement_id)) throw new Error('无法核对需求回执')
-        saved = reply.requirement
+        saved = confirmedRequirement(draft, await api<Receipt & { requirement: Requirement }>(root + '/requirements', options))
       } else {
         saved = confirmedMilestone(draft, await api<Receipt & { milestone: Milestone }>(root + '/milestones', options))
       }

@@ -26,6 +26,16 @@ function observe(mode) {
     if (url.origin !== location.origin || !url.pathname.startsWith(root)) return original(input, init)
     const path = url.pathname.slice(root.length)
     const method = init?.method || input.method || 'GET'
+    // 页面和身份正常，只令计划读取中断。真实的成功响应用于确认网络恢复后重新读取了相同的项目。
+    if (method === 'GET' && path.endsWith('/plan')) {
+      if (info.mode === 'plan-down') {
+        info.failures++
+        throw new TypeError('临时计划不可达')
+      }
+      const result = await original(input, init)
+      if (result.ok) info.planReady = true
+      return result
+    }
     // 只中断项目后端，保留宿主外壳及脚本加载。可达且没有数据的目录不应与这种冷启动故障混淆。
     if (info.mode === 'cold-projects' || (info.mode === 'cold-detail' && path.endsWith('/detail'))) {
       info.failures++
@@ -64,6 +74,12 @@ function observe(mode) {
       if (info.mode === 'lost') {
         info.mode = 'online'
         throw new TypeError('临时丢弃已保存的回执')
+      }
+      if (info.mode === 'mismatch') {
+        // 只变更返回浏览器的标题，保留真实操作号和项目身份，验证错误回执不会导致本机密文提前移除。
+        const reply = await response.json()
+        reply.task.title = '未确认的另一条任务'
+        return Response.json(reply)
       }
     }
     return response
@@ -171,6 +187,16 @@ async function exercise(app, browser, replace) {
   const tasks = async () => (await request(app.api, 'GET', root + encodeURIComponent(project.id) + '/plan')).tasks
   await coldProjects(browser, url)
   await deniedDetails(browser, url)
+  const disconnected = await open(browser, url, 'plan-down')
+  try {
+    await ready(disconnected, '__draft.failures > 0 || ["计划","查看项目计划","打开计划"].some(name => __draft.button(name,true))', '无法打开计划')
+    await ready(disconnected, '__draft.failures > 0 && document.body.innerText.includes("无法连接工作台宿主")', '计划中断没有明确说明')
+    await disconnected.eval('__draft.mode="online";window.dispatchEvent(new Event("online"))')
+    await ready(disconnected, '__draft.planReady && !!document.querySelector("[data-project-quick]")', '计划未在重连后恢复')
+    assert.equal(await disconnected.eval('__draft.writes'), 0, '计划重连触发了写入')
+  } finally {
+    await disconnected.close()
+  }
   const title = '丢失回执的合成任务'
   const first = await open(browser, url, 'lost')
   await submit(first, title)
@@ -185,8 +211,13 @@ async function exercise(app, browser, replace) {
   await cold.eval('__draft.mode="online";window.dispatchEvent(new Event("online"))')
   await inspect(cold, title)
   assert.equal(await cold.eval('__draft.writes'), 0, '重新联网自动投递了草稿')
+  await cold.eval('__draft.mode="mismatch"')
+  await ready(cold, '__draft.button("重试提交",true)', '无法触发错位回执')
+  await ready(cold, '__draft.committed === 1 && __draft.button("重试提交") && document.body.innerText.includes("无法核对任务回执")', '错误回执未被拒绝')
+  assert.equal(await cold.eval('__draft.keys().length === 1 && __draft.writes === 1'), true, '内容不符时删除了密文或自动重发')
+  await cold.eval('__draft.mode="online"')
   await ready(cold, '__draft.button("重试提交",true)', '手动重试不可用')
-  await ready(cold, '__draft.committed === 1 && !__draft.keys().length && !__draft.button("重试提交")', '无法确认已提交任务')
+  await ready(cold, '__draft.committed === 2 && !__draft.keys().length && !__draft.button("重试提交")', '无法确认已提交任务')
   await ready(first, '!__draft.button("核对草稿")', '另一标签未移除已确认的草稿')
   const retried = await tasks()
   assert.ok(retried.length === 1 && retried[0].id === saved[0].id && retried[0].updated_at === saved[0].updated_at,
@@ -239,7 +270,7 @@ async function exercise(app, browser, replace) {
   assert.equal((await request(other.api, 'GET', root + encodeURIComponent(next.id) + '/plan')).tasks.length, 0, '旧任务进入了新库')
   return {
     receipt: true, cold: true, projectOutage: true, deniedDetails: true, retry: true, offline: true, deniedLocked: checks[0], peerLocked: checks[1],
-    workspaceIsolation: true, scopedNotice: delivered === true,
+    workspaceIsolation: true, scopedNotice: delivered === true, planReconnect: true, mismatchedReceipt: true,
   }
 }
 

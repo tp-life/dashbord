@@ -1,5 +1,5 @@
 /** 看板预算独立核对正常保存和版本失效。时间单位为毫秒，计数和时长分别输出，预热样本不混入分位数。 */
-import { distribution } from './project-distribution.mjs'
+import { distribution, ranks } from './project-distribution.mjs'
 
 /** 接收 value（待核对的时长），返回是否有限且非负。空值不替换为零，避免缺失指标误判达标。 */
 function valid(value) {
@@ -11,6 +11,7 @@ function valid(value) {
 export function boardSampleIssue(row, conflict) {
   if (row.failure) return row.failure
   if (row.browserErrors !== 0) return 'browser'
+  if (!Number.isSafeInteger(row.requestBytes) || row.requestBytes < 1) return 'payload'
   if (row.status !== (conflict ? 409 : 200) || row.writes !== 1 || row.persisted !== true) return 'receipt'
   if (!valid(row.period) || !row.period || !Number.isInteger(row.missedFrames) || row.missedFrames < 0 ||
       !valid(row.worstGap) || !Array.isArray(row.longTasks) ||
@@ -56,6 +57,9 @@ export function summarizeBoard(rounds, requested, names = ['commit', 'conflict']
       metrics[key] = distribution(rows.map(row => row[key] ?? { failure: row.failure || 'missing' }), key === 'paint' ? 100 : undefined)
     }
     metrics.frameGap = distribution(rows.map(row => ({ ms: row.worstGap })))
+    // 请求大小以原始字节计，不混入毫秒统计。缺失数据计失败，不能用零字节拉低分位数。
+    const bytes = rows.map(row => row.requestBytes).filter(value => Number.isSafeInteger(value) && value > 0)
+    metrics.requestBytes = { valid: bytes.length, missing: rows.length - bytes.length, ...ranks(bytes) }
     metrics.longTask = distribution(rows.flatMap(row => (row.longTasks ?? []).map(item => ({ ms: item.duration }))))
     const missing = Math.max(0, requested - rows.length)
     const passed = rows.length === requested && metrics.paint.verdict === 'passed' && !excess && !Object.keys(failures).length

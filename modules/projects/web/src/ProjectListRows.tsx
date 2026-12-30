@@ -130,7 +130,7 @@ export function ProjectListRows({ sections, shown, session, view, groups, stats,
     /** 接收 event（自定义方向事件），无返回值。首次移动从首末项开始，不越过筛选或折叠分组。 */
     function seekItem(event: Event) {
       const step = (event as CustomEvent<number>).detail
-      if (step !== 1 && step !== -1) return
+      if (pending || (step !== 1 && step !== -1)) return
       const id = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.projectRow : undefined
       const current = shown.findIndex(p => p.id === id)
       const index = current < 0 ? (step === 1 ? 0 : shown.length - 1) : current + step
@@ -138,10 +138,11 @@ export function ProjectListRows({ sections, shown, session, view, groups, stats,
     }
     node.addEventListener('projects:move-focus', seekItem)
     return () => node.removeEventListener('projects:move-focus', seekItem)
-  }, [shown])
+  }, [shown, pending])
   /** 接收 event（键盘事件），无返回值。跨越尚未挂载的片段时按身份导航，避免把当前 DOM 末项当作全表末项。 */
   function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
-    if (!(event.target instanceof HTMLButtonElement) || !event.target.dataset.projectRow ||
+    if (pending || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+      !(event.target instanceof HTMLButtonElement) || !event.target.dataset.projectRow ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const id = event.target.dataset.projectRow
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
@@ -200,7 +201,7 @@ export function ProjectListRows({ sections, shown, session, view, groups, stats,
   }
 
   return (
-    <div ref={root} data-project-results tabIndex={-1} aria-label="项目结果" role="region" onKeyDown={moveFocus} className="space-y-3">
+    <div ref={root} data-project-results aria-busy={pending} tabIndex={-1} aria-label="项目结果" role="region" onKeyDown={moveFocus} className="space-y-3">
       {!sections.length && <p role="status" className="ui-card p-6 text-center text-[13px] text-muted">
         {pending ? '正在核对列表…' : groups.error && view.group !== '*' ? '暂时无法核对分组，请重试或清除筛选。' : '没有符合条件的项目'}
       </p>}

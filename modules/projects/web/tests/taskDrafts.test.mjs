@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  confirmedMilestone, confirmedPosition, confirmedProject, confirmedTask, dependsOn, draftAccess, forgetTaskDraft,
+  confirmedIteration, confirmedRequirement, confirmedMilestone, confirmedPosition, confirmedProject, confirmedTask, dependsOn, draftAccess, forgetTaskDraft,
   persistTaskDraft, positionBody, projectBody, projectPatch, readTaskDrafts, waitingForMilestone,
 } from '../src/taskDraftVault.ts'
 
@@ -36,8 +36,10 @@ test('任务草稿隔离用户、原项目与原回执，密文损坏不自动�
   const other = await draftAccess({ scope: 'b'.repeat(64), key: btoa('y'.repeat(32)) })
   assert.equal((await readTaskDrafts(other, storage)).entries.length, 0)
   await assert.rejects(persistTaskDraft(access, { ...draft, project_id: 'other' }, storage))
-  const receipt = { scope: auth.scope, operation_id: 'op1', task: { id: 't', project_id: 'work' } }
+  const receipt = { scope: auth.scope, operation_id: 'op1', task: { id: 't', project_id: 'work', title: '本机任务', due_at: '2030-01-02T08:00:00+08:00' } }
   assert.equal(confirmedTask(draft, receipt).id, 't')
+  assert.throws(() => confirmedTask(draft, { ...receipt, task: { ...receipt.task, title: '其他任务' } }))
+  assert.throws(() => confirmedTask(draft, { ...receipt, task: { ...receipt.task, due_at: null } }))
   assert.throws(() => confirmedTask({ ...draft, project_id: 'other' }, receipt))
   storage.setItem(storage.key(0), 'broken')
   forgetTaskDraft(first, storage)
@@ -62,7 +64,8 @@ test('里程碑按操作号解除任务等待，原有任务密文与新建里�
   assert.equal(dependsOn(child, { ...parent, project_id: 'other' }), false)
   assert.equal(dependsOn(child, { ...parent, milestone_id: 'existing' }), false)
   assert.equal(waitingForMilestone(child, storage), true)
-  const receipt = { scope, operation_id: 'parent', milestone: { project_id: 'project', id: 'saved' } }
+  const receipt = { scope, operation_id: 'parent', milestone: { project_id: 'project', id: 'saved', ...parent.input } }
+  assert.throws(() => confirmedMilestone(parent, { ...receipt, milestone: { ...receipt.milestone, done: true } }))
   assert.throws(() => confirmedMilestone(parent, { ...receipt, operation_id: 'another' }))
   assert.throws(() => confirmedMilestone({ ...parent, milestone_id: 'other' }, receipt))
   assert.equal(confirmedMilestone(parent, receipt).id, 'saved')
@@ -125,6 +128,32 @@ test('迭代表单密文往返和任务归属回执', async () => {
   assert.throws(() => confirmedTask(task, receipt))
   receipt.task.work.iteration_id = 'i'
   assert.equal(confirmedTask(task, receipt).id, 't')
+})
+
+/** 无参数与返回值。闰月和跨年按自然日核对，不可用用户表单里未填写的结束日期判断固定周期。 */
+test('固定周期也必须收到准确的末日', () => {
+  const base = { scope: 'work', project_id: 'p', operation_id: 'op' }
+  for (const [cadence, start, end] of [['month', '2028-02-01', '2028-02-29'], ['fortnight', '2027-12-28', '2028-01-10'],
+    ['week', '2028-02-27', '2028-03-04'], ['custom', '2028-03-08', '2028-03-09']]) {
+    const draft = { ...base, iteration_id: '', input: { cadence, start, end: cadence === 'custom' ? end : '', title: '迭代' } }
+    const iteration = { ...draft.input, id: 'i', project_id: 'p', end, updated_at: '2027-01-01T00:00:00Z' }
+    assert.equal(confirmedIteration(draft, { ...base, iteration }), iteration)
+    assert.throws(() => confirmedIteration(draft, { ...base, iteration: { ...iteration, end: start } }))
+  }
+})
+
+/** 无参数与返回值。历史移除不影响当前选择，遗漏、重复、串换关联、损坏版本与未保存的正文必须被发现。 */
+test('需求回执按正文及可见任务集合确认', () => {
+  const base = { scope: 'work', project_id: 'p', operation_id: 'op' }
+  const text = { title: '需求', background: '', criteria: '核对', proposal: '草案', conclusion: '' }
+  const draft = { ...base, requirement_id: 'r', input: { ...text, task_ids: ['b', 'a'] } }
+  const requirement = { ...text, id: 'r', project_id: 'p', task_links: { a: 1, old: 2, b: 3 }, updated_at: '2027-01-01T00:00:00Z' }
+  assert.equal(confirmedRequirement(draft, { ...base, requirement }), requirement)
+  for (const patch of [{ criteria: '' }, { task_links: { a: 1, c: 1 } }, { task_links: { a: 1, b: 0 } },
+    { task_links: { a: 1, b: 2 } }, { task_links: null }, { updated_at: '' }]) {
+    assert.throws(() => confirmedRequirement(draft, { ...base, requirement: { ...requirement, ...patch } }))
+  }
+  assert.throws(() => confirmedRequirement({ ...draft, input: { ...text, task_ids: ['a', 'a', 'b'] } }, { ...base, requirement }))
 })
 
 /** 无参数、无返回值。忽略取消原因或零权重的旧回执不能删除浏览器草稿，误接受时失败。 */

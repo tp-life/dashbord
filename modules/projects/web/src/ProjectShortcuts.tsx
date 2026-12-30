@@ -17,7 +17,7 @@ function panelOpen() {
 /** 接收 root（激活项目页）和 step（方向），返回是否找到列表。项目目录和分段看板按完整结果定位，普通列表只移动到可见按钮。 */
 function moveItem(root: HTMLElement, step: number): boolean {
   const list = root.querySelector<HTMLElement>('[data-project-results]')
-  if (list) {
+  if (list?.getClientRects().length && list.getAttribute('aria-busy') !== 'true') {
     list.dispatchEvent(new CustomEvent('projects:move-focus', { detail: step }))
     return true
   }
@@ -56,7 +56,8 @@ function ProjectSwitcher({ projects, open, close }: {
       <input className="ui-input w-full" autoFocus aria-label="按项目名称、短名或标签搜索" placeholder="名称、短名或标签"
         value={query} onChange={event => { setQuery(event.target.value); setSelected(''); setLimit(60) }}
         onKeyDown={event => {
-          if (!matches.length || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return
+          if (!matches.length || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+              event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
           if (event.key === 'Enter' && current && !event.repeat) {
             event.preventDefault()
             open(current.id)
@@ -70,7 +71,7 @@ function ProjectSwitcher({ projects, open, close }: {
       <div className="max-h-[45vh] overflow-auto">
         {matches.slice(0, Math.max(limit, index + 1)).map(item => (
           <button type="button" key={item.id} ref={item === current ? active : undefined} aria-current={item === current}
-            className={'flex w-full items-center justify-between gap-2 rounded px-3 py-2 text-left text-sm hover:bg-surface ' + (item === current ? 'bg-surface text-primary' : '')}
+            className={'flex min-h-11 w-full items-center justify-between gap-2 rounded px-3 py-2 text-left text-sm hover:bg-surface ' + (item === current ? 'bg-surface text-primary' : '')}
             onClick={() => open(item.id)}>
             <span className="truncate">{item.name}</span><span className="truncate text-xs text-muted">{item.slug || item.id}</span>
           </button>
@@ -110,7 +111,7 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
     if (!container) return
     cancelFocus.current?.()
     const existing = container.querySelector<HTMLInputElement>('[data-project-quick]')
-    if (existing) {
+    if (existing && existing.dataset.projectQuick === (current ?? 'all') && existing.getClientRects().length) {
       existing.focus()
       return
     }
@@ -175,8 +176,10 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
     const onKey = (event: KeyboardEvent) => {
       const key = shortcutKey(event)
       const target = event.target
-      if (!key || !(target instanceof Element) || !root.current ||
-          (target !== document.body && !root.current.contains(target)) || target.closest(inputs) || panelOpen()) return
+      // 影子树里的输入框在窗口监听器看来只是宿主元素。沿事件原始路径检查控件，避免输入时触发导航。
+      if (!key || !(target instanceof Element) || !root.current?.getClientRects().length || document.hidden ||
+          (target !== document.body && !root.current.contains(target)) ||
+          event.composedPath().some(node => node instanceof Element && node.matches(inputs + ',' + overlays)) || panelOpen()) return
       const action = shortcutAction(items, key)
       if (action && invoke(action)) event.preventDefault()
     }

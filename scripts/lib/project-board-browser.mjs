@@ -58,10 +58,15 @@ export async function armBoard(project, conflict, pair, route, makeRoute) {
     return new Promise(resolve => requestAnimationFrame(resolve))
   }
   let move
-  if (route) {
+  let baselineOrder
+  if (!pair) {
+    // 读取和排序一万条记录都放在校准帧间隔之前。跨版本旧库没有列标识，另用固定编号序列核对。
     const response = await original(path + '/plan', { cache: 'no-store' })
     if (!response.ok) throw new Error('无法读取初始顺序')
-    move = makeRoute((await response.json()).tasks, project, route.scenario, route.reverse)
+    baselineOrder = makeRoute((await response.json()).tasks, project, route?.scenario ?? (conflict ? 'conflict' : 'commit'), route?.reverse)
+  }
+  if (route) {
+    move = baselineOrder
     report.reverse = route.reverse
     report.hidden = move.hidden
     if (route.scenario === 'filtered') {
@@ -88,7 +93,7 @@ export async function armBoard(project, conflict, pair, route, makeRoute) {
   const [first, second, third] = [0, 1, 2].map(index => identity(row(index)))
   if (new Set([first, second, third]).size !== 3) throw new Error('样本卡片标识重复')
   if (pair && (third !== pair.ids[2] || !pair.ids.includes(first) || !pair.ids.includes(second))) throw new Error('对照项目首段不符')
-  if (move && (identity(origin) !== move.card || identity(row(move.targetIndex, move.to)) !== move.anchor)) {
+  if (baselineOrder && (identity(origin) !== baselineOrder.card || identity(row(baselineOrder.targetIndex, baselineOrder.to)) !== baselineOrder.anchor)) {
     throw new Error('当前筛选和完整顺序不一致')
   }
   let released
@@ -214,21 +219,19 @@ export async function armBoard(project, conflict, pair, route, makeRoute) {
     const response = await original(path + '/plan', { cache: 'no-store' })
     if (!response.ok) { report.failure = 'readback'; return }
     const plan = await response.json()
-    if (move) {
-      report.persisted = move.persisted(plan.tasks)
-      if (!report.persisted || !report.paint) report.failure = 'position'
+    if (baselineOrder) {
+      report.persisted = baselineOrder.persisted(plan.tasks)
+      if (!report.persisted || !report.paint || (conflict && !report.rollback)) report.failure = 'position'
       return
     }
-    // 旧任务升级后保持列标识为空，在默认看板按状态归列。新建样本仍要求显式列标识。
-    const todo = plan.tasks.filter(task => task.project_id === project && (task.column_id || (pair && task.status)) === 'todo')
+    // 旧任务升级后保持列标识为空，跨版本对照按状态归列。此处只处理两版共享的同列交换路径。
+    const todo = plan.tasks.filter(task => task.project_id === project && (task.column_id || task.status) === 'todo')
       .sort((a, b) => a.sort_order - b.sort_order || a.number - b.number)
-    const expected = conflict ? [first, second, third] : [second, first, third]
+    const expected = [second, first, third]
     report.persisted = plan.tasks.length === 10000 && todo.length === 8000 && expected.every((id, index) => todo[index]?.id === id)
-    if (pair) {
-      // 对照组每轮只交换前两项。逐项核对整列其余编号，避免整列提交造成的隐藏错位被前缀检查遗漏。
-      report.persisted &&= todo.every((task, index) => index < 2 || task.number === index + 1 + Math.floor(index / 4))
-    }
-    if (!report.persisted || !report.paint || (conflict && !report.rollback)) report.failure = 'position'
+    // 逐项核对整列其余编号，避免整列提交造成的隐藏错位被前缀检查遗漏。
+    report.persisted &&= todo.every((task, index) => index < 2 || task.number === index + 1 + Math.floor(index / 4))
+    if (!report.persisted || !report.paint) report.failure = 'position'
   }
 
   /** 无参数，返回当前目标行或列头。按释放时的节点核对，防止滚动造成旧引用与真实命中不一致。 */

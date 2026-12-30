@@ -41,7 +41,7 @@ function samples() {
     for (let i = 0; i < 100; i++) {
       rounds.push({
         phase: 'sample', scenario, browserErrors: 0, writes: 1, persisted: true, status: conflict ? 409 : 200,
-        period: 16, worstGap: 33, missedFrames: 1, longTasks: [{ start: 30, duration: 60 }],
+        period: 16, worstGap: 33, missedFrames: 1, requestBytes: 400 + i, longTasks: [{ start: 30, duration: 60 }],
         layout: { ms: 1 }, paint: { ms: i + 1 }, submit: { ms: 10 }, receipt: { ms: conflict ? 230 : 30 },
         settled: { ms: 310 }, rollback: conflict ? { ms: 35 } : undefined,
       })
@@ -111,6 +111,7 @@ test('独立统计两条路径的绘制、长任务、帧间隔与失败复位',
   const { scenarios, passed } = summarizeBoard(rows, 100)
   assert.equal(passed, true)
   assert.equal(scenarios.commit.metrics.paint.p95, 95)
+  assert.deepEqual(scenarios.commit.metrics.requestBytes, { valid: 100, missing: 0, p50: 449, p95: 494, max: 499 })
   assert.equal(scenarios.conflict.metrics.rollback.p50, 35)
   assert.equal(scenarios.commit.longTasks, 100)
   assert.equal(scenarios.conflict.missedFrames, 100)
@@ -124,7 +125,7 @@ test('独立统计两条路径的绘制、长任务、帧间隔与失败复位',
 test('拒绝漏采、错误目标、重复提交与未曾展示的复位', () => {
   const rows = samples()
   for (const patch of [
-    { status: 200 }, { writes: 2 }, { persisted: false }, { browserErrors: 1 }, { period: 0 },
+    { status: 200 }, { writes: 2 }, { persisted: false }, { browserErrors: 1 }, { period: 0 }, { requestBytes: 0 },
     { paint: undefined }, { rollback: undefined }, { rollback: { ms: 90 } }, { receipt: { ms: 20 }, paint: { ms: 30 } },
   ]) {
     const changed = rows.slice()
@@ -157,6 +158,18 @@ test('万卡看板双向长距离和筛选跨列都核对完整顺序', () => {
     return { ...fields, id: String(number), number, project_id: 'p', column_id: fields.status, sort_order: number * 2 }
   })
   const down = boardRoute(rows, 'p', 'distance', false)
+  const unchanged = boardRoute(rows, 'p', 'conflict', false)
+  const swap = boardRoute(rows, 'p', 'commit', false)
+  const exchanged = rows.map(row => ({ ...row }))
+  exchanged[0].sort_order = 5
+  assert.equal(unchanged.persisted(rows), true)
+  assert.equal(unchanged.persisted(exchanged), false)
+  assert.equal(swap.persisted(exchanged), true)
+  exchanged[9999].number = 11000
+  assert.equal(swap.persisted(exchanged), false)
+  exchanged[9999].number = 10000
+  exchanged[9999].sort_order = 1
+  assert.equal(swap.persisted(exchanged), false)
   assert.equal(down.card, '1')
   assert.equal(down.anchor, '9999')
   assert.equal(down.after, true)

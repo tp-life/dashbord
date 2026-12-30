@@ -1,7 +1,7 @@
 /** 项目快捷键设置。界面草稿只留在内存，持久化偏好由项目模块按动作同步。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, Dialog, useLiveEvent } from './runtime'
-import { conflictingKeys, type Binding, type ShortcutSet } from './projectShortcuts'
+import { checkedShortcuts, conflictingKeys, type Binding, type ShortcutSet } from './projectShortcuts'
 
 const path = '/api/projects-hub/shortcuts'
 const options = Array.from('abcdefghijklmnopqrstuvwxyz/?')
@@ -24,7 +24,7 @@ export function useShortcutSettings(scope: string) {
     }
     const control = new AbortController()
     void api<ShortcutSet>(path, { signal: control.signal, timeoutMs: 5000, cache: 'no-store' }).then(data => {
-      if (!control.signal.aborted) setRead({ scope, version, data })
+      if (!control.signal.aborted) setRead({ scope, version, data: checkedShortcuts(data) })
     }).catch(() => {
       if (!control.signal.aborted) setRead({ scope, version })
     })
@@ -85,7 +85,7 @@ export function ProjectShortcutSettings({ set, failed, reload, close }: ReturnTy
           {displayed?.items.map(item => (
             <label key={item.id} className="flex items-center justify-between gap-2">
               {item.label}
-              <select className="ui-select h-8 w-20" value={item.key} disabled={locked} aria-invalid={collisions.has(item.key)}
+              <select className="ui-select min-h-11 w-20" data-project-binding={item.id} aria-label={item.label + '快捷键'} value={item.key} disabled={locked} aria-invalid={collisions.has(item.key)}
                 onChange={event => edit(row => row.id === item.id ? event.target.value : row.key)}>
                 <option value="">停用</option>
                 {options.map(key => <option key={key} value={key}>{key.toUpperCase()}</option>)}

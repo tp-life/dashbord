@@ -3,6 +3,23 @@ export type Shortcut = 'search' | 'task' | 'switch' | 'changes' | 'branches' | '
 export type Binding = { id: Shortcut; label: string; key: string; default_key: string }
 export type ShortcutSet = { items: Binding[]; revisions: Record<string, string>; pending: boolean }
 
+const actions: Shortcut[] = ['search', 'task', 'switch', 'changes', 'branches', 'scripts', 'previous', 'next', 'help']
+
+/** 接收 data（宿主返回的完整键位表），返回可编辑的设置。协议缺项、未知动作或损坏的版本抛错，
+ * 避免按不完整的基线覆盖其他设备的选择。合法的跨端键位碰撞留给用户逐项处理。 */
+export function checkedShortcuts(data: ShortcutSet): ShortcutSet {
+  const keys = /^[a-z/?]$/
+  if (!Array.isArray(data?.items) || data.items.length !== actions.length ||
+      typeof data.pending !== 'boolean' || !data.revisions || typeof data.revisions !== 'object' || Array.isArray(data.revisions) ||
+      Object.entries(data.revisions).some(([id, version]) => !actions.includes(id as Shortcut) || typeof version !== 'string') ||
+      !actions.every(id => data.items.some(item => item?.id === id && typeof item.label === 'string' && item.label.trim() &&
+        typeof item.default_key === 'string' && keys.test(item.default_key) &&
+        typeof item.key === 'string' && (!item.key || keys.test(item.key))))) {
+    throw new Error('项目快捷键不完整，请重新读取')
+  }
+  return data
+}
+
 /** 接收 event（浏览器按键事件），返回规范单键或空字符串。兼容仍以 229 表示组合输入的浏览器，无异常。 */
 export function shortcutKey(event: KeyboardEvent): string {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||

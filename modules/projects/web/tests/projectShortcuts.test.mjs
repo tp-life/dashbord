@@ -1,7 +1,20 @@
 /** 仅使用本模块的键位规则与最小键盘样本，不挂载浏览器、宿主或外部模块。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { conflictingKeys, shortcutAction, shortcutKey, switchMatches } from '../src/projectShortcuts.ts'
+import { checkedShortcuts, conflictingKeys, shortcutAction, shortcutKey, switchMatches } from '../src/projectShortcuts.ts'
+
+/** 无参数或返回值。验证偏好表完整性先于分派，损坏的动作表不得提交，跨设备碰撞仍允许修正。 */
+test('快捷键拒绝未知、重复、缺失的动作和错误的编辑基线', () => {
+  const items = ['search', 'task', 'switch', 'changes', 'branches', 'scripts', 'previous', 'next', 'help']
+    .map((id, i) => ({ id, label: id, key: 'x', default_key: 'abcdefghi'[i] }))
+  const table = { items, pending: false, revisions: {} }
+  assert.equal(checkedShortcuts(table), table)
+  for (const patch of [{ id: 'execute' }, { id: 'help' }, { key: 'Enter' }, { default_key: '' }, { label: null }]) {
+    assert.throws(() => checkedShortcuts({ ...table, items: [{ ...items[0], ...patch }, ...items.slice(1)] }))
+  }
+  assert.throws(() => checkedShortcuts({ ...table, items: items.slice(1) }))
+  assert.throws(() => checkedShortcuts({ ...table, revisions: { task: 1 } }))
+})
 
 /** 无参数和返回值。组合输入、宿主按键、长按及原生确认进入项目快捷键时失败。 */
 test('输入法与浏览器保留按键不会触发项目命令', () => {
