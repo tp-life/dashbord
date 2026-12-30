@@ -1,6 +1,6 @@
 /** 仅在临时验收浏览器中执行。所有时间均来自同一文档的单调时钟，不采用调试协议的轮询到达时间。 */
 
-/** 接收 fixture（合成项目的可见标识、归档标识和唯一查询目标），无返回值。
+/** 接收 fixture（合成项目的可见标识、归档标识、唯一查询目标及可选的布尔开关 startupOnly），无返回值。
  * 新文档创建时安装，异步结果写入本页内存。只回传时长、数值和固定错误码，不采集 DOM、请求内容或查询字符串。
  * 函数以源码形式注入干净标签页，内部不可引用模块外部变量。 */
 export function measureDirectory(fixture) {
@@ -121,6 +121,12 @@ export function measureDirectory(fixture) {
     stage = 'directory'
     // 无参探针仅在未归档项目已全部可检索时返回首行，无异常。
     report.directory = await stable(() => result(live), 0)
+    // 进程冷启动只测到目录可用。返回导航时间原点以对齐启动时钟，禁止用调试协议轮询完成时刻代替绘制。
+    // 此处结束也避免搜索和详情访问改变下一轮要重启的目录状态。
+    if (fixture.startupOnly) {
+      report.navigationOrigin = performance.timeOrigin
+      return
+    }
     stage = 'first'
     const target = new Set([fixture.target])
     report.first = await search(fixture.term, target)
