@@ -11,6 +11,7 @@
 - **兼容版**　旧端 `a6a89d1` 与 `211a9fa8` 加 `be9b9982` 所含的同步修复，见[新旧程序交错写入](#phase-9--q72q73-新旧程序交错写入)。
 - **本轮**　以 `7eb226f5` 加本批修改复核回收、恢复、显示偏好及跨模块入口，见[本轮集中检查](#本轮集中检查)。
 - **落点修复版**　以 `9e0f3958` 加入拖放修复，程序摘要为 `dd6a738e`。见[看板落点与空闲对照](#phase-9--q69-看板落点与空闲对照)。
+- **续办演练**　复用 Q70 的完整宿主 `f1b0b0c2`，见[工作流中断与接管](#phase-9--q35q38-工作流中断与接管)。
 - **对照**　目录和看板比较 `a6a89d1` 与 `7777f18c`。单条同步另测 v38，详见本文末尾的 Q69 数据。**方案** 指 `9da6c86d` 建立的文档，在本次更新时核对索引和阶段结构。
 
 | 决策 | 依据 | 已核对范围 | 待验或后续核对 |
@@ -49,10 +50,10 @@
 | Q32 | 集中版、本轮 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移，[图片、双栏和统一视图](../../scripts/e2e-projects-source.mjs) | 真实编辑器 |
 | Q33 | 集中版 | [collab_review](../../modules/projects/collab_review_test.go) · 评审身份、版本与合并状态核对 | [读取期间改版与写后回执](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验各平台实际权限 |
 | Q34 | 集中版 | [environment](../../modules/projects/environment_test.go) · 环境检查、创建审批和单次票据 | [缺失提示和乱序检查](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验不同系统实机 |
-| Q35 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 运行授权、变量隔离及常驻服务交接限制 | [重启与确认失败](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验重启后托管状态 |
-| Q36 | 集中版 | [workflow_runner](../../modules/projects/workflow_runner_test.go) · 核验产物、输入变化和丢失的进程回执 | [串并行中断与产物复核](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验宿主真实退出 |
-| Q37 | 集中版 | [workflow](../../modules/projects/domain/script/workflow_test.go) · 并发上限、关键步骤失败、停止与重试条件 | [逆序收尾与回执丢失](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验本机服务现场清理 |
-| Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | [切换工作树与重新授权](./projects-v2-implementation.md#运行授权与流程续办)待集中执行，另验跨设备同步与切网 |
+| Q35 | 集中版、续办演练 | [运行授权与变量隔离](../../modules/projects/run_profiles_test.go)，重启后旧批准失效，接管服务继续运行 | 运行窗口切换与断线恢复 |
+| Q36 | 集中版、续办演练 | [工作流检查点](../../modules/projects/workflow_runner_test.go)，[真实中断、进程组、产物和单次续办](../../scripts/e2e-projects-workflow.mjs) | [并行分支汇合时移走一侧产物](./projects-v2-implementation.md#运行授权与流程续办)的实机复核 |
+| Q37 | 集中版、续办演练 | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，接管实例保留，新启动实例按配置清理 | [多服务逆序收尾与回执丢失](../../modules/projects/workflow_service_test.go)专项复核 |
+| Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，同路径更换 Git 登记目录后拒绝旧输入与旧批准 | 附属工作树切换、跨设备同步与切网 |
 | Q39 | 集中版、本轮 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs) | 项目归属和字节游标专项复核 |
 | Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)待执行，包含隐藏入口与部署后端缺席 |
 | Q41 | 集中版 | [运行尝试及链接](../../modules/projects/ci_action_test.go)、[手动触发与重放保护](../../modules/projects/ci_dispatch_test.go) | [确认恢复](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
@@ -2900,3 +2901,12 @@ git diff --check
 - **项目联验**　[断线演练](../../scripts/e2e-projects-drafts.mjs)关闭原标签，等待临时宿主退出。360 像素宽的新标签分别验证完整缓存、仅缺入口脚本和页面缓存全部回收。没有显示空目录或草稿明文，缓存未发现 API。重启原库后点击重新连接，恢复原深链，重新核对身份后可查看待确认草稿，未自动发送写请求。已保存的任务仍只有一条，标识和版本不变。同址替换工作区后旧草稿继续隔离。
 - **共用入口**　[笔记离线演练](../../scripts/e2e-notes-offline.mjs)通过，覆盖停服后新开页面、缓存范围、附件、收件箱、身份锁定、冲突与幂等重连。静态文件和临时重试页属于第 3 类本机状态，排除同步及备份。未新增持久字段、模块引用或业务重放队列。
 - **范围**　这里清空的是临时浏览器的 Cache Storage，保留工作线程注册和草稿密文。首次访问即断网、工作线程也被移除、物理设备切换网络和真实多用户切换不在本次通过范围。
+
+### Phase 9 · Q35–Q38 工作流中断与接管
+
+2026-12-30，在 macOS 使用 Node.js 26.15.1 和构建 `f1b0b0c2` 执行[临时工作台演练](../../scripts/e2e-projects-workflow.mjs)，8 项检查通过。脱敏结果保存在本机 `.omx/audits/projects-v2/f1b0b0c2/workflow.out`。本批仅新增验收脚本和文档，复用原阶段构建，未重跑编译或竞态测试。
+
+- **输入与授权**　保持主工作树路径、分支和提交不变，替换 Git 登记目录后，输入基线变化。旧变量保存、短任务批准和工作流批准均返回 409。还原原目录后，基线恢复，两张旧票据仍不可用。预览未回显临时值。
+- **中断与续办**　准备步骤成功、服务就绪、下游任务运行时强制结束临时宿主。让任务首进程先退出，同组成员继续存活。原址重启后旧记录标为中断，在途步骤状态未知，旧批准、取消历史作业和提前续办均被拒绝。进程组退出后改写产物，已批准的复用失效。还原文件并重新预览、确认后，准备步骤累计只执行一次，下游任务累计两次，保留原中断记录。
+- **服务归属**　只在回环地址监听。重启后原实例被接管，续办复用它且没有停止权。该实例自行退出后，接管方无法获取退出码，状态为 `failed`。同时核对进程已消失，再启动全新流程，确认新实例按配置停止。
+- **边界**　脚本使用工作台公开接口和临时 Git 仓库。运行凭证、进程、标记与报告属于第 3 类本机状态，排除同步和备份。未修改同步模型。本次覆盖单机串行流程，跨设备、切网及多服务逆序清理仍待核对。
