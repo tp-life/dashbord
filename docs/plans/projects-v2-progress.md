@@ -70,7 +70,7 @@
 | Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 中断重新计数、一次性确认和停服撤权已编码，阶段末验证 |
 | Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 标识与回执归属校验已编码，待双设备联验 |
 | Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 窗口版本与逐项来源核对已编码，待真实模型及多窗口联验 |
-| Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 解析请求期间撤销、真实外发材料核对 |
+| Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 上传期间撤销及模型请求核对已编码，待真实提供方联验 |
 | Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 重复字段、取材时工作树变化、外部代理真实回传 |
 | Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 身份切换、编辑后导出及接收方核对 |
 | Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 等级与本机记录一致性、真实代理停止回执 |
@@ -3059,3 +3059,10 @@ git diff --check
 
 - **同步与备份**　项目外发规则沿用第 1 类 projects 分区。窗口版本、进程密钥、确认、问答和引用投影属第 3 类本机运行信息，仅留在内存，不同步、不备份。无新增表、偏好或出站登记。
 - **待验证**　已补充[窗口与来源用例](./projects-v2-implementation.md#任务会话与手工交接)。编译、回归和竞态检查留到 Phase 9 整体编码完成后。真实模型、多窗口切换和漏收刷新通知仍待联验。
+
+### Phase 9 · Q55 项目外发授权与发送前预览
+
+2026-12-31，六个模型动作与资料候选在读取请求体前固定身份、停止代次和项目版本，解码后复核再取材。拒绝重复选择字段、尾随对象及换账号后沿用确认。手工交接仍可在没有模型的设备上按任务权限选择资料。外部资料复核结束后，发送前重新读取项目版本。
+
+- **同步与备份**　项目级使用限制沿用第 1 类 projects 分区，仍由原写入和同步流程处理。请求许可、临时确认摘要与撤销状态属于第 3 类本机运行信息，不同步、不备份。没有新增模型凭据存储、表或偏好。
+- **待验证**　已补充[上传中撤销、跨身份确认和模型 HTTP 请求用例](./projects-v2-implementation.md#任务会话与手工交接)。本机模拟服务只接收虚构材料。编译、回归和竞态检查留到 Phase 9 整体编码完成后，真实提供方和代理仍待联验。

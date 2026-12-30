@@ -98,7 +98,7 @@ func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		var next aiPolicySnapshot
-		if !decode(w, r, &next) {
+		if !decodeAIRequest(w, r, &next) {
 			return
 		}
 		if owner != m.aiOwner(r) {
@@ -218,24 +218,24 @@ type approvedAI struct {
 	recheck    func(context.Context) bool
 }
 
+// current 接收 ctx（已登记的可撤销上下文），返回外发时是否仍属于原项目版本、身份和有效期。
+// 版本检查是单条只读查询，无需事务。不能在跨能力复核或模型调用期间持有数据库或调度锁，任一读取失败即拒绝。
+func (a approvedAI) current(ctx context.Context) bool {
+	if ctx.Err() != nil || a.sameOwner == nil {
+		return false
+	}
+	policy, err := a.store.aiPolicy(ctx, a.project)
+	return err == nil && disclosure.Reviewable(policy.Policy) && policy.Updated.Equal(a.version) &&
+		a.sameOwner() && ctx.Err() == nil && a.store.aiRuns.generation(a.project) == a.generation && time.Now().Before(a.expires)
+}
+
 // Stream 接收 parent（请求上下文）、req（经预览的模型请求）与 delta（文本回调），返回模型结果或撤权、请求错误。
 // 获取发送权后再读规则，撤销时丢弃迟到增量，避免已取消的内容继续显示。
 func (a approvedAI) Stream(parent context.Context, req ai.Request, delta func(string)) (ai.Result, error) {
 	ctx, release := a.store.aiRuns.register(parent, a.project)
 	defer release()
-	current, err := a.store.aiPolicy(ctx, a.project)
-	if err != nil || !time.Now().Before(a.expires) || a.store.aiRuns.generation(a.project) != a.generation || !current.Updated.Equal(a.version) || !disclosure.Reviewable(current.Policy) || ctx.Err() != nil {
-		return ai.Result{}, errors.New("项目授权已变化")
-	}
-	// 所有动作都要检查身份，包括没有外部来源回调的提交说明、项目摘要和任务拆解。
-	if a.sameOwner == nil || !a.sameOwner() {
-		return ai.Result{}, errAIContext
-	}
-	// 外部资料不受项目数据库版本保护。复核期间不持有调度锁，返回后再次检查身份和原始有效期。
-	if a.recheck != nil && (!a.recheck(ctx) || !a.sameOwner()) {
-		return ai.Result{}, errAIContext
-	}
-	if !time.Now().Before(a.expires) || ctx.Err() != nil || a.store.aiRuns.generation(a.project) != a.generation {
+	// 先核对授权再访问外部来源。笔记或仓库复核可能跨过项目修改，不能只检查停止信号或沿用先前的版本。
+	if !a.current(ctx) || a.recheck != nil && (!a.recheck(ctx) || !a.current(ctx)) {
 		return ai.Result{}, errAIContext
 	}
 	// 接收 text（模型增量字符串），无返回值和错误。取消后即使提供方继续回调也不再投递。

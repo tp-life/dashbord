@@ -192,7 +192,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 
 ### 任务会话与手工交接
 
-1. 阶段末执行[问答范围](../../modules/projects/ai_answer_test.go)、[窗口来源](../../modules/projects/web/tests/assistantSession.test.mjs)和[停止与外发](../../modules/projects/ai_disclosure_test.go)。任务会话只勾选项目简介，分别在首次预览前、预览后和模型返回前修改任务，核对旧窗口不能预览、旧确认不能外发、迟到回答不会展示。切换身份、禁用项目和替换引用时核对任务归属、历史与来源隔离。读取请求体期间停止，旧请求不能获取新预览和提交候选。
+1. 阶段末执行[问答范围](../../modules/projects/ai_answer_test.go)、[窗口来源](../../modules/projects/web/tests/assistantSession.test.mjs)和[停止与外发](../../modules/projects/ai_disclosure_test.go)。任务会话只勾选项目简介，分别在首次预览前、预览后和模型返回前修改任务，核对旧窗口不能预览、旧确认不能外发、迟到回答不会展示。切换身份、禁用项目和替换引用时核对任务归属、历史与来源隔离。在六个生成入口、提交清单、文件和笔记候选读取请求体期间停止项目或切换身份，确认旧请求不能取材或生成预览。执行[模型 HTTP 请求核对](../../modules/projects/ai_transport_test.go)，用本机模拟端点检查换账号后要求重审，实际消息与预览一致，未选任务、凭据和本机路径未进入模型消息。另行联验真实提供方和代理。
 2. 执行[交接导出](../../modules/projects/ai_handoff_export_test.go)、[模板与同步](../../modules/projects/handoff_templates_test.go)。在资料能力返回时移动工作树，检查拒绝旧起点。更换身份后尝试保存模板，编辑正文后核对简报和本机记录的授权等级。
 3. 执行[回报核对](../../modules/projects/ai_handoff_review_test.go)。旧版对象与粘贴原文应得到相同核对版本，重复字段、额外对象及范围变化须拒绝。浏览器另验双窗口切换任务、取消等待、网络中断、模板换版及手工转交。模拟提供者和临时仓库不能证明外部代理已停止。
 

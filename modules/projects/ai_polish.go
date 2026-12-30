@@ -47,13 +47,7 @@ func completedAIText(ctx context.Context, client LLMStreamer, req ai.Request, li
 // handleReportPolish 接收 w（HTTP 响应）与 r（段落预览或一次性确认请求），无返回值。
 // 明确选择栏目后才构造消息，禁止工具、上下文补全和自动重试。模型返回后重新检查项目版本、授权与停止代数。
 func (m *Module) handleReportPolish(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
 	var in polishInput
-	if !decode(w, r, &in) {
-		return
-	}
 	r, permit := m.beginAIRead(w, r, "report-polish", &in, &in.Confirmation)
 	if permit == nil {
 		return

@@ -91,20 +91,6 @@ func (m *Module) mountAI(r chi.Router) {
 	r.Post("/projects-hub/{id}/ai/summary/preview", m.handleAISummary)
 }
 
-// requireAI 接收 HTTP 响应与请求，返回是否允许采集上下文。先检查身份与项目限制，失败时不读取仓库或远端日志。
-func (m *Module) requireAI(w http.ResponseWriter, r *http.Request) bool {
-	w.Header().Set("Cache-Control", "no-store")
-	if m.aiOwner(r) == "" || !m.st.allowsAI(r.Context(), chi.URLParam(r, "id")) {
-		writeErr(w, 403, errors.New("项目不可用或已禁止 AI 使用"))
-		return false
-	}
-	if m.AI == nil || !m.AI.Configured() {
-		writeErr(w, http.StatusPreconditionFailed, errors.New("尚未配置 AI 模型，请先前往面板设置 › AI 进行配置"))
-		return false
-	}
-	return true
-}
-
 // handleAIStatus 接收 HTTP 响应与请求，仅写出配置状态，无返回值或凭据，读取失败视作不可用。
 func (m *Module) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -129,17 +115,11 @@ func tailUTF8(s string, maxBytes int) string {
 
 // handleAICommitMessage 接收 HTTP 响应与请求，读取本项目允许的文件并预览或生成提交说明。无返回值，来源无效时写出错误。
 func (m *Module) handleAICommitMessage(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
 	var in struct {
 		Confirmation string   `json:"confirmation"`
 		Files        []string `json:"files"`
 		Style        string   `json:"style"` // conventional | plain
 		Lang         string   `json:"lang"`  // zh | en
-	}
-	if !decode(w, r, &in) {
-		return
 	}
 	r, permit := m.beginAIRead(w, r, "commit-message", &in, &in.Confirmation)
 	if permit == nil {
@@ -186,9 +166,6 @@ func (m *Module) handleAICommitMessage(w http.ResponseWriter, r *http.Request) {
 
 // handleAIDiagnose 接收 HTTP 响应与请求，按项目和运行标识重新取日志。无返回值，缺失、跨项目或不完整的来源直接拒绝。
 func (m *Module) handleAIDiagnose(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
 	var in struct {
 		Confirmation string `json:"confirmation"`
 		Source       string `json:"source"`
@@ -198,9 +175,6 @@ func (m *Module) handleAIDiagnose(w http.ResponseWriter, r *http.Request) {
 		Lines       *disclosure.CILogRange `json:"lines,omitempty"`
 		RunID       string                 `json:"run_id"`
 		JobID       int64                  `json:"job_id"`
-	}
-	if !decode(w, r, &in) {
-		return
 	}
 	r, permit := m.beginAIRead(w, r, "diagnose", &in, &in.Confirmation)
 	if permit == nil {
@@ -298,16 +272,10 @@ type DecomposedTask struct {
 
 // handleAIDecomposePlan 接收 HTTP 响应与请求，预览或输出待人工审核的任务，绝不直接写库。无返回值，模型或解析失败写出错误。
 func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
 	var in struct {
 		Confirmation string `json:"confirmation"`
 		Prompt       string `json:"prompt"`
 		MilestoneID  string `json:"milestone_id"`
-	}
-	if !decode(w, r, &in) {
-		return
 	}
 	r, permit := m.beginAIRead(w, r, "decompose-plan", &in, &in.Confirmation)
 	if permit == nil {
@@ -453,15 +421,9 @@ func parseDecomposedTasks(raw string) ([]DecomposedTask, error) {
 
 // handleAISummary 接收 HTTP 响应与请求，从当前项目读取区间内的提交与计划。无返回值，模型或授权错误经 HTTP 返回。
 func (m *Module) handleAISummary(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w, r) {
-		return
-	}
 	var in struct {
 		Confirmation string `json:"confirmation"`
 		Days         int    `json:"days"` // 默认最近七天
-	}
-	if !decode(w, r, &in) {
-		return
 	}
 	r, permit := m.beginAIRead(w, r, "summary", &in, &in.Confirmation)
 	if permit == nil {

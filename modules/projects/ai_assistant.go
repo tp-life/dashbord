@@ -297,19 +297,11 @@ func (m *Module) handleAIContext(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var in assistantInput
-	current := m.readAssistantRequest(w, r, &in)
-	if current == nil {
-		return
-	}
 	r, permit := m.beginAIRead(w, r, "ask", &in, &in.Confirmation)
 	if permit == nil {
 		return
 	}
 	defer permit.release()
-	if !current() {
-		writeErr(w, 409, errAIContext)
-		return
-	}
 
 	in.Question = strings.TrimSpace(in.Question)
 	if in.Question == "" || len(in.Question) > 3000 || strings.Count(in.Question, "\n") > 30 || !in.hasSelection() {

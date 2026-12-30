@@ -72,7 +72,8 @@ func (in *interruptedAIInput) Read(dst []byte) (int, error) {
 	return in.Reader.Read(dst)
 }
 
-// TestAssistantStopWhileDecoding 接收 t（*testing.T），无返回值。在读取请求体前停止后，旧请求不得取得新的确认或提交清单。
+// TestAssistantStopWhileDecoding 接收 t（*testing.T），无返回值。每种取材入口在解码期间撤销时都必须先拒绝旧请求。
+// 通过读取回调串行改变现场，避免依赖网络速度、睡眠或调度顺序。候选接口也不能在撤销后进入参数校验或外部读取。
 func TestAssistantStopWhileDecoding(t *testing.T) {
 	_, st := openTestProjectsStore(t)
 	p, err := st.CreateProject(Project{Name: "本轮私有资料", LocalDir: newFixtureRepo(t)})
@@ -80,18 +81,109 @@ func TestAssistantStopWhileDecoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewWithStore(st)
-	m.AI = &captureAI{model: "fixture"}
+	client := &captureAI{model: "fixture"}
+	m.AI = client
+	owner := "first"
+	// 接收模拟 HTTP 请求，返回当前身份字符串，无错误。身份只在读取回调中切换。
+	m.DraftOwner = func(*http.Request) string { return owner }
 	router := chi.NewRouter()
 	m.Mount(router)
-	for _, route := range []string{"ask/preview", "commits"} {
-		// 无参撤销当前项目，无返回值。登记时间早于正文解码完成，不能靠后面的 Git 读取自行发现中断。
-		stop := func() { st.aiRuns.cancel(p.ID) }
-		body := &interruptedAIInput{strings.NewReader(`{"project":true,"question":"列出范围"}`), stop}
+	// reject 接收路由、原始 JSON 字符串及读取时的变更回调，无返回值。请求必须读到变更位置且不产生预览、候选或外发。
+	reject := func(route, raw string, change func()) {
+		t.Helper()
+		body := &interruptedAIInput{strings.NewReader(raw), change}
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/projects-hub/"+p.ID+"/ai/"+route, body))
-		if body.stop != nil || w.Code != http.StatusConflict || strings.Contains(w.Body.String(), p.Name) || strings.Contains(w.Body.String(), "confirmation") {
-			t.Fatal("停止后旧请求获得了新一轮权限", route, w.Code)
+		if body.stop != nil || w.Code != http.StatusConflict || strings.Contains(w.Body.String(), p.Name) ||
+			strings.Contains(w.Body.String(), "confirmation") || strings.Contains(w.Body.String(), `"items"`) || client.calls != 0 {
+			t.Fatal("解码期间撤销后仍签发或交付了旧范围", route, w.Code)
 		}
+	}
+	// 无参数及返回值。只撤销本机代次，不更新项目版本，确保项目时间戳不能掩盖漏检。
+	stop := func() { st.aiRuns.cancel(p.ID) }
+	// 无参数及返回值。身份切换和项目级停止分别覆盖，确保单独任一变化均能阻止取材。
+	changeOwner := func() { owner = "second" }
+	for _, route := range []string{"ask/preview", "commit-message/preview", "diagnose/preview", "decompose-plan/preview", "summary/preview", "report-polish/preview", "commits", "commit-files", "materials"} {
+		const raw = `{"project":true,"question":"列出范围","days":7,"prompt":"列出范围","field":"next","text":"待核对"}`
+		reject(route, raw, stop)
+		reject(route, raw, changeOwner)
+		owner = "first"
+	}
+	// 无参修改项目说明，无返回值。只改项目版本，不依赖停止代次，写入失败时立即终止。
+	reject("summary/preview", `{"days":7}`, func() {
+		p.Description = "上传期间修改"
+		if _, err := st.UpdateProject(p.ID, *p); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 第二个身份的确认恰好出现在第一个身份开始上传的请求内。不能在解码后根据新身份重新认领这份确认。
+	owner = "second"
+	got := aiPost(t, m, p.ID+"/ai/summary/preview", map[string]int{"days": 7})
+	var preview struct{ Confirmation string }
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &preview) != nil || preview.Confirmation == "" {
+		t.Fatal("未能建立对照预览", got.Code)
+	}
+	owner = "first"
+	raw, err := json.Marshal(map[string]any{"days": 7, "confirmation": preview.Confirmation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reject("summary", string(raw), changeOwner)
+}
+
+// TestAIRequestAmbiguity 接收 t（*testing.T），无返回值。重复的选择、嵌套版本及尾随对象必须在取材前拒绝，错误不得回显正文。
+func TestAIRequestAmbiguity(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "唯一选择"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	client := &captureAI{model: "fixture"}
+	m.AI = client
+	router := chi.NewRouter()
+	m.Mount(router)
+	for _, raw := range []string{
+		`{"project":false,"Project":true,"question":"fixture-private"}`,
+		`{"project":true,"question":"fixture-private","que\u0073tion":"覆盖"}`,
+		`{"pages":[{"id":"a","id":"b"}],"question":"fixture-private"}`,
+		`{"session":{"revision":"a","Revision":"b"},"question":"fixture-private"}`,
+		`{"project":true,"question":"fixture-private"} {"confirmation":"extra"}`,
+		"null",
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/projects-hub/"+p.ID+"/ai/ask/preview", strings.NewReader(raw)))
+		if w.Code != 400 || strings.Contains(w.Body.String(), "fixture-private") || client.calls != 0 {
+			t.Fatal("未拒绝多义请求或返回原文", w.Code)
+		}
+	}
+}
+
+// TestAIProjectChangeDuringRecheck 接收 t（*testing.T），无返回值。模拟外部取材已成功、项目说明恰好修改，过时的授权不得启动模型。
+func TestAIProjectChangeDuringRecheck(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "发送前复核"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &captureAI{model: "fixture"}
+	checked := false
+	// 无参数，返回固定的有效登录状态，无错误。排除身份切换造成的提前拒绝。
+	sameOwner := func() bool { return true }
+	// 接收模型调用上下文，返回外部资料仍有效。项目写入串行完成，失败终止测试，不借助外部撤销信号。
+	recheck := func(ctx context.Context) bool {
+		checked = true
+		p.Description = "复核期间修改"
+		if _, err := st.UpdateProject(p.ID, *p); err != nil {
+			t.Fatal(err)
+		}
+		return ctx.Err() == nil
+	}
+	approved := approvedAI{LLMStreamer: client, store: st, project: p.ID, version: p.UpdatedAt, generation: st.aiRuns.generation(p.ID),
+		expires: time.Now().Add(time.Minute), sameOwner: sameOwner, recheck: recheck}
+	if _, err := approved.Stream(t.Context(), ai.Request{}, nil); err == nil || !checked || client.calls != 0 {
+		t.Fatal("外部复核没有阻止过期版本发送", err)
 	}
 }
 

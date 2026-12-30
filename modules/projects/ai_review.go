@@ -123,7 +123,10 @@ func (m *Module) reviewAI(w http.ResponseWriter, r *http.Request, id string, sco
 		writeErr(w, 400, errors.New("无法核对完整资料，请缩小范围后重新预览"))
 		return nil
 	}
-	data, err := json.Marshal([]any{owner, id, generation, policy, scope.action, scope.source, scope.files, scope.selected, cfg.Provider, cfg.Model, cfg.BaseURL, cfg.ViaProxy, raw, req})
+	// 相同地址和模型也可能切换到另一账号。只将凭据摘要和生成设置混入本次确认，避免复制密钥到序列化的材料。
+	// 不包含语音等无关配置。短期表只保留整体摘要，不单独保存凭据摘要，也不把它作为界面可见的版本。
+	data, err := json.Marshal([]any{owner, id, generation, policy, scope.action, scope.source, scope.files, scope.selected,
+		cfg.Provider, cfg.Model, cfg.BaseURL, cfg.ViaProxy, cfg.Effort, sha256.Sum256([]byte(cfg.APIKey)), raw, req})
 	if err != nil {
 		writeErr(w, 500, errors.New("无法核对外发范围"))
 		return nil

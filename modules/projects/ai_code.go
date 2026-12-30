@@ -165,13 +165,14 @@ func (m *Module) handleAssistantFiles(w http.ResponseWriter, r *http.Request) {
 		Commit assistantCommitChoice `json:"commit"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	current := m.readAssistantRequest(w, r, &in)
-	if current == nil {
+	r, permit := m.readAssistantRequest(w, r, &in, "")
+	if permit == nil {
 		return
 	}
+	defer permit.release()
 	id := chi.URLParam(r, "id")
 	evidence, err := m.st.assistantGitSources(r.Context(), id, assistantInput{TaskID: in.Task, Commits: []assistantCommitChoice{in.Commit}}, true)
-	if err != nil || evidence.files == nil || !current() {
+	if err != nil || evidence.files == nil || !permit.current(r, m) {
 		writeErr(w, 409, errAIContext)
 		return
 	}

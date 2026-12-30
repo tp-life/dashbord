@@ -32,43 +32,27 @@ type assistantPage struct {
 // handleAssistantCandidates 接收 w（HTTP 响应）和 r（检索词及游标请求），无返回值。
 // 限制在当前项目，复用笔记的授权查询和独立游标。请求前后均核实项目策略，失败不返回旧标题或命中数量。
 func (m *Module) handleAssistantCandidates(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
 	id, task := chi.URLParam(r, "id"), chi.URLParam(r, "tid")
-	owner := m.aiOwner(r)
-	generation := m.st.aiRuns.generation(id)
-	if task == "" {
-		if !m.requireAI(w, r) {
-			return
-		}
-	} else if owner == "" || !m.st.canReadHandoffNotes(r.Context(), id, task) {
-		// 手工简报不调用模型，允许未配置模型的设备选材，仍检查项目限制和已保存任务归属。
-		writeErr(w, 403, errAIContext)
-		return
-	}
 	var in struct {
 		Query  string `json:"query"`
 		Cursor string `json:"cursor"`
 	}
-	if !decode(w, r, &in) {
+	r, permit := m.readAssistantRequest(w, r, &in, task)
+	if permit == nil {
 		return
 	}
+	defer permit.release()
 	query := strings.TrimSpace(in.Query)
 	if len(query) > 512 || strings.ContainsRune(query, 0) {
 		writeErr(w, 400, errAIContext)
 		return
 	}
-	// 与发送共用停止通道。登记之前若已经停止，不能以新代次重新发起旧页面的查询。
-	reading, release := m.st.aiRuns.register(r.Context(), id)
-	defer release()
-	if owner == "" || owner != m.aiOwner(r) || generation != m.st.aiRuns.generation(id) || reading.Err() != nil {
-		writeErr(w, 409, errAIContext)
-		return
-	}
-	ctx, cancel := context.WithTimeout(reading, 3*time.Second)
+	// 外部笔记能力占用独立的三秒预算。停止项目时沿用许可的父上下文中止查询。
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	req := activityRequest{Source: "note", Scope: "project", Query: query, Cursor: in.Cursor}
 	hits, err := m.noteActivity(ctx, id, req)
-	if err != nil || generation != m.st.aiRuns.generation(id) || owner != m.aiOwner(r) || !m.st.allowsAI(ctx, id) || task != "" && !m.st.canReadHandoffNotes(ctx, id, task) {
+	if err != nil || ctx.Err() != nil || task != "" && !m.st.canReadHandoffNotes(ctx, id, task) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
@@ -76,7 +60,7 @@ func (m *Module) handleAssistantCandidates(w http.ResponseWriter, r *http.Reques
 		hits[i].Title = boundedAIText(hits[i].Title, 256, false)
 	}
 	page, err := req.page(id, hits)
-	if err != nil {
+	if err != nil || !permit.current(r, m) {
 		writeErr(w, 409, errAIContext)
 		return
 	}

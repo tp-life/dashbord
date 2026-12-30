@@ -53,10 +53,11 @@ func (m *Module) handleAssistantCommits(w http.ResponseWriter, r *http.Request) 
 		Query  string `json:"query"`
 		Cursor string `json:"cursor"`
 	}
-	current := m.readAssistantRequest(w, r, &in)
-	if current == nil {
+	r, permit := m.readAssistantRequest(w, r, &in, "")
+	if permit == nil {
 		return
 	}
+	defer permit.release()
 	if len(in.Query) > 512 || len(in.Task) > 512 || len(in.Cursor) > 64 || strings.ContainsRune(in.Query+in.Task, 0) {
 		writeErr(w, 400, errAIContext)
 		return
@@ -67,7 +68,7 @@ func (m *Module) handleAssistantCommits(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	page, err := commitCandidates(evidence.items, evidence.revision, in.Query, in.Cursor)
-	if err != nil || !current() {
+	if err != nil || !permit.current(r, m) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
