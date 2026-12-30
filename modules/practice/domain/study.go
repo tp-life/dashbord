@@ -102,8 +102,29 @@ type InkStroke struct {
 	XY []int  `json:"xy"`
 }
 
+// FocusBookmark 是单个专注会话内的弱引用。只保留学习资料及修订号、行号或文件指纹与毫秒，不携带原文、标题或设备路径。
+type FocusBookmark struct {
+	Material string `json:"material"`
+	Revision string `json:"revision"`
+	Line     int    `json:"line,omitempty"`
+	Version  string `json:"version,omitempty"`
+	AtMS     int64  `json:"at_ms,omitempty"`
+}
+
+// Validate 无参数，校验定位的唯一解释，返回格式或范围错误。资料可能稍后才从另一设备到达，重放时不要求父资料存在。
+// 文本从第一行开始，媒体从第零毫秒开始；两者互斥，实际范围和版本由打开原件的设备再次核对。
+func (b FocusBookmark) Validate() error {
+	text := b.Line > 0 && b.Line <= 999999 && b.Version == "" && b.AtMS == 0
+	media := b.Line == 0 && mediaVersion(b.Version) && b.AtMS >= 0 && b.AtMS <= 1<<53-1
+	if !studyRecordUUID.MatchString(b.Material) || !studyRecordUUID.MatchString(b.Revision) || !(text || media) {
+		return errors.New("专注资料的版本或位置无效")
+	}
+	return nil
+}
+
 // Checkpoint 按会话保存停点。空指针表示不修改笔记，显式空字符串表示清除。
 type Checkpoint struct {
+	Bookmark *FocusBookmark `json:"bookmark,omitempty"`
 	// 页面可见区间独立于有效学习和休息。旧版没有该字段，不从笔记或心跳间隔推算停留时长。
 	Visible *Span `json:"visible,omitempty"`
 	// 每次落笔独立登记；撤销只指向看过的笔划，不能覆盖另一台设备的批注。
@@ -201,6 +222,11 @@ func (e StudyEvent) Validate() error {
 		if p.Session == "" || p.Session == e.ID || len(p.Spans) > 128 || p.Note != nil && len(*p.Note) > 16384 {
 			return errors.New("停点或笔记无效，笔记最多 16 KB")
 		}
+		if p.Bookmark != nil {
+			if err := p.Bookmark.Validate(); err != nil {
+				return err
+			}
+		}
 		// 画布固定为 1000 × 500，限制点数避免离线重放生成无界路径，新增、撤销不可混在同一个操作。
 		if len(p.Ink) > 2048 || len(p.Ink)%2 != 0 || len(p.Erase) > 128 || p.Erase == e.ID || (p.Erase != "" && len(p.Ink) > 0) {
 			return errors.New("手写批注或撤销编号无效")
@@ -224,6 +250,7 @@ func (e StudyEvent) Validate() error {
 
 // Session 为可恢复的会话投影。有效时长由事件重建，停点按会话保留，不能用最远进度覆盖回读位置。
 type Session struct {
+	Bookmark *FocusBookmark `json:"bookmark,omitempty"`
 	// 只在受保护的续学响应中按需组装，不进入原始同步事件和报告。
 	Clock          *ResumeClock `json:"clock,omitempty"`
 	VisibleSeconds int64        `json:"visible_seconds,omitempty"`
@@ -379,6 +406,10 @@ func replayAgenda(d Day, events []StudyEvent, all bool) (Agenda, error) {
 		s := byID[p.Session]
 		if s == nil || s.Day != e.Day {
 			continue
+		}
+		// 使用事件顺序而非最大行号或时间。后续计时、笔记与另一会话的回读都不能挪动此处。
+		if p.Bookmark != nil {
+			s.Bookmark = p.Bookmark
 		}
 		if len(p.Ink) > 0 && !erased[inkRef{e.Day, p.Session, e.ID}] {
 			s.Ink = append(s.Ink, InkStroke{ID: e.ID, XY: p.Ink})

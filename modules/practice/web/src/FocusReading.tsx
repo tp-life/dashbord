@@ -12,7 +12,7 @@ import { useReading, type ReadingLibrary } from './useReading'
 import { group, formats, type Item, type Shelf } from './materials'
 import { MediaRoom } from './MediaStudy'
 import { clockText } from './mediaTimeline'
-import type { Task } from './study'
+import type { FocusBookmark, Task } from './study'
 import type { StudyIdentity } from './studyWorkspace'
 
 export type FocusLibrary = {
@@ -61,6 +61,8 @@ export function useFocusLibrary(owner: StudyIdentity | undefined, offline: boole
 }
 
 type Props = {
+  bookmark?: FocusBookmark
+  pin: (value: FocusBookmark) => void
   reading: FocusLibrary
   task: Task
   ask?: (choice: ReadingChoice) => boolean
@@ -81,12 +83,21 @@ function rank(task: Task, file: LocalReading | undefined, live?: Item) {
   return links.length ? 1 : 2
 }
 
-/** FocusReading 接收已授权目录、任务、标疑、按次提问及授权摘录回调、面板显隐及笔记锁，返回资料列表和内嵌阅读器或播放器。
+/** matchesEdition 接收会话位置和在线目录项，返回原修订是否仍对应当前来源。未同步的修订、撤回或冲突都不能匹配。
+ * 标题和标签不参与版本比较，避免资料整理后无法回读；即使标题相同，也不能跨资料或跨版本跳转。
+ */
+function matchesEdition(mark: FocusBookmark, item: Item) {
+  const old = item.history.find(row => row.id === mark.revision)
+  return !!old && !old.removed && sameEdition({ material: mark.material, source: old.value.source }, item)
+}
+
+/** FocusReading 接收已授权目录、任务、会话定位与登记回调、标疑、按次提问及授权摘录回调、面板显隐及笔记锁，返回资料列表和内嵌阅读器或播放器。
  * 当前选段被清理、换版或暂停时立即卸载阅读器，禁止暗中切换到另一份内容；只有用户选择才展开原文。
  */
-export function FocusReading({ reading, task, markQuestion, excerpt, ask, disabled, visible }: Props) {
+export function FocusReading({ reading, bookmark, pin, task, markQuestion, excerpt, ask, disabled, visible }: Props) {
   const { library, items, offline, failed, retry, cards } = reading
   const [opened, open] = useState('')
+  const [resume, restore] = useState<FocusBookmark>()
   const [hidden, conceal] = useState(false)
   const [size, resize] = useState(17)
   const [spacing, space] = useState(0)
@@ -111,12 +122,40 @@ export function FocusReading({ reading, task, markQuestion, excerpt, ask, disabl
     ('item' in a ? a.item.value.title : a.file.book.title).localeCompare('item' in b ? b.item.value.title : b.file.book.title, 'zh-CN'))
   const course = courses.find(row => row.key === opened)
   const checking = !offline && !items
-  /** select 接收本机文件名或课程版本键 name，切换或关闭资料，无返回值。闭卷回忆默认遮挡正文，必须主动揭晓。 */
-  function select(name: string) { open(name); conceal(task.kind === 'recall') }
+  // 离线时只能匹配下载时核对的修订。换选段后必须重新检查实际行号范围，不能把超界行号挪到第一行。
+  const line = bookmark?.line
+  const text = bookmark && line ? rows.find(({ file, live }) => {
+    const { book } = file
+    const range = book.range!
+    return book.material === bookmark.material && line >= range.from &&
+      line < range.from + range.text.split('\n').length &&
+      (live ? matchesEdition(bookmark, live) : book.editionRevision === bookmark.revision)
+  }) : undefined
+  const media = bookmark?.version ? courses.find(({ item }) => {
+    const version = item.value.progress.point?.version ?? item.value.outline?.version
+    return matchesEdition(bookmark, item) && (!version || version === bookmark.version)
+  }) : undefined
+  /** select 接收本机文件名或课程版本键 name 及可选的会话位置，切换或关闭资料，无返回值。普通打开仍使用全局进度。 */
+  function select(name: string, mark?: FocusBookmark) {
+    open(name)
+    restore(mark)
+    conceal(task.kind === 'recall')
+  }
   if (!cards) return null
   if (course) return <MediaRoom key={course.key} item={course.item} scope={cards.owner.scope} reload={retry}
-    inline={{ visible, disabled, append: excerpt }} close={() => select('')} />
+    inline={{ visible, disabled, append: excerpt,
+      resume: resume?.version ? { version: resume.version, at: resume.at_ms ?? 0 } : undefined,
+      pin: (version, at_ms) => pin({ material: course.item.material, revision: course.item.heads[0], version, at_ms }),
+    }} close={() => select('')} />
   return <div className="min-w-0 space-y-3 text-sm">
+    {!opened && !checking && bookmark && <div className="rounded-lg bg-surface-subtle p-3">
+      {text ? <button className="ui-btn ui-btn-sm" onClick={() => select(text.file.name + ':' + text.file.book.range?.at, bookmark)}>
+        继续本次专注 · 第 {bookmark.line} 行
+      </button> : media ? <button className="ui-btn ui-btn-sm" onClick={() => select(media.key, bookmark)}>
+        继续本次专注 · {clockText(bookmark.at_ms ?? 0)}
+      </button> : <p>本次专注的原资料、版本或选段暂不可用。请同步后核对来源，并在本机准备对应范围。</p>}
+      {(text || media) && <p className="mt-1 break-words text-xs text-muted">{text?.live?.value.title || text?.file.book.title || media?.item.value.title} · 不改变资料库进度</p>}
+    </div>}
     {!checking && !courses.length && !copies.length && !opened && !library.broken && !library.message &&
       <p className="text-sm text-muted">本机暂无选段。可在资料库用「准备离线阅读」保存有权阅读的文本。{offline ? '联网后可选择课程。' : '也可登记音视频后在这里选取本机文件。'}</p>}
     {library.message && <Notice tone="warn">{library.message} <button className="underline" onClick={library.refresh}>重试读取</button></Notice>}
@@ -138,7 +177,9 @@ export function FocusReading({ reading, task, markQuestion, excerpt, ask, disabl
           </div>
         </details>
         <ReadingBody key={active.file.name + ':' + active.file.book.range?.at} file={active.file} live={active.live} library={library} close={() => select('')}
-          focus={{ markQuestion, excerpt, ask, disabled, makeCard: start && (line => start(startCard(active.file.book, line, active.live))), concealed: hidden, toggle: () => conceal(!hidden),
+          focus={{ markQuestion, excerpt, ask, disabled, initialLine: resume?.line,
+            pin: line => pin({ material: active.file.book.material, revision: active.file.book.editionRevision ?? active.file.book.parents[0], line }),
+            makeCard: start && (line => start(startCard(active.file.book, line, active.live))), concealed: hidden, toggle: () => conceal(!hidden),
             style: { fontSize: size, letterSpacing: spacing, lineHeight: height, maxWidth: width + 'em' } }} />
       </> : <div className="max-h-72 space-y-2 overflow-auto">
         {choices.map(choice => {

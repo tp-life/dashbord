@@ -33,7 +33,7 @@ export function MediaStudy(props: Props) {
 }
 
 /** 专注面板只允许手动追加时间定位。当前可见性和禁用标记仅控制本次交互，不写入媒体或学习偏好。 */
-type InlineStudy = { visible: boolean; disabled: boolean; append: (text: string) => boolean }
+type InlineStudy = { resume?: { version: string; at: number }; pin: (version: string, at: number) => void; visible: boolean; disabled: boolean; append: (text: string) => boolean }
 
 /** MediaRoom 接收资料、授权范围、引用、关闭回调及可选专注面板配置，返回一次性媒体学习弹窗或内嵌播放器。文件不兼容或原件变化时只显示错误，不退回在线链接。 */
 export function MediaRoom({ owner, item, scope, fixed, reload, close, inline }: Props & { close: () => void; inline?: InlineStudy }) {
@@ -80,7 +80,7 @@ export function MediaRoom({ owner, item, scope, fixed, reload, close, inline }: 
     return [...notes.values()].sort((a,b) => a.at_ms - b.at_ms)
   }, [item.history, file, limit, fixed])
   const range = fixed ?? source
-  const expected = fixed?.version ?? progress.point?.version ?? outline?.version
+  const expected = fixed?.version ?? progress.point?.version ?? outline?.version ?? inline?.resume?.version
 
   /** bindPlayer 接收媒体节点或卸载信号，返回空。路由切换时引用会先于清理函数置空，必须在解绑时主动停止旧节点的音轨。 */
   const bindPlayer = useCallback((node: HTMLMediaElement | null) => {
@@ -155,7 +155,12 @@ export function MediaRoom({ owner, item, scope, fixed, reload, close, inline }: 
       clear(); warn('已保存的章节超出文件时长，请核对原件或在资料编辑器清除目录')
       return
     }
-    if (!control.setup(range, fixed?.start_ms ?? progress.point?.at_ms)) {
+    // 仅在用户按会话停点进入、且重新选取的原件指纹一致时跳转。换版后不得把旧毫秒套用到新文件。
+    if (inline?.resume && inline.resume.version !== file?.version) {
+      clear(); warn('文件与本次专注停点不符，请重新选择原件')
+      return
+    }
+    if (!control.setup(range, fixed?.start_ms ?? inline?.resume?.at ?? progress.point?.at_ms)) {
       clear(); warn('原件时长不足或无法定位，请核对登记的起止毫秒和文件版本')
     }
   }
@@ -278,6 +283,7 @@ export function MediaRoom({ owner, item, scope, fixed, reload, close, inline }: 
                 video.pause()
                 setFrame({ video, at: position() })
               }}>截取画面</button>}
+              {inline && <button className="ui-btn ui-btn-sm" disabled={inline.disabled || saving || !limit} onClick={() => inline.pin(file.version, position())}>记住本次专注时间</button>}
               {progress.point && <button className="ui-btn ui-btn-sm" onClick={() => control.seek(progress.point!.at_ms)}>回到停点</button>}
             </div>}
             {selected && <div className="space-y-2 rounded-lg border border-hairline p-2">

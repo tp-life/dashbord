@@ -14,7 +14,7 @@ import { acceptsStudyKey } from './studyKeys'
 import { Card, Notice } from './runtime'
 import { errText, newID } from './shared'
 import type { Point } from './studyProgress'
-import { clockText, type Session, type Span, type StudyData, type Task } from './study'
+import { clockText, type FocusBookmark, type Session, type Span, type StudyData, type Task } from './study'
 
 /** 运行态只存在当前标签页。停点与已确认区间通过学习事件跨端恢复。 */
 type Timer = {
@@ -33,6 +33,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
   save: (point: Point, title: string) => Promise<boolean>; waiting: number; offline: boolean; protectedCopy: boolean; open?: () => void; lock?: () => void
 }) {
   const [, redraw] = useState(0)
+  const [bookmark, remember] = useState(session.bookmark)
   const [ink, setInk] = useState(session.ink ?? [])
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -148,13 +149,16 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
     }
   }
 
-  /** annotate 接收一笔坐标或待撤销编号，无返回值。先入与文本相同的待交队列，连续落笔由同一个发送循环串行处理。
+  /** annotate 接收一笔坐标、待撤销编号或本次专注的资料定位，无返回值。先入与文本相同的待交队列，连续落笔由同一个发送循环串行处理。
    * 笔划只表示批注，不生成有效时长、评分或已完成记录。请求失败后保留原操作号供重试。
    */
-  function annotate(change: { ink?: number[]; erase?: string }) {
+  function annotate(change: { ink?: number[]; erase?: string; bookmark?: FocusBookmark }) {
     const id = newID()
     const xy = change.ink
-    setInk(old => xy ? [...old, { id, xy }] : old.filter(v => v.id !== change.erase))
+    if (change.bookmark) {
+      remember(change.bookmark)
+      setNotice('本次专注已选择' + (change.bookmark.line ? '第 ' + change.bookmark.line + ' 行' : '播放位置') + '，回到资料列表可继续。')
+    } else setInk(old => xy ? [...old, { id, xy }] : old.filter(v => v.id !== change.erase))
     timer.activity = now()
     timer.pending.push({ id, day: session.day, point: { session: session.id, spans: [], done: false, ...change } })
     void flush()
@@ -459,6 +463,9 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
         {(offline || waiting > 0) && <p role="status" className="text-sm text-muted">
           {offline && '离线学习 · '}{waiting ? waiting + ' 条停点已加密，待服务器确认' : protectedCopy ? '停点将保存在本机，联网后补交' : '当前无法加密暂存，请保持此页并联网保存'}
         </p>}
+        {bookmark && !showText && reading && <button className="ui-btn ui-btn-sm" onClick={toggleReading}>
+          本次专注停点 · {bookmark.line ? '第 ' + bookmark.line + ' 行' : clockText(Math.floor((bookmark.at_ms ?? 0) / 1000))}
+        </button>}
         {notice && <p role="status" className="text-sm text-muted">{notice}</p>}
         <div className="flex min-w-0 flex-wrap items-start gap-4">
           {plan && <FocusRoute plan={plan} session={session} shortcuts={!help} disabled={blocked || !!waiting || !!publication.cancel}
@@ -466,7 +473,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
           <div className="@container/panes min-w-0 flex-1">
             <div className="flex min-w-0 flex-col gap-y-4 @min-[42rem]/panes:flex-row">
               {reading && <section aria-label="专注阅读" hidden={!showText} className="min-w-0 @min-[42rem]/panes:min-w-[17rem]" style={{ flex: showSide ? split : 1 }}>
-                <FocusReading visible={showText} task={session.task} reading={reading} markQuestion={question} excerpt={append} ask={tutor.selectReading} disabled={blocked} />
+                <FocusReading bookmark={bookmark} pin={value => annotate({ bookmark: value })} visible={showText} task={session.task} reading={reading} markQuestion={question} excerpt={append} ask={tutor.selectReading} disabled={blocked} />
               </section>}
               {/* 键盘和辅助技术使用上方原生滑杆。这里提供同一操作的鼠标与触屏拖动，双击恢复默认比例。 */}
               {showText && showSide && <div aria-hidden="true" title="拖动调整资料宽度，双击恢复"

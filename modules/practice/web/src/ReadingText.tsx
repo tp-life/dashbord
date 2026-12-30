@@ -107,6 +107,8 @@ export function TextReader(props: ReaderProps) {
 
 /** 专注模式标疑只传题名和行号，制卡只传行号。原文仅在单独确认摘录后进入停点，不参与制卡和自测评分。 */
 type FocusOptions = {
+  initialLine?: number
+  pin: (line: number) => void
   ask?: (choice: ReadingChoice) => boolean
   excerpt: (value: string) => boolean
   markQuestion: (title: string, line: number) => void
@@ -128,7 +130,9 @@ export function ReadingBody({ file, library, live, close, card, focus }: ReaderP
   const last = book.pending.at(-1)?.line ?? (live ? savedLine(live) : book.confirmed)
   const prior = live ? live.value.progress.resume : book.prior
   const atOpen = useRef(prior)
-  const [line, select] = useState(last && last >= range.from && last <= end ? last : range.from)
+  // 只在用户从专注停点进入时优先采用会话位置。后续同步变化不能抢走正在阅读的选行。
+  const initial = focus?.initialLine ?? last
+  const [line, select] = useState(initial && initial >= range.from && initial <= end ? initial : range.from)
   const [needle, search] = useState('')
   const [saving, wait] = useState(false)
   const [message, report] = useState('')
@@ -208,6 +212,7 @@ export function ReadingBody({ file, library, live, close, card, focus }: ReaderP
       {message && <p role="status">{message}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <button className="ui-btn" onClick={close}>关闭阅读</button>
+        {focus && <button className="ui-btn" disabled={focus.disabled} onClick={() => focus.pin(line)}>记住本次专注行号</button>}
         {focus && <button className="ui-btn" disabled={!focus.makeCard} onClick={() => focus.makeCard?.(line)}>从此行制卡</button>}
         {live && card && <button className="ui-btn" onClick={() => card(live,line)}>从此行制卡</button>}
         <button className="ui-btn ui-btn-primary" disabled={saving || !!book.rejected} onClick={mark}>保存阅读位置</button>

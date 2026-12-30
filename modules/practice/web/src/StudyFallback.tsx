@@ -15,6 +15,8 @@ export function pendingSession(session: Session, entries: PointEntry[]): Session
     const point = entry.ticket.change.point
     if (point.session !== session.id || entry.ticket.rejected) continue
     points.push(point)
+    // 只投影本会话中尚未被拒绝的停点。按加密队列顺序重放，允许主动回读更早的内容。
+    if (point.bookmark) result.bookmark = point.bookmark
     if (point.note !== undefined) result.note = point.note
     // 回执丢失时服务端可能已经含有这笔批注。按原操作号去重，并按本机写入顺序应用撤销。
     const id = entry.ticket.change.id

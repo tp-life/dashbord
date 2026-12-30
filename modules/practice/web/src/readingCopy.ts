@@ -13,6 +13,8 @@ export type Reading = {
   material: string; title: string; source: Source; parents: string[]; goals: string[]
   // 只用于断网时按目标查找本机选段。与停点父版本分开记录，更新书目关联不能替待交行号改写基线。
   linkHeads?: string[]
+  // 下载选段时核对的修订只随本机加密副本保留。普通阅读行号更新会替换父版本，不能让已确认的专注位置随之失效。
+  editionRevision?: string
   range?: TextRange; suspended?: boolean; confirmed?: number; prior?: string; pending: Mark[]; rejected?: string
 }
 export type LocalReading = { name: string; cipher: string; book: Reading }
@@ -61,6 +63,8 @@ export async function readLocal(owner: StudyIdentity) {
       const book = await unseal<Reading>(owner.key, name, cipher)
       if (!book.material || name !== prefix + book.material || !book.parents.length || !Array.isArray(book.pending) ||
         !book.source || !book.title || book.range && (!book.range.from || !book.range.text)) throw new Error('副本不完整')
+      // 老副本在解密后沿用已确认的父修订，下一次正常保存时一并落盘，不额外抢占多标签页写入。
+      book.editionRevision ??= book.parents[0]
       files.push({ name, cipher, book })
     } catch { broken++ }
   }
