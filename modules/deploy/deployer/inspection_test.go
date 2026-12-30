@@ -16,6 +16,61 @@ import (
 	"dashbord/modules/deploy/monitor"
 )
 
+// TestReleaseObservation 接收 t（*testing.T），无返回值。观察窗只采样一次时也要核对响应后指向，不得用重试遮蔽首次失败。
+func TestReleaseObservation(t *testing.T) {
+	eng, st, d, _ := releaseFixture(t)
+	link := filepath.Join(d.RemoteDir, "current")
+	var requests, mode atomic.Int32
+	// 接收响应写入器与请求，无返回值。通过原子变量切换样本，避免处理请求的协程与测试线程产生数据竞态。
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		switch mode.Swap(0) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			if err := os.Remove(link); err != nil {
+				t.Error(err)
+			}
+		}
+	}))
+	defer endpoint.Close()
+	d.HealthCheckType, d.HealthCheckTarget = "http", endpoint.URL
+	before, err := st.UpdateDeployment(d.ID, *d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.GetProject(before.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.GetHost(before.HostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, _, err := deployer.BindReleaseTarget(before, p, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := deployer.WithConfirmation(t.Context(), map[string]deployer.TargetBinding{d.ID: binding})
+	r, err := eng.Deploy(ctx, d.ID, deployer.DeployOptions{SkipBuild: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.GetDeployment(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = deployer.WithReviewedSource(ctx, deployer.ReviewedSource{ArtifactID: r.ArtifactID, SHA256: after.CurrentArtifactSHA256})
+	for _, sample := range []int32{0, 1, 2} {
+		requests.Store(0)
+		mode.Store(sample)
+		err := eng.ObserveRelease(ctx, before, r, time.Nanosecond)
+		if (err != nil) != (sample != 0) || requests.Load() != 1 {
+			t.Fatalf("观察样本 %d 请求次数 %d 结果 %v", sample, requests.Load(), err)
+		}
+	}
+}
+
 // TestManualInspection 接收 t（*testing.T，临时站点上下文），无返回值。
 // 被动检查触发请求、手动探活重复访问、混淆目录和记录版本或把失败响应解释为成功时报告失败。
 func TestManualInspection(t *testing.T) {

@@ -46,10 +46,14 @@ func verifyPackage(ctx context.Context, a *deploymodel.Artifact, project, platfo
 // verifyCurrent 通过 client（sshkit.Target）核实 dir 目录下 current 指向 version（均为 string）。
 // 返回目标失联、链接被替换或目录消失错误。只有仍持有本次切换结果才能尝试补偿，避免覆盖并发发布。
 func verifyCurrent(client sshkit.Target, dir, version string) error {
+	// 版本可来自旧设备同步，不能令目录拼接跳出 releases，也不能把控制字符带入日志。
+	if version == "" || version == "." || version == ".." || strings.ContainsAny(version, "/\\\x00\r\n") {
+		return delivery.ErrTargetChanged
+	}
 	link := sshkit.ShellQuote(path.Join(dir, "current"))
 	expected := sshkit.ShellQuote(path.Join(dir, "releases", version))
 	if _, err := runDirScript(client, dir, fmt.Sprintf(`[ -d %s ] && [ ! -L %s ] && [ "$(readlink %s)" = %s ]`, expected, expected, link, expected)); err != nil {
-		return fmt.Errorf("无法确认 current 指向版本 %s: %w", version, err)
+		return errors.New("无法确认 current 指向所选版本，请检查目标目录和连接")
 	}
 	return nil
 }

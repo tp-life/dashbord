@@ -175,6 +175,12 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### 分批发布与故障恢复
+
+1. 阶段末执行[批次调度](../../modules/deploy/tasks/waves_test.go)与[确认绑定](../../modules/deploy/deployer/confirmation_test.go)。让首批第二台在构建期间失去跳板密钥，确认全批未开始。再核对同级巡检刷新、磁盘告警、巡检过期和后续批次 CI 变更。
+2. 执行[观察窗口](../../modules/deploy/deployer/inspection_test.go)、[发布身份](../../modules/deploy/deployer/release_identity_test.go)和[回执事务](../../modules/deploy/store/release_result_test.go)。分别模拟单次 503、响应期间移除链接、发布前人工切换、回滚探活失败及并发编辑。确认无重复切换、无旧指向误报、无新草稿覆盖。
+3. 执行[代理恢复](../../modules/deploy/caddy/recovery_test.go)与[恢复历史](../../modules/deploy/web/tests/releaseRecovery.test.mjs)。代理旧文件恢复后让重载失败，核对原失败原因、现场保留和界面提示。模拟目标只记录命令顺序，真实多主机滚动、Caddy 文件权限与重载仍需在隔离环境联验。
+
 ### 部署环境与归档授权
 
 1. 阶段末执行[环境仓储](../../modules/deploy/store/environment_test.go)和[环境清单](../../modules/deploy/web/tests/environments.test.mjs)用例。旧实例不自动分配环境。打开改绑窗口后更名原环境、延迟同步定义或截断清单，确认改绑和解除均受阻。重新读取后允许人工处理仍悬空的标识。

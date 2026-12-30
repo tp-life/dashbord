@@ -21,7 +21,7 @@ func (r RecoveryReport) Valid() bool {
 	return r != (RecoveryReport{}) &&
 		slices.Contains([]string{"", "artifact", "probe", "build", "record", "connect", "verify", "transfer", "config", "hook", "switch", "activate", "health", "caddy"}, r.Failure) &&
 		slices.Contains([]string{"", "restored", "unverified"}, r.Files) &&
-		slices.Contains([]string{"", "restored", "reloaded", "unverified"}, r.Proxy) &&
+		slices.Contains([]string{"", "restored", "files_only", "reloaded", "unverified"}, r.Proxy) &&
 		slices.Contains([]string{"", "no_previous", "mismatch", "unverified", "verified"}, r.Pointer) &&
 		slices.Contains([]string{"", "completed", "unverified"}, r.Activation) &&
 		slices.Contains([]string{"", "passed", "failed", "disabled", "unverified", "process_running", "process_stopped"}, r.Health) &&

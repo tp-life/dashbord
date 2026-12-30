@@ -340,7 +340,7 @@ func TestReleaseRejectsWrongArtifact(t *testing.T) {
 	}
 }
 
-// TestReleaseConfigDrift 使用 t（*testing.T）模拟人工改动软链后执行纯配置更新。
+// TestReleaseConfigDrift 使用 t（*testing.T）模拟人工改动软链后执行配置同步和整包发布。
 // 无返回值。目标不一致时不得写入共享配置，也不能把新的软链目标视为已确认版本。
 func TestReleaseConfigDrift(t *testing.T) {
 	eng, st, dep, _ := releaseFixture(t)
@@ -367,12 +367,59 @@ func TestReleaseConfigDrift(t *testing.T) {
 	if err == nil || r == nil || r.Status != "unverified" || r.Version != first.Version || r.ArtifactID != "" {
 		t.Fatal(r, err)
 	}
+	r, err = eng.Deploy(t.Context(), dep.ID, deployer.DeployOptions{SkipBuild: true}, nil)
+	if err == nil || r == nil || r.Status != "unverified" || r.Recovery == nil || r.Recovery.Pointer != "unverified" {
+		t.Fatal("整包发布未阻止指向漂移", r, err)
+	}
+	if target, err := os.Readlink(current); err != nil || target != dir {
+		t.Fatal("覆盖了人工切换的版本", target, err)
+	}
 	if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
 		t.Fatal("共享配置被覆盖", err)
 	}
 	got, err := st.GetDeployment(dep.ID)
 	if err != nil || got.RuntimeStatus != "unknown" || got.CurrentRelease != first.Version {
 		t.Fatal(got, err)
+	}
+}
+
+// TestRollbackPointerDuringFailedHealth 接收 t（*testing.T），无返回值。手动回滚探活期间丢失链接时，旧的切换证据不能继续标为已核实。
+func TestRollbackPointerDuringFailedHealth(t *testing.T) {
+	eng, st, dep, _ := releaseFixture(t)
+	opts := deployer.DeployOptions{SkipBuild: true}
+	first, err := eng.Deploy(t.Context(), dep.ID, opts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Deploy(t.Context(), dep.ID, opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.GetDeployment(dep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(d.RemoteDir, "current")
+	// 接收响应写入器和请求，无返回值。只删除已切回的测试链接，后续重试仅返回不可用。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if target, err := os.Readlink(link); err == nil && filepath.Base(target) == first.Version {
+			if err := os.Remove(link); err != nil {
+				t.Error(err)
+			}
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	d.HealthCheckType, d.HealthCheckTarget, d.HealthCheckTimeout = "http", srv.URL, 1
+	if _, err := st.UpdateDeployment(d.ID, *d); err != nil {
+		t.Fatal(err)
+	}
+	r, err := eng.Rollback(t.Context(), d.ID, first.Version, nil)
+	if err == nil || r == nil || r.Recovery == nil || r.Recovery.Failure != "health" ||
+		r.Recovery.Health != "failed" || r.Recovery.Pointer != "unverified" {
+		t.Fatal("回滚探活失败后未刷新指向", r, err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatal("意外重复切换", err)
 	}
 }
 

@@ -59,9 +59,9 @@
 | Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除 | 历史实例真实迁移 |
 | Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)与[来源核对](../../modules/deploy/deployer/gc_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
 | Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、跨设备边界及拒绝后失效 | 生产及预发实际确认流程 |
-| Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消及运行变化 | 多主机滚动、并行和观察窗口 |
-| Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、动作替换、预览过期和重启失效 | 真实目标更换及配置漂移 |
-| Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | 远端激活、代理与健康恢复故障注入 |
+| Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消及运行变化 | [整批复核与单次采样](./projects-v2-implementation.md#分批发布与故障恢复)、多主机滚动和并行 |
+| Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、动作替换、预览过期和重启失效 | [巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)、真实目标更换及配置漂移 |
+| Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | [代理部分恢复](../../modules/deploy/caddy/recovery_test.go)、回滚期间指向变化及远端故障注入 |
 | Q50 | 集中版 | [configuration_history](../../modules/deploy/store/configuration_history_test.go) · 历史加密、差异脱敏、草稿恢复和旧确认 | 真实凭据轮换时核对显示 |
 | Q51 | 集中版 | [deployment_summaries](../../modules/projects/deployment_summaries_test.go) · 部署摘要拒绝错误身份和异常批次 | 从项目页面定位真实异常实例 |
 | Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 离线主机恢复后不误启动 |
@@ -2796,3 +2796,11 @@ git diff --check
 - **授权**　[发布窗口](../../modules/deploy/web/src/deploySubmission.tsx)绑定项目和选包摘要，切换窗口或离线后丢弃待确认预览。[服务端受理](../../modules/deploy/tasks/submission.go)拒绝提交后撤销许可，同号已受理回执仍可读。
 - **同步归属**　第 1 类环境定义、远端实例分配与当前版本内容摘要沿用原部署同步和备份通道。第 3 类本机实例分配、归档文件、文件身份、预览和执行回执只留本机。无新增表、出站实体、偏好或首页块。
 - **待验**　[部署环境与归档授权](./projects-v2-implementation.md#部署环境与归档授权)用例已编写，编译、回归和竞态检查留到 Phase 9 编码完成后。
+
+### Phase 9 · Q47–Q49 分批发布与故障恢复
+
+- **分批放行**　[调度器](../../modules/deploy/tasks/waves.go)在首台启动前核对本批全体，后续批次先复核指定 CI 运行。[观察窗口](../../modules/deploy/deployer/observation.go)按实际归档和成功回执核实目标，探测失败不重试，末次响应后再查指向。
+- **确认范围**　[目标绑定](../../modules/deploy/deployer/confirmation.go)纳入巡检分级和跳板连接凭据变化。[结果事务](../../modules/deploy/store/release_result.go)阻止旧发布覆盖新草稿。远端切换与本地事务之间仍可能发生人工改动。
+- **恢复**　[执行器](../../modules/deploy/deployer/deployer.go)在回滚激活或探活失败后重查版本。[代理恢复](../../modules/deploy/caddy/recovery.go)逐项读回旧文件，无法确认重载时保留现场。[发布历史](../../modules/deploy/web/src/releaseRecovery.ts)单列文件已还原、运行状态待核实。
+- **同步归属**　第 1 类远端实例已确认版本与内容摘要沿用 `projects` 同步、快照和备份。第 3 类授权摘要、观测结果、本机流水和代理临时文件属于执行现场，排除同步和模块备份。无新增表、出站实体、偏好或首页块。
+- **待验**　[分批发布与故障恢复](./projects-v2-implementation.md#分批发布与故障恢复)用例已编写，编译、回归和竞态检查留到 Phase 9 编码完成后。多主机和 Caddy 实机联验待做。

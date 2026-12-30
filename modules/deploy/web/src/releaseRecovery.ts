@@ -6,7 +6,10 @@ const fields = {
     hook: '执行钩子', switch: '切换版本', activate: '激活服务', health: '健康检查', caddy: '应用代理配置',
   }],
   files: ['环境与内联文件', { restored: '已恢复', unverified: '恢复待核实' }],
-  proxy: ['代理', { restored: '已还原文件，未重载新配置', reloaded: '已还原并重新加载', unverified: '恢复待核实' }],
+  proxy: ['代理', {
+    restored: '已还原文件，未重载新配置', files_only: '文件已还原，原配置是否生效待核实',
+    reloaded: '已还原并重新加载', unverified: '恢复待核实',
+  }],
   pointer: ['回滚版本指向', {
     no_previous: '没有可核实的前版', mismatch: '原指向不符，未自动切换', unverified: '待核实', verified: '已核对',
   }],

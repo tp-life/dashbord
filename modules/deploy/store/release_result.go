@@ -78,10 +78,10 @@ func (s *Store) FinishRelease(r Release, dep Deployment, runtime *delivery.Runti
 		return nil, err
 	}
 	if r.Status == "unverified" && runtime == nil {
-		// 上一次完整提交可能因为实例写入失败而撤销。仅标记仍指向原版本的实例，避免覆盖并发发布。
+		// 上一次完整提交可能因为实例写入失败而撤销。仅标记版本与配置都未变化的实例，避免覆盖并发发布或编辑。
 		// 若实例行已经改变，允许单独保存本次执行证据，不能因为旧快照失效丢失流水。
 		if _, err := tx.Exec(`UPDATE deployments SET runtime_status='unknown',last_status_msg='发布记录异常，实际状态待核实'
-   WHERE id=? AND project_id=? AND host_id=? AND remote_dir=? AND current_release=?`, dep.ID, dep.ProjectID, dep.HostID, dep.RemoteDir, dep.CurrentRelease); err != nil {
+   WHERE id=? AND project_id=? AND host_id=? AND remote_dir=? AND current_release=? AND updated_at=?`, dep.ID, dep.ProjectID, dep.HostID, dep.RemoteDir, dep.CurrentRelease, dep.UpdatedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -105,12 +105,14 @@ func (s *Store) FinishRelease(r Release, dep Deployment, runtime *delivery.Runti
 				}
 			}
 		}
+		// 探活期间仍允许用户编辑草稿。用同一事务内的条件更新保护新版本，冲突时整笔回滚，
+		// 调用方只补记待核实流水，不能让旧任务覆盖新配置的运行状态或同步待办。
 		if err := requireReleaseWrite(tx.Exec(`UPDATE deployments SET current_artifact_sha256=?,current_release=?,runtime_status=?,last_status_msg=?,
   last_deployed_at=CASE WHEN ? THEN ? ELSE last_deployed_at END,
   updated_at=CASE WHEN ? THEN ? ELSE updated_at END,
   sync_pending_at=CASE WHEN ? THEN ? ELSE sync_pending_at END
-  WHERE id=? AND project_id=? AND host_id=? AND remote_dir=? AND current_release=?`,
-			digest, runtime.Version, runtime.Status, runtime.Message, runtime.Deployed, now, versionChanged, now, portable, now, dep.ID, dep.ProjectID, dep.HostID, dep.RemoteDir, dep.CurrentRelease)); err != nil {
+  WHERE id=? AND project_id=? AND host_id=? AND remote_dir=? AND current_release=? AND updated_at=?`,
+			digest, runtime.Version, runtime.Status, runtime.Message, runtime.Deployed, now, versionChanged, now, portable, now, dep.ID, dep.ProjectID, dep.HostID, dep.RemoteDir, dep.CurrentRelease, dep.UpdatedAt)); err != nil {
 			return nil, err
 		}
 	}

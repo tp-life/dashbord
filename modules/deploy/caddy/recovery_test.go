@@ -3,6 +3,7 @@ package caddy
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,8 +15,9 @@ import (
 // recoveryTarget 记录校验、重载、还原与清理的边界。未使用的目标操作由嵌入接口隔离。
 type recoveryTarget struct {
 	sshkit.Target
-	events []string
-	drift  bool
+	events            []string
+	drift             bool
+	failRestoreReload bool
 }
 
 // Host 无参数，返回模拟 Linux 主机，无错误。不加载真实连接凭据。
@@ -44,10 +46,28 @@ func (t *recoveryTarget) RunSudo(script string) (string, error) {
 		step = "cleanup"
 	}
 	t.events = append(t.events, step)
+	if step == "reload" && t.failRestoreReload && slices.Contains(t.events, "restore") {
+		return "", errors.New("private")
+	}
 	if step == "restore" && t.drift {
 		return "", errors.New("代理配置已经改变")
 	}
 	return "", nil
+}
+
+// TestProxyFilesOnly 接收 t（*testing.T），无返回值。旧配置重载失败时只确认文件恢复，保留原始错误和现场，不回显目标输出。
+func TestProxyFilesOnly(t *testing.T) {
+	target := &recoveryTarget{failRestoreReload: true}
+	cause := errors.New("探活失败")
+	// 无参数，返回新配置生效后的模拟探活错误。
+	check := func() error { return cause }
+	// 接收格式和日志参数，无返回值。只检查恢复结果，不保存代理现场路径。
+	logf := func(string, ...any) {}
+	err := installSite(t.Context(), target, svcmgr.CaddyEnv{Mode: "manual"}, "main", "site", "candidate", logf, check)
+	if RecoveryState(err) != "files_only" || !errors.Is(err, cause) || strings.Contains(err.Error(), "private") ||
+		strings.Join(target.events, " ") != "prepare stage swap validate reload restore validate reload" {
+		t.Fatal(err, target.events)
+	}
 }
 
 // TestProxyRecoveryAfterCheck 接收 t（*testing.T），无返回值。探活失败后须先恢复、校验、重载，现场漂移时不得继续写入。

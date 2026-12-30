@@ -22,7 +22,7 @@ var proxyLocks [64]sync.Mutex
 // restoredSite 保留原始错误链，同时区分只恢复文件和重新加载成功。没有完成恢复时不产生该标记。
 type restoredSite struct {
 	error
-	reloaded bool
+	state string
 }
 
 // Unwrap 无参数，返回原始发布错误，无额外异常。调用方仍可识别取消、超时或健康检查错误。
@@ -35,10 +35,7 @@ func RecoveryState(err error) string {
 	if !errors.As(err, &site) {
 		return "unverified"
 	}
-	if site.reloaded {
-		return "reloaded"
-	}
-	return "restored"
+	return site.state
 }
 
 // ApplyChecked 接收 ctx（任务上下文）、client（目标）、d（实例）、onLog（脱敏日志）与 check（重载后探活），返回应用或恢复错误。
@@ -155,27 +152,43 @@ for part in site main; do
     rm -f "$dest"
   fi
 done
+# 还原后再次逐项核实，只有原内容或原本不存在的状态可作为恢复证据。
+for part in main site; do
+  dest="$main"
+  if [ "$part" = site ]; then dest="$site"; fi
+  [ ! -L "$dest" ] || exit 1
+  if [ -f "$work/$part.old" ]; then
+    [ -f "$dest" ] && cmp -s "$work/$part.old" "$dest" || exit 1
+  else
+    [ ! -e "$dest" ] || exit 1
+  fi
+done
 `); err != nil {
 			return errors.Join(cause, errors.New("代理配置已变化或无法恢复，需人工核实"))
 		}
 		if reloaded {
+			// 文件已逐项读回，但服务可能还在使用候选配置。校验或重载失败时保留现场，
+			// 不得把已恢复文件误报为旧配置已生效。接收固定说明，返回带原始失败原因的部分恢复结果。
+			filesOnly := func(message string) error {
+				return &restoredSite{error: errors.Join(cause, errors.New(message)), state: "files_only"}
+			}
 			if env.Mode == "stopped" || env.Mode == "" {
-				return errors.Join(cause, errors.New("文件已恢复，原代理未运行，请人工核实启动状态"))
+				return filesOnly("文件已恢复，原代理未运行，请人工核实启动状态")
 			}
 			if _, err := client.RunSudo(validate); err != nil {
-				return errors.Join(cause, errors.New("原代理配置校验失败，未再次重载"))
+				return filesOnly("原代理配置校验失败，未再次重载")
 			}
 			if _, err := client.RunSudo(reload); err != nil {
-				return errors.Join(cause, errors.New("原代理重载失败，需人工核实"))
+				return filesOnly("原代理重载失败，需人工核实")
 			}
 		}
 		clean = true
 		if reloaded {
 			logf("[Caddy] 原代理文件已恢复并通过校验，已重新加载")
-		} else {
-			logf("[Caddy] 原代理文件已恢复，未重载新配置")
+			return &restoredSite{error: cause, state: "reloaded"}
 		}
-		return &restoredSite{error: cause, reloaded: reloaded}
+		logf("[Caddy] 原代理文件已恢复，未重载新配置")
+		return &restoredSite{error: cause, state: "restored"}
 	}
 	if _, err := client.RunSudo(swap); err != nil {
 		return restore(errors.New("代理文件替换失败"), false)
@@ -186,10 +199,18 @@ done
 	if _, err := client.RunSudo(validate); err != nil {
 		return restore(errors.New("Caddy 语法校验失败"), false)
 	}
+	// 校验命令可能慢于撤销请求。尚未重载时只还原文件，避免已取消的候选配置短暂上线。
+	if err := ctx.Err(); err != nil {
+		return restore(err, false)
+	}
 	if out, err := client.RunSudo(reload); err != nil {
 		// 只输出预定义的诊断建议，不把原始配置、服务日志或敏感请求写入发布流水。
 		diag, _ := client.RunSudo(svcmgr.CaddyDiagWithEnvScript(client.Host(), env))
 		return restore(fmt.Errorf("重载 Caddy 失败%s", DiagnoseReloadError(out, diag)), true)
+	}
+	// 重载后再撤销时，旧文件和旧进程配置都需要恢复。没有额外探活回调时也不能跳过此检查。
+	if err := ctx.Err(); err != nil {
+		return restore(err, true)
 	}
 	if check != nil {
 		if err := check(); err != nil {

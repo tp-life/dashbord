@@ -7,40 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
-	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
 )
 
-// inspectTarget 接收 d（实例）、p（项目投影）、h（主机）、action 与 version（操作和回退目录），返回脱敏目标或硬错误。
+// inspectTarget 接收 d（实例）、p（项目投影）、h（主机）、action 与 version（操作和回退目录）及 findings（已绑定的分级结论），返回脱敏目标或读取错误。
 // 全程只读，不持有多个查询间的事务。确认和真正交付时再次核对目标摘要，避免以预览时的状态授权后续变更。
-func (m *DeployManager) inspectTarget(d *deploymodel.Deployment, p *records.Project, h *deploymodel.Host, action, version string) (ReviewTarget, error) {
+func (m *DeployManager) inspectTarget(d *deploymodel.Deployment, p *records.Project, h *deploymodel.Host, action, version string, findings []delivery.Finding) (ReviewTarget, error) {
 	target := ReviewTarget{ID: d.ID, Instance: d.InstanceName, HostID: h.ID, Host: h.Name, Account: h.Username, Platform: h.TargetPlatform(), Environment: d.EnvironmentName, Risk: d.EnvironmentRisk, Current: d.CurrentRelease, Directory: d.EffectiveRemoteDir()}
 	if d.EnvironmentID == "" {
 		target.Environment = "未分配"
 	} else if target.Environment == "" {
 		target.Environment = "环境待核对"
 	}
-	if err := deployer.CheckHealthTarget(d); err != nil {
-		return target, err
-	}
-	if h.KeyFileMissing {
-		return target, errors.New("本机缺少所选主机的密钥文件，请修复后再预览")
-	}
-	fresh := false
-	if h.LastCheckedAt != nil {
-		age := time.Since(*h.LastCheckedAt)
-		fresh = age >= 0 && age <= 5*time.Minute
-	}
-	evidence := delivery.Evidence{Risk: d.EnvironmentRisk, HasVersion: d.CurrentRelease != "", HealthConfigured: deployer.CanObserve(d), Fresh: fresh, Online: h.Status == "online", DiskPercent: h.DiskUsage, NeedsDocker: d.ProcessMode == "docker", NeedsCaddy: d.CaddyEnabled, Docker: h.InstalledTools.Docker, Caddy: h.InstalledTools.Caddy}
-	findings, err := evidence.Findings()
-	if err != nil {
-		return target, err
-	}
+	// 直接复用签发摘要时的同一份证据，避免两次计算跨过巡检有效期边界。
 	target.Findings = findings
+	var err error
 	target.Commit, err = m.store.ReleaseCommit(d.ID, d.CurrentRelease)
 	if err != nil {
 		return target, errors.New("无法核对当前版本来源")

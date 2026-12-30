@@ -523,6 +523,9 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 	if err != nil {
 		return nil, err
 	}
+	if proj == nil || proj.ID != req.ProjectID {
+		return nil, delivery.ErrTargetChanged
+	}
 
 	plan, err := req.wavePlan()
 	if err != nil {
@@ -549,7 +552,7 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 	}
 	for _, did := range req.DeploymentIDs {
 		dep, err := m.store.GetDeployment(did)
-		if err != nil || dep.ProjectID != proj.ID || dep.HostMissing || req.ExpectedVersions.Check(did, dep.UpdatedAt) != nil {
+		if err != nil || dep == nil || dep.ID != did || dep.ProjectID != proj.ID || dep.HostMissing || req.ExpectedVersions.Check(did, dep.UpdatedAt) != nil {
 			return nil, delivery.ErrTargetChanged
 		}
 		host, err := m.store.GetHost(dep.HostID)
@@ -557,7 +560,7 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 			return nil, delivery.ErrTargetChanged
 		}
 		// 批量打包会在单实例执行锁之前运行，必须先核对实际读取到的构建项目和主机。
-		binding, bindErr := deployer.BindTarget(dep, proj, host)
+		binding, _, bindErr := deployer.BindReleaseTarget(dep, proj, host)
 		if bindErr != nil || req.approved[did] != binding {
 			return nil, delivery.ErrTargetChanged
 		}
@@ -700,24 +703,30 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 			if plan.ObserveSeconds > 0 {
 				task.setInstanceState(id, "observing", "正在观察健康状态")
 				task.emitLog(id, t.label, "health", fmt.Sprintf("开始 %d 秒观察，确认后才进入下一批", plan.ObserveSeconds))
-				if err := m.deployer.ObserveRelease(ctx, t.dep, release, time.Duration(plan.ObserveSeconds)*time.Second); err != nil {
+				if err := m.deployer.ObserveRelease(execution, t.dep, release, time.Duration(plan.ObserveSeconds)*time.Second); err != nil {
 					task.emitLog(id, t.label, "error", "发布完成但观察未通过，停止后续批次")
 					return waveResult{"unverified", "已切换，观察结果待核实"}
 				}
 			}
 			return waveResult{"success", "发布成功"}
 		}
-		var recheck func() error
-		if req.CIRun != "" {
-			// 无参数，返回批次间核对错误。上一批观察期间平台可能已重跑或撤权，每批只采样一次，不能按实例并发放大请求。
-			recheck = func() error {
+		// 接收 index（从零开始的批号）和 ids（本批全部实例），返回运行或配置变化错误。
+		// 选用已有包的首批沿用刚完成的 CI 确认，后续批次各读取一次。平台等待结束再复核目标，避免等待期间失效。
+		recheck := func(index int, ids []string) error {
+			if index > 0 && req.CIRun != "" {
 				current, err := m.checkArchive(ctx, proj.ID, req.CIRun, req.reviewedSource)
 				if err != nil || current != req.ciSnapshot {
 					task.emitLog("", "批次预检", "error", "指定 CI 运行已变化或无法核实，停止后续批次")
 					return delivery.ErrRunEvidence
 				}
-				return nil
 			}
+			for _, id := range ids {
+				if err := m.deployer.RecheckTarget(ctx, id); err != nil {
+					task.emitLog(id, byID[id].label, "error", "本批目标或预检条件已变化，停止本批及后续发布")
+					return err
+				}
+			}
+			return nil
 		}
 		// 接收 id（当前批次的实例标识），返回持久化后的执行结论。只读位置映射由并行成员共享。
 		recorded := func(id string) waveResult {

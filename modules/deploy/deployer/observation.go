@@ -24,8 +24,18 @@ func (e *Engine) ObserveRelease(ctx context.Context, before *deploymodel.Deploym
 	if window <= 0 {
 		return nil
 	}
-	if !CanObserve(before) || release == nil || release.Status != "success" || release.DeploymentID != before.ID {
+	if !CanObserve(before) || release == nil || release.ID == "" || release.FinishedAt == nil ||
+		release.Status != "success" || release.DeploymentID != before.ID {
 		return delivery.ErrTargetChanged
+	}
+	// 执行上下文来自该台实例的实际选包。配置同步沿用原摘要，不能用批次构建前的输入摘要冒充最终制品。
+	digest := before.CurrentArtifactSHA256
+	if release.ArtifactID != "" {
+		proof, ok := ctx.Value(reviewedSourceKey{}).(ReviewedSource)
+		if !ok || proof.Build || proof.ArtifactID != release.ArtifactID || proof.SHA256 == "" || release.Version == "" {
+			return delivery.ErrReviewRequired
+		}
+		digest = proof.SHA256
 	}
 	// 单实例串行锁只覆盖这次只读观察。取得锁前可能已有另一项发布完成，必须重新核对实际指向。
 	unlock, err := e.lockDeployment(before.ID)
@@ -39,11 +49,11 @@ func (e *Engine) ObserveRelease(ctx context.Context, before *deploymodel.Deploym
 	}
 	defer done()
 	h, err := e.Store.GetHost(before.HostID)
-	if err != nil {
+	if err != nil || h == nil || h.ID != before.HostID {
 		return delivery.ErrTargetChanged
 	}
 	p, err := e.Store.GetProject(before.ProjectID)
-	if err != nil || checkConfirmation(ctx, before, p, h) != nil {
+	if err != nil || p == nil || p.ID != before.ProjectID || checkConfirmation(ctx, before, p, h) != nil {
 		return delivery.ErrTargetChanged
 	}
 	if err = e.checkActivation(ctx, before); err != nil {
@@ -54,41 +64,55 @@ func (e *Engine) ObserveRelease(ctx context.Context, before *deploymodel.Deploym
 		return errors.New("观察期间无法连接已确认主机")
 	}
 	defer client.Close()
-	end := time.Now().Add(window)
-	var observed time.Time
-	for {
-		if err = ctx.Err(); err != nil {
+	// 无参数，返回当前配置、连接或目录变化错误。发布事务使用同一时间写入实例和终态，
+	// 首次观察就必须核对该时间，不能把释放执行锁后发生的下一次配置同步当成自己的结果。
+	verify := func() error {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		d, err := e.Store.GetDeployment(before.ID)
-		if err != nil || d == nil || d.CurrentRelease != release.Version ||
-			!observed.IsZero() && !d.UpdatedAt.Equal(observed) {
+		if err != nil || d == nil || d.ID != before.ID || d.ProjectID != before.ProjectID || d.HostID != before.HostID ||
+			d.CurrentRelease != release.Version || d.CurrentArtifactSHA256 != digest || !d.UpdatedAt.Equal(*release.FinishedAt) {
 			return delivery.ErrTargetChanged
 		}
-		// 排除本次交付必然改变的三个字段，其他配置、连接路线和项目模板仍须与原授权逐项匹配。
+		// 先核实本次发布写入的结果，再还原预览时的三个字段用于授权比较。首次本机托管会新建绑定，
+		// 只在原来没有服务编号时允许这项回填，后续改绑会被实例版本检查拦截。
 		snapshot := *d
 		snapshot.CurrentRelease, snapshot.CurrentArtifactSHA256, snapshot.UpdatedAt = before.CurrentRelease, before.CurrentArtifactSHA256, before.UpdatedAt
+		if client.IsLocal() && before.ProcessMode == "process" && before.LocalServiceID == "" {
+			snapshot.LocalServiceID = ""
+		}
 		currentProject, err := e.Store.GetProject(before.ProjectID)
-		if err != nil {
+		if err != nil || currentProject == nil || currentProject.ID != before.ProjectID {
 			return delivery.ErrTargetChanged
 		}
 		currentHost, err := e.Store.GetHost(before.HostID)
-		if err != nil || checkConfirmation(ctx, &snapshot, currentProject, currentHost) != nil {
+		if err != nil || currentHost == nil || currentHost.ID != before.HostID || checkConfirmation(ctx, &snapshot, currentProject, currentHost) != nil {
 			return delivery.ErrTargetChanged
 		}
-		observed = d.UpdatedAt
+		if err := e.checkActivation(ctx, d); err != nil {
+			return err
+		}
 		if release.ArtifactID != "" || release.Version != "" && UsesPackage(currentProject, d, "deploy") {
 			if err = verifyCurrent(client, d.EffectiveRemoteDir(), release.Version); err != nil {
 				return err
 			}
 		}
-		// 观察不收集命令输出或健康地址，回调丢弃阶段、格式和参数，只向任务公开固定结论。
-		if err = e.runHealthCheck(ctx, client, d, func(string, string, ...any) {}); err != nil {
+		return ctx.Err()
+	}
+	end := time.Now().Add(window)
+	for {
+		if err := verify(); err != nil {
+			return err
+		}
+		// 启动时可以等待服务就绪，观察期间每次采样只探测一次。失败立即阻止下一批，不用重试掩盖短暂故障。
+		if InspectHealth(ctx, client, before) != "passed" {
 			return errors.New("观察窗内健康检查未通过")
 		}
 		remaining := time.Until(end)
 		if remaining <= 0 {
-			return nil
+			// 最后一次网络探测也可能遇到切换或撤权。响应到达后再核实，避免凭旧的成功响应放行。
+			return verify()
 		}
 		timer := time.NewTimer(min(5*time.Second, remaining))
 		select {

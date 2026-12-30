@@ -3,6 +3,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -12,21 +13,26 @@ import (
 // waveResult 是单目标在本次交付中的结论。执行完但无法核实的实例单列，不当作未开始或成功。
 type waveResult struct{ status, message string }
 
-// runWaves 接收 ctx（任务生命周期）、plan（已确认批次）、run（单项发布与观察）、report（状态回调）与 recheck（可选的批次间核对），返回汇总状态和说明。
+// runWaves 接收 ctx（任务生命周期）、plan（已确认批次）、run（单项发布与观察）、report（状态回调）与 recheck（可选的整批启动前核对），返回汇总状态和说明。
 // 每个协程仅写自己的结果槽。等待整批完成后统一计算失败阈值，不在失败时中断同批正在切换的其他主机。
-func runWaves(ctx context.Context, plan delivery.WavePlan, run func(string) waveResult, report func(string, string, string), recheck func() error) (string, string) {
+func runWaves(ctx context.Context, plan delivery.WavePlan, run func(string) waveResult, report func(string, string, string), recheck func(int, []string) error) (string, string) {
 	var succeeded, failed, unknown, skipped int
-	checkFailed := false
+	stopReason := ""
 	for index, ids := range plan.Batches {
-		// 第一批使用受理时刚复核的运行；之后先等待上一批观察完毕，再串行复核。
-		// 证据失效是全批停止条件，即使剩余失败额度足够也不得再次读取或放行。
-		if index > 0 && !checkFailed && recheck != nil && ctx.Err() == nil && failed+unknown+skipped < plan.FailureThreshold {
-			checkFailed = recheck() != nil
+		// 第一批可能已经等待构建数分钟。先检查该批全部成员，再登记任一成员启动，避免同批部分执行。
+		// 只输出固定的失败类别。上游错误可能包含主机或平台详情，不得流入任务摘要。
+		if stopReason == "" && recheck != nil && ctx.Err() == nil && failed+unknown+skipped < plan.FailureThreshold {
+			if err := recheck(index, ids); err != nil {
+				stopReason = "发布目标、授权或预检结论已变化或无法核实"
+				if errors.Is(err, delivery.ErrRunEvidence) {
+					stopReason = "指定 CI 运行已变化或无法核实"
+				}
+			}
 		}
-		if checkFailed || ctx.Err() != nil || failed+unknown+skipped >= plan.FailureThreshold {
+		if stopReason != "" || ctx.Err() != nil || failed+unknown+skipped >= plan.FailureThreshold {
 			reason := "前一批未全部通过，未开始"
-			if checkFailed {
-				reason = "指定 CI 运行已变化或无法核实，未开始"
+			if stopReason != "" {
+				reason = stopReason + "，未开始"
 			}
 			if ctx.Err() != nil {
 				reason = "用户已中止，未开始"
@@ -79,8 +85,8 @@ func runWaves(ctx context.Context, plan delivery.WavePlan, run func(string) wave
 	if ctx.Err() != nil {
 		return "cancelled", "批量发布已中止，" + summary
 	}
-	if checkFailed {
-		return "error", "指定 CI 运行已变化或无法核实，" + summary
+	if stopReason != "" {
+		return "error", stopReason + "，" + summary
 	}
 	if failed+unknown+skipped > 0 {
 		return "error", "批量发布已停止，" + summary

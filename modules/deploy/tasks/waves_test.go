@@ -3,6 +3,9 @@ package tasks
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -70,8 +73,14 @@ func TestStopOnChangedRun(t *testing.T) {
 	}
 	checks := 0
 	states := map[string]string{}
-	// 无参数，模拟检查证据已经失效。核对只在两批之间调用，记录不会与单实例状态并发写入。
-	recheck := func() error { checks++; return delivery.ErrRunEvidence }
+	// 接收批次下标和实例列表，首批沿用刚确认的运行，第二批模拟平台证据失效并返回错误。
+	recheck := func(index int, _ []string) error {
+		if index == 0 {
+			return nil
+		}
+		checks++
+		return delivery.ErrRunEvidence
+	}
 	// id 为被调度实例，返回模拟成功。若第二或第三批被执行，最终状态断言失败。
 	run := func(id string) waveResult { return waveResult{"success", id} }
 	// 接收实例、状态与说明字符串，无返回值。每批一台，上一批的报告全部结束后才能启动下一批。
@@ -79,5 +88,40 @@ func TestStopOnChangedRun(t *testing.T) {
 	status, _ := runWaves(t.Context(), plan, run, report, recheck)
 	if status != "error" || checks != 1 || states["a"] != "success" || states["b"] != "skipped" || states["c"] != "skipped" {
 		t.Fatal(status, checks, states)
+	}
+}
+
+// TestWaveChecksWholeGroupBeforeStarting 接收 t（*testing.T），无返回值。首批任一目标失效时全批和后续成员只允许各登记一次未开始。
+func TestWaveChecksWholeGroupBeforeStarting(t *testing.T) {
+	plan, err := delivery.PlanWaves([]string{"a", "b", "c"}, "rolling", delivery.Rollout{MaxUnavailable: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 接收批次下标与成员列表，检查完整首批后返回模拟的含私有内容错误。
+	recheck := func(index int, ids []string) error {
+		if index != 0 || !slices.Equal(ids, []string{"a", "b"}) {
+			t.Fatalf("错误批次 %d %v", index, ids)
+		}
+		return errors.New("private")
+	}
+	// 接收目标标识，返回失败结果。进入此回调即表示错误地启动了发布。
+	run := func(id string) waveResult {
+		t.Error("意外调用执行器", id)
+		return waveResult{status: "failed"}
+	}
+	var mu sync.Mutex
+	var skipped []string
+	// 接收目标、状态和消息字符串，无返回值。即便回归导致并行启动，也要安全记录所有错误状态。
+	report := func(id, state, message string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if state != "skipped" || strings.Contains(message, "private") {
+			t.Error(id, state, message)
+		}
+		skipped = append(skipped, id)
+	}
+	status, summary := runWaves(t.Context(), plan, run, report, recheck)
+	if status != "error" || strings.Contains(summary, "private") || !slices.Equal(skipped, []string{"a", "b", "c"}) {
+		t.Fatal(status, summary, skipped)
 	}
 }

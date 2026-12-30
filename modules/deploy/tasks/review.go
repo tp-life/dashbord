@@ -171,7 +171,7 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 		if err != nil || h == nil {
 			return view, permit, delivery.ErrTargetChanged
 		}
-		binding, err := deployer.BindTarget(d, p, h)
+		binding, findings, err := deployer.BindReleaseTarget(d, p, h)
 		if err != nil {
 			return view, permit, err
 		}
@@ -180,7 +180,7 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 		}
 		permit.targets[id] = binding
 		view.Project = p.Name
-		target, err := m.inspectTarget(d, p, h, view.Action, req.TargetVersion)
+		target, err := m.inspectTarget(d, p, h, view.Action, req.TargetVersion, findings)
 		if err != nil {
 			return view, permit, err
 		}
