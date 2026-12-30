@@ -1,6 +1,14 @@
 /** 目录页按标识读取，整轮完成后才交给筛选和批量选择，首批只允许打开单项。调用方负责取消已被替代的请求。 */
 import type { ProjectSummary } from './api'
 
+/** 接收 err（未知请求异常），返回项目授权是否已经失效，无异常。
+ * 模块停用是明确拒绝。普通版本冲突、目标不存在和网络超时均应允许用户继续核对本机草稿。 */
+export function projectAccessDenied(err: unknown): boolean {
+  const failure = err as { status?: number; code?: string; message?: string } | null
+  return failure?.status === 401 || failure?.status === 403 ||
+    (failure?.status === 409 && (failure.code === 'module_disabled' || failure.message === 'module_disabled'))
+}
+
 /** 从 item（摘要或完整写入回执）提取目录数据，返回新对象。只保留列表所需字段，不将配置带入长期页面状态。 */
 export function projectSummary(item: ProjectSummary): ProjectSummary {
   const { id, name, slug, description, service_type, local_dir, updated_at, kind,
@@ -47,7 +55,8 @@ export async function loadProjectPages(read: (after: string, revision: string) =
       return list.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
     } catch (cause) {
       if (!signal.aborted) preview?.([])
-      if (signal.aborted || attempt > 0 || (cause as { status?: number })?.status !== 409) throw cause
+      // 宿主也用 409 表示模块已停用。收到明确拒绝后必须交回页面锁定，不能用重读成功掩盖撤权。
+      if (signal.aborted || attempt > 0 || projectAccessDenied(cause) || (cause as { status?: number })?.status !== 409) throw cause
     }
   }
 }

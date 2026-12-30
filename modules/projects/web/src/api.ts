@@ -1434,8 +1434,9 @@ export const remoteApi = {
   import: (req: RemoteImportRequest) =>
     api<RemoteImportResponse>('/api/projects-hub/remote/import', { method: 'POST', body: JSON.stringify(req) }),
   cloneTasks: () => api<CloneTask[]>('/api/projects-hub/clone-tasks'),
-  cloneTask: (tid: string, since = 0) =>
-    api<{ task: CloneTask; output: string; next: number; truncated: boolean }>(`/api/projects-hub/clone-tasks/${encodeURIComponent(tid)}?since=${since}`),
+  /** 接收 tid（克隆任务标识）、since（已读偏移量）和 signal（可选取消信号），返回任务与增量日志，失效或取消时拒绝。 */
+  cloneTask: (tid: string, since = 0, signal?: AbortSignal) =>
+    api<{ task: CloneTask; output: string; next: number; truncated: boolean }>(`/api/projects-hub/clone-tasks/${encodeURIComponent(tid)}?since=${since}`, { signal, cache: 'no-store' }),
   cancelClone: (tid: string) =>
     api(`/api/projects-hub/clone-tasks/${encodeURIComponent(tid)}/cancel`, { method: 'POST' }),
   /** 接收项目标识及带原版本的克隆参数，返回排队任务。原弹窗已过期或地址不匹配时请求失败。 */

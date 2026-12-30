@@ -1,6 +1,6 @@
 /** 项目页面拥有研发入口和稳定的项目深链。可选运维页面由已挂载的导航插槽解析。 */
 import { SlotPanels, useCapabilityAvailable } from '@workbench/shell'
-import { PlanSubmission, projectAccessDenied, TaskSubmission, useTaskDrafts } from './TaskDrafts'
+import { PlanSubmission, TaskSubmission, useTaskDrafts } from './TaskDrafts'
 import { ProjectDisplay, useDisplaySettings } from './ProjectDisplaySettings'
 // 明确组件扩展名，避免在大小写不敏感的文件系统误选同名的纯函数文件。
 import { useProjectShortcuts } from './ProjectShortcuts.tsx'
@@ -10,7 +10,7 @@ import { DevOverviewSection } from './DevOverviewSection'
 import { RepositoryChecks, type CheckControl } from './RepositoryChecks'
 import { DeferredSection, DetailBoundary } from './DeferredSection'
 import { ProjectPreview } from './ProjectPreview'
-import { projectSummary } from './projectPages'
+import { projectAccessDenied, projectSummary } from './projectPages'
 import { useProjectRecord } from './useProjectRecord'
 import { useProjectVisits } from './useProjectVisits'
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -113,8 +113,11 @@ export function ProjectsModule({ active }: { active: boolean }) {
     else setBack({ sel: h.sel, tab: detailTab.current?.id === h.sel ? detailTab.current.tab : undefined })
   }, [])
 
+  // 同一挂载周期内禁止解锁。即使迟到的成功回执先于下一次渲染到达，也不能重新导航或恢复目录。
+  const sessionLost = useRef(false)
   const sectionsRef = useRef<ProjectsNavSection[]>([])
   const select = useCallback((id: string) => {
+    if (sessionLost.current) return
     setFocus(null)
     setSelState(id)
     writeHash('projects', id)
@@ -122,6 +125,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
   // 部署与本机服务通过导航插槽提供页面，未装配时项目入口仍可独立使用。
   const navigate = useCallback(
     (key: string, opts?: { jump?: boolean }) => {
+      if (sessionLost.current) return
       const h = here.current
       if (h.module !== 'projects' || entry.current.from || (opts?.jump !== false && h.sel !== key)) remember()
       setModule('projects')
@@ -131,6 +135,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
   )
   const openProject = useCallback(
     (id: string, ref?: string) => {
+      if (sessionLost.current) return
       if (here.current.module !== 'projects' || here.current.sel !== (id || ALL)) remember()
       setModule('projects')
       select(id || ALL)
@@ -153,8 +158,12 @@ export function ProjectsModule({ active }: { active: boolean }) {
   // 多次刷新可能乱序返回。仅最新请求可以改变可见集合，避免旧结果恢复已归档的项目。
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const listSeq = useRef(0)
-  const sessionLost = useRef(false)
   const listRequest = useRef<AbortController | null>(null)
+  /** 无参数和返回值。项目接口确认拒绝后同步阻止旧回调，再由草稿管理器清除密钥并通知同一工作区。 */
+  const denyAccess = useCallback(() => {
+    sessionLost.current = true
+    setDenied(true)
+  }, [])
   /** 无参数，返回本轮分页读取 Promise。后续刷新会取消旧请求，任何一页失败都不把残缺目录交给批量操作。 */
   const load = useCallback(async () => {
     if (sessionLost.current) return
@@ -166,28 +175,24 @@ export function ProjectsModule({ active }: { active: boolean }) {
       listRequest.current = control
       // 第一页的只读入口与完整列表分开保存。操作范围、插槽和命令面板只读最终收齐的列表。
       const next = await projectsApi.pagedProjects(control.signal, items => {
-        if (seq === listSeq.current && !control.signal.aborted) setPreview(items)
+        if (!sessionLost.current && seq === listSeq.current && !control.signal.aborted) setPreview(items)
       })
-      if (seq !== listSeq.current) return
-      setDenied(false)
+      if (sessionLost.current || seq !== listSeq.current) return
       setPreview([])
       setList(next)
       setLoadedAt(new Date().toLocaleString())
       setListFailed('')
     } catch (e) {
-      if (seq !== listSeq.current) return
+      if (sessionLost.current || seq !== listSeq.current) return
       // 本地宿主可以在外网断开时正常运行。仅根据项目接口的实际结果区分断连、权限与业务错误。
       const failure = e as { status?: number; timeout?: boolean }
       setPreview([])
-      if (projectAccessDenied(e)) {
-        setDenied(true)
-        setList(null)
-      }
+      if (projectAccessDenied(e)) return denyAccess()
       setListFailed(e instanceof TypeError || failure?.timeout
         ? '暂时无法连接工作台宿主，请检查服务和本机网络。'
         : e instanceof Error ? e.message : '项目列表读取失败。')
     }
-  }, [])
+  }, [denyAccess])
   const drafts = useTaskDrafts(list, load, denied)
   const locked = denied || drafts.workspaceScope === ''
   const { host: sectionHost, sections } = useNavSections(navPayload, drafts.workspaceScope, locked)
@@ -204,15 +209,20 @@ export function ProjectsModule({ active }: { active: boolean }) {
   }, [notify])
   const { visits, visit } = useProjectVisits(drafts.workspaceScope)
   // 退出工作台时清空旧身份的可见摘要，取消仍在读的后续页。未取得草稿能力的普通在线客户端继续使用目录。
-  useEffect(() => {
-    if (drafts.workspaceScope !== '') return
+  useLayoutEffect(() => {
+    if (!locked) return
     sessionLost.current = true
     listSeq.current++
     listRequest.current?.abort()
     clearTimeout(reloadTimer.current ?? undefined)
     setList(null)
     setPreview([])
-  }, [drafts.workspaceScope])
+    setListFailed('')
+    setViewedCloneTask(null)
+    setBack(null)
+    setCreating(false)
+    setImporting(false)
+  }, [locked])
   // 仅当前工作区的模块实例保留列表位置，退出身份后不能把上个用户的搜索词和项目标识带给下一位。
   const sessions = useMemo<{
     today: ReturnType<typeof agendaSession>
@@ -246,7 +256,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
   }, [locked, sel, destination.kind, focus])
   // 旧项目链接与首批入口可直接按标识打开，不等待全目录。旧 services 链接仍可回退到本地项目列表。
   const projectRoute = destination.kind === 'project'
-  const detail = useProjectRecord(active && projectRoute && !locked ? sel : '', selected, !!list && !selected)
+  const detail = useProjectRecord(active && projectRoute && !locked ? sel : '', selected, !!list && !selected, denyAccess)
   const current = detail.current
   // 只接收已挂载详情的报告，列表刷新、归档与授权变化本身不算访问。
   const trackable = useRef<string | undefined>(undefined)
@@ -313,22 +323,36 @@ export function ProjectsModule({ active }: { active: boolean }) {
     return () => window.removeEventListener(refEv, on)
   }, [locked, remember])
 
-  // 宿主任务栏仅恢复已有克隆任务窗口，不重新启动克隆。
-  useEffect(() => {
-    const on = (e: Event) => {
+  // 宿主任务栏仅恢复已有克隆任务窗口。撤权和下一次打开都会中止上次读取，后台克隆本身不受影响。
+  useLayoutEffect(() => {
+    if (locked) return
+    let pending: AbortController | undefined
+    /** 接收 e（Event，宿主任务栏事件），无返回值。仅当前请求可打开日志或提示失败，授权失效时撤下工作区。 */
+    const on = async (e: Event) => {
       const t = (e as CustomEvent<LiveTask>).detail
-      if (t.module !== 'projects' || t.kind !== 'clone') return
-      remoteApi
-        .cloneTask(t.id, 0)
-        .then((res) => setViewedCloneTask(res.task))
-        .catch((err) => notify(err.message, true))
+      if (sessionLost.current || t?.module !== 'projects' || t.kind !== 'clone' || !t.id) return
+      pending?.abort()
+      const control = new AbortController()
+      pending = control
+      try {
+        const res = await remoteApi.cloneTask(t.id, 0, control.signal)
+        if (!control.signal.aborted && !sessionLost.current && res.task.id === t.id) setViewedCloneTask(res.task)
+      } catch (error) {
+        if (control.signal.aborted || sessionLost.current) return
+        if (projectAccessDenied(error)) return denyAccess()
+        notify(error instanceof Error ? error.message : '克隆任务暂时无法读取', true)
+      }
     }
     const taskEv = openTaskEvent()
     window.addEventListener(taskEv, on)
-    return () => window.removeEventListener(taskEv, on)
-  }, [notify])
+    return () => {
+      pending?.abort()
+      window.removeEventListener(taskEv, on)
+    }
+  }, [locked, denyAccess, notify])
 
   useLiveEvent((m) => {
+    if (sessionLost.current) return
     const fromTask = m.type.startsWith('task.') && m.task?.module === 'projects'
     if (m.type !== 'projects.changed' && m.type !== 'reset' && !fromTask) return
     if (reloadTimer.current) clearTimeout(reloadTimer.current)
@@ -440,7 +464,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     hidden: display.hidden, current: current?.id ?? selected?.id, projects: list ? visible : null, open: openProject, allTasks: openAllTasks,
   })
   const commands = useMemo<CommandItem[]>(
-    () => [
+    () => locked ? [] : [
       ...shortcuts.commands,
       ...[
         { id: TODAY, title: '查看今日截止的任务与里程碑', icon: CalendarDays },
@@ -484,9 +508,14 @@ export function ProjectsModule({ active }: { active: boolean }) {
         run: () => select(p.id),
       })),
     ],
-    [visible, select, shortcuts.commands, display.open],
+    [locked, visible, select, shortcuts.commands, display.open],
   )
   useRegisterCommands('projects', commands)
+
+  // 在所有钩子之后一次卸载侧栏、检查流、扩展和弹窗。只隐藏正文会让挂到页面根节点的表单继续显示并接收输入。
+  if (locked) return active
+    ? <p role="alert" className="p-4 text-sm text-tone-warn">项目访问已失效，请重新登录后刷新。</p>
+    : null
 
   // 激活状态变化时保持贡献者的挂载位置，避免一次普通的模块切换触发两轮注册和统计读取。
   if (!active) return <ProjectDisplay.Provider value={display.hidden}>
@@ -530,7 +559,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     </DetailBoundary>
   )).filter(Boolean) : []
   // 本机运行只接收当前项目的路径与显示名，切换项目时不复用其他项目的配置。
-  const localRuntime = current && !locked
+  const localRuntime = current
     ? localSection(sections, { id: current.id, name: current.name, local_dir: current.local_dir },
         () => notify('本机运行入口未确认，请先核对服务状态', true))
     : undefined
@@ -562,7 +591,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             })}
           </div>
         }
-        nav={<ProjectSidebar key={drafts.workspaceScope} items={locked ? [] : nav} projects={locked ? null : list} active={navActive} onSelect={pick} />}
+        nav={<ProjectSidebar key={drafts.workspaceScope} items={nav} projects={list} active={navActive} onSelect={pick} />}
         footer={<ProjectsFooterSettings onDisplay={display.open} onShortcuts={shortcuts.help} extra={footerExtra.length ? <>{footerExtra}</> : undefined} refreshing={refreshing} onRefreshAll={() => void refreshAll()} onOpenOverview={showOperations && ownerOf(sections, 'overview') ? () => pick('overview') : undefined} />}
       >
         <div className="ui-vivid" ref={shortcuts.root}>
@@ -580,25 +609,24 @@ export function ProjectsModule({ active }: { active: boolean }) {
             <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}
           </button>
         )}
-        {!owner && !locked && drafts.inbox}
+        {!owner && drafts.inbox}
         {listFailed && !owner && (
           <div role="alert" className="mb-3 flex items-center gap-3 text-[13px] text-tone-warn">
             {listFailed} {list ? '当前显示上次读取的项目（' + loadedAt + '）。' : '尚未取得项目列表。'}
             <button type="button" className="ui-btn ui-btn-sm" onClick={() => void load()}>重试</button>
           </div>
         )}
-        {!locked && (sel === DEVELOPMENT || sel === ALL) && (
+        {(sel === DEVELOPMENT || sel === ALL) && (
           <ProjectPreview items={preview} complete={list} recent={visits.map(v => v.id)} open={openProject} />
         )}
-        {detail.failed && projectRoute && !locked && (
+        {detail.failed && projectRoute && (
           <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-sm text-tone-warn">
             {detail.failed} {current && detail.loadedAt && '当前显示上次读取的详情（' + detail.loadedAt + '）。'}
             <button type="button" className="ui-btn ui-btn-sm" onClick={() => void detail.retry()}>重试详情</button>
             <button type="button" className="ui-btn ui-btn-sm" onClick={() => pick(ALL)}>全部项目</button>
           </div>
         )}
-        {locked && !owner ? <p role="alert" className="text-sm text-tone-warn">项目访问已失效，请重新登录后刷新。</p>
-        : sel === DEVELOPMENT ? (
+        {sel === DEVELOPMENT ? (
           <Page>
             <PageHeader title="研发概览" description="回到上次查看的位置，核对任务、仓库改动和里程碑进度。" />
             <DevOverviewSection stale={!!listFailed} key={drafts.workspaceScope}
@@ -712,7 +740,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
           />
         )}
         {creating && (
-          <NewProjectDialog onClose={() => setCreating(false)} onCreated={project => {
+          <NewProjectDialog onDenied={denyAccess} onClose={() => setCreating(false)} onCreated={project => {
+            if (sessionLost.current) return
             // 比创建回执更早发起的列表读取可能没有此项目，不能让它覆盖刚确认的记录。
             ++listSeq.current
             upsert(project)
@@ -726,6 +755,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             <ImportDialog
               onClose={() => setImporting(false)}
               onImported={(ps) => {
+                if (sessionLost.current) return
                 ps.forEach(upsert)
                 void load()
                 refreshSections()
@@ -733,6 +763,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
                 if (ps.length === 1) select(ps[0].id)
               }}
               onOpenProject={(id) => {
+                if (sessionLost.current) return
                 setImporting(false)
                 refreshSections()
                 load().then(() => select(id))
@@ -753,9 +784,11 @@ export function ProjectsModule({ active }: { active: boolean }) {
             }
           >
             <CloneProgressView
+              key={viewedCloneTask.id}
               initialTasks={[viewedCloneTask]}
               onTaskUpdated={(t) => {
-                setViewedCloneTask(t)
+                if (sessionLost.current) return
+                setViewedCloneTask(previous => previous?.id === t.id ? t : previous)
                 if (t.status === 'success') void load()
               }}
               onOpenProject={(pid) => {

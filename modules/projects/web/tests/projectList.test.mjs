@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { defaultView, groupOf, openView, portableView, projectList, projectWindows, releaseOf, returnTarget, stageLabel } from '../src/projectList.ts'
-import { loadProjectPages, projectSummary } from '../src/projectPages.ts'
+import { loadProjectPages, projectAccessDenied, projectSummary } from '../src/projectPages.ts'
 import { visibleSelection } from '../src/batchTargets.ts'
 
 const a = { id: 'a', name: '项目', local_dir: '/code/app', repo_remote: 'git@code.example:team/app.git', tags: ['前端', '上线'],
@@ -142,4 +142,29 @@ test('单项回执只向目录回填允许显示的字段', () => {
   assert.ok(summary.git.error)
   assert.equal(JSON.stringify(summary).includes('private-'), false)
   assert.equal(full.git.error, 'private-output')
+})
+
+/** 无参数，返回 Promise<void>。停用或拒绝后继续翻页、保留预览或误将普通失败当作撤权时失败。 */
+test('目录续页遇到模块停用立即撤下预览且不重试', async () => {
+  for (const failure of [{ status: 401 }, { status: 403 }, { status: 409, code: 'module_disabled' },
+    Object.assign(new Error('module_disabled'), { status: 409 })]) {
+    let calls = 0
+    const snapshots = []
+    /** 无参数，返回第一页，第二次调用抛出鉴权错误。任何后续读取都会使次数断言失败。 */
+    async function read() {
+      if (++calls === 1) return { revision: 'one', items: [a], next: a.id }
+      throw failure
+    }
+    /** 接收 items（只读目录摘要数组），记录页面收到的预览。无返回值，不访问浏览器。 */
+    function preview(items) {
+      snapshots.push(items)
+    }
+    assert.ok(projectAccessDenied(failure))
+    await assert.rejects(loadProjectPages(read, new AbortController().signal, preview), failure)
+    assert.equal(calls, 2)
+    assert.deepEqual(snapshots, [[a], []])
+  }
+  for (const failure of [{ status: 404 }, { status: 409 }, { status: 503 }, new TypeError('连接中断')]) {
+    assert.equal(projectAccessDenied(failure), false)
+  }
 })

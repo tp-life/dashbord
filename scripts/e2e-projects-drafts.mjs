@@ -10,11 +10,11 @@ import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
 
 /** 接收 mode（初始故障名称），在临时页面安装一次观察器，无返回值。
- * 仅模拟本轮同源草稿接口和目录的故障，不记录正文、身份或密钥。其余请求沿用真实浏览器行为。 */
+ * 仅模拟本轮同源项目接口的故障和任务栏迟到回执，不记录正文、身份或密钥。其余请求沿用真实浏览器行为。 */
 function observe(mode) {
   const original = window.fetch.bind(window)
   const root = '/api/projects-hub/'
-  const info = window.__draft = { mode, writes: 0, committed: 0, checks: 0, failures: 0, denied: 0, locks: 0 }
+  const info = window.__draft = { mode, writes: 0, committed: 0, checks: 0, failures: 0, denied: 0, locks: 0, logReads: 0 }
   /** 接收 event（存储变更事件），只统计到达的撤权通知，不读取范围或持久化内容，无返回值、无异常。 */
   window.addEventListener('storage', function countLock(event) {
     if (event.key === 'dashbord.projects.task-drafts.v1.lock' && event.newValue) info.locks++
@@ -26,6 +26,22 @@ function observe(mode) {
     if (url.origin !== location.origin || !url.pathname.startsWith(root)) return original(input, init)
     const path = url.pathname.slice(root.length)
     const method = init?.method || input.method || 'GET'
+    // 只中断项目后端，保留宿主外壳及脚本加载。可达且没有数据的目录不应与这种冷启动故障混淆。
+    if (info.mode === 'cold-projects' || (info.mode === 'cold-detail' && path.endsWith('/detail'))) {
+      info.failures++
+      throw new TypeError('项目宿主不可达')
+    }
+    if (path === 'clone-tasks/sample-delayed') {
+      info.logReads++
+      // 刻意不响应取消，让浏览器晚到的成功结果也必须经过页面的会话校验。
+      /** 接收 resolve（完成回调），将放行函数交给测试步骤；不读真实仓库和日志。 */
+      await new Promise(resolve => { info.releaseLog = resolve })
+      return Response.json({ task: { id: 'sample-delayed', name: '迟到的克隆日志', status: 'success' }, output: '', next: 0 })
+    }
+    if (path.endsWith('/detail') && info.mode === 'deny-detail') {
+      info.denied++
+      return Response.json({ error: '项目访问被拒绝' }, { status: 403 })
+    }
     if (path === 'list-page' && info.mode === 'deny') {
       info.denied++
       return Response.json({ error: '项目访问被拒绝' }, { status: 403 })
@@ -97,6 +113,54 @@ async function inspect(tab, title) {
   await ready(tab, '__draft.button("重试提交") && document.body.innerText.includes(' + JSON.stringify(title) + ')', '待确认内容不可见')
 }
 
+/** 接收 browser（临时浏览器）及 url（项目详情深链），返回 Promise<void>。失败或重连时泄露记录、误锁或执行写入均中止。 */
+async function coldProjects(browser, url) {
+  const tab = await browser.tab(url, { wait: 0, before: '(' + observe.toString() + ')("cold-projects")' })
+  try {
+    await ready(tab, 'document.body.innerText.includes("尚未取得项目列表") && __draft.button("重试详情")',
+      '项目接口均不可达时未同时说明目录和详情失败')
+    assert.equal(await tab.eval('!document.querySelector("[data-project-detail]") && !__draft.button("核对草稿") && !__draft.writes'), true)
+    // 先只恢复目录与身份，等到同一版本的目录已显示后再恢复详情，避免由目录版本变化掩盖重连遗漏。
+    await tab.eval('__draft.mode="cold-detail";window.dispatchEvent(new Event("online"))')
+    await ready(tab, '__draft.checks > 0 && !document.body.innerText.includes("尚未取得项目列表") && __draft.button("重试详情")',
+      '目录恢复后未保留单项读取失败提示')
+    await tab.eval('__draft.mode="online";window.dispatchEvent(new Event("online"))')
+    await ready(tab, '__draft.checks > 0 && !!document.querySelector("[data-project-detail]") && !__draft.button("重试详情")',
+      '重连后未恢复原详情')
+    // 宿主仍在本地，浏览器的外网离线信号只能触发只读核对，不得把详情切成不可达或自动重试写入。
+    const previous = await tab.eval('__draft.checks')
+    await tab.eval('window.dispatchEvent(new Event("offline"));window.dispatchEvent(new Event("focus"))')
+    await ready(tab, '__draft.checks > ' + previous + ' && !!document.querySelector("[data-project-detail]") && !__draft.writes',
+      '外网断开信号阻止了本机宿主读取')
+  } finally {
+    await tab.close()
+  }
+}
+
+/** 接收 browser（临时浏览器）及 url（已有项目深链），返回 Promise<void>。详情撤权后旧弹窗或克隆回执仍可见时失败。 */
+async function deniedDetails(browser, url) {
+  const tab = await open(browser, url)
+  const task = 'window.dispatchEvent(new CustomEvent("dashbord:open-task",{detail:{module:"projects",kind:"clone",id:"sample-delayed"}}))'
+  try {
+    await tab.eval(task)
+    await ready(tab, '__draft.logReads === 1 && !!__draft.releaseLog', '未接到模拟克隆日志请求')
+    await ready(tab, '__draft.button("新建项目",true)', '无法打开项目新建窗口')
+    await ready(tab, `!!document.querySelector('input[aria-label="项目名称"]')`, '新建表单未打开')
+    await tab.eval('__draft.mode="deny-detail";location.hash="#projects/denied-sample"')
+    await ready(tab, '__draft.denied > 0 && document.body.innerText.includes("项目访问已失效")', '详情拒绝未锁定会话')
+    // 通知与恢复网络均不能唤醒旧的任务栏订阅。等待下一次绘制，覆盖回执在撤权之后才到达的顺序。
+    const painted = await tab.eval(`__draft.releaseLog();${task};window.dispatchEvent(new Event("online"));
+      new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
+    assert.equal(painted, true, '未能放行旧日志回执并等待浏览器绘制')
+    assert.equal(await tab.eval(`__draft.logReads === 1 && !__draft.writes && !__draft.button("新建项目") &&
+      !document.querySelector('input[aria-label="项目名称"],[data-project-detail]') &&
+      !document.body.innerText.includes("迟到的克隆日志") && document.body.innerText.includes("项目访问已失效")`), true,
+      '撤权后仍能操作项目或打开旧任务日志')
+  } finally {
+    await tab.close()
+  }
+}
+
 /** 接收 app（独立宿主）、browser（专用浏览器）与 replace（同址换库函数），返回回执、重试及身份隔离的脱敏统计。
  * 宿主回读独立于页面。涉及失败、重连和跨页通知的场景都不能自动向宿主重放草稿。 */
 async function exercise(app, browser, replace) {
@@ -105,6 +169,8 @@ async function exercise(app, browser, replace) {
   const url = app.base + '/#projects/' + encodeURIComponent(project.id)
   /** 无参数，返回项目当前的任务数组。只用公开计划接口核对结果，网络或读取失败中止。 */
   const tasks = async () => (await request(app.api, 'GET', root + encodeURIComponent(project.id) + '/plan')).tasks
+  await coldProjects(browser, url)
+  await deniedDetails(browser, url)
   const title = '丢失回执的合成任务'
   const first = await open(browser, url, 'lost')
   await submit(first, title)
@@ -172,7 +238,7 @@ async function exercise(app, browser, replace) {
     '!document.body.innerText.includes(' + JSON.stringify(pending) + ')'), true, '跨工作区读取、删除或发送了原草稿')
   assert.equal((await request(other.api, 'GET', root + encodeURIComponent(next.id) + '/plan')).tasks.length, 0, '旧任务进入了新库')
   return {
-    receipt: true, cold: true, retry: true, offline: true, deniedLocked: checks[0], peerLocked: checks[1],
+    receipt: true, cold: true, projectOutage: true, deniedDetails: true, retry: true, offline: true, deniedLocked: checks[0], peerLocked: checks[1],
     workspaceIsolation: true, scopedNotice: delivered === true,
   }
 }

@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { authLostEvent } from '@workbench/shell'
 import { planApi, projectsApi, PRIORITY_LABEL, STATUS_LABEL, type HubProject, type Iteration, type IterationInput, type Requirement, type RequirementInput, type ProjectSummary, type Milestone, type MilestoneInput, type Task, type TaskInput } from './api'
 import { taskTypeLabel } from './taskTypes'
+import { projectAccessDenied } from './projectPages'
 import { operationId } from './taskRequests'
 import type { TaskPosition } from './taskPosition'
 import { api, Dialog, Notice, useShell } from './runtime'
@@ -66,15 +67,7 @@ function message(err: unknown, fallback: string) {
   return err instanceof Error && err.message ? err.message : fallback
 }
 
-/** 接收 err（未知请求异常），返回项目授权是否已经失效，无异常。
- * 模块停用是明确拒绝。普通版本冲突、目标不存在和网络超时均应允许用户继续核对本机草稿。 */
-export function projectAccessDenied(err: unknown): boolean {
-  const failure = err as { status?: number; code?: string; message?: string } | null
-  return failure?.status === 401 || failure?.status === 403 ||
-    (failure?.status === 409 && (failure.code === 'module_disabled' || failure.message === 'module_disabled'))
-}
-
-/** 接收 projects（项目摘要数组或空值）、reload（资料重读回调）及 denied（目录是否拒绝访问）。
+/** 接收 projects（项目摘要数组或空值）、reload（资料重读回调）及 denied（项目接口是否拒绝访问）。
  * 返回项目内的提交函数、身份范围及草稿提示。授权失败锁定本次会话，网络失败保留当前草稿。 */
 export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => Promise<void>, denied: boolean) {
   const { notify, confirm } = useShell()
@@ -133,7 +126,7 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
     } catch { /* 存储禁用或已满时，其他页面仍会在聚焦和提交前复核身份。 */ }
   }, [lock])
 
-  /** 无参数、无返回值。目录请求独立于草稿身份请求，在绘制前取消旧扫描，防止稍晚完成的解密重新显示正文。 */
+  /** 无参数、无返回值。目录与详情请求独立于草稿身份请求，在绘制前取消旧扫描，防止稍晚完成的解密重新显示正文。 */
   useLayoutEffect(() => {
     if (denied) revoke()
   }, [denied, revoke])

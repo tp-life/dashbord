@@ -2,13 +2,15 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { Dialog, Field } from './runtime'
 import { projectsApi, type HubProject } from './api'
+import { projectAccessDenied } from './projectPages'
 import { operationId } from './taskRequests'
 
 /**
- * 接收 onCreated（已确认的项目回调）及 onClose（关闭回调），返回名称表单。
+ * 接收 onCreated（已确认的项目回调）、onDenied（访问失效回调）及 onClose（关闭回调），返回名称表单。
  * 浏览器断线时保留同一操作号，只有用户明确再次提交才重发。失败不退出、不猜测项目是否写入成功。
  */
-export function NewProjectDialog({ onCreated, onClose }: {
+export function NewProjectDialog({ onCreated, onClose, onDenied }: {
+  onDenied: () => void
   onCreated: (project: HubProject) => void
   onClose: () => void
 }) {
@@ -30,6 +32,7 @@ export function NewProjectDialog({ onCreated, onClose }: {
       const project = await projectsApi.createEmpty(name.trim(), operation.current)
       onCreated(project)
     } catch (cause) {
+      if (projectAccessDenied(cause)) return onDenied()
       setError(cause instanceof Error ? cause.message : '创建结果未确认，请重试或刷新列表核对。')
     } finally {
       sending.current = false
