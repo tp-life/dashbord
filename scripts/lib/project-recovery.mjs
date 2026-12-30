@@ -13,9 +13,28 @@ async function select(api, input, label) {
   return { ...input, choice: options[0].ref }
 }
 
-/** 接收 api（设备请求函数）、input（来源与选择）、scope（恢复粒度字符串）及 count（预期记录数）。
+/** 接收 api（乙端临时请求函数）、input（来源与选择）、preview 和 apply（路由字符串）、stats（对象请求计数函数）。
+ * 返回空。切换目录后若旧令牌仍可用、请求了新目录或切回后能重放，立即中止。设置由临时工作台保管，报告不输出配置。 */
+async function rejectMovedSource(api, input, preview, apply, stats) {
+  const { preview_token } = await request(api, 'POST', sync + preview, input)
+  assert.ok(preview_token, '未取得切换目录前的预览确认')
+  const confirmed = { ...input, preview_token }
+  const cfg = await request(api, 'GET', sync + 'settings')
+  assert.ok(!cfg.enabled && cfg.prefix === 'project-test', '仅允许切换临时演练目录')
+  try {
+    await request(api, 'PUT', sync + 'settings', { ...cfg, prefix: cfg.prefix + '-moved' })
+    const before = stats().requests
+    assert.equal((await api('POST', sync + apply, confirmed)).status, 409, '切换目录后仍接受旧预览')
+    assert.equal(stats().requests, before, '使用旧确认访问了新的存储位置')
+  } finally {
+    await request(api, 'PUT', sync + 'settings', cfg)
+  }
+  assert.equal((await api('POST', sync + apply, confirmed)).status, 409, '恢复原目录后旧确认仍能重放')
+}
+
+/** 接收 api（设备请求函数）、input（来源与选择）、scope（恢复粒度字符串）、count（预期记录数）及 stats（对象请求计数函数）。
  * 返回已还原记录数。先验证缺少确认会拒绝，再检查实际差异、一次性确认及重放保护。失败不尝试扩大范围。 */
-async function restore(api, input, scope, count) {
+async function restore(api, input, scope, count, stats) {
   const local = scope === 'local'
   const full = scope === 'device'
   const partial = !!input.choice
@@ -23,6 +42,7 @@ async function restore(api, input, scope, count) {
   const apply = partial ? 'restore/selection/apply' : local ? 'restore/local/apply'
     : full ? 'backups/restore' : 'snapshots/restore'
   assert.equal((await api('POST', sync + apply, input)).status, 428, scope + ' 缺少确认时应拒绝')
+  if (!local) await rejectMovedSource(api, input, preview, apply, stats)
   const report = await request(api, 'POST', sync + preview, input)
   const item = report.modules[0]
   assert.ok(report.preview_token && report.modules.length === 1 && item.id === 'projects' &&
@@ -52,7 +72,7 @@ export async function recoverPlans(api, sample, final, verify, edit, stats) {
   const stale = await api('POST', sync + 'snapshots/restore', { ...point, preview_token: preview.preview_token })
   assert.equal(stale.status, 409, '恢复未识别预览后的编辑')
   await verify(api, path, edited)
-  const snapshot = await restore(api, point, 'snapshot', 4)
+  const snapshot = await restore(api, point, 'snapshot', 4, stats)
   await verify(api, path, sample)
 
   // 第一次回退前只有一份本机现场。先核对所属模块和数量，不能用当前时间猜测应该恢复哪份。
@@ -61,7 +81,7 @@ export async function recoverPlans(api, sample, final, verify, edit, stats) {
   const entry = catalog.entries[0]
   assert.ok(!catalog.paused && !catalog.invalid && !catalog.next && catalog.entries.length === 1 &&
     entry.id && entry.module === 'projects' && !entry.pending && entry.count === 4, '本机安全副本不完整')
-  const local = await restore(api, { key: entry.id, module: 'projects' }, 'local', 4)
+  const local = await restore(api, { key: entry.id, module: 'projects' }, 'local', 4, stats)
   await verify(api, path, edited)
   const localRequests = stats().requests - before.requests
   assert.equal(localRequests, 0, '本机保护副本恢复不应依赖对象存储')
@@ -70,19 +90,19 @@ export async function recoverPlans(api, sample, final, verify, edit, stats) {
   const plan = await request(api, 'GET', path + 'plan')
   const child = plan.tasks.find(item => item.id === sample.child)
   await edit(api, child, { priority: 2 })
-  const single = await restore(api, await select(api, point, '任务 #1 · 初稿'), 'task', 1)
+  const single = await restore(api, await select(api, point, '任务 #1 · 初稿'), 'task', 1, stats)
   await verify(api, path, { ...sample, childPriority: 2 })
-  const project = await restore(api, await select(api, point, '项目 · 双端联验'), 'project', 4)
+  const project = await restore(api, await select(api, point, '项目 · 双端联验'), 'project', 4, stats)
   await verify(api, path, sample)
   return { snapshot, local, single, project, staleStatus: stale.status, localRequests }
 }
 
-/** 接收 a（甲端请求函数）、b（乙端请求函数）、final（确认后的计划快照）和 verify（计划回读函数）。
+/** 接收 a（甲端请求函数）、b（乙端请求函数）、final（确认后的计划快照）、verify（计划回读函数）和 stats（对象请求计数函数）。
  * 返回从甲端整机备份恢复到乙端的项目记录数。只勾选项目，不能替换接收方的其它模块或设备授权。 */
-export async function recoverDevice(a, b, final, verify) {
+export async function recoverDevice(a, b, final, verify, stats) {
   const backup = await request(a, 'POST', sync + 'backups', { force: true })
   assert.ok(backup.ok && backup.key && !backup.skipped, '未生成新的整机备份')
-  const count = await restore(b, { key: backup.key, modules: ['projects'] }, 'device', 4)
+  const count = await restore(b, { key: backup.key, modules: ['projects'] }, 'device', 4, stats)
   await verify(b, final.path, final)
   return count
 }

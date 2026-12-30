@@ -3,10 +3,28 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
+
+// RestoreOrigin 仅用于本机比较当前来源。摘要不写入日志、同步、备份或 HTTP 响应，不替代来源密文校验。
+type RestoreOrigin [sha256.Size]byte
+
+// RestoreOriginFor 接收 cfg（SyncSettings，已归一化的同步设置）及 local（bool，来源是否为本机保护副本），
+// 返回本次恢复依赖的来源摘要。固定字段只有字符串、整数和布尔值，无编码错误。
+// 远端即使有完全相同的备份，切换账号、桶、前缀或访问授权也必须重新预览。离线恢复不要求远端配置可用。
+func RestoreOriginFor(cfg SyncSettings, local bool) RestoreOrigin {
+	fields := []any{local, cfg.DeviceID, cfg.SyncCredentials}
+	if !local {
+		fields = append(fields, cfg.Provider, cfg.Endpoint, cfg.Region, cfg.Bucket, cfg.Prefix,
+			cfg.PathStyle, cfg.AccessKey, cfg.SecretKey, cfg.Passphrase, cfg.KeyEpoch)
+	}
+	raw, _ := json.Marshal(fields)
+	return sha256.Sum256(raw)
+}
 
 // ErrRestoreLedgerRolledBack 只在显式回滚成功时返回。提交失败、连接中断或结果不明不能使用该证明。
 var ErrRestoreLedgerRolledBack = errors.New("本次同步账本事务已回滚")
@@ -17,14 +35,14 @@ type RestoreQueue struct {
 	Last  int64
 }
 
-// restoreQueueReader 允许预览在独立连接读取，正式提交在同一事务中核对相同的统计口径。
-type restoreQueueReader interface {
+// syncRowReader 允许预览通过连接池读取设置和队列，正式提交在同一事务内复核。
+type syncRowReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 // restoreQueueAt 按 ctx（请求）、db（连接池或事务）及 module（模块标识）读取队列，返回边界或查询错误。
 // 同一条语句读取行数与编号，不需要将所有待上传的业务标识载入内存。
-func restoreQueueAt(ctx context.Context, db restoreQueueReader, module string) (RestoreQueue, error) {
+func restoreQueueAt(ctx context.Context, db syncRowReader, module string) (RestoreQueue, error) {
 	var q RestoreQueue
 	err := db.QueryRowContext(ctx, "SELECT count(*), coalesce(max(id),0) FROM sync_outbox WHERE module=?", module).Scan(&q.Count, &q.Last)
 	return q, err
@@ -37,9 +55,9 @@ func (s *Store) RestoreQueueFor(ctx context.Context, module string) (RestoreQueu
 }
 
 // ReplaceRestoreLedger 接收 ctx（恢复请求）、module（模块标识）、source（已核验来源路径）、
-// heads（各设备已确认的日志序号，含本机）和 expected（保护前的出站边界），返回校验、竞争或数据库错误。
+// heads（各设备已确认的日志序号，含本机）、expected（保护前的出站边界）及 origin（远端来源摘要），返回校验、竞争或数据库错误。
 // 仅适用于远端整模块恢复。基线、游标与旧出站必须一起提交，失败后不能在旧确认下自动重试。
-func (s *Store) ReplaceRestoreLedger(ctx context.Context, module, source string, heads map[string]int64, expected RestoreQueue) (result error) {
+func (s *Store) ReplaceRestoreLedger(ctx context.Context, module, source string, heads map[string]int64, expected RestoreQueue, origin RestoreOrigin) (result error) {
 	if module == "" || source == "" || len(heads) == 0 {
 		return errors.New("恢复账本缺少模块、来源或设备清单")
 	}
@@ -58,6 +76,12 @@ func (s *Store) ReplaceRestoreLedger(ctx context.Context, module, source string,
 			result = errors.Join(ErrRestoreLedgerRolledBack, result)
 		}
 	}()
+	// 业务模块可能已提交，而用户在另一窗口或进程切换了同步来源。对同一事务快照核对身份和远端授权，
+	// 不允许把旧桶的设备游标交给新桶。失败沿用明确回滚后的暂停与重新核对流程。
+	cfg, err := s.readSyncSettingsAt(ctx, tx)
+	if err != nil || cfg.DeviceID == "" || RestoreOriginFor(cfg, false) != origin {
+		return errors.New("同步来源已变化，请重新核对恢复范围")
+	}
 	// SQLite 同一读快照升级写锁时若有其他连接抢先提交，操作会失败并整体回滚。
 	// 事务开始前已经登记的编辑由队列边界识别。写锁释放后才登记的编辑不在本次清理范围内。
 	actual, err := restoreQueueAt(ctx, tx, module)

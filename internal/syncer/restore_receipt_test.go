@@ -139,8 +139,26 @@ func TestAtomicRestoreLedger(t *testing.T) {
 			t.Fatal("旧游标丢失或混入新设备", id, err)
 		}
 	}
+	cfg, err := st.GetSyncSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := store.RestoreOriginFor(cfg, false)
+	// 业务提交后、清理旧出站前切换存储桶。即使设备、队列和日志位置完全相同，事务也必须拒绝旧来源。
+	moved := cfg
+	moved.Bucket += "other"
+	if _, err := st.SaveSyncSettings(moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceRestoreLedger(ctx, "a", "restore", heads, before, origin); !errors.Is(err, store.ErrRestoreLedgerRolledBack) {
+		t.Fatal("切换存储桶后仍提交了旧账本", err)
+	}
+	intact("a", 1)
+	if _, err := st.SaveSyncSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
 	// 模拟另一进程在核对后推进了游标，但没有留下新的出站行。拒绝倒退时三张表必须一起保留。
-	if err := st.ReplaceRestoreLedger(ctx, "a", "restore", map[string]int64{"prior": 6}, before); !errors.Is(err, store.ErrRestoreLedgerRolledBack) {
+	if err := st.ReplaceRestoreLedger(ctx, "a", "restore", map[string]int64{"prior": 6}, before, origin); !errors.Is(err, store.ErrRestoreLedgerRolledBack) {
 		t.Fatal("接受了已落后的游标", err)
 	}
 	intact("a", 1)
@@ -155,7 +173,7 @@ func TestAtomicRestoreLedger(t *testing.T) {
 		if _, err := st.DB().Exec("CREATE TRIGGER fail_ledger " + stmt); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.ReplaceRestoreLedger(ctx, "a", "restore", heads, before); !errors.Is(err, store.ErrRestoreLedgerRolledBack) {
+		if err := st.ReplaceRestoreLedger(ctx, "a", "restore", heads, before, origin); !errors.Is(err, store.ErrRestoreLedgerRolledBack) {
 			t.Fatal("未能证明整笔事务已回滚", stmt, err)
 		}
 		if _, err := st.DB().Exec("DROP TRIGGER fail_ledger"); err != nil {
@@ -168,7 +186,7 @@ func TestAtomicRestoreLedger(t *testing.T) {
 	if err := st.SyncTables.RecordSyncChange("a", "item", "fresh", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ReplaceRestoreLedger(ctx, "a", "restore", heads, before); !errors.Is(err, store.ErrRestoreLedgerRolledBack) {
+	if err := st.ReplaceRestoreLedger(ctx, "a", "restore", heads, before, origin); !errors.Is(err, store.ErrRestoreLedgerRolledBack) {
 		t.Fatal("旧确认覆盖了本机编辑", err)
 	}
 	intact("a", 2)
@@ -176,7 +194,7 @@ func TestAtomicRestoreLedger(t *testing.T) {
 	if err != nil || fresh.Last <= before.Last {
 		t.Fatal("未读到新编辑", err)
 	}
-	if err := st.ReplaceRestoreLedger(ctx, "a", "restore", heads, fresh); err != nil {
+	if err := st.ReplaceRestoreLedger(ctx, "a", "restore", heads, fresh, origin); err != nil {
 		t.Fatal(err)
 	}
 	if states, err := st.ListSyncStates("a"); err != nil || len(states) != 0 {

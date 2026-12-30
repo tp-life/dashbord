@@ -269,13 +269,13 @@ func (e *Engine) handleRecordRestore(w http.ResponseWriter, r *http.Request, act
 	if in.Local {
 		key = "local/" + key
 	}
-	ctx, err := e.newGuardContext(ctx, key, []string{in.Module})
+	ctx, err := e.newGuardContext(ctx, key, []string{in.Module}, in.Local)
 	if err != nil {
-		httpx.WriteErr(w, 400, err)
+		writeReviewError(w, err, err)
 		return
 	}
 	g := ctx.Value(restoreIntent{}).(*restoreGuard)
-	g.local, g.choice = in.Local, in.Choice
+	g.choice = in.Choice
 	// 本机恢复保留来源以外的记录。让所有者在预览和正式写入时都能辨认该用途，避免按远端整份覆盖展示差异。
 	if in.Local {
 		if owner, ok := p.(interface {
@@ -293,7 +293,7 @@ func (e *Engine) handleRecordRestore(w http.ResponseWriter, r *http.Request, act
 		err = errRestoreSource
 	}
 	if err != nil {
-		httpx.WriteErr(w, 400, errRestoreSource)
+		writeReviewError(w, err, errRestoreSource)
 		return
 	}
 	if action == selectionOptions {
@@ -305,11 +305,7 @@ func (e *Engine) handleRecordRestore(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	if err = e.saveGuard(ctx, g, raw); err != nil {
-		if errors.Is(err, errReviewChanged) {
-			httpx.WriteErr(w, 409, err)
-			return
-		}
-		httpx.WriteErr(w, 400, err)
+		writeReviewError(w, err, err)
 		return
 	}
 	// 局部记录只来自 saveGuard 中与令牌一致的实际选择。缺失选择绝不能回退到全模块写入。
@@ -355,7 +351,7 @@ func (e *Engine) writeRestoreOptions(ctx context.Context, w http.ResponseWriter,
 	source, _, err := e.decodeSource(ctx, g, raw)
 	rows, exists := source[in.Module]
 	if err != nil || !exists {
-		httpx.WriteErr(w, 400, errRestoreSource)
+		writeReviewError(w, err, errRestoreSource)
 		return
 	}
 	data, err := p.RestoreOptionsV1(ctx, rows, in.Query, in.Offset, size)
@@ -373,6 +369,10 @@ func (e *Engine) writeRestoreOptions(ctx context.Context, w http.ResponseWriter,
 	}
 	if json.Unmarshal(data, &out) != nil || len(out.Items) > size {
 		httpx.WriteErr(w, 400, errRestoreSource)
+		return
+	}
+	if err := e.checkRestoreOrigin(g); err != nil {
+		httpx.WriteErr(w, http.StatusConflict, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, out)

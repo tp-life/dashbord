@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -235,9 +236,16 @@ func (s *Store) GetSyncSettings() (SyncSettings, error) {
 // readSyncSettings 无参数，只读并归一化设置，返回现有值或存储、解码错误。
 // 读取本身不创建身份，避免在取得写锁前生成后续请求无法复用的设备标识。
 func (s *Store) readSyncSettings() (SyncSettings, error) {
+	return s.readSyncSettingsAt(context.Background(), s.db)
+}
+
+// readSyncSettingsAt 接收 ctx（context.Context，查询时限）及 db（连接池或恢复事务），返回归一化设置或查询、解密错误。
+// 不创建新身份或另取连接。恢复账本必须对提交时的设置进行同一套兼容解码，避免旧配置被当成新设备。
+func (s *Store) readSyncSettingsAt(ctx context.Context, db syncRowReader) (SyncSettings, error) {
 	def := DefaultSyncSettings()
 	var raw json.RawMessage
-	found, err := s.getEncryptedSetting(syncSettingsKey, &raw)
+	row := db.QueryRowContext(ctx, "SELECT value_enc FROM app_settings WHERE key=?", syncSettingsKey)
+	found, err := s.scanAppSetting(row, syncSettingsKey, &raw)
 	if err != nil {
 		return def, err
 	}

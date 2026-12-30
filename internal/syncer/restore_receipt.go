@@ -42,6 +42,9 @@ func (e *Engine) prepareRestoreLogs(ctx context.Context, g *restoreGuard) error 
 		id := ad.Module()
 		prefix := "sync/" + id + "/logs/"
 		rows, err := e.BackendOverride.List(ctx, prefix)
+		if errors.Is(err, errReviewChanged) {
+			return errReviewChanged
+		}
 		if errors.Is(err, errLogCollision) {
 			return errLogCollision
 		}

@@ -36,14 +36,18 @@ func (e *Engine) UseDatasetBackend(be wb.Backend) {
 	e.Engine.BackendOverride = &datasetBackend{engine: e, direct: be}
 }
 
-// open 无参返回本次操作的后端及配置读取错误。对象服务的权限与凭据处理沿用内核实现。
-func (b *datasetBackend) open() (wb.Backend, error) {
+// open 接收 ctx（context.Context，可能携带恢复范围），返回本次操作的后端或配置、来源校验错误。对象服务的权限与凭据处理沿用内核实现。
+func (b *datasetBackend) open(ctx context.Context) (wb.Backend, error) {
 	if b.direct != nil {
 		return b.direct, nil
 	}
 	cfg, err := b.engine.st.GetSyncSettings()
 	if err != nil {
 		return nil, err
+	}
+	// 每次打开原件、元数据和日志都使用刚刚校验的同一份配置，避免在恢复中途改读另一个存储桶。
+	if g, _ := ctx.Value(restoreIntent{}).(*restoreGuard); g != nil && (g.local || !g.matchesSettings(cfg)) {
+		return nil, errReviewChanged
 	}
 	return newDatasetS3(cfg, &b.probe, b.engine.ProxyResolver)
 }
@@ -96,7 +100,7 @@ func (b *datasetBackend) List(ctx context.Context, prefix string) ([]wb.ObjectIn
 			}
 		}
 	}
-	be, err := b.open()
+	be, err := b.open(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +139,7 @@ func (b *datasetBackend) List(ctx context.Context, prefix string) ([]wb.ObjectIn
 // Head 查询 key（逻辑路径）在新旧命名空间的状态。ctx 控制取消，返回逻辑对象信息和访问错误。
 // 仅明确的不存在才回退，网络、权限或校验错误不能被旧对象掩盖。
 func (b *datasetBackend) Head(ctx context.Context, key string) (wb.ObjectInfo, error) {
-	be, err := b.open()
+	be, err := b.open(ctx)
 	if err != nil {
 		return wb.ObjectInfo{}, err
 	}
@@ -173,7 +177,7 @@ func (b *datasetBackend) Get(ctx context.Context, key string) ([]byte, error) {
 // readObject 接收 ctx、逻辑 key 和 restore（是否需要完整原件），返回来源密文或读取错误。
 // 预览与执行共用相同回退规则。新版原件缺失不能改读精简快照，读取本身不会触发保护文件写入。
 func (b *datasetBackend) readObject(ctx context.Context, key string, restore bool) ([]byte, error) {
-	be, err := b.open()
+	be, err := b.open(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +195,7 @@ func (b *datasetBackend) readObject(ctx context.Context, key string, restore boo
 // Put 将 body（密文）按 key 和 mime 写入当前版本，ctx 可取消，返回准备或上传错误。
 // 发布顺序为完整恢复副本在前、可发现的实时快照在后，避免中断留下无法还原的时间点。
 func (b *datasetBackend) Put(ctx context.Context, key string, body []byte, mime string) (writeErr error) {
-	be, err := b.open()
+	be, err := b.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -267,7 +271,7 @@ func (b *datasetBackend) snapshot(ctx context.Context, be wb.Backend, key string
 
 // Delete 按 ctx、逻辑 key 删除新版对象及同一时间点的恢复副本，返回底层错误。旧通道历史只读保留。
 func (b *datasetBackend) Delete(ctx context.Context, key string) error {
-	be, err := b.open()
+	be, err := b.open(ctx)
 	if err != nil {
 		return err
 	}

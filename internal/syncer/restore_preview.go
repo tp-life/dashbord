@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/internal/store"
 	"github.com/tp-life/workbench/httpx"
 	wb "github.com/tp-life/workbench/syncer"
 )
@@ -102,6 +103,8 @@ type restoreReview struct {
 
 // reviewTicket 只在内存中短暂保留一次确认所对应的摘要。重启、过期、再次提交都要求重新预览。
 type reviewTicket struct {
+	key    string
+	origin store.RestoreOrigin
 	digest string
 	until  time.Time
 }
@@ -109,8 +112,18 @@ type reviewTicket struct {
 // reviewKey 只用于在 HTTP 恢复请求与对象后端之间传递一次性确认。后台同步不具有这个上下文。
 type reviewKey struct{}
 
-var errReviewChanged = errors.New("预览已失效，备份、远端日志、本机数据或授权可能已变化，请重新核对")
+var errReviewChanged = errors.New("预览已失效，存储位置、备份、远端日志、本机数据或授权可能已变化，请重新核对")
 var errRestoreSource = errors.New("备份来源、版本或内容校验失败，请重新选择可用的备份")
+
+// writeReviewError 接收 w（http.ResponseWriter）、err（原始错误）及 public（允许返回给用户的错误），无返回值。
+// 来源冲突统一要求重新预览。其余读取失败只返回调用方筛选过的提示，不暴露对象地址、凭据或本机路径。
+func writeReviewError(w http.ResponseWriter, err, public error) {
+	if errors.Is(err, errReviewChanged) {
+		httpx.WriteErr(w, http.StatusConflict, errReviewChanged)
+		return
+	}
+	httpx.WriteErr(w, http.StatusBadRequest, public)
+}
 
 // requiresReview 接收 ids（所选模块），返回是否存在要求预览的注册适配器。无异常，检查时不进入模块。
 func (e *Engine) requiresReview(ids []string) bool {
@@ -124,9 +137,9 @@ func (e *Engine) requiresReview(ids []string) bool {
 	return false
 }
 
-// issueReview 为 digest（不可公开的本机与来源摘要）返回随机单次标识，无持久化副作用。
+// issueReview 为 digest（比较摘要）与 g（*restoreGuard，已验证的来源）返回随机单次标识，无持久化副作用。
 // 五分钟后必须重新核对。只保留最近至多三十二份确认，避免连续取消使内存无限增长。
-func (e *Engine) issueReview(digest string) string {
+func (e *Engine) issueReview(digest string, g *restoreGuard) string {
 	id := rand.Text()
 	now := time.Now()
 	e.mu.Lock()
@@ -147,7 +160,7 @@ func (e *Engine) issueReview(digest string) string {
 	if len(e.reviews) >= 32 {
 		delete(e.reviews, oldest)
 	}
-	e.reviews[id] = reviewTicket{digest, now.Add(5 * time.Minute)}
+	e.reviews[id] = reviewTicket{key: g.key, origin: g.origin, digest: digest, until: now.Add(5 * time.Minute)}
 	return id
 }
 
@@ -165,7 +178,7 @@ func (e *Engine) takeReview(token string) (reviewTicket, bool) {
 func (e *Engine) decodeSource(ctx context.Context, g *restoreGuard, raw []byte) (map[string][]wb.ChangeRecord, time.Time, error) {
 	var zero time.Time
 	cfg, err := e.st.GetSyncSettings()
-	if err != nil || cfg.DeviceID != g.device || cfg.SyncCredentials != g.credentials {
+	if err != nil || !g.matchesSettings(cfg) {
 		return nil, zero, errReviewChanged
 	}
 	if g.local {
@@ -177,6 +190,9 @@ func (e *Engine) decodeSource(ctx context.Context, g *restoreGuard, raw []byte) 
 		return nil, zero, errRestoreSource
 	}
 	metaRaw, err := be.Get(ctx, "meta.json")
+	if errors.Is(err, errReviewChanged) {
+		return nil, zero, errReviewChanged
+	}
 	var meta wb.MetaFile
 	if err != nil || json.Unmarshal(metaRaw, &meta) != nil {
 		return nil, zero, errRestoreSource
@@ -366,7 +382,7 @@ func (e *Engine) handleRestorePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	ctx, err = e.newGuardContext(ctx, in.Key, ids)
+	ctx, err = e.newGuardContext(ctx, in.Key, ids, false)
 	if err != nil {
 		httpx.WriteErr(w, 400, err)
 		return
@@ -374,7 +390,7 @@ func (e *Engine) handleRestorePreview(w http.ResponseWriter, r *http.Request) {
 	g := ctx.Value(restoreIntent{}).(*restoreGuard)
 	raw, err := be.readObject(ctx, in.Key, true)
 	if err != nil {
-		httpx.WriteErr(w, 400, errRestoreSource)
+		writeReviewError(w, err, errRestoreSource)
 		return
 	}
 	e.writePreview(w, ctx, g, raw)
@@ -385,16 +401,20 @@ func (e *Engine) handleRestorePreview(w http.ResponseWriter, r *http.Request) {
 func (e *Engine) writePreview(w http.ResponseWriter, ctx context.Context, g *restoreGuard, raw []byte) {
 	local, err := e.collectGuard(ctx, g, true)
 	if err != nil {
-		httpx.WriteErr(w, 400, err)
+		writeReviewError(w, err, err)
 		return
 	}
 	report, digest, err := e.compareRestore(ctx, g, raw, local)
 	if err != nil {
-		httpx.WriteErr(w, 400, err)
+		writeReviewError(w, err, err)
+		return
+	}
+	if err := e.checkRestoreOrigin(g); err != nil {
+		httpx.WriteErr(w, http.StatusConflict, err)
 		return
 	}
 	if digest != "" {
-		report.Token = e.issueReview(digest)
+		report.Token = e.issueReview(digest, g)
 	}
 	httpx.WriteJSON(w, 200, report)
 }

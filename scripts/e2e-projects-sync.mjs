@@ -207,7 +207,7 @@ async function exercise(a, b, store, startCold, objection) {
       row.puts === 0 && row.bytes === 0, '收敛后仍有收发或对象写入')
   }
   const restored = await recoverPlans(b, sample, final, verify, edit, store.stats)
-  restored.device = await recoverDevice(a, b, final, verify)
+  restored.device = await recoverDevice(a, b, final, verify, store.stats)
   return { log, restored }
 }
 

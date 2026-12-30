@@ -27,7 +27,7 @@ func (e *Engine) restoreRemote(ctx context.Context, in restoreInput) (map[string
 		return nil, err
 	}
 	defer release()
-	ctx, err = e.newGuardContext(ctx, in.Key, ids)
+	ctx, err = e.newGuardContext(ctx, in.Key, ids, false)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +42,9 @@ func (e *Engine) restoreRemote(ctx context.Context, in restoreInput) (map[string
 	} else {
 		err = errRestoreSource
 	}
+	if errors.Is(err, errReviewChanged) {
+		return nil, errReviewChanged
+	}
 	if err != nil {
 		return nil, errRestoreSource
 	}
@@ -49,7 +52,7 @@ func (e *Engine) restoreRemote(ctx context.Context, in restoreInput) (map[string
 		return nil, err
 	}
 	cfg, err := e.st.GetSyncSettings()
-	if err != nil || cfg.DeviceID != g.device || cfg.SyncCredentials != g.credentials {
+	if err != nil || !g.matchesSettings(cfg) {
 		return nil, errReviewChanged
 	}
 	// 恢复仅用本次时钟供适配器比较版本，不替换内核正在使用的时钟或出站钩子。
@@ -135,9 +138,8 @@ func (e *Engine) checkRestoreTarget(ctx context.Context, g *restoreGuard, id str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cfg, err := e.st.GetSyncSettings()
-	if err != nil || cfg.DeviceID != g.device || cfg.SyncCredentials != g.credentials {
-		return errReviewChanged
+	if err := e.checkRestoreOrigin(g); err != nil {
+		return err
 	}
 	before, ok := g.outbox[id]
 	current, err := e.st.RestoreQueueFor(ctx, id)
@@ -159,7 +161,7 @@ func (e *Engine) commitRemoteLedger(ctx context.Context, g *restoreGuard, id str
 	if !ok || !self || g.checkpoint == "" || !g.atomicLedger || g.preservesLedger() || ctx.Value(restoreIntent{}) != g {
 		return errRecoveryPaused
 	}
-	if err := e.st.ReplaceRestoreLedger(ctx, id, g.key, heads, before); err != nil {
+	if err := e.st.ReplaceRestoreLedger(ctx, id, g.key, heads, before, g.origin); err != nil {
 		// 只转交数据库明确确认的回滚。旧版本所有者、断连、提交结果不确定或回执失败一律保持暂停。
 		// 不能把 SQL 错误中的路径、触发器内容或用户数据返回给页面。
 		if p := e.participant(id); p != nil {

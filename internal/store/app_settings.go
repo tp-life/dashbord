@@ -1,3 +1,4 @@
+// 宿主应用设置由工作台本机密钥保护。普通查询和恢复账本事务使用同一个解密入口。
 package store
 
 import (
@@ -9,11 +10,17 @@ import (
 	"time"
 )
 
-// GetAppSettingJSON decrypts and decodes an encrypted app_settings JSON row into dst.
-// Returns (false, nil) when the key has never been saved.
+// GetAppSettingJSON 接收 key（string，配置键）和 dst（解码目标指针），返回是否存在及读取、解密或解析错误。
+// 普通读取只需单行快照，不持有额外锁。
 func (s *Store) GetAppSettingJSON(key string, dst any) (bool, error) {
+	return s.scanAppSetting(s.db.QueryRow("SELECT value_enc FROM app_settings WHERE key=?", key), key, dst)
+}
+
+// scanAppSetting 接收 row（*sql.Row，调用方选择的连接或事务行）、key（配置键）和 dst（解码目标指针）。
+// 返回是否存在或读取、解密、解析错误。不能在事务内另开连接读取设置，否则并发换桶可能绕过同一快照的检查。
+func (s *Store) scanAppSetting(row *sql.Row, key string, dst any) (bool, error) {
 	var enc string
-	err := s.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key=?`, key).Scan(&enc)
+	err := row.Scan(&enc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
