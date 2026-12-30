@@ -12,6 +12,7 @@ import (
 
 // handleDisplay 接收 w（响应流）和请求，返回完整的编辑基线。读取错误不写入默认配置，无函数返回值。
 func (m *Module) handleDisplay(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	set, err := m.st.displayOptions()
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("读取项目显示设置失败"))
@@ -28,7 +29,7 @@ func (m *Module) handleSaveDisplay(w http.ResponseWriter, r *http.Request) {
 		Retry    bool              `json:"retry"`
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
-	if err != nil || decodePortable(raw, &cmd) != nil || cmd.Retry && (cmd.Values != nil || cmd.Expected != nil) || !cmd.Retry && cmd.Expected == nil {
+	if err != nil || !validOptionMessage(raw, &cmd) || cmd.Retry && (cmd.Values != nil || cmd.Expected != nil) || !cmd.Retry && cmd.Expected == nil {
 		writeErr(w, http.StatusBadRequest, presentation.ErrInvalid)
 		return
 	}

@@ -60,6 +60,11 @@ func (m *Module) reviewBranchSHA(ctx context.Context, plan reviewPlan, name stri
 // 来源变更、权限不足或页码无效均明确提示。只读查询无需事务，单页限时以免阻塞手动输入。
 func (m *Module) handleReviewBranches(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	owner := m.windowReader(r)
+	if owner == "" {
+		writeErr(w, 409, errors.New("请重新核对分支访问身份"))
+		return
+	}
 	page, err := strconv.Atoi(r.URL.Query().Get("page"))
 	if err != nil || page < 1 || page > 10000 {
 		writeErr(w, 400, errors.New("无效的分支页码"))
@@ -86,7 +91,7 @@ func (m *Module) handleReviewBranches(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, err)
 		return
 	}
-	if !m.reviewBindingCurrent(ctx, p, plan.remote) {
+	if !m.reviewBindingCurrent(ctx, p, plan.remote) || ctx.Err() != nil || owner != m.windowReader(r) {
 		writeErr(w, 409, errors.New("项目或平台账号已变化，请重新读取分支"))
 		return
 	}

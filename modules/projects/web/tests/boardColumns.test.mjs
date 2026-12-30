@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boardRows, columnStatus, legacyColumns, reopenColumn, visibleColumn } from '../src/boardColumns.ts'
-import { moveOptions, positionForDrop, projectMove } from '../src/taskPosition.ts'
+import { boardGap, moveOptions, positionForDrop, projectMove } from '../src/taskPosition.ts'
 
 /** 无参数和返回值。旧状态卡片与同状态不同列必须分开展示，具体列移动不能被旧状态的相等判断吞掉。 */
 test('列显示与兼容状态独立', () => {
@@ -101,4 +101,20 @@ test('跨列预览拒绝失效任务和不再成立的可见间隙', () => {
   assert.equal(projectMove(base, 'other', request), undefined)
   assert.equal(projectMove(base, 'p', { ...request, to_column: 'constructor' }), undefined)
   assert.equal(projectMove(base, 'p', positionForDrop(task, 'todo', [], 0, route)), undefined)
+})
+
+/** 无参数及返回值。模拟滚动前后的矩形，防止同一视口坐标落到虚拟占位或侧边时仍按旧卡片移动。 */
+test('拖动按当前矩形命中，列边必须有明确标识', () => {
+  const point = { clientX: 110, clientY: 150 }
+  const rect = { left: 100, right: 300, top: 100, bottom: 200 }
+  const row = { boardIndex: '23' }
+  assert.deepEqual(boardGap(point, rect, row, 10000), { gap: 24, side: 'after' })
+  assert.deepEqual(boardGap({ ...point, clientY: 149.5 }, rect, row, 10000), { gap: 23, side: 'before' })
+  assert.deepEqual(boardGap(point, rect, { boardEdge: 'head' }, 10000), { gap: 0, side: 'after' })
+  assert.deepEqual(boardGap(point, rect, { boardEdge: 'tail' }, 10000), { gap: 10000, side: 'before' })
+  for (const zone of [{}, { boardIndex: '' }, { boardIndex: '10000' }, { boardEdge: 'side' }]) {
+    assert.equal(boardGap(point, rect, zone, 10000), undefined)
+  }
+  assert.equal(boardGap(point, { ...rect, top: 50, bottom: 150 }, row, 10000), undefined)
+  assert.equal(boardGap({ ...point, clientX: 300 }, rect, row, 10000), undefined)
 })

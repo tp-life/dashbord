@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"testing"
 
 	"dashbord/modules/projects/domain/presentation"
@@ -126,5 +127,28 @@ func TestDisplayRecovery(t *testing.T) {
 	out, err := wb.ListSyncOutbox(SyncModPreferences)
 	if err != nil || len(out) != 1 || out[0].EntityID != "preset" || out[0].EntityType != displayEntity {
 		t.Fatalf("补登身份错误 %v %v", out, err)
+	}
+}
+
+// TestOptionMessage 接收 t（*testing.T，独立模块与账本），无返回值。若重名字段能改变设置或生成出站，测试失败。
+// 模拟两端先后提交同一预设。错误输入必须在 SQLite 写事务前拒绝，不能因本机版本未变化而接受重复声明。
+func TestOptionMessage(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	for _, path := range []string{"display-options", "shortcuts"} {
+		w := taskRequest(t, st, http.MethodPost, path, json.RawMessage(`{"retry":false,"Retry":true}`))
+		if w.Code != http.StatusBadRequest {
+			t.Fatal("接受了重复的偏好操作", path, w.Code)
+		}
+	}
+	raw := json.RawMessage(`{"schema":1,"id":"preset","value":"standard","value":"light"}`)
+	if err := st.applyDisplay("preset", raw, syncer.ApplyOpts{}); !errors.Is(err, presentation.ErrInvalid) {
+		t.Fatal("重复预设进入本机", err)
+	}
+	set, err := st.displayOptions()
+	if err != nil || set.Values["preset"] != presentation.Full || len(set.Revisions) != 0 {
+		t.Fatal("无效消息改变了默认预设", err)
+	}
+	if rows, err := wb.ListSyncOutbox(SyncModPreferences); err != nil || len(rows) != 0 {
+		t.Fatal("无效消息产生偏好出站", err)
 	}
 }

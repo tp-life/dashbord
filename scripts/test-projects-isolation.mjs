@@ -95,6 +95,20 @@ async function verify(included, targets) {
   }
 }
 
+/** 接收 owner（独立装配的模块名），核对其前端依赖声明，无返回值。
+ * 未使用的业务包不会出现在打包产物里，需在编译前检查声明及 npm 别名。读取错误或违规依赖直接终止。 */
+function checkManifest(owner) {
+  const manifest = JSON.parse(readFileSync(join(root, 'modules', owner, 'web/package.json'), 'utf8'))
+  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+    for (const [name, spec] of Object.entries(manifest[section] ?? {})) {
+      if (name.startsWith('@workbench-modules/') || String(spec).includes('@workbench-modules/')) {
+        throw new Error(owner + ' 的 ' + section + ' 引用了业务包 ' + name)
+      }
+    }
+  }
+}
+
+for (const owner of ['projects', 'deploy']) checkManifest(owner)
 for (const owner of ['projects', 'deploy']) await verify(['hostkit', owner], [owner])
 const remaining = []
 for (const entry of readdirSync(join(root, 'modules'), { withFileTypes: true })) {

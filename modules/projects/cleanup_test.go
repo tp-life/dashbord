@@ -48,7 +48,7 @@ func TestCleanupPreviewOnly(t *testing.T) {
 	s.restoring.Store(false)
 	var out cleanupSummary
 	// 受影响对象包括里程碑与保留但需解绑的任务。后续再核对预览没有实际改写关联。
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Detach != 1 || out.Affected != 2 || out.Peers.Known != 3 || out.Deployment != nil {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Detach != 1 || out.Affected != 2 || out.Peers.Known != 3 || out.Deployment != nil || out.Confirmation != "" {
 		t.Fatal("范围或设备错误", w.Code, w.Body.String())
 	}
 	for _, reason := range []string{"restoring", "pending", "baseline", "upgrade", "lag", "diverged"} {

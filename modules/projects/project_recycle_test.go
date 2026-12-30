@@ -75,10 +75,20 @@ func TestProjectRecycleBatch(t *testing.T) {
 	submit(projectImpact{}, "recycle", 428)
 	module := NewWithStore(st)
 	module.busy[p.ID] = "pull"
-	busy, _, err := module.previewProject(ctx, p.ID)
-	if err != nil || busy.Active != 1 || !errors.Is(module.changeProject(ctx, p.ID, busy.Token, ""), errProjectBusy) {
+	busy, _, err := module.previewProject(ctx, p.ID, module.confirmationFor(&http.Request{}))
+	if err != nil || busy.Active != 1 || !errors.Is(module.changeProject(ctx, p.ID, busy.Token, "", module.confirmationFor(&http.Request{})), errProjectBusy) {
 		t.Fatal("未阻止执行中回收", err)
 	}
+	// 使用同一项目、同一库及同一组成员，只有请求身份改变。另一工作台不能借用本机窗口的预览。
+	before := preview()
+	other := NewWithStore(st)
+	// 接收已鉴权请求，返回模拟工作台身份，无异常。与本机路由隔离，不改变项目正文。
+	other.DraftOwner = func(*http.Request) string { return "other" }
+	if code := repoBatchRequest(t, other, p.ID, "recycle/project", map[string]string{"action": "recycle", "token": before.Token}, nil); code != http.StatusConflict {
+		t.Fatal("接受另一身份的回收确认", code)
+	}
+	st.restoreEpoch.Add(1)
+	submit(before, "recycle", http.StatusConflict)
 	old := preview()
 	if old.Tasks != 1 || old.Milestones != 1 || old.Plans != 1 || old.Independent != 1 || old.Deployment != nil {
 		t.Fatal("影响统计错误", old)

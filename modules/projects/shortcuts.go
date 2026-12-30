@@ -112,7 +112,7 @@ func (s *Store) applyShortcut(id string, raw json.RawMessage, _ syncer.ApplyOpts
 		Action string  `json:"action"`
 		Key    *string `json:"key"`
 	}
-	if len(raw) > 512 || decodePortable(raw, &item) != nil || item.Schema != 1 || item.Action != id || item.Key == nil {
+	if len(raw) > 512 || !validOptionMessage(raw, &item) || item.Schema != 1 || item.Action != id || item.Key == nil {
 		return shortcuts.ErrInvalid
 	}
 	return s.receiveShortcut(id, item.Key)
@@ -124,7 +124,7 @@ func (s *Store) removeShortcut(id string) error { return s.receiveShortcut(id, n
 // shortcutLabel 接收 raw（远端偏好），返回冲突中心的本地动作名称。未知内容不回显，不抛出异常。
 func shortcutLabel(raw json.RawMessage) string {
 	var item shortcutPayload
-	if decodePortable(raw, &item) == nil {
+	if validOptionMessage(raw, &item) {
 		if a, ok := shortcuts.Lookup(item.Action); ok {
 			return "项目快捷键 · " + a.Label
 		}

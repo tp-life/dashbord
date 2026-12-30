@@ -36,7 +36,13 @@ const implementation = read(join(base, 'projects-v2-implementation.md'))
 // 历史批次可以重复引用决策。只检查进度页首张验收表，避免后文补记掩盖表格缺项。
 for (const text of [overview, progress.split('## Phase 9 逐项验收记录')[1]?.split('\n## ')[0]]) {
   assert.ok(text, '缺少决策索引或验收记录')
-  const ids = [...text.matchAll(/^\| Q(\d+) /gm)].map(match => Number(match[1]))
+  // 一行必须给出决策编号及三个非空栏目，避免只留编号通过检查。支持单元格里转义的竖线。
+  const rows = text.split('\n').filter(line => /^\| Q\d+ /.test(line))
+  const ids = rows.map(line => {
+    const cells = line.replaceAll('\\|', '｜').split('|').slice(1, -1).map(cell => cell.trim())
+    assert.ok(cells.length === 4 && cells.every(Boolean), '决策或验收记录缺少栏目 ' + cells[0])
+    return Number(cells[0].slice(1))
+  })
   assert.deepEqual(ids, Array.from({ length: 77 }, (_, index) => index + 1), '决策编号缺失、重复或乱序')
 }
 const phases = implementation.split(/^### Phase /m).slice(1)

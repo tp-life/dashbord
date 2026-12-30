@@ -1,5 +1,6 @@
 /** 新建同仓库 PR/MR。未确认时支持本机加密保存，平台草稿与本机草稿必须分别由用户发起。 */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { matchesProposalPreview, matchesReviewReceipt } from './reviewNavigation'
 import { useExecutionScope } from './useExecutionScope'
 import { useResourceWindow } from './useResourceVisibility'
 import { api, Dialog, Field, Notice } from './runtime'
@@ -42,6 +43,8 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
   const [dirty, setDirty] = useState(false)
   const [error, setError] = useState('')
   const [plan, setPlan] = useState<{ input: ProposalInput; preview: ReviewPreview }>()
+  // 勾选只属于本次预览。双击或长按原来的预览按钮不能直接把本机草稿提交到平台。
+  const [approved, setApproved] = useState<ReviewPreview>()
   const [receipt, setReceipt] = useState<ReviewReceipt>()
   const lock = useRef(false)
   const list = useId()
@@ -56,6 +59,7 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
     setBranchError(false)
   }, [scope, writable])
   useLayoutEffect(() => {
+    setApproved(undefined)
     if (!receipt) setPlan(undefined)
   }, [scope, writable, receipt])
 
@@ -132,6 +136,8 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
    * 首次异步调用前互斥。只发送冻结的预览原文，发生断线后不得把查询重定向为再次建单。
    */
   async function submit(step: 'save' | 'preview' | 'confirm' | 'receipt') {
+    if (step === 'confirm' && (!plan || approved !== plan.preview || discard)) return
+    if (step === 'receipt' && (!receipt || !isCurrent())) return
     if (lock.current || (step === 'confirm' || step === 'preview') && (!ready || receipt || !active() || !isCurrent())) return
     lock.current = true
     setBusy(true)
@@ -151,11 +157,10 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
         const input: ProposalInput = { action: 'create', source_key: source, proposal, body }
         const preview = await collabApi.previewProposal(project.id, input)
         if (!active() || !isCurrent()) return
-        if (!preview?.ticket || !preview.login || preview.repo !== initial.repo_path || preview.provider !== initial.provider ||
-            preview.source_branch !== proposal.source_branch || preview.target_branch !== proposal.target_branch ||
-            preview.draft !== proposal.draft || !preview.base_sha || !preview.head_sha || preview.head_sha === preview.base_sha) {
+        if (!matchesProposalPreview(project.id, input, preview) || preview.repo !== initial.repo_path || preview.provider !== initial.provider) {
           throw new Error('平台预览与建单选择不一致，请重新核对仓库和分支')
         }
+        setApproved(undefined)
         setPlan({ input, preview })
         return
       }
@@ -164,6 +169,8 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
       const result = step === 'confirm'
         ? await collabApi.confirmProposal(project.id, plan.input, plan.preview.ticket)
         : await collabApi.proposalReceipt(project.id, plan.preview.ticket)
+      // 切网时请求可能已经成功。只保留原票据供主动查询，迟到或错配的回执不得关闭窗口、删除草稿或重发。
+      if (!isCurrent() || !matchesReviewReceipt(plan.preview.ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
       if (result.outcome === 'done') {
         // 只有原文完整匹配的已提交版本才可清理，其他窗口和此前保存的独立版本继续保留。
         let note = ''
@@ -192,19 +199,19 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
       footer={<>
         {receipt ? <>
           <button className="ui-btn" disabled={busy || receipt.outcome === 'running'} onClick={dismiss}>已在平台核对，退出</button>
-          <button className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void submit('receipt')}>查询回执</button>
+          <button className="ui-btn ui-btn-primary min-h-11" disabled={busy || !visibility} onClick={() => void submit('receipt')}>查询回执</button>
         </> : discard ? <>
           <button className="ui-btn" onClick={() => setDiscard(false)}>继续编辑</button>
           <button className="ui-btn text-tone-error" onClick={dismiss}>放弃未保存的修改</button>
         </> : <>
           <button className="ui-btn" disabled={busy} onClick={() => pr ? setPlan(undefined) : close()}>{pr ? '返回修改' : '取消'}</button>
           {!pr && <button className="ui-btn" disabled={!access || !dirty || busy} onClick={() => void submit('save')}>存为本机草稿</button>}
-          <button className="ui-btn ui-btn-primary" disabled={busy || !ready} onClick={() => void submit(pr ? 'confirm' : 'preview')}>
+          <button type="button" key={pr ? 'confirm' : 'preview'} className="ui-btn ui-btn-primary min-h-11" disabled={busy || !ready || (!!pr && approved !== pr)} onClick={() => void submit(pr ? 'confirm' : 'preview')}>
             {busy ? '处理中…' : pr ? pr.draft ? '确认创建远端草稿' : '确认创建 ' + label : '核对并预览'}
           </button>
         </>}
       </>}>
-      <div className="space-y-3 text-[13px]">
+      <div className="min-w-0 space-y-3 text-[13px] [overflow-wrap:anywhere]">
         {initial.web_url && <a className="underline" target="_blank" rel="noreferrer" href={initial.web_url}>打开平台仓库 ↗</a>}
         {!writable && <Notice tone="warn">来源已变化或当前无法建单。可保存本机草稿，再核对仓库和账号。</Notice>}
         {receipt && !writable ? <p>当前只可查询原建单回执或在平台核对。</p> : pr ? <>
@@ -215,6 +222,11 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
             <strong className="block">{pr.draft ? '远端草稿' : '正式 ' + label} · {pr.title}</strong>
             <pre className="max-h-48 overflow-auto whitespace-pre-wrap">{plan?.input.body || '（正文为空）'}</pre>
           </div>
+          {!receipt && <label className="flex min-h-11 items-center gap-2">
+            <input type="checkbox" disabled={busy || !ready} checked={approved === pr}
+              onChange={event => setApproved(event.target.checked ? pr : undefined)} />
+            已核对账号、仓库、分支和正文，准备创建{pr.draft ? '远端草稿' : label}
+          </label>}
           <p className="text-muted">确认时再次核对两个分支。平台按分支创建，期间有新推送时请核对实际版本。</p>
         </> : <>
           {drafts.length > 0 && <details>

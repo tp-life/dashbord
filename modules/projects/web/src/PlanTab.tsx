@@ -19,7 +19,7 @@ import { PlanSubmission } from './TaskDrafts'
 import { BoardSettings } from './BoardSettings'
 import { boardRows, columnStatus, legacyColumns, reopenColumn, visibleColumn, type BoardColumn } from './boardColumns'
 import { GateLabel, Prerequisites } from './TaskDependencies'
-import { moveOptions, positionForDrop, projectMove, type BoardProjection } from './taskPosition'
+import { boardGap, moveOptions, positionForDrop, projectMove, type BoardProjection } from './taskPosition'
 import { visibleChecks } from './TaskWorkFields'
 import { planProgress, progressPercent } from './progressMetrics'
 import { PlanProgress } from './PlanProgress'
@@ -33,6 +33,7 @@ import { TodayPlan } from './TodayPlan'
 import { PlanRecycle } from './PlanRecycle'
 import { taskTypeLabel, type TaskType } from './taskTypes'
 import { TaskTypeBadge, TaskTypeFilter, TaskTypeOptions } from './TaskTypeControls'
+import { quickTaskEnter } from './projectShortcuts'
 import { useQuickTask } from './useQuickTask'
 import { acceptCandidates, candidate, type Candidate } from './taskRequests'
 import { taskKey } from './taskSessions'
@@ -337,7 +338,7 @@ function QuickTask({ projectId, milestoneId, iterationId, taskType, onCreated, o
           data-project-quick={projectId}
           value={text}
           onChange={(e) => edit(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat && submit()}
+          onKeyDown={(e) => quickTaskEnter(e.nativeEvent) && submit()}
           placeholder="添加任务，例如：周五 完成登录页 / 明天 15:00 联调接口 提前30分钟"
         />
         <button type="button" className="ui-btn shrink-0" data-task-detail disabled={creating} onClick={() => onDetail(parsed || { title: text })}>
@@ -536,43 +537,52 @@ function Board({
     clearMarker()
     setDrag(undefined)
   }, [clearMarker])
-  useEffect(() => {
-    if (drag && !activeDrag) {
+  // 新快照可能连原目标列都已删除。绘制前撤掉旧菜单，防止将旧下标套在另一列或访问不存在的列。
+  const menu = choosing?.columns === columns ? choosing : undefined
+  useLayoutEffect(() => {
+    if ((drag && !activeDrag) || (choosing && !menu)) {
       endDrag()
-      setIntent('看板已更新，请重新拖动任务。')
+      setChoosing(undefined)
+      setIntent('看板已更新，请重新选择移动位置。')
     }
-  }, [drag, activeDrag, endDrag])
+  }, [drag, activeDrag, choosing, menu, endDrag])
+
+  // 只在拖动时监听祖先的原生滚动，删除过时指示线。下一次悬停和松手都重新命中，不主动滚动宿主页面。
+  useLayoutEffect(() => {
+    if (!activeDrag) return
+    window.addEventListener('scroll', clearMarker, true)
+    window.addEventListener('resize', clearMarker)
+    return () => {
+      window.removeEventListener('scroll', clearMarker, true)
+      window.removeEventListener('resize', clearMarker)
+    }
+  }, [activeDrag, clearMarker])
+  useResourceSuspension(() => {
+    if (!drag && !choosing) return
+    endDrag()
+    setChoosing(undefined)
+    setIntent('窗口已变化，请重新核对移动位置。')
+  })
 
   /** 接收 event（列上的 DragEvent）与 length（可见任务数），返回原始可见列的间隙下标。
    * 列头和列尾有独立放置区。侧边、未挂载的虚拟段和脱离当前列的节点不代表列尾，返回空值并撤掉提示线。 */
   function locateGap(event: DragEvent<HTMLDivElement>, length: number) {
-    const zone = event.target instanceof Element
-      ? event.target.closest<HTMLElement>('[data-board-index], [data-board-edge]')
-      : null
-    if (!zone || !event.currentTarget.contains(zone)) {
+    const selector = '[data-board-index], [data-board-edge]'
+    const zone = event.target instanceof Element ? event.target.closest<HTMLElement>(selector) : null
+    // 释放时再次命中最上层元素。原生边缘滚动可能已换段，弹层或固定工具栏也可能挡住先前的目标。
+    if (!zone || !event.currentTarget.contains(zone) || document.hidden ||
+        (event.type === 'drop' && document.elementFromPoint(event.clientX, event.clientY)?.closest(selector) !== zone)) {
       clearMarker()
       return
     }
-    // 自动滚动会让事件目标在释放前移出指针位置。只核对当前区域的矩形，避免对上万张卡片逐个测量。
-    const rect = zone.getBoundingClientRect()
-    if (event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom) {
+    const hit = boardGap(event, zone.getBoundingClientRect(), {
+      boardEdge: zone.dataset.boardEdge, boardIndex: zone.dataset.boardIndex,
+    }, length)
+    if (!hit) {
       clearMarker()
       return
     }
-    let gap: number
-    let side: 'before' | 'after'
-    if (zone.dataset.boardEdge) {
-      gap = zone.dataset.boardEdge === 'head' ? 0 : length
-      side = zone.dataset.boardEdge === 'head' ? 'after' : 'before'
-    } else {
-      const index = Number(zone.dataset.boardIndex)
-      if (!Number.isSafeInteger(index) || index < 0 || index >= length) {
-        clearMarker()
-        return
-      }
-      side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-      gap = index + Number(side === 'after')
-    }
+    const { gap, side } = hit
     // 指示线仅改变伪元素，不挤动列表，也不需在每个拖动事件里重绘整板。
     if (marker.current !== zone) {
       clearMarker()
@@ -585,7 +595,7 @@ function Board({
   /** 接收原卡片、目标列、可见间隙、当时的列快照及可选的本次越过原因，返回提交 Promise。拖放和键盘菜单共享版本与锚点校验，冲突不自动重试。 */
   const drop = async (card: Task | null, col: string, index: number, visible: Task[], reason?: string) => {
     endDrag()
-    if (!card || moving.current) return
+    if (!card || moving.current || document.hidden || visible !== columns[col]) return
     setChoosing(undefined)
     const destination = layout.find(c => c.id === col)
     if (!destination) return
@@ -633,8 +643,8 @@ function Board({
   return (
     <>
       <p role="status" aria-live="polite" aria-atomic="true" className="text-[13px] text-muted empty:sr-only">{intent}</p>
-      {choosing && <MoveTask layout={layout} task={choosing.task} columns={choosing.columns} close={() => setChoosing(undefined)}
-        confirm={(col, gap, reason) => void drop(choosing.task, col, gap, choosing.columns[col], reason)} />}
+      {menu && <MoveTask layout={layout} task={menu.task} columns={menu.columns} close={() => setChoosing(undefined)}
+        confirm={(col, gap, reason) => void drop(menu.task, col, gap, menu.columns[col], reason)} />}
       {/* 单列轨道允许缩到内容最小宽度以下，长英文标题在卡内换行。桌面仍按列数水平滚动。 */}
       <div ref={root} data-task-board aria-busy={saving}
         className="grid grid-cols-1 gap-4 lg:grid-cols-none lg:grid-flow-col lg:auto-cols-[minmax(16rem,1fr)] lg:overflow-x-auto lg:pb-3">
@@ -708,15 +718,15 @@ function MoveTask({ task, layout, columns, close, confirm }: {
   const position = gap < 0 ? null : positionForDrop(task, columnStatus(destination), visible, gap)
   return (
     <Dialog title={'移动任务 #' + task.number} description={task.title} onClose={close}>
-      <div className="space-y-3 text-[13px]">
+      <div className="min-w-0 space-y-3 text-[13px] [overflow-wrap:anywhere]">
         <label className="block">目标列
-          <select autoFocus className="ui-select mt-1 w-full" value={col}
+          <select autoFocus className="ui-select mt-1 min-h-11 w-full min-w-0 max-w-full" value={col}
             onChange={event => { setCol(event.target.value); setBefore(''); setReason(''); setQuery('') }}>
             {layout.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </label>
         {visible.length > 100 && <label className="block">查找目标任务
-          <input className="ui-input mt-1 w-full" type="search" value={query} placeholder="标题或完整 #编号"
+          <input className="ui-input mt-1 min-h-11 w-full" type="search" value={query} placeholder="标题或完整 #编号"
             onChange={event => {
               // 过滤不能把消失的选项自动改成列尾。要求重新选择，避免回车误提交。
               setQuery(event.target.value)
@@ -725,7 +735,7 @@ function MoveTask({ task, layout, columns, close, confirm }: {
           {truncated && <span className="text-xs text-muted">仅列出前 100 项，输入完整 #编号可精确定位。</span>}
         </label>}
         <label className="block">目标位置
-          <select className="ui-select mt-1 w-full" value={before ?? 'choose-position'} onChange={event => setBefore(event.target.value)}>
+          <select className="ui-select mt-1 min-h-11 w-full min-w-0 max-w-full" value={before ?? 'choose-position'} onChange={event => setBefore(event.target.value)}>
             {before === null && <option value="choose-position" disabled>{options.length ? '请选择位置' : '没有匹配的任务'}</option>}
             {options.map(row => <option key={row.id} value={row.id}>在 #{row.number} {row.title} 之前</option>)}
             <option value="">{visible.some(row => row.id !== task.id) ? '最后一张可见任务之后' : '列尾'}</option>
@@ -734,12 +744,12 @@ function MoveTask({ task, layout, columns, close, confirm }: {
         <GateLabel task={task} />
         {task.gate && !task.gate.unknown && task.status !== 'done' && col !== visibleColumn(layout, task).id &&
           <label className="block">本次向前推进的越过原因
-            <input className="ui-input mt-1" maxLength={500} value={reason} onChange={event => setReason(event.target.value)} />
+            <input className="ui-input mt-1 min-h-11" maxLength={500} value={reason} onChange={event => setReason(event.target.value)} />
           </label>}
         <p role="status" className="text-muted">{before === null ? '请明确选择目标任务或列尾。' : position ? '将移至「' + destination.name + '」，仅按当前筛选可见的任务定位。' : '已经在此位置。'}</p>
         <div className="flex justify-end gap-2">
-          <button type="button" className="ui-btn" onClick={close}>取消</button>
-          <button type="button" className="ui-btn ui-btn-primary" disabled={!position} onClick={() => confirm(col, gap, reason.trim() || undefined)}>确认移动</button>
+          <button type="button" className="ui-btn min-h-11" onClick={close}>取消</button>
+          <button type="button" className="ui-btn ui-btn-primary min-h-11" disabled={!position} onClick={() => confirm(col, gap, reason.trim() || undefined)}>确认移动</button>
         </div>
       </div>
     </Dialog>

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"testing"
 
+	"dashbord/modules/projects/domain/lifecycle"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )
@@ -70,9 +71,18 @@ func TestCleanupReceiptRecovery(t *testing.T) {
 		return ctx.Err() == nil
 	})
 	target := cleanupTarget{p.ID, "milestone", m.ID, row.life.Batch}
-	report, err := mod.cleanupPreview(ctx, target)
+	report, err := mod.checkedCleanup((&http.Request{}).WithContext(ctx), target)
 	if err != nil || report.Confirmation == "" || report.Detach != 2 {
 		t.Fatal("清理范围无法确认", report.Blockers, err)
+	}
+	// 插入一次相同内容的快照恢复。旧清理报告即使账本未变，也不能进入设备空闲检查或写事务。
+	s.restoreEpoch.Add(1)
+	if err := mod.commitPlanCleanup(ctx, report); !errors.Is(err, lifecycle.ErrChanged) || committing {
+		t.Fatal("恢复前的清理确认仍能提交", err)
+	}
+	report, err = mod.checkedCleanup((&http.Request{}).WithContext(ctx), target)
+	if err != nil || report.Confirmation == "" {
+		t.Fatal("恢复后无法重新核对清理范围", err)
 	}
 	// 只在提交时拒绝提供完整索引。回调接收查询上下文和摘要开关，预检返回空列表，提交返回明确错误。
 	s.hooks.OpenConflictsV1 = func(context.Context, bool) ([]wbstore.SyncConflict, error) {

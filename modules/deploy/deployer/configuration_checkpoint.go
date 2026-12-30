@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode"
 
 	"dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
@@ -98,11 +99,12 @@ func validateConfigTargets(files []deploymodel.ConfigFile, rules []deploymodel.S
 		}
 	}
 	for _, file := range files {
-		// 兼容原有的相对路径前缀，同时拒绝会被根目录清洗重定向的路径。归档清单不能作为内联配置覆盖。
+		// 在去除首尾空格之前核对原文。退格等控制符会让确认页看到的名称与目标文件不同，
+		// 首尾换行或制表符也不能通过清洗变成另一个有效目标。普通相对路径前缀仍可使用。
 		raw := strings.TrimSpace(file.Path)
 		name := path.Clean(raw)
 		if raw == "" || name == "." || name == ".." || strings.HasPrefix(name, "../") ||
-			path.IsAbs(raw) || strings.ContainsAny(raw, "\\\x00\r\n") ||
+			path.IsAbs(raw) || strings.Contains(raw, "\\") || strings.IndexFunc(file.Path, unicode.IsControl) >= 0 ||
 			name == ".manifest.json" || strings.HasPrefix(name, ".manifest.json/") {
 			return errors.New("内联配置必须指定有效的相对文件路径，不能使用归档清单")
 		}

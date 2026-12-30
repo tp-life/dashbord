@@ -128,7 +128,7 @@ func (m *Module) deploymentSummary(ctx context.Context, id string) *deploymentIm
 	res, err := m.Broker.CallLocal(ctx, broker.BuiltinCaller(m.ID()), "deploy.project_impact.v1", json.RawMessage(raw))
 	data, ok := res.([]byte)
 	d := deploymentImpact{Instances: -1, Running: -1, Unknown: -1, Jobs: -1}
-	if err != nil || !ok || json.Unmarshal(data, &d) != nil || d.Version != 1 || d.Jobs < 0 || d.Running < 0 || d.Unknown < 0 || d.Running > d.Instances || d.Unknown > d.Instances-d.Running {
+	if err != nil || !ok || !decodeProjectMessage(data, &d) || d.Version != 1 || d.Jobs < 0 || d.Running < 0 || d.Unknown < 0 || d.Running > d.Instances || d.Unknown > d.Instances-d.Running {
 		return nil
 	}
 	return &d
@@ -244,10 +244,13 @@ func (m *Module) activeProjectOps(id string) int {
 	return n
 }
 
-// previewProject 接收 ctx（上下文）及 id（项目标识），返回脱敏影响、范围摘要及查询错误。
+// previewProject 接收 ctx（上下文）、id（项目标识）和 window（本机确认窗口），返回脱敏影响、范围摘要及查询错误。
 // 先释放业务连接再读取账本和外部能力。确认时重做全部预检，写事务中再校验原始成员及版本。
-func (m *Module) previewProject(ctx context.Context, id string) (projectImpact, string, error) {
+func (m *Module) previewProject(ctx context.Context, id string, window confirmationWindow) (projectImpact, string, error) {
 	var out projectImpact
+	if !window.current(m.st) {
+		return out, "", errRemovalConflict
+	}
 	tx, err := m.st.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, "", err
@@ -301,21 +304,29 @@ func (m *Module) previewProject(ctx context.Context, id string) (projectImpact, 
 	m.opMu.Unlock()
 	out.Deployment = m.deploymentSummary(ctx, id)
 	out.References = m.referenceImpact(ctx, scope)
-	out.Token, err = syncer.CanonicalHash(struct {
+	// 外部能力查询可能跨越一次还原。核对原代次后才签发窗口摘要，业务范围仍由写事务独立比较。
+	if !window.current(m.st) {
+		return projectImpact{}, "", errRemovalConflict
+	}
+	version, err := syncer.CanonicalHash(struct {
 		Scope  string
 		Impact projectImpact
 	}{digest, out})
-	return out, digest, err
+	if err != nil {
+		return projectImpact{}, "", err
+	}
+	out.Token = projectWindowScope("project-recycle/v1", id, window.reader, version)
+	return out, digest, nil
 }
 
-// changeProject 接收 ctx（上下文）、id（项目标识）、token（已预览摘要）、batch（恢复批次，回收为空）。
+// changeProject 接收 ctx（上下文）、id（项目标识）、token（已预览摘要）、batch（恢复批次，回收为空）、window（本机确认窗口）。
 // 返回版本冲突、运行阻塞、写入或提交后登记错误。只改变父项的生命周期，绝不发布 projects.deleted。
-func (m *Module) changeProject(ctx context.Context, id, token, batch string) error {
+func (m *Module) changeProject(ctx context.Context, id, token, batch string, window confirmationWindow) error {
 	if err := m.st.beginProjectWrite(); err != nil {
 		return err
 	}
 	defer m.st.endProjectWrite()
-	impact, digest, err := m.previewProject(ctx, id)
+	impact, digest, err := m.previewProject(ctx, id, window)
 	if err != nil {
 		return err
 	}

@@ -235,10 +235,10 @@ func writeReview(tx *sql.Tx, c *wbstore.SyncConflict, raw json.RawMessage) error
 	return p.write(tx)
 }
 
-// reviewConflict 接收 ctx（请求上下文）、id（冲突标识）和 input（空为预览），返回三版投影或处理错误。
+// reviewConflict 接收 ctx（请求上下文）、id（冲突标识）、input（空为预览）及 window（本机确认窗口），返回三版投影或处理错误。
 // 写入期间排除同一连接池的恢复、清理及普通编辑，SQLite 事务再次核对正文。账本调用在事务外，避免单连接死锁。
 // 提交后先登记原实体再关闭冲突。任一登记失败时保留入口，重新预览后即使选择当前值也可补登记。
-func (s *Store) reviewConflict(ctx context.Context, id string, input *fieldReviewInput) (fieldReview, error) {
+func (s *Store) reviewConflict(ctx context.Context, id string, input *fieldReviewInput, window confirmationWindow) (fieldReview, error) {
 	var empty fieldReview
 	if input != nil {
 		if err := s.beginExclusiveProjectWrite(errReviewBusy); err != nil {
@@ -248,6 +248,10 @@ func (s *Store) reviewConflict(ctx context.Context, id string, input *fieldRevie
 		if err := NewProjectsAdapter(s).requireRestoreComplete(ctx); err != nil {
 			return empty, err
 		}
+	}
+	// 先取得写窗口再核对恢复代次，失效的选择连上一次登记也不能代为重试。
+	if !window.current(s) {
+		return empty, errReviewStale
 	}
 	c, err := s.wb.GetSyncConflict(id)
 	if err != nil || c == nil || !reviewable(*c) {
@@ -277,8 +281,13 @@ func (s *Store) reviewConflict(ctx context.Context, id string, input *fieldRevie
 	if err == nil && c.EntityType == "project" {
 		err = review.attachMembership(tx)
 	}
-	if err != nil || input == nil {
-		return review, err
+	if err != nil {
+		return empty, err
+	}
+	// 候选组也参与版本计算。最后再绑定本机身份，避免重算组版本时覆盖身份摘要。
+	review.Token = projectWindowScope("field-review/v1", id, window.reader, review.Token)
+	if input == nil {
+		return review, nil
 	}
 	raw, err := review.selected(*input)
 	if err != nil {

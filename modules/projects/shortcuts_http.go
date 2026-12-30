@@ -13,6 +13,7 @@ import (
 
 // handleShortcuts 接收 w（响应流）与请求，写回包含默认值和本机版本的目录或读取错误，无返回值。
 func (m *Module) handleShortcuts(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	set, err := shortcutRows(m.st.db)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("读取项目快捷键失败"))
@@ -30,7 +31,7 @@ func (m *Module) handleSaveShortcuts(w http.ResponseWriter, r *http.Request) {
 		Retry    bool               `json:"retry"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-	if err != nil || decodePortable(body, &cmd) != nil || cmd.Retry && (cmd.Keys != nil || cmd.Expected != nil) || !cmd.Retry && cmd.Expected == nil {
+	if err != nil || !validOptionMessage(body, &cmd) || cmd.Retry && (cmd.Keys != nil || cmd.Expected != nil) || !cmd.Retry && cmd.Expected == nil {
 		writeErr(w, http.StatusBadRequest, shortcuts.ErrInvalid)
 		return
 	}

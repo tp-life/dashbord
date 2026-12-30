@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 
@@ -62,27 +63,27 @@ func TestProjectReferenceImpact(t *testing.T) {
 		t.Fatal("错误统计未降级为未知")
 	}
 	running.Store(1)
-	first, _, err := m.previewProject(ctx, p.ID)
+	first, _, err := m.previewProject(ctx, p.ID, m.confirmationFor(&http.Request{}))
 	if err != nil || first.References.Services == nil || first.References.Services.Running != 1 {
 		t.Fatal("预览未核对服务", err)
 	}
 	running.Store(0)
-	if err = m.changeProject(ctx, p.ID, first.Token, ""); !errors.Is(err, errRemovalConflict) {
+	if err = m.changeProject(ctx, p.ID, first.Token, "", m.confirmationFor(&http.Request{})); !errors.Is(err, errRemovalConflict) {
 		t.Fatal("接受了过期的服务统计", err)
 	}
-	current, _, err := m.previewProject(ctx, p.ID)
+	current, _, err := m.previewProject(ctx, p.ID, m.confirmationFor(&http.Request{}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.changeProject(ctx, p.ID, current.Token, ""); err != nil {
+	if err = m.changeProject(ctx, p.ID, current.Token, "", m.confirmationFor(&http.Request{})); err != nil {
 		t.Fatal(err)
 	}
 	checkBinding(false)
-	recycled, _, err := m.previewProject(ctx, p.ID)
+	recycled, _, err := m.previewProject(ctx, p.ID, m.confirmationFor(&http.Request{}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.changeProject(ctx, p.ID, recycled.Token, recycled.Batch); err != nil {
+	if err = m.changeProject(ctx, p.ID, recycled.Token, recycled.Batch, m.confirmationFor(&http.Request{})); err != nil {
 		t.Fatal(err)
 	}
 	checkBinding(true)

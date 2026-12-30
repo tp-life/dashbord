@@ -91,7 +91,7 @@ func (s *Store) exportDisplay(_ syncer.ExportOpts) ([]syncer.PrefEntity, error) 
 func (s *Store) applyDisplay(id string, raw json.RawMessage, _ syncer.ApplyOpts) error {
 	var item displayPayload
 	initial, known := presentation.Default(id)
-	if !known || len(raw) > 512 || decodePortable(raw, &item) != nil || item.Schema != 1 || item.ID != id || !presentation.Valid(id, item.Value) || item.Value == initial {
+	if !known || len(raw) > 512 || !validOptionMessage(raw, &item) || item.Schema != 1 || item.ID != id || !presentation.Valid(id, item.Value) || item.Value == initial {
 		return presentation.ErrInvalid
 	}
 	return s.receiveOption(displayGroup, id, &item.Value)
@@ -108,7 +108,7 @@ func (s *Store) removeDisplay(id string) error {
 // displayLabel 接收 raw（远端记录），返回固定本地名称，无法识别时使用通用说明，无异常。
 func displayLabel(raw json.RawMessage) string {
 	var item displayPayload
-	if decodePortable(raw, &item) == nil {
+	if validOptionMessage(raw, &item) {
 		return presentation.Label(item.ID)
 	}
 	return "项目显示设置"

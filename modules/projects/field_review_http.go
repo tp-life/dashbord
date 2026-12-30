@@ -63,7 +63,7 @@ func (m *Module) handleFieldReview(w http.ResponseWriter, r *http.Request) {
 	var input *fieldReviewInput
 	if r.Method == http.MethodPost {
 		input = &fieldReviewInput{}
-		if !decode(w, r, input) {
+		if !decodeProjectRequest(w, r, input) {
 			return
 		}
 		if input.Token == "" || len(input.Choices) == 0 {
@@ -72,7 +72,12 @@ func (m *Module) handleFieldReview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := chi.URLParam(r, "conflict")
-	review, err := m.st.reviewConflict(r.Context(), id, input)
+	window := m.confirmationFor(r)
+	review, err := m.st.reviewConflict(r.Context(), id, input, window)
+	if input == nil && window != m.confirmationFor(r) {
+		writeErr(w, http.StatusConflict, errReviewStale)
+		return
+	}
 	switch {
 	case errors.Is(err, errReviewPending):
 		m.planChanged("项目冲突内容已保存，等待登记")

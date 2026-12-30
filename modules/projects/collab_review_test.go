@@ -22,6 +22,9 @@ func TestReviewConfirmation(t *testing.T) {
 	m := NewWithStore(st)
 	head, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	actor, writes := 15, 0
+	owner, change := "workbench-A", ""
+	// 身份回调接收当前请求，返回串行模拟的工作台用户。平台账号不随工作台切换，专门核对这两个独立的身份边界。
+	m.DraftOwner = func(*http.Request) string { return owner }
 	lost := false
 	in := reviewInput{ReviewIntent: repository.ReviewIntent{Source: repository.ReviewSource(p.ID, GitProviderGitea, base, "team/demo", p.RepoRemote), Object: "9007199254740993", Head: head, Action: "comment", Body: "保留原文\n第二行"}}
 	// 接收 r（HTTP 请求），返回模拟平台响应或断线错误。未约定的路径、方法、身份或多余写入字段立即失败。
@@ -31,6 +34,9 @@ func TestReviewConfirmation(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/user":
+			if change == "before" {
+				owner = "workbench-B"
+			}
 			return jsonResp(200, map[string]any{"id": actor, "login": "tester"}), nil
 		case "GET /api/v1/repos/team/demo":
 			return jsonResp(200, map[string]int{"id": 8}), nil
@@ -45,6 +51,9 @@ func TestReviewConfirmation(t *testing.T) {
 				t.Fatal(body)
 			}
 			writes++
+			if change == "after" {
+				owner = "workbench-B"
+			}
 			if lost {
 				return nil, errors.New("模拟响应中断")
 			}
@@ -57,9 +66,17 @@ func TestReviewConfirmation(t *testing.T) {
 	// 无参预览只更新本次输入票据，无返回值。声明的实际账号、对象、目标分支错误时终止。
 	preview := func() {
 		t.Helper()
-		var v reviewPreview
+		var v struct {
+			reviewPreview
+			Project string `json:"project_id"`
+			Number  int    `json:"number"`
+			Action  string `json:"action"`
+			Source  string `json:"source_key"`
+			Object  string `json:"object_id"`
+		}
 		in.Ticket = ""
-		if code := repoBatchRequest(t, m, p.ID, route+"preview", in, &v); code != 200 || v.Ticket == "" || v.Login != "tester" || v.Base != target {
+		if code := repoBatchRequest(t, m, p.ID, route+"preview", in, &v); code != 200 || v.Ticket == "" || v.Login != "tester" || v.Base != target ||
+			v.Project != p.ID || v.Number != 12 || v.Action != in.Action || v.Source != in.Source || v.Object != in.Object {
 			t.Fatal(code, v)
 		}
 		in.Ticket = v.Ticket
@@ -67,8 +84,11 @@ func TestReviewConfirmation(t *testing.T) {
 	// 接收 step（操作）、want（期望状态）和 count（累计外发次数），无返回值。回执不符或重复写入立即失败。
 	check := func(step, want string, count int) {
 		t.Helper()
-		var result reviewReceipt
-		if code := repoBatchRequest(t, m, p.ID, route+step, in, &result); code != 200 || result.Outcome != want || writes != count {
+		var result struct {
+			reviewReceipt
+			Ticket string `json:"ticket"`
+		}
+		if code := repoBatchRequest(t, m, p.ID, route+step, in, &result); code != 200 || result.Outcome != want || result.Ticket != in.Ticket || writes != count {
 			t.Fatal(code, result, writes)
 		}
 	}
@@ -89,6 +109,28 @@ func TestReviewConfirmation(t *testing.T) {
 	check("confirm", "rejected", 0)
 	in.Head = head
 	preview()
+	// 另一身份不能领取或读取票据，也不能消耗原用户的确认。恢复快照后则双方都必须重新预览。
+	owner = "workbench-B"
+	for _, step := range []string{"receipt", "confirm"} {
+		if code := repoBatchRequest(t, m, p.ID, route+step, in, nil); code != 409 || writes != 0 {
+			t.Fatal(step, code, writes)
+		}
+	}
+	owner = "workbench-A"
+	check("receipt", "ready", 0)
+	st.restoreEpoch.Add(1)
+	if code := repoBatchRequest(t, m, p.ID, route+"confirm", in, nil); code != 409 || writes != 0 {
+		t.Fatal(code, writes)
+	}
+	preview()
+	// 平台读取期间换用户，原用户查询到明确拒绝。新用户不能看到原票据对应的结果。
+	change = "before"
+	if code := repoBatchRequest(t, m, p.ID, route+"confirm", in, nil); code != 409 || writes != 0 {
+		t.Fatal(code, writes)
+	}
+	owner, change = "workbench-A", ""
+	check("receipt", "rejected", 0)
+	preview()
 	check("receipt", "ready", 0)
 	check("confirm", "done", 1)
 	check("confirm", "done", 1)
@@ -97,6 +139,16 @@ func TestReviewConfirmation(t *testing.T) {
 	check("confirm", "unknown", 2)
 	check("receipt", "unknown", 2)
 	check("confirm", "unknown", 2)
+	// 外发完成、交付结果前切换用户，账本仍保存真实结果，原身份只读核对时平台写入次数不变。
+	lost = false
+	preview()
+	change = "after"
+	if code := repoBatchRequest(t, m, p.ID, route+"confirm", in, nil); code != 409 || writes != 3 {
+		t.Fatal(code, writes)
+	}
+	owner, change = "workbench-A", ""
+	check("receipt", "done", 3)
+	check("confirm", "done", 3)
 }
 
 // TestReviewPlatformVersions 接收 t（测试上下文），无返回值。逐平台断言批准、合并精确绑定源提交，禁止强制合并或跳过草稿保护。

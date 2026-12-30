@@ -38,6 +38,16 @@ func TestFieldReviewProtectsConfiguration(t *testing.T) {
 		t.Fatal("意外允许通过资料合并覆盖脚本", w.Code)
 	}
 	in.Choices["scripts"] = changes.Choice{Source: "current"}
+	// 恢复后若冲突标识、正文及账本版本都没变，旧窗口也不能代替这次选择关闭冲突。
+	st.restoreEpoch.Add(1)
+	if w = taskRequest(t, st, http.MethodPost, path, in); w.Code != http.StatusConflict {
+		t.Fatal("旧冲突选择在恢复后仍然生效", w.Code)
+	}
+	w = taskRequest(t, st, http.MethodGet, path, nil)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Token == in.Token {
+		t.Fatal("无法重新核对本次冲突", w.Code)
+	}
+	in.Token = preview.Token
 	if w = taskRequest(t, st, http.MethodPost, path, in); w.Code != 200 {
 		t.Fatal("未能仅处理项目资料", w.Code)
 	}

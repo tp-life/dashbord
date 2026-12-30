@@ -20,6 +20,13 @@ export function checkedShortcuts(data: ShortcutSet): ShortcutSet {
   return data
 }
 
+/** 接收 event（任务输入框的原生键盘事件），返回是否由用户单次按下回车提交，无异常。
+ * 部分输入法在候选确认时已经重置组合状态，但仍上报 229。此时回车只完成输入，不能创建任务。 */
+export function quickTaskEnter(event: KeyboardEvent): boolean {
+  return event.key === 'Enter' && !event.defaultPrevented && !event.repeat && !event.isComposing && event.keyCode !== 229 &&
+    !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+}
+
 /** 接收 event（浏览器按键事件），返回规范单键或空字符串。兼容仍以 229 表示组合输入的浏览器，无异常。 */
 export function shortcutKey(event: KeyboardEvent): string {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
@@ -54,4 +61,11 @@ export function switchMatches<T extends { name: string; slug?: string; tags?: st
     const text = [project.name, project.slug, ...(project.tags || [])].join(' ').toLowerCase()
     return terms.every(term => text.includes(term))
   })
+}
+
+/** 接收 count（匹配数）和 index（选中位置，负值表示需重选），返回最多六十项的左闭右开区间，无异常。
+ * 目录更新可能把当前选择移到末尾，使用整页边界，避免为了保留焦点一次挂载数千个控件。 */
+export function switchWindow(count: number, index: number) {
+  const start = Math.floor(Math.max(0, Math.min(count - 1, index)) / 60) * 60
+  return { start, end: Math.min(count, start + 60) }
 }

@@ -4,7 +4,6 @@ package projects
 import (
 	"context"
 	"crypto/rand"
-	"dashbord/modules/projects/domain/repository"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/modules/projects/domain/repository"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -27,12 +27,12 @@ type reviewReceipt struct {
 	Message string `json:"message"`
 }
 
-// reviewEntry 只保留项目和编号、单向摘要及无正文的回执，凭据与用户评论不入账。
+// reviewEntry 只保留项目和编号、工作台身份及恢复代次的摘要、批准摘要及无正文的回执，凭据与用户评论不入账。
 type reviewEntry struct {
-	project, digest string
-	number          int
-	expires         time.Time
-	result          reviewReceipt
+	project, owner, digest string
+	number                 int
+	expires                time.Time
+	result                 reviewReceipt
 }
 
 // reviewLedger 仅在领用、查询、完成时加锁。平台 I/O 期间不占用该锁或 SQLite 事务。
@@ -41,9 +41,9 @@ type reviewLedger struct {
 	entries map[string]reviewEntry
 }
 
-// issue 接收 project（项目标识）、n（请求编号）、digest（批准摘要），返回随机票据或容量错误。
+// issue 接收 project（项目标识）、owner（工作台窗口摘要）、n（请求编号）、digest（批准摘要），返回随机票据或容量错误。
 // 过期回执可以回收，进行中的票据即使超时仍不能被第二次认领。
-func (l *reviewLedger) issue(project string, n int, digest string) (string, error) {
+func (l *reviewLedger) issue(project, owner string, n int, digest string) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -59,17 +59,17 @@ func (l *reviewLedger) issue(project string, n int, digest string) (string, erro
 		return "", errors.New("待确认的评审过多，请稍后再试")
 	}
 	ticket := rand.Text()
-	l.entries[ticket] = reviewEntry{project: project, number: n, digest: digest, expires: now.Add(5 * time.Minute), result: reviewReceipt{"ready", "尚未执行"}}
+	l.entries[ticket] = reviewEntry{project: project, owner: owner, number: n, digest: digest, expires: now.Add(5 * time.Minute), result: reviewReceipt{"ready", "尚未执行"}}
 	return ticket, nil
 }
 
-// read 按 project（项目）、n（编号）、key（票据）查询，claim（布尔值）决定是否领用。
+// read 按 project（项目）、owner（工作台窗口摘要）、n（编号）、key（票据）查询，claim（布尔值）决定是否领用。
 // 返回记录副本、是否首次领用和错误。状态判断与领用不可分开，否则两次确认可能同时发出评论。
-func (l *reviewLedger) read(project string, n int, key string, claim bool) (reviewEntry, bool, error) {
+func (l *reviewLedger) read(project, owner string, n int, key string, claim bool) (reviewEntry, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e, ok := l.entries[key]
-	if !ok || e.project != project || e.number != n || e.result.Outcome != "running" && !time.Now().Before(e.expires) {
+	if !ok || owner == "" || e.owner != owner || e.project != project || e.number != n || e.result.Outcome != "running" && !time.Now().Before(e.expires) {
 		return reviewEntry{}, false, errors.New("确认已过期或来源不符，若曾提交请先在平台核对")
 	}
 	if !claim || e.result.Outcome != "ready" {
@@ -90,6 +90,19 @@ func (l *reviewLedger) finish(key string, result reviewReceipt) {
 		e.expires = time.Now().Add(30 * time.Minute)
 		l.entries[key] = e
 	}
+}
+
+// writeReviewReceipt 接收 w（响应）、r（原请求）、owner（窗口摘要）、ticket（操作票据）与 result（脱敏回执），无返回值。
+// 平台可能已完成写入。切换身份时不泄露原结果，原用户仍能凭原票据查询，禁止借新请求重放。
+func (m *Module) writeReviewReceipt(w http.ResponseWriter, r *http.Request, owner, ticket string, result reviewReceipt) {
+	if owner == "" || owner != m.windowReader(r) || r.Context().Err() != nil {
+		writeErr(w, 409, errors.New("评审窗口已变化，请在原工作台或平台核对结果"))
+		return
+	}
+	writeJSON(w, 200, struct {
+		reviewReceipt
+		Ticket string `json:"ticket"`
+	}{result, ticket})
 }
 
 // handleReviewAction 接收 w（响应流）及 r（用户请求），按步骤返回预览、执行结果或只读回执，无返回值。
@@ -115,8 +128,14 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("评审编号或步骤无效"))
 		return
 	}
+	// 先冻结工作台身份。平台账号可能由多人共用，不能仅凭平台登录名授予跨窗口确认权。
+	owner := m.windowReader(r)
 	var in reviewInput
-	if !decode(w, r, &in) {
+	if !decodeProjectRequest(w, r, &in) {
+		return
+	}
+	if owner == "" || owner != m.windowReader(r) || r.Context().Err() != nil {
+		writeErr(w, 409, errors.New("评审访问范围已变化，请重新核对"))
 		return
 	}
 	if step != "receipt" && (n == 0 && (in.Action != "create" || in.Anchor != nil || in.Proposal == nil || in.Head != "" || in.Object != "") || n > 0 && (in.Action == "create" || in.Proposal != nil)) {
@@ -124,13 +143,13 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if step != "preview" {
-		e, _, err := m.reviews.read(id, n, in.Ticket, false)
+		e, _, err := m.reviews.read(id, owner, n, in.Ticket, false)
 		if err != nil {
 			writeErr(w, 409, err)
 			return
 		}
 		if step == "receipt" || e.result.Outcome != "ready" {
-			writeJSON(w, 200, e.result)
+			m.writeReviewReceipt(w, r, owner, in.Ticket, e.result)
 			return
 		}
 	}
@@ -148,16 +167,24 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, err)
 			return
 		}
-		if !m.reviewBindingCurrent(ctx, p, plan.remote) {
+		if !m.reviewBindingCurrent(ctx, p, plan.remote) || ctx.Err() != nil || owner != m.windowReader(r) {
 			writeErr(w, 409, errors.New("项目或平台账号已变化，请刷新后重新预览"))
 			return
 		}
-		plan.preview.Ticket, err = m.reviews.issue(id, n, plan.digest)
+		plan.preview.Ticket, err = m.reviews.issue(id, owner, n, plan.digest)
 		if err != nil {
 			writeErr(w, 429, err)
 			return
 		}
-		writeJSON(w, 200, plan.preview)
+		// 预览携带原选择的稳定标识。相同分支和标题可能来自另一条请求，不能按可读文本猜测目标。
+		writeJSON(w, 200, struct {
+			reviewPreview
+			Project string `json:"project_id"`
+			Number  int    `json:"number"`
+			Source  string `json:"source_key"`
+			Object  string `json:"object_id"`
+			Action  string `json:"action"`
+		}{plan.preview, id, n, in.Source, in.Object, in.Action})
 		return
 	}
 	release, ok := m.acquireProjectOp(w, p, "提交平台评审")
@@ -165,23 +192,23 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	e, first, err := m.reviews.read(id, n, in.Ticket, true)
+	e, first, err := m.reviews.read(id, owner, n, in.Ticket, true)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	if !first {
-		writeJSON(w, 200, e.result)
+		m.writeReviewReceipt(w, r, owner, in.Ticket, e.result)
 		return
 	}
-	result := m.executeReview(ctx, p, n, in.ReviewIntent, e)
+	result := m.executeReview(ctx, r, p, n, in.ReviewIntent, e)
 	m.reviews.finish(in.Ticket, result)
-	writeJSON(w, 200, result)
+	m.writeReviewReceipt(w, r, owner, in.Ticket, result)
 }
 
-// executeReview 接收 ctx（限时上下文）、p（项目）、n（请求编号）、in（选择）及 e（已认领批准）。
+// executeReview 接收 ctx（限时上下文）、r（用于复核工作台身份的请求）、p（项目）、n（请求编号）、in（选择）及 e（已认领批准）。
 // 返回脱敏回执。平台可能在响应中断前已完成写入，因此仅确定的拒绝允许直接回到编辑步骤。
-func (m *Module) executeReview(ctx context.Context, p *Project, n int, in repository.ReviewIntent, e reviewEntry) reviewReceipt {
+func (m *Module) executeReview(ctx context.Context, r *http.Request, p *Project, n int, in repository.ReviewIntent, e reviewEntry) reviewReceipt {
 	plan, err := m.inspectReview(ctx, p, n, in)
 	if err != nil {
 		return reviewReceipt{"rejected", err.Error()}
@@ -189,7 +216,7 @@ func (m *Module) executeReview(ctx context.Context, p *Project, n int, in reposi
 	if plan.digest != e.digest {
 		return reviewReceipt{"rejected", "账号、内容、检查、保护规则或远端版本已变化，请刷新并重新核对"}
 	}
-	if !m.reviewBindingCurrent(ctx, p, plan.remote) || !time.Now().Before(e.expires) {
+	if !m.reviewBindingCurrent(ctx, p, plan.remote) || ctx.Err() != nil || !time.Now().Before(e.expires) || e.owner != m.windowReader(r) {
 		return reviewReceipt{"rejected", "项目配置或确认已失效，未发送评审"}
 	}
 	method, endpoint, body := plan.request(n, in)

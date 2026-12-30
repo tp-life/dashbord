@@ -238,11 +238,11 @@ func TestProjectAIDelivery(t *testing.T) {
 	}
 	// 无参数及返回值。回收使用独立于模型的请求上下文，提交失败时立即停止，不能靠后续身份复核代替主动取消。
 	checkStream(func() {
-		impact, _, err := m.previewProject(t.Context(), p.ID)
+		impact, _, err := m.previewProject(t.Context(), p.ID, m.confirmationFor(&http.Request{}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := m.changeProject(t.Context(), p.ID, impact.Token, ""); err != nil {
+		if err := m.changeProject(t.Context(), p.ID, impact.Token, "", m.confirmationFor(&http.Request{})); err != nil {
 			t.Fatal(err)
 		}
 	})

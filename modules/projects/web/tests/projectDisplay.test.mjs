@@ -48,18 +48,23 @@ test('同步后的编辑版本不能替换原稿授权', () => {
 /** 无参数或返回值。新用户的空版本表应可用，目录错位、缺项和并发覆盖被接受时断言失败。 */
 test('仅以完整读取和确认过的保存回执更新预设', () => {
   const entry = { ...features[0], label: '改动' }
-  const values = { preset: 'light', changes: 'inherit' }
+  const values = { preset: 'full', changes: 'inherit' }
   const base = { features: [entry], values, revisions: {}, pending: false }
   assert.equal(checkedDisplaySettings(base), base)
-  const saved = { ...base, revisions: { preset: '1' } }
-  assert.equal(checkedDisplaySettings(saved, base), saved)
+  const draft = { ...base, values: { ...values, preset: 'light' } }
+  const saved = { ...draft, revisions: { preset: '1' } }
+  assert.equal(checkedDisplaySettings(saved, draft), saved)
+  assert.throws(() => checkedDisplaySettings(draft))
+  assert.throws(() => checkedDisplaySettings({ ...saved, values: { ...draft.values, changes: 'hide' } }))
+  const tombstone = { ...base, revisions: { changes: '2' } }
+  assert.equal(checkedDisplaySettings(tombstone), tombstone)
   for (const patch of [
     { features: [] }, { features: [entry, entry] }, { features: [{ ...entry, since: 'other' }] },
     { values: { preset: 'light' } }, { values: { ...values, changes: 'other' } }, { pending: 'false' },
     { revisions: [] }, { revisions: { preset: '' } }, { revisions: { other: '1' } },
   ]) assert.throws(() => checkedDisplaySettings({ ...base, ...patch }))
   for (const patch of [{ pending: true }, { values: { ...values, changes: 'hide' } }, { features: [{ ...entry, label: '新入口' }] }]) {
-    assert.throws(() => checkedDisplaySettings({ ...saved, ...patch }, base))
+    assert.throws(() => checkedDisplaySettings({ ...saved, ...patch }, draft))
   }
 })
 

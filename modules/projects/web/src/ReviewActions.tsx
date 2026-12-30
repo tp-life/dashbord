@@ -2,7 +2,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useExecutionScope } from './useExecutionScope'
 import { useResourceWindow } from './useResourceVisibility'
-import { matchesReviewPreview } from './reviewNavigation'
+import { matchesReviewPreview, matchesReviewReceipt } from './reviewNavigation'
 import { CurrentReviewRules, ReviewLines, ReviewRules } from './ReviewContext'
 import { Dialog, Notice } from './runtime'
 import { collabApi, type RemotePR, type ReviewAction, type ReviewAnchor, type ReviewIntent, type ReviewPreview, type ReviewReceipt } from './api'
@@ -46,7 +46,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
   const changed = !!latest && (replaced || latest.title !== subject.title || latest.head_sha !== subject.head_sha || latest.target_branch !== subject.target_branch ||
     latest.source_branch !== subject.source_branch || latest.state !== subject.state || latest.draft !== subject.draft)
   const commenting = action === 'comment' || action === 'inline'
-  const needsCheck = !!plan && !commenting && acknowledged !== plan
+  const needsCheck = !!plan && acknowledged !== plan
   const missing = (commenting && !body.trim()) || (action === 'inline' && (!anchor || (!pr && verified !== anchor)))
   const { visibility, isCurrent } = useResourceWindow()
   const supported = !!latest && actions.includes(action) && subject.state === 'open' && !!subject.head_sha && !!subject.source_key && !!subject.object_id
@@ -110,6 +110,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
    */
   async function submit(step: 'preview' | 'confirm' | 'receipt') {
     if (step === 'confirm' && (!plan || needsCheck || discard)) return
+    if (step === 'receipt' && (!pending || !isCurrent())) return
     if (lock.current || (step !== 'receipt' && (!active() || !isCurrent() || pending || missing))) return
     lock.current = true
     setBusy(true)
@@ -123,7 +124,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
         }
         const preview = await collabApi.previewReview(project, subject.number, intent)
         if (!active() || !isCurrent()) return
-        if (!matchesReviewPreview(subject, intent, preview)) throw new Error('预览与当前评审不一致，请刷新列表后重新核对')
+        if (!matchesReviewPreview(project, subject, intent, preview)) throw new Error('预览与当前评审不一致，请刷新列表后重新核对')
         setPlan({ preview, intent })
         return
       }
@@ -132,6 +133,8 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
       const result = step === 'receipt'
         ? await collabApi.reviewReceipt(project, subject.number, plan.preview.ticket)
         : await collabApi.confirmReview(project, subject.number, plan.intent, plan.preview.ticket)
+      // 切网时请求可能已经成功。只保留原票据供主动查询，迟到或错配的回执不得关闭窗口、删除草稿或重发。
+      if (!isCurrent() || !matchesReviewReceipt(plan.preview.ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
       if (result.outcome === 'done') {
         done(labels[plan.intent.action] + '成功 · #' + subject.number)
       } else if (result.outcome === 'rejected') {
@@ -174,7 +177,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
           <button type="button" className="ui-btn text-tone-error" onClick={dismiss}>确认放弃草稿</button>
         </> : pending ? <>
           <button type="button" className="ui-btn" disabled={busy || receipt?.outcome === 'running'} onClick={dismiss}>已在平台核对，退出</button>
-          <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void submit('receipt')}>查询回执</button>
+          <button type="button" className="ui-btn ui-btn-primary min-h-11" disabled={busy || !visibility} onClick={() => void submit('receipt')}>查询回执</button>
         </> : <>
           <button type="button" className="ui-btn" disabled={busy} onClick={() => pr ? edit() : close()}>{pr ? '返回修改' : body ? '放弃草稿' : '取消'}</button>
           <button type="button" key={pr ? 'confirm' : 'preview'} className="ui-btn ui-btn-primary min-h-11"
@@ -211,7 +214,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
           </div>
           {pr.policy && <ReviewRules policy={pr.policy} />}
           {action === 'merge' && <Notice tone="warn">确认后立即请求平台合并到 {pr.target_branch}，不强制跳过检查。</Notice>}
-          {!commenting && !pending && <label className="flex min-h-11 items-center gap-2">
+          {!pending && <label className="flex min-h-11 items-center gap-2">
             <input type="checkbox" checked={!needsCheck} disabled={!readable || busy}
               onChange={event => setAcknowledged(event.target.checked ? plan : undefined)} />
             已核对账号、提交和目标分支，准备{labels[action]} #{subject.number}

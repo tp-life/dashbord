@@ -14,7 +14,12 @@ import (
 // 拒绝缓存带当前版本的预览结果。读取故障不显示部分统计或底层错误详情。
 func (m *Module) handleProjectImpact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	out, _, err := m.previewProject(r.Context(), chi.URLParam(r, "id"))
+	window := m.confirmationFor(r)
+	out, _, err := m.previewProject(r.Context(), chi.URLParam(r, "id"), window)
+	if errors.Is(err, errRemovalConflict) || window != m.confirmationFor(r) {
+		writeErr(w, http.StatusConflict, errors.New("项目确认窗口已变化，请重新预览"))
+		return
+	}
 	if errors.Is(err, errConflictIndexIncomplete) {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -37,14 +42,14 @@ func (m *Module) handleProjectBatch(w http.ResponseWriter, r *http.Request) {
 		Token  string `json:"token"`
 		Batch  string `json:"batch"`
 	}
-	if !decode(w, r, &req) {
+	if !decodeProjectRequest(w, r, &req) {
 		return
 	}
 	if req.Token == "" || !((req.Action == "recycle" && req.Batch == "") || (req.Action == "restore" && req.Batch != "")) {
 		writeErr(w, http.StatusPreconditionRequired, errors.New("请重新预览本次项目操作"))
 		return
 	}
-	err := m.changeProject(r.Context(), chi.URLParam(r, "id"), req.Token, req.Batch)
+	err := m.changeProject(r.Context(), chi.URLParam(r, "id"), req.Token, req.Batch, m.confirmationFor(r))
 	summary := "项目已移入回收站"
 	if req.Action == "restore" {
 		summary = "项目已恢复"

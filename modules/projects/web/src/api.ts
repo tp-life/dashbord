@@ -1299,12 +1299,14 @@ export type ReviewIntent = {
   object_id: string; source_key: string; head_sha: string; action: ReviewAction; body: string
 }
 export type ReviewPreview = {
+  /** 新建时编号为零、对象标识为空。已有请求还要逐项匹配平台稳定身份，不能只核对标题和提交。 */
+  project_id: string; number: number; source_key: string; object_id: string; action: ReviewAction | 'create'
   line?: ReviewLine; policy?: ReviewPolicy
   account: string; login: string; provider: string; instance: string; repo: string; ticket: string
   title: string; source_branch: string; target_branch: string; head_sha: string; base_sha: string
   draft: boolean; can_merge: boolean
 }
-export type ReviewReceipt = { outcome: 'ready' | 'running' | 'done' | 'unknown' | 'rejected'; message: string }
+export type ReviewReceipt = { ticket?: string; outcome: 'ready' | 'running' | 'done' | 'unknown' | 'rejected'; message: string }
 
 /** 协作接口按项目隔离，任何平台写入都由用户显式触发。 */
 export const collabApi = {

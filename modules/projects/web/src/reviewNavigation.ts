@@ -1,5 +1,5 @@
 /** 评审导航仅索引当前页的服务端行坐标。序号是页面内位置，不能用于构造评论或代替平台版本。 */
-import type { RemotePR, ReviewAnchor, ReviewDiff, ReviewIntent, ReviewLine, ReviewPreview } from './api'
+import type { ProposalInput, RemotePR, ReviewReceipt, ReviewAnchor, ReviewDiff, ReviewIntent, ReviewLine, ReviewPreview } from './api'
 
 export const reviewWindow = 80
 export type ReviewPosition = { file: number; row: number }
@@ -14,11 +14,33 @@ export function sameReviewLine(a?: ReviewAnchor, b?: ReviewAnchor) {
     a.side === b.side && a.line === b.line && a.context === b.context
 }
 
-/** 接收 subject（RemotePR，列表选择）、intent（ReviewIntent，原始动作）及 preview（ReviewPreview，远端预览）。
+/** 接收 ticket（原票据字符串）与 result（评审或建单结果），返回能否用它更新当前窗口，无异常。
+ * 只有收到与原操作匹配的明确结果才能清理草稿或允许重新预览，旧服务缺字段时保留查询入口。 */
+export function matchesReviewReceipt(ticket: string, result: ReviewReceipt): boolean {
+  return !!ticket && result?.ticket === ticket && typeof result.message === 'string' && !!result.message.trim() &&
+    ['ready', 'running', 'done', 'unknown', 'rejected'].includes(result.outcome)
+}
+
+/** 接收 project（项目 ID）、input（建单选择）、preview（远端预览），返回身份、标题与分支是否一致，无异常。
+ * GitLab 会为远端草稿补上前缀。仅接受这一种已知变化，避免把另一份草稿的内容当成本次提交。 */
+export function matchesProposalPreview(project: string, input: ProposalInput, preview: ReviewPreview): boolean {
+  const proposal = input.proposal
+  const prefix = preview?.provider === 'gitlab' && proposal.draft && !/^(draft:|\[draft\]|\(draft\))/i.test(proposal.title)
+  return !!preview?.ticket && !!preview.login && preview.project_id === project && preview.source_key === input.source_key &&
+    preview.action === 'create' && preview.number === 0 && preview.object_id === '' &&
+    preview.title === (prefix ? 'Draft: ' : '') + proposal.title && preview.draft === proposal.draft &&
+    preview.source_branch === proposal.source_branch && preview.target_branch === proposal.target_branch &&
+    !!preview.base_sha && !!preview.head_sha && preview.head_sha !== preview.base_sha
+}
+
+/** 接收 project（项目 ID）、subject（RemotePR，列表选择）、intent（ReviewIntent，原始动作）及 preview（ReviewPreview，远端预览）。
  * 返回是否可以展示确认。方向、行号、检查摘要和票据必须属于本次选择，缺失或错位时保留草稿并要求重新核对。
  */
-export function matchesReviewPreview(subject: RemotePR, intent: ReviewIntent, preview: ReviewPreview): boolean {
+export function matchesReviewPreview(project: string, subject: RemotePR, intent: ReviewIntent, preview: ReviewPreview): boolean {
   if (!preview?.ticket || !preview.login || !preview.repo || !preview.base_sha ||
+      preview.project_id !== project || preview.number !== subject.number || preview.action !== intent.action ||
+      !intent.source_key || preview.source_key !== intent.source_key || preview.source_key !== subject.source_key ||
+      !intent.object_id || preview.object_id !== intent.object_id || preview.object_id !== subject.object_id ||
       preview.head_sha !== intent.head_sha || preview.head_sha !== subject.head_sha ||
       preview.source_branch !== subject.source_branch || preview.target_branch !== subject.target_branch ||
       preview.draft !== !!subject.draft || preview.title !== subject.title) return false

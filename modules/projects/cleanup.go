@@ -33,7 +33,9 @@ func (t cleanupTarget) validRoute(groupID string) bool {
 // cleanupSummary 只返回可解释的计数和阻塞原因，确认摘要绑定整个预检范围，不公开设备身份、基线或脚本。
 type cleanupSummary struct {
 	lifecycle.Assessment
-	Confirmation    string `json:"confirmation,omitempty"`
+	Confirmation string `json:"confirmation,omitempty"`
+	// 仅供本次服务端提交复核，不进入响应、历史、出站或整机备份。
+	epoch           uint64
 	scopeHash       string
 	groupScope      *groupCleanupScope
 	owned           projectScope
@@ -273,6 +275,29 @@ func (m *Module) cleanupPreview(ctx context.Context, target cleanupTarget) (clea
 	return out, err
 }
 
+// checkedCleanup 接收 r（本次 HTTP 请求）和 target（所选回收项），返回绑定身份的清理预览或过期、查询错误。
+// 项目、项目组与计划项共用入口。阻断时必须保留空确认号，不能因增加窗口校验而让按钮可用。
+func (m *Module) checkedCleanup(r *http.Request, target cleanupTarget) (cleanupSummary, error) {
+	window := m.confirmationFor(r)
+	if window.reader == "" {
+		return cleanupSummary{}, lifecycle.ErrChanged
+	}
+	out, err := m.cleanupPreview(r.Context(), target)
+	if err != nil {
+		return cleanupSummary{}, err
+	}
+	// 恢复进行中仍需说明设备、账本和关联阻断原因。只有不含确认号的只读报告允许返回，
+	// 并且身份和代次必须始终一致，不能跨越恢复提交点展示原数据集的检查结果。
+	if window != m.confirmationFor(r) || !window.current(m.st) && (len(out.Blockers) == 0 || out.Confirmation != "") {
+		return cleanupSummary{}, lifecycle.ErrChanged
+	}
+	out.epoch = window.epoch
+	if out.Confirmation != "" {
+		out.Confirmation = projectWindowScope("cleanup/v1/"+target.kind, target.id, window.reader, out.Confirmation)
+	}
+	return out, nil
+}
+
 // handleCleanupPreview 接收 w（响应写入器）及 r（项目、目标和原批次），无返回值。查询不缓存，故障时不返回半份清单。
 func (m *Module) handleCleanupPreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -282,7 +307,7 @@ func (m *Module) handleCleanupPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("请从回收站重新选择检查对象"))
 		return
 	}
-	out, err := m.cleanupPreview(r.Context(), target)
+	out, err := m.checkedCleanup(r, target)
 	switch {
 	case errors.Is(err, errConflictIndexIncomplete):
 		writeErr(w, http.StatusConflict, errConflictIndexIncomplete)
@@ -305,7 +330,7 @@ func (m *Module) handleCleanupPlan(w http.ResponseWriter, r *http.Request) {
 		Batch        string `json:"batch"`
 		Confirmation string `json:"confirmation"`
 	}
-	if !decode(w, r, &input) {
+	if !decodeProjectRequest(w, r, &input) {
 		return
 	}
 	target := cleanupTarget{chi.URLParam(r, "id"), input.Kind, input.ID, input.Batch}
@@ -313,7 +338,7 @@ func (m *Module) handleCleanupPlan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("请先检查并确认要永久清理的记录"))
 		return
 	}
-	report, err := m.cleanupPreview(r.Context(), target)
+	report, err := m.checkedCleanup(r, target)
 	// 用户确认后仍要重读冲突索引。宿主只能提供部分记录时保留明确的升级提示，不能把缺失证据当成确认过期。
 	if errors.Is(err, errConflictIndexIncomplete) {
 		writeErr(w, http.StatusConflict, errConflictIndexIncomplete)
@@ -350,6 +375,10 @@ func (m *Module) commitPlanCleanup(ctx context.Context, report cleanupSummary) e
 		return err
 	}
 	defer s.endProjectWrite()
+	// 预览完成到取得清理独占权之间仍可能恢复快照。此处只比对原子代次，不在锁内请求外部身份。
+	if report.epoch != s.restoreEpoch.Load() {
+		return lifecycle.ErrChanged
+	}
 	s.removalMu.Lock()
 	defer s.removalMu.Unlock()
 	// 与同步启动时读取基线使用同一把锁。若同步已经开始则重新预检，否则下一轮会读到本次提交的基线。

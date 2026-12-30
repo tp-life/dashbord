@@ -58,6 +58,12 @@ export function checkedDisplaySettings(set: DisplaySettings, expected?: DisplayS
   for (const [id, revision] of Object.entries(set.revisions)) {
     if (!ids.has(id) || typeof revision !== 'string' || !revision.trim()) throw invalid
   }
+  // 初次使用没有版本。每个非默认选择都对应一行已保存记录，缺版本时不能将响应当作可编辑基线。
+  // 已恢复默认的覆盖可以保留墓碑版本，后续编辑仍需以该版本防止并发复活。
+  for (const id of ids) {
+    const initial = id === 'preset' ? 'full' : 'inherit'
+    if (set.values[id] !== initial && !Object.hasOwn(set.revisions, id)) throw invalid
+  }
   // 保存后服务端会重读数据库。并发更新可能已改变这份响应，此时保留原稿供用户核对。
   if (expected && (set.pending || catalogChanged(expected, set) ||
       Object.keys(set.values).some(id => set.values[id] !== expected.values[id]))) {

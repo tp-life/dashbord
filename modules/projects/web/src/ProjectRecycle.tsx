@@ -1,10 +1,10 @@
 /** 项目批次操作只保留当前窗口的预览，切换目标、服务端冲突或窗口关闭时必须重新查询。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RecycledGroups, useProjectGroups, type GroupController } from './ProjectGroups'
-import { ReferenceImpact, type ReferenceImpactData } from './ReferenceImpact'
+import { ReferenceImpact } from './ReferenceImpact'
 import { Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import { RecycleRow } from './RecycleRow'
-import { recycleWarning } from './recycleReceipt'
+import { checkedProjectImpact, recycleWarning, type ProjectImpact } from './recycleReceipt'
 import { api, Dialog, Notice, Page, PageHeader, useLiveEvent, useShell } from './runtime'
 
 /** 被回收项目的分页摘要。批次只用于辨别目标，不能代替服务端预检。 */
@@ -14,30 +14,6 @@ interface RecycledProject {
   batch: string
   recycled_at: string
   expires_at: string
-}
-
-/** 预览固定本机成员版本，部署不可用时明确保留空值，不将未知状态显示为零。 */
-interface ProjectImpact {
-  id: string
-  name: string
-  archived: boolean
-  token: string
-  batch?: string
-  tasks: number
-  iterations?: number
-  requirements: number
-  milestones: number
-  workflows?: number
-  profiles?: number
-  plans: number
-  scripts: number
-  pending: number
-  conflicts: number
-  independent: number
-  changed: number
-  active: number
-  references?: ReferenceImpactData
-  deployment: { instances: number; running: number; unknown: number; jobs: number } | null
 }
 
 /** 按项目 id 与选中的可选批次加载预检，返回确认弹窗。读取错误可刷新，写入失败后必须重新预检。 */
@@ -63,13 +39,9 @@ export function ProjectBatchDialog({ id, batch, onClose, onDone }: {
     mounted.current = true
     setError('')
     setValue(undefined)
-    void api<ProjectImpact>(path + 'preview', { signal: control.signal }).then(result => {
+    void api<ProjectImpact>(path + 'preview', { signal: control.signal, cache: 'no-store' }).then(result => {
       if (control.signal.aborted) return
-      if (result.id !== id || result.batch !== batch || !result.token) {
-        setError('项目状态已变化，请关闭窗口后重新选择')
-        return
-      }
-      setValue(result)
+      setValue(checkedProjectImpact(result, id, batch))
     }).catch(e => {
       if (!control.signal.aborted) setError(e instanceof Error ? e.message : '读取项目影响失败')
     })
@@ -116,8 +88,8 @@ export function ProjectBatchDialog({ id, batch, onClose, onDone }: {
         <div className="space-y-3 text-sm">
           <p className="break-words font-medium">{value.name}{value.archived && ' · 已归档'}</p>
           <div className="grid grid-cols-2 gap-2 rounded-lg border border-line p-3">
-            <span>{value.requirements ?? 0} 个需求</span><span>{value.iterations ?? 0} 个迭代</span><span>{value.tasks} 个任务</span><span>{value.milestones} 个里程碑</span>
-            <span>{value.workflows ?? 0} 个工作流版本</span><span>{value.profiles ?? 0} 个运行配置版本</span><span>{value.plans} 个版本计划</span><span>{value.scripts} 个自定义脚本</span>
+            <span>{value.requirements} 个需求</span><span>{value.iterations} 个迭代</span><span>{value.tasks} 个任务</span><span>{value.milestones} 个里程碑</span>
+            <span>{value.workflows} 个工作流版本</span><span>{value.profiles} 个运行配置版本</span><span>{value.plans} 个版本计划</span><span>{value.scripts} 个自定义脚本</span>
           </div>
           {value.independent > 0 && <p>{value.independent} 项已单独回收，恢复项目时仍留在计划回收站。</p>}
           {value.changed > 0 && <p>回收后有 {value.changed} 项增减或归属变化，按当前状态恢复，保留后续修改。</p>}

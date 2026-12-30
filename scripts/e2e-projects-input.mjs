@@ -37,16 +37,27 @@ function install() {
     select.dispatchEvent(new Event('change', { bubbles: true }))
     return true
   }
-  /** 无参数，返回影子树中按键是否未被项目截获。隐藏输入只用于验证事件路径，随后恢复原页面。 */
+  /** 无参数，返回影子树中输入控件及组合控件的按键是否均未被截获。
+   * 子元素持有焦点时也要识别祖先角色。焦点失败返回假，页面异常交给联验器并清理临时节点。 */
   ui.shadow = () => {
     const host = document.createElement('div')
     document.querySelector('[data-project-detail]').append(host)
-    const input = document.createElement('input')
-    host.attachShadow({ mode: 'open' }).append(input)
-    input.focus()
-    const allowed = input.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true, composed: true, cancelable: true }))
-    host.remove()
-    return allowed
+    const tree = host.attachShadow({ mode: 'open' })
+    try {
+      for (const role of ['input', 'spinbutton', 'slider', 'radiogroup', 'tablist', 'toolbar']) {
+        const wrapper = document.createElement(role === 'input' ? 'input' : 'div')
+        if (role !== 'input') wrapper.setAttribute('role', role)
+        const target = role === 'input' ? wrapper : wrapper.appendChild(document.createElement('span'))
+        target.tabIndex = 0
+        tree.replaceChildren(wrapper)
+        target.focus()
+        if (tree.activeElement !== target ||
+            !target.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true, composed: true, cancelable: true }))) return false
+      }
+      return true
+    } finally {
+      host.remove()
+    }
   }
   /** 无参数，仅延迟下一次看板位置的成功回执，无返回值。实际请求仍由宿主核验并落库。
    * 页面没有在十秒内释放时自动解除等待并记录超时，防止故障导致用例误报或长期挂起。 */
@@ -215,6 +226,20 @@ async function sample(app, browser, root, size) {
     } else {
       await check('editorScope', 'probe.shadow()')
       await tab.eval('document.activeElement.blur()')
+      // 真实按键打开快速切换，核对读屏描述的唯一当前项。退出后不应穿透到卡片或写入页面。
+      await tab.key('p', 80)
+      await check('switchSelected', `(() => {
+        const input = document.activeElement
+        if (input?.getAttribute('aria-controls') !== 'projects-switch-results') return false
+        const list = document.getElementById('projects-switch-results')
+        const options = list?.querySelectorAll('[role=option]')
+        const selected = list?.querySelectorAll('[aria-selected=true]')
+        return options?.length > 0 && options.length <= 60 && selected?.length === 1 &&
+          selected[0].id === input.getAttribute('aria-activedescendant')
+      })()`)
+      await tab.key('Escape', 100)
+      await check('switchClosed', '!document.querySelector("[role=dialog]")')
+      await tab.eval('document.activeElement.blur()')
       await tab.key('j', 80)
       await check('oldKeyInactive', '!document.activeElement.closest("[data-board-index]") && !document.querySelector("[role=dialog]")')
       await tab.key('x', 80)
@@ -265,6 +290,15 @@ async function sample(app, browser, root, size) {
       await tab.key('Tab', 120)
       await check('moveTab', 'document.activeElement === probe.node(' + JSON.stringify(move) + ')')
       await tab.key('Enter', 80)
+    }
+    if (size.touch) {
+      await check('moveControls', `(() => {
+        const controls = document.querySelectorAll('[role=dialog] select, [role=dialog] button.ui-btn-primary')
+        return controls.length >= 3 && [...controls].every(node => {
+          const rect = node.getBoundingClientRect()
+          return rect.height >= 40 && rect.left >= 0 && rect.right <= innerWidth + 1
+        })
+      })()`)
     }
     await check('destination', 'probe.choose("doing")')
     await press('confirm', modal + ' button', '确认移动')

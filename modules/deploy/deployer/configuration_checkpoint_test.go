@@ -122,7 +122,8 @@ func TestReviewConfigurationScope(t *testing.T) {
 			t.Fatalf("%s 不应接受归档覆盖", action)
 		}
 	}
-	for _, name := range []string{"", "../secret", "/site", ".manifest.json", "a\b", "site.conf"} {
+	// 退格与字面反斜杠是两种输入。首尾控制符、删除符和非 ASCII 控制符也不能成为写入目标。
+	for _, name := range []string{"", "../secret", "/site", ".manifest.json", "a\b", "a\\b", "a\n", "\tb", "a\x7f", "a\u0085b", "site.conf"} {
 		d.ConfigFiles = []deploymodel.ConfigFile{{Path: name}}
 		if _, err := reviewConfiguration(p, d, "deploy", SharedSyncOptions{}); err == nil {
 			t.Fatalf("放行非法或冲突配置 %q", name)

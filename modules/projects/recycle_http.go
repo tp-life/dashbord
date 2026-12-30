@@ -12,6 +12,7 @@ import (
 
 // handleRecycleList 接收 w（响应写入器）、r（分页查询请求），无返回值。游标不完整或查询失败时拒绝返回部分列表。
 func (m *Module) handleRecycleList(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
 	after := recycleCursor{q.Get("before"), q.Get("kind"), q.Get("id")}
 	if after != (recycleCursor{}) {
@@ -41,7 +42,7 @@ func (m *Module) handleRestorePlan(w http.ResponseWriter, r *http.Request) {
 		Batch   string    `json:"batch"`
 		Updated time.Time `json:"expected_updated_at"`
 	}
-	if !decode(w, r, &in) {
+	if !decodeProjectRequest(w, r, &in) {
 		return
 	}
 	if (in.Kind != "task" && in.Kind != "iteration" && in.Kind != "requirement" && in.Kind != "milestone") || in.Batch == "" || in.Updated.IsZero() || in.ID == "" {

@@ -7,6 +7,7 @@ import { useTaskSnapshot } from './useTaskSnapshot'
 import { Card, EmptyState, Notice, Page, PageHeader, SearchField, Segmented, Toolbar } from './runtime'
 import { taskTypeLabel, type TaskType } from './taskTypes'
 import { TaskTypeBadge, TaskTypeFilter } from './TaskTypeControls'
+import { quickTaskEnter } from './projectShortcuts'
 import { useQuickTask } from './useQuickTask'
 import {
   isOverdue,
@@ -187,7 +188,7 @@ export function AllTasksPage({
               data-project-quick="all"
               value={quickText}
               onChange={(e) => setQuickText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat && void quickAdd()}
+              onKeyDown={(e) => quickTaskEnter(e.nativeEvent) && void quickAdd()}
               placeholder="跨项目快速添加任务，如：周五 完善接口鉴权"
             />
             <button type="button" className="ui-btn ui-btn-primary h-11 shrink-0 sm:h-9" disabled={creating || !target || !quickText.trim()} onClick={() => void quickAdd()}>

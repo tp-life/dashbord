@@ -177,9 +177,9 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 
 ### 交互与断线恢复
 
-1. 阶段末执行[快捷键规则](../../modules/projects/web/tests/projectShortcuts.test.mjs)与[输入联验](../../scripts/e2e-projects-input.mjs)。在 360、768、1366 像素宽度下让快捷键接口先返回不完整的成功响应，手动重读后恢复。桌面端尝试重复键，再把下一项改为 X，核对 J 停用、X 跨卡片定位、影子树输入和抽屉内按键不触发项目切换。
+1. 阶段末执行[快捷键规则](../../modules/projects/web/tests/projectShortcuts.test.mjs)与[输入联验](../../scripts/e2e-projects-input.mjs)。在 360、768、1366 像素宽度下让快捷键接口先返回不完整的成功响应，手动重读后恢复。桌面端尝试重复键，再把下一项改为 X，核对 J 停用、X 跨卡片定位、影子树输入和抽屉内按键不触发项目切换。用 P 打开切换窗口，核对当前读屏选项与每页 60 项上限。在触屏样本核对移动菜单控件的宽度和高度。
 2. 同一轮检查目录四种主题和密度组合，读取项目名称实际文字色、行内边距和可命中的点击位置。临时页面只改变主题属性。系统跟随、色彩对比度和读屏仍需另验。
-3. 在手机和平板上打开测试评审，选行、跳到另一段并返回。用隔离平台预览批准、合并和关闭。双击预览、修改后重新预览、切换来源或离线均不能沿用旧勾选。另在作业日志核对输入法确认不会跳至下一条错误，触控可跨段选择和取消。
+3. 执行[评审窗口](../../modules/projects/collab_review_test.go)和[预览、回执与行选择](../../modules/projects/web/tests/reviewNavigation.test.mjs)用例。在平台请求发出前和发出后分别切换工作台身份，检查未发送的操作被拒绝、已发送的操作只能由原身份查询，写入次数不增加。在手机和平板上打开测试评审，选行、跳到另一段并返回。用隔离平台预览批准、合并和关闭。双击预览、修改后重新预览、切换来源或离线均不能沿用旧勾选。另在作业日志核对输入法确认不会跳至下一条错误，触控可跨段选择和取消。
 4. 运行[草稿回执](../../modules/projects/web/tests/taskDrafts.test.mjs)和[断线联验](../../scripts/e2e-projects-drafts.mjs)。单独中断计划读取，保持目录版本不变，重连后只能重读。丢失成功回执后首次手动补领返回错误标题，必须保留密文。再次手动确认后检查唯一任务、原版本及跨标签清理。
 5. 使用嵌入生产前端的工作台执行 `node scripts/e2e-projects-drafts.mjs bin/dashbord`。在已安装服务工作线程的临时站点保留一条未提交草稿，关闭原标签并停止整个宿主。依次用完整缓存、删除启动脚本、清空页面缓存的状态新开原项目深链。检查接口未缓存、草稿保持锁定、页面不误报空项目。后两种情况须显示 503 重试页。原址重启后手动连接，核对原项目、草稿、任务标识及版本，不能自动补写。删除页面缓存仅限演练的临时浏览器。
 
@@ -333,12 +333,12 @@ node scripts/e2e-projects-idle.mjs "$old" "$new" > projects-idle.json
 | 外部适配器 | GitHub、GitLab、Gitea 能力矩阵，缺权限、限流、超时、响应丢失 | 能力降级、幂等回执、授权及人工核实。使用模拟服务或隔离环境 |
 | 运行与 AI | 端口冲突、服务复用、双设备发布、回滚异常、恶意输入、撤销授权 | 无越权执行、无明文外发、实际结果可核实 |
 
-**后续执行入口**　以下命令在项目根运行。阶段内先跑受影响范围，再扩展到全量。新增的双设备与恢复测试补在 [internal/syncer/adapters](../../internal/syncer/adapters/projects_test.go)，业务规则和协议样本分别由所有者验证。
+**后续执行入口**　以下命令在项目根运行。每个阶段整体编码完成后集中编译和回归。遇到失败先复测对应路径，发布前再执行全仓检查。新增的双设备与恢复测试补在 [internal/syncer/adapters](../../internal/syncer/adapters/projects_test.go)，业务规则和协议样本分别由所有者验证。
 
 | 命令 | 覆盖 |
 |---|---|
-| `node scripts/check-projects-plan.mjs` | 核对两份决策索引、各阶段验收与回退说明、专题及术语表入口和本地链接 |
-| `node scripts/test-projects-isolation.mjs` | 在临时目录单独装配项目和部署，再移除两者检查消费方 |
+| `node scripts/check-projects-plan.mjs` | 核对两份决策索引的顺序和非空栏目、各阶段验收与回退说明、专题及术语表入口和本地链接 |
+| `node scripts/test-projects-isolation.mjs` | 先检查项目和部署的依赖声明，再分别独立构建，移除两者检查消费方 |
 | `make check-kernel-boundary` | 既有边界扫描，补充 Q74 的传递依赖和私表检查后再判断合规 |
 | `go test ./modules/projects/... ./modules/deploy/... ./internal/syncer/adapters` | 领域、交付、同步与恢复回归 |
 | `go test ./cmd/dashbord` | 迁移一致性、新库保护、同步目录与首页登记 |
@@ -432,6 +432,8 @@ node scripts/e2e-projects-sync.mjs bin/dashbord --legacy=bin/dashbord-a6a89d1 > 
 3. 两台重放设备应在关闭历史提示前就显示人工决议，并且没有回推。升级端核对整条候选，空白端核对字段候选。脚本模拟用户核对后关闭提示，要求回执明确未改写内容。三端再各自同步一轮，核对任务身份、归属和明细，收发条数、对象写入次数与上传字节数均须为零。
 
 ### 万任务看板拖动采样
+
+阶段末先运行[列与落点规则](../../modules/projects/web/tests/boardColumns.test.mjs)，核对同一视口坐标在滚动前后对应的不同边界。原生拖动另查指针贴近边缘持续滚动、固定栏遮挡目标以及另一窗口删除目标列。菜单和拖动都应撤销失效位置，不能沿用上次悬停结果。
 
 [看板脚本](../../scripts/e2e-projects-board.mjs)与目录采样使用相同的独立工作台、Node.js 和 Chrome 环境。下列命令留待阶段联验。建库经公开接口逐项写入，可能耗时较长。标准输出只写最终报告，建库耗时在 `prepareMs` 单列。
 
@@ -538,3 +540,9 @@ PROJECTS_DEPLOY_SAMPLE=1 go test -v -count=1 -timeout=10m ./modules/deploy -run 
 - [计划活动](../../modules/projects/plan_activity_load_test.go)使用两个项目、相隔一纳秒的两个时刻，每个项目每个时刻各 25 万条。按项目、全部、项目组分别用正式游标跳到第一个项目同刻剩十条的位置。核对后续二十条和一条探测记录，记录同刻和更早两段的查询计划。每次读取限时三秒，包含事务、实时可见性和归并游标编码。日期上界、关键词和逐页读完由小样本覆盖。大范围无命中、稀疏组和多来源并发仍需独立采样。
 - [部署概览](../../modules/deploy/overview_load_test.go)由临时部署库创建 500 个不同项目的实例，离线、维护、待核实和运行各 125 个。每轮核对项目映射、巡检和回执、维护窗、数量及一次批量摘要调用。计时从进入概览处理器到响应编码完成，使用真实部署读取和进程内总线，项目摘要由本地消息替身倒序返回。未计入项目端数据库、实际主机探测、网络及浏览器渲染。另需在完整宿主上测量同一项目多副本、超过 500 项的分批、停用模块、旧提供方和跨批撤权。
 - 分别报告首次读取、随后 100 次原始耗时、P50、P95、最大值与含首次读取在内的失败次数。首读使用造数后的临时库，不代表冷启动。超时与失败不得剔除，任何错误或分布不完整均不能判定达标。界面预算另按用户操作到结果可用计时。
+
+### 回收确认和恢复后的旧窗口
+
+1. 按[项目回收](../../modules/projects/project_recycle_test.go)、[清理阻断](../../modules/projects/cleanup_test.go)、[清理登记](../../modules/projects/cleanup_receipts_test.go)及[字段决议](../../modules/projects/field_review_test.go)核对身份和恢复代次。清理过程中恢复同一版本后，旧确认必须被拒绝。恢复进行中仍可读阻断原因，不能获取确认号。
+2. 在[回收预览](../../modules/projects/web/tests/recycleReceipt.test.mjs)区分部署缺席、缺少计数和明确的零值。记录不完整时禁止确认。在[显示偏好](../../modules/projects/display_options_test.go)和[入口选择](../../modules/projects/web/tests/projectDisplay.test.mjs)核对默认、单项覆盖及重复字段，不允许异常消息生成出站。
+3. 用本阶段新程序运行轻量项目、双端恢复和四端清理演练。模拟工作台共享同一台物理机器，实机断网、真实历史数据及生产对象存储分别记录。

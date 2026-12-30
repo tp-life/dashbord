@@ -1,13 +1,14 @@
 /** 项目页面的快捷键和宿主命令只复用公开导航及当前表单。快捷键不构造写请求，不转发模拟按键或点击。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Keyboard } from 'lucide-react'
 import type { ProjectSummary } from './api'
 import { Dialog, readHash, type CommandItem } from './runtime'
-import { conflictingKeys, shortcutAction, shortcutKey, switchMatches, type Shortcut } from './projectShortcuts'
+import { conflictingKeys, shortcutAction, shortcutKey, switchMatches, switchWindow, type Shortcut } from './projectShortcuts'
+import { useResourceSuspension } from './useResourceVisibility'
 import { ProjectShortcutSettings, useShortcutSettings } from './ProjectShortcutSettings'
 
 const overlays = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[role="listbox"]'
-const inputs = 'input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"],[role="searchbox"],[role="tree"],[role="grid"],[role="application"],.xterm,.monaco-editor,.cm-editor,[data-project-key-scope]'
+const inputs = 'input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"],[role="searchbox"],[role="spinbutton"],[role="slider"],[role="radiogroup"],[role="tablist"],[role="toolbar"],[role="tree"],[role="grid"],[role="application"],.xterm,.monaco-editor,.cm-editor,[data-project-key-scope]'
 
 /** 无参数，返回宿主或项目是否有可见浮层。保留过渡期间的焦点所有权，隐藏的后台面板不影响当前页，无异常。 */
 function panelOpen() {
@@ -41,43 +42,57 @@ function ProjectSwitcher({ projects, open, close }: {
 }) {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
-  const [limit, setLimit] = useState(60)
   const matches = useMemo(() => switchMatches(projects ?? [], query), [projects, query])
   // 目录刷新导致已选项目消失时，不把原来的 Enter 意图转交给现在排在首位的项目。
   const index = selected ? matches.findIndex(item => item.id === selected) : 0
   const current = matches[index]
+  const { start, end } = switchWindow(matches.length, index)
+  // 默认高亮也属于用户看到的选择。首次展示后立即固定标识，避免同步重排把回车转给另一项目。
+  useLayoutEffect(() => {
+    if (!selected && current) setSelected(current.id)
+  }, [selected, current])
   const active = useRef<HTMLButtonElement>(null)
-  /** 仅在用户移动选择后滚动列表，不抢输入焦点，也不因后台目录更新主动打开项目。 */
+  /** 无参数或返回值。选择或排序改变后让选项保持可见，不抢输入焦点，也不因后台目录更新主动打开项目。 */
   useEffect(() => {
     if (selected) active.current?.scrollIntoView({ block: 'nearest' })
-  }, [selected])
+  }, [selected, index])
   return (
     <Dialog title="快速切换项目" onClose={close}>
-      <input className="ui-input w-full" autoFocus aria-label="按项目名称、短名或标签搜索" placeholder="名称、短名或标签"
-        value={query} onChange={event => { setQuery(event.target.value); setSelected(''); setLimit(60) }}
+      <input className="ui-input w-full" autoFocus aria-controls="projects-switch-results"
+        aria-activedescendant={current ? 'projects-switch-' + index : undefined} role="combobox" aria-expanded="true"
+        aria-label="按项目名称、短名或标签搜索" placeholder="名称、短名或标签"
+        value={query} onChange={event => { setQuery(event.target.value); setSelected('') }}
         onKeyDown={event => {
           if (!matches.length || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
               event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
-          if (event.key === 'Enter' && current && !event.repeat) {
+          if (event.key === 'Enter' && current && !event.repeat && !document.hidden) {
             event.preventDefault()
             open(current.id)
-          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          } else if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)) {
             event.preventDefault()
-            setSelected(matches[Math.max(0, Math.min(matches.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))].id)
+            const distance = event.key.startsWith('Page') ? 60 : 1
+            const next = index < 0 ? 0 : index + (event.key.endsWith('Down') ? distance : -distance)
+            setSelected(matches[Math.max(0, Math.min(matches.length - 1, next))].id)
           }
         }} />
       <p role="status" className="my-2 text-[12px] text-muted">{!projects ? '正在读取项目目录…' : !matches.length ? '没有匹配的未归档项目' : !current ? '原项目已移除，请重新选择' :
         `${index + 1} / ${matches.length} · ${current.name} · ↑ ↓ 选择，Enter 打开`}</p>
       <div className="max-h-[45vh] overflow-auto">
-        {matches.slice(0, Math.max(limit, index + 1)).map(item => (
-          <button type="button" key={item.id} ref={item === current ? active : undefined} aria-current={item === current}
-            className={'flex min-h-11 w-full items-center justify-between gap-2 rounded px-3 py-2 text-left text-sm hover:bg-surface ' + (item === current ? 'bg-surface text-primary' : '')}
-            onClick={() => open(item.id)}>
-            <span className="truncate">{item.name}</span><span className="truncate text-xs text-muted">{item.slug || item.id}</span>
-          </button>
-        ))}
-        {matches.length > Math.max(limit, index + 1) && <button type="button" className="ui-btn w-full"
-          onClick={() => setLimit(Math.max(limit, index + 1) + 60)}>显示更多项目</button>}
+        {start > 0 && <button type="button" className="ui-btn min-h-11 w-full"
+          onClick={() => setSelected(matches[start - 1].id)}>上一页项目</button>}
+        <div id="projects-switch-results" role="listbox" aria-label="在用项目">
+          {matches.slice(start, end).map((item, row) => (
+            <button type="button" key={item.id} ref={item === current ? active : undefined} aria-current={item === current}
+              role="option" aria-selected={item === current} id={'projects-switch-' + (start + row)}
+              aria-setsize={matches.length} aria-posinset={start + row + 1}
+              className={'flex min-h-11 w-full items-center justify-between gap-2 rounded px-3 py-2 text-left text-sm hover:bg-surface ' + (item === current ? 'bg-surface text-primary' : '')}
+              onClick={() => open(item.id)}>
+              <span className="truncate">{item.name}</span><span className="truncate text-xs text-muted">{item.slug || item.id}</span>
+            </button>
+          ))}
+        </div>
+        {end < matches.length && <button type="button" className="ui-btn min-h-11 w-full"
+          onClick={() => setSelected(matches[end].id)}>下一页项目</button>}
       </div>
     </Dialog>
   )
@@ -96,9 +111,16 @@ type Navigation = {
 /** 接收工作区标识、当前项目、目录及导航方法，返回正文引用、命令和面板。配置不可用仍能通过宿主或页脚重新打开帮助。 */
 export function useProjectShortcuts({ scope, hidden, current, projects, open, allTasks }: Navigation) {
   const root = useRef<HTMLDivElement>(null)
+  const pendingCommand = useRef<(() => void) | undefined>(undefined)
   const [panel, setPanel] = useState<'help' | 'switch'>()
   const settings = useShortcutSettings(scope)
   const cancelFocus = useRef<(() => void) | undefined>(undefined)
+  // 失联、休眠和历史恢复不能补执行之前的命令。已打开的设置表单允许保留，保存仍按原版本核对。
+  useResourceSuspension(() => {
+    cancelFocus.current?.()
+    pendingCommand.current?.()
+    setPanel(previous => previous === 'switch' ? undefined : previous)
+  })
   /** 工作区改变时连同临时搜索和待聚焦请求一起销毁，禁止上次授权的动作落到新用户页面。 */
   useEffect(() => {
     setPanel(undefined)
@@ -118,9 +140,9 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
     // 限定目标身份并在用户继续操作时立刻放弃。超时后保留已打开页面，不在迟到的请求结束时夺取焦点。
     const observer = new MutationObserver(() => {
       const field = container.querySelector<HTMLInputElement>('[data-project-quick]')
-      if (!field || field.dataset.projectQuick !== (current ?? 'all')) return
+      if (!field || field.dataset.projectQuick !== (current ?? 'all') || !field.getClientRects().length || field.disabled) return
       stop()
-      if (!panelOpen()) field.focus()
+      if (!document.hidden && !panelOpen() && container.isConnected) field.focus()
     })
     const timer = window.setTimeout(stop, 5000)
     /** 无参数、无返回值。关闭所有临时监听和定时器，多次取消安全。 */
@@ -149,12 +171,12 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
   /** 接收 action（固定动作），返回是否由项目消费。只允许明确列出的页签，不能把偏好正文当作命令或任意引用。 */
   const invoke = useCallback((action: Shortcut): boolean => {
     const container = root.current
-    if (!scope || !container) return false
+    if (!scope || !container || document.hidden || !container.getClientRects().length) return false
     switch (action) {
       case 'help': case 'switch': setPanel(action); return true
       case 'search': {
         const input = container.querySelector<HTMLInputElement>('[data-project-search] input')
-        if (input) input.focus()
+        if (input?.getClientRects().length && !input.disabled) input.focus()
         else setPanel('switch')
         return true
       }
@@ -188,12 +210,12 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
   }, [scope, settings.set, panel, invoke])
 
   // 宿主命令面板关闭时会恢复原来的焦点。等它释放焦点后再执行命令，避免搜索框刚获焦就失焦。
-  const pendingCommand = useRef<(() => void) | undefined>(undefined)
   /** 当前项目、工作区或命令处理器发生变化时取消旧命令，防止在新页面上执行。 */
   useEffect(() => () => pendingCommand.current?.(), [invoke])
   /** 接收 action（项目动作），无返回值。最多等半秒，期间有用户操作、路由切换或其他弹窗时放弃此次命令。 */
   const fromPalette = useCallback((action: Shortcut) => {
     pendingCommand.current?.()
+    if (document.hidden) return
     const deadline = performance.now() + 500
     let frame = requestAnimationFrame(ready)
     /** 无参数和返回值。释放帧回调和捕获监听，重复清理安全。 */
@@ -206,7 +228,7 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
     }
     /** 无参数和返回值。只等待宿主退出动画，另有弹窗时不穿透到页面。 */
     function ready() {
-      if (performance.now() > deadline) return cancel()
+      if (document.hidden || performance.now() > deadline) return cancel()
       if (panelOpen()) {
         frame = requestAnimationFrame(ready)
         return

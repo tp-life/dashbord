@@ -1,6 +1,21 @@
 /** 看板拖放仅表达一张卡片相对锚点的位置，完整列顺序由项目所有者在写入时核对。 */
 import type { Task, TaskStatus } from './api'
 
+/** 接收 point（视口指针坐标）、rect（当前挂载区域边界）、zone（列边或卡片下标）和 length（可见列长度）。
+ * 返回落点间隙与指示线方向。原生滚动后旧事件可能落在新卡片、列间空白或虚拟占位上，失效位置不推断为列尾，无异常。
+ */
+export function boardGap(point: { clientX: number; clientY: number }, rect: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>,
+  zone: { boardEdge?: string; boardIndex?: string }, length: number) {
+  const { clientX: x, clientY: y } = point
+  if (!(x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) return
+  if (zone.boardEdge === 'head') return { gap: 0, side: 'after' }
+  if (zone.boardEdge === 'tail') return { gap: length, side: 'before' }
+  if (zone.boardEdge !== undefined || !zone.boardIndex || !/^\d+$/.test(zone.boardIndex)) return
+  const index = Number(zone.boardIndex)
+  if (!Number.isSafeInteger(index) || index >= length) return
+  return y < (rect.top + rect.bottom) / 2 ? { gap: index, side: 'before' } : { gap: index + 1, side: 'after' }
+}
+
 /**
  * 从 moving（拖动开始时的 Task）、to（TaskStatus）、visible（目标列可见 Task 数组）
  * 和 gap（number，原列中的间隙）、columns（可选的起止列 ID）生成移动请求。原地释放返回 null，不抛异常。
