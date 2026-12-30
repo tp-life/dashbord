@@ -4,17 +4,18 @@ import { runProjectSample } from './lib/project-sampling.mjs'
 import { prepareBoard } from './lib/project-board-fixture.mjs'
 import { armBoard, openBoard } from './lib/project-board-browser.mjs'
 import { summarizeBoard } from './lib/project-board-samples.mjs'
+import { runBoardComparison } from './lib/project-board-comparison.mjs'
 
-/** 接收 browser（独立浏览器）、base（临时宿主根地址）、project（样本项目标识）和 conflict（过期版本开关）。
+/** 接收 browser（独立浏览器）、base（临时宿主根地址）、project（样本标识）、conflict（过期版本）和 pair（可选对照范围）。
  * 返回单次交互记录。超时、定位失败及协议错误分别留档，协议异常正文不进入报告。独立上下文销毁失败中止本次运行。 */
-async function sample(browser, base, project, conflict) {
+async function sample(browser, base, project, conflict, pair) {
   const errors = browser.errors.length
   let tab
   try {
     tab = await browser.tab(base + '/#projects/' + encodeURIComponent(project), { isolated: true, wait: 0 })
-    const ready = await tab.until('(' + openBoard.toString() + ')(' + JSON.stringify(project) + ')', 30000)
+    const ready = await tab.until('(' + openBoard.toString() + ')(' + JSON.stringify(project) + ',' + !!pair?.baseline + ')', 30000)
     if (ready !== true) return { failure: 'navigation' }
-    const coords = await tab.eval('(' + armBoard.toString() + ')(' + JSON.stringify(project) + ',' + conflict + ')')
+    const coords = await tab.eval('(' + armBoard.toString() + ')(' + JSON.stringify(project) + ',' + conflict + ',' + JSON.stringify(pair) + ')')
     if (!coords?.start || !coords.end) return { failure: 'geometry' }
     await tab.dragCard(coords.start, coords.end)
     const result = await tab.until('window.__boardResult', 26000)
@@ -39,10 +40,11 @@ async function collect(browser, base, scope, count) {
   const consecutive = { commit: 0, conflict: 0 }
   sampling: for (let i = 0; i < count + 3; i++) {
     const phase = i < 3 ? 'preheat' : 'sample'
-    for (const scenario of ['commit', 'conflict']) {
+    // 两代程序只对照成功交换。冲突依赖锚点版本，仍须在不带对照参数的新版完整联验中独立执行。
+    for (const scenario of scope.pair ? ['commit'] : ['commit', 'conflict']) {
       let row
       try {
-        row = await sample(browser, base, scope.project, scenario === 'conflict')
+        row = await sample(browser, base, scope.project, scenario === 'conflict', scope.pair)
       } catch {
         // 上下文建立或释放失败后不能复用浏览器。保留此前的耗时与本轮失败，剩余次数由汇总器计为缺测。
         rounds.push({ phase, scenario, failure: 'context' })
@@ -53,7 +55,14 @@ async function collect(browser, base, scope, count) {
     }
     if (Object.values(consecutive).some(n => n >= 3)) break
   }
-  return { rounds, summary: summarizeBoard(rounds, count) }
+  const summary = summarizeBoard(rounds, count)
+  return { rounds, summary: scope.pair ? summary.scenarios.commit : summary }
 }
 
-await runProjectSample(prepareBoard, collect)
+if (process.argv.length === 4 && process.argv[3].startsWith('--compare=')) {
+  await runBoardComparison(process.argv[3].slice('--compare='.length), process.argv[2], collect)
+} else if (process.argv.length > 3) {
+  throw new Error('看板对照需要指定 --compare=旧版工作台')
+} else {
+  await runProjectSample(prepareBoard, collect)
+}

@@ -7,16 +7,21 @@ export function groupSize(group) {
   return group === 0 ? 10000 : group <= 90 ? 91 : 90
 }
 
-/** 接收 group（项目序号）、number（项目内任务号）、parent（当前项目父项标识）和 external（其他项目前置任务标识）。
- * 返回公开创建参数。任务号和外部归属缺失时抛错。使用固定操作号，保证重复建库的编号和相对位置可比较。 */
-export function boardTask(group, number, parent, external) {
+/** 接收 group（项目序号）和 number（项目内任务号），返回两版均支持的任务创建字段。编号越界时拒绝生成。 */
+export function boardTaskFields(group, number) {
   if (!Number.isInteger(number) || number < 1 || number > groupSize(group)) throw new RangeError('任务序号越界')
   const ordinal = group * 10000 + number
-  const task = {
-    operation_id: '00000069-0002-4000-8000-' + String(ordinal).padStart(12, '0'),
+  return {
     title: '任务 q69-' + ordinal, priority: number % 4, remind_minutes: -1,
     status: number % 10 === 0 ? 'done' : number % 5 === 0 ? 'doing' : 'todo',
   }
+}
+
+/** 接收 group（项目序号）、number（项目内任务号）、parent（当前项目父项标识）和 external（其他项目前置任务标识）。
+ * 返回公开创建参数。任务号和外部归属缺失时抛错。使用固定操作号，保证重复建库的编号和相对位置可比较。 */
+export function boardTask(group, number, parent, external) {
+  const task = boardTaskFields(group, number)
+  task.operation_id = '00000069-0002-4000-8000-' + String(group * 10000 + number).padStart(12, '0')
   // 父项、前置任务与拖动探针分离，避免完成确认或依赖门禁改变常规排序的测量含义。
   if (!group && number % 100 === 98) {
     if (!parent) throw new Error('样本缺少父任务')

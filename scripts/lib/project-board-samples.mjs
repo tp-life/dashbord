@@ -8,7 +8,7 @@ function valid(value) {
 
 /** 接收 row（单轮原始证据）及 conflict（是否为冲突轮），返回固定失败类别或空字符串。
  * HTTP 状态与最终持久化顺序均须吻合。冲突必须在实际返回前画出待确认位置，否则无法证明曾经复位。 */
-function issue(row, conflict) {
+export function boardSampleIssue(row, conflict) {
   if (row.failure) return row.failure
   if (row.browserErrors !== 0) return 'browser'
   if (row.status !== (conflict ? 409 : 200) || row.writes !== 1 || row.persisted !== true) return 'receipt'
@@ -37,7 +37,7 @@ export function summarizeBoard(rounds, requested) {
     let missedFrames = 0
     let longTasks = 0
     for (const row of rows) {
-      const reason = issue(row, conflict)
+      const reason = boardSampleIssue(row, conflict)
       if (reason) failures[reason] = (failures[reason] ?? 0) + 1
       if (row.paint?.ms > 100) excess++
       if (Number.isSafeInteger(row.missedFrames)) missedFrames += row.missedFrames

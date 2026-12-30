@@ -1,9 +1,14 @@
 /** 看板交互采样只在本轮独立 Chrome 上下文中执行。计时使用页面时钟，不包含建库、导航与控制协议轮询。 */
 
-/** 接收 project（项目标识），在详情定位计划入口。返回页面是否准备好，导航或加载尚未完成时返回假，无写入。 */
-export function openBoard(project) {
-  if (document.querySelector('[data-project-detail]')?.dataset.projectDetail !== project) return false
-  if (document.querySelector('[data-task-board] [data-board-index]')) return true
+/** 接收 project（项目标识）和 baseline（是否原版），在详情定位计划入口。返回页面是否准备好，加载时返回假，无写入。 */
+export function openBoard(project, baseline = false) {
+  if (baseline) {
+    if (location.hash !== '#projects/' + project) return false
+    if (document.querySelector('.ui-vivid [role="button"][draggable="true"]')) return true
+  } else {
+    if (document.querySelector('[data-project-detail]')?.dataset.projectDetail !== project) return false
+    if (document.querySelector('[data-task-board] [data-board-index]')) return true
+  }
   if (!window.__boardOpening) {
     const link = [...document.querySelectorAll('button,[role="tab"]')].find(node =>
       node.getClientRects().length && ['计划', '查看项目计划', '打开计划'].includes(node.textContent.trim()))
@@ -12,10 +17,14 @@ export function openBoard(project) {
   return false
 }
 
-/** 接收 project（独立样本项目标识）及 conflict（是否发送过期锚点），返回真实鼠标输入需要的坐标。
- * 仅在待办列将第一张移到第二张之后，用第三张作锚点。前置条件不满足直接抛错，操作结果异步写入本页脱敏记录。 */
-export async function armBoard(project, conflict) {
-  const board = document.querySelector('[data-task-board]')
+/** 接收 project（样本标识）、conflict（是否发送过期锚点）和 pair（可选的对照版本及前三项标识），返回鼠标坐标。
+ * 对照轮将第二张移到首位，避免两版向下拖动时对移出位置的解释不同。普通轮仍将第一张移至第二张后。前置条件不满足时抛错。 */
+export async function armBoard(project, conflict, pair) {
+  const baseline = pair?.baseline
+  const board = baseline
+    ? document.querySelector('.ui-vivid [role="button"][draggable="true"]')?.parentElement?.parentElement
+    : document.querySelector('[data-task-board]')
+  if (baseline && board?.childElementCount !== 8000) throw new Error('未找到完整的原版待办列')
   const path = '/api/projects-hub/' + encodeURIComponent(project)
   const original = window.fetch.bind(window)
   const report = { browser: navigator.userAgent, writes: 0, longTasks: [], missedFrames: 0, worstGap: 0 }
@@ -27,10 +36,18 @@ export async function armBoard(project, conflict) {
 
   /** 接收 index（待办列下标），返回已挂载的卡片外框。缺少目标时由调用方判为样本失效。 */
   function row(index) {
+    if (baseline) return board.children[index]
     return board.querySelector('[data-board-column="todo"][data-board-index="' + index + '"]')
   }
   /** 接收 node（卡片外框），返回当前项目中的任务标识。跨项目、无标题或无效复合键均中止采样。 */
   function identity(node) {
+    if (baseline) {
+      // 原版只展示项目内编号。仅在受控的固定标题样本中用编号映射，移动请求和落盘再用完整标识核对。
+      const title = node.querySelector('[draggable="true"]')?.firstElementChild
+      const number = Number(title?.firstElementChild?.textContent.slice(1))
+      if (!pair.ids[number - 1] || title.children[1]?.textContent !== '任务 q69-' + number) throw new Error('旧版任务身份不符')
+      return pair.ids[number - 1]
+    }
     const [owner, id] = JSON.parse(node.querySelector('[data-task-return]').dataset.taskReturn)
     if (owner !== project || !id) throw new Error('任务定位不属于样本项目')
     return id
@@ -51,6 +68,7 @@ export async function armBoard(project, conflict) {
   if (!(report.period > 0 && report.period < 50)) throw new Error('浏览器帧基线不稳定')
   const [first, second, third] = [0, 1, 2].map(index => identity(row(index)))
   if (new Set([first, second, third]).size !== 3) throw new Error('样本卡片标识重复')
+  if (pair && (third !== pair.ids[2] || !pair.ids.includes(first) || !pair.ids.includes(second))) throw new Error('对照项目首段不符')
   let released
   let responseAt
   let failure
@@ -63,19 +81,31 @@ export async function armBoard(project, conflict) {
     const url = new URL(input instanceof Request ? input.url : input, location.href)
     if (url.origin !== location.origin) return original(input, init)
     const draft = url.pathname === '/api/projects-hub/drafts/v1/positions'
-    if (!draft && url.pathname !== path + '/tasks/position') {
+    const legacy = url.pathname === path + '/tasks/move'
+    if (!draft && !legacy && url.pathname !== path + '/tasks/position') {
       const refresh = responseAt !== undefined && url.pathname === path + '/plan'
       const result = await original(input, init)
-      if (refresh && result.ok) readBack = true
+      if (refresh && result.ok) {
+        // 原版无忙碌标记。两边都等重读正文下载完再判断画面稳定，不阻塞真实页面消费响应。
+        if (pair) result.clone().arrayBuffer().then(() => { readBack = true }, () => { failure = 'readback' })
+        else readBack = true
+      }
       return result
     }
     report.writes++
     const request = new Request(input, init)
-    const body = await request.clone().json()
+    const raw = await request.clone().arrayBuffer()
+    report.requestBytes = raw.byteLength
+    const body = JSON.parse(new TextDecoder().decode(raw))
     const position = draft ? body.position : body
-    if (released === undefined || report.writes !== 1 || request.method !== 'POST' ||
-        (draft && body.project_id !== project) || position.id !== first || position.anchor_id !== third ||
-        position.from_column !== 'todo' || position.to_column !== 'todo' || position.after || !position.anchor_version) {
+    // 旧版提交整列，当前版只声明邻居。两种意图必须产生相同的前缀交换，重复请求均拒绝。
+    const valid = baseline
+      ? legacy && body.status === 'todo' && body.ids?.length === 8000 &&
+        body.ids[0] === second && body.ids[1] === first && body.ids[2] === third
+      : !legacy && (!draft || body.project_id === project) && position.id === (pair ? second : first) &&
+        position.anchor_id === (pair ? first : third) && position.from_column === 'todo' &&
+        position.to_column === 'todo' && !position.after && position.anchor_version
+    if (!valid || released === undefined || report.writes !== 1 || request.method !== 'POST') {
       failure = 'intent'
       throw new Error('放置请求与目标不符')
     }
@@ -89,8 +119,9 @@ export async function armBoard(project, conflict) {
     const receipt = await result.clone().json()
     responseAt = performance.now()
     report.status = result.status
-    if (!conflict && (!Number.isSafeInteger(receipt.changed) || receipt.changed < 1 ||
-        (draft && (receipt.project_id !== project || receipt.task_id !== first ||
+    if (baseline && receipt.ok !== true) failure = 'receipt'
+    if (!baseline && !conflict && (!Number.isSafeInteger(receipt.changed) || receipt.changed < 1 ||
+        (draft && (receipt.project_id !== project || receipt.task_id !== position.id ||
           receipt.operation_id !== body.operation_id || receipt.scope !== body.scope)))) failure = 'receipt'
     report.submit = { ms: responseAt - sent }
     report.receipt = { ms: responseAt - released }
@@ -139,7 +170,7 @@ export async function armBoard(project, conflict) {
       const final = conflict ? matches(false) : moved
       if (conflict && final && restored && !report.rollback) report.rollback = { ms: now - responseAt }
       restored = final
-      const idle = final && readBack && board.getAttribute('aria-busy') === 'false'
+      const idle = final && readBack && (baseline || board.getAttribute('aria-busy') === 'false')
       if (idle && finished) {
         report.settled = { ms: now - released }
         break
@@ -157,16 +188,21 @@ export async function armBoard(project, conflict) {
     const response = await original(path + '/plan', { cache: 'no-store' })
     if (!response.ok) { report.failure = 'readback'; return }
     const plan = await response.json()
-    const todo = plan.tasks.filter(task => task.project_id === project && task.column_id === 'todo')
+    // 旧任务升级后保持列标识为空，在默认看板按状态归列。新建样本仍要求显式列标识。
+    const todo = plan.tasks.filter(task => task.project_id === project && (task.column_id || (pair && task.status)) === 'todo')
       .sort((a, b) => a.sort_order - b.sort_order || a.number - b.number)
     const expected = conflict ? [first, second, third] : [second, first, third]
     report.persisted = plan.tasks.length === 10000 && todo.length === 8000 && expected.every((id, index) => todo[index]?.id === id)
+    if (pair) {
+      // 对照组每轮只交换前两项。逐项核对整列其余编号，避免整列提交造成的隐藏错位被前缀检查遗漏。
+      report.persisted &&= todo.every((task, index) => index < 2 || task.number === index + 1 + Math.floor(index / 4))
+    }
     if (!report.persisted || !report.paint || (conflict && !report.rollback)) report.failure = 'position'
   }
 
   /** 接收 event（浏览器原生放置事件），无返回值。使用事件时间戳纳入主线程排队开销，仅记录一次真实释放。 */
   board.addEventListener('drop', event => {
-    if (!event.isTrusted || !row(1)?.contains(event.target)) return
+    if (!event.isTrusted || !row(pair ? 0 : 1)?.contains(event.target)) return
     released = event.timeStamp
     observeFrames().catch(() => { report.failure = 'measurement' }).finally(() => {
       window.fetch = original
@@ -185,5 +221,5 @@ export async function armBoard(project, conflict) {
     return { x, y }
   }
   if (!matches(false)) throw new Error('看板首段未稳定')
-  return { start: point(0, 0.45), end: point(1, 0.78) }
+  return pair ? { start: point(1, 0.45), end: point(0, 0.25) } : { start: point(0, 0.45), end: point(1, 0.78) }
 }

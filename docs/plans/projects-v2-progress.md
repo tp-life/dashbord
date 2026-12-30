@@ -2,6 +2,95 @@
 
 [总览](./projects-v2-overview.md) · [风险清单](./projects-v2-audit.md) · [阶段验收](./projects-v2-implementation.md)
 
+## Phase 9 逐项验收记录
+
+2026-12-30，按[决策索引](./projects-v2-overview.md#如何使用决策索引)列出已核对的范围和仍需验证的场景。表中链接指向用例或演练入口。Go 的依据是对应包通过，日志未逐例记录执行或跳过状态。前端以具名用例结果为准。表中条目各有适用范围，不能据此宣布整个阶段通过。
+
+- **集中版**　`7777f18c` 的项目和部署 Go 包、前端用例及 Chromium 演练。浏览器程序摘要为 `9bf310b8`。首次宿主与同步适配器失败及后续修复见[集中检查](#phase-9--集中检查与复测)。
+- **修复版**　以 `7777f18c` 加入后续提交 `211a9fa8` 中的相应修复。交付与恢复程序摘要为 `e417a64b`，旧库来自 `a6a89d1`。边界和独立装配另以源码检查。双端均在同一台机器上使用独立工作台。
+- **兼容版**　旧端 `a6a89d1` 与 `211a9fa8` 加 `be9b9982` 所含的同步修复，见[新旧程序交错写入](#phase-9--q72q73-新旧程序交错写入)。
+- **对照**　目录和看板比较 `a6a89d1` 与 `7777f18c`。单条同步另测 v38，详见本文末尾的 Q69 数据。**方案** 指 `9da6c86d` 建立的文档，在本次更新时核对索引和阶段结构。
+
+| 决策 | 依据 | 已核对范围 | 待验或后续核对 |
+|---|---|---|---|
+| Q1 | 集中版 | [standalone](../../modules/projects/standalone_test.go) · 独立装配与部署缺席时的历史实例读取 | 按能力逐一停用、撤权 |
+| Q2 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 旧项目导入、本地差异审查、CI、标签和复盘 | 从需求开始追溯到平台发布 |
+| Q3 | 修复版 | [e2e-projects-sync](../../scripts/e2e-projects-sync.mjs) · 同机独立工作台交换后空轮零上传 | 跨物理设备接续 |
+| Q4 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 合成旧库升级后核对任务标识和编号 | 真实历史库升级 |
+| Q5 | 方案 | [projects-v2-audit](./projects-v2-audit.md) · 风险与分阶段计划已列出 | 风险关闭情况见分项记录 |
+| Q6 | 集中版 | [groups](../../modules/projects/groups_test.go) · 解散组保留成员，恢复不覆盖后续改组 | 成员离线改组后的界面提示 |
+| Q7 | 集中版 | [bind_remote](../../modules/projects/bind_remote_test.go) · 先建计划再绑定远端，任务和里程碑不变 | 本地绑定、重复目录的界面操作 |
+| Q8 | 集中版 | [development](../../modules/projects/development_test.go) · 研发摘要、归档隐藏和旧数据迁移 | 无部署模块时的完整页面 |
+| Q9 | 集中版 | [plan](../../modules/projects/web/tests/plan.test.mjs) · 最近访问只恢复有效页签和计划项 | 固定项、折叠和后台刷新后的访问次序 |
+| Q10 | 集中版 | [组合筛选及千行分段](../../modules/projects/web/tests/projectList.test.mjs)，[批量操作排除隐藏项](../../modules/projects/web/tests/batch.test.mjs) | 返回页面恢复原滚动位置 |
+| Q11 | 集中版 | [plan](../../modules/projects/web/tests/plan.test.mjs) · 八区顺序、空项目和远端入口限制、撤销部署后保留版本入口 | 裁剪版实际展示和切换 |
+| Q12 | 集中版 | [opener_target](../../modules/projects/opener_target_test.go) · 打开时拒绝已改绑的本地路径 | 实际编辑器和分支上下文恢复 |
+| Q13 | 集中版 | [weekly](../../modules/projects/weekly_test.go) · 项目周统计与无效区间校验 | 日程时间块和周报联合去重 |
+| Q14 | 集中版 | [project_stage](../../modules/projects/project_stage_test.go) · 暂停、归档和恢复保留阶段 | 长期闲置和失败下的状态展示 |
+| Q15 | 集中版 | [requirements](../../modules/projects/requirements_test.go) · 重复确认、过期编辑、任务关联与回收 | 真实模型拆解后的人工采纳 |
+| Q16 | 集中版 | [task_type](../../modules/projects/task_type_test.go) · 类型筛选、旧表单保留分类及恢复 | 老客户端混用的编辑往返 |
+| Q17 | 集中版 | [task_work](../../modules/projects/task_work_test.go) · 非法父级及未完成事项阻断，清单冲突 | 手机端父子任务确认 |
+| Q18 | 集中版 | [board_layout](../../modules/projects/board_layout_test.go) · 新旧列、重开、移除预览及混合工作列 | 多端同时改列并拖动 |
+| Q19 | 集中版 | [task_dependencies](../../modules/projects/task_dependencies_test.go) · 跨项目阻塞、人工推进依据、排程排除 | 跨项目依赖环和失效引用重查 |
+| Q20 | 集中版 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试 | 真实迭代关闭与里程碑并行使用 |
+| Q21 | 集中版 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态 | 大项目中三种口径联合展示 |
+| Q22 | 集中版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态 | 多时间块释放与真实日程联验 |
+| Q23 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开 | 真实分支、评审、流水线、验收全链 |
+| Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | 跨仓库同号任务的实地操作 |
+| Q25 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护 | 离线双方改同一字段的真实平台确认 |
+| Q26 | 集中版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入 | 跨模块核对日程时间块未移动 |
+| Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复 | 高级历史操作的退出与恢复 |
+| Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险 | 两个真实服务并行运行 |
+| Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | 进程外并发变更与中断恢复 |
+| Q30 | 集中版 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[只重试同版本且可见的失败项](../../modules/projects/web/tests/batch.test.mjs) | 真实多仓取消后续办 |
+| Q31 | 集中版 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源 | 移除阅读扩展后在界面继续使用 |
+| Q32 | 集中版 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移 | 图片及两种差异视图实机操作 |
+| Q33 | 集中版 | [collab_review](../../modules/projects/collab_review_test.go) · 评审身份、版本与合并状态核对 | 各平台实际评论、批准及合并权限 |
+| Q34 | 集中版 | [environment](../../modules/projects/environment_test.go) · 环境检查、创建审批和单次票据 | 不同操作系统缺工具时的提示 |
+| Q35 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 运行授权、变量隔离及常驻服务交接限制 | 重启后重新授权与托管状态 |
+| Q36 | 集中版 | [workflow_runner](../../modules/projects/workflow_runner_test.go) · 核验产物、输入变化和丢失的进程回执 | 真实串并行流程中断恢复 |
+| Q37 | 集中版 | [workflow](../../modules/projects/domain/script/workflow_test.go) · 并发上限、关键步骤失败、停止与重试条件 | 仅清理本轮资源的现场演练 |
+| Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | 同步与切换工作树后的再次授权 |
+| Q39 | 集中版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位 | 关闭和切换控制台时任务持续运行 |
+| Q40 | 集中版 | [release_center](../../modules/projects/release_center_test.go) · 只保存版本计划不建标签，新设备不继承执行回执 | 停用部署后重开发布中心 |
+| Q41 | 集中版 | [ci_action](../../modules/projects/ci_action_test.go) · 重试确认绑定运行尝试，日志证据限制 | 真实平台重试、制品访问与跳转 |
+| Q42 | 集中版 | [local_ci](../../modules/projects/local_ci_test.go) · 本地检查、提交和推送授权，输入漂移失效 | 实际仓库不同钩子组合 |
+| Q43 | 集中版 | [release_safety](../../modules/projects/release_safety_test.go) · 标签续办、目标漂移与回执丢失 | 平台预发布和网络中断续办 |
+| Q44 | 集中版 | [environment](../../modules/deploy/store/environment_test.go) · 旧实例未分配，生产环境改名不降级 | 历史实例真实迁移 |
+| Q45 | 集中版 | [artifact_retention](../../modules/deploy/store/artifact_retention_test.go) · 回滚后保护所需制品及历史清理 | 真实多目标制品来源追溯 |
+| Q46 | 集中版 | [authorization](../../modules/deploy/domain/delivery/authorization_test.go) · 默认 L2、风险判定和跨设备授权边界 | 生产及预发实际确认流程 |
+| Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消及运行变化 | 多主机滚动、并行和观察窗口 |
+| Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、动作替换、预览过期和重启失效 | 真实目标更换及配置漂移 |
+| Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | 远端激活、代理与健康恢复故障注入 |
+| Q50 | 集中版 | [configuration_history](../../modules/deploy/store/configuration_history_test.go) · 历史加密、差异脱敏、草稿恢复和旧确认 | 真实凭据轮换时核对显示 |
+| Q51 | 集中版 | [deployment_summaries](../../modules/projects/deployment_summaries_test.go) · 部署摘要拒绝错误身份和异常批次 | 从项目页面定位真实异常实例 |
+| Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 离线主机恢复后不误启动 |
+| Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 真机重复提交与实际发布隔离 |
+| Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 真实模型与多窗口任务切换 |
+| Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 实际授权范围与外发材料核对 |
+| Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 外部代理的真实回传 |
+| Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 实际编辑、导出及接收方核对 |
+| Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 真实代理停止回执、审计与权限等级 |
+| Q59 | 集中版 | [knowledge](../../modules/projects/knowledge_test.go) · 引用离线合并与恢复，接收无回环 | 真实笔记主树变更与多项目引用 |
+| Q60 | 集中版 | [decision_tasks](../../modules/projects/decision_tasks_test.go) · 任务投影授权与已删除目标拒绝 | 架构决策采纳、替代和追溯全程 |
+| Q61 | 集中版 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料 | 多来源搜索撤权后的缓存检查 |
+| Q62 | 集中版 | [activityTimeline](../../modules/projects/web/tests/activityTimeline.test.mjs) · 按来源和事件身份去重 | 多端活动范围和隐私核对 |
+| Q63 | 集中版 | [reports](../../modules/projects/reports_test.go) · 报告事实和证据范围，隔离其他项目内容 | 完整周期导出及周报实耗核对 |
+| Q64 | 集中版 | [归档排除、依赖阻塞和停滞风险](../../modules/projects/development_risks_test.go)，[延后与解除](../../modules/projects/web/tests/projectRisks.test.mjs) | 实际提醒跳转和多端差异 |
+| Q65 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板与离线副本恢复，敏感输入拒绝 | 整机恢复后文档、引用、授权逐项核对 |
+| Q66 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 任务抽屉保存与焦点返回，三种视口 | 浅深色、双密度、错误重试组合 |
+| Q67 | 集中版 | [projectShortcuts](../../modules/projects/web/tests/projectShortcuts.test.mjs) · 输入法和浏览器保留键不触发命令 | 自定义键位与危险动作联验 |
+| Q68 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 360 和 768 像素宽模拟触控编辑及移动 | 手机和平板实机评审和异常确认 |
+| Q69 | 对照 | [e2e-projects-board](../../scripts/e2e-projects-board.mjs) · 千项目目录及万卡看板分开对照，单条同步另见 A18 | 长距离拖动、跨列筛选及空闲 CPU |
+| Q70 | 集中版 | [e2e-projects-drafts](../../scripts/e2e-projects-drafts.mjs) · 草稿断网保留、重连、撤权和工作区隔离 | 整站冷启动和真实网络切换 |
+| Q71 | 集中版 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝 | 真实资源和本地文件保留 |
+| Q72 | 兼容版 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，空轮零上传 | 物理设备乱序和删改并发 |
+| Q73 | 修复版 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复 | 真实旧库和真实对象存储的故障演练 |
+| Q74 | 修复版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查 | 最终发行版重跑边界、宿主与全仓检查 |
+| Q75 | 集中版 | [预设、自定义覆盖和快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs) | 裁剪发行版旧导航与隐藏后访问授权 |
+| Q76 | 方案 | [projects-v2-implementation](./projects-v2-implementation.md) · 十个阶段均有退出条件和回退说明 | 各阶段是否退出见实施清单 |
+| Q77 | 方案 | [projects-v2-overview](./projects-v2-overview.md) · 决策编号、专题索引与术语入口 | 随文档变更持续核对链接 |
+
 ## 2026-12-29 首批改动
 
 分支 `feat/projects-v2`，基线 `a6a89d1`。Phase 0、Phase 1 进行中，均未达到退出条件。首批处理已复现的数据泄露、恢复误报与任务误关，同时测量并改进 A18 的单条导出。
@@ -2530,4 +2619,25 @@ git diff --check
 
 两版均符合首屏和筛选预算，回车打开原项目、页面和请求核验均通过。新版首屏 P95 降低约 44%，重复搜索和无结果的 P95 分别增加 0.1 和 2.5 毫秒。每次热导航的目录解码后正文由 1 次全量请求的 1,279,190 字节降至 8 次分页合计 585,108 字节。新版 800 个分页请求的服务端读取 P95 为 8.347 毫秒。原版无对应读取计时。
 
-从建库到浏览器退出，每秒对本轮宿主进程取一次常驻内存。原版 71 个观测值中最高 110.6 MiB，新版 98 个中最高 120.0 MiB，未包含浏览器及子进程，也无法捕捉秒内峰值。采样工作负载期间的 CPU 不能代表空闲后台占用。原始轮次、内存记录与复算结果保存在本机 `.omx/audits/projects-v2/2beeb31e/shared/`。目录与看板共 10 项脚本测试通过。原版无回收站，回收项目沿用新版独立验收。浏览器看板的跨版本对照、空闲后台 CPU 和真实设备验收仍待完成。
+从建库到浏览器退出，每秒对本轮宿主进程取一次常驻内存。原版 71 个观测值中最高 110.6 MiB，新版 98 个中最高 120.0 MiB，未包含浏览器及子进程，也无法捕捉秒内峰值。采样工作负载期间的 CPU 不能代表空闲后台占用。原始轮次、内存记录与复算结果保存在本机 `.omx/audits/projects-v2/2beeb31e/shared/`。目录与看板共 10 项脚本测试通过。原版无回收站，回收项目沿用新版独立验收。浏览器看板跨版本对照见下节。
+
+### Phase 9 · Q69 / A17 看板跨版本对照
+
+2026-12-30，按[万卡看板跨版本对照](./projects-v2-implementation.md#万卡看板跨版本对照)分步运行建库、浏览器采样和汇总。复用目录对照的两份生产构建，原版 `a6a89d1`（`c7c080d1`，Workbench v0.6.0），新版 `7777f18c`（`9bf310b8`，Workbench v0.6.1）。使用 M1 Pro、32 GiB、APFS 固态盘、macOS 27.2.1、Node.js 26.15.1、Chromium Headless Shell 149.0.7827.55 和 1440 × 900 视口。两版都只启用首页、网络、笔记、项目、订阅和日程。
+
+原版空库建库与核对耗时 73.1 秒。1,000 个未克隆的远端引用、100,000 条任务，目标项目有 8,000 张待办、1,000 张进行中、1,000 张完成。从同一份停机数据库复制的两个副本，启动后初始顺序及任务身份一致。每版预热 3 轮，正式采样 100 轮。每轮使用独立浏览器上下文，只交换待办前两项。以下仅统计正式轮次，单位为毫秒。
+
+| 操作 | 原版 P50 | 原版 P95 | 原版最大 | 新版 P50 | 新版 P95 | 新版最大 |
+|---|---:|---:|---:|---:|---:|---:|
+| 布局首次正确 | 190.8 | 202.9 | 261.4 | 6.7 | 14.4 | 15.8 |
+| 本地绘制反馈 | 434.9 | 469.9 | 482.9 | 16.4 | 17.9 | 18.9 |
+| 请求发出至读完回执 | 875.2 | 1185.3 | 1466.4 | 38.4 | 40.5 | 45.8 |
+| 释放至读完回执 | 1362.6 | 1616.3 | 2026.1 | 56.8 | 59.6 | 65.4 |
+| 释放至重读稳定 | 1553.0 | 1898.9 | 2207.3 | 217.8 | 222.2 | 233.8 |
+| 每轮最长帧间隔 | 263.4 | 283.2 | 333.4 | 17.1 | 25.8 | 26.6 |
+
+两版每轮均只提交一次，返回 200，独立回读顺序正确，页面错误为零。原版 100 轮、新版 0 轮超过 100 毫秒反馈上限。新版绘制反馈 P95 降低约 96.2%。此处取连续两帧位置正确的第二次回调，实际显示器呈现时间未测。原版整列请求正文均为 312,025 字节，新版位置请求正文中位数为 460 字节。观测窗口内长任务由 399 次降至 0 次，按各轮帧间隔估算的漏帧总数由 6,695 降至 254。
+
+原始轮次与汇总保存在本机 `.omx/audits/projects-v2/cda783e9/board-comparison.json`。已按每版原始序列独立复算表中各项，目录与看板的 12 项脚本测试通过。建库与移动使用临时工作台的项目接口和原有出站机制，未新增持久化字段。临时库与采样报告仅用于本机验证，按第 3 类排除同步和备份。
+
+本次未覆盖后续 v38 索引及同步修复。父子任务、跨项目依赖和过期锚点复位沿用新版单独演练。长距离滚动、跨列、筛选、移动真机及空闲后台 CPU 仍需验证。

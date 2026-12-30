@@ -1,7 +1,8 @@
 /** 看板采样的固定协议样本与统计边界。只检查数据构造和判定规则，不启动应用或浏览器。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boardTask, groupSize } from './project-board-fixture.mjs'
+import { boardTask, boardTaskFields, groupSize } from './project-board-fixture.mjs'
+import { boardComparisonReport, checkSharedBoard } from './project-board-comparison.mjs'
 import { summarizeBoard } from './project-board-samples.mjs'
 
 /** 无参数或返回值。样本总量、跨项目关系、列分布或固定操作号发生变化时断言失败。 */
@@ -47,6 +48,60 @@ function samples() {
   }
   return rounds
 }
+
+/** 无参数，返回测试完成信号。旧版列标识缺省时应按状态还原，串列、重号、漏卡或构建代际不符必须拒绝。 */
+test('看板升级保留原任务身份与列内顺序', async () => {
+  const counts = { todo: 0, doing: 0, done: 0 }
+  const scope = { project: 'p0', ids: [] }
+  const tasks = []
+  for (let number = 1; number <= 10000; number++) {
+    const row = boardTaskFields(0, number)
+    const id = 't' + number
+    scope.ids.push(id)
+    counts[row.status]++
+    tasks.push({ ...row, id, number, project_id: scope.project, sort_order: counts[row.status] })
+  }
+  const list = Array.from({ length: 1000 }, (_, index) => ({ id: 'p' + index }))
+  /** 接收 method 和 path（请求方式与路径字符串），返回新版目录和合成计划应答。意外写请求触发断言。 */
+  async function api(method, path) {
+    assert.equal(method, 'GET')
+    return { status: 200, json: path.endsWith('/plan') ? { tasks } : list }
+  }
+  await checkSharedBoard(api, scope, false)
+  await assert.rejects(checkSharedBoard(api, scope, true), /代际/)
+  const last = tasks.at(-1)
+  for (const change of [{ column_id: 'todo' }, { number: 1 }, { id: 't1' }, { sort_order: 2 }]) {
+    tasks[tasks.length - 1] = { ...last, ...change }
+    await assert.rejects(checkSharedBoard(api, scope, false), /身份/)
+  }
+  tasks.pop()
+  await assert.rejects(checkSharedBoard(api, scope, false), /任务数/)
+})
+
+/** 无参数、无返回值。原版超预算仍可作为对照。缺页、不同浏览器、漏采、错误回执或新版单轮超限都必须失败。 */
+test('旧版超限不掩盖对照中的证据缺失和新版退化', () => {
+  const enabled = ['projects']
+  const rows = samples().slice(0, 100).map(row => ({ ...row, browser: 'chrome', requestBytes: 400 }))
+  const rounds = [...rows.slice(0, 3).map(row => ({ ...row, phase: 'preheat' })), ...rows]
+  const current = { enabled, rounds }
+  const old = { enabled, rounds: rounds.map(row => ({ ...row, paint: { ms: 200 }, requestBytes: 312025 })) }
+  /** 接收两组原始样本和目标次数，返回模拟构建的报告。校验异常由外层测试捕获。 */
+  function compare(baseline, candidate, count = 100) {
+    return boardComparisonReport('a'.repeat(64), 'b'.repeat(64), 10, count, baseline, candidate)
+  }
+  assert.equal(compare(old, current, 101).passed, false)
+  assert.equal(compare(old, { ...current, enabled: ['projects', 'extra'] }).passed, false)
+  assert.equal(compare(current, old).passed, false)
+  const report = compare(old, current)
+  assert.ok(report.passed)
+  assert.equal(report.baseline.summary.excess, 100)
+  assert.equal(report.candidate.summary.metrics.paint.p95, 95)
+  assert.throws(() => boardComparisonReport('a'.repeat(64), 'a'.repeat(64), 10, 100, old, current), /构建/)
+  for (const changed of [{ requestBytes: 0 }, { paint: null }, { persisted: false }, { browser: 'different' }, { writes: 2 }, { phase: 'sample' }]) {
+    const invalid = { enabled, rounds: [{ ...old.rounds[0], ...changed }, ...old.rounds.slice(1)] }
+    assert.equal(compare(invalid, current).passed, false)
+  }
+})
 
 /** 无参数或返回值。预热不能混入分位数，超过单次预算的尾部样本不能被 P95 遮蔽，错误判定时断言失败。 */
 test('独立统计两条路径的绘制、长任务、帧间隔与失败复位', () => {
