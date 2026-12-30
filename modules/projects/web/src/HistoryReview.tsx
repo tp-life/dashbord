@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice } from './runtime'
 import { LocalCICheck } from './LocalCICheck'
+import { useGitWriteAccess } from './useGitWriteAccess'
+import { useResourceSuspension } from './useResourceVisibility'
 import type { GitStatus, HubProject } from './api'
 
 const actions = {
@@ -49,6 +51,14 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
   const [check, setCheck] = useState<string>()
   const [understood, setUnderstood] = useState(false)
   const sending = useRef(false)
+  const access = useGitWriteAccess(project)
+  // 保留输入的提交说明和起点。无论是否已经收到预览，切回页面后都要重新核对影响及本机检查。
+  useResourceSuspension(() => {
+    setApproval(undefined)
+    setUnderstood(false)
+    setCheck(undefined)
+    if (sending.current || approval) setError('页面已离开，请先核对仓库状态和恢复点，再重新预览')
+  })
   const view = approval?.view
   const composing = action === 'amend' || action === 'commit'
   const waiting = !!view && composing && check === ''
@@ -77,7 +87,7 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
 
   /** 无参数，返回预览或确认的异步结果。批准提交的参数来自刚展示的不可变快照，任何失败都不自动重试。 */
   async function proceed() {
-    if (sending.current || waiting || !canPreview || (view?.save_head && !understood)) return
+    if (!access.isCurrent() || sending.current || waiting || !canPreview || (view?.save_head && !understood)) return
     sending.current = true
     setBusy(true)
     setError('')
@@ -86,6 +96,7 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
         const intent: Intent = composing ? { action, message: message.trim() } :
           { action, target: target.trim(), branch: action === 'recover' ? branch.trim() : undefined }
         const data = await api<Preview>(url + '/preview', { method: 'POST', body: JSON.stringify(intent), timeoutMs: 25000 })
+        if (!access.isCurrent()) return
         setCheck(old => old === undefined ? undefined : '')
         setUnderstood(false)
         setApproval({ intent, view: data })
@@ -94,9 +105,11 @@ export function HistoryReview({ project, initial, close, changed }: Props) {
       const reply = await api<Receipt>(url, {
         method: 'POST', body: JSON.stringify({ ...approval.intent, token: approval.view.token, local_ci: composing ? check : undefined }), timeoutMs: 25000,
       })
+      if (!access.isCurrent()) return
       if (!reply.applied || reply.project.id !== project.id) throw new Error('未收到匹配的操作回执')
       changed(reply)
     } catch (reason) {
+      if (!access.isCurrent()) return
       if (approval) {
         changed()
         setApproval(undefined)

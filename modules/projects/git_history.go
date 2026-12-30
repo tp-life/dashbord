@@ -175,8 +175,12 @@ func inspectHistory(ctx context.Context, p *Project, in repository.HistoryIntent
 		return view, err
 	}
 	view.root, view.meta = root, meta
-	if os.Getenv("GIT_INDEX_FILE") != "" {
-		return view, errors.New("请使用当前工作树的标准索引")
+	if p.Archived || !standardGitWorkspace() {
+		return view, errors.New("请确认项目未归档且使用当前工作树的标准仓库与索引")
+	}
+	ids, err := gitDirectoryIDs(root, common, meta)
+	if err != nil {
+		return view, err
 	}
 	if in.Action != "recover" {
 		if err = checkGitSequence(meta); err != nil {
@@ -280,7 +284,7 @@ func inspectHistory(ctx context.Context, p *Project, in repository.HistoryIntent
 		}
 		view.Changes = strings.TrimSpace(string(diff))
 	}
-	view.Token, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, in, status, refs, sha256.Sum256(view.index), view)
+	view.Token, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, ids, in, status, refs, sha256.Sum256(view.index), view)
 	return view, err
 }
 

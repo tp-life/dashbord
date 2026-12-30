@@ -137,7 +137,7 @@ func (m *Module) handleIssueExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 项目引用的账号配置可以独立于项目版本变化。读取期间若改绑，不能再显示旧账号的正文或用它创建任务。
-	if !m.issueConnectionCurrent(ctx, p, rr) {
+	if !m.collabConnectionCurrent(ctx, p, rr) {
 		writeErr(w, 409, errIssueConnection)
 		return
 	}

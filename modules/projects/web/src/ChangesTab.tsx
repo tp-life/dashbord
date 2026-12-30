@@ -153,7 +153,12 @@ export function ChangesTab({
     setAmend(false)
   }, [write.available])
   useAIInvalidation(discardAI)
-  useResourceSuspension(discardAI)
+  // 不再使用切到后台之前授权的补丁、储藏或生成结果。手写提交说明由历史弹窗自行保留。
+  useResourceSuspension(() => {
+    discardAI()
+    setPartial(undefined)
+    setReview(undefined)
+  })
   // 在新项目首次绘制前清除上个项目的说明。迟到的回调不能再写入新的编辑框。
   useLayoutEffect(() => {
     discardAI()
@@ -200,9 +205,9 @@ export function ChangesTab({
     setBusy(true)
     try {
       const r = await gitOpsApi.stage(project.id, body)
-      onStatusChanged(r.status, r.project)
+      if (write.isCurrent()) onStatusChanged(r.status, r.project)
     } catch (e: any) {
-      notify(e.message, true)
+      if (write.isCurrent()) notify(e.message, true)
     } finally {
       setBusy(false)
     }
@@ -214,9 +219,9 @@ export function ChangesTab({
     setBusy(true)
     try {
       const r = await gitOpsApi.unstage(project.id, body)
-      onStatusChanged(r.status, r.project)
+      if (write.isCurrent()) onStatusChanged(r.status, r.project)
     } catch (e: any) {
-      notify(e.message, true)
+      if (write.isCurrent()) notify(e.message, true)
     } finally {
       setBusy(false)
     }
@@ -257,6 +262,7 @@ export function ChangesTab({
           setBusy(true)
           try {
             const r = await gitOpsApi.discard(project.id, f.path, untracked, view.token)
+            if (!write.isCurrent()) return
             if (r.status) onStatusChanged(r.status, r.project)
             else onReload()
             if (sel?.path === f.path) setSel(null)
@@ -266,6 +272,7 @@ export function ChangesTab({
             }
             notify(untracked ? '已移出文件并保留本机原件' : '已还原工作区文件')
           } catch (reason) {
+            if (!write.isCurrent()) return
             notify(reason instanceof Error ? reason.message : '请核对变更和恢复列表', true)
             onReload()
             void readRecoveries()
@@ -273,7 +280,7 @@ export function ChangesTab({
         },
       })
     } catch (reason) {
-      notify(reason instanceof Error ? reason.message : '无法核对当前文件', true)
+      if (write.isCurrent()) notify(reason instanceof Error ? reason.message : '无法核对当前文件', true)
     } finally { setBusy(false) }
   }
 
@@ -314,6 +321,7 @@ export function ChangesTab({
       const r = await gitOpsApi.stash(project.id, selection ?? {
         action: 'push', message: stashMsg.trim(), include_untracked: stashUntracked,
       })
+      if (!write.isCurrent()) return
       if (r.status) onStatusChanged(r.status, r.project)
       else onReload()
       if (r.stashes) {
@@ -324,6 +332,7 @@ export function ChangesTab({
       setStashOpen(true)
       notify(selection ? { apply: '已应用，保留原储藏', pop: '已应用并移除原储藏', drop: '已删除储藏', branch: '已在新分支恢复，保留原储藏' }[selection.action] : '已储藏当前改动')
     } catch (reason) {
+      if (!write.isCurrent()) return
       const message = reason instanceof Error ? reason.message : '未收到操作回执，请重新核对工作树'
       setStashOpen(true)
       notify(message, true)
@@ -331,8 +340,10 @@ export function ChangesTab({
       loadStashes()
       setStashOutcome(message)
     } finally {
-      setReview(undefined)
-      onBumped()
+      if (write.isCurrent()) {
+        setReview(undefined)
+        onBumped()
+      }
       setBusy(false)
     }
   }
@@ -625,6 +636,7 @@ export function ChangesTab({
           <div id="project-work-diff" className="xl:sticky xl:top-4">
             {write.available && partial?.project === project.id && <PartialStage key={JSON.stringify(partial)} {...partial}
               close={() => setPartial(undefined)} refreshed={reply => {
+                if (!write.isCurrent()) return
                 setPartial(undefined)
                 setSel(null)
                 if (reply.status && reply.project) onStatusChanged(reply.status, reply.project)

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/google/uuid"
@@ -57,7 +56,7 @@ func matchStash(ctx context.Context, dir string, in stashCommand) (StashEntry, e
 // stashStatus 接收 ctx（请求上下文）与 dir（目标工作树），返回即时状态或仓库操作冲突。
 // 使用完整未跟踪清单。进行中的合并、变基或未解决冲突不能与储藏恢复混用。
 func stashStatus(ctx context.Context, dir string) (*Status, error) {
-	if os.Getenv("GIT_INDEX_FILE") != "" {
+	if !standardGitWorkspace() {
 		return nil, errors.New("请使用工作树的标准索引")
 	}
 	meta, err := workspacePath(ctx, dir, "--absolute-git-dir")
@@ -143,7 +142,15 @@ func inspectStash(ctx context.Context, p *Project, in stashCommand) (stashPrevie
 		return view, err
 	}
 	view.Summary = strings.TrimSpace(string(stat))
-	view.Token, err = partialDigest(p.ID, p.UpdatedAt, root, common, view, in.Action, in.RestoreIndex, in.Branch)
+	meta, err := workspacePath(ctx, root, "--absolute-git-dir")
+	if err != nil {
+		return view, err
+	}
+	ids, err := gitDirectoryIDs(root, common, meta)
+	if err != nil || p.Archived {
+		return view, errStashMoved
+	}
+	view.Token, err = partialDigest(p.ID, p.UpdatedAt, root, common, ids, view, in.Action, in.RestoreIndex, in.Branch)
 	return view, err
 }
 

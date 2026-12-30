@@ -175,6 +175,15 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 在核实和写入之间合入同项目的另一条同号任务。确认原任务版本未变，旧确认与新预览都应被拒绝，原人工关联仍可读。
 4. 浏览器另查断网、切到后台、另一窗口改动项目后旧验收勾选失效。临时仓库用例只保存手填的评审与构建页面，真实平台的评审和流水线结果仍需单独核对。
 
+### Git 操作与工作树身份
+
+阶段末集中执行[分支和储藏](../../modules/projects/git_stash_test.go)、[序列和历史](../../modules/projects/git_sequence_test.go)、[工作树操作](../../modules/projects/worktree_actions_test.go)、[模拟评审抓取](../../modules/projects/collab_safety_test.go)和[前端检出回执](../../modules/projects/web/tests/checkoutReceipt.test.mjs)。
+
+1. 预览自动储藏后将未跟踪文件改成相同长度的另一份内容。旧确认不得创建储藏。重新预览后核对储藏第三父提交中的原件。移动已经合入的本地分支，旧创建与删除确认均应失效。
+2. 保持项目、分支、提交和相对路径不变，原地替换 Git 管理目录。旧合并和重置确认不得留下恢复引用。替换附属工作树目录后旧端口确认应被拒绝，新预览应能执行。
+3. 评审检出前切到同一提交的另一分支、更换账号或修改新分支名，旧确认均须被拒绝。模拟平台在抓取期间写入文件，原分支、索引及新增文件应保留。正常执行核对完整提交和临时引用清理，错误项目或游离状态回执不得显示成功。
+4. 浏览器另验撤权、切后台再恢复、关闭预览、跨窗口操作和中断后的恢复提示。用两个真实服务核对独立端口及停止操作，确保收回权限后旧确认不能启动、停止或移除。进程外写入与 Git 最后执行之间仍有竞争窗口，需人工核查失败现场。
+
 ### 议题双向修改与独立关闭
 
 阶段末集中执行[字段交换](../../modules/projects/collab_exchange_test.go)、[三平台模拟关闭](../../modules/projects/collab_issue_close_test.go)和[本机选择与回执](../../modules/projects/web/tests/issueReceipts.test.mjs)。

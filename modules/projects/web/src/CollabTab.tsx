@@ -12,19 +12,16 @@ import {
   FolderPlus,
   GitPullRequest,
   KeyRound,
-  Loader2,
   MessageSquare,
   RefreshCw,
   XCircle,
 } from 'lucide-react'
 import { useGitWriteAccess } from './useGitWriteAccess'
-import { Dialog, Field, useLiveEvent, useSettingsChanged, useShell } from './runtime'
+import { CheckoutDialog } from './CheckoutDialog'
+import { useLiveEvent, useSettingsChanged, useShell } from './runtime'
 import { Card, EmptyState, Notice, Pill, Segmented, Tag } from './runtime'
 import {
   collabApi,
-  projectsApi,
-  type GitRef,
-  isDirty,
   relTime,
   type GitStatus,
   type Task,
@@ -65,20 +62,10 @@ export function CollabTab({
   const [creating, setCreating] = useState<{ id: string; caps: PlatformCapabilities }>()
   const [reviewTarget, setReviewTarget] = useState<{ project: string; pr: RemotePR }>()
   const [review, setReview] = useState<RemotePR | null>(null)
-  const [branch, setBranch] = useState('')
-  const [refs, setRefs] = useState<GitRef[] | null>(null)
-  const [checkoutError, setCheckoutError] = useState('')
   const request = useRef(0)
   const writing = useRef(false)
-  const current = refs?.find((ref) => ref.kind === 'local' && ref.name === branch.trim())
-
-  // 远端协作可以继续浏览。只撤销针对旧目录的本地检出意图，避免恢复授权后沿用旧分支名。
-  useLayoutEffect(() => {
-    setReview(null)
-    setRefs(null)
-    setBranch('')
-    setCheckoutError('')
-  }, [project.local_dir, capability.available])
+  // 目录或权限变化时卸载整个预览，切回原项目也必须重新核对。平台评审草稿独立保留。
+  useLayoutEffect(() => { setReview(null) }, [project.local_dir, project.archived, capability.available])
 
   /** 无参数，返回 Promise<void>。筛选切换时忽略上一次加载的回执，出错后允许刷新。 */
   const load = useCallback(async () => {
@@ -132,48 +119,7 @@ export function CollabTab({
     if (event.type === 'reset' || event.type === 'features.changed') reloadBinding()
   })
 
-  const dirty = isDirty(status || project.git)
   const hasLocal = !!project.local_dir
-
-  /** 根据 pr（RemotePR）读取本地引用并显示预览。返回 Promise<void>，读取失败时禁止继续。 */
-  const previewPR = async (pr: RemotePR) => {
-    if (!capability.isCurrent()) return
-    const seq = request.current
-    setBusyKey(`preview:${pr.number}`)
-    try {
-      const local = await projectsApi.refs(project.id)
-      // 仓库或账号可能在读取本地分支时改变。旧响应不得重新打开已撤下的预览。
-      if (seq !== request.current || !capability.isCurrent()) return
-      setRefs(local)
-      setBranch(`${caps?.provider === 'gitlab' ? 'mr' : 'pr'}-${pr.number}`)
-      setCheckoutError('')
-      setReview(pr)
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '无法核对本地分支', true)
-    } finally {
-      setBusyKey('')
-    }
-  }
-
-  /** 无参数，返回 Promise<void>。界面预检只用于提示，服务端会重新核对目标、工作区和提交。 */
-  const checkoutPR = async () => {
-    if (!capability.isCurrent() || writing.current || !review?.source_key || !review.head_sha || current || !branch.trim()) return
-    writing.current = true
-    setBusyKey(`checkout:${review.number}`)
-    setCheckoutError('')
-    try {
-      const r = await collabApi.checkoutPR(project.id, review.number, review.source_key, review.head_sha, branch.trim())
-      onStatusChanged(r.status, r.project)
-      onBumped()
-      setReview(null)
-      notify(`已检出分支 ${r.branch}`)
-    } catch (error) {
-      setCheckoutError(error instanceof Error ? error.message : '请核对本地分支与工作区')
-    } finally {
-      writing.current = false
-      setBusyKey('')
-    }
-  }
 
   /** 接收 iss（RemoteIssue，当前议题行），无返回值。列表变化后旧确认失效，平台回执未知时仅刷新列表。 */
   const closeIssue = (iss: RemoteIssue) => {
@@ -291,30 +237,15 @@ export function CollabTab({
         </div>
       </div>
 
-      {capability.available && review && (
-        <Dialog
-          title={`检出 #${review.number} 到新分支`}
-          description={review.title}
-          onClose={() => { if (!writing.current) setReview(null) }}
-          footer={
-            <>
-              <button type="button" className="ui-btn" disabled={!!busyKey} onClick={() => setReview(null)}>取消</button>
-              <button type="button" className="ui-btn ui-btn-primary" disabled={!!busyKey || !!current || !branch.trim() || !capability.available} onClick={() => void checkoutPR()}>
-                {busyKey && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 创建并切换
-              </button>
-            </>
-          }
-        >
-          <div className="space-y-3">
-            <p className="break-all text-[13px] text-muted">{caps?.repo_path} · {review.source_branch} · <code>{review.head_sha?.slice(0, 12)}</code></p>
-            <Field label="新分支名" hint="已有的分支和未提交改动都会保留">
-              <input className="ui-input font-mono" value={branch} disabled={!!busyKey} autoFocus onChange={(e) => { setBranch(e.target.value); setCheckoutError('') }} />
-            </Field>
-            {current && <Notice tone="warn">本地 {current.name} 已指向 {current.sha.slice(0, 12)}，请使用其他分支名。</Notice>}
-            {dirty && <Notice tone="warn">检测到未提交改动。请先在变更页提交或手动存入 Stash，检出时会重新检查工作区。</Notice>}
-            {checkoutError && <Notice tone="error">{checkoutError}</Notice>}
-          </div>
-        </Dialog>
+      {capability.available && review && !project.archived && (
+        <CheckoutDialog project={project} pr={review} caps={caps} close={() => setReview(null)}
+          saved={(next, updated) => {
+            if (!capability.isCurrent()) return
+            onStatusChanged(next, updated)
+            onBumped()
+            setReview(null)
+            notify(`已检出分支 ${next.branch}`)
+          }} />
       )}
 
       {err && (
@@ -369,11 +300,11 @@ export function CollabTab({
                     <button
                       type="button"
                       className="ui-btn h-7 px-2 text-[12px]"
-                      disabled={!!busyKey || !pr.head_sha || !pr.source_key || !capability.available}
-                      onClick={() => void previewPR(pr)}
+                      disabled={!!busyKey || !pr.head_sha || !pr.source_key || !capability.available || project.archived}
+                      onClick={() => { if (capability.isCurrent()) setReview(pr) }}
                       title={!capability.available ? capability.reason : !pr.head_sha || !pr.source_key ? '缺少来源或提交信息，请刷新或升级服务端' : '核对来源并创建新分支'}
                     >
-                      {busyKey === `preview:${pr.number}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                      <Download className="h-3 w-3" />
                       检出分支
                     </button>
                   )}

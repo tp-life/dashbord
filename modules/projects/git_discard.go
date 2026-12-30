@@ -91,7 +91,7 @@ func inspectDiscard(ctx context.Context, p *Project, cmd discardCommand) (discar
 		return plan, err
 	}
 	rel, err := repoPath(root, cmd.Path)
-	if err != nil || rel != cmd.Path || strings.ContainsAny(rel, "\x00\n\r") || os.Getenv("GIT_INDEX_FILE") != "" {
+	if err != nil || rel != cmd.Path || strings.ContainsAny(rel, "\x00\n\r") || !standardGitWorkspace() || p.Archived {
 		return plan, errors.New("无效的工作区文件")
 	}
 	meta, err := workspacePath(ctx, root, "--absolute-git-dir")
@@ -129,7 +129,11 @@ func inspectDiscard(ctx context.Context, p *Project, cmd discardCommand) (discar
 			return plan, err
 		}
 	}
-	plan.Token, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, rel, raw, plan.digest)
+	ids, err := gitDirectoryIDs(root, common, meta, parent)
+	if err != nil {
+		return plan, err
+	}
+	plan.Token, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, ids, rel, raw, plan.digest)
 	return plan, err
 }
 

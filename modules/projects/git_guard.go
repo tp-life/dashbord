@@ -5,9 +5,36 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
+
+// gitDirectoryIDs 接收 paths（按用途排序的规范目录路径），返回本机设备号和文件号序列或身份错误。
+// 同一路径可以被另一份相同提交的克隆占用。只比较路径和提交无法保护原工作树的确认，目录时间则会被普通写入改变。
+func gitDirectoryIDs(paths ...string) ([][2]uint64, error) {
+	ids := make([][2]uint64, 0, len(paths))
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || workflowIdentity(info) == [2]uint64{} {
+			return nil, errors.New("无法核对工作树目录身份，请刷新仓库")
+		}
+		ids = append(ids, workflowIdentity(info))
+	}
+	return ids, nil
+}
+
+// standardGitWorkspace 无参数，返回宿主是否使用当前目录对应的 Git 仓库和索引，无异常。
+// 自定义目录可能使读取与随后写入落到不同工作树，不能用于本机预览和确认。
+func standardGitWorkspace() bool {
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		if _, exists := os.LookupEnv(key); exists {
+			return false
+		}
+	}
+	return true
+}
 
 // gitWriteScope 接收 ctx（限时上下文）、dir（项目绑定目录），返回规范工作树根与公共仓库路径。
 // 目录别名应解析到同一把锁，绑定仓库子目录时不能让写操作波及上级仓库。
@@ -37,10 +64,17 @@ func gitWriteScope(ctx context.Context, dir string) (string, string, error) {
 // lockGitWorkspace 接收 ctx（请求上下文）、p（已取得项目执行权的快照）及 wait（是否具备排队后重新预检的条件）。
 // 返回释放函数或占用、取消、重绑错误。公共目录覆盖所有附属工作树，锁内不等待 Git、数据库或另一个请求。
 func (m *Module) lockGitWorkspace(ctx context.Context, p *Project, wait bool) (func(), error) {
+	if p.Archived || !standardGitWorkspace() {
+		return nil, errors.New("请确认项目未归档且使用标准 Git 仓库与索引")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	dir := expandHome(p.LocalDir)
 	root, common, err := gitWriteScope(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	identity, err := gitDirectoryIDs(root, common)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +119,8 @@ func (m *Module) lockGitWorkspace(ctx context.Context, p *Project, wait bool) (f
 			return nil, errBatchChanged
 		}
 		actual, shared, err := gitWriteScope(ctx, dir)
-		if err != nil || root != actual || common != shared || ctx.Err() != nil {
+		after, identityErr := gitDirectoryIDs(actual, shared)
+		if err != nil || root != actual || common != shared || identityErr != nil || !slices.Equal(identity, after) || ctx.Err() != nil {
 			release()
 			return nil, errors.New("仓库或工作树已变化，请重新预览")
 		}

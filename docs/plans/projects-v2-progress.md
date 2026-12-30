@@ -39,9 +39,9 @@
 | Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | [同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)待集中执行，另需实地操作 |
 | Q25 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护 | [离线双方修改与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)待集中执行，另需真实平台确认 |
 | Q26 | 集中版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入 | [改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)待集中执行 |
-| Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs) | 写权限修复复测、高级历史操作的退出与恢复 |
-| Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复) | 受限入口修复复测、两个真实服务并行运行 |
-| Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | 撤权后旧确认失效、进程外并发变更与中断恢复 |
+| Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs) | [合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验撤权和中断恢复 |
+| Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复) | [同路径替换](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验两个真实服务并行运行 |
+| Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | [自动储藏、抓取期间修改与回执](./projects-v2-implementation.md#git-操作与工作树身份)待集中执行，另验真实撤权与中断恢复 |
 | Q30 | 集中版 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[只重试同版本且可见的失败项](../../modules/projects/web/tests/batch.test.mjs) | 真实多仓取消后续办 |
 | Q31 | 集中版 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源 | 移除阅读扩展后在界面继续使用 |
 | Q32 | 集中版 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移 | 图片及两种差异视图实机操作 |
@@ -2738,3 +2738,10 @@ git diff --check
 - **本机选择**　[议题弹窗](../../modules/projects/web/src/IssueExchange.tsx)按用户选中的记录恢复方向，撤销失效预览。[回执核对](../../modules/projects/web/src/issueReceipts.ts)检查来源和所选字段，重复导入或回执不符时保留选择。
 - **同步归属**　议题绑定、标签和共同版本沿用 projects 任务出站、刷新、快照和恢复。关闭版本、账号核验结果和临时预览按第 3 类排除同步及备份。本机方向沿用原加密草稿，不保存授权，无新增持久字段。
 - **待验**　已补[模拟平台及离线选择用例](./projects-v2-implementation.md#议题双向修改与独立关闭)，阶段末统一执行。未向真实平台发送请求。
+
+### Phase 9 · Q27–Q29 分支与工作树确认
+
+- **本地分支**　[分支预览](../../modules/projects/git_branch.go)核对起点、目标、索引和待储藏内容。历史、合并、局部暂存、丢弃、储藏和[工作树操作](../../modules/projects/worktree_actions.go)增加目录身份复核。
+- **评审检出**　[服务端](../../modules/projects/collab_checkout.go)抓取后重新核对账号、提交和工作树。[检出弹窗](../../modules/projects/web/src/CheckoutDialog.tsx)改名后重新预览。旧客户端需按[分支切换与检出预览](./projects-v2-development.md#分支切换与检出预览)升级。
+- **同步归属**　目录身份、确认摘要、Git 引用和储藏均属本机状态，按第 3 类排除同步及备份。未新增持久字段。
+- **待验**　已补[仓库替换、抓取期间修改和回执用例](./projects-v2-implementation.md#git-操作与工作树身份)，阶段末集中执行。外部进程仍可能在最后核对后改动仓库。真实双服务、撤权和中断恢复待联验。

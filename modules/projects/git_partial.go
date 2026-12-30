@@ -118,7 +118,7 @@ func readPartial(ctx context.Context, p *Project, in partialCommand) (partialSna
 	var snap partialSnapshot
 	dir := expandHome(p.LocalDir)
 	clean, err := repoPath(dir, in.Path)
-	if err != nil || clean != in.Path || strings.ContainsAny(clean, "\x00\r\n") || os.Getenv("GIT_INDEX_FILE") != "" {
+	if err != nil || clean != in.Path || strings.ContainsAny(clean, "\x00\r\n") || !standardGitWorkspace() || p.Archived {
 		return snap, errors.New("不支持此路径或自定义索引，请使用标准仓库索引")
 	}
 	root, common, err := gitWriteScope(ctx, dir)
@@ -153,7 +153,11 @@ func readPartial(ctx context.Context, p *Project, in partialCommand) (partialSna
 	if err != nil {
 		return snap, err
 	}
-	snap.Version, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, clean, in.Staged, state, sha256.Sum256(snap.raw), snap.mode, patch)
+	ids, err := gitDirectoryIDs(root, common, meta)
+	if err != nil {
+		return snap, err
+	}
+	snap.Version, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, ids, clean, in.Staged, state, sha256.Sum256(snap.raw), snap.mode, patch)
 	return snap, err
 }
 

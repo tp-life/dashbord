@@ -80,13 +80,28 @@ func TestAutoStashBeforeSwitch(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "draft"), []byte("local"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	body := map[string]any{"action": "switch", "name": "next", "auto_stash": true}
+	body := branchCommand{Choice: branchChoice{Action: "switch", Name: "next", AutoStash: true}}
 	path := p.ID + "/git/branch"
 	if w := taskRequest(t, st, "POST", path, body); w.Code != 409 || fixtureGit(t, dir, "stash", "list") != "" {
 		t.Fatal("目标失效仍执行了储藏", w.Code)
 	}
 	fixtureGit(t, dir, "branch", "next")
-	w := taskRequest(t, st, "POST", path, body)
+	if w := taskRequest(t, st, "POST", path, body.Choice); w.Code != 409 {
+		t.Fatal("旧版请求跳过了预览", w.Code)
+	}
+	approved := branchApproval(t, st, p.ID, body.Choice)
+	// 仅替换同名文件内容，状态分类、数量和文件长度均不变。旧确认不能移走用户后来写入的版本。
+	for _, text := range []string{"other", "local"} {
+		if err = os.WriteFile(filepath.Join(dir, "draft"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if text == "other" {
+			if w := taskRequest(t, st, "POST", path, approved); w.Code != 409 || fixtureGit(t, dir, "stash", "list") != "" {
+				t.Fatal("未核对改动内容就执行了储藏", w.Code)
+			}
+		}
+	}
+	w := taskRequest(t, st, "POST", path, branchApproval(t, st, p.ID, body.Choice))
 	var reply struct{ Saved *StashEntry }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Saved == nil {
 		t.Fatal(w.Code, w.Body.String())
@@ -97,5 +112,46 @@ func TestAutoStashBeforeSwitch(t *testing.T) {
 	}
 	if fixtureGit(t, dir, "branch", "--show-current") != "next" || fixtureGit(t, dir, "status", "--porcelain") != "" {
 		t.Fatal("切换后的工作树不符合预期")
+	}
+}
+
+// branchApproval 接收 t（测试上下文）、st（*Store）、id（项目）与 choice（branchChoice）。
+// 返回可执行的确认请求。预览缺少真实起点、目标或版本时失败。
+func branchApproval(t *testing.T, st *Store, id string, choice branchChoice) branchCommand {
+	t.Helper()
+	w := taskRequest(t, st, "POST", id+"/git/branch", branchCommand{Choice: choice})
+	var view branchPlan
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Token == "" || view.Target == "" || view.Head == "" || view.Project != id || view.Choice != choice {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	return view.branchCommand
+}
+
+// TestBranchTargetChanges 接收 t（临时项目），无返回值。起点移动后仍可创建、目标移动后仍可删除、外部索引生效时失败。
+func TestBranchTargetChanges(t *testing.T) {
+	dir, st, p := sequenceFixture(t)
+	path := p.ID + "/git/branch"
+	base := fixtureGit(t, dir, "rev-parse", "HEAD^")
+	fixtureGit(t, dir, "branch", "merged", base)
+	create := branchApproval(t, st, p.ID, branchChoice{Action: "create", Name: "fresh", Base: "merged"})
+	remove := branchApproval(t, st, p.ID, branchChoice{Action: "delete", Name: "merged"})
+	// 两个提交都已合入，单靠 Git 的安全删除无法区分用户批准的到底是哪一个。
+	fixtureGit(t, dir, "branch", "-f", "merged", "HEAD")
+	for _, cmd := range []branchCommand{create, remove} {
+		if w := taskRequest(t, st, "POST", path, cmd); w.Code != 409 {
+			t.Fatal("移动后仍可执行", w.Code, w.Body.String())
+		}
+	}
+	if fixtureGit(t, dir, "branch", "--list", "fresh") != "" || fixtureGit(t, dir, "branch", "--show-current") != "main" {
+		t.Fatal("预览或过期请求改变了工作树")
+	}
+	for _, choice := range []branchChoice{create.Choice, remove.Choice} {
+		if w := taskRequest(t, st, "POST", path, branchApproval(t, st, p.ID, choice)); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(dir, ".git", "index"))
+	if w := taskRequest(t, st, "POST", path, branchCommand{Choice: branchChoice{Action: "switch", Name: "main"}}); w.Code != 409 {
+		t.Fatal("自定义索引允许批准", w.Code)
 	}
 }

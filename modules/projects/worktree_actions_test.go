@@ -207,3 +207,45 @@ func TestTreeRemovalMultipleRisks(t *testing.T) {
 		}
 	}
 }
+
+// replaceFixtureDirectory 接收 t（测试上下文）及 path（临时目录绝对路径），无返回值。
+// 保留旧目录以禁止文件号复用。子项原样移回新目录，确保只有父目录身份变化，任何移动失败都中止用例。
+func replaceFixtureDirectory(t *testing.T, path string) {
+	t.Helper()
+	old := filepath.Join(t.TempDir(), "old")
+	if err := os.Rename(path, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	items, err := os.ReadDir(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if err := os.Rename(filepath.Join(old, item.Name()), filepath.Join(path, item.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTreeReplacedAtSamePath 接收 t（独立仓库），无返回值。路径、分支和提交未变时仍须重新批准端口操作。
+// 使用清除端口避免依赖实际监听进程，旧批准被接受或新目录无法重新批准时失败。
+func TestTreeReplacedAtSamePath(t *testing.T) {
+	p, st, ws := treeFixture(t)
+	dir := filepath.Join(filepath.Dir(ws.Base.Root), "secondary")
+	fixtureGit(t, ws.Base.Root, "worktree", "add", "-b", "secondary", dir, ws.Base.Head)
+	in := treeRequest{workspaceAction: workspaceAction{Action: "port", Base: ws.Base, Tree: taskTree{Path: dir, Branch: "secondary", Head: ws.Base.Head}}}
+	in.Token = treeApproval(t, st, p.ID, in).Token
+	replaceFixtureDirectory(t, dir)
+	endpoint := p.ID + "/git/worktrees"
+	if w := taskRequest(t, st, "POST", endpoint, in); w.Code != 409 {
+		t.Fatal("目录替换后旧批准仍有效", w.Code, w.Body.String())
+	}
+	in.Token = ""
+	in.Token = treeApproval(t, st, p.ID, in).Token
+	if w := taskRequest(t, st, "POST", endpoint, in); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}

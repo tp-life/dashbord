@@ -1,6 +1,8 @@
 /** 变更页的本机 Git 进度与操作复核。刷新仅查询当前状态，所有修改均由用户针对最新预览单独确认。 */
 import { useEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice } from './runtime'
+import { useGitWriteAccess } from './useGitWriteAccess'
+import { useResourceSuspension } from './useResourceVisibility'
 import { projectsApi, type Commit, type GitRef, type GitStatus, type HubProject } from './api'
 
 const operations = {
@@ -70,6 +72,13 @@ export function SequencePanel({ project, status, writable, disabled, changed, se
   const active = state?.kind
   const choice = preview?.command
   const plan = preview?.plan
+  const access = useGitWriteAccess(project)
+  // 失去可见性后不能沿用旧确认。保留用户输入，重新读取 Git 进度，已经发送的写入不自动回滚。
+  useResourceSuspension(() => {
+    setPreview(undefined)
+    setAck(false)
+    if (preview || writing.current) setError('请核对本机操作进度和恢复点，再重新预览')
+  })
 
   useEffect(() => {
     alive.current = true
@@ -127,7 +136,7 @@ export function SequencePanel({ project, status, writable, disabled, changed, se
 
   /** 接收 command（一次固定操作），返回复核结果。确认只发送已展示过的参数，失败时不自动重跑。 */
   async function request(command: Choice) {
-    if (!writable || disabled || writing.current || (preview && !ack)) return
+    if (!writable || !access.isCurrent() || disabled || writing.current || (preview && !ack)) return
     writing.current = true
     setBusy(true)
     setError('')
@@ -135,7 +144,7 @@ export function SequencePanel({ project, status, writable, disabled, changed, se
     try {
       if (!preview) {
         const data = await api<Plan>(url + '/preview', { method: 'POST', body: JSON.stringify(command), timeoutMs: 25000 })
-        if (!alive.current) return
+        if (!alive.current || !access.isCurrent()) return
         setPreview({ command, plan: data })
         setAck(false)
         return
@@ -144,7 +153,7 @@ export function SequencePanel({ project, status, writable, disabled, changed, se
       const reply = await api<Result>(url, {
         method: 'POST', body: JSON.stringify({ ...preview.command, token: preview.plan.token }), timeoutMs: 95000,
       })
-      if (!alive.current) return
+      if (!alive.current || !access.isCurrent()) return
       if (reply.project.id !== project.id) throw new Error('项目回执不匹配，请刷新')
       setState(reply.state)
       setOpen(false)
@@ -157,7 +166,7 @@ export function SequencePanel({ project, status, writable, disabled, changed, se
         ' 操作前提交已保留在「历史与恢复」。')
       changed(reply)
     } catch (reason) {
-      if (!alive.current) return
+      if (!alive.current || !access.isCurrent()) return
       const message = reason instanceof Error ? reason.message : '请求未确认'
       setError(message + (preview ? '。请先核对工作树和恢复点。' : ''))
       if (preview) {
@@ -168,6 +177,7 @@ export function SequencePanel({ project, status, writable, disabled, changed, se
       setReload(n => n + 1)
     } finally {
       writing.current = false
+      if (alive.current && !access.isCurrent()) setReload(n => n + 1)
       if (alive.current) setBusy(false)
     }
   }

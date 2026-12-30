@@ -4,7 +4,6 @@ package projects
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,8 +28,13 @@ func newFixtureRepo(t *testing.T) string {
 	dir := t.TempDir()
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
-	t.Setenv("GIT_WORK_TREE", dir)
+	// Git 按临时目录自行定位仓库。宿主可能从提交钩子继承外部索引，空字符串仍会被 Git 解释为覆盖。
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
 	fixtureGit(t, dir, "init", "-b", "main")
 	fixtureGit(t, dir, "config", "user.name", "fixture")
 	fixtureGit(t, dir, "config", "user.email", "fixture@example.invalid")

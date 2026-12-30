@@ -37,6 +37,15 @@ type ResolvedRemote struct {
 	Authed      bool
 }
 
+// collabConnectionCurrent 接收 ctx（context.Context）、p（*Project，请求开始时的项目）和 rr（ResolvedRemote，原连接）。
+// 返回绑定是否一致。读取失败视为失效。项目和账号可独立更新，逐次重读，不在网络访问期间持有数据库事务或锁。
+func (m *Module) collabConnectionCurrent(ctx context.Context, p *Project, rr ResolvedRemote) bool {
+	current, err := m.st.GetProject(p.ID)
+	return err == nil && current.UpdatedAt.Equal(p.UpdatedAt) && current.Archived == p.Archived &&
+		current.LocalDir == p.LocalDir && current.RepoRemote == p.RepoRemote && current.GitAccountID == p.GitAccountID &&
+		m.resolveProjectRemote(ctx, current) == rr && ctx.Err() == nil
+}
+
 func providerLabel(p string) string {
 	switch p {
 	case GitProviderGitHub:
@@ -1091,7 +1100,7 @@ func (m *Module) handleCollabIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 列表与仓库标识分两次读取。期间切换账号或项目时丢弃旧数据，不向新连接展示旧账号的内容。
-	if !m.issueConnectionCurrent(r.Context(), p, rr) {
+	if !m.collabConnectionCurrent(r.Context(), p, rr) {
 		writeErr(w, http.StatusConflict, errIssueConnection)
 		return
 	}

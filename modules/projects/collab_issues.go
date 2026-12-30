@@ -227,7 +227,7 @@ func (m *Module) handleCollabImportIssue(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := repository.IssueTaskID(p.ID, rr.Provider, rr.BaseURL, repo, item.ID)
-	if id != in.ImportID || !m.issueConnectionCurrent(r.Context(), p, rr) {
+	if id != in.ImportID || !m.collabConnectionCurrent(r.Context(), p, rr) {
 		writeErr(w, http.StatusConflict, errors.New("议题或仓库已变化，请刷新列表后重新确认"))
 		return
 	}

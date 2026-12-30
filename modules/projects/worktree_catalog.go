@@ -190,10 +190,8 @@ func (m *Module) treeCatalogFor(ctx context.Context, p *Project) (treeCatalog, e
 // 移除只重读目标目录，减少进程、任务快照和实际移除之间的间隔。其他树的嵌套关系仍由完整注册表判断。
 func (m *Module) readTreeCatalog(ctx context.Context, p *Project, only string) (treeCatalog, error) {
 	var c treeCatalog
-	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
-		if os.Getenv(key) != "" {
-			return c, errors.New("请清除宿主的 Git 目录或索引覆盖后管理工作树")
-		}
+	if !standardGitWorkspace() {
+		return c, errors.New("请清除宿主的 Git 目录或索引覆盖后管理工作树")
 	}
 	ws, err := readProjectWorkspace(ctx, p)
 	if err != nil {

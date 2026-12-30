@@ -182,3 +182,30 @@ func TestSequenceRebaseTodo(t *testing.T) {
 		t.Fatal("接管了交互待办")
 	}
 }
+
+// TestHistoryAndSequenceDirectoryReplacement 接收 t（独立仓库），无返回值。
+// 原地替换 Git 管理目录后，旧合并和重置请求都须在建立恢复点之前停止。任何写入或未阻断都使测试失败。
+func TestHistoryAndSequenceDirectoryReplacement(t *testing.T) {
+	dir, st, p := sequenceFixture(t)
+	head := fixtureGit(t, dir, "rev-parse", "HEAD")
+	merge := repository.SequenceIntent{Kind: "merge", Action: "start", Ref: "refs/heads/topic", Target: fixtureGit(t, dir, "rev-parse", "topic")}
+	seq, err := inspectSequence(t.Context(), p, merge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := repository.HistoryIntent{Action: "soft", Target: fixtureGit(t, dir, "rev-parse", "HEAD^")}
+	history, err := inspectHistory(t.Context(), p, reset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceFixtureDirectory(t, filepath.Join(dir, ".git"))
+	if w := taskRequest(t, st, "POST", p.ID+"/git/sequence", sequenceCommand{SequenceIntent: merge, Token: seq.Token}); w.Code != 409 {
+		t.Fatal("仓库被替换后仍能合并", w.Code, w.Body.String())
+	}
+	if w := taskRequest(t, st, "POST", p.ID+"/git/history", historyCommand{HistoryIntent: reset, Token: history.Token}); w.Code != 409 {
+		t.Fatal("仓库被替换后仍能重置", w.Code, w.Body.String())
+	}
+	if fixtureGit(t, dir, "rev-parse", "HEAD") != head || fixtureGit(t, dir, "for-each-ref", historyPrefix) != "" || fixtureGit(t, dir, "status", "--porcelain") != "" {
+		t.Fatal("旧请求改变了当前提交、工作树或恢复点")
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -47,7 +48,18 @@ func TestCollabCheckoutProtection(t *testing.T) {
 	local := fixtureGit(t, dir, "rev-parse", "HEAD")
 	fixtureGit(t, dir, "switch", "main")
 	fixtureGit(t, dir, "update-server-info")
-	srv := httptest.NewServer(http.StripPrefix("/team/demo.git", http.FileServer(http.Dir(filepath.Join(dir, ".git")))))
+	files := http.StripPrefix("/team/demo.git", http.FileServer(http.Dir(filepath.Join(dir, ".git"))))
+	var edit atomic.Bool
+	sentinel := filepath.Join(dir, "during-fetch")
+	// 接收 w（HTTP 响应）和 r（Git 的抓取请求），无返回值。只在指定的一次请求插入外部修改，避免依赖计时。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if edit.Swap(false) {
+			if err := os.WriteFile(sentinel, []byte("keep"), 0600); err != nil {
+				t.Error(err)
+			}
+		}
+		files.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 	st, p := collabFixture(t, dir, srv.URL)
 	fixtureGit(t, dir, "remote", "add", "origin", p.RepoRemote)
@@ -64,6 +76,21 @@ func TestCollabCheckoutProtection(t *testing.T) {
 	sha := fixtureGit(t, dir, "rev-parse", "HEAD")
 	in := checkoutInput{Branch: "pr-12", SHA: sha, Source: repository.ReviewSource(p.ID, GitProviderGitea, srv.URL, "team/demo", p.RepoRemote)}
 	path += "/v2"
+	if w := taskRequest(t, st, http.MethodPost, path, map[string]string{"branch": "old", "source_key": in.Source, "head_sha": sha}); w.Code != 400 {
+		t.Fatal("旧客户端请求不能执行", w.Code)
+	}
+	// preview 接收 choice（checkoutInput，当前选择），返回已核对的确认请求。预览缺少来源或批准版本时终止。
+	preview := func(choice checkoutInput) checkoutInput {
+		t.Helper()
+		choice.Token = ""
+		w := taskRequest(t, st, http.MethodPost, path, choice)
+		var v checkoutPreview
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Token == "" || v.Project != p.ID || v.Number != 12 ||
+			v.From != "main" || v.Head != fixtureGit(t, dir, "rev-parse", "HEAD") || v.Source != choice.Source || v.Branch != choice.Branch || v.SHA != choice.SHA {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return v.checkoutInput
+	}
 	if w := taskRequest(t, st, http.MethodPost, path, in); w.Code != 409 || !strings.Contains(w.Body.String(), local[:12]) {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -79,7 +106,7 @@ func TestCollabCheckoutProtection(t *testing.T) {
 	}
 	fixtureGit(t, dir, "commit", "-m", "手动保存")
 	in.SHA = local
-	if w := taskRequest(t, st, http.MethodPost, path, in); w.Code != 409 || !strings.Contains(w.Body.String(), "提交已变化") {
+	if w := taskRequest(t, st, http.MethodPost, path, preview(in)); w.Code != 409 || !strings.Contains(w.Body.String(), "提交已变化") {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if fixtureGit(t, dir, "branch", "--show-current") != "main" || fixtureGit(t, dir, "branch", "--list", "review/12") != "" {
@@ -92,7 +119,39 @@ func TestCollabCheckoutProtection(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	in.Source = source
-	if w := taskRequest(t, st, http.MethodPost, path, in); w.Code != 200 {
+	stale := preview(in)
+	fixtureGit(t, dir, "switch", "-c", "same-head")
+	if w := taskRequest(t, st, http.MethodPost, path, stale); w.Code != 409 || fixtureGit(t, dir, "branch", "--show-current") != "same-head" {
+		t.Fatal("相同提交下切换分支沿用了旧批准", w.Code)
+	}
+	fixtureGit(t, dir, "switch", "main")
+	tampered := preview(in)
+	tampered.Branch = "another"
+	if w := taskRequest(t, st, http.MethodPost, path, tampered); w.Code != 409 {
+		t.Fatal("改名后沿用了旧批准", w.Code)
+	}
+	stale = preview(in)
+	if _, err := st.UpdateGitAccount(p.GitAccountID, GitAccountInput{Name: "已更新", Provider: GitProviderGitea, BaseURL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if w := taskRequest(t, st, http.MethodPost, path, stale); w.Code != 409 {
+		t.Fatal("账号变化后沿用了旧批准", w.Code)
+	}
+	edit.Store(true)
+	approved := preview(in)
+	if !edit.Load() {
+		t.Fatal("只读预览访问了远端")
+	}
+	if w := taskRequest(t, st, http.MethodPost, path, approved); w.Code != 409 || edit.Load() || fixtureGit(t, dir, "branch", "--show-current") != "main" {
+		t.Fatal("抓取期间新增文件未阻止切换", w.Code, w.Body.String())
+	}
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" || fixtureGit(t, dir, "stash", "list") != "" {
+		t.Fatal("外部修改丢失或被自动储藏", err)
+	}
+	if err := os.Remove(sentinel); err != nil {
+		t.Fatal(err)
+	}
+	if w := taskRequest(t, st, http.MethodPost, path, preview(in)); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if fixtureGit(t, dir, "branch", "--show-current") != "review/12" || fixtureGit(t, dir, "rev-parse", "HEAD") != sha ||

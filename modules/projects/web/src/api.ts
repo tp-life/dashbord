@@ -1,4 +1,5 @@
 /** 项目模块的 HTTP 协议及本地展示类型。写操作与只读预览分开，避免旧端忽略用户确认的目标。 */
+import type { CheckoutTarget, CheckoutPreview, CheckoutReceipt } from './checkoutReceipt'
 import { COMMIT_PAGE } from './graph'
 import { workMatches } from './taskDraftVault'
 import { loadProjectPages, projectSummary, type ProjectPage } from './projectPages'
@@ -317,6 +318,12 @@ export type StashSelection = {
 }
 export type StashPreview = { entry: StashEntry; branch: string; head: string; summary: string; token: string }
 
+/** 普通分支操作只携带本地候选，服务端预览固定实际目标及储藏范围，不提交工作树文件正文。 */
+export type BranchChoice = { action: 'switch' | 'create' | 'delete'; name: string; base?: string; auto_stash?: boolean }
+export type BranchPlan = {
+  project_id: string; choice: BranchChoice; from_branch: string; from_head: string; target: string; changes: number; token: string
+}
+
 /** 本机恢复原件包含工作树私有路径，禁止随项目元数据、任务草稿或备份发送。 */
 export type GitRecovery = { path: string; original: string; at: string; source?: 'index' | 'worktree' }
 export const gitOpsApi = {
@@ -345,11 +352,13 @@ export const gitOpsApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  branch: (id: string, body: { action: 'switch' | 'create' | 'delete'; name: string; base?: string; auto_stash?: boolean }) =>
-    api<{ ok: boolean; output: string; stashed?: boolean; saved?: StashEntry | null; status?: GitStatus; refs: GitRef[]; project: HubProject }>(`${base(id)}/git/branch`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+  /** 接收 id（string，项目）和 choice（BranchChoice），返回只读预览。旧服务端不识别嵌套选择，不能触发写入。 */
+  branchPreview: (id: string, choice: BranchChoice) =>
+    api<BranchPlan>(`${base(id)}/git/branch`, { method: 'POST', body: JSON.stringify({ choice }), timeoutMs: 25000 }),
+  /** 接收 id（string）、choice（BranchChoice）及 token（string，批准版本），返回仓库与储藏回执，漂移时抛错。 */
+  branch: (id: string, choice: BranchChoice, token: string) =>
+    api<{ ok: boolean; token: string; stashed: boolean; saved?: StashEntry | null; status: GitStatus; refs: GitRef[]; project: HubProject }>(
+      `${base(id)}/git/branch`, { method: 'POST', body: JSON.stringify({ choice, token }), timeoutMs: 35000 }),
 }
 
 export interface DecomposedTask {
@@ -1304,11 +1313,16 @@ export const collabApi = {
   /** 按 id（项目）、state（评审状态）、signal（取消信号）及 taskRefs（是否请求任务身份）读取平台评审候选，返回列表或请求错误。 */
   prs: (id: string, state: 'open' | 'closed' | 'all' = 'open', signal?: AbortSignal, taskRefs = false) =>
     api<{ provider: string; provider_label: string; prs: RemotePR[]; task_keys?: Record<string, string> }>(`${base(id)}/collab/prs?state=${state}${taskRefs ? '&task_refs=1' : ''}`, { signal }),
-  /** 按 id（string）、num（number）及预览来源、提交、新分支（均为 string）检出。返回异步状态，冲突时拒绝。 */
-  checkoutPR: (id: string, num: number, source_key: string, head_sha: string, branch: string) =>
-    api<{ ok: boolean; branch: string; status: GitStatus; project: HubProject }>(`${base(id)}/collab/prs/${num}/checkout/v2`, {
-      method: 'POST',
-      body: JSON.stringify({ source_key, head_sha, branch }),
+  /** 接收 id（string，项目）、num（number，评审号）、target（CheckoutTarget）及 signal（AbortSignal）。
+   * 返回只读检出预览，账号、目录或索引冲突时拒绝。逐项取值，禁止把旧 token 混入预览。 */
+  previewCheckout: (id: string, num: number, { source_key, head_sha, new_branch }: CheckoutTarget, signal: AbortSignal) =>
+    api<CheckoutPreview>(`${base(id)}/collab/prs/${num}/checkout/v2`, {
+      method: 'POST', signal, timeoutMs: 25000, body: JSON.stringify({ source_key, head_sha, new_branch }),
+    }),
+  /** 接收 view（CheckoutPreview，本次完整确认），返回检出后的实际状态。超时或失败后禁止自动重试。 */
+  checkoutPR: ({ project_id, number, source_key, head_sha, new_branch, token }: CheckoutPreview) =>
+    api<CheckoutReceipt>(`${base(project_id)}/collab/prs/${number}/checkout/v2`, {
+      method: 'POST', timeoutMs: 95000, body: JSON.stringify({ source_key, head_sha, new_branch, token }),
     }),
   /** 传入 id（项目）、num（编号）和 intent（选择），返回平台核验预览，身份或版本异常时拒绝。 */
   previewReview: (id: string, num: number, intent: ReviewIntent) =>

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { openApi, scriptsApi, type Opener, type ScriptRun } from './api'
 import { Notice, useLiveEvent, useShell } from './runtime'
+import { useResourceWindow } from './useResourceVisibility'
 import { applyTree, listTrees, previewTree, type TreeCatalog, type TreeChoice, type TreePreview, type TreeRow } from './worktrees'
 
 const labels = { checkout: '检出已有分支', worktree: '创建分支和工作树', remove: '移除工作树', port: '更新端口', open: '打开编辑器', run: '运行命令' }
@@ -11,12 +12,13 @@ type Choose = (choice: TreeChoice) => void
 /** 接收 Props（项目、写权限、刷新序号与更新回调），返回折叠入口。关闭时销毁目录和授权草稿，无外部写入或异常。 */
 export function WorktreesPanel(props: Props) {
   const [expanded, setExpanded] = useState(false)
+  const { visibility } = useResourceWindow()
   return <section className="ui-card min-w-0 space-y-3 p-3 text-[13px]">
     <button type="button" className="flex w-full items-center justify-between gap-3 text-left" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <strong>本机工作树</strong><span className="text-xs text-muted">{expanded ? '收起' : '查看目录、端口与运行状态'}</span>
     </button>
     {/* 权限变化时仅重建清单，保留面板的展开状态，清除旧操作预览和端口输入。 */}
-    {expanded && <TreeManager key={props.writable ? 'write' : 'read'} {...props} />}
+    {expanded && visibility > 0 && <TreeManager key={visibility + (props.writable ? 'write' : 'read')} {...props} />}
   </section>
 }
 
@@ -86,7 +88,8 @@ function TreeManager({ writable, id, seq, onRun, onBumped }: Props) {
 
   /** 接收可选 run（已登记的命令），返回一次确认的完成通知。停止只传运行标识，禁止把进程号作为授权。 */
   async function execute(run?: ScriptRun) {
-    if (!writable || writing.current || (!run && !preview) || !request.current || request.current.signal.aborted) return
+    const ctl = request.current
+    if (!writable || document.hidden || writing.current || (!run && !preview) || !ctl || ctl.signal.aborted) return
     writing.current = true
     setBusy(true)
     setPreview(undefined)
@@ -95,21 +98,28 @@ function TreeManager({ writable, id, seq, onRun, onBumped }: Props) {
       else if (preview) {
         // 显式启动成功后仅定位新任务，切换页签不改变服务端进程生命周期。
         const started = await applyTree(id, preview)
+        if (ctl.signal.aborted) return
         if (started && preview.request.action === 'run') onRun(started)
       }
+      if (ctl.signal.aborted) return
       notify(run ? '已请求停止命令' : preview?.request.action === 'run' ? '命令已启动，可在底部控制台查看输出' : '本机操作已完成')
     } catch (reason) {
-      notify((reason instanceof Error ? reason.message : '未收到执行结果') + '。请核对当前目录和运行记录。', true)
+      if (!ctl.signal.aborted) notify((reason instanceof Error ? reason.message : '未收到执行结果') + '。请核对当前目录和运行记录。', true)
     } finally {
       writing.current = false
-      if (preview?.request.action === 'checkout' || preview?.request.action === 'worktree') onBumped()
-      if (!request.current?.signal.aborted) void load()
+      if (!ctl.signal.aborted) {
+        if (preview?.request.action === 'checkout' || preview?.request.action === 'worktree') onBumped()
+        void load()
+      }
     }
   }
 
   /** 接收 run（本项目运行记录），打开停止确认，无返回值。取消不发请求，执行错误由统一入口处理。 */
   function stop(run: ScriptRun) {
-    confirm({ title: '停止 ' + run.name + '？', description: run.worktree ?? catalog?.base.root ?? '', confirmLabel: '停止命令', onConfirm: () => execute(run) })
+    // 停止确认在宿主中独立存在。清单重读后，旧进程行不能借用新请求继续执行。
+    const ctl = request.current
+    confirm({ title: '停止 ' + run.name + '？', description: run.worktree ?? catalog?.base.root ?? '', confirmLabel: '停止命令',
+      onConfirm: async () => { if (ctl && !ctl.signal.aborted) await execute(run) } })
   }
 
   return <>

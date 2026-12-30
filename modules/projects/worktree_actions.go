@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,13 +24,23 @@ type treeRequest struct {
 
 // treePlan 是用户可见的执行预览。私有目录和命令来源的证据不随回执公开。
 type treePlan struct {
-	Tree    taskTree `json:"tree"`
-	Port    int      `json:"port"`
-	Command string   `json:"command,omitempty"`
-	Target  string   `json:"target,omitempty"`
-	Token   string   `json:"token"`
-	meta    string
-	script  Script
+	Tree        taskTree `json:"tree"`
+	Port        int      `json:"port"`
+	Command     string   `json:"command,omitempty"`
+	Target      string   `json:"target,omitempty"`
+	Token       string   `json:"token"`
+	meta        string
+	directories [][2]uint64
+	script      Script
+}
+
+// treeDirectories 接收 base（workspaceBase，当前绑定）及 plan（treePlan，服务端解析的实际目标）。
+// 返回目录身份序列或错误。创建前目标尚不存在，绑定其父目录；其他动作同时绑定工作树和 Git 私有目录。
+func treeDirectories(base workspaceBase, plan treePlan) ([][2]uint64, error) {
+	if plan.meta == "" {
+		return gitDirectoryIDs(base.Root, base.Common, filepath.Dir(plan.Tree.Path))
+	}
+	return gitDirectoryIDs(base.Root, base.Common, plan.Tree.Path, plan.meta)
 }
 
 var treeScriptName = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_:./-]*$")
@@ -161,7 +172,12 @@ func prepareTree(ctx context.Context, id string, c treeCatalog, in treeRequest) 
 	}
 	// 请求摘要不包含自己，项目、目录、原始选择、实际分支和执行内容任一变化均需重新确认。
 	in.Token = ""
-	token, err := partialDigest(id, c.Base, in, plan, plan.meta, manifest, c.Branches[plan.Target])
+	ids, err := treeDirectories(c.Base, plan)
+	if err != nil {
+		return plan, err
+	}
+	plan.directories = ids
+	token, err := partialDigest(id, c.Base, in, plan, plan.meta, ids, manifest, c.Branches[plan.Target])
 	plan.Token = token
 	return plan, err
 }
@@ -249,7 +265,10 @@ func (m *Module) executeTree(w http.ResponseWriter, r *http.Request, p *Project,
 		writeErr(w, 409, err)
 		return
 	}
-	if plan.Token != in.Token || ctx.Err() != nil {
+	// 进程探测和命令清单读取期间项目可能被同步改绑。用独立短查询复核，不持有数据库事务等待 Git。
+	latest, err := m.st.GetProject(p.ID)
+	if err != nil || latest.Archived || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) ||
+		plan.Token != in.Token || ctx.Err() != nil {
 		writeErr(w, 409, errors.New("工作树预览已失效，请重新核对"))
 		return
 	}
@@ -258,18 +277,12 @@ func (m *Module) executeTree(w http.ResponseWriter, r *http.Request, p *Project,
 		err = m.openTaskTree(ctx, c.ws, in.workspaceAction)
 	case "worktree", "checkout":
 		err = createTaskBranch(ctx, c.ws, in.workspaceAction)
-		if err == nil && plan.Port != 0 {
+		if err == nil {
 			// 检出钩子可能移动分支或改变目录。创建后再次验证身份，不把端口写入替换后的目录。
-			var meta string
 			row := treeRow{taskTree: plan.Tree}
-			err = inspectTree(ctx, c, &row)
-			meta = row.meta
-			if err == nil && row.Port == 0 && treePortFree(plan.Port) {
-				err = saveTreePort(meta, plan.Port)
-			} else if err == nil {
-				err = errors.New("端口已变化")
-			}
-			if err != nil {
+			if inspectTree(ctx, c, &row) != nil {
+				err = errors.New("已执行工作树创建，但无法确认目录、分支和起点，请刷新核对，勿重复创建")
+			} else if plan.Port != 0 && (row.Port != 0 || !treePortFree(plan.Port) || saveTreePort(row.meta, plan.Port) != nil) {
 				err = errors.New("工作树已创建，端口未能保存，请刷新后单独设置")
 			}
 		}
@@ -278,8 +291,12 @@ func (m *Module) executeTree(w http.ResponseWriter, r *http.Request, p *Project,
 	case "remove":
 		// 只调用 Git 的非强制移除，不删除分支，也不自行递归清理失败的目录。
 		// 忽略文件不受 Git 自己的脏目录保护，移除前最后一次核对额外文件及本机恢复区。
-		if !treeMetadataSafe(plan.meta) || !treeFilesSafe(ctx, plan.Tree.Path) {
+		row := treeRow{taskTree: plan.Tree}
+		if !treeMetadataSafe(plan.meta) || !treeFilesSafe(ctx, plan.Tree.Path) ||
+			inspectTree(ctx, c, &row) != nil || row.Changes != 0 || row.Ignored != 0 || row.Port != plan.Port || row.Occupied || row.meta != plan.meta {
 			err = errors.New("工作树文件或恢复区已变化，请重新预览")
+		} else if ids, e := treeDirectories(c.Base, plan); e != nil || !slices.Equal(ids, plan.directories) {
+			err = errors.New("工作树目录已被替换，请重新预览")
 		} else {
 			_, err = runGit(ctx, c.Base.Root, "worktree", "remove", "--", plan.Tree.Path)
 		}

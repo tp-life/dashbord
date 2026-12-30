@@ -152,6 +152,10 @@ func readSequence(ctx context.Context, p *Project) (sequenceSnapshot, error) {
 		return view, err
 	}
 	view.root, view.common, view.meta = root, common, meta
+	ids, err := gitDirectoryIDs(root, common, meta)
+	if err != nil {
+		return view, err
+	}
 	markers, err := sequenceMarkers(meta)
 	if err != nil {
 		return view, err
@@ -180,8 +184,8 @@ func readSequence(ctx context.Context, p *Project) (sequenceSnapshot, error) {
 		}
 	}
 	classifySequence(&view, markers)
-	if os.Getenv("GIT_INDEX_FILE") != "" {
-		view.Blocked = "当前设置了自定义 Git 索引，请先恢复标准工作树索引"
+	if p.Archived || !standardGitWorkspace() {
+		view.Blocked = "请确认项目未归档且使用当前工作树的标准仓库与索引"
 	}
 	if view.Kind == "rebase" && view.Blocked == "" {
 		oid, e := runGit(ctx, root, "rev-parse", "--verify", "refs/heads/"+view.Branch)
@@ -190,7 +194,7 @@ func readSequence(ctx context.Context, p *Project) (sequenceSnapshot, error) {
 		}
 	}
 	view.Controls = view.SequenceState.Controls()
-	view.version, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, raw, markers)
+	view.version, err = partialDigest(p.ID, p.UpdatedAt, root, common, meta, ids, raw, markers)
 	return view, err
 }
 

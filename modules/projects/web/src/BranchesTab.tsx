@@ -1,12 +1,12 @@
 /** 本机分支列表和切换操作。自动保存的储藏只显示在当前项目，不写入任务和项目同步数据。 */
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, GitBranch, Loader2, Plus, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
 import { useGitWriteAccess } from './useGitWriteAccess'
 import { WorktreesPanel } from './WorktreesPanel'
 import { Dialog, Field } from './runtime'
 import { Card, Notice } from './runtime'
-import { gitOpsApi, isDirty, projectsApi, relTime, type GitRef, type GitStatus, type HubProject } from './api'
+import { gitOpsApi, isDirty, projectsApi, relTime, type BranchChoice, type BranchPlan, type GitRef, type GitStatus, type HubProject } from './api'
 
 /** 接收项目参数对象（HubProject、GitStatus、刷新序号和更新回调），返回分支视图。切换中断时保留恢复指引供用户核对。 */
 export function BranchesTab({
@@ -29,6 +29,8 @@ export function BranchesTab({
   const [refs, setRefs] = useState<GitRef[] | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const attempt = useRef(0)
+  const sending = useRef(false)
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const [baseRef, setBaseRef] = useState('')
@@ -42,6 +44,9 @@ export function BranchesTab({
     setNewName('')
     setBaseRef('')
   }, [project.id, project.local_dir, write.available])
+
+  // 宿主确认框可能跨刷新存活。新列表生效前作废旧序号，避免按已经消失的选项执行。
+  useLayoutEffect(() => { attempt.current++ }, [project.id, project.local_dir, seq, write.available])
 
   // 只读模式仍可查看分支和标签。重新绑定、切换项目或收到刷新序号后，旧分支响应不能覆盖新列表。
   useEffect(() => {
@@ -60,92 +65,85 @@ export function BranchesTab({
   const dirty = isDirty(status || project.git)
   const localBranches = (refs || []).filter((r) => r.kind === 'local')
 
-  /** 接收 name（本地分支名）和 withStash（是否先储藏），返回异步处理结果。失败后重新读取实际状态。 */
-  const doSwitch = async (name: string, withStash = false) => {
-    if (!write.isCurrent()) return
+  /** 接收 choice（BranchChoice）、plan（BranchPlan）和 generation（number，当前确认序号）。
+   * 返回执行的异步结果。每次批准只能发一次，若已经储藏但切换失败，保留服务器给出的对象号。 */
+  async function apply(choice: BranchChoice, plan: BranchPlan, generation: number) {
+    if (!write.isCurrent() || generation !== attempt.current || sending.current) return
+    attempt.current++
+    sending.current = true
     setBusy(true)
     try {
-      const r = await gitOpsApi.branch(project.id, { action: 'switch', name, auto_stash: withStash })
-      setRefs(r.refs)
-      if (r.status) onStatusChanged(r.status, r.project)
-      onBumped()
-      if (r.saved) setStashNote('原改动已保留，打开变更页的储藏列表，按对象号核对后恢复。' + r.saved.oid)
-      notify(r.stashed ? `已自动 Stash 并切换到 ${name}` : `已切换到分支 ${name}`)
-    } catch (e: any) {
-      if (withStash) setStashNote(e.message + '。请在变更页核对储藏列表和当前文件。')
-      onBumped()
-      notify('切换分支失败：' + e.message, true)
+      const reply = await gitOpsApi.branch(project.id, choice, plan.token)
+      if (!write.isCurrent()) return
+      const deleting = choice.action === 'delete'
+      const branch = deleting ? plan.from_branch : choice.name
+      const head = deleting ? plan.from_head : plan.target
+      if (!reply.ok || reply.token !== plan.token || reply.project?.id !== project.id ||
+        reply.status?.branch !== branch || reply.status.head_sha !== head || !Array.isArray(reply.refs) ||
+        (!!choice.auto_stash && plan.changes > 0 && !reply.saved?.oid)) {
+        throw new Error('未收到匹配的分支回执，请刷新仓库并核对储藏列表')
+      }
+      setRefs(reply.refs)
+      onStatusChanged(reply.status, reply.project)
+      if (choice.action === 'create') { setNewName(''); setBaseRef('') }
+      if (reply.saved) setStashNote('原改动已保留，打开变更页按对象号核对后恢复。' + reply.saved.oid)
+      notify(deleting ? '已删除本地分支 ' + choice.name : '已切换到分支 ' + choice.name)
+    } catch (reason) {
+      if (!write.isCurrent()) return
+      const message = reason instanceof Error ? reason.message : '请先核对本机分支和工作树'
+      if (choice.auto_stash) setStashNote(message + '。请在变更页核对储藏列表和当前文件。')
+      notify(message, true)
     } finally {
+      sending.current = false
       setBusy(false)
+      if (write.isCurrent()) onBumped()
     }
   }
 
-  /** 接收 name（字符串，本地分支名），无返回值。存在改动时先取得储藏确认，过期确认不执行。 */
-  const handleSwitch = (name: string) => {
-    if (dirty) {
+  /** 接收 choice（BranchChoice，用户刚选择的动作），返回预览请求的完成通知。
+   * 列表中的分支若已移动，先刷新再选。确认框展示真实起点与改动数量，取消不会触发自动储藏。 */
+  async function preview(choice: BranchChoice) {
+    if (!write.isCurrent() || !choice.name || sending.current) return
+    const generation = ++attempt.current
+    sending.current = true
+    setBusy(true)
+    try {
+      const plan = await gitOpsApi.branchPreview(project.id, choice)
+      if (!write.isCurrent() || generation !== attempt.current) return
+      const start = choice.action === 'create' ? choice.base : choice.name
+      const expected = start ? localBranches.find(row => row.name === start)?.sha : plan.from_head
+      if (plan.project_id !== project.id || !expected || plan.target !== expected || !plan.from_head ||
+        plan.choice?.name !== choice.name || plan.choice.action !== choice.action ||
+        (plan.choice.base || '') !== (choice.base || '') || !!plan.choice.auto_stash !== !!choice.auto_stash ||
+        !Number.isSafeInteger(plan.changes) || plan.changes < 0 || !/^[a-f0-9]{64}$/.test(plan.token)) {
+        onBumped()
+        throw new Error('分支或预览已变化，请刷新后重新选择')
+      }
+      const deleting = choice.action === 'delete'
+      const action = deleting ? '安全删除' : choice.action === 'create' ? '创建并切换到' : '切换到'
+      const effect = deleting ? '仅删除已合入当前提交的本地分支。'
+        : !plan.changes ? '工作树干净，不执行储藏。'
+        : choice.auto_stash ? '将先储藏 ' + plan.changes + ' 项改动，包含未跟踪文件，切换后保留储藏。'
+        : '将携带 ' + plan.changes + ' 项改动切换，若发生冲突则停止。'
+      if (choice.action === 'create') setCreating(false)
       confirm({
-        title: `切换到分支「${name}」？`,
-        description: '当前工作区有未提交改动。确认将自动执行 git stash push -u 暂存当前改动后再切换分支。',
-        confirmLabel: '先 Stash 并切换',
-        onConfirm: () => doSwitch(name, true),
+        title: action + '「' + choice.name + '」？',
+        description: '当前 ' + (plan.from_branch || '游离提交') + ' ' + plan.from_head.slice(0, 12) +
+          '，目标 ' + plan.target.slice(0, 12) + '。' + effect,
+        danger: deleting, confirmLabel: deleting ? '安全删除' : '确认切换',
+        onConfirm: () => apply(choice, plan, generation),
       })
-      return
-    }
-    void doSwitch(name, false)
-  }
-
-  /** 无参数，按输入的新名称和起点创建并切换，返回异步处理结果。失败时不自动清理可能已经生成的储藏。 */
-  const handleCreate = async () => {
-    if (!write.isCurrent() || !newName.trim()) return
-    setBusy(true)
-    try {
-      const r = await gitOpsApi.branch(project.id, {
-        action: 'create',
-        name: newName.trim(),
-        base: baseRef || undefined,
-        auto_stash: dirty && autoStash,
-      })
-      setRefs(r.refs)
-      if (r.status) onStatusChanged(r.status, r.project)
-      setCreating(false)
-      setNewName('')
-      setBaseRef('')
-      onBumped()
-      if (r.saved) setStashNote('原改动已保留，打开变更页的储藏列表，按对象号核对后恢复。' + r.saved.oid)
-      notify(`已创建并切换到分支 ${newName.trim()}`)
-    } catch (e: any) {
-      if (dirty && autoStash) setStashNote(e.message + '。请在变更页核对储藏列表和当前文件。')
-      onBumped()
-      notify('创建分支失败：' + e.message, true)
+    } catch (reason) {
+      if (write.isCurrent()) notify(reason instanceof Error ? reason.message : '无法核对分支，请刷新列表', true)
     } finally {
+      sending.current = false
       setBusy(false)
     }
   }
 
-  /** 接收 name（字符串，待删除分支），无返回值。确认后再次核对工作树，Git 拒绝时保留分支并提示。 */
-  const handleDelete = (name: string) => {
-    confirm({
-      title: `删除本地分支「${name}」？`,
-      description: '仅执行安全删除（git branch -d），若分支存在未合并的提交会被 Git 自动拒绝。',
-      danger: true,
-      confirmLabel: '安全删除',
-      /** 无参数，返回删除操作的完成信号。宿主保留的旧确认即使稍后被点击也不能写入新工作树。 */
-      onConfirm: async () => {
-        if (!write.isCurrent()) return
-        setBusy(true)
-        try {
-          const r = await gitOpsApi.branch(project.id, { action: 'delete', name })
-          setRefs(r.refs)
-          if (r.status) onStatusChanged(r.status, r.project)
-          onBumped()
-          notify(`已删除本地分支 ${name}`)
-        } catch (e: any) {
-          notify('删除分支失败：' + e.message, true)
-        } finally {
-          setBusy(false)
-        }
-      },
-    })
+  /** 无参数，返回新分支只读核对结果。起点缺省为当次实际 HEAD，改名或重新选择后必须再次确认。 */
+  function handleCreate() {
+    return preview({ action: 'create', name: newName.trim(), base: baseRef || undefined, auto_stash: dirty && autoStash })
   }
 
   if (error) return <Notice tone="error">{error}</Notice>
@@ -200,7 +198,7 @@ export function BranchesTab({
                   <span className="shrink-0 text-right text-[12px] text-muted sm:w-20">{relTime(r.at)}</span>
                   {write.available && s.kind === 'local' && !r.current && (
                     <div className="flex shrink-0 items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
-                      <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => handleSwitch(r.name)}>
+                      <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => void preview({ action: 'switch', name: r.name, auto_stash: dirty })}>
                         切换
                       </button>
                       <button
@@ -208,7 +206,7 @@ export function BranchesTab({
                         className="ui-btn ui-btn-ghost h-6 px-1.5 text-tone-error"
                         disabled={busy}
                         title="安全删除已合并分支 (-d)"
-                        onClick={() => handleDelete(r.name)}
+                        onClick={() => void preview({ action: 'delete', name: r.name })}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -228,14 +226,14 @@ export function BranchesTab({
         <Dialog
           title="新建本地分支"
           description="创建后自动切换到新分支。"
-          onClose={() => setCreating(false)}
+          onClose={() => { if (!busy) setCreating(false) }}
           footer={
             <>
-              <button type="button" className="ui-btn" onClick={() => setCreating(false)}>
+              <button type="button" className="ui-btn" disabled={busy} onClick={() => setCreating(false)}>
                 取消
               </button>
               <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !newName.trim()} onClick={() => void handleCreate()}>
-                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 创建并切换
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 预览切换
               </button>
             </>
           }
@@ -244,7 +242,7 @@ export function BranchesTab({
             <Field label="新分支名">
               <input
                 className="ui-input font-mono"
-                value={newName}
+                disabled={busy} value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void handleCreate()}
                 placeholder="feat/new-feature"
@@ -252,7 +250,7 @@ export function BranchesTab({
               />
             </Field>
             <Field label="基于起点（可选）" hint="留空则从当前 HEAD 创建">
-              <select className="ui-select font-mono text-[12.5px]" value={baseRef} onChange={(e) => setBaseRef(e.target.value)}>
+              <select className="ui-select font-mono text-[12.5px]" disabled={busy} value={baseRef} onChange={(e) => setBaseRef(e.target.value)}>
                 <option value="">当前 HEAD</option>
                 {localBranches.map((b) => (
                   <option key={b.name} value={b.name}>
@@ -263,7 +261,7 @@ export function BranchesTab({
             </Field>
             {dirty && (
               <label className="flex items-center gap-2 text-[12.5px] text-muted">
-                <input type="checkbox" checked={autoStash} onChange={(e) => setAutoStash(e.target.checked)} />
+                <input type="checkbox" disabled={busy} checked={autoStash} onChange={(e) => setAutoStash(e.target.checked)} />
                 当前工作区有未提交改动，切换前自动 Stash 暂存
               </label>
             )}
