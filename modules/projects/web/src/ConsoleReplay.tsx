@@ -1,6 +1,6 @@
 /** 从控制台申请全新批准。旧日志只能提供运行标识，不能携带参数、临时值、流程依赖或启动凭据。 */
 import { useEffect, useRef, useState } from 'react'
-import { Dialog, Notice } from './runtime'
+import { Dialog, Notice, useLiveEvent } from './runtime'
 import { scriptsApi, type ProfilePreview, type ProfileRuntime, type ScriptRun } from './api'
 import { ProfileInputs, ProfileScope } from './ProfileInputs'
 import { ProfileSummary } from './RunProfiles'
@@ -19,11 +19,45 @@ export function ConsoleReplay({ run, close, select }: Props) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const sending = useRef(false)
+  const [revision, setRevision] = useState(0)
+  const [checked, setChecked] = useState(0)
+  const revoked = useRef(false)
   const project = run.project_id
   const managed = run.workflow && (run.workflow_owner || project)
   const page = useResourceWindow()
   // 仅关闭重跑确认。工作流自己清除临时变量，保留便携定义的编辑草稿。后台已有任务仍由宿主负责。
   useResourceSuspension(() => { if (!managed) close() })
+
+  // 同步可能先于重跑范围返回。先登记事件代次，取得原始版本后再校验，不能把新版本和旧输入拼接起来。
+  // 工作流由 FlowDialog 校验每个引用，普通命令没有运行配置版本，不额外读取变量。
+  useLiveEvent(event => {
+    if (!managed && run.script_id.startsWith('profile:') && (event.type === 'projects.changed' || event.type === 'reset')) {
+      setRevision(value => value + 1)
+    }
+  })
+  const checking = !!scope?.profile && revision !== checked
+  useEffect(() => {
+    if (!checking || !scope?.profile || !scope.version) return
+    const controller = new AbortController()
+    const runtime = review?.runtime
+    // 只传原始身份和目录，不发送保存补丁、临时值或批准。读取接口要求该版本仍是唯一有效分支。
+    // 无关配置变化时保留用户输入。改版、分支、移除或无法核实时销毁批准，并阻止在途预览重新打开它。
+    const root = runtime?.root ?? run.worktree ?? ''
+    void scriptsApi.profileInputs(project, scope.profile, scope.version, root, undefined, undefined, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      // 批准绑定用户最终选择的工作树。版本没变但目录身份或设备变量已改变时，同样不能继续使用旧批准。
+      if (!result.base || (runtime && result.base !== runtime.base)) throw new Error('本机输入已变化')
+      setChecked(revision)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      revoked.current = true
+      setScope(undefined)
+      setReview(undefined)
+      setError('无法核实原运行配置，已清除本次输入与批准。请关闭后重新核对。')
+    })
+    // 后续事件和组件卸载均使这次读取失效，迟到的错误不能撤销新一轮已核实的输入。
+    return () => controller.abort()
+  }, [checking, revision, scope, project, run.worktree, review])
 
   // 重挂载仅重新申请预览，任何真正的执行都必须经过下方独立的确认按钮。
   useEffect(() => {
@@ -52,7 +86,7 @@ export function ConsoleReplay({ run, close, select }: Props) {
 
   /** 接收 runtime（仅在配置预检时传入）。返回异步完成信号，首次预检不能启动，重复确认和网络重发均不允许。 */
   async function submit(runtime?: ProfileRuntime) {
-    if (sending.current || !page.isCurrent()) return
+    if (sending.current || checking || revoked.current || !page.isCurrent()) return
     sending.current = true
     setBusy(true)
     setError('')
@@ -60,7 +94,7 @@ export function ConsoleReplay({ run, close, select }: Props) {
       let id: string | undefined
       if (scope?.profile && scope.version) {
         const result = await scriptsApi.launchProfile(project, scope.profile, scope.version, review?.data.token, runtime ?? review?.runtime)
-        if (!page.isCurrent()) return
+        if (!page.isCurrent() || revoked.current) return
         if (runtime && result.preview) {
           setReview({ data: result.preview, runtime })
           return
@@ -73,6 +107,7 @@ export function ConsoleReplay({ run, close, select }: Props) {
       select(id)
       close()
     } catch (cause) {
+      if (!page.isCurrent() || revoked.current) return
       setError(cause instanceof Error ? cause.message : '操作失败，请重新核对')
       if (!runtime) { setScope(undefined); setReview(undefined); setTree(undefined) }
     } finally {
@@ -83,12 +118,12 @@ export function ConsoleReplay({ run, close, select }: Props) {
 
   if (managed) return <FlowDialog project={managed} enabled select={(id) => { if (managed === project) select(id) }} close={close} />
   if (scope?.profile && scope.version && !review) return <ProfileInputs project={project} id={scope.profile} version={scope.version}
-    initialRoot={run.worktree} busy={busy} issue={error} preview={(runtime) => void submit(runtime)} close={close} />
+    initialRoot={run.worktree} busy={busy || checking} issue={error} preview={(runtime) => void submit(runtime)} close={close} />
   const ready = !!(tree || review || scope?.token)
   return <Dialog title="重新运行前核对" description="使用当前设备重新读取的命令和变量。此前的临时输入与批准已失效。"
     onClose={() => { if (!busy) close() }} footer={<>
       <button type="button" className="ui-btn" disabled={busy} onClick={close}>取消</button>
-      <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !ready} onClick={() => void submit()}>确认运行一次</button>
+      <button type="button" className="ui-btn ui-btn-primary" disabled={busy || checking || !ready} onClick={() => void submit()}>确认运行一次</button>
     </>}>
     <div className="grid gap-2 break-all text-[13px]">
       {error && <Notice tone="error">{error}</Notice>}

@@ -1050,10 +1050,11 @@ export interface ProfileRuntime { root: string; base: string; temporary: Record<
 export type ProfileInputPatch = Partial<Record<'device' | 'tree', Record<string, string | null>>>
 
 export const scriptsApi = {
-  /** 按项目、配置、版本与目标根目录读取本机来源，传入基线及补丁才保存。返回最新遮蔽状态，冲突拒绝。 */
-  profileInputs: (project: string, id: string, version: string, root: string, stamp?: string, patch?: ProfileInputPatch) =>
+  /** 按项目、配置、版本与目标根目录读取本机来源，传入基线及补丁才保存。返回最新遮蔽状态，冲突或取消时拒绝。
+   * signal 是可选的读取取消信号。同步事件连续到达时可中止旧查询，保存操作仍需核对最终回执。 */
+  profileInputs: (project: string, id: string, version: string, root: string, stamp?: string, patch?: ProfileInputPatch, signal?: AbortSignal) =>
     api<ProfileInputsView>(`${base(project)}/run-profiles/inputs`, {
-      method: 'POST', body: JSON.stringify({ id, version, root, base: stamp, ...patch }),
+      method: 'POST', signal, body: JSON.stringify({ id, version, root, base: stamp, ...patch }),
     }),
   /** 接收项目、配置身份、完整父版本和定义。空定义明确请求移除，版本变动或校验失败时拒绝。 */
   saveProfile: (project: string, id: string, parents: string[], definition: RunProfile | null) =>

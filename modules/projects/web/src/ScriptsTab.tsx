@@ -123,9 +123,10 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
         }
       >
         {!scriptCap.available && <Notice tone="info">当前环境可编辑命令、运行配置和工作流，无法执行命令或查看控制台输出。</Notice>}
-        {data.profiles && <RunProfiles key={project.id + ':' + project.local_dir} project={project} groups={data.profiles}
+        {/* 两个入口同属一个命令面板。必须把入口类型纳入同级键，否则刷新可能遗留旧配置节点或重新挂载工作流，丢失输入。 */}
+        {data.profiles && <RunProfiles key={'profiles:' + project.id + ':' + project.local_dir} project={project} groups={data.profiles}
           enabled={scriptCap.available} onRunLocal={scriptCap.available ? onRunLocal : undefined} onSelect={onRun} reload={load} />}
-        <TaskFlows key={project.id + ":" + project.local_dir} project={project.id} enabled={scriptCap.available} select={onRun} />
+        <TaskFlows key={'flows:' + project.id + ':' + project.local_dir} project={project.id} enabled={scriptCap.available} select={onRun} />
         {data.custom_warning && <Notice tone="error">{data.custom_warning}。已暂停相关命令，请打开「自定义」修改。</Notice>}
         {groups.length === 0 ? (
           <div className="p-5">

@@ -308,3 +308,47 @@ export async function exerciseWorkflowSync(a, b, root, helpers) {
   return { restored, devices: 4, bothCredentialModes: true, privateInputs: true, approvalInvalidated: true,
     branchesMerged: true, identicalEditsDeduplicated: true, idleBytes: 0 }
 }
+
+/** 接收 a、b（临时工作台请求函数）、root（临时目录）和 run（手动同步函数），返回浏览器演练用的项目身份、改版与回读函数。
+ * 只启动一次已批准的合成短任务作为控制台历史。运行失败、意外启动或远端改版没有传到甲端即抛错。 */
+export async function prepareRunWindows(a, b, root, run) {
+  // 先绑定目录，避免首次目录探测补全的构建配置与后续独立改版混入同一轮。
+  const sample = await seed(a)
+  const dir = await bind(a, root, sample, 'device')
+  await verifyExchange(run, a, 'seed-a', 0, 5)
+  await verifyExchange(run, b, 'seed-b', 5, 0)
+  const { preview } = await request(a, 'POST', sample.profiles + '/launch', sample.profile)
+  assert.ok(preview.token)
+  const result = await request(a, 'POST', sample.profiles + '/launch', { ...sample.profile, token: preview.token })
+  const deadline = Date.now() + 12000
+  /** 无参数，返回本机运行是否已完成。绑定的唯一任务消失、被替换或意外增多时立即抛错。 */
+  async function complete() {
+    const { runs } = await request(a, 'GET', sample.path + '/console')
+    assert.ok(runs.length === 1 && runs[0].id === result.run.id, '出现额外启动或原任务丢失')
+    return runs[0].status === 'success'
+  }
+  while (Date.now() < deadline && !await complete()) await sleep(80)
+  assert.ok(await complete(), '未取得成功的本机历史')
+  let index = 0
+  /** 接收 related（是否修改工作流引用的任务），返回新名称，供页面核对真实事件到达。每轮只编辑一条，提交失败不重发。 */
+  async function revise(related) {
+    const suffix = String(++index)
+    const name = (related ? '核对修改' : '无关修改') + suffix
+    const prev = related ? sample.profile : sample.other
+    const next = await save(b, sample.profiles, prev?.id ?? randomUUID(), { ...task, name }, prev ? [prev.version] : [])
+    if (related) sample.profile = next
+    else sample.other = next
+    await verifyExchange(run, b, 'revise-b-' + suffix, 0, 1)
+    await verifyExchange(run, a, 'receive-a-' + suffix, 1, 0)
+    return name
+  }
+  /** 无参数，核对任务启动标记、历史和空轮写入，无返回值。仅按运行条数可能漏掉流程被误启动后快速失败。 */
+  async function verify() {
+    assert.ok(await complete())
+    assert.equal(await readFile(join(dir, 'starts'), 'utf8'), '1')
+    assert.equal((await request(a, 'GET', sample.flows)).runs.length, 0)
+    await verifyExchange(run, a, 'idle-a', 0, 0)
+    await verifyExchange(run, b, 'idle-b', 0, 0)
+  }
+  return { id: sample.path.split('/').at(-1), revise, verify }
+}

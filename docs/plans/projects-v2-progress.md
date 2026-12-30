@@ -50,11 +50,11 @@
 | Q32 | 集中版、本轮 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移，[图片、双栏和统一视图](../../scripts/e2e-projects-source.mjs) | 真实编辑器 |
 | Q33 | 集中版 | [collab_review](../../modules/projects/collab_review_test.go) · 评审身份、版本与合并状态核对 | [读取期间改版与写后回执](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验各平台实际权限 |
 | Q34 | 集中版 | [environment](../../modules/projects/environment_test.go) · 环境检查、创建审批和单次票据 | [缺失提示和乱序检查](./projects-v2-implementation.md#平台评审与开发环境复核)待集中执行，另验不同系统实机 |
-| Q35 | 集中版、续办演练 | [运行授权与变量隔离](../../modules/projects/run_profiles_test.go)，重启后旧批准失效，接管服务继续运行，跨端批准被拒绝 | 运行窗口切换与断线恢复 |
+| Q35 | 集中版、续办演练 | [运行授权与变量隔离](../../modules/projects/run_profiles_test.go)，重启后旧批准失效，接管服务继续运行，跨端批准被拒绝 | [运行窗口修复后复测](#phase-9--运行窗口刷新与重跑批准) |
 | Q36 | 集中版、续办演练 | [工作流检查点](../../modules/projects/workflow_runner_test.go)，[进程组、产物链接、并行分支部分复用与汇合重算](../../scripts/e2e-projects-workflow.mjs)，引用配置更新使旧工作流批准失效 | 启动后尚未写入进程号时中断的现场复核 |
 | Q37 | 集中版、续办演练 | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，服务超时、独立步骤退避、逆序清理、收尾期间拒绝取消和登记版本变化 | [服务启动回执丢失](../../modules/projects/workflow_service_test.go)与实际撤权 |
-| Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离，[四个独立工作台的输入隔离](../../scripts/lib/project-workflow-sync.mjs) | 物理设备切网、窗口暂存值清除 |
-| Q39 | 集中版、本轮 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs) | 项目归属和字节游标专项复核 |
+| Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离，[四个独立工作台的输入隔离](../../scripts/lib/project-workflow-sync.mjs) | 物理设备切网、[窗口输入清除复测](../../scripts/lib/project-run-windows.mjs) |
+| Q39 | 集中版、本轮 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs) | 同步改版后重跑批准失效复测、项目归属和字节游标专项复核 |
 | Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)待执行，包含隐藏入口与部署后端缺席 |
 | Q41 | 集中版 | [运行尝试及链接](../../modules/projects/ci_action_test.go)、[手动触发与重放保护](../../modules/projects/ci_dispatch_test.go) | [确认恢复](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
 | Q42 | 集中版 | [本地检查](../../modules/projects/local_ci_test.go)覆盖启动授权和上游还原后的回执失效 | [窗口恢复及钩子组合](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
@@ -2929,3 +2929,13 @@ git diff --check
 - **恢复与执行**　丙从快照恢复 5 条，绑定本机目录与输入，再从整机备份恢复项目的 13 条记录。旧批准失效，本机目录、输入与已完成记录保留。丁关闭凭据同步，从空库恢复同一备份的 13 条，重新绑定后才能运行。甲乙丙丁分别执行 2、2、2、1 次，运行回执和实际启动次数一致。
 - **同步流量**　丁首次发布前重新开启凭据同步。按[恢复账本规则](../../internal/store/restore_ledger.go)，丙丁恢复后首次各发布 13 条。甲乙各接收 26 条，丙接收 13 条，均无回传。接着仅关闭丁的凭据同步，[项目导出](../../modules/projects/sync_adapter.go)的 `has_secrets` 标记随之改变，丁发布 1 条，甲按自身设置补发 1 条。四端最终空轮收发、对象写入和上传字节数均为 0。
 - **范围**　定义和版本沿用 projects 同步和备份。设备绑定、模拟变量值、授权、执行历史及验收记录属于第 3 类本机数据，不进入同步或备份。本批只改验收脚本和文档，未连接真实对象存储或第二台物理设备。
+
+### Phase 9 · 运行窗口刷新与重跑批准
+
+2026-12-31，使用旧构建 `f1b0b0c2`、完整 Chrome 和两个临时工作台复现 Q35、Q38、Q39 的窗口问题。本批只修改前端、联验脚本与记录，尚未编译新前端或运行竞态检查。
+
+- **旧版复现**　[正式脚本](../../scripts/lib/project-run-windows.mjs)在命令页的唯一配置区检查失败。检查实际页面，出现两个内容相同的配置区，刷新时还会增加。单独定位工作流旁的配置区后，运行配置切换标签未通过清除检查。另从控制台重跑，乙端修改所选配置，甲端同步并显示新名称后，原密码框仍保留临时输入。未确认运行过期命令。
+- **对照**　单独定位工作流入口，切换标签后输入清除，浏览器离线后批准失效。两种状态各同步一次无关改动和引用配置改版，只有改版清除操作。控制台重跑的切换标签和断网场景单独通过。这些观察只适用于旧构建，不能代替完整脚本复测。
+- **本批修复**　[命令页](../../modules/projects/web/src/ScriptsTab.tsx)区分配置与工作流的同级组件标识。[重跑窗口](../../modules/projects/web/src/ConsoleReplay.tsx)收到项目变更或事件重置时，使用[原版本读取接口](../../modules/projects/profile_inputs.go)核对唯一有效分支。已有批准时还要核对工作树和变量基线。读取期间暂停确认，较新的事件取消旧读取。失效或无法核实时清除临时值和批准，迟到的预览不能重新开启确认。
+- **待验**　阶段末按[运行授权与流程续办](./projects-v2-implementation.md#运行授权与流程续办)执行 `--windows`。正式脚本须完成三个入口的全套检查、实际启动次数核对和两端空轮。模拟切网限于本轮浏览器，尚未覆盖物理设备网络切换。
+- **数据归属**　运行配置和工作流版本仍走 projects。窗口事件计数、输入、批准、浏览器目录与进程记录均为第 3 类本机状态，排除同步和备份。没有新增持久字段或业务模块依赖。
