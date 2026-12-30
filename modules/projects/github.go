@@ -440,16 +440,3 @@ func (c *githubClient) jobLog(ctx context.Context, repo string, jobID int64) (st
 	defer resp.Body.Close()
 	return readCILog(resp.Body)
 }
-
-// dispatch starts a workflow_dispatch run; workflow may be the file name (go.yml) or the id.
-func (c *githubClient) dispatch(ctx context.Context, repo, workflow, ref string, inputs map[string]string) error {
-	p, err := ghRepoPath(repo)
-	if err != nil {
-		return err
-	}
-	body := map[string]any{"ref": ref}
-	if len(inputs) > 0 {
-		body["inputs"] = inputs
-	}
-	return c.do(ctx, http.MethodPost, fmt.Sprintf("%s/actions/workflows/%s/dispatches", p, url.PathEscape(workflow)), body, nil)
-}

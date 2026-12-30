@@ -1,5 +1,6 @@
 /** 项目运行配置编辑、并发版本核对与本机执行确认。编辑或收到同步事件均不启动任务。 */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useExecutionScope } from './useExecutionScope'
 import { ProfileInputs, ProfileScope } from './ProfileInputs'
 import { Dialog, Notice } from './runtime'
 import { scriptsApi, type HubProject, type ProfileGroup, type ProfilePreview, type ProfileRuntime, type RunProfile } from './api'
@@ -133,6 +134,14 @@ export function RunProfiles({ project, groups, enabled, onRunLocal, onSelect, re
   const [error, setError] = useState('')
   const active = useRef(false)
   const mounted = useRef(true)
+  const isCurrent = useExecutionScope(project.id, enabled && !!project.local_dir)
+  // 仅撤销运行时输入和确认，不丢弃正在编辑的便携定义。恢复权限也须重新预览。
+  useLayoutEffect(() => {
+    if (!enabled) {
+      setInputs(undefined)
+      setPreview(undefined)
+    }
+  }, [enabled])
   // 切换项目或设备绑定后，旧请求不能再打开新项目的服务编辑器或切换当前任务。
   useEffect(() => {
     mounted.current = true
@@ -174,9 +183,10 @@ export function RunProfiles({ project, groups, enabled, onRunLocal, onSelect, re
 
   /** 接收 id（配置身份）、version（所选版本）、token（可选单次批准）及 runtime（单次设备输入）。返回异步操作结果，缺少托管入口或回执时报错。 */
   async function launch(id: string, version: string, token?: string, runtime?: ProfileRuntime) {
+    if (!isCurrent()) return
     if (token) setPreview(undefined)
     const result = await scriptsApi.launchProfile(project.id, id, version, token, runtime)
-    if (!mounted.current) return
+    if (!isCurrent()) return
     if (result.preview) {
       setInputs(undefined)
       setPreview({ id, data: result.preview, runtime })
@@ -237,10 +247,10 @@ export function RunProfiles({ project, groups, enabled, onRunLocal, onSelect, re
           </div>
         </Dialog>
       )}
-      {inputs && <ProfileInputs project={project.id} {...inputs} busy={busy} issue={error}
+      {enabled && inputs && <ProfileInputs project={project.id} {...inputs} busy={busy} issue={error}
         close={() => { setInputs(undefined); setError('') }}
         preview={(runtime) => void perform(() => launch(inputs.id, inputs.version, undefined, runtime))} />}
-      {preview && <Dialog title="核对本机执行范围" onClose={() => setPreview(undefined)}
+      {enabled && preview && <Dialog title="核对本机执行范围" onClose={() => setPreview(undefined)}
         description="请先确认信任项目和程序。批准仅限当前设备、本次版本和目录，三分钟内有效。"
         footer={<>
           <button type="button" className="ui-btn" onClick={() => setPreview(undefined)}>取消</button>

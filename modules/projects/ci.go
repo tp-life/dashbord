@@ -283,7 +283,8 @@ func (m *Module) mountCI(r chi.Router) {
 	r.Get("/projects-hub/{id}/ci/runs/{rid}/artifacts", m.handleCIArtifacts)
 	r.Post("/projects-hub/{id}/ci/runs/{rid}/actions/{step}", m.handleCICommand)
 	r.Post("/projects-hub/{id}/ci/runs/{rid}/{action}", rejectLegacyCIAction)
-	r.Post("/projects-hub/{id}/ci/dispatch", m.handleDispatch)
+	r.Post("/projects-hub/{id}/ci/dispatch", rejectLegacyCIAction)
+	r.Post("/projects-hub/{id}/ci/dispatch/{step}", m.handleDispatch)
 	r.Get("/projects-hub/{id}/ci/templates", m.handleTemplates)
 	r.Post("/projects-hub/{id}/ci/templates/{tid}", m.handleWriteTemplate)
 }
@@ -336,6 +337,7 @@ func (m *Module) handleCIRepository(w http.ResponseWriter, r *http.Request) {
 			"repo":           info,
 			"manual":         info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
 			"workflows":      []LocalWorkflow{},
+			"source":         ciSource(p, rr),
 			"provider":       rr.Provider,
 			"provider_label": providerLabel(rr.Provider),
 			"repo_path":      rr.RepoPath,
@@ -361,6 +363,7 @@ func (m *Module) handleCIRepository(w http.ResponseWriter, r *http.Request) {
 		"repo":           info,
 		"manual":         info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
 		"workflows":      wfs,
+		"source":         ciSource(p, rr),
 		"provider":       rr.Provider,
 		"provider_label": providerLabel(rr.Provider),
 		"repo_path":      rr.RepoPath,
@@ -737,64 +740,6 @@ func (m *Module) handleJobLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snapshot)
-}
-
-func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
-	p, err := m.st.GetProject(chi.URLParam(r, "id"))
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	var in struct {
-		Workflow string            `json:"workflow"` // workflow file name (go.yml) or numeric id
-		Ref      string            `json:"ref"`
-		Inputs   map[string]string `json:"inputs"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	if in.Ref == "" {
-		in.Ref = p.DefaultBranch
-	}
-	if in.Ref == "" {
-		in.Ref = "main"
-	}
-	if err := validRef(in.Ref); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	rr := m.resolveProjectRemote(r.Context(), p)
-	if rr.Provider == GitProviderGitLab {
-		if derr := m.gitlabTriggerPipeline(r.Context(), rr, in.Ref); derr != nil {
-			writeErr(w, http.StatusBadGateway, derr)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	}
-	ghRepo := p.GithubRepo
-	if ghRepo == "" && rr.Provider == GitProviderGitHub {
-		ghRepo = rr.RepoPath
-	}
-	if ghRepo == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
-		return
-	}
-	if in.Workflow == "" || strings.ContainsAny(in.Workflow, "/\\?#") {
-		writeErr(w, http.StatusBadRequest, errors.New("请选择 workflow"))
-		return
-	}
-	gh, err := m.githubClientFor(r.Context(), rr)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	if err := gh.dispatch(r.Context(), ghRepo, in.Workflow, in.Ref, in.Inputs); err != nil {
-		ghHTTPErr(w, err)
-		return
-	}
-	m.forceCIPoll(p.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // forceCIPoll 接收 id（刚发起运行的项目），无返回值，无错误。只在缓存锁内标记下轮应刷新。

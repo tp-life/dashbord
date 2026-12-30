@@ -136,6 +136,10 @@ func TestServerModeCapGateContract403(t *testing.T) {
 		{"POST", "/projects-hub/demo/release/reconcile"},
 		// 远端重试可触发构建和发布，预览与执行均需项目脚本权限。
 		{"POST", "/projects-hub/demo/ci/runs/17/actions/confirm"},
+		{"POST", "/projects-hub/demo/ci/dispatch/preview"},
+		{"POST", "/projects-hub/demo/ci/dispatch/confirm"},
+		{"PUT", "/projects-hub/demo/ci/local/build.yml"},
+		{"POST", "/projects-hub/demo/ci/templates/go"},
 		{"POST", "/projects-hub/demo/ci/check/launch"},
 		{"POST", "/projects-hub/demo/release/v2"},
 		{"GET", "/projects/demo/ws/build"},

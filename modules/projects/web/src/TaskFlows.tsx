@@ -1,5 +1,6 @@
 /** 工作流编排属于项目模块。草稿与一次批准仅存在于本窗口，跨设备事件只刷新列表。 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useExecutionScope } from './useExecutionScope'
 import { api, Dialog, Notice, useLiveEvent } from './runtime'
 import type { ProfilePreview, ProfileRuntime } from './api'
 import { ProfileInputs, ProfileScope } from './ProfileInputs'
@@ -172,6 +173,15 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
   const [readError, setReadError] = useState('')
   const pending = useRef(false)
   const seq = useRef(0)
+  const isCurrent = useExecutionScope(project, enabled)
+  // 权限变化时销毁整个运行输入和批准，不能把多步骤的临时变量带到下一次授权中。定义草稿独立保留。
+  useLayoutEffect(() => {
+    if (!enabled) {
+      setTarget(undefined)
+      setSetup(undefined)
+      setReview(undefined)
+    }
+  }, [enabled])
 
   /** 无参数，只采纳最后一次读取，返回异步完成信号。同步刷新不修改编辑基线或批准范围。 */
   const load = useCallback(async () => {
@@ -228,10 +238,12 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
 
   /** 接收 scope（所选版本和可选来源）、token（单次批准），返回异步完成信号。发送前移除旧批准，缺失回执需人工核对。 */
   async function launch(scope: Scope, token?: string) {
+    if (!isCurrent()) return
     setReview(undefined)
     const response = await api<{ preview?: Preview; run?: string }>(path + '/launch', {
       method: 'POST', body: JSON.stringify({ ...scope, token }), timeoutMs: 30000,
     })
+    if (!isCurrent()) return
     if (!token && response.preview) {
       setSetup(undefined)
       setReview({ scope, preview: response.preview })
@@ -251,6 +263,7 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
 
   /** 接收 scope（用户选择的流程版本及续办来源），冻结步骤清单并打开本机设置，无返回值。旧版本只能查看。 */
   function configure(scope: Scope) {
+    if (!isCurrent()) return
     const item = data?.items.find((candidate) => candidate.id === scope.id)
     const flow = item?.versions.find((row) => row.id === scope.version)?.flow
     if (!flow || item?.heads.length !== 1 || item.heads[0] !== scope.version) {
@@ -262,7 +275,7 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
   }
 
   // 每次只挂载一个弹窗，防止隐藏的密码输入框继续保留上一步的临时内容。
-  if (setup && target) return <ProfileInputs project={target.choice.project} id={target.choice.profile} version={target.choice.version}
+  if (enabled && setup && target) return <ProfileInputs project={target.choice.project} id={target.choice.profile} version={target.choice.version}
     busy={busy} issue="" close={() => setTarget(undefined)} preview={(options) => {
       setSetup({ ...setup, scope: { ...setup.scope, inputs: { ...setup.scope.inputs, [target.key]: options } } })
       setTarget(undefined)
@@ -351,7 +364,7 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
           </div>
           {Object.values(run.steps).map(s => <div key={s.key} className="flex flex-wrap items-center gap-2 text-xs">
             <span>{s.key} · {labels[s.state] ?? s.state} · 尝试 {s.attempts} 次</span><span>{s.message}</span>{s.cleanup && <span>{s.cleanup}</span>}
-            {s.run && (s.project === project ? <button type="button" className="ui-btn" onClick={() => { select(s.run!); close() }}>查看命令</button>
+            {s.run && (s.project === project ? <button type="button" disabled={!enabled} className="ui-btn" onClick={() => { select(s.run!); close() }}>查看命令</button>
               : <span>请到对应项目查看命令</span>)}
           </div>)}
         </div>)}

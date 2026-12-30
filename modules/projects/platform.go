@@ -932,12 +932,6 @@ func (m *Module) gitlabJobLog(ctx context.Context, rr ResolvedRemote, jobID int6
 	return readCILog(resp.Body)
 }
 
-func (m *Module) gitlabTriggerPipeline(ctx context.Context, rr ResolvedRemote, ref string) error {
-	u := fmt.Sprintf("%s/api/v4/projects/%s/pipeline", rr.BaseURL, url.PathEscape(rr.RepoPath))
-	_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPost, u, map[string]any{"ref": ref})
-	return err
-}
-
 func (m *Module) giteaRuns(ctx context.Context, rr ResolvedRemote) ([]WorkflowRun, bool, string, error) {
 	u := fmt.Sprintf("%s/api/v1/repos/%s/actions/runs?limit=20", rr.BaseURL, rr.RepoPath)
 	data, code, err := m.platformAPIRequest(ctx, rr, http.MethodGet, u, nil)

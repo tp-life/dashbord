@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Eye, EyeOff, KeyRound, Loader2, MonitorPlay, Pencil, Pin, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
 import { CAP, useCapability } from './runtime'
+import { useExecutionScope } from './useExecutionScope'
 import { TaskFlows } from './TaskFlows'
 import { RunProfiles } from './RunProfiles'
 import { EnvironmentCheck } from './EnvironmentCheck'
@@ -44,6 +45,7 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
   const { notify } = useShell()
   // 命令实际在宿主上执行，入口由宿主能力开关控制。
   const scriptCap = useCapability(CAP.projectScripts)
+  const isCurrent = useExecutionScope(JSON.stringify([project.id, project.local_dir]), scriptCap.available)
   const { data, err, load } = useProjectScripts(project.id, 'editor')
   const scripts = data?.scripts
   const runs = data?.runs ?? []
@@ -81,10 +83,11 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
 
   /** 接收 s（可运行命令），异步选中新运行，无返回值。失败提示后读回当前命令，不自动重试执行。 */
   const start = async (s: Script) => {
+    if (!isCurrent() || !project.local_dir || starting) return
     setStarting(s.id)
     try {
       const r = await scriptsApi.run(project.id, s, data?.custom_version)
-      onRun(r.id)
+      if (isCurrent()) onRun(r.id)
     } catch (e: any) {
       notify(e.message, true)
     } finally {
@@ -92,7 +95,11 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
       void load()
     }
   }
-  const stop = (id: string) => scriptsApi.stop(id).catch((e) => notify(e.message, true))
+  /** 接收 id（本机运行标识），返回停止请求或在撤权后直接退出。失败仅提示，不重复停止。 */
+  const stop = (id: string) => {
+    if (!isCurrent()) return
+    return scriptsApi.stop(id).catch((e) => notify(e.message, true))
+  }
 
   if (err && !editing) return <Notice tone="error">{err} <button type="button" className="ui-btn" onClick={load}>重新读取</button></Notice>
   if (!data || !scripts) return <div className="text-[13px] text-muted">识别项目命令…</div>
@@ -115,8 +122,9 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
           </>
         }
       >
+        {!scriptCap.available && <Notice tone="info">当前环境可编辑命令、运行配置和工作流，无法执行命令或查看控制台输出。</Notice>}
         {data.profiles && <RunProfiles key={project.id + ':' + project.local_dir} project={project} groups={data.profiles}
-          enabled={scriptCap.available} onRunLocal={onRunLocal} onSelect={onRun} reload={load} />}
+          enabled={scriptCap.available} onRunLocal={scriptCap.available ? onRunLocal : undefined} onSelect={onRun} reload={load} />}
         <TaskFlows key={project.id + ":" + project.local_dir} project={project.id} enabled={scriptCap.available} select={onRun} />
         {data.custom_warning && <Notice tone="error">{data.custom_warning}。已暂停相关命令，请打开「自定义」修改。</Notice>}
         {groups.length === 0 ? (
@@ -141,7 +149,7 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
                 const running = last?.status === 'running'
                 return (
                   <div key={s.id} className={`group flex items-center gap-2 px-4 py-2 ${last && selected === last.id ? 'bg-surface' : ''}`}>
-                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => last && onRun(last.id)} disabled={!last} title={s.command}>
+                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => last && onRun(last.id)} disabled={!last || !scriptCap.available} title={s.command}>
                       <span className="flex items-center gap-2">
                         {last ? <StateIcon state={runState(last.status)} className="h-3.5 w-3.5" /> : <span className="w-3.5" />}
                         <span className="truncate text-[13px] text-ink">{s.name}</span>
@@ -154,7 +162,7 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
                         {s.command}
                       </span>
                     </button>
-                    {project.local_dir && onRunLocal && (
+                    {scriptCap.available && project.local_dir && onRunLocal && (
                       <button
                         type="button"
                         className={`ui-btn ui-btn-ghost h-7 px-2 text-[12px] ${s.long ? '' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100'}`}
@@ -165,14 +173,14 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
                       </button>
                     )}
                     {running ? (
-                      <button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => stop(last.id)}>
+                      <button type="button" className="ui-btn h-7 px-2 text-[12px]" disabled={!scriptCap.available} onClick={() => stop(last.id)}>
                         <Square className="h-3 w-3" /> 停止
                       </button>
                     ) : (
                       <button
                         type="button"
                         className="ui-btn h-7 px-2 text-[12px]"
-                        disabled={!project.local_dir || starting === s.id || !scriptCap.available}
+                        disabled={!project.local_dir || !!starting || !scriptCap.available}
                         title={!project.local_dir ? '请先绑定本机目录' : scriptCap.available ? undefined : `在此主机不可用：${scriptCap.reason || ''}`}
                         onClick={() => start(s)}
                       >
@@ -194,6 +202,7 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
               <button
                 key={r.id}
                 type="button"
+                disabled={!scriptCap.available}
                 onClick={() => onRun(r.id)}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] ${selected === r.id ? 'border-tone-info bg-tone-info-soft/40 text-ink' : 'border-hairline text-muted hover:bg-surface'}`}
               >
@@ -206,7 +215,7 @@ function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps)
           </div>
         )}
         <div className="rounded-md border border-dashed border-hairline p-4 text-[13px] text-muted">
-          {runs.length ? '选择一条记录，在底部控制台查看输出和问题。切换项目页签不会关闭任务。' : '运行后可在底部控制台查看输出、定位文件和重新运行。'}
+          {!scriptCap.available ? '当前仅显示本机运行摘要。' : runs.length ? '选择一条记录，在底部控制台查看输出和问题。切换项目页签不会关闭任务。' : '运行后可在底部控制台查看输出、定位文件和重新运行。'}
         </div>
       </div>
 

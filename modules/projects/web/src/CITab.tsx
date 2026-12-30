@@ -1,4 +1,5 @@
 /** 项目 CI 展示平台能力、选中提交与独立运行证据。任何重试和取消必须重新确认。 */
+import { useExecutionScope } from './useExecutionScope'
 import { LinkedTasks } from './LinkedTasks'
 import { LocalCICheck } from './LocalCICheck'
 import { Artifacts, JobComparison } from './CIRunEvidence'
@@ -36,6 +37,7 @@ import {
   relTime,
   runState,
   shortSha,
+  type CIDispatchPreview,
   type CISelection,
   type CIAction,
   type CIRunPage,
@@ -96,42 +98,61 @@ const TRIGGER_LABEL: Record<string, string> = {
   workflow_call: '被调用',
 }
 
-/** 接收项目、可选的运行深链或版本目标与清除回调，返回工作流及运行面板。平台未接入时保留来源和权限说明。 */
-export function CITab({ project, focusRun, selection, clearSelection }: {
+/** CI 页签接收项目、可选的运行深链或版本目标与清除回调。 */
+interface CIProps {
   project: HubProject; onChanged: (p: HubProject) => void; focusRun?: number | null
   selection?: CISelection; clearSelection: () => void
-}) {
+}
+
+/** 接收 props（CIProps），返回当前绑定的工作流及运行面板。项目、目录或账号改变即卸载旧窗口，无异常。 */
+export function CITab(props: CIProps) {
+  const { id, local_dir, github_repo, repo_remote, git_account_id } = props.project
+  return <CIWorkspace key={JSON.stringify([id, local_dir, github_repo, repo_remote, git_account_id])} {...props} />
+}
+
+/** 接收 CIProps 中的项目和定位信息，返回配置与记录。授权失败时仍保留可读信息和设置入口。 */
+function CIWorkspace({ project, focusRun, selection, clearSelection }: CIProps) {
+  const permission = useCapability(CAP.projectScripts)
   const { notify, openPanelSettings } = useShell()
   const [status, setStatus] = useState<GitHubStatus | null>(null)
   const [local, setLocal] = useState<LocalCI | null>(null)
   const [localErr, setLocalErr] = useState('')
   const [remote, setRemote] = useState<Workflow[] | null>(null)
   const [gen, setGen] = useState(false)
-  const [dispatch, setDispatch] = useState<LocalWorkflow | null>(null)
+  const [dispatch, setDispatch] = useState<LocalWorkflow | 'gitlab' | null>(null)
   const [viewing, setViewing] = useState<LocalWorkflow | null>(null)
 
-  /** 无参数，返回读取来源的 Promise。读取失败立即撤下上一份账号对应的运行区，避免继续展示已撤权信息。 */
-  const loadLocal = useCallback(
-    () =>
-      ciApi.local(project.id).then(
-        (l) => {
-          setLocal(l)
-          setLocalErr('')
-        },
-        (e) => { setLocal(null); setLocalErr(e.message) },
-      ),
-    [project.id],
-  )
-  /** 无参数、无返回值。刷新全局 GitHub 登录提示，失败不推断项目级账号权限。 */
-  const loadStatus = useCallback(() => {
-    ciApi.status().then(setStatus, () => setStatus(null))
-  }, [])
-  useEffect(() => {
-    loadLocal()
-    loadStatus()
-  }, [loadLocal, loadStatus])
-  // 凭据变化后重新确认项目实际使用的账号，不能用全局已登录状态替代项目授权。
-  useSettingsChanged('git', () => { loadStatus(); void loadLocal() })
+  const localRequest = useRef(0)
+  const statusRequest = useRef(0)
+
+  /** 无参数，返回读取来源的 Promise。仅采纳最新响应，旧账号的请求不能恢复已撤销的授权。 */
+  const loadLocal = useCallback(async () => {
+    const ticket = ++localRequest.current
+    try {
+      const next = await ciApi.local(project.id)
+      if (ticket !== localRequest.current) return
+      setLocal(next)
+      setLocalErr('')
+    } catch (error: any) {
+      if (ticket !== localRequest.current) return
+      setLocal(null)
+      setLocalErr(error.message)
+    }
+  }, [project.id])
+
+  /** 无参数，返回异步刷新结果。只在登录配置改变或首次进入时重置账号，避免文件通知打断编辑。 */
+  const refreshAccount = useCallback(async () => {
+    const ticket = ++statusRequest.current
+    setStatus(null)
+    setLocal(null)
+    setRemote(null)
+    setDispatch(null)
+    void loadLocal()
+    const next = await ciApi.status().catch(() => null)
+    if (ticket === statusRequest.current) setStatus(next)
+  }, [loadLocal])
+  useEffect(() => { void refreshAccount() }, [refreshAccount])
+  useSettingsChanged('git', refreshAccount)
   const repo = local?.repo.github_repo || ''
   const provider = local?.provider || (repo ? 'github' : '')
   const providerLabel = local?.provider_label || (provider === 'github' ? 'GitHub' : '')
@@ -139,34 +160,37 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
   const remoteRepoPath = local?.repo_path || repo
   const authed = !!local?.authed
   useEffect(() => {
-    if (!isGitHub || !repo || !authed) return setRemote(null)
+    let active = true
+    setRemote(null)
+    if (!isGitHub || !repo || !authed) return
+    // 平台查询可能比更换绑定慢。卸载或重读来源后忽略此前的响应，不能沿用其它仓库的运行条件。
     ciApi.workflows(project.id).then(
-      (r) => setRemote(r.workflows),
-      () => setRemote(null),
+      (r) => { if (active) setRemote(r.workflows) },
+      () => { if (active) setRemote(null) },
     )
+    return () => { active = false }
   }, [project.id, isGitHub, repo, authed, local])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLiveEvent((m) => {
-    if (m.type !== 'projects.changed' && m.type !== 'reset') return
+    if (m.type !== 'projects.changed' && m.type !== 'reset' && m.type !== 'features.changed') return
     if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(loadLocal, 800) // workflow files may have changed
+    // 重置或撤权立即清理确认。普通文件通知合并读取，保留未变化来源下的编辑内容。
+    if (m.type === 'projects.changed') timer.current = setTimeout(loadLocal, 800)
+    else void refreshAccount()
   })
-
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
-  const canRun = !!remoteRepoPath && authed
+
+  // 本机文件编辑依赖目录，远端运行只要求已授权的来源。读取配置与历史不受写权限限制。
+  const source = local?.source || ''
+  const canEdit = permission.available && !!project.local_dir && !!local
+  const canRun = permission.available && !!source && !!remoteRepoPath && authed
+  useEffect(() => { if (!canEdit) setGen(false) }, [canEdit])
+  useEffect(() => { setDispatch(null) }, [source, canRun])
   const remoteByPath = new Map((remote || []).map((w) => [w.path, w]))
-  const triggerGitLab = async () => {
-    try {
-      const ref = project.git?.branch || project.default_branch || 'main'
-      await ciApi.dispatch(project.id, '.gitlab-ci.yml', ref, {})
-      notify(`已触发 GitLab Pipeline（${ref}）`)
-    } catch (e: any) {
-      notify('触发失败：' + e.message, true)
-    }
-  }
 
   return (
     <div className="space-y-5">
+      {!permission.available && <Notice tone="info">当前环境只允许查看 CI 配置和运行记录，无法修改脚本或触发流水线。</Notice>}
       <LocalCICheck key={project.id} project={project} purpose="manual" />
       <Card title="来源">
         {localErr ? (
@@ -236,7 +260,7 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
         title="Workflows"
         description={project.local_dir ? `读取本地 ${'.github/workflows'}` : '项目尚未克隆到本地，显示远端 GitHub Workflows'}
         actions={
-          project.local_dir ? (
+          canEdit ? (
             <button type="button" className="ui-btn h-8" onClick={() => setGen(true)}>
               <Plus className="h-3.5 w-3.5" /> 添加 CI 脚本
             </button>
@@ -279,12 +303,12 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
             <EmptyState
               icon={FileCode2}
               title="这个项目还没有 CI 脚本"
-              description="根据项目类型生成一个 GitHub Actions workflow（Go、前端、Docker 或通用模板），写入后提交并推送即可运行"
-              action={
+              description={canEdit ? '根据项目类型生成 GitHub Actions 工作流，写入后提交并推送即可运行' : '本地目录中没有可查看的工作流'}
+              action={canEdit && (
                 <button type="button" className="ui-btn ui-btn-primary" onClick={() => setGen(true)}>
                   <Plus className="h-3.5 w-3.5" /> 添加 CI 脚本
                 </button>
-              }
+              )}
             />
           </div>
         ) : (
@@ -323,7 +347,7 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
                   className="ui-btn h-7 shrink-0 px-2 text-[12px]"
                   disabled={!w.dispatchable || !canRun || notPushed || !!disabled}
                   title={
-                    !w.dispatchable
+                    !permission.available ? '当前无权触发流水线' : !source ? '请升级宿主后重新加载' : !w.dispatchable
                       ? '没有 workflow_dispatch 触发器，不能手动运行'
                       : !repo
                         ? '没有 GitHub 仓库'
@@ -347,8 +371,8 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
           title="GitLab CI"
           description="读取本地 .gitlab-ci.yml 并对接 GitLab Pipelines"
           actions={
-            authed ? (
-              <button type="button" className="ui-btn h-8" onClick={() => void triggerGitLab()}>
+            canRun ? (
+              <button type="button" className="ui-btn h-8" onClick={() => setDispatch('gitlab')}>
                 <Play className="h-3.5 w-3.5" /> 触发 Pipeline
               </button>
             ) : undefined
@@ -360,6 +384,9 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
         </Card>
       ) : null}
 
+      {remoteRepoPath && authed && !source && permission.available && (
+        <Notice tone="info">当前宿主未提供 CI 来源，请升级后再手动运行。</Notice>
+      )}
       {remoteRepoPath &&
         (!authed ? (
           <Notice tone="warn" action={<button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => openPanelSettings('git')}>前往面板设置 →</button>}>
@@ -372,7 +399,7 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
             project={project} focusRun={focusRun} selection={selection} clearSelection={clearSelection} webURL={local?.web_url} />
         ))}
 
-      {gen && (
+      {gen && canEdit && (
         <TemplateDialog
           project={project}
           existing={new Set((local?.workflows || []).map((w) => w.file))}
@@ -385,6 +412,8 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
       )}
       {viewing && (
         <WorkflowDialog
+          key={JSON.stringify([viewing.file, canEdit])}
+          writable={canEdit}
           project={project}
           workflow={viewing}
           repo={repo}
@@ -393,7 +422,8 @@ export function CITab({ project, focusRun, selection, clearSelection }: {
           onSaved={loadLocal}
         />
       )}
-      {dispatch && <DispatchDialog project={project} workflow={dispatch} onClose={() => setDispatch(null)} onDone={() => notify(`已触发 ${dispatch.name}，稍后出现在运行记录中`)} />}
+      {dispatch && canRun && <DispatchDialog key={source} project={project} source={source} workflow={dispatch}
+        onClose={() => setDispatch(null)} onDone={() => notify('平台已受理，请稍后查看运行记录')} />}
     </div>
   )
 }
@@ -443,6 +473,8 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
   const supported = !!source && (provider === 'github' || provider === 'gitlab')
   const unavailable = data?.ci_unavailable ? data.ci_reason || '当前平台未开放运行接口' : ''
   const runs = data?.runs ?? null
+  // 宿主确认框可在列表卸载后继续存在。分页、来源、权限或失败状态变化都必须让旧确认失效。
+  const isCurrent = useExecutionScope(JSON.stringify([project.id, source, scope, branch, page]), permission.available && supported && !error && !unavailable)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   /** 无参数，返回 Promise<void>。分页、轮询与同步刷新仅允许最后一次响应写入界面，失败时旧运行不能继续操作。 */
@@ -495,11 +527,12 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
 
   /** 接收选定运行与操作类型，返回 Promise<void>。预览本身不会执行，显式确认后只提交一次，失败也重新读取平台。 */
   const act = async (run: WorkflowRun, action: CIAction) => {
-    if (busy || !permission.available || !runCommands(provider, run).includes(action)) return
+    if (busy || !isCurrent() || !runCommands(provider, run).includes(action)) return
     const label = action === 'cancel' ? '取消运行' : action === 'rerun-failed' ? '重试失败作业' : '重新运行全部作业'
     setBusy(true)
     try {
       const plan = await ciApi.preview(project.id, run, source, action)
+      if (!isCurrent()) return
       if (!plan.approval || plan.run_id !== run.id || plan.sha !== run.head_sha) throw new Error('运行信息已变化，请刷新后重试')
       confirm({
         title: label + ' · ' + run.name + ' #' + run.run_number,
@@ -508,6 +541,10 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
         danger: true, confirmLabel: label,
         // 无参数，返回异步受理结果。确认票据已绑定原始快照，网络中断后不自动补发。
         onConfirm: async () => {
+          if (!isCurrent()) {
+            notify('执行权限或运行列表已变化，请重新确认', true)
+            return
+          }
           setBusy(true)
           try {
             await ciApi.action(project.id, run, source, action, plan.approval)
@@ -516,7 +553,7 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
             notify(failure.message || '操作结果未知，请在平台核对', true)
           } finally {
             setBusy(false)
-            void load()
+            if (isCurrent()) void load()
           }
         },
       })
@@ -714,8 +751,9 @@ function RunJobs({ projectId, source, provider, run, previous }: {
   )
 }
 
-/** 接收项目、工作流、仓库、分支和关闭保存回调，返回工作流文件编辑器，读取或保存失败时保留错误信息。 */
+/** 接收项目、工作流、仓库、分支、writable（布尔写权限）和关闭保存回调，返回文件预览或编辑器，读写失败保留错误信息。 */
 function WorkflowDialog({
+  writable,
   project,
   workflow,
   repo,
@@ -723,6 +761,7 @@ function WorkflowDialog({
   onClose,
   onSaved,
 }: {
+  writable: boolean
   project: HubProject
   workflow: LocalWorkflow
   repo: string
@@ -742,7 +781,9 @@ function WorkflowDialog({
       (e) => setErr(e.message),
     )
   }, [project.id, workflow.file])
+  /** 无参数，异步保存本机 YAML。权限撤回后拒绝提交，保存失败保留草稿。 */
   const save = async () => {
+    if (!writable || busy) return
     setBusy(true)
     setErr('')
     try {
@@ -792,7 +833,7 @@ function WorkflowDialog({
             >
               复制
             </button>
-            <button
+            {writable && <button
               type="button"
               className="ui-btn ui-btn-primary"
               disabled={content === null}
@@ -802,7 +843,7 @@ function WorkflowDialog({
               }}
             >
               <Pencil className="h-3.5 w-3.5" /> 编辑
-            </button>
+            </button>}
           </>
         )
       }
@@ -818,7 +859,7 @@ function WorkflowDialog({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Tab') {
-              e.preventDefault() // YAML: two spaces instead of leaving the field
+              e.preventDefault() // 以两个空格缩进，避免焦点离开编辑器
               const t = e.currentTarget
               const { selectionStart: a, selectionEnd: b } = t
               setDraft(draft.slice(0, a) + '  ' + draft.slice(b))
@@ -871,72 +912,92 @@ function yamlLine(l: string) {
   )
 }
 
-// ---------------------------------------------------------------- manual run & templates
-
-function DispatchDialog({ project, workflow, onClose, onDone }: { project: HubProject; workflow: LocalWorkflow; onClose: () => void; onDone: () => void }) {
+/** 接收项目、来源摘要、工作流及关闭和受理回调，返回两步触发窗口。GitLab 仅支持引用，不传 GitHub 输入。 */
+function DispatchDialog({ project, source, workflow, onClose, onDone }: {
+  project: HubProject; source: string; workflow: LocalWorkflow | 'gitlab'; onClose: () => void; onDone: () => void
+}) {
   const [ref, setRef] = useState(project.git?.branch || project.default_branch || 'main')
-  const inputs = workflow.inputs || []
+  const file = workflow === 'gitlab' ? '.gitlab-ci.yml' : workflow.file
+  const inputs = workflow === 'gitlab' ? [] : workflow.inputs || []
+  const [plan, setPlan] = useState<CIDispatchPreview>()
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(inputs.map((i) => [i.name, i.default ?? (i.type === 'boolean' ? 'false' : '')])))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const missing = inputs.find((i) => i.required && !values[i.name]?.trim())
+  /** 无参数，异步核对或确认当前冻结的输入。确认失败即撤下票据，结果不明时由用户先查询平台。 */
   const run = async () => {
+    if (busy || missing || !ref.trim()) return
+    const input = { source, workflow: file, ref: ref.trim(), inputs: values }
     setBusy(true)
     setErr('')
     try {
-      await ciApi.dispatch(project.id, workflow.file, ref.trim(), values)
+      if (!plan) {
+        const preview = await ciApi.previewDispatch(project.id, input)
+        if (!preview.approval || preview.workflow !== file || preview.ref !== input.ref) throw new Error('运行目标已变化，请重新核对')
+        setPlan(preview)
+        return
+      }
+      const result = await ciApi.dispatch(project.id, input, plan.approval)
+      if (!result.accepted) throw new Error('平台未确认受理')
       onDone()
       onClose()
     } catch (e: any) {
-      setErr(e.message)
+      setPlan(undefined)
+      setErr(plan ? e.message + '。再次触发前请先核对平台运行记录。' : e.message)
     } finally {
       setBusy(false)
     }
   }
   return (
     <Dialog
-      title={`运行 ${workflow.name}`}
-      description={workflow.path}
-      onClose={onClose}
+      title={workflow === 'gitlab' ? '触发 GitLab Pipeline' : `运行 ${workflow.name}`}
+      description={file}
+      onClose={() => { if (!busy) onClose() }}
       footer={
         <>
-          <button type="button" className="ui-btn" onClick={onClose}>
-            取消
+          <button type="button" className="ui-btn" disabled={busy} onClick={() => plan ? setPlan(undefined) : onClose()}>
+            {plan ? '返回修改' : '取消'}
           </button>
           <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !ref.trim() || !!missing} onClick={run}>
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}运行
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}{plan ? '确认运行一次' : '核对运行目标'}
           </button>
         </>
       }
     >
-      <Field label="分支或标签" hint="GitHub 上必须已经有这个引用（本地的提交需要先推送）">
-        <input className="ui-input font-mono" value={ref} onChange={(e) => setRef(e.target.value)} />
-      </Field>
-      {inputs.map((i) => (
-        <Field key={i.name} label={`${i.name}${i.required ? ' *' : ''}`} hint={i.description}>
-          {i.type === 'choice' && i.options?.length ? (
-            <select className="ui-select" value={values[i.name]} onChange={(e) => setValues({ ...values, [i.name]: e.target.value })}>
-              {!i.required && <option value="">（默认）</option>}
-              {i.options.map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
-            </select>
-          ) : i.type === 'boolean' ? (
-            <label className="flex items-center gap-2 text-[13px]">
-              <input type="checkbox" checked={values[i.name] === 'true'} onChange={(e) => setValues({ ...values, [i.name]: String(e.target.checked) })} /> 启用
-            </label>
-          ) : (
-            <input className="ui-input font-mono" value={values[i.name] || ''} onChange={(e) => setValues({ ...values, [i.name]: e.target.value })} />
-          )}
+      {plan && <Notice tone="warn">
+        {plan.provider} · {plan.repository} · {plan.account || '当前授权账号'} · {plan.ref}。将按平台处理时的引用运行，可能触发构建或发布。
+      </Notice>}
+      <fieldset className="grid gap-3" disabled={busy || !!plan}>
+        <Field label="分支或标签" hint="远端必须已经有这个引用">
+          <input className="ui-input font-mono" value={ref} onChange={(e) => setRef(e.target.value)} />
         </Field>
-      ))}
+        {inputs.map((i) => (
+          <Field key={i.name} label={`${i.name}${i.required ? ' *' : ''}`} hint={i.description}>
+            {i.type === 'choice' && i.options?.length ? (
+              <select className="ui-select" value={values[i.name]} onChange={(e) => setValues({ ...values, [i.name]: e.target.value })}>
+                {!i.required && <option value="">（默认）</option>}
+                {i.options.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            ) : i.type === 'boolean' ? (
+              <label className="flex items-center gap-2 text-[13px]">
+                <input type="checkbox" checked={values[i.name] === 'true'} onChange={(e) => setValues({ ...values, [i.name]: String(e.target.checked) })} /> 启用
+              </label>
+            ) : (
+              <input className="ui-input font-mono" value={values[i.name] || ''} onChange={(e) => setValues({ ...values, [i.name]: e.target.value })} />
+            )}
+          </Field>
+        ))}
+      </fieldset>
       {err && <div className="text-[12px] text-tone-error">{err}</div>}
     </Dialog>
   )
 }
 
+/** 接收本机项目、已有文件集合和关闭、写入回调，返回模板窗口。写失败只提示错误。 */
 function TemplateDialog({ project, existing, onClose, onWritten }: { project: HubProject; existing: Set<string>; onClose: () => void; onWritten: () => void }) {
   const { notify } = useShell()
   const [tpls, setTpls] = useState<WorkflowTemplate[] | null>(null)
@@ -945,6 +1006,7 @@ function TemplateDialog({ project, existing, onClose, onWritten }: { project: Hu
   const [file, setFile] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  /** 接收 t（工作流模板），填入本机草稿，无返回值或外部写入。 */
   const pick = (t: WorkflowTemplate) => {
     setSel(t.id)
     setContent(t.content)
@@ -954,7 +1016,7 @@ function TemplateDialog({ project, existing, onClose, onWritten }: { project: Hu
     ciApi.templates(project.id).then(
       (r) => {
         setTpls(r.templates)
-        // Prefer a template whose file does not exist yet.
+        // 优先选择尚未写入的模板，降低误覆盖概率。
         const first = r.templates.find((t) => !t.exists) || r.templates[0]
         if (first) pick(first)
       },
@@ -964,8 +1026,9 @@ function TemplateDialog({ project, existing, onClose, onWritten }: { project: Hu
   const cur = tpls?.find((t) => t.id === sel)
   const fileOk = /^[\w.-]+\.ya?ml$/.test(file) && !file.startsWith('.')
   const overwrite = existing.has(file)
+  /** 无参数，异步写入当前模板。文件名无效或仍在写入时不重复提交。 */
   const write = async () => {
-    if (!cur) return
+    if (!cur || busy || !fileOk || !content.trim()) return
     setBusy(true)
     setErr('')
     try {

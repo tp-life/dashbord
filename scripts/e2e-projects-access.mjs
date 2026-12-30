@@ -35,13 +35,16 @@ async function seed(api, repo) {
 /** 接收 view（合成项目的展示样本），在工作台启动前安装只读观察器，无返回值。使用真实宿主响应，网络错误原样传播。
  * 只累计项目请求，不采集请求体或认证头。登录和功能设置由独立控制方处理，不计作项目写入。 */
 function observe(view) {
-  const p = window.accessProbe = { view, writes: 0 }
+  const p = window.accessProbe = { view, writes: 0, lists: 0 }
   const send = window.fetch.bind(window)
   /** 接收 input（地址或请求）与 init（可选请求配置），异步返回原响应。仅检查同源项目请求的方法。 */
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href)
     const project = url.origin === location.origin && url.pathname.startsWith('/api/projects-hub/')
-    if (project && !['GET', 'HEAD'].includes(init?.method || input.method || 'GET')) p.writes++
+    const method = init?.method || input.method || 'GET'
+    // 本地检查的脚本清单使用 POST 只读查询。仅放行当前样本的精确路径，预览、启动和其他请求仍计入写入。
+    if (project && method === 'POST' && url.pathname === '/api/projects-hub/' + view.local + '/ci/check/list') p.lists++
+    else if (project && !['GET', 'HEAD'].includes(method)) p.writes++
     return send(input, init)
   }
   /** 接收 key（项目样本键名），返回当前实际详情是否匹配。空白页和旧项目均返回假。 */
@@ -79,7 +82,7 @@ function openSample(browser, base, view) {
 /** 接收 tab（同一仓库的独立标签）、writable（是否预期桌面写权限）和 checks（脱敏结果对象）。
  * 先定位真实分支、目录、储藏和差异，再对照写入口。只点击读取按钮，样本不可见或读取超时即中止。
  */
-async function inspectGit(tab, writable, checks) {
+async function inspectRepository(tab, writable, checks) {
   const mode = writable ? 'desktop' : 'server'
   /** 接收 name（步骤名）、action（一次性导航脚本）和 ready（就绪条件），返回完成信号。动作异常或超时中止。 */
   async function visit(name, action, ready) {
@@ -108,6 +111,16 @@ async function inspectGit(tab, writable, checks) {
   await compare('UnstageLines', ['p.button("按块或行取消暂存")'])
   await visit('Working', 'p.files()[1].click()', 'document.querySelector("#project-work-diff")?.innerText.includes("access-working")')
   await compare('StageLines', ['p.button("按块或行暂存")'])
+  // 用同一个工作流核对两个环境的阅读能力，仅观察编辑入口。命令页要先看到可编辑定义和真实目标，避免空白页误过。
+  await visit('CI', 'p.open("tab:ci")', 'p.button("Access sample") && document.body.innerText.includes("access.yml")')
+  await compare('Template', ['p.button("添加 CI 脚本")'])
+  await visit('Workflow', 'p.button("Access sample").click()', 'p.button("复制") && document.body.innerText.includes("access-demo")')
+  await compare('EditWorkflow', ['p.button("编辑")'])
+  await tab.key('Escape', 50)
+  await visit('Commands', 'p.open("tab:scripts")', '!p.button("复制") && p.button("自定义") && p.button("新建配置") && document.querySelector(\'button[title="make verify"]\')')
+  // 区域导航也叫“运行”，只有与样本命令同一行的按钮才代表执行能力。
+  await compare('RunCommand', ['p.visible("button").some(n => n.innerText.trim() === "运行" && n.parentElement.querySelector(\'button[title="make verify"]\'))'])
+  await compare('LocalCIList', ['p.lists > 0'])
 }
 
 /** 接收 tab（桌面模式标签）和 checks（脱敏检查结果对象），返回 Promise<void>。先证明同一批样本有可用操作，避免界面改名或永远隐藏按钮也通过。
@@ -129,7 +142,7 @@ async function desktopControls(tab, checks) {
   await ready('p.button("编辑资料") && p.button("绑定已有路径") && p.button("克隆到本机")')
   await tab.eval('location.hash = "#projects/" + accessProbe.view.local')
   await ready('p.here("local") && p.button("Fetch") && p.button("Pull") && p.button("Push")')
-  await inspectGit(tab, true, checks)
+  await inspectRepository(tab, true, checks)
   await tab.eval('accessProbe.open("release:" + accessProbe.view.plan)')
   await ready('p.button("新建版本计划") && p.button("打开预览并核对") && p.writes === 0')
 }
@@ -182,7 +195,7 @@ async function exercise(tab, api, password, sample, report) {
   // 有改动的仓库在区域名后附加数量，只匹配区域按钮本身的文字节点。
   await check('repository', 'p.here("local") && p.visible("nav[aria-label=项目区域] button").some(node => node.firstChild?.textContent.trim() === "代码")')
   await restricted('gitActions', ['Fetch', 'Pull', 'Push'])
-  await inspectGit(tab, false, checks)
+  await inspectRepository(tab, false, checks)
   await act('p.open("release:" + p.view.plan)')
   await check('readPlan', 'document.body.innerText.includes(p.view.sha) && document.body.innerText.includes(p.view.notes)')
   await restricted('releaseActions', ['新建版本计划', '打开预览并核对'])
@@ -218,7 +231,7 @@ const data = join(dir, 'data')
 const children = []
 let browser
 try {
-  const repo = await createDeliveryRepository(dir)
+  const repo = await createDeliveryRepository(dir, { workflow: true })
   // 两种配置都只监听回环地址。工作台彻底退出后才复用临时数据库，不并行读写或绕过宿主文件锁。
   const env = { ...repo.env, GIT_ALLOW_PROTOCOL: '', DASHBORD_ALLOW_EXEC: '0', DASHBORD_TOKEN: '' }
   const desktop = await startDashbord(binary, data, children, { ...env, DASHBORD_PROFILE: 'desktop' })

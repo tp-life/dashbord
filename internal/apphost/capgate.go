@@ -76,6 +76,8 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodPost, "/projects-hub/{id}/release/reconcile", features.CapProjectScripts),
 	// 远端重试可触发构建和发布，预览与执行均需项目脚本权限。
 	capRule(http.MethodPost, "/projects-hub/{id}/ci/runs/{rid}/actions/{step}", features.CapProjectScripts),
+	// 手动触发与重试都可能启动发布，预览和确认使用同一权限。旧入口只返回升级提示。
+	capRule(http.MethodPost, "/projects-hub/{id}/ci/dispatch/{step}", features.CapProjectScripts),
 	// 本地检查可启动项目进程，预览、授权和回执读取共享同一能力边界。
 	capRule(http.MethodPost, "/projects-hub/{id}/ci/check/{step}", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/release/v2", features.CapProjectScripts),

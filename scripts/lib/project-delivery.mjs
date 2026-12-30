@@ -40,8 +40,8 @@ async function git(sample, ...args) {
   }
 }
 
-/** 接收 root（本轮独立临时目录字符串），返回无远端的仓库、初始提交及隔离环境。目录已存在或提交失败时中止。 */
-export async function createDeliveryRepository(root) {
+/** 接收 root（本轮独立临时目录字符串）和可选的 workflow（布尔值，是否附带只读 CI 样本），返回无远端的仓库、初始提交及隔离环境。目录已存在或提交失败时中止。 */
+export async function createDeliveryRepository(root, { workflow = false } = {}) {
   const repo = join(await realpath(root), 'sample-repo')
   await mkdir(repo)
   const sample = { repo, env: isolatedEnvironment() }
@@ -52,6 +52,20 @@ export async function createDeliveryRepository(root) {
   await writeFile(join(repo, 'Makefile'), 'verify:\n\t@grep -qx approved delivery.txt\n')
   await writeFile(join(repo, filename), 'pending\n')
   await git(sample, 'add', '--', filename, 'Makefile')
+  // 仅权限联验附带工作流。随初始提交保存，使后续快照能发现误写，也不改变其他交付样本的文件数。
+  if (workflow) {
+    const path = '.github/workflows/access.yml'
+    await mkdir(join(repo, '.github', 'workflows'), { recursive: true })
+    await writeFile(join(repo, path), `name: Access sample
+on: workflow_dispatch
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo access-demo
+`, { flag: 'wx' })
+    await git(sample, 'add', '--', path)
+  }
   await git(sample, 'commit', '-m', 'initial')
   sample.before = await git(sample, 'rev-parse', 'HEAD')
   return sample

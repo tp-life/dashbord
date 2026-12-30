@@ -719,7 +719,9 @@ export interface LocalWorkflow {
   error?: string
 }
 
+/** 项目 CI 来源摘要不含凭据。旧版宿主没有摘要时仍可阅读配置。 */
 export interface LocalCI {
+  source?: string
   repo: { root: string; remote: string; remote_name: string; github_repo: string; default_branch: string }
   manual: boolean
   workflows: LocalWorkflow[]
@@ -801,6 +803,11 @@ export interface WorkflowTemplate {
   existing?: string
 }
 
+/** 手动触发只传来源、文件名、引用与本次输入，平台地址和凭据由宿主解析。 */
+export type CIDispatch = { source: string; workflow: string; ref: string; inputs: Record<string, string> }
+/** 平台目标及一次性确认标识仅用于当前对话框，不包含用户输入值。 */
+export type CIDispatchPreview = { approval: string; provider: string; repository: string; account: string; workflow: string; ref: string }
+
 export const ciApi = {
   status: () => api<GitHubStatus>('/api/projects-hub/github/status'),
   saveSettings: (s: { token?: string; clear_token?: boolean; prefer_token: boolean }) =>
@@ -840,8 +847,12 @@ export const ciApi = {
   /** 接收与预览相同的项目、快照、来源、操作及一次性批准，返回受理结果 Promise。结果不明时不重发。 */
   action: (id: string, run: WorkflowRun, source: string, action: CIAction, approval: string) =>
     api<{ accepted: boolean }>(`${base(id)}/ci/runs/${run.id}/actions/confirm`, { method: 'POST', body: JSON.stringify({ action, source, revision: run.revision, approval }) }),
-  dispatch: (id: string, workflow: string, ref: string, inputs: Record<string, string>) =>
-    api(`${base(id)}/ci/dispatch`, { method: 'POST', body: JSON.stringify({ workflow, ref, inputs }) }),
+  /** 接收项目标识和本次触发参数，异步返回只读预览，来源变化时拒绝签发确认。 */
+  previewDispatch: (id: string, input: CIDispatch) =>
+    api<CIDispatchPreview>(`${base(id)}/ci/dispatch/preview`, { method: 'POST', body: JSON.stringify(input), timeoutMs: 30000 }),
+  /** 接收项目标识、原始参数及一次性批准，异步返回受理状态，网络错误时不重发。 */
+  dispatch: (id: string, input: CIDispatch, approval: string) =>
+    api<{ accepted: boolean }>(`${base(id)}/ci/dispatch/confirm`, { method: 'POST', body: JSON.stringify({ ...input, approval }), timeoutMs: 30000 }),
   templates: (id: string) => api<{ templates: WorkflowTemplate[]; local: LocalWorkflow[] }>(`${base(id)}/ci/templates`),
   writeTemplate: (id: string, tid: string, content: string, file: string, overwrite: boolean) =>
     api<{ ok: boolean; file: string }>(`${base(id)}/ci/templates/${tid}`, { method: 'POST', body: JSON.stringify({ content, file, overwrite }) }),
