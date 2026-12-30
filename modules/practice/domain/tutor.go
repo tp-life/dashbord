@@ -10,6 +10,7 @@ import (
 
 // TutorInput 固定用户选择的用途、教学法和可选资料版本。文字不写入调用日志，追问也要重新确认。
 type TutorInput struct {
+	Job *JobSelection `json:"job,omitempty"`
 	// 仅供旧入口在服务端构造，普通请求不得提交系统指令。
 	Legacy   *TutorPrompt      `json:"-"`
 	Passage  *TutorPassage     `json:"passage,omitempty"`
@@ -59,6 +60,9 @@ func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 			return out, errors.New("提示为空或过长，请缩短本次内容")
 		}
 		return *in.Legacy, nil
+	}
+	if in.Job != nil || in.Purpose == "job_focus" || in.Purpose == "job_follow" {
+		return in.jobPrompt()
 	}
 	passage, err := in.passageContext()
 	if err != nil {

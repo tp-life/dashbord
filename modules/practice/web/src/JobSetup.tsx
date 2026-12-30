@@ -1,4 +1,5 @@
-/** 岗位训练的本机选题表单。提交前将已授权的材料缩减为固定考点，仅传出可预览的问题。卸载或撤销后清除原文。 */
+/** 岗位训练的本机选题表单。提交前将已授权的材料缩减为固定考点，额外模型分析需单独授权，仅传出已选定的问题。卸载或撤销后清除原文。 */
+import { JobTutor } from './JobTutor'
 import { useState } from 'react'
 import { Card, Notice } from './runtime'
 import { newID } from './shared'
@@ -7,7 +8,7 @@ import { jobLevels, jobModes, jobRoles, matchesFor, questionsFor, type JobConfig
 const sources = ['招聘描述', '简历', '项目经历']
 
 /** JobSetup 接收最近自评弱项和开始回调，返回设置页。表单不提交到浏览器或接口，不符合计时或授权要求时不能开场。 */
-export function JobSetup({ weak, start }: { weak: string[]; start: (session: JobSession) => void }) {
+export function JobSetup({ scope, weak, start }: { scope: string; weak: string[]; start: (session: JobSession) => void }) {
   const [role, choose] = useState('后端')
   const [custom, name] = useState('')
   const [level, grade] = useState('中级')
@@ -55,11 +56,12 @@ export function JobSetup({ weak, start }: { weak: string[]; start: (session: Job
         {source === '从弱项选题' && (weak.length ? <select aria-label="面试弱项" value={weakness} className="ui-select w-full" onChange={e => focus(e.target.value)}><option value="">选择以往面试中的一个考点</option>{weak.map(v => <option key={v}>{v}</option>)}</select> : <Notice>以往面试暂无弱项，请先选择其他组卷方式。</Notice>)}
       </div>
     </Card>
-    <Card title="本场材料（可选）" description="每种材料单独选择。仅在浏览器中匹配预设考点，不上传原文，不加入长期记忆。取消勾选立即清空对应输入。">
+    <Card title="本场材料（可选）" description="每种材料单独选择。默认只在浏览器匹配考点。可单独预览并授权模型分析，不加入长期记忆。采用的题目会随复盘保存。取消勾选立即清空对应输入。">
       <div className="space-y-3">
         {sources.map(label => <div key={label} className="space-y-2">
           <label className="flex items-center gap-2"><input type="checkbox" aria-label={'本次使用' + label} checked={texts[label] !== undefined} onChange={e => grant({ ...texts, [label]: e.target.checked ? '' : undefined })} />本次使用{label}</label>
           {texts[label] !== undefined && <textarea autoComplete="off" spellCheck={false} aria-label={label + '摘录'} className="ui-textarea w-full" rows={3} maxLength={12000} value={texts[label]} onChange={e => grant({ ...texts, [label]: e.target.value })} placeholder="只粘贴需要的内容，先移除个人标识和机密信息" />}
+          {texts[label] && (mode !== '压力' || pressure) && <JobTutor scope={scope} config={config} source={label} text={texts[label] ?? ''} useQuestion={q => { setSource('指定题目'); write(q) }} />}
         </div>)}
         {tags.length > 0 ? <div className="space-y-2"><p>可选考点会影响题目，保存复盘时题干也会保存。</p>
           <div className="flex flex-wrap gap-3">{tags.map(t => <label className="flex items-center gap-1" key={t}><input type="checkbox" checked={interests.includes(t)} onChange={e => exclude(e.target.checked ? excluded.filter(v => v !== t) : [...excluded, t])} />{t}</label>)}</div>

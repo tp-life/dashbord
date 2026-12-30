@@ -431,6 +431,12 @@ func decodeTutor(text string, in domain.TutorInput, p domain.TutorPrompt, next f
 				return out, nil
 			}
 		}
+	case "job_focus", "job_follow":
+		var reply domain.TutorReply
+		if decode(&reply) && in.AcceptsJobReply(reply) {
+			out.Reply = &reply
+			return out, nil
+		}
 	case "coach", "diagnose", "guidance":
 		var v domain.TutorReply
 		if decode(&v) {
@@ -624,7 +630,7 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 		return zero, errors.New("授权已撤销，结果已丢弃")
 	}
 	// 划线、转写和翻译不提供后续对话引用。交付后立即销毁授权，不缓存私有结果，也不允许重复提交同一票据。
-	if in.Legacy == nil && in.Speech == nil && in.Captions == nil && in.Passage == nil {
+	if in.Job == nil && in.Legacy == nil && in.Speech == nil && in.Captions == nil && in.Passage == nil {
 		v.result = &out
 	}
 	return out, nil

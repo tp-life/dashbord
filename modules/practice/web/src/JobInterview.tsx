@@ -5,6 +5,7 @@ import { errText } from './shared'
 import type { PracticeInterview } from './api'
 import { JobCandidates, type JobCandidate } from './JobCandidates'
 import { JobPlayback, JobVoice } from './JobVoice'
+import { JobTutor } from './JobTutor'
 import { JobSetup } from './JobSetup'
 import { dimensions, followJob, jobTime, type JobSession, type JobTurn, type JobAccess } from './jobModel'
 
@@ -31,12 +32,12 @@ export function JobInterview({ weak, back, saved }: Props) {
     return () => ctl.abort()
   }, [rev])
   return <Page>
-    <PageHeader title="岗位面试" description="文字或语音作答 · 本机组卷与规则追问 · 由你决定是否保存" />
+    <PageHeader title="岗位面试" description="文字或语音作答 · 本机组卷与规则追问，可按次授权模型 · 由你决定是否保存" />
     {error && <Notice tone="error">{error} <button className="ui-btn" onClick={() => refresh(rev + 1)}>重新核对</button></Notice>}
     {access && session ? <JobRounds session={session} access={access} saved={saved} back={back} refresh={() => refresh(rev + 1)} /> :
       <div className="space-y-3">
         <button className="ui-btn" onClick={back}>返回模拟面试</button>
-        {access && <JobSetup weak={weak} start={start} />}
+        {access && <JobSetup scope={access.scope} weak={weak} start={start} />}
       </div>}
   </Page>
 }
@@ -78,8 +79,8 @@ function JobRounds({ session, access, saved, back, refresh }: Omit<Props, 'weak'
     elapsed.current = Math.min(86400, Math.max(elapsed.current, Math.floor((Date.now() - session.began) / 1000)))
     return elapsed.current
   }
-  /** advance 接收本轮处理方式，无返回值。到期优先锁定当前文字，手动停止也可保留未交的非空回答。每轮后最多插入一道规则追问。 */
-  function advance(action: 'next' | 'follow' | 'stop') {
+  /** advance 接收本轮处理方式，无返回值。到期优先锁定当前文字，手动停止也可保留未交的非空回答。每轮后最多插入一道规则追问或经本人核对的追问（reviewed，可选字符串）。 */
+  function advance(action: 'next' | 'follow' | 'stop', reviewed?: string) {
     if (closed) return
     const now = clock()
     const expired = session.strict && now >= limit
@@ -95,7 +96,11 @@ function JobRounds({ session, access, saved, back, refresh }: Omit<Props, 'weak'
     if (!ready) return
     record(all); write(''); tick(used)
     const rest = queue.slice(1)
-    setQueue(action === 'follow' ? [followJob(entry, session.style), ...rest] : rest)
+    // 只有点击采用后才保存模型问题，回答变更会卸载先前的预览。超时分支已提前结束，不能追加迟到的问题。
+    if (action === 'follow' && turns.length + queue.length < 16) {
+      const next = reviewed ? { topic: '追问 · 模型建议', prompt: reviewed } : followJob(entry, session.style)
+      setQueue([next, ...rest])
+    } else setQueue(rest)
   }
   /** allowed 无参数，在申请权限、授权转写和采用结果前重算计时，返回本轮能否继续。到期时只通过最新回调进入复盘。 */
   function allowed() {
@@ -157,6 +162,10 @@ function JobRounds({ session, access, saved, back, refresh }: Omit<Props, 'weak'
           if (session.strict && clock() >= limit) advance('stop')
           else write(e.target.value)
         }} />
+        {!current.topic.startsWith('追问') && turns.length + queue.length < 16 && answer.trim() && <JobTutor
+          scope={access.scope} config={session} allowed={allowed} source="本轮回答" text={answer}
+          round={{ session: session.id, turn: number, prompt: current.prompt }}
+          useQuestion={prompt => { if (allowed()) advance('follow', prompt) }} />}
         <div className="flex flex-wrap gap-2">
           <button className="ui-btn ui-btn-primary" disabled={!ready} onClick={() => advance('next')}>{queue.length > 1 ? '提交并进入下一轮' : '提交并复盘'}</button>
           {!current.topic.startsWith('追问') && turns.length + queue.length < 16 && <button className="ui-btn" disabled={!ready} onClick={() => advance('follow')}>提交并追问</button>}

@@ -251,7 +251,7 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 原件划线、专注提问、字幕翻译与按来源出题绑定当前工作区。重新登录后旧页面的预览和确认均不能借用新身份，普通导师入口沿用原身份规则。
-	if cmd.Input != nil && (cmd.Input.Passage != nil || cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
+	if cmd.Input != nil && (cmd.Input.Job != nil || cmd.Input.Passage != nil || cmd.Input.Speech != nil || cmd.Input.Captions != nil || cmd.Input.Focus != nil || cmd.Input.Source != nil && (cmd.Input.Source.Kind == "reading" || cmd.Input.Source.Independent())) {
 		access, err := m.accessFor(r)
 		if err != nil || access == nil || access.Scope == "" || access.Scope != r.Header.Get("X-Practice-Scope") {
 			writeJSON(w, 403, map[string]string{"error": "请在原学习工作区核对导师请求"})

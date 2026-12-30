@@ -7,7 +7,7 @@ import { errText } from './shared'
 
 const path = '/api/practice/tutor'
 export const purposes = { coach: '提问与讲解', diagnose: '起点诊断', route: '规划目标', exercise: '生成练习' }
-const callLabels = { code_review: '作答点评', code_hint: '算法提示', code_answer: '算法解答', code_question: '算法提问', card_generation: '提取卡片', interview_turn: '面试追问', interview_report: '面试报告', ...purposes, ...feedbackNames, passage_coach: '来源选段讲解', caption_translation: '字幕翻译', speech: '选段转写', job_speech: '面试转写', english_speech: '英语转写' }
+const callLabels = { job_focus: "岗位材料分析", job_follow: "单轮追问", code_review: '作答点评', code_hint: '算法提示', code_answer: '算法解答', code_question: '算法提问', card_generation: '提取卡片', interview_turn: '面试追问', interview_report: '面试报告', ...purposes, ...feedbackNames, passage_coach: '来源选段讲解', caption_translation: '字幕翻译', speech: '选段转写', job_speech: '面试转写', english_speech: '英语转写' }
 const states = { unknown: '等待回执或费用待核对', done: '已收到', invalid: '内容未通过校验', discarded: '已停止或丢弃', skipped: '未发送',
   done_free: '已收到 · 已核对未计费', done_charged: '已收到 · 已核对计费',
   invalid_free: '校验失败 · 已核对未计费', invalid_charged: '校验失败 · 已核对计费',
