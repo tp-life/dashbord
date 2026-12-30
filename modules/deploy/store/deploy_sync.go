@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"dashbord/modules/hostkit/sealjson"
 )
@@ -151,6 +153,18 @@ func (s *Store) deploymentForSync(src removalReader, id string) (*DeploymentSync
 	return r, nil
 }
 
+// validPortableReference 接收 id（string，跨设备稳定标识），返回能否原样用于存储与消息寻址，无错误。
+// 旧设备可能使用非 UUID 标识。只拒绝空值、控制字符和需要修剪的别名，不能静默修正后覆盖另一个实体。
+func validPortableReference(id string) bool {
+	return id != "" && utf8.ValidString(id) && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+}
+
+// validPortableInstance 接收 id（string，实例标识），返回是否属于部署实例的同步命名空间，无错误。
+// 环境与实例共用兼容通道，冲突处理和删除也必须排除环境键，避免把同一条出站登记交给不同所有者。
+func validPortableInstance(id string) bool {
+	return validPortableReference(id) && !validEnvironmentID(id)
+}
+
 // SyncUpsertDeployment 接受 r（DeploymentSyncRow，远端配置）和 includeSecrets（bool，凭据权限）。
 // 返回读取、加密或写入错误。远端弱引用允许项目稍后出现，保留其稳定 ID，不触发本机服务和出站。
 // 查询旧凭据和写入共用事务，防止并发编辑的本机值被旧快照覆盖。
@@ -178,10 +192,10 @@ func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) e
 // upsertDeployment 在 tx（*sql.Tx）中合入 r（DeploymentSyncRow），includeSecrets（bool）决定是否接受远端凭据。
 // 返回缺失标识、冲突或数据库错误。必须检查原行归属，避免远端构造相同标识覆盖本机进程配置。
 func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets bool) error {
-	if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.HostID) == "" || IsLocalHostID(r.HostID) {
+	if !validPortableInstance(r.ID) || !validPortableReference(r.HostID) || IsLocalHostID(r.HostID) {
 		return errors.New("无效的远端部署目标")
 	}
-	if strings.TrimSpace(r.ProjectID) == "" {
+	if !validPortableReference(r.ProjectID) {
 		return errors.New("部署记录缺少项目标识")
 	}
 	existing, err := s.scanDeploymentSyncRow(tx.QueryRow("SELECT "+deploymentSyncCols+" FROM deployments WHERE id=?", r.ID))
@@ -334,6 +348,9 @@ func (s *Store) SyncDeleteDeployment(id string) error {
 // deleteSyncedDeployment 接收 tx（*sql.Tx，已核对待办的事务）和 id（string，远端实例标识），返回删除错误。
 // 仅在当前合入事务内移除远端目标，同标识本机实例保留。重复墓碑允许命中零行。
 func deleteSyncedDeployment(tx *sql.Tx, id string) error {
+	if !validPortableInstance(id) {
+		return errors.New("无效的部署同步标识")
+	}
 	_, err := tx.Exec("DELETE FROM deployments WHERE id=? AND trim(host_id)<>?", id, LocalHostID)
 	return err
 }
@@ -342,7 +359,7 @@ func deleteSyncedDeployment(tx *sql.Tx, id string) error {
 // 旧版和无归档交付允许缺失摘要。有摘要时必须能关联实际版本，禁止把未知数据当作包体来源。
 func validCurrentDigest(version, digest string) bool {
 	// 无摘要的旧端同样只能提交单个版本目录名，避免把路径或控制字符带入巡检与后续发布。
-	if version == "." || version == ".." || version != strings.TrimSpace(version) || strings.ContainsAny(version, "/\\\x00\r\n") {
+	if version == "." || version == ".." || version != "" && !validPortableReference(version) || strings.ContainsAny(version, "/\\") {
 		return false
 	}
 	if digest == "" {

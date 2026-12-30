@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +67,18 @@ func canAdvance(previous, next Step) bool {
 	return false
 }
 
+// canRestore 接收 previous 和 next（Step，原操作与补偿阶段），返回是否允许转入该补偿，无错误。
+// 写入和查询使用相同的补偿规则，单独出现的版本恢复不能用来证明配置已经还原。
+func canRestore(previous, next Step) bool {
+	switch next {
+	case RestoreConfig:
+		return previous == Configure || previous == Hook || previous == Activate || previous == Proxy || previous == Verify
+	case RestoreVersion:
+		return previous == RestoreConfig
+	}
+	return false
+}
+
 // Enter 接收 ctx（任务上下文）与 next（固定阶段），返回登记错误。由持有占用的交付协程串行调用。
 // 前一步已成功返回才允许普通推进，登记完成与下一步占用共用一次连接往返。脚本在首次业务写入前原子建目录，
 // 即使断线后调用方无法判断登记是否落盘，第二次也不能借相同键重做。虚拟本机没有目标机回执通道。
@@ -87,9 +98,7 @@ func (c *Claim) BeginRestore(ctx context.Context, next Step) error {
 	if c.client == nil {
 		return nil
 	}
-	if c.receipt == "" || c.interrupted || c.restored || (next != RestoreConfig && next != RestoreVersion) ||
-		(next == RestoreConfig && (c.step != Configure && c.step != Hook && c.step != Activate && c.step != Proxy && c.step != Verify)) ||
-		(next == RestoreVersion && c.step != RestoreConfig) {
+	if c.receipt == "" || c.interrupted || c.restored || !canRestore(c.step, next) {
 		return ErrStepUnknown
 	}
 	return c.transition(ctx, next, next == RestoreVersion)
@@ -112,7 +121,7 @@ func (c *Claim) transition(ctx context.Context, next Step, complete bool) error 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	script := fmt.Sprintf("set -eu\numask 077\ncd %s\ntest -d active/%s\ntest ! -L %s\ncd %s\n", c.base, c.owner, c.receipt, c.receipt)
+	script := c.ownerScript() + "cd " + c.receipt + "\n"
 	if complete && c.step != "" {
 		script += "test ! -L step-" + string(c.step) + "\nmkdir step-" + string(c.step) + "/done\n"
 	}
@@ -143,29 +152,40 @@ func ReadReceipt(ctx context.Context, client sshkit.Target, id, request string) 
 	for _, step := range stepOrder {
 		names = append(names, string(step))
 	}
-	script := fmt.Sprintf(`set -eu
-cd %s
-test ! -L request-%s
+	// 旧版只有终态，允许没有步骤。新版保留独立格式标志，避免步骤丢失时把空的成功记录误认为旧协议。
+	script := openRegistry(location(client, id)) + fmt.Sprintf(`test ! -L request-%s
 cd request-%s
+test ! -L steps-v1
+if test -e steps-v1; then test -d steps-v1; fi
 state=accepted
 for s in success failed unverified; do
   test ! -L "$s"
-  if test -d "$s"; then
+  if test -e "$s"; then
+    test -d "$s"
     test "$state" = accepted
     state=$s
   fi
 done
 echo "$state"
+seen=no
 for step in %s; do
   dir=step-$step
   test ! -L "$dir"
-  if test -d "$dir"; then
+  if test -e "$dir"; then
+    test -d "$dir"
+    seen=yes
     test ! -L "$dir/done"
-    if test -d "$dir/done"; then echo "$step done"; else echo "$step pending"; fi
+    if test -e "$dir/done"; then
+      test -d "$dir/done"
+      echo "$step done"
+    else
+      echo "$step pending"
+    fi
   fi
 done
+if test "$state" = success && test -d steps-v1; then test "$seen" = yes; fi
 echo end
-`, location(client, id), request, request, strings.Join(names, " "))
+`, request, request, strings.Join(names, " "))
 	out, err := client.RunSudoStream(ctx, script, nil)
 	if err != nil || ctx.Err() != nil {
 		return Receipt{}, ErrStepUnknown
@@ -187,22 +207,26 @@ func parseReceipt(out string) (Receipt, error) {
 		return Receipt{}, ErrStepUnknown
 	}
 	var previous Step
-	last := -1
+	completed := true
 	for _, row := range rows[1 : len(rows)-1] {
 		name, status, _ := strings.Cut(row, " ")
-		index := slices.Index(stepOrder, Step(name))
-		if index <= last || (status != "done" && status != "pending") {
+		if status != "done" && status != "pending" {
 			return Receipt{}, ErrStepUnknown
 		}
-		// 旧回执可没有步骤。有步骤的成功回执必须包含完整正常路径，缺失或恢复过的路径只能人工核对。
-		if result.Status == "success" && (status != "done" || !canAdvance(previous, Step(name))) {
+		// 普通步骤只可接在已完成的前驱之后。首次补偿恰好相反，要保留原步骤尚未确认的事实。
+		// 读取期间若恰逢新一步登记，可能得到前后矛盾的时间切片。拒绝整份结果，禁止据此重发。
+		next := Step(name)
+		if next == RestoreConfig || next == RestoreVersion {
+			if !canRestore(previous, next) || completed != (next == RestoreVersion) || result.Status == "success" {
+				return Receipt{}, ErrStepUnknown
+			}
+		} else if !completed || !canAdvance(previous, next) {
 			return Receipt{}, ErrStepUnknown
 		}
-		previous = Step(name)
-		result.Steps = append(result.Steps, StepReceipt{Step: Step(name), Completed: status == "done"})
-		last = index
+		previous, completed = next, status == "done"
+		result.Steps = append(result.Steps, StepReceipt{Step: next, Completed: completed})
 	}
-	if result.Status == "success" && previous != "" && previous != Record {
+	if result.Status == "success" && previous != "" && (previous != Record || !completed) {
 		return Receipt{}, ErrStepUnknown
 	}
 	return result, nil
@@ -220,7 +244,15 @@ func (c *Claim) ConfirmPrepared(ctx context.Context, id, key string) error {
 		return ErrStepUnknown
 	}
 	// 读回期间若旧占用被人工释放或替换，不能仅凭仍存在的历史请求目录继续操作。
-	script := fmt.Sprintf("set -eu\ncd %s\ntest -d active/%s\ntest -d %s/step-prepare\necho %s\n", c.base, c.owner, c.receipt, c.owner)
+	script := c.ownerScript() + fmt.Sprintf(`cd %s
+test ! -L step-prepare
+test -d step-prepare
+test ! -L step-prepare/done
+test ! -e step-prepare/done
+test ! -L step-configure
+test ! -e step-configure
+echo %s
+`, c.receipt, c.owner)
 	out, err := c.client.RunSudoStream(ctx, script, nil)
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(out) != c.owner {
 		c.interrupted = true

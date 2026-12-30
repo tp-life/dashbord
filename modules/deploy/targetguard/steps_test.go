@@ -3,6 +3,8 @@ package targetguard
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -136,9 +138,75 @@ func TestInvalidStepEvidence(t *testing.T) {
 	if err != nil || legacy.Status != "success" || len(legacy.Steps) != 0 {
 		t.Fatal(legacy, err)
 	}
-	for _, raw := range []string{"accepted\nprepare done", "failed\nsecret done\nend", "success\nfailed\nend", "accepted\nhook pending\nhook done\nend", "failed\nactivate done\nswitch done\nend", "success\nrecord done\nend", "success\nprepare pending\nend"} {
+	for _, raw := range []string{
+		"accepted\nprepare done", "failed\nsecret done\nend", "success\nfailed\nend",
+		"accepted\nhook pending\nhook done\nend", "failed\nactivate done\nswitch done\nend",
+		"success\nrecord done\nend", "success\nprepare pending\nend",
+		"accepted\nprepare pending\nconfigure pending\nend",
+		"failed\nconfigure done\nrestore-config done\nend",
+		"unverified\nconfigure done\nactivate pending\nrestore-version pending\nend",
+		"failed\nconfigure done\nactivate pending\nrestore-config pending\nrestore-version done\nend",
+	} {
 		if _, err := parseReceipt(raw); !errors.Is(err, ErrStepUnknown) {
 			t.Fatal("接受不完整或异常的证据", raw)
 		}
+	}
+}
+
+// TestReplacedRequestDirectory 接收 t（*testing.T，临时目录），无返回值。模拟占用仍存在而任务目录被其他记录替换。
+// 当前连接不得推进新目录、写入终态或错误地释放旧占用，第二台设备也不能接管。
+func TestReplacedRequestDirectory(t *testing.T) {
+	client := &simulatedHost{root: t.TempDir()}
+	request := uuid.NewString()
+	ctx := WithRequest(t.Context(), request)
+	claim, err := Acquire(ctx, client, "instance", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(client.root, "state", filepath.Base(claim.base), claim.receipt)
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "steps-v1", uuid.NewString()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(claim.Enter(ctx, Prepare), ErrStepUnknown) || claim.Finish("failed") == nil {
+		t.Fatal("旧连接继续修改了替换后的请求")
+	}
+	if _, err := Acquire(WithRequest(t.Context(), uuid.NewString()), client, "instance", true); err == nil {
+		t.Fatal("任务归属不明时释放了占用")
+	}
+	if state, err := ReadReceipt(ctx, client, "instance", request); err != nil || state.Status != "accepted" || len(state.Steps) != 0 {
+		t.Fatal("替换后的记录被改写", state, err)
+	}
+}
+
+// TestDamagedStepRegistry 接收 t（*testing.T，模拟目标），无返回值。新格式缺少步骤或目录被普通文件替换时必须报错。
+// 目标由用例独占，直接构造损坏现场。旧格式无步骤成功仍应可查，不能为了兼容而信任新格式的不完整证据。
+func TestDamagedStepRegistry(t *testing.T) {
+	client := &simulatedHost{root: t.TempDir()}
+	request := uuid.NewString()
+	ctx := t.Context()
+	dir := filepath.Join(client.root, "state", filepath.Base(location(client, "instance")), "request-"+request)
+	if err := os.MkdirAll(filepath.Join(dir, "success"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := Lookup(ctx, client, "instance", request); err != nil || status != "success" {
+		t.Fatal("旧回执无法读取", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "steps-v1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadReceipt(ctx, client, "instance", request); !errors.Is(err, ErrStepUnknown) {
+		t.Fatal("新版成功记录丢失步骤后仍被接受")
+	}
+	if err := os.Remove(filepath.Join(dir, "success")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "failed"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadReceipt(ctx, client, "instance", request); !errors.Is(err, ErrStepUnknown) {
+		t.Fatal("损坏的终态目录被当成仍在受理")
 	}
 }

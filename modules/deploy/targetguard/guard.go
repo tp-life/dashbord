@@ -41,6 +41,39 @@ func location(client sshkit.Target, id string) string {
 	return fmt.Sprintf("%s/%x", root, sha256.Sum256([]byte(id)))
 }
 
+// openRegistry 接收 base（string，由系统根和实例摘要生成的目录），返回只读定位脚本，无错误。
+// 每次连接往返都重新检查根与实例目录，避免占用后路径被替换为指向其他实例的符号链接。
+func openRegistry(base string) string {
+	root := base[:strings.LastIndexByte(base, '/')]
+	return fmt.Sprintf(`set -eu
+umask 077
+test ! -L %s
+test ! -L %s
+cd %s
+`, root, base, base)
+}
+
+// ownerScript 无参数，返回本次操作写入前复核脚本，无错误。只有本次随机持有者才能推进未结束的请求。
+// 两个目录分别证明当前实例占用和原任务归属。受理记录被移走或换成其他任务时不得补写或自动解锁。
+func (c *Claim) ownerScript() string {
+	script := openRegistry(c.base) + fmt.Sprintf(`test ! -L active
+test ! -L active/%s
+test -d active/%s
+`, c.owner, c.owner)
+	if c.receipt != "" {
+		script += fmt.Sprintf(`test ! -L %s
+test ! -L %s/steps-v1
+test ! -L %s/steps-v1/%s
+test -d %s/steps-v1/%s
+for state in success failed unverified; do
+  test ! -L "%s/$state"
+  test ! -e "%s/$state"
+done
+`, c.receipt, c.receipt, c.receipt, c.owner, c.receipt, c.owner, c.receipt, c.receipt)
+	}
+	return script
+}
+
 // acquireScript 无参数，返回占用脚本，无错误。先独占实例再登记请求，重复请求只释放自己刚获得的空占用。
 // 失败中断留下的占用不得按时间抢走，断线后远端可能仍在执行。脚本只对固定路径执行非递归操作。
 func (c *Claim) acquireScript() string {
@@ -61,7 +94,9 @@ mkdir active/%s
   rmdir active
   exit 1
 fi
-`, c.receipt, c.owner)
+mkdir %s/steps-v1
+mkdir %s/steps-v1/%s
+`, c.receipt, c.owner, c.receipt, c.receipt, c.owner)
 	}
 	return script + "echo " + c.owner + "\n"
 }
@@ -101,13 +136,12 @@ func ValidRequest(id string) bool {
 // finishScript 接收 state（交付终态），返回收尾脚本，无错误。只允许持有当前随机标识的连接写终态、释放自己的空目录。
 // 即使调用方传入未知终态也只能写入待核实，不接受可执行内容。
 func (c *Claim) finishScript(state string) string {
-	script := fmt.Sprintf("set -eu\numask 077\ncd %s\ntest -d active/%s\n", c.base, c.owner)
+	script := c.ownerScript()
 	if c.receipt != "" {
 		if state != "success" && state != "failed" {
 			state = "unverified"
 		}
 		// 只有本机提交成功才能确认最后一步，先写步骤回执再写终态。恢复任务不能把原交付标成成功。
-		script += "test ! -L " + c.receipt + "\n"
 		if state == "success" && c.step == Record {
 			script += "test ! -L " + c.receipt + "/step-record\nmkdir " + c.receipt + "/step-record/done\n"
 		}

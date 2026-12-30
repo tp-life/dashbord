@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
+	"unicode/utf8"
 
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
@@ -147,6 +147,11 @@ func fromDeploymentSyncPayload(id string, p deploymentSyncPayload) DeploymentSyn
 // deploymentRecord 将 row（DeploymentSyncRow）按 include（bool，凭据许可）编码成内核记录。
 // 返回载荷和哈希，任何编码错误都必须终止导出，禁止用空载荷推进基线。
 func deploymentRecord(row DeploymentSyncRow, include bool) (syncer.ChangeRecord, error) {
+	// 校验放在生成消息时，避免历史库中的异常标识或版本越过接收端限制。修复旧行时仍可读取原凭据。
+	if !validPortableInstance(row.ID) || !validPortableReference(row.ProjectID) || !validPortableReference(row.HostID) ||
+		IsLocalHostID(row.HostID) || !validCurrentDigest(row.CurrentRelease, row.CurrentArtifactSHA256) {
+		return syncer.ChangeRecord{}, errors.New("无法核对部署标识、版本或产物摘要")
+	}
 	p := toDeploymentSyncPayload(row, include)
 	raw, err := json.Marshal(p)
 	if err != nil {
@@ -226,7 +231,7 @@ func (b *DeploymentSyncV1) ExportEntity(ctx context.Context, id string, opts syn
 // 旧发送端可能遗漏凭据过滤，合入和保存冲突副本前都需剔除。无效关联、本机实例或损坏数据返回错误。
 func decodeDeployment(payload json.RawMessage, allow bool) (deploymentSyncPayload, error) {
 	var p deploymentSyncPayload
-	if json.Unmarshal(payload, &p) != nil || strings.TrimSpace(p.ProjectID) == "" || strings.TrimSpace(p.HostID) == "" || IsLocalHostID(p.HostID) {
+	if !utf8.Valid(payload) || json.Unmarshal(payload, &p) != nil || !validPortableReference(p.ProjectID) || !validPortableReference(p.HostID) || IsLocalHostID(p.HostID) {
 		return deploymentSyncPayload{}, errors.New("部署同步数据无效或目标属于本机")
 	}
 	if !validCurrentDigest(p.CurrentRelease, p.CurrentArtifactSHA256) {
@@ -254,7 +259,7 @@ func (b *DeploymentSyncV1) ApplyRemote(ctx context.Context, rec syncer.ChangeRec
 	if rec.EntityType == environmentKind {
 		return b.applyEnvironment(ctx, rec, base, opts)
 	}
-	if rec.EntityType != "deployment" || strings.TrimSpace(rec.EntityID) == "" || validEnvironmentID(rec.EntityID) {
+	if rec.EntityType != "deployment" || !validPortableInstance(rec.EntityID) {
 		return syncer.ApplyResult{}, errors.New("无效的部署同步标识")
 	}
 	var p deploymentSyncPayload
@@ -335,8 +340,8 @@ func (b *DeploymentSyncV1) ResolveConflict(ctx context.Context, id string, delet
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(id) == "" {
-		return errors.New("缺少部署标识")
+	if !validPortableInstance(id) {
+		return errors.New("无效的部署同步标识")
 	}
 	if deleted {
 		return b.st.resolveInstanceDeletion(ctx, id)
@@ -436,7 +441,7 @@ func (b *DeploymentSyncV1) restoreSnapshot(ctx context.Context, recs []syncer.Ch
 			}
 			continue
 		}
-		if r.EntityType != "deployment" || r.Deleted || strings.TrimSpace(r.EntityID) == "" || seen[r.EntityID] || validEnvironmentID(r.EntityID) {
+		if r.EntityType != "deployment" || r.Deleted || !validPortableInstance(r.EntityID) || seen[r.EntityID] {
 			return 0, errors.New("部署恢复记录无效或重复")
 		}
 		seen[r.EntityID] = true
@@ -467,7 +472,7 @@ func (b *DeploymentSyncV1) RestoreComparisonV1(ctx context.Context, rec syncer.C
 		}
 		return e.ProjectID, environmentRecord(e).Hash, false, nil
 	}
-	if rec.EntityType != "deployment" || rec.Deleted {
+	if rec.EntityType != "deployment" || rec.Deleted || !validPortableInstance(rec.EntityID) {
 		return "", "", false, errors.New("部署恢复记录类型不正确")
 	}
 	p, err := decodeDeployment(rec.Payload, true)

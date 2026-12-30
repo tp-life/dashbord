@@ -9,10 +9,12 @@ const receipt = { request_id: 'request', deployment_id: 'instance', status: 'fai
 test('区分旧回执、未确认步骤和独立恢复', () => {
   assert.deepEqual(receiptView(receipt, 'request', 'instance'), { status: '本次操作失败', steps: [] })
   const result = receiptView({ ...receipt, steps: [
+    { step: 'configure', completed: true },
     { step: 'activate', completed: false, output: 'private' },
     { step: 'restore-config', completed: true },
   ] }, 'request', 'instance')
   assert.deepEqual(result.steps, [
+    { label: '共享路径与配置', completed: true },
     { label: '激活服务', completed: false },
     { label: '还原配置文件', completed: true },
   ])
@@ -27,8 +29,27 @@ test('拒绝错误实例和不可信的步骤', () => {
     { steps: null }, { steps: [one, one] }, { steps: [two, one] }, { steps: [{ step: 'secret', completed: true }] },
     { steps: [{ ...one, completed: 'true' }] }, { status: 'success', steps: [one, two] },
     { status: 'success', steps: [{ step: 'restore-config', completed: true }] },
+    { status: 'success', steps: [{ step: 'record', completed: true }] },
+    { status: 'accepted', steps: [{ ...one, completed: false }, two] },
+    { steps: [one, { step: 'restore-config', completed: true }] },
+    { steps: [one, two, { step: 'restore-version', completed: false }] },
+    { steps: [one, two, { step: 'restore-config', completed: false }, { step: 'restore-version', completed: true }] },
   ]) {
     assert.throws(() => receiptView({ ...receipt, ...change }, 'request', 'instance'), /目标回执无法核实/)
+  }
+})
+
+/** 无参数与返回值。普通发布、配置同步与回滚的完整路径均能展示，遗漏必需前驱时断言失败。 */
+test('目标回执只接受完整的成功路径', () => {
+  for (const path of [
+    ['prepare', 'configure', 'hook', 'switch', 'activate', 'proxy', 'record'],
+    ['prepare', 'configure', 'activate', 'verify', 'record'],
+    ['configure', 'switch', 'activate', 'verify', 'record'],
+  ]) {
+    // 接收 step（字符串），返回一个完整登记项，不访问外部资源，无异常。
+    const steps = path.map(step => ({ step, completed: true }))
+    const view = receiptView({ ...receipt, status: 'success', steps }, 'request', 'instance')
+    assert.equal(view.steps.length, path.length)
   }
 })
 

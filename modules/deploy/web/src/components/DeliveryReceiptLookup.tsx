@@ -28,7 +28,7 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
   const [batches, setBatches] = useState<BatchView>()
   const pending = useRef<AbortController | null>(null)
   const stale = !!target && !remote.some(item => item.id === target.id && item.updated_at === target.updated_at &&
-    item.host_id === target.host_id && item.project_id === target.project_id)
+    item.host_id === target.host_id && item.host_address === target.host_address && item.project_id === target.project_id)
 
   /** 无参数，无返回值。先撤销在途查询再清空结果，即使网络层已收到响应，也不能用旧结果覆盖新选项。 */
   function clearResult() {
@@ -71,7 +71,7 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
         const raw = await api<unknown>(
           '/api/deployments/' + encodeURIComponent(target.id) + '/target-receipt', {
             method: 'POST', cache: 'no-store', signal: request.signal, timeoutMs: 18000,
-            body: JSON.stringify({ request_id: id, project_id: target.project_id, host_id: target.host_id, updated_at: target.updated_at }),
+            body: JSON.stringify({ request_id: id, project_id: target.project_id, host_id: target.host_id, host_address: target.host_address ?? '', updated_at: target.updated_at }),
           })
         if (request.signal.aborted) return
         const view = receiptView(raw, id, target.id)
@@ -110,7 +110,7 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
             <option value="">当前设备</option>
             {target && !remote.some(item => item.id === target.id) && <option value={target.id}>已失效的目标</option>}
             {remote.map(item => <option key={item.id} value={item.id}>
-              {[item.project_name, item.host_name, item.instance_name || item.service_name, item.id.slice(-6)].filter(Boolean).join(' · ')}
+              {[item.project_name, item.host_name, item.host_address, item.instance_name || item.service_name, item.id.slice(-6)].filter(Boolean).join(' · ')}
             </option>)}
           </select>
         </label>

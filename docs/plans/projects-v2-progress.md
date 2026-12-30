@@ -68,7 +68,7 @@
 | Q50 | 集中版 | [历史存储](../../modules/deploy/store/configuration_history_test.go)与[复制确认](../../modules/deploy/configuration_history_test.go) · 差异脱敏、同时间戳冲突与多窗口重放 | 切换窗口、过期刷新和真实凭据轮换 |
 | Q51 | 集中版 | [巡检记录](../../modules/deploy/store/inspections_test.go)、[状态汇总](../../modules/deploy/overview_load_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 离线重连、改绑、常驻过期、从项目页定位真实异常实例 |
 | Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 中断重新计数、一次性确认和停服撤权已编码，阶段末验证 |
-| Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 同号异目标、换目录、真机并发重复提交 |
+| Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 标识与回执归属校验已编码，待双设备联验 |
 | Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 未勾选任务时的版本变化、真实模型与多窗口切换 |
 | Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 解析请求期间撤销、真实外发材料核对 |
 | Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 重复字段、取材时工作树变化、外部代理真实回传 |
@@ -3045,3 +3045,10 @@ git diff --check
 
 - **同步与备份**　实例自启配置沿用第 1 类 projects 兼容分区。实际单元状态、停服及中断时间、许可和确认号均属第 3 类本机运行信息，仅驻留进程内存，不同步、不备份。无新增表、设置或出站登记。
 - **待验证**　[许可、采样与启动用例](./projects-v2-implementation.md#配置历史与运行恢复)已补充。编译、回归和竞态检查留到 Phase 9 整体编码完成后。浏览器到期刷新与隔离主机 systemd 联验尚未执行。
+
+### Phase 9 · Q53 便携部署元数据与目标机回执
+
+2026-12-31，部署分区统一校验实例编号、项目与主机引用，环境键不能作为实例写入或删除。目标机受理时把随机持有者同时登记到实例占用与原任务目录，推进和收尾前再次核对。查询区分无步骤的旧回执和新版缺失步骤的成功记录，服务端和页面都核对正常路径及补偿次序。新版页面还会提交所选主机地址。
+
+- **同步与备份**　远端实例和版本摘要沿用第 1 类 projects 兼容分区及原有快照和模块备份。占用、持有者与步骤标志属于第 3 类目标机本地执行信息，不随设备转移。无新增数据库表、偏好或同步实体。
+- **待验证**　[跨设备元数据与回执用例](./projects-v2-implementation.md#配置历史与运行恢复)已补充。编译、回归和竞态检查留到 Phase 9 整体编码完成后。真实双设备同时交付、连接中断和浏览器换址仍待联验。

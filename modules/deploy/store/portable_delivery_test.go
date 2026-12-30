@@ -38,10 +38,9 @@ func TestPortableDeliveryScope(t *testing.T) {
 		case "version":
 			other.CurrentRelease, other.CurrentArtifactSHA256 = "../other", ""
 		}
-		rec, err := deploymentRecord(other, false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		// 直接模拟旧发送端消息，新版导出会在生成记录前拒绝无效版本。
+		rec := syncer.ChangeRecord{EntityType: "deployment", EntityID: other.ID}
+		rec.Payload, rec.Hash = syncer.MarshalAndHash(toDeploymentSyncPayload(other, false))
 		if _, err := adapter.ApplyRemote(ctx, rec, nil, syncer.ApplyOpts{}); err == nil {
 			t.Fatal("同步接受了目标替换或非法版本", change)
 		}
@@ -133,5 +132,66 @@ func TestPortableDeliveryMetadata(t *testing.T) {
 	}
 	if n, err := b.wb.PendingOutboxCount(SyncModProjects); err != nil || n != 0 {
 		t.Fatal("远端写入回环", n, err)
+	}
+}
+
+// TestPortableDeliveryIdentity 接收 t（*testing.T，独立仓储），无返回值。无效标识不得在预览、恢复、冲突或墓碑入口生效。
+// 所有调用串行进行。批量恢复先写入合法行再遇到非法记录，必须由同一事务回滚，不能留下半份实例或出站。
+func TestPortableDeliveryIdentity(t *testing.T) {
+	f := openFixture(t)
+	ctx := t.Context()
+	adapter := NewDeploymentSyncV1(f.wb)
+	opts := syncer.ApplyOpts{}
+	row := DeploymentSyncRow{ID: "instance", ProjectID: "project", HostID: "remote", CurrentRelease: "v1", CreatedAt: time.Now().UTC()}
+	good, err := deploymentRecord(row, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{" instance", "instance\n", "old\x00key", "env:" + uuid.NewString()} {
+		bad := good
+		bad.EntityID = key
+		if _, _, _, err := adapter.RestoreComparisonV1(ctx, bad); err == nil {
+			t.Fatal("预览接受无效标识", key)
+		}
+		if n, err := adapter.RestoreSnapshot(ctx, []syncer.ChangeRecord{good, bad}, opts); err == nil || n != 0 {
+			t.Fatal("恢复允许混入异常标识", key)
+		}
+		if rec, err := adapter.ExportEntity(ctx, good.EntityID, syncer.ExportOpts{}); err != nil || rec != nil {
+			t.Fatal("恢复失败后仍保留部分写入", err)
+		}
+		for _, deleted := range []bool{false, true} {
+			bad.Deleted = deleted
+			if _, err := adapter.ApplyRemote(ctx, bad, nil, opts); err == nil {
+				t.Fatal("同步接受无效标识", key, deleted)
+			}
+			if err := adapter.ResolveConflict(ctx, key, deleted, bad.Payload, opts); err == nil {
+				t.Fatal("人工决议接受无效标识", key, deleted)
+			}
+		}
+	}
+	for _, field := range []string{"host", "project", "version"} {
+		bad := row
+		switch field {
+		case "host":
+			bad.HostID = " remote"
+		case "project":
+			bad.ProjectID = "p\t1"
+		case "version":
+			bad.CurrentRelease = "v\u007f1"
+		}
+		if _, err := deploymentRecord(bad, false); err == nil {
+			t.Fatal("导出接受异常元数据", field)
+		}
+		if err := f.st.SyncUpsertDeployment(bad, false); err == nil {
+			t.Fatal("仓储接受异常元数据", field)
+		}
+		rec := good
+		rec.Payload, rec.Hash = syncer.MarshalAndHash(toDeploymentSyncPayload(bad, false))
+		if _, err := adapter.ApplyRemote(ctx, rec, nil, opts); err == nil {
+			t.Fatal("接收异常元数据", field)
+		}
+	}
+	if n, err := f.wb.PendingOutboxCount(SyncModProjects); err != nil || n != 0 {
+		t.Fatal("拒绝异常标识时产生出站", n, err)
 	}
 }

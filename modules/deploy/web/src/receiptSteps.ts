@@ -11,6 +11,15 @@ const stages = new Map([
   ['restore-config', '还原配置文件'], ['restore-version', '恢复旧版本'],
 ])
 
+/** 正常路径只接受已经完成的前驱，回滚可以直接从配置开始。代理步骤已经包含检查。 */
+const predecessors = new Map<string, string[]>([
+  ['prepare', ['']], ['configure', ['', 'prepare']], ['hook', ['configure']],
+  ['switch', ['configure', 'hook']], ['activate', ['configure', 'switch']],
+  ['proxy', ['activate']], ['verify', ['activate']], ['record', ['proxy', 'verify']],
+  ['restore-config', ['configure', 'hook', 'activate', 'proxy', 'verify']],
+  ['restore-version', ['restore-config']],
+])
+
 /** 每一项只含固定文案和完成标志，未确认的步骤无法据此区分执行中、失败或连接中断。 */
 export type ReceiptView = { status: string; steps: { label: string; completed: boolean }[] }
 
@@ -25,17 +34,20 @@ export function receiptView(raw: unknown, id: string, deployment: string): Recei
   const rows = value.steps === undefined ? [] : value.steps
   if (!status || !Array.isArray(rows) || rows.length > stages.size) throw invalid
   const steps: ReceiptView['steps'] = []
-  const order = Array.from(stages.keys())
-  let last = -1
+  let previous = ''
+  let completed = true
   for (const item of rows) {
     if (!item || typeof item.step !== 'string' || typeof item.completed !== 'boolean') throw invalid
     const label = stages.get(item.step)
-    const index = order.indexOf(item.step)
-    if (!label || index <= last || (value.status === 'success' && (!item.completed || item.step.startsWith('restore-')))) throw invalid
+    // 还原配置必须接在未确认的原步骤之后，恢复旧版本又必须等到配置还原完成。
+    // 逐项核对前驱也会排除重复、逆序和仅有最后一项的伪成功回执。
+    if (!label || !predecessors.get(item.step)?.includes(previous) || completed !== (item.step !== 'restore-config')) throw invalid
+    if (value.status === 'success' && (!item.completed || item.step.startsWith('restore-'))) throw invalid
     steps.push({ label, completed: item.completed })
-    last = index
+    previous = item.step
+    completed = item.completed
   }
-  if (value.status === 'success' && steps.length && order[last] !== 'record') throw invalid
+  if (value.status === 'success' && steps.length && previous !== 'record') throw invalid
   return { status, steps }
 }
 

@@ -23,6 +23,7 @@ func (s *Server) handleTargetReceipt(w http.ResponseWriter, r *http.Request) {
 		Request string    `json:"request_id"`
 		Project string    `json:"project_id"`
 		Host    string    `json:"host_id"`
+		Address *string   `json:"host_address"`
 		Updated time.Time `json:"updated_at"`
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -32,7 +33,9 @@ func (s *Server) handleTargetReceipt(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	d, h, binding, err := s.boundInstance(id)
-	if err != nil || model.IsLocalHostID(d.HostID) || d.HostID != in.Host || d.ProjectID != in.Project || !in.Updated.Equal(d.UpdatedAt) {
+	// 同一主机标识可以换地址，实例更新时间未必变化。新页面提交所见地址，旧页面仍需通过实例与主机的路径核对。
+	if err != nil || model.IsLocalHostID(d.HostID) || d.HostID != in.Host || d.ProjectID != in.Project || !in.Updated.Equal(d.UpdatedAt) ||
+		!d.MatchesInspectionHost(h) || in.Address != nil && *in.Address != d.HostAddress {
 		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
