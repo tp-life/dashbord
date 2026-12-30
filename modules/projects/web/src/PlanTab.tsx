@@ -1,7 +1,7 @@
 /** 项目计划与编辑会话。只有用户实际看到的已存计划项可以成为本机续办位置。 */
 import { AIReviewButton, useAIInvalidation, type AIApproval } from './AIReview'
 import { useResourceSuspension } from './useResourceVisibility'
-import { memo, type DragEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type DragEvent, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, Circle, Flag, FolderUp, GitCommitHorizontal, Loader2, Plus, Sparkles } from 'lucide-react'
 import { useShell } from './runtime'
 import { openLink } from './runtime'
@@ -496,7 +496,8 @@ function Board({
   const activeDrag = drag?.base === columns ? drag.card : undefined
   const marker = useRef<HTMLElement | null>(null)
   const [saving, setSaving] = useState(false)
-  const [projection, setProjection] = useState<BoardProjection>()
+  const [projection, setProjection] = useState<BoardProjection & { dragged: boolean }>()
+  const dropTarget = useRef<HTMLDivElement>(null)
   // 只在生成意图的原始筛选快照上展示临时位置。新快照可能来自同步、撤权或其他编辑，不允许迟到回执覆盖它。
   const pending = projection?.base === columns ? projection : undefined
   const displayed = pending?.rows ?? columns
@@ -505,6 +506,19 @@ function Board({
   // 打开移动面板时冻结可见顺序和任务版本。同一时刻只允许一次位置提交，不能在同步刷新后按新下标猜测原意。
   const [choosing, setChoosing] = useState<{ task: Task; columns: Record<string, Task[]> }>()
   const moving = useRef(false)
+
+  /** 无参数和返回值。只在鼠标放置后的首次布局核对落点，不等待网络，也不改变焦点。
+   * 拖到长列末尾时，虚拟段重新测高和新增的确认提示可能把卡片挤出窗口。
+   * 已在视口内、已换快照或页面不可见时不滚动。菜单移动仍由原有的回执后焦点恢复处理。 */
+  useLayoutEffect(() => {
+    const target = dropTarget.current
+    if (!pending?.dragged || !target || document.hidden) return
+    const rect = target.getBoundingClientRect()
+    if (rect.height && (rect.top < 0 || rect.bottom > window.innerHeight)) {
+      // 留出提示消失和相邻段测高的空间。贴边对齐会因子像素取整而再次裁切卡片。
+      target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    }
+  }, [pending])
 
   /** 接收 task（拖起时的任务），无返回值。冻结原始快照引用，刷新后任何旧间隙均不得重用。 */
   const startDrag = useCallback((task: Task) => {
@@ -591,7 +605,7 @@ function Board({
     moving.current = true
     // 菜单关闭时触发按钮可能随跨列移动卸载。只为显式菜单操作保留原任务键，拖放不改变键盘焦点。
     if (choosing?.task === card) followMove(taskKey(card))
-    setProjection(preview)
+    setProjection({ ...preview, dragged: choosing?.task !== card })
     setSaving(true)
     setIntent('正在将任务 #' + card.number + ' 移至' + target)
     let submitted = false
@@ -653,7 +667,7 @@ function Board({
                 <span className={`rounded-full px-2 font-mono text-[11px] leading-[18px] ${COLUMN_STYLE[status].count}`}>{rows.length}</span>
               </div>
               <TaskWindows rows={rows} pin={activeDrag?.id ?? pending?.id} focusKey={focusKey} render={(t, i) => (
-                <div key={t.id} data-board-column={col} data-board-index={i}
+                <div key={t.id} ref={pending?.id === t.id ? dropTarget : undefined} data-board-column={col} data-board-index={i}
                   className="relative py-[3px] after:pointer-events-none after:absolute after:inset-x-0 after:h-0.5 after:rounded-full data-[drop=before]:after:top-0 data-[drop=after]:after:bottom-0 data-[drop]:after:bg-tone-info">
                   {pending?.id === t.id && <p className="text-xs text-tone-info">临时位置 · 等待确认</p>}
                   <TaskCard t={t} reload={onMoved} msName={msName} done={t.status === 'done'} layout={layout}

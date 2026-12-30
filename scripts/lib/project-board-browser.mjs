@@ -137,12 +137,17 @@ export async function armBoard(project, conflict, pair, route, makeRoute) {
       failure = 'intent'
       throw new Error('放置请求与目标不符')
     }
+    let outgoing = request
     if (conflict) {
       position.anchor_version = '2000-01-01T00:00:00Z'
+      // 过期时间可能比原版本少小数秒。按实际发出的 UTF-8 正文计量，避免把替换前的长度写进冲突报告。
+      const payload = JSON.stringify(body)
+      report.requestBytes = new TextEncoder().encode(payload).byteLength
+      outgoing = new Request(request, { body: payload })
       await new Promise(resolve => setTimeout(resolve, 200))
     }
     const sent = performance.now()
-    const result = await original(conflict ? new Request(request, { body: JSON.stringify(body) }) : request)
+    const result = await original(outgoing)
     // 计时覆盖响应体读取。只保留回执是否可核对，操作号、工作区标识和错误正文不进入报告。
     const receipt = await result.clone().json()
     responseAt = performance.now()
@@ -195,7 +200,7 @@ export async function armBoard(project, conflict, pair, route, makeRoute) {
       // 连续两帧确认同一位置。首帧记录布局命中，下一次回调给出经过一次绘制机会后的保守上界。
       const moved = matches(true)
       if (!report.paint && moved && correct) report.paint = { ms: now - released }
-      if (moved && !correct) report.layout = { ms: now - released }
+      if (moved && !report.layout) report.layout = { ms: now - released }
       correct = moved
       if (responseAt === undefined) continue
       const final = conflict ? matches(false) : moved
