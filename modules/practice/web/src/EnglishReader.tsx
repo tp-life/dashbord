@@ -11,6 +11,28 @@ export function EnglishReader({ scope, open }: { scope: string; open: (entry: En
   const [text, edit] = useState(sample)
   const [source, cite] = useState('示例 · 缓存与网络')
   const [photo, show] = useState<File>()
+  const [photoError, reportPhoto] = useState('')
+
+  /** choosePhoto 接收用户选择的本机文件 file（可为空），无返回值。取消选择、格式错误或解码失败均保留手录内容。
+   * 仅在第一次替换未编辑的示例时腾空输入区。更换图片无需清空已经录入的句子或用户填写的来源。
+   */
+  function choosePhoto(file?: File) {
+    if (!file) return
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+      reportPhoto('请选择 PNG、JPEG 或 WebP 图片。已输入的文字不会改变。')
+      return
+    }
+    reportPhoto('')
+    show(file)
+    if (text === sample && source === '示例 · 缓存与网络') { edit(''); cite('') }
+  }
+
+  /** unreadable 接收当前图片地址 failed（string），仅移除无法显示的本机文件，无返回值。忽略旧图片的迟到错误。 */
+  function unreadable(failed: string) {
+    if (url !== failed) return
+    show(undefined)
+    reportPhoto('浏览器无法打开这张照片，请换一张或继续手动输入。')
+  }
   const url = useLocalURL(photo)
   return <Card title="文章取词" description="粘贴英文段落，或在学习资料里打开已解锁的阅读副本，从当前行取词。">
     <div className="min-w-0 space-y-3 text-sm">
@@ -18,11 +40,11 @@ export function EnglishReader({ scope, open }: { scope: string; open: (entry: En
       <details><summary className="cursor-pointer">拍照或选图对照录入</summary>
         <p>仅在本机对照照片，请手动输入要学习的句子。不会上传图片。</p>
         <input className="max-w-full" aria-label="拍照对照" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" onChange={e => {
-          const file = e.target.files?.[0]
-          if (file && /^image\/(png|jpeg|webp)$/.test(file.type)) { show(file); edit(''); cite('') }
+          choosePhoto(e.target.files?.[0])
           e.target.value = ''
         }} />
-        {url && <><img alt="本机对照原图" className="max-h-72 max-w-full object-contain" src={url} /><button className="ui-btn" onClick={() => show(undefined)}>移除照片</button></>}
+        {photoError && <Notice tone="warn">{photoError}</Notice>}
+        {url && <><img key={url} onError={e => unreadable(e.currentTarget.src)} alt="本机对照原图" className="max-h-72 max-w-full object-contain" src={url} /><button className="ui-btn" onClick={() => show(undefined)}>移除照片</button></>}
       </details>
       <textarea aria-label="英文文章" className="ui-textarea w-full" rows={5} maxLength={24000} value={text} onChange={e => {
         if (text === sample && source === '示例 · 缓存与网络') cite('')

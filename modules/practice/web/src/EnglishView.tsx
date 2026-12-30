@@ -146,30 +146,58 @@ function LocalVoice({ text }: { text: string }) {
     if (current.current) { current.current = null; synth?.cancel() }
   }
   useEffect(() => {
-    /** load 无参数，重新读取设备已安装语音，无返回值。部分浏览器首次读取为空，等待语音目录变更。 */
-    function load() { set((synth?.getVoices() || []).filter(v => v.localService && /^en(?:-|$)/i.test(v.lang))) }
+    /** load 无参数，刷新本机语音清单，无返回值。语音被移除或服务不再可用时立即停止，不能交给默认远程语音。 */
+    function load() {
+      const available = localVoices()
+      const speaking = current.current?.voice
+      if (speaking && !available.some(v => v.voiceURI === speaking.voiceURI)) stop()
+      set(available)
+      pick(old => available.some(v => v.voiceURI === old) ? old : available[0]?.voiceURI || '')
+    }
+    /** hide 无参数，页面转入后台时中止重复朗读，无返回值。回到页面后需用户主动重播。 */
+    function hide() { if (document.hidden) stop() }
     load()
     synth?.addEventListener('voiceschanged',load)
-    return () => { synth?.removeEventListener('voiceschanged',load); stop() }
+    document.addEventListener('visibilitychange',hide)
+    window.addEventListener('pagehide',stop)
+    return () => {
+      synth?.removeEventListener('voiceschanged',load)
+      document.removeEventListener('visibilitychange',hide)
+      window.removeEventListener('pagehide',stop)
+      stop()
+    }
   },[synth,text])
-  /** play 接收剩余播放次数，无返回值。每句完成才排下一句，停止后迟到的完成事件不再重启播放。 */
+  /** localVoices 无参数，返回系统声明为本地服务的英文语音。浏览器拒绝访问时返回空列表，不尝试网络服务。 */
+  function localVoices() {
+    try {
+      if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return []
+      return synth.getVoices().filter(v => v.localService && /^en(?:-|$)/i.test(v.lang))
+    } catch { return [] }
+  }
+  /** play 接收剩余次数 left（number），无返回值。每次重新检查选中的语音，播放失败或停止后不继续排队。 */
   function play(left: number) {
-    const selected = voices.find(v => v.voiceURI === voice) || voices[0]
-    if (!selected || !synth) return
-    const u = new SpeechSynthesisUtterance(text)
-    current.current = u
-    u.lang = selected.lang; u.voice = selected; u.rate = rate
-    u.onend = () => { if (current.current === u) { current.current = null; if (left > 1) play(left-1) } }
-    u.onerror = () => { if (current.current === u) { current.current = null; warn('本机朗读失败，可改用文字核对。') } }
-    synth.speak(u)
+    if (document.hidden) return
+    const selected = localVoices().find(v => v.voiceURI === voice)
+    if (!selected || !synth) { warn('所选本机语音已不可用，请重新选择。'); return }
+    try {
+      const u = new SpeechSynthesisUtterance(text)
+      current.current = u
+      u.lang = selected.lang; u.voice = selected; u.rate = rate
+      u.onend = () => { if (current.current === u) { current.current = null; if (left > 1) play(left-1) } }
+      u.onerror = () => { if (current.current === u) { current.current = null; warn('本机朗读失败，可改用文字核对。') } }
+      synth.speak(u)
+    } catch {
+      current.current = null
+      warn('本机朗读失败，可改用文字核对。')
+    }
   }
   if (!voices.length) return <Notice>未找到本地英语语音。可请他人朗读、凭记忆输入或自行核对原句。</Notice>
   return <div className="flex flex-wrap items-center gap-2">
-    <select aria-label="本机英语语音" className="ui-select max-w-full" value={voice || voices[0].voiceURI} onChange={e => pick(e.target.value)}>
+    <select aria-label="本机英语语音" className="ui-select max-w-full" value={voice || voices[0].voiceURI} onChange={e => { stop(); pick(e.target.value) }}>
       {voices.map((v,i) => <option value={v.voiceURI} key={i}>{v.name} · {v.lang}</option>)}
     </select>
-    <select aria-label="朗读速度" className="ui-select" value={rate} onChange={e => speed(Number(e.target.value))}>{[0.65,0.85,1,1.2].map(n => <option key={n} value={n}>{n} 倍速</option>)}</select>
-    <select aria-label="重复次数" className="ui-select" value={times} onChange={e => repeat(Number(e.target.value))}>{[1,2,3,5].map(n => <option key={n} value={n}>{n} 遍</option>)}</select>
+    <select aria-label="朗读速度" className="ui-select" value={rate} onChange={e => { stop(); speed(Number(e.target.value)) }}>{[0.65,0.85,1,1.2].map(n => <option key={n} value={n}>{n} 倍速</option>)}</select>
+    <select aria-label="重复次数" className="ui-select" value={times} onChange={e => { stop(); repeat(Number(e.target.value)) }}>{[1,2,3,5].map(n => <option key={n} value={n}>{n} 遍</option>)}</select>
     <button className="ui-btn" onClick={() => { stop(); warn(''); play(times) }}>本机朗读</button>
     <button className="ui-btn" onClick={stop}>停止朗读</button>
     {error && <p>{error}</p>}

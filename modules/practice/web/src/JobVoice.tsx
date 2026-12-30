@@ -162,7 +162,9 @@ export function JobVoice({ session, turn, scope, allowed, answer, write, retaine
         if (!requested || !chunks.length) { failed(); return }
         try {
           const next = await recordingAudio(new Blob(chunks, { type: recorder.mimeType }), signal)
-          if (signal.aborted || !allowed()) return
+          if (signal.aborted || capture.current !== op) return
+          // 解码可能晚于考试截止或页面切换。停麦后不能再靠计时器清理状态，失去许可就主动结束本轮。
+          if (document.hidden || !allowed()) { abort(); return }
           op.controller.abort()
           capture.current = null
           listen(next); change('idle')
