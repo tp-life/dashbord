@@ -47,14 +47,18 @@ func TestConsoleRunScope(t *testing.T) {
 			t.Fatalf("%s %s 意外响应 %d", method, suffix, w.Code)
 		}
 	}
-	for _, query := range []string{"", "?project=" + b.ID} {
+	// 不论哪个项目出现在前面，重复参数都不能取得读取或停止权。连同编码后的同名参数一起核对。
+	for _, query := range []string{"", "?project=" + b.ID, "?project=" + a.ID + "&project=" + b.ID,
+		"?project=" + b.ID + "&project=" + a.ID, "?project=" + a.ID + "&%70roject=" + a.ID} {
 		check(http.MethodGet, query, 404)
 		check(http.MethodPost, "/stop"+query, 404)
 	}
-	for _, offset := range []string{"-1", "abc", "9223372036854775808"} {
+	check(http.MethodPost, "/stop?project="+a.ID+"&project=%zz", 400)
+	for _, offset := range []string{"", "-1", "-0", "%2B1", "abc", "0&since=1", "%zz", "9223372036854775808"} {
 		check(http.MethodGet, "?project="+a.ID+"&since="+offset, 400)
 	}
 	check(http.MethodGet, "?project="+a.ID, 200)
+	check(http.MethodGet, "?project="+a.ID+"&since=0", 200)
 	if first.Err() != nil || second.Err() != nil {
 		t.Fatal("读取或错位请求误停了任务")
 	}
@@ -83,6 +87,18 @@ func TestConsoleTailBoundary(t *testing.T) {
 	_, text, cursor, cut := run.consoleOutput(0)
 	if cut || text != "�\n" || cursor != int64(len(text)) {
 		t.Fatal("无效编码破坏了字节游标")
+	}
+	// 操作系统可能合并相邻的管道写入。逐字节写入强制覆盖控制序列、中文和表情的每个分片边界。
+	for _, b := range []byte("\x1b[32m中🙂\x1b[0m\r") {
+		_, _ = run.Write([]byte{b})
+		if _, out, next, reset := run.consoleOutput(cursor); out != "" || next != cursor || reset {
+			t.Fatal("未完成的行提前改变了可读位置")
+		}
+	}
+	_, _ = run.Write([]byte{'\n'})
+	_, out, next, reset := run.consoleOutput(cursor)
+	if reset || out != "中🙂\n" || next != cursor+int64(len(out)) {
+		t.Fatal("分片字符、控制序列或回车改变了脱敏游标")
 	}
 }
 

@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { api, CAP, Dialog, Notice, useCapability } from './runtime'
 import { scriptsApi, type HubProject, type Script, type ScriptRun } from './api'
 import { useResourceWindow } from './useResourceVisibility'
-import { appendLog, emptyLog } from './consoleModel'
+import { appendLog, emptyLog, logTail } from './consoleModel'
 
 type Purpose = 'manual' | 'commit' | 'amend' | 'push'
 type View = {
@@ -149,7 +149,9 @@ function CheckSession({ project, purpose, history, change }: Props) {
           throw new Error('日志与所选检查不一致')
         }
         log = appendLog(log, part)
-        setOutput((log.truncated || log.text.length > 5000 ? '…早期输出已截断\n' : '') + log.text.slice(-5000))
+        // 小窗与控制台共享字节游标，只裁剪显示文本，不能把半行带进下一次增量或拆开中文与表情。
+        const tail = logTail(log.text, 5000)
+        setOutput((log.truncated || tail.length < log.text.length ? '…早期输出已截断\n' : '') + tail)
         setRun(part.run)
         if (part.run.status === 'running') {
           timer = setTimeout(poll, 1200)

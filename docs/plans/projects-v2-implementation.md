@@ -225,7 +225,8 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 
 1. 执行[运行记录与停止范围](../../modules/projects/script_console_test.go)和[日志游标](../../modules/projects/web/tests/consoleModel.test.mjs)。核对跨项目读取和停止、错位游标、无效编码、恰好淘汰一行及旧批准重放。
 2. 用阶段末构建执行 `node scripts/e2e-projects-console.mjs bin/dashbord`。在临时仓库中同时运行两个命令，切换日志、暂停跟随、折叠并关闭面板，确认任务继续执行。重新打开后核对两条结束记录及日志隔离。另在图形设备上检查关闭终端页后迟到的预览不会弹出确认。
-3. 执行[发布中心归属与恢复](../../modules/projects/release_center_test.go)和[计划快照](../../modules/projects/web/tests/releaseIntent.test.mjs)。模拟已删除的计划、错误项目与其他计划的正文。用[能力切换脚本](../../scripts/e2e-projects-capabilities.mjs)分别在完整包和缺少运维模块的包中复测隐藏入口、计划深链和部署缺席。恢复页面后不自动执行发布。
+3. 用同一构建执行 `node scripts/e2e-projects-output.mjs bin/dashbord`。核对两个项目的同名任务、分片脱敏、超过 1 MiB 后的整行续读、异常参数拒绝和仅限归属项目的停止操作。
+4. 执行[发布中心归属与恢复](../../modules/projects/release_center_test.go)和[计划快照](../../modules/projects/web/tests/releaseIntent.test.mjs)。模拟已删除的计划、错误项目与其他计划的正文。用[能力切换脚本](../../scripts/e2e-projects-capabilities.mjs)分别在完整包和缺少运维模块的包中复测隐藏入口、计划深链和部署缺席。恢复页面后不自动执行发布。
 
 ### 运行授权与流程续办
 

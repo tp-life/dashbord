@@ -54,7 +54,7 @@
 | Q36 | 集中版、续办演练 | [工作流检查点](../../modules/projects/workflow_runner_test.go)，[进程组、产物链接、并行分支部分复用与汇合重算](../../scripts/e2e-projects-workflow.mjs)，引用配置更新使旧工作流批准失效 | 启动后尚未写入进程号时中断的现场复核 |
 | Q37 | 集中版、续办演练 | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，服务超时、独立步骤退避、逆序清理、收尾期间拒绝取消和登记版本变化 | [服务启动回执丢失](../../modules/projects/workflow_service_test.go)与实际撤权 |
 | Q38 | 集中版、续办演练 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离，[四个独立工作台的输入隔离](../../scripts/lib/project-workflow-sync.mjs) | 物理设备切网、[窗口输入清除复测](../../scripts/lib/project-run-windows.mjs) |
-| Q39 | 集中版、本轮 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs) | 同步改版后重跑批准失效复测、项目归属和字节游标专项复核 |
+| Q39 | 集中版、本轮、续办演练 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs)，[双项目日志](../../scripts/e2e-projects-output.mjs)复现歧义请求 | 阶段末复测重跑批准失效、歧义请求拒绝与合法停止 |
 | Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划 | [计划归属及恢复](./projects-v2-implementation.md#控制台与发布计划)待执行，包含隐藏入口与部署后端缺席 |
 | Q41 | 集中版 | [运行尝试及链接](../../modules/projects/ci_action_test.go)、[手动触发与重放保护](../../modules/projects/ci_dispatch_test.go) | [确认恢复](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
 | Q42 | 集中版 | [本地检查](../../modules/projects/local_ci_test.go)覆盖启动授权和上游还原后的回执失效 | [窗口恢复及钩子组合](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
@@ -2939,3 +2939,11 @@ git diff --check
 - **本批修复**　[命令页](../../modules/projects/web/src/ScriptsTab.tsx)区分配置与工作流的同级组件标识。[重跑窗口](../../modules/projects/web/src/ConsoleReplay.tsx)收到项目变更或事件重置时，使用[原版本读取接口](../../modules/projects/profile_inputs.go)核对唯一有效分支。已有批准时还要核对工作树和变量基线。读取期间暂停确认，较新的事件取消旧读取。失效或无法核实时清除临时值和批准，迟到的预览不能重新开启确认。
 - **待验**　阶段末按[运行授权与流程续办](./projects-v2-implementation.md#运行授权与流程续办)执行 `--windows`。正式脚本须完成三个入口的全套检查、实际启动次数核对和两端空轮。模拟切网限于本轮浏览器，尚未覆盖物理设备网络切换。
 - **数据归属**　运行配置和工作流版本仍走 projects。窗口事件计数、输入、批准、浏览器目录与进程记录均为第 3 类本机状态，排除同步和备份。没有新增持久字段或业务模块依赖。
+
+### Phase 9 · Q39 日志归属和输出边界
+
+2026-12-31，复用 `f1b0b0c2` 运行[双项目日志联验](../../scripts/e2e-projects-output.mjs)。两个临时目录各启动一个同名 Make 任务。项目索引、缺少或错用项目标识、分片中文和表情、跨片凭据、坏字节、行中游标重置、超过 1 MiB 后的窗口首尾与退出补行均通过。
+
+- **旧版复现**　9 个异常请求中只有负数、非数字和溢出游标按预期被拒绝。空值、重复、带正号或转义损坏的游标，以及重复项目标识的读取和停止均返回 200。脚本在此处失败，未执行最后的合法停止。
+- **本批修复**　[运行接口](../../modules/projects/scripts.go)统一检查参数解码和唯一项目，读取只接受省略或单个无符号十进制位置。[控制台](../../modules/projects/web/src/consoleModel.ts)校验增量状态和截断起点，[本地 CI](../../modules/projects/web/src/LocalCICheck.tsx)按整行裁剪。运行日志、位置和临时进程属于第 3 类本机状态，排除同步与备份，未改动持久数据。
+- **复测范围**　新版[前端纯逻辑](../../modules/projects/web/tests/consoleModel.test.mjs)4 项通过。Go 用例、编译和竞态检查留到阶段末，届时以新构建重跑[控制台联验](./projects-v2-implementation.md#控制台与发布计划)，包括歧义请求后任务仍在运行及所属项目可以正常停止。

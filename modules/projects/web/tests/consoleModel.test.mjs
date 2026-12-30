@@ -1,18 +1,30 @@
 /** 本机控制台纯展示用例，不启动任务或依赖浏览器。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { appendLog, consoleLines, consoleLocation, emptyLog, inConsolePage } from '../src/consoleModel.ts'
+import { appendLog, consoleLines, consoleLocation, emptyLog, inConsolePage, logTail } from '../src/consoleModel.ts'
 
 /** 无参数和返回值。拒绝半行、错误的字节边界和非安全整数，裁剪时必须完整保留下一行。 */
 test('增量日志按字节核对位置，浏览窗口按完整行裁剪', () => {
   const part = { output: '中\n', next: 4, truncated: false, run: { status: 'running' } }
-  for (const invalid of [{ next: 2 }, { next: 5 }, { output: 'abcd' }, { next: 2 ** 53, truncated: true }]) {
+  for (const invalid of [{ next: 2 }, { next: 5 }, { output: 'abcd' }, { next: 2 ** 53, truncated: true },
+    { truncated: 'false' }, { output: undefined, next: 0 }, { run: { status: 'unknown' } }]) {
     assert.throws(() => appendLog(emptyLog(), { ...part, ...invalid }), /日志位置/)
   }
   const old = { ...emptyLog(), text: 'x\n'.repeat(200000), offset: 400000 }
   const result = appendLog(old, { ...part, next: 400004 })
   assert.equal(result.text, old.text.slice(2) + part.output)
   assert.equal(result.truncated, true)
+})
+
+/** 无参数和返回值。两个窗口分别按完整行裁剪，模拟落点恰好是代理对中间或在上一行末尾。切断字符或游标倒退即失败。 */
+test('本地检查不展示半行，过期截断通知不覆盖已有位置', () => {
+  const last = '末'.repeat(4997) + '\n'
+  assert.equal(logTail('旧行🙂\n' + last, 5000), last)
+  assert.equal(logTail('旧行\n' + last, last.length), last)
+  const old = appendLog(emptyLog(), { output: '中🙂\n', next: 8, truncated: false, run: { status: 'running' } })
+  const response = { truncated: true, output: '末\n', run: { status: 'success' } }
+  for (const next of [4, 8, 12]) assert.throws(() => appendLog(old, { ...response, next }), /日志位置/)
+  assert.equal(appendLog(old, { ...response, next: 13 }).text, '末\n')
 })
 
 /** 无参数与返回值，中文字符游标误算、重连拼接重复或覆盖暂停状态时失败。 */

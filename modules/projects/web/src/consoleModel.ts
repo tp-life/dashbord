@@ -20,17 +20,28 @@ export function emptyLog(): ConsoleLog {
   return { text: '', offset: 0, truncated: false, search: '', paused: false, scroll: 0 }
 }
 
+/** 接收 text（以换行结尾的脱敏文本）和 limit（正整数，界面字符预算），返回预算内的完整行尾部，无异常。
+ * 控制台与本地检查使用不同预算。只从换行符之后读取，避免半个字符或路径残片被当作一条新诊断。 */
+export function logTail(text: string, limit: number) {
+  const over = text.length - limit
+  if (over <= 0) return text
+  const split = text.indexOf('\n', over - 1)
+  return split < 0 ? '' : text.slice(split + 1)
+}
+
 /** 接收 old（前一视图）和 part（脱敏增量）。返回有界文本尾部、游标和截断提示，游标错误时抛错，禁止拼接错位日志。 */
 export function appendLog(old: ConsoleLog, part: { next: number; output: string; truncated: boolean; run: Pick<ScriptRun, 'status'> }): ConsoleLog {
-  // 服务端按完整行输出。只有明确标记截断才允许跳过缺口，重置时不能把旧视图与新的保留窗口拼接。
+  // JSON 响应不受静态类型约束。不能让字符串形式的假值触发重置，或把缺失输出解释成空串。
+  if (typeof part.output !== 'string' || typeof part.truncated !== 'boolean' ||
+      !['running', 'success', 'error', 'cancelled'].includes(part.run?.status)) throw new Error('日志位置或状态无效，请重新读取')
   const bytes = new TextEncoder().encode(part.output).length
-  if (!Number.isSafeInteger(part.next) || part.next < bytes || (bytes && !part.output.endsWith('\n')) ||
-      (!part.truncated && part.next !== old.offset + bytes)) throw new Error('日志位置已失效，请重新读取')
+  // 面板只提交之前收到的完整行位置。同一运行持续追加，只有服务端已淘汰旧位置时才允许跳到更晚的起点。
+  const start = part.next - bytes
+  if (!Number.isSafeInteger(part.next) || (bytes && !part.output.endsWith('\n')) ||
+      (part.truncated ? start <= old.offset : start !== old.offset)) throw new Error('日志位置已失效，请重新读取')
   const combined = (part.truncated ? '' : old.text) + part.output
-  const over = combined.length - 400_000
-  const split = over > 0 ? combined.indexOf('\n', over - 1) : -1
-  const text = over <= 0 ? combined : split < 0 ? '' : combined.slice(split + 1)
-  return { ...old, text, truncated: old.truncated || part.truncated || over > 0, offset: part.next, finished: part.run.status !== 'running' }
+  const text = logTail(combined, 400_000)
+  return { ...old, text, truncated: old.truncated || part.truncated || text.length < combined.length, offset: part.next, finished: part.run.status !== 'running' }
 }
 
 /** 按 run（当前运行）及 page（筛选页）判定是否显示，无异常。测试与构建只作名称提示，不从自然语言推断执行结果。 */
