@@ -270,31 +270,34 @@ type Submission struct {
 	// 仅在已交卷的反馈投影中填入。训练事件不保存这份可重建的核对结果。
 	Check *ObjectiveCheck `json:"check,omitempty"`
 	// 每次作答只展示当时的评价维度，模板后来改名、删项均不改变旧分数的含义。
-	Rubric       []string        `json:"rubric,omitempty"`
-	Marks        []int           `json:"marks,omitempty"`
-	Guides       []DrillGuide    `json:"guides,omitempty"`
-	Attribution  Attribution     `json:"attribution"`
-	CauseHistory []Cause         `json:"cause_history,omitempty"`
-	Previewed    bool            `json:"previewed,omitempty"`
-	Overtime     bool            `json:"overtime,omitempty"`
-	RetryOf      string          `json:"retry_of,omitempty"`
-	Resolved     bool            `json:"resolved"`
-	Diagnostic   bool            `json:"diagnostic"`
-	ID           string          `json:"id"`
-	Session      string          `json:"session"`
-	Concept      string          `json:"concept,omitempty"`
-	Scene        string          `json:"scene"`
-	At           int64           `json:"at"`
-	Question     ExerciseVersion `json:"question"`
-	Answer       string          `json:"answer"`
-	Raw          string          `json:"raw"`
-	Grade        string          `json:"grade"`
-	Help         int             `json:"help"`
-	Unsure       bool            `json:"unsure"`
-	Status       string          `json:"status"`
-	Retest       bool            `json:"retest"`
-	Cause        string          `json:"cause,omitempty"`
-	CauseHead    string          `json:"cause_head"`
+	Rubric       []string     `json:"rubric,omitempty"`
+	Marks        []int        `json:"marks,omitempty"`
+	Guides       []DrillGuide `json:"guides,omitempty"`
+	Attribution  Attribution  `json:"attribution"`
+	CauseHistory []Cause      `json:"cause_history,omitempty"`
+	Previewed    bool         `json:"previewed,omitempty"`
+	Overtime     bool         `json:"overtime,omitempty"`
+	RetryOf      string       `json:"retry_of,omitempty"`
+	// 复测依据仅在已交卷的读取副本上生成。原始事件不保存通过结论，撤回或申诉可重新打开错题。
+	Resolved   bool            `json:"resolved"`
+	Resolution string          `json:"resolution,omitempty"`
+	ResolvedAt int64           `json:"resolved_at,omitempty"`
+	Diagnostic bool            `json:"diagnostic"`
+	ID         string          `json:"id"`
+	Session    string          `json:"session"`
+	Concept    string          `json:"concept,omitempty"`
+	Scene      string          `json:"scene"`
+	At         int64           `json:"at"`
+	Question   ExerciseVersion `json:"question"`
+	Answer     string          `json:"answer"`
+	Raw        string          `json:"raw"`
+	Grade      string          `json:"grade"`
+	Help       int             `json:"help"`
+	Unsure     bool            `json:"unsure"`
+	Status     string          `json:"status"`
+	Retest     bool            `json:"retest"`
+	Cause      string          `json:"cause,omitempty"`
+	CauseHead  string          `json:"cause_head"`
 }
 
 // EvidenceKind 无参数，返回训练产生的记忆或理解证据类别，不授予应用成绩，无异常。
@@ -367,8 +370,9 @@ func (b DrillBoard) Next(cmd DrillCommand, at int64) (DrillEvent, error) {
 	}
 	if e.Action == "cause" {
 		found := false
-		for _, s := range b.Attempts {
-			if s.CauseHead == e.Base && slices.Equal(s.causeVersions()[1:], e.MergeHeads) {
+		// 只有已交卷的正式作答进入错题本，诊断和仍可续作的分支不能提前生成归因记录。
+		for _, s := range b.Submitted(at) {
+			if !s.Diagnostic && s.CauseHead == e.Base && slices.Equal(s.causeVersions()[1:], e.MergeHeads) {
 				found = true
 				break
 			}
@@ -669,7 +673,16 @@ events:
 // ResolveReviews 接收证据修订 history 和评估时间 now，就地更新作答展示状态，无返回值或外部错误。
 // 此操作只用于读取副本。撤回后不保留原先的通过标记，未关联主观题可在日后补交复核。
 func (b DrillBoard) ResolveReviews(history []Evidence, now time.Time) {
+	// 复核意见、辅助披露和交卷分支都会变化。重复求值时先去掉上次投影，避免撤回后留下过期的通过结论。
+	for _, s := range b.Attempts {
+		s.Resolved, s.Resolution, s.ResolvedAt = false, "", 0
+		if start := b.Events[s.Session].Set; start != nil {
+			s.Concept, s.Scene = start.Concept, start.Scene
+			s.score()
+		}
+	}
 	facts := TrainingFacts{Drills: b.Attempts}
+	verified := map[string]int64{}
 	for _, c := range EvidenceCases(history) {
 		if (c.Entry.Kind != "quiz" && c.Entry.Kind != "retell") || c.Status == "withdrawn" || !facts.Available(c.Entry) {
 			continue
@@ -680,23 +693,17 @@ func (b DrillBoard) ResolveReviews(history []Evidence, now time.Time) {
 			s.Scene = c.Entry.Scene
 		}
 		if c.Entry.Kind == "retell" {
-			s.Status = facts.resolve(c, now.Unix()).Status
+			result := facts.resolve(c, now.Unix())
+			s.Status = result.Status
+			verified[s.ID] = result.Verified
 		}
 	}
-	// 只沿明确的原作答引用解除错题，不以墙钟时间猜测同秒或离线操作的因果。新的失败本身会形成下一项待处理记录。
 	for _, s := range b.Attempts {
 		if s.At > now.Unix() {
 			s.Status = "future"
 		}
-		if s.Status != "passed" || s.RetryOf == "" || s.Help != 0 || s.Unsure || s.Overtime {
-			continue
-		}
-		seen := map[string]bool{}
-		for prior := b.Attempts[s.RetryOf]; prior != nil && !seen[prior.ID] && prior.Question.ID == s.Question.ID; prior = b.Attempts[prior.RetryOf] {
-			prior.Resolved = true
-			seen[prior.ID] = true
-		}
 	}
+	b.resolveRetests(verified, now.Unix())
 }
 
 // DrillWeakness 描述同一知识点、场景、试题版本与用户确认错因下的失败。历史只保存标识，避免重复返回回答正文。
@@ -712,18 +719,10 @@ type DrillWeakness struct {
 // Weaknesses 无参数，根据已解析量表的投影归集弱项并返回最近优先的列表，无外部错误。
 // 复测只关闭实际引用的失败链。同一组有多次独立失败时，不能借另一个分支的通过清除尚未复测的记录。
 func (b DrillBoard) Weaknesses() []DrillWeakness {
-	active := map[string]bool{}
-	for _, s := range b.Sessions {
-		if s.Set.Mode != "retest" {
-			continue
-		}
-		for _, id := range s.Set.Retry[len(s.Results):] {
-			active[id] = true
-		}
-	}
+	finished, active := b.retryProgress()
 	groups := map[[4]string][]*Submission{}
 	for _, s := range b.Attempts {
-		if s.Status != "failed" && s.Status != "assisted" {
+		if !finished[s.ID] || s.Diagnostic || s.Status != "failed" && s.Status != "assisted" {
 			continue
 		}
 		// 同次失败按不同教学目标分别检索，历史仍引用同一作答，复测通过后所有相关分类同时刷新。
@@ -759,7 +758,7 @@ func (b DrillBoard) Weaknesses() []DrillWeakness {
 	}
 	// 比较分组最新时间与代表记录标识，消除映射遍历顺序对组卷顺序的影响。
 	slices.SortFunc(out, func(a, c DrillWeakness) int {
-		return cmp.Or(cmp.Compare(c.Last, a.Last), cmp.Compare(c.Sample, a.Sample))
+		return cmp.Or(cmp.Compare(c.Last, a.Last), cmp.Compare(c.Sample, a.Sample), cmp.Compare(a.Cause, c.Cause))
 	})
 	return out
 }

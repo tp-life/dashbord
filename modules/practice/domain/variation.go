@@ -222,7 +222,16 @@ func (b DrillBoard) VariationGroups() []VariationGroup {
 	// 只沿明确的复测关系消除失败。并发分支和后来重开的错题独立保留，同一版本优先复测最近未解决的一次。
 	passed := map[string]bool{}
 	retry := map[string]*Submission{}
-	for _, s := range b.Attempts {
+	// 已开卷题目应从原分支继续。交卷前不能根据题目是否出现在推荐中推断刚才的答案对错。
+	busy := map[string]bool{}
+	for _, session := range b.Sessions {
+		if session.Current != nil {
+			for _, version := range session.Set.Items {
+				busy[version] = true
+			}
+		}
+	}
+	for _, s := range b.Submitted(1 << 62) {
 		if s.Diagnostic || s.Question.Variation == nil {
 			continue
 		}
@@ -244,7 +253,7 @@ func (b DrillBoard) VariationGroups() []VariationGroup {
 	}
 	buckets := map[bucket][]ExerciseVersion{}
 	for _, q := range b.Catalog {
-		if q.Variation == nil || q.Variation.Reading != nil || q.Variation.Detached || passed[q.ID] && retry[q.ID] == nil {
+		if busy[q.ID] || q.Variation == nil || q.Variation.Reading != nil || q.Variation.Detached || passed[q.ID] && retry[q.ID] == nil {
 			continue
 		}
 		a := b.Attempts[q.Variation.Origin]

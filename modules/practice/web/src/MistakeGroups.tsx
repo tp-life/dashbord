@@ -165,17 +165,20 @@ export function MistakeGroups({ rev, reload, mastery, retest, feedback, retryGro
           <summary className="cursor-pointer">逐次核对与补弱（{rows.length}）</summary>
           {rows.map(row => {
             const fact = row.kind === 'code' ? algorithms.get(row.id) : undefined
-            const pass = row.resolution && algorithms.get(row.resolution)
+            const pass = fact && row.resolution && algorithms.get(row.resolution)
             return <article key={row.kind + row.id} className="space-y-2 break-words border-b border-hairline py-3">
               <strong>{fact ? '算法 · ' + (titles[row.question] || row.question) : '专项 · ' + row.prompt}</strong>
               <p className="text-xs text-muted">{date(row.at)} · {row.state} · {row.version ? '版本 ' + row.version.slice(0, 10) : '未记录版本'}
                 {pass && ' · 独立复测通过于 ' + date(pass.at)}
+                {!fact && row.resolved_at && ' · 独立复测通过于 ' + date(row.resolved_at)}
                 {pass && pass.assessment?.run && row.version && pass.assessment.run.version !== row.version && ' · 通过的是更新后的题面'}</p>
               {fact ? <>
                 <CauseEditor key={row.attribution.heads.join()} current={row.attribution} disabled={busy}
                   history={fact.assessment?.causes} save={kinds => classify(row, kinds)} />
                 <button className="ui-btn ui-btn-sm" data-study-return={key + ':' + row.id} onClick={e => { remember(e, current); retest(row.question) }}>复测当前题面</button>
               </> : <button className="ui-btn ui-btn-sm" data-study-return={key + ':' + row.id} onClick={e => { remember(e, current); feedback(row.id) }}>查看专项反馈与错因</button>}
+              {!fact && row.resolution && <button className="ui-btn ui-btn-sm" data-study-return={key + ':proof:' + row.id}
+                onClick={e => { remember(e, current); feedback(row.resolution!) }}>查看复测依据</button>}
               {!g.concept && <LinkFailure row={row} targets={available} done={() => changed('已关联掌握度证据。可在对应知识点下查看本次作答。')} />}
             </article>
           })}

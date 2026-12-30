@@ -165,14 +165,15 @@ func SubmitDrillWithChecks(repo DrillRepository, cmd domain.DrillCommand, now ti
 		}
 	}
 	// 抽题后另一端可能先提交新失败或撤回主观复核。开卷前在本次写事务重新检查，失败不留下空会话。
-	if cause != nil || cmd.Set != nil && cmd.Set.Spot {
+	if cause != nil || cmd.Set != nil && (cmd.Set.Spot || cmd.Set.Mode == "retest") {
 		history, err := repo.EvidenceHistory("")
 		if err != nil {
 			return zero, err
 		}
 		b.ResolveReviews(history, now)
-		if cause != nil {
-			err = b.CheckRetryGroup(cmd, *cause)
+		// 沿用训练写事务和原号回执。所有复测入口读取同一份最新事实，避免双击或旧页面绕开分组校验。
+		if cause != nil || cmd.Set.Mode == "retest" {
+			err = b.CheckRetest(cmd, cause)
 		} else {
 			err = b.CheckSpot(*cmd.Set)
 		}

@@ -276,9 +276,10 @@ func (s *Store) trainingSources(labels bool, board *domain.DrillBoard) (domain.T
 		board = &current
 	}
 	facts := domain.IndexTraining(attempts, recalls)
-	facts.Drills = board.Attempts
+	// 同一事务内按已交卷分支构建可见事实。未交卷作答仍有原始同步事件，但不能借掌握度或来源选择器提前获知答案。
+	facts.Drills = board.Submitted(1 << 62)
 	if labels {
-		for _, r := range board.Attempts {
+		for _, r := range facts.Drills {
 			if r.Diagnostic || r.Concept != "" {
 				continue
 			}

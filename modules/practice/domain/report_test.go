@@ -19,7 +19,7 @@ func TestReportPeriod(t *testing.T) {
 	session := &Session{ID: "s", Day: Day{Date: "2026-03-07", Zone: day.Zone}, Focus: Focus{Started: at - 15, Task: Task{Title: "跨日"}}, Spans: []Span{{From: at - 15, To: at + 60}, {From: at + 30, To: at + 90}}, Done: true, Note: "私密停点"}
 	in := ReportInput{Sessions: []*Session{session}, Facts: IndexTraining([]AttemptFact{
 		{ID: "a", At: at - 1, Grade: "good", Slug: "demo"}, {ID: "b", At: at, Grade: "hard", Slug: "demo"}, {ID: "c", At: end.Unix(), Grade: "good", Slug: "demo"},
-	}, []RecallFact{{ID: "f", At: at + 1, Grade: "again"}}), Drills: DrillBoard{Attempts: map[string]*Submission{
+	}, []RecallFact{{ID: "f", At: at + 1, Grade: "again"}}), Drills: DrillBoard{Sessions: []DrillState{{At: at, Set: &DrillSet{Mode: "strict"}, Results: []string{"p"}}, {At: at, Set: &DrillSet{Mode: "diagnose"}, Results: []string{"d"}}}, Attempts: map[string]*Submission{
 		"d": {ID: "d", At: at, Diagnostic: true, Answer: "秘密答案", Status: "passed"},
 		"p": {ID: "p", At: at, Status: "passed", Answer: "秘密答案"},
 	}}}

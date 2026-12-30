@@ -196,6 +196,8 @@ func (m *Module) handleDrills(w http.ResponseWriter, r *http.Request) {
 	if m.disabled["algorithm"] {
 		report.Patterns, report.Weekly = nil, nil
 	}
+	// 考试、抽查与复测保留续作位置和辅助记录，不能经原始作答索引提前看到分数和答案。
+	report.Attempts = report.FeedbackAttempts()
 	report.Access = access
 	writeJSON(w, 200, report)
 }

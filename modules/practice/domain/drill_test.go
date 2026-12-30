@@ -116,7 +116,8 @@ func TestDrillWeakness(t *testing.T) {
 	// record 接收本次与上次操作标识、回答和时间，追加一次客观作答并重建错因列表，返回该组状态，缺少记录立即失败。
 	record := func(id, parent, answer string, at int64) DrillWeakness {
 		t.Helper()
-		s := &Submission{ID: id, At: at, RetryOf: parent, Question: q, Answer: answer, Raw: "good", Cause: "粗心"}
+		s := &Submission{ID: id, Session: id, At: at, Retest: parent != "", RetryOf: parent, Question: q, Answer: answer, Raw: "good", Cause: "粗心"}
+		b.Sessions = append(b.Sessions, DrillState{Session: id, At: at, Set: &DrillSet{}, Results: []string{id}})
 		s.score()
 		b.Attempts[id] = s
 		b.ResolveReviews(nil, time.Unix(100, 0))

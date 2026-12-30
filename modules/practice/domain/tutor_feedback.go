@@ -151,8 +151,13 @@ func (src TutorSource) Check(now time.Time, board DrillBoard, events []Evidence,
 			}
 		}
 	case "explain", "project", "retell":
+		// 讲解复核经原作答申请时同样检查交卷边界，避免借掌握度入口提前获得点评。
+		facts := TrainingFacts{}
+		if src.Kind == "retell" {
+			facts.Drills = board.Submitted(now.Unix())
+		}
 		for _, c := range EvidenceCases(events) {
-			if c.Entry.ID == src.ID && c.Entry.Kind == src.Kind && c.At <= now.Unix() && c.Status != "withdrawn" && c.Status != "incomplete" && slices.Equal(c.Heads, src.Heads) && (TrainingFacts{Drills: board.Attempts}).Available(c.Entry) {
+			if c.Entry.ID == src.ID && c.Entry.Kind == src.Kind && c.At <= now.Unix() && c.Status != "withdrawn" && c.Status != "incomplete" && slices.Equal(c.Heads, src.Heads) && facts.Available(c.Entry) {
 				return nil
 			}
 		}

@@ -197,11 +197,13 @@ func (in ReportInput) BuildReport(scope ReportScope, now time.Time) (StudyReport
 		}
 	}
 	b.input.Drills.Attempts = make(map[string]*Submission, len(in.Drills.Attempts))
-	for id, v := range in.Drills.Attempts {
+	// 跨日复测按交卷时间判断反馈是否已经可用。历史报告不得使用截止时间之后才解锁的题目答案。
+	for id, v := range in.Drills.Submitted(b.end - 1) {
 		copy := *v
 		b.input.Drills.Attempts[id] = &copy
 	}
 	b.input.Drills.ResolveReviews(history, time.Unix(b.end-1, 0))
+	b.input.Facts.Drills = b.input.Drills.Attempts
 	// 能力和验收结论优先占用明细空间，防止大量重复作答挤掉阶段覆盖说明。
 	if scope.Kind != "session" {
 		b.abilities()
@@ -238,6 +240,9 @@ func (b *reportBuilder) resolveScope() error {
 	if s.Drill != "" {
 		for _, v := range b.input.Drills.Sessions {
 			if v.Head == s.Drill {
+				if v.Current != nil {
+					return errors.New("请先交卷再查看训练报告")
+				}
 				b.Title += " · " + brief(v.Set.Title, 64)
 				// 训练分支最后一次编辑可能晚于交卷。按本分支可见的实际作答取首尾，避免每次打开旧报告生成新日期。
 				start, _, err := s.Day.Bounds()
@@ -428,6 +433,9 @@ func (b *reportBuilder) results() {
 		stamp             any
 	}
 	var rows []outcome
+	// 跨日交卷时，按首次可核对结果的时刻归入日报、周报和月报，避免前一天未交、次日又漏计。
+	// 单卷报告仍按实际回答时刻排序。分支共享同一次提交只按最早交卷时间结算一次。
+	closed := b.input.Drills.completedAt(b.end - 1)
 	for _, v := range b.input.Drills.Attempts {
 		if b.Scope.Kind == "session" && !b.selected[v.ID] || b.Scope.Goal != "" && b.concepts[[2]string{v.Concept, v.Scene}] == "" {
 			continue
@@ -435,7 +443,11 @@ func (b *reportBuilder) results() {
 		if v.Diagnostic && b.Scope.Drill == "" {
 			continue
 		}
-		if b.period(v.At) == nil {
+		at := closed[v.ID]
+		if b.Scope.Kind == "session" {
+			at = v.At
+		}
+		if b.period(at) == nil {
 			continue
 		}
 		status := v.Status
@@ -446,7 +458,7 @@ func (b *reportBuilder) results() {
 		if v.Cause != "" {
 			label += " · " + strings.Join(v.causeGroups(), "、")
 		}
-		rows = append(rows, outcome{v.At, v.ID, label, status, v.Resolved, []any{v.ID, status, v.causeVersions(), v.Resolved}})
+		rows = append(rows, outcome{at, v.ID, label, status, v.Resolved, []any{v.ID, status, v.causeVersions(), v.Resolution, v.ResolvedAt}})
 	}
 	if b.Scope.Kind != "session" && b.Scope.Goal == "" {
 		var code []AttemptFact
@@ -525,6 +537,9 @@ func (b *reportBuilder) results() {
 // abilities 无参数，逐场景重放期初、期末能力，生成覆盖说明和建议，无写入或返回值。只认有权限且未被撤销的来源。
 // 复核可能晚于提交，比较两端时分别排除当时尚未发生的操作，不用今天的掌握等级倒填上月。
 func (b *reportBuilder) abilities() {
+	// 上期末尚未交卷的证据不能借本期末的反馈抬高上期等级。只构造一次索引，避免逐个知识点扫描所有试卷。
+	previousFacts := b.input.Facts
+	previousFacts.Drills = b.input.Drills.Submitted(b.from - 1)
 	byID := map[string][]Evidence{}
 	for _, e := range b.input.Evidence {
 		if e.At < b.end {
@@ -548,7 +563,8 @@ func (b *reportBuilder) abilities() {
 			if v.Scene != k[1] && !(v.Shared && v.Kind == "explain") {
 				continue
 			}
-			if v.At >= b.from {
+			// 前一天写入的作答证据可能今天才交卷。此时应列为本期能力变化，同时保留原始作答时间。
+			if v.At >= b.from || (v.Kind == "quiz" || v.Kind == "retell") && previousFacts.Drills[v.Ref] == nil && b.input.Facts.Drills[v.Ref] != nil {
 				changed = true
 			}
 			if v.At < b.from {
@@ -582,7 +598,7 @@ func (b *reportBuilder) abilities() {
 		text := fmt.Sprintf("%s · 独立通过 %d / %d 份证据 · 等级 %d", name, passed, count, m.Level)
 		group := "验收与覆盖"
 		if b.Scope.Goal == "" {
-			old := EvaluateMastery(before, b.input.Facts, k[1], time.Unix(b.from-1, 0))
+			old := EvaluateMastery(before, previousFacts, k[1], time.Unix(b.from-1, 0))
 			text = fmt.Sprintf("%s · 等级 %d → %d · 累计独立通过 %d / %d 份证据", name, old.Level, m.Level, passed, count)
 			group = "能力变化"
 		} else if count == 0 {

@@ -170,7 +170,7 @@ func (in GrowthInput) Archive(now time.Time) GrowthArchive {
 	}
 	// 重放只操作档案副本，不修改报告或复习队列所使用的原始判定。
 	visible := map[string]*Submission{}
-	for id, answer := range in.Drills.Attempts {
+	for id, answer := range in.Drills.Submitted(now.Unix()) {
 		if in.Hidden[GrowthKey("submission", id)] {
 			continue
 		}

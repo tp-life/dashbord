@@ -110,7 +110,7 @@ export interface AttemptAssessment {
 /** 每次失败只传最低限度的题面摘要和定位号。专项回答、参考答案与算法代码均留在原训练页。 */
 export type MistakeEntry = {
   id: string; kind: 'code' | 'quiz' | 'retell'; question: string; version?: string; prompt?: string
-  at: number; state: string; resolution?: string; attribution: Attribution
+  at: number; state: string; resolution?: string; resolved_at?: number; attribution: Attribution
 }
 /** 跨题索引使用稳定知识点标识。历史引用可悬空，知识点不可用时仍允许查阅。 */
 export type MistakeGroup = {

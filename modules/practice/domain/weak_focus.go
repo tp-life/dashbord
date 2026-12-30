@@ -42,7 +42,7 @@ func (board DrillBoard) FocusWeakness(id string) *WeakFocus {
 	}
 	if active[id] {
 		for _, session := range board.Sessions {
-			if session.Current != nil && session.Set.Mode == "retest" && slices.Contains(session.Set.Retry[len(session.Results):], id) {
+			if session.Current != nil && session.Set.Mode == "retest" && slices.Contains(session.Set.Retry, id) {
 				focus.Active = append(focus.Active, session.Head)
 			}
 		}
