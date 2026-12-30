@@ -1,3 +1,4 @@
+// 本文件负责宿主代理配置的便携导出、待确认合入与恢复。连接参数留在本机。
 package adapters
 
 import (
@@ -332,6 +333,21 @@ func spliceProxySubset(localYAML string, records []syncer.ChangeRecord) (string,
 	return string(outBytes), nil
 }
 
+// IncludeInDeviceBackupV1 接收 ctx（整机备份上下文），返回是否纳入本机代理配置或读取错误。
+// 未配置的工作台不能把默认端口上的服务当作用户绑定。已保存配置即使临时离线也不得静默跳过。
+func (a *ProxydAdapter) IncludeInDeviceBackupV1(ctx context.Context) (bool, error) {
+	if a.st == nil {
+		return false, errors.New("无法核对本机代理连接")
+	}
+	saved, err := a.st.HasSavedConnector(ctx, store.SyncModProxyd)
+	if err == nil && saved && a.client == nil {
+		return false, errors.New("已配置的代理服务缺少导出客户端")
+	}
+	return saved, err
+}
+
+// ExportAll 接收 ctx（请求上下文）与 opts（导出授权），返回代理便携配置或服务与解析错误。
+// 未装配客户端时保留普通同步的空集合行为，整机备份会先核对本机选择。
 func (a *ProxydAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	if a.client == nil {
 		return nil, nil

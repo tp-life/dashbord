@@ -119,3 +119,79 @@ func TestDeviceArchiveCommit(t *testing.T) {
 		t.Fatal("撤销授权后仍然发布", err)
 	}
 }
+
+// optionalArchiveProbe 只通过版本化选择协议声明本机许可，记录实际参与导出的次数。
+type optionalArchiveProbe struct {
+	*archiveProbe
+	include bool
+	fault   error
+}
+
+// IncludeInDeviceBackupV1 接收 ctx（请求上下文），返回测试预置的选择或错误。
+// 用例在同一调用栈模拟变更，不启动并发写入，也不访问其他模块的存储。
+func (p *optionalArchiveProbe) IncludeInDeviceBackupV1(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return p.include, p.fault
+}
+
+// TestDeviceArchiveSelection 接收 t（测试上下文），无返回值。明确排除被当成空快照、
+// 授权读取失败仍上传、选择变化未阻断或去重沿用旧许可时失败。所有对象仅写入临时内存后端。
+func TestDeviceArchiveSelection(t *testing.T) {
+	ctx := t.Context()
+	st, dir := openSyncTestStore(t)
+	cfg, err := st.GetSyncSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Passphrase = "archive-selection-test"
+	if _, err = st.SaveSyncSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	e := New(st, dir)
+	defer e.Close()
+	e.KDFMinIters = 1000
+	be := wb.NewMemoryBackend()
+	e.UseDatasetBackend(be)
+	always := &archiveProbe{memAdapter: &memAdapter{mod: "required"}}
+	choice := &optionalArchiveProbe{archiveProbe: &archiveProbe{memAdapter: &memAdapter{mod: "optional"}}}
+	e.Register(always)
+	e.Register(choice)
+
+	// 两个适配器都为空，唯一差异是许可。只有必选模块应出现在清单中。
+	batch, err := e.prepareDeviceArchive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := batch.records["required"]; !ok || len(batch.records) != 1 || choice.calls != 0 {
+		t.Fatal("排除模块被误读或空模块从清单丢失")
+	}
+	if _, err = e.CreateDeviceBackup(ctx, true); err != nil || choice.calls != 0 {
+		t.Fatal("排除模块不应阻断其他模块备份", err)
+	}
+	choice.include = true
+	be.ResetStats()
+	result, err := e.CreateDeviceBackup(ctx, false)
+	if err != nil || result["skipped"] != false || choice.calls != 1 || be.PutCalls != 1 {
+		t.Fatal("授权变化后仍按旧清单去重", err)
+	}
+
+	// 按模块名排序时 optional 先导出。通过后一个模块的同步回调在交付前撤销许可，不能发布旧记录。
+	be.ResetStats()
+	// 无参回调仅修改模拟授权，无返回值或错误。
+	always.onExport = func() { choice.include = false }
+	if _, err = e.CreateDeviceBackup(ctx, true); !errors.Is(err, errArchiveChanged) || be.PutCalls != 0 {
+		t.Fatal("导出后撤权未阻止上传", err)
+	}
+	// 无参回调在已经排除该模块后重新授权，无返回值或错误。继续交付会漏掉新勾选的内容。
+	always.onExport = func() { choice.include = true }
+	if _, err = e.CreateDeviceBackup(ctx, true); !errors.Is(err, errArchiveChanged) || be.PutCalls != 0 {
+		t.Fatal("导出时新增授权未要求重新备份", err)
+	}
+	always.onExport = nil
+	choice.fault = errors.New("private-policy-error")
+	if _, err = e.CreateDeviceBackup(ctx, true); err == nil || strings.Contains(err.Error(), choice.fault.Error()) || be.PutCalls != 0 {
+		t.Fatal("无法核对范围时仍上传或泄露内部错误")
+	}
+}

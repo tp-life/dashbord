@@ -87,8 +87,15 @@ func TestPortfolioSync(t *testing.T) {
 	if _, err := st.ExportAll(ctx, opts); err == nil {
 		t.Fatal("未授权同步可导出")
 	}
+	// 同步仍关闭。整机备份必须独立询问本机许可，不允许把未授权解释为空账本。
+	if include, err := st.IncludeInDeviceBackupV1(ctx); err != nil || include {
+		t.Fatal("未获本机授权却参加整机备份", err)
+	}
 	if err := st.SetBackup(true); err != nil {
 		t.Fatal(err)
+	}
+	if include, err := st.IncludeInDeviceBackupV1(ctx); err != nil || !include {
+		t.Fatal("独立备份许可未生效", err)
 	}
 	prep, err := st.PrepareDeviceArchive(ctx, opts, "full_backup")
 	if err != nil {

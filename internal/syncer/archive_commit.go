@@ -1,5 +1,5 @@
 // 旗舰整机备份提交保护。内核 v0.6.1 会跳过导出失败的适配器，因此先逐模块取得本轮记录，
-// 再让内核读取只属于该请求的快照。上传前确认每个适配器已交付，空模块也必须明确应答。
+// 再让内核读取只属于该请求的快照。上传前确认每个入选适配器已交付，空模块也必须明确应答。
 package syncer
 
 import (
@@ -20,6 +20,12 @@ import (
 
 var errArchiveChanged = errors.New("备份期间模块或同步设置已变化，请重新备份")
 var errArchiveIncomplete = errors.New("整机备份未收齐所有模块，已停止上传")
+
+// deviceArchivePolicy 是可选的本机整机备份选择协议。未实现的模块仍强制参与。
+// 只有所有者明确返回 false 且无错误时才排除，不能靠空记录、实时同步开关或错误文本猜测。
+type deviceArchivePolicy interface {
+	IncludeInDeviceBackupV1(context.Context) (bool, error)
+}
 
 // archiveReceipt 只在本进程记住已发布对象的内容指纹，不保存可恢复正文、口令或连接配置。
 type archiveReceipt struct {
@@ -81,6 +87,17 @@ func (b *archiveBatch) validate(ctx context.Context, complete bool) error {
 	if !same {
 		return errArchiveChanged
 	}
+	// 独立授权可能在业务导出或远端读取期间变动。用记录集合的键区分「排除」与「已选但为空」，
+	// 两个方向的变更都废弃本轮结果。调用所有者时不持有注册表锁或交付锁。
+	for id, ad := range b.adapters {
+		if policy, ok := ad.(deviceArchivePolicy); ok {
+			_, selected := b.records[id]
+			include, err := policy.IncludeInDeviceBackupV1(ctx)
+			if err != nil || include != selected {
+				return errArchiveChanged
+			}
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.failed || len(b.records) == 0 || complete && len(b.delivered) != len(b.records) {
@@ -90,7 +107,7 @@ func (b *archiveBatch) validate(ctx context.Context, complete bool) error {
 }
 
 // prepareDeviceArchive 接收 ctx（本次备份上下文），返回已完整导出的模块集合或取消、配置、模块错误。
-// 全量备份覆盖全部注册模块，与用户选择的实时同步集合无关。模块之间不共享私有归档上下文。
+// 全量备份覆盖所有未明确排除的注册模块，与实时同步集合独立。模块之间不共享私有归档上下文。
 func (e *Engine) prepareDeviceArchive(ctx context.Context) (*archiveBatch, error) {
 	cfg, err := e.st.GetSyncSettings()
 	if err != nil {
@@ -123,6 +140,15 @@ func (e *Engine) prepareDeviceArchive(ctx context.Context) (*archiveBatch, error
 		ad := adapters[id]
 		if !validPeerID(id) || ad.Module() != id {
 			return nil, errArchiveChanged
+		}
+		if policy, ok := ad.(deviceArchivePolicy); ok {
+			include, err := policy.IncludeInDeviceBackupV1(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("模块 %s 无法确认备份范围，已停止整机备份", id)
+			}
+			if !include {
+				continue
+			}
 		}
 		local := ctx
 		if p, ok := ad.(archivePreparer); ok {
@@ -377,8 +403,10 @@ func (e *Engine) CreateDeviceBackup(ctx context.Context, force bool) (map[string
 	writer.BackendOverride = target
 	writer.NowFunc = e.NowFunc
 	writer.KDFMinIters = e.KDFMinIters
-	for id, ad := range batch.adapters {
-		writer.Register(archiveDelivery{Adapter: ad, id: id, batch: batch})
+	// 排除的模块不能注册为空快照，否则恢复端会把未备份的内容当成明确清空。
+	// 原适配器名册仍完整保留，用于复核选择和定位已有归档。
+	for id := range batch.records {
+		writer.Register(archiveDelivery{Adapter: batch.adapters[id], id: id, batch: batch})
 	}
 	result, err := writer.CreateDeviceBackup(ctx, true)
 	if err != nil {

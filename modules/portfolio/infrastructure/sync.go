@@ -52,6 +52,15 @@ func (s *Store) rows(ctx context.Context) ([]syncer.ChangeRecord, error) {
 	return out, nil
 }
 
+// IncludeInDeviceBackupV1 接收 ctx（备份请求上下文），返回本机独立的整机备份许可或查询错误。
+// 只读单行，不需要写锁或跨请求事务。宿主交付前会再次核对，普通同步授权不能替代备份选择。
+func (s *Store) IncludeInDeviceBackupV1(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return s.Backup()
+}
+
 // PrepareDeviceArchive 输入宿主请求、导出选项和用途，返回附带冻结批次的上下文。关闭备份时跳过模块，恢复保护只能用于本机密文。
 func (s *Store) PrepareDeviceArchive(ctx context.Context, _ syncer.ExportOpts, purpose string) (context.Context, error) {
 	var rows []syncer.ChangeRecord

@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -126,6 +127,14 @@ CREATE TABLE IF NOT EXISTS connectors (
 	updated_at DATETIME NOT NULL
 );`)
 	return err
+}
+
+// HasSavedConnector 接收 ctx（请求上下文）和 id（连接器标识字符串），返回是否存在已保存配置或查询错误。
+// 备份选择只需区分从未配置与已配置，不读取密文。单次主键查询使用语句快照，不持锁等待后续网络导出。
+func (s *Store) HasSavedConnector(ctx context.Context, id string) (bool, error) {
+	var saved bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM connectors WHERE id=?)", id).Scan(&saved)
+	return saved, err
 }
 
 // GetConnector returns the saved connector, or a disabled empty one when it was never configured.
