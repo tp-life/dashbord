@@ -8,38 +8,33 @@ import { api, Dialog, Notice, useFeatures, useLiveEvent } from './runtime'
 import { useHiddenFeatures } from './ProjectDisplaySettings'
 import { readWorkspace, type TaskTree, type TaskWorkspace } from './taskWorkspace'
 import { developmentKey } from './taskDevelopmentRefs'
+import { matchesSession } from './assistantSession'
+import { fitsReport, matchesHandoffReview, readReportFile, type Review } from './handoffReport'
 import type { Task } from './api'
 
 /** 采纳回调只接受待关联提交，由任务表单沿用原保存与冲突检查。 */
 type Props = { task: Task; selected: string[]; change: (next: string[]) => void }
-type Review = {
-  report: { version: number; task_id: string; base_sha: string; summary: string; files: string[] | null; commits: string[] | null; tests: string[] | null; pending: string[] | null; risks: string[] | null }
-  head: string
-  revision: string
-  changes: { path: string; kind: 'A' | 'D' | 'M' | 'T'; reported: boolean; readable: boolean; outside?: boolean }[]
-  directories?: string[]
-  outside_claims?: string[]
-  unmatched: string[]
-  commits: string[]
-  hidden: boolean
-}
-
 /** 单个补丁仅供本机查看，切换文件、范围或回报时立即丢弃。 */
-type HandoffPatch = { revision: string; file: string; patch?: string; unavailable?: string }
+type HandoffPatch = { level: string; revision: string; file: string; patch?: string; unavailable?: string }
 const changeKinds = { A: '新增', D: '删除', M: '修改', T: '类型变化' }
 
 /** 接收任务、当前关联与编辑回调（Props），返回手工交接入口，无异常。隐藏助手时不加载仓库。 */
 export function TaskHandoff(props: Props) {
   const hidden = useHiddenFeatures()
   const notes = useFeatures().enabled('notes')
+  if (hidden.has('assist')) return null
+  return <HandoffLauncher key={JSON.stringify([props.task.project_id, props.task.id, notes])} {...props} notes={notes} />
+}
+
+/** 接收任务与笔记可用状态（Props 和布尔值），返回当前任务独立的窗口入口，无异常。切换范围后需要用户主动重新打开。 */
+function HandoffLauncher({ notes, ...props }: Props & { notes: boolean }) {
   const [opened, setOpened] = useState(false)
   const [managing, setManaging] = useState(false)
-  if (hidden.has('assist')) return null
   return <>
     <button type="button" className="ui-btn" onClick={() => setOpened(true)}>手工交接</button>
     <button type="button" className="ui-btn" onClick={() => setManaging(true)}>交接模板</button>
     {managing && <BriefTemplates key={props.task.project_id} root={'/api/projects-hub/' + encodeURIComponent(props.task.project_id)} close={() => setManaging(false)} />}
-    {opened && <HandoffDialog key={JSON.stringify([props.task.project_id, props.task.id, notes])} notes={notes} {...props} close={() => setOpened(false)} />}
+    {opened && <HandoffDialog notes={notes} {...props} close={() => setOpened(false)} />}
   </>
 }
 
@@ -73,8 +68,13 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
   const [picked, setPicked] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [stopState, setStopState] = useState<'ready' | 'stopping' | 'stopped' | 'unknown'>('ready')
+  const revoking = useRef(false)
   const controller = useRef<AbortController | null>(null)
   const tree = workspace?.trees.find(row => row.path === path)
+  const level = template === 'review' ? 'L1' : 'L2'
+  const reportFits = fitsReport(raw)
+  const treeVersion = workspace?.tree_versions?.[path]
   /** 无参数和返回值。超时只作废已组装的资料和下载确认，不清空用户手写的简报。 */
   const expire = useCallback(() => {
     setPreview(undefined)
@@ -96,6 +96,8 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
 
   /** 接收宿主事件，撤权、任务变化和工作区重置时关闭窗口，无返回值或异常。 */
   useLiveEvent(event => {
+    // 本窗口发起停止时，项目事件可能比 HTTP 回执先到。撤权后只显示停止状态，不能把事件误作成功。
+    if (revoking.current && event.type === 'projects.changed') return
     if (['projects.changed', 'reset', 'features.changed'].includes(event.type)) {
       controller.current?.abort()
       close()
@@ -114,21 +116,23 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
 
   /** 无参读取当前设备的候选。返回卸载取消函数，失败时不允许用自行输入的目录替代。 */
   useEffect(() => {
+    if (stopState !== 'ready') return
     const ctrl = new AbortController()
     // 工作树和模板的初始化独立于导出操作。切换标签页不会让尚未打开选择器的窗口永久卡在加载中。
     /** 无参异步加载，返回 Promise<void>，限制或网络错误只显示给当前会话。 */
     async function load() {
       try {
-        const rule = await api<{ policy: string }>(root + '/ai/policy', { signal: ctrl.signal })
-        if (rule.policy !== '' && rule.policy !== 'review') throw new Error('此项目已禁止 AI，无法交接代理')
-        const current = await readWorkspace(task.project_id, task.id, ctrl.signal)
+        const current = await readWorkspace(task.project_id, task.id, ctrl.signal, true)
         if (ctrl.signal.aborted) return
+        if (!matchesSession(current.handoff_session, task.project_id, task.id) || !current.tree_versions) {
+          throw new Error('无法核对交接窗口，请更新服务后重新打开')
+        }
         setWorkspace(current)
         // 先展示可用的内置模板。模板库失败只影响扩展选项，不覆盖另一个进行中的交接操作。
         try {
           const result = await readTemplates(root, ctrl.signal)
           if (ctrl.signal.aborted) return
-          if (result.updated_at !== current.base.project_version) throw new Error('项目已更新')
+          if (result.scope !== current.template_scope || result.updated_at !== current.base.project_version) throw new Error('项目已更新')
           setLibrary(result)
         } catch {
           if (!ctrl.signal.aborted) setLibraryError('项目模板暂不可用，可继续使用内置模板或重新打开交接。')
@@ -139,7 +143,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     }
     void load()
     return () => { ctrl.abort(); controller.current?.abort() }
-  }, [root, task.id, task.project_id])
+  }, [root, task.id, task.project_id, stopState])
 
   /** 接收 value（内置类型或项目模板标识），无返回或异常。变更模板会撤回此前的回报核对与下载确认。 */
   function chooseTemplate(value: string) {
@@ -157,11 +161,31 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     setPicked([])
   }
 
+  /** 接收本机所选文件（File），仅填入当前窗口，返回 Promise<void>。读取失败保留原文，离开窗口后忽略迟到结果。 */
+  async function importReport(file: File) {
+    if (busy || document.hidden) return
+    const ctrl = new AbortController()
+    controller.current = ctrl
+    setBusy(true)
+    setError('')
+    setPreview(undefined)
+    discardReview()
+    try {
+      // 文件中的任务与起点均由代理声明，不得覆盖用户对照原简报选择的范围。
+      const content = await readReportFile(file)
+      if (!ctrl.signal.aborted && controller.current === ctrl && !document.hidden) setRaw(content)
+    } catch (e) {
+      if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : '读取回报失败')
+    } finally {
+      if (controller.current === ctrl && !ctrl.signal.aborted) setBusy(false)
+    }
+  }
+
   /** 接收 operation（读取补丁或复核勾选）与 file（补丁路径），返回 Promise<void>。
    * 每次提交同一份回报及版本。停止、切换工作树、任务变化或请求失败后丢弃旧候选，不能直接使用浏览器保存的提交。
    */
   async function verify(operation: 'patch' | 'selection', file?: string) {
-    if (!workspace || !tree || !review || busy) return
+    if (!workspace || !tree || !treeVersion || !review || busy) return
     const ctrl = new AbortController()
     controller.current = ctrl
     setBusy(true)
@@ -169,7 +193,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     setPatch(undefined)
     try {
       const body = JSON.stringify({
-        tree: { ...tree, head: base.trim() }, template, template_id: templateID, directories, revision: review.revision, file,
+        tree: { ...tree, head: base.trim() }, session: workspace.handoff_session, tree_version: treeVersion, template, template_id: templateID, directories, revision: review.revision, file,
         selected: operation === 'selection' ? picked : undefined, result: raw,
         task_version: workspace.base.task_version, project_version: workspace.base.project_version,
       })
@@ -178,16 +202,18 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
       if (operation === 'patch') {
         const result = await api<HandoffPatch>(url, opts)
         if (ctrl.signal.aborted) return
-        if (result.revision !== review.revision || result.file !== file || (!result.patch && !result.unavailable)) {
+        if (result.level !== level || result.revision !== review.revision || result.file !== file || !((typeof result.patch === 'string' && result.patch.length > 0 && result.unavailable === undefined) ||
+            (typeof result.unavailable === 'string' && result.unavailable.length > 0 && result.patch === undefined))) {
           throw new Error('文件核对结果不一致，请重新导入回报')
         }
         setPatch(result)
         return
       }
-      const result = await api<{ revision: string; commits: string[] }>(url, opts)
+      const result = await api<{ level: string; revision: string; commits: string[] }>(url, opts)
       if (ctrl.signal.aborted) return
-      if (template === 'review' || result.revision !== review.revision || result.commits.length !== picked.length ||
-          !picked.length || result.commits.some((id, i) => id !== picked[i])) {
+      if (level !== 'L2' || result.level !== level || result.revision !== review.revision || !Array.isArray(result.commits) || result.commits.length !== picked.length ||
+          !picked.length || new Set(picked).size !== picked.length ||
+          result.commits.some((id, i) => id !== picked[i] || !review.report.commits?.includes(id))) {
         throw new Error('勾选的提交已变化，请重新核对')
       }
       change([...new Set([...selected, ...result.commits.map(id => developmentKey('commit', id))])])
@@ -204,7 +230,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
 
   /** 提交 operation（手工步骤）和所选工作树 row（TaskTree），返回 Promise<void>。失败不生成文件，也不保留旧回报候选。 */
   async function request(operation: 'draft' | 'preview' | 'report', row: TaskTree) {
-    if (!workspace || busy) return
+    if (!workspace || !treeVersion || busy) return
     const ctrl = new AbortController()
     controller.current = ctrl
     setBusy(true)
@@ -213,7 +239,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     setPreview(undefined)
     try {
       const body = JSON.stringify({
-        tree: operation === 'report' ? { ...row, head: base.trim() } : row,
+        session: workspace.handoff_session, tree_version: treeVersion, tree: operation === 'report' ? { ...row, head: base.trim() } : row,
         task_version: workspace.base.task_version, project_version: workspace.base.project_version,
         template, template_id: templateID, directories, instructions: operation !== 'report' && instructions, body: operation === 'preview' ? draft : undefined,
         pages: operation === 'preview' ? attachments : undefined,
@@ -224,21 +250,15 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
       const opts = { method: 'POST', body, signal: ctrl.signal, timeoutMs: 25000 }
       if (operation === 'report') {
         const verified = await api<Review>(url, opts)
-        // 服务端核实提交可达性，窗口还要比对本次选择的任务和起点。旧响应或不完整的回报不能进入可勾选状态。
-        if (!verified.revision || verified.report?.version !== 1 || verified.report.task_id !== task.id ||
-            verified.report.base_sha !== base.trim() || !Array.isArray(verified.commits) ||
-            !Array.isArray(verified.changes) || !Array.isArray(verified.unmatched)) {
-          throw new Error('当前服务无法逐项核对，请更新服务后重试')
-        }
-        if ((verified.directories ?? []).join('\n') !== directories.join('\n')) {
-          throw new Error('未核实目标目录，请核对范围及服务版本')
+        if (!matchesHandoffReview(verified, raw, { task: task.id, base: base.trim(), treeVersion, level, directories })) {
+          throw new Error('回执与原文或工作树范围不一致，请重新核对')
         }
         if (!ctrl.signal.aborted) setReview(verified)
       } else {
-        const data = await api<{ body: string; confirmation?: string; targets?: string }>(url, opts)
+        const data = await api<{ level: string; body: string; tree_version: string; confirmation?: string; targets?: string }>(url, opts)
         if (ctrl.signal.aborted) return
         // 旧服务即使忽略新字段也可能返回有效的根目录草稿，检测到范围缺失时不能继续预览或下载。
-        if ((data.targets ?? '') !== directories.join('\n')) throw new Error('服务未确认目标目录，请核对范围及服务版本')
+        if (data.level !== level || data.tree_version !== treeVersion || (data.targets ?? '') !== directories.join('\n')) throw new Error('服务未确认目标目录，请核对范围及服务版本')
         if (operation === 'draft') setDraft(data.body)
         else if (data.confirmation && data.body) setPreview({ body: data.body, confirmation: data.confirmation })
         else throw new Error('当前服务无法核对简报授权，请更新服务后重试')
@@ -252,7 +272,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
 
   /** 无参下载当前已核对的 Markdown，无返回值。再次核对策略和工作树，版本失效时不导出旧内容。 */
   async function download() {
-    if (!tree || !workspace || busy || !preview) return
+    if (!tree || !treeVersion || !workspace || busy || !preview) return
     const ctrl = new AbortController()
     controller.current = ctrl
     setBusy(true)
@@ -260,13 +280,13 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     // 点击即消费本次确认。保存当前闭包的预览用于比对，界面不再保留可重复点击的下载入口。
     setPreview(undefined)
     try {
-      const data = await api<{ body: string }>(handoff + '/export', {
+      const data = await api<{ level: string; body: string; tree_version: string }>(handoff + '/export', {
         method: 'POST', signal: ctrl.signal, timeoutMs: 25000,
-        body: JSON.stringify({ tree, body: draft, template, template_id: templateID, directories, instructions, pages: attachments, confirmation: preview.confirmation,
+        body: JSON.stringify({ tree, session: workspace.handoff_session, tree_version: treeVersion, body: draft, template, template_id: templateID, directories, instructions, pages: attachments, confirmation: preview.confirmation,
           task_version: workspace.base.task_version, project_version: workspace.base.project_version }),
       })
       if (ctrl.signal.aborted || document.hidden) return
-      if (data.body !== preview.body) throw new Error('内容已变化，请重新预览')
+      if (data.level !== level || data.tree_version !== treeVersion || data.body !== preview.body) throw new Error('内容已变化，请重新预览')
       const url = URL.createObjectURL(new Blob([data.body], { type: 'text/markdown;charset=utf-8' }))
       const link = document.createElement('a')
       link.href = url
@@ -297,6 +317,25 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     setError('')
   }
 
+  /** 无参撤销本机项目确认，返回 Promise<void>。网络中断或回执缺失只提示未确认，绝不替用户重新发起交接。 */
+  async function stop() {
+    if (revoking.current || !window.confirm('停止本机此项目的所有 AI 请求并清空交接草稿？已下载的简报和外部代理仍需自行处理。')) return
+    revoking.current = true
+    controller.current?.abort()
+    setStopState('stopping')
+    setBusy(false)
+    choose('')
+    setWorkspace(undefined)
+    setLibrary(undefined)
+    try {
+      // 停止请求不能与正在撤销的读取共用取消信号。关闭窗口后仍要把撤销请求送达工作台。
+      const result = await api<{ revoked: boolean }>(root + '/ai/stop', { method: 'POST', body: '{}' })
+      setStopState(result?.revoked === true ? 'stopped' : 'unknown')
+    } catch {
+      setStopState('unknown')
+    }
+  }
+
   /** 无参数、无返回值。同步废弃请求，避免关闭动画期间迟到的回执触发下载或把提交加入其他任务。 */
   function dismiss() {
     controller.current?.abort()
@@ -305,11 +344,17 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
 
   return <Dialog title={'交接任务 #' + task.number} wide="xl" onClose={dismiss}
     description="仅使用已保存的任务。不会启动代理、运行命令或自动验收。切换标签页后需重新核对，关闭后清空草稿和核对结果。"
-    footer={<button type="button" className="ui-btn" onClick={dismiss}>关闭</button>}>
+    footer={<>
+      {stopState === 'ready' && workspace && <button type="button" className="ui-btn" onClick={() => void stop()}>停止本机项目 AI 并撤销确认</button>}
+      <button type="button" className="ui-btn" onClick={dismiss}>关闭</button>
+    </>}>
+    {stopState === 'stopping' && <p role="status">正在撤销本机项目确认…</p>}
+    {stopState === 'stopped' && <p role="status">已撤销本机确认。请另行停止外部代理，并核对已下载的简报和工作树改动。</p>}
+    {stopState === 'unknown' && <p role="alert">未收到停止回执。当前窗口已清空，请在项目助手重新核对并停止。</p>}
     <fieldset className="space-y-3 text-[13px]" disabled={busy}>
       {error && <Notice tone="error">{error}</Notice>}
-      {!workspace && !error && <p role="status">正在读取工作树…</p>}
-      {workspace && <>
+      {stopState === 'ready' && !workspace && !error && <p role="status">正在读取工作树…</p>}
+      {stopState === 'ready' && workspace && <>
         <label>选择工作树（建议先在研发关联中创建隔离工作树）
           <select className="ui-select w-full" value={path} onChange={e => choose(e.target.value)}>
             <option value="">请选择</option>
@@ -318,7 +363,8 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
             </option>)}
           </select>
         </label>
-        {tree && <>
+        {tree && !treeVersion && <Notice tone="error">无法核对工作树目录，请检查锁定状态和服务版本后重新打开。</Notice>}
+        {tree && treeVersion && <>
           <p className="break-all font-mono">{tree.head}</p>
           <label className="block">目标子目录（可选，每行一个，最多五个）
             <textarea className="ui-textarea w-full font-mono" rows={2} maxLength={1284} value={targets} disabled={!!draft}
@@ -364,9 +410,19 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
           <label>原简报的起始提交（重新打开时从简报核对）
             <input className="ui-input w-full" value={base} onChange={e => { setBase(e.target.value); discardReview() }} />
           </label>
+          <label className="block">从本机选择 JSON 文件（UTF-8，最多 64000 字节）
+            <input type="file" className="block w-full" accept=".json,application/json" onChange={event => {
+              // 清空文件控件，允许修正后再次选择同一文件。只保留原文，不记录文件路径。
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file) void importReport(file)
+            }} />
+          </label>
+          <p className="text-xs text-muted">也可以直接粘贴。选择文件会替换下方原文，点击核对后才提交给工作台。</p>
           <textarea aria-label="代理回报 JSON" className="ui-textarea w-full" rows={4} placeholder="粘贴简报约定的 JSON 回报" maxLength={64000}
             value={raw} onChange={e => { setRaw(e.target.value); discardReview() }} />
-          <button type="button" className="ui-btn" disabled={!raw.trim() || !base.trim()} onClick={() => void request('report', tree)}>核对任务和提交范围</button>
+          {!reportFits && <p role="alert">回报超过 64000 字节，请缩短后再核对。</p>}
+          <button type="button" className="ui-btn" disabled={!raw.trim() || !reportFits || !base.trim()} onClick={() => void request('report', tree)}>核对任务和提交范围</button>
           {review && <div className="space-y-2 break-words">
             <p className="font-medium">代理自报 · 未经本机复验</p>
             <p className="whitespace-pre-wrap">{review.report.summary}</p>

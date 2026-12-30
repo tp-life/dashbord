@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dashbord/modules/projects/domain/board"
+	"dashbord/modules/projects/domain/disclosure"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -37,6 +38,10 @@ type taskWorkspace struct {
 	Base     workspaceBase     `json:"base"`
 	Branches map[string]string `json:"branches"`
 	Trees    []taskTree        `json:"trees"`
+	// 仅在任务工作区返回本机目录身份摘要，供后续交接复核。目录不可读或已锁定时不提供对应版本。
+	TemplateScope  string            `json:"template_scope,omitempty"`
+	HandoffSession *assistantSession `json:"handoff_session,omitempty"`
+	TreeVersions   map[string]string `json:"tree_versions,omitempty"`
 	// 主工作树和 Git 锁由服务端保管，不能使用客户端传回的标志授权移除。
 	main        string
 	locks       map[string]bool
@@ -68,6 +73,20 @@ func workspacePath(ctx context.Context, dir, flag string) (string, error) {
 		return "", errors.New("无法解析仓库绝对目录")
 	}
 	return filepath.EvalSymlinks(path)
+}
+
+// treeVersion 接收 tree（Git 列出的工作树），返回本机仓库及所选工作树的目录版本，读取失败返回空串。
+// 原地替换的克隆可能具有相同分支与提交。绑定真实目录身份，不使用会随普通文件编辑变化的目录时间。
+// 起点另行核对，导入代理回报时同一分支可以继续提交。摘要只用于本机比较，不授予目录访问权，不同步或备份。
+func (ws taskWorkspace) treeVersion(tree taskTree) string {
+	if ws.locks[tree.Path] {
+		return ""
+	}
+	ids, err := gitDirectoryIDs(ws.Base.Root, ws.Base.Common, tree.Path)
+	if err != nil {
+		return ""
+	}
+	return timelineHash([]any{"task-tree/v1", ws.Base.Root, ws.Base.Common, tree.Path, tree.Branch, ids})
 }
 
 // readTaskWorkspace 接收 ctx（限时上下文）、p（项目）和 t（所属任务），返回当前工作区或项目、仓库读取错误。
@@ -311,8 +330,20 @@ func (m *Module) handleTaskWorkspace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	// 只有交接窗口需要绑定本机身份和停止代次。普通工作区不加载 AI 状态，不逐项读取目录身份。
+	handoff := r.Method == http.MethodGet && r.URL.Query().Get("handoff") == "1"
+	var access assistantAccess
+	if handoff {
+		access.project, access.task = chi.URLParam(r, "id"), chi.URLParam(r, "tid")
+		access.generation = m.st.aiRuns.generation(access.project)
+		access.owner = m.aiOwner(r)
+	}
 	p, _, ok := m.project(w, r)
 	if !ok {
+		return
+	}
+	if handoff && (access.owner == "" || !disclosure.Reviewable(p.AIPolicy)) {
+		writeErr(w, http.StatusForbidden, errors.New("当前项目不可交接，请核对身份与项目 AI 使用限制"))
 		return
 	}
 	var in workspaceAction
@@ -355,6 +386,23 @@ func (m *Module) handleTaskWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !write {
+		if handoff {
+			ws.TreeVersions = make(map[string]string, len(ws.Trees))
+			for _, tree := range ws.Trees {
+				if version := ws.treeVersion(tree); version != "" {
+					ws.TreeVersions[tree.Path] = version
+				}
+			}
+			// Git 查询可能耗时较长，复核身份、停止代次与任务归属后才能将签名交给窗口。签名不是导出许可。
+			if !m.st.aiSessionCurrent(ctx, p.ID, t.ID, p.UpdatedAt, t.UpdatedAt) || access.owner != m.aiOwner(r) ||
+				access.generation != m.st.aiRuns.generation(p.ID) {
+				writeErr(w, http.StatusConflict, errAIContext)
+				return
+			}
+			session := access.session(aiPolicySnapshot{Policy: p.AIPolicy, Updated: p.UpdatedAt}, t.UpdatedAt)
+			ws.HandoffSession = &session
+			ws.TemplateScope = templateScope(p.ID, access.owner)
+		}
 		writeJSON(w, http.StatusOK, ws)
 		return
 	}

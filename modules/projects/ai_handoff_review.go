@@ -23,11 +23,13 @@ type handoffChange struct {
 
 // handoffReview 同时保留代理声明和本机证据。未匹配表示未在所示范围找到，不能据此推断文件从未被修改。
 type handoffReview struct {
-	Report    disclosure.HandoffResult `json:"report"`
-	Head      string                   `json:"head"`
-	Files     []string                 `json:"files"`
-	Changes   []handoffChange          `json:"changes"`
-	Unmatched []string                 `json:"unmatched"`
+	Level       string                   `json:"level"`
+	TreeVersion string                   `json:"tree_version"`
+	Report      disclosure.HandoffResult `json:"report"`
+	Head        string                   `json:"head"`
+	Files       []string                 `json:"files"`
+	Changes     []handoffChange          `json:"changes"`
+	Unmatched   []string                 `json:"unmatched"`
 	// 只标出可见净变化及未匹配的自报项。范围随复核版本一起绑定，但不能替用户判断变更是否合理。
 	Directories   disclosure.HandoffDirectories `json:"directories,omitempty"`
 	OutsideClaims []string                      `json:"outside_claims,omitempty"`

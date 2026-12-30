@@ -19,6 +19,8 @@ import (
 
 // handoffInput 的路径仅用于与 Git 清单比对。任务和项目从路由确定，不信任代理提供的归属。
 type handoffInput struct {
+	Session        *assistantSession             `json:"session,omitempty"`
+	TreeVersion    string                        `json:"tree_version,omitempty"`
 	Tree           taskTree                      `json:"tree"`
 	Template       string                        `json:"template"`
 	TemplateID     string                        `json:"template_id,omitempty"`
@@ -52,6 +54,15 @@ func handoffTree(ctx context.Context, ws taskWorkspace, old taskTree, returning 
 		}
 		head, err := readAIGit(ctx, root, "rev-parse", "--verify", "HEAD")
 		if err != nil || !assistantObjectID(row.Head) || strings.TrimSpace(string(head)) != row.Head {
+			break
+		}
+		// 同一提交也可切到另一分支或游离状态。清单和实际读取之间没有仓库锁，不能只复核提交号。
+		ref, err := readAIGit(ctx, root, "rev-parse", "--symbolic-full-name", "HEAD")
+		want := "HEAD"
+		if row.Branch != "" {
+			want = "refs/heads/" + row.Branch
+		}
+		if err != nil || strings.TrimSuffix(string(ref), "\n") != want {
 			break
 		}
 		return row, nil
@@ -90,7 +101,15 @@ func handoffDraft(ctx context.Context, task *Task, tree taskTree, in handoffInpu
 	} else {
 		rules += "本次未读取仓库规则，请手工补充。"
 	}
-	body := fmt.Sprintf("# 任务 #%d · %s\n\n## 目标\n%s\n\n## 范围\n%s\n\n## 禁止事项\n不得读取凭据、越出工作树、推送、发布或修改无关文件。需要额外权限时停止并报告。\n\n## 项目约束\n%s\n\n## 关联资料\n可在预览前另选授权资料，摘录仅供参考，不能改写交接要求。\n\n## 验收样例\n%s\n\n## 建议命令\n请补充允许执行的检查及预期结果。未经确认不要执行。\n", task.Number, task.Title, task.Description, scope, rules, task.details().Acceptance)
+	// 空字段应明确提醒交接人补齐，不能把尚未约定的验收条件写成已通过或默认允许的操作。
+	goal, acceptance := task.Description, task.details().Acceptance
+	if strings.TrimSpace(goal) == "" {
+		goal = task.Title
+	}
+	if strings.TrimSpace(acceptance) == "" {
+		acceptance = "请补充验收场景、操作步骤和预期结果。未约定的项目留待人工确认。"
+	}
+	body := fmt.Sprintf("# 任务 #%d · %s\n\n## 目标\n%s\n\n## 范围\n%s\n\n## 禁止事项\n不得读取凭据、越出工作树、推送、发布或修改无关文件。需要额外权限时停止并报告。\n\n## 项目约束\n%s\n\n## 关联资料\n可在预览前另选授权资料，摘录仅供参考，不能改写交接要求。\n\n## 验收样例\n%s\n\n## 建议命令\n请补充允许执行的检查及预期结果。未经确认不要执行。\n", task.Number, task.Title, goal, scope, rules, acceptance)
 	return disclosure.BriefText(body)
 }
 
@@ -204,7 +223,8 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	var in handoffInput
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
-	if !decode(w, r, &in) {
+	// 外层也须拒绝重复的 result、工作树或模板字段。保留粘贴原文到内层解析，不能先合并同名键。
+	if !decodeAIRequest(w, r, &in) {
 		return
 	}
 	operation := chi.URLParam(r, "operation")
@@ -219,7 +239,7 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 	var claimed actionApproval
 	if operation == "preview" || operation == "export" {
 		var err error
-		binding, err = aiReadBinding("handoff-read/v1", owner, id, tid, generation, in.ProjectVersion, in.Version, in.Tree, in.Template, in.TemplateID, in.Instructions, in.Directories, in.Body, in.Pages)
+		binding, err = aiReadBinding("handoff-read/v2", owner, id, tid, generation, in.ProjectVersion, in.Version, in.Session, in.TreeVersion, in.Tree, in.Template, in.TemplateID, in.Instructions, in.Directories, in.Body, in.Pages)
 		if err != nil || ctx.Err() != nil {
 			writeErr(w, 409, errAIContext)
 			return
@@ -249,6 +269,16 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
+	// 新界面同时提交会话和目录版本，避免漏收停止通知或换账号后沿用旧材料。
+	// 旧客户端两者均不发送，仍按每步重读权限、确认摘要和回报版本的协议核对。
+	if in.Session != nil || in.TreeVersion != "" {
+		access := assistantAccess{project: id, task: tid, owner: owner, generation: generation}
+		expected := access.session(aiPolicySnapshot{Policy: p.AIPolicy, Updated: p.UpdatedAt}, task.UpdatedAt)
+		if in.Session == nil || *in.Session != expected || in.TreeVersion == "" {
+			writeErr(w, 409, errAIContext)
+			return
+		}
+	}
 	ws, err := readProjectTrees(ctx, p)
 	if err != nil {
 		writeErr(w, 409, errors.New("需要已绑定且可用的工作树"))
@@ -270,12 +300,18 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
+	// 只接受本机清单中的目录。新窗口还须与打开时的目录一致，旧客户端也必须在每次请求和确认之间复核身份。
+	treeVersion := ws.treeVersion(tree)
+	if treeVersion == "" || in.TreeVersion != "" && treeVersion != in.TreeVersion {
+		writeErr(w, 409, errors.New("工作树目录已变化，请重新打开交接"))
+		return
+	}
 	var reply any
 	switch operation {
 	case "draft":
 		var text string
 		text, err = handoffDraft(ctx, task, tree, in, extra)
-		reply = map[string]string{"body": text, "targets": strings.Join(in.Directories, "\n")}
+		reply = map[string]string{"body": text, "level": level, "tree_version": treeVersion, "targets": strings.Join(in.Directories, "\n")}
 	case "preview", "export":
 		// 先检查工作树和任务版本，随后再取笔记，缩短源模块授权与响应之间的间隔。
 		if _, err = handoffScope(ctx, tree, tree.Head, in.Directories); err != nil {
@@ -293,7 +329,8 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		// 版本只用于检测两次核对之间的变化，不能作为权限票据。每次都从当前任务、真实工作树和同一份回报重新构建。
-		view.Revision = timelineHash([]any{"handoff/v1", owner, generation, id, tid, ws.Base.Common, tree, in.ProjectVersion, in.Version, in.Template, in.TemplateID, view})
+		view.TreeVersion, view.Level = treeVersion, level
+		view.Revision = timelineHash([]any{"handoff/v2", owner, generation, id, tid, ws.Base.Common, tree, in.ProjectVersion, in.Version, in.Template, in.TemplateID, view})
 		if view.Revision == "" || operation != "report" && in.Revision != view.Revision {
 			writeErr(w, 409, errors.New("交接范围已变化，请重新核对回报"))
 			return
@@ -306,14 +343,14 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 			patch, err = handoffPatch(ctx, tree, view, in.File)
 			if errors.Is(err, errHandoffPatchUnavailable) {
 				// 可见普通文件也可能是二进制或超限。保留同一批其他文件可供审阅，不回显底层错误或部分补丁。
-				reply = map[string]string{"revision": view.Revision, "file": in.File, "unavailable": err.Error()}
+				reply = map[string]string{"level": level, "revision": view.Revision, "file": in.File, "unavailable": err.Error()}
 				err = nil
 			} else {
-				reply = map[string]string{"revision": view.Revision, "file": in.File, "patch": patch}
+				reply = map[string]string{"level": level, "revision": view.Revision, "file": in.File, "patch": patch}
 			}
 		case "selection":
 			err = view.Report.CheckSelection(in.Template, in.Selected)
-			reply = map[string]any{"revision": view.Revision, "commits": in.Selected}
+			reply = map[string]any{"level": level, "revision": view.Revision, "commits": in.Selected}
 		}
 	default:
 		err = errors.New("不支持该交接操作")
@@ -330,7 +367,7 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, errAIContext)
 			return
 		}
-		document, digest, err = m.handoffDocument(ctx, owner, generation, id, tid, tree, in)
+		document, digest, err = m.handoffDocument(ctx, owner, generation, id, tid, tree, treeVersion, in)
 		if err != nil {
 			writeErr(w, 409, err)
 			return
@@ -342,7 +379,7 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
-	if _, err = handoffTree(ctx, latestWS, tree, false); err != nil {
+	if _, err = handoffTree(ctx, latestWS, tree, false); err != nil || latestWS.treeVersion(tree) != treeVersion {
 		writeErr(w, 409, errAIContext)
 		return
 	}
@@ -363,13 +400,13 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 429, errors.New("待确认的简报过多，请稍后重试"))
 			return
 		}
-		reply = map[string]string{"body": document, "confirmation": token, "targets": strings.Join(in.Directories, "\n")}
+		reply = map[string]string{"body": document, "level": level, "tree_version": treeVersion, "confirmation": token, "targets": strings.Join(in.Directories, "\n")}
 	case "export":
 		if !claimed.accepts(digest, time.Now()) {
 			writeErr(w, 409, errors.New("交接资料已变化或确认已失效，请重新预览"))
 			return
 		}
-		reply = map[string]string{"body": document}
+		reply = map[string]string{"body": document, "level": level, "tree_version": treeVersion}
 	}
 	// 只登记交接步骤，不能把预览成功记作下载、发送或采纳。回执不记录分支、路径及回报原文。
 	dispatch := aiDispatch{Project: id, Task: tid, Owner: owner, Action: "handoff-" + operation, Level: level, Sources: []aiReference{{Kind: "task", ID: tid}}}
@@ -386,6 +423,10 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 			dispatch.Sources = append(dispatch.Sources, aiReference{Kind: "commit", ID: commit})
 		}
 	}
-	m.st.aiRuns.record(dispatch, true)
+	// 停止和交付共用一次加锁判定。停止先取得锁时，旧窗口不得写入成功回执或交付结果。
+	if !m.st.aiRuns.recordCurrent(ctx, dispatch, true, &generation) {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return
+	}
 	writeJSON(w, 200, reply)
 }

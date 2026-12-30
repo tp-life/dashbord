@@ -281,7 +281,12 @@ type aiDispatch struct {
 // record 接收 entry（调用元数据）和 success（上游调用是否成功），无返回值或异常。
 // 全局上限防止会话越多占用越大。仅在短临界区内移动元数据，不持锁等待模型。
 func (b *aiRunBook) record(entry aiDispatch, success bool) {
-	entry.At = time.Now().UTC()
+	b.recordCurrent(context.Background(), entry, success, nil)
+}
+
+// recordCurrent 接收 ctx（请求上下文）、entry（操作元数据）、success（操作结果）和 generation（可选的停止代次指针）。
+// 返回是否完成登记，无异常。外发记录必须保留已发出的调用，交接则仅在原审批代次未被撤销时才可交付。
+func (b *aiRunBook) recordCurrent(ctx context.Context, entry aiDispatch, success bool, generation *uint64) bool {
 	entry.Success = success
 	// 内部保留逐条来源标识。界面只列出涉及的种类，避免多个提交或页面生成重复标签。
 	seen := map[string]bool{}
@@ -293,11 +298,16 @@ func (b *aiRunBook) record(entry aiDispatch, success bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if ctx.Err() != nil || generation != nil && *generation != b.generationLocked(entry.Project) {
+		return false
+	}
+	entry.At = time.Now().UTC()
 	if len(b.recent) >= 128 {
 		copy(b.recent, b.recent[1:])
 		b.recent = b.recent[:127]
 	}
 	b.recent = append(b.recent, entry)
+	return true
 }
 
 // history 接收项目、用户和任务标识（string），返回最近五条同范围调用元数据，无异常。

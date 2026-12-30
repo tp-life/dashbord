@@ -126,6 +126,12 @@ func TestBriefTemplateHandoff(t *testing.T) {
 		t.Fatal("身份切换后仍写入模板", got.Code)
 	}
 	m.DraftOwner = nil
+	// 即使请求从头至尾由同一新用户发出，也不得保存旧用户从模板列表带来的手稿。
+	cmd.Scope = templateScope(p.ID, "first")
+	if got := aiPost(t, m, path, cmd); got.Code != 409 {
+		t.Fatal("新账号沿用了旧窗口模板", got.Code)
+	}
+	cmd.Scope = templateScope(p.ID, "local")
 	if got := aiPost(t, m, path, cmd); got.Code != 200 {
 		t.Fatal(got.Body)
 	}
@@ -162,8 +168,21 @@ func TestBriefTemplateHandoff(t *testing.T) {
 		t.Fatal(got.Body)
 	}
 	history := s.aiRuns.history(p.ID, "local", task.ID)
-	if !strings.Contains(doc["body"], "L1 ·") || len(history) == 0 || history[0].Level != "L1" || history[0].Action != "handoff-preview" {
+	if doc["level"] != "L1" || !strings.Contains(doc["body"], "L1 ·") || len(history) == 0 || history[0].Level != "L1" || history[0].Action != "handoff-preview" {
 		t.Fatal("只读等级未写入简报或本机回执")
+	}
+	in.Confirmation = doc["confirmation"]
+	// 接收方拿到的正文须和确认时逐字一致。目录与编辑者标识仅供本机检查，不进入 Markdown。
+	download := aiPost(t, m, route+"export", in)
+	var delivered map[string]string
+	if download.Code != 200 || json.Unmarshal(download.Body.Bytes(), &delivered) != nil ||
+		delivered["body"] != doc["body"] || delivered["level"] != "L1" || !strings.Contains(delivered["body"], in.Body) ||
+		strings.Contains(delivered["body"], in.Tree.Path) || strings.Contains(delivered["body"], cmd.Scope) {
+		t.Fatal("编辑后的模板导出与授权范围不符")
+	}
+	in.Confirmation = ""
+	if got := aiPost(t, m, route+"preview", in); got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &doc) != nil || doc["confirmation"] == "" {
+		t.Fatal("无法重新预览交接模板")
 	}
 	in.Confirmation = doc["confirmation"]
 	in.TemplateID = ""

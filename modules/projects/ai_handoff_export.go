@@ -22,9 +22,9 @@ func (s *Store) canReadHandoffNotes(ctx context.Context, project, task string) b
 }
 
 // handoffDocument 接收 ctx（限时上下文）、owner（调用身份）、generation（撤销代次）、project 与 task（范围标识）、
-// tree（起始工作树）和 in（简报与选材），返回脱敏正文、一次性确认所需的摘要或读取错误。
+// tree（起始工作树）、treeVersion（本机目录身份摘要）和 in（简报与选材），返回脱敏正文、一次性确认所需的摘要或读取错误。
 // 选材和拼装期间不签发确认。调用者必须在最后一次 Git 和任务核对后才允许预览或下载。
-func (m *Module) handoffDocument(ctx context.Context, owner string, generation uint64, project, task string, tree taskTree, in handoffInput) (string, [32]byte, error) {
+func (m *Module) handoffDocument(ctx context.Context, owner string, generation uint64, project, task string, tree taskTree, treeVersion string, in handoffInput) (string, [32]byte, error) {
 	text, err := disclosure.BriefText(in.Body)
 	if err != nil {
 		return "", [32]byte{}, err
@@ -62,7 +62,7 @@ func (m *Module) handoffDocument(ctx context.Context, owner string, generation u
 	body := fmt.Sprintf("%s\n\n## 交接基线\n%s\n分支 %s\n起始提交 %s\n\n## 回报格式\n只返回一个 JSON 对象。文件使用相对路径，提交填写完整标识，测试逐项写明命令和结果，未完成项与风险分别列出。\n\n~~~json\n%s\n~~~\n", text, level, branch, tree.Head+handoffTargets(in.Directories), raw)
 
 	// 即使过滤后正文未变，原文、任务、目录、模板或停止代次变化也要重新确认。只保存不可逆摘要，不持有资料副本。
-	data, err := json.Marshal([]any{"handoff-export/v1", owner, generation, project, task, tree, in.ProjectVersion, in.Version, in.Template, in.TemplateID, in.Instructions, in.Directories, in.Body, docs, body})
+	data, err := json.Marshal([]any{"handoff-export/v2", owner, generation, project, task, tree, treeVersion, in.ProjectVersion, in.Version, in.Template, in.TemplateID, in.Instructions, in.Directories, in.Body, docs, body})
 	if err != nil || ctx.Err() != nil || m.st.aiRuns.generation(project) != generation {
 		return "", [32]byte{}, errAIContext
 	}

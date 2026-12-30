@@ -71,9 +71,9 @@
 | Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 标识与回执归属校验已编码，待双设备联验 |
 | Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 窗口版本与逐项来源核对已编码，待真实模型及多窗口联验 |
 | Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 上传期间撤销及模型请求核对已编码，待真实提供方联验 |
-| Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 重复字段、取材时工作树变化、外部代理真实回传 |
-| Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 身份切换、编辑后导出及接收方核对 |
-| Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 等级与本机记录一致性、真实代理停止回执 |
+| Q56 | 集中版 | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 无控制能力时手工交接，拒绝其他任务的回报 | 文件与粘贴、重复字段、同路径更换克隆、外部代理真实回传 |
+| Q57 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛和敏感材料拒绝 | 跨账号保存、编辑后导出及接收方核对 |
+| Q58 | 集中版 | [ai_materials](../../modules/projects/ai_materials_test.go) · 撤权、停止后阻止继续取材及交付 | 等级与本机记录一致性、旧窗口漏收停止通知、真实代理停止回执 |
 | Q59 | 集中版 | [knowledge](../../modules/projects/knowledge_test.go) · 引用离线合并与恢复，接收无回环 | 主树与共享单页的重选、解除和跨项目去重 |
 | Q60 | 集中版 | [decision_tasks](../../modules/projects/decision_tasks_test.go) · 任务投影授权与已删除目标拒绝 | 创建时任务版本变化、人工采纳、替代与追溯 |
 | Q61 | 集中版、本轮 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料，[多来源搜索撤权与断网恢复](../../scripts/e2e-projects-knowledge.mjs) | 同页重绑、身份切换及祖先锁定 |
@@ -3066,3 +3066,10 @@ git diff --check
 
 - **同步与备份**　项目级使用限制沿用第 1 类 projects 分区，仍由原写入和同步流程处理。请求许可、临时确认摘要与撤销状态属于第 3 类本机运行信息，不同步、不备份。没有新增模型凭据存储、表或偏好。
 - **待验证**　已补充[上传中撤销、跨身份确认和模型 HTTP 请求用例](./projects-v2-implementation.md#任务会话与手工交接)。本机模拟服务只接收虚构材料。编译、回归和竞态检查留到 Phase 9 整体编码完成后，真实提供方和代理仍待联验。
+
+### Phase 9 · Q56–Q58 手工交接、模板和停止
+
+2026-12-31，手工交接支持选择本机 JSON 文件和粘贴原文。窗口逐项比对回报与本机提交、文件和目标目录。取材前后核对工作树目录身份、当前分支和起点。模板刷新与保存核对原编辑身份，简报编辑后仍由服务端标注 L1 或 L2。交接窗口支持直接停止本机项目 AI，服务端在同一把锁内核对停止代次和登记成功回执。
+
+- **同步与备份**　已保存模板及人工保存的任务提交关联沿用第 1 类 projects 适配器、原出站登记、快照和整机备份。窗口身份摘要、目录版本、草稿、回报、确认和本机操作记录属第 3 类运行信息，不同步、不备份。无新增表、偏好或跨模块依赖。
+- **待验证**　补充了[工作树替换、回报文件、授权等级和撤销用例](./projects-v2-implementation.md#任务会话与手工交接)。编译、回归与竞态检查留到 Phase 9 整体编码完成后。真实多窗口、手工转交和外部代理仍待联验，本机撤销回执只证明工作台处理了停止请求。

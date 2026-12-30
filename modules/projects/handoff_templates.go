@@ -3,7 +3,10 @@ package projects
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,6 +19,7 @@ import (
 
 // briefTemplateCommand 以项目版本保护单次用户修改，删除需要独立动作，缺失模板正文不能解释为删除。
 type briefTemplateCommand struct {
+	Scope    string                    `json:"scope,omitempty"`
 	Expected time.Time                 `json:"expected"`
 	Action   string                    `json:"action"`
 	ID       string                    `json:"id,omitempty"`
@@ -112,6 +116,14 @@ func (s *Store) changeBriefTemplate(ctx context.Context, id string, cmd briefTem
 	return true, nil
 }
 
+// templateScope 接收项目和使用者标识（string），返回当前进程内的模板编辑范围，无外部错误。
+// 项目版本单独保护并发编辑。身份摘要不随模板刷新改变，便于同一用户保留手稿，切换身份后则须重新打开。
+func templateScope(project, owner string) string {
+	mac := hmac.New(sha256.New, assistantSessionKey)
+	_ = json.NewEncoder(mac).Encode([]string{"brief-templates/v1", project, owner})
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // handleBriefTemplates 接收 w（HTTP 响应）与 r（项目范围及可选编辑命令），无返回值。保存失败不会伪报成功。
 // 静态说明可独立维护，生成、预览、导出和回报均由手工交接入口另行核对项目 AI 规则。
 func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
@@ -122,14 +134,15 @@ func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	scope := templateScope(id, owner)
 	if r.Method == http.MethodPost {
 		var cmd briefTemplateCommand
 		r.Body = http.MaxBytesReader(w, r.Body, 48<<10)
-		if !decode(w, r, &cmd) {
+		if !decodeAIRequest(w, r, &cmd) {
 			return
 		}
 		// 模板可以在关闭模型时维护，但请求体到达期间切换了登录身份就不能代原用户提交便携说明。
-		if r.Context().Err() != nil || owner != m.aiOwner(r) {
+		if r.Context().Err() != nil || owner != m.aiOwner(r) || cmd.Scope != "" && cmd.Scope != scope {
 			writeErr(w, 409, errAIContext)
 			return
 		}
@@ -151,7 +164,7 @@ func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		writeJSON(w, 200, map[string]bool{"saved": true})
+		writeJSON(w, 200, map[string]any{"saved": true, "scope": scope})
 		return
 	}
 	items, updated, err := m.st.briefTemplates(r.Context(), id)
@@ -177,5 +190,5 @@ func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errAIContext)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": list, "updated_at": updated})
+	writeJSON(w, 200, map[string]any{"items": list, "updated_at": updated, "scope": scope})
 }

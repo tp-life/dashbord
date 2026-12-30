@@ -1,11 +1,11 @@
 /** 项目交接模板只接受用户填写的静态文字。编辑状态仅留在窗口中，不读取任务、附件或本机工作区。 */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice, useLiveEvent } from './runtime'
 
 const kinds = { feature: '功能开发', fix: '缺陷修复', review: '只读审阅' }
 type Draft = { kind: keyof typeof kinds; name: string; text: string }
 type Item = Draft & { id: string }
-type Library = { items: Item[]; updated_at: string }
+type Library = { scope: string; items: Item[]; updated_at: string }
 const empty: Draft = { kind: 'feature', name: '', text: '' }
 
 /** 接收 item（已保存的项目模板），返回选项名称，无异常。以短标识区分两端离线修改后保留的同名副本。 */
@@ -16,12 +16,18 @@ export function templateLabel(item: Item) {
 /** 接收 root（项目接口前缀）和 signal（取消信号），返回模板集合的 Promise。请求失败或服务版本不兼容时拒绝。 */
 export async function readTemplates(root: string, signal: AbortSignal) {
   const result = await api<Library>(root + '/handoff-templates', { cache: 'no-store', signal })
-  if (!result.updated_at || !Array.isArray(result.items)) throw new Error('无法读取项目交接模板')
+  // 模板标识由内容决定，重复标识或未知基础类型会使下拉框显示和实际提交的授权范围不一致。
+  if (!result.updated_at || typeof result.scope !== 'string' || !/^[a-f0-9]{64}$/.test(result.scope) ||
+      !Array.isArray(result.items) || result.items.some(item => !item || typeof item.id !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(item.id) || !Object.hasOwn(kinds, item.kind) ||
+        typeof item.name !== 'string' || typeof item.text !== 'string') ||
+      new Set(result.items.map(item => item.id)).size !== result.items.length) throw new Error('无法读取项目交接模板')
   return result
 }
 
 /** 接收 root（项目接口前缀）与 close（关闭回调），返回项目模板管理窗口。读取失败保留手稿，提交失败须手动核对。 */
 export function BriefTemplates({ root, close }: { root: string; close: () => void }) {
+  const scope = useRef('')
   const [library, setLibrary] = useState<Library>()
   const [revision, setRevision] = useState(0)
   const [source, setSource] = useState<Item>()
@@ -57,6 +63,16 @@ export function BriefTemplates({ root, close }: { root: string; close: () => voi
       try {
         const result = await readTemplates(root, ctrl.signal)
         if (ctrl.signal.aborted) return
+        // 只有原身份可以在项目同步后继续编辑。换账号或服务重启时清空旧窗口，不能将旧手稿另存到新会话。
+        if (scope.current && scope.current !== result.scope) {
+          setLibrary(undefined)
+          setDraft(empty)
+          setSource(undefined)
+          setMessage('')
+          setError('')
+          throw new Error('编辑身份已变化，请关闭后重新打开模板')
+        }
+        scope.current = result.scope
         setLibrary(result)
         setReadError('')
       } catch (e) {
@@ -92,12 +108,12 @@ export function BriefTemplates({ root, close }: { root: string; close: () => voi
     setError('')
     setMessage('')
     try {
-      const result = await api<{ saved: boolean }>(root + '/handoff-templates', {
+      const result = await api<{ saved: boolean; scope: string }>(root + '/handoff-templates', {
         method: 'POST',
-        body: JSON.stringify({ action: remove ? 'remove' : 'save', expected: library.updated_at,
+        body: JSON.stringify({ scope: library.scope, action: remove ? 'remove' : 'save', expected: library.updated_at,
           id: action === 'copy' ? undefined : source?.id, template: remove ? undefined : draft }),
       })
-      if (!result.saved) throw new Error('未收到保存回执，请核对模板列表')
+      if (result.saved !== true || result.scope !== library.scope) throw new Error('未收到保存回执，请核对模板列表')
       setMessage(remove ? '模板已移除' : '模板已保存，可在手工交接中选择')
       setSource(undefined)
       setDraft(empty)
