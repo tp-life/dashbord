@@ -41,11 +41,11 @@
 | Q19 | 集中版、落点修复版 | [task_dependencies](../../modules/projects/task_dependencies_test.go) · 跨项目阻塞、人工推进依据、排程排除，[依赖环和失效引用重查](../../scripts/e2e-projects-input.mjs) | 跨物理设备交错编辑 |
 | Q20 | 集中版、本轮 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试，[跨窗口修改与丢失回执](../../scripts/e2e-projects-iterations.mjs) | 实际迭代复核 |
 | Q21 | 集中版、本轮 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态，[结转前后进度](../../scripts/e2e-projects-iterations.mjs) | 大项目实测 |
-| Q22 | 集中版、锁定版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态，[多块释放和重开](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过 | 两端时钟偏差、确认与任务结束交错 |
+| Q22 | 集中版、锁定版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态，[多块释放和重开](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[窗口切换与停用日程](../../scripts/e2e-projects-timeline.mjs) | 两端时钟偏差、确认与任务结束交错 |
 | Q23 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开，[临时仓库关联与回执](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过 | 跨窗口撤销旧验收、真实平台评审与流水线 |
 | Q24 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认，[同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过 | 临时克隆之外的离线同号与实际交付 |
 | Q25 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护，[字段冲突与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)本机用例通过 | 双窗口选择冲突与真实平台确认 |
-| Q26 | 集中版、锁定版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入，[改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过 | 浏览器改期时切页、断网和另一窗口改动日程 |
+| Q26 | 集中版、锁定版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入，[改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[双窗口改期及断线](../../scripts/e2e-projects-timeline.mjs) | 跨设备交错同步 |
 | Q27 | 集中版、锁定版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs)，[合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 浏览器撤权和中断恢复 |
 | Q28 | 集中版、锁定版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复)，[同路径替换](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 两个真实服务并行运行 |
 | Q29 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护，[自动储藏、抓取期间修改与回执](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 真实撤权与中断后的工作树恢复 |
@@ -3126,7 +3126,7 @@ git diff --check
 
 | 决策 | 已通过的本机范围 | 待补验证 |
 |---|---|---|
-| Q22、Q26 | 宿主 [TestProjectTimelineAndToday](../../internal/contracts/projects_today_test.go)、[日程批次](../../modules/schedule/reference_batch_test.go)和[任务回执](../../modules/projects/today_test.go)检查改期前后时间块、完成后释放及重开 | 多端时钟、交错同步和浏览器断线 |
+| Q22、Q26 | 宿主 [TestProjectTimelineAndToday](../../internal/contracts/projects_today_test.go)、[日程批次](../../modules/schedule/reference_batch_test.go)和[任务回执](../../modules/projects/today_test.go)检查改期前后时间块、完成后释放及重开，[浏览器演练](../../scripts/e2e-projects-timeline.mjs)覆盖切页、跨窗口修改和断线 | 多端时钟和交错同步 |
 | Q23–Q25 | [双克隆身份与编号冲突](../../modules/projects/task_delivery_identity_test.go)、[议题字段交换](../../modules/projects/collab_exchange_test.go)、[独立关闭](../../modules/projects/collab_issue_close_test.go) | 两窗口相反选择、真实流水线及平台权限 |
 | Q27–Q29 | [自动储藏](../../modules/projects/git_stash_test.go)、[合并与重置](../../modules/projects/git_sequence_test.go)、[同路径替换](../../modules/projects/worktree_actions_test.go)、[模拟抓取期间写入](../../modules/projects/collab_safety_test.go) | 真实服务、撤权和中断恢复 |
 | Q33–Q34 | [平台规则及回执](../../modules/projects/collab_review_test.go)、[行内定位](../../modules/projects/collab_review_inline_test.go)、[环境检查与审批](../../modules/projects/environment_test.go) | 真实账号、其他系统及窗口乱序 |
@@ -3193,3 +3193,11 @@ git diff --check
 使用已有后端程序 `782b607d` 和基于 `d64d2bf4` 的前端源码树 `8cdb32c1`，通过临时 Vite 开发服务代理到甲端。依赖采用锁定的 Workbench v0.6.1，使用 Node.js 26.15.1 和 Chrome Headless Shell 149。列表、日程与组合共 14 项用例通过。[离线改组演练](./projects-v2-implementation.md#离线改组和恢复)完成 11 轮交换。已解散组的三个成员分别归入新组、解除关联、保留原引用，恢复后仅最后一项返回原组。列表延迟期间仅两项暂停编辑。旧命令返回 409，查找后提示仍在，浏览器明确解除只提交一次。两端最后一轮各上传 0 字节。脱敏记录保存在 `.omx/audits/projects-v2/8cdb32c1/`。
 
 成员和组沿用 `projects` 的原实体、出站、刷新及备份协议。弹窗核对记录和临时演练数据不持久化，不新增同步项。两个工作台位于同一台机器，未做新发行版构建、全量测试或实机跨端验收。
+
+### Phase 9 双窗口改期和安排确认
+
+2026-12-31，Q22、Q26。[今日安排](../../modules/projects/web/src/TodayPlan.tsx)只允许使用当前窗口最后一次取得的预览。日程变更、停用或页面挂起时立即撤销旧选择。[甘特图](../../modules/projects/web/src/PlanTimeline.tsx)在切换项目时卸载旧编辑器，切页或断线后作废旧提案。两处都在确认请求中断时提示核对实际结果，迟到的回执不能恢复批准。
+
+使用已有程序 `782b607d`，从 `9de5679d` 加本批代码导出隔离树 `3d1082de`，由临时 Vite 服务提供前端。使用锁定的 Workbench v0.6.1、Node.js 26.15.1 和 Chrome for Testing 149。看板 11 项用例通过。[双窗口演练](./projects-v2-implementation.md#甘特图改期与今日安排)首次运行在日程恢复通知到达前发起了预览。改为等页面收到通知后再操作，58 个检查点通过。停用时预览返回 503，另一窗口确认 30 分钟后旧选择撤销。改期回执延迟期间断网，批准只发送一次。计划日期更新，原截止、估时和时间块两端时刻不变，旧版任务预览返回 409。记录位于 `.omx/audits/projects-v2/3d1082de/`。
+
+计划沿用 `projects`，执行块沿用 `schedule` 的同步、快照和整机恢复。预览与在途请求仅存在窗口内存，排除同步和备份。没有新表或持久偏好。本轮未重新编译，未验证两台物理设备的时钟差异、乱序同步或确认与任务结束并发。

@@ -1,6 +1,7 @@
 /** 项目计划日期与执行时间互相独立。甘特图只在展开时请求，桌面拖动和手机日期输入都要经过同一份服务端预览。 */
-import { useCallback, useMemo, useRef, useState, type DragEvent } from 'react'
-import { api, Dialog, Field, Notice, useShell } from './runtime'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { api, Dialog, Field, Notice, useLiveEvent, useShell } from './runtime'
+import { useResourceSuspension } from './useResourceVisibility'
 import { useTaskSnapshot } from './useTaskSnapshot'
 import { verifyTimelineReceipt, type Span, type Proposal } from './timelineReceipt'
 
@@ -57,7 +58,7 @@ export function PlanTimeline({ project, reload }: { project: string; reload: () 
   return <section className="ui-card space-y-3 p-3">
     <button type="button" className="flex w-full items-center justify-between text-sm font-medium" aria-expanded={open}
       onClick={() => setOpen(!open)}>计划甘特图<span className="text-xs text-muted">{open ? '收起' : '按项目或项目组查看 →'}</span></button>
-    {open && <Chart project={project} reload={reload} />}
+    {open && <Chart key={project} project={project} reload={reload} />}
   </section>
 }
 
@@ -70,7 +71,13 @@ function Chart({ project, reload }: { project: string; reload: () => Promise<voi
   const path = '/api/projects-hub/' + encodeURIComponent(project) + '/plan/timeline' + (group ? '?scope=group' : '')
   /** 接收 signal（取消信号），返回当前范围快照，网络异常由通用快照入口处理。 */
   const read = useCallback((signal: AbortSignal) => api<Timeline>(path, { signal, cache: 'no-store' }), [path])
-  const clear = useCallback(() => setEdit(undefined), [])
+  /** 无参数、返回值或异常。切换范围或失去项目权限后，同时丢弃拖动起点和改期草稿。 */
+  const clear = useCallback(() => {
+    drag.current = null
+    setEdit(undefined)
+  }, [])
+  // 跨标签或离线时可能没有拖动结束事件。旧坐标不能参与后续另一轮放置。
+  useResourceSuspension(() => { drag.current = null })
   const { data, error, load } = useTaskSnapshot(read, clear)
   const rows = useMemo(() => new Map(data?.rows.map(row => [row.id, row] as const)), [data])
   const markers = useMemo(() => new Map(data?.markers.map(m => [m.id, m] as const)), [data])
@@ -183,9 +190,39 @@ function RangeDialog({ edit, path, rows, markers, stale, close, refresh }: {
   const [proposal, setProposal] = useState<Proposal>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [unconfirmed, setUnconfirmed] = useState(false)
-  const writing = useRef(false)
-  const locked = stale || busy || unconfirmed
+  const [expired, setExpired] = useState('')
+  const current = useRef<{ controller: AbortController; confirming: boolean } | null>(null)
+  const revoked = useRef(false)
+  const locked = stale || busy || !!expired
+
+  /** 接收 reason（string，失效原因），撤销本次批准资格，无返回值或异常。
+   * 窗口事件可能在下一次绘制前连续到达。先同步阻止重放，保留首次中断的原因，尤其不能把在途批准降级为普通预览。 */
+  const invalidate = useCallback((reason: string) => {
+    if (revoked.current) return
+    revoked.current = true
+    const pending = current.current
+    current.current = null
+    pending?.controller.abort()
+    setBusy(false)
+    setProposal(undefined)
+    setError('')
+    setExpired(pending?.confirming ? '未确认本次改期结果，请关闭并刷新后核对实际日期。' : reason)
+  }, [])
+  useResourceSuspension(() => invalidate('页面或网络状态已变化，请刷新计划后重新预览。'))
+  useLiveEvent(event => {
+    // 日程变更不修改项目计划版本；已安排的时间块由日程独立维护，不要求重新批准无关的计划。
+    if (event.type === 'reset' || event.type === 'features.changed') invalidate('连接或功能状态已变化，请刷新后重新核对。')
+  })
+  useLayoutEffect(() => {
+    // 同版快照随后恢复也不能复用失效期间的批准。自己的写入可能先收到刷新通知，应等待原请求的明确回执。
+    if (stale && !current.current?.confirming) invalidate('无法确认当前计划版本，请刷新后重新核对。')
+  }, [stale, invalidate])
+  // 卸载时只撤销等待，禁止迟到回执刷新用户已切换到的项目。无参数、返回值或异常。
+  useLayoutEffect(() => () => {
+    current.current?.controller.abort()
+    current.current = null
+  }, [])
+
   // 预览按整批调整后的区间评估冲突，不能拿新前置日期与尚未更新的旧后继比较。
   const projected = useMemo(() => {
     if (!proposal || stale) return rows
@@ -198,13 +235,15 @@ function RangeDialog({ edit, path, rows, markers, stale, close, refresh }: {
   }, [rows, proposal, stale])
   /** 无参数，返回预览或确认请求的异步结果。回执未知时禁止重放，必须重新读取当前计划。 */
   async function submit() {
-    if (writing.current || locked) return
-    writing.current = true
+    if (current.current || revoked.current || document.hidden || locked) return
+    const controller = new AbortController()
+    current.current = { controller, confirming: !!proposal }
     setBusy(true)
     setError('')
     try {
-      const result = await api<Proposal>(path, { method: 'POST', timeoutMs: proposal ? 120000 : 30000, body: JSON.stringify({ version: edit.version,
+      const result = await api<Proposal>(path, { method: 'POST', signal: controller.signal, timeoutMs: proposal ? 120000 : 30000, body: JSON.stringify({ version: edit.version,
         id: edit.row.id, clear, span: clear ? null : span, cascade: !clear && cascade, confirm: proposal?.token }) })
+      if (controller.signal.aborted) return
       verifyTimelineReceipt(result, rows, edit.row.id, clear ? null : span, cascade, proposal)
       if (!proposal) setProposal(result)
       else {
@@ -212,24 +251,26 @@ function RangeDialog({ edit, path, rows, markers, stale, close, refresh }: {
         refresh()
       }
     } catch (reason) {
-      setUnconfirmed(!!proposal)
-      setProposal(undefined)
-      setError(reason instanceof Error ? reason.message : '保存结果未知，请刷新计划')
+      if (controller.signal.aborted) return
+      if (proposal) invalidate('请刷新后核对实际日期。')
+      setError(reason instanceof Error ? reason.message : '读取改期清单失败，请刷新计划')
     } finally {
-      writing.current = false
-      setBusy(false)
+      // 已取消的旧请求不能在新窗口中解除提交锁或触发看板刷新。
+      if (current.current?.controller === controller) {
+        current.current = null
+        setBusy(false)
+      }
     }
   }
   return <Dialog title={'调整计划 · #' + edit.row.number} description={edit.row.project + ' · ' + edit.row.title}
-    onClose={() => { if (!writing.current) close() }} footer={<>
+    onClose={() => { if (!current.current) close() }} footer={<>
       <button type="button" className="ui-btn" disabled={busy} onClick={close}>取消</button>
-      {stale || error || unconfirmed ? <button type="button" className="ui-btn" disabled={busy} onClick={refresh}>关闭并刷新</button> : null}
+      {stale || error || expired ? <button type="button" className="ui-btn" disabled={busy} onClick={refresh}>关闭并刷新</button> : null}
       <button type="button" className="ui-btn ui-btn-primary" disabled={locked || (!clear && (!span.start || !span.end || span.end < span.start))}
         onClick={() => void submit()}>{proposal ? '批准 ' + proposal.changes.length + ' 项调整' : '预览调整'}</button>
     </>}>
     <div className="space-y-3 text-sm">
-      {stale && <Notice tone="error">无法确认当前计划版本，请刷新后重新核对。</Notice>}
-      {unconfirmed && <Notice tone="warn">未确认本次改期结果，请关闭并刷新后核对实际日期。</Notice>}
+      {expired && <Notice tone="warn">{expired}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {(['start', 'end'] as const).map(key => <Field key={key} label={key === 'start' ? '计划开始' : '计划结束（含当天）'}>
         <input type="date" className="ui-input" disabled={locked || clear} value={span[key]}

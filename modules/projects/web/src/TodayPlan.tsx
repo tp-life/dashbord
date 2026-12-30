@@ -60,6 +60,9 @@ function TodayDialog({ task, close }: { task: Task; close: () => void }) {
   const [loading, setLoading] = useState(false)
   const current = useRef<AbortController | null>(null)
   const writing = useRef(false)
+  // 同日重新读取可能得到相同的操作号。只有当前窗口最后一次读到的预览对象才允许确认。
+  const preview = useRef<Day | null>(null)
+  const uncertain = useRef(false)
   const sorted = [...rows].sort((a, b) => a.start - b.start)
   const total = rows.reduce((sum, row) => sum + row.minutes, 0)
   const warning = day && !day.saved ? issue(day, sorted) : ''
@@ -67,19 +70,21 @@ function TodayDialog({ task, close }: { task: Task; close: () => void }) {
   /** 接收 reason（失效提示），无返回值。切换功能、隐藏页面或错过事件后，旧空档不能继续展示或确认。
    * 中断浏览器等待无法回滚已发出的写入，下一次由用户主动读取日程核对，绝不自动重送。 */
   function invalidate(reason: string) {
+    preview.current = null
+    uncertain.current ||= writing.current
     current.current?.abort()
     current.current = null
     setDay(undefined)
     setRows([])
     setLoading(false)
-    setError(writing.current ? '安排结果尚未确认，请重新预览并核对已有时间块。' : reason)
+    setError(uncertain.current ? '安排结果尚未确认，请重新预览并核对已有时间块。' : reason)
     writing.current = false
   }
   useResourceSuspension(() => invalidate('页面或网络状态已变化，请重新预览。'))
   useLiveEvent(event => {
     if (event.type === 'reset' || event.type === 'features.changed') {
       invalidate('日程可用性已变化，请重新预览。')
-    } else if (event.type === 'schedule.changed' && !writing.current && !day?.saved && !error) {
+    } else if (event.type === 'schedule.changed' && !writing.current && (preview.current || current.current)) {
       // 自己的确认也会发布变更，不能用该通知打断成功回执。其他窗口改动后重新核对空档和预算。
       invalidate('日程已变化，请重新预览可用时间。')
     }
@@ -88,6 +93,7 @@ function TodayDialog({ task, close }: { task: Task; close: () => void }) {
   /** 接收可选的确认参数（操作号与绝对时间段），返回完成通知。旧读取被取消，写入中拒绝重复点击，错误保留在弹窗。 */
   const request = useCallback(async (commit?: { operation: string; selected: Slot[] }) => {
     if (writing.current || document.hidden) return
+    preview.current = null
     current.current?.abort()
     const ctl = new AbortController()
     current.current = ctl
@@ -101,25 +107,32 @@ function TodayDialog({ task, close }: { task: Task; close: () => void }) {
         body: JSON.stringify({ project_id: task.project_id, expected_updated_at: task.updated_at, auto, ...commit }),
       })
       if (ctl.signal.aborted) return
-      if (reply.ref !== task.id || reply.saved !== !!commit) throw new Error('安排回执不匹配，请重新预览')
+      if (reply.ref !== task.id || reply.saved !== !!commit || !reply.operation || !Array.isArray(reply.existing) ||
+        (!commit && !Array.isArray(reply.free))) throw new Error('安排回执不匹配，请重新预览')
+      // 成功确认后只展示实际占用，建议基于保存前的空档，不能再次扣减剩余时长。
+      const choices = commit ? [] : (reply.suggested ?? []).map(pick)
+      uncertain.current = false
+      if (!commit) preview.current = reply
       setDay(reply)
-      setRows((reply.suggested ?? []).map(pick))
+      setRows(choices)
     } catch (reason) {
       if (!ctl.signal.aborted) {
         // 失权、冲突和超时均不能继续显示旧空档。确认失败也可能已经落库，先核对已有安排。
         setDay(undefined)
         setRows([])
-        setError(reason instanceof Error ? reason.message : '读取日程失败，请重新预览')
+        uncertain.current ||= !!commit
+        const message = reason instanceof Error ? reason.message : '读取日程失败，请重新预览'
+        setError(uncertain.current ? message + '。安排结果尚未确认，请重新预览并核对已有时间块。' : message)
       }
     } finally {
-      if (current.current === ctl) { writing.current = false; setLoading(false) }
+      if (current.current === ctl) { current.current = null; writing.current = false; setLoading(false) }
     }
   }, [task.id, task.project_id, task.updated_at, auto])
 
   // 只读预览跟随用户主动选择的模式。卸载时终止等待，重新打开从日程核实提交结果。
   useEffect(() => {
     void request()
-    return () => { current.current?.abort(); current.current = null }
+    return () => { preview.current = null; current.current?.abort(); current.current = null }
   }, [request])
 
   /** 接收 index（行号）与 change（起点或分钟数），替换当前行，无返回值。非法值交给预览校验，不能写入。 */
@@ -146,7 +159,7 @@ function TodayDialog({ task, close }: { task: Task; close: () => void }) {
 
   /** 无参数，提交按时间排序的整批绝对时间段，无返回值。冲突或不确定回执要求先重新预览。 */
   function confirm() {
-    if (!day || day.saved || loading || warning || error || !rows.length) return
+    if (!day || preview.current !== day || day.saved || loading || warning || error || !rows.length) return
     const selected = sorted.map(row => ({ start: new Date(row.start).toISOString(), end: new Date(row.start + row.minutes * minute).toISOString() }))
     void request({ operation: day.operation, selected })
   }

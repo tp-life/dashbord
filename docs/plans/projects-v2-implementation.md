@@ -162,7 +162,9 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 1. 为 90 分钟任务倒序提交三块各 30 分钟的安排，重复确认。回读必须只有三块，且按开始时间展示。
 2. 预览甘特图改期，核对安排仍在原位。批准后旧任务版本的排程请求应返回 409。读取新任务版本，逐项比较计划日期、截止、估时及三个执行时段。
 3. 停用日程后预览应返回 503，仍可完成任务。恢复日程后启动项目后台核对，确认两块未来占用均释放。重开后保留已开始的第一块，剩余 60 分钟。截短旧批次必须被拒绝，重新预览后明确安排两块再重试，仍只应有两块未来占用。
-4. 同轮执行[日程批次](../../modules/schedule/reference_batch_test.go)、[项目回执](../../modules/projects/today_test.go)和[甘特图预览](../../modules/projects/web/tests/plan.test.mjs)用例。另在浏览器检查打开今日预览后切换标签、断网、停用日程和另一窗口改动日程。恢复时不能沿用旧空档或自动重发确认。
+4. 同轮执行[日程批次](../../modules/schedule/reference_batch_test.go)、[项目回执](../../modules/projects/today_test.go)和[甘特图预览](../../modules/projects/web/tests/plan.test.mjs)用例。使用包含当前前端的程序运行 `CHROME=/path/to/chrome node scripts/e2e-projects-timeline.mjs ./bin/dashbord`。需要支持多标签切换的完整 Chrome。
+5. [双窗口演练](../../scripts/e2e-projects-timeline.mjs)在临时宿主使用早上八点所在时区。甲窗口选中空档，依次检查切换标签、断网、停用和恢复日程。每次恢复都要重新选择。乙窗口确认同一任务后，甲窗口应撤销旧选择，重新预览已安排的时间块。
+6. 甘特图先延迟预览回执并切页，再对已展示的提案断网。两次均不能批准。最后实际批准，等宿主返回成功后延迟交付回执并断网。恢复后必须提示核对结果，批准请求只有一次。核对新日期、截止、估时、旧版本拒绝和执行块的绝对起止时刻。
 
 本组覆盖同一宿主内的顺序操作。另需核实两端时钟偏差、确认与任务结束同时发生、时间块和任务乱序同步的结果。
 
