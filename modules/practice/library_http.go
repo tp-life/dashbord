@@ -60,6 +60,7 @@ func (m *Module) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	var pack domain.LibraryPackage
 	var content domain.LibraryContent
+	var download domain.LibraryDownload
 	if r.Method == http.MethodPost {
 		var dest any
 		switch op {
@@ -67,6 +68,8 @@ func (m *Module) handleLibrary(w http.ResponseWriter, r *http.Request) {
 			dest = &source
 		case "export":
 			dest = &content
+		case "download":
+			dest = &download
 		case "preview":
 			dest = &pack
 		default:
@@ -104,7 +107,18 @@ func (m *Module) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	case "export":
 		err = content.Validate()
 		if err == nil {
-			result = content.Pack()
+			result = content.ExportPreview()
+		}
+	case "download":
+		// 在核对考试状态的同一只读快照内取回本人选中的版本。空编号不能退化成整库读取。
+		if download.ID == "" {
+			writeJSON(w, 400, map[string]string{"error": "请选择下载版本"})
+			return
+		}
+		var rows []domain.LibraryEvent
+		rows, err = s.LibraryRows(download.ID)
+		if err == nil {
+			result, err = download.Package(rows)
 		}
 	case "preview":
 		err = pack.Check()

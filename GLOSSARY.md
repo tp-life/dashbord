@@ -296,6 +296,8 @@ _避免混称_ 自选组。
 
 ## 学习与训练
 
+参见[学习 V2 决策索引](./docs/plans/practice-v2-overview.md)与[逐项验收](./docs/plans/practice-v2-acceptance.md)。
+
 **学习目标**
 
 用户希望获得的能力及其验收条件。可与日程中的**阶段目标**关联，也可以独立存在。

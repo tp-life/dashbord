@@ -11,7 +11,7 @@ export type Recall = { id:string; at:number; parent:string; action:'recall'; pos
 export type Shelf = { scope:string; sync:boolean; backup:boolean; records:(Edition|Start|Recall)[] }
 export type Draft = { content:Content; parent?:string; favorite?:boolean; tags?:string[] }
 export type Perform = (command:object,done:(id:string)=>void)=>Promise<void>
-export type Preview = <T>(op:'source'|'preview'|'export', body:object|string, done:(result:T)=>void)=>Promise<void>
+export type Preview = <T>(op:'source'|'preview'|'export'|'download', body:object|string, done:(result:T)=>void)=>Promise<void>
 export const grades = ['','需要重学','部分记得','基本掌握','可独立讲解']
 
 /** privacy 接收分类与当前工作区权限，返回本次保存提示。面试和系统设计均沿用面试开关，其他内容走普通学习同步。 */

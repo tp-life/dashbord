@@ -118,6 +118,9 @@ function Library({shelf,refresh,draftGoal}:{shelf:Shelf;draftGoal:DraftGoal;refr
   const editions=shelf.records.filter((e):e is Edition=>e.action==='save').sort((a,b)=>b.at-a.at||b.seq-a.seq||newest(a,b))
   const starts=shelf.records.filter((e):e is Start=>e.action==='start').sort(newest)
   const answers=shelf.records.filter((e):e is Recall=>e.action==='recall').sort(newest)
+  // 乱序同步时子记录可先到。只显示待补记录的数量，不能将未知父项挂到同名版本或最新学习场次。
+  const arrived=new Set(shelf.records.map(row=>row.id))
+  const waiting=shelf.records.filter(row=>row.parent&&!arrived.has(row.parent))
   const parents=new Set(editions.map(e=>e.parent))
   const heads=editions.filter(e=>!parents.has(e.id))
   const terms=query.toLowerCase().trim().split(/\s+/)
@@ -133,6 +136,7 @@ function Library({shelf,refresh,draftGoal}:{shelf:Shelf;draftGoal:DraftGoal;refr
   const intake=adding||!editions.length
   return <fieldset disabled={busy} className="min-w-0 space-y-4 text-sm">
     {error&&<Notice tone="error">{error}</Notice>}
+    {!!waiting.length&&<Notice tone="warn">有 {waiting.length} 条内容修订、学习场次或复述尚缺上游记录。已到达的内容仍保留，请核对同步和备份范围后刷新。</Notice>}
     {draft?<LibraryEditor draft={draft} shelf={shelf} cancel={()=>{edit(undefined);warn('')}} save={save}/>:
     run?active&&origin?<Study key={active.id} start={active} origin={origin} answers={answers.filter(a=>a.parent===active.id)}
       shelf={shelf} perform={perform} exit={()=>{resume('');warn('')}}/>:
@@ -209,7 +213,7 @@ function Detail({draftGoal,e,versions,starts,answers,choose,preview,edit,save,re
           <strong>{i+1} · {u.prompt}</strong><p>{u.reference}</p>
         </div>)}
       </details>
-      <LibraryExport content={c} preview={preview}/>
+      <LibraryExport version={e.id} content={c} preview={preview}/>
     </div>
   </Card>
 }

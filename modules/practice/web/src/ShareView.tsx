@@ -123,13 +123,17 @@ function Exchange({shelf,refresh}:{shelf:Shelf;refresh:()=>void}){
   useEffect(()=>()=>request.current?.abort(),[])
   /** clear 无参数、无返回值。选项、文件或接收牌组改变时，旧的预览和二次许可不能继续使用。 */
   function clear(){approve(false);preview('');setReview(undefined);decide([]);confirm('');warn('');notify('')}
-  /** submit 接收操作名称和请求字段，返回异步任务。禁止并发请求，保留失败写入的原决定以便断线后安全重试。 */
-  async function submit(action:'export'|'preview'|'import'|'undo',fields:object){
+  /** submit 接收操作名称、请求字段和可选下载类型，返回异步任务。禁止并发请求，保留失败写入的原决定以便断线后安全重试。 */
+  async function submit(action:'export'|'preview'|'import'|'undo',fields:object,target?:'full'|'exercises'){
     if(request.current)return
     const ctl=request.current=new AbortController()
     wait(true);warn('');notify('')
     try{
-      if(action==='export')clear()
+      if(target){
+        // 下载前重读选择。即便页面尚未收到同步通知，也不能沿用撤权、归档或考试前的预览。
+        if(!approved||!raw||target==='exercises'&&(!standalone||tooLarge))return
+        approve(false)
+      }else if(action==='export')clear()
       if(action==='preview'){
         clear()
         if(!file||file.size<1||file.size>2*1024*1024)throw new Error('请选择不超过 2 MiB 的分享文件')
@@ -140,6 +144,12 @@ function Exchange({shelf,refresh}:{shelf:Shelf;refresh:()=>void}){
       }
       const result=await api<Response>(path,{method:'POST',headers:{'X-Practice-Scope':shelf.scope},signal:ctl.signal,body:JSON.stringify({action,...fields})})
       if(ctl.signal.aborted)return
+      if(target){
+        if(result.document!==raw){clear();throw new Error('内容已有变化，请重新预览分享范围')}
+        if(target==='full')download(raw)
+        else download(standalone,'practice-exercises.json')
+        return
+      }
       if(action==='export'){preview(result.document);approve(false);return}
       if(action==='preview'){
         preview((fields as {document:string}).document)
@@ -192,8 +202,8 @@ function Exchange({shelf,refresh}:{shelf:Shelf;refresh:()=>void}){
           </details>}
           {tooLarge&&<Notice tone="warn">专项训练题包超过 1 MiB，请减少题量后重新预览。</Notice>}
           <label className="flex items-center gap-2"><input type="checkbox" checked={approved} onChange={e=>approve(e.target.checked)}/>我已核对全部正文与答案，确认无隐私信息且有权分享。</label>
-          <button className="ui-btn ui-btn-primary" disabled={!approved} onClick={()=>download(raw)}>下载 JSON 文件</button>
-          {standalone&&<button className="ui-btn ml-2" disabled={!approved||tooLarge} onClick={()=>download(standalone,'practice-exercises.json')}>下载专项训练题包</button>}
+          <button className="ui-btn ui-btn-primary" disabled={!approved} onClick={()=>submit('export',{selected},'full')}>下载 JSON 文件</button>
+          {standalone&&<button className="ui-btn ml-2" disabled={!approved||tooLarge} onClick={()=>submit('export',{selected},'exercises')}>下载专项训练题包</button>}
         </>}
       </div>
     </Card>}

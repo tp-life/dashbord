@@ -107,20 +107,25 @@ export function LibraryIntake({preview,begin}:{preview:Preview;begin:(d:Draft)=>
   </fieldset>
 }
 
-/** LibraryExport 接收所选版本正文及预检函数，返回仅含正文的下载入口。敏感来源要求额外授权，用户可取消并先制作脱敏副本。 */
-export function LibraryExport({content,preview}:{content:Content;preview:Preview}) {
+/** LibraryExport 接收不可变版本号、正文及预检函数，返回仅含正文的下载入口。敏感来源要求额外授权，用户可取消并先制作脱敏副本。 */
+export function LibraryExport({version,content,preview}:{version:string;content:Content;preview:Preview}) {
   const [text,show]=useState('')
+  const [checksum,stamp]=useState('')
   const [review,confirm]=useState(false)
   const [permission,permit]=useState(false)
   const sensitive=content.kind==='interview'||content.kind==='design'
   /** saveFile 无参数，无业务返回。导出使用本机对象地址，下载后撤销一次性许可、清空预览并释放地址。 */
   function saveFile(){
     if(!text||!review||sensitive&&!permission)return
-    const link=document.createElement('a')
-    const url=URL.createObjectURL(new Blob([text],{type:'application/json'}))
-    link.href=url;link.download='practice-library.json';link.click()
-    window.setTimeout(()=>URL.revokeObjectURL(url),1000)
-    show('');confirm(false);permit(false)
+    // 每次确认均重新核对工作区、考试和不可变版本。即使网络失败也不沿用这次私人许可。
+    confirm(false);permit(false)
+    void preview('download',{id:version,checksum,reviewed:review,private:permission},result=>{
+      const link=document.createElement('a')
+      const url=URL.createObjectURL(new Blob([JSON.stringify(result)],{type:'application/json'}))
+      link.href=url;link.download='practice-library.json'
+      try{link.click()}finally{window.setTimeout(()=>URL.revokeObjectURL(url),1000)}
+      show('');stamp('')
+    })
   }
   return text?<div className="space-y-2">
     <Notice>文件含问题、参考正文和简介。复述、成绩、个人标签、收藏、来源标识及版本历史不导出。请检查文本内的姓名、私密链接及密钥，必要时先复制脱敏。</Notice>
@@ -129,5 +134,5 @@ export function LibraryExport({content,preview}:{content:Content;preview:Preview
     {sensitive&&<label className="block"><input type="checkbox" checked={permission} onChange={e=>permit(e.target.checked)}/> 单独允许本次导出私人面试或设计内容</label>}
     <button className="ui-btn" disabled={!review||sensitive&&!permission} onClick={saveFile}>下载内容文件</button>
     <button className="ui-btn" onClick={()=>{show('');confirm(false);permit(false)}}>取消导出</button>
-  </div>:<button className="ui-btn" onClick={()=>preview('export',content,result=>show(JSON.stringify(result)))}>检查导出内容</button>
+  </div>:<button className="ui-btn" onClick={()=>preview<{checksum:string}>('export',content,result=>{stamp(result.checksum);show(JSON.stringify(result))})}>检查导出内容</button>
 }

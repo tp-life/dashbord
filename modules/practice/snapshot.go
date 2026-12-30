@@ -832,7 +832,15 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 
 // RestoreSnapshot 接收 ctx、完整记录和内核合入选项，返回已提交条数或首个错误。
 // 先预检再单事务替换，保留内置题单、缓存、本机授权和不在本次范围内的面试。中途失败不发布任何变更。
-func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
+func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (result syncer.RestoreResult, failure error) {
+	// SQLite 写满可能发生在清理、插入或提交任一阶段。先由下方事务回滚，再统一给出可操作提示。
+	// 保留原始错误码供宿主诊断，禁止自动重试整个恢复，以免跨过保护点覆盖新的修改。
+	defer func() {
+		var sqlite interface{ Code() int }
+		if errors.As(failure, &sqlite) && sqlite.Code()&255 == 13 {
+			failure = fmt.Errorf("学习恢复未完成，数据库或磁盘空间不足。请释放空间并重新核对保护点后再试：%w", failure)
+		}
+	}()
 	var zero syncer.RestoreResult
 	private, err := validateSnapshot(records)
 	if err != nil {

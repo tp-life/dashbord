@@ -49,7 +49,20 @@ type LibraryEvent struct {
 }
 
 // Private 无参数，返回是否受到面试授权限制。运行记录与正文使用同一分类，乱序同步时无需读取尚未到达的父项。
-func (e LibraryEvent) Private() bool { return e.Kind == "interview" || e.Kind == "design" }
+func (e LibraryEvent) Private() bool { return privateLibraryKind(e.Kind) }
+
+// privateLibraryKind 接收分类字符串 kind，返回是否需要额外的私人许可，无存储操作或错误。
+func privateLibraryKind(kind string) bool { return kind == "interview" || kind == "design" }
+
+// ExportPreview 接收已校验的正文，返回供核对的正文、摘要和非私有内容的兼容文件版本，无外部错误。
+// 私人内容不生成可直接导入的文件，下载须另行指定当前工作区的记录和授权。
+func (c LibraryContent) ExportPreview() LibraryPackage {
+	p := c.Pack()
+	if privateLibraryKind(c.Kind) {
+		p.Format = ""
+	}
+	return p
+}
 
 // libraryKind 接收内容类别字符串，返回是否为声明性内容类型。未知扩展不能借导入触发运行器。
 func libraryKind(kind string) bool {
@@ -168,4 +181,29 @@ func (p LibraryPackage) Check() error {
 		return errors.New("内容库文件版本不支持或校验失败")
 	}
 	return p.Content.Validate()
+}
+
+// LibraryDownload 是内容库单次文件核对。只接收不可变版本号和预览摘要，授权不落库、不随设置或备份继承。
+type LibraryDownload struct {
+	ID       string `json:"id"`
+	Checksum string `json:"checksum"`
+	Reviewed bool   `json:"reviewed"`
+	Private  bool   `json:"private"`
+}
+
+// Package 接收当前工作区查出的记录 rows，返回可供本次下载的纯正文包或版本、授权错误。
+// 预览只返回可见正文的摘要。正式下载必须与刚才核对的内容完全相同，不能用复述、学习场次或其他引用代替。
+func (d LibraryDownload) Package(rows []LibraryEvent) (LibraryPackage, error) {
+	if d.ID == "" || len(rows) != 1 || rows[0].ID != d.ID || rows[0].Action != "save" || rows[0].Content == nil {
+		return LibraryPackage{}, errors.New("内容版本已不可用，请重新选择")
+	}
+	e := rows[0]
+	if err := e.Validate(); err != nil {
+		return LibraryPackage{}, err
+	}
+	pack := e.Content.Pack()
+	if d.Checksum == "" || pack.Checksum != d.Checksum || !d.Reviewed || e.Private() != d.Private {
+		return LibraryPackage{}, errors.New("请重新核对正文和本次私人内容导出许可")
+	}
+	return pack, nil
 }
