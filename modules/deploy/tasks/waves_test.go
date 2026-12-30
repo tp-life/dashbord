@@ -125,3 +125,27 @@ func TestWaveChecksWholeGroupBeforeStarting(t *testing.T) {
 		t.Fatal(status, summary, skipped)
 	}
 }
+
+// TestWaveFinalReports 接收 t（*testing.T），无返回值。未启动和异常返回只能发出一条可信终态，后续实例不得运行。
+func TestWaveFinalReports(t *testing.T) {
+	plan, err := delivery.PlanWaves([]string{"a", "b"}, "serial", delivery.Rollout{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct{ result, want string }{{"skipped", "skipped"}, {"invalid", "unverified"}} {
+		var events []string
+		// 接收 id（string，首发实例），返回模拟的取消或未知结果。调度第二台即为失败。
+		run := func(id string) waveResult {
+			if id != "a" {
+				t.Error("未核实首批结果就继续发布")
+			}
+			return waveResult{status: scenario.result}
+		}
+		// 接收 id、status 和说明（string），无返回值或错误。串行执行按顺序记录每次通知。
+		report := func(id, status, _ string) { events = append(events, id+"/"+status) }
+		status, _ := runWaves(t.Context(), plan, run, report, nil)
+		if status != "error" || !slices.Equal(events, []string{"a/running", "a/" + scenario.want, "b/skipped"}) {
+			t.Fatal("终态重复或未按预期停止", status, events)
+		}
+	}
+}

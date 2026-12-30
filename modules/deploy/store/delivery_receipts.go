@@ -91,7 +91,8 @@ func (s *Store) DeliveryReceipt(id string) (*delivery.Receipt, error) {
 }
 
 // AdvanceDeliverySlot 接收 id、digest（string，任务号与原始摘要）和 slot（delivery.ReceiptSlot，位置及新状态）。
-// 返回写入或冲突错误。并行成员只改自己的位置；启动前以同一原子更新检查上一批，失败后不能继续放量。
+// 返回写入或冲突错误。并行成员只改自己的位置，启动前在同一条原子更新中检查完整位置数和所有前批的结论。
+// 只核对仍存在的前批成员会漏掉已丢失的回执。完整性检查仅约束新启动，允许已在执行的同批成员继续写入结果。
 // 不在数据库事务中进行网络调用。登记后进程中断会保留待核实，只有同一受理中的执行器才能写入结果。
 func (s *Store) AdvanceDeliverySlot(id, digest string, slot delivery.ReceiptSlot) error {
 	prev, err := slot.PreviousState()
@@ -100,11 +101,13 @@ func (s *Store) AdvanceDeliverySlot(id, digest string, slot delivery.ReceiptSlot
 	}
 	res, err := s.db.Exec(`UPDATE deploy_delivery_slots SET state=?
         WHERE request_id=? AND wave=? AND position=? AND state=?
-          AND EXISTS(SELECT 1 FROM deploy_delivery_receipts WHERE id=? AND digest=? AND kind='batch' AND status='accepted')
-          AND (?<> 'started' OR ?=1 OR (
-              EXISTS(SELECT 1 FROM deploy_delivery_slots WHERE request_id=? AND wave=?)
-              AND NOT EXISTS(SELECT 1 FROM deploy_delivery_slots WHERE request_id=? AND wave=? AND state<>'success')
-          ))`, slot.State, id, slot.Wave, slot.Position, prev, id, digest, slot.State, slot.Wave, id, slot.Wave-1, id, slot.Wave-1)
+          AND EXISTS(SELECT 1 FROM deploy_delivery_receipts r
+              WHERE r.id=? AND r.digest=? AND r.kind='batch' AND r.status='accepted'
+                AND (?<>'started' OR (
+                    r.slot_count=(SELECT COUNT(*) FROM deploy_delivery_slots WHERE request_id=r.id)
+                    AND (?=1 OR EXISTS(SELECT 1 FROM deploy_delivery_slots WHERE request_id=r.id AND wave=?))
+                    AND NOT EXISTS(SELECT 1 FROM deploy_delivery_slots WHERE request_id=r.id AND wave<? AND state<>'success')
+                )))`, slot.State, id, slot.Wave, slot.Position, prev, id, digest, slot.State, slot.Wave, slot.Wave-1, slot.Wave)
 	return deliveryUpdated(res, err)
 }
 

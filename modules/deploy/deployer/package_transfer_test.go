@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"dashbord/modules/deploy/deploytest"
 	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/model"
 )
@@ -91,5 +92,68 @@ func TestPackageCloseFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(out.Name()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("写入失败后仍留下半成品", err)
+	}
+}
+
+// TestWaveTransfers 接收 t（*testing.T，独占临时库与目录），无返回值。检查跨平台复用、批间重新核验和清理。
+// 所有归档写入均在调度前通过仓储独立提交，测试只改写本机文件，无并发数据库操作。
+func TestWaveTransfers(t *testing.T) {
+	st := deploytest.Open(t)
+	engine := Engine{Store: st, ArtifactsDir: t.TempDir()}
+	// 使用独立的临时目录核对失败清理。用例串行运行，不与并行测试共享临时目录设置。
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp)
+	t.Setenv("TEMP", temp)
+	// 接收 name（string，版本）、arch（string，平台），返回临时归档记录。写入、读取或登记失败即终止用例。
+	save := func(name, arch string) *deploymodel.Artifact {
+		path := filepath.Join(engine.ArtifactsDir, name+".tar.gz")
+		mustWriteFile(t, path, name)
+		sum, err := fileSHA256(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := st.CreateArtifact(deploymodel.Artifact{ProjectID: "demo", Arch: arch, Version: name, FilePath: path, SHA256: sum, SizeBytes: int64(len(name))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	shared, other := save("one", "any"), save("two", "arm64")
+	selected := map[string]string{"amd64": shared.ID, "darwin/arm64": shared.ID, "arm64": other.ID}
+	verified, err := engine.CheckBatchPackages(t.Context(), "demo", selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wave, err := engine.PrepareWaveTransfers(t.Context(), "demo", selected, verified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wave.Close()
+	ctx := WithReviewedSource(t.Context(), verified[shared.ID])
+	first, err := wave.transfer(ctx, shared, "demo", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := wave.transfer(ctx, shared, "demo", "darwin/arm64")
+	if err != nil || first.FilePath != second.FilePath || len(wave.files) != 2 {
+		t.Fatal("同批通用包重复暂存", err)
+	}
+	if _, err = wave.transfer(ctx, shared, "demo", "arm64"); !errors.Is(err, delivery.ErrReviewRequired) {
+		t.Fatal("错误复用了另一平台的归档", err)
+	}
+	// 观察期间同长度文件被替换。当前批次仍只读取已核验字节，下一批不能再使用上一批的副本。
+	mustWriteFile(t, other.FilePath, "bad")
+	assertFileContent(t, wave.files[other.ID].archive.FilePath, "two")
+	wave.Close()
+	if _, err = wave.transfer(ctx, shared, "demo", "amd64"); !errors.Is(err, delivery.ErrReviewRequired) {
+		t.Fatal("已结束批次仍能领取副本", err)
+	}
+	if next, err := engine.PrepareWaveTransfers(t.Context(), "demo", selected, verified); err == nil || next != nil {
+		next.Close()
+		t.Fatal("包体被替换后仍放行下一批")
+	}
+	if left, err := filepath.Glob(filepath.Join(temp, "dashbord-transfer-*")); err != nil || len(left) != 0 {
+		t.Fatal("批次结束或失败后遗留临时文件", left, err)
 	}
 }

@@ -141,3 +141,38 @@ func TestBatchReceiptWriteFault(t *testing.T) {
 		r.ID = uuid.NewString()
 	}
 }
+
+// TestMissingWaveReceipt 接收 t（*testing.T），无返回值。前批曾全部成功但丢失一个位置时，后续批次不得继续。
+// 用独占临时库在两个批次之间模拟损坏，各次条件更新独立提交，无并发写入或需跨步骤持有的事务。
+func TestMissingWaveReceipt(t *testing.T) {
+	st := deploytest.Open(t)
+	plan, err := delivery.PlanWaves([]string{"a", "b", "c"}, "rolling", delivery.Rollout{MaxUnavailable: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slots, positions, err := plan.ReceiptSlots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := delivery.Receipt{ID: uuid.NewString(), Digest: strings.Repeat("b", 64), Kind: "batch", Action: "deploy", StartedAt: time.Now(), Slots: slots}
+	if ok, err := st.ClaimDelivery(r); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	for _, id := range []string{"a", "b"} {
+		slot := positions[id]
+		for _, state := range []string{"started", "success"} {
+			slot.State = state
+			if err := st.AdvanceDeliverySlot(r.ID, r.Digest, slot); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := st.Kernel.DB().Exec("DELETE FROM deploy_delivery_slots WHERE request_id=? AND wave=1 AND position=2", r.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := positions["c"]
+	next.State = "started"
+	if err := st.AdvanceDeliverySlot(r.ID, r.Digest, next); !errors.Is(err, delivery.ErrRequestConflict) {
+		t.Fatal("前批缺少回执仍启动后批", err)
+	}
+}

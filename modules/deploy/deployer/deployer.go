@@ -169,7 +169,10 @@ type LogEvent struct {
 	Progress  int    `json:"progress,omitempty"`
 }
 
+// DeployOptions 描述单台执行参数。批次准备的文件只能由本机调度器传入，与持久化配置隔离。
 type DeployOptions struct {
+	// 同批共用的只读副本由调度器统一释放。禁止客户端指定暂存路径或自行开启复用。
+	Wave *WaveTransfers `json:"-"`
 	// ExpectedUpdatedAt 仅由本机任务入口传给执行器，阻止排队结束后把旧操作应用到新配置。
 	ExpectedUpdatedAt time.Time `json:"-"`
 	ArtifactID        string    `json:"artifact_id"`        // Deploy from existing local archived artifact
@@ -761,12 +764,19 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	var transfer *deploymodel.Artifact
 	if artifact != nil {
 		stage = "artifact"
-		transfer, err = preparePackageTransfer(ctx, artifact, proj.ID, host.TargetPlatform())
+		if opts.Wave != nil {
+			// 同批其他目标可能仍在传输，只有整批结束后调度器才能移除副本。
+			transfer, err = opts.Wave.transfer(ctx, artifact, proj.ID, host.TargetPlatform())
+		} else {
+			transfer, err = preparePackageTransfer(ctx, artifact, proj.ID, host.TargetPlatform())
+			if err == nil {
+				// 单项任务自己负责清理，连接、登记和授权失败也不能留下临时副本。
+				defer os.Remove(transfer.FilePath)
+			}
+		}
 		if err != nil {
 			return finishFail(err)
 		}
-		// 连接、登记和授权都可能提前返回。临时副本只属于本次执行，回执仍引用原归档的稳定标识。
-		defer os.Remove(transfer.FilePath)
 		relVersion = uniqueReleaseName(artifact.Version)
 		resolved.ArtifactID = artifact.ID
 	}

@@ -10,6 +10,9 @@ import (
 	"dashbord/modules/deploy/domain/delivery"
 )
 
+// errWavePackages 只向用户说明本批归档准备失败，不将底层文件路径或数据库内容带入摘要。
+var errWavePackages = errors.New("本批归档已变化或无法暂存")
+
 // waveResult 是单目标在本次交付中的结论。执行完但无法核实的实例单列，不当作未开始或成功。
 type waveResult struct{ status, message string }
 
@@ -24,8 +27,11 @@ func runWaves(ctx context.Context, plan delivery.WavePlan, run func(string) wave
 		if stopReason == "" && recheck != nil && ctx.Err() == nil && failed+unknown+skipped < plan.FailureThreshold {
 			if err := recheck(index, ids); err != nil {
 				stopReason = "发布目标、授权或预检结论已变化或无法核实"
-				if errors.Is(err, delivery.ErrRunEvidence) {
+				switch {
+				case errors.Is(err, delivery.ErrRunEvidence):
 					stopReason = "指定 CI 运行已变化或无法核实"
+				case errors.Is(err, errWavePackages):
+					stopReason = errWavePackages.Error()
 				}
 			}
 		}
@@ -59,8 +65,14 @@ func runWaves(ctx context.Context, plan delivery.WavePlan, run func(string) wave
 					results[slot] = waveResult{"skipped", "用户已中止，未开始"}
 					return
 				}
-				results[slot] = run(target)
-				report(target, results[slot].status, results[slot].message)
+				result := run(target)
+				results[slot] = result
+				// 正常终态立即通知。未开始的成员也可能在创建协程前被取消，统一在整批汇总时通知一次。
+				// 无法识别的状态只允许对外显示待核实，不能先把执行器的原始值或消息发给订阅者。
+				switch result.status {
+				case "success", "failed", "unverified":
+					report(target, result.status, result.message)
+				}
 			}(i, id)
 		}
 		wg.Wait()

@@ -573,7 +573,8 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		if dep.InstanceName != "" {
 			lbl += " / " + dep.InstanceName
 		}
-		arch := host.TargetPlatform() // linux: "amd64"; macOS: "darwin/arm64" — never share a build across OSes
+		// 平台包含操作系统与架构，仅不依赖目标系统的项目可共用通用包。
+		arch := host.TargetPlatform()
 		if proj.ServiceType == "frontend" || proj.ServiceType == "script" || proj.ServiceType == "docker" {
 			arch = "any"
 		}
@@ -676,6 +677,10 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		for _, item := range targets {
 			byID[item.dep.ID] = item
 		}
+		// 调度器等待上一批全部协程退出后才调用下一轮核对。切换副本与并发读取互斥，无需跨网络持锁。
+		var wave *deployer.WaveTransfers
+		// 无参数、无返回值。取消、首批失败与最后一批结束时均需移除当前暂存文件。
+		defer func() { wave.Close() }()
 		// runOne 接收 id（已核对的批次成员），返回本机执行与观察的最终结论。不在失败或失联后重发。
 		runOne := func(id string) waveResult {
 			t := byID[id]
@@ -692,7 +697,7 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 				execution = deployer.WithReviewedSource(ctx, proof)
 			}
 			release, runErr := m.deployer.Deploy(execution, id, deployer.DeployOptions{
-				ExpectedUpdatedAt: t.dep.UpdatedAt, ArtifactID: artifactID, Incremental: req.Incremental,
+				ExpectedUpdatedAt: t.dep.UpdatedAt, ArtifactID: artifactID, Incremental: req.Incremental, Wave: wave,
 				OverrideConfigs: req.OverrideConfigs, FillMissingPaths: req.FillMissingPaths, ReinitPaths: req.ReinitPaths, Action: action, Notes: req.Notes,
 				// 阶段和消息由引擎产生，无返回值。按实例隔离日志以便并行时回查。
 			}, func(stage, msg string) { task.emitLog(id, t.label, stage, msg) })
@@ -718,6 +723,7 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		// 接收 index（从零开始的批号）和 ids（本批全部实例），返回运行或配置变化错误。
 		// 选用已有包的首批沿用刚完成的 CI 确认，后续批次各读取一次。平台等待结束再复核目标，避免等待期间失效。
 		recheck := func(index int, ids []string) error {
+			wave.Close()
 			if index > 0 && req.CIRun != "" {
 				current, err := m.checkArchive(ctx, proj.ID, req.CIRun, req.reviewedSource)
 				if err != nil || current != req.ciSnapshot {
@@ -725,6 +731,22 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 					return delivery.ErrRunEvidence
 				}
 			}
+			// 逐批重新读取原包。上一批观察期间即使只损坏后一台所需的包，也要在本批任何启动登记前停止。
+			packages := make(map[string]string)
+			for _, id := range ids {
+				item := byID[id]
+				if deployer.UsesPackage(proj, item.dep, action) {
+					platform := item.host.TargetPlatform()
+					packages[platform] = selected[platform]
+				}
+			}
+			prepared, err := m.deployer.PrepareWaveTransfers(ctx, proj.ID, packages, verified)
+			if err != nil {
+				task.emitLog("", "批次预检", "error", "本批归档已变化或无法暂存，请核对来源和临时空间")
+				return errWavePackages
+			}
+			wave = prepared
+			// 暂存可能耗时，必须在所有文件就绪后再核对目标和权限。
 			for _, id := range ids {
 				if err := m.deployer.RecheckTarget(ctx, id); err != nil {
 					task.emitLog(id, byID[id].label, "error", "本批目标或预检条件已变化，停止本批及后续发布")

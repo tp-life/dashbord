@@ -62,7 +62,7 @@
 | Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除。新增环境快照用例通过，临时库执行 v4 至 v10 迁移 SQL | 宿主旧库升级与浏览器联验 |
 | Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)、[来源核对](../../modules/deploy/deployer/gc_test.go)与[传输副本](../../modules/deploy/deployer/package_transfer_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
 | Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、拒绝与停用失效、同号确认隔离。前端确认范围 8 项通过 | 生产及预发实际确认流程 |
-| Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消及运行变化 | [整批复核与单次采样](./projects-v2-implementation.md#分批发布与故障恢复)、多主机滚动和并行 |
+| Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消、按批暂存与缺失回执拦截 | [整批复核与单次采样](./projects-v2-implementation.md#分批发布与故障恢复)、多主机滚动和并行 |
 | Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、动作替换、预览过期和重启失效 | [巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)、真实目标更换及配置漂移 |
 | Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | [代理部分恢复](../../modules/deploy/caddy/recovery_test.go)、回滚期间指向变化及远端故障注入 |
 | Q50 | 集中版 | [configuration_history](../../modules/deploy/store/configuration_history_test.go) · 历史加密、差异脱敏、草稿恢复和旧确认 | 历史替换、切换窗口和真实凭据轮换 |
@@ -3001,3 +3001,11 @@ git diff --check
 - **同步与备份**　确认顺序、启停计数、待确认许可均属于第 3 类本机运行态，只驻留内存，不同步、不备份。已有回执和远端版本的归属不变，无新增表、设置或持久化意图。
 - **已验证**　[确认范围](../../modules/deploy/web/tests/deliveryImpact.test.mjs)8 项通过。新增 Go 场景通过只读运行端口模拟查询期间的重新预览和模块启停，无需连接平台或真实主机。
 - **待验证**　阶段末集中编译、执行 Go 用例和竞态检查。另验双窗口改选时间、预发及生产授权、网络中断和按原号核对。
+
+### Phase 9 · Q47 分批启动与回执完整性
+
+2026-12-31，每批在首台启动前按归档编号暂存，跨平台复用仍核对每个目标平台。观察结束后重新准备下一批，不沿用前一批的副本。取消时每个未启动实例只上报一次终态。登记启动时核对位置总数和所有前批的成功结论，缺项后仍允许在途成员收尾。
+
+- **同步与备份**　批次副本和回执均为第 3 类本机数据，不同步、不备份。既有回执条件更新未新增字段或修改迁移。远端实例版本仍按原项目分区处理。
+- **已验证**　用 SQLite 3.55.0 在内存库执行模块迁移中的回执表定义和修改前后的启动 SQL。首批两台成功后删除第二条位置，旧语句仍启动后批一台，新语句影响零行。还原完整记录后两者均正常放行，首批未全部成功时均拒绝。
+- **待验证**　SQL 实验未覆盖 Go 调度器。阶段末集中执行分批、归档、回执及竞态检查。真实多主机滚动、磁盘空间不足、取消及观察期间切换仍待联验。
