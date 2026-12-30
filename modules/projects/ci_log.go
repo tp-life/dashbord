@@ -16,18 +16,11 @@ type ciLogSnapshot struct {
 	Revision  string `json:"revision"`
 }
 
-// currentLogSource 接收 ctx（请求上下文）、project（当前项目）、source（列表来源）和 before（平台读取前的授权）。
-// 返回项目、绑定和凭据是否仍一致。只读查询不持有跨网络事务或锁，查询失败、回收或切换身份时丢弃迟到结果。
+// currentLogSource 接收 ctx（context.Context）、project 和 source（string，项目和列表来源）及 before（ResolvedRemote）。
+// 返回作业日志是否仍可读取和交付，拒绝仅提供摘要的平台以及已撤销的授权。查询失败返回假。
 func (m *Module) currentLogSource(ctx context.Context, project, source string, before ResolvedRemote) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	current, err := m.st.GetProject(project)
-	if err != nil {
-		return false
-	}
-	after, err := m.ciTarget(ctx, current, source)
-	return err == nil && ctx.Err() == nil && after.Token == before.Token && after.TokenSource == before.TokenSource && after.ViaProxy == before.ViaProxy
+	return (before.Provider == GitProviderGitLab || before.Provider == GitProviderGitHub) &&
+		m.currentCISource(ctx, project, source, before, false)
 }
 
 // readJobSnapshot 接收 ctx（请求上下文）、p（授权项目）、source（运行列表来源）和 job（正整数作业号）。

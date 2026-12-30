@@ -4,7 +4,7 @@ import { useResourceWindow, useResourceSuspension } from './useResourceVisibilit
 import { LinkedTasks } from './LinkedTasks'
 import { LocalCICheck } from './LocalCICheck'
 import { Artifacts, JobComparison } from './CIRunEvidence'
-import { exactRun, previousRun, runCommands, sameAttempt } from './ciComparison'
+import { checkRunPage, exactRun, matchesApproval, matchesDispatch, previousRun, runCommands, sameAttempt } from './ciComparison'
 import { CAP, useCapability } from './runtime'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -398,7 +398,8 @@ function CIWorkspace({ project, focusRun, selection, clearSelection }: CIProps) 
               : `查看 ${providerLabel} CI 运行记录需要配置对应平台账号的 Access Token。`}
           </Notice>
         ) : (
-          <Runs key={[project.id, provider, remoteRepoPath, project.git_account_id, project.repo_remote, project.github_repo, selection?.target, selection?.sha].join('|')}
+          <Runs key={JSON.stringify([project.id, provider, source, remoteRepoPath, project.git_account_id, project.repo_remote, project.github_repo, selection?.target, selection?.sha])}
+            expectedSource={source} expectedProvider={provider}
             project={project} focusRun={focusRun} selection={selection} clearSelection={clearSelection} webURL={local?.web_url} />
         ))}
 
@@ -425,7 +426,7 @@ function CIWorkspace({ project, focusRun, selection, clearSelection }: CIProps) 
           onSaved={loadLocal}
         />
       )}
-      {dispatch && canRun && <DispatchDialog key={source} project={project} source={source} workflow={dispatch}
+      {dispatch && canRun && <DispatchDialog key={source} project={project} source={source} repository={remoteRepoPath} workflow={dispatch}
         onClose={() => setDispatch(null)} onDone={() => notify('平台已受理，请稍后查看运行记录')} />}
     </div>
   )
@@ -456,8 +457,9 @@ function ManualRepo({ projectId, onSaved }: { projectId: string; onSaved: () => 
 }
 
 
-/** 接收当前项目、选定提交或运行、平台链接及清除回调，返回可分页运行列表。请求失败时保留上次核实时间，撤权后不展示旧内容。 */
-function Runs({ project, focusRun, selection, clearSelection, webURL }: {
+/** 接收当前项目、来源与平台标识（string）、选定提交或运行、平台链接及清除回调，返回可分页运行列表。请求失败时保留上次核实时间，撤权后不展示旧内容。 */
+function Runs({ project, expectedSource, expectedProvider, focusRun, selection, clearSelection, webURL }: {
+  expectedSource: string; expectedProvider: string
   project: HubProject; focusRun?: number | null; selection?: CISelection; clearSelection: () => void; webURL?: string
 }) {
   const { notify, confirm } = useShell()
@@ -473,16 +475,17 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
   const request = useRef<AbortController | null>(null)
   const source = data?.source || ''
   const provider = data?.provider || ''
-  const supported = !!source && (provider === 'github' || provider === 'gitlab')
+  const supported = !data?.ci_unavailable && !!source && (provider === 'github' || provider === 'gitlab')
   const unavailable = data?.ci_unavailable ? data.ci_reason || '当前平台未开放运行接口' : ''
   const runs = data?.runs ?? null
   const windowScope = useResourceWindow()
   const { visibility } = windowScope
-  const selectedRun = useRef<WorkflowRun | null>(null)
+  // 同一行可先后发起多个操作。每次预览都分配独立对象，后一次选择会使之前的确认回调失效。
+  const selectedRun = useRef<{ run: WorkflowRun } | null>(null)
   // 相同来源内也可能发生重试。只在选中运行变化时撤销确认，其他流水线的刷新不会打断本次操作。
   useLayoutEffect(() => {
-    if (selectedRun.current && !sameAttempt(runs, selectedRun.current)) selectedRun.current = null
-  }, [runs])
+    if (selectedRun.current && (!supported || error || !sameAttempt(runs, selectedRun.current.run))) selectedRun.current = null
+  }, [runs, supported, error])
   // 宿主确认框可在列表卸载后继续存在。分页、来源、权限或失败状态变化都必须让旧确认失效。
   const isCurrent = useExecutionScope(JSON.stringify([project.id, source, scope, branch, page, visibility]),
     permission.available && !project.archived && supported && !error && !unavailable && !!visibility)
@@ -497,14 +500,16 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
     try {
       const res = await ciApi.runs(project.id, { branch: scope === 'branch' ? branch : undefined, page, selection }, next.signal)
       if (next.signal.aborted) return
-      setData(res)
+      setData(checkRunPage(res, expectedSource, expectedProvider, selection))
       setError('')
     } catch (failure: any) {
       if (next.signal.aborted) return
+      selectedRun.current = null
       setError(failure.message || '远端状态未知')
     }
-  }, [project.id, scope, branch, page, selection, visibility])
+  }, [project.id, expectedSource, expectedProvider, scope, branch, page, selection, visibility])
   useLayoutEffect(() => {
+    selectedRun.current = null
     setData(undefined)
     setError('')
     void load()
@@ -524,6 +529,7 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
   // 由运行版本决定是否保留当前阅读位置，避免其它流水线的事件打断阅读。
   useSettingsChanged('git', () => {
     if (timer.current) clearTimeout(timer.current)
+    selectedRun.current = null
     setData(undefined)
     void load()
   })
@@ -531,6 +537,7 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
     if (!['projects.changed', 'projects.ci', 'features.changed', 'reset'].includes(event.type)) return
     if (event.type !== 'projects.ci') {
       request.current?.abort()
+      selectedRun.current = null
       setData(undefined)
     }
     if (timer.current) clearTimeout(timer.current)
@@ -540,14 +547,14 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
   /** 接收选定运行与操作类型，返回 Promise<void>。预览本身不会执行，显式确认后只提交一次，失败也重新读取平台。 */
   const act = async (run: WorkflowRun, action: CIAction) => {
     if (busy || !windowScope.isCurrent() || !isCurrent() || !sameAttempt(runs, run) || !runCommands(provider, run).includes(action)) return
-    selectedRun.current = run
+    const choice = { run }
+    selectedRun.current = choice
     const label = action === 'cancel' ? '取消运行' : action === 'rerun-failed' ? '重试失败作业' : '重新运行全部作业'
     setBusy(true)
     try {
       const plan = await ciApi.preview(project.id, run, source, action)
-      if (!windowScope.isCurrent() || !isCurrent() || selectedRun.current !== run) return
-      if (!plan.approval || plan.run_id !== run.id || plan.sha !== run.head_sha || plan.attempt !== run.run_attempt ||
-          plan.branch !== run.head_branch) throw new Error('运行信息已变化，请刷新后重试')
+      if (!windowScope.isCurrent() || !isCurrent() || selectedRun.current !== choice) return
+      if (!matchesApproval(plan, source, run, action)) throw new Error('运行目标或操作不匹配，请刷新并核对宿主版本')
       confirm({
         title: label + ' · ' + run.name + ' #' + run.run_number,
         description: [plan.repository, plan.account, plan.branch, plan.sha, plan.attempt ? '第 ' + plan.attempt + ' 次' : '',
@@ -555,7 +562,7 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
         danger: true, confirmLabel: label,
         // 无参数，返回异步受理结果。确认票据已绑定原始快照，网络中断后不自动补发。
         onConfirm: async () => {
-          if (!windowScope.isCurrent() || !isCurrent() || selectedRun.current !== run) {
+          if (!windowScope.isCurrent() || !isCurrent() || selectedRun.current !== choice) {
             notify('执行权限或运行列表已变化，请重新确认', true)
             return
           }
@@ -564,7 +571,7 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
           try {
             const result = await ciApi.action(project.id, run, source, action, plan.approval)
             if (!windowScope.isCurrent() || !isCurrent()) return
-            if (!result.accepted) throw new Error('平台受理结果未知，请先核对运行记录')
+            if (result?.accepted !== true) throw new Error('平台受理结果未知，请先核对运行记录')
             notify('平台已受理，请核对后续运行状态')
           } catch (failure: any) {
             if (windowScope.isCurrent() && isCurrent()) notify(failure.message || '操作结果未知，请在平台核对', true)
@@ -575,7 +582,10 @@ function Runs({ project, focusRun, selection, clearSelection, webURL }: {
         },
       })
     } catch (failure: any) {
-      if (windowScope.isCurrent() && isCurrent() && selectedRun.current === run) notify(failure.message || '预览失败', true)
+      if (selectedRun.current === choice) {
+        selectedRun.current = null
+        if (windowScope.isCurrent() && isCurrent()) notify(failure.message || '预览失败', true)
+      }
     } finally {
       setBusy(false)
     }
@@ -929,9 +939,9 @@ function yamlLine(l: string) {
   )
 }
 
-/** 接收项目、来源摘要、工作流及关闭和受理回调，返回两步触发窗口。GitLab 仅支持引用，不传 GitHub 输入。 */
-function DispatchDialog({ project, source, workflow, onClose, onDone }: {
-  project: HubProject; source: string; workflow: LocalWorkflow | 'gitlab'; onClose: () => void; onDone: () => void
+/** 接收项目、来源摘要和仓库路径（string）、工作流及关闭和受理回调，返回两步触发窗口。GitLab 仅支持引用，不传 GitHub 输入。 */
+function DispatchDialog({ project, source, repository, workflow, onClose, onDone }: {
+  project: HubProject; source: string; repository: string; workflow: LocalWorkflow | 'gitlab'; onClose: () => void; onDone: () => void
 }) {
   const [ref, setRef] = useState(project.git?.branch || project.default_branch || 'main')
   const file = workflow === 'gitlab' ? '.gitlab-ci.yml' : workflow.file
@@ -954,14 +964,15 @@ function DispatchDialog({ project, source, workflow, onClose, onDone }: {
       if (!plan) {
         const preview = await ciApi.previewDispatch(project.id, input)
         if (!windowScope.isCurrent()) return
-        if (!preview.approval || preview.provider !== (workflow === 'gitlab' ? 'gitlab' : 'github') ||
-            preview.workflow !== file || preview.ref !== input.ref) throw new Error('运行目标已变化，请重新核对')
+        if (!matchesDispatch(preview, input, workflow === 'gitlab' ? 'gitlab' : 'github', repository)) {
+          throw new Error('运行目标不匹配，请刷新并核对宿主版本')
+        }
         setPlan(preview)
         return
       }
       const result = await ciApi.dispatch(project.id, input, plan.approval)
       if (!windowScope.isCurrent()) return
-      if (!result.accepted) throw new Error('平台未确认受理')
+      if (result?.accepted !== true) throw new Error('平台未确认受理')
       onDone()
       onClose()
     } catch (e: any) {

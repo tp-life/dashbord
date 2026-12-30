@@ -35,9 +35,18 @@ func TestCIDispatchScope(t *testing.T) {
 				endpoint = "/team/demo/actions/workflows/build.yml/dispatches"
 			}
 			repoID, posts := 71, 0
+			changeAccount := false
 			// 接收 req（平台请求），返回模拟仓库标识或受理响应。任何其他调用、异常请求体或错误平台立即失败。
 			m.testTransport = rtFunc(func(req *http.Request) (*http.Response, error) {
 				if req.Method == "GET" && strings.HasSuffix(req.URL.Path, "/team/demo") {
+					// 在返回仓库编号前串行轮换凭据，无需睡眠或并发写库，确定性覆盖读取期间授权改变的场景。
+					if changeAccount {
+						changed := account
+						changed.Token = "rotated-private"
+						if _, err := st.UpdateGitAccount(p.GitAccountID, changed); err != nil {
+							t.Fatal(err)
+						}
+					}
 					return jsonResp(200, map[string]int{"id": repoID}), nil
 				}
 				if req.Method != "POST" || !strings.HasSuffix(req.URL.Path, endpoint) {
@@ -72,14 +81,28 @@ func TestCIDispatchScope(t *testing.T) {
 				if w.Code != want || strings.Contains(w.Body.String(), "private") {
 					t.Fatalf("响应状态 %d，期望 %d，或内容未脱敏", w.Code, want)
 				}
-				var reply struct{ Approval string }
-				if suffix == "/preview" && want == 200 && (json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Approval == "") {
-					t.Fatal("未签发一次性确认")
+				var reply struct{ Approval, Source, Repository, Provider, Workflow, Ref string }
+				if suffix == "/preview" && want == 200 && (json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Approval == "" ||
+					reply.Source != input.Source || reply.Repository != "team/demo" || reply.Provider != provider || reply.Workflow != input.Workflow || reply.Ref != input.Ref) {
+					t.Fatal("一次性确认与目标不符")
 				}
 				return reply.Approval
 			}
 			send("", 410)
 			send("/confirm", 400)
+			changeAccount = true
+			send("/preview", 409)
+			changeAccount = false
+			if _, err := st.UpdateGitAccount(p.GitAccountID, account); err != nil {
+				t.Fatal(err)
+			}
+			// 清空引用会在查询仓库之前失败。即使之后恢复原分支，也需要一次新的预览。
+			input.Approval = send("/preview", 200)
+			input.Ref = ""
+			send("/confirm", 400)
+			input.Ref = "main"
+			send("/confirm", 409)
+			input.Approval = ""
 			// 来源核对失败早于平台取证。恢复原参数也不得凭同一票据触发工作流。
 			input.Approval = send("/preview", 200)
 			original := input.Source

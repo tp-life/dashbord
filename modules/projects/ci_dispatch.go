@@ -55,12 +55,13 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step := chi.URLParam(r, "step")
+	// 校验引用和来源前先取走请求携带的票据。输入清空或引用无效也属于一次确认，恢复旧值后必须重新预览。
+	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
 	if in.Source == "" || validRef(in.Ref) != nil || (step != "preview" && step != "confirm") || (step == "confirm") != (in.Approval != "") {
 		writeErr(w, 400, errors.New("需要明确的 CI 来源、引用和确认步骤"))
 		return
 	}
 
-	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
 	if !ok {
 		writeErr(w, 409, errors.New("运行确认已失效，请重新预览"))
 		return
@@ -106,7 +107,12 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("无法核对工作流输入"))
 		return
 	}
-	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.dispatch.v1", in.Source, fmt.Sprint(repoID), rr.Token, fmt.Sprint(rr.ViaProxy), endpoint, string(payload))))
+	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.dispatch.v2", in.Source, fmt.Sprint(repoID), rr.Token, rr.TokenSource, fmt.Sprint(rr.ViaProxy), endpoint, string(payload))))
+	// 仓库查询返回时，页面所见账号可能已经撤权。预览与确认均复核一次，不在读取期间持有写锁。
+	if !m.currentCISource(ctx, p.ID, in.Source, rr, true) {
+		writeErr(w, 409, errors.New("仓库或账号已变化，请重新核对运行目标"))
+		return
+	}
 	if step == "preview" {
 		token := m.ciApprovals.check("", digest, time.Now())
 		if token == "" {
@@ -115,20 +121,13 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{
 			"approval": token, "repository": rr.RepoPath, "account": rr.AccountName,
-			"workflow": in.Workflow, "ref": in.Ref, "provider": rr.Provider,
+			"workflow": in.Workflow, "ref": in.Ref, "provider": rr.Provider, "source": in.Source,
 		})
 		return
 	}
 
-	// 票据已在平台读取之前取走。发送前再读绑定并复核时限，防止在等待期间切换账号或项目。
-	latest, err := m.st.GetProject(p.ID)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	current, err := m.ciTarget(ctx, latest, in.Source)
-	if err != nil || latest.Archived || current.Token != rr.Token || current.ViaProxy != rr.ViaProxy ||
-		ctx.Err() != nil || !approval.accepts(digest, time.Now()) {
+	// 平台可能响应较慢，只有复核完成时仍有效的原始确认才可发出一次请求。
+	if !approval.accepts(digest, time.Now()) {
 		writeErr(w, 409, errors.New("仓库、账号、引用、输入或确认已变化，请重新预览"))
 		return
 	}

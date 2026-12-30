@@ -811,7 +811,11 @@ export type CIRunPage = {
   runs: WorkflowRun[]; total: number; task_keys?: Record<string, string>; provider?: string
   ci_unavailable?: boolean; ci_reason?: string; source?: string; checked_at?: string
 }
-export type CIApproval = { approval: string; repository: string; account: string; sha: string; branch: string; attempt: number; run_id: number }
+/** 一次性批准必须对应用户刚选中的来源、运行版本和操作。没有回显这些字段的旧宿主只能浏览运行。 */
+export type CIApproval = {
+  approval: string; repository: string; account: string; sha: string; branch: string; attempt: number; run_id: number
+  source: string; revision: string; action: CIAction
+}
 
 export interface Job {
   artifacts?: CIArtifact[]
@@ -844,7 +848,7 @@ export interface WorkflowTemplate {
 /** 手动触发只传来源、文件名、引用与本次输入，平台地址和凭据由宿主解析。 */
 export type CIDispatch = { source: string; workflow: string; ref: string; inputs: Record<string, string> }
 /** 平台目标及一次性确认标识仅用于当前对话框，不包含用户输入值。 */
-export type CIDispatchPreview = { approval: string; provider: string; repository: string; account: string; workflow: string; ref: string }
+export type CIDispatchPreview = { approval: string; source: string; provider: string; repository: string; account: string; workflow: string; ref: string }
 
 export const ciApi = {
   status: () => api<GitHubStatus>('/api/projects-hub/github/status'),

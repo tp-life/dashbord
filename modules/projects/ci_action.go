@@ -76,6 +76,22 @@ func (m *Module) ciListTarget(ctx context.Context, p *Project, source string) (R
 	return rr, nil
 }
 
+// currentCISource 接收 ctx（context.Context）、project 与 source（string，项目和来源摘要）、
+// before（ResolvedRemote，请求开始时的绑定）及 writing（bool，是否将签发确认或提交操作），返回原授权是否有效。
+// 外部请求期间不持有数据库事务或锁。完成后重新读取项目和账号，读取失败、回收、撤权或代理变化都丢弃结果。
+// 归档项目仍可读，不能新签发批准或执行。只读列表还需要支持只提供摘要的平台。
+func (m *Module) currentCISource(ctx context.Context, project, source string, before ResolvedRemote, writing bool) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	current, err := m.st.GetProject(project)
+	if err != nil || writing && current.Archived {
+		return false
+	}
+	after, err := m.ciListTarget(ctx, current, source)
+	return err == nil && ctx.Err() == nil && after.Token == before.Token && after.TokenSource == before.TokenSource && after.ViaProxy == before.ViaProxy
+}
+
 // readCIRun 接收上下文、绑定 rr、已核对的仓库 API 根地址与运行编号，返回当前运行、操作地址或读取错误。
 // 列表只用于选中目标。每次预览和确认都重新读取详情，平台传回其他编号时拒绝。
 func (m *Module) readCIRun(ctx context.Context, rr ResolvedRemote, base string, id int64) (WorkflowRun, string, error) {
@@ -140,12 +156,13 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step := chi.URLParam(r, "step")
+	// 只要请求携带已签发的票据，就先原子领取。即使运行号损坏或步骤错位，修正参数也不能复用旧确认。
+	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
 	id, err := idParam(r, "rid")
 	if err != nil || step != "preview" && step != "confirm" || (step == "confirm") != (in.Approval != "") {
 		writeErr(w, 400, errors.New("需要明确的运行及确认步骤"))
 		return
 	}
-	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
 	if !ok {
 		writeErr(w, 409, errors.New("操作确认已失效，请重新预览"))
 		return
@@ -193,25 +210,27 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 票据绑定数字仓库、当前密钥、项目和操作。凭据只参与内存摘要计算，不写回响应或持久化。
-	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.command.v2", fmt.Sprint(repoID), rr.Token, fmt.Sprint(rr.ViaProxy), in.Source, in.Action, in.Revision)))
+	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.command.v3", fmt.Sprint(repoID), rr.Token, rr.TokenSource, fmt.Sprint(rr.ViaProxy), in.Source, in.Action, in.Revision)))
+	// 预览也会等待平台，不能在账号已切换后再向浏览器签发原账号的确认。
+	if !m.currentCISource(ctx, p.ID, in.Source, rr, true) {
+		writeErr(w, 409, errors.New("仓库或账号已变化，请刷新运行记录"))
+		return
+	}
 	if step == "preview" {
 		token := m.ciApprovals.check("", digest, time.Now())
 		if token == "" {
 			writeErr(w, 429, errors.New("未完成的 CI 确认较多，请稍后再试"))
 			return
 		}
-		writeJSON(w, 200, map[string]any{"approval": token, "repository": rr.WebURL, "account": rr.AccountName, "sha": run.HeadSHA, "branch": run.HeadBranch, "attempt": run.RunAttempt, "run_id": id})
+		writeJSON(w, 200, map[string]any{
+			"approval": token, "repository": rr.WebURL, "account": rr.AccountName,
+			"sha": run.HeadSHA, "branch": run.HeadBranch, "attempt": run.RunAttempt, "run_id": id,
+			"source": in.Source, "revision": in.Revision, "action": in.Action,
+		})
 		return
 	}
-	latest, err := m.st.GetProject(p.ID)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	current, err := m.ciTarget(ctx, latest, in.Source)
-	// 远端读取可能耗尽批准的剩余时间。最终发送前再核对当前凭据和网络路径，禁止沿用旧代理。
-	if err != nil || latest.Archived || current.Token != rr.Token || current.ViaProxy != rr.ViaProxy ||
-		ctx.Err() != nil || !approval.accepts(digest, time.Now()) {
+	// 远端读取可能耗尽批准的剩余时间，必须在身份复核完成之后再检查期限。
+	if !approval.accepts(digest, time.Now()) {
 		writeErr(w, 409, errors.New("仓库、账号或确认已失效，请重新预览"))
 		return
 	}

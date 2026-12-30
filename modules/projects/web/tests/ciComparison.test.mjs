@@ -1,7 +1,7 @@
 /** 远端运行比较与平台动作的纯规则，不依赖外部账号或平台网络。 */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { jobPairs, previousRun, runCommands, sameAttempt } from '../src/ciComparison.ts'
+import { checkRunPage, exactRun, jobPairs, matchesApproval, matchesDispatch, previousRun, runCommands, sameAttempt } from '../src/ciComparison.ts'
 
 const run = { id: 7, revision: 'v', workflow_id: 9, head_branch: 'main', event: 'push',
   head_sha: 'a'.repeat(40), run_attempt: 2, created_at: '2026-12-30T09:00:00Z', status: 'completed', conclusion: 'failure' }
@@ -24,7 +24,7 @@ test('确认仅对刷新后仍唯一的同一次运行有效', () => {
   assert.equal(sameAttempt(null, run), false)
   assert.equal(sameAttempt([run, run], run), false)
   for (const change of [{ task_object_id: '8' }, { head_sha: 'f'.repeat(40) }, { run_attempt: 3 },
-    { revision: 'next' }, { head_branch: 'test' }, { workflow_id: 10 }]) {
+    { status: 'queued' }, { conclusion: 'success' }, { updated_at: 'later' }, { revision: 'next' }, { head_branch: 'test' }, { workflow_id: 10 }]) {
     assert.equal(sameAttempt([{ ...run, ...change }], run), false)
   }
 })
@@ -35,7 +35,39 @@ test('平台能力与当前运行共同限制操作', () => {
   assert.deepEqual(runCommands('gitlab', run), ['rerun-failed'])
   assert.deepEqual(runCommands('gitea', run), [])
   assert.deepEqual(runCommands('github', { ...run, status: 'in_progress' }), ['cancel'])
-  for (const changed of [{ revision: '' }, { head_sha: 'a'.repeat(7) }, { conclusion: 'unknown' }, { run_attempt: 0 }]) {
+  for (const changed of [{ revision: '' }, { head_sha: 'a'.repeat(7) }, { conclusion: 'unknown' }, { run_attempt: 0 }, { workflow_id: 2 ** 53 }, { run_attempt: 1.5 }]) {
     assert.deepEqual(runCommands('github', { ...run, ...changed }), [])
+  }
+})
+
+/** 无参数和返回值。来源错位、编号歧义、计划混入其他提交或舍入后仍可执行操作时断言失败。 */
+test('运行页核对绑定和完整提交，保留大编号的精确原文', () => {
+  const page = { source: 'repo', provider: 'github', runs: [run] }
+  const selection = { sha: run.head_sha, target: 'plan' }
+  assert.equal(checkRunPage(page, 'repo', 'github', selection), page)
+  for (const change of [{ source: 'other' }, { provider: 'gitlab' }, { provider: undefined }, { runs: null },
+    { runs: [run, run] }, { runs: [{ ...run, task_object_id: '8' }] }, { runs: [{ ...run, id: 2 ** 53 }] },
+    { runs: [{ ...run, head_sha: 'b'.repeat(40) }] }]) {
+    assert.throws(() => checkRunPage({ ...page, ...change }, 'repo', 'github', selection), /来源|编号|提交/)
+  }
+  const rows = ['9007199254740992', '9007199254740993'].map(id => ({ ...run, id: Number(id), task_object_id: id }))
+  assert.equal(checkRunPage({ ...page, runs: rows }, 'repo', 'github').runs.length, 2)
+  for (const row of rows) assert.equal(exactRun(row), false)
+})
+
+/** 无参数和返回值。旧宿主漏回显或预览指向同号的其他操作、来源或工作流时必须拒绝，否则断言失败。 */
+test('重试和手动触发仅接受当前选择的预览', () => {
+  const preview = { approval: 'ticket', source: 'repo', action: 'rerun', revision: run.revision,
+    run_id: run.id, sha: run.head_sha, branch: run.head_branch, attempt: run.run_attempt }
+  assert.equal(matchesApproval(preview, 'repo', run, 'rerun'), true)
+  for (const change of [{ approval: ' ' }, { source: undefined }, { source: 'other' }, { revision: 'v2' },
+    { action: 'cancel' }, { run_id: 8 }, { sha: '' }, { branch: 'test' }, { attempt: 1 }]) {
+    assert.equal(matchesApproval({ ...preview, ...change }, 'repo', run, 'rerun'), false)
+  }
+  const input = { source: 'repo', workflow: 'ci.yml', ref: 'main', inputs: {} }
+  const dispatch = { approval: 'ticket', source: 'repo', provider: 'github', repository: 'team/demo', workflow: 'ci.yml', ref: 'main' }
+  assert.equal(matchesDispatch(dispatch, input, 'github', 'team/demo'), true)
+  for (const change of [{ source: undefined }, { provider: 'gitlab' }, { repository: 'team/other' }, { workflow: 'build.yml' }, { ref: 'test' }]) {
+    assert.equal(matchesDispatch({ ...dispatch, ...change }, input, 'github', 'team/demo'), false)
   }
 })

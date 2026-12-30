@@ -108,7 +108,8 @@ func (m *Module) handleCIArtifacts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	rr, err := m.ciTarget(r.Context(), p, r.URL.Query().Get("source"))
+	source := ciEvidenceSource(r)
+	rr, err := m.ciTarget(r.Context(), p, source)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -125,6 +126,11 @@ func (m *Module) handleCIArtifacts(w http.ResponseWriter, r *http.Request) {
 	result, err := m.githubArtifacts(r.Context(), rr, base, id)
 	if err != nil {
 		writeErr(w, 502, err)
+		return
+	}
+	// 远端请求返回前可能已切换账号，不能把上一授权下取得的产物名称交给当前窗口。
+	if !m.currentCISource(r.Context(), p.ID, source, rr, false) {
+		writeErr(w, http.StatusConflict, errors.New("CI 来源已变化，请刷新运行后再查产物"))
 		return
 	}
 	writeJSON(w, 200, result)

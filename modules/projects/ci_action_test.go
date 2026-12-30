@@ -25,6 +25,7 @@ func TestCICommandScope(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	at := time.Date(2026, 12, 30, 1, 2, 3, 0, time.UTC)
 	posts := 0
+	runID := "42"
 	// 接收模拟平台请求，返回仓库、流水线或受理结果。只允许目标流水线的失败重试，拒绝其它外发。
 	m.testTransport = rtFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Header.Get("PRIVATE-TOKEN") != "fixture-private" {
@@ -53,7 +54,7 @@ func TestCICommandScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/projects-hub/"+p.ID+"/ci/runs/42/"+suffix, bytes.NewReader(raw)))
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/projects-hub/"+p.ID+"/ci/runs/"+runID+"/"+suffix, bytes.NewReader(raw)))
 		if w.Code != want || strings.Contains(w.Body.String(), "fixture-private") {
 			t.Fatalf("状态 %d，期望 %d，响应 %s", w.Code, want, w.Body.String())
 		}
@@ -61,11 +62,20 @@ func TestCICommandScope(t *testing.T) {
 	}
 	send("rerun", 410)
 	send("actions/confirm", 400)
-	var reply struct {
-		Approval string `json:"approval"`
+	var reply struct{ Approval, Source, Revision, Action string }
+	if err := json.Unmarshal(send("actions/preview", 200), &reply); err != nil || reply.Approval == "" ||
+		reply.Source != source || reply.Revision != command.Revision || reply.Action != command.Action {
+		t.Fatal("预览与选定运行不一致", err)
 	}
-	if err := json.Unmarshal(send("actions/preview", 200), &reply); err != nil || reply.Approval == "" {
-		t.Fatal("未返回确认", err)
+	// 编号无法解析也会消耗票据，不能在修正路径后重放。
+	command.Approval = reply.Approval
+	runID = "invalid"
+	send("actions/confirm", 400)
+	runID = "42"
+	send("actions/confirm", 409)
+	command.Approval = ""
+	if err := json.Unmarshal(send("actions/preview", 200), &reply); err != nil {
+		t.Fatal(err)
 	}
 	command.Approval = reply.Approval
 	at = at.Add(time.Minute)
@@ -88,6 +98,49 @@ func TestCICommandScope(t *testing.T) {
 	send("actions/confirm", 409)
 	if posts != 1 {
 		t.Fatal("平台调用次数不符", posts)
+	}
+}
+
+// TestCIReadScope 接收 t（*testing.T），无返回值。若来源重复时访问平台或授权切换后交付原作业则失败。
+func TestCIReadScope(t *testing.T) {
+	const base = "https://git.example.org"
+	st, p := collabFixture(t, "", base)
+	account := GitAccountInput{Name: "测试账号", Provider: GitProviderGitLab, BaseURL: base, Token: "fixture-private"}
+	if _, err := st.UpdateGitAccount(p.GitAccountID, account); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	router := chi.NewRouter()
+	m.Mount(router)
+	source := ciSource(p, m.resolveProjectRemote(t.Context(), p))
+	path := "/projects-hub/" + p.ID + "/ci/runs/42/jobs?source=" + source
+	reads := 0
+	// 接收 req（*http.Request），同步切换账号凭据后返回原作业响应和空错误。串行写临时库，无并发和跨请求事务。
+	m.testTransport = rtFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/pipelines/42/jobs") {
+			t.Fatal("非预期的平台读取", req.URL.Path)
+		}
+		reads++
+		account.Token = "rotated-private"
+		if _, err := st.UpdateGitAccount(p.GitAccountID, account); err != nil {
+			t.Fatal(err)
+		}
+		return jsonResp(200, []map[string]any{{"id": 3, "name": "旧账号作业", "status": "success"}}), nil
+	})
+	// 这些条件都无法唯一指向一页运行，不能退回未筛选列表，更不能访问模拟平台。
+	for _, query := range []string{"sha=a&sha=b", "target=%ZZ", "page=0", "branch=main&branch=test"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/"+p.ID+"/ci/runs?"+query, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("无效运行筛选未被拒绝，状态 %d", w.Code)
+		}
+	}
+	for i, suffix := range []string{"&source=" + source, ""} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+suffix, nil))
+		if w.Code != http.StatusConflict || reads != i || strings.Contains(w.Body.String(), "旧账号作业") || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("来源变化时错误交付作业，状态 %d，读取 %d 次", w.Code, reads)
+		}
 	}
 }
 

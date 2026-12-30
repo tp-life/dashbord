@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -482,9 +483,16 @@ func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"workflows": wfs, "unpushed": unpushed})
 }
 
-// handleRuns 接收响应和项目查询，返回当前平台的一页运行，无 Go 返回值。凭据缺失和不可达均不能作为空列表返回。
+// handleRuns 接收 w（http.ResponseWriter）和 r（*http.Request，项目和筛选条件），返回一页运行，无 Go 返回值。
+// 筛选条件无法解析或来源变动时中止，凭据缺失和不可达均不能作为空列表返回。
 func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	// 不能让查询解析器忽略损坏的提交或目标而退回全仓库列表，否则其他提交的通过结果可能被当作发布依据。
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["sha"]) > 1 || len(q["target"]) > 1 || len(q["branch"]) > 1 || len(q["page"]) > 1 || len(q["workflow"]) > 1 {
+		writeErr(w, http.StatusBadRequest, errors.New("运行筛选条件无效，请重新选择"))
+		return
+	}
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
@@ -502,9 +510,8 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errors.New("CI 与项目仓库绑定不一致，请在项目设置中核对"))
 		return
 	}
-	q := r.URL.Query()
 	sha := q.Get("sha")
-	if sha != "" || q.Get("target") != "" {
+	if q.Has("sha") || q.Has("target") {
 		// 计划只有仓库摘要。服务器从当前绑定重算，防止已重绑的同名项目误用另一仓库的成功状态。
 		if !reviewSHA.MatchString(sha) || !matchesReviewRemote(rr, p.RepoRemote) || q.Get("target") != releaseDigest("projects.release.target.v1", p.ID, p.RepoRemote) {
 			writeErr(w, 409, errors.New("所选计划与当前 CI 仓库不匹配，无法核对提交"))
@@ -517,16 +524,20 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 		source := ciSource(p, rr)
 		raw, _ := reply["runs"].([]WorkflowRun)
 		display := make([]WorkflowRun, 0, len(raw))
+		// 按原始平台编号去重检查，再按提交筛选。先筛选可能掩盖同号运行指向不同提交的异常。
+		seen := make(map[int64]bool, len(raw))
 		for _, run := range raw {
+			if run.ID <= 0 || seen[run.ID] {
+				writeErr(w, http.StatusBadGateway, errors.New("平台返回的运行编号无效或重复"))
+				return
+			}
+			seen[run.ID] = true
 			if sha == "" || run.HeadSHA == sha {
 				display = append(display, run)
 			}
 		}
 		for i := range display {
-			display[i].TaskObjectID = ""
-			if display[i].ID > 0 {
-				display[i].TaskObjectID = strconv.FormatInt(display[i].ID, 10)
-			}
+			display[i].TaskObjectID = strconv.FormatInt(display[i].ID, 10)
 			display[i].Revision = ciRevision(source, display[i])
 			display[i].HTMLURL = ciWebLink(rr, display[i].HTMLURL)
 		}
@@ -542,9 +553,21 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 				reply["task_keys"] = m.taskPlatformKeys(r.Context(), p.ID, rr, "ci", objects)
 			}
 		}
+		// 仓库查询和任务候选读取都可能跨过账号变更。发出整页前最后复核，防止同号运行被新账号接收。
+		if !m.currentCISource(r.Context(), p.ID, source, rr, false) {
+			writeErr(w, http.StatusConflict, errors.New("CI 来源已变化，请刷新列表"))
+			return
+		}
 		writeJSON(w, http.StatusOK, reply)
 	}
-	page, _ := strconv.Atoi(q.Get("page"))
+	page := 1
+	if q.Has("page") {
+		page, err = strconv.Atoi(q.Get("page"))
+		if err != nil || page < 1 {
+			writeErr(w, http.StatusBadRequest, errors.New("运行页码无效"))
+			return
+		}
+	}
 	if rr.Provider == GitProviderGitLab {
 		runs, rerr := m.gitlabRuns(r.Context(), rr, q.Get("branch"), sha, page)
 		if rerr != nil {
@@ -676,7 +699,17 @@ func idParam(r *http.Request, name string) (int64, error) {
 	return n, nil
 }
 
-// handleJobs 接收响应和选定的运行请求，无返回值。来源已切换或权限不足时不继续读取同号运行。
+// ciEvidenceSource 接收 r（*http.Request，作业、产物或日志读取请求），返回唯一来源摘要。
+// 查询损坏、缺失或重复时返回空串，交给来源核对逻辑统一拒绝，不能只取首个可解析值。
+func ciEvidenceSource(r *http.Request) string {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["source"]) != 1 {
+		return ""
+	}
+	return query.Get("source")
+}
+
+// handleJobs 接收 w（http.ResponseWriter）和 r（*http.Request，选定运行），无返回值。来源已切换时返回冲突，不交付旧作业。
 func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
@@ -689,7 +722,8 @@ func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	rr, err := m.ciTarget(r.Context(), p, r.URL.Query().Get("source"))
+	source := ciEvidenceSource(r)
+	rr, err := m.ciTarget(r.Context(), p, source)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -708,7 +742,19 @@ func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, errors.New("无法读取作业，请核对平台权限或稍后刷新"))
 		return
 	}
+	if !m.currentCISource(r.Context(), p.ID, source, rr, false) {
+		writeErr(w, http.StatusConflict, errors.New("CI 来源已变化，请刷新运行后再查作业"))
+		return
+	}
+	// 日志入口目前只接受浏览器能精确表示的数字。重复或舍入后可能指向其他作业，整批停用并提示回平台查看。
+	seen := make(map[int64]bool, len(jobs))
 	for i := range jobs {
+		id := jobs[i].ID
+		if id < 1 || id > 1<<53-1 || seen[id] {
+			writeErr(w, http.StatusBadGateway, errors.New("无法准确区分作业编号，请在平台查看"))
+			return
+		}
+		seen[id] = true
 		jobs[i].HTMLURL = ciWebLink(rr, jobs[i].HTMLURL)
 	}
 	writeJSON(w, 200, jobs)
@@ -727,7 +773,7 @@ func (m *Module) handleJobLog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	snapshot, _, err := m.readJobSnapshot(r.Context(), p, r.URL.Query().Get("source"), id)
+	snapshot, _, err := m.readJobSnapshot(r.Context(), p, ciEvidenceSource(r), id)
 	if errors.Is(err, errCILogChanged) {
 		writeErr(w, http.StatusConflict, err)
 		return
