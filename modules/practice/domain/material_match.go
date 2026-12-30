@@ -49,6 +49,10 @@ func materialAddress(raw string) string {
 
 // materialCode 接收来源定位，返回同仓库文件及符号的弱线索。不同版本可以对照，未写仓库或路径时不按通用文件名推测。
 func materialCode(s MaterialSource) string {
+	// 已绑定仓库时按稳定编号匹配，不能仅凭同名作者和文件猜测私有仓库相同。
+	if s.Repo != "" {
+		return stableKey("repo", s.Repo, s.Path, s.Symbol)
+	}
 	if s.Path == "" || strings.TrimSpace(s.Origin) == "" {
 		return ""
 	}

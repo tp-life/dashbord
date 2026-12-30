@@ -11,7 +11,7 @@ export const formats = {
 export const progress = { new: '未开始', reading: '学习中', done: '已学完' }
 export type Format = keyof typeof formats
 export type Source = {
-  mark?: string; stamp?: string
+  repo?: string; mark?: string; stamp?: string
   format: Format; origin: string; url: string; edition: string; anchor: string; page: number
   start_ms: number; end_ms: number; path: string; symbol: string; line: number; last_line: number
 }
@@ -114,6 +114,6 @@ export function similarMaterials(value: Material, items: Item[]) {
     return item.status === 'active' && ((name && title(item.value.title) === name) ||
       (url && comparableAddress(old.url) === url) ||
       (source.mark && source.mark === old.mark && source.format === old.format) ||
-      (source.path && source.origin.trim() && source.origin.trim() === old.origin.trim() && source.path === old.path && source.symbol === old.symbol))
+      (source.path && (source.repo || source.origin.trim()) && (source.repo ? source.repo === old.repo : !old.repo && source.origin.trim() === old.origin.trim()) && source.path === old.path && source.symbol === old.symbol))
   })
 }

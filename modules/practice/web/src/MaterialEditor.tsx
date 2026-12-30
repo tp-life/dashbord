@@ -3,6 +3,7 @@ import { clockText, intervalText } from './mediaTimeline'
 import { MarkPicker } from './ReadingMark'
 import { useRef, useState } from 'react'
 import { Field, Notice, api } from './runtime'
+import { CodePicker } from './CodePosition'
 import { errText, newID } from './shared'
 import { blankSource, formats, group, keyOf, locationOf, newMaterial, progress, targetTitle, similarMaterials,
   type Format, type Item, type Material, type Seed, type Shelf, type Source } from './materials'
@@ -13,7 +14,7 @@ function SourceFields({ source: s, change }: { source: Source; change: (s: Sourc
   /** format 接收新的资料格式，更新同类定位或清空不兼容字段，无返回值和外部错误。 */
   function format(next: Format) {
     const { origin, url, edition, anchor } = s
-    change(group(next) === kind ? { ...s, format: next } : { ...blankSource(next), origin, url, edition, anchor })
+    change(group(next) === kind ? { ...s, format: next } : { ...blankSource(next), origin, url, edition: s.repo ? '' : edition, anchor })
   }
   /** text 接收字段、标签和示例，返回文字控件。仅记录用户输入，不自动解析或获取原件，无错误。 */
   function text(key: 'origin' | 'url' | 'edition' | 'anchor' | 'path' | 'symbol', label: string, placeholder = '') {
@@ -66,6 +67,7 @@ export function MaterialEditor({ scope, shelf, original, seed, close, saved, rel
   const duplicate = matches[0]
   const version = matches.map(m => m.material + '/' + m.heads.join()).join('|')
   const changed = original && (value.source.edition !== original.value.source.edition || value.source.url !== original.value.source.url ||
+    value.source.repo !== original.value.source.repo || value.source.symbol !== original.value.source.symbol || value.source.line !== original.value.source.line ||
     value.source.mark !== original.value.source.mark || value.source.stamp !== original.value.source.stamp ||
     value.source.format !== original.value.source.format || value.source.path !== original.value.source.path)
   // 已保存的媒体位置与当时的原件绑定。换源或改变登记区间时不能静默挪用旧停点，须在本次修订显式清除。
@@ -99,7 +101,7 @@ export function MaterialEditor({ scope, shelf, original, seed, close, saved, rel
       if (body !== pending.current.body) pending.current = { body, id: newID() }
       const id = pending.current.id
       // 新绑定需再次检查本次工作区。未更换引用时允许离线修改自己的进度，不因来源暂时不可用而阻断。
-      const confirm = !remove && value.source.mark && (!original || changed)
+      const confirm = !remove && (value.source.mark || value.source.repo) && (!original || changed)
       await api('/api/practice/materials' + (confirm ? '?confirm=1' : ''), { method: 'POST', headers: confirm || data.value.outline || original?.value.outline || data.value.progress.point || original?.value.progress.point ? { 'X-Practice-Scope': scope } : undefined, body: JSON.stringify({ ...data, id, material: original?.material ?? id }) })
       saved()
     } catch (e) {
@@ -140,6 +142,7 @@ export function MaterialEditor({ scope, shelf, original, seed, close, saved, rel
       </div>
       <MarkPicker key={[scope, value.source.mark, value.source.stamp].join('/')} scope={scope} source={value.source} change={source => update({ source })} />
       {!value.source.mark && <SourceFields source={value.source} change={source => update({ source })} />}
+      {group(value.source.format) === 'code' && <CodePicker scope={scope} key={scope} source={value.source} change={source => update({ source })} />}
       <div className="grid gap-3 sm:grid-cols-[8rem_minmax(0,1fr)]">
         <Field label="个人进度"><select className="ui-select w-full" aria-label="个人进度" value={value.progress.state}
           onChange={e => update({ progress: { ...value.progress, state: e.target.value as keyof typeof progress } })}>

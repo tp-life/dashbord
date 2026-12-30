@@ -22,6 +22,7 @@ import { clockText } from './mediaTimeline'
 import { MaterialCard } from './MaterialCard'
 import { MaterialExchange, type BatchScope } from './MaterialExchange'
 import { MaterialMatch } from './MaterialMatch'
+import { CodePosition } from './CodePosition'
 import { OpenMark, MarkBatch } from './ReadingMark'
 import { MaterialEditor } from './MaterialEditor'
 import { externalLink, group, formats, keyOf, locationOf, progress, targetTitle, type Item, type Seed, type Shelf } from './materials'
@@ -246,6 +247,7 @@ export function MaterialShelf({ rev, goalID, draft, concepts, seed, clearSeed, o
             </label>}
             {item.status === 'conflict' ? <p className="text-muted">有 {item.heads.length} 个并发版本，请核对后再继续使用。</p> : <>
               {locationOf(v.source) && <p>{locationOf(v.source)}</p>}
+              {item.status === 'active' && v.source.repo && <CodePosition key={[scope,rev,...item.heads].join('/')} source={v.source} scope={scope} rev={rev} />}
               {item.status === 'active' && v.source.mark && <OpenMark practice item={item} key={item.heads.join()} source={v.source} scope={scope} />}
               {v.progress.resume && <p className="text-primary">续学位置 · {v.progress.resume}</p>}
               {!!v.tags.length && <p className="text-xs text-muted">{v.tags.map(tag => '#' + tag).join(' ')}</p>}

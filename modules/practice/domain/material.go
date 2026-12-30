@@ -14,6 +14,8 @@ import (
 
 // MaterialSource 将来源版本和定位作为整体。原件改版时不能把另一端基于旧版的页码、行号或时间段套用到新版。
 type MaterialSource struct {
+	// 仓库弱引用仅用于本机核对。旧资料不生成该字段，提交版本和符号沿用既有定位字段。
+	Repo string `json:"repo,omitempty"`
 	// 与原件关联时只带所有者范围内的标记号和版本指纹。省略空值以保持旧同步载荷的摘要不变。
 	Mark     string `json:"mark,omitempty"`
 	Stamp    string `json:"stamp,omitempty"`
@@ -140,6 +142,11 @@ func (s MaterialSource) validate() error {
 	default:
 		return errors.New("未知资料类型")
 	}
+	// 私有仓库定位失败时不得降级打开用户未核对的公共链接。入口行由源码能力给出，不允许手填偏移。
+	if s.Repo != "" && (!code || !studyRecordUUID.MatchString(s.Repo) || !researchSHA.MatchString(s.Edition) ||
+		!researchName.MatchString(s.Symbol) || !validSourcePosition(s.Path, s.Line) || s.LastLine != 0 || s.URL != "") {
+		return errors.New("请核对仓库、完整提交号和函数位置，不能混用公开链接")
+	}
 	if len(s.URL) > 2048 || utf8.RuneCountInString(s.Origin) > 120 || utf8.RuneCountInString(s.Edition) > 160 || utf8.RuneCountInString(s.Anchor) > 500 || len(s.Path) > 512 || len(s.Symbol) > 256 {
 		return errors.New("来源、版本或定位过长，请缩短后再保存")
 	}
@@ -210,6 +217,22 @@ func (s MaterialSource) ValidateMark() error {
 		return errors.New("请重新选择阅读标记，不能混用手填定位")
 	}
 	return nil
+}
+
+// NeedsCodeCheck 接收本资料已知修订 rows，返回本次是否新建或改动源码引用，无外部错误。
+// 不改动定位的个人编辑和同号重放可以保留未克隆的弱引用，任何改绑均需重新核对。
+func (c MaterialCommand) NeedsCodeCheck(rows []MaterialRevision) bool {
+	next := c.Value.Source
+	if next.Repo == "" {
+		return false
+	}
+	for _, r := range rows {
+		old := r.Value.Source
+		if r.Matches(c) || r.Material == c.Material && slices.Contains(c.Parents, r.ID) && old.Repo == next.Repo && old.Edition == next.Edition && old.Path == next.Path && old.Symbol == next.Symbol && old.Line == next.Line {
+			return false
+		}
+	}
+	return true
 }
 
 // NeedsMarkCheck 接收本资料的已知修订，返回是否新建或改绑原件，无外部错误。

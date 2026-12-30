@@ -39,7 +39,7 @@ func (s MaterialState) PublicEntry(position bool) PublicMaterial {
 	v := s.Value
 	source := MaterialSource{Format: v.Source.Format}
 	// 公开定位许可仅覆盖手填字段，原件标记与指纹绝不能通过书目包传播。
-	if position && v.Source.Mark == "" {
+	if position && v.Source.Mark == "" && v.Source.Repo == "" {
 		source = v.Source
 	}
 	return PublicMaterial{Ref: stableKey(MaterialPackVersion, "ref", s.Material), Title: v.Title, Subject: v.Subject, Tags: slices.Clone(v.Tags), Source: source}
@@ -69,8 +69,8 @@ func (p MaterialPack) CheckManifest() error {
 	}
 	seen := map[string]bool{}
 	for _, item := range p.Items {
-		if item.Source.Mark != "" || item.Source.Stamp != "" {
-			return ExchangeIssue("资料包不能指定私有阅读标记")
+		if item.Source.Mark != "" || item.Source.Stamp != "" || item.Source.Repo != "" {
+			return ExchangeIssue("资料包不能指定私有阅读标记或仓库定位")
 		}
 		if _, err := hex.DecodeString(item.Ref); err != nil || len(item.Ref) != 64 || seen[item.Ref] {
 			return ExchangeIssue("资料包引用无效或重复")

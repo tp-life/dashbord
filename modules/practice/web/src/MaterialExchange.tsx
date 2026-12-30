@@ -162,7 +162,7 @@ export function MaterialExchange({ showBatch, mode, selection, outdated, rev, cl
         <p className="text-xs text-muted">仅交换书目，最多 200 份、1 MiB。不含原件、权限、续学位置、历史、目标关联、卡片和拆解任务。{format !== 'json' ? '表格无包校验值，公式型文本加单引号保护。' : '使用 practice.materials.v1，不支持附件。'}</p>
       </>}
       {mode === 'export' && <>
-        <p>默认包含书名、学科、类型、标签和稳定引用号。请核对其中是否含私人信息。逐份勾选后才会导出该项全部定位，包括链接、版本、路径和时间。</p>
+        <p>默认包含书名、学科、类型、标签和稳定引用号。请核对其中是否含私人信息。逐份勾选后才会导出该项全部定位，包括链接、版本、路径和时间。私有阅读标记和已绑定的仓库定位始终排除。</p>
         <div className="max-h-52 space-y-2 overflow-auto">
           {selection.map(s => <div key={s.material} className="rounded-lg bg-canvas p-2">
             <strong>{s.value.title}</strong> · {[s.value.subject,formats[s.value.source.format],...s.value.tags].filter(Boolean).join(' · ')}

@@ -84,7 +84,7 @@ func (t ResearchTask) Validate() error {
 			}
 			continue
 		}
-		if s.Line < 1 || s.Line > 1048577 || len(s.File) > 384 || !slices.Contains([]string{".go", ".c", ".h"}, path.Ext(s.File)) || path.Clean(s.File) != s.File || path.IsAbs(s.File) || strings.HasPrefix(s.File, "../") || strings.ContainsAny(s.File, "\\:\x00\r\n") ||
+		if !validSourcePosition(s.File, s.Line) ||
 			(i == 0 && s.Link != "") || (i > 0 && !slices.Contains([]string{"static", "dynamic", "manual"}, s.Link)) {
 			return errors.New("请重新核对函数位置与调用标记")
 		}
@@ -210,4 +210,10 @@ func TraceLink(calls, unknown []string, symbol string) string {
 		return "static"
 	}
 	return "manual"
+}
+
+// validSourcePosition 接收仓库相对文件名 file（string）与一基行号 line（int），返回能否提交给定位能力，无文件访问或外部错误。
+// 研究任务和资料回跳采用同一范围，避免可登记却永远无法核对的地址。
+func validSourcePosition(file string, line int) bool {
+	return line >= 1 && line <= 1048577 && len(file) <= 384 && slices.Contains([]string{".go", ".c", ".h"}, path.Ext(file)) && path.Clean(file) == file && !path.IsAbs(file) && !strings.HasPrefix(file, "../") && !strings.ContainsAny(file, "\\:\x00\r\n")
 }

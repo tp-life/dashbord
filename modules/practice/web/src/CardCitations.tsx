@@ -1,4 +1,5 @@
 // 学习卡片与资料库之间的引用。弹窗打开才读取资料，列表不逐卡请求。引用从独立修订回放，普通编辑和资料回滚均不重写卡片出处。
+import { CodePosition } from './CodePosition'
 import { MediaStudy } from './MediaStudy'
 import { intervalText } from './mediaTimeline'
 import { OpenMark } from './ReadingMark'
@@ -8,12 +9,13 @@ import { errText, newID } from './shared'
 import { externalLink, formats, locationOf, type Item, type Material, type Shelf } from './materials'
 
 /** Position 接收一份资料快照和可跳转标志，返回用户登记的定位。地址解析失败或尚未确认时只展示文字，不向原站发起请求。 */
-function Position({ value, link, scope }: { value: Material; link?: boolean; scope?: string }) {
+function Position({ value, link, scope, rev = 0 }: { value: Material; link?: boolean; scope?: string; rev?: number }) {
   const href = link && externalLink(value.source)
   return <div className="min-w-0 space-y-1 break-words">
     <p>{value.title} · {formats[value.source.format]}</p>
     <p className="text-muted">{locationOf(value.source) || '未填写详细定位'}</p>
     {value.source.url && <p className="break-all text-xs text-muted">{value.source.url}</p>}
+    {link && value.source.repo && scope && <CodePosition key={[scope,rev].join('/')} source={value.source} scope={scope} rev={rev} />}
     {link && value.source.mark && <OpenMark source={value.source} scope={scope || ''} />}
     {href && <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center text-primary hover:underline">打开引用位置</a>}
   </div>
@@ -97,12 +99,12 @@ export function CardCitations({ card, rev, readOnly }: { card: string; rev: numb
             const active = item.status === 'active'
             // 完整来源字段逐项核对。标签、书名和个人回读停点变化不构成换版，任何定位变化都暂停跳转。
             const old = anchors[0].value.source
-            const changed = ref.conflict || old.mark !== item.value.source.mark || old.stamp !== item.value.source.stamp || (Object.keys(old) as (keyof typeof old)[]).some(k => old[k] !== item.value.source[k])
+            const changed = ref.conflict || old.repo !== item.value.source.repo || old.mark !== item.value.source.mark || old.stamp !== item.value.source.stamp || (Object.keys(old) as (keyof typeof old)[]).some(k => old[k] !== item.value.source[k])
             return <section key={item.material} className="space-y-2 rounded-lg border border-hairline p-3">
               {!active ? <p>{item.status === 'removed' ? '资料已移除' : '资料待核对'} · {item.material.slice(0, 8)}</p> : <>
                 {changed && <Notice tone="warn">{ref.conflict ? '多端引用选择不一致，请核对。' : '资料定位已变化，请核对后再跳转。'}</Notice>}
                 {(ref.conflict ? anchors : anchors.slice(0, 1)).map(r => <div key={r.id}>
-                  {r.citation?.detach ? <p>另一设备已请求解绑</p> : <><p className="text-xs text-muted">引用时的位置{r.citation?.section && ' · ' + r.citation.section}</p><Position value={r.value} link={!changed && !r.citation?.clip} scope={scope} />
+                  {r.citation?.detach ? <p>另一设备已请求解绑</p> : <><p className="text-xs text-muted">引用时的位置{r.citation?.section && ' · ' + r.citation.section}</p><Position value={r.value} rev={rev} link={!changed && !r.citation?.clip} scope={scope} />
                     {r.citation?.clip && <div className="mt-2 space-y-1">
                       {r.citation.clip.chapter && <p>引用时章节 · {r.value.outline?.chapters.find(c => c.id === r.citation?.clip?.chapter)?.title}
                         {!item.value.outline?.chapters.some(c => c.id === r.citation?.clip?.chapter &&

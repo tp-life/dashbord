@@ -211,6 +211,9 @@ func (m *Module) handleMaterialChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 来源能力可能使用宿主同一数据库连接，必须在写事务前完成。只有明确确认绑定时才向原件所有者发起核验。
+	if cmd.Value.Source.Repo != "" && !m.allowCodePosition(w, r, cmd) {
+		return
+	}
 	if cmd.Value.Source.Mark != "" && !m.allowReadingMark(w, r, cmd) {
 		return
 	}
@@ -350,4 +353,28 @@ func (m *Module) handleReading(w http.ResponseWriter, r *http.Request) {
 	}
 	m.emitChanged()
 	writeJSON(w, 200, map[string]string{"id": id})
+}
+
+// allowCodePosition 接收响应 w、请求 r 和资料变更 c，返回是否允许沿用或绑定仓库定位。
+// 只在本机明确确认后发送一个符号和相对文件名。请求不持有数据库事务，随后由资料写事务复核父版本。
+func (m *Module) allowCodePosition(w http.ResponseWriter, r *http.Request, c domain.MaterialCommand) bool {
+	rows, err := m.Store.MaterialRevisions(c.Material)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取资料历史失败"})
+		return false
+	}
+	if !c.NeedsCodeCheck(rows) {
+		return true
+	}
+	if r.URL.Query().Get("confirm") != "1" || r.Header.Get("X-Practice-Scope") == "" {
+		writeJSON(w, 403, map[string]string{"error": "请在原工作区确认关联源码"})
+		return false
+	}
+	s := c.Value.Source
+	result, err := m.researchProbe(r.Context(), sourceRequest{Repo: s.Repo, Head: s.Edition, Steps: []tracePosition{{File: s.Path, Symbol: s.Symbol}}})
+	if err != nil || len(result.Steps) != 1 || !result.Steps[0].Readable || result.Steps[0].Line != s.Line {
+		writeJSON(w, 409, map[string]string{"error": "无法核对本机文件、提交版本或函数位置，请重新定位"})
+		return false
+	}
+	return true
 }
