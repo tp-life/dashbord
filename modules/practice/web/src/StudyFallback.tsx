@@ -10,20 +10,33 @@ type Progress = ReturnType<typeof useStudyProgress>
 /** pendingSession 接收服务端会话和本机有序停点，返回带最近笔记和待确认完成状态的副本。未确认时长与已知区间去重，仅供本机显示。 */
 export function pendingSession(session: Session, entries: PointEntry[]): Session {
   const result = { ...session }
+  const previous = []
+  const notes = []
   const points: Point['point'][] = []
   for (const entry of entries) {
     const point = entry.ticket.change.point
     if (point.session !== session.id || entry.ticket.rejected) continue
     points.push(point)
     // 只投影本会话中尚未被拒绝的停点。按加密队列顺序重放，允许主动回读更早的内容。
-    if (point.bookmark) result.bookmark = point.bookmark
-    if (point.note !== undefined) result.note = point.note
+    // 本机预览含尚未确认的写入，不沿用上一版回执。连续离线标记时也保留被后一次覆盖的位置。
+    result.resume_version = undefined
+    if (point.bookmark) {
+      const old = result.bookmark
+      if (old) previous.push(old)
+      result.bookmark = point.bookmark
+    }
+    if (point.note !== undefined && result.note !== point.note) {
+      if (result.note) notes.push(result.note)
+      result.note = point.note
+    }
     // 回执丢失时服务端可能已经含有这笔批注。按原操作号去重，并按本机写入顺序应用撤销。
     const id = entry.ticket.change.id
     if (point.ink && !result.ink?.some(v => v.id === id)) result.ink = [...result.ink ?? [], { id, xy: point.ink }]
     if (point.erase) result.ink = result.ink?.filter(v => v.id !== point.erase)
     if (point.done) result.done = true
   }
+  if (notes.length) result.notes = [...session.notes ?? [], ...notes]
+  if (previous.length) result.previous_bookmarks = previous.reverse().concat(session.previous_bookmarks ?? [])
   return { ...result, ...previewClock(session, points) }
 }
 
@@ -72,6 +85,7 @@ export function StudyFallback({ progress, resume, reload }: {
     <div className="space-y-3 text-sm">
       <StudyReceipts progress={progress} />
       <p className="text-muted">{!a || !a.items.length && !a.sessions.length ? '本机暂时没有已解锁的计划。' : '当前显示上次采纳的计划，可继续已开始的会话。'}联网后可开始新任务或调整计划。</p>
+      {!!a?.sessions.length && <p className="text-xs text-muted">离线时无法核对其他设备的版本。请联网补交停点，再到今日计划查看「换设备继续学习」。</p>}
       {copy?.range?.goals && <p className="text-muted">{copy.range.goals.length ? '已按本机下载范围筛选。' : '本机已暂停当天缓存，联网后可重新选择下载范围。'}</p>}
       {a?.merged && <Notice tone="info">计划有多个版本，请联网核对后再继续。</Notice>}
       {copy && a && !a.merged && a.sessions.map(original => {

@@ -1,7 +1,7 @@
 /** 专注中的资料来自学习模块已获授权的文本选段与用户本次选择的音视频。在线按当前目录核对，断网仅使用解锁的设备副本。
  * 阅读排版、打开的选段与遮挡状态属于本次页面运行态，不落盘、不同步。确认的行号及笔记沿用资料和专注各自的同步与备份。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReadingChoice } from './FocusTutor'
 import { api, Notice } from './runtime'
 import { ReadingCards, type CardAccess } from './ReadingCards'
@@ -61,7 +61,7 @@ export function useFocusLibrary(owner: StudyIdentity | undefined, offline: boole
 }
 
 type Props = {
-  bookmark?: FocusBookmark
+  positions: FocusBookmark[]
   pin: (value: FocusBookmark) => void
   reading: FocusLibrary
   task: Task
@@ -91,12 +91,25 @@ function matchesEdition(mark: FocusBookmark, item: Item) {
   return !!old && !old.removed && sameEdition({ material: mark.material, source: old.value.source }, item)
 }
 
-/** FocusReading 接收已授权目录、任务、会话定位与登记回调、标疑、按次提问及授权摘录回调、面板显隐及笔记锁，返回资料列表和内嵌阅读器或播放器。
+/** positionKey 接收已核对的定位 mark（FocusBookmark），返回与对象字段顺序无关的本机键。允许媒体零秒，不读取原件，不抛出外部错误。 */
+function positionKey(mark: FocusBookmark) {
+  return JSON.stringify([mark.material, mark.revision, mark.line, mark.version, mark.at_ms ?? 0])
+}
+
+/** FocusReading 接收已授权目录、任务、按新到旧的定位数组与登记回调、标疑、按次提问及授权摘录回调、面板显隐及笔记锁，返回资料列表和内嵌阅读器或播放器。
  * 当前选段被清理、换版或暂停时立即卸载阅读器，禁止暗中切换到另一份内容；只有用户选择才展开原文。
  */
-export function FocusReading({ reading, bookmark, pin, task, markQuestion, excerpt, ask, disabled, visible }: Props) {
+export function FocusReading({ reading, positions, pin, task, markQuestion, excerpt, ask, disabled, visible }: Props) {
   const { library, items, offline, failed, retry, cards } = reading
   const [opened, open] = useState('')
+  const [chosen, choose] = useState('')
+  // 相同版本回读同一行只列一次。待交重试可能已在服务端落盘，先出现的最新位置优先。
+  const options = useMemo(() => {
+    const unique = new Map<string, FocusBookmark>()
+    for (const mark of positions) unique.set(positionKey(mark), mark)
+    return unique
+  }, [positions])
+  const bookmark = chosen ? options.get(chosen) : positions[0]
   const [resume, restore] = useState<FocusBookmark>()
   const [hidden, conceal] = useState(false)
   const [size, resize] = useState(17)
@@ -105,6 +118,7 @@ export function FocusReading({ reading, bookmark, pin, task, markQuestion, excer
   const [width, limit] = useState(64)
   const catalog = new Map(items?.map(i => [i.material, i]))
   const copies = library.files.filter(f => f.book.range)
+  const titles = new Map(copies.map(f => [f.book.material, f.book.title]))
   const rows = copies.flatMap(file => {
     const live = catalog.get(file.book.material)
     if (file.book.suspended || (items || !offline) && !sameEdition(file.book, live)) return []
@@ -138,6 +152,7 @@ export function FocusReading({ reading, bookmark, pin, task, markQuestion, excer
   /** select 接收本机文件名或课程版本键 name 及可选的会话位置，切换或关闭资料，无返回值。普通打开仍使用全局进度。 */
   function select(name: string, mark?: FocusBookmark) {
     open(name)
+    if (!name) choose('')
     restore(mark)
     conceal(task.kind === 'recall')
   }
@@ -149,6 +164,15 @@ export function FocusReading({ reading, bookmark, pin, task, markQuestion, excer
     }} close={() => select('')} />
   return <div className="min-w-0 space-y-3 text-sm">
     {!opened && !checking && bookmark && <div className="rounded-lg bg-surface-subtle p-3">
+      {options.size > 1 && <label className="mb-2 block text-xs">本次专注的资料位置
+        <select className="ui-select mt-1 block min-h-11 w-full max-w-full" aria-label="专注历史位置"
+          value={chosen} onChange={e => choose(e.target.value)}>
+          {[...options].map(([key, mark], i) => <option key={key} value={i ? key : ''}>
+            {i ? '之前 ' + i : '最新'} · {catalog.get(mark.material)?.value.title || titles.get(mark.material) || '待核对资料'} · {mark.line ? '第 ' + mark.line + ' 行' : clockText(mark.at_ms ?? 0)}
+          </option>)}
+        </select>
+        {chosen && <span className="mt-1 block">回看不会修改停点。再次选择记住位置后才更新。</span>}
+      </label>}
       {text ? <button className="ui-btn ui-btn-sm" onClick={() => select(text.file.name + ':' + text.file.book.range?.at, bookmark)}>
         继续本次专注 · 第 {bookmark.line} 行
       </button> : media ? <button className="ui-btn ui-btn-sm" onClick={() => select(media.key, bookmark)}>

@@ -17,6 +17,7 @@ import { OfflineSetup } from './OfflineSetup'
 import { StudyDownloads } from './StudyDownloads'
 import { useFocusLibrary } from './FocusReading'
 import { FocusInk } from './FocusInk'
+import { SessionReceipt, StudyHandoff } from './StudyHandoff'
 import { StudyFocus } from './StudyFocus'
 import { clockText, focusNames as modes, saveStudy, type Change, type Day, type Focus, type Plan, type Session, type StudyData, type Task } from './study'
 
@@ -495,6 +496,8 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
           <button className="ui-btn ui-btn-sm" onClick={() => setSummary(undefined)}>收起摘要</button>
         </div>
         {savedSession && <p className="text-muted">{modes[savedSession.mode]} · 累计学习 {clockText(savedSession.seconds)} · 休息 {clockText(savedSession.break)}</p>}
+        {savedSession && !savedSession.done && !a.done[savedSession.task.id] && progress.scope &&
+          <SessionReceipt session={savedSession} pending={!!progress.broken || progress.entries.some(e => e.ticket.change.point.session === savedSession.id)} />}
         {savedSession?.note && <p className="whitespace-pre-wrap break-words">{savedSession.note}</p>}
       </div>}
       {stale && <Notice tone="warn">{otherDay ? '规划日期或时区已变化。请先复制需要保留的内容，再取消预览。' :
@@ -521,6 +524,9 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
         {!urgent && <a className="ui-btn" href="#practice/review">快速复习</a>}
         </div>
       </div>}
+      {showSuggestion && !retry && progress.scope && <StudyHandoff key={progress.scope} scope={progress.scope} sessions={sessions}
+        entries={progress.entries} broken={progress.broken} disabled={disabled || a.merged || progress.saving}
+        refresh={() => refresh(n => n + 1)} revoke={clear} resume={(session, offset) => setRunning({ session, offset })} />}
       {compact && <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 flex-1 break-words text-muted">{upcoming ? '接下来 · ' + upcoming.title : '完成后可查看今日总结'}</span>
         <button className="ui-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起安排' : '全部安排'}</button>

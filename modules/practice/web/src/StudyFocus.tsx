@@ -33,7 +33,9 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
   save: (point: Point, title: string) => Promise<boolean>; waiting: number; offline: boolean; protectedCopy: boolean; open?: () => void; lock?: () => void
 }) {
   const [, redraw] = useState(0)
-  const [bookmark, remember] = useState(session.bookmark)
+  const [positions, remember] = useState<FocusBookmark[]>(() =>
+    session.bookmark ? [session.bookmark, ...(session.previous_bookmarks ?? [])] : [])
+  const bookmark = positions[0]
   const [ink, setInk] = useState(session.ink ?? [])
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -156,7 +158,9 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
     const id = newID()
     const xy = change.ink
     if (change.bookmark) {
-      remember(change.bookmark)
+      // 先保留本机顺序，等回执刷新后再按服务端事件重建。选择旧位置阅读本身不写入停点。
+      const mark = change.bookmark
+      remember(previous => [mark, ...previous])
       setNotice('本次专注已选择' + (change.bookmark.line ? '第 ' + change.bookmark.line + ' 行' : '播放位置') + '，回到资料列表可继续。')
     } else setInk(old => xy ? [...old, { id, xy }] : old.filter(v => v.id !== change.erase))
     timer.activity = now()
@@ -473,7 +477,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
           <div className="@container/panes min-w-0 flex-1">
             <div className="flex min-w-0 flex-col gap-y-4 @min-[42rem]/panes:flex-row">
               {reading && <section aria-label="专注阅读" hidden={!showText} className="min-w-0 @min-[42rem]/panes:min-w-[17rem]" style={{ flex: showSide ? split : 1 }}>
-                <FocusReading bookmark={bookmark} pin={value => annotate({ bookmark: value })} visible={showText} task={session.task} reading={reading} markQuestion={question} excerpt={append} ask={tutor.selectReading} disabled={blocked} />
+                <FocusReading positions={positions} pin={value => annotate({ bookmark: value })} visible={showText} task={session.task} reading={reading} markQuestion={question} excerpt={append} ask={tutor.selectReading} disabled={blocked} />
               </section>}
               {/* 键盘和辅助技术使用上方原生滑杆。这里提供同一操作的鼠标与触屏拖动，双击恢复默认比例。 */}
               {showText && showSide && <div aria-hidden="true" title="拖动调整资料宽度，双击恢复"
@@ -490,6 +494,16 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
                       value={timer.note} disabled={moving || busy || publication.busy} onChange={e => { timer.note = e.target.value; timer.activity = now(); redraw(v => v + 1) }} />
                   </label>
                   <FocusInput photo append={append} disabled={!showNote || moving || !!error || publication.busy} />
+                  {!!session.notes?.length && <details className="my-2">
+                    <summary className="cursor-pointer">核对之前的停点笔记（{session.notes.length}）</summary>
+                    <p className="text-xs text-muted">包含其他设备保存的内容。仅在选择追加后才会写入当前笔记。</p>
+                    <div className="max-h-64 overflow-y-auto">
+                      {session.notes.slice().reverse().map((value, i) => <div key={i} className="space-y-1 border-b border-hairline py-2">
+                        <p className="whitespace-pre-wrap break-words">{value}</p>
+                        <button type="button" className="ui-btn min-h-11" disabled={blocked} onClick={() => append(value)}>追加到当前笔记</button>
+                      </div>)}
+                    </div>
+                  </details>}
                   <FocusInk ink={ink} save={annotate} disabled={moving || !!error || publication.busy} />
                   {publication.panel}
                 </div>
@@ -509,7 +523,7 @@ export function StudyFocus({ goal, startImmersed, plan, noteAccess, session, off
           <button className="ui-btn" disabled={blocked} onClick={() => void leave(false)}>保存并退出</button>
           <button className="ui-btn ui-btn-primary" disabled={blocked} onClick={() => void leave(true)}>完成任务</button>
         </div>
-        <p className="text-xs text-muted">每分钟保存进度。切到后台仅统计连续播放的课程，跳播或中断会暂停计时。完成任务只记录进度，评分在练习中提交。</p>
+        <p className="text-xs text-muted">每分钟保存进度。换设备前请保存并退出，在今日计划核对停点版本。切到后台仅统计连续播放的课程，跳播或中断会暂停计时。完成任务只记录进度，评分在练习中提交。</p>
       </div>
     </Card>
   </div>

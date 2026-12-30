@@ -272,11 +272,7 @@ func (m *Module) handleStudyDay(w http.ResponseWriter, r *http.Request) {
 	}
 	if protect && access != nil {
 		// 只有已核对工作区的今日视图需要区间去重。普通接口和已完成任务不额外暴露行为时间线。
-		for _, session := range agenda.Sessions {
-			if !session.Done && !agenda.Done[session.Task.ID] {
-				session.Clock = session.ResumeIntervals()
-			}
-		}
+		agenda.PrepareResume(history)
 		result["access"] = access
 	}
 	writeJSON(w, 200, result)

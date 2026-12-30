@@ -35,7 +35,8 @@ function select(data: StudyData, offset: number, range: DayRange, started?: Sess
   for (const task of items) if (done[task.id]) completed[task.id] = true
   return { end: data.end, now: started?.started ?? data.now, offset, range, agenda: {
     day, version: items.length ? version : '', done: completed, merged: merged && !!(items.length || open.length), items,
-    sessions: open.map(s => ({ ...s, notes: undefined })),
+    // 版本号仅供在线核对。历史定位与历史笔记不扩充已授权的下载范围，离线保留最后位置及本机待交事件。
+    sessions: open.map(s => ({ ...s, notes: undefined, resume_version: undefined, previous_bookmarks: undefined })),
   } }
 }
 

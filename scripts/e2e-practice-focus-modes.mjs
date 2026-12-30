@@ -78,6 +78,112 @@ async function verify() {
       )
     await check(rail + '.offsetWidth===' + width, tab)
   }
+  if (process.argv.includes('--handoff')) {
+    // 服务端使用同一账号，两台浏览器隔离本机材料。两端各自持有数据库的同步收敛由 TestPracticeResume 核对。
+    const material = randomUUID()
+    const book = {
+      title: '接续手册',
+      subject: 'Go',
+      source: { format: 'markdown', edition: '第一版' },
+      progress: { state: 'new' },
+    }
+    assert.equal(
+      (await app.api('POST', '/api/practice/materials', { id: material, material, value: book })).status,
+      200,
+    )
+    await start('free')
+    const session = (await agenda()).sessions[0].id
+    await click('保存并退出')
+    await check(body + ".includes('累计学习')")
+    for (const line of [2, 44, 3]) {
+      const point = { session, bookmark: { material, revision: material, line }, note: '笔记第' + line + '行' }
+      assert.equal((await app.api('POST', path, { id: randomUUID(), day, point })).status, 200)
+    }
+    const confirmed = (await app.api('GET', path + '?protect=1')).json.agenda.sessions[0]
+    const code = confirmed.resume_version.slice(0, 12)
+    const mobile = await browser.tab(url, { isolated: true, width: 390, height: 844, wait: 1300 })
+    /** fill 接收输入框名称 label 与字符串 value，异步通过真实输入事件修改临时页面，缺失输入框时失败。 */
+    async function fill(label, value) {
+      const element = 'document.querySelector("[aria-label=' + label + ']")'
+      await check('!!' + element, mobile)
+      await mobile.eval(element + '.focus();' + element + '.select()')
+      await mobile.type(value)
+    }
+    /** expand 接收区域标题 label（string），展开匹配的原生详情控件，无业务返回值，未找到则超时。 */
+    async function expand(label) {
+      await check(
+        `[...document.querySelectorAll('summary')].some(s=>{if(!s.textContent.startsWith('${label}'))return false;s.parentElement.open=true;return true})`,
+        mobile,
+      )
+    }
+    // 只在接收端准备第 2、3 行。历史第 44 行不得回落到第 2 行，也不应把回读写为当前进度。
+    await mobile.eval("location.hash='#practice/materials'")
+    await click('准备离线阅读', mobile)
+    await fill('离线阅读文本', '不在范围内\n上次位置\n最新位置')
+    await fill('起始行', '2')
+    await fill('结束行', '3')
+    await mobile.eval("document.querySelector('[aria-label=允许本机保存选段]').click()")
+    await click('加密保存选段', mobile)
+    await check("Object.keys(localStorage).some(k=>k.startsWith('practice.reading.v1.'))", mobile)
+    await mobile.eval("location.hash='#practice/today'")
+    await expand('换设备继续学习')
+    await fill('原设备停点版本', code === '000000000000' ? 'ffffffffffff' : '000000000000')
+    await check(body + ".includes('未找到相同版本') && !" + body + ".includes('从此停点继续')", mobile)
+    await fill('原设备停点版本', code)
+    await check(body + ".includes('第 3 行') && document.documentElement.scrollWidth<=innerWidth", mobile)
+    // 模拟列表显示后才到达的同短号版本。只改下一次核对的应答，确保界面按完整版本拒绝开启旧会话。
+    await mobile.eval(`{
+      const send = window.fetch
+      /** 接收原始请求参数，返回一次模拟版本冲突的响应。非核对请求及网络错误原样传递。 */
+      window.fetch = async (...args) => {
+        if (!String(args[0]?.url ?? args[0]).includes('/practice/study-day?protect=1')) return send(...args)
+        window.fetch = send
+        const response = await send(...args)
+        const data = await response.json()
+        const target = data.agenda.sessions[0]
+        const version = target.resume_version
+        target.resume_version = version.slice(0,-1) + (version.endsWith('a') ? 'b' : 'a')
+        return Response.json(data)
+      }
+      true
+    }`)
+    await click('从此停点继续', mobile)
+    await check(body + ".includes('进度或计划已变化') && !" + panel, mobile)
+    await click('从此停点继续', mobile)
+    const editor = "document.querySelector('textarea[placeholder*=读到]')"
+    await check(editor + "?.value==='笔记第3行'", mobile)
+    await expand('核对之前的停点笔记')
+    await click('追加到当前笔记', mobile)
+    await check(editor + ".value==='笔记第3行\\n笔记第44行'", mobile)
+    await click('阅读资料', mobile)
+    const select = "document.querySelector('[aria-label=专注历史位置]')"
+    await check(select + '?.options.length===3', mobile)
+    /** choose 接收历史下标 index（number），异步切换预览，超界或实际位置差异由后续断言报告。 */
+    async function choose(index) {
+      await mobile.eval(
+        select + '.selectedIndex=' + index + ';' + select + ".dispatchEvent(new Event('change',{bubbles:true}))",
+      )
+    }
+    await choose(1)
+    await check(body + ".includes('版本或选段暂不可用')", mobile)
+    await choose(2)
+    await click('继续本次专注 · 第 2 行', mobile)
+    await check("document.querySelector('[aria-label=\"选中第 2 行\"]')?.getAttribute('aria-pressed')==='true'", mobile)
+    await click('保存并退出', mobile)
+    await check(body + ".includes('累计学习')", mobile)
+    const after = (await app.api('GET', path + '?protect=1')).json.agenda.sessions[0]
+    assert.equal(after.id, session)
+    assert.equal(after.bookmark.line, 3)
+    assert.equal(after.note, '笔记第3行\n笔记第44行')
+    assert.notEqual(after.resume_version, confirmed.resume_version)
+    await expand('换设备继续学习')
+    await fill('原设备停点版本', code)
+    await check(body + ".includes('未找到相同版本')", mobile)
+    browser.close()
+    console.log('通过版本核对、窄屏接续、历史笔记合并、越界保护与原行回读')
+    return
+  }
+
   for (const [i, mode] of modes.entries()) {
     await start(mode)
     const session = (await agenda()).sessions.find((s) => !s.done)

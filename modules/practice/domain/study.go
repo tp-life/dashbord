@@ -252,10 +252,12 @@ func (e StudyEvent) Validate() error {
 type Session struct {
 	Bookmark *FocusBookmark `json:"bookmark,omitempty"`
 	// 只在受保护的续学响应中按需组装，不进入原始同步事件和报告。
-	Clock          *ResumeClock `json:"clock,omitempty"`
-	VisibleSeconds int64        `json:"visible_seconds,omitempty"`
-	visible        []Span
-	Ink            []InkStroke `json:"ink,omitempty"`
+	Clock             *ResumeClock    `json:"clock,omitempty"`
+	ResumeVersion     string          `json:"resume_version,omitempty"`
+	PreviousBookmarks []FocusBookmark `json:"previous_bookmarks,omitempty"`
+	VisibleSeconds    int64           `json:"visible_seconds,omitempty"`
+	visible           []Span
+	Ink               []InkStroke `json:"ink,omitempty"`
 	Focus
 	ID      string   `json:"id"`
 	Day     Day      `json:"day"`
