@@ -4,6 +4,7 @@ package practice
 import (
 	"dashbord/modules/practice/application"
 	"dashbord/modules/practice/domain"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
@@ -183,6 +184,40 @@ func (s *Store) tutorCalls(owner string, pending bool) ([]application.TutorCall,
 	return out, rows.Err()
 }
 
+// handleMediaReceipt 接收响应器 w、请求 r 与宿主身份 owner（字符串），返回本人指定媒体调用的核对状态，无函数返回值。
+// 恢复时调用可能已超出最近二十条流水。只读一条，不锁库、不读取正文；无记录不代表可自动重发。
+func (m *Module) handleMediaReceipt(w http.ResponseWriter, r *http.Request, owner string) {
+	id := r.URL.Query().Get("media_receipt")
+	purpose := r.URL.Query().Get("purpose")
+	if r.Header.Get("X-Practice-Scope") == "" || uuid.Validate(id) != nil || (purpose != "speech" && purpose != "caption_translation") {
+		writeJSON(w, 400, map[string]string{"error": "请核对媒体操作号、用途与工作区"})
+		return
+	}
+	if m.studyPrivateAccess(w, r) == "" {
+		return
+	}
+	// 先看进行中状态再查流水。正在预留的请求即使还没有写入账本也要阻止重发。
+	if m.tutorGate.Running(owner, id) {
+		writeJSON(w, 200, map[string]string{"state": "running"})
+		return
+	}
+	var state string
+	var pending bool
+	err := m.Store.db().QueryRow("SELECT state,"+pendingReceipt+" FROM practice_tutor_calls WHERE owner=? AND purpose=? AND id=?", owner, purpose, id).Scan(&state, &pending)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		state = "missing"
+	case err != nil:
+		writeJSON(w, 503, map[string]string{"error": "本机调用记录暂时不可用"})
+		return
+	case pending:
+		state = "pending"
+	default:
+		state = "settled"
+	}
+	writeJSON(w, 200, map[string]string{"state": state})
+}
+
 // handleTutor 接收宿主授权后的 HTTP 写入器 w 和请求 r，无返回值。预览、确认与撤销分别校验，拒绝伪造身份、模型或额外字段。
 func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -192,6 +227,10 @@ func (m *Module) handleTutor(w http.ResponseWriter, r *http.Request) {
 	}
 	if owner == "" {
 		writeJSON(w, 403, map[string]string{"error": "未能确认当前身份，仍可使用手动学习"})
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Query().Has("media_receipt") {
+		m.handleMediaReceipt(w, r, owner)
 		return
 	}
 	if purpose := r.URL.Query().Get("media"); r.Method == http.MethodGet && purpose != "" {

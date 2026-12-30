@@ -9,6 +9,8 @@ import (
 
 // MaterialCandidates 保存同一线索下的资料编号。按组返回，避免大量同名资料两两展开造成平方级响应。
 type MaterialCandidates struct {
+	// 使用结构化标记提示译本风险，页面不依赖线索文案判定是否可移除。
+	Alias   bool     `json:"alias,omitempty"`
 	Reason  string   `json:"reason"`
 	Members []string `json:"members"`
 }
@@ -136,7 +138,7 @@ func FindMaterialCandidates(states []MaterialState) []MaterialCandidates {
 				continue
 			}
 			slices.Sort(ids)
-			result = append(result, MaterialCandidates{Reason: reason, Members: ids})
+			result = append(result, MaterialCandidates{Reason: reason, Members: ids, Alias: i == len(materialReasons)-1})
 		}
 	}
 	return append(result, subjectCandidates(states)...)
@@ -144,6 +146,8 @@ func FindMaterialCandidates(states []MaterialState) []MaterialCandidates {
 
 // MaterialMatch 是一次明确确认的书目整理。选择和双方父版本决定回执号，跨设备独立确认相同选择只产生同一对修订。
 type MaterialMatch struct {
+	// 仅拒绝本次核对的双方版本。零值不进入旧载荷，避免历史记录因新增选择而改变摘要。
+	Reject  bool     `json:"reject,omitempty"`
 	Source  string   `json:"source"`
 	Heads   []string `json:"heads"`
 	Tags    bool     `json:"tags"`
@@ -155,6 +159,9 @@ type MaterialMatch struct {
 // key 接收保留资料编号和当前版本集合，返回稳定的主修订号。显式区分补标签、补学科、复制关联及移除，避免重试误用其他选择。
 func (c MaterialMatch) key(keep string, heads []string) string {
 	fields := ""
+	if c.Reject {
+		fields = "x"
+	}
 	if c.Tags {
 		fields += "t"
 	}
@@ -185,7 +192,11 @@ func (r MaterialRevision) validMatch() bool {
 	if c == nil {
 		return true
 	}
-	return r.Seq > 1 && !r.Removed && r.At == ImportedAt && r.ImportKey == "" && !r.UndoImport && r.Citation == nil && len(c.Source) == 36 && c.Source != r.Material && len(c.Heads) > 0 && len(c.Heads) <= 1024 && slices.IsSorted(c.Heads) && validParents(r.ID, c.Heads) && (c.Remove || c.Tags || c.Subject || c.Links) && r.ID == c.key(r.Material, r.Parents)
+	// 拒绝候选不能同时悄悄补字段或移除书目。同步合入时也使用同一互斥约束。
+	if c.Reject == (c.Remove || c.Tags || c.Subject || c.Links) {
+		return false
+	}
+	return r.Seq > 1 && !r.Removed && r.At == ImportedAt && r.ImportKey == "" && !r.UndoImport && r.Citation == nil && len(c.Source) == 36 && c.Source != r.Material && len(c.Heads) > 0 && len(c.Heads) <= 1024 && slices.IsSorted(c.Heads) && validParents(r.ID, c.Heads) && r.ID == c.key(r.Material, r.Parents)
 }
 
 // Plan 接收保留资料、核对时的版本、另一份资料和目标投影，返回待追加修订或冲突原因。空修订表示原样重试。
@@ -197,6 +208,16 @@ func (c MaterialMatch) Plan(keep MaterialState, heads []string, other MaterialSt
 // PlanConfirmed 接收双方资料状态、当前保留版本、目标集合和人工核对标志 manual（bool）。返回整理修订或冲突错误。
 // 人工核对只补足名称线索，不能覆盖版本校验、进度保护、引用保护和撤销约束。模型输出不能设置此标志。
 func (c MaterialMatch) PlanConfirmed(keep MaterialState, heads []string, other MaterialState, goals []Projection, manual bool) ([]MaterialRevision, error) {
+	if c.Reject {
+		if c.Source != other.Material || c.Remove || c.Tags || c.Subject || c.Links || manual {
+			return nil, ExchangeIssue("拒绝候选不能同时整理资料")
+		}
+		// 拒绝是无方向的。两端交换主次后拒绝同一对，也只追加同一个操作。只交换调用方提供的版本，不能代入最新版本。
+		if keep.Material > other.Material {
+			c.Source, c.Heads, heads = keep.Material, heads, c.Heads
+			keep, other = other, keep
+		}
+	}
 	id := c.key(keep.Material, heads)
 	for _, r := range keep.History {
 		if r.ID == id && r.Match != nil {
@@ -232,10 +253,16 @@ func (c MaterialMatch) PlanConfirmed(keep MaterialState, heads []string, other M
 		slices.SortFunc(a.Links, CompareMaterialLinks)
 		a.Links = slices.Compact(a.Links)
 	}
-	if !c.Remove && SameMaterial(a, keep.Value) {
+	if !c.Reject && !c.Remove && SameMaterial(a, keep.Value) {
 		return nil, ExchangeIssue("请选择需要补齐的内容")
 	}
 	if c.Remove {
+		// 译名、缩写只能用于候选，不能据此断定两个版本相同。版次明确不同或书名只靠别名匹配时，允许补标签但禁止移除。
+		family := bookFamily(a.Title)
+		if (a.Source.Edition != "" && b.Source.Edition != "" && a.Source.Edition != b.Source.Edition) ||
+			(family != "" && family == bookFamily(b.Title) && materialTitle(a.Title) != materialTitle(b.Title)) {
+			return nil, ExchangeIssue("版次不同或可能是译本，请保留两份资料")
+		}
 		// 已有个人内容不得因书目整理失去入口。重复资料的旧定位、版本和原始链接始终留在本条历史，可从已移除恢复。
 		if len(other.Citations) > 0 || b.Progress.State != "new" || b.Progress.Resume != "" || b.Progress.Point != (PlaybackPoint{}) || b.Outline != nil {
 			return nil, ExchangeIssue("另一份资料已有卡片引用或学习进度，请保留两份")
@@ -273,13 +300,16 @@ func (c MaterialMatch) PlanConfirmed(keep MaterialState, heads []string, other M
 
 // MatchProtection 从双边操作重建核对记录。撤销值只留在服务端，禁止由客户端提供前像。
 type MatchProtection struct {
-	ID      string             `json:"id"`
-	Keep    string             `json:"keep"`
-	Source  string             `json:"source"`
-	Removed bool               `json:"removed"`
-	Undone  bool               `json:"undone"`
-	Reason  string             `json:"reason,omitempty"`
-	Undo    []MaterialRevision `json:"-"`
+	Rejected bool `json:"rejected,omitempty"`
+	// 仅反馈当前仍被拒绝的一对编号。换版或撤销后历史仍在，但新版本应当重新参加查重。
+	HiddenPair []string           `json:"hidden_pair,omitempty"`
+	ID         string             `json:"id"`
+	Keep       string             `json:"keep"`
+	Source     string             `json:"source"`
+	Removed    bool               `json:"removed"`
+	Undone     bool               `json:"undone"`
+	Reason     string             `json:"reason,omitempty"`
+	Undo       []MaterialRevision `json:"-"`
 }
 
 // undoMaterialMatch 接收当前书目、要撤回的修订和主操作号，返回恢复前像的修订或版本错误。只撤销完全匹配的末次修改。
@@ -332,7 +362,7 @@ func MaterialMatchHistory(states []MaterialState) ([]MatchProtection, bool) {
 	}
 	for _, r := range main {
 		c := r.Match
-		p := MatchProtection{ID: r.ID, Keep: r.Value.Title, Source: current[c.Source].Value.Title, Removed: c.Remove}
+		p := MatchProtection{ID: r.ID, Rejected: c.Reject, Keep: r.Value.Title, Source: current[c.Source].Value.Title, Removed: c.Remove}
 		parts := []MaterialRevision{r}
 		missing := current[r.Material].Status == "incomplete" || current[c.Source].Status == "incomplete"
 		for _, id := range c.Heads {
@@ -369,6 +399,10 @@ func MaterialMatchHistory(states []MaterialState) ([]MatchProtection, bool) {
 				}
 				p.Undo = append(p.Undo, inverse)
 			}
+		}
+		// 只抑制用户实际看过的版本。同组第三份资料以及任意一边的新修订都不继承这个判断。
+		if c.Reject && !p.Undone && p.Reason == "" && slices.Equal(current[c.Source].Heads, c.Heads) {
+			p.HiddenPair = []string{r.Material, c.Source}
 		}
 		result = append(result, p)
 	}

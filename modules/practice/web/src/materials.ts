@@ -23,15 +23,15 @@ export type Material = {
   progress: { state: keyof typeof progress; resume: string; point?: PlaybackPoint }
 }
 export type Citation = { card: string; heads: string[]; conflict: boolean }
-export type Revision = { match?: { source: string }; match_ref?: string; import_key?: string; undo_import?: boolean; citation?: { card: string; detach: boolean; section?: string; clip?: MediaClip }; id: string; at: number; seq: number; value: Material; removed: boolean }
+export type Revision = { match?: { source: string; reject?: boolean }; match_ref?: string; import_key?: string; undo_import?: boolean; citation?: { card: string; detach: boolean; section?: string; clip?: MediaClip }; id: string; at: number; seq: number; value: Material; removed: boolean }
 export type Item = {
   material: string; heads: string[]; citations?: Citation[]; history: Revision[]; value: Material
   status: 'active' | 'removed' | 'conflict' | 'incomplete'
 }
 export type Shelf = {
   items: Item[]; targets: Target[]
-  candidates?: { reason: string; members: string[] }[]
-  comparisons?: { id: string; keep: string; source: string; removed: boolean; undone: boolean; reason?: string }[]
+  candidates?: { alias?: boolean; reason: string; members: string[] }[]
+  comparisons?: { rejected?: boolean; hidden_pair?: string[]; id: string; keep: string; source: string; removed: boolean; undone: boolean; reason?: string }[]
   match_missing?: boolean
 }
 export type Seed = Link & { title: string; subject: string; anchor: string }

@@ -45,6 +45,16 @@ func TestMaterialMatch(t *testing.T) {
 		t.Fatal("允许复制失效定位")
 	}
 	goals := []Projection{{ID: "root", Goal: Goal{Nodes: []Node{{ID: "step"}}}}}
+	if _, err := choice.Plan(keep, keep.Heads, other, goals); err == nil {
+		t.Fatal("不同提交版本被当作可移除的重复项")
+	}
+	// 后续单独验证同一提交下的引用、进度和原子撤销，不让版次检查遮住其他失败原因。
+	right.Value.Source.Edition = left.Value.Source.Edition
+	states, err = MaterialHistory([]MaterialRevision{left, right})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, other = states[0], states[1]
 	used := other
 	used.Value.Progress.State = "reading"
 	if _, err = choice.Plan(keep, keep.Heads, used, goals); err == nil {

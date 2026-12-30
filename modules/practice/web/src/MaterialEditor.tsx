@@ -114,7 +114,7 @@ export function MaterialEditor({ scope, shelf, original, seed, close, saved, rel
       <summary className="cursor-pointer font-medium">资料历史 · {original.history.length}</summary>
       <div className="max-h-64 space-y-2 overflow-y-auto py-2">
         {[...original.history].reverse().map(r => <section className="space-y-1 rounded-lg border border-hairline p-3" key={r.id}>
-          <p className="text-xs text-muted">版本 {r.seq} · {r.match ? '整理主资料' : r.match_ref ? (r.removed ? '移除重复项' : '撤销整理') : r.import_key ? '资料包导入' : r.undo_import ? '撤销资料导入' : new Date(r.at * 1000).toLocaleString()}
+          <p className="text-xs text-muted">版本 {r.seq} · {r.match?.reject ? '拒绝重复候选' : r.match ? '整理主资料' : r.match_ref ? (r.removed ? '移除重复项' : '撤销整理') : r.import_key ? '资料包导入' : r.undo_import ? '撤销资料导入' : new Date(r.at * 1000).toLocaleString()}
             {original.heads.includes(r.id) && ' · 当前分支'}{r.citation ? (r.citation.detach ? ' · 解除卡片引用' : ' · 卡片引用定位') : r.removed && ' · 移除请求'}</p>
           <p>{r.value.title} · {formats[r.value.source.format]} · {r.value.subject} {r.value.tags.join(' / ')}</p>
           <p>{locationOf(r.value.source)} {r.value.source.url}</p>

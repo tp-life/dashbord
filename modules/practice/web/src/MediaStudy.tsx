@@ -1,5 +1,5 @@
 // 本机媒体学习与引用回放。输入是本次显式选择的文件，关闭、换源或工作区撤权会停止播放并撤销对象地址。
-// 仅明确提交的停点、目录、手写笔记及片段定位进入已有资料修订。播放时间、草稿、字幕与听写结果不写入历史或设备缓存。
+// 仅明确提交的停点、目录、手写笔记及片段定位进入已有资料修订。整轨续作仅按次选择本机加密保存，其余播放、听写与字幕草稿不写入历史。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Dialog, Notice } from './runtime'
 import { errText, newID } from './shared'
@@ -316,7 +316,7 @@ export function MediaRoom({ owner, item, scope, fixed, reload, close, inline }: 
           </>}
         </div>
         {limit && <MediaCaptions at={ms} bounds={limit} fixed={fixed} chosen={selected} original={fixed ? undefined : setCues}
-          context={fixed || inline ? undefined : { material:item.material, heads:item.heads, scope, version:file.version, panel, file:file.input,
+          context={fixed || inline ? undefined : { material:item.material, heads:item.heads, scope, version:file.version, panel, file:file.input, checkpointKey:owner?.scope === scope ? owner.key : undefined,
             toggle:open => {
               if (open) player.current?.pause()
               openPanel(open)

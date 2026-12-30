@@ -13,7 +13,7 @@ type Preview = { id: string; expires: number; quote: Quote; route: { model:strin
 type Pair = { index:number; text:string }
 type Edits = Record<number,string>
 export type CaptionContext = {
-  scope:string; material:string; heads:string[]; version:string
+  scope:string; material:string; heads:string[]; version:string; checkpointKey?: CryptoKey
   file: File; panel?: 'speech' | 'translation'; toggle:(panel?: 'speech' | 'translation') => void
 }
 type Props = {

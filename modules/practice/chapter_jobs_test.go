@@ -14,6 +14,14 @@ import (
 
 // TestChapterJobs 接收测试上下文 t，无返回值。原文泄露、范围漂移、回执失效、误复用或重启后重复执行均报告失败。
 func TestChapterJobs(t *testing.T) {
+	for _, mode := range []string{"quick", "study", "deep"} {
+		// 每档拆解使用独立测试库，以免一档的临时许可、故障触发器或版本修订干扰另一档。
+		t.Run(mode, func(t *testing.T) { verifyChapterMode(t, mode) })
+	}
+}
+
+// verifyChapterMode 接收测试上下文 t 与拆解档位 mode（字符串），无返回值。验证每档都能独立完成暂停、回滚、重启与增量重跑，异常立即终止当前子用例。
+func verifyChapterMode(t *testing.T, mode string) {
 	wb, s := openTestPracticeStore(t)
 	ctx := t.Context()
 	const now int64 = 1873000000
@@ -38,7 +46,7 @@ func TestChapterJobs(t *testing.T) {
 		return j
 	}
 	const text = "# 第一章\n通道是指通信机制。因为需要同步。然而要考虑阻塞。仅限本机片段甲\n~~~go\n# 伪章节\n~~~\n第二章 数据\n内容乙。\nChapter 3\n不处理的丙"
-	preview := application.ChapterCommand{Action: "preview", Material: material, Mode: "deep", Text: text}
+	preview := application.ChapterCommand{Action: "preview", Material: material, Mode: mode, Text: text}
 	plan := apply(preview)
 	if plan.Total != 3 || plan.Parts[1].Line != 6 {
 		t.Fatal("分章不准确", plan)
@@ -71,8 +79,23 @@ func TestChapterJobs(t *testing.T) {
 	}
 	advance()
 	paused := apply(application.ChapterCommand{ID: j.ID, Action: "pause", Control: j.Control})
-	if paused.Done != 1 || paused.Parts[0].Result.Contrast == "" || paused.Parts[0].Result.Concept != "通道" || paused.Parts[1].Result != nil {
+	if paused.Done != 1 || paused.Parts[0].Result == nil || paused.Parts[1].Result != nil {
 		t.Fatal("暂停丢失检查点", paused)
+	}
+	// 快速档只取摘要，系统档增加练习，深度档再提炼争议。不能把另一档的结果当成本档检查点。
+	first := paused.Parts[0].Result
+	if first.Summary == "" || (mode != "quick") != (first.Concept == "通道" && first.Exercise != "") ||
+		(mode == "deep") != (first.Contrast != "" && first.Project != "") {
+		t.Fatal("拆解内容不符合档位", mode, first)
+	}
+	for _, other := range []string{"quick", "study", "deep"} {
+		if other != mode {
+			probe := preview
+			probe.Mode = other
+			if apply(probe).Reused != 0 {
+				t.Fatal("复用了其他档位的检查点", mode, other)
+			}
+		}
 	}
 	if ok, err := s.advanceChapter(ctx, now); err != nil || ok {
 		t.Fatal("暂停任务仍执行", err)
