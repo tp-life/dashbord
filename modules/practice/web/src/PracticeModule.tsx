@@ -34,7 +34,7 @@ import type { RetrySelection } from './api'
 import { MistakesView } from './MistakesView'
 import { StudyReturn, useStudyReturn } from './studyReturn'
 import { useStudyWorkspace } from './studyWorkspace'
-import { GoalsView, type Goal, type Attachment } from './GoalsView'
+import { GoalsView, type Goal, type Attachment, type DraftOrigin } from './GoalsView'
 import { ReportsView } from './ReportsView'
 import { StudyNavigation, useStudyNavigation, groups, type Entry, type Navigation } from './StudyNavigation'
 import { ShareView } from './ShareView'
@@ -163,6 +163,7 @@ interface View {
   guided?: boolean
   goalID?: string
   goalDraft?: Goal
+  goalOrigin?: DraftOrigin
   goalMaterials?: Attachment[]
   questionDraft?: Question
   reportSession?: string
@@ -458,11 +459,11 @@ export function PracticeModule({ active }: { active: boolean }) {
                 retryGroup={retrySelection => setView({ tab: 'training', retrySelection })} />}
               {view.tab === 'memories' && <MemoryView rev={rev} seed={view.memoryDraft} />}
               {view.tab === 'reports' && <ReportsView rev={rev} key={view.reportID ?? view.reportSession} reportID={view.reportID} session={view.reportSession} open={openMastery} ask={reportQuestion => setView({ tab: 'tutor', reportQuestion })} />}
-              {view.tab === 'tutor' && <TutorView englishQuestion={view.englishQuestion} labQuestion={view.labQuestion} reportQuestion={view.reportQuestion} draftMemory={memoryDraft => setView({ tab: 'memories', memoryDraft })} key={view.tutorPurpose} initial={view.tutorPurpose} rev={rev} draftCard={cardDraft => setView({ tab: 'cards', cardDraft })} draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} draftQuestion={questionDraft => setView({ tab: 'training', questionDraft })} />}
+              {view.tab === 'tutor' && <TutorView englishQuestion={view.englishQuestion} labQuestion={view.labQuestion} reportQuestion={view.reportQuestion} draftMemory={memoryDraft => setView({ tab: 'memories', memoryDraft })} key={view.tutorPurpose} initial={view.tutorPurpose} rev={rev} draftCard={cardDraft => setView({ tab: 'cards', cardDraft })} draftGoal={goalDraft => setView({ tab: 'goals', goalDraft, goalOrigin: 'tutor' })} draftQuestion={questionDraft => setView({ tab: 'training', questionDraft })} />}
               {(view.tab === 'knowledge' || view.tab === 'materials') && <KnowledgeView key={view.tab + (view.concept ?? '')} materials={view.tab === 'materials'}
                 rev={rev} initial={view.concept} mastery={openMastery} draft={(goalDraft, goalMaterials) => setView({ tab: 'goals', goalDraft, goalMaterials })} openPoint={concept => setView({ tab: 'knowledge', concept })}
                 openGoal={goalID => setView({ tab: 'goals', goalID })} />}
-              {view.tab === 'goals' && <GoalsView goalID={view.goalID} clearGoal={() => setTab('goals')} session={workspace} lookup={view.shortcut === 'knowledge'} key={view.guided ? 'start' : 'goals'} finishGuide={view.guided ? () => setTab('today') : undefined} initialDraft={view.goalDraft} initialMaterials={view.goalMaterials} rev={rev} onReload={reload} onMastery={openMastery} />}
+              {view.tab === 'goals' && <GoalsView goalID={view.goalID} clearGoal={() => setTab('goals')} session={workspace} lookup={view.shortcut === 'knowledge'} key={view.guided ? 'start' : 'goals'} finishGuide={view.guided ? () => setTab('today') : undefined} initialDraft={view.goalDraft} initialOrigin={view.goalOrigin} initialMaterials={view.goalMaterials} rev={rev} onReload={reload} onMastery={openMastery} />}
               {(view.tab === 'training' || view.tab === 'exam' || view.tab === 'diagnosis') && <TrainingView
                 interview={jobPattern => setView({ tab: 'interview', shortcut: 'job', jobPattern })}
                 preset={view.tab === 'exam' ? 'exam' : view.tab === 'diagnosis' ? 'diagnose' : undefined} initialScene={view.scene} paperID={view.paperID} pattern={view.pattern} weakID={view.weakID} fromMistakes={view.mistakeGroups} retrySelection={view.retrySelection} feedbackID={view.feedbackID} initialDraft={view.questionDraft} key={view.tab !== 'training' ? view.tab : view.paperID ? 'paper:' + view.paperID : view.pattern ? 'pattern:' + view.pattern : view.weakID ? 'weak:' + view.weakID : view.feedbackID ?? view.concept} initial={view.concept} rev={rev} reload={reload} mastery={openMastery} />}
@@ -484,11 +485,11 @@ export function PracticeModule({ active }: { active: boolean }) {
               {view.tab === 'lists' && <ListsView rev={rev} onOpen={(s) => openProblem(s, 'list')} />}
               {view.tab === 'cards' && <CardsView quickCard={view.shortcut === 'card'} key={view.cardID} cardID={view.cardID} initialDraft={view.cardDraft} rev={rev} onReload={reload} />}
               {view.tab === 'review' && <ReviewView filter={view.reviewFilter ?? 'all'} setFilter={openReview} rev={rev} onOpenProblem={(s) => openProblem(s, 'review')} onReload={reload} />}
-              {view.tab === 'library' && <LibraryView draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} />}
+              {view.tab === 'library' && <LibraryView draftGoal={goalDraft => setView({ tab: 'goals', goalDraft, goalOrigin: 'library' })} rev={rev} />}
               {view.tab === 'subjects' && <SubjectsView key={view.goalID} initial={view.goalID} rev={rev} />}
               {view.tab === 'english' && <EnglishView key={view.dictation ? 'dictation' : 'english'} blind={view.dictation} rev={rev} ask={englishQuestion => setView({ tab: 'tutor', englishQuestion })} />}
-              {view.tab === 'workshop' && <LabView workshop draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} />}
-              {view.tab === 'research' && <ResearchView draftGoal={goalDraft => setView({ tab: 'goals', goalDraft })} rev={rev} enabled={codelabOn} reload={reload} />}
+              {view.tab === 'workshop' && <LabView workshop draftGoal={goalDraft => setView({ tab: 'goals', goalDraft, goalOrigin: 'workshop' })} rev={rev} review={labQuestion => setView({ tab: 'tutor', labQuestion })} />}
+              {view.tab === 'research' && <ResearchView draftGoal={goalDraft => setView({ tab: 'goals', goalDraft, goalOrigin: 'research' })} rev={rev} enabled={codelabOn} reload={reload} />}
               {(view.tab === 'interview' || view.tab === 'architecture') && <InterviewView initialPattern={view.jobPattern}
                 shortcut={view.tab === 'architecture' ? 'architecture' : view.shortcut}
                 leaveDesign={view.tab === 'architecture' ? () => setTab('interview') : undefined} rev={rev} onReload={reload} />}

@@ -34,31 +34,31 @@ export function swap<T>(rows: T[], first: T, second?: T) {
   return rows.map(r => r === first ? second : r === second ? first : r)
 }
 
-/** cyclePath 接收步骤数组 Step[]，返回第一个闭环的完整名称。未命名步骤按目录序号展示，保存时由服务端再次校验。 */
+/** cyclePath 接收步骤数组 Step[]，返回首尾重复的首个闭环节点序列，无环时返回空数组，无异常。保留节点身份以区分跨章同名步骤。 */
 export function cyclePath(nodes: Step[]) {
   const byID = new Map(nodes.map(n => [n.id, n]))
   const visited = new Set<string>()
   const stack: Step[] = []
-  /** visit 接收当前步骤 Step，返回闭环文字或空串。只将当前递归栈内的重复项判作环，允许共用前置步骤。 */
-  function visit(n: Step): string {
-    if (visited.has(n.id)) return ''
+  /** visit 接收当前步骤 Step，返回包含实际依赖边的闭环步骤或空数组。只将当前递归栈内的重复项判作环，允许共用前置步骤。 */
+  function visit(n: Step): Step[] {
+    if (visited.has(n.id)) return []
     const start = stack.indexOf(n)
-    if (start >= 0) return [...stack.slice(start), n].map(v => v.title || '步骤 ' + (nodes.indexOf(v) + 1)).join(' → ')
+    if (start >= 0) return [...stack.slice(start), n]
     stack.push(n)
     for (const id of n.requires) {
       const parent = byID.get(id)
       const loop = parent && visit(parent)
-      if (loop) return loop
+      if (loop?.length) return loop
     }
     stack.pop()
     visited.add(n.id)
-    return ''
+    return []
   }
   for (const n of nodes) {
     const loop = visit(n)
-    if (loop) return loop
+    if (loop.length) return loop
   }
-  return ''
+  return []
 }
 
 /** OrderButtons 接收层级名、当前序号、总数和移动/移除回调。返回带边界限制的操作组，修改只写入本地草稿。 */

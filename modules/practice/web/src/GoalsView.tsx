@@ -91,6 +91,20 @@ function readGoal(goal: Goal): Goal {
   return { ...goal, focus_mode: goal.focus_mode, stages: goal.stages, chapters: goal.chapters, accepted: goal.accepted ?? [], nodes: goal.nodes.map(n => ({ ...n, requires: n.requires ?? [] })) }
 }
 
+/** templateTitle 接收目标中保存的模板代号（string），只返回内置模板的原始标题。未知代号不展示，无异常。 */
+function templateTitle(key: string) {
+  return key === 'go' || key === 'english' ? '内置模板 · ' + templates[key].title : undefined
+}
+
+// 来源说明只在本次页面交接期间展示，不能把授权信息写入目标或离线草稿。
+const draftOrigins = {
+  tutor: '导师草案 · 请核对步骤和验收条件，确认后才创建目标。',
+  research: '源码研究 · 仅沿用研究标题与调用符号，不带入源码、路径或复述。',
+  workshop: '项目实战 · 仅按任务结构或课程阶段起草，不带入项目文件、运行结果或成绩。',
+  library: '内容库 · 从选中版本的单元起草，不带入原有学习进度。',
+}
+export type DraftOrigin = keyof typeof draftOrigins
+
 /** checks 接收验收文本（字符串），返回按原顺序去空去重的条件，不生成任何评分或异常。 */
 function checks(text: string) {
   return [...new Set(text.split('\n').map(line => line.trim()).filter(Boolean))]
@@ -120,6 +134,22 @@ export function GoalForm({ diagnosisScope, standalone, rev, edit, concepts, busy
   }
   const { nodes, paths, path } = outline(g)
   const loop = cyclePath(nodes)
+  // 名称可重复、可暂时为空。界面按本次目录编号说明方向，删除依赖只使用步骤号，避免解错同名节点。
+  const number = new Map(nodes.map((n, i) => [n.id, i + 1]))
+  /** stepLabel 接收节点 n（Step），返回含章节、序号的可读定位，无写入与异常。 */
+  function stepLabel(n: Step) {
+    return [path(n), '第 ' + number.get(n.id) + ' 步', n.title.trim()].filter(Boolean).join(' · ')
+  }
+  // 仅预览当前草案的结构。跳过的节点不再阻塞后续步骤，已完成情况仍由服务端按证据判断。
+  const byID = new Map(nodes.map(n => [n.id, n]))
+  const starts = nodes.filter(n => n.skip_reason === undefined && n.requires.every(id => byID.get(id)?.skip_reason?.trim()))
+  const invalid = nodes.filter(n => !n.title.trim() || !Number.isInteger(n.minutes) || n.minutes < 1 || n.minutes > 1440)
+  const incomplete = [
+    !g.title.trim() && '目标名称', !g.subject.trim() && '学科', !g.criteria.trim() && '验收条件',
+    (!Number.isInteger(g.minutes) || g.minutes < 1 || g.minutes > 1440) && '每天可用分钟（1 至 1440）',
+    !nodes.length && '至少一个步骤',
+    invalid.length > 0 && '第 ' + invalid.map(n => number.get(n.id)).join('、') + ' 步的名称或时长（1 至 1440 分钟）',
+  ].filter(Boolean)
   /** move 接收目录下标和移动方向，只交换同章相邻步骤，不改变其他章节顺序。越界无操作，无返回值。 */
   function move(index: number, by: number) {
     const first = nodes[index], second = nodes[index + by]
@@ -127,6 +157,7 @@ export function GoalForm({ diagnosisScope, standalone, rev, edit, concepts, busy
   }
   return <Card title={edit.version ? '编辑目标' : '规划新目标'} description="确认前可以修改每一步。跳过自评会保留「未评估」。">
     <fieldset disabled={busy} className="min-w-0 space-y-4">
+      {templateTitle(g.template) && <p className="text-xs text-muted">{templateTitle(g.template)}</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="想达成什么"><input className="ui-input" value={g.title} maxLength={120} placeholder="例如，独立完成英语工作汇报" onChange={e => patch({ title: e.target.value })} /></Field>
         <Field label="学科"><input className="ui-input" value={g.subject} placeholder="例如，英语" onChange={e => patch({ subject: e.target.value })} /></Field>
@@ -149,9 +180,10 @@ export function GoalForm({ diagnosisScope, standalone, rev, edit, concepts, busy
         <span className="text-xs text-muted">{g.nodes.length} 步{scheduled.length < g.nodes.length && ' · 跳过 ' + (g.nodes.length - scheduled.length) + ' 步'} · 共 {total} 分钟{g.minutes > 0 && total > 0 && ' · 约 ' + Math.ceil(total / g.minutes) + ' 天'}</span>
       </div>
       <RouteOutline goal={g} patch={patch} />
-      {nodes.map((n, i) => <div key={n.id} className="space-y-2 rounded-lg border border-hairline p-3">
+      {nodes.map((n, i) => <div key={n.id} role="group" aria-label={stepLabel(n)}
+        className={'space-y-2 rounded-lg border p-3 ' + (n.id === focus ? 'border-primary' : 'border-hairline')}>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted">第 {i + 1} 步</span>
+          <span className="text-xs text-muted">第 {i + 1} 步{n.id === focus && ' · 当前编辑'}</span>
           <input className="ui-input min-w-32 flex-1" autoFocus={n.id === focus} aria-label="节点名称" placeholder="这一步要练什么" value={n.title} onChange={e => update(n.id, { title: e.target.value })} />
           <input className="ui-input w-20" type="number" aria-label="节点分钟" min={1} max={1440} value={n.minutes || ''} onChange={e => update(n.id, { minutes: Number(e.target.value) })} />
           <span className="text-xs text-muted">分钟</span>
@@ -201,14 +233,28 @@ export function GoalForm({ diagnosisScope, standalone, rev, edit, concepts, busy
             <p>跳过后可安排后续步骤。保留已采纳任务，不计作完成或掌握。取消勾选可恢复排课。</p>
           </>}
         </div>
-        {g.nodes.length > 1 && <details className="text-xs text-muted"><summary className="cursor-pointer">前置步骤 · {n.requires.map(id => g.nodes.find(x => x.id === id)?.title).join('、') || '无'}</summary>
+        {g.nodes.length > 1 && <details className="text-xs text-muted"><summary className="cursor-pointer">前置步骤 · {n.requires.map(id => { const parent = byID.get(id); return parent ? stepLabel(parent) : '前置步骤已失效' }).join('、') || '无'}</summary>
           <div className="mt-2 flex flex-wrap gap-3">{nodes.map((x, j) => x.id !== n.id && <label key={x.id} className="flex items-center gap-1">
             <input type="checkbox" checked={n.requires.includes(x.id)} onChange={e => update(n.id, { requires: e.target.checked ? [...n.requires, x.id] : n.requires.filter(k => k !== x.id) })} />{j + 1}. {x.title}{x.chapter !== n.chapter && ' · ' + path(x)}
           </label>)}</div>
         </details>}
       </div>)}
       {missingReason && <Notice tone="warn">请为每个跳过的步骤填写原因。</Notice>}
-      {loop && <Notice tone="error">路线存在循环依赖，请取消其中一条前置关系。{loop}</Notice>}
+      {loop.length > 0 && <Notice tone="error">
+        <div className="min-w-0 space-y-2 break-words" role="group" aria-label="循环依赖">
+          <p>路线存在循环依赖。箭头指向必须先学的步骤，选择要解除的关系，保存前仍可修改。</p>
+          <p>{loop.map(stepLabel).join(' → ')}</p>
+          <div className="flex flex-wrap gap-2">
+            {loop.slice(0, -1).map((n, i) => {
+              const parent = loop[i + 1]
+              return <button key={n.id} className="ui-btn ui-btn-sm" title={stepLabel(n) + ' → ' + stepLabel(parent)}
+                onClick={() => update(n.id, { requires: n.requires.filter(id => id !== parent.id) })}>
+                解除第 {number.get(n.id)} 步对第 {number.get(parent.id)} 步的依赖
+              </button>
+            })}
+          </div>
+        </div>
+      </Notice>}
       {edit.resolves && <Notice tone="warn">确认后将采用表单中的完整目标和路线，关闭所选并发分支。所有原始修订仍可查阅。</Notice>}
       {picker && <RecordPicker nodes={g.nodes} rev={rev} limit={picker.step ? 1 : 200 - nodes.length} close={() => pick(undefined)} accept={rows => {
         const added = recordSteps(rows)
@@ -220,33 +266,51 @@ export function GoalForm({ diagnosisScope, standalone, rev, edit, concepts, busy
       <button className="ui-btn" disabled={nodes.length >= 200} onClick={() => patch({ nodes: [...g.nodes, newStep()] })}><Plus size={15} />添加步骤</button>
       <button className="ui-btn" disabled={standalone || nodes.length >= 200} onClick={() => pick({})}>从历史追加步骤</button>
       </div>
+      {!!edit.materials?.length && <p className="text-xs text-muted">
+        确认后将关联 {edit.materials.length} 份资料。移除对应步骤可取消关联，原资料和阅读进度不变。
+      </p>}
+      {incomplete.length > 0 ? <p className="text-xs text-muted">确认前请补齐或检查{incomplete.join('、')}。</p>
+        : !edit.version && !loop.length && !missingReason && <details className="break-words text-sm">
+          <summary className="cursor-pointer">核对路线 · {starts.length} 个起点 · {checks(g.criteria).length} 项验收条件</summary>
+          <p className="mt-2 text-xs text-muted">按前置关系可先学以下步骤。跳过不会记为掌握，具体安排以今日计划为准。</p>
+          <ul>{starts.map(n => <li key={n.id}>{stepLabel(n)} · {n.minutes} 分钟</li>)}</ul>
+          {!starts.length && <p>当前没有可安排的步骤，请检查跳过原因和前置关系。</p>}
+          <ol className="mt-2 list-inside list-decimal">{checks(g.criteria).map(c => <li key={c}>{c}</li>)}</ol>
+        </details>}
       <p role="status" className="text-xs text-muted">{status || '尚未修改。仅在确认后提交目标。'}</p>
       <div className="flex flex-wrap justify-end gap-2 border-t border-hairline pt-3">
         {park && <button className="ui-btn" onClick={park}>暂存并退出</button>}
         <button className="ui-btn" onClick={cancel}>取消</button>
         {edit.version && <span className="text-xs text-muted">保存后为「{labels[g.status]}」 · 已验收 {g.accepted.length}/{checks(g.criteria).length}</span>}
-        <button className="ui-btn ui-btn-primary" disabled={blocked || !!loop || missingReason} onClick={() => submit(edit)}>{busy ? '正在保存…' : edit.resolves ? '确认解决冲突' : edit.version ? '保存修订' : '确认创建'}</button>
+        <button className="ui-btn ui-btn-primary" disabled={blocked || loop.length > 0 || missingReason || incomplete.length > 0} onClick={() => submit(edit)}>{busy ? '正在保存…' : edit.resolves ? '确认解决冲突' : edit.version ? '保存修订' : '确认创建'}</button>
       </div>
     </fieldset>
   </Card>
 }
 
-/** RouteViews 接收记录摘要、目标投影及编辑节点回调，返回目录、依赖层级图或进度看板。旧服务无进度时只显示目录，避免误判达标。 */
-function RouteViews({ records, item, edit }: { records: ReturnType<typeof useRecords>; item: Item; edit: (id: string) => void }) {
-  const [view, setView] = useState('list')
+const routeNames = { list: '目录', graph: '路线图', board: '进度看板' }
+type RouteView = keyof typeof routeNames
+
+/** RouteViews 接收记录摘要、目标投影、当前视图、返回步骤号与导航回调，返回目录、依赖层级图或进度看板。
+ * 查询错误提供重试。旧服务无进度时只显示目录，避免误判达标。 */
+function RouteViews({ records, item, edit, view, setView, restore, restored }: {
+  records: ReturnType<typeof useRecords>; item: Item; edit: (id: string) => void
+  view: RouteView; setView: (mode: RouteView) => void; restore?: string; restored: () => void
+}) {
   const steps = useRef(new Map<string, HTMLLIElement>())
-  const [board, setBoard] = useState<Board>()
-  const [boardError, setBoardError] = useState('')
+  // 投影刷新到新版本时，旧列即使已成功返回也不能作为恢复焦点的依据。
+  const [report, setReport] = useState<{ item: Item; data?: Board; error?: string }>()
+  const board = report?.item === item ? report.data : undefined
+  const boardError = report?.item === item ? report.error : undefined
   const [retry, setRetry] = useState(0)
   // 只有打开看板才加载证据。同一目标的会话或证据变化也会刷新投影，迟到请求不得覆盖新结果。
   useEffect(() => {
     if (view !== 'board') return
     let stale = false
-    setBoard(undefined)
-    setBoardError('')
+    setReport(undefined)
     const query = new URLSearchParams({ board: item.id, version: item.version })
-    api<Board>('/api/practice/goals?' + query).then(data => { if (!stale) setBoard(data) })
-      .catch(e => { if (!stale) setBoardError(errText(e, '看板读取失败')) })
+    api<Board>('/api/practice/goals?' + query).then(data => { if (!stale) setReport({ item, data }) })
+      .catch(e => { if (!stale) setReport({ item, error: errText(e, '看板读取失败') }) })
     return () => { stale = true }
   }, [view, item, retry])
   const { nodes, stages, loose, path } = outline(item.goal)
@@ -267,6 +331,18 @@ function RouteViews({ records, item, edit }: { records: ReturnType<typeof useRec
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     return true
   }
+
+  // 进入编辑器时列表会卸载。看板还要等待异步加载，只有原步骤已渲染时才能恢复焦点。
+  // 已删除的步骤和用户已经移到其他控件的情况不抢焦点，也不跳转到同名步骤。
+  useEffect(() => {
+    if (!restore || (view === 'board' && !board && Object.keys(progress).length > 0)) return
+    if (document.activeElement === document.body) {
+      const el = steps.current.get(restore)
+      el?.focus({ preventScroll: true })
+      el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    restored()
+  }, [restore, view, board, progress, restored])
 
   /** row 接收同一份路线节点，返回当前视图中的展示内容。链接按稳定编号定位，已归档的目标只能查看。 */
   function row(n: Step) {
@@ -325,8 +401,8 @@ function RouteViews({ records, item, edit }: { records: ReturnType<typeof useRec
   if (!Object.keys(progress).length) return directory
   return <>
     <div className="flex flex-wrap items-center gap-2">
-      {Object.entries({ list: '目录', graph: '路线图', board: '进度看板' }).map(([key, title]) =>
-        <button key={key} className={'ui-btn ui-btn-sm ' + (view === key ? 'ui-btn-primary' : '')} aria-pressed={view === key} onClick={() => setView(key)}>{title}</button>)}
+      {(Object.keys(routeNames) as RouteView[]).map(key =>
+        <button key={key} className={'ui-btn ui-btn-sm ' + (view === key ? 'ui-btn-primary' : '')} aria-pressed={view === key} onClick={() => setView(key)}>{routeNames[key]}</button>)}
       <span className="text-xs text-muted">已完成 {done}/{nodes.length} 步 · 掌握度需另行评估 · 聚焦步骤后按 ← → 前后移动</span>
     </div>
     {view === 'board' && <p className="text-xs text-muted">按本学科证据分列。达到 L4 熟练且无待处理复核或复测时显示为已掌握。点击步骤可编辑或填写跳过原因。</p>}
@@ -345,14 +421,15 @@ function RouteViews({ records, item, edit }: { records: ReturnType<typeof useRec
   </>
 }
 
-/** GoalsView 接收可选目标编号与清除定位回调、当前会话密钥引用 session、知识检索标志、可选初始草案 initialDraft、资料选择 initialMaterials、引导完成回调 finishGuide、刷新序号 rev、刷新回调 onReload 与知识点导航 onMastery，返回学习目标列表。网络或并发错误保留当前草案。 */
-export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, onMastery, initialDraft, initialMaterials, finishGuide }: { initialMaterials?: Attachment[]; goalID?: string; clearGoal?: () => void; session: StudyWorkspace; lookup?: boolean; finishGuide?: () => void; initialDraft?: Goal; rev: number; onReload: () => void; onMastery: (id: string, scene?: string) => void }) {
+/** GoalsView 接收可选目标编号与清除定位回调、当前会话密钥引用 session、知识检索标志、可选初始草案 initialDraft、资料选择 initialMaterials、临时来源 initialOrigin、引导完成回调 finishGuide、刷新序号 rev、刷新回调 onReload 与知识点导航 onMastery，返回学习目标列表。网络或并发错误保留当前草案。 */
+export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, onMastery, initialDraft, initialMaterials, initialOrigin, finishGuide }: { initialOrigin?: DraftOrigin; initialMaterials?: Attachment[]; goalID?: string; clearGoal?: () => void; session: StudyWorkspace; lookup?: boolean; finishGuide?: () => void; initialDraft?: Goal; rev: number; onReload: () => void; onMastery: (id: string, scene?: string) => void }) {
   // 预览与重试共享同一操作编号和目标版本。其他窗口修订后，旧的确认不会套用到最新目标。
   const [exchanging, setExchanging] = useState(false)
   const [withdrawal, setWithdrawal] = useState<Edit>()
   const [picking, setPicking] = useState(false)
   const [searching, setSearching] = useState(false)
   const [items, setItems] = useState<Item[] | null>(null)
+  const [originLabel, setOriginLabel] = useState(initialOrigin && draftOrigins[initialOrigin])
   const [edit, setEdit] = useState<Edit | null>(() => {
     // 初次交付为草案分配独立操作号，服务端生成的步骤身份保持稳定，点击确认前不创建目标。
     if (!initialDraft) return null
@@ -362,6 +439,9 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [focus, setFocus] = useState<string>()
+  // 视图和返回锚点只服务当前页面，按稳定目标号隔离，不能把切换看板写成学习进度或同步偏好。
+  const [views, setViews] = useState<Record<string, RouteView>>({})
+  const [anchor, setAnchor] = useState<{ goal: string; step: string; previous?: Item }>()
   const [scope, setScope] = useState('current')
   const [conceptID, setConceptID] = useState('')
   const { notify } = useShell()
@@ -375,7 +455,7 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
     // 工作区失效后清空所有已解密状态，旧请求即使成功也不能把上一个账号的目标带到新页面。
     epoch.current++
     setItems(null); setEdit(null); setBase(undefined); setDirty(false)
-    setExchanging(false); setPicking(false); setSearching(false); setConceptID(''); setFocus(undefined)
+    setExchanging(false); setPicking(false); setSearching(false); setConceptID(''); setFocus(undefined); setViews({}); setAnchor(undefined); setOriginLabel(undefined)
     setLocked(true); setError(''); setLoadError('身份已变化，请重新加载原工作区。')
   })
   const ready = !!items || drafts.available
@@ -384,6 +464,7 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
 
   /** open 接收编辑内容 Edit 和可选加密副本 GoalCopy，固定编辑起点，无返回值。随机源不可用时抛错，实时刷新保留旧基线。 */
   function open(value: Edit, entry?: GoalCopy) {
+    setAnchor(undefined)
     drafts.begin(entry)
     setBase(entry ? entry.copy.base : value.version ? items?.find(item => item.id === value.id && item.version === value.version)?.goal ?? value.goal : undefined)
     setDirty(!!entry); setError(''); setEdit(value)
@@ -394,10 +475,13 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
     setEdit(value); setBase(start); setDirty(true)
     void drafts.persist(value, start, 'draft')
   }
-  /** exit 接收是否放弃，关闭编辑器，不删除已提交的学习记录。未保存内容需要用户明确同意后才可丢弃。 */
-  function exit(discard: boolean) {
+  /** exit 接收是否放弃（boolean）和是否等待新投影（boolean），关闭编辑器，不删除已提交的学习记录。未保存内容需要用户明确同意后才可丢弃。 */
+  function exit(discard: boolean, refreshing = false) {
     if (discard && dirty && !window.confirm('放弃当前编辑，并删除对应的本机草稿？')) return
     drafts.close(discard)
+    setOriginLabel(undefined)
+    // 在线保存后先等列表替换旧投影，再定位新看板。取消或离线排队不会触发列表刷新，可直接返回。
+    setAnchor(focus && edit ? { goal: edit.id, step: focus, previous: refreshing ? latest : undefined } : undefined)
     setEdit(null); setBase(undefined); setDirty(false); setFocus(undefined); setError('')
   }
   /** park 无参数，等待当前草稿完成加密再退出。存储失败时保留表单，不会将暂存解释为提交。 */
@@ -444,7 +528,7 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
       if (edit) {
         const result = await drafts.confirm(value, base)
         if (token !== epoch.current) return
-        exit(false)
+        exit(false, result !== 'pending')
         if (result === 'pending') {
           notify('目标已加密保存在本机，等待联网确认。')
           return
@@ -494,6 +578,7 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
     {!edit && !finishGuide && drafts.identity && <GoalDownloads rev={rev} identity={drafts.identity} items={items} drafts={drafts.entries} busy={busy} open={open} />}
     {!edit && <GoalRecovery drafts={drafts} busy={busy} open={entry => open(entry.copy.edit,entry)} />}
     {edit ? <>
+      {originLabel && <p className="text-sm text-muted">{originLabel}</p>}
       {outdated && !busy && <GoalComparison key={latest?.version || 'missing'} edit={edit} base={base} current={latest} headers={drafts.headers}
         change={(value, origin) => { setError(''); update(value, origin) }} />}
       {drafts.available && <p className="text-xs text-muted">{drafts.status || '修改后会在本机加密暂存。'} 取消会丢弃当前编辑。断网时确认的目标会在联网后打开目标页时补交。</p>}
@@ -541,7 +626,7 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
         const pending = withdrawal?.id === item.id && withdrawal.version === item.version ? withdrawal : undefined
         /** change 接收局部目标字段，返回保存任务。写入失败时展示错误，原投影不变。 */
         const change = (fields: Partial<Goal>) => save(revise(item, fields))
-        return <Card key={item.id} title={g.title} description={[g.subject, labels[g.status], '每天 ' + g.minutes + ' 分钟', g.deadline && '截至 ' + g.deadline, ({ beginner: '刚入门', familiar: '了解基础', experienced: '有实践经验' } as Record<string,string>)[g.assessment] || '未评估'].filter(Boolean).join(' · ')}>
+        return <Card key={item.id} title={g.title} description={[g.subject, templateTitle(g.template), labels[g.status], '每天 ' + g.minutes + ' 分钟', g.deadline && '截至 ' + g.deadline, ({ beginner: '刚入门', familiar: '了解基础', experienced: '有实践经验' } as Record<string,string>)[g.assessment] || '未评估'].filter(Boolean).join(' · ')}>
           <fieldset disabled={busy} className="min-w-0 space-y-3">
             {g.status !== 'trashed' && g.template?.startsWith('subject:') && <Extension name="subjects"><a className="ui-btn" href={'#practice/subjects:'+item.id}>查看学科训练进度</a></Extension>}
             {g.status !== 'trashed' && g.nodes.some(n => n.concept_id) && <div className="flex flex-wrap items-center gap-2 text-xs text-muted">掌握度
@@ -564,7 +649,10 @@ export function GoalsView({ goalID, clearGoal, session, lookup, rev, onReload, o
                 </div>
               </Notice>
             })}
-            <RouteViews records={records} item={item} edit={id => { setFocus(id); open(revise(item, {})) }} />
+            <RouteViews records={records} item={item} view={views[item.id] ?? 'list'}
+              setView={mode => { setAnchor(undefined); setViews(prev => ({ ...prev, [item.id]: mode })) }}
+              restore={anchor?.goal === item.id && anchor.previous !== item ? anchor.step : undefined} restored={() => setAnchor(undefined)}
+              edit={id => { setFocus(id); open(revise(item, {})) }} />
             {topicScope && g.status === 'active' && !item.conflicts.length && steps.length > 0 &&
               <GoalPractice key={topicScope + '/' + item.version} workspace={{ scope: topicScope, lock: drafts.clear }}
                 goal={{ id: item.id, version: item.version, steps }} />}
