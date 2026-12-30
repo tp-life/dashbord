@@ -658,9 +658,19 @@ func (g *TutorGate) execute(parent context.Context, repo TutorRepository, model 
 	if err != nil {
 		return zero, err
 	}
+	// 账本落盘可能等待其他事务。等待期间模型配置、考试状态、目标和引用资料都可能变化。
+	// 结算描述已发生的调用，不能因结果失效而退回额度。交付前在授权锁外重新核对，失败则不缓存也不重发。
+	if ctx.Err() != nil {
+		return zero, errors.New("请求已停止，模型调用已登记，未交付结果")
+	}
+	_, current, _, checkErr = tutorMaterial(repo, owner, in)
+	currentRoute, routeErr = model.Destination()
+	if checkErr != nil || current != digest || routeErr != nil || currentRoute != route {
+		return zero, errors.New("结算期间模型或授权范围变化，已丢弃结果，请核对调用记录")
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.grants[id] != v || ctx.Err() != nil {
+	if g.grants[id] != v || ctx.Err() != nil || !time.Now().Before(v.expires) {
 		return zero, errors.New("授权已撤销，结果已丢弃")
 	}
 	// 划线、转写和翻译不提供后续对话引用。交付后立即销毁授权，不缓存私有结果，也不允许重复提交同一票据。
