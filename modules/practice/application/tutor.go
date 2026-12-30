@@ -144,11 +144,16 @@ type tutorGrant struct {
 // tutorScope 是上一轮可以被引用的范围。只保留标识和版本，不缓存用户问题或所选资料正文。
 type tutorScope struct {
 	purpose, mode, goal, version, memories string
+	// 题内回执不能移作其他训练的上下文。同一会话切题、继续作答及离线分叉都会产生新版本。
+	session, head string
 }
 
 // scopeOf 接收请求并返回只含范围标识的可比较值，不保留正文。只有显式使用记忆时才绑定许可版本。
 func scopeOf(in domain.TutorInput) tutorScope {
 	scope := tutorScope{purpose: in.Purpose, mode: in.Mode, goal: in.Goal, version: in.Version}
+	if src := in.Source; in.Purpose == "guidance" && src != nil && len(src.Heads) == 1 {
+		scope.session, scope.head = src.ID, src.Heads[0]
+	}
 	if len(in.Memories) > 0 {
 		raw, _ := json.Marshal(in.Memories)
 		scope.memories = in.Access + ":" + string(raw)
@@ -194,8 +199,12 @@ func (g *TutorGate) allowsQuote(owner string, route TutorRoute, in domain.TutorI
 		return true
 	}
 	prev := g.grants[in.Previous]
-	return prev != nil && prev.owner == owner && prev.route == route && prev.result != nil && prev.result.Reply != nil &&
-		time.Now().Before(prev.expires) && prev.scope == scopeOf(in) && prev.digest.focus == focus
+	if prev == nil || prev.owner != owner || prev.route != route || prev.result == nil || prev.result.Reply == nil ||
+		!time.Now().Before(prev.expires) || prev.scope != scopeOf(in) || prev.digest.focus != focus {
+		return false
+	}
+	// 题内摘录只允许截取模型上次展示的回答。学生自己的反例或纠错单独放在本轮问题中，不能伪装为上轮原话。
+	return in.Purpose != "guidance" || strings.Contains(prev.result.Reply.Answer, in.Quote)
 }
 
 // TutorGate 按身份限一项在途调用，所有外部 I/O 都在互斥区之外进行。可直接使用零值。
@@ -331,6 +340,10 @@ func (g *TutorGate) Preview(repo TutorRepository, model TutorModel, owner, id st
 	}
 	if !g.allowsQuote(owner, route, in, digest.focus) {
 		return zero, errors.New("上一轮已过期或范围发生变化，请移除引文后重新预览")
+	}
+	// 追问不能借新的五分钟预览延长上次已授权的材料期限。与停止操作共用同一把锁，避免读到已释放的回执。
+	if in.Previous != "" {
+		expires = minTime(expires, g.grants[in.Previous].expires)
 	}
 	grant := &tutorGrant{quote: quote, previous: in.Previous, owner: owner, route: route, digest: digest, expires: expires, scope: scopeOf(in)}
 	if in.Passage != nil {

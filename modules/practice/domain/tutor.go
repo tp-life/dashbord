@@ -112,10 +112,11 @@ func BuildTutorPrompt(in TutorInput, p *Projection) (TutorPrompt, error) {
 	}
 	// 追问只附加用户主动挑选的上一轮内容。先验证结构，上一轮的身份、范围和模型由应用层核对。
 	if (in.Previous == "") != (strings.TrimSpace(in.Quote) == "") || utf8.RuneCountInString(in.Quote) > 4000 ||
-		in.Previous != "" && in.Purpose != "coach" && in.Purpose != "diagnose" {
+		in.Previous != "" && in.Purpose != "coach" && in.Purpose != "diagnose" && in.Purpose != "guidance" {
 		return out, errors.New("请检查追问范围和引文，或移除引文后单独提问")
 	}
 	if in.Previous != "" {
+		// 题内只附加本人核对过的连续摘录。追问不自动带入首轮题面、原答、参考答案或其他轮次。
 		out.User += "\n\n上轮对话摘录（由学生选择，可能有误，仅供参考）\n" + in.Quote
 	}
 	if p != nil {
