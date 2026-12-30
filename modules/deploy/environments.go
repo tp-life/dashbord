@@ -4,6 +4,7 @@ package deploy
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -65,6 +66,50 @@ func (s *Server) handleEnvironments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, saved)
 }
 
+// environmentAssignment 描述用户核对过的实例及目标。原环境可能尚未分配或尚未同步到达，
+// 三个空字符串都有明确语义，不能与旧端漏发字段或传入空值混为一谈。
+type environmentAssignment struct {
+	UpdatedAt    time.Time `json:"updated_at"`
+	Project      string    `json:"project_id"`
+	Host         string    `json:"host_id"`
+	Previous     *string   `json:"previous"`
+	PreviousName *string   `json:"previous_name"`
+	PreviousRisk *string   `json:"previous_risk"`
+	Clear        *bool     `json:"clear"`
+	Environment  struct {
+		ID        *string `json:"id"`
+		ProjectID string  `json:"project_id"`
+		Name      string  `json:"name"`
+		Risk      string  `json:"risk"`
+		Builtin   string  `json:"builtin,omitempty"`
+	} `json:"environment"`
+}
+
+// readEnvironmentAssignment 接收 body（io.Reader，调用者限制长度的请求体），返回原快照、领域目标和协议错误。
+// 先确认字段齐全再解释空串，避免缺失目标或第二个请求体被当作用户主动解除。数据库版本仍由写事务复核。
+func readEnvironmentAssignment(body io.Reader) (environmentAssignment, delivery.Environment, error) {
+	var in environmentAssignment
+	var target delivery.Environment
+	invalid := errors.New("请刷新实例并明确确认要分配或解除的环境")
+	decoder := json.NewDecoder(body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&in) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
+		in.Project == "" || in.Host == "" || in.UpdatedAt.IsZero() || in.Previous == nil || in.PreviousName == nil ||
+		in.PreviousRisk == nil || in.Clear == nil || in.Environment.ID == nil {
+		return in, target, invalid
+	}
+	e := in.Environment
+	target = delivery.Environment{ID: *e.ID, ProjectID: e.ProjectID, Name: e.Name, Risk: e.Risk, Builtin: e.Builtin}
+	if *in.Clear {
+		if *in.Previous == "" || target != (delivery.Environment{}) {
+			return in, target, invalid
+		}
+	} else if target.ProjectID != in.Project || target.ID == *in.Previous || target.Validate() != nil {
+		return in, target, invalid
+	}
+	return in, target, nil
+}
+
 // handleAssignEnvironment 接收 w（响应）、r（实例标识、页面版本与完整目标），无返回值。空对象须显式提供空标识才能解除分配。
 // 仓储锁内再次核对项目、主机、时间和目标风险。本机权限与现有实例编辑一致，恢复或同步不会调用此入口。
 func (s *Server) handleAssignEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -75,25 +120,15 @@ func (s *Server) handleAssignEnvironment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer finish()
-	var in struct {
-		UpdatedAt    time.Time             `json:"updated_at"`
-		Project      string                `json:"project_id"`
-		Host         string                `json:"host_id"`
-		Previous     string                `json:"previous"`
-		PreviousName string                `json:"previous_name"`
-		PreviousRisk string                `json:"previous_risk"`
-		Environment  *delivery.Environment `json:"environment"`
-		Clear        bool                  `json:"clear"`
-	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil || in.Environment == nil ||
-		in.Clear != (in.Environment.ID == "") || (in.Clear && *in.Environment != (delivery.Environment{})) {
-		writeErr(w, 400, errors.New("请确认要分配或解除的环境"))
+	in, target, err := readEnvironmentAssignment(http.MaxBytesReader(w, r.Body, 8192))
+	if err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	d, err := s.Store.GetDeployment(chi.URLParam(r, "id"))
 	// 环境定义独立同步，更名和延迟到达不会触及实例更新时间。解除分配同样要核实原环境。
 	if err != nil || d == nil || d.ID != chi.URLParam(r, "id") || d.ProjectID != in.Project || d.HostID != in.Host ||
-		!d.UpdatedAt.Equal(in.UpdatedAt) || d.EnvironmentID != in.Previous || d.EnvironmentName != in.PreviousName || d.EnvironmentRisk != in.PreviousRisk {
+		!d.UpdatedAt.Equal(in.UpdatedAt) || d.EnvironmentID != *in.Previous || d.EnvironmentName != *in.PreviousName || d.EnvironmentRisk != *in.PreviousRisk {
 		writeErr(w, 409, errors.New("实例已变化，请刷新后重新选择"))
 		return
 	}
@@ -105,7 +140,7 @@ func (s *Server) handleAssignEnvironment(w http.ResponseWriter, r *http.Request)
 	if !s.checkLocalHostAllowed(w, d.HostID) {
 		return
 	}
-	saved, err := s.Store.AssignEnvironment(r.Context(), *d, *in.Environment)
+	saved, err := s.Store.AssignEnvironment(r.Context(), *d, target)
 	if err != nil {
 		writeErr(w, 409, err)
 		return

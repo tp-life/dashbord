@@ -8,7 +8,7 @@ import { DeploymentEnvironments } from '../components/DeploymentEnvironments'
 import { environmentLabel, needsEnvironmentReview } from '../environments'
 import { DeliveryReceiptLookup } from '../components/DeliveryReceiptLookup'
 import { confirmDeploymentVersion, deploymentPendingNotice } from '../deploymentVersion'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Cloud,
   Container,
@@ -154,6 +154,10 @@ export function DeploymentsPage({
 
   const [modalOpen, setModalOpen] = useState(false)
   const [environmentEditor, setEnvironmentEditor] = useState<{ project: string; instance?: Deployment }>()
+  // 宿主可以复用同一页面切换项目。切换后卸载旧对话框，避免旧写入回执影响下一项目的草稿。
+  useLayoutEffect(() => {
+    setEnvironmentEditor(undefined)
+  }, [projectId])
   const [editing, setEditing] = useState<Deployment | null>(null)
   const [createMode, setCreateMode] = useState<'single' | 'batch'>('single')
   const [batchHostIds, setBatchHostIds] = useState<string[]>([])

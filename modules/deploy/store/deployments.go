@@ -455,10 +455,10 @@ const deploymentSelectSQL = `
 		d.caddy_enabled, d.caddy_config_json, d.local_service_id,
 		d.current_release, d.runtime_status, d.last_status_msg, d.last_deployed_at,
 		d.created_at, d.updated_at, d.sync_pending_at IS NOT NULL,
-        COALESCE(d.environment_id,''),COALESCE(e.name,''),COALESCE(e.risk,''),d.current_artifact_sha256
+		COALESCE(d.environment_id,''),COALESCE(e.name,''),COALESCE(e.risk,''),e.builtin,d.current_artifact_sha256
 	FROM deployments d
 	LEFT JOIN hosts h ON h.id = d.host_id
- LEFT JOIN deploy_environments e ON e.id=d.environment_id AND e.project_id=d.project_id
+	LEFT JOIN deploy_environments e ON e.id=d.environment_id AND e.project_id=d.project_id
 `
 
 // GetDeployment 根据 id（string，实例标识）返回 *Deployment 和查询错误。
@@ -568,6 +568,7 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 	var envJSON, cfgJSON, sharedDirsJSON, sharedPathsJSON, dockerJSON, caddyJSON string
 	var autoStart, caddyEnabled, hostRebooted int
 	var lastDeployed sql.NullTime
+	var builtin sql.NullString
 
 	err := sc.Scan(
 		&d.ID, &d.ProjectID, &d.HostID, &d.InstanceName,
@@ -578,7 +579,7 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 		&d.HealthCheckType, &d.HealthCheckTarget, &d.HealthCheckTimeout,
 		&caddyEnabled, &caddyJSON, &d.LocalServiceID,
 		&d.CurrentRelease, &d.RuntimeStatus, &d.LastStatusMsg, &lastDeployed,
-		&d.CreatedAt, &d.UpdatedAt, &d.SyncPending, &d.EnvironmentID, &d.EnvironmentName, &d.EnvironmentRisk, &d.CurrentArtifactSHA256,
+		&d.CreatedAt, &d.UpdatedAt, &d.SyncPending, &d.EnvironmentID, &d.EnvironmentName, &d.EnvironmentRisk, &builtin, &d.CurrentArtifactSHA256,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -586,8 +587,15 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 		}
 		return nil, err
 	}
-	// 未改名的内置环境无需数据库行。只按本项目确定的标识解析，未到达的自定义环境保持未分类。
-	if d.EnvironmentID != "" && d.EnvironmentName == "" {
+	// 同一查询中已关联的定义必须通过与同步导入相同的归属和风险校验。损坏数据保留弱引用，
+	// 但不能向发布、巡检或自动恢复提供低风险证明。内置项也不能在损坏后静默回退为默认值。
+	if builtin.Valid {
+		row := delivery.Environment{ID: d.EnvironmentID, ProjectID: d.ProjectID, Name: d.EnvironmentName, Risk: d.EnvironmentRisk, Builtin: builtin.String}
+		if validateEnvironment(row) != nil {
+			d.EnvironmentName, d.EnvironmentRisk = "", ""
+		}
+	} else if d.EnvironmentID != "" {
+		// 只有确实没有数据行时才能派生本项目的内置环境，尚未到达的自定义定义继续等待同步。
 		for _, entry := range environmentDefaults(d.ProjectID) {
 			if entry.ID == d.EnvironmentID {
 				d.EnvironmentName, d.EnvironmentRisk = entry.Name, entry.Risk

@@ -128,3 +128,33 @@ func TestEnvironmentDelayedArrival(t *testing.T) {
 		t.Fatalf("远端合入产生回环 %d %v", n, err)
 	}
 }
+
+// TestEnvironmentProjectionIntegrity 接收 t（*testing.T），无返回值。已落盘内置项的风险或名称损坏时，
+// 实例仍需可见，但不得由损坏行提供条件自动发布或恢复所需的风险证据。
+func TestEnvironmentProjectionIntegrity(t *testing.T) {
+	f := openFixture(t)
+	f.projects["p"] = Project{ID: "p", Slug: "app", Name: "项目"}
+	for _, original := range environmentDefaults("p") {
+		def := original
+		def.Name += "区"
+		saved, err := f.st.SaveEnvironment(t.Context(), def, original.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := DeploymentSyncRow{ID: "instance-" + def.Risk, ProjectID: "p", HostID: "remote", EnvironmentID: &saved.ID}
+		if err := f.st.SyncUpsertDeployment(d, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 所有实例都已建立，独占夹具一次写入模拟损坏快照。测试环境的空名不能回退为默认测试，
+	// 其他内置项被篡改为测试级别时也必须保持未知，不能依据风险列单独放行。
+	if _, err := f.wb.DB().Exec(`UPDATE deploy_environments SET risk='test',name=CASE WHEN builtin='test' THEN '' ELSE name END`); err != nil {
+		t.Fatal(err)
+	}
+	for _, original := range environmentDefaults("p") {
+		row, err := f.st.GetDeployment("instance-" + original.Risk)
+		if err != nil || row.EnvironmentID != original.ID || row.EnvironmentName != "" || row.EnvironmentRisk != "" {
+			t.Fatalf("损坏的%s环境仍提供了风险证据或丢失关联 %v", original.Risk, err)
+		}
+	}
+}

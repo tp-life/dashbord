@@ -1,7 +1,7 @@
 /** 环境管理与分配分开提交，创建环境不会隐式改绑实例。每次写入核对编辑开始时的环境或实例版本。 */
 import { useLayoutEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice, useLiveEvent, type Deployment } from '../runtime'
-import { checkedEnvironments, environmentLabel, risks, sameEnvironment, type Environment, type Risk } from '../environments'
+import { checkedEnvironments, environmentLabel, risks, sameAssignment, sameDefinition, sameEnvironment, type Environment, type Risk } from '../environments'
 
 type Props = { project: string; instance?: Deployment; close: () => void; changed: () => void }
 
@@ -19,27 +19,33 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [currentChanged, setCurrentChanged] = useState(false)
   const saving = useRef(false)
   const active = useRef(false)
+  const visibility = useRef(0)
   const url = '/api/deployment-environments/' + encodeURIComponent(project)
   const selected = list.find(e => e.id === selection)
   const dirty = selection !== (instance?.environment_id || '')
-  const stale = dirty && !!selection && (!selected || !confirmed || selected.id !== confirmed.id || selected.name !== confirmed.name || selected.risk !== confirmed.risk)
-  const currentChanged = instance && !loading && !readError && (instance.project_id !== project ||
-    !sameEnvironment(instance, list.find(row => row.id === instance.environment_id)))
-  const blocked = loading || !!readError || !!currentChanged
+  const stale = dirty && !!selection && (!confirmed || !sameDefinition(confirmed, selected))
+  const editChanged = !!edit && !loading && !readError && !sameDefinition(edit, list.find(row => row.id === edit.id))
+  const blocked = loading || !!readError || currentChanged
   const invalid = busy || blocked || edit !== undefined || !dirty || stale
 
   // 关闭或切换实例后仍允许服务端完成已经发出的写入，迟到的回执不得关闭新弹窗。
   useLayoutEffect(() => {
     active.current = true
     /** 无参数或返回值。页面离开或从后台恢复时重读环境，保留未提交的编辑内容。 */
-    function refreshWindow() { setRefresh(value => value + 1) }
+    function refreshWindow() {
+      visibility.current++
+      setRefresh(value => value + 1)
+    }
     document.addEventListener('visibilitychange', refreshWindow)
+    window.addEventListener('pagehide', refreshWindow)
     window.addEventListener('pageshow', refreshWindow)
     return () => {
       active.current = false
       document.removeEventListener('visibilitychange', refreshWindow)
+      window.removeEventListener('pagehide', refreshWindow)
       window.removeEventListener('pageshow', refreshWindow)
     }
   }, [])
@@ -53,13 +59,20 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
     const ctl = new AbortController()
     setLoading(true)
     if (document.hidden) return
-    api<Environment[]>(url, { signal: ctl.signal, cache: 'no-store' }).then(items => {
+    // 实例改绑不一定改变环境列表，环境更名也不改变实例版本。并行读取两者，旧请求取消时整组丢弃。
+    const options = { signal: ctl.signal, cache: 'no-store' as const }
+    const latest = instance ? api<Deployment>('/api/deployments/' + encodeURIComponent(instance.id), options) : undefined
+    Promise.all([api<Environment[]>(url, options), latest]).then(([items, fresh]) => {
       if (ctl.signal.aborted) return
       const rows = checkedEnvironments(project, items)
+      // 观察到原实例变化后必须重新打开。即使后续刷新恢复同名环境，也不能替用户重新确认。
+      if (instance && (instance.project_id !== project || !fresh || !sameAssignment(instance, fresh, rows))) {
+        setCurrentChanged(true)
+      }
       setList(rows)
       setReadError('')
       // 所选环境一度消失或被更名后，即使再次恢复也要求主动重选。
-      setConfirmed(old => old && rows.some(row => row.id === old.id && row.name === old.name && row.risk === old.risk) ? old : undefined)
+      setConfirmed(old => old && rows.some(row => sameDefinition(old, row)) ? old : undefined)
     }).catch(reason => {
       if (ctl.signal.aborted) return
       setConfirmed(undefined)
@@ -67,7 +80,7 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
       setReadError(reason instanceof Error ? reason.message : '无法读取部署环境')
     }).finally(() => { if (!ctl.signal.aborted) setLoading(false) })
     return () => ctl.abort()
-  }, [url, project, refresh])
+  }, [url, project, instance, refresh])
 
   /** 接收 row（当前定义，空值表示新增），切换草稿，无返回值或外部写入。风险必须由用户主动选择。 */
   function begin(row: Environment | null) {
@@ -79,7 +92,8 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
 
   /** 接收 assign（是否确认实例分配），返回异步完成状态。未收到匹配回执时保留草稿，禁止自动重放服务端写入。 */
   async function save(assign: boolean) {
-    if (!active.current || document.hidden || saving.current || blocked || (assign ? !instance || invalid : !risk || !name.trim() || edit === undefined)) return
+    if (!active.current || document.hidden || saving.current || blocked || (assign ? !instance || invalid : !risk || !name.trim() || edit === undefined || editChanged)) return
+    const started = visibility.current
     saving.current = true
     setBusy(true)
     setError('')
@@ -92,9 +106,10 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
             environment: selected || { id: '' }, clear: !selection,
           }),
         })
-        if (!active.current) return
+        if (!active.current || document.hidden || visibility.current !== started) return
         if (result.id !== instance.id || result.project_id !== project || result.host_id !== instance.host_id ||
-            (result.environment_id || '') !== selection || !sameEnvironment(result, selected)) throw new Error('实例分配结果未知，请刷新核对')
+            !result.updated_at || result.updated_at === instance.updated_at ||
+            (result.environment_id ?? '') !== selection || !sameEnvironment(result, selected)) throw new Error('实例分配结果未知，请刷新核对')
         changed()
         if (result.sync_pending) setError('已保存到本机，待补登同步记录，请关闭后刷新。')
         else close()
@@ -102,7 +117,7 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
         const result = await api<Environment>(url, { method: 'POST', body: JSON.stringify({
           id: edit?.id || '', previous: edit?.name || '', name: name.trim(), risk,
         }) })
-        if (!active.current) return
+        if (!active.current || document.hidden || visibility.current !== started) return
         if (result.project_id !== project || !result.id || result.risk !== risk || result.name !== name.trim() ||
             (edit ? result.id !== edit.id || result.builtin !== edit.builtin : result.builtin || list.some(row => row.id === result.id))) {
           throw new Error('环境保存结果未知，请刷新核对')
@@ -112,13 +127,21 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
         changed()
       }
     } catch (reason) {
-      if (!active.current) return
+      if (!active.current || document.hidden || visibility.current !== started) return
       setError(reason instanceof Error ? reason.message : '保存失败，请刷新核对')
       setRefresh(value => value + 1)
       changed()
     } finally {
       saving.current = false
-      setBusy(false)
+      if (active.current) {
+        setBusy(false)
+        // 跨窗口的写入可能已成功。提醒核对并重读，不能在新窗口关闭表单或自动重试。
+        if (document.hidden || visibility.current !== started) {
+          setError('保存期间窗口已切换，请先核对最新环境和实例。')
+          setRefresh(value => value + 1)
+          changed()
+        }
+      }
     }
   }
 
@@ -135,7 +158,8 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
       {readError && <Notice tone="error">{readError}
         <button type="button" className="ui-btn ml-2" disabled={loading} onClick={() => setRefresh(value => value + 1)}>重新读取</button>
       </Notice>}
-      {currentChanged && <Notice tone="warn">原环境已变化，请关闭后重新选择实例。</Notice>}
+      {currentChanged && <Notice tone="warn">实例或原环境已变化，请关闭后重新选择实例。</Notice>}
+      {editChanged && <Notice tone="warn">正在编辑的环境已变化，请保留需要的文字，取消编辑后重新选择。</Notice>}
       {instance && <p>当前环境 · {environmentLabel(instance)}</p>}
       <p className="text-xs text-muted">预发、生产和未分类实例须人工确认。更名将影响该项目下引用此环境的所有实例，不会触发部署。</p>
       {stale && !loading && <p role="alert">所选环境已变化，请重新选择并确认。</p>}
@@ -166,7 +190,7 @@ export function DeploymentEnvironments({ project, instance, close, changed }: Pr
         </label>
         <div className="flex gap-2">
           <button type="button" className="ui-btn" onClick={() => setEdit(undefined)}>取消编辑</button>
-          <button type="button" className="ui-btn ui-btn-primary" disabled={!risk || !name.trim() || name.trim() === edit?.name}
+          <button type="button" className="ui-btn ui-btn-primary" disabled={editChanged || !risk || !name.trim() || name.trim() === edit?.name}
             onClick={() => void save(false)}>保存环境</button>
         </div>
       </fieldset>}

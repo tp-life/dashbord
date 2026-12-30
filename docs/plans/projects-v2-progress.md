@@ -59,7 +59,7 @@
 | Q41 | 集中版 | [来源与预览](../../modules/projects/web/tests/ciComparison.test.mjs) 5 项通过，补充[读取期间换号](../../modules/projects/ci_action_test.go)及[无效引用重放](../../modules/projects/ci_dispatch_test.go)用例 | [阶段末联验](./projects-v2-implementation.md#ci-确认与版本续办)及真实平台重试、制品访问与跳转待验 |
 | Q42 | 集中版 | [回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs) 2 项通过，补充[钩子和远端漂移](../../modules/projects/local_ci_test.go)用例 | [窗口恢复、钩子和交付路径](./projects-v2-implementation.md#ci-确认与版本续办)待集中复测 |
 | Q43 | 集中版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属。新增分支校验待阶段末运行，[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过 | [平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办)待验 |
-| Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除 | 历史实例真实迁移 |
+| Q44 | 集中版 | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除。新增环境快照用例通过，临时库执行 v4 至 v10 迁移 SQL | 宿主旧库升级与浏览器联验 |
 | Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)与[来源核对](../../modules/deploy/deployer/gc_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
 | Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、跨设备边界及拒绝后失效 | 生产及预发实际确认流程 |
 | Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消及运行变化 | [整批复核与单次采样](./projects-v2-implementation.md#分批发布与故障恢复)、多主机滚动和并行 |
@@ -2978,3 +2978,11 @@ git diff --check
 - **同步与备份**　已确认计划沿用第 1 类 projects 同步与备份，内容标识不变。请求号与预览均为第 3 类本机临时状态，不写入计划、同步或备份。
 - **已验证**　[前端发布用例](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过。临时 Git 仓库在同一提交下分别返回两个分支全名和分离状态的 HEAD，仅验证 Git 命令输出。
 - **待验证**　阶段末集中编译、执行[保存及续办](../../modules/projects/release_center_test.go)、[分支切换](../../modules/projects/release_safety_test.go)、[版本进位](../../modules/projects/domain/release/plan_test.go)与竞态检查。浏览器恢复、平台预发布和网络中断仍待联验。
+
+### Phase 9 · Q44 部署环境分配与旧实例
+
+2026-12-31，分配窗口恢复时同时重读实例与环境定义。实例已换绑或原环境变化时须重新打开，目标更名后须重新选择。解除操作要求显式空标识和完整原环境。损坏的内置环境不再提供低风险依据。
+
+- **同步与备份**　沿用第 1 类 projects 兼容分区，部署模块独占环境和远端实例，原定义与分配的便携字段未变。本机实例、窗口状态及请求回执属于第 3 类，不同步、不备份。未新增表或修改已发布迁移。
+- **已验证**　[前端环境用例](../../modules/deploy/web/tests/environments.test.mjs)3 项通过。用 SQLite 3.55.0 在临时库逐版执行[部署迁移 SQL](../../modules/deploy/store/migrations.go)，在 v4 写入名为 production 和测试的两条样本后升级到 v10。两条记录的原版本和更新时间均保留，环境编号与同步待办均为 NULL，未生成环境定义，完整性检查通过。
+- **待验证**　临时库实验只验证 SQL。阶段末集中执行 Go 编译与用例、竞态检查、宿主旧库升级、双端改名和浏览器窗口恢复联验。
