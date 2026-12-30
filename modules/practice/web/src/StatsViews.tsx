@@ -1,9 +1,11 @@
+// 学习统计聚合题型覆盖与卡片回忆，独立知识点的五级评价由掌握度页按场景展示。
 import { useEffect, useState } from 'react'
 import { BarChart3, BookOpen, Flame, Layers } from 'lucide-react'
 import { Card, MeterBar, Page, PageHeader, Pill, StatGrid, StatTile } from './runtime'
 import { ActivityHeatmap } from './ActivityHeatmap'
 import { practiceApi, type PracticeStats } from './api'
 
+/** StatsView 接收刷新序号 rev（数字），返回学习统计。读取失败保留已有结果。 */
 export function StatsView({ rev }: { rev: number }) {
   const [st, setSt] = useState<PracticeStats | null>(null)
   useEffect(() => {
@@ -12,7 +14,7 @@ export function StatsView({ rev }: { rev: number }) {
 
   return (
     <Page>
-      <PageHeader title="学习统计" description="题型掌握度、牌组遗忘率与最容易遗忘的知识卡片排行。" />
+      <PageHeader title="学习统计" description="题型覆盖与验证、牌组遗忘率与最容易遗忘的知识卡片排行。" />
 
       {!st ? (
         <div className="space-y-4">
@@ -25,7 +27,7 @@ export function StatsView({ rev }: { rev: number }) {
         </div>
       ) : (
         <>
-          <StatGrid cols={4}>
+          <StatGrid cols={st.hide_streak ? 3 : 4}>
             <StatTile
               label="已解决题目"
               value={st.solved_problems}
@@ -34,7 +36,7 @@ export function StatsView({ rev }: { rev: number }) {
             />
             <StatTile label="做题 / 复习记录" value={`${st.total_attempts} / ${st.total_card_revs}`} icon={BarChart3} />
             <StatTile label="知识卡片总数" value={st.total_cards} icon={Layers} />
-            <StatTile label="连续打卡" value={st.streak} unit="天" tone={st.streak > 0 ? 'ok' : 'neutral'} icon={Flame} />
+            {!st.hide_streak && <StatTile label="连续打卡" value={st.streak} unit="天" tone={st.streak > 0 ? 'ok' : 'neutral'} icon={Flame} />}
           </StatGrid>
 
           <Card title="最近 90 天" description="做题、复习卡片和完成源码阅读步骤都算一次">
@@ -42,7 +44,7 @@ export function StatsView({ rev }: { rev: number }) {
           </Card>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Card title="题型掌握度" description="综合覆盖率与近期独立通过率计算">
+            <Card title="题型覆盖与验证" description="题目覆盖率乘以近期独立验证比例。按全部历史作答加权，未验证只计入分母，每隔 30 天权重约降至 37%。">
               {(st.tag_mastery || []).length === 0 ? (
                 <div className="py-6 text-center text-[13px] text-muted">暂无做题统计</div>
               ) : (

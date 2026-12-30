@@ -13,6 +13,8 @@ import (
 
 // practiceDB 让同一组仓储方法可在普通查询、快照读事务和恢复写事务间复用。
 type practiceDB interface {
+	// QueryContext 接收上下文、SQL 和绑定参数，返回当前工作单元的游标或查询错误。取消时由驱动释放只读查询。
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	Exec(string, ...any) (sql.Result, error)
 	Query(string, ...any) (*sql.Rows, error)
 	QueryRow(string, ...any) *sql.Row
@@ -25,12 +27,20 @@ var dispatchMu sync.Mutex
 // 业务或意图落库失败时整个事务回滚。已提交后登记失败不重做业务，留给补偿队列。
 func localWrite[T any](s *Store, fn func(*Store) (T, error)) (T, error) {
 	var zero T
+	// 旧键只在事务外读取，避免单连接宿主死锁。首个本地业务写入与初始策略共用事务，失败时一并回滚。
+	env, err := s.reviewEnv()
+	if err != nil {
+		return zero, err
+	}
 	tx, err := s.wb.DB().Begin()
 	if err != nil {
 		return zero, err
 	}
 	defer tx.Rollback()
 	unit := &Store{wb: s.wb, tx: tx}
+	if err = unit.freezeReview(env); err != nil {
+		return zero, err
+	}
 	result, err := fn(unit)
 	if err != nil {
 		return zero, err

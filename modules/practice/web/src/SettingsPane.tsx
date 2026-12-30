@@ -1,10 +1,15 @@
+// 学习设置区分随账号保存的便携配置和本机授权。
+import { PermissionChanges } from './PermissionChanges'
+import { MemoryPermissions } from './MemoryView'
+import { AdviceSettings } from './Advice'
+import { ReviewPolicyCard } from './ReviewPolicyCard'
 import { useEffect, useState } from 'react'
 import { emitSettingsChanged, moduleSettingsTab, useShell } from './runtime'
 import { AIStatusCard } from './runtime'
 import { PaneSaveBar } from './runtime'
 import { Field, SettingRow, Switch } from './runtime'
 import { Card } from './runtime'
-import { practiceApi, type PracticeList, type PracticeSettings } from './api'
+import { practiceApi, type PracticeList, type PracticeLocal, type PracticeSettings } from './api'
 
 /** PracticeSettingsPane 无参数，返回学习偏好和本机授权表单。读取失败时禁止以默认值覆盖原设置。 */
 export function PracticeSettingsPane() {
@@ -12,6 +17,7 @@ export function PracticeSettingsPane() {
   const [loadError, setLoadError] = useState('')
   const [cfg, setCfg] = useState<PracticeSettings | null>(null)
   const [goPath, setGoPath] = useState('')
+  const [baseline, setBaseline] = useState<PracticeLocal>()
   const [privacy, setPrivacy] = useState({ interview_sync: false, interview_backup: false })
   const [pending, setPending] = useState(0)
   const [resolvedGo, setResolvedGo] = useState('')
@@ -29,6 +35,7 @@ export function PracticeSettingsPane() {
       .then((r) => {
         setCfg(r.settings)
         setPending(r.pending_sync)
+        setBaseline(r.local)
         setPrivacy({ interview_sync: !!r.local?.interview_sync, interview_backup: !!r.local?.interview_backup })
         setGoPath(r.local?.go_binary_path || '')
         setResolvedGo(r.resolved_go || '')
@@ -39,10 +46,15 @@ export function PracticeSettingsPane() {
 
   /** save 无参数，异步保存偏好和本机授权。失败时保留表单并显示错误。 */
   const save = async () => {
-    if (!cfg) return
+    if (!cfg || !baseline || saving) return
     setSaving(true)
     try {
-      const result = await practiceApi.saveSettings({ settings: cfg, local: { go_binary_path: goPath, ...privacy } })
+      // 只编辑便携偏好时不提交任何本机权限。若别处已撤权，保存普通偏好不能把旧开关重新写回。
+      const changed = goPath !== baseline.go_binary_path || privacy.interview_sync !== baseline.interview_sync || privacy.interview_backup !== baseline.interview_backup
+      const result = await practiceApi.saveSettings({ settings: cfg, ...(changed ? { local_base: baseline, local: { go_binary_path: goPath, ...privacy } } : {}) })
+      setBaseline(result.local)
+      setPrivacy({ interview_sync: result.local.interview_sync, interview_backup: result.local.interview_backup })
+      setGoPath(result.local.go_binary_path)
       setPending(result.pending_sync)
       notify(result.pending_sync ? '已保存到本机，等待同步登记' : '已保存学习设置')
       emitSettingsChanged(moduleSettingsTab('practice'))
@@ -63,8 +75,36 @@ export function PracticeSettingsPane() {
       ) : (
         <div className="space-y-4">
           <AIStatusCard />
+          <AdviceSettings />
+          <ReviewPolicyCard />
           <Card title="学习偏好" description="以下偏好随学习模块自动多端同步">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="今日页信息密度" hint="简洁模式可随时展开全部安排，专业模式显示每项的预计和实际用时。">
+                <select className="ui-select" value={cfg.density ?? ''} onChange={e => setCfg({ ...cfg, density: e.target.value as PracticeSettings['density'] })}>
+                  <option value="compact">简洁</option>
+                  <option value="">标准</option>
+                  <option value="pro">专业</option>
+                </select>
+              </Field>
+              <Field label="学习激励" hint="关闭后隐藏首页、今日、统计和成长档案中的连续天数、周目标、徽章和个人纪录。保留学习历史。">
+                <label className="flex items-center gap-2"><input type="checkbox" checked={!cfg.hide_streak} onChange={e => setCfg({ ...cfg, hide_streak: !e.target.checked })}/>显示连续打卡和成长激励</label>
+              </Field>
+              {!cfg.hide_streak && <>
+                <Field label="每周学习目标" hint="每周一重新计数，同一天多次学习只计一天。">
+                  <select aria-label="每周学习目标" className="ui-select" value={cfg.weekly_days || 3} onChange={e=>setCfg({...cfg,weekly_days:Number(e.target.value)})}>
+                    {[1,2,3,4,5,6,7].map(day=><option key={day} value={day}>{day} 天</option>)}
+                  </select>
+                </Field>
+                <Field label="固定休息日" hint="休息和请假保留连续记录，只有实际学习才会增加天数。修改后按新安排回算历史。">
+                  <div className="flex flex-wrap gap-3">
+                    {['一','二','三','四','五','六','日'].map((day,i)=>{
+                      // 使用与服务端相同的周日最低位约定，周一仅在界面排序中排首位。
+                      const bit=1<<((i+1)%7)
+                      return <label key={day} className="flex items-center gap-1"><input type="checkbox" checked={!!((cfg.rest_days??0)&bit)} onChange={()=>setCfg({...cfg,rest_days:(cfg.rest_days??0)^bit})}/>周{day}</label>
+                    })}
+                  </div>
+                </Field>
+              </>}
               <Field label="每日推荐题数">
                 <input
                   type="number"
@@ -133,22 +173,30 @@ export function PracticeSettingsPane() {
             </div>
           </Card>
 
-          <Card title="隐私与数据授权" description="关闭学习同步后，普通学习记录仍会进入整机备份。面试授权只在本机生效，关闭后不会移除历史副本。">
+          <MemoryPermissions />
+          <Card title="隐私与数据授权" description="关闭学习同步后，普通学习记录仍会进入整机备份。面试授权只在本机生效，关闭后不会移除历史副本。录音和未采用的转写草稿不保存。">
             {pending > 0 && <p className="text-sm text-tone-warn">有 {pending} 项修改已保存在本机，正在等待同步登记。</p>}
-            <SettingRow title="允许同步模拟面试" description="还需开启学习同步。包含面试对话、报告、衍生卡片和复习记录。">
-              <Switch label="允许同步模拟面试" checked={privacy.interview_sync} onChange={v => setPrivacy({ ...privacy, interview_sync: v })} />
-            </SettingRow>
-            <SettingRow title="备份包含模拟面试" description="允许将面试对话、报告、衍生卡片和复习记录写入后续模块恢复时间点和整机备份。">
-              <Switch label="备份包含模拟面试" checked={privacy.interview_backup} onChange={v => setPrivacy({ ...privacy, interview_backup: v })} />
-            </SettingRow>
+            <fieldset disabled={saving}>
+              <SettingRow title="允许同步模拟面试" description="还需开启学习同步。包含面试对话、报告、设计推演、内容库的面试与设计条目及复述、衍生卡片和复习记录。">
+                <Switch label="允许同步模拟面试" checked={privacy.interview_sync} onChange={v => setPrivacy({ ...privacy, interview_sync: v })} />
+              </SettingRow>
+              <SettingRow title="备份包含模拟面试" description="允许将面试对话、报告、设计推演、内容库的面试与设计条目及复述、衍生卡片和复习记录写入后续模块恢复时间点和整机备份。">
+                <Switch label="备份包含模拟面试" checked={privacy.interview_backup} onChange={v => setPrivacy({ ...privacy, interview_backup: v })} />
+              </SettingRow>
+              {baseline && <PermissionChanges entries={[
+                { label: '同步模拟面试', saved: baseline.interview_sync, selected: privacy.interview_sync },
+                { label: '备份模拟面试', saved: baseline.interview_backup, selected: privacy.interview_backup },
+              ]} />}
+            </fieldset>
           </Card>
 
-          <Card title="本机 Go 工具链" description="仅在本机生效，不参与多端同步">
+          <Card title="本机 Go 路径（兼容信息）" description="仅检测旧配置，不参与同步。题库和实验室使用本机隔离镜像，不会直接运行这个路径。">
             <Field
               label="go 可执行文件路径"
-              hint={resolvedGo ? `当前生效：${resolvedGo}` : goErr || '未检测到 Go，留空将自动从 PATH 查找'}
+              hint={resolvedGo ? `检测结果：${resolvedGo}` : goErr || '未检测到 Go，留空将自动从 PATH 查找'}
             >
               <input
+                disabled={saving}
                 value={goPath}
                 onChange={(e) => setGoPath(e.target.value)}
                 placeholder="留空自动从 PATH 查找，或填绝对路径如 /usr/local/go/bin/go"

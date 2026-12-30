@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"dashbord/modules/practice/domain"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -102,8 +103,10 @@ func (s *Store) saveVersion(ctx context.Context, slug, code, base string) (strin
 	})
 }
 
-// runProof 把随机运行标识和输入摘要绑定到本机成功结果。运行状态可重建，不参与同步、备份或跨设备认证。
+// runProof 把随机运行标识和输入摘要绑定到本机运行结果。运行状态可重建，不参与同步、备份或跨设备认证。
 type runProof struct {
+	Runner  string
+	Result  domain.Verification
 	ID      string
 	Digest  [32]byte
 	Expires time.Time
@@ -118,9 +121,38 @@ func runDigest(slug, code string, cases []TestCase, unordered bool) [32]byte {
 	return sha256.Sum256(raw)
 }
 
-// issueRun 为成功运行的输入摘要 digest 签发短期凭据，返回随机标识，无业务错误。
+// problemVersion 接收题面缓存和实际使用的函数签名，返回确定性的题目版本标识。无缓存时返回空，无法作为验证依据。
+func problemVersion(c *PracticeContentCache, meta string) string {
+	if c == nil {
+		return ""
+	}
+	raw, _ := json.Marshal([]string{c.Slug, c.HTML, c.SamplesJSON, meta, c.CodeTemplate})
+	d := sha256.Sum256(raw)
+	return hex.EncodeToString(d[:])
+}
+
+// issueRun 接收输入摘要、题目版本、题面样例数量和运行器结果，返回短期标识。缺少题面或不支持运行时不签发。
 // 仅在登记或清理内存时加锁，不阻塞其他题目的实际运行。多个标签页的凭据独立有效。
-func (m *Module) issueRun(digest [32]byte) string {
+func (m *Module) issueRun(digest [32]byte, version string, samples int, res *RunResult) string {
+	if version == "" || !res.Supported || res.CompileOK && res.TotalCount == 0 {
+		return ""
+	}
+	// 混合运行中有可核对的实际错误仍需记录。其余用例都成功、仅缺期望时不签发成绩，防止自评污染错题本。
+	observed := 0
+	for _, c := range res.Cases {
+		if c.Observed {
+			observed++
+		}
+	}
+	if observed > 0 && observed+res.PassedCount == res.TotalCount {
+		return ""
+	}
+	result := "failed"
+	if !res.CompileOK {
+		result = "compile"
+	} else if res.PassedAll && res.TotalCount > 0 {
+		result = "passed"
+	}
 	m.runMu.Lock()
 	defer m.runMu.Unlock()
 	now := m.now()
@@ -133,22 +165,44 @@ func (m *Module) issueRun(digest [32]byte) string {
 		}
 	}
 	id := uuid.NewString()
-	m.proofs[id] = runProof{ID: id, Digest: digest, Expires: now.Add(6 * time.Hour)}
+	m.proofs[id] = runProof{ID: id, Runner: res.Runner, Digest: digest, Result: domain.Verification{Result: result, Version: version, At: now.UTC().Unix(), Samples: min(res.TotalCount, samples), Total: res.TotalCount, Passed: res.PassedCount}, Expires: now.Add(6 * time.Hour)}
 	return id
 }
 
-// validRun 接收凭据、题目标识、代码及当前用例，返回是否匹配。读取比较配置失败、凭据过期或服务重启均按未验证处理。
-func (m *Module) validRun(id, slug, code string, cases []TestCase) bool {
+// verifiedRun 接收凭据、题目标识、代码及当前用例，返回匹配的本机运行摘要。仅从本机读取，绝不为提交重新联网抓题。
+// 题面是可再生缓存，无法与主库共用事务。以提交时读到的版本为准，读取失败、过期或输入改变均保留为未验证。
+func (m *Module) verifiedRun(id, slug, code string, cases []TestCase) *domain.Verification {
 	if id == "" {
-		return false
+		return nil
 	}
 	flags, err := m.Store.GetPracticeProblemFlags(slug)
 	if err != nil && !errors.Is(err, ErrNotFound) {
-		return false
+		return nil
+	}
+	cached, err := m.Store.GetPracticeContentCache(slug)
+	if err != nil || cached == nil {
+		return nil
+	}
+	meta := cached.MetaJSON
+	problem, err := m.Store.GetPracticeProblem(slug)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if problem != nil && problem.Meta != "" {
+		meta = problem.Meta
 	}
 	digest := runDigest(slug, code, cases, flags != nil && flags.UnorderedCmp)
 	m.runMu.Lock()
-	defer m.runMu.Unlock()
 	p, ok := m.proofs[id]
-	return ok && p.Expires.After(m.now()) && p.Digest == digest
+	m.runMu.Unlock()
+	if !ok || !p.Expires.After(m.now()) || p.Digest != digest || p.Result.Version != problemVersion(cached, meta) {
+		return nil
+	}
+	// 运行后镜像升级或权限关闭使旧凭据失效。兼容不带镜像版本的既有评估记录。
+	if p.Runner != "" {
+		if version, reason := labEnvironment(context.Background(), "go"); reason != "" || version != p.Runner {
+			return nil
+		}
+	}
+	return &p.Result
 }

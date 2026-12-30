@@ -3,11 +3,13 @@ package practice
 
 import (
 	"context"
+	"dashbord/modules/practice/domain"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tp-life/workbench/syncer"
 )
@@ -77,7 +79,7 @@ func (a *PracticeAdapter) PrepareDeviceArchive(ctx context.Context, opts syncer.
 	default:
 		return nil, errors.New("未知学习归档用途")
 	}
-	records, err := a.snapshot(ctx, sensitive)
+	records, err := a.snapshot(ctx, sensitive, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -109,12 +111,30 @@ func (a *PracticeAdapter) ExportAll(ctx context.Context, opts syncer.ExportOpts)
 	if err != nil {
 		return nil, err
 	}
-	return a.snapshot(ctx, cfg.InterviewSync)
+	records, err := a.snapshot(ctx, cfg.InterviewSync, "sync")
+	if err != nil {
+		return nil, err
+	}
+	blocked, err := a.st.incompatibleReviewPeer()
+	if err != nil {
+		return nil, err
+	}
+	if blocked {
+		// 不把新策略发给已知不兼容的客户端。保留真实修订并利用部分导出保护避免墓碑，升级后按完整摘要补传。
+		kept := records[:0]
+		for _, r := range records {
+			if r.EntityType != "review_policy" && r.EntityType != "review_void" && r.EntityType != "relearn" && !reportEntity(r.EntityType) && r.EntityType != "tutor_budget" && r.EntityType != "tutor_reminder" && r.EntityType != researchEntity && r.EntityType != shareEntity && r.EntityType != growthEntity && r.EntityType != libraryEntity && r.EntityType != subjectEntity && r.EntityType != languageEntity && r.EntityType != "lab_revision" && r.EntityType != "card_receipt" && r.EntityType != "material_batch" && r.EntityType != "material" && r.EntityType != "relation" && r.EntityType != "navigation" && r.EntityType != "review_break" && r.EntityType != "evidence" && !domain.IsDrillEntity(r.EntityType) {
+				kept = append(kept, r)
+			}
+		}
+		records = kept
+	}
+	return records, nil
 }
 
-// snapshot 接收 ctx 和是否包含面试（bool），返回同一读取版本的所有实体，错误时不返回半份快照。
+// snapshot 接收 ctx、是否包含面试（bool）和导出用途，返回同一读取版本的所有实体，错误时不返回半份快照。
 // 先在事务外读取旧版偏好，再优先采用事务内新值。升级后不再写旧键，避免并发修改被旧值覆盖。
-func (a *PracticeAdapter) snapshot(ctx context.Context, sensitive bool) ([]syncer.ChangeRecord, error) {
+func (a *PracticeAdapter) snapshot(ctx context.Context, sensitive bool, purpose string) ([]syncer.ChangeRecord, error) {
 	cfg, err := a.st.GetPracticeSettings()
 	if err != nil {
 		return nil, err
@@ -132,16 +152,27 @@ func (a *PracticeAdapter) snapshot(ctx context.Context, sensitive bool) ([]synce
 	if err != nil {
 		return nil, err
 	}
-	return out, tx.Commit()
+	memories, err := reader.st.memoryRecords(purpose, "")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, memories...), tx.Commit()
 }
 
 // restricted 判断 kind（实体类型）、id（稳定键）、payload（原始消息）及删除标记 deleted是否涉及面试原文或衍生卡片。
 // 返回敏感标记及解码、查询错误。评分随卡片一起隔离，防止仅凭评分重建私人面试活动。
 func (s *Store) restricted(kind, id string, payload json.RawMessage, deleted bool) (bool, error) {
 	switch kind {
+	case libraryEntity:
+		// 每次复述显式固定来源分类，父版本未到达也能判断授权。缺少类别时保守拒绝。
+		var e domain.LibraryEvent
+		if deleted || json.Unmarshal(payload, &e) != nil || e.Kind == "" {
+			return true, errors.New("无法确认内容库记录的授权范围")
+		}
+		return e.Private(), nil
 	case "interview", "interview_msg":
 		return true, nil
-	case "card", "card_review":
+	case "card", "card_review", "review_void", "relearn":
 		var ref struct {
 			Source string `json:"source_kind"`
 			Card   string `json:"card_id"`
@@ -154,7 +185,27 @@ func (s *Store) restricted(kind, id string, payload json.RawMessage, deleted boo
 				return true, nil
 			}
 		}
-		if kind == "card_review" {
+		if kind == "relearn" {
+			steps, err := s.relearnRows(id, "", "")
+			if err != nil {
+				return true, err
+			}
+			if deleted {
+				if len(steps) == 0 {
+					return true, nil
+				}
+				ref.Card = steps[0].Card
+			} else if len(steps) > 0 && steps[0].Card != ref.Card {
+				return true, errReuse
+			}
+			id = ref.Card
+		} else if kind == "review_void" && deleted {
+			card, err := s.voidOwner(id)
+			if err != nil || card == "" {
+				return true, err
+			}
+			id = card
+		} else if kind == "card_review" || kind == "review_void" {
 			// 删除消息没有可信父项。即使远端提供另一个普通卡片编号，也必须按本机关系核对评分归属。
 			review, err := s.GetPracticeCardReview(id)
 			if err != nil && !errors.Is(err, ErrNotFound) {
@@ -175,7 +226,7 @@ func (s *Store) restricted(kind, id string, payload json.RawMessage, deleted boo
 		}
 		card, err := s.GetPracticeCard(id)
 		if errors.Is(err, ErrNotFound) {
-			return kind == "card_review", nil
+			return kind != "card", nil
 		}
 		if err != nil {
 			return true, err
@@ -195,6 +246,28 @@ func (a *PracticeAdapter) ExportEntity(ctx context.Context, kind, id string, opt
 			}
 		}
 		return nil, nil
+	}
+	if kind == "relearn" || kind == "review_void" || kind == "review_policy" || reportEntity(kind) || kind == "tutor_budget" || kind == "tutor_reminder" || kind == researchEntity || kind == shareEntity || kind == growthEntity || kind == libraryEntity || kind == subjectEntity || kind == languageEntity || kind == "lab_revision" || kind == "card_receipt" || kind == "material_batch" || kind == "material" || kind == "relation" || kind == "navigation" || kind == "review_break" || kind == "evidence" || domain.IsDrillEntity(kind) {
+		blocked, err := a.st.incompatibleReviewPeer()
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			return nil, errors.New("检测到不兼容的学习客户端，请升级后再同步评分撤销、重练进度、复习策略、休假安排、导师预算、主动提醒、学习报告、训练、资料、知识关系、导航与能力证据")
+		}
+	}
+	if kind == "tutor_memory" {
+		// 单条上传也在同一只读事务中检查许可，避免撤权后再读取敏感正文。
+		tx, err := a.st.wb.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		records, err := (&Store{wb: a.st.wb, tx: tx}).memoryRecords("sync", id)
+		if err != nil || len(records) == 0 {
+			return nil, err
+		}
+		return &records[0], tx.Commit()
 	}
 	rec, err := a.exportOne(ctx, kind, id, opts)
 	if err != nil || rec == nil {
@@ -251,10 +324,40 @@ func describeArchive(records []syncer.ChangeRecord, private bool) (archiveManife
 func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 	seen := map[[2]string]bool{}
 	parents := map[[2]string]bool{}
+	// 完整快照可以在替换本地数据前核实裁决来源。仅索引元数据，避免复制大段路线内容。
+	type branch struct {
+		Goal     string `json:"goal_id"`
+		Sequence int64  `json:"sequence"`
+		Resolves string `json:"resolves"`
+	}
+	branches := map[string]branch{}
+	routeImports := map[string]domain.Revision{}
+	var routeUndos []domain.Revision
 	private := false
+	reportFields := map[[2]string][]domain.ReportEdit{}
+	var budgets []domain.BudgetRule
+	var advice []domain.AdviceRule
+	var breaks []domain.BreakRevision
+	var shares []domain.ShareReceipt
+	var research []domain.ResearchEvent
+	library := map[string]domain.LibraryEvent{}
+	editions := map[string]domain.SubjectEdition{}
+	words := map[string]domain.LanguageEntry{}
+	var exercises []domain.LanguageEntry
+	var labs []domain.LabRevision
+	var drills []domain.DrillEvent
+	groups := map[string][]domain.RelearnEvent{}
+	ratings := map[string]practiceCardReviewPayload{}
+	evidence := map[string]domain.Evidence{}
 	var manifest *archiveManifest
+	var batches []domain.MaterialBatch
+	var materials []domain.MaterialRevision
+	var relations []domain.RelationRevision
 	var manifestHash string
 	for _, r := range records {
+		if r.EntityType == "evidence" && r.Deleted {
+			return false, errors.New("证据撤回必须保存原始记录")
+		}
 		k := [2]string{r.EntityType, r.EntityID}
 		if _, ok := seen[k]; ok || strings.TrimSpace(r.EntityID) == "" {
 			return false, errors.New("学习快照包含空标识或重复记录")
@@ -272,7 +375,129 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 			}
 		case "interview", "interview_msg":
 			private = private || !r.Deleted
-		case "attempt", "flag", "draft", "answer", "deck", "card", "card_review", "list", "goal", "revision":
+		case "report", "report_edit":
+			_, edit, err := decodeReport(r)
+			if err != nil {
+				return false, err
+			}
+			if r.EntityType == "report_edit" {
+				if edit.Report != "" {
+					parents[[2]string{"report", edit.Report}] = true
+				}
+				k := [2]string{edit.Report, edit.Field}
+				reportFields[k] = append(reportFields[k], edit)
+			}
+		case "tutor_budget":
+			rule, err := decodeBudget(r)
+			if err != nil {
+				return false, err
+			}
+			budgets = append(budgets, rule)
+		case "tutor_reminder":
+			rule, err := decodeAdvice(r)
+			if err != nil {
+				return false, err
+			}
+			advice = append(advice, rule)
+		case "tutor_memory":
+			if _, err := decodeMemory(r); err != nil {
+				return false, err
+			}
+		case "exercise", "drill", "submission", "drill_cause":
+			var e domain.DrillEvent
+			if r.Deleted || json.Unmarshal(r.Payload, &e) != nil || e.ID != r.EntityID || e.Entity() != r.EntityType {
+				return false, errors.New("训练快照缺少原始操作或实体类型错误")
+			}
+			drills = append(drills, e)
+		case researchEntity:
+			e, err := decodeResearch(r)
+			if err != nil {
+				return false, err
+			}
+			research = append(research, e)
+		case shareEntity:
+			v, err := decodeShare(r)
+			if err != nil {
+				return false, err
+			}
+			shares = append(shares, v)
+		case growthEntity:
+			if err := checkGrowthMarker(r); err != nil {
+				return false, err
+			}
+		case libraryEntity:
+			e, err := decodeLibrary(r)
+			if err != nil {
+				return false, err
+			}
+			library[e.ID] = e
+			private = private || e.Private()
+		case subjectEntity:
+			e, err := decodeSubject(r)
+			if err != nil {
+				return false, err
+			}
+			editions[e.ID] = e
+		case languageEntity:
+			e, err := decodeLanguage(r)
+			if err != nil {
+				return false, err
+			}
+			if e.Kind == "word" {
+				words[e.ID] = e
+			} else {
+				exercises = append(exercises, e)
+			}
+		case "lab_revision":
+			v, err := decodeLab(r)
+			if err != nil {
+				return false, err
+			}
+			labs = append(labs, v)
+		case "card_receipt":
+			b, err := decodeCardReceipt(r)
+			if err != nil {
+				return false, err
+			}
+			// 被删除的普通卡可缺席，撤销回执的原始保护点却必须完整，否则恢复后无法防重。
+			if b.Undo != "" {
+				parents[[2]string{"card_receipt", b.Undo}] = true
+			}
+		case "material_batch":
+			batch, err := decodeMaterialBatch(r)
+			if err != nil {
+				return false, err
+			}
+			batches = append(batches, batch)
+		case "material":
+			row, err := decodeMaterial(r)
+			if err != nil {
+				return false, err
+			}
+			materials = append(materials, row)
+		case "relation":
+			row, err := decodeRelation(r)
+			if err != nil {
+				return false, err
+			}
+			relations = append(relations, row)
+		case "navigation":
+			if _, err := decodeNavigation(r); err != nil {
+				return false, err
+			}
+		case "review_break":
+			if r.Deleted {
+				return false, errors.New("休假安排不允许物理删除")
+			}
+		case "relearn":
+			if !r.Deleted {
+				e, err := decodeRelearn(r)
+				if err != nil {
+					return false, err
+				}
+				groups[e.Review] = append(groups[e.Review], e)
+			}
+		case "review_void", "attempt", "flag", "draft", "answer", "deck", "card", "card_review", "list", "goal", "revision", "review_policy", "evidence", "study_day", "plan_revision", "session", "resume":
 		default:
 			return false, fmt.Errorf("不支持的学习实体 %q，请升级后重试", r.EntityType)
 		}
@@ -294,9 +519,76 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 			return false, err
 		}
 		switch r.EntityType {
-		case "revision":
+		case "review_break":
+			var b domain.BreakRevision
+			if json.Unmarshal(r.Payload, &b) != nil || b.ID != r.EntityID || b.Validate() != nil {
+				return false, errors.New("休假修订格式或标识错误")
+			}
+			breaks = append(breaks, b)
+		case "evidence":
+			// 整机恢复必须包含原始提交和每一份父修订，来源评分则允许撤销。分支指向其他提交时拒绝整份恢复。
+			var e domain.Evidence
+			if json.Unmarshal(r.Payload, &e) != nil || e.ID != r.EntityID || e.Validate() != nil {
+				return false, errors.New("掌握度记录格式或操作标识不正确")
+			}
+			evidence[e.ID] = e
+			parents[[2]string{"evidence", e.Root}] = true
+			for _, id := range e.Parents {
+				parents[[2]string{"evidence", id}] = true
+			}
+		case "review_policy":
+			// 修订可以乱序同步，完整归档却必须能追溯至初始版本，防止还原时无声丢失切换历史。
+			var revision reviewRevision
+			if err = json.Unmarshal(r.Payload, &revision); err != nil {
+				return false, err
+			}
+			if err = revision.validate(); err != nil {
+				return false, err
+			}
+			if revision.ID != r.EntityID {
+				return false, errors.New("复习策略快照标识不一致")
+			}
+			if revision.Parent != "" {
+				parents[[2]string{"review_policy", revision.Parent}] = true
+			}
+		case "plan_revision", "session", "resume":
+			var event domain.StudyEvent
+			if err = json.Unmarshal(r.Payload, &event); err != nil {
+				return false, err
+			}
+			parents[[2]string{"study_day", event.Day.ID()}] = true
+			if event.Point != nil {
+				parents[[2]string{"session", event.Point.Session}] = true
+			}
+		case "goal", "revision":
+			// 恢复必须拥有完整保护点，不能依赖未来可能到达的同步消息补齐撤销依据。
+			var rev domain.Revision
+			if json.Unmarshal(r.Payload, &rev) != nil || rev.ValidateRouteReceipt() != nil {
+				return false, errors.New("路线包保护点格式不正确")
+			}
+			if rev.RouteImport != nil {
+				routeImports[rev.ID] = rev
+			}
+			if rev.RouteUndo != "" {
+				routeUndos = append(routeUndos, rev)
+			}
+			if r.EntityType == "goal" {
+				break
+			}
+			var entry branch
+			if err = json.Unmarshal(r.Payload, &entry); err != nil {
+				return false, err
+			}
+			branches[r.EntityID] = entry
 			parents[[2]string{"goal", ref.Goal}] = true
-		case "card_review":
+		case "card_review", "review_void":
+			if r.EntityType == "card_review" {
+				var rating practiceCardReviewPayload
+				if err = json.Unmarshal(r.Payload, &rating); err != nil {
+					return false, err
+				}
+				ratings[r.EntityID] = rating
+			}
 			parents[[2]string{"card", ref.Card}] = true
 		case "interview_msg":
 			parents[[2]string{"interview", ref.Interview}] = true
@@ -309,12 +601,146 @@ func validateSnapshot(records []syncer.ChangeRecord) (bool, error) {
 			}
 		}
 	}
+	// 归档不会再收到迟到的父项。所有分支必须可重建，任何一条断链都在替换主库前终止。
+	for _, e := range library {
+		if e.Parent != "" {
+			if err := e.CheckParent(library[e.Parent]); err != nil {
+				return false, err
+			}
+		}
+	}
+	for _, e := range editions {
+		if e.Parent != "" {
+			if err := e.CheckParent(editions[e.Parent]); err != nil {
+				return false, err
+			}
+		}
+	}
+	// 生词和作答可以乱序到达，但整份归档必须能够还原每一条作答的原句。
+	for _, e := range exercises {
+		if err := e.CheckOrigin(words[e.Root]); err != nil {
+			return false, err
+		}
+	}
+	// 归档没有后续消息补全缺项，必须在清空本机数据前确认每个重练都能独立还原。
+	for id, events := range groups {
+		state, err := domain.ReplayRelearn(events)
+		rating := ratings[id]
+		if err != nil || state.Incomplete || rating.Grade != "again" || rating.CardID != state.Root.Card || rating.Cloze != state.Root.Cloze {
+			return false, errors.New("学习快照的重练步骤或关联评分不完整")
+		}
+	}
+	for _, undo := range routeUndos {
+		if !routeImports[undo.RouteUndo].MatchesRouteUndo(undo) {
+			return false, errors.New("路线撤销缺少相符的导入保护点")
+		}
+	}
+	for _, r := range branches {
+		if r.Resolves == "" {
+			continue
+		}
+		original, ok := branches[r.Resolves]
+		if !ok || original.Goal != r.Goal || original.Sequence >= r.Sequence {
+			return false, errors.New("目标冲突裁决缺少同一目标的早期分支")
+		}
+	}
 	if !seen[[2]string{"settings", "practice"}] || !seen[[2]string{"deck", DefaultPracticeDeckID}] {
 		return false, errors.New("学习快照缺少偏好或默认牌组，已停止恢复")
+	}
+	for k, live := range seen {
+		if live && k[0] == "review_void" && seen[[2]string{"card_review", k[1]}] {
+			return false, errors.New("快照包含已经撤销的评分")
+		}
+	}
+	if err := checkShareRefs(shares, seen); err != nil {
+		return false, err
 	}
 	for k := range parents {
 		if !seen[k] {
 			return false, fmt.Errorf("学习快照缺少关联的 %s", k[0])
+		}
+	}
+	// 已删除或尚未同步的概念允许暂时悬空，但关系本身必须保留完整的修订链，不能用缺项归档覆盖本机历史。
+	shelf, materialErr := domain.MaterialHistory(materials)
+	if materialErr != nil {
+		return false, materialErr
+	}
+	for _, item := range shelf {
+		if item.Status == "incomplete" {
+			return false, errors.New("资料快照缺少同一资料的父版本")
+		}
+	}
+	// 允许同步过程暂时只有半个批次，正式恢复必须双向核对清单与每个保护点的原始修订。
+	if _, missing := domain.MaterialMatchHistory(shelf); missing {
+		return false, errors.New("资料核对记录或配对修订缺失")
+	}
+	if _, missing := domain.MaterialProtections(batches, shelf); missing {
+		return false, errors.New("资料导入保护点或关联修订缺失")
+	}
+	states, relationErr := domain.RelationHistory(relations)
+	if relationErr != nil {
+		return false, relationErr
+	}
+	for _, state := range states {
+		if state.Status == "incomplete" {
+			return false, errors.New("知识关系快照缺少同一关系的父版本")
+		}
+	}
+	// 报告可以从已移除的学习来源独立恢复，但批注和回收分支必须具有同字段的完整父链。
+	for _, edits := range reportFields {
+		if p, e := domain.ReplayReportField(edits); e != nil || p.Incomplete {
+			return false, errors.New("报告操作缺少同一字段的上级版本")
+		}
+	}
+	// 完整恢复不能丢掉暂时被其他分支覆盖的暂停版本。仅检查图的完整性，不依赖恢复设备的当前日期。
+	if p, e := domain.ReplayBudgets(budgets); e != nil || p.Incomplete {
+		return false, errors.New("导师预算修订链不完整")
+	}
+	if p, e := domain.ReplayAdvice(advice); e != nil || p.Incomplete {
+		return false, errors.New("提醒偏好的修订链不完整")
+	}
+	if domain.ReplayBreaks(breaks, time.Time{}, "UTC").Incomplete {
+		return false, errors.New("休假安排缺少上级版本或顺序错误")
+	}
+	// 单条同步允许跨批次到达。整机恢复先核对作答链、题目版本与自动证据，缺一项都不能覆盖现有数据。
+	// 备份必须可独立还原，不能依赖另一台设备之后再提供父项。
+	if _, missing, err := domain.ReplayResearch(research); err != nil || missing {
+		return false, errors.New("源码研究记录缺少原始任务或存在冲突")
+	}
+	if _, missing, err := domain.LabHeads(labs); err != nil || missing {
+		return false, errors.New("编程实验室快照缺少上游或存在非法分支")
+	}
+	board, err := domain.ReplayDrills(drills)
+	if err != nil || board.Incomplete {
+		return false, errors.New("训练快照的题目版本或作答链不完整")
+	}
+	for _, r := range board.Attempts {
+		if r.Concept == "" || r.Diagnostic {
+			continue
+		}
+		e := evidence[r.ID]
+		if e.Ref != r.ID || e.Kind != r.EvidenceKind() || e.Concept != r.Concept || e.Scene != r.Scene {
+			return false, errors.New("训练快照缺少关联的掌握度证据")
+		}
+	}
+	for _, e := range evidence {
+		if (e.Kind == "quiz" || e.Kind == "retell") && !(domain.TrainingFacts{Drills: board.Attempts}).Available(e) {
+			return false, errors.New("训练证据的原始作答不匹配")
+		}
+		root := evidence[e.Root]
+		if root.ID != root.Root || root.Scene != e.Scene || root.Concept != e.Concept {
+			return false, errors.New("复核与原始证据不匹配")
+		}
+		seq := 0
+		for _, p := range e.Parents {
+			parent := evidence[p]
+			if parent.Root != e.Root {
+				return false, errors.New("复核引用了其他提交的版本")
+			}
+			seq = max(seq, parent.Seq)
+		}
+		if seq+1 != e.Seq {
+			return false, errors.New("证据修订顺序不完整")
 		}
 	}
 	if manifest != nil {
@@ -357,14 +783,24 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	if pending > 0 {
 		return zero, errors.New("学习记录尚未完成同步登记，请稍后恢复")
 	}
+	// 恢复不携带通知权限，也不重置本机限频流水，避免回滚导致同一条通知再次发送。
 	statements := []string{
+		// 本机任务不能在恢复后继续处理已替换的材料。与恢复同事务取消未结束任务，失败回滚则保留原进度。
+		// 原库的临时执行许可不得带到恢复后的资料，清理与正式恢复在同一事务，失败时一并回滚。
+		"DELETE FROM practice_chapter_jobs",
+		`UPDATE practice_report_jobs SET body=json_set(body,'$.state','cancelled','$.reason','恢复学习数据后已取消') WHERE json_extract(body,'$.state') NOT IN ('done','cancelled')`,
+		// 恢复旧记录不能恢复旧的来源许可，即使原修订号恰好相同也必须逐项重新授权。
+		"DELETE FROM practice_memory_grants", "DELETE FROM practice_navigation", "DELETE FROM practice_relations", "DELETE FROM practice_share_receipts", "DELETE FROM practice_growth_removed", "DELETE FROM practice_subject", "DELETE FROM practice_language", "DELETE FROM practice_lab", "DELETE FROM practice_research", "DELETE FROM practice_card_receipts", "DELETE FROM practice_material_batches", "DELETE FROM practice_materials",
+		"DELETE FROM practice_report_edits", "DELETE FROM practice_reports",
+		"DELETE FROM practice_tutor_budgets", "DELETE FROM practice_advice_rules", "DELETE FROM practice_advice_grant",
 		"DELETE FROM practice_attempts", "DELETE FROM practice_drafts", "DELETE FROM practice_answers", "DELETE FROM practice_problem_flags",
-		"DELETE FROM practice_lists WHERE kind='custom'", "DELETE FROM practice_decks", "DELETE FROM practice_goals",
+		"DELETE FROM practice_lists WHERE kind='custom'", "DELETE FROM practice_decks", "DELETE FROM practice_goals", "DELETE FROM practice_study_events", "DELETE FROM practice_review_policies", "DELETE FROM practice_review_breaks", "DELETE FROM practice_evidence", "DELETE FROM practice_drills",
 	}
+	// 普通归档不得清除本机未授权的面试回答、系统设计及其学习历史。
 	if private {
-		statements = append(statements, "DELETE FROM practice_interview_messages", "DELETE FROM practice_interviews", "DELETE FROM practice_card_reviews", "DELETE FROM practice_cards")
+		statements = append(statements, "DELETE FROM practice_library", "DELETE FROM practice_relearn", "DELETE FROM practice_review_voids", "DELETE FROM practice_interview_messages", "DELETE FROM practice_interviews", "DELETE FROM practice_card_reviews", "DELETE FROM practice_cards")
 	} else {
-		statements = append(statements, "DELETE FROM practice_card_reviews WHERE card_id NOT IN (SELECT id FROM practice_cards WHERE source_kind='interview')", "DELETE FROM practice_cards WHERE source_kind!='interview'")
+		statements = append(statements, "DELETE FROM practice_library WHERE sensitive=0", "DELETE FROM practice_relearn WHERE card_id NOT IN (SELECT id FROM practice_cards WHERE source_kind='interview')", "DELETE FROM practice_review_voids WHERE card_id NOT IN (SELECT id FROM practice_cards WHERE source_kind='interview')", "DELETE FROM practice_card_reviews WHERE card_id NOT IN (SELECT id FROM practice_cards WHERE source_kind='interview')", "DELETE FROM practice_cards WHERE source_kind!='interview'")
 	}
 	for _, q := range statements {
 		if _, err = tx.Exec(q); err != nil {
@@ -378,14 +814,16 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			continue
 		}
 		// 同步协议中的先后决策不适用于快照。复用底层写入，但先核对实体没有撞上内置或保留记录。
-		if r.EntityType == "list" || r.EntityType == "card" || r.EntityType == "card_review" {
+		if r.EntityType == "relearn" || r.EntityType == "review_void" || r.EntityType == "list" || r.EntityType == "card" || r.EntityType == "card_review" {
 			if cur, e := writer.exportOne(ctx, r.EntityType, r.EntityID, syncer.ExportOpts{}); e != nil {
 				return zero, e
 			} else if cur != nil {
 				return zero, errors.New("快照与本机保留记录标识冲突")
 			}
 		}
-		if r.EntityType == "settings" {
+		if r.EntityType == "tutor_memory" {
+			_, err = writer.st.applyMemory(r, true)
+		} else if r.EntityType == "settings" {
 			var cfg PracticeSettings
 			if err = json.Unmarshal(r.Payload, &cfg); err == nil {
 				err = writer.st.SyncSavePracticeSettings(cfg)
@@ -408,8 +846,19 @@ func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			return zero, err
 		}
 	}
+	// 恢复本身不代表重新授权，旧页面的版本也必须失效。保留身份绑定，避免换账号接管历史。
+	if _, err = tx.Exec("UPDATE practice_memory_access SET enabled=0,exchange=0,backup=0,revision=lower(hex(randomblob(16)))"); err != nil {
+		return zero, err
+	}
 	if err = tx.Commit(); err != nil {
 		return zero, err
+	}
+	// 恢复前确认的价格和额度不可复用。本机记账身份和消费流水不由快照替换。
+	if a.invalidateBudget != nil {
+		a.invalidateBudget()
+	}
+	if a.invalidateMemory != nil {
+		a.invalidateMemory()
 	}
 	return syncer.RestoreResult{Restored: count}, nil
 }

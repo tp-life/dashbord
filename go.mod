@@ -11,6 +11,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/mmcdole/gofeed v1.5.0
+	github.com/open-spaced-repetition/go-fsrs/v3 v3.3.1
 	github.com/pkg/sftp v1.13.9
 	github.com/shirou/gopsutil/v4 v4.25.6
 	github.com/tp-life/workbench/ai/anthropic v0.2.0
@@ -53,6 +54,7 @@ require (
 	github.com/gogs/chardet v0.0.0-20211120154057-b7413eaefb8f // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/invopop/jsonschema v0.14.0
+	github.com/klauspost/compress v1.21.0
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect

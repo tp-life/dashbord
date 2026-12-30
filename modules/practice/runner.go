@@ -1,7 +1,7 @@
+// 力扣题型适配、格式化与比较。编译和执行统一进入本机受限容器，宿主不执行用户提交的程序。
 package practice
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,18 +13,18 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"dashbord/modules/practice/domain"
+	"dashbord/modules/practice/infrastructure"
 )
 
 const (
 	MaxRunCases      = 50
-	MaxOutputBytes   = 1 << 20 // 1 MB
-	CompileTimeout   = 15 * time.Second
 	DefaultCaseLimit = 2 * time.Second
 )
 
@@ -49,8 +49,9 @@ type CompileError struct {
 	Message string `json:"message"`
 }
 
-// CaseResult is the execution result for a single test case.
+// CaseResult 表示单组题库用例的运行结果。没有可用期望值时仅观察，不计通过或错误。
 type CaseResult struct {
+	Observed   bool   `json:"observed,omitempty"`
 	Name       string `json:"name"`
 	Input      string `json:"input"`
 	Expected   string `json:"expected"`
@@ -62,8 +63,9 @@ type CaseResult struct {
 	TimedOut   bool   `json:"timed_out,omitempty"`
 }
 
-// RunResult is the complete outcome of a local Go test run.
+// RunResult 仅汇总本次题库样例和自定义输入的结果，不能代表完整评测。
 type RunResult struct {
+	Runner        string         `json:"runner,omitempty"`
 	RunID         string         `json:"run_id,omitempty"`
 	Supported     bool           `json:"supported"`
 	Unsupported   string         `json:"unsupported_reason,omitempty"`
@@ -587,34 +589,22 @@ func ResolveGoBinary(localPath string) (string, error) {
 	return "", errors.New("未找到 Go 工具链，请在「学习 → 设置」中配置本机 go 路径")
 }
 
-// RunCases compiles userCode with a generated harness and runs up to 50 test cases locally.
-// RunGuard, when set, must return nil before any code is compiled or executed (server profile:
-// running code on the server needs the practice.run capability). Set once at startup.
+// RunGuard 在服务端配置中核对宿主代码执行权限，缺少权限时所有入口均关闭，包括参考答案校验。
 var RunGuard func() error
 
+// RunCases 接收请求上下文、保留的旧工具链路径与目录、题目元数据、Go 解法、用例和比较策略，返回用例结果或环境错误。
+// 保留旧签名供题库、自定义用例和参考答案复用。本机路径不再传入隔离环境，所有输入只经容器标准输入交付。
 func RunCases(ctx context.Context, goBin, workDir string, meta *ProblemMeta, userCode string, cases []TestCase, opts RunOptions) (*RunResult, error) {
 	if RunGuard != nil {
 		if err := RunGuard(); err != nil {
 			return nil, err
 		}
 	}
-	res := &RunResult{
-		Supported: true,
-		Cases:     []CaseResult{},
-	}
 	if ok, reason := SupportsLocalRun(meta); !ok {
-		res.Supported = false
-		res.Unsupported = reason
-		return res, nil
+		return &RunResult{Unsupported: reason}, nil
 	}
-	if len(cases) > MaxRunCases {
-		cases = cases[:MaxRunCases]
-	}
-	res.TotalCount = len(cases)
-
-	resolvedGo, err := ResolveGoBinary(goBin)
-	if err != nil {
-		return nil, err
+	if len(cases) > MaxRunCases || len(userCode) > 256<<10 {
+		return nil, errors.New("最多运行 50 组用例，Go 源码限 256 KiB")
 	}
 	if opts.CaseTimeout <= 0 {
 		opts.CaseTimeout = DefaultCaseLimit
@@ -622,121 +612,74 @@ func RunCases(ctx context.Context, goBin, workDir string, meta *ProblemMeta, use
 	if opts.FloatTol <= 0 {
 		opts.FloatTol = 1e-5
 	}
-
-	harnessSrc, err := GenerateHarness(meta)
+	harness, err := GenerateHarness(meta)
 	if err != nil {
 		return nil, err
 	}
-	solSrc, lineOffset := WrapUserSolution(userCode)
-
-	runRoot := filepath.Join(workDir, "run")
-	if err := os.MkdirAll(runRoot, 0o755); err != nil {
-		return nil, err
-	}
-	tmpDir, err := os.MkdirTemp(runRoot, "lc-*")
+	solution, offset := WrapUserSolution(userCode)
+	ctx, cancel := context.WithTimeout(ctx, 85*time.Second)
+	defer cancel()
+	box, err := infrastructure.OpenLabBox(ctx, "go")
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmpDir)
-
-	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module lcrun\n\ngo 1.22\n"), 0o644); err != nil {
+	defer box.Close()
+	if err = box.Upload(ctx, []domain.LabFile{{Name: "harness.go", Text: harness}, {Name: "solution.go", Text: solution}}); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(tmpDir, "harness.go"), []byte(harnessSrc), 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(tmpDir, "solution.go"), []byte(solSrc), 0o644); err != nil {
-		return nil, err
-	}
-
-	// Step 1: Compile once with 15s timeout, shared GOCACHE, GOFLAGS=-mod=mod, GOPROXY=off.
-	compCtx, compCancel := context.WithTimeout(ctx, CompileTimeout)
-	defer compCancel()
-	binPath := filepath.Join(tmpDir, "runner")
-	buildCmd := exec.CommandContext(compCtx, resolvedGo, "build", "-o", binPath, ".")
-	buildCmd.Dir = tmpDir
-	buildCmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off")
-	var compBuf bytes.Buffer
-	buildCmd.Stdout = &compBuf
-	buildCmd.Stderr = &compBuf
-	if err := buildCmd.Run(); err != nil {
-		rawOut := compBuf.String()
-		if errors.Is(compCtx.Err(), context.DeadlineExceeded) {
-			rawOut = "编译超时（超过 15 秒）\n" + rawOut
+	res := &RunResult{Supported: true, Cases: []CaseResult{}, TotalCount: len(cases), Runner: box.Version}
+	build := box.Work(ctx, 35*time.Second, nil, "go", "build", "-trimpath", "-o", "/tmp/program", ".")
+	if build.Status != "" {
+		if build.Status != "runtime" {
+			return nil, errors.New(build.Err)
 		}
-		res.CompileOK = false
-		res.CompileOutput = rawOut
-		res.CompileErrors = parseCompileErrors(rawOut, lineOffset)
+		res.CompileOutput = build.Err + build.Out
+		res.CompileErrors = parseCompileErrors(res.CompileOutput, offset)
 		return res, nil
 	}
 	res.CompileOK = true
-
-	// Step 2: Execute each case in an isolated process with per-case timeout & 1MB output cap.
-	passedCount := 0
-	for idx, tc := range cases {
-		inPath := filepath.Join(tmpDir, fmt.Sprintf("in_%d.txt", idx))
-		outPath := filepath.Join(tmpDir, fmt.Sprintf("out_%d.json", idx))
-		_ = os.WriteFile(inPath, []byte(tc.Input), 0o644)
-
-		caseCtx, caseCancel := context.WithTimeout(ctx, opts.CaseTimeout)
-		cmd := exec.CommandContext(caseCtx, binPath, inPath, outPath)
-		cmd.Dir = tmpDir
-		outCap := &limitedBuffer{limit: MaxOutputBytes}
-		cmd.Stdout = outCap
-		cmd.Stderr = outCap
-		t0 := time.Now()
-		runErr := cmd.Run()
-		durMs := time.Since(t0).Milliseconds()
-		caseCancel()
-
-		cr := CaseResult{
-			Name:       tc.Name,
-			Input:      tc.Input,
-			Expected:   strings.TrimSpace(tc.Expected),
-			Stdout:     outCap.String(),
-			DurationMs: durMs,
-		}
+	for i, tc := range cases {
+		// 适配旧题型的文件协议，独立名称防止误读上一题的结果。调试打印与最终 JSON 分开，均受容器输出限制。
+		filename := fmt.Sprintf("/tmp/result-%d.json", i)
+		r := box.Work(ctx, opts.CaseTimeout, []byte(tc.Input), "/bin/sh", "-c", `cat > /tmp/input && exec /tmp/program /tmp/input "$1"`, "runner", filename)
+		cr := CaseResult{Name: tc.Name, Input: tc.Input, Expected: strings.TrimSpace(tc.Expected), Stdout: r.Out, DurationMs: r.Millis}
 		if cr.Name == "" {
-			cr.Name = fmt.Sprintf("用例 %d", idx+1)
+			cr.Name = fmt.Sprintf("用例 %d", i+1)
 		}
-		if errors.Is(caseCtx.Err(), context.DeadlineExceeded) {
-			cr.TimedOut = true
-			cr.Error = fmt.Sprintf("运行超时（超过 %v）", opts.CaseTimeout)
-		} else if runErr != nil {
-			cr.Error = fmt.Sprintf("运行错误: %v", runErr)
-			if cr.Stdout != "" {
-				cr.Error = strings.TrimSpace(cr.Stdout)
+		if r.Status != "" {
+			cr.Error = r.Err
+			cr.TimedOut = r.Status == "limit"
+			res.Cases = append(res.Cases, cr)
+			// 超限后终止整个容器，避免仍在运行的子进程干扰后续用例。
+			if cr.TimedOut || r.Status == "stopped" {
+				break
 			}
+			continue
+		}
+		output := box.Execute(ctx, 2*time.Second, nil, "cat", filename)
+		var payload struct {
+			Result string `json:"result"`
+			Error  string `json:"error"`
+		}
+		if output.Status != "" || json.Unmarshal([]byte(output.Out), &payload) != nil {
+			cr.Error = "输出缺失、超限或格式错误"
+		} else if payload.Error != "" {
+			cr.Error = payload.Error
 		} else {
-			raw, rerr := os.ReadFile(outPath)
-			if rerr != nil {
-				cr.Error = "未产生输出结果"
-			} else {
-				var payload struct {
-					Result string `json:"result"`
-					Error  string `json:"error"`
-				}
-				if json.Unmarshal(raw, &payload) == nil {
-					if payload.Error != "" {
-						cr.Error = payload.Error
-					} else {
-						cr.Actual = strings.TrimSpace(payload.Result)
-						if cr.Expected == "" {
-							cr.Passed = true
-						} else {
-							cr.Passed = CompareOutputs(cr.Expected, cr.Actual, opts.UnorderedCmp, opts.FloatTol)
-						}
-					}
-				}
-			}
+			cr.Actual = strings.TrimSpace(payload.Result)
+			// 旧题库约定空串为缺少期望值。没有参考答案时仅显示程序输出，不能伪造通过或失败。
+			cr.Observed = cr.Expected == ""
+			cr.Passed = !cr.Observed && CompareOutputs(cr.Expected, cr.Actual, opts.UnorderedCmp, opts.FloatTol)
 		}
 		if cr.Passed {
-			passedCount++
+			res.PassedCount++
 		}
 		res.Cases = append(res.Cases, cr)
+		if output.Status == "limit" {
+			break
+		}
 	}
-	res.PassedCount = passedCount
-	res.PassedAll = res.CompileOK && len(cases) > 0 && passedCount == len(cases)
+	res.PassedAll = len(cases) > 0 && res.PassedCount == len(cases)
 	return res, nil
 }
 
@@ -825,36 +768,6 @@ func canonicalSlice(s []any) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-type limitedBuffer struct {
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	if l.buf.Len() < l.limit {
-		rem := l.limit - l.buf.Len()
-		if len(p) > rem {
-			l.buf.Write(p[:rem])
-			l.truncated = true
-		} else {
-			l.buf.Write(p)
-		}
-	} else {
-		l.truncated = true
-	}
-	return n, nil
-}
-
-func (l *limitedBuffer) String() string {
-	s := l.buf.String()
-	if l.truncated {
-		s += "\n... (输出超过 1MB，已截断)"
-	}
-	return s
 }
 
 var goErrLineRe = regexp.MustCompile(`(?:\./)?solution\.go:(\d+):(\d+):\s*(.+)`)

@@ -24,6 +24,7 @@ export const CARD_STATUS_META: Record<string, { label: string; tone: Tone }> = {
   active: { label: '学习中', tone: 'info' },
   suspended: { label: '已暂停', tone: 'neutral' },
   mastered: { label: '已掌握', tone: 'ok' },
+  withdrawn: { label: '已收回', tone: 'neutral' },
 }
 
 export function renderClozeFront(front: string, cloze: number, revealed: boolean): string {
@@ -48,6 +49,7 @@ export const CARD_SOURCE_LABEL: Record<string, string> = {
   codelab: '源码',
   book: '书架',
   interview: '模拟面试',
+  card_pack: '卡包导入',
 }
 
 export function formatDuration(s: number): string {
@@ -66,3 +68,11 @@ export function parseSlugs(text: string): string[] {
 }
 
 export const errText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback)
+
+/** newID 无参数，返回符合 UUID v4 格式的字符串。局域网 HTTP 下也可使用浏览器随机源，缺失时抛错。 */
+export function newID(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('')
+}

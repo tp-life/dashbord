@@ -9,13 +9,14 @@ import (
 	"github.com/tp-life/workbench/broker"
 )
 
-// RegisterCapabilities publishes practice's daily plan summary and SM-2 flashcard creation
-// capabilities (`practice.today.v1`, `practice.create_card.v1`) onto CapabilityBroker.
+// RegisterCapabilities 接收宿主能力总线 b，登记学习服务与可选日程消费关系，无返回值。未装配总线时保留独立学习。
 func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	if b == nil {
 		return
 	}
 	m.provideContracts(b)
+	b.DeclareConsumer(m.ID(), previewStudySlot)
+	b.DeclareConsumer(m.ID(), reserveStudySlot)
 	man := m.Manifest()
 
 	_ = b.Provide(
@@ -25,7 +26,8 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			now := m.now()
 			plan := m.buildTodayPlan(now)
 			dueProbs, dueCards := m.countDue(now)
-			streak := m.computeStreak(now)
+			// 直接复用同一计划的连续天数，避免重复读取外部活动和两次统计跨越午夜。
+			streak := plan.Streak
 			return map[string]any{
 				"plan":         plan,
 				"due_problems": dueProbs,

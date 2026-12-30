@@ -1,3 +1,7 @@
+// 今日学习、题库与题单入口。首页使用同一份偏好控制附加内容和日计划密度。
+import { SolutionComparison } from './SolutionComparison'
+import { HomeAdvice } from './Advice'
+import { useReviewRollover } from './useReviewRollover'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, CheckCircle2, Flame, Info, Layers, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
@@ -6,43 +10,88 @@ import { Dialog, Field } from './runtime'
 import { Card, EmptyState, MeterBar, Notice, Page, PageHeader, Pill, SearchField, Segmented, StatGrid, StatTile, Tag, Toolbar } from './runtime'
 import { practiceApi, type CatalogSyncStatus, type PracticeList, type PracticeProblem, type ProblemStatus, type TodayPlan } from './api'
 import { REASON_LABEL, DIFF_META, GRADE_LABEL, errText, parseSlugs } from './shared'
-import { type Tab } from './PracticeModule'
+import { type Tab, type ReviewFilter } from './PracticeModule'
+import type { StudyWorkspace } from './studyWorkspace'
+import { TodayLayout, TodaySections } from './TodayLayout'
+import type { Navigation } from './StudyNavigation'
+import { StudyWeekPanel } from './StudyWeek'
+import { StudyDayView } from './StudyDayView'
 import { ContinueReading } from './ContinueReading'
 
-/** TodayView 接收刷新序号和题目、仓库、页签导航回调，返回今日面板。加载失败时仍保留目标和复习入口。 */
+/** TodayView 接收内部布局偏好 navigation、工作区密钥引用 workspace、番茄钟入口标志、刷新序号、跨日刷新回调和题目、知识点、仓库、页签导航回调，返回今日面板。加载失败时仍保留目标和复习入口。 */
 export function TodayView({
+  navigation,
+  workspace,
+  quickFocus,
+  reload,
   rev,
   onOpen,
+  onReview,
   onOpenRepo,
   onGoTab,
+  onMastery,
 }: {
+  navigation: Navigation
+  workspace: StudyWorkspace
+  quickFocus?: boolean
   rev: number
-  onOpen: (slug: string, mode: 'daily' | 'review') => void
+  reload: () => void
+  onOpen: (slug: string, mode: 'daily' | 'review' | 'retest') => void
+  onReview: (filter: ReviewFilter) => void
   onOpenRepo: (id: string, at?: { file: string; line?: number }) => void
   onGoTab: (t: Tab) => void
+  onMastery: (id: string, scene: string) => void
 }) {
   const { enabled } = useFeatures()
   const [plan, setPlan] = useState<TodayPlan | null>(null)
+  const [availability, setAvailability] = useState<'online' | 'offline' | 'locked'>(navigator.onLine ? 'online' : 'offline')
+  const [failure, setFailure] = useState('')
+  const [updated, setUpdated] = useState('')
+  useReviewRollover(plan, reload)
   useEffect(() => {
-    practiceApi.today().then(setPlan).catch(() => {})
-  }, [rev])
+    // 统计、建议与阅读来源不在离线下载范围。撤销时一并清空，恢复连接后重新读取。
+    if (availability !== 'online') { setPlan(null); setUpdated(''); setFailure(''); return }
+    // 事件触发的刷新可能交错，避免较晚抵达的旧响应恢复旧密度或旧统计。
+    let stale = false
+    practiceApi.today().then(next => {
+      if (stale) return
+      setPlan(next)
+      setUpdated(new Date().toLocaleString())
+      setFailure('')
+    }).catch(e => { if (!stale) setFailure(errText(e, '今日统计加载失败')) })
+    return () => { stale = true }
+  }, [rev, availability])
 
+  // 休假期间让学习者能回顾历史，但不追加派题。固定的恢复提示独立于可隐藏的建议区块。
+  const detailed = plan && plan.density !== 'compact'
+  const daily = detailed && !plan.review_paused
+  if (availability === 'locked') return <Page><Notice tone="info">工作区已锁定，请重新进入今日学习。</Notice></Page>
   return (
     <Page>
       <PageHeader
         title="今日学习"
-        description="今天的算法题、到期复习和正在读的源码，各设备看到的推荐一致。"
+        description="从上次的停点继续，或为今天挑选任务。"
         actions={
           <div className="flex flex-wrap gap-2">
+            {availability === 'online' && <TodayLayout navigation={navigation} />}
             <button type="button" onClick={() => onGoTab('goals')} className="ui-btn">学习目标</button>
-            <button type="button" onClick={() => onGoTab('review')} className="ui-btn ui-btn-primary">
+            <button type="button" onClick={() => onGoTab('review')} className="ui-btn">
               <RotateCcw className="h-3.5 w-3.5" /> 进入复习队列
             </button>
           </div>
         }
       />
 
-      {!plan ? (
+      <StudyDayView availability={setAvailability} workspace={workspace} quickFocus={quickFocus} rev={rev} density={plan?.density} onOpen={onOpen} onReview={() => onReview('cards')} />
+
+      {availability === 'online' && <>
+      {failure && <Notice tone="error" action={<button className="ui-btn" onClick={reload}>重试</button>}>
+        {failure}{updated && ' · 上次更新 ' + updated}
+      </Notice>}
+      {plan?.review_paused && <Notice tone="info" action={<button className="ui-btn ui-btn-sm" onClick={() => onGoTab('review')}>管理休假</button>}>
+        复习派题和提醒已暂停。已采纳的任务仍可手动继续。
+      </Notice>}
+      {!plan && !failure && (
         <div className="space-y-4">
           <StatGrid cols={4}>
             {Array.from({ length: 4 }, (_, i) => (
@@ -51,37 +100,40 @@ export function TodayView({
           </StatGrid>
           <div className="ui-skeleton h-64 rounded-xl" />
         </div>
-      ) : (
-        <>
-          <StatGrid cols={4}>
+      )}
+      <TodaySections navigation={navigation} sections={{
+        advice: daily && <HomeAdvice rev={rev} open={onMastery} />,
+        week: detailed && <StudyWeekPanel rev={rev} />,
+        progress: daily && (
+          <StatGrid cols={plan.hide_streak ? 3 : 4}>
             <StatTile label="今日题目进度" value={`${plan.daily_done}/${plan.items.length}`} icon={Flame} hint={plan.date} />
             <StatTile
               label="待复习题目"
               value={plan.due_problems}
               tone={plan.due_problems > 0 ? 'warn' : 'neutral'}
               icon={BookOpen}
-              hint="点击进入复习队列"
-              onClick={() => onGoTab('review')}
+              hint="查看待复习题"
+              onClick={() => onReview('problems')}
             />
             <StatTile
               label="待复习知识卡片"
               value={plan.due_cards}
               tone={plan.due_cards > 0 ? 'info' : 'neutral'}
               icon={Layers}
-              hint="SM-2 间隔重复"
-              onClick={() => onGoTab('review')}
+              hint="查看待复习卡片"
+              onClick={() => onReview('cards')}
             />
-            <StatTile
+            {!plan.hide_streak && <StatTile
               label="连续打卡"
               value={plan.streak}
               unit="天"
               tone={plan.streak > 0 ? 'ok' : 'neutral'}
               icon={CheckCircle2}
               hint="做题、复习或完成阅读步骤都算"
-            />
+            />}
           </StatGrid>
-
-          {plan.pending_cards > 0 && (
+        ),
+        pending: daily && plan.pending_cards > 0 && (
             <Notice
               tone="info"
               icon={Info}
@@ -93,8 +145,8 @@ export function TodayView({
             >
               有 {plan.pending_cards} 张 AI 候选卡片等待确认，确认后才会加入复习队列。
             </Notice>
-          )}
-
+        ),
+        problems: daily && (
           <Card title={`今日推荐（${plan.date}）`} description="力扣每日一题、到期复习，其余按设置中的推荐来源选取" flush>
             {plan.items.length === 0 ? (
               <div className="p-6">
@@ -139,10 +191,11 @@ export function TodayView({
               </div>
             )}
           </Card>
-
-          {enabled('codelab') && <ContinueReading rev={rev} onOpen={onOpenRepo} />}
-        </>
-      )}
+        ),
+        reading: daily && enabled('codelab') && <ContinueReading rev={rev} onOpen={onOpenRepo} />,
+      }} />
+      </>}
+      <div className="h-14 shrink-0 sm:hidden" aria-hidden />
     </Page>
   )
 }
@@ -159,7 +212,8 @@ const STATUS_OPTIONS: { value: ProblemStatus; label: string }[] = [
   { value: 'mastered', label: '已掌握' },
 ]
 
-export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: string) => void }) {
+/** ProblemsView 接收一次性抽题请求、刷新号和打开题目的回调，返回本地题库。查询异常保留上次结果并提示，不自动访问远端。 */
+export function ProblemsView({ draw, rev, onOpen }: { draw?: boolean; rev: number; onOpen: (slug: string) => void }) {
   const { notify } = useShell()
   const [items, setItems] = useState<PracticeProblem[] | null>(null)
   const [q, setQ] = useState('')
@@ -173,25 +227,49 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
   const [shown, setShown] = useState(PAGE)
   const syncing = searching || Boolean(sync?.running)
 
+  const [drawing, setDrawing] = useState(false)
+  const [picked, pick] = useState<PracticeProblem>()
+  // 只采用最近一次筛选的结果。命令先打开预览，实际进入编辑器和按需拉取题面都等用户确认。
+  const [ready, setReady] = useState(false)
+  useEffect(() => { if (draw) setDrawing(true) }, [draw])
+  /** sample 无参数，从当前可用的免费题中等概率选一题，返回空。多题时排除当前题，无候选时交由预览提示。 */
+  const sample = useCallback(() => {
+    const pool = items?.filter(p => !p.paid_only && !p.flags?.suspended) ?? []
+    const options = pool.length > 1 ? pool.filter(p => p.slug !== picked?.slug) : pool
+    if (!options.length) { notify('没有可抽取的免费题目，请调整筛选或补充本地题库'); pick(undefined); return }
+    pick(options[Math.floor(Math.random() * options.length)])
+  }, [items, picked, notify])
+  useEffect(() => {
+    if (!drawing || !ready) return
+    sample()
+    setDrawing(false)
+  }, [drawing, ready, sample])
+  /** load 无参数，异步更新本地题库，无返回值。未成功完成本次筛选前不允许抽取上一次的结果。 */
   const load = useCallback(() => {
-    const mine = ++seq.current // typing sends one request per key: only the newest answer counts
+    const mine = ++seq.current
+    setReady(false)
     practiceApi
       .listProblems({ q, difficulty: diff, status, tag })
       .then((r) => {
         if (mine !== seq.current) return
-        setItems(r.items || [])
+        const rows = r.items || []
+        setItems(rows)
+        // 其他设备可能刚暂停选中的题目，刷新时沿用同一标识核对，失效则收起预览，不代替用户重抽。
+        pick(previous => previous && rows.find(p => p.slug === previous.slug && !p.paid_only && !p.flags?.suspended))
+        setReady(true)
         setTags(r.tags || [])
       })
       .catch((e: unknown) => {
         if (mine !== seq.current) return
         setItems((cur) => cur || [])
+        setDrawing(false)
         notify(errText(e, '题库加载失败'), true)
       })
   }, [q, diff, status, tag, notify])
-  useEffect(() => setShown(PAGE), [q, diff, status, tag])
+  useEffect(() => { setShown(PAGE); pick(undefined) }, [q, diff, status, tag])
   const filtered = Boolean(q || diff || status || tag)
 
-  // The catalog downloads in the background: pick up a running download and follow it.
+  // 进入页面时接续本机已有下载，只有用户主动触发时才创建新任务。
   useEffect(() => {
     practiceApi.catalogSyncStatus().then(setSync).catch(() => {})
   }, [])
@@ -214,6 +292,7 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
 
   useEffect(load, [load, rev])
 
+  /** syncLC 无参数，返回启动题目同步或搜索的异步任务，异常时在当前页面展示错误。 */
   const syncLC = async () => {
     try {
       if (!q.trim()) {
@@ -237,12 +316,25 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
         title="题库"
         description="按题号、中文标题或 slug 检索本地题库，可从力扣拉取全部题目；输入关键词后只拉取匹配的题目。"
         actions={
-          <button type="button" disabled={syncing} onClick={syncLC} className="ui-btn">
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {sync?.running ? `拉取中 ${sync.done}/${sync.total || '…'}` : searching ? '拉取中…' : q.trim() ? '从力扣拉取匹配题目' : '从力扣拉取全部'}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <a className="ui-btn" href="#practice/pattern:dp">算法专题</a>
+            <a className="ui-btn" href="#practice/lab">编程实验室</a>
+            <button type="button" disabled={!ready} onClick={() => setDrawing(true)} className="ui-btn">随机题</button>
+            <button type="button" disabled={syncing} onClick={syncLC} className="ui-btn">
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {sync?.running ? `拉取中 ${sync.done}/${sync.total || '…'}` : searching ? '拉取中…' : q.trim() ? '从力扣拉取匹配题目' : '从力扣拉取全部'}
+            </button>
+          </div>
         }
       />
+      {ready && picked && <Card title="随机一题" description="从当前筛选中抽取，排除付费和暂停的题目。">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="mr-auto break-words">{picked.title_cn || picked.title || picked.slug} · {picked.difficulty}</span>
+          <button className="ui-btn" onClick={() => pick(undefined)}>收起</button>
+          <button className="ui-btn" onClick={sample}>换一题</button>
+          <button className="ui-btn ui-btn-primary" onClick={() => onOpen(picked.slug)}>开始做题</button>
+        </div>
+      </Card>}
 
       <Toolbar
         end={
@@ -336,6 +428,8 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
                         ) : (
                           <span className="text-muted-soft">未做</span>
                         )}
+                        {/* 对照弹窗通过门户挂载，点击弹窗内容仍会冒泡，必须在进入做题页前拦住。 */}
+                        {p.schedule?.last_grade && <div className="mt-1" onClick={e => e.stopPropagation()}><SolutionComparison slug={p.slug} rev={rev} /></div>}
                       </td>
                     </tr>
                   )

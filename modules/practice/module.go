@@ -1,8 +1,12 @@
+// 学习模块组合根及 HTTP 适配器，负责装配存储、能力和训练入口。
 package practice
 
 import (
 	"context"
 	"crypto/sha256"
+	"dashbord/modules/practice/application"
+	"dashbord/modules/practice/domain"
+	"dashbord/modules/practice/infrastructure"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -55,20 +59,34 @@ type PlannerSummary struct {
 }
 
 // Module implements the Learning (Practice) built-in module:
-// LeetCode problems + local Go runner + SM-2 review + Knowledge Cards + Mock Interviews.
+// 组合题库、运行器、复习调度、知识卡片和模拟面试。
 type Module struct {
 	Store  *Store
 	Events *events.Bus
 	AI     LLMStreamer
+	Tutor  application.TutorModel
+	// Speech 独立绑定宿主语音配置，未提供时仍可载入字幕，不能回退到文本模型。
+	Speech    application.SpeechModel
+	tutorGate application.TutorGate
+	noteGate  noteGate
+	// 只合并唤醒信号。任务状态保存在本机库，宿主重启时无需从内存恢复队列。
+	batchWake   chan struct{}
+	chapterWake chan struct{}
 	// Broker reaches notes (save as note, notes.create.v1); nil disables saving.
 	Broker  *broker.Broker
 	LC      *LeetCodeClient
 	DataDir string
 	Now     func() time.Time
 
-	DraftOwner func(*http.Request) string
+	// 本机通知能力由宿主组合根注入，缺少任一端口时只保留站内建议。
+	AdviceAvailable func() bool
+	NotifyAdviceV1  func(context.Context, AdviceNoticeV1) error
+	DraftOwner      func(*http.Request) string
+	// 内核的本机设置按整项保存，同一模块的并发请求须先串行比对原值，以免旧页面重新开启已撤销的面试权限。
+	settingsMu sync.Mutex
 	runMu      sync.Mutex
 	proofs     map[string]runProof
+	labProofs  map[string]labReceipt
 	catalogMu  sync.Mutex
 	catalog    CatalogSyncStatus
 	dailyMu    sync.Mutex
@@ -85,10 +103,12 @@ func New(wb *wbstore.Store, dataDir string) *Module {
 // NewWithStore creates the practice module using a pre-configured *Store.
 func NewWithStore(st *Store, dataDir string) *Module {
 	m := &Module{
-		Store:   st,
-		LC:      NewLeetCodeClient(nil),
-		DataDir: dataDir,
-		Now:     time.Now,
+		Store:       st,
+		batchWake:   make(chan struct{}, 1),
+		chapterWake: make(chan struct{}, 1),
+		LC:          NewLeetCodeClient(nil),
+		DataDir:     dataDir,
+		Now:         time.Now,
 	}
 	m.ctx, m.stop = context.WithCancel(context.Background())
 	m.seedBuiltins()
@@ -99,12 +119,24 @@ func NewWithStore(st *Store, dataDir string) *Module {
 // Migrations declares the SQLite schema for standalone workbench hosts.
 func (m *Module) Migrations() []module.Migration { return Migrations() }
 
-// SyncAdapter returns the practice module's multi-device sync adapter.
-func (m *Module) SyncAdapter() syncer.Adapter { return NewPracticeAdapter(m.Store) }
+// SyncAdapter 无参数，返回绑定本机导师撤销处理的同步适配器。远端变更提交后立刻废止依赖旧记忆的临时操作，无错误。
+func (m *Module) SyncAdapter() syncer.Adapter {
+	a := NewPracticeAdapter(m.Store)
+	a.invalidateMemory = m.tutorGate.InvalidateMemories
+	// 无参回调在远端事务提交后复查本机授权。来源缺失时中止受影响的请求，不修改同步记录。
+	a.recheckSources = func() { m.tutorGate.RecheckMemories(m.Store) }
+	a.invalidateBudget = m.tutorGate.InvalidateBudget
+	return a
+}
 
 func (m *Module) ID() string { return "practice" }
+
+// Close 无参数，取消仍在执行的导师请求与后台任务。未启动后台任务的宿主也可安全调用，始终返回空错误。
 func (m *Module) Close() error {
-	m.stop()
+	m.tutorGate.Close()
+	if m.stop != nil {
+		m.stop()
+	}
 	return nil
 }
 
@@ -126,14 +158,21 @@ func statementText(c *PracticeContentCache, limit int) string {
 	return truncateRunes(strings.TrimSpace(html.UnescapeString(htmlTagRe.ReplaceAllString(c.HTML, ""))), limit)
 }
 
+// now 无参数，返回最近确认计划时区的当前时间。无计划或旧库暂不可读时沿用宿主时间，不改变事件时间戳。
 func (m *Module) now() time.Time {
+	now := time.Now()
 	if m.Now != nil {
-		return m.Now()
+		now = m.Now()
 	}
-	return time.Now()
+	if m.Store != nil {
+		now, _ = m.Store.reviewTime(now)
+	}
+	return now
 }
 
+// emitChanged 无参数，事务提交后先核对仍在使用的学习依据，再通知界面刷新。来源失效时取消依赖它的请求，无返回值。
 func (m *Module) emitChanged() {
+	m.tutorGate.RecheckMemories(m.Store)
 	if m.Events != nil {
 		m.Events.Publish(events.Event{
 			Type:     TypePracticeChanged,
@@ -174,11 +213,12 @@ func (m *Module) builtinSeedMap() map[string]BuiltinProblemSeed {
 
 // ---------------------------------------------------------------- Summary & CalendarSource
 
+// Summary 接收宿主上下文，返回学习摘要与可选错误。休假仅显示状态，原始训练记录继续保留。
 func (m *Module) Summary(_ context.Context) (module.Summary, error) {
 	now := m.now()
 	today := m.buildTodayPlan(now)
 	dueProbs, dueCards := m.countDue(now)
-	streak := m.computeStreak(now)
+	cfg, _ := m.Store.GetPracticeSettings()
 	doneToday := 0
 	for _, it := range today.Items {
 		if it.DoneToday {
@@ -186,7 +226,20 @@ func (m *Module) Summary(_ context.Context) (module.Summary, error) {
 		}
 	}
 	target := len(today.Items)
-	headline := fmt.Sprintf("今日 %d/%d · 待复习 %d 题 %d 卡 · 连续 %d 天", doneToday, target, dueProbs, dueCards, streak)
+	headline := fmt.Sprintf("今日 %d/%d · 待复习 %d 题 %d 卡", doneToday, target, dueProbs, dueCards)
+	metrics := []module.Metric{
+		{Key: "today", Label: "今日", Value: fmt.Sprintf("%d/%d", doneToday, target)},
+		{Key: "due_probs", Label: "待复习题", Value: strconv.Itoa(dueProbs)},
+		{Key: "due_cards", Label: "待复习卡", Value: strconv.Itoa(dueCards)},
+	}
+	// 关闭激励同时隐藏摘要字段，避免首页或其它宿主组件继续显示连续天数。
+	if !cfg.HideStreak {
+		headline += fmt.Sprintf(" · 连续 %d 天", today.Streak)
+		metrics = append(metrics, module.Metric{Key: "streak", Label: "连续打卡", Value: fmt.Sprintf("%d 天", today.Streak)})
+	}
+	if today.ReviewPaused {
+		headline = "复习休假中，自动派题已暂停"
+	}
 	return module.Summary{
 		ModuleID:  m.ID(),
 		Title:     "学习",
@@ -194,24 +247,23 @@ func (m *Module) Summary(_ context.Context) (module.Summary, error) {
 		State:     module.ToneOK,
 		Headline:  headline,
 		UpdatedAt: now.UTC(),
-		Metrics: []module.Metric{
-			{Key: "today", Label: "今日", Value: fmt.Sprintf("%d/%d", doneToday, target)},
-			{Key: "due_probs", Label: "待复习题", Value: strconv.Itoa(dueProbs)},
-			{Key: "due_cards", Label: "待复习卡", Value: strconv.Itoa(dueCards)},
-			{Key: "streak", Label: "连续打卡", Value: fmt.Sprintf("%d 天", streak)},
-		},
+		Metrics:   metrics,
 	}, nil
 }
 
-// CalendarItems exposes "今日练习" as an optional all-day calendar item (when ShowInCalendar is enabled).
+// CalendarItems 接收起止时间，返回范围内的学习日历提醒或读取错误。休假不发布新提醒，不操作已预约的时间块。
 func (m *Module) CalendarItems(from, to time.Time) ([]CalendarItem, error) {
 	cfg, _ := m.Store.GetPracticeSettings()
 	if !cfg.ShowInCalendar {
 		return nil, nil
 	}
 	now := m.now()
+	if m.reviewWindow(now).Paused {
+		return nil, nil
+	}
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	dayEnd := dayStart.Add(24 * time.Hour)
+	// 按已确认时区的下一个日界结束，夏令时切换日不一定有 24 小时。
+	dayEnd := dayStart.AddDate(0, 0, 1)
 	if !dayStart.Before(to) || !dayEnd.After(from) {
 		return nil, nil
 	}
@@ -240,15 +292,81 @@ func (m *Module) CalendarItems(from, to time.Time) ([]CalendarItem, error) {
 	}}, nil
 }
 
-// ---------------------------------------------------------------- Routes
-
+// Mount 接收宿主路由器 r，登记学习能力、导师操作和源码入口，无返回值。路由冲突由宿主在组装时报告。
 func (m *Module) Mount(r chi.Router) {
 	r.Route("/practice", func(r chi.Router) {
 		// Today & Overview
 		r.Get("/today", m.handleToday)
+		// 工作台只按已经展示的组件请求必要摘要，隐藏组件不预取任何个人记录。
+		r.Get("/home", m.handleHomeSummary)
+		r.Get("/study-week", m.handleStudyWeek)
+		r.Get("/navigation", m.handleNavigation)
+		r.Get("/knowledge", m.handleKnowledge)
+		r.Get("/materials", m.handleMaterials)
+		r.Post("/materials", m.handleMaterialChange)
+		r.Post("/materials/original", m.handleReadingMark)
+		r.Post("/materials/marks", m.handleMarkBatch)
+		r.Post("/materials/reading", m.handleReading)
+		r.Post("/materials/card", m.handleMaterialCard)
+		r.Post("/materials/exchange", m.handleMaterialExchange)
+		r.Post("/materials/match", m.handleMaterialMatch)
+		r.Get("/materials/chapters", m.handleChapters)
+		r.Post("/materials/chapters", m.handleChapters)
+		r.Post("/knowledge/relations", m.handleRelation)
+		r.Post("/knowledge/merge", m.handleConceptMerge)
+		r.Post("/knowledge/preview", m.handleMaterialPreview)
+		r.Post("/navigation", m.handleNavigation)
+		// 离线入口只验证本机工作区，不返回学习内容。
+		r.Get("/offline-access", m.handleOfflineAccess)
+		r.Get("/study-day", m.handleStudyDay)
+		r.Post("/study-day", m.handleStudyDay)
+		r.Post("/study-day/preview", m.handleStudyDay)
+		r.Post("/study-day/compare", m.handlePlanComparison)
+		r.Post("/study-day/calendar", m.handleStudyBooking)
+		r.Post("/study-day/note", m.handleFocusNote)
+		r.Get("/tutor/advice", m.handleAdvice)
+		r.Post("/tutor/advice", m.handleAdvice)
+		r.Get("/tutor/memories", m.handleMemories)
+		r.Post("/tutor/memories", m.handleMemories)
+		r.Get("/tutor", m.handleTutor)
+		r.Post("/tutor", m.handleTutor)
 		r.Get("/goals", m.handleGoals)
+		r.Post("/goals/records", m.handleGoalRecords)
 		r.Post("/goals", m.handleGoals)
+		r.Post("/goals/exchange", m.handleRouteExchange)
+		r.Get("/reports", m.handleReports)
+		r.Post("/reports", m.handleReports)
 		r.Get("/stats", m.handleStats)
+		r.Get("/mistakes", m.handleMistakes)
+		r.Get("/problems/{slug}/solutions", m.handleSolutions)
+		// 环境检测与保存可独立使用。执行入口另受宿主能力及本机隔离核验约束。
+		r.Get("/research", m.handleResearch)
+		r.Post("/research", m.handleResearchSave)
+		r.Post("/research/trace", m.handleResearchTrace)
+		// 课程目录仅提供本地模板。项目查询必须由本人按次显式授权。
+		// 分享操作统一确认工作区，GET 只返回候选标签，正文须经显式选择。
+		r.Get("/share", m.handleShare)
+		r.Post("/share", m.handleShare)
+		r.Get("/growth", m.handleGrowth)
+		r.Post("/growth", m.handleGrowth)
+		r.Get("/library", m.handleLibrary)
+		r.Post("/library", m.handleLibrary)
+		r.Get("/subjects", m.handleSubjects)
+		r.Post("/subjects", m.handleSubjects)
+		r.Get("/language", m.handleLanguage)
+		r.Post("/language", m.handleLanguage)
+		r.Get("/lab/cache", m.handleCacheCourse)
+		r.Post("/lab/targets", m.handleCacheTargets)
+		r.Get("/lab", m.handleLab)
+		r.Post("/lab", m.handleLabSave)
+		r.Post("/lab/run", m.handleLabRun)
+		r.Get("/training", m.handleDrills)
+		r.Get("/training/offline", m.handleDrillDownload)
+		r.Post("/training", m.handleDrills)
+		r.Get("/mastery", m.handleMastery)
+		r.Get("/mastery/attention", m.handleMasteryAttention)
+		r.Post("/mastery", m.handleMastery)
+		r.Put("/attempts/{id}/cause", m.handleCause)
 		r.Get("/settings", m.handleGetSettings)
 		r.Put("/settings", m.handlePutSettings)
 
@@ -273,6 +391,13 @@ func (m *Module) Mount(r chi.Router) {
 
 		// Review queue (problems + cards unified)
 		r.Get("/review", m.handleReviewQueue)
+		r.Get("/review/outlook", m.handleReviewOutlook)
+		r.Post("/review/break", m.handleReviewBreak)
+		r.Post("/review/relearn", m.handleRelearn)
+		r.Get("/review-policy", m.handleReviewPolicy)
+		r.Get("/review-policy/retention", m.handleRetentionAdvice)
+		r.Post("/review-policy/preview", m.handleReviewPolicy)
+		r.Post("/review-policy/confirm", m.handleReviewPolicy)
 
 		// Lists
 		r.Get("/lists", m.handleListLists)
@@ -293,14 +418,21 @@ func (m *Module) Mount(r chi.Router) {
 		r.Delete("/card-reviews/{id}", m.handleUndoCardReview)
 		r.Post("/cards/batch", m.handleBatchCards)
 		r.Post("/cards/generate", m.handleGenerateCards)
-		r.Post("/cards/import", m.handleImportCards)
+		r.Post("/cards/import", m.handleCardExchange)
+		r.Post("/cards/exchange", m.handleCardExchange)
 		r.Get("/cards/export", m.handleExportCards)
 
-		// Mock Interviews
+		// 两类自练复盘共用本机授权查询，单独保存各自的输入结构。
+		r.Get("/interviews/review-access", m.handleJobReview)
+		r.Post("/interviews/design-review", m.handleDesignReview)
+		r.Get("/interviews/job-review", m.handleJobReview)
+		r.Post("/interviews/job-review", m.handleJobReview)
 		r.Get("/interviews/design-topics", m.handleDesignTopics)
 		r.Get("/interviews", m.handleListInterviews)
 		r.Post("/interviews", m.handleStartInterview)
 		r.Get("/interviews/{id}", m.handleGetInterview)
+		// 复盘出题单独核对当前身份和弱项，普通面试详情不附加任何发布权限。
+		r.Get("/interviews/{id}/weaknesses", m.handleInterviewWeaknesses)
 		r.Post("/interviews/{id}/message", m.handleInterviewMessage)
 		r.Post("/interviews/{id}/finish", m.handleFinishInterview)
 		r.Post("/interviews/{id}/save-note", m.handleSaveInterviewNote)
@@ -323,7 +455,9 @@ type TodayItem struct {
 	Schedule    ScheduleState `json:"schedule"`
 }
 
+// TodayPlan 只公开是否暂停，不公开返学日期和休假版本。
 type TodayPlan struct {
+	ReviewPaused bool        `json:"review_paused,omitempty"`
 	Date         string      `json:"date"`
 	Streak       int         `json:"streak"`
 	Items        []TodayItem `json:"items"`
@@ -333,24 +467,48 @@ type TodayPlan struct {
 	DailyDone    int         `json:"daily_done"`
 }
 
-func (m *Module) problemSchedules() map[string]ScheduleState {
-	attempts, _ := m.Store.ListPracticeAttempts("")
-	return schedulesOf(attempts)
+// reviewPolicy 无参数，返回当前可重放策略。旧库不可读时只读入口保守沿用旧排期，确认接口会显式报错。
+func (m *Module) reviewPolicy() domain.ReviewPolicy {
+	env, err := m.Store.reviewEnv()
+	if err == nil {
+		if r, _, e := m.Store.reviewHead(env); e == nil {
+			return r.Policy
+		}
+	}
+	return domain.DefaultPolicy(false)
 }
 
-func schedulesOf(attempts []PracticeAttempt) map[string]ScheduleState {
+// replayUnit 接收有效策略 p、单元评分 events 和截止时刻 now，返回独立排期，无错误。
+func replayUnit(p domain.ReviewPolicy, events []ReviewEvent, now time.Time) ScheduleState {
+	return domain.ReplayReview(p, events, now, infrastructure.NewMemoryModel(p))
+}
+
+// problemSchedules 无参数，返回题目标识到排期的投影，读取失败时没有可展示的题目。
+func (m *Module) problemSchedules() map[string]ScheduleState {
+	attempts, _ := m.Store.ListPracticeAttempts("")
+	return schedulesOf(attempts, m.reviewPolicy(), m.now())
+}
+
+// schedulesOf 接收作答列表、已选策略和截止时刻，返回按稳定题目标识分组的排期，不修改原列表，无错误。
+func schedulesOf(attempts []PracticeAttempt, p domain.ReviewPolicy, now time.Time) map[string]ScheduleState {
 	bySlug := map[string][]ReviewEvent{}
 	for _, a := range attempts {
 		bySlug[a.Slug] = append(bySlug[a.Slug], ReviewEvent{ID: a.ID, At: a.FinishedAt, Grade: a.Grade})
 	}
 	out := make(map[string]ScheduleState, len(bySlug))
 	for slug, evs := range bySlug {
-		out[slug] = ReplaySM2(evs)
+		out[slug] = replayUnit(p, evs, now)
 	}
 	return out
 }
 
+// CardUnit 将每个挖空的排期单独展示，问答卡使用零号单元。
 type CardUnit struct {
+	// 仅在重练队列提供原评分及临时顺序，避免正式到期与重练共用一次交互。
+	Review      string        `json:"review_id,omitempty"`
+	Order       int64         `json:"order,omitempty"`
+	Repeats     int           `json:"repeats,omitempty"`
+	Version     string        `json:"version,omitempty"`
 	Card        PracticeCard  `json:"card"`
 	Cloze       int           `json:"cloze"`
 	Schedule    ScheduleState `json:"schedule"`
@@ -358,24 +516,20 @@ type CardUnit struct {
 	OverdueDays int           `json:"overdue_days"`
 }
 
-// dailyCardQueue is what is left to review today: due cards first, then new ones, within the
-// daily limits. Cards already reviewed today use up the limits, so the queue shrinks to zero.
+// dailyCardQueue 接收规划时刻 now，返回剩余队列。新卡同时占用总额和新增额度，读取偏好失败时沿用默认上限。
 func (m *Module) dailyCardQueue(now time.Time) []CardUnit {
-	cfg, _ := m.Store.GetPracticeSettings()
-	due, fresh, newToday, seenToday := m.cardReviewUnits(now)
-	if left := max(0, cfg.DailyNewCards-newToday); len(fresh) > left {
-		fresh = fresh[:left]
+	w := m.reviewWindow(now)
+	if w.Paused {
+		return []CardUnit{}
 	}
-	queue := append(due, fresh...)
-	if left := max(0, cfg.DailyMaxReviews-seenToday); len(queue) > left {
-		queue = queue[:left]
-	}
+	queue, _, _ := m.cardsForWindow(now, w)
 	return queue
 }
 
-// cardReviewUnits returns the due and the never-reviewed card units, plus how many units were
-// learned for the first time today and how many were reviewed today at all.
-func (m *Module) cardReviewUnits(now time.Time) (due, newUnits []CardUnit, newToday, seenToday int) {
+// cardReviewUnits 接收规划时刻 now 及休假投影 w，返回到期单元、新单元、候选重练单元、今日初学数、已评分数和已补数量。缺失数据按空集处理。
+// 各挖空独立重放。时钟超前的评分不占用当日额度，也不会将对应单元推迟到未来。
+func (m *Module) cardReviewUnits(now time.Time, w domain.ReviewWindow) (due, newUnits, candidates []CardUnit, newToday, seenToday, done int) {
+	policy := m.reviewPolicy()
 	decks, _ := m.Store.ListPracticeDecks()
 	suspendedDecks := map[string]bool{}
 	for _, d := range decks {
@@ -395,7 +549,26 @@ func (m *Module) cardReviewUnits(now time.Time) (due, newUnits []CardUnit, newTo
 		byKey[k] = append(byKey[k], ReviewEvent{ID: r.ID, At: r.ReviewedAt, Grade: r.Grade})
 	}
 	today := calendarDay(now, now.Location())
-	for _, evs := range byKey { // oldest review first
+	// 仓储按时间升序读取。最早一条判断是否首次学习，最后一条判断是否已经占用今日额度。
+	start := batchStart(now, w)
+	for _, evs := range byKey {
+		// 未来评分仍需要在排期中标记待核实，但不能占今日名额或掩盖之前已经提交的有效评分。
+		for len(evs) > 0 && evs[len(evs)-1].At.After(now) {
+			evs = evs[:len(evs)-1]
+		}
+		if len(evs) == 0 {
+			continue
+		}
+		// 按返学时区回放本日首次评分前的记录，每个挖空独立占用名额，避免刷新后无限补发。
+		if !w.Paused && w.Return != "" && !evs[len(evs)-1].At.Before(start) {
+			i := 0
+			for i < len(evs) && evs[i].At.Before(start) {
+				i++
+			}
+			if i > 0 && w.Backlog(replayUnit(policy, evs[:i], now)) {
+				done++
+			}
+		}
 		if calendarDay(evs[len(evs)-1].At, now.Location()) != today {
 			continue
 		}
@@ -414,16 +587,16 @@ func (m *Module) cardReviewUnits(now time.Time) (due, newUnits []CardUnit, newTo
 		}
 		for _, cl := range clozes {
 			evs := byKey[key{c.ID, cl}]
-			if len(evs) == 0 {
+			st := replayUnit(policy, evs, now)
+			if st.TotalCount == 0 {
 				newUnits = append(newUnits, CardUnit{
 					Card:     c,
 					Cloze:    cl,
-					Schedule: ReplaySM2(nil),
+					Schedule: st,
 					IsNew:    true,
 				})
 				continue
 			}
-			st := ReplaySM2(evs)
 			if st.IsDue(now) {
 				due = append(due, CardUnit{
 					Card:        c,
@@ -431,12 +604,19 @@ func (m *Module) cardReviewUnits(now time.Time) (due, newUnits []CardUnit, newTo
 					Schedule:    st,
 					OverdueDays: st.OverdueDays(now),
 				})
+			} else if st.LastGrade == "again" && !w.Paused {
+				// 最新正式评分决定能否重练。下一次正式到期后只派发正式任务，不把临时练习混入排期或限额。
+				candidates = append(candidates, CardUnit{Card: c, Cloze: cl, Schedule: st, Review: st.LastID})
 			}
 		}
 	}
 	sort.Slice(due, func(i, j int) bool {
 		if due[i].OverdueDays != due[j].OverdueDays {
 			return due[i].OverdueDays > due[j].OverdueDays
+		}
+		// 同一到期日优先低于保持目标的单元。保留更早逾期项及返学批次的优先权，避免长期积压。
+		if diff := due[i].Schedule.RiskPriority() - due[j].Schedule.RiskPriority(); diff != 0 {
+			return diff > 0
 		}
 		if due[i].Card.ID != due[j].Card.ID {
 			return due[i].Card.ID < due[j].Card.ID
@@ -452,19 +632,21 @@ func (m *Module) cardReviewUnits(now time.Time) (due, newUnits []CardUnit, newTo
 		}
 		return newUnits[i].Cloze < newUnits[j].Cloze
 	})
-	return due, newUnits, newToday, seenToday
+	return due, newUnits, candidates, newToday, seenToday, done
 }
 
+// countDue 接收当前时间，返回实际可派发的题目和卡片数。休假与读取错误均避免发出额外提醒。
 func (m *Module) countDue(now time.Time) (int, int) {
-	scheds := m.problemSchedules()
-	skip := m.skippedSlugs()
-	dueProbs := 0
-	for slug, st := range scheds {
-		if !skip[slug] && st.IsDue(now) {
-			dueProbs++
-		}
+	w := m.reviewWindow(now)
+	if w.Paused {
+		return 0, 0
 	}
-	return dueProbs, len(m.dailyCardQueue(now))
+	batch, err := m.problemBatch(now, w, m.problemSchedules(), m.skippedSlugs())
+	if err != nil {
+		return 0, 0
+	}
+	cards, _, _ := m.cardsForWindow(now, w)
+	return len(batch.Allowed), len(cards)
 }
 
 // skippedSlugs are the problems taken out of the schedule (suspended or mastered).
@@ -479,10 +661,13 @@ func (m *Module) skippedSlugs() map[string]bool {
 	return skip
 }
 
-// buildTodayPlan deterministically selects daily problems from date + synced data
-// so two offline devices pick the exact same Today list. Problems are chosen from the records
-// before today; today's attempts only mark items done, so the list does not change while working.
-func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
+// dailyProblems 接收规划时间和按提交顺序排列的作答，返回推荐题目。题面缓存缺失时使用标识占位，未配置来源时回退到本地题池。
+// 只根据今天之前的记录选题，今天的成绩仅标记进度。切换预算时不重复拉取源码活动或计算连续学习天数。
+func (m *Module) dailyProblems(now time.Time, attempts []PracticeAttempt) []TodayItem {
+	w := m.reviewWindow(now)
+	if w.Paused {
+		return []TodayItem{}
+	}
 	dateStr := now.Format("2006-01-02")
 	cfg, _ := m.Store.GetPracticeSettings()
 	problems, _ := m.Store.ListPracticeProblems()
@@ -490,26 +675,43 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 	for _, p := range problems {
 		probMap[p.Slug] = p
 	}
-	attempts, _ := m.Store.ListPracticeAttempts("")
+
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	doneTodaySet := map[string]bool{}
 	var earlier []PracticeAttempt
 	for _, a := range attempts {
+		if a.FinishedAt.After(now) {
+			continue
+		}
 		if a.FinishedAt.Before(dayStart) {
 			earlier = append(earlier, a)
 		} else {
 			doneTodaySet[a.Slug] = true
 		}
 	}
-	current := schedulesOf(attempts)
-	scheds := schedulesOf(earlier)
+	policy := m.reviewPolicy()
+	current := schedulesOf(attempts, policy, now)
+	scheds := schedulesOf(earlier, policy, now)
 	skip := m.skippedSlugs()
+	// 把今日仍应等待的积压题从所有自动来源剔除，防止每日题、题单和薄弱标签绕过恢复上限。
+	if w.Return != "" {
+		batch, err := m.problemBatch(now, w, current, skip)
+		if err != nil {
+			return []TodayItem{}
+		}
+		for slug, st := range current {
+			if st.IsDue(now) && !batch.Allowed[slug] {
+				skip[slug] = true
+			}
+		}
+	}
 	for slug := range doneTodaySet {
-		delete(skip, slug) // marking a problem mastered after solving it must not undo today's progress
+		delete(skip, slug) // 当天做过的题即使刚标记掌握也要保留进度。
 	}
 
 	picked := map[string]bool{}
 	var items []TodayItem
+	// addItem 接收题目标识、推荐原因及逾期天数，按首次选中顺序去重，无返回值。
 	addItem := func(slug, reason string, overdue int) {
 		if picked[slug] {
 			return
@@ -533,14 +735,15 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		})
 	}
 
-	// next is the first problem of a list (in its own order) not tried before today, or "".
+	// listSlugs 接收题单标识，返回题目顺序。已删除或尚未同步时返回空集合。
 	listSlugs := func(id string) []string {
 		l, err := m.Store.GetPracticeList(id)
 		if err != nil {
-			return nil // deleted, or not synced to this device yet
+			return nil
 		}
 		return l.Slugs
 	}
+	// next 接收题目标识序列，返回第一道可尝试的免费题。无候选时返回空字符串。
 	next := func(slugs []string) string {
 		for _, slug := range slugs {
 			if _, attempted := scheds[slug]; !attempted && !picked[slug] && !skip[slug] && !probMap[slug].PaidOnly {
@@ -551,8 +754,7 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 	}
 	sourceSlugs := listSlugs(cfg.RecommendSource)
 
-	// Slot 1: LeetCode's problem of the day, or the next unsolved problem of a list when it is not
-	// available (offline, not fetched yet, members only).
+	// 官方每日题暂不可用或需要会员时，按题单顺序选取未完成题。
 	freePool := m.recommendPool(problems)
 	fallback := next(sourceSlugs)
 	if fallback == "" {
@@ -563,7 +765,7 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 	}
 	daily := fallback
 	if off, err := m.Store.GetPracticeDailyCache(beijingDate(now)); err == nil && !off.PaidOnly {
-		solvedBefore := false // the fallback was solved before the official problem arrived: keep it
+		solvedBefore := false // 官方题晚到时保留已经完成的替代题。
 		for _, a := range attempts {
 			solvedBefore = solvedBefore || (a.Slug == fallback && !a.FinishedAt.Before(dayStart) && a.FinishedAt.Unix() < off.FetchedAt)
 		}
@@ -578,7 +780,7 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		addItem(daily, "daily", 0)
 	}
 
-	// Slot 2: Most-overdue review problem (if IncludeReview).
+	// 复习开启后优先选择最早到期的题，同日按题目标识稳定排序。
 	if cfg.IncludeReview && len(items) < cfg.DailyCount {
 		type dueCandidate struct {
 			slug    string
@@ -593,6 +795,12 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 			dues = append(dues, dueCandidate{slug: slug, overdue: st.OverdueDays(now), dueAt: *st.DueAt})
 		}
 		sort.Slice(dues, func(i, j int) bool {
+			if dues[i].overdue != dues[j].overdue {
+				return dues[i].overdue > dues[j].overdue
+			}
+			if diff := scheds[dues[i].slug].RiskPriority() - scheds[dues[j].slug].RiskPriority(); diff != 0 {
+				return diff > 0
+			}
 			if !dues[i].dueAt.Equal(dues[j].dueAt) {
 				return dues[i].dueAt.Before(dues[j].dueAt)
 			}
@@ -607,16 +815,16 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		addItem(daily, "daily", 0)
 	}
 
-	// Remaining slots, when a list was chosen as the source: work through it in its own order.
+	// 其余位置先按用户选定的题单顺序安排。
 	for len(items) < cfg.DailyCount {
 		slug := next(sourceSlugs)
 		if slug == "" {
-			break // no list chosen, or finished: fall back to the weakest tags
+			break // 未选择题单或题单已完成，后续按标签补位。
 		}
 		addItem(slug, "list", 0)
 	}
 
-	// Remaining slots: pick unattempted problems from weakest tags + interview weak tags + difficulty preference.
+	// 按薄弱标签和难度偏好补齐空位，面试细节不会写入任务内容。
 	if len(items) < cfg.DailyCount && len(freePool) > 0 {
 		weakBoost := m.interviewWeakTagSet(dayStart)
 		tagScores := m.computeTagMastery(m.masteryScope(problems, earlier), earlier, dayStart)
@@ -643,7 +851,7 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 				}
 			}
 		}
-		// Sort candidates by lowest tag mastery (boosted by interview weak tags), tie-break by deterministic date hash.
+		// 同分时使用日期和题目标识打破平局，避免刷新改变次序。
 		sort.Slice(candidates, func(i, j int) bool {
 			si := problemWeaknessScore(candidates[i], tagScoreMap, weakBoost)
 			sj := problemWeaknessScore(candidates[j], tagScoreMap, weakBoost)
@@ -660,6 +868,14 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		}
 	}
 
+	return items
+}
+
+// buildTodayPlan 接收当前时间，返回旧版今日题目与统计。沿用原入口的容错规则，未读取到记录时按空集合展示。
+func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
+	dateStr := now.Format(time.DateOnly)
+	attempts, _ := m.Store.ListPracticeAttempts("")
+	items := m.dailyProblems(now, attempts)
 	dueProbs, dueCards := m.countDue(now)
 	pendingCards, _ := m.Store.ListPracticeCards("", "pending")
 	dailyDone := 0
@@ -669,6 +885,7 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		}
 	}
 	return TodayPlan{
+		ReviewPaused: m.reviewWindow(now).Paused,
 		Date:         dateStr,
 		Streak:       m.computeStreak(now),
 		Items:        items,
@@ -805,19 +1022,23 @@ func (m *Module) activityByDay(loc *time.Location) map[string]int {
 	return days
 }
 
+// computeStreak 接收当前时刻，返回成长档案与源码公开活动合计的连续天数。关闭激励或无法读取可靠历史时不推测天数。
 func (m *Module) computeStreak(now time.Time) int {
-	loc := now.Location()
-	activeDays := m.activityByDay(loc)
-	cur := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	if activeDays[cur.Format("2006-01-02")] == 0 {
-		cur = cur.AddDate(0, 0, -1)
+	cfg, err := m.Store.GetPracticeSettings()
+	if err != nil || cfg.HideStreak {
+		return 0
 	}
-	streak := 0
-	for activeDays[cur.Format("2006-01-02")] > 0 {
-		streak++
-		cur = cur.AddDate(0, 0, -1)
+	// 先释放本地快照，再通过公开能力获取源码活动，避免宿主单连接模式下等待自身。
+	at, days, history, err := m.Store.growthDays(now)
+	if err != nil {
+		return 0
 	}
-	return streak
+	for _, v := range m.codelabActivity() {
+		if !v.After(at) {
+			days[v.In(at.Location()).Format(time.DateOnly)]++
+		}
+	}
+	return domain.GrowthRhythm(days, at, history, cfg.WeeklyDays, cfg.RestDays).Current
 }
 
 // ---------------------------------------------------------------- Tag Mastery & Stats
@@ -831,6 +1052,8 @@ type TagMastery struct {
 	Score     float64 `json:"score"`
 }
 
+// computeTagMastery 接收题库、作答记录和计算时间，返回按标签的覆盖率与验证比例。仅本机验证无辅助通过计入分子。
+// 保留旧统计所用的近因权重和全部作答分母。该指标用于推荐薄弱项，不能单独作为能力等级。
 func (m *Module) computeTagMastery(problems []PracticeProblem, attempts []PracticeAttempt, now time.Time) []TagMastery {
 	tagProblems := map[string]map[string]bool{}
 	for _, p := range problems {
@@ -862,7 +1085,7 @@ func (m *Module) computeTagMastery(problems []PracticeProblem, attempts []Practi
 				ageDays := math.Max(0, now.Sub(a.FinishedAt).Hours()/24)
 				w := math.Exp(-ageDays / 30.0) // recency decay (30d half-life)
 				wSum += w
-				if !a.UsedAnswer && a.HintsUsed == 0 && (a.Grade == "good" || a.Grade == "easy") {
+				if a.fact().Independent() {
 					wIndep += w
 				}
 			}
@@ -898,9 +1121,21 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// handleToday 接收响应写入器和今日请求，无返回值。仅本模块的页面需要显示偏好，避免将它们加入公开的今日摘要。
+// 偏好与统计互不依赖，分别读取，无需事务或写锁。读取偏好失败时保留练习入口并采用标准密度。
 func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
-	m.refreshDaily(m.now())
-	writeJSON(w, http.StatusOK, m.buildTodayPlan(m.now()))
+	now := m.now()
+	window := m.reviewWindow(now)
+	if !window.Paused {
+		m.refreshDaily(now)
+	}
+	cfg, _ := m.Store.GetPracticeSettings()
+	writeJSON(w, http.StatusOK, struct {
+		TodayPlan
+		Density      string `json:"density,omitempty"`
+		HideStreak   bool   `json:"hide_streak,omitempty"`
+		RefreshAfter int64  `json:"refresh_after"`
+	}{m.buildTodayPlan(now), cfg.Density, cfg.HideStreak, reviewRefreshAfter(now, window)})
 }
 
 // handleGetSettings 接收响应写入器 w 与 HTTP 请求 r，读取本机授权及同步登记状态。无返回值，输入及存储错误通过响应反馈。
@@ -934,14 +1169,33 @@ func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handlePutSettings 接收响应写入器 w 和设置请求 r，无返回值。核对本机配置后保存偏好，版本不一致返回冲突，读写错误返回失败。
 func (m *Module) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Settings *PracticeSettings      `json:"settings"`
 		Local    *PracticeLocalSettings `json:"local"`
+		Base     *PracticeLocalSettings `json:"local_base"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	// 本机配置使用内核独立存储，不能与业务库共用事务。先检查再写入，避免发现并发撤权时已经保存其他表单字段。
+	// 旧版客户端不传基线，保留原接口兼容性。新版页面只在编辑本机设置时提交完整基线。
+	if body.Local != nil {
+		m.settingsMu.Lock()
+		defer m.settingsMu.Unlock()
+		if body.Base != nil {
+			actual, err := m.Store.GetPracticeLocalSettings()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取本机授权失败"})
+				return
+			}
+			if actual != *body.Base {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "本机权限或工具链已在其他页面修改，请刷新后重新确认"})
+				return
+			}
+		}
 	}
 	if body.Settings != nil {
 		if err := m.Store.SavePracticeSettings(*body.Settings); err != nil {
@@ -1168,7 +1422,13 @@ func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	prob, cached, samples := m.loadProblemContent(r.Context(), slug)
 	w.Header().Set("Cache-Control", "private, no-store")
-	draft, err := m.Store.GetPracticeDraft(slug)
+	// 复测独占一个便携草稿，隔离日常练习的解法；原稿只在普通入口加载。
+	draftKey := slug
+	retest := r.URL.Query().Get("retest") == "1"
+	if retest {
+		draftKey = "retest:" + slug
+	}
+	draft, err := m.Store.GetPracticeDraft(draftKey)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		writeJSON(w, 500, map[string]string{"error": "草稿读取失败，已停止加载编辑器"})
 		return
@@ -1192,6 +1452,12 @@ func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 	}
 	meta, _ := ParseMetaData(metaStr)
 	runSupported, unsupportedReason := SupportsLocalRun(meta)
+	if runSupported {
+		if _, reason := labEnvironment(r.Context(), "go"); reason != "" {
+			runSupported = false
+			unsupportedReason = reason
+		}
+	}
 
 	htmlBody, template := "", ""
 	if cached != nil {
@@ -1201,6 +1467,17 @@ func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 	draftCode := template
 	if draft != nil {
 		draftCode = draft.Code
+		// 已提交的旧复测代码不自动填回新一轮。沿用原版本校验，避免覆盖另一设备尚未提交的内容。
+		if retest && slices.ContainsFunc(attempts, func(a PracticeAttempt) bool { return a.Mode == "retest" && a.Code == draft.Code }) {
+			draftCode = template
+		}
+	}
+
+	// 复测日程已从成绩重放。首屏不下发历史代码、笔记和答案正文，避免在隐藏控件背后提前暴露解法。
+	// 主动揭晓仍通过原答案接口完成，辅助标记沿用同一套规则。
+	if retest {
+		attempts = []PracticeAttempt{}
+		answer = nil
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1212,7 +1489,7 @@ func (m *Module) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 		"draft_access":       access,
 		"samples":            samples,
 		"attempts":           attempts,
-		"schedule":           ReplaySM2(evs),
+		"schedule":           replayUnit(m.reviewPolicy(), evs, m.now()),
 		"flags":              flags,
 		"has_answer":         answer != nil,
 		"answer":             answer,
@@ -1282,7 +1559,7 @@ func (m *Module) handleRunProblem(w http.ResponseWriter, r *http.Request) {
 		Code        string     `json:"code"`
 		CustomCases []TestCase `json:"custom_cases"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -1310,7 +1587,7 @@ func (m *Module) handleRunProblem(w http.ResponseWriter, r *http.Request) {
 
 	cases := append([]TestCase{}, samples...)
 	if len(body.CustomCases) > 0 {
-		// If a custom case has no expected output and we have a verified reference answer, compute expected via oracle!
+		// 仅对缺少预期的自定义用例运行已验证参考答案，仍须经过同一隔离检查。
 		var oracleNeed []int
 		for i, cc := range body.CustomCases {
 			if strings.TrimSpace(cc.Expected) == "" {
@@ -1342,9 +1619,8 @@ func (m *Module) handleRunProblem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if res.CompileOK && res.PassedAll && res.TotalCount > 0 {
-		res.RunID = m.issueRun(runDigest(slug, body.Code, body.CustomCases, unordered))
-	}
+	// 失败和编译错误同样是可核对的证据。未运行、环境不可用和输入失效不能被当成失败。
+	res.RunID = m.issueRun(runDigest(slug, body.Code, body.CustomCases, unordered), problemVersion(cached, metaStr), len(samples), res)
 	// 缓存只用于结果展示，不持久化短期运行凭据。
 	cachedResult := *res
 	cachedResult.RunID = ""
@@ -1390,7 +1666,7 @@ func (m *Module) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 		Grade       string     `json:"grade"`
 		HintsUsed   int        `json:"hints_used"`
 		UsedAnswer  bool       `json:"used_answer"`
-		Passed      bool       `json:"passed"`
+		Operation   string     `json:"operation"`
 		RunID       string     `json:"run_id"`
 		CustomCases []TestCase `json:"custom_cases"`
 		Code        string     `json:"code"`
@@ -1401,20 +1677,33 @@ func (m *Module) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if body.HintsUsed < 0 || NormalizeGrade(body.Grade) != body.Grade || body.Operation != "" && uuid.Validate(body.Operation) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请检查自评、提示级别和操作号"})
+		return
+	}
 	grade := EnforceGradeCap(body.Grade, body.HintsUsed, body.UsedAnswer)
+	run := m.verifiedRun(body.RunID, slug, body.Code, body.CustomCases)
+	assessment := &domain.Assessment{Raw: body.Grade, Run: run}
 
 	att, err := m.Store.CreatePracticeAttempt(PracticeAttempt{
+		ID:         body.Operation,
 		Slug:       slug,
 		Mode:       body.Mode,
 		Grade:      grade,
 		HintsUsed:  body.HintsUsed,
 		UsedAnswer: body.UsedAnswer,
-		Passed:     body.Passed && m.validRun(body.RunID, slug, body.Code, body.CustomCases),
+		// 忽略旧版请求的 passed 自报字段，验证仅使用服务端短期记录。
+		Passed:     run != nil && run.Result == "passed",
+		Assessment: assessment,
 		Code:       body.Code,
 		DurationS:  body.DurationS,
 		Notes:      body.Notes,
 		FinishedAt: m.now().UTC(),
 	})
+	if errors.Is(err, errReuse) {
+		writeJSON(w, 409, map[string]string{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -1502,7 +1791,7 @@ func (m *Module) handleSaveAttemptNote(w http.ResponseWriter, r *http.Request) {
 	note, err := m.createNote(r.Context(), "刷题 · "+title, sb.String())
 	if err != nil {
 		status := http.StatusInternalServerError
-		if noteUnavailable(err) {
+		if capabilityUnavailable(err) {
 			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})
@@ -1750,10 +2039,23 @@ func (m *Module) handleAskProblem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"answer": res.Text})
 }
 
+// handleReviewQueue 接收响应写入器与请求，按当前策略返回题目和卡片队列，无返回值。资料不可读时以题目标识展示。
 func (m *Module) handleReviewQueue(w http.ResponseWriter, r *http.Request) {
 	now := m.now()
 	scheds := m.problemSchedules()
 	skip := m.skippedSlugs()
+	window := m.reviewWindow(now)
+	batch, err := m.problemBatch(now, window, scheds, skip)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	cards, backlog, held, candidates := m.cardBatches(now, window)
+	relearn, err := m.Store.relearnQueue(candidates)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "无法读取重练进度"})
+		return
+	}
 	problems, _ := m.Store.ListPracticeProblems()
 	probMap := map[string]PracticeProblem{}
 	for _, p := range problems {
@@ -1771,7 +2073,7 @@ func (m *Module) handleReviewQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	var dueProbs []dueProb
 	for slug, st := range scheds {
-		if skip[slug] || !st.IsDue(now) {
+		if !batch.Allowed[slug] {
 			continue
 		}
 		p := probMap[slug]
@@ -1792,18 +2094,36 @@ func (m *Module) handleReviewQueue(w http.ResponseWriter, r *http.Request) {
 		if dueProbs[i].OverdueDays != dueProbs[j].OverdueDays {
 			return dueProbs[i].OverdueDays > dueProbs[j].OverdueDays
 		}
+		if diff := dueProbs[i].Schedule.RiskPriority() - dueProbs[j].Schedule.RiskPriority(); diff != 0 {
+			return diff > 0
+		}
 		return dueProbs[i].Slug < dueProbs[j].Slug
 	})
 
+	// 身份密钥仅在已认证的复习页返回，禁止代理或浏览器缓存带密钥的响应。
+	w.Header().Set("Cache-Control", "no-store")
+	access, err := m.accessFor(r)
+	if err != nil {
+		writeJSON(w, 403, map[string]string{"error": "无法确认当前复习身份"})
+		return
+	}
+	for i := range cards {
+		cards[i].Version = cardBaseline(cards[i].Card)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"access": access, "server_time": now.Unix(),
 		"problems": dueProbs,
-		"cards":    m.dailyCardQueue(now),
+		"cards":    cards,
+		"relearn":  relearn,
+		"progress": batchProgress{RefreshAfter: reviewRefreshAfter(now, window), Window: window, CardBacklog: backlog, CardHeld: held, ProblemBacklog: batch.Backlog, ProblemHeld: batch.Held},
 	})
 }
 
 // ---------------------------------------------------------------- Stats
 
+// handleStats 接收统计请求和响应器，无返回值。关闭激励时仍提供原始学习指标，既有读取失败按空数据处理。
 func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
+	cfg, _ := m.Store.GetPracticeSettings()
 	now := m.now()
 	loc := now.Location()
 	problems, _ := m.Store.ListPracticeProblems()
@@ -1911,6 +2231,7 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 	dueProbs, dueCards := m.countDue(now)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"streak":          m.computeStreak(now),
+		"hide_streak":     cfg.HideStreak,
 		"total_attempts":  len(attempts),
 		"solved_problems": len(solvedSlugs),
 		"difficulty":      diffCounts,
@@ -2031,9 +2352,23 @@ func (m *Module) handleDeleteList(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- Decks & Cards Handlers
 
+// handleListDecks 接收响应流 w 和已鉴权请求 r，返回牌组与卡片计数的 JSON，无函数返回值。
+// 牌组及计数只作展示，允许两次查询间有并发更新，无需加锁。实际制卡在事务内再次检查牌组，读取失败不得伪装为空列表。
 func (m *Module) handleListDecks(w http.ResponseWriter, r *http.Request) {
-	decks, _ := m.Store.ListPracticeDecks()
-	cards, _ := m.Store.ListPracticeCards("", "")
+	w.Header().Set("Cache-Control", "no-store")
+	if !m.allowCardScope(w, r) {
+		return
+	}
+	decks, err := m.Store.ListPracticeDecks()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法读取牌组"})
+		return
+	}
+	cards, err := m.Store.ListPracticeCards("", "")
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法读取牌组计数"})
+		return
+	}
 	counts := map[string]int{}
 	pending := map[string]int{}
 	for _, c := range cards {
@@ -2122,8 +2457,13 @@ func (m *Module) handleCreateCard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, saved)
 }
 
+// handleUpdateCard 接收 HTTP 响应和带卡号的更新请求，无返回值。填空核对使用独立请求体，旧接口仍需通过仓储的身份校验。
 func (m *Module) handleUpdateCard(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if action := r.URL.Query().Get("cloze"); action != "" {
+		m.handleClozeEdit(w, r, id, action)
+		return
+	}
 	existing, err := m.Store.GetPracticeCard(id)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "卡片不存在"})
@@ -2162,27 +2502,60 @@ func (m *Module) handleDeleteCard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleReviewCard 接收响应和单次评分请求，无返回值。旧客户端省略操作号时仍由服务端生成，重试原操作返回同一评分。
 func (m *Module) handleReviewCard(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var body struct {
-		Cloze int    `json:"cloze"`
-		Grade string `json:"grade"`
+		Relearn   bool   `json:"relearn"`
+		Operation string `json:"operation"`
+		Version   string `json:"version"`
+		Scope     string `json:"scope"`
+		At        int64  `json:"at"`
+		Cloze     int    `json:"cloze"`
+		Grade     string `json:"grade"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	rev, err := m.Store.AddPracticeCardReview(PracticeCardReview{
+	if body.Operation != "" && uuid.Validate(body.Operation) != nil || body.Cloze < 0 || NormalizeGrade(body.Grade) != body.Grade {
+		writeJSON(w, 400, map[string]string{"error": "请检查评分、挖空序号及操作号"})
+		return
+	}
+	now := m.now().UTC()
+	at := now
+	if body.Scope != "" || body.Version != "" || body.At != 0 {
+		access, err := m.accessFor(r)
+		if err != nil || access == nil || body.Scope != access.Scope {
+			writeJSON(w, 403, map[string]string{"error": "复习身份已变化，请在原账户下补交"})
+			return
+		}
+		if body.Operation == "" || body.At <= 0 || body.Version == "" {
+			writeJSON(w, 400, map[string]string{"error": "缺少离线评分的操作号、版本或时间"})
+			return
+		}
+		at = time.Unix(body.At, 0).UTC()
+	}
+	rev, err := m.Store.commitCardReview(PracticeCardReview{
+		ID:         body.Operation,
 		CardID:     id,
 		Cloze:      body.Cloze,
 		Grade:      NormalizeGrade(body.Grade),
-		ReviewedAt: m.now().UTC(),
-	})
+		ReviewedAt: at,
+	}, body.Version, now, body.Relearn)
+	if errors.Is(err, errReviewVoided) {
+		writeJSON(w, 200, map[string]any{"voided": true, "review": map[string]string{"id": body.Operation}})
+		return
+	}
+	if errors.Is(err, errReuse) || errors.Is(err, errReviewChanged) || errors.Is(err, errReviewClock) {
+		writeJSON(w, 409, map[string]string{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	// Replay updated state
+	// 只重放该挖空，避免其他空的独立评分改变本次回执。
 	revs, _ := m.Store.ListPracticeCardReviews(id)
 	var evs []ReviewEvent
 	for _, rv := range revs {
@@ -2191,12 +2564,18 @@ func (m *Module) handleReviewCard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.emitChanged()
-	writeJSON(w, http.StatusOK, map[string]any{"review": rev, "schedule": ReplaySM2(evs)})
+	writeJSON(w, http.StatusOK, map[string]any{"review": rev, "schedule": replayUnit(m.reviewPolicy(), evs, m.now())})
 }
 
-// handleUndoCardReview takes a grade back: the schedule is a replay of the reviews, so removing one
-// puts the card where it was before.
+// handleUndoCardReview 接收响应 w 和请求 r，撤销原操作。已撤销时返回成功，其他缺失返回 404，写入失败返回 500。
 func (m *Module) handleUndoCardReview(w http.ResponseWriter, r *http.Request) {
+	if scope := r.Header.Get("X-Practice-Scope"); scope != "" {
+		access, err := m.accessFor(r)
+		if err != nil || access == nil || scope != access.Scope {
+			writeJSON(w, 403, map[string]string{"error": "请在原工作区撤销评分"})
+			return
+		}
+	}
 	err := m.Store.DeletePracticeCardReview(chi.URLParam(r, "id"))
 	if errors.Is(err, ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "这次评分已不存在"})
@@ -2311,44 +2690,22 @@ func (m *Module) handleGenerateCards(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"candidates": candidates})
 }
 
-func (m *Module) handleImportCards(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Format string `json:"format"` // markdown | tsv
-		DeckID string `json:"deck_id"`
-		Text   string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	var parsed []ParsedCard
-	if body.Format == "tsv" {
-		parsed = ParseCardsAnkiTSV(body.Text)
-	} else {
-		parsed = ParseCardsMarkdown(body.Text)
-	}
-	var saved []PracticeCard
-	for _, p := range parsed {
-		if sc, err := m.Store.SavePracticeCard(PracticeCard{
-			DeckID:     body.DeckID,
-			Kind:       p.Kind,
-			Front:      p.Front,
-			Back:       p.Back,
-			Tags:       p.Tags,
-			SourceKind: "manual",
-			Status:     "active",
-		}); err == nil {
-			saved = append(saved, *sc)
-		}
-	}
-	m.emitChanged()
-	writeJSON(w, http.StatusOK, map[string]any{"imported": len(saved), "cards": saved})
-}
-
+// handleExportCards 接收旧版文本下载请求和响应流，无返回值。读取失败明确返回错误，兼容入口同样排除面试及已收回卡。
 func (m *Module) handleExportCards(w http.ResponseWriter, r *http.Request) {
 	deckID := r.URL.Query().Get("deck_id")
 	format := r.URL.Query().Get("format")
-	cards, _ := m.Store.ListPracticeCards(deckID, "")
+	w.Header().Set("Cache-Control", "no-store")
+	rows, err := m.Store.ListPracticeCards(deckID, "")
+	if err != nil {
+		writeJSON(w, 503, map[string]string{"error": "读取卡片失败"})
+		return
+	}
+	var cards []PracticeCard
+	for _, c := range rows {
+		if c.SourceKind != "interview" {
+			cards = append(cards, c)
+		}
+	}
 	if format == "tsv" {
 		w.Header().Set("Content-Type", "text/tab-separated-values; charset=utf-8")
 		w.Header().Set("Content-Disposition", "attachment; filename=\"cards.tsv\"")
@@ -2371,8 +2728,14 @@ func (m *Module) handleDesignTopics(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleListInterviews 接收响应和请求，按当前用户读取面试列表，无返回值。禁止浏览器缓存个人内容，读取失败时不展示其他面试。
 func (m *Module) handleListInterviews(w http.ResponseWriter, r *http.Request) {
-	items, _ := m.Store.ListPracticeInterviews()
+	w.Header().Set("Cache-Control", "private, no-store")
+	items, err := m.Store.ListPracticeInterviews()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "无法读取面试历史"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -2441,7 +2804,9 @@ func (m *Module) handleStartInterview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, full)
 }
 
+// handleGetInterview 接收响应和请求，按面试号读取问答与个人复盘，无返回值。禁止浏览器缓存个人内容，读取失败时不展示其他面试。
 func (m *Module) handleGetInterview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	iv, err := m.Store.GetPracticeInterview(chi.URLParam(r, "id"))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "面试记录不存在"})
@@ -2450,11 +2815,17 @@ func (m *Module) handleGetInterview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, iv)
 }
 
+// handleInterviewMessage 接收响应和回答请求，无返回值。仅对传统面试推进追问，读取失败或岗位复盘只读时拒绝。
 func (m *Module) handleInterviewMessage(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	iv, err := m.Store.GetPracticeInterview(id)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "面试记录不存在"})
+		return
+	}
+	// 自练复盘的确认范围只包含面试历史。不能经原有会话端口继续推送模型、改写评价或外发笔记。
+	if iv.Kind == "job" || iv.Kind == "architecture" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "自练复盘仅供本人回看"})
 		return
 	}
 	var body struct {
@@ -2511,11 +2882,17 @@ func (m *Module) handleInterviewMessage(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"user_message": userMsg, "assistant_message": aiMsg})
 }
 
+// handleFinishInterview 接收响应和结束请求，无返回值。仅传统面试允许发起模型评估，失败后保留原会话。
 func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	iv, err := m.Store.GetPracticeInterview(id)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "面试记录不存在"})
+		return
+	}
+	// 自练复盘的确认范围只包含面试历史。不能经原有会话端口继续推送模型、改写评价或外发笔记。
+	if iv.Kind == "job" || iv.Kind == "architecture" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "自练复盘仅供本人回看"})
 		return
 	}
 	now := m.now().UTC()
@@ -2630,6 +3007,7 @@ func (m *Module) catalogTags() map[string]bool {
 	return out
 }
 
+// handleSaveInterviewNote 接收响应与保存请求，无返回值。用户手动操作的旧面试才允许转存，岗位复盘禁止经原端口披露。
 func (m *Module) handleSaveInterviewNote(w http.ResponseWriter, r *http.Request) {
 	if m.Broker == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "笔记模块未启用"})
@@ -2638,6 +3016,11 @@ func (m *Module) handleSaveInterviewNote(w http.ResponseWriter, r *http.Request)
 	iv, err := m.Store.GetPracticeInterview(chi.URLParam(r, "id"))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "面试记录不存在"})
+		return
+	}
+	// 自练复盘的确认范围只包含面试历史。不能经原有会话端口继续推送模型、改写评价或外发笔记。
+	if iv.Kind == "job" || iv.Kind == "architecture" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "自练复盘仅供本人回看"})
 		return
 	}
 	var sb strings.Builder
@@ -2660,7 +3043,7 @@ func (m *Module) handleSaveInterviewNote(w http.ResponseWriter, r *http.Request)
 	note, err := m.createNote(r.Context(), "面试 · "+iv.Topic, sb.String())
 	if err != nil {
 		status := http.StatusInternalServerError
-		if noteUnavailable(err) {
+		if capabilityUnavailable(err) {
 			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})
@@ -2678,11 +3061,16 @@ func (m *Module) handleDeleteInterview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// PlannerSummary tells 今日规划 what is really waiting: today's unsolved picks, then problems due
-// for review (at most 5), and the number of cards left for the day.
+// PlannerSummary 接收当前时刻，返回对今日规划公开的待办，最多五题。休假或队列不可读时不额外派题。
 func (m *Module) PlannerSummary(now time.Time) PlannerSummary {
+	now, _ = m.Store.reviewTime(now)
+	window := m.reviewWindow(now)
+	if window.Paused {
+		return PlannerSummary{}
+	}
 	out := PlannerSummary{CardsDue: len(m.dailyCardQueue(now))}
 	seen := map[string]bool{}
+	// add 接收一道题，按稳定键去重并追加到摘要，无返回值或外部错误。
 	add := func(p PracticeProblem) {
 		if seen[p.Slug] || len(out.Problems) >= 5 {
 			return
@@ -2700,9 +3088,13 @@ func (m *Module) PlannerSummary(now time.Time) PlannerSummary {
 		}
 	}
 	scheds, skip := m.problemSchedules(), m.skippedSlugs()
+	batch, err := m.problemBatch(now, window, scheds, skip)
+	if err != nil {
+		return out
+	}
 	problems, _ := m.Store.ListPracticeProblems()
 	for _, p := range problems {
-		if !skip[p.Slug] && scheds[p.Slug].IsDue(now) {
+		if batch.Allowed[p.Slug] {
 			add(p)
 		}
 	}

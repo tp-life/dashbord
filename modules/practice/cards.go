@@ -1,16 +1,17 @@
+// 卡片文本交换与候选生成，正式批量写入由单独的预检用例管理。
 package practice
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	"html"
 	"strings"
 
 	ai "github.com/tp-life/workbench/ai"
 )
 
-// ParsedCard is an intermediate card parsed from Markdown, Anki TSV, or AI output.
+// ParsedCard 是用户确认前的问答、挖空或概念候选，不含来源凭据与历史。
 type ParsedCard struct {
 	Kind  string   `json:"kind"` // qa | cloze | concept
 	Front string   `json:"front"`
@@ -18,25 +19,31 @@ type ParsedCard struct {
 	Tags  []string `json:"tags"`
 }
 
-// ParseCardsMarkdown parses Q:/A: blocks (also accepts 问题:/答案: and --- separators).
+// ParseCardsMarkdown 接收问答格式文本，返回带标签与卡型的候选列表，忽略没有正面的块，无外部错误。
 func ParseCardsMarkdown(text string) []ParsedCard {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	var out []ParsedCard
 	var curQ, curA []string
 	var curTags []string
+	var concept bool
 	mode := "" // q | a
 
+	// flush 无参数，将完整的问答块写到候选列表并清空块级属性。没有正面的残缺块直接忽略，无外部错误。
 	flush := func() {
 		q := strings.TrimSpace(strings.Join(curQ, "\n"))
 		a := strings.TrimSpace(strings.Join(curA, "\n"))
 		if q != "" {
 			kind := "qa"
+			if concept {
+				kind = "concept"
+			}
 			if strings.Contains(q, "{{c") {
 				kind = "cloze"
 			}
 			out = append(out, ParsedCard{Kind: kind, Front: q, Back: a, Tags: curTags})
 		}
+		concept = false
 		curQ, curA, curTags, mode = nil, nil, nil, ""
 	}
 
@@ -69,6 +76,8 @@ func ParseCardsMarkdown(text string) []ParsedCard {
 				curA = append(curA, strings.TrimSpace(rest))
 			}
 			mode = "a"
+		case lower == "kind: concept":
+			concept = true
 		case strings.HasPrefix(lower, "tags:") || strings.HasPrefix(t, "标签:") || strings.HasPrefix(t, "标签："):
 			idx := strings.IndexAny(t, ":：")
 			if idx >= 0 {
@@ -91,53 +100,41 @@ func ParseCardsMarkdown(text string) []ParsedCard {
 	return out
 }
 
-// ParseCardsAnkiTSV parses Anki plain-text TSV format: Front \t Back [\t Tags].
+// ParseCardsAnkiTSV 接收兼容接口的文本，返回可解析的卡片。格式错误时不生成候选，正式入口逐行展示问题。
 func ParseCardsAnkiTSV(text string) []ParsedCard {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
+	rows, _, err := parseCardTSV(text, nil)
+	if err != nil {
+		return nil
+	}
 	var out []ParsedCard
-	isHTML := strings.Contains(text, "#html:true")
-	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") && !strings.Contains(line, "\t") {
-			continue // blank, or an Anki file header such as #separator:tab
-		}
-		parts := strings.Split(line, "\t")
-		if len(parts) < 2 {
+	for _, r := range rows {
+		if r.Issue != "" || r.Front == "" {
 			continue
 		}
-		front := strings.TrimSpace(strings.ReplaceAll(parts[0], "<br>", "\n"))
-		back := strings.TrimSpace(strings.ReplaceAll(parts[1], "<br>", "\n"))
-		if isHTML {
-			front, back = html.UnescapeString(front), html.UnescapeString(back)
-		}
-		if front == "" {
-			continue
-		}
-		var tags []string
-		if len(parts) >= 3 {
-			for _, t := range strings.Fields(parts[2]) {
-				if t != "" {
-					tags = append(tags, t)
-				}
-			}
-		}
-		kind := "qa"
-		if strings.Contains(front, "{{c") {
+		kind := r.Kind
+		if strings.Contains(r.Front, "{{c") {
 			kind = "cloze"
 		}
-		out = append(out, ParsedCard{Kind: kind, Front: front, Back: back, Tags: tags})
+		out = append(out, ParsedCard{Kind: kind, Front: r.Front, Back: r.Back, Tags: r.Tags})
 	}
 	return out
 }
 
-// ExportCardsMarkdown exports cards to Q:/A: Markdown format.
+// ExportCardsMarkdown 接收已授权卡片，返回问答格式的文本。仅导出卡面，忽略面试和已收回卡，无外部错误。
 func ExportCardsMarkdown(cards []PracticeCard) string {
 	var sb strings.Builder
-	for i, c := range cards {
-		if i > 0 {
+	for _, c := range cards {
+		if c.SourceKind == "interview" || c.Status == "withdrawn" {
+			continue
+		}
+		if sb.Len() > 0 {
 			sb.WriteString("\n---\n\n")
 		}
 		sb.WriteString("Q: " + strings.TrimSpace(c.Front) + "\n")
 		sb.WriteString("A: " + strings.TrimSpace(c.Back) + "\n")
+		if c.Kind == "concept" {
+			sb.WriteString("Kind: concept\n")
+		}
 		if len(c.Tags) > 0 {
 			sb.WriteString("Tags: " + strings.Join(c.Tags, ", ") + "\n")
 		}
@@ -145,22 +142,27 @@ func ExportCardsMarkdown(cards []PracticeCard) string {
 	return sb.String()
 }
 
-// ExportCardsAnkiTSV exports cards to Anki TSV format.
+// ExportCardsAnkiTSV 接收已选卡片，返回带 Anki 表头的公开文本。面试和已收回卡不导出，个人评分不写入，纯字符串操作无错误。
 func ExportCardsAnkiTSV(cards []PracticeCard) string {
 	var sb strings.Builder
-	// Fields are HTML, or Anki would show the <br> of a line break as text.
-	sb.WriteString("#separator:tab\n#html:true\n#tags column:3\n")
-	field := func(s string) string {
-		s = html.EscapeString(strings.TrimSpace(s))
-		return strings.ReplaceAll(strings.ReplaceAll(s, "\n", "<br>"), "\t", "    ")
-	}
+	sb.WriteString("#separator:tab\n#html:true\n#tags column:3\n#notetype column:4\n#practice-tags:escaped-v1\n")
+	// 标签可能含双引号。统一由标准编码器包裹字段，写入内存字符串不会触发外部错误。
+	writer := csv.NewWriter(&sb)
+	writer.Comma = '\t'
 	for _, c := range cards {
-		tags := make([]string, 0, len(c.Tags))
-		for _, t := range c.Tags {
-			tags = append(tags, strings.Join(strings.Fields(t), "_")) // Anki separates tags by spaces
+		if c.SourceKind == "interview" || c.Status == "withdrawn" {
+			continue
 		}
-		sb.WriteString(field(c.Front) + "\t" + field(c.Back) + "\t" + strings.Join(tags, " ") + "\n")
+		// 使用 Anki 内置名称区分问答及挖空，概念卡沿用本模块卡包的固定模型名。
+		model := "Basic"
+		if c.Kind == "cloze" {
+			model = "Cloze"
+		} else if c.Kind == "concept" {
+			model = "Practice Concept"
+		}
+		_ = writer.Write([]string{ankiField(c.Front), ankiField(c.Back), protectCell(ankiTags(c.Tags)), model})
 	}
+	writer.Flush()
 	return sb.String()
 }
 

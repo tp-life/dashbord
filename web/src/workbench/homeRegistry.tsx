@@ -5,7 +5,11 @@ import {
   BookOpen,
   Bookmark,
   CalendarDays,
+  FileText,
   Flame,
+  GraduationCap,
+  Layers,
+  Lightbulb,
   Highlighter,
   Images,
   Network,
@@ -38,6 +42,16 @@ const NetworkWidget = lazy(() => import('./NetworkWidget').then((m) => ({ defaul
 const AssetsRecentWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
 const AssetsOverviewWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
 const HotRisingWidget = lazy(() => import('@workbench-modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
+// 快速复习只在工作台实际展示时加载，隐藏块不启动浏览器补交任务。
+/** 无参数，按需异步加载学习模块自己的建议组件。加载失败由首页统一的组件错误边界接管。 */
+const PracticeAdviceWidget = lazy(() => import('@workbench-modules/practice/Advice').then((m) => ({ default: m.PracticeAdviceWidget })))
+const PracticeQuickReviewWidget = lazy(() => import('@workbench-modules/practice/PracticeQuickReviewWidget').then((m) => ({ default: m.PracticeQuickReviewWidget })))
+// 以下五项仅在用户添加后挂载。加载函数均无参数，返回学习模块自己的异步组件，加载异常交给宿主组件错误边界。
+const PracticeGoalsWidget = lazy(() => import('@workbench-modules/practice/PracticeHomeWidgets').then((m) => ({ default: m.PracticeGoalsWidget })))
+const PracticeDailyWidget = lazy(() => import('@workbench-modules/practice/PracticeHomeWidgets').then((m) => ({ default: m.PracticeDailyWidget })))
+const PracticeKnowledgeWidget = lazy(() => import('@workbench-modules/practice/PracticeHomeWidgets').then((m) => ({ default: m.PracticeKnowledgeWidget })))
+const PracticeHeatmapWidget = lazy(() => import('@workbench-modules/practice/PracticeHomeWidgets').then((m) => ({ default: m.PracticeHeatmapWidget })))
+const PracticeReportsWidget = lazy(() => import('@workbench-modules/practice/PracticeHomeWidgets').then((m) => ({ default: m.PracticeReportsWidget })))
 const PracticeTodayWidget = lazy(() => import('@workbench-modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('@workbench-modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
 const GitHubInboxWidget = lazy(() => import('@workbench-modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
@@ -213,6 +227,69 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     priority: 140,
     requiresSummary: 'practice',
     render: lazyRender(PracticeTodayWidget),
+  },
+  {
+    id: 'practice-goals',
+    title: '学习目标',
+    icon: Target,
+    defaultSpan: 6,
+    priority: 141,
+    requiresSummary: 'practice',
+    render: lazyRender(PracticeGoalsWidget),
+  },
+  {
+    id: 'practice-daily',
+    title: '每日一题',
+    icon: BookOpen,
+    defaultSpan: 6,
+    priority: 142,
+    requiresSummary: 'practice',
+    render: lazyRender(PracticeDailyWidget),
+  },
+  {
+    id: 'practice-knowledge',
+    title: '知识回顾',
+    icon: Lightbulb,
+    defaultSpan: 6,
+    priority: 143,
+    requiresSummary: 'practice',
+    render: lazyRender(PracticeKnowledgeWidget),
+  },
+  {
+    id: 'practice-quick-review',
+    title: '快速复习',
+    icon: Layers,
+    defaultSpan: 6,
+    priority: 145,
+    requiresSummary: 'practice',
+    render: lazyRender(PracticeQuickReviewWidget),
+  },
+  {
+    id: 'practice-advice',
+    title: '导师建议',
+    icon: GraduationCap,
+    defaultSpan: 6,
+    priority: 146,
+    requiresSummary: 'practice',
+    render: lazyRender(PracticeAdviceWidget),
+  },
+  {
+    id: 'practice-heatmap',
+    title: '学习热力图',
+    icon: CalendarDays,
+    defaultSpan: 6,
+    priority: 147,
+    requiresSummary: 'practice',
+    render: lazyRender(PracticeHeatmapWidget),
+  },
+  {
+    id: 'practice-reports',
+    title: '学习报告',
+    icon: FileText,
+    defaultSpan: 6,
+    priority: 148,
+    requiresSummary: 'practice',
+    render: lazyRender(PracticeReportsWidget),
   },
   {
     id: 'codelab-reading',

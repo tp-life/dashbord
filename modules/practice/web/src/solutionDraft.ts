@@ -1,30 +1,12 @@
 /** 浏览器仅缓存尚未确认的解题草稿。密钥由当前工作区提供，密文按编辑会话分开，避免多个标签页覆盖。 */
 import { useEffect, useRef, useState } from 'react'
+import { localKey, seal, unseal } from './localCopy'
 import { practiceApi } from './api'
 
 type Access = { scope: string; key: string }
 type Copy = { code: string; version: string; at: number }
 type Saved = Copy & { name: string; sealed: string }
 type Remote = { code: string; version: string }
-const utf8 = new TextEncoder()
-
-/** decode 接收 Base64 字符串，返回字节数组，损坏数据由浏览器抛出解码错误。 */
-function decode(value: string) {
-  return Uint8Array.from(atob(value), c => c.charCodeAt(0))
-}
-
-/** seal 接收临时密钥、存储键和未确认的代码版本，异步返回密文。加密失败向页面报错，不降级写明文。 */
-async function seal(key: CryptoKey, name: string, copy: Copy) {
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const body = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8.encode(name) }, key, utf8.encode(JSON.stringify(copy)))
-  const bytes = new Uint8Array(iv.length + body.byteLength)
-  bytes.set(iv)
-  bytes.set(new Uint8Array(body), iv.length)
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 4096) text += String.fromCharCode(...bytes.subarray(i, i + 4096))
-  return btoa(text)
-}
-
 /** readCopies 接收当前身份的密钥和题目作用域，异步返回可恢复副本及损坏数，单条坏数据不会遮蔽其他副本。 */
 async function readCopies(key: CryptoKey, prefix: string) {
   const copies: Saved[] = []
@@ -33,9 +15,7 @@ async function readCopies(key: CryptoKey, prefix: string) {
     const sealed = localStorage.getItem(name)
     if (!sealed) continue
     try {
-      const bytes = decode(sealed)
-      const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: utf8.encode(name) }, key, bytes.slice(12))
-      const copy: Copy = JSON.parse(new TextDecoder().decode(raw))
+      const copy = await unseal<Copy>(key, name, sealed)
       if (typeof copy.code !== 'string' || !copy.version || !Number.isFinite(copy.at)) throw new Error('草稿格式损坏')
       copies.push({ ...copy, name, sealed })
     } catch { broken++ }
@@ -69,7 +49,7 @@ export function useSolutionDraft(slug: string, display: (code: string) => void) 
       return
     }
     try {
-      const key = await crypto.subtle.importKey('raw', decode(access.key), 'AES-GCM', false, ['encrypt', 'decrypt'])
+      const key = await localKey(access.key)
       const prefix = 'practice.unsent.v1.' + access.scope + '.' + encodeURIComponent(slug) + '.'
       const result = await readCopies(key, prefix)
       if (generation !== state.generation || state.disposed) return

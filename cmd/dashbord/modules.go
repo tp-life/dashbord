@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -99,6 +101,16 @@ func assembleModules(h *hostServices) (*moduleBundle, error) {
 	practiceMod := practice.NewWithStore(st.PracticeStore(), cfg.DataDir)
 	// 旗舰单库对应一位面板所有者。接收已鉴权请求，返回库内稳定身份，无错误；不同库独立生成密钥。
 	practiceMod.DraftOwner = func(*http.Request) string { return "panel-owner" }
+	// 无参数，返回学习和推送能否在本机运行，无错误。动态检查开关，停用后不继续发通知。
+	practiceMod.AdviceAvailable = func() bool { return h.featReg.Enabled(practiceMod.ID()) && h.featReg.Enabled(pushMod.ID()) }
+	// 接收调用上下文和学习通知协议，仅转接公开通知能力。推送模块独立执行来源、通道及全局免打扰检查，返回投递错误。
+	practiceMod.NotifyAdviceV1 = func(ctx context.Context, v practice.AdviceNoticeV1) error {
+		if !practiceMod.AdviceAvailable() {
+			return errors.New("学习或通知模块已停用")
+		}
+		_, err := pushMod.Notify(ctx, push.NotifyMessage{Source: "practice.advice.v1", Priority: "low", Title: v.Title, Body: v.Body, URL: v.URL, Tag: v.Tag, Link: &events.Link{Module: "practice", Tab: "today"}})
+		return err
+	}
 	codelabMod := codelab.NewWithStore(st.CodelabStore(), cfg.DataDir)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
 	githubMod := githubmod.NewWithStore(st.GitHubStore())

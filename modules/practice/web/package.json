@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.tsx",
     "./PracticeModule": "./src/PracticeModule.tsx",
+    "./PracticeHomeWidgets": "./src/PracticeHomeWidgets.tsx",
     "./PracticeTodayWidget": "./src/PracticeTodayWidget.tsx",
     "./SettingsPane": "./src/SettingsPane.tsx",
     "./api": "./src/api.ts",
@@ -20,6 +21,7 @@
     "@workbench/shell": "workspace:*",
     "@workbench/ui": "workspace:*",
     "lucide-react": "^0.475.0",
+    "mediabunny": "^1.66.8",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   }

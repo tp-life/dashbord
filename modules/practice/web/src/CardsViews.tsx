@@ -1,15 +1,28 @@
+// 卡片管理与复习队列。复习筛选随学习导航保存，翻面状态仅留在页面，已确认的重练可跨端接续。
+import { ClozeEdit } from './ClozeEdit'
+import { CardExchange, type CardTransfer, type CardFile } from './CardExchange'
+import { CardCitations } from './CardCitations'
+import { useReviewRollover } from './useReviewRollover'
+import { useReviewOutbox, type RatingOperation } from './reviewOutbox'
+import { Widget } from './runtime'
+import { ReviewBreakCard } from './ReviewBreakCard'
+import type { BreakProgress, ClozePreview, ScheduleState } from './api'
+import { ReviewCalendar, ReviewRisk } from './ReviewCalendar'
+import { useReviewSwipe } from './reviewSwipe'
+import { acceptsStudyKey } from './studyKeys'
+import type { ReviewFilter } from './PracticeModule'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, Check, CheckCircle2, Download, ExternalLink, Layers, Pause, Play, Plus, Trash2, Undo2, Upload } from 'lucide-react'
 import { Markdown } from './runtime'
 import { useShell } from './runtime'
 import { Dialog, Field } from './runtime'
 import { Card, EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar, type Tone } from './runtime'
-import { practiceApi, type CardUnit, type PracticeCard, type PracticeDeck } from './api'
+import { practiceApi, type CardUnit, type RelearnUnit, type PracticeCard, type PracticeDeck } from './api'
 import { CARD_KIND_LABEL, CARD_SOURCE_LABEL, CARD_STATUS_META, errText, renderClozeFront } from './shared'
 
 const PAGE = 100
 
-/** Address of what a card was made from, or '' when it is not inside the panel. */
+/** sourceHash 接收知识卡，返回原有来源的宿主导航地址。缺失或无法识别时返回空串，不访问目标服务。 */
 function sourceHash(c: PracticeCard): string {
   if (c.source_kind === 'interview') return '#practice/interview'
   if (!c.source_id) return ''
@@ -22,6 +35,7 @@ function sourceHash(c: PracticeCard): string {
   return ''
 }
 
+/** CardSource 接收知识卡，返回既有来源标记和可选外链，未标注类别时不显示。导航失败由目标页处理。 */
 function CardSource({ card }: { card: PracticeCard }) {
   const label = CARD_SOURCE_LABEL[card.source_kind]
   if (!label) return null
@@ -46,29 +60,56 @@ function CardSource({ card }: { card: PracticeCard }) {
   )
 }
 
-export function CardsView({ rev, onReload }: { rev: number; onReload: () => void }) {
+/** OriginCard 接收历史卡号、刷新号和当前筛选的卡片快照，返回只读回忆入口。不会因查看而安排新复习、写入评分或展示面试内容。 */
+function OriginCard({ cardID, cards, rev }: { rev: number; cardID: string; cards: PracticeCard[] | null }) {
+  const [shown, reveal] = useState(false)
+  const card = cards?.find(item => item.id === cardID && item.source_kind !== 'interview')
+  // 回看入口不复用队列的当前挖空编号。首次展示遮住全部挖空，揭晓时再还原内容，不能提前展示答案。
+  const front = card?.front.replace(/\{\{c\d+::([\s\S]*?)(?:\}\}(?!\})|$)/g, (_, value: string) => shown ? value.split('::')[0] : '［…］')
+  return <Card title="关联的知识卡片" description="仅核对原卡，不改变复习计划。" actions={<a className="ui-btn ui-btn-sm" href="#practice/goals">返回目标</a>}>
+    {card ? <div className="space-y-3 break-words text-sm">
+      <p className="whitespace-pre-wrap">{front}</p>
+      <button className="ui-btn" aria-expanded={shown} onClick={() => reveal(!shown)}>{shown ? '收起背面' : '查看背面'}</button>
+      {shown && <><p className="whitespace-pre-wrap">{card.back}</p><CardCitations card={card.id} rev={rev} readOnly /></>}
+    </div> : <p className="text-sm text-muted">{cards ? '卡片不可用或尚未同步。' : '正在核对卡片…'}</p>}
+  </Card>
+}
+
+/** CardsView 接收快速制卡标志、历史评分对应的可选卡号、刷新序号、刷新回调与可选问答草案，返回卡片管理页面。仅初始化时带入导师内容，关闭弹窗丢弃，保存失败保留编辑。 */
+export function CardsView({ quickCard, cardID, rev, onReload, initialDraft }: { quickCard?: boolean; cardID?: string; rev: number; onReload: () => void; initialDraft?: Pick<PracticeCard, 'front' | 'back'> }) {
   const { notify, confirm } = useShell()
   const [decks, setDecks] = useState<PracticeDeck[]>([])
   const [cards, setCards] = useState<PracticeCard[] | null>(null)
   const [deckId, setDeckId] = useState<string>('')
   const [status, setStatus] = useState<string>('')
   const [newDeckName, setNewDeckName] = useState('')
-  const [editing, setEditing] = useState<Partial<PracticeCard> | null>(null)
-  const [importOpen, setImportOpen] = useState(false)
-  const [importFmt, setImportFmt] = useState<'markdown' | 'tsv'>('markdown')
-  const [importText, setImportText] = useState('')
+  const [editing, setEditing] = useState<Partial<PracticeCard> | null>(initialDraft
+    ? { front: initialDraft.front, back: initialDraft.back, deck_id: 'default', kind: 'qa', tags: ['导师问答'], status: 'active' } : null)
+  // 打开编辑器时冻结原卡。后台刷新只更新目录，不能悄悄改变待提交草案的基线。
+  const [original, setOriginal] = useState<PracticeCard>()
+  const [comparison, setComparison] = useState<{ draft: Partial<PracticeCard>; plan: ClozePreview }>()
+  const [saving, setSaving] = useState(false)
+  // 每个输入操作都会替换编辑对象，哪怕只改标签，也需重新核对原预览绑定的草案。
+  const preview = comparison && comparison.draft === editing ? comparison.plan : undefined
+  // 在卡片页内再次发起命令时，不能通过卸载页面来开启新编辑器，否则会丢失未保存的输入。
+  useEffect(() => {
+    if (quickCard) setEditing(current => current ?? { deck_id: deckId || 'default', kind: 'qa', front: '', back: '', tags: [], status: 'active' })
+  }, [quickCard, deckId])
+  const [transfer, setTransfer] = useState<CardTransfer>()
+  const [scope, setScope] = useState<Set<string>>()
   const [q, setQ] = useState('')
   const [shown, setShown] = useState(PAGE)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const seq = useRef(0)
 
+  /** load 无参数，异步刷新牌组与卡片，无返回值。只接收最后一次请求，筛选切换期间禁止沿用旧列表导出。 */
   const load = useCallback(() => {
+    const mine = ++seq.current
     practiceApi
       .listDecks()
-      .then((r) => setDecks(r.items || []))
+      .then((r) => mine === seq.current && setDecks(r.items || []))
       .catch(() => {})
-    const mine = ++seq.current
     practiceApi
       .listCards({ deck_id: deckId || undefined, status: status || undefined })
       .then((r) => mine === seq.current && setCards(r.items || []))
@@ -79,24 +120,27 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
       })
   }, [deckId, status, notify])
 
+  useEffect(() => { setCards(null) }, [deckId, status])
   useEffect(load, [load, rev])
   useEffect(() => {
     setShown(PAGE)
     setSelected(new Set())
-  }, [deckId, status, q])
+  }, [deckId, status, q, scope])
 
   const found = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean)
-    if (!words.length) return cards || []
+
     return (cards || []).filter((c) => {
+      if (scope && !scope.has(c.id)) return false
+      if (!words.length) return true
       const text = [c.front, c.back, ...(c.tags || [])].join('\n').toLowerCase()
       return words.every((w) => text.includes(w))
     })
-  }, [cards, q])
-  // Only what the list still contains: a card may have been removed elsewhere since it was ticked.
+  }, [cards, q, scope])
+  // 异步刷新可能移除已勾选的卡片，所有批量操作都先与当前列表取交集。
   const picked = found.filter((c) => selected.has(c.id)).map((c) => c.id)
 
-  /** Runs one change, reports the outcome and refreshes. */
+  /** act 接收写操作、成功提示与可选错误提示，返回异步成功标志。失败通知用户，最终刷新服务端状态。 */
   const act = async (run: () => Promise<unknown>, done: string, failed = '操作失败') => {
     setBusy(true)
     try {
@@ -112,45 +156,81 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
       onReload()
     }
   }
+  /** batch 接收批量操作与动作名称，返回提交任务。只在成功时清除选择，异常交由 act 处理。 */
   const batch = async (op: Parameters<typeof practiceApi.batchCards>[1], verb: string) => {
     if (await act(() => practiceApi.batchCards(picked, op), `已${verb} ${picked.length} 张卡片`)) setSelected(new Set())
   }
-  const exportAs = (format: 'markdown' | 'tsv') => {
-    window.location.href = `/api/practice/cards/export?format=${format}${deckId ? `&deck_id=${encodeURIComponent(deckId)}` : ''}`
+  /** exportAs 接收导出格式，冻结本次选中或筛选范围，无返回值。禁止把空选择回退到整个牌组。 */
+  const exportAs = (format: CardFile) => {
+    const ids = found.filter(c => (!selected.size || selected.has(c.id)) && c.source_kind !== 'interview' && c.status !== 'withdrawn').map(c => c.id)
+    if (!ids.length || ids.length > 500) return notify('请选择 1 至 500 张普通卡片，面试卡和已收回卡不参与导出', true)
+    setTransfer({mode:'export',format,ids})
   }
 
-  const saveCard = async () => {
-    if (!editing?.front?.trim()) return
+  /** locate 接收批次普通卡编号，切换到本批视图。缺失或已删除的卡片自动忽略，无返回值和额外写入。 */
+  function locate(ids: string[]) {
+    setTransfer(undefined); setScope(new Set(ids)); setQ(''); setDeckId(''); setStatus('')
+  }
+
+  /** closeEditor 无参数、无返回值。请求进行中防止误关，结束后同时清理原卡和核对内容，无异常。 */
+  function closeEditor() {
+    if (saving) return
+    setOriginal(undefined)
+    setComparison(undefined)
+    setEditing(null)
+  }
+
+  /** saveCard 接收保存动作，返回异步任务。首次保存遇到编号变化时等待确认，发生冲突则保留输入并撤销过期确认。 */
+  const saveCard = async (action: 'check' | 'preserve' | 'split') => {
+    if (saving || !editing?.front?.trim() || (action !== 'check' && !preview)) return
+    setSaving(true)
     try {
       if (editing.id) {
-        await practiceApi.updateCard(editing.id, editing)
-        notify('已更新知识卡片')
+        if (original && original.id === editing.id && original.status !== 'withdrawn' && (original.kind === 'cloze' || editing.kind === 'cloze')) {
+          const result = await practiceApi.editCloze(original, editing, action, preview?.confirm)
+          if (result.preview) {
+            setComparison({ draft: editing, plan: result.preview })
+            return
+          }
+          if (!result.card) throw new Error('没有收到卡片保存结果')
+          if (action === 'split') locate([original.id, result.card.id])
+        } else {
+          await practiceApi.updateCard(editing.id, editing)
+        }
+        notify(action === 'split' ? '已另存新卡，原卡与评分已保留' : '已更新知识卡片')
       } else {
         await practiceApi.createCard({ ...editing, deck_id: editing.deck_id || deckId || 'default', status: editing.status || 'active' })
         notify('已创建知识卡片')
       }
-      setEditing(null)
+      closeEditor()
       load()
       onReload()
     } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : '保存失败', true)
+      setComparison(undefined)
+      notify(errText(e, '保存失败'), true)
+    } finally {
+      setSaving(false)
     }
   }
 
+  // 原卡回看时不渲染下方管理列表，避免列表里的完整卡背和挖空答案提前揭晓。
+  if (cardID) return <Page><OriginCard cardID={cardID} cards={cards} rev={rev} /></Page>
   return (
     <Page>
       <PageHeader
         title="知识卡片"
-        description="管理牌组与闪卡，支持问答、填空（{{c1::...}}）与概念卡片，按 SM-2 调度复习。"
+        description="管理牌组与闪卡，支持问答、填空（{{c1::...}}）与概念卡片，可在学习设置中调整复习策略。"
         actions={
           <>
-            <button type="button" onClick={() => setImportOpen(true)} className="ui-btn">
+            <button type="button" onClick={() => setTransfer({ mode:'import', format:'tsv' })} className="ui-btn">
               <Upload className="h-3.5 w-3.5" /> 导入
             </button>
+            <button type="button" className="ui-btn" onClick={() => setTransfer({ mode:'history', format:'tsv' })}>导入记录</button>
             <RowMenu
-              label={deckId ? '导出当前牌组' : '导出全部卡片'}
+              label={selected.size ? '导出所选卡片' : '导出筛选结果'}
               icon={Download}
               items={[
+                { label: '导出 Anki 卡包', onClick: () => exportAs('apkg') },
                 { label: '导出 Markdown', onClick: () => exportAs('markdown') },
                 { label: '导出 Anki（TSV）', onClick: () => exportAs('tsv') },
               ]}
@@ -260,11 +340,16 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                 { value: 'active', label: '学习中' },
                 { value: 'suspended', label: '已暂停' },
                 { value: 'mastered', label: '已掌握' },
+                { value: 'withdrawn', label: '已收回' },
               ]}
             />
             <SearchField value={q} onChange={setQ} placeholder="搜索正面、背面或标签…" className="w-full sm:w-64" />
           </Toolbar>
 
+          {scope && <div className="flex flex-wrap items-center gap-2 text-sm">
+            正在查看导入批次 · 当前 {found.length} 张
+            <button className="ui-btn ui-btn-sm" onClick={() => setScope(undefined)}>退出批次筛选</button>
+          </div>}
           {found.length > 0 && (
             <div className="flex min-h-8 flex-wrap items-center gap-2 text-[13px] text-muted">
               <label className="flex cursor-pointer items-center gap-2">
@@ -339,7 +424,7 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                 <div key={i} className="ui-skeleton h-24 rounded-xl" />
               ))}
             </div>
-          ) : q && found.length === 0 ? (
+          ) : (q || scope) && found.length === 0 ? (
             <EmptyState icon={Layers} title="没有匹配的卡片" description="换个关键词，或切换左侧牌组和上方状态。" />
           ) : cards.length === 0 ? (
             <EmptyState
@@ -385,9 +470,10 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                             </span>
                           ))}
                           <CardSource card={c} />
+                          {c.source_kind !== 'interview' && c.status !== 'withdrawn' && <CardCitations card={c.id} rev={rev} />}
                         </div>
                         <div className="flex items-center gap-1.5">
-                          {c.status === 'pending' && (
+                          {(c.status === 'pending' || c.status === 'withdrawn') && (
                             <button
                               type="button"
                               disabled={busy}
@@ -397,7 +483,7 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                               <Check className="h-3.5 w-3.5" /> 确认加入复习
                             </button>
                           )}
-                          <button type="button" onClick={() => setEditing(c)} className="ui-btn ui-btn-sm ui-btn-ghost">
+                          <button type="button" onClick={() => { setOriginal(c); setEditing(c) }} className="ui-btn ui-btn-sm ui-btn-ghost">
                             编辑
                           </button>
                           <button
@@ -419,10 +505,10 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                           </button>
                         </div>
                       </div>
-                      <Markdown text={c.front} className="font-medium" />
+                      {c.source_kind === 'card_pack' ? <p className="whitespace-pre-wrap font-medium">{c.front}</p> : <Markdown text={c.front} className="font-medium" />}
                       {c.back && (
                         <div className="border-t border-hairline-soft pt-2">
-                          <Markdown text={c.back} />
+                          {c.source_kind === 'card_pack' ? <p className="whitespace-pre-wrap">{c.back}</p> : <Markdown text={c.back} />}
                         </div>
                       )}
                     </div>
@@ -443,20 +529,26 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
       <Dialog
         open={Boolean(editing)}
         title={editing?.id ? '编辑知识卡片' : '新建知识卡片'}
-        onClose={() => setEditing(null)}
+        onClose={closeEditor}
         footer={
           <>
-            <button type="button" onClick={() => setEditing(null)} className="ui-btn">
+            <button type="button" onClick={closeEditor} disabled={saving} className="ui-btn">
               取消
             </button>
-            <button type="button" disabled={!editing?.front?.trim()} onClick={saveCard} className="ui-btn ui-btn-primary">
-              保存
-            </button>
+            {preview ? <>
+              <button type="button" disabled={saving} onClick={() => saveCard('split')} className="ui-btn">另存新卡</button>
+              {preview.preserved && <button type="button" disabled={saving} onClick={() => saveCard('preserve')} className="ui-btn ui-btn-primary">
+                保留原编号和排期
+              </button>}
+            </> : <button type="button" disabled={saving || !editing?.front?.trim()} onClick={() => saveCard('check')} className="ui-btn ui-btn-primary">
+              {saving ? '正在保存…' : '保存'}
+            </button>}
           </>
         }
       >
         {editing && (
-          <>
+          <fieldset disabled={saving} className="min-w-0 space-y-3">
+            {preview && <ClozeEdit plan={preview} />}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Field label="牌组">
                 <select value={editing.deck_id || 'default'} onChange={(e) => setEditing({ ...editing, deck_id: e.target.value })} className="ui-select">
@@ -480,6 +572,7 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                   <option value="pending">待确认</option>
                   <option value="suspended">暂停</option>
                   <option value="mastered">已掌握</option>
+                  {editing.status === 'withdrawn' && <option value="withdrawn">已收回</option>}
                 </select>
               </Field>
             </div>
@@ -508,83 +601,29 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                 className="ui-input"
               />
             </Field>
-          </>
+          </fieldset>
         )}
       </Dialog>
 
-      {/* Import Modal */}
-      <Dialog
-        open={importOpen}
-        wide
-        title="导入知识卡片"
-        description="支持 Markdown（Q:/A: 块）或 Anki TSV 批量导入到当前选中牌组。"
-        onClose={() => setImportOpen(false)}
-        footer={
-          <>
-            <button type="button" onClick={() => setImportOpen(false)} className="ui-btn">
-              取消
-            </button>
-            <button
-              type="button"
-              disabled={busy || !importText.trim()}
-              onClick={async () => {
-                let n = 0
-                const ok = await act(
-                  async () => {
-                    n = (await practiceApi.importCards({ format: importFmt, deck_id: deckId || 'default', text: importText })).imported
-                  },
-                  '',
-                  '导入失败',
-                )
-                if (!ok) return
-                if (!n) {
-                  notify('没有识别出卡片，请检查格式', true)
-                  return
-                }
-                notify(`已导入 ${n} 张卡片`)
-                setImportOpen(false)
-                setImportText('')
-              }}
-              className="ui-btn ui-btn-primary"
-            >
-              导入
-            </button>
-          </>
-        }
-      >
-        <Segmented
-          value={importFmt}
-          onChange={setImportFmt}
-          options={[
-            { value: 'markdown', label: 'Markdown (Q:/A:)' },
-            { value: 'tsv', label: 'Anki TSV' },
-          ]}
-        />
-        <Field label="粘贴内容">
-          <textarea
-            rows={8}
-            value={importText}
-            onChange={(e) => setImportText(e.target.value)}
-            placeholder={importFmt === 'markdown' ? 'Q: 问题\nA: 答案\nTags: 分布式\n---' : '正面\t背面\t标签'}
-            className="ui-textarea font-mono text-[13px]"
-          />
-        </Field>
-      </Dialog>
+      {transfer && <CardExchange initial={transfer} deck={deckId} decks={decks} rev={rev}
+        close={() => setTransfer(undefined)} refresh={() => { load(); onReload() }} locate={locate} />}
     </Page>
   )
 }
 
 // ---------------------------------------------------------------- Unified Review Queue
 
-const unitKey = (u: CardUnit) => `${u.card.id}:${u.cloze}`
+/** unitKey 接收挖空单元，返回当前内容键。卡面被编辑时必须重新翻面，无错误。 */
+const unitKey = (u: CardUnit) => `${u.card.id}:${u.cloze}:${u.version || ''}`
 
 type Grade = 'again' | 'hard' | 'good' | 'easy'
 
-/** One step back: the review to delete (none for a relearning step) and the relearning list before it. */
+/** 每步保存原操作和重练队列，临时重练按步骤号撤销，不生成正式评分。 */
 interface Undo {
   unit: CardUnit
-  reviewId?: string
-  relearn: CardUnit[]
+  operation?: RatingOperation
+  temporary?: RatingOperation
+  relearn: RelearnUnit[]
 }
 
 const GRADE_BUTTONS: { g: Grade; key: string; label: string; cls: string }[] = [
@@ -593,54 +632,128 @@ const GRADE_BUTTONS: { g: Grade; key: string; label: string; cls: string }[] = [
   { g: 'good', key: '3', label: '想起', cls: 'border-tone-ok-line bg-tone-ok-soft text-tone-ok' },
   { g: 'easy', key: '4', label: '秒答', cls: 'border-tone-info-line bg-tone-info-soft text-tone-info' },
 ]
-/** A relearning round only repeats the card: the schedule comes from the first answer. */
+/** 临时重练只决定是否继续展示，原始评分决定正式排期。 */
 const RELEARN_BUTTONS = [
   { ...GRADE_BUTTONS[0], label: '还没记住' },
   { ...GRADE_BUTTONS[2], key: '2', label: '记住了' },
 ]
 
-export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOpenProblem: (slug: string) => void; onReload: () => void }) {
+/** ReviewView 接收刷新序号、筛选值及跳转和刷新回调，返回对应队列。网络失败保留当前卡片并提供重试。 */
+export function ReviewView({ rev, filter, setFilter, onOpenProblem, onReload, compact }: { rev: number; onReload: () => void } & (
+  { compact: true; filter: 'cards'; setFilter?: never; onOpenProblem?: never } |
+  { compact?: false; filter: ReviewFilter; setFilter: (next: ReviewFilter) => void; onOpenProblem: (slug: string) => void }
+)) {
   const { notify } = useShell()
-  const [filter, setFilter] = useState<'all' | 'problems' | 'cards'>('all')
-  const [problems, setProblems] = useState<{ slug: string; frontend_id: string; title: string; title_cn: string; difficulty: string; overdue_days: number }[]>([])
-  const [cards, setCards] = useState<CardUnit[]>([])
-  const [relearn, setRelearn] = useState<CardUnit[]>([]) // forgotten in this session: shown again at the end
+  const [progress, setProgress] = useState<BreakProgress>()
+  const [problems, setProblems] = useState<{ slug: string; frontend_id: string; title: string; title_cn: string; difficulty: string; overdue_days: number; schedule: ScheduleState }[]>([])
+  const [queue, setCards] = useState<CardUnit[]>([])
+  const [relearn, setRelearn] = useState<RelearnUnit[]>([])
   const [history, setHistory] = useState<Undo[]>([])
-  const [revealedKey, setRevealedKey] = useState('') // belongs to one card, so another card starts hidden
+  const [revealedKey, setRevealedKey] = useState('') // 翻面绑定卡面版本，切换卡片时答案默认隐藏
   const [loaded, setLoaded] = useState(false)
   const [loadErr, setLoadErr] = useState('')
   const [rating, setRating] = useState(false)
-  const ratingRef = useRef(false) // blocks a second key press before the state update lands
-  const currentRef = useRef('') // unit on screen, which a background refresh must not replace
-  const seq = useRef(0) // drops queue responses that are older than the last rating
+  const [repair, setRepair] = useState('')
+  const ratingRef = useRef(false)
+  const currentRef = useRef('')
+  const seq = useRef(0)
+  /** reset 无参数，登出时让旧请求失效并清空所有可见内容和撤销历史，不清理加密副本。 */
+  const reset = useCallback(() => {
+    seq.current++
+    setRepair('')
+    currentRef.current = ''
+    setCards([])
+    setProblems([])
+    setProgress(undefined)
+    setHistory([])
+    setRelearn([])
+    setRevealedKey('')
+    setLoaded(false)
+  }, [])
+  /** confirmed 无参数，服务端收到操作后废弃确认前的旧请求并刷新队列，无返回值及错误。 */
+  const confirmed = useCallback(() => { seq.current++; onReload() }, [onReload])
+  const { connect, rate, step, replace, undo: undoRating, pending, issue, message, discard, flush, clear } = useReviewOutbox(confirmed, reset)
+  const pendingRef = useRef(pending)
+  pendingRef.current = pending
+  // 服务器尚未收到的评分不能被后台刷新重新派发。已排队撤销的卡片仍可再次作答，新作答拥有独立操作号。
+  const cancelled = new Set(pending.entries.filter(e => e.op.undo).map(e => e.op.id))
+  const cards = queue.filter(u => !pending.entries.some(({ op }) => !op.step && !op.undo && !cancelled.has(op.id) &&
+    op.card === u.card.id && op.cloze === u.cloze && op.base.version === u.version))
+  const rejected = issue?.entry.op
+  const latest = rejected && !rejected.step && !rejected.undo && !cancelled.has(rejected.id) && !progress?.window.paused
+    ? queue.find(u => u.card.id === rejected.card && u.cloze === rejected.cloze) : undefined
+  const repairing = !!latest && repair === rejected?.id
+  const notice = (pending.entries.length > 0 || pending.broken > 0 || message || issue) && (
+    <div role="status" className="space-y-2 rounded-lg border border-tone-warn-line bg-tone-warn-soft p-3 text-xs text-tone-warn">
+      {pending.entries.length > 0 && <p>本机有 {pending.entries.length} 项评分、重练或撤销待确认，清理浏览器数据会丢失未提交记录。
+        <button type="button" className="ml-2 underline" onClick={() => void flush()}>重试补交</button></p>}
+      {pending.broken > 0 && <p>{pending.broken} 份本机记录无法解密，已保留原副本。</p>}
+      {message && <p>{message}</p>}
+      {issue && <p>{new Date(issue.entry.op.base.at * 1000).toLocaleString()} · {issue.entry.op.step ? '重练' : issue.entry.op.undo ? '撤销' : GRADE_BUTTONS.find(b => b.g === issue.entry.op.grade)?.label} · {issue.reason}
+        {latest && <button type="button" disabled={rating} className="ml-2 underline" onClick={() => {
+          setRevealedKey('')
+          setRepair(repairing ? '' : issue.entry.op.id)
+          if (filter === 'problems') setFilter?.('cards')
+        }}>{repairing ? '取消核对' : '核对当前卡片并重新评分'}</button>}
+        <button type="button" disabled={rating} className="ml-2 underline" onClick={discard}>丢弃本机操作</button></p>}
+    </div>
+  )
 
+  /** load 无参数，异步读取队列。忽略较早请求，网络失败时保留尚未确认的评分。 */
   const load = useCallback(() => {
     const mine = ++seq.current
     practiceApi
       .reviewQueue()
-      .then((r) => {
+      .then(async (r) => {
         if (mine !== seq.current) return
-        const next = r.cards || []
+        await connect(r.access, r.server_time)
+        if (mine !== seq.current) return
+        // 工作台只展示普通卡片，面试衍生卡保留在完整复习页，避免在首页曝光私密内容。
+        const next = (r.cards || []).filter(u => !compact || u.card.source_kind !== 'interview')
         const at = next.findIndex((u) => unitKey(u) === currentRef.current)
         if (at > 0) next.unshift(...next.splice(at, 1))
+        // 仅保留正在补交的那次重练，其他卡片继续接收跨端更新。被拒绝的旧版本不能挡住新卡面。
+        if (!ratingRef.current) {
+          const inflight = new Set<string>()
+          const blocked = new Set<string>()
+          for (const { op } of pendingRef.current.entries) {
+            const review = op.step?.review_id || op.id
+            if (op.rejected) blocked.add(review)
+            else inflight.add(review)
+          }
+          for (const review of blocked) inflight.delete(review)
+          const remote = (r.relearn || []).filter(u => !compact || u.card.source_kind !== 'interview')
+          // 接收本机队列 prev，返回同一时刻的合并视图，无写入及异常。正在完成的项目已从 prev 移除，不能从旧响应复活。
+          setRelearn(prev => {
+            if (!inflight.size || r.progress?.window.paused) return remote
+            const local = prev.filter(u => inflight.has(u.review_id))
+            const rest = remote.filter(u => !inflight.has(u.review_id))
+            return [...rest, ...local].sort((a, b) => a.order - b.order || a.review_id.localeCompare(b.review_id))
+          })
+        }
+        setProgress(r.progress)
         setProblems(r.problems || [])
         setCards(next)
         setLoaded(true)
         setLoadErr('')
       })
       .catch((e: unknown) => {
-        if (mine === seq.current) setLoadErr(errText(e, '加载失败'))
+        if (mine !== seq.current) return
+        if ([401, 403].includes((e as { status?: number }).status || 0)) clear()
+        setLoadErr(errText(e, '加载失败'))
       })
-  }, [])
+  }, [connect, clear, compact])
   useEffect(load, [load, rev])
 
-  const activeCard = cards[0] || relearn[0]
-  const relearning = !cards.length && Boolean(activeCard)
-  const revealed = Boolean(activeCard) && unitKey(activeCard) === revealedKey
+  useReviewRollover(progress, onReload)
+  const paused = progress?.window.paused
+  const activeCard = paused ? undefined : repairing ? latest : cards[0] || relearn[0]
+  const relearning = !repairing && !cards.length && Boolean(activeCard)
+  const revealed = activeCard !== undefined && unitKey(activeCard) === revealedKey
   currentRef.current = activeCard ? unitKey(activeCard) : ''
   const setRevealed = useCallback((on: boolean) => setRevealedKey(on ? currentRef.current : ''), [])
 
-  /** Saves through `run` once at a time; a queue answer from before it is dropped. */
+  /** guarded 接收提交回调与失败提示，串行执行评分或撤销，异步结束。失败保留卡片，迟到的队列响应作废。 */
   const guarded = useCallback(
     async (run: () => Promise<void>, failed: string) => {
       if (ratingRef.current) return
@@ -663,52 +776,53 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
     [notify, onReload],
   )
 
+  /** rateCard 接收等级，正式评分与临时重练分别持久化，仅正式评分参与排期。失败由 guarded 提示。 */
   const rateCard = useCallback(
     (grade: Grade) => {
       const unit = activeCard
       if (!unit || ratingRef.current) return
       const others = relearn.filter((u) => unitKey(u) !== unitKey(unit))
-      const after = grade === 'again' ? [...others, unit] : others
       if (relearning) {
-        setHistory((h) => [...h, { unit, relearn }])
-        setRelearn(after)
-        setRevealedKey('')
+        void guarded(async () => {
+          const item = relearn[0]
+          const temporary = await step(item, grade === 'again' ? 'repeat' : 'finish')
+          setHistory(h => [...h, { unit, relearn, temporary }])
+          setRelearn(grade === 'again' ? [...others, { ...item, order: temporary.step!.order, repeats: (item.repeats || 0) + 1 }] : others)
+        }, '重练没有保存，请重试')
         return
       }
       void guarded(async () => {
-        const r = await practiceApi.reviewCard(unit.card.id, unit.cloze, grade)
-        setHistory((h) => [...h, { unit, reviewId: r.review.id, relearn }])
+        const operation = await (repairing ? replace(unit, grade) : rate(unit, grade))
+        setRepair('')
+        setHistory((h) => [...h.filter(step => !repairing || step.operation?.id !== repair), { unit, operation, relearn }])
         setCards((prev) => prev.filter((u) => unitKey(u) !== unitKey(unit)))
-        setRelearn(after)
+        setRelearn(grade === 'again' ? [...others, { ...unit, review_id: operation.id, order: operation.base.at * 1000 }] : others)
       }, '评分没有保存，请重试')
     },
-    [activeCard, relearn, relearning, guarded],
+    [activeCard, relearn, relearning, guarded, rate, step, repairing, repair, replace],
   )
 
+  /** undo 无参数，按原号撤销本页最后一次正式评分或重练。失败保留历史供重试，服务端刷新时合并其他设备的操作。 */
   const undo = useCallback(() => {
     const last = history[history.length - 1]
     if (!last || ratingRef.current) return
-    const back = () => {
-      setHistory((h) => h.slice(0, -1))
-      setRelearn(last.relearn)
-    }
-    if (!last.reviewId) {
-      back()
-      setRevealedKey('')
-      return
-    }
     void guarded(async () => {
-      await practiceApi.undoCardReview(last.reviewId!)
-      back()
-      setCards((prev) => [last.unit, ...prev.filter((u) => unitKey(u) !== unitKey(last.unit))])
+      if (last.temporary) {
+        await step(last.relearn[0], 'undo', last.temporary.id)
+      } else if (last.operation) {
+        await undoRating(last.operation)
+        setCards(prev => [last.unit, ...prev.filter(u => unitKey(u) !== unitKey(last.unit))])
+      }
+      setHistory(h => h.slice(0, -1))
+      setRelearn(last.relearn)
     }, '撤销失败')
-  }, [history, guarded])
+  }, [history, guarded, undoRating, step])
 
   useEffect(() => {
-    if (filter === 'problems') return
+    if (compact || paused || filter === 'problems') return
+    /** onKey 接收窗口键盘事件，无返回值。仅在当前卡已经翻面后转发评分，保存错误由评分流程反馈。 */
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (!acceptsStudyKey(e) || ratingRef.current) return
       if (e.key === 'z' || e.key === 'Z') undo()
       else if (!activeCard) return
       else if (e.code === 'Space') {
@@ -721,28 +835,111 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [activeCard, revealed, relearning, filter, rateCard, undo, setRevealed])
+  }, [activeCard, revealed, relearning, filter, compact, paused, rateCard, undo, setRevealed])
+
+  const swipe = useReviewSwipe(currentRef.current, revealed && !rating, rateCard)
+
+  const panel = activeCard ? (
+    <div className="mx-auto min-w-0 max-w-2xl space-y-4 [overflow-wrap:anywhere]">
+      {repairing && <p className="text-sm text-tone-warn">请按当前内容重新作答。新评分使用本次时间，保存后清理原来被拒绝的副本。</p>}
+      <div {...swipe}
+        className={compact ? "min-w-0 max-h-64 overflow-auto" : "flex min-h-[160px] flex-col justify-center rounded-xl border border-hairline-soft bg-surface p-6"}>
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+          <Pill tone={relearning ? 'warn' : activeCard.is_new ? 'info' : activeCard.overdue_days > 0 ? 'warn' : 'neutral'}>
+            {relearning ? `第 ${(relearn[0].repeats || 0) + 1} 次重练，不影响排期` : activeCard.is_new ? '新卡' : activeCard.overdue_days > 0 ? `逾期 ${activeCard.overdue_days} 天` : '今日到期'}
+          </Pill>
+          {!compact && !relearning && <ReviewRisk state={activeCard.schedule} />}
+          <Tag>{CARD_KIND_LABEL[activeCard.card.kind] || activeCard.card.kind}</Tag>
+          {activeCard.cloze > 0 && <Tag mono>空 #{activeCard.cloze}</Tag>}
+          {/* 资料的章节和原始来源可能提示答案，完整队列只在翻面后展示。首页紧凑队列不载入资料。 */}
+          {!compact && revealed && <CardSource card={activeCard.card} />}
+        </div>
+        {activeCard.card.source_kind === 'card_pack'
+          ? <p className="whitespace-pre-wrap font-medium">{renderClozeFront(activeCard.card.front, activeCard.cloze, revealed)}</p>
+          : <Markdown compact={false} className="font-medium" text={renderClozeFront(activeCard.card.front, activeCard.cloze, revealed)} />}
+        {revealed && activeCard.card.back && (
+          <div className="mt-4 border-t border-hairline pt-4">
+            {activeCard.card.source_kind === 'card_pack' ? <p className="whitespace-pre-wrap">{activeCard.card.back}</p> : <Markdown compact={false} text={activeCard.card.back} />}
+          </div>
+        )}
+      </div>
+      {revealed && !compact && activeCard.card.source_kind !== 'interview' && <CardCitations key={activeCard.card.id} card={activeCard.card.id} rev={rev} readOnly />}
+      {revealed && <p className="hidden text-center text-xs text-muted [@media(pointer:coarse)]:block">在卡面左滑忘了，右滑想起，可撤销</p>}
+      {!revealed ? (
+        <button type="button" onClick={() => setRevealed(true)} className="ui-btn ui-btn-primary ui-btn-lg w-full">
+          {compact ? '显示答案' : '显示答案（空格）'}
+        </button>
+      ) : (
+        <div className={`grid grid-cols-2 gap-2 ${relearning || compact ? '' : 'sm:grid-cols-4'}`}>
+          {(relearning ? RELEARN_BUTTONS : GRADE_BUTTONS).map((b) => (
+            <button
+              key={b.g}
+              type="button"
+              disabled={rating}
+              onClick={() => rateCard(b.g)}
+              className={`flex h-10 items-center justify-center gap-2 rounded-lg border text-[13px] font-medium active:scale-[0.97] disabled:opacity-60 ${b.cls}`}
+            >
+              {!compact && <kbd className="ui-kbd">{b.key}</kbd>}
+              <span>{b.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  ) : pending.entries.length ? (
+    <p className="py-3 text-sm text-muted">本轮已看完，正在等待服务端确认。</p>
+  ) : loadErr ? (
+    <EmptyState
+      icon={Layers}
+      title="复习队列加载失败"
+      description={loadErr}
+      action={
+        <button type="button" onClick={load} className="ui-btn">
+          重试
+        </button>
+      }
+    />
+  ) : !loaded ? (
+    <div className="ui-skeleton mx-auto h-40 max-w-2xl rounded-xl" />
+  ) : (
+    <EmptyState icon={CheckCircle2} title={progress?.card_held ? '今天的卡片额度已用完' : '暂无待复习卡片'} description={progress?.card_held ? '仍有到期卡片等待后续批次。' : '后续将按所选策略继续安排。'} />
+  )
+  if (compact) return (
+    <Widget title="快速复习" icon={Layers} iconTone="text-primary bg-primary-soft border-primary/20"
+      href="#practice/review:cards" linkLabel="完整队列" meta={loaded && !paused ? <span className="text-xs text-muted">剩余 {cards.length + relearn.length}</span> : undefined}>
+      <div className="min-w-0 space-y-3 p-4">
+        {notice}
+        {paused ? <a href="#practice/review" className="text-sm text-muted">复习已暂停 · 管理休假</a> : panel}
+        {!paused && history.length > 0 && <button type="button" disabled={rating} onClick={undo} className="ui-btn ui-btn-sm"><Undo2 size={14} />撤销上一步</button>}
+      </div>
+    </Widget>
+  )
 
   return (
     <Page>
       <PageHeader
         title="复习队列"
-        description="按 SM-2 记忆曲线集中复习到期知识卡片与算法题，支持空格翻面与 1–4 数字键评分。"
+        description="按当前策略集中复习到期知识卡片与算法题，空格翻面，1–4 评分，Z 撤销上次评分。"
       />
 
-      <Toolbar>
+      {notice}
+      {progress && <ReviewBreakCard progress={progress} reload={onReload} busy={rating} />}
+      {loadErr && paused && <button className="ui-btn" onClick={load}>刷新失败，点击重试</button>}
+      {!paused && <Toolbar>
         <Segmented
           value={filter}
           onChange={setFilter}
           options={[
-            { value: 'all', label: '全部', count: problems.length + cards.length },
-            { value: 'cards', label: '知识卡片', count: cards.length },
+            { value: 'all', label: '全部', count: problems.length + cards.length + relearn.length },
+            { value: 'cards', label: '知识卡片', count: cards.length + relearn.length },
             { value: 'problems', label: '算法题', count: problems.length },
           ]}
         />
-      </Toolbar>
+      </Toolbar>}
 
-      {filter !== 'problems' && (
+      {loaded && !loadErr && !paused && <ReviewCalendar rev={rev} filter={filter} pending={pending.entries.length > 0} />}
+
+      {!paused && filter !== 'problems' && (
         <Card
           title="知识卡片复习"
           description={
@@ -758,80 +955,26 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
                 </button>
               )}
               <Tag mono>
-                剩余 {cards.length} 张{relearn.length > 0 ? ` · 重学 ${relearn.length}` : ''}
+                剩余 {cards.length + relearn.length} 张{relearn.length > 0 ? ` · 重练 ${relearn.length}` : ''}
               </Tag>
             </>
           }
         >
-          {activeCard ? (
-            <div className="mx-auto max-w-2xl space-y-4">
-              <div className="flex min-h-[160px] flex-col justify-center rounded-xl border border-hairline-soft bg-surface p-6">
-                <div className="mb-3 flex items-center gap-2 text-[12px] text-muted">
-                  <Pill tone={relearning ? 'warn' : activeCard.is_new ? 'info' : activeCard.overdue_days > 0 ? 'warn' : 'neutral'}>
-                    {relearning ? '本次重学，不影响排期' : activeCard.is_new ? '新卡' : activeCard.overdue_days > 0 ? `逾期 ${activeCard.overdue_days} 天` : '今日到期'}
-                  </Pill>
-                  <Tag>{CARD_KIND_LABEL[activeCard.card.kind] || activeCard.card.kind}</Tag>
-                  {activeCard.cloze > 0 && <Tag mono>空 #{activeCard.cloze}</Tag>}
-                  <CardSource card={activeCard.card} />
-                </div>
-                <Markdown compact={false} className="font-medium" text={renderClozeFront(activeCard.card.front, activeCard.cloze, revealed)} />
-                {revealed && activeCard.card.back && (
-                  <div className="mt-4 border-t border-hairline pt-4">
-                    <Markdown compact={false} text={activeCard.card.back} />
-                  </div>
-                )}
-              </div>
-              {!revealed ? (
-                <button type="button" onClick={() => setRevealed(true)} className="ui-btn ui-btn-primary ui-btn-lg w-full">
-                  显示答案（空格）
-                </button>
-              ) : (
-                <div className={`grid grid-cols-2 gap-2 ${relearning ? '' : 'sm:grid-cols-4'}`}>
-                  {(relearning ? RELEARN_BUTTONS : GRADE_BUTTONS).map((b) => (
-                    <button
-                      key={b.g}
-                      type="button"
-                      disabled={rating}
-                      onClick={() => rateCard(b.g)}
-                      className={`flex h-10 items-center justify-center gap-2 rounded-lg border text-[13px] font-medium active:scale-[0.97] disabled:opacity-60 ${b.cls}`}
-                    >
-                      <kbd className="ui-kbd">{b.key}</kbd>
-                      <span>{b.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : loadErr ? (
-            <EmptyState
-              icon={Layers}
-              title="复习队列加载失败"
-              description={loadErr}
-              action={
-                <button type="button" onClick={load} className="ui-btn">
-                  重试
-                </button>
-              }
-            />
-          ) : !loaded ? (
-            <div className="ui-skeleton mx-auto h-40 max-w-2xl rounded-xl" />
-          ) : (
-            <EmptyState icon={CheckCircle2} title="今日知识卡片已全部复习完成" description="干得漂亮，明天会按记忆曲线继续安排到期卡片。" />
-          )}
+          {panel}
         </Card>
       )}
 
-      {filter !== 'cards' && (
+      {!paused && filter !== 'cards' && (
         <Card title="到期复习题目" flush>
           {problems.length === 0 ? (
             <div className="p-6">
-              <EmptyState icon={BookOpen} title="暂无到期题目" description="所有已做题目的下一次复习时间均未到期。" />
+              <EmptyState icon={BookOpen} title={progress?.problem_held ? "今日补题额度已用完" : "暂无到期题目"} description={progress?.problem_held ? "余下的题目将在后续批次安排。" : "暂无需要立即复习的题目。"} />
             </div>
           ) : (
             <div className="divide-y divide-hairline-soft">
               {problems.map((p) => (
                 <div key={p.slug} className="ui-row-hover flex items-center justify-between gap-3 px-5 py-3">
-                  <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                     <span className="truncate text-[13px] font-medium text-ink">
                       {p.frontend_id ? `${p.frontend_id}. ` : ''}
                       {p.title_cn || p.title}
@@ -839,6 +982,7 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
                     <Pill tone={p.overdue_days > 0 ? 'warn' : 'info'}>
                       {p.overdue_days > 0 ? `逾期 ${p.overdue_days} 天` : '今日到期'}
                     </Pill>
+                    <ReviewRisk state={p.schedule} />
                   </div>
                   <button type="button" onClick={() => onOpenProblem(p.slug)} className="ui-btn ui-btn-sm">
                     重做复习

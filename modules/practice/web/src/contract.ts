@@ -30,4 +30,4 @@ export type PracticeCodelabPayload =
       onReload: () => void
     }
   | { view: 'recommended'; onAdded: (repo: { id: string; cloned?: boolean }) => void }
-  | { view: 'reader'; repoId: string; start?: { file: string; line?: number }; rev: number; onBack: () => void; onReload: () => void }
+  | { view: 'reader'; repoId: string; onResearch?: (point: { file: string; symbol: string }) => void; start?: { file: string; line?: number }; rev: number; onBack: () => void; onReload: () => void }

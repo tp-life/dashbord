@@ -1,7 +1,9 @@
+// 学习模块同步适配器统一处理本地导出、远端合入和回滚。
 package practice
 
 import (
 	"context"
+	"dashbord/modules/practice/domain"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +16,10 @@ import (
 // PracticeAdapter 负责学习模块的便携记录。目标和修订按不可变操作号合并，旧实体沿用原键。
 // 本机授权、草稿保护密钥、待登记意图、题库与运行缓存均不属于跨端数据。
 type PracticeAdapter struct {
-	st *Store
+	st               *Store
+	invalidateMemory func()
+	recheckSources   func()
+	invalidateBudget func()
 }
 
 // NewPracticeAdapter 接收已迁移的学习仓储 st，返回适配器，无数据库读写或异常。
@@ -25,19 +30,21 @@ func NewPracticeAdapter(st *Store) *PracticeAdapter {
 // Module 无参数，返回原有同步模块标识，不产生错误。
 func (a *PracticeAdapter) Module() string { return SyncModPractice }
 
+// practiceAttemptPayload 沿用原作答键。无评估的历史记录省略新字段，避免迁移后无效重传。
 type practiceAttemptPayload struct {
-	Slug       string `json:"slug"`
-	Mode       string `json:"mode"`
-	StartedAt  int64  `json:"started_at"`
-	FinishedAt int64  `json:"finished_at"`
-	Grade      string `json:"grade"`
-	HintsUsed  int    `json:"hints_used"`
-	UsedAnswer bool   `json:"used_answer"`
-	Passed     bool   `json:"passed"`
-	Code       string `json:"code"`
-	DurationS  int    `json:"duration_s"`
-	Notes      string `json:"notes"`
-	AIReview   string `json:"ai_review"`
+	Assessment *domain.Assessment `json:"assessment,omitempty"`
+	Slug       string             `json:"slug"`
+	Mode       string             `json:"mode"`
+	StartedAt  int64              `json:"started_at"`
+	FinishedAt int64              `json:"finished_at"`
+	Grade      string             `json:"grade"`
+	HintsUsed  int                `json:"hints_used"`
+	UsedAnswer bool               `json:"used_answer"`
+	Passed     bool               `json:"passed"`
+	Code       string             `json:"code"`
+	DurationS  int                `json:"duration_s"`
+	Notes      string             `json:"notes"`
+	AIReview   string             `json:"ai_review"`
 }
 
 type practiceDraftPayload struct {
@@ -114,7 +121,7 @@ type practiceCardReviewPayload struct {
 func toAttemptPayload(v PracticeAttempt) practiceAttemptPayload {
 	return practiceAttemptPayload{
 		Slug: v.Slug, Mode: v.Mode, StartedAt: v.StartedAt.UTC().Unix(), FinishedAt: v.FinishedAt.UTC().Unix(),
-		Grade: v.Grade, HintsUsed: v.HintsUsed, UsedAnswer: v.UsedAnswer, Passed: v.Passed,
+		Assessment: v.Assessment, Grade: v.Grade, HintsUsed: v.HintsUsed, UsedAnswer: v.UsedAnswer, Passed: v.Passed,
 		Code: v.Code, DurationS: v.DurationS, Notes: v.Notes, AIReview: v.AIReview,
 	}
 }
@@ -246,7 +253,7 @@ func (a *PracticeAdapter) collect(cfg PracticeSettings, sensitive bool) ([]synce
 		}
 	}
 	{
-		cards, err := a.st.ListPracticeCards("", "")
+		cards, err := a.st.listStoredCards("", "", true)
 		if err != nil {
 			return nil, fmt.Errorf("ListPracticeCards: %w", err)
 		}
@@ -276,12 +283,166 @@ func (a *PracticeAdapter) collect(cfg PracticeSettings, sensitive bool) ([]synce
 			}))
 		}
 	}
-	out = append(out, makeRec("settings", "practice", cfg))
+	steps, err := a.st.relearnRows("", "", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range steps {
+		// 每个步骤独立登记，隐私开关始终跟随所属卡片，不能仅靠步骤本身的内容判断。
+		if includedCards[e.Card] {
+			out = append(out, makeRec("relearn", e.ID, e))
+		}
+	}
+	voids, err := a.st.voidRecords("", "", sensitive)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, voids...)
+	// 跨类别保护点只包含稳定引用。正文继续按原实体导出，不允许在同步时重放导入请求。
+	shares, err := a.st.ShareReceipts("")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range shares {
+		out = append(out, makeRec(shareEntity, r.ID, r))
+	}
+	markers, err := a.st.growthMarkers("")
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, markers...)
+	research, err := a.st.ResearchRows("", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range research {
+		out = append(out, makeRec(researchEntity, e.ID, e))
+	}
+	// 敏感内容连同场次与作答一起隔离。备份与实时同步的许可由调用方分别确定。
+	library, err := a.st.LibraryRows("")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range library {
+		if sensitive || !e.Private() {
+			out = append(out, makeRec(libraryEntity, e.ID, e))
+		}
+	}
+	editions, err := a.st.SubjectRows("")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range editions {
+		out = append(out, makeRec(subjectEntity, e.ID, e))
+	}
+	entries, err := a.st.LanguageRows("", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		out = append(out, makeRec(languageEntity, e.ID, e))
+	}
+	labs, err := a.st.LabRows("", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range labs {
+		out = append(out, makeRec("lab_revision", v.ID, v))
+	}
+	drills, err := a.st.DrillHistory()
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range drills {
+		out = append(out, makeRec(e.Entity(), e.ID, e))
+	}
+	reports, err := a.st.reportRecords("", "")
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, reports...)
+	// 预算仅导出不可变修订，不导出服务设备身份表及本机扣减流水。
+	budgets, err := a.st.budgetHistory("")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range budgets {
+		out = append(out, makeRec("tutor_budget", r.ID, r))
+	}
+	rules, err := a.st.adviceHistory("")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rules {
+		out = append(out, makeRec("tutor_reminder", r.ID, r))
+	}
+	receipts, err := a.st.cardReceipts("")
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range receipts {
+		out = append(out, makeRec("card_receipt", b.ID, b))
+	}
+	batches, err := a.st.MaterialBatches("")
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range batches {
+		out = append(out, makeRec("material_batch", b.ID, b))
+	}
+	materials, err := a.st.MaterialRevisions("")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range materials {
+		out = append(out, makeRec("material", row.ID, row))
+	}
+	relations, err := a.st.RelationRevisions("")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range relations {
+		out = append(out, makeRec("relation", row.ID, row))
+	}
+	navigation, err := a.st.NavigationHistory("")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range navigation {
+		out = append(out, makeRec("navigation", r.ID, r))
+	}
+	breaks, err := a.st.BreakHistory()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range breaks {
+		out = append(out, makeRec("review_break", r.ID, r))
+	}
+	evidence, err := a.st.EvidenceHistory("")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range evidence {
+		out = append(out, makeRec("evidence", e.ID, e))
+	}
+	out = append(out, makeRec("settings", "practice", settingsWire{cfg, 1}))
+	policies, err := a.st.policyRecords("")
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, policies...)
 	goals, err := a.st.goalRecords()
 	if err != nil {
 		return nil, err
 	}
 	out = append(out, goals...)
+	history, err := a.st.StudyHistory()
+	if err != nil {
+		return nil, err
+	}
+	for _, event := range history {
+		out = append(out, makeRec(event.Kind(), event.ID, event))
+	}
 	for _, r := range out {
 		if r.Hash == "" || len(r.Payload) == 0 {
 			return nil, fmt.Errorf("无法编码学习实体 %s", r.EntityType)
@@ -292,7 +453,151 @@ func (a *PracticeAdapter) collect(cfg PracticeSettings, sensitive bool) ([]synce
 
 // exportOne 按类型和稳定键（string）读取单条原始记录。上下文和选项由外层处理，缺失返回空，未知类型和读取失败返回错误。
 func (a *PracticeAdapter) exportOne(_ context.Context, entityType, entityID string, _ syncer.ExportOpts) (*syncer.ChangeRecord, error) {
+	if domain.IsDrillEntity(entityType) {
+		e, err := a.st.FindDrill(entityID)
+		if err != nil || e == nil || e.Entity() != entityType {
+			return nil, err
+		}
+		rec := makeRec(entityType, e.ID, e)
+		return &rec, nil
+	}
 	switch entityType {
+	case "relearn":
+		events, err := a.st.relearnRows(entityID, "", "")
+		if err != nil || len(events) == 0 {
+			return nil, err
+		}
+		rec := makeRec(entityType, entityID, events[0])
+		return &rec, nil
+	case "review_void":
+		records, err := a.st.voidRecords(entityID, "", true)
+		if err != nil || len(records) == 0 {
+			return nil, err
+		}
+		return &records[0], nil
+	case "report", "report_edit":
+		recs, err := a.st.reportRecords(entityType, entityID)
+		if err != nil || len(recs) == 0 {
+			return nil, err
+		}
+		return &recs[0], nil
+	case "tutor_budget":
+		rules, err := a.st.budgetHistory(entityID)
+		if err != nil || len(rules) == 0 {
+			return nil, err
+		}
+		rec := makeRec(entityType, entityID, rules[0])
+		return &rec, nil
+	case "tutor_reminder":
+		rules, err := a.st.adviceHistory(entityID)
+		if err != nil || len(rules) == 0 {
+			return nil, err
+		}
+		rec := makeRec(entityType, entityID, rules[0])
+		return &rec, nil
+	case researchEntity:
+		rows, err := a.st.ResearchRows("", entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(researchEntity, entityID, rows[0])
+		return &rec, nil
+	case shareEntity:
+		if entityID == "" {
+			return nil, nil
+		}
+		rows, err := a.st.ShareReceipts(entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(shareEntity, entityID, rows[0])
+		return &rec, nil
+	case growthEntity:
+		rows, err := a.st.growthMarkers(entityID)
+		if err != nil || len(rows) == 0 || entityID == "" {
+			return nil, err
+		}
+		return &rows[0], nil
+	case libraryEntity:
+		rows, err := a.st.LibraryRows(entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(libraryEntity, entityID, rows[0])
+		return &rec, nil
+	case subjectEntity:
+		rows, err := a.st.SubjectRows(entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(subjectEntity, entityID, rows[0])
+		return &rec, nil
+	case languageEntity:
+		rows, err := a.st.LanguageRows("", entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(languageEntity, entityID, rows[0])
+		return &rec, nil
+	case "lab_revision":
+		rows, err := a.st.LabRows("", entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec("lab_revision", entityID, rows[0])
+		return &rec, nil
+	case "card_receipt":
+		list, err := a.st.cardReceipts(entityID)
+		if err != nil || entityID == "" || len(list) != 1 {
+			return nil, err
+		}
+		rec := makeRec(entityType, entityID, list[0])
+		return &rec, nil
+	case "material_batch":
+		batches, err := a.st.MaterialBatches(entityID)
+		if err != nil || len(batches) != 1 || entityID == "" {
+			return nil, err
+		}
+		rec := makeRec(entityType, entityID, batches[0])
+		return &rec, nil
+	case "material":
+		rows, err := a.st.materialRows("WHERE id=?", entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec("material", entityID, rows[0])
+		return &rec, nil
+	case "relation":
+		rows, err := a.st.RelationRevisions(entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(entityType, entityID, rows[0])
+		return &rec, nil
+	case "navigation":
+		rows, err := a.st.NavigationHistory(entityID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		rec := makeRec(entityType, entityID, rows[0])
+		return &rec, nil
+	case "review_break":
+		return a.st.breakRecord(entityID)
+	case "evidence":
+		e, err := a.st.FindEvidence(entityID)
+		if err != nil || e == nil {
+			return nil, err
+		}
+		rec := makeRec("evidence", e.ID, e)
+		return &rec, nil
+	case "review_policy":
+		records, err := a.st.policyRecords(entityID)
+		if err != nil || len(records) == 0 {
+			return nil, err
+		}
+		return &records[0], nil
+	case "study_day", "plan_revision", "session", "resume":
+		return a.st.studyRecord(entityType, entityID)
 	case "goal", "revision":
 		rec, err := a.st.goalRecord(entityID)
 		if rec != nil && rec.EntityType != entityType {
@@ -414,7 +719,7 @@ func (a *PracticeAdapter) exportOne(_ context.Context, entityType, entityID stri
 		if err != nil {
 			return nil, err
 		}
-		r := makeRec("settings", "practice", cfg)
+		r := makeRec("settings", "practice", settingsWire{cfg, 1})
 		return &r, nil
 	default:
 		return nil, fmt.Errorf("不支持的学习实体 %q", entityType)
@@ -457,6 +762,46 @@ func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 	if pending > 0 {
 		return syncer.ApplyResult{Deferred: true}, errors.New("本机学习修改尚未登记，请重试同步")
 	}
+	if rec.EntityType == "tutor_memory" {
+		_, a, err := unit.memoryAccess()
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		// 未授权不落盘，也不越过尚未接收的日志。其他实体仍可合入，重新授权后重放待处理消息。
+		if !a.Enabled || !a.Exchange {
+			return syncer.ApplyResult{Deferred: true}, nil
+		}
+	}
+	// 卡片尚未到达时无法判断隐私归属。暂缓该消息，让本轮其余父项继续处理，避免丢失乱序重练。
+	if rec.EntityType == "relearn" && !rec.Deleted {
+		// 步骤号永不复用。已删除的步骤不必再等已移除的父卡，避免历史重放长期卡住同步游标。
+		if base != nil && base.Deleted {
+			return syncer.ApplyResult{}, nil
+		}
+		e, err := decodeRelearn(rec)
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if owner, err := unit.voidOwner(e.Review); err != nil || owner != "" {
+			return syncer.ApplyResult{}, err
+		}
+		// 正式评分存在后再接收步骤，防止错误引用污染备份。步骤内部仍允许撤销先于目标到达。
+		rating, err := unit.GetPracticeCardReview(e.Review)
+		if errors.Is(err, ErrNotFound) {
+			return syncer.ApplyResult{Deferred: true}, nil
+		}
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if rating.CardID != e.Card || rating.Cloze != e.Cloze || rating.Grade != "again" {
+			return syncer.ApplyResult{}, errReuse
+		}
+		if _, err = unit.GetPracticeCard(e.Card); errors.Is(err, ErrNotFound) {
+			return syncer.ApplyResult{Deferred: true}, nil
+		} else if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+	}
 	if !local.InterviewSync {
 		denied, err := unit.restricted(rec.EntityType, rec.EntityID, rec.Payload, rec.Deleted)
 		if err != nil {
@@ -466,12 +811,34 @@ func (a *PracticeAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 			return syncer.ApplyResult{}, nil
 		}
 	}
+	// 设备的协议声明独立于偏好最后写入时间，冲突时也需记住旧端。恢复副本不能代替在线声明。
+	if err = unit.observeReviewPeer(rec, opts.LocalDeviceID); err != nil {
+		return syncer.ApplyResult{}, err
+	}
 	result, err := NewPracticeAdapter(unit).apply(ctx, rec, base, opts)
 	if err != nil {
 		return result, err
 	}
+	// 新到的父事件也可能补全先到的作答。在同一事务验证现已可见的链，允许缺项等待，流程矛盾则回滚，避免污染后续所有训练查询。
+	// 整机恢复由快照预检一次完成，不在逐条导入时重复检查。
+	if domain.IsDrillEntity(rec.EntityType) && result.NotifyChange {
+		if _, err = unit.DrillBoard(); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return syncer.ApplyResult{}, err
+	}
+	// 新预算提交后再撤销旧许可，避免同步回滚时取消仍然有效的请求。
+	if rec.EntityType == "tutor_budget" && result.NotifyChange && a.invalidateBudget != nil {
+		a.invalidateBudget()
+	}
+	// 远端删除、撤销或改写原记录后重新核对依据。此时写事务已结束，可安全取得新的只读快照。
+	if a.recheckSources != nil && (result.Applied || result.NotifyChange) && (rec.EntityType == "attempt" || rec.EntityType == "card" || rec.EntityType == "card_review" || rec.EntityType == "review_void" || rec.EntityType == "session" || domain.IsDrillEntity(rec.EntityType)) {
+		a.recheckSources()
+	}
+	if rec.EntityType == "tutor_memory" && result.NotifyChange && a.invalidateMemory != nil {
+		a.invalidateMemory()
 	}
 	return result, nil
 }
@@ -487,10 +854,72 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 			return syncer.ApplyResult{}, errors.New("不能覆盖内置题单")
 		}
 	}
+	if domain.IsDrillEntity(rec.EntityType) {
+		return a.st.applyDrill(rec)
+	}
 	switch rec.EntityType {
+	case "tutor_memory":
+		return a.st.applyMemory(rec, false)
+	case "relearn":
+		return a.st.applyRelearn(rec)
+	case "review_void":
+		// 主卡删除会同步级联清理。独立删除消息不能取消仍有效的撤销，否则迟到的补交可以重新计分。
+		if rec.Deleted {
+			card, err := a.st.voidOwner(rec.EntityID)
+			if err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if card != "" {
+				return syncer.ApplyResult{}, nil
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC}, nil
+		}
+		return a.st.applyVoid(rec)
+	case "report", "report_edit":
+		return a.st.applyReport(rec)
+	case "tutor_budget":
+		return a.st.applyBudget(rec)
+	case "tutor_reminder":
+		return a.st.applyAdvice(rec)
+	case "review_break":
+		return a.st.applyBreak(rec)
+	case "navigation":
+		return a.st.applyNavigation(rec)
+	case researchEntity:
+		return a.st.applyResearch(rec)
+	case "lab_revision":
+		return a.st.applyLab(rec)
+	case languageEntity:
+		return a.st.applyLanguage(rec)
+	case libraryEntity:
+		return a.st.applyLibrary(rec)
+	case growthEntity:
+		return a.st.applyGrowthMarker(rec)
+	case shareEntity:
+		return a.st.applyShare(rec)
+	case subjectEntity:
+		return a.st.applySubject(rec)
+	case "card_receipt":
+		return a.st.applyCardReceipt(rec)
+	case "material_batch":
+		return a.st.applyMaterialBatch(rec)
+	case "material":
+		return a.st.applyMaterial(rec)
+	case "relation":
+		return a.st.applyRelation(rec)
+	case "evidence":
+		return a.st.applyEvidence(rec)
+	case "review_policy":
+		return a.st.applyPolicy(rec)
+	case "study_day", "plan_revision", "session", "resume":
+		return a.st.applyStudy(rec)
 	case "goal", "revision":
 		return a.applyGoal(rec, base, opts)
 	case "attempt":
+		// 同号训练事实只允许创建一次。已经收到撤销时，迟到的旧记录不能复活它。快照恢复时没有同步基线。
+		if !rec.Deleted && base != nil && base.Deleted && (base.LocalDirty || syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0) {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
 		if rec.Deleted {
 			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
 			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
@@ -505,18 +934,37 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		if cur, err := a.st.GetPracticeAttempt(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(toAttemptPayload(*cur)); h == rec.Hash {
+		// 代码与运行结果是同一份不可变事实。合并独立的点评和归因历史，禁止旧端的空字段擦除新证据。
+		cur, err := a.st.GetPracticeAttempt(rec.EntityID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return syncer.ApplyResult{}, err
+		}
+		if cur != nil {
+			local := toAttemptPayload(*cur)
+			if h, _ := syncer.CanonicalHash(local); h == rec.Hash {
 				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 			}
-			// The AI review is the only field written after creation: a version from before the
-			// review must not wipe it, so keep ours and push it out.
-			if p.AIReview == "" && cur.AIReview != "" {
-				return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			left, right := local, p
+			left.AIReview, right.AIReview = "", ""
+			left.Assessment, right.Assessment = nil, nil
+			if left != right {
+				return syncer.ApplyResult{}, errors.New("同一作答的原始内容不一致")
+			}
+			p.Assessment, err = domain.MergeAssessment(local.Assessment, p.Assessment)
+			if err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if p.AIReview == "" || local.AIReview != "" && syncer.CompareHLC(syncer.EffectiveLocalHLC(base, opts.LocalDeviceID), rec.HLC) > 0 {
+				p.AIReview = local.AIReview
 			}
 		}
-		err := a.st.SyncUpsertPracticeAttempt(PracticeAttempt{
-			ID: rec.EntityID, Slug: p.Slug, Mode: p.Mode,
+		merged, err := syncer.CanonicalHash(p)
+		if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		// 合并值与远端不一致时只通知引擎补推一次，合入路径不得手动登记本地写入。
+		err = a.st.SyncUpsertPracticeAttempt(PracticeAttempt{
+			ID: rec.EntityID, Slug: p.Slug, Mode: p.Mode, Assessment: p.Assessment,
 			StartedAt: time.Unix(p.StartedAt, 0).UTC(), FinishedAt: time.Unix(p.FinishedAt, 0).UTC(),
 			Grade: p.Grade, HintsUsed: p.HintsUsed, UsedAnswer: p.UsedAnswer, Passed: p.Passed,
 			Code: p.Code, DurationS: p.DurationS, Notes: p.Notes, AIReview: p.AIReview,
@@ -524,7 +972,7 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 		if err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return syncer.ApplyResult{Applied: true, NeedsPush: merged != rec.Hash, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
 	case "draft":
 		var p practiceDraftPayload
@@ -904,15 +1352,31 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 		return syncer.ApplyResult{Applied: false}, nil
 
 	case "card_review":
+		// 同号训练事实只允许创建一次。已经收到撤销时，迟到的旧记录不能复活它。快照恢复时没有同步基线。
+		if !rec.Deleted && base != nil && base.Deleted && (base.LocalDirty || syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0) {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
 		if rec.Deleted {
 			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
 			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
-			if err := a.st.SyncDeletePracticeCardReview(rec.EntityID); err != nil {
+			cur, err := a.st.GetPracticeCardReview(rec.EntityID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
 				return syncer.ApplyResult{}, err
 			}
+			if cur != nil {
+				if err = a.st.putVoid(rec.EntityID, cur.CardID, false); err != nil {
+					return syncer.ApplyResult{}, err
+				}
+			}
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		// 撤销引用操作号，无论哪个设备的时钟更快，旧评分都不能覆盖撤销。
+		if owner, err := a.st.voidOwner(rec.EntityID); err != nil {
+			return syncer.ApplyResult{}, err
+		} else if owner != "" {
+			return syncer.ApplyResult{}, nil
 		}
 		var p practiceCardReviewPayload
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
@@ -923,6 +1387,9 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
 				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 			}
+			return syncer.ApplyResult{}, errReuse
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return syncer.ApplyResult{}, err
 		}
 		if err := a.st.SyncUpsertPracticeCardReview(PracticeCardReview{
 			ID: rec.EntityID, CardID: p.CardID, Cloze: p.Cloze, Grade: p.Grade, ReviewedAt: time.Unix(p.ReviewedAt, 0).UTC(),
@@ -945,7 +1412,7 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 				if err != nil {
 					return false, "", nil, "学习模块设置", err
 				}
-				raw, h := marshalAndHash(cur)
+				raw, h := marshalAndHash(settingsWire{cur, 1})
 				return true, h, raw, "学习模块设置", nil
 			},
 			RemoteLabel: func() string { return "学习模块设置" },
@@ -961,6 +1428,10 @@ func (a *PracticeAdapter) apply(_ context.Context, rec syncer.ChangeRecord, base
 // mergeCardFields 接收本地卡片、远端载荷与时钟先后标记，返回合并值和碰撞标记。仅处理内存字段，无外部错误。
 func mergeCardFields(local PracticeCard, remote practiceCardPayload, remoteHLCNewer bool) (PracticeCard, bool) {
 	out := local
+	// 同内容跨端导入共用卡号。首次出现的时间取两端较早值，与持久化规则保持一致。
+	if local.SourceKind == "card_pack" && remote.SourceKind == "card_pack" && remote.CreatedAt > 0 {
+		out.CreatedAt = min(local.CreatedAt, remote.CreatedAt)
+	}
 	mergedTS := map[string]int64{}
 	for k, v := range local.FieldTS {
 		mergedTS[k] = v

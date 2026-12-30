@@ -1,3 +1,8 @@
+/** 模拟面试与历史复盘。普通题库只接收本人逐题确认的独立练习，不自动转存对话或报告。 */
+import { DesignStudy, DesignHistory } from './DesignStudy'
+import { JobInterview } from './JobInterview'
+import { lockEvent } from './studyWorkspace'
+import { InterviewPractice } from './TopicPractice'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FileText, Loader2, MessageSquare, Send, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
@@ -8,7 +13,7 @@ import { Card, EmptyState, MeterBar, Page, PageHeader, Pill, Segmented, Tag } fr
 import { practiceApi, type PracticeInterview } from './api'
 import { errText } from './shared'
 
-/** Scores (1–5) by dimension, as the model named them. */
+/** parseScores 接收评分原文 raw，返回模型给出的维度和分数对。无效格式按无分数处理，不阻挡复盘。 */
 function parseScores(raw: string): [string, number][] {
   try {
     const v: unknown = JSON.parse(raw || '{}')
@@ -18,9 +23,16 @@ function parseScores(raw: string): [string, number][] {
   }
 }
 
-export function InterviewView({ rev, onReload }: { rev: number; onReload: () => void }) {
+/** InterviewView 接收自练入口 shortcut、刷新序号 rev 与变更通知 onReload，返回面试与复盘界面。操作失败保留输入并提示。 */
+export function InterviewView({ shortcut, rev, onReload }: { shortcut?: string; rev: number; onReload: () => void }) {
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
+  const [mode, change] = useState(shortcut)
+  const [seed, copy] = useState<PracticeInterview>()
+  useEffect(() => {
+    if (shortcut) { copy(undefined); change(shortcut) }
+  }, [shortcut])
+  const listRequest = useRef(0)
   const [list, setList] = useState<PracticeInterview[]>([])
   const [active, setActive] = useState<PracticeInterview | null>(null)
   const [topics, setTopics] = useState<{ id: string; title: string; category: string }[]>([])
@@ -31,13 +43,16 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
   const [codeInput, setCodeInput] = useState('')
   const [sending, setSending] = useState(false)
   const [starting, setStarting] = useState(false)
-  const wanted = useRef('') // the interview last asked for: late answers for another one are dropped
+  const wanted = useRef('') // 只接纳用户最后选择的面试，较早请求的迟到结果必须丢弃。
   const scores = useMemo(() => parseScores(active?.scores_json || ''), [active?.scores_json])
 
+  /** load 无参数，异步更新历史和题目列表，无返回值，失败保留上次结果。 */
   const load = useCallback(() => {
+    // 仅采用最后一次请求，锁定时也递增序号，防止旧账户的面试标题返回列表。
+    const seq = ++listRequest.current
     practiceApi
       .listInterviews()
-      .then((r) => setList(r.items || []))
+      .then((r) => { if (seq === listRequest.current) setList(r.items || []) })
       .catch(() => {})
     practiceApi
       .designTopics()
@@ -49,6 +64,7 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
   }, [])
   useEffect(load, [load, rev])
 
+  /** open 接收面试编号 id，异步切换会话，无返回值。失败提示，已切换时忽略旧响应。 */
   const open = async (id: string) => {
     if (id === active?.id) return
     wanted.current = id
@@ -63,10 +79,11 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
     }
   }
 
+  /** remove 接收待移除的面试 iv，返回确认弹窗处理结果。删除失败提示且保留面试。 */
   const remove = (iv: PracticeInterview) =>
     confirm({
       title: `删除「${iv.topic}」的面试记录？`,
-      description: '对话和复盘报告会一起删除，并同步到其他设备；已生成的知识卡片保留。',
+      description: '对话和复盘报告会一起删除，并按面试授权同步。已生成的知识卡片和独立发布的题目保留。',
       confirmLabel: '删除',
       danger: true,
       onConfirm: async () => {
@@ -84,6 +101,7 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
       },
     })
 
+  /** start 无参数，异步创建指定类型的面试，无返回值。失败保留当前题目输入。 */
   const start = async () => {
     setStarting(true)
     try {
@@ -101,6 +119,7 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
     }
   }
 
+  /** sendMsg 接收可选的下一阶段 nextStage，异步提交回答，无返回值。提交或刷新失败保留回答。 */
   const sendMsg = async (nextStage?: string) => {
     if (!active || !msgInput.trim()) return
     const id = active.id
@@ -118,6 +137,7 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
     }
   }
 
+  /** finish 无参数，异步结束会话并展示复盘，无返回值。失败提示且保留当前面试。 */
   const finish = async () => {
     if (!active) return
     const id = active.id
@@ -139,9 +159,34 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
     }
   }
 
+  /** reset 无参数，清除当前面试和敏感输入，无返回值。解除锁定后重新打开，禁止迟到的历史点击重新展开原文。 */
+  const reset = useCallback(() => {
+    wanted.current = ''
+    listRequest.current++
+    copy(undefined); change(undefined); setActive(null); setList([]); setMsgInput(''); setTopicInput(''); setCodeInput('')
+  }, [])
+  useEffect(() => {
+    window.addEventListener(lockEvent, reset)
+    window.addEventListener('dashbord:logout', reset)
+    return () => { window.removeEventListener(lockEvent, reset); window.removeEventListener('dashbord:logout', reset) }
+  }, [reset])
+  /** back 无参数，离开自练并释放复制所持有的历史，保留原有会话，无网络操作。 */
+  function back() { change(undefined); copy(undefined) }
+  /** saved 接收刚保存的自练记录并在历史中展示，无返回值。先切换选中编号，丢弃此前点击其他记录的迟到结果。 */
+  function saved(iv: PracticeInterview) {
+    wanted.current = iv.id
+    back(); setActive(iv); load(); onReload()
+  }
+  if (mode === 'architecture') return <DesignStudy seed={seed} back={back} topics={topics} saved={saved} />
+  if (mode === 'job') return <JobInterview weak={[...new Set(list.flatMap(iv => iv.weak_tags ?? []).filter(v => v.length <= 40 && v.trim()))]} back={back} saved={saved} />
   return (
     <Page>
-      <PageHeader title="模拟面试" description="45 分钟算法面或经典系统设计面，结束后自动生成复盘报告与待确认知识卡片。" />
+      <PageHeader title="模拟面试" description="可自行练习岗位面试与系统设计，也可发起算法或系统设计模拟面试。" actions={
+        <div className="flex flex-wrap gap-2">
+          <button className="ui-btn" disabled={sending || starting} onClick={() => change('architecture')}>系统设计自练</button>
+          <button className="ui-btn ui-btn-primary" disabled={sending || starting} onClick={() => change('job')}>定制岗位面试</button>
+        </div>
+      } />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-4">
@@ -191,7 +236,7 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                       <button type="button" onClick={() => void open(iv.id)} className="block min-w-0 flex-1 py-3 pl-4 pr-1 text-left">
                         <div className={`truncate text-[13px] font-medium ${on ? 'text-primary-ink' : 'text-ink'}`}>{iv.topic}</div>
                         <div className="mt-1 flex items-center justify-between text-[12px] text-muted">
-                          <span>{iv.kind === 'design' ? '系统设计' : '算法面'}</span>
+                          <span>{iv.kind === 'architecture' ? '设计推演' : iv.kind === 'job' ? '岗位自评' : iv.kind === 'design' ? '系统设计' : '算法面'}</span>
                           <Pill tone={iv.status === 'finished' ? 'ok' : 'info'}>{iv.status === 'finished' ? '已复盘' : '进行中'}</Pill>
                         </div>
                       </button>
@@ -206,14 +251,15 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
           </Card>
         </div>
 
-        <div className="lg:col-span-8">
-          {active ? (
+        <div className="min-w-0 lg:col-span-8">
+          {active?.kind === 'architecture' ? <DesignHistory key={active.id} active={active} list={list}
+            copy={() => { copy(active); change('architecture') }} /> : active ? (
             <Card
               title={active.topic}
-              description={active.kind === 'design' ? `当前阶段：${active.stage}` : '算法模拟面试'}
+              description={active.kind === 'job' ? '岗位面试 · 本人自评' : active.kind === 'design' ? `当前阶段：${active.stage}` : '算法模拟面试'}
               actions={
                 <>
-                  {enabled('notes') && (
+                  {active.kind !== 'job' && enabled('notes') && (
                     <button
                       type="button"
                       onClick={async () => {
@@ -268,8 +314,8 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                           : 'mr-3 border-hairline-soft bg-surface text-body sm:mr-8'
                       }`}
                     >
-                      <div className="mb-1 text-[11px] font-medium text-muted">{m.role === 'user' ? '我' : 'AI 面试官'}</div>
-                      <Markdown text={m.content} />
+                      <div className="mb-1 text-[11px] font-medium text-muted">{m.role === 'user' ? '我' : active.kind === 'job' ? '本机提问' : 'AI 面试官'}</div>
+                      {active.kind === 'job' ? <p className="whitespace-pre-wrap">{m.content}</p> : <Markdown text={m.content} />}
                     </div>
                   ))}
                 </div>
@@ -293,13 +339,17 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                     {(active.weak_tags || []).length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 pb-1 text-[12px] text-muted">
                         待加强
-                        {active.weak_tags!.map((t) => (
-                          <Tag key={t}>{t}</Tag>
+                        {active.weak_tags!.map((t, i) => (
+                          <Tag key={i}>{t}</Tag>
                         ))}
                       </div>
                     )}
-                    <Markdown text={active.report} />
+                    {active.kind === 'job' ? <p className="whitespace-pre-wrap">{active.report}</p> : <Markdown text={active.report} />}
                   </div>
+                )}
+
+                {active.status === 'finished' && (
+                  <InterviewPractice key={active.id} id={active.id} />
                 )}
 
                 {active.status !== 'finished' && (

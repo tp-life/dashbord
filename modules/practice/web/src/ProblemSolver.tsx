@@ -1,5 +1,7 @@
+// 单题训练页。编辑器快捷键仅触发当前题的运行或自评预览，最终评分须由用户确认。
+import { verification } from './MistakesView'
 import { useSolutionDraft } from './solutionDraft'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -19,7 +21,7 @@ import {
   Wand2,
 } from 'lucide-react'
 import DOMPurify from 'dompurify'
-import { DIFF_META, GRADE_LABEL, errText, formatDuration } from './shared'
+import { DIFF_META, GRADE_LABEL, errText, formatDuration, newID } from './shared'
 import { CodeEditor } from './runtime'
 import { Markdown } from './runtime'
 import { useShell } from './runtime'
@@ -38,7 +40,7 @@ import {
 
 interface Props {
   slug: string
-  mode?: 'daily' | 'list' | 'review' | 'free'
+  mode?: 'retest' | 'daily' | 'list' | 'review' | 'free'
   onBack: () => void
   onSolved?: () => void
 }
@@ -58,7 +60,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const [attempts, setAttempts] = useState<PracticeAttempt[]>([])
   const [flags, setFlags] = useState<PracticeProblemFlags>({ slug, suspended: false, mastered: false, unordered_cmp: false })
   const [problemRunnable, setRunSupported] = useState(true)
-  // Code runs on the machine Dashbord is on: a server-profile panel keeps the runner off by default.
+  // 代码运行需同时满足宿主能力和容器隔离要求。
   const runnerCap = useCapability(CAP.codeRunner)
   const runSupported = problemRunnable && runnerCap.available
   const [unsupportedReason, setUnsupportedReason] = useState('')
@@ -86,6 +88,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const [grade, setGrade] = useState<'again' | 'hard' | 'good' | 'easy'>('good')
   const [notes, setNotes] = useState('')
   const [wantReview, setWantReview] = useState(true)
+  // 同一份表单的网络重试使用相同操作号，重新编辑内容才开启另一次提交。窗口关闭后不持久化明文。
+  const pendingAttempt = useRef<{ key: string; id: string } | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [lastSavedAttempt, setLastSavedAttempt] = useState<PracticeAttempt | null>(null)
   const [reviewing, setReviewing] = useState(false)
@@ -94,12 +98,18 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   // 通知回调可能随宿主重绘而变化。仅切题重新读稿，避免后台通知使正在输入的代码回退。
   const notifyRef = useRef(notify)
   notifyRef.current = notify
-  const draft = useSolutionDraft(slug, setCode)
+  // 复测的本机副本和服务端草稿必须使用同一独立标识，不能恢复普通训练的答案。
+  const retest = mode === 'retest'
+  const draft = useSolutionDraft(retest ? 'retest:' + slug : slug, setCode)
   const revision = useRef(0)
   const runSequence = useRef(0)
+  const execution = useRef<AbortController | null>(null)
+  // 离开题目、切换题号和手动中止都必须释放本机容器，禁止只隐藏加载状态。
+  useEffect(() => () => { runSequence.current++; execution.current?.abort() }, [slug])
 
   useEffect(() => {
     setLoading(true)
+    setRunning(false)
     setRunResult(null)
     setRunErr('')
     setHints({})
@@ -113,7 +123,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     setCommunity([])
     let stale = false
     practiceApi
-      .getProblem(slug)
+      .getProblem(slug, retest)
       .then(async (res) => {
         if (stale) return
         setProblem(res.problem)
@@ -137,7 +147,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     return () => {
       stale = true
     }
-  }, [slug])
+  }, [slug, retest])
 
   useEffect(() => {
     // Time spent in another tab or app does not count.
@@ -149,6 +159,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   function invalidate() {
     revision.current++
     runSequence.current++
+    execution.current?.abort()
     setRunning(false)
     setRunResult(null)
     setRunErr('')
@@ -204,7 +215,9 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
 
   /** handleRun 无参数，异步运行当前输入。仅接受最后一次请求的响应，失败不沿用先前通过的凭据。 */
   const handleRun = async () => {
+    if (running || submitting || evalOpen || !runSupported) return
     const request = ++runSequence.current
+    execution.current = new AbortController()
     setRunResult(null)
     setRunning(true)
     setRunErr('')
@@ -213,6 +226,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         slug,
         code,
         customCases.filter((c) => c.input.trim()),
+        execution.current.signal,
       )
       if (request === runSequence.current) setRunResult(res)
     } catch (e: unknown) {
@@ -273,7 +287,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     if (!showAnswer && !usedAnswer) {
       confirm({
         title: '查看参考答案？',
-        description: '查看后，本次自评将自动锁定为「没做出，或看了答案」。',
+        description: '查看后，本次有效评分为「没做出」，仍可填写原始自评。',
         confirmLabel: '查看答案',
         danger: false,
         onConfirm: () => doRevealAnswer(regenerate),
@@ -290,6 +304,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     setAsking(true)
     try {
       const res = await practiceApi.askProblem(slug, q, code, askLog)
+      // 自由问答也会泄露解题思路，收到有效答复后至少按一级提示处理。
+      if (res.answer.trim()) setHintsUsed(level => Math.max(1, level))
       setAskLog((prev) => [...prev, { q, a: res.answer }])
     } catch (e: unknown) {
       setAskInput(q)
@@ -312,29 +328,46 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     }
   }
 
+  /** openEval 无参数，根据本题辅助记录准备自评选项，无返回值。运行或提交中忽略重复操作。 */
   const openEval = () => {
+    if (running || submitting || evalOpen || asking || hintLoading || answerLoading) return
     if (usedAnswer) setGrade('again')
     else if (hintsUsed > 0) setGrade('hard')
     else setGrade('good')
     setEvalOpen(true)
   }
 
+  /** editorKey 接收编辑区键盘事件，无返回值。只接管约定组合键，避免输入法选词和长按触发提交或启动多个运行器。 */
+  function editorKey(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.defaultPrevented || e.altKey || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.repeat) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.shiftKey) {
+      if (runSupported) void handleRun()
+      else notify('本题暂时无法在本机运行', true)
+    } else openEval()
+  }
+
   /** submitAttempt 无参数，异步提交自评和当前输入对应的运行凭据。校验失败保留自评，写入失败不关闭表单。 */
   const submitAttempt = async () => {
     setSubmitting(true)
     try {
+      const key = JSON.stringify([slug, mode, grade, hintsUsed, usedAnswer, runResult?.run_id, code, notes])
+      if (pendingAttempt.current?.key !== key) pendingAttempt.current = { key, id: newID() }
       const saved = await practiceApi.createAttempt(slug, {
+        operation: pendingAttempt.current.id,
         mode,
         grade,
         hints_used: hintsUsed,
         used_answer: usedAnswer,
-        passed: Boolean(runResult?.passed_all && runResult.run_id),
         run_id: runResult?.run_id,
         custom_cases: customCases.filter(c => c.input.trim()),
         code,
         duration_s: elapsed,
         notes,
       })
+      pendingAttempt.current = null
       setLastSavedAttempt(saved)
       setAttempts((prev) => [...prev, saved])
       setEvalOpen(false)
@@ -404,6 +437,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             {problem?.frontend_id ? `${problem.frontend_id}. ` : ''}
             {problem?.title_cn || problem?.title || slug}
           </h2>
+          {retest && <Tag>独立复测</Tag>}
           {diffMeta && <Pill tone={diffMeta.tone}>{diffMeta.label}</Pill>}
           <div className="hidden items-center gap-1 md:flex">
             {(problem?.tags || []).slice(0, 3).map((t) => (
@@ -593,7 +627,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
           )}
 
           {/* Earlier attempts, newest first */}
-          {attempts.length > 0 && (
+          {!retest && attempts.length > 0 && (
             <div className="space-y-2 border-t border-hairline-soft pt-4">
               <div className="text-[13px] font-semibold text-ink">做题记录（{attempts.length}）</div>
               {[...attempts]
@@ -604,11 +638,12 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
                       <span className="ml-1 inline-flex flex-wrap items-center gap-x-2 gap-y-1 align-middle">
                         <span className="tabular-nums text-ink">{new Date(a.finished_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}</span>
                         <Tag>{GRADE_LABEL[a.grade] || a.grade}</Tag>
-                        {a.passed && <Pill tone="ok">用例通过</Pill>}
+                        <Pill tone={a.assessment?.run?.result === 'passed' ? 'ok' : 'neutral'}>{verification(a.assessment)}</Pill>
                         {a.duration_s > 0 && <span className="text-muted">用时 {formatDuration(a.duration_s)}</span>}
                       </span>
                     </summary>
                     <div className="space-y-2.5 pt-2.5">
+                      <p className="text-muted">{a.used_answer ? '查看过答案' : a.hints_used ? '使用过提示' : '未记录辅助'} · 原始自评 {GRADE_LABEL[a.assessment?.raw ?? ''] || '无记录'} · 有效评分 {GRADE_LABEL[a.grade]}</p>
                       {a.notes && <div className="whitespace-pre-wrap leading-relaxed text-body">{a.notes}</div>}
                       {a.code.trim() && <Markdown text={'```go\n' + a.code + '\n```'} />}
                       {a.ai_review && a.id !== lastSavedAttempt?.id && <Markdown text={a.ai_review} />}
@@ -664,6 +699,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             </Notice>
           )}
 
+          {retest && <Notice tone="info">使用独立复测草稿，保留原解法。无辅助通过题面用例后，按实际表现自评并提交。</Notice>}
           {draft.warning && <Notice tone="warn">{draft.warning}</Notice>}
           {draft.status && <div className="flex flex-wrap items-center gap-2 text-xs text-muted" role="status">
             {draft.status}
@@ -682,21 +718,23 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             <button className="ui-btn ui-btn-sm" onClick={() => replaceCode(copy.code, '载入这个本机副本？')}>载入副本</button>
             <button className="ui-btn ui-btn-sm" onClick={() => draft.remove(copy)}>移除副本</button>
           </details>)}
-          <CodeEditor
-            value={code}
-            onChange={handleCodeChange}
-            errorLines={errLines}
-            onRunShortcut={runSupported ? handleRun : undefined}
-            minHeight={360}
-            className="min-h-0 flex-1"
-          />
+          <div className="flex min-h-0 flex-1 flex-col" onKeyDown={editorKey}>
+            <CodeEditor
+              value={code}
+              onChange={handleCodeChange}
+              errorLines={errLines}
+              minHeight={360}
+              className="min-h-0 flex-1"
+            />
+          </div>
 
-          {/* Action Toolbar */}
+          {/* 练习工具栏 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
+              {running && <button type="button" className="ui-btn" onClick={invalidate}>停止运行</button>}
               <button type="button" disabled={!runSupported || running} onClick={handleRun} className="ui-btn ui-btn-primary">
                 {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                {running ? '运行中…' : '运行 (⌘⏎)'}
+                {running ? '运行中…' : '运行 (Ctrl/⌘ ⇧ ⏎)'}
               </button>
               <button type="button" onClick={handleFormat} className="ui-btn">
                 <Wand2 className="h-3.5 w-3.5" /> 格式化
@@ -714,8 +752,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
                 <Plus className="h-3.5 w-3.5" /> 自定义用例
               </button>
             </div>
-            <button type="button" onClick={openEval} className="ui-btn">
-              <CheckCircle2 className="h-3.5 w-3.5 text-tone-ok" /> 完成并自评
+            <button type="button" disabled={running || submitting || asking || !!hintLoading || answerLoading} onClick={openEval} className="ui-btn">
+              <CheckCircle2 className="h-3.5 w-3.5 text-tone-ok" /> 完成并自评 (Ctrl/⌘ ⏎)
             </button>
           </div>
 
@@ -767,7 +805,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
                 !runResult.compile_ok
                   ? '编译失败'
                   : runResult.passed_all
-                    ? '全部用例通过'
+                    ? '所选用例通过'
                     : `通过 ${runResult.passed_count} / ${runResult.total_count} 个用例`
               }
             >
@@ -790,13 +828,14 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
                       className="rounded-lg border border-hairline-soft bg-surface px-3 py-2 font-mono text-[12px]"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <Pill tone={c.passed ? 'ok' : 'error'} dot>
+                        <Pill tone={c.observed ? 'warn' : c.passed ? 'ok' : 'error'} dot>
                           {c.name}
                         </Pill>
                         <span className="text-[11px] tabular-nums text-muted">{c.duration_ms} ms</span>
                       </div>
                       {c.error && <div className="mt-1.5 text-tone-error">{c.error}</div>}
-                      {!c.error && !c.passed && (
+                      {c.observed && <div className="mt-1.5 break-words text-muted">仅观察输出，未提供期望值<pre className="whitespace-pre-wrap">{c.actual}</pre></div>}
+                      {!c.error && !c.passed && !c.observed && (
                         <div className="mt-1.5 space-y-0.5 text-body">
                           <div>
                             <span className="text-muted">期望：</span>
@@ -824,7 +863,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       <Dialog
         open={evalOpen}
         title="完成并自评"
-        description="根据本次解题流利度记录评分，系统会自动按 SM-2 安排下次复习时间。"
+        description="根据本次解题流利度记录评分，系统会自动按当前复习策略安排下次复习时间。"
         onClose={() => setEvalOpen(false)}
         footer={
           <>
@@ -840,22 +879,21 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       >
         {(usedAnswer || hintsUsed > 0) && (
           <Notice tone="warn" icon={AlertTriangle}>
-            {usedAnswer ? '本次查看了参考答案，自评已自动锁定为「没做出，或看了答案」。' : `本次使用了 ${hintsUsed} 级提示，自评最高为「看了提示才做出」。`}
+            {usedAnswer ? '本次查看了参考答案，有效评分为「没做出」。可保留原始自评。' : `本次使用了 ${hintsUsed} 级提示，有效评分最高为「看了提示才做出」。可保留原始自评。`}
           </Notice>
         )}
         <div className="grid grid-cols-2 gap-2">
           {(
             [
-              { id: 'easy', label: '秒杀', disabled: usedAnswer || hintsUsed > 0 },
-              { id: 'good', label: '有卡顿，但独立做出', disabled: usedAnswer || hintsUsed > 0 },
-              { id: 'hard', label: '看了提示才做出', disabled: usedAnswer },
-              { id: 'again', label: '没做出，或看了答案', disabled: false },
+              { id: 'easy', label: '秒杀' },
+              { id: 'good', label: '有卡顿，但独立做出' },
+              { id: 'hard', label: '看了提示才做出' },
+              { id: 'again', label: '没做出，或看了答案' },
             ] as const
           ).map((opt) => (
             <button
               key={opt.id}
               type="button"
-              disabled={opt.disabled}
               onClick={() => setGrade(opt.id)}
               className={`rounded-lg border px-3 py-2 text-left text-[13px] transition-colors disabled:opacity-40 ${
                 grade === opt.id
@@ -867,6 +905,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             </button>
           ))}
         </div>
+        <p className="text-xs text-muted">原始自评 {GRADE_LABEL[grade]} · 有效评分 {GRADE_LABEL[usedAnswer ? 'again' : hintsUsed && grade !== 'again' ? 'hard' : grade]} · {runResult?.run_id ? runResult.passed_all ? '用例通过，提交时复核' : '用例未通过' : '未验证'}</p>
         <Field label="解题心得与踩坑点（可选）">
           <textarea
             value={notes}

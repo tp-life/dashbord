@@ -1,6 +1,8 @@
+// 学习仓储按模块独占数据，所有本地写入使用带同步意图的事务。
 package practice
 
 import (
+	"dashbord/modules/practice/domain"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -28,22 +30,23 @@ type PracticeProblem struct {
 	Meta       string   `json:"meta"`
 }
 
-// PracticeAttempt is an append-only problem attempt record (synced).
+// PracticeAttempt 以稳定作答标识保存原始训练记录，后续点评和归因不能改变当时的事实。
 type PracticeAttempt struct {
-	ID         string    `json:"id"`
-	Slug       string    `json:"slug"`
-	Mode       string    `json:"mode"` // daily | list | review | interview | free
-	StartedAt  time.Time `json:"started_at"`
-	FinishedAt time.Time `json:"finished_at"`
-	Grade      string    `json:"grade"` // again | hard | good | easy
-	HintsUsed  int       `json:"hints_used"`
-	UsedAnswer bool      `json:"used_answer"`
-	Passed     bool      `json:"passed"`
-	Code       string    `json:"code"`
-	DurationS  int       `json:"duration_s"`
-	Notes      string    `json:"notes"`
-	AIReview   string    `json:"ai_review"`
-	Deleted    bool      `json:"deleted"`
+	Assessment *domain.Assessment `json:"assessment,omitempty"`
+	ID         string             `json:"id"`
+	Slug       string             `json:"slug"`
+	Mode       string             `json:"mode"` // daily | list | review | interview | free
+	StartedAt  time.Time          `json:"started_at"`
+	FinishedAt time.Time          `json:"finished_at"`
+	Grade      string             `json:"grade"` // again | hard | good | easy
+	HintsUsed  int                `json:"hints_used"`
+	UsedAnswer bool               `json:"used_answer"`
+	Passed     bool               `json:"passed"`
+	Code       string             `json:"code"`
+	DurationS  int                `json:"duration_s"`
+	Notes      string             `json:"notes"`
+	AIReview   string             `json:"ai_review"`
+	Deleted    bool               `json:"deleted"`
 }
 
 // PracticeDraft stores the latest in-progress Go code for a problem (synced, keyed by slug).
@@ -142,8 +145,13 @@ type PracticeCardReview struct {
 	ReviewedAt time.Time `json:"reviewed_at"`
 }
 
-// PracticeSettings stores portable study preferences (synced).
+// PracticeSettings 保存随学习模块同步和备份的便携偏好。窗口与面板尺寸绑定具体设备，不进入该结构。
 type PracticeSettings struct {
+	// 旧客户端没有这两个字段。标准密度及显示打卡均用零值，维持旧设置的规范摘要。
+	Density         string `json:"density,omitempty"`
+	WeeklyDays      int    `json:"weekly_days,omitempty"`
+	RestDays        int    `json:"rest_days,omitempty"`
+	HideStreak      bool   `json:"hide_streak,omitempty"`
 	DailyCount      int    `json:"daily_count"`     // 1-3
 	DifficultyPref  string `json:"difficulty_pref"` // balanced | easy | medium | hard
 	IncludeReview   bool   `json:"include_review"`
@@ -273,14 +281,27 @@ func (s *Store) GetPracticeProblem(slug string) (*PracticeProblem, error) {
 
 // ---------------------------------------------------------------- Attempts (synced)
 
+var errReuse = errors.New("同一操作号已用于其他内容，请刷新后检查原记录")
+
 // CreatePracticeAttempt 接收 a PracticeAttempt（待保存的业务数据），追加作答记录。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) CreatePracticeAttempt(a PracticeAttempt) (*PracticeAttempt, error) {
 	return localWrite(s, func(s *Store) (*PracticeAttempt, error) {
 		if a.Slug == "" {
 			return nil, errors.New("slug 不能为空")
 		}
+		// 操作号在本次写事务内兼任幂等键。丢失回执时返回原始验证和时间，不因运行凭据过期重新判分。
+		if a.Mode == "" {
+			a.Mode = "free"
+		}
 		if a.ID == "" {
 			a.ID = uuid.NewString()
+		} else if prev, err := s.GetPracticeAttempt(a.ID); err == nil {
+			if prev.Slug != a.Slug || prev.Mode != a.Mode || prev.Code != a.Code || prev.Notes != a.Notes || prev.HintsUsed != a.HintsUsed || prev.UsedAnswer != a.UsedAnswer || prev.Grade != a.Grade || prev.Assessment != nil && a.Assessment != nil && prev.Assessment.Raw != a.Assessment.Raw {
+				return nil, errReuse
+			}
+			return prev, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
 		}
 		now := time.Now().UTC()
 		if a.FinishedAt.IsZero() {
@@ -288,9 +309,6 @@ func (s *Store) CreatePracticeAttempt(a PracticeAttempt) (*PracticeAttempt, erro
 		}
 		if a.StartedAt.IsZero() {
 			a.StartedAt = a.FinishedAt.Add(-time.Duration(a.DurationS) * time.Second)
-		}
-		if a.Mode == "" {
-			a.Mode = "free"
 		}
 		if err := s.SyncUpsertPracticeAttempt(a); err != nil {
 			return nil, err
@@ -325,6 +343,17 @@ func (s *Store) DeletePracticeAttempt(id string) error {
 
 // SyncUpsertPracticeAttempt 接收 a PracticeAttempt，按稳定标识写入作答记录。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeAttempt(a PracticeAttempt) error {
+	raw := ""
+	if a.Assessment != nil {
+		if err := a.Assessment.Validate(); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(a.Assessment)
+		if err != nil {
+			return err
+		}
+		raw = string(encoded)
+	}
 	ua, pa, del := 0, 0, 0
 	if a.UsedAnswer {
 		ua = 1
@@ -336,13 +365,13 @@ func (s *Store) SyncUpsertPracticeAttempt(a PracticeAttempt) error {
 		del = 1
 	}
 	_, err := s.db().Exec(`
-		INSERT INTO practice_attempts (id, slug, mode, started_at, finished_at, grade, hints_used, used_answer, passed, code, duration_s, notes, ai_review, deleted)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO practice_attempts (id, slug, mode, started_at, finished_at, grade, hints_used, used_answer, passed, code, duration_s, notes, ai_review, deleted, assessment)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			grade=excluded.grade, hints_used=excluded.hints_used, used_answer=excluded.used_answer,
 			passed=excluded.passed, code=excluded.code, duration_s=excluded.duration_s,
-			notes=excluded.notes, ai_review=excluded.ai_review, deleted=excluded.deleted
-	`, a.ID, a.Slug, a.Mode, a.StartedAt.UTC(), a.FinishedAt.UTC(), a.Grade, a.HintsUsed, ua, pa, a.Code, a.DurationS, a.Notes, a.AIReview, del)
+			notes=excluded.notes, ai_review=excluded.ai_review, deleted=excluded.deleted, assessment=excluded.assessment
+	`, a.ID, a.Slug, a.Mode, a.StartedAt.UTC(), a.FinishedAt.UTC(), a.Grade, a.HintsUsed, ua, pa, a.Code, a.DurationS, a.Notes, a.AIReview, del, raw)
 	return err
 }
 
@@ -354,7 +383,7 @@ func (s *Store) SyncDeletePracticeAttempt(id string) error {
 
 // ListPracticeAttempts 接收题目标识 slug（string），为空时列出全部题目记录。返回作答记录列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeAttempts(slug string) ([]PracticeAttempt, error) {
-	q := `SELECT id, slug, mode, started_at, finished_at, grade, hints_used, used_answer, passed, code, duration_s, notes, ai_review, deleted FROM practice_attempts WHERE deleted=0`
+	q := `SELECT id, slug, mode, started_at, finished_at, grade, hints_used, used_answer, passed, code, duration_s, notes, ai_review, deleted, assessment FROM practice_attempts WHERE deleted=0`
 	var args []any
 	if slug != "" {
 		q += ` AND slug=?`
@@ -370,8 +399,14 @@ func (s *Store) ListPracticeAttempts(slug string) ([]PracticeAttempt, error) {
 	for rows.Next() {
 		var a PracticeAttempt
 		var ua, pa, del int
-		if err := rows.Scan(&a.ID, &a.Slug, &a.Mode, &a.StartedAt, &a.FinishedAt, &a.Grade, &a.HintsUsed, &ua, &pa, &a.Code, &a.DurationS, &a.Notes, &a.AIReview, &del); err != nil {
+		var raw string
+		if err := rows.Scan(&a.ID, &a.Slug, &a.Mode, &a.StartedAt, &a.FinishedAt, &a.Grade, &a.HintsUsed, &ua, &pa, &a.Code, &a.DurationS, &a.Notes, &a.AIReview, &del, &raw); err != nil {
 			return nil, err
+		}
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &a.Assessment); err != nil {
+				return nil, err
+			}
 		}
 		a.UsedAnswer, a.Passed, a.Deleted = ua != 0, pa != 0, del != 0
 		out = append(out, a)
@@ -383,13 +418,19 @@ func (s *Store) ListPracticeAttempts(slug string) ([]PracticeAttempt, error) {
 func (s *Store) GetPracticeAttempt(id string) (*PracticeAttempt, error) {
 	var a PracticeAttempt
 	var ua, pa, del int
-	err := s.db().QueryRow(`SELECT id, slug, mode, started_at, finished_at, grade, hints_used, used_answer, passed, code, duration_s, notes, ai_review, deleted FROM practice_attempts WHERE id=?`, id).
-		Scan(&a.ID, &a.Slug, &a.Mode, &a.StartedAt, &a.FinishedAt, &a.Grade, &a.HintsUsed, &ua, &pa, &a.Code, &a.DurationS, &a.Notes, &a.AIReview, &del)
+	var raw string
+	err := s.db().QueryRow(`SELECT id, slug, mode, started_at, finished_at, grade, hints_used, used_answer, passed, code, duration_s, notes, ai_review, deleted, assessment FROM practice_attempts WHERE id=?`, id).
+		Scan(&a.ID, &a.Slug, &a.Mode, &a.StartedAt, &a.FinishedAt, &a.Grade, &a.HintsUsed, &ua, &pa, &a.Code, &a.DurationS, &a.Notes, &a.AIReview, &del, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &a.Assessment); err != nil {
+			return nil, err
+		}
 	}
 	a.UsedAnswer, a.Passed, a.Deleted = ua != 0, pa != 0, del != 0
 	return &a, nil
@@ -933,7 +974,7 @@ func (s *Store) DeletePracticeDeck(id string) error {
 		if id == DefaultPracticeDeckID {
 			return errors.New("不能删除默认牌组")
 		}
-		cards, err := s.ListPracticeCards(id, "")
+		cards, err := s.listStoredCards(id, "", true)
 		if err != nil {
 			return err
 		}
@@ -1008,78 +1049,90 @@ func (s *Store) GetPracticeDeck(id string) (*PracticeDeck, error) {
 
 // SavePracticeCard 接收 c PracticeCard（待保存的业务数据），保存卡片并维护逐字段版本。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) SavePracticeCard(c PracticeCard) (*PracticeCard, error) {
-	return localWrite(s, func(s *Store) (*PracticeCard, error) {
-		c.Front = strings.TrimSpace(c.Front)
-		if c.Front == "" {
-			return nil, errors.New("卡片正面不能为空")
-		}
-		if c.ID == "" {
-			c.ID = uuid.NewString()
-		}
-		if c.DeckID == "" {
-			c.DeckID = DefaultPracticeDeckID
-		}
-		if c.Kind != "cloze" && c.Kind != "concept" {
-			c.Kind = "qa"
-		}
-		if c.Status == "" {
-			c.Status = "active"
-		}
-		if c.SourceKind == "" {
-			c.SourceKind = "manual"
-		}
-		now := time.Now().UTC().Unix()
-		nowNano := time.Now().UTC().UnixMicro()
-		if c.CreatedAt == 0 {
-			c.CreatedAt = now
-		}
-		c.UpdatedAt = now
-		// 只推进实际变动字段的时钟，避免另一台设备对无关字段的修改被覆盖。
-		fts := map[string]int64{}
-		prev, err := s.GetPracticeCard(c.ID)
-		if err != nil && !errors.Is(err, ErrNotFound) {
+	// 事务回调只透传卡片，返回保存结果或错误。独立编辑与从资料制卡共享字段时钟和同步登记逻辑。
+	return localWrite(s, func(unit *Store) (*PracticeCard, error) { return unit.saveCardInTransaction(c) })
+}
+
+// saveCardInTransaction 接收待保存卡片，返回已保存的副本或校验、读写错误。调用者持有事务，不能在单连接宿主内再开启写事务。
+func (s *Store) saveCardInTransaction(c PracticeCard) (*PracticeCard, error) {
+	if s.tx == nil {
+		return nil, errors.New("卡片保存缺少事务")
+	}
+	c.Front = strings.TrimSpace(c.Front)
+	if c.Front == "" {
+		return nil, errors.New("卡片正面不能为空")
+	}
+	if c.ID == "" {
+		c.ID = uuid.NewString()
+	}
+	if c.DeckID == "" {
+		c.DeckID = DefaultPracticeDeckID
+	}
+	if c.Kind != "cloze" && c.Kind != "concept" {
+		c.Kind = "qa"
+	}
+	if c.Status == "" {
+		c.Status = "active"
+	}
+	if c.SourceKind == "" {
+		c.SourceKind = "manual"
+	}
+	now := time.Now().UTC().Unix()
+	nowNano := time.Now().UTC().UnixMicro()
+	if c.CreatedAt == 0 {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	// 只推进实际变动字段的时钟，避免另一台设备对无关字段的修改被覆盖。
+	fts := map[string]int64{}
+	prev, err := s.GetPracticeCard(c.ID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	if prev != nil {
+		// 在同一写事务中核对旧身份，所有本地编辑入口都不能绕过编号保护。
+		// 远端合入和备份恢复沿用各自的原始标识，不按本机当前卡面重新分配评分。
+		if err := domain.CheckClozeIdentity(prev.Kind, prev.Front, c.Kind, c.Front); err != nil {
 			return nil, err
 		}
-		if prev != nil {
-			// 编辑器可能只提交正反面。不能把缺失的来源当作解除面试授权限制的指令。
-			if prev.SourceKind == "interview" {
-				c.SourceKind, c.SourceID, c.SourceURL = prev.SourceKind, prev.SourceID, prev.SourceURL
-			}
-			for k, v := range prev.FieldTS {
-				fts[k] = v
-			}
-			if prev.DeckID != c.DeckID {
-				fts["deck_id"] = maxInt64(fts["deck_id"]+1, nowNano)
-			}
-			if prev.Kind != c.Kind {
-				fts["kind"] = maxInt64(fts["kind"]+1, nowNano)
-			}
-			if prev.Front != c.Front {
-				fts["front"] = maxInt64(fts["front"]+1, nowNano)
-			}
-			if prev.Back != c.Back {
-				fts["back"] = maxInt64(fts["back"]+1, nowNano)
-			}
-			if prev.Status != c.Status {
-				fts["status"] = maxInt64(fts["status"]+1, nowNano)
-			}
-			prevTags, _ := json.Marshal(prev.Tags)
-			newTags, _ := json.Marshal(c.Tags)
-			if string(prevTags) != string(newTags) {
-				fts["tags"] = maxInt64(fts["tags"]+1, nowNano)
-			}
-		} else {
-			for _, k := range []string{"deck_id", "kind", "front", "back", "status", "tags"} {
-				fts[k] = nowNano
-			}
+		// 编辑器可能只提交正反面。不能把缺失的来源当作解除面试授权限制的指令。
+		if prev.SourceKind == "interview" {
+			c.SourceKind, c.SourceID, c.SourceURL = prev.SourceKind, prev.SourceID, prev.SourceURL
 		}
-		c.FieldTS = fts
-		if err := s.SyncUpsertPracticeCard(c); err != nil {
-			return nil, err
+		for k, v := range prev.FieldTS {
+			fts[k] = v
 		}
-		s.recordSyncChange("card", c.ID, false)
-		return &c, nil
-	})
+		if prev.DeckID != c.DeckID {
+			fts["deck_id"] = maxInt64(fts["deck_id"]+1, nowNano)
+		}
+		if prev.Kind != c.Kind {
+			fts["kind"] = maxInt64(fts["kind"]+1, nowNano)
+		}
+		if prev.Front != c.Front {
+			fts["front"] = maxInt64(fts["front"]+1, nowNano)
+		}
+		if prev.Back != c.Back {
+			fts["back"] = maxInt64(fts["back"]+1, nowNano)
+		}
+		if prev.Status != c.Status {
+			fts["status"] = maxInt64(fts["status"]+1, nowNano)
+		}
+		prevTags, _ := json.Marshal(prev.Tags)
+		newTags, _ := json.Marshal(c.Tags)
+		if string(prevTags) != string(newTags) {
+			fts["tags"] = maxInt64(fts["tags"]+1, nowNano)
+		}
+	} else {
+		for _, k := range []string{"deck_id", "kind", "front", "back", "status", "tags"} {
+			fts[k] = nowNano
+		}
+	}
+	c.FieldTS = fts
+	if err := s.SyncUpsertPracticeCard(c); err != nil {
+		return nil, err
+	}
+	s.recordSyncChange("card", c.ID, false)
+	return &c, nil
 }
 
 func maxInt64(a, b int64) int64 {
@@ -1096,6 +1149,20 @@ func (s *Store) DeletePracticeCard(id string) error {
 		if err != nil {
 			return err
 		}
+		steps, err := s.relearnRows("", "", id)
+		if err != nil {
+			return err
+		}
+		for _, step := range steps {
+			s.recordSyncChange("relearn", step.ID, true)
+		}
+		voids, err := s.voidRecords("", id, true)
+		if err != nil {
+			return err
+		}
+		for _, v := range voids {
+			s.recordSyncChange("review_void", v.EntityID, true)
+		}
 		if err := s.SyncDeletePracticeCard(id); err != nil {
 			return err
 		}
@@ -1107,6 +1174,7 @@ func (s *Store) DeletePracticeCard(id string) error {
 	})
 }
 
+// 多设备独立导入相同卡时沿用较早创建时间，避免另一端较早的真实评分被判定为发生在创建之前。
 // SyncUpsertPracticeCard 接收 c PracticeCard，按稳定标识写入知识卡片。单条写入复用当前事务，返回存储错误，不重复登记远端变更。
 func (s *Store) SyncUpsertPracticeCard(c PracticeCard) error {
 	if c.Tags == nil {
@@ -1133,13 +1201,21 @@ func (s *Store) SyncUpsertPracticeCard(c PracticeCard) error {
 		ON CONFLICT(id) DO UPDATE SET
 			deck_id=excluded.deck_id, kind=excluded.kind, front=excluded.front, back=excluded.back,
 			tags=excluded.tags, source_kind=excluded.source_kind, source_id=excluded.source_id,
-			source_url=excluded.source_url, status=excluded.status, field_ts=excluded.field_ts, updated_at=excluded.updated_at
+			source_url=excluded.source_url, status=excluded.status, field_ts=excluded.field_ts,
+   created_at=CASE WHEN practice_cards.source_kind='card_pack' AND excluded.source_kind='card_pack' THEN min(practice_cards.created_at,excluded.created_at) ELSE practice_cards.created_at END,
+   updated_at=excluded.updated_at
 	`, c.ID, c.DeckID, c.Kind, c.Front, c.Back, string(tagsRaw), c.SourceKind, c.SourceID, c.SourceURL, c.Status, string(ftsRaw), c.CreatedAt, c.UpdatedAt)
 	return err
 }
 
 // SyncDeletePracticeCard 接收 id string，删除对应知识卡片。同时移除所属评分，由调用方的事务保障原子性。返回存储错误，不产生新出站记录。
 func (s *Store) SyncDeletePracticeCard(id string) error {
+	if _, err := s.db().Exec("DELETE FROM practice_relearn WHERE card_id=?", id); err != nil {
+		return err
+	}
+	if _, err := s.db().Exec("DELETE FROM practice_review_voids WHERE card_id=?", id); err != nil {
+		return err
+	}
 	if _, err := s.db().Exec(`DELETE FROM practice_card_reviews WHERE card_id=?`, id); err != nil {
 		return err
 	}
@@ -1149,7 +1225,16 @@ func (s *Store) SyncDeletePracticeCard(id string) error {
 
 // ListPracticeCards 接收牌组和状态（string），空值不限制该条件。返回知识卡片列表或查询错误，游标读取失败不能把部分结果当作完整快照。
 func (s *Store) ListPracticeCards(deckID, status string) ([]PracticeCard, error) {
+	return s.listStoredCards(deckID, status, false)
+}
+
+// listStoredCards 接收牌组、状态和是否包含已收回卡，返回当前快照内的卡片或读取错误。
+// 普通目录与排期隐藏已撤销的卡，备份、同步与牌组删除需要完整集合，避免遗漏跨端保留的作答。
+func (s *Store) listStoredCards(deckID, status string, all bool) ([]PracticeCard, error) {
 	q := `SELECT id, deck_id, kind, front, back, tags, source_kind, source_id, source_url, status, field_ts, created_at, updated_at FROM practice_cards WHERE 1=1`
+	if !all && status != "withdrawn" {
+		q += " AND status!='withdrawn'"
+	}
 	var args []any
 	if deckID != "" {
 		q += ` AND deck_id=?`
@@ -1212,12 +1297,36 @@ func (s *Store) GetPracticeCard(id string) (*PracticeCard, error) {
 
 // AddPracticeCardReview 接收 r PracticeCardReview（待保存的业务数据），追加独立的复习事件。返回保存后的记录或校验、存储或事务错误。
 func (s *Store) AddPracticeCardReview(r PracticeCardReview) (*PracticeCardReview, error) {
+	return s.commitCardReview(r, "", time.Time{}, false)
+}
+
+// commitCardReview 接收评分 r、可选内容摘要 version、服务端时刻 now 和重练开关 relearn，返回已提交的评分或冲突、存储错误。
+// 以同一个事务读取回执、撤销和内容版本，离线重试不能复活已撤销的成绩。
+func (s *Store) commitCardReview(r PracticeCardReview, version string, now time.Time, relearn bool) (*PracticeCardReview, error) {
 	return localWrite(s, func(s *Store) (*PracticeCardReview, error) {
 		if r.CardID == "" {
 			return nil, errors.New("card_id 不能为空")
 		}
+		// 使用事务读取相同操作号，避免网络重试产生第二次排期或覆盖另一挖空的成绩。
 		if r.ID == "" {
 			r.ID = uuid.NewString()
+		} else if prev, err := s.GetPracticeCardReview(r.ID); err == nil {
+			if prev.CardID != r.CardID || prev.Cloze != r.Cloze || prev.Grade != r.Grade || version != "" && prev.ReviewedAt.Unix() != r.ReviewedAt.Unix() {
+				return nil, errReuse
+			}
+			return prev, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if card, err := s.voidOwner(r.ID); err != nil {
+			return nil, err
+		} else if card != "" {
+			return nil, errReviewVoided
+		}
+		if version != "" {
+			if err := s.checkCardVersion(r, version, now); err != nil {
+				return nil, err
+			}
 		}
 		if r.ReviewedAt.IsZero() {
 			r.ReviewedAt = time.Now().UTC()
@@ -1226,6 +1335,23 @@ func (s *Store) AddPracticeCardReview(r PracticeCardReview) (*PracticeCardReview
 			return nil, err
 		}
 		s.recordSyncChange("card_review", r.ID, false)
+		// 仅新客户端主动请求临时重练时保存起点。旧库导入和历史评分重放不创建新的重练任务。
+		if relearn && r.Grade == "again" {
+			if version == "" {
+				card, err := s.GetPracticeCard(r.CardID)
+				if err != nil {
+					return nil, err
+				}
+				version = cardBaseline(*card)
+				if err = s.checkCardVersion(r, version, now); err != nil {
+					return nil, err
+				}
+			}
+			root := domain.RelearnEvent{ID: r.ID, Review: r.ID, Card: r.CardID, Cloze: r.Cloze, Version: version, Action: "start", Order: r.ReviewedAt.Unix() * 1000}
+			if _, err := s.putRelearn(root, true); err != nil {
+				return nil, err
+			}
+		}
 		return &r, nil
 	})
 }
@@ -1245,16 +1371,34 @@ func (s *Store) SyncDeletePracticeCardReview(id string) error {
 	return err
 }
 
-// DeletePracticeCardReview takes back one grade.
 // DeletePracticeCardReview 接收 id（string，记录标识），撤销一次复习评分。返回校验、存储或事务错误。
 func (s *Store) DeletePracticeCardReview(id string) error {
 	return s.write(func(s *Store) error {
-		if _, err := s.GetPracticeCardReview(id); err != nil {
+		r, err := s.GetPracticeCardReview(id)
+		if errors.Is(err, ErrNotFound) {
+			card, e := s.voidOwner(id)
+			if e != nil {
+				return e
+			}
+			if card != "" {
+				return nil
+			}
+		}
+		if err != nil {
 			return err
 		}
-		if err := s.SyncDeletePracticeCardReview(id); err != nil {
+		// 先登记所有已知子项的删除。并发产生的新步骤由原评分的撤销标记统一阻断。
+		steps, err := s.relearnRows("", id, r.CardID)
+		if err != nil {
 			return err
 		}
+		for _, e := range steps {
+			s.recordSyncChange("relearn", e.ID, true)
+		}
+		if err = s.putVoid(id, r.CardID, true); err != nil {
+			return err
+		}
+		s.recordSyncChange("review_void", id, false)
 		s.recordSyncChange("card_review", id, true)
 		return nil
 	})
@@ -1305,6 +1449,17 @@ func (s *Store) GetPracticeSettings() (PracticeSettings, error) {
 	if err != nil || !ok {
 		return DefaultPracticeSettings(), err
 	}
+	// 缺失字段或未知版本值回退标准视图，保证旧设备仍能操作已有计划。
+	// 旧设备的零值表示沿用每周三天；周日对应最低位，越界值不能把整周意外设为休息。
+	if cfg.WeeklyDays < 0 || cfg.WeeklyDays > 7 {
+		cfg.WeeklyDays = 0
+	}
+	if cfg.RestDays < 0 || cfg.RestDays > 127 {
+		cfg.RestDays = 0
+	}
+	if cfg.Density != "compact" && cfg.Density != "pro" {
+		cfg.Density = ""
+	}
 	if cfg.DailyCount < 1 || cfg.DailyCount > 5 {
 		cfg.DailyCount = 2
 	}
@@ -1333,6 +1488,17 @@ func (s *Store) SavePracticeSettings(cfg PracticeSettings) error {
 
 // SyncSavePracticeSettings 接收偏好 cfg（PracticeSettings），规范化旧值后写入当前事务，返回加密或存储错误，不登记回传。
 func (s *Store) SyncSavePracticeSettings(cfg PracticeSettings) error {
+	// 缺失字段或未知版本值回退标准视图，保证旧设备仍能操作已有计划。
+	// 旧设备的零值表示沿用每周三天；周日对应最低位，越界值不能把整周意外设为休息。
+	if cfg.WeeklyDays < 0 || cfg.WeeklyDays > 7 {
+		cfg.WeeklyDays = 0
+	}
+	if cfg.RestDays < 0 || cfg.RestDays > 127 {
+		cfg.RestDays = 0
+	}
+	if cfg.Density != "compact" && cfg.Density != "pro" {
+		cfg.Density = ""
+	}
 	if cfg.DailyCount < 1 || cfg.DailyCount > 5 {
 		cfg.DailyCount = 2
 	}

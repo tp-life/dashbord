@@ -6,7 +6,7 @@ import type { ModuleFrontendManifest } from '@workbench/sdk'
 export const practiceManifest: ModuleFrontendManifest = {
   id: 'practice',
   provides: [
-    { id: 'practice.generate_cards.v1', title: '生成知识卡片', description: '打开 AI 知识卡片生成弹窗，将文本提炼为 SM-2 复习卡片' },
+    { id: 'practice.generate_cards.v1', title: '生成知识卡片', description: '打开 AI 知识卡片生成弹窗，将文本提炼为复习卡片' },
   ],
   slots: [
     { id: 'practice.codelab.views', kind: 'panel', title: '源码视图', description: '学习 › 源码中由源码阅读模块提供的仓库、推荐与阅读视图' },
