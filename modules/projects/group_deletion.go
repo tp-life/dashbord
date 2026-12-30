@@ -4,6 +4,7 @@ package projects
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"dashbord/modules/hostkit/syncledger"
@@ -81,6 +82,24 @@ func consumeGroupDeletion(tx *sql.Tx, d lifecycle.PlanDeletion, required bool, b
 		if n, err := result.RowsAffected(); err != nil || n != 1 {
 			return nil, lifecycle.ErrChanged
 		}
+		// 组墓碑和项目解绑分属两张表，必须在同一事务内确认二者能被启动扫描找回。
+		// 空组也要核对墓碑时间，不能凭零个成员断言本机补登记已准备好。
+		var staged bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM projects_group_deletions WHERE entity_id=? AND pending_at=?)", d.ID, at).Scan(&staged); err != nil {
+			return nil, err
+		}
+		if !staged {
+			return nil, lifecycle.ErrChanged
+		}
+		// 按本次组墓碑的时间命中待办索引，再与解绑前的有序身份清单比对。同一时间若混入其他项目也拒绝提交。
+		pending, err := childIDs(tx, `SELECT id FROM projects_items WHERE group_id='' AND recycle_pending_at=updated_at
+ AND recycle_pending_at=(SELECT pending_at FROM projects_group_deletions WHERE entity_id=?) ORDER BY id`, d.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Equal(ids, pending) {
+			return nil, lifecycle.ErrChanged
+		}
 	}
 	return changes, nil
 }
@@ -97,8 +116,7 @@ func (s *Store) flushGroupDeletion(id string, at time.Time, receipts *syncledger
 			return err
 		}
 	}
-	_, err = s.db.Exec("UPDATE projects_group_deletions SET pending_at=NULL WHERE entity_id=? AND pending_at=?", id, at)
-	return err
+	return confirmProjectReceipt(s.db.Exec("UPDATE projects_group_deletions SET pending_at=NULL WHERE entity_id=? AND pending_at=?", id, at))
 }
 
 // pendingGroupDeletions 无参数，返回未完成的组墓碑或读取错误。调用者持登记锁，在访问内核账本前释放游标。

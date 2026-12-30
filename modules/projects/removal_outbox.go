@@ -216,7 +216,7 @@ func (s *Store) removeOwned(kind, id string, source removalSource) error {
 	// 远端重放只更新业务数据。冲突决议来自用户操作，即使本地已无该项也要传播选择。
 	if source != remoteRemoval {
 		changes = append(changes, removalChange{kind: kind, id: id, deleted: true, at: at})
-		if err = stageRemovals(tx, changes); err != nil {
+		if err = stageDeletionBatch(tx, changes); err != nil {
 			return err
 		}
 	}
@@ -368,6 +368,58 @@ func stageRemovals(tx *sql.Tx, changes []removalChange) error {
 	return nil
 }
 
+// stageDeletionBatch 以 tx（*sql.Tx，删除事务）保存 changes（[]removalChange，墓碑及解绑清单）。
+// 返回写入、回读或清单不一致错误，调用者必须回滚。只在物理删除时复核，普通看板移动不增加这次查询。
+func stageDeletionBatch(tx *sql.Tx, changes []removalChange) error {
+	if len(changes) == 0 {
+		return errors.New("删除缺少同步登记清单")
+	}
+	if err := stageRemovals(tx, changes); err != nil {
+		return err
+	}
+	// SQLite 的 RETURNING 早于 AFTER 触发器。正文即将永久消失，不能只凭返回的序号假定待办仍在。
+	// 本事务独占写入，同一批的新序号递增。一次范围查询逐项比对，不扫描历史待办，也不依赖序号连续。
+	rows, err := tx.Query(`SELECT seq,entity_type,entity_id,deleted,changed_at FROM projects_pending_removals
+ WHERE seq BETWEEN ? AND ? ORDER BY seq`, changes[0].seq, changes[len(changes)-1].seq)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	mismatch := errors.New("删除同步登记与本次清理范围不一致")
+	for _, want := range changes {
+		if !rows.Next() {
+			return errors.Join(mismatch, rows.Err())
+		}
+		var got removalChange
+		if err := rows.Scan(&got.seq, &got.kind, &got.id, &got.deleted, &got.at); err != nil {
+			return err
+		}
+		if got.seq != want.seq || got.kind != want.kind || got.id != want.id || got.deleted != want.deleted || !got.at.Equal(want.at) {
+			return mismatch
+		}
+	}
+	if rows.Next() {
+		return mismatch
+	}
+	return rows.Err()
+}
+
+// confirmProjectReceipt 核对 result（sql.Result，按原序号或版本清除标记的结果）与 err（error，执行错误）。
+// 返回数据库或确认失败错误。此时业务已提交，不能重做删除。旧回执未命中时也不能放宽条件清除较新的待办。
+func confirmProjectReceipt(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("未能确认原版本的项目同步登记")
+	}
+	return nil
+}
+
 // RecoverRemovals 无参数，启动时按原顺序重放尚未确认的删除、任务增改和解绑，返回扫描、账本或确认错误。
 // 只在确有待办时加载队列快照。读完游标再访问账本，避免争用同一个 SQLite 连接。
 func (s *Store) RecoverRemovals() error {
@@ -449,7 +501,7 @@ func (s *Store) flushRemovals(changes []removalChange, receipts *syncledger.Rece
 			err = s.RecordSyncChange(SyncModProjects, c.kind, c.id, c.deleted)
 		}
 		if err == nil {
-			_, err = s.db.Exec("DELETE FROM projects_pending_removals WHERE seq=?", c.seq)
+			err = confirmProjectReceipt(s.db.Exec("DELETE FROM projects_pending_removals WHERE seq=?", c.seq))
 		}
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("登记项目变更 %s/%s 失败：%w", c.kind, c.id, err))

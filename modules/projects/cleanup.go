@@ -314,6 +314,11 @@ func (m *Module) handleCleanupPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report, err := m.cleanupPreview(r.Context(), target)
+	// 用户确认后仍要重读冲突索引。宿主只能提供部分记录时保留明确的升级提示，不能把缺失证据当成确认过期。
+	if errors.Is(err, errConflictIndexIncomplete) {
+		writeErr(w, http.StatusConflict, errConflictIndexIncomplete)
+		return
+	}
 	if err != nil || len(report.Blockers) != 0 || input.Confirmation != report.Confirmation {
 		writeErr(w, http.StatusConflict, errors.New("清理条件已变化，请重新检查清理范围和同步设备"))
 		return
@@ -325,6 +330,7 @@ func (m *Module) handleCleanupPlan(w http.ResponseWriter, r *http.Request) {
 		warning = errRemovalPending.Error()
 	case errors.Is(err, errConflictIndexIncomplete):
 		writeErr(w, http.StatusConflict, errConflictIndexIncomplete)
+		return
 	case errors.Is(err, lifecycle.ErrChanged), errors.Is(err, lifecycle.ErrDeletionConflict), errors.Is(err, errProjectRestoring), errors.Is(err, errProjectCleaning):
 		writeErr(w, http.StatusConflict, errors.New("清理对象已变化，请重新检查"))
 		return
@@ -413,7 +419,7 @@ func (m *Module) commitPlanCleanup(ctx context.Context, report cleanupSummary) e
 	if len(changes) != expected {
 		return lifecycle.ErrChanged
 	}
-	if err = stageRemovals(tx, changes); err != nil {
+	if err = stageDeletionBatch(tx, changes); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

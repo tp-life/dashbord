@@ -171,8 +171,7 @@ func (s *Store) flushRecycle(item recycleReceipt, receipts *syncledger.Receipts)
 			return err
 		}
 	}
-	_, err = s.db.Exec("UPDATE "+table+" SET recycle_pending_at=NULL"+condition, item.id, item.raw, item.at)
-	return err
+	return confirmProjectReceipt(s.db.Exec("UPDATE "+table+" SET recycle_pending_at=NULL"+condition, item.id, item.raw, item.at))
 }
 
 // recoverEntityReceipt 接收 kind、id（需补登记的实体类型与标识），返回原操作的登记或账本错误。

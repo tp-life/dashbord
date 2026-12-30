@@ -88,6 +88,22 @@ func TestGroupCleanupReceiptAndReplay(t *testing.T) {
 	if r.Confirmation == "" || r.Detach != 1 || r.Affected != 2 {
 		t.Fatal("未正确核对项目范围", r)
 	}
+	// 独立项目库中，模拟写入组墓碑时意外丢失成员的解绑标记。组和成员必须一同回滚，
+	// 且同一份预检仍能重试。故障触发器的装卸在请求之间执行，不与业务事务竞争。
+	input := map[string]string{"id": id, "kind": "group", "batch": batch, "confirmation": r.Confirmation}
+	if _, err = s.db.Exec(`CREATE TRIGGER lose_group_member_receipt AFTER UPDATE OF pending_at ON projects_group_deletions
+ WHEN NEW.pending_at IS NOT NULL BEGIN UPDATE projects_items SET recycle_pending_at=NULL WHERE recycle_pending_at=NEW.pending_at; END`); err != nil {
+		t.Fatal(err)
+	}
+	if w := taskRequest(t, s, "POST", path, input); w.Code != 409 {
+		t.Fatal("成员待办丢失后仍完成清理", w.Code)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER lose_group_member_receipt"); err != nil {
+		t.Fatal(err)
+	}
+	if retry := preview(); retry.Confirmation != r.Confirmation || retry.Detach != 1 {
+		t.Fatal("组回滚后成员或清理范围改变", retry)
+	}
 	// 模拟组墓碑登记中断。参数为模块、类型、稳定标识和删除标记，项目变更照常交给内核，组墓碑只返回错误。
 	wb.SetSyncHook(func(module, kind, key string, deleted bool) error {
 		if kind == "group" && deleted {
@@ -95,7 +111,7 @@ func TestGroupCleanupReceiptAndReplay(t *testing.T) {
 		}
 		return wb.SyncTables.RecordSyncChange(module, kind, key, deleted)
 	})
-	w := taskRequest(t, s, "POST", path, map[string]string{"id": id, "kind": "group", "batch": batch, "confirmation": r.Confirmation})
+	w := taskRequest(t, s, "POST", path, input)
 	if w.Code != 200 || !json.Valid(w.Body.Bytes()) {
 		t.Fatal(w.Code, w.Body.String())
 	}
