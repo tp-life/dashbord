@@ -918,6 +918,9 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		if len(checkpoint.paths) > 0 {
 			report.Files = "restored"
 		}
+		if checkpoint.sharedFileAttempted {
+			report.SharedFiles = "restored"
+		}
 		// 不需要恢复版本时单独收尾。否则下一步登记会同时确认配置还原成功。
 		if !restoreVersion {
 			if err := completeRestore(); err != nil {
@@ -925,7 +928,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			}
 		}
 		cleanupConfig()
-		emit("rollback", "已核对并还原本次写入的环境文件与内联配置，其他共享路径需单独核对")
+		emit("rollback", "已核对并还原本次登记的配置与共享文件，目录数据需单独核对")
 		return nil
 	}
 	// failBeforeSwitch 接收 cause（配置或钩子错误），返回保留原失败原因的终态回执和恢复结果。
@@ -938,8 +941,16 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	}
 	uncertain = true
 	// 从写共享配置开始，即便 current 暂未切换，也不能推断运行中的旧版本没有受影响。
-	if err := e.syncSharedConfigs(client, checkpoint, proj, dep, relVersion, artifact != nil, sharedOptions, emit); err != nil {
-		return failBeforeSwitch(err)
+	configErr := e.syncSharedConfigs(client, checkpoint, proj, dep, relVersion, artifact != nil, sharedOptions, emit)
+	// 记录尝试过的操作，即使响应在目标替换之后丢失，也不能把没有结果解释成没有变更。
+	if checkpoint.sharedFileAttempted {
+		report.SharedFiles = "unverified"
+	}
+	if checkpoint.directoryAttempted {
+		report.SharedDirectory = "unverified"
+	}
+	if configErr != nil {
+		return failBeforeSwitch(configErr)
 	}
 
 	stage = "hook"
@@ -1193,7 +1204,7 @@ func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *r
 	if err := e.preserveRuntimeFiles(ctx, client, proj, dep, curManifest, targetManifest, targetDir, emit); err != nil {
 		return fmt.Errorf("保留运行文件失败: %w", err)
 	}
-	if err := e.syncSharedPaths(client, proj, dep, prevRelease, true, SharedSyncOptions{}, emit); err != nil {
+	if err := e.syncSharedPaths(client, proj, dep, prevRelease, true, SharedSyncOptions{}, nil, emit); err != nil {
 		return fmt.Errorf("恢复共享路径失败: %w", err)
 	}
 
@@ -1386,7 +1397,7 @@ func (e *Engine) RollbackChecked(ctx context.Context, deploymentID, targetVersio
 	if err := e.preserveRuntimeFiles(ctx, client, proj, dep, curManifest, targetManifest, targetDir, emit); err != nil {
 		return fail(err)
 	}
-	if err := e.syncSharedPaths(client, proj, dep, targetVersion, true, SharedSyncOptions{}, emit); err != nil {
+	if err := e.syncSharedPaths(client, proj, dep, targetVersion, true, SharedSyncOptions{}, nil, emit); err != nil {
 		return fail(err)
 	}
 
@@ -1699,7 +1710,6 @@ func copyFileLocal(src, dst string) error {
 // syncSharedConfigs 接收目标连接、配置现场、项目和实例投影、版本目录、目录标记、共享规则及日志回调。
 // 返回写入或挂接错误。环境与内联文件逐项保留现场，共享目录按用户确认的保护和初始化规则单独处理。
 func (e *Engine) syncSharedConfigs(client sshkit.Target, checkpoint *configCheckpoint, proj *records.Project, dep *deploymodel.Deployment, relVersion string, hasReleaseDir bool, syncOpts SharedSyncOptions, emit func(stage, format string, args ...any)) error {
-	depDir := dep.EffectiveRemoteDir()
 	effectiveShared := deploystore.EffectiveSharedPaths(proj, dep)
 	// 先合并项目默认值和实例覆盖，使实际写入与预览采用同一顺序。
 	mergedEnv := deploymodel.MergeEnvVars(proj.DefaultEnvVars, dep.EnvVars)
@@ -1714,7 +1724,6 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, checkpoint *configCheck
 		val = strings.ReplaceAll(val, "\n", `\n`)
 		envBuf.WriteString(fmt.Sprintf("%s=%s\n", k, val))
 	}
-	envPath := path.Join(depDir, "shared", ".env")
 	if len(mergedEnv) > 0 {
 		emit("config", "同步环境变量到 shared/.env（共 %d 项，其中服务默认 %d 项 / 实例覆盖 %d 项）",
 			len(mergedEnv), len(proj.DefaultEnvVars), len(dep.EnvVars))
@@ -1725,12 +1734,13 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, checkpoint *configCheck
 
 	// 复用同一份环境文件，避免容器编排从发布目录读到旧值。
 	if dep.ProcessMode == "docker" && dep.DockerConfig.DeployMode == "compose" && hasReleaseDir && relVersion != "" {
-		envLink := path.Join(depDir, "releases", relVersion, ".env")
-		_, _ = runDirScript(client, depDir, fmt.Sprintf("ln -sfn %s %s", sshkit.ShellQuote(envPath), sshkit.ShellQuote(envLink)))
+		if err := checkpoint.linkReleaseFile(relVersion, ".env"); err != nil {
+			return err
+		}
 	}
 
 	// 先挂接持久化内容，内联文件若位于已有共享目录下就不再重复创建软链接。
-	if err := e.syncSharedPaths(client, proj, dep, relVersion, hasReleaseDir, syncOpts, emit); err != nil {
+	if err := e.syncSharedPaths(client, proj, dep, relVersion, hasReleaseDir, syncOpts, checkpoint, emit); err != nil {
 		return err
 	}
 
@@ -1739,7 +1749,6 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, checkpoint *configCheck
 		if relPath == "" || relPath == "." {
 			continue
 		}
-		sharedFile := path.Join(depDir, "shared", relPath)
 		emit("config", "正在同步实例内联配置文件")
 		if err := checkpoint.write(relPath, cf.Content, "0644"); err != nil {
 			return err
@@ -1752,11 +1761,8 @@ func (e *Engine) syncSharedConfigs(client sshkit.Target, checkpoint *configCheck
 			}
 		}
 		if !alreadyCoveredBySharedPath && hasReleaseDir && relVersion != "" && dep.ProcessMode != "legacy" {
-			targetLink := path.Join(depDir, "releases", relVersion, relPath)
-			linkScript := fmt.Sprintf("set -e\nmkdir -p %s\nln -sfn %s %s\n",
-				sshkit.ShellQuote(path.Dir(targetLink)), sshkit.ShellQuote(sharedFile), sshkit.ShellQuote(targetLink))
-			if _, err := runDirScript(client, depDir, linkScript); err != nil {
-				return errors.New("软链配置文件失败，请核对发布目录")
+			if err := checkpoint.linkReleaseFile(relVersion, relPath); err != nil {
+				return err
 			}
 		}
 	}

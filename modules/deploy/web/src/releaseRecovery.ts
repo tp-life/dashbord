@@ -6,6 +6,8 @@ const fields = {
     hook: '执行钩子', switch: '切换版本', activate: '激活服务', health: '健康检查', caddy: '应用代理配置',
   }],
   files: ['环境与内联文件', { restored: '已恢复', unverified: '恢复待核实' }],
+  shared_files: ['显式替换的共享文件', { restored: '已恢复', unverified: '恢复待核实' }],
+  shared_directory: ['共享目录重置', { unverified: '请核对目录数据与备份' }],
   proxy: ['代理', {
     restored: '已还原文件，未重载新配置', files_only: '文件已还原，原配置是否生效待核实',
     reloaded: '已还原并重新加载', unverified: '恢复待核实',

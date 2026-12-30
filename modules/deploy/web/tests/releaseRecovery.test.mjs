@@ -25,3 +25,11 @@ test('旧版和异常恢复记录', () => {
     assert.deepEqual(recoveryRows({ pointer: 'verified', health }), [['恢复记录', '格式无法核实，请检查目标状态']])
   }
 })
+
+/** 无参数、无返回值。共享文件还原不能推断业务目录也已恢复，未知目录结论必须拒绝展示。 */
+test('共享文件恢复与目录核对分别展示', () => {
+  assert.deepEqual(recoveryRows({ shared_files: 'restored', shared_directory: 'unverified' }), [
+    ['显式替换的共享文件', '已恢复'], ['共享目录重置', '请核对目录数据与备份'],
+  ])
+  assert.deepEqual(recoveryRows({ shared_directory: 'restored' }), [['恢复记录', '格式无法核实，请检查目标状态']])
+})

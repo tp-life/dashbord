@@ -1,3 +1,4 @@
+// 本机和模拟远端均在临时目录中核对运行数据迁移、共享文件备份以及关联的版本链接。
 package deployer
 
 import (
@@ -211,6 +212,8 @@ func TestSyncSharedDirsMigrationAndNoClobberLocalAndRemote(t *testing.T) {
 	}
 }
 
+// TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote 接收 t（*testing.T，独立临时目录），无返回值。
+// 三次发布分别覆盖首次初始化、默认保留和显式替换，任一端的保护或备份与预期不符时失败。
 func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -219,6 +222,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 		{name: "local_fast_path", remote: false},
 		{name: "remote_posix_shell_path", remote: true},
 	} {
+		// 接收 t（*testing.T，单端子测试），无返回值。每端独占归档和现场，任一阶段备份或版本内容不符即失败。
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			depDir := filepath.Join(root, "app")
@@ -291,7 +295,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art1, "rel-v1", true, nil); err != nil {
 				t.Fatalf("transferAndExtract v1: %v", err)
 			}
-			if err := eng.syncSharedPaths(target, proj, dep, "rel-v1", true, SharedSyncOptions{}, nil); err != nil {
+			if err := eng.syncSharedPaths(target, proj, dep, "rel-v1", true, SharedSyncOptions{}, nil, nil); err != nil {
 				t.Fatalf("syncSharedPaths v1: %v", err)
 			}
 			if err := os.Symlink(filepath.Join(depDir, "releases", "rel-v1"), filepath.Join(depDir, "current")); err != nil {
@@ -340,7 +344,7 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art2, "rel-v2", true, nil); err != nil {
 				t.Fatalf("transferAndExtract v2: %v", err)
 			}
-			if err := eng.syncSharedPaths(target, proj, dep, "rel-v2", true, SharedSyncOptions{}, nil); err != nil {
+			if err := eng.syncSharedPaths(target, proj, dep, "rel-v2", true, SharedSyncOptions{}, nil, nil); err != nil {
 				t.Fatalf("syncSharedPaths v2: %v", err)
 			}
 			_ = os.Remove(filepath.Join(depDir, "current"))
@@ -375,7 +379,18 @@ func TestSeedOnceAndProtectedConfigLifecycleLocalAndRemote(t *testing.T) {
 			if err := eng.transferAndExtract(ctx, target, dep, proj, art3, "rel-v3", true, nil); err != nil {
 				t.Fatalf("transferAndExtract v3: %v", err)
 			}
-			if err := eng.syncSharedPaths(target, proj, dep, "rel-v3", true, SharedSyncOptions{OverrideConfigs: opts3.OverrideConfigs}, nil); err != nil {
+			// 显式替换需要与执行器一样创建私有现场，测试结束仅删除本次的临时副本。
+			checkpoint, err := startConfigCheckpoint(target, depDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// 清理回调无参数、无返回值，私有现场残留时向当前子测试报告错误。
+			t.Cleanup(func() {
+				if err := checkpoint.cleanup(); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := eng.syncSharedPaths(target, proj, dep, "rel-v3", true, SharedSyncOptions{OverrideConfigs: opts3.OverrideConfigs}, checkpoint, nil); err != nil {
 				t.Fatalf("syncSharedPaths v3: %v", err)
 			}
 			_ = os.Remove(filepath.Join(depDir, "current"))

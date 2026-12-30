@@ -5,9 +5,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"dashbord/modules/deploy/records"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -15,9 +15,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/records"
 	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/sshkit"
 )
@@ -638,12 +638,12 @@ func (e *Engine) syncSharedDirs(
 	hasReleaseDir bool,
 	emit func(stage, format string, args ...any),
 ) error {
-	return e.syncSharedPaths(client, nil, dep, relVersion, hasReleaseDir, SharedSyncOptions{}, emit)
+	return e.syncSharedPaths(client, nil, dep, relVersion, hasReleaseDir, SharedSyncOptions{}, nil, emit)
 }
 
-// syncSharedPaths manages both `seed_once` (initial data files/directories) and `protected_config`
-// (config files uploaded on first deploy, preserved thereafter unless explicitly overridden with `.bak` backup)
-// inside <depDir>/shared/<path> and symlinks them into the active release directory.
+// syncSharedPaths 接收 client（sshkit.Target，目标）、proj（*records.Project，可空投影）、dep（*deploymodel.Deployment，实例）、
+// relVersion（string，版本）、hasReleaseDir（bool，新包已解压）、opts（SharedSyncOptions，操作）、checkpoint（*configCheckpoint，显式覆盖现场）
+// 和 emit（可空日志函数），返回共享内容初始化、备份或挂接错误。默认路径不能覆盖已有内容。
 func (e *Engine) syncSharedPaths(
 	client sshkit.Target,
 	proj *records.Project,
@@ -651,22 +651,45 @@ func (e *Engine) syncSharedPaths(
 	relVersion string,
 	hasReleaseDir bool,
 	opts SharedSyncOptions,
+	checkpoint *configCheckpoint,
 	emit func(stage, format string, args ...any),
 ) error {
 	if dep == nil || dep.ProcessMode == "legacy" {
 		return nil
 	}
 	rules := deploystore.EffectiveSharedPaths(proj, dep)
+	depDir := dep.EffectiveRemoteDir()
+	if len(opts.OverrideConfigs)+len(opts.ReinitPaths) > 0 {
+		if checkpoint == nil || checkpoint.root != depDir || !hasReleaseDir {
+			return errors.New("缺少共享内容替换现场或新版本，拒绝覆盖")
+		}
+		if err := validateSharedSelection(rules, opts); err != nil {
+			return err
+		}
+		// 显式操作单独完成备份、替换和链接。重新走普通初始化会把旧版本的数据混回刚重置的目录。
+		override := toCleanPathSet(opts.OverrideConfigs)
+		reset := toCleanPathSet(opts.ReinitPaths)
+		remaining := make([]deploymodel.SharedPathRule, 0, len(rules))
+		for _, rule := range rules {
+			if !override[rule.Path] && !reset[rule.Path] {
+				remaining = append(remaining, rule)
+				continue
+			}
+			if err := checkpoint.replaceShared(relVersion, rule.Path, reset[rule.Path]); err != nil {
+				return err
+			}
+			if emit != nil {
+				emit("config", "已按确认范围替换共享内容并核对链接")
+			}
+		}
+		rules = remaining
+	}
 	if len(rules) == 0 {
 		return nil
 	}
 
-	overrideSet := toCleanPathSet(opts.OverrideConfigs)
-	reinitSet := toCleanPathSet(opts.ReinitPaths)
-	depDir := dep.EffectiveRemoteDir()
-
 	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
-		logs, err := syncSharedPathsLocal(depDir, rules, relVersion, hasReleaseDir, overrideSet, reinitSet)
+		logs, err := syncSharedPathsLocal(depDir, rules, relVersion, hasReleaseDir)
 		if err != nil {
 			return err
 		}
@@ -678,16 +701,16 @@ func (e *Engine) syncSharedPaths(
 		return nil
 	}
 
-	return syncSharedPathsRemote(client, depDir, rules, relVersion, hasReleaseDir, overrideSet, reinitSet, emit)
+	return syncSharedPathsRemote(client, depDir, rules, relVersion, hasReleaseDir, emit)
 }
 
+// syncSharedPathsLocal 接收 depDir（string，实例根）、rules（[]deploymodel.SharedPathRule，普通规则）、relVersion（string，版本）与
+// hasReleaseDir（bool，版本已解压），返回本机挂接日志或文件错误。只为缺失项初始化，显式覆盖已由配置现场处理。
 func syncSharedPathsLocal(
 	depDir string,
 	rules []deploymodel.SharedPathRule,
 	relVersion string,
 	hasReleaseDir bool,
-	overrideSet map[string]bool,
-	reinitSet map[string]bool,
 ) ([]string, error) {
 	var resolvedCur string
 	if c, err := filepath.EvalSymlinks(filepath.FromSlash(path.Join(depDir, "current"))); err == nil {
@@ -696,14 +719,12 @@ func syncSharedPathsLocal(
 		}
 	}
 
-	stamp := time.Now().Format("20060102-150405")
 	var logs []string
 	var mountedLabels []string
 
 	for _, rule := range rules {
 		relPath := rule.Path
 		sharedPath := filepath.FromSlash(path.Join(depDir, "shared", relPath))
-		forceOverwrite := reinitSet[relPath] || (rule.Mode == deploymodel.SharedModeProtectedConfig && overrideSet[relPath])
 
 		var curTarget string
 		if resolvedCur != "" {
@@ -738,7 +759,7 @@ func syncSharedPathsLocal(
 			if st, err := os.Lstat(sharedPath); err == nil && st.Mode().IsRegular() {
 				sharedExists = true
 			}
-			// 1. Seamless migration from unmigrated real file in current/<relPath>
+			// 首次迁移优先保留运行中的文件，避免被归档默认值覆盖。
 			if !sharedExists && curTarget != "" {
 				if cst, err := os.Lstat(curTarget); err == nil && cst.Mode().IsRegular() {
 					if err := copyFileLocal(curTarget, sharedPath); err != nil {
@@ -747,7 +768,7 @@ func syncSharedPathsLocal(
 					sharedExists = true
 				}
 			}
-			// 2. Seed on first deploy OR overwrite when explicitly requested (with .bak backup)
+			// 未迁移出旧文件时，才使用归档中的初始内容。
 			if relTarget != "" {
 				if rst, err := os.Lstat(relTarget); err == nil && rst.Mode().IsRegular() {
 					if !sharedExists {
@@ -756,18 +777,13 @@ func syncSharedPathsLocal(
 						}
 						sharedExists = true
 						logs = append(logs, fmt.Sprintf("首次初始化文件已落盘至 shared/%s", relPath))
-					} else if forceOverwrite {
-						_ = copyFileLocal(sharedPath, sharedPath+".bak")
-						_ = copyFileLocal(sharedPath, sharedPath+".bak-"+stamp)
-						if err := copyFileLocal(relTarget, sharedPath); err != nil {
-							return nil, err
-						}
-						logs = append(logs, fmt.Sprintf("已备份 shared/%s.bak 并更新远端文件 shared/%s", relPath, relPath))
 					}
 				}
 			}
 			if sharedExists && canLinkRelease && relTarget != "" {
-				_ = os.RemoveAll(relTarget)
+				if err := os.RemoveAll(relTarget); err != nil {
+					return nil, errors.New("无法替换版本内的共享文件链接")
+				}
 				if err := os.MkdirAll(filepath.Dir(relTarget), 0o755); err != nil {
 					return nil, err
 				}
@@ -779,22 +795,7 @@ func syncSharedPathsLocal(
 			continue
 		}
 
-		// Directory handling
-		sharedDirExists := false
-		if st, err := os.Stat(sharedPath); err == nil && st.IsDir() {
-			sharedDirExists = true
-		}
-
-		if sharedDirExists && forceOverwrite && relTarget != "" {
-			if rst, err := os.Lstat(relTarget); err == nil && rst.Mode()&os.ModeSymlink == 0 && rst.IsDir() {
-				bakDir := sharedPath + ".bak"
-				_ = os.RemoveAll(bakDir)
-				_ = os.Rename(sharedPath, bakDir)
-				sharedDirExists = false
-				logs = append(logs, fmt.Sprintf("已备份原目录至 shared/%s.bak 并重新初始化 shared/%s", relPath, relPath))
-			}
-		}
-
+		// 普通目录只补缺，运行期间生成的文件优先于归档内容。
 		if err := os.MkdirAll(sharedPath, 0o755); err != nil {
 			return nil, fmt.Errorf("创建共享目录 %s 失败: %w", sharedPath, err)
 		}
@@ -862,17 +863,17 @@ func detectLocalSharedKind(sharedPath, curTarget, relTarget string, rule deploym
 	return "dir"
 }
 
+// syncSharedPathsRemote 接收 client（sshkit.Target，执行连接）、depDir（string，实例根）、rules（[]deploymodel.SharedPathRule，普通规则）、
+// relVersion（string，版本）、hasReleaseDir（bool，已解压）和 emit（可空日志函数），返回目标端初始化或挂接错误。
+// 批量脚本不接收覆盖标志，避免绕开显式操作的现场校验。
 func syncSharedPathsRemote(
 	client sshkit.Target,
 	depDir string,
 	rules []deploymodel.SharedPathRule,
 	relVersion string,
 	hasReleaseDir bool,
-	overrideSet map[string]bool,
-	reinitSet map[string]bool,
 	emit func(stage, format string, args ...any),
 ) error {
-	stamp := time.Now().Format("20060102-150405")
 	var sb strings.Builder
 	sb.WriteString(`set -e
 copy_dir_noclobber() {
@@ -897,15 +898,11 @@ fi
 	for _, rule := range rules {
 		relPath := rule.Path
 		sharedPath := path.Join(depDir, "shared", relPath)
-		forceOverwrite := reinitSet[relPath] || (rule.Mode == deploymodel.SharedModeProtectedConfig && overrideSet[relPath])
 		defaultEmptyDir := !(rule.Mode == deploymodel.SharedModeProtectedConfig || deploymodel.GuessSharedPathMode(relPath) == deploymodel.SharedModeProtectedConfig || path.Ext(relPath) != "")
 
 		qShared := sshkit.ShellQuote(sharedPath)
 		qSharedParent := sshkit.ShellQuote(path.Dir(sharedPath))
 		qRelSub := sshkit.ShellQuote(relPath)
-		qBak := sshkit.ShellQuote(sharedPath + ".bak")
-		qBakTs := sshkit.ShellQuote(sharedPath + ".bak-" + stamp)
-
 		var relRoot, relTarget string
 		if relVersion != "" {
 			relRoot = path.Join(depDir, "releases", relVersion)
@@ -915,10 +912,6 @@ fi
 		qRelTarget := sshkit.ShellQuote(relTarget)
 		qRelParent := sshkit.ShellQuote(path.Dir(relTarget))
 
-		forceFlag := "0"
-		if forceOverwrite {
-			forceFlag = "1"
-		}
 		emptyDirFlag := "0"
 		if defaultEmptyDir {
 			emptyDirFlag = "1"
@@ -929,11 +922,9 @@ fi
 		}
 
 		sb.WriteString(fmt.Sprintf(`
-# --- Rule: %s ---
 shared_p=%s
 rel_root=%s
 rel_t=%s
-force_ov=%s
 empty_dir=%s
 has_rel=%s
 cur_t=""
@@ -963,11 +954,6 @@ if [ "$kind" = "file" ]; then
     if [ ! -f "$shared_p" ]; then
       cp -p "$rel_t" "$shared_p"
       printf '__DASHBORD_SLOG__=首次初始化文件已落盘至 shared/%%s\n' %s
-    elif [ "$force_ov" = "1" ]; then
-      cp -p "$shared_p" %s 2>/dev/null || true
-      cp -p "$shared_p" %s 2>/dev/null || true
-      cp -p "$rel_t" "$shared_p"
-      printf '__DASHBORD_SLOG__=已备份 shared/%%s.bak 并覆盖更新远端文件 shared/%%s\n' %s %s
     fi
   fi
   if [ -f "$shared_p" ] && [ "$can_link" = "1" ]; then
@@ -976,11 +962,6 @@ if [ "$kind" = "file" ]; then
     ln -s "$shared_p" "$rel_t"
   fi
 elif [ "$kind" = "dir" ]; then
-  if [ -d "$shared_p" ] && [ "$force_ov" = "1" ] && [ -n "$rel_t" ] && [ ! -L "$rel_t" ] && [ -d "$rel_t" ]; then
-    rm -rf %s
-    mv "$shared_p" %s
-    printf '__DASHBORD_SLOG__=已备份原目录至 shared/%%s.bak 并重新初始化 shared/%%s\n' %s %s
-  fi
   mkdir -p "$shared_p"
   if [ -n "$cur_t" ]; then copy_dir_noclobber "$cur_t" "$shared_p"; fi
   if [ "$can_link" = "1" ]; then
@@ -990,9 +971,8 @@ elif [ "$kind" = "dir" ]; then
     ln -s "$shared_p" "$rel_t"
   fi
 fi
-`, relPath, qShared, qRelRoot, qRelTarget, forceFlag, emptyDirFlag, hasRelFlag, qRelSub,
-			qSharedParent, qRelSub, qBak, qBakTs, qRelSub, qRelSub, qRelParent,
-			qBak, qBak, qRelSub, qRelSub, qRelParent))
+`, qShared, qRelRoot, qRelTarget, emptyDirFlag, hasRelFlag, qRelSub,
+			qSharedParent, qRelSub, qRelParent, qRelParent))
 		mountedLabels = append(mountedLabels, "shared/"+relPath)
 	}
 

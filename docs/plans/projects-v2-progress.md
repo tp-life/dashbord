@@ -64,7 +64,7 @@
 | Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、拒绝与停用失效、同号确认隔离。前端确认范围 8 项通过 | 生产及预发实际确认流程 |
 | Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消、按批暂存与缺失回执拦截 | [整批复核与单次采样](./projects-v2-implementation.md#分批发布与故障恢复)、多主机滚动和并行 |
 | Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、配置冲突、权限撤销、动作替换、预览过期和重启失效 | [巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)、真实目标更换及配置漂移 |
-| Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | [代理部分恢复](../../modules/deploy/caddy/recovery_test.go)、回滚期间指向变化及远端故障注入 |
+| Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对[共享文件恢复与目录备份](../../modules/deploy/deployer/shared_replacement_test.go) | [代理部分恢复](../../modules/deploy/caddy/recovery_test.go)、回滚期间指向变化及远端故障注入 |
 | Q50 | 集中版 | [configuration_history](../../modules/deploy/store/configuration_history_test.go) · 历史加密、差异脱敏、草稿恢复和旧确认 | 历史替换、切换窗口和真实凭据轮换 |
 | Q51 | 集中版 | [巡检记录](../../modules/deploy/store/inspections_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 离线重连、重启、从项目页定位真实异常实例 |
 | Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 中断后重新计数、跳板变更与实际启动条件 |
@@ -3016,3 +3016,11 @@ git diff --check
 
 - **同步与备份**　项目默认规则及部署实例配置沿用第 1 类 projects 兼容分区，仍由各自模块管理。预检结论、即时权限和确认号属于第 3 类本机内存状态，不同步、不备份。无新增表、持久化设置或出站变更。
 - **待验证**　[预检和配置归属用例](./projects-v2-implementation.md#分批发布与故障恢复)已写入，编译、Go 回归和竞态检查集中到 Phase 9 编码完成后。真实多机批次及托管服务授权变化仍待联验。
+
+### Phase 9 · Q49 共享文件恢复与激活前检查
+
+2026-12-31，本机与远端共用显式覆盖流程，备份或配置挂接失败时停止激活。共享文件和托管配置一起检查原件与候选值，恢复记录单列共享文件结论。目录重置保留原目录和已有备份，若后续发布失败，提示人工核对可能新增的业务数据。
+
+- **同步与备份**　实例规则沿用第 1 类 projects 兼容分区。恢复状态为第 3 类本机执行证据，写入既有回执 JSON。目标机副本、私有临时文件及目录备份仅供现场核对，不纳入跨端同步或整机备份。无新增表或设置。
+- **已检查**　对配置暂存、替换、恢复和挂接脚本的 10 个静态片段执行 `sh -n`，语法通过。未连接真实目标。
+- **待验证**　[共享内容恢复及回执用例](./projects-v2-implementation.md#分批发布与故障恢复)留到阶段末集中执行。另需验证真实磁盘满、跨文件系统、断线和并发写入的恢复边界。

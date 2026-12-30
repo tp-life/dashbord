@@ -209,6 +209,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 2. 执行[观察窗口](../../modules/deploy/deployer/inspection_test.go)、[发布身份](../../modules/deploy/deployer/release_identity_test.go)和[回执事务](../../modules/deploy/store/release_result_test.go)。分别模拟单次 503、响应期间移除链接、发布前人工切换、回滚探活失败及并发编辑。确认无重复切换、无旧指向误报、无新草稿覆盖。
 3. 执行[代理恢复](../../modules/deploy/caddy/recovery_test.go)与[恢复历史](../../modules/deploy/web/tests/releaseRecovery.test.mjs)。代理旧文件恢复后让重载失败，核对原失败原因、现场保留和界面提示。模拟目标只记录命令顺序，真实多主机滚动、Caddy 文件权限与重载仍需在隔离环境联验。
 4. 执行[预检分级](../../modules/deploy/domain/delivery/preflight_test.go)、[共享路径与配置归属](../../modules/deploy/deployer/configuration_checkpoint_test.go)和[发布确认](../../modules/deploy/tasks/review_test.go)。核对未知环境与失真磁盘读数、同路径重复选择、受保护目录与内联配置冲突，以及预览后撤销本机权限。另验仅末台配置冲突时整批无法受理。
+5. 核对[显式替换与恢复](../../modules/deploy/deployer/shared_replacement_test.go)、[共享内容生命周期](../../modules/deploy/deployer/runtime_preserve_test.go)及[恢复记录展示](../../modules/deploy/web/tests/releaseRecovery.test.mjs)。覆盖备份位置冲突、归档内同名目录、人工编辑、目录备份轮换与重置后业务写入。真实目标另验备份空间不足、跨文件系统移动及 SSH 应答丢失。
 
 ### 部署环境与归档授权
 

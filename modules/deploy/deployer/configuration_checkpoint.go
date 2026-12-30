@@ -91,6 +91,12 @@ func validateConfigTargets(files []deploymodel.ConfigFile, rules []deploymodel.S
 	}
 	reinit := toCleanPathSet(opts.ReinitPaths)
 	seen := map[string]bool{".env": true}
+	// 显式操作还会写入同级备份。把它作为文件目标校验，避免备份覆盖其他规则、内联配置或其父目录。
+	for _, selected := range [][]string{opts.OverrideConfigs, opts.ReinitPaths} {
+		for _, rel := range selected {
+			seen[rel+".bak"] = true
+		}
+	}
 	for _, file := range files {
 		// 兼容原有的相对路径前缀，同时拒绝会被根目录清洗重定向的路径。归档清单不能作为内联配置覆盖。
 		raw := strings.TrimSpace(file.Path)
@@ -123,10 +129,11 @@ func validateConfigTargets(files []deploymodel.ConfigFile, rules []deploymodel.S
 
 // configCheckpoint 由一次持有实例锁的交付独占。只保存目标路径和文件序号，正文不回传、不写入日志或同步。
 type configCheckpoint struct {
-	client              sshkit.Target
-	root, work          string
-	paths               []string
-	finished, attempted bool
+	client                                  sshkit.Target
+	root, work                              string
+	paths                                   []string
+	finished, attempted                     bool
+	sharedFileAttempted, directoryAttempted bool
 }
 
 // startConfigCheckpoint 接收 client（当前目标连接）、root（实例目录），返回私有工作目录或创建错误。
@@ -168,11 +175,21 @@ func (c *configCheckpoint) write(rel, content, mode string) error {
 	if err := c.client.WriteRemoteFileSudo(prefix+".new", content, "0600"); err != nil {
 		return errors.New("无法暂存候选配置")
 	}
+	return c.install(rel, prefix, mode)
+}
+
+// install 接收 rel（string，共享相对路径）、prefix（string，私有候选副本前缀）和 mode（string，托管权限或空值）。
+// 返回备份或原子替换错误。空权限专用于来自归档的显式共享替换，沿用原文件权限并额外保留持久备份。
+func (c *configCheckpoint) install(rel, prefix, mode string) error {
+	if c.finished || c.attempted {
+		return errors.New("配置现场已结束，禁止继续替换")
+	}
 	base := "set -e\n" + c.guard(rel) + "base=" + sshkit.ShellQuote(prefix) + "\n"
 	if _, err := runDirScript(c.client, c.root, base+`
 if [ -e "$dest" ]; then
   [ -f "$dest" ] || exit 1
   cp -p "$dest" "$base.old"
+  cmp -s "$dest" "$base.old"
 else
   touch "$base.absent"
 fi
@@ -180,24 +197,52 @@ fi
 		return errors.New("原配置不可备份，拒绝覆盖")
 	}
 	c.paths = append(c.paths, rel)
-	// 替换前核对旧值，并在目标同目录创建候选文件，避免跨文件系统改名时留下部分写入的正文。
-	// 纯配置同步不会执行版本切换时的属主修正，因此对已有文件继承属主，确保运行用户仍能读取环境文件。
-	script := base + `
-mkdir -p "$(dirname "$dest")"
-tmp=$(mktemp "$dest.dashbord.XXXXXXXX")
-trap 'rm -f "$tmp"' EXIT
+	// 托管配置沿用原属主并使用固定权限。归档覆盖保留原文件的访问权限，首次创建时沿用归档权限。
+	prepare := `
 if [ -f "$base.old" ]; then
   cp -p "$base.old" "$tmp"
   chmod 0600 "$tmp"
 fi
 cat "$base.new" > "$tmp"
 chmod ` + mode + ` "$tmp"
+`
+	if mode == "" {
+		c.sharedFileAttempted = true
+		// 最新备份和独立备份均须可读回。禁止跟随备份链接或向同名目录内写入。
+		// 在同一目录创建副本并改名，避免磁盘满时截断原配置或上一次备份。
+		prepare = `
+if [ -f "$base.old" ]; then
+  [ ! -L "$dest.bak" ]
+  if [ -e "$dest.bak" ]; then [ -f "$dest.bak" ]; fi
+  backup=$(mktemp "$dest.bak-XXXXXXXX")
+  cp -p "$base.old" "$backup"
+  cmp -s "$base.old" "$backup"
+  cp -p "$backup" "$tmp"
+  cmp -s "$base.old" "$tmp"
+  mv -f "$tmp" "$dest.bak"
+  cmp -s "$base.old" "$dest.bak"
+  tmp=$(mktemp "$dest.dashbord.XXXXXXXX")
+  cp -p "$base.old" "$tmp"
+  cat "$base.new" > "$tmp"
+else
+  cp -p "$base.new" "$tmp"
+fi
+`
+	}
+	// 替换前复核原件和候选内容，目标漂移时保留现场，不用旧副本强行覆盖。
+	script := base + `
+mkdir -p "$(dirname "$dest")"
+tmp=$(mktemp "$dest.dashbord.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+` + prepare + `
+cmp -s "$base.new" "$tmp"
 if [ -f "$base.old" ]; then
   cmp -s "$base.old" "$dest"
 else
   [ ! -e "$dest" ] || exit 1
 fi
 mv -f "$tmp" "$dest"
+cmp -s "$base.new" "$dest"
 `
 	if _, err := runDirScript(c.client, c.root, script); err != nil {
 		return errors.New("目标文件发生变化或写入失败，已中止配置替换")
@@ -230,12 +275,15 @@ else
 fi
 `
 		checks.WriteString(guard)
+		// 备份失败且内容仍为原件时不改写目标。新旧正文相同时仍须恢复可能已改变的权限和属主。
 		restore.WriteString(guard + `
 if [ -f "$base.old" ]; then
-  tmp=$(mktemp "$dest.dashbord.XXXXXXXX")
-  trap 'rm -f "$tmp"' EXIT
-  cp -p "$base.old" "$tmp"
-  mv -f "$tmp" "$dest"
+  if ! cmp -s "$base.old" "$dest" || cmp -s "$base.old" "$base.new"; then
+    tmp=$(mktemp "$dest.dashbord.XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    cp -p "$base.old" "$tmp"
+    mv -f "$tmp" "$dest"
+  fi
   cmp -s "$base.old" "$dest"
 elif [ -f "$base.absent" ]; then
   rm -f "$dest"
