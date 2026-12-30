@@ -129,7 +129,7 @@ node scripts/e2e-projects-return.mjs bin/dashbord > projects-return.json
 
 ### 跨项目前置与抽屉编辑
 
-在阶段末的项目包测试中核对[依赖分页与失效用例](../../modules/projects/prerequisites_test.go)。使用同一个生产前端构建运行[键盘和触控联验](../../scripts/e2e-projects-input.mjs)。
+在阶段末的项目包测试中核对[依赖分页与失效用例](../../modules/projects/prerequisites_test.go)和[父级搜索与回收用例](../../modules/projects/task_family_test.go)。使用同一个生产前端构建运行[键盘和触控联验](../../scripts/e2e-projects-input.mjs)。
 
 ```sh
 node scripts/e2e-projects-input.mjs bin/dashbord > projects-input.json
@@ -137,7 +137,8 @@ node scripts/e2e-projects-input.mjs bin/dashbord > projects-input.json
 
 1. 在 360、768 和 1366 像素宽的独立浏览器环境中打开任务抽屉。另一项目的后继任务应不可选，已完成且前置链有效的任务应可选。搜索其他候选时，已选标题仍保留。
 2. 保持抽屉打开，由控制端回收已选的前置任务，等待标题消失和失效提示。按原批次恢复，确认标题重新出现，手写内容未丢失。保存并移动任务后读回原前置标识，核对同列其他卡片未改变。
-3. 使用隔离库另验翻页边界、跨项目间接闭环、离线成环后拒绝推进和解除后恢复。十万任务下另测搜索耗时与响应体大小，稀疏子串匹配仍可能扫描大量任务。
+3. 从另一张卡片搜索并选中刚编辑的父任务。保存后打开父任务，设置完成并确认保留未完事项。控制端随即修改子任务标题，抽屉应显示新标题并取消勾选。重新确认后核对父任务已完成，子任务仍未完成，保留新标题与原挂接关系。
+4. 使用隔离库另验翻页边界、最后一个子项回收后拒绝旧确认、恢复后按新版本确认、跨项目间接闭环、离线成环后拒绝推进和解除后恢复。十万任务下另测搜索耗时与响应体大小，稀疏子串匹配仍可能扫描大量任务。
 
 ### 千项目目录跨版本对照
 

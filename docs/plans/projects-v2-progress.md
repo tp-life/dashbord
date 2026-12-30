@@ -29,7 +29,7 @@
 | Q14 | 集中版 | [project_stage](../../modules/projects/project_stage_test.go) · 暂停、归档和恢复保留阶段 | 长期闲置和失败下的状态展示 |
 | Q15 | 集中版 | [requirements](../../modules/projects/requirements_test.go) · 重复确认、过期编辑、任务关联与回收 | 真实模型拆解后的人工采纳 |
 | Q16 | 集中版 | [task_type](../../modules/projects/task_type_test.go) · 类型筛选、旧表单保留分类及恢复 | 老客户端混用的编辑往返 |
-| Q17 | 集中版 | [task_work](../../modules/projects/task_work_test.go) · 非法父级及未完成事项阻断，清单冲突 | 手机端父子任务确认 |
+| Q17 | 集中版 | [task_work](../../modules/projects/task_work_test.go) · 非法父级及未完成事项阻断，清单冲突 | [父级搜索与跨窗口确认](./projects-v2-implementation.md#跨项目前置与抽屉编辑)待集中执行，另需手机实测 |
 | Q18 | 集中版 | [board_layout](../../modules/projects/board_layout_test.go) · 新旧列、重开、移除预览及混合工作列 | 多端同时改列并拖动 |
 | Q19 | 集中版 | [task_dependencies](../../modules/projects/task_dependencies_test.go) · 跨项目阻塞、人工推进依据、排程排除 | [跨项目依赖环和失效引用重查](./projects-v2-implementation.md#跨项目前置与抽屉编辑)待集中执行 |
 | Q20 | 集中版 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试 | 真实迭代关闭与里程碑并行使用 |
@@ -2704,3 +2704,9 @@ git diff --check
 - **源码核对**　旧选择器请求工作台全部任务明细，截取前 100 个匹配项，抽屉打开期间没有监听其他项目的回收和恢复。现改为[摘要查询](../../modules/projects/prerequisites.go)与[独立分页](../../modules/projects/web/src/TaskDependencies.tsx)。候选和已选项分别读取，单页上限 50。拆分时只在本项目已有计划中翻页。
 - **依赖与同步**　[依赖图](../../modules/projects/domain/board/dependencies.go)把能回到当前任务的前置链标为不可选，不回传路径。已有悬空关联仍可保留或解除。查询、翻页位置、候选摘要和本机判定按第 3 类排除同步及备份。关系版本与人工越过记录仍由项目任务写事务保存，沿用项目同步及恢复协议。
 - **待验**　已编写[分页、离线成环和回收恢复用例](../../modules/projects/prerequisites_test.go)，并扩展[抽屉编辑联验](./projects-v2-implementation.md#跨项目前置与抽屉编辑)。阶段末统一执行。分页限制返回数量，字面搜索和长依赖链的实际耗时仍待采样。
+
+### Phase 9 · Q17、Q66、Q68、Q69 父子任务与完成确认
+
+- **读取范围**　[任务抽屉](../../modules/projects/web/src/TaskWorkFields.tsx)改为读取[直接关系摘要](../../modules/projects/task_family.go)，仅展开时按编号查询同项目候选，每页最多 50 项。直接子项完整返回，避免截断完成清单。回收中的子项仍限制挂接，不回传标题。
+- **确认与同步**　项目变更触发重查，清单变更、窗口隐藏或读取失败时撤销旧确认。[完成规则](../../modules/projects/domain/board/work.go)拒绝最后一项消失后的旧清单。候选、查询位置、可见周期和确认状态属本机临时数据，按第 3 类排除同步及备份。父级标识和检查项仍使用现有项目任务同步及恢复路径。
+- **待验**　已补[回收与分页用例](../../modules/projects/task_family_test.go)和[键盘与触控脚本](../../scripts/e2e-projects-input.mjs)。阶段末集中执行。大量直接子项的响应大小、浏览器渲染耗时和手机操作仍需实测。

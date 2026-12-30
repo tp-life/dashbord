@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Q19、Q66–Q68 通过临时工作台与浏览器协议验证看板的键盘和触控路径。
+/** Q17、Q19、Q66–Q68 通过临时工作台与浏览器协议验证看板的键盘和触控路径。
  * 仅使用本轮合成的任务。报告不含正文、身份、存储内容或真实工作台地址。 */
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -232,6 +232,44 @@ async function sample(app, browser, root, size) {
       const latest = (await request(app.api, 'GET', path + 'plan')).tasks
       report.checks.returned = latest.length === 2 && latest.some(row => row.id === target.id && row.status === 'todo')
     }
+    // 通过真实选择器挂接另一张卡片。搜索仅限本项目且排除自身，不能将跨项目前置误作父级。
+    await press('openChild', cards, other.title)
+    await press('openParents', modal + ' button', '选择父任务')
+    await press('searchParents', modal + ' input[aria-label="搜索父任务"]')
+    await tab.type('输入核对')
+    const parentSelect = 'probe.node(' + JSON.stringify(modal + ' select[aria-label="父任务候选"]') + ')'
+    await check('parentScope', parentSelect + '?.options.length === 2 && ' + parentSelect +
+      '.options[1].value === ' + JSON.stringify(target.id))
+    await check('selectParent', 'probe.choose(' + JSON.stringify(target.id) + ')')
+    await check('parentPreview', '!!probe.node("[role=dialog] button","更换父任务") && ' +
+      'document.querySelector("[role=dialog]").innerText.includes("输入核对")')
+    await press('saveChild', modal + ' button', '保存')
+    await check('childSaved', '!document.querySelector("[role=dialog]") && ' +
+      'document.querySelector("[data-task-board]")?.getAttribute("aria-busy") === "false"')
+    const child = (await request(app.api, 'GET', path + 'plan')).tasks.find(row => row.id === other.id)
+    report.checks.attached = child?.work?.parent_task_id === target.id && child.status === 'todo'
+    if (!report.checks.attached) throw new Error('attached')
+
+    // 仍打开原父任务时由控制端更新子项。等待新标题出现，排除重新读取期间暂时移除勾选框造成的误报。
+    await press('openParent', cards, '输入核对')
+    await check('finishParent', 'probe.choose("done")')
+    const approval = modal + ' input[aria-label="确认保留未完事项"]'
+    const checked = 'probe.node(' + JSON.stringify(approval) + ')?.checked'
+    await press('approveChild', approval)
+    await check('approvalRecorded', checked + ' === true')
+    await request(app.api, 'PUT', root + 'tasks/' + encodeURIComponent(child.id), {
+      ...child, expected_updated_at: child.updated_at, title: '子任务版本已更新',
+    })
+    await check('approvalRevoked', checked + ' === false && document.querySelector("[role=dialog]").innerText.includes("子任务 · 子任务版本已更新")')
+    await press('approveAgain', approval)
+    await check('freshApproval', checked + ' === true')
+    await press('saveParent', modal + ' button', '保存')
+    await check('parentSaved', '!document.querySelector("[role=dialog]")')
+    const family = (await request(app.api, 'GET', path + 'plan')).tasks
+    report.checks.onlyParentDone = family.some(row => row.id === target.id && row.status === 'done' && !row.end_reason) &&
+      family.some(row => row.id === child.id && row.title === '子任务版本已更新' && row.status === 'todo' &&
+        row.work?.parent_task_id === target.id)
+
   } catch (err) {
     report.failure = Object.hasOwn(report.checks, err.message) ? err.message : 'unexpected'
   } finally {

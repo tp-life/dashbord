@@ -1,8 +1,9 @@
 /** 任务明细编辑。父任务通过稳定标识关联，检查项的增删与排序只修改当前表单。 */
-import { useEffect, useState } from 'react'
-import { planApi, type Task, type TaskCheck, type TaskWork, type Unfinished } from './api'
+import { useLayoutEffect, useState } from 'react'
+import { planApi, type ParentPage, type TaskFamily, type Task, type TaskCheck, type TaskWork, type Unfinished } from './api'
 import { operationId } from './taskRequests'
-import { Field, Notice } from './runtime'
+import { Field, Notice, useLiveEvent } from './runtime'
+import { useResourceWindow } from './useResourceVisibility'
 
 /** 接收 work（原始明细），返回可见检查项及稳定顺序，无异常。已移除项由服务端保留，不允许用旧 ID 重新添加。 */
 export function visibleChecks(work?: TaskWork) {
@@ -16,34 +17,48 @@ export function useTaskWork(project: string, task: Task | undefined, initial: Ta
   // 标签逐行输入，保留编辑中的空行，提交时才排除空值。旧草稿未带标签时取原任务集合。
   const [labelText, setLabelText] = useState((initial?.issue_labels ?? task?.work?.issue_labels ?? []).join('\n'))
   const [work, setWork] = useState<TaskWork>(() => ({ timing: initial?.timing, parent_task_id: initial?.parent_task_id, estimate: initial?.estimate, acceptance: initial?.acceptance, checklist: Object.fromEntries(visibleChecks(initial)) }))
-  const [rows, setRows] = useState<Task[]>([])
+  const self = task?.id ?? ''
+  const parent = work.parent_task_id ?? ''
+  const { visibility, isCurrent } = useResourceWindow()
   const [attempt, setAttempt] = useState(0)
-  const [readError, setReadError] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [family, setFamily] = useState<TaskFamily | null>()
   const [confirmed, setConfirmed] = useState('')
   const [error, setError] = useState('')
 
-  // 查询完整项目，不能使用看板当前筛选结果，避免遗漏其他里程碑或已完成的子任务。
-  useEffect(() => {
-    if (hidden) return
+  // 项目刷新可能只改变子任务，父任务自身的更新时间不一定变化。重查期间不允许继续沿用上次授权。
+  useLiveEvent(event => {
+    if (event.type === 'reset' || event.type === 'features.changed') setConfirmed('')
+    if (event.type === 'projects.changed' || event.type === 'reset' || event.type === 'features.changed') {
+      setAttempt(value => value + 1)
+    }
+  })
+  useLayoutEffect(() => {
+    // 即使隐藏和恢复被合并为一次绘制，也不把上个窗口周期的确认带回来。
+    setConfirmed('')
+  }, [project, self, hidden, visibility, finishing])
+  useLayoutEffect(() => {
+    setFamily(undefined)
+    if (hidden || !visibility) return
+    // 新建任务还没有可挂靠它的子项。用户展开选择器时再校验项目，避免为每份新草稿读取空关系。
+    if (!self && !parent) {
+      setFamily({ children: [], can_attach: true })
+      return
+    }
     const controller = new AbortController()
-    setLoading(true)
-    void planApi.allTasks({ project_id: project, status: 'all' }, controller.signal).then(tasks => {
-      if (controller.signal.aborted) return
-      setRows(tasks.filter(row => row.project_id === project))
-      setReadError(false)
-      setLoading(false)
+    void planApi.family(project, self, parent, controller.signal).then(result => {
+      if (!controller.signal.aborted) setFamily(result)
     }, () => {
       if (controller.signal.aborted) return
-      setRows([])
-      setReadError(true)
-      setLoading(false)
+      setFamily(null)
+      setConfirmed('')
     })
+    // 无参数和返回值。隐藏、刷新和切换父级时取消旧查询，迟到的响应不能覆盖新关系。
     return () => controller.abort()
-  }, [project, hidden, attempt])
+  }, [project, self, parent, hidden, visibility, attempt, finishing])
 
-  const children = task ? rows.filter(row => row.work?.parent_task_id === task.id) : []
-  const parents = rows.filter(row => row.id !== task?.id && !row.work?.parent_task_id && !children.length)
+  const loading = family === undefined
+  const readError = family === null
+  const children = family?.children ?? []
   const checks = visibleChecks(work)
   const pending: Unfinished[] = []
   if (finishing) {
@@ -55,7 +70,11 @@ export function useTaskWork(project: string, task: Task | undefined, initial: Ta
     }
   }
   const token = JSON.stringify(pending)
-  const approved = !!pending.length && confirmed === token
+  // 无关项目事件只触发复核。已核实的清单发生过变化后，即使稍后恢复原文，也需要再次确认。
+  useLayoutEffect(() => {
+    if (family && confirmed && confirmed !== token) setConfirmed('')
+  }, [family, confirmed, token])
+  const approved = (!self || !!family) && !!pending.length && confirmed === token
   const problem = finishing && !!task && loading ? '正在核对未完成的子任务，请稍后保存'
     : finishing && !!task && readError ? '请刷新任务关系后再完成当前任务'
     : checks.some(([, item]) => !item.text?.trim()) ? '请填写或移除空白检查项'
@@ -64,13 +83,23 @@ export function useTaskWork(project: string, task: Task | undefined, initial: Ta
     : pending.length && !approved ? '请先处理未完事项，或确认例外后保存' : ''
   const source = task?.work?.issue
   const fields = source ? { ...work, issue_labels: [...new Set(labelText.split('\n').map(value => value.trim()).filter(Boolean))] } : work
-  return { work: fields, source, labelText, setLabelText, setWork, children, parents, checks, pending, token, approved, setConfirmed, problem, readError, loading, setAttempt, error, setError }
+  return { work: fields, source, labelText, setLabelText, setWork, project, self, family, isCurrent, pageKey: visibility + '/' + attempt, children, checks, pending, token, approved, setConfirmed, problem, readError, loading, setAttempt, error, setError }
 }
 
 /** 接收 model（当前任务编辑状态）及 changed（通知未保存变更的回调），返回父级、估算、验收、检查项及例外确认控件。
  * 操作号生成失败保留已有输入，父任务不可用时仍允许显式解除。 */
 export function TaskWorkFields({ model, changed }: { model: ReturnType<typeof useTaskWork>; changed: () => void }) {
-  const { work, setWork, children, parents, checks, pending, approved, setConfirmed, token } = model
+  const { work, setWork, children, family, checks, pending, approved, setConfirmed, token } = model
+  // 搜索词属于当前抽屉，翻页游标属于当前快照。项目刷新时只重建候选页，保留输入焦点和检索词。
+  const [parentQuery, setParentQuery] = useState<string>()
+  /** 接收 id（候选标识，空串表示解除），无返回值。只有明确变更才标记表单已修改，检索不会改写草稿。 */
+  function chooseParent(id: string) {
+    if (!model.isCurrent()) return
+    setParentQuery(undefined)
+    if (id === (work.parent_task_id ?? '')) return
+    changed()
+    setWork({ ...work, parent_task_id: id })
+  }
   /** 接收 next（新的有序检查项列表），写回稳定身份与位置，无返回值。清单变更会撤销未提交的例外授权。 */
   function replace(next: [string, TaskCheck][]) {
     changed()
@@ -101,15 +130,23 @@ export function TaskWorkFields({ model, changed }: { model: ReturnType<typeof us
       <span className="text-xs text-muted">保存只修改任务。前往「协作 → Issues」核对并确认写回。</span>
     </Field>}
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <Field label="父任务">
-        <select className="ui-select" value={work.parent_task_id ?? ''} disabled={model.loading}
-          onChange={event => { changed(); setWork({ ...work, parent_task_id: event.target.value }) }}>
-          <option value="">无父任务</option>
-          {work.parent_task_id && !parents.some(row => row.id === work.parent_task_id) &&
-            <option value={work.parent_task_id}>原父任务暂不可用或层级冲突</option>}
-          {parents.map(row => <option key={row.id} value={row.id}>#{row.number} · {row.title}</option>)}
-        </select>
-      </Field>
+      <div className="min-w-0 space-y-1.5 text-[13px]">
+        <div className="break-words">父任务 · {model.loading ? '正在核对…' : !work.parent_task_id ? '无'
+          : family?.parent ? '#' + family.parent.number + ' · ' + family.parent.title : '原父任务暂不可用或层级冲突'}</div>
+        {family && !family.can_attach && <p className="text-muted">已有子任务（含回收站），无法再指定父任务。</p>}
+        <div className="flex flex-wrap gap-2">
+          {family?.can_attach && <button type="button" className="ui-btn ui-btn-sm" aria-expanded={parentQuery !== undefined}
+            onClick={() => setParentQuery(parentQuery === undefined ? '' : undefined)}>{parentQuery !== undefined ? '收起父任务' : work.parent_task_id ? '更换父任务' : '选择父任务'}</button>}
+          {work.parent_task_id && <button type="button" className="ui-btn ui-btn-sm" onClick={() => chooseParent('')}>解除父任务</button>}
+        </div>
+        {parentQuery !== undefined && (model.loading || family?.can_attach) && <div className="space-y-1.5">
+          <input className="ui-input w-full" type="search" aria-label="搜索父任务" placeholder="搜索任务标题或编号" maxLength={200}
+            value={parentQuery} onChange={event => { event.stopPropagation(); setParentQuery(event.target.value) }}
+            onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} />
+          {family?.can_attach && <ParentPicker key={model.pageKey + '/' + parentQuery} query={parentQuery}
+            project={model.project} self={model.self} choose={chooseParent} />}
+        </div>}
+      </div>
       <Field label="估算（点）">
         <input className="ui-input" type="number" min={0} step={1} max={1000000} placeholder="未估算"
           value={work.estimate || ''} onChange={event => { changed(); setWork({ ...work, estimate: Number(event.target.value) }) }} />
@@ -165,10 +202,10 @@ export function TaskWorkFields({ model, changed }: { model: ReturnType<typeof us
         </div>
       })}
     </div>
-    {!!pending.length && <div className="space-y-2 rounded-md border border-hairline p-3 text-[13px]">
+    {(!model.self || family) && !!pending.length && <div className="space-y-2 rounded-md border border-hairline p-3 text-[13px]">
       <strong>还有 {pending.length} 项未完成</strong>
       {pending.map(item => <p className="break-words" key={item.kind + item.id}>{item.kind === 'task' ? '子任务' : '检查项'} · {item.text}</p>)}
-      <label className="flex gap-2"><input type="checkbox" checked={approved} onChange={event => setConfirmed(event.target.checked ? token : '')} />
+      <label className="flex gap-2"><input type="checkbox" aria-label="确认保留未完事项" checked={approved} onChange={event => setConfirmed(event.target.checked ? token : '')} />
         确认例外，只完成当前任务，保留上述未完事项</label>
     </div>}
   </>
@@ -179,4 +216,45 @@ function localStart(iso?: string) {
   if (!iso || !Number.isFinite(Date.parse(iso))) return ''
   const date = new Date(iso)
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+
+/** 接收 project、self（项目和原任务标识）、query（检索词）与 choose（选中标识回调），返回一级父任务查询控件。
+ * 只在展开时加载一页。输入、翻页和失败都不改变原父级，项目快照失效时由上层卸载并重新核对。 */
+function ParentPicker({ project, self, query, choose }: { project: string; self: string; query: string; choose: (id: string) => void }) {
+  const [history, setHistory] = useState([0])
+  const [retry, setRetry] = useState(0)
+  const [page, setPage] = useState<ParentPage | null>()
+  const after = history[history.length - 1]
+  useLayoutEffect(() => {
+    setPage(undefined)
+    const controller = new AbortController()
+    // 连续输入只发送最后一次查询。翻页时沿用当前检索词，旧请求即使完成也不能替换新列表。
+    const timer = window.setTimeout(() => {
+      void planApi.parents(project, self, query.trim(), after, controller.signal).then(result => {
+        if (!controller.signal.aborted) setPage(result)
+      }, () => {
+        if (!controller.signal.aborted) setPage(null)
+      })
+    }, query && !after ? 180 : 0)
+    // 无参数和返回值。收起选择器或改变查询条件时同时取消计时和已发出的请求。
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [project, self, query, after, retry])
+  const next = page?.next
+  return <div className="space-y-1.5">
+    {page === null ? <button type="button" className="ui-btn ui-btn-sm" onClick={() => setRetry(value => value + 1)}>重试读取父任务</button>
+      : <select className="ui-select w-full" aria-label="父任务候选" value="" disabled={!page?.items.length}
+        onChange={event => {
+          event.stopPropagation()
+          const id = event.target.value
+          if (page?.items.some(row => row.id === id)) choose(id)
+        }}>
+        <option value="">{!page ? '正在查找…' : page.items.length ? '请选择父任务' : '没有匹配的父任务'}</option>
+        {page?.items.map(row => <option key={row.id} value={row.id}>#{row.number} · {row.title}</option>)}
+      </select>}
+    {(history.length > 1 || !!next) && <div className="flex items-center justify-between gap-2">
+      <button type="button" disabled={history.length === 1} onClick={() => setHistory(history.slice(0, -1))}>上一页父任务</button>
+      <span>第 {history.length} 页</span>
+      <button type="button" disabled={!next} onClick={() => { if (next) setHistory([...history, next]) }}>下一页父任务</button>
+    </div>}
+  </div>
 }

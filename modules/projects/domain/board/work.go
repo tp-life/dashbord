@@ -258,7 +258,9 @@ func (checks Checklist) Confirm(children, confirmed []Pending) error {
 			pending = append(pending, Pending{Kind: "check", ID: id, Text: item.Text})
 		}
 	}
-	if len(pending) == 0 {
+	// 即使最后一项已被另一个窗口回收或改派，旧清单也不能继续代表用户看到的范围。
+	// 没有未完事项且未提交例外时，快捷完成仍可直接通过。
+	if len(pending) == 0 && len(confirmed) == 0 {
 		return nil
 	}
 	seen := make(map[Pending]bool, len(confirmed))

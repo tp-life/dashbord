@@ -431,6 +431,14 @@ export type Prerequisite = Pick<Task, 'id' | 'number' | 'title' | 'status' | 'en
   project_name: string; unavailable?: boolean
 }
 export type PrerequisitePage = { items: Prerequisite[]; next?: string }
+/** 父级候选按编号翻页。直接子项携带服务端原始版本，完整清单用于一次性授权。 */
+export type FamilyTask = Pick<Task, 'id' | 'number' | 'title'>
+export type ParentPage = { items: FamilyTask[]; next?: number }
+export type TaskFamily = {
+  parent?: FamilyTask
+  can_attach: boolean
+  children: (FamilyTask & Pick<Task, 'status' | 'end_reason' | 'updated_at'>)[]
+}
 export type DependencyGate = { unknown?: boolean; pending?: string[]; blocked?: boolean; waiting?: boolean }
 export type TaskWork = Pick<DependencyGate, 'blocked' | 'waiting'> & {
   /** 平台来源由服务端核实，普通表单只能编辑本地标签集合。 */
@@ -605,6 +613,15 @@ export const planApi = {
   /** 接收 project（来源项目标识）、body（已序列化的查询或已选页）及 signal（取消信号），返回摘要页。取消或范围失效时拒绝。 */
   prerequisites: (project: string, body: string, signal: AbortSignal) =>
     api<PrerequisitePage>(base(project) + '/plan/prerequisites', { method: 'POST', cache: 'no-store', body, signal }),
+  /** 接收 project、task、parent（所属项目、原任务和当前父级标识）及 signal（取消信号），返回直接关系。撤权或取消时拒绝。 */
+  family: (project: string, task: string, parent: string, signal: AbortSignal) =>
+    api<TaskFamily>(base(project) + '/plan/family?' + new URLSearchParams({ task, parent }), { cache: 'no-store', signal }),
+  /** 接收 project、self（所属项目和原任务标识）、query（检索词）、after（上页末号）及 signal（取消信号）。
+   * 返回同项目的一级候选页。检索词只经请求体发送，范围失效或取消时拒绝。 */
+  parents: (project: string, self: string, query: string, after: number, signal: AbortSignal) =>
+    api<ParentPage>(base(project) + '/plan/parents', {
+      method: 'POST', cache: 'no-store', body: JSON.stringify({ self, query, after }), signal,
+    }),
   /** 接收任务筛选和可选取消信号，返回跨项目任务，旧筛选取消时拒绝该读取。 */
   allTasks: (opts: { include_archived?: boolean; schedulable_only?: boolean; task_type?: TaskType; status?: 'open' | 'done' | 'all'; project_id?: string; priority?: number; overdue?: boolean; q?: string } = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams()

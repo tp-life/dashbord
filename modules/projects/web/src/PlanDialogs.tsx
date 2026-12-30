@@ -201,6 +201,8 @@ function TaskEditor({
     const d = dueToIso(due)
     if (typeof d === 'string') return setErr(d)
     if (!title.trim()) return setErr('请填写任务标题')
+    // 切换窗口与保存可能发生在同一轮事件中，先同步核对可见周期，避免旧确认写入离线草稿。
+    if (status === 'done' && task?.status !== 'done' && !work.isCurrent()) return setErr('请重新核对未完事项')
     if (work.problem) return setErr(work.problem)
     const input: TaskInput = {
       work: work.work,
